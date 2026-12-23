@@ -1,13 +1,5 @@
-//! Per-project registration, data-dir layout, and isolation setup.
-
 use crate::{compose, config, runtime, validation};
 use std::path::Path;
-
-/// Best-effort cleanup of project directories created by `init_project_dirs_in`.
-/// Used for rollback when a later step of `add_project` fails.
-pub fn cleanup_project_dirs(project: &str) {
-    cleanup_project_dirs_in(project, crate::consts::data_dir());
-}
 
 fn cleanup_project_dirs_in(project: &str, data_dir: &Path) {
     for sub in &[
@@ -15,11 +7,11 @@ fn cleanup_project_dirs_in(project: &str, data_dir: &Path) {
         "compose",
         "context",
         crate::consts::CLAUDE_HOME_SUBDIR,
-        "secrets",
+        "policies",
+        "proxy",
         "snapshots",
         "usage",
         crate::consts::OAUTH_SUBDIR,
-        crate::legacy_token_cleanup::LEGACY_HOST_EXEC_SUBDIR,
     ] {
         let dir = data_dir.join(sub).join(project);
         if let Err(e) = std::fs::remove_dir_all(&dir) {
@@ -30,6 +22,9 @@ fn cleanup_project_dirs_in(project: &str, data_dir: &Path) {
                 );
             }
         }
+    }
+    if let Err(e) = speedwave_secret_store::remove_project_secrets(data_dir, project) {
+        log::warn!("cleanup_project_dirs: failed to remove the secrets of '{project}': {e}");
     }
 }
 
@@ -154,7 +149,7 @@ fn add_project_with_validated_dir(
         if p.dir == canonical_str {
             return true;
         }
-        if crate::runtime::wsl::is_wsl_unc_path(&p.dir).is_some() {
+        if crate::runtime::wsl::is_wsl_unc(Path::new(&p.dir)) {
             return false;
         }
         std::fs::canonicalize(&p.dir)
@@ -177,6 +172,7 @@ fn add_project_with_validated_dir(
         plugin_settings: None,
         policy: None,
         effort_pin: None,
+        read_only: false,
     };
 
     user_config.projects.push(entry);
@@ -420,6 +416,7 @@ mod tests {
                     plugin_settings: None,
                     policy: None,
                     effort_pin: None,
+                    read_only: false,
                 })
                 .collect(),
             active_project: Some(active.to_string()),
@@ -595,6 +592,7 @@ mod tests {
                 plugin_settings: None,
                 policy: None,
                 effort_pin: None,
+                read_only: false,
             }],
             active_project: Some("existing".to_string()),
             selected_ide: None,
@@ -674,6 +672,7 @@ mod tests {
                 plugin_settings: None,
                 policy: None,
                 effort_pin: None,
+                read_only: false,
             }],
             active_project: Some("existing".to_string()),
             selected_ide: None,
@@ -742,6 +741,7 @@ mod tests {
                 plugin_settings: None,
                 policy: None,
                 effort_pin: None,
+                read_only: false,
             }],
             active_project: None,
             selected_ide: None,
@@ -778,6 +778,7 @@ mod tests {
                 plugin_settings: None,
                 policy: None,
                 effort_pin: None,
+                read_only: false,
             }],
             active_project: None,
             selected_ide: None,
@@ -789,6 +790,63 @@ mod tests {
         let result =
             add_project_with_data_dir("fresh", &canonical_new.to_string_lossy(), &data_dir);
         assert!(result.is_ok(), "UNC entry must not false-match: {result:?}");
+    }
+
+    #[test]
+    fn a_slash_wsl_unc_dir_gets_copy_advice_everywhere_and_a_backslash_one_only_on_windows() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        for dir in [
+            r"\\wsl.localhost\Ubuntu\home\luke\foo",
+            "//wsl.localhost/Ubuntu/home/luke/foo",
+            "//wsl$/Ubuntu/home/luke/foo",
+        ] {
+            let err = add_project_with_data_dir("myproject", dir, &data_dir)
+                .unwrap_err()
+                .to_string();
+            let expected = if cfg!(windows) || !dir.starts_with('\\') {
+                "Copy-Item"
+            } else {
+                "must be an absolute path"
+            };
+            assert!(err.contains(expected), "{dir}: {err}");
+        }
+        let root = format!("//wsl.localhost/{}/", crate::consts::wsl_distro_name());
+        let err = add_project_with_data_dir("myproject", &root, &data_dir)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("WSL distribution root"), "{err}");
+    }
+
+    #[test]
+    fn a_stored_wsl_unc_dir_with_forward_slashes_does_not_false_match() {
+        let tmp = tempfile::tempdir().unwrap();
+        let new_dir = tmp.path().join("fresh-project");
+        std::fs::create_dir_all(&new_dir).unwrap();
+        let canonical_new = std::fs::canonicalize(&new_dir).unwrap();
+        let data_dir = tmp.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let config = SpeedwaveUserConfig {
+            projects: vec![config::ProjectUserEntry {
+                name: "unc-project".to_string(),
+                dir: "//wsl.localhost/Speedwave/home/user/repo".to_string(),
+                claude: None,
+                integrations: None,
+                plugin_settings: None,
+                policy: None,
+                effort_pin: None,
+                read_only: false,
+            }],
+            active_project: None,
+            selected_ide: None,
+            ui: None,
+            telemetry: None,
+        };
+        save_user_config_to(&config, &data_dir.join("config.json")).unwrap();
+        let result =
+            add_project_with_data_dir("fresh", &canonical_new.to_string_lossy(), &data_dir);
+        assert!(result.is_ok(), "{result:?}");
     }
 
     #[cfg(unix)]
@@ -1072,15 +1130,22 @@ mod tests {
         .unwrap();
 
         for sub in &[
-            "secrets",
+            "policies",
+            "proxy",
             "snapshots",
             crate::consts::OAUTH_SUBDIR,
-            crate::legacy_token_cleanup::LEGACY_HOST_EXEC_SUBDIR,
         ] {
             let d = data_dir.join(sub).join("alpha");
             std::fs::create_dir_all(&d).unwrap();
             std::fs::write(d.join("secret"), b"x").unwrap();
         }
+        let store = speedwave_secret_store::SecretStore::open(&data_dir).unwrap();
+        let alpha_secret =
+            speedwave_secret_store::SecretName::integration("alpha", "slack", "token").unwrap();
+        let beta_secret =
+            speedwave_secret_store::SecretName::integration("beta", "slack", "token").unwrap();
+        store.write(&alpha_secret, "x").unwrap();
+        store.write(&beta_secret, "x").unwrap();
 
         remove_project_with_data_dir("alpha", &data_dir).unwrap();
 
@@ -1092,16 +1157,18 @@ mod tests {
             "compose",
             "context",
             crate::consts::CLAUDE_HOME_SUBDIR,
-            "secrets",
+            "policies",
+            "proxy",
             "snapshots",
             crate::consts::OAUTH_SUBDIR,
-            crate::legacy_token_cleanup::LEGACY_HOST_EXEC_SUBDIR,
         ] {
             assert!(
                 !data_dir.join(sub).join("alpha").exists(),
                 "subdir '{sub}/alpha' must be cleaned up"
             );
         }
+        assert!(!store.exists(&alpha_secret));
+        assert!(store.exists(&beta_secret));
         assert!(dir_a.exists(), "user's source tree must NOT be deleted");
     }
 
@@ -1142,49 +1209,6 @@ mod tests {
         assert!(
             !data_dir.join("usage").join("first").exists(),
             "usage/first must be removed on project removal"
-        );
-    }
-
-    #[test]
-    fn remove_project_removes_legacy_host_exec_dir_preserving_siblings() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir_a = tmp.path().join("a");
-        let dir_b = tmp.path().join("b");
-        std::fs::create_dir_all(&dir_a).unwrap();
-        std::fs::create_dir_all(&dir_b).unwrap();
-        let canon_a = std::fs::canonicalize(&dir_a).unwrap();
-        let canon_b = std::fs::canonicalize(&dir_b).unwrap();
-        let data_dir = tmp.path().join("data");
-        std::fs::create_dir_all(&data_dir).unwrap();
-
-        add_project_with_validated_dir(
-            "alpha",
-            canon_a.clone(),
-            canon_a.to_string_lossy().to_string(),
-            &data_dir,
-        )
-        .unwrap();
-        add_project_with_validated_dir(
-            "beta",
-            canon_b.clone(),
-            canon_b.to_string_lossy().to_string(),
-            &data_dir,
-        )
-        .unwrap();
-
-        let he_root = data_dir.join(crate::legacy_token_cleanup::LEGACY_HOST_EXEC_SUBDIR);
-        for project in ["alpha", "beta"] {
-            let d = he_root.join(project);
-            std::fs::create_dir_all(&d).unwrap();
-            std::fs::write(d.join("auth-token"), b"tok").unwrap();
-        }
-
-        remove_project_with_data_dir("alpha", &data_dir).unwrap();
-
-        assert!(!he_root.join("alpha").exists(), "alpha leftovers removed");
-        assert!(
-            he_root.join("beta").join("auth-token").exists(),
-            "beta leftovers preserved"
         );
     }
 

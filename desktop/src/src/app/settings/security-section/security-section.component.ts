@@ -2,6 +2,7 @@ import {
   ChangeDetectionStrategy,
   ChangeDetectorRef,
   Component,
+  DestroyRef,
   OnDestroy,
   OnInit,
   computed,
@@ -12,7 +13,15 @@ import {
 } from '@angular/core';
 
 import { TauriService } from '../../services/tauri.service';
+import {
+  getSecurityPolicy,
+  listPiiRules,
+  listSecurityPolicyTemplates,
+  openUrl,
+  updateSecurityPolicy,
+} from '../../services/tauri-commands.generated';
 import { ProjectStateService } from '../../services/project-state.service';
+import { SettingsDirtyService } from '../settings-dirty.service';
 import { eventChecked, eventValue } from '../../shared/dom-event';
 import type {
   CustomPolicyDtoInput,
@@ -25,6 +34,7 @@ import type {
   SecurityPolicyTemplateInfo,
   SecurityPolicyUpdate,
 } from '../../models/security-policy';
+import { SECURITY_SECTION_ID } from '../../models/security-policy';
 
 const DESERT_ANT_URL = 'https://desertant.com';
 
@@ -70,7 +80,7 @@ const OFF_FLAGS: RuleFlags = { tokenize: false, log: false };
   host: { class: 'block' },
   template: `
     <section
-      id="section-security"
+      [id]="sectionId"
       class="border-t border-[var(--line)] pt-6"
       data-testid="settings-section-security"
     >
@@ -442,9 +452,21 @@ export class SecuritySectionComponent implements OnInit, OnDestroy {
   private readonly tauri = inject(TauriService);
   private readonly cdr = inject(ChangeDetectorRef);
   private readonly projectState = inject(ProjectStateService);
+  private readonly dirtyRegistry = inject(SettingsDirtyService);
   private unsubProjectReady: (() => void) | null = null;
 
   protected readonly eventValue = eventValue;
+  protected readonly sectionId = SECURITY_SECTION_ID;
+
+  /** Registers this section's dirty state with the settings leave guard. */
+  constructor() {
+    const unregister = this.dirtyRegistry.register({
+      name: 'Security',
+      isDirty: computed(() => this.loaded() && this.isDirty()),
+      save: () => this.save(),
+    });
+    inject(DestroyRef).onDestroy(unregister);
+  }
 
   /** Loads categories/templates/policy on first paint; reloads on project switch. */
   ngOnInit(): void {
@@ -482,9 +504,9 @@ export class SecuritySectionComponent implements OnInit, OnDestroy {
   private async refresh(): Promise<void> {
     try {
       const [categories, templates, policy] = await Promise.all([
-        this.tauri.invoke<PiiRuleInfo[]>('list_pii_rules'),
-        this.tauri.invoke<SecurityPolicyTemplateInfo[]>('list_security_policy_templates'),
-        this.tauri.invoke<SecurityPolicyResponse>('get_security_policy', {
+        listPiiRules<PiiRuleInfo[]>(this.tauri),
+        listSecurityPolicyTemplates<SecurityPolicyTemplateInfo[]>(this.tauri),
+        getSecurityPolicy<SecurityPolicyResponse>(this.tauri, {
           project: this.project(),
         }),
       ]);
@@ -577,7 +599,7 @@ export class SecuritySectionComponent implements OnInit, OnDestroy {
   async openDesertAnt(ev: Event): Promise<void> {
     ev.preventDefault();
     try {
-      await this.tauri.invoke('open_url', { url: DESERT_ANT_URL });
+      await openUrl(this.tauri, { url: DESERT_ANT_URL });
     } catch (e: unknown) {
       this.emitError(e);
     }
@@ -897,8 +919,19 @@ export class SecuritySectionComponent implements OnInit, OnDestroy {
     return { policies, custom_policies, pii_ner_enabled: this.piiNerEnabled() };
   }
 
-  /** Persists the enabled policies + custom definitions, then requests a restart. */
+  private saveInFlight: Promise<void> | null = null;
+
+  /** Single-flight wrapper: a save already in flight is returned as-is, never started twice. */
   async save(): Promise<void> {
+    if (this.saveInFlight) return this.saveInFlight;
+    this.saveInFlight = this.doSave().finally(() => {
+      this.saveInFlight = null;
+    });
+    return this.saveInFlight;
+  }
+
+  /** Persists the enabled policies + custom definitions, then requests a restart. */
+  private async doSave(): Promise<void> {
     this.saving.set(true);
     this.saved.set(false);
     this.saveError.set('');
@@ -906,7 +939,7 @@ export class SecuritySectionComponent implements OnInit, OnDestroy {
     try {
       const update = this.buildUpdate();
       const project = this.project();
-      await this.tauri.invoke('update_security_policy', { update, project });
+      await updateSecurityPolicy(this.tauri, { update, project });
       await this.refresh();
       if (this.error()) {
         this.saveError.set(this.error());

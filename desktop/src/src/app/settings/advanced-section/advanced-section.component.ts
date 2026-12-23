@@ -7,6 +7,7 @@ import {
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { TauriService } from '../../services/tauri.service';
+import { factoryReset } from '../../services/tauri-commands.generated';
 
 /** Settings → Danger Zone. Owns the factory-reset action. */
 @Component({
@@ -77,7 +78,7 @@ export class AdvancedSectionComponent {
   async resetEnvironment(): Promise<void> {
     this.resetting = true;
     try {
-      await this.tauri.invoke('factory_reset');
+      await factoryReset(this.tauri);
       this.resetCompleted.emit();
     } catch (e: unknown) {
       this.errorOccurred.emit(e instanceof Error ? e.message : String(e));

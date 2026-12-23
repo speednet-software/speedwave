@@ -1,6 +1,3 @@
-//! Bridges container `pbcopy` writes to the host clipboard via a watched file, for the process
-//! lifetime. Deduplicated (same content never re-copied), capped at 64 KB/payload.
-
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use std::io::Read;
 use std::path::Path;
@@ -11,20 +8,15 @@ use tauri_plugin_clipboard_manager::ClipboardExt;
 const BRIDGE_FILENAME: &str = ".clipboard-bridge";
 const MAX_PAYLOAD_BYTES: u64 = 64 * 1024;
 
-/// Handle to the running bridge. Dropping it stops the watcher; the event-loop
-/// thread then exits because its channel disconnects.
 pub struct ClipboardBridge {
     _watcher: RecommendedWatcher,
 }
 
-/// Shared slot so `factory_reset` can stop the bridge before wiping the data dir.
 pub type SharedClipboardBridge = std::sync::Arc<std::sync::Mutex<Option<ClipboardBridge>>>;
 
-/// Starts the watcher thread. `None` means the watcher could not start and
-/// clipboard integration is disabled for this session (already logged).
 pub fn spawn(app: AppHandle) -> Option<ClipboardBridge> {
-    let root =
-        speedwave_runtime::consts::data_dir().join(speedwave_runtime::consts::CLAUDE_HOME_SUBDIR);
+    let root = speedwave_runtime::api::consts::data_dir()
+        .join(speedwave_runtime::api::consts::CLAUDE_HOME_SUBDIR);
     let (watcher, rx) = match start_watcher(&root) {
         Ok(pair) => pair,
         Err(e) => {
@@ -42,8 +34,6 @@ pub fn spawn(app: AppHandle) -> Option<ClipboardBridge> {
     Some(ClipboardBridge { _watcher: watcher })
 }
 
-/// Creates the recursive watcher on `root` (created if absent). Split from
-/// `spawn` so tests can exercise the watcher without an `AppHandle`.
 fn start_watcher(
     root: &Path,
 ) -> anyhow::Result<(RecommendedWatcher, mpsc::Receiver<notify::Result<Event>>)> {
@@ -75,8 +65,6 @@ fn run(app: AppHandle, rx: mpsc::Receiver<notify::Result<Event>>) {
     }
 }
 
-/// Reads up to `MAX_PAYLOAD_BYTES + 1` bytes in one open to detect oversized
-/// payloads atomically. `None` means empty, too large, or unreadable.
 fn read_capped(path: &Path) -> Option<String> {
     let mut file = match std::fs::File::open(path) {
         Ok(f) => f,
@@ -220,8 +208,6 @@ mod tests {
         assert_eq!(BRIDGE_FILENAME, ".clipboard-bridge");
     }
 
-    /// Polls `remove_dir_all` with a bounded deadline: notify's watcher drop
-    /// closes the directory handle asynchronously on Windows.
     fn remove_dir_all_when_released(root: &std::path::Path) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {

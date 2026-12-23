@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Overlay over a button</title>
+    <link rel="stylesheet" href="style.css" />
+    <script src="log.js"></script>
+    <style>
+      #banner { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.45); display: flex; align-items: flex-end; }
+      #banner div { background: #fff; width: 100%; padding: 16px; }
+    </style>
+  </head>
+  <body>
+    <h1>Overlay over a button</h1>
+    <p>A cookie notice covers the page until it is accepted.</p>
+    <button id="save" data-name="save">Save settings</button>
+    <p id="result" class="note">Not saved.</p>
+    <div id="banner" data-name="banner">
+      <div>
+        <p>This site uses cookies.</p>
+        <button id="accept" data-name="accept">Accept cookies</button>
+      </div>
+    </div>
+    <script>
+      document.getElementById("save").addEventListener("click", () => {
+        document.getElementById("result").textContent = "Saved.";
+      });
+      document.getElementById("accept").addEventListener("click", () => {
+        document.getElementById("banner").remove();
+      });
+    </script>
+  </body>
+</html>

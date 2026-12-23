@@ -7,15 +7,15 @@ import {
   untracked,
   type Signal,
 } from '@angular/core';
-import { type UnlistenFn } from '@tauri-apps/api/event';
 import { Clipboard } from '@angular/cdk/clipboard';
 import { TauriService } from './tauri.service';
+import { closeChatTab, resetChatTabs, tabOwningTranscript } from './tauri-commands.generated';
 import { ProjectStateService } from './project-state.service';
 import { AnthropicModelsService } from './anthropic-models.service';
 import { ClaudeControlService } from './claude-control.service';
 import { PlanUsageService } from './plan-usage.service';
 import { LoggerService } from './logger.service';
-import { BetaService } from './beta.service';
+import { SlashService } from '../chat/slash/slash.service';
 import { WindowFocusService } from './window-focus.service';
 import {
   ChatSessionStore,
@@ -68,11 +68,7 @@ export {
   MAX_CHAT_TABS,
   MODEL_SWITCH_NOT_APPLIED,
   MODEL_SWITCH_UNCONFIRMED,
-  NEW_CONVERSATION_AUTH,
   NEW_CONVERSATION_BUSY,
-  NEW_CONVERSATION_FAILED,
-  NEW_CONVERSATION_NO_PROJECT,
-  NEW_CONVERSATION_PROJECT_CHANGED,
   NEW_CONVERSATION_STREAMING,
   SESSION_KEPT_MARKER,
   buildStateTreeFromLegacy,
@@ -104,14 +100,12 @@ export class ChatStateService {
   private planUsage = inject(PlanUsageService);
   private clipboard = inject(Clipboard);
   private log = inject(LoggerService);
-  private beta = inject(BetaService);
   private windowFocus = inject(WindowFocusService);
+  private slash = inject(SlashService);
 
   private readonly deps: ChatStoreDeps;
 
-  private unlisten: UnlistenFn | null = null;
   private listenerSetup: Promise<void> | null = null;
-  private unsubProjectChange: (() => void) | null = null;
   private _sawSwitching = false;
   private _resumeDecider: (() => Promise<'resume' | 'fresh'>) | null = null;
   private _backendTabsReset = false;
@@ -120,6 +114,7 @@ export class ChatStateService {
   private readonly _tabs = signal<ReadonlyMap<string, ChatSessionStore>>(new Map());
   private readonly _activeTabId = signal<string>('');
   private readonly _closingTabs = new Set<Promise<void>>();
+  private readonly _closeRequest = signal<string | null>(null);
   private readonly _chatViewOpen = signal(false);
   private readonly activeTabSeen = computed(
     () => this._chatViewOpen() && this.windowFocus.focused()
@@ -127,6 +122,10 @@ export class ChatStateService {
 
   /** Every open chat tab keyed by its tab id. */
   readonly tabs: Signal<ReadonlyMap<string, ChatSessionStore>> = this._tabs.asReadonly();
+  readonly closeRequest: Signal<string | null> = computed(() => {
+    const id = this._closeRequest();
+    return id !== null && this._tabs().has(id) ? id : null;
+  });
   /** Tab id currently shown in the UI. */
   readonly activeTabId: Signal<string> = this._activeTabId.asReadonly();
   /** Store backing the active tab; every facade delegation flows through this. */
@@ -135,12 +134,14 @@ export class ChatStateService {
     if (!store) throw new Error(`[chat-state] no store for active tab ${this._activeTabId()}`);
     return store;
   });
-  /** Whether another tab can be opened under `MAX_CHAT_TABS` (beta gating is the UI's job). */
   readonly canOpenTab: Signal<boolean> = computed(() => this._tabs().size < MAX_CHAT_TABS);
   private readonly _lastTitleChange = signal<ChatTitleChangedEvent | null>(null);
-  /** The latest session title the backend announced for the active project; the history list patches its row from it. */
   readonly lastTitleChange: Signal<ChatTitleChangedEvent | null> =
     this._lastTitleChange.asReadonly();
+
+  readonly sessionAuthFailed: Signal<boolean> = computed(() =>
+    Array.from(this._tabs().values()).some((store) => store.authFailed())
+  );
 
   /** Reads Claude Code's control data as soon as a session answers `initialize`, and clears the mark of a tab the user keeps in view. */
   constructor() {
@@ -152,6 +153,7 @@ export class ChatStateService {
       planUsage: this.planUsage,
       clipboard: this.clipboard,
       log: this.log,
+      slash: this.slash,
       ensureListeners: () => this.ensureListeners(),
     };
     const initial = this.makeStore();
@@ -184,6 +186,7 @@ export class ChatStateService {
 
   private setActiveTab(tabId: string): void {
     this._activeTabId.set(tabId);
+    this.slash.setActiveSession(tabId);
     const open = this._tabs();
     this._recentTabIds = [
       tabId,
@@ -203,7 +206,7 @@ export class ChatStateService {
   private async backendOwnerOf(sessionId: string): Promise<ChatSessionStore | undefined> {
     if (this._tabs().size < 2) return undefined;
     try {
-      const tabId = await this.tauri.invoke<string | null>('tab_owning_transcript', { sessionId });
+      const tabId = await tabOwningTranscript<string | null>(this.tauri, { sessionId });
       return tabId ? this._tabs().get(tabId) : undefined;
     } catch (err) {
       this.log.debug(`[chat-state] tab_owning_transcript failed: ${String(err)}`);
@@ -238,11 +241,27 @@ export class ChatStateService {
   }
 
   /**
-   * Removes the tab at once and activates its right neighbor, else its left one; the last tab is
-   * replaced by a fresh one. The returned promise settles once the backend teardown is done.
+   * Closes an idle tab, or asks to confirm for a working one.
    * @param tabId - Id of the tab to close.
    */
-  async closeTab(tabId: string): Promise<void> {
+  async requestCloseTab(tabId: string): Promise<void> {
+    if (this._tabs().get(tabId)?.isWorking()) this._closeRequest.set(tabId);
+    else await this.closeTab(tabId);
+  }
+
+  /** Closes the tab awaiting confirmation. */
+  async confirmCloseTab(): Promise<void> {
+    const tabId = this.closeRequest();
+    this._closeRequest.set(null);
+    if (tabId !== null) await this.closeTab(tabId);
+  }
+
+  /** Keeps the tab awaiting confirmation open. */
+  cancelCloseTab(): void {
+    this._closeRequest.set(null);
+  }
+
+  private async closeTab(tabId: string): Promise<void> {
     const store = this._tabs().get(tabId);
     if (!store) return;
     const ids = Array.from(this._tabs().keys());
@@ -278,7 +297,7 @@ export class ChatStateService {
       await store.stopConversation();
     }
     try {
-      await this.tauri.invoke('close_chat_tab', { tabId: store.tabId });
+      await closeChatTab(this.tauri, { tabId: store.tabId });
     } catch (err) {
       this.log.warn(`[chat-state] closeTab: close_chat_tab invoke failed: ${String(err)}`);
     }
@@ -356,7 +375,7 @@ export class ChatStateService {
 
   /**
    * Resumes a conversation: the tab owning it is activated (and reconnected if its session ended);
-   * otherwise beta under the cap opens a new tab, and without beta the active tab resumes in place.
+   * otherwise a new tab opens under the cap, and at the cap the active tab resumes in place.
    * @param sessionId - Session UUID to resume.
    */
   async openConversation(sessionId: string): Promise<void> {
@@ -369,7 +388,7 @@ export class ChatStateService {
       }
       return;
     }
-    if (this.beta.enabled() && this.canOpenTab()) {
+    if (this.canOpenTab()) {
       await this.openTabResuming(sessionId);
       return;
     }
@@ -509,7 +528,6 @@ export class ChatStateService {
   );
 
   readonly newChatBlockedReason: Signal<string> = computed(() => {
-    if (!this.beta.enabled()) return this.newConversationBlockedReason();
     if (!this.canOpenTab()) return NEW_CHAT_TAB_LIMIT;
     return projectBlockedReason(this.projectState);
   });
@@ -589,7 +607,7 @@ export class ChatStateService {
     if (!this._backendTabsReset) {
       this._backendTabsReset = true;
       try {
-        await this.tauri.invoke('reset_chat_tabs');
+        await resetChatTabs(this.tauri);
       } catch (err) {
         this.log.warn(`[chat-state] init: reset_chat_tabs invoke failed: ${String(err)}`);
       }
@@ -598,24 +616,10 @@ export class ChatStateService {
   }
 
   /**
-   * Clears the conversation and awaits a fresh backend session, so the caller can send
-   * into an empty chat. Refuses before clearing; a failed start clears first, then throws.
-   */
-  startNewConversation(): Promise<void> {
-    return this.activeStore().startNewConversation();
-  }
-
-  /**
-   * Opens a new tab with beta, else restarts the conversation in `originTabId`.
-   * @param originTabId - Tab the request came from.
+   * Opens a new tab for a new chat.
    * @returns Id of the tab that holds the new chat.
    */
-  async openNewChat(originTabId: string): Promise<string> {
-    if (!this.beta.enabled()) {
-      this.claimTab(originTabId);
-      await this.startNewConversation();
-      return originTabId;
-    }
+  async openNewChat(): Promise<string> {
     const blocked = this.newChatBlockedReason();
     if (blocked) throw new Error(blocked);
     return this.openTab();
@@ -734,7 +738,7 @@ export class ChatStateService {
   }
 
   private setupProjectStateListeners(): void {
-    this.unsubProjectChange = this.projectState.onChange(() => {
+    this.projectState.onChange(() => {
       const status = this.projectState.status();
       const project = this.projectState.activeProject();
       if (project && (status === 'no_provider' || status === 'auth_required')) {
@@ -744,6 +748,7 @@ export class ChatStateService {
         this._sawSwitching = true;
         this.resetTabsForProjectSwitch();
       } else if (status === 'ready') {
+        for (const store of this._tabs().values()) store.releaseAuthFailure();
         void this.refreshLlmConfigCache();
         if (this._sawSwitching) {
           this._sawSwitching = false;
@@ -825,20 +830,9 @@ export class ChatStateService {
 
   private async setupStreamListener(): Promise<void> {
     try {
-      this.unlisten = await this.tauri.listen<TabStreamChunk>('chat_stream', (event) => {
+      await this.tauri.listen<TabStreamChunk>('chat_stream', (event) => {
         const chunk = event.payload;
-        const store = this._tabs().get(chunk.tab_id);
-        if (!store || store.sessionStartInFlightFromState()) return;
-        if (
-          chunk.chunk_type === 'SystemInit' ||
-          chunk.chunk_type === 'RateLimit' ||
-          chunk.chunk_type === 'QueueDrained'
-        ) {
-          store.handleStreamChunk(chunk);
-          return;
-        }
-        if (!store.isStreaming) return;
-        store.handleStreamChunk(chunk);
+        this._tabs().get(chunk.tab_id)?.receiveChunk(chunk);
       });
     } catch (err) {
       if (this.tauri.isRunningInTauri()) {

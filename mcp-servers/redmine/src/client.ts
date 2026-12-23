@@ -8,14 +8,21 @@ import fs from 'fs/promises';
 import {
   TIMEOUTS,
   ts,
+  describeError,
   withSetupGuidance,
   memoizedPromise,
   loadTokenFile,
   tokensDir,
   clampPageSize,
+  buildTeachingMessage,
+  writeWorkspaceDownload,
+  openWorkspaceFile,
+  type WorkspaceFile,
 } from '@speedwave/mcp-shared';
 import { MAPPABLE_FIELDS } from './tools/helpers.js';
 import { TOOL_NAMES } from './tool-names.js';
+import { sanitizeTextile } from './textile.js';
+import { issueFilterParams, issueReadIncludes, type IssueWrite } from './issue-fields.js';
 
 /** Extended Axios request configuration with retry counter. */
 interface RetryConfig extends InternalAxiosRequestConfig {
@@ -213,6 +220,12 @@ export interface RedmineProjectConfig {
   mappings?: RedmineMappings;
 }
 
+interface ProjectScope {
+  id: number;
+  identifier: string;
+  name: string;
+}
+
 /**
  * Error thrown when an operation violates the configured project scope.
  * Extends Error so formatError() handles it via the existing instanceof chain.
@@ -220,13 +233,28 @@ export interface RedmineProjectConfig {
 export class ProjectScopeError extends Error {
   /**
    * Create a ProjectScopeError.
-   * @param configuredProject - The project identifier from the configuration.
-   * @param requestedResource - Description of the resource that violated scope.
+   * @param configuredProject - The project reference from the configuration.
+   * @param requestedResource - What the request names, or why the scope failed.
+   * @param scope - The configured project as Redmine reports it, when it was resolved.
+   * @param ownsResource - True when requestedResource is the project owning an issue or time entry, not a project the request named.
    */
-  constructor(configuredProject: string, requestedResource?: string) {
-    const msg = requestedResource
-      ? `Project scope violation: configured project is '${configuredProject}', but requested resource belongs to '${requestedResource}'`
-      : `Project scope violation: Redmine is configured to only access project '${configuredProject}'`;
+  constructor(
+    configuredProject: string,
+    requestedResource?: string,
+    scope?: ProjectScope,
+    ownsResource = false
+  ) {
+    let msg = `Project scope violation: Redmine is configured to only access project '${configuredProject}'`;
+    if (scope && ownsResource) {
+      const owner = requestedResource
+        ? `belongs to project '${requestedResource}'`
+        : 'has no project in the Redmine response';
+      msg = `Project scope violation: this Redmine integration is limited to project '${scope.name}' (id ${scope.id}, identifier '${scope.identifier}'); the requested resource ${owner}.`;
+    } else if (scope) {
+      msg = `Project scope violation: this Redmine integration is limited to project '${scope.name}' (id ${scope.id}, identifier '${scope.identifier}'); the request names '${requestedResource}'. Either form of the configured project works as project_id.`;
+    } else if (requestedResource) {
+      msg = `Project scope violation: configured project is '${configuredProject}', but requested resource belongs to '${requestedResource}'`;
+    }
     super(msg);
     this.name = 'ProjectScopeError';
   }
@@ -265,6 +293,7 @@ export interface RedmineIssue {
    * Assigned user (optional).
    */
   assigned_to?: { id: number; name: string };
+  category?: { id: number; name: string };
   fixed_version?: { id: number; name: string };
   /**
    * Issue title/subject.
@@ -334,16 +363,28 @@ export interface RedmineIssue {
   /**
    * Issue attachments (uploaded files).
    */
-  attachments?: Array<{
-    id: number;
-    filename: string;
-    filesize: number;
-    content_type: string;
-    description?: string;
-    content_url: string;
-    author: { id: number; name: string };
-    created_on: string;
-  }>;
+  attachments?: RedmineAttachment[];
+}
+
+/** File attached to a Redmine issue. */
+export interface RedmineAttachment {
+  id: number;
+  filename: string;
+  filesize: number;
+  content_type: string | null;
+  description?: string;
+  content_url: string;
+  author: { id: number; name: string };
+  created_on: string;
+}
+
+/** Attachment saved under the workspace by downloadAttachment. */
+export interface DownloadedAttachment {
+  id: number;
+  filename: string;
+  content_type: string | null;
+  size: number;
+  path: string;
 }
 
 /**
@@ -516,6 +557,16 @@ export interface RedmineVersion {
 }
 
 /**
+ * Redmine issue category.
+ */
+export interface RedmineCategory {
+  id: number;
+  project: { id: number; name: string };
+  name: string;
+  assigned_to?: { id: number; name: string };
+}
+
+/**
  * Redmine project object.
  * @interface RedmineProject
  */
@@ -623,53 +674,7 @@ export interface IssueRelation {
   delay?: number;
 }
 
-/**
- * Payload for creating or updating an issue.
- * @interface IssuePayload
- */
-interface IssuePayload {
-  /**
-   * Project identifier.
-   */
-  project_id: string;
-  /**
-   * Issue subject/title.
-   */
-  subject: string;
-  /**
-   * Issue description.
-   */
-  description?: string;
-  /**
-   * Tracker ID.
-   */
-  tracker_id?: number;
-  /**
-   * Status ID.
-   */
-  status_id?: number;
-  /**
-   * Priority ID.
-   */
-  priority_id?: number;
-  /**
-   * Assigned user ID.
-   */
-  assigned_to_id?: number;
-  /**
-   * Parent issue ID (for subtasks).
-   */
-  parent_issue_id?: number;
-  /**
-   * Estimated hours.
-   */
-  estimated_hours?: number;
-  fixed_version_id?: number;
-  /**
-   * Update notes/comment.
-   */
-  notes?: string;
-}
+type UploadRef = { token: string; filename: string };
 
 /**
  * Payload for creating or updating a time entry.
@@ -722,99 +727,6 @@ async function loadRedmineConfig(): Promise<RedmineProjectConfig | null> {
   }
 }
 
-/** Tags whose entire content (opening tag + body + closing tag) must be removed */
-const DANGEROUS_TAGS = ['script', 'style', 'iframe', 'object', 'embed', 'form', 'applet'];
-
-/** Textile-safe HTML tags (Redmine Textile allows basic formatting) */
-const SAFE_TAGS = new Set([
-  'a',
-  'abbr',
-  'b',
-  'blockquote',
-  'br',
-  'cite',
-  'code',
-  'dd',
-  'del',
-  'dfn',
-  'dl',
-  'dt',
-  'em',
-  'h1',
-  'h2',
-  'h3',
-  'h4',
-  'h5',
-  'h6',
-  'hr',
-  'i',
-  'img',
-  'ins',
-  'kbd',
-  'li',
-  'ol',
-  'p',
-  'pre',
-  'q',
-  's',
-  'span',
-  'strong',
-  'sub',
-  'sup',
-  'table',
-  'tbody',
-  'td',
-  'tfoot',
-  'th',
-  'thead',
-  'tr',
-  'u',
-  'ul',
-  'var',
-]);
-
-/**
- * Sanitize Textile markup to remove potentially dangerous content.
- * @param textile - Raw Textile markup to sanitize.
- */
-function sanitizeTextile(textile: string): string {
-  let result = textile;
-  let previous: string;
-
-  do {
-    previous = result;
-    for (const tag of DANGEROUS_TAGS) {
-      result = result.replace(new RegExp(`<${tag}\\b[^>]*>[\\s\\S]*?<\\/${tag}[^>]*>`, 'gi'), '');
-      result = result.replace(new RegExp(`<${tag}\\b[^>]*/?>`, 'gi'), '');
-      result = result.replace(new RegExp(`<\\/${tag}[^>]*>`, 'gi'), '');
-    }
-  } while (result !== previous);
-
-  do {
-    previous = result;
-    result = result.replace(/<\/?([a-zA-Z][a-zA-Z0-9]*)\b[^>]*\/?>/gi, (match, tag: string) => {
-      return SAFE_TAGS.has(tag.toLowerCase()) ? match : '';
-    });
-  } while (result !== previous);
-
-  do {
-    previous = result;
-    result = result.replace(
-      /(<[^>]*?)[\s/]+on\w+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)([^>]*>)/gi,
-      '$1$2'
-    );
-    result = result.replace(/(<[^>]*?(?:href|src|action)\s*=\s*["']?)\s*javascript\s*:/gi, '$1');
-    result = result.replace(/(<[^>]*?(?:href|src|action)\s*=\s*["']?)\s*vbscript\s*:/gi, '$1');
-    result = result.replace(/(<[^>]*?(?:href|src|action)\s*=\s*["']?)\s*data\s*:/gi, '$1');
-  } while (result !== previous);
-
-  result = result.replace(/javascript\s*:/gi, '');
-  result = result.replace(/vbscript\s*:/gi, '');
-  result = result.replace(/data\s*:/gi, '');
-
-  return result;
-}
-
 function pathSegment(value: string | number): string {
   const segment = encodeURIComponent(String(value));
   if (segment === '' || segment === '.' || segment === '..') {
@@ -824,6 +736,9 @@ function pathSegment(value: string | number): string {
   }
   return segment;
 }
+
+const CATEGORY_PERMISSION_DENIED =
+  'Permission denied. Creating, changing and deleting issue categories needs the Redmine permission "Manage issue categories" (manage_categories) in the category\'s project, and this API key\'s user does not have it there. Have a Redmine administrator grant it, or use an account that has it.';
 
 /** Attempted resource identifier(s) surfaced in an error message, e.g. `{ issue_id: 12345 }`. */
 export type ErrorContext = Record<string, string | number>;
@@ -835,7 +750,9 @@ const NOT_FOUND_RECOVERY_HINTS: Record<string, string> = {
   project_id: `Verify the project ID with ${TOOL_NAMES.LIST_PROJECT_IDS} or ${TOOL_NAMES.SEARCH_PROJECT_IDS}.`,
   journal_id: `Verify the journal ID with ${TOOL_NAMES.LIST_JOURNALS}(issue_id).`,
   relation_id: `Verify the relation ID with ${TOOL_NAMES.LIST_RELATIONS}(issue_id).`,
+  attachment_id: `Verify the attachment ID with ${TOOL_NAMES.GET_ISSUE_FULL}(issue_id, include ["attachments"]).`,
   time_entry_id: `Verify the time entry ID with ${TOOL_NAMES.LIST_TIME_ENTRIES}.`,
+  category_id: `Verify the category ID with ${TOOL_NAMES.LIST_CATEGORIES}(project_id).`,
 };
 
 /**
@@ -900,9 +817,28 @@ function formatValidationError(errors: unknown, context?: ErrorContext): string 
     names(ASSIGNEE_HINT_PREFIXES) && 'Call resolveUser or listUsers to find a valid assignee.',
     (context?.fixed_version_id !== undefined || names(['target version'])) &&
       `If the error is about the target version, call ${TOOL_NAMES.LIST_VERSIONS} and pick a version whose status is open.`,
+    names(['category']) &&
+      `If the error is about the category, call ${TOOL_NAMES.LIST_CATEGORIES} for the issue's project and pick one of its categories.`,
     names(MAPPABLE_FIELDS) && 'Call getMappings for valid values in this project.',
   ].filter((hint): hint is string => typeof hint === 'string');
   return hints.length > 0 ? `${prefixed}. ${hints.join(' ')}` : prefixed;
+}
+
+function uploadRejection(error: unknown, filename: string): unknown {
+  const response = axios.isAxiosError(error) ? error.response : undefined;
+  if (response?.status === 422) {
+    const errors = (response.data as { errors?: unknown } | undefined)?.errors;
+    const detail = Array.isArray(errors) ? errors.join('; ') : 'no detail given';
+    return new Error(
+      `Redmine rejected ${filename}: ${detail}. Redmine's own limits (maximum attachment size, allowed extensions) apply; nothing was attached. Reduce or split the file and retry.`
+    );
+  }
+  if (response?.status === 413) {
+    return new Error(
+      `Redmine, or a proxy in front of it, refused ${filename} as too large (HTTP 413); nothing was attached. Reduce or split the file and retry.`
+    );
+  }
+  return error;
 }
 
 /** Redmine API client for issues, time entries, journals, users, and projects. */
@@ -968,11 +904,10 @@ export class RedmineClient {
       const pid = this.projectConfig?.project_id;
       if (!pid || pid.trim() === '') return null;
       try {
-        const project = await this.showProject(pid);
-        return project.name ?? null;
+        const scope = await this._resolveScope(pid.trim());
+        return scope.name ?? null;
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        console.warn(`${ts()} Could not fetch project name for "${pid}": ${msg}`);
+        console.warn(`${ts()} Could not fetch project name for "${pid}": ${describeError(err)}`);
         return null;
       }
     },
@@ -997,7 +932,7 @@ export class RedmineClient {
     };
   }
 
-  private _scopedProjectIdPromise: Promise<number> | null = null;
+  private _scopePromise: Promise<ProjectScope> | null = null;
 
   /**
    * Get the configured project scope.
@@ -1009,47 +944,77 @@ export class RedmineClient {
   }
 
   /**
-   * Resolve and cache the configured project's numeric ID (promise dedup).
-   * @param scope - The configured project identifier.
-   * @throws {ProjectScopeError} When the configured project doesn't exist (404).
+   * Resolve the configured project to its numeric ID.
+   * @returns The project ID, or null when no project is configured.
+   * @throws {ProjectScopeError} When the configured project cannot be resolved.
    */
-  private _resolveProjectNumericId(scope: string): Promise<number> {
-    if (this._scopedProjectIdPromise) {
-      return this._scopedProjectIdPromise;
+  async getProjectScopeId(): Promise<number | null> {
+    const configured = this.getProjectScope();
+    if (!configured) {
+      return null;
+    }
+    const scope = await this._resolveScope(configured);
+
+    return scope.id;
+  }
+
+  private async _enforceProjectId(
+    callerProjectId?: string | number | null
+  ): Promise<string | undefined> {
+    const scope = this.getProjectScope();
+    if (!scope) {
+      return callerProjectId === undefined || callerProjectId === null
+        ? undefined
+        : String(callerProjectId);
+    }
+    if (callerProjectId !== undefined && callerProjectId !== null && callerProjectId !== '') {
+      await this._ensureInScope(callerProjectId);
+    }
+    return scope;
+  }
+
+  private async _ensureInScope(reference: string | number, ownsResource = false): Promise<void> {
+    const configured = this.getProjectScope();
+    if (!configured) {
+      return;
+    }
+    const named = reference === undefined ? '' : String(reference).trim();
+    const scope = await this._resolveScope(configured);
+    if (named !== String(scope.id) && named !== scope.identifier) {
+      throw new ProjectScopeError(configured, named, scope, ownsResource);
+    }
+  }
+
+  private _resolveScope(configured: string): Promise<ProjectScope> {
+    if (this._scopePromise) {
+      return this._scopePromise;
     }
 
     const fetchPromise = this.client
-      .get(`/projects/${pathSegment(scope)}.json`)
-      .then((response) => response.data.project.id as number)
+      .get(`/projects/${pathSegment(configured)}.json`)
+      .then((response) => {
+        const { id, identifier, name } = response.data?.project ?? {};
+        if (typeof id !== 'number' || typeof identifier !== 'string' || typeof name !== 'string') {
+          throw new ProjectScopeError(
+            configured,
+            'project not verifiable — Redmine returned no usable id, identifier and name'
+          );
+        }
+        return { id, identifier, name };
+      })
       .catch((err) => {
-        this._scopedProjectIdPromise = null;
+        this._scopePromise = null;
         if (axios.isAxiosError(err) && err.response?.status === 404) {
           throw new ProjectScopeError(
-            scope,
+            configured,
             `project not found — check your project_id in settings`
           );
         }
         throw err;
       });
 
-    this._scopedProjectIdPromise = fetchPromise;
+    this._scopePromise = fetchPromise;
     return fetchPromise;
-  }
-
-  /**
-   * Enforce project_id matches the configured scope; returns scope if scoped, callerProjectId if unscoped.
-   * @param callerProjectId - The caller-provided project_id (may be undefined).
-   * @throws {ProjectScopeError} When callerProjectId doesn't match scope.
-   */
-  private _enforceProjectId(callerProjectId?: string): string | undefined {
-    const scope = this.getProjectScope();
-    if (!scope) {
-      return callerProjectId;
-    }
-    if (callerProjectId && callerProjectId !== scope) {
-      throw new ProjectScopeError(scope, callerProjectId);
-    }
-    return scope;
   }
 
   /**
@@ -1064,45 +1029,21 @@ export class RedmineClient {
   }
 
   /**
-   * List issues from Redmine with optional filtering (project/assignee/status/parent); `limit` defaults to 25.
-   * @param options - Filter and pagination options.
-   * @param options.project_id - Filter by project identifier.
-   * @param options.assigned_to_id - Filter by assignee ('me', user ID, or username).
-   * @param options.status_id - Filter by status ('open', 'closed', '*', or status ID).
-   * @param options.tracker_id - Filter by tracker ID.
-   * @param options.priority_id - Filter by priority ID.
-   * @param options.fixed_version_id - Filter by target version ID.
-   * @param options.parent_id - Filter by parent issue ID.
-   * @param options.limit - Maximum number of results (default 25).
-   * @param options.offset - Pagination offset (default 0).
+   * List issues by the table's filters.
+   * @param options - Filters, `limit` and `offset`.
    */
   async listIssues(
-    options: {
-      project_id?: string;
-      assigned_to_id?: string | number;
-      status_id?: string | number;
-      tracker_id?: number;
-      priority_id?: number;
-      fixed_version_id?: number;
-      parent_id?: number;
-      limit?: number;
-      offset?: number;
-    } = {}
+    options: Record<string, unknown> = {}
   ): Promise<{ issues: RedmineIssue[]; total_count: number }> {
-    const enforcedProjectId = this._enforceProjectId(options.project_id);
+    const enforcedProjectId = await this._enforceProjectId(
+      options.project_id as string | undefined
+    );
 
-    const params: Record<string, string | number> = {
+    const params = {
       limit: clampPageSize(options.limit, 25, 100),
       offset: options.offset || 0,
+      ...issueFilterParams({ ...options, project_id: enforcedProjectId }),
     };
-
-    if (enforcedProjectId) params.project_id = enforcedProjectId;
-    if (options.assigned_to_id) params.assigned_to_id = options.assigned_to_id;
-    if (options.status_id) params.status_id = options.status_id;
-    if (options.tracker_id) params.tracker_id = options.tracker_id;
-    if (options.priority_id) params.priority_id = options.priority_id;
-    if (options.fixed_version_id) params.fixed_version_id = options.fixed_version_id;
-    if (options.parent_id) params.parent_id = options.parent_id;
 
     const response = await this.client.get('/issues.json', { params });
     return response.data;
@@ -1123,13 +1064,7 @@ export class RedmineClient {
     const response = await this.client.get(`/issues/${pathSegment(issueId)}.json`, { params });
     const issue = response.data.issue;
 
-    const scope = this.getProjectScope();
-    if (scope) {
-      const scopedNumericId = await this._resolveProjectNumericId(scope);
-      if (issue.project.id !== scopedNumericId) {
-        throw new ProjectScopeError(scope, `project_id=${issue.project.id}`);
-      }
-    }
+    await this._ensureInScope(issue.project?.id as string | number, true);
 
     return issue;
   }
@@ -1148,7 +1083,7 @@ export class RedmineClient {
       limit?: number;
     } = {}
   ): Promise<{ results: Array<{ id: number; type: string; title: string }>; total_count: number }> {
-    const enforcedProjectId = this._enforceProjectId(options.project_id);
+    const enforcedProjectId = await this._enforceProjectId(options.project_id);
 
     const params: Record<string, string | number> = {
       q: query,
@@ -1165,127 +1100,59 @@ export class RedmineClient {
   }
 
   /**
-   * Create a new issue in Redmine; `description` is sanitized Textile markup.
-   * @param options - Issue creation options.
-   * @param options.project_id - Project identifier (required).
-   * @param options.subject - Issue subject/title (required).
-   * @param options.description - Issue description in Textile markup.
-   * @param options.tracker_id - Tracker ID (Bug, Feature, Task, etc.).
-   * @param options.status_id - Status ID.
-   * @param options.priority_id - Priority ID.
-   * @param options.assigned_to_id - Assigned user ID.
-   * @param options.parent_issue_id - Parent issue ID (for subtasks).
-   * @param options.estimated_hours - Estimated hours for completion.
-   * @param options.fixed_version_id - Target version ID.
-   * @throws {Error} When subject is empty or API request fails.
+   * Create an issue and return it as read back.
+   * @param payload - Fields of the new issue.
+   * @param files - Workspace files to attach.
    */
-  async createIssue(options: {
-    project_id: string;
-    subject: string;
-    description?: string;
-    tracker_id?: number;
-    status_id?: number;
-    priority_id?: number;
-    assigned_to_id?: number;
-    parent_issue_id?: number;
-    estimated_hours?: number;
-    fixed_version_id?: number;
-  }): Promise<RedmineIssue> {
-    this._enforceProjectId(options.project_id);
-    if (options.parent_issue_id) {
-      await this._ensureIssueInScope(options.parent_issue_id);
+  async createIssue(payload: IssueWrite, files?: WorkspaceFile[]): Promise<RedmineIssue> {
+    await this._enforceProjectId(payload.project_id as string | number | null | undefined);
+    if (typeof payload.parent_issue_id === 'number') {
+      await this._ensureIssueInScope(payload.parent_issue_id);
     }
 
-    const trimmedSubject = options.subject.trim();
-    if (!trimmedSubject) {
-      throw new Error('Subject cannot be empty');
-    }
-
-    const issue: IssuePayload = {
-      project_id: options.project_id,
-      subject: trimmedSubject,
-    };
-
-    if (options.description) {
-      issue.description = sanitizeTextile(options.description);
-    }
-    if (options.tracker_id) issue.tracker_id = options.tracker_id;
-    if (options.status_id) issue.status_id = options.status_id;
-    if (options.priority_id) issue.priority_id = options.priority_id;
-    if (options.assigned_to_id) issue.assigned_to_id = options.assigned_to_id;
-    if (options.parent_issue_id) issue.parent_issue_id = options.parent_issue_id;
-    if (options.estimated_hours) issue.estimated_hours = options.estimated_hours;
-    if (options.fixed_version_id) issue.fixed_version_id = options.fixed_version_id;
-
+    const issue = files?.length ? { ...payload, uploads: await this._uploadFiles(files) } : payload;
     const response = await this.client.post('/issues.json', { issue });
-    return response.data.issue;
+    const created: RedmineIssue = response.data.issue;
+
+    return this._readBack(created.id, payload, 'created', 'create it again');
   }
 
   /**
-   * Update an existing issue in Redmine; all `options` fields are optional partial updates.
-   * @param issueId - The issue ID to update.
-   * @param options - Update options (all optional).
-   * @param options.project_id - Move issue to another project.
-   * @param options.subject - New issue subject/title.
-   * @param options.description - New issue description in Textile markup.
-   * @param options.tracker_id - New tracker ID.
-   * @param options.status_id - New status ID.
-   * @param options.priority_id - New priority ID.
-   * @param options.assigned_to_id - New assigned user ID.
-   * @param options.parent_issue_id - New parent issue ID.
-   * @param options.estimated_hours - New estimated hours.
-   * @param options.fixed_version_id - New target version ID.
-   * @param options.notes - Update notes/comment.
+   * Update an issue and return it as read back.
+   * @param issueId - The issue ID.
+   * @param payload - Fields to change.
    */
-  async updateIssue(
-    issueId: number,
-    options: {
-      project_id?: string;
-      subject?: string;
-      description?: string;
-      tracker_id?: number;
-      status_id?: number;
-      priority_id?: number;
-      assigned_to_id?: number;
-      parent_issue_id?: number;
-      estimated_hours?: number;
-      fixed_version_id?: number;
-      notes?: string;
-    }
-  ): Promise<RedmineIssue> {
-    await this._ensureIssueInScope(issueId);
-    if (options.project_id) {
-      this._enforceProjectId(options.project_id);
-    }
-    if (options.parent_issue_id) {
-      await this._ensureIssueInScope(options.parent_issue_id);
-    }
-
-    const issue: Partial<IssuePayload> = {};
-
-    if (options.project_id) issue.project_id = options.project_id;
-    if (options.subject) issue.subject = options.subject.trim();
-    if (options.description !== undefined) {
-      issue.description = sanitizeTextile(options.description);
-    }
-    if (options.tracker_id) issue.tracker_id = options.tracker_id;
-    if (options.status_id) issue.status_id = options.status_id;
-    if (options.priority_id) issue.priority_id = options.priority_id;
-    if (options.assigned_to_id !== undefined) issue.assigned_to_id = options.assigned_to_id;
-    if (options.parent_issue_id !== undefined) issue.parent_issue_id = options.parent_issue_id;
-    if (options.estimated_hours !== undefined) issue.estimated_hours = options.estimated_hours;
-    if (options.fixed_version_id) issue.fixed_version_id = options.fixed_version_id;
-    if (options.notes) issue.notes = sanitizeTextile(options.notes);
-
-    if (Object.keys(issue).length === 0) {
+  async updateIssue(issueId: number, payload: IssueWrite): Promise<RedmineIssue> {
+    if (Object.keys(payload).length === 0) {
       throw new Error(
-        `Nothing to update on issue ${issueId}: every field given was empty or unset, so no request was sent to Redmine. Pass at least one field with a value.`
+        `Nothing to update on issue ${issueId}: no field was given, so no request was sent to Redmine. Pass at least one field.`
       );
     }
 
-    await this.client.put(`/issues/${pathSegment(issueId)}.json`, { issue });
+    await this._ensureIssueInScope(issueId);
+    await this._enforceProjectId(payload.project_id as string | number | null | undefined);
+    if (typeof payload.parent_issue_id === 'number') {
+      await this._ensureIssueInScope(payload.parent_issue_id);
+    }
 
-    return this.showIssue(issueId);
+    await this.client.put(`/issues/${pathSegment(issueId)}.json`, { issue: payload });
+
+    return this._readBack(issueId, payload, 'updated', 'repeat the update');
+  }
+
+  private async _readBack(
+    issueId: number,
+    payload: IssueWrite,
+    done: 'created' | 'updated',
+    doNot: string
+  ): Promise<RedmineIssue> {
+    try {
+      return await this.showIssue(issueId, { include: issueReadIncludes(payload) });
+    } catch (error) {
+      throw new Error(
+        `Issue ${issueId} was ${done}, but reading it back failed: ${RedmineClient.formatError(error, { issue_id: issueId })} Check it with ${TOOL_NAMES.GET_ISSUE_FULL}({ issue_id: ${issueId} }) and do not ${doNot}.`
+      );
+    }
   }
 
   /**
@@ -1298,6 +1165,154 @@ export class RedmineClient {
     await this.client.put(`/issues/${pathSegment(issueId)}.json`, {
       issue: { notes: sanitizeTextile(comment) },
     });
+  }
+
+  /**
+   * Attach workspace files to an issue in one journal entry together with the optional comment.
+   * @param issueId - The issue ID.
+   * @param files - Files resolved under the workspace, streamed to Redmine one by one.
+   * @param notes - Comment saved with the files.
+   */
+  async addAttachments(
+    issueId: number,
+    files: WorkspaceFile[],
+    notes?: string
+  ): Promise<{ attachments: RedmineAttachment[]; warning?: string }> {
+    const before = await this.showIssue(issueId, { include: ['attachments'] });
+    const issue: { uploads: UploadRef[]; notes?: string } = {
+      uploads: await this._uploadFiles(files),
+    };
+    if (notes) issue.notes = sanitizeTextile(notes);
+    await this.client.put(`/issues/${pathSegment(issueId)}.json`, { issue });
+    try {
+      const after = await this.showIssue(issueId, { include: ['attachments'] });
+      const known = new Set((before.attachments ?? []).map((a) => a.id));
+      return { attachments: (after.attachments ?? []).filter((a) => !known.has(a.id)) };
+    } catch (error) {
+      return {
+        attachments: [],
+        warning: `The files were attached to issue ${issueId}, but listing them failed: ${RedmineClient.formatError(error, { issue_id: issueId })} Check with ${TOOL_NAMES.GET_ISSUE_FULL}({ issue_id: ${issueId}, include: ["attachments"] }) and do not attach them again.`,
+      };
+    }
+  }
+
+  /**
+   * Stream an attachment of the issue into `/workspace/.speedwave/redmine/<id>-<name>`.
+   * @param issueId - The issue the attachment must belong to.
+   * @param attachmentId - The attachment ID from getIssueFull with include ["attachments"].
+   */
+  async downloadAttachment(issueId: number, attachmentId: number): Promise<DownloadedAttachment> {
+    const attachment = await this._findAttachment(issueId, attachmentId);
+    const response = await this.client
+      .get(this._downloadUrl(attachment), {
+        responseType: 'stream',
+        timeout: TIMEOUTS.LONG_OPERATION_MS,
+        validateStatus: (status) =>
+          (status >= 200 && status < 400) || REDIRECT_STATUSES.has(status),
+      })
+      .catch((error: unknown) => {
+        if (axios.isAxiosError(error)) error.response?.data?.destroy?.();
+        throw error;
+      });
+    if (REDIRECT_STATUSES.has(response.status)) {
+      response.data.destroy();
+      throw this._downloadRedirect(attachmentId, response.headers.location);
+    }
+    const type = String(response.headers['content-type'] ?? '');
+    if (type.startsWith('text/html') && !(attachment.content_type ?? '').startsWith('text/html')) {
+      response.data.destroy();
+      throw new Error(
+        `Redmine answered the download of attachment ${attachmentId} with a web page (usually a login page), not the file. Check that the API key may view attachments of this project.`
+      );
+    }
+    const saved = await writeWorkspaceDownload({
+      service: 'redmine',
+      id: attachment.id,
+      name: attachment.filename,
+      source: response.data,
+      expectedSize: attachment.filesize,
+    });
+    return {
+      id: attachment.id,
+      filename: attachment.filename,
+      content_type: attachment.content_type,
+      size: saved.size,
+      path: saved.path,
+    };
+  }
+
+  /**
+   * Delete an attachment that belongs to the issue.
+   * @param issueId - The issue the attachment must belong to.
+   * @param attachmentId - The attachment ID from getIssueFull with include ["attachments"].
+   */
+  async deleteAttachment(issueId: number, attachmentId: number): Promise<void> {
+    await this._findAttachment(issueId, attachmentId);
+    await this.client.delete(`/attachments/${pathSegment(attachmentId)}.json`);
+  }
+
+  private async _findAttachment(issueId: number, attachmentId: number): Promise<RedmineAttachment> {
+    const issue = await this.showIssue(issueId, { include: ['attachments'] });
+    const attachment = issue.attachments?.find((a) => a.id === attachmentId);
+    if (!attachment) {
+      throw new Error(
+        buildTeachingMessage({
+          paramName: 'attachment_id',
+          received: attachmentId,
+          correctValueTool: TOOL_NAMES.GET_ISSUE_FULL,
+          nextStep: `Attachment ${attachmentId} is not attached to issue ${issueId}. Call getIssueFull({ issue_id: ${issueId}, include: ["attachments"] }) and use an id from its attachments list.`,
+        })
+      );
+    }
+    return attachment;
+  }
+
+  private _downloadUrl(attachment: RedmineAttachment): string {
+    const base = this.config.url.endsWith('/') ? this.config.url : `${this.config.url}/`;
+    const file = pathSegment(attachment.filename);
+    return new URL(`attachments/download/${attachment.id}/${file}`, base).toString();
+  }
+
+  private _downloadRedirect(attachmentId: number, location: unknown): Error {
+    const target = redirectTargetOrigin(location, this.config.url);
+    if (target === new URL(this.config.url).origin) {
+      return new Error(
+        `Redmine redirected the download of attachment ${attachmentId} to another page on its own host, usually the login page: the API key may not be allowed to view attachments of this project.`
+      );
+    }
+    return new Error(
+      `Redmine redirected the download of attachment ${attachmentId} to ${target ?? 'an unreadable location'}. Redirects are not followed to protect the API key; check host_url in the Redmine settings.`
+    );
+  }
+
+  private async _uploadFiles(files: WorkspaceFile[]): Promise<UploadRef[]> {
+    const uploads: UploadRef[] = [];
+    for (const file of files) {
+      uploads.push({ token: await this._uploadFile(file), filename: file.name });
+    }
+    return uploads;
+  }
+
+  private async _uploadFile(file: WorkspaceFile): Promise<string> {
+    const { handle, size } = await openWorkspaceFile(file);
+    try {
+      const response = await this.client.post(
+        `/uploads.json?filename=${encodeURIComponent(file.name)}`,
+        handle.createReadStream(),
+        {
+          headers: {
+            'Content-Type': 'application/octet-stream',
+            'Content-Length': String(size),
+          },
+          timeout: TIMEOUTS.LONG_OPERATION_MS,
+        }
+      );
+      return response.data.upload.token as string;
+    } catch (error) {
+      throw uploadRejection(error, file.name);
+    } finally {
+      await handle.close();
+    }
   }
 
   /**
@@ -1320,7 +1335,7 @@ export class RedmineClient {
       limit?: number;
     } = {}
   ): Promise<{ time_entries: RedmineTimeEntry[]; total_count: number }> {
-    const enforcedProjectId = this._enforceProjectId(options.project_id);
+    const enforcedProjectId = await this._enforceProjectId(options.project_id);
     if (options.issue_id && this.getProjectScope()) {
       await this._ensureIssueInScope(options.issue_id);
     }
@@ -1357,7 +1372,7 @@ export class RedmineClient {
     comments?: string;
     spent_on?: string;
   }): Promise<RedmineTimeEntry> {
-    const enforcedProjectId = this._enforceProjectId(options.project_id);
+    const enforcedProjectId = await this._enforceProjectId(options.project_id);
     if (options.issue_id && this.getProjectScope()) {
       await this._ensureIssueInScope(options.issue_id);
     }
@@ -1390,14 +1405,10 @@ export class RedmineClient {
       comments?: string;
     }
   ): Promise<void> {
-    const scope = this.getProjectScope();
-    if (scope) {
+    if (this.getProjectScope()) {
       const response = await this.client.get(`/time_entries/${pathSegment(timeEntryId)}.json`);
       const entry = response.data.time_entry as RedmineTimeEntry;
-      const scopedNumericId = await this._resolveProjectNumericId(scope);
-      if (entry.project.id !== scopedNumericId) {
-        throw new ProjectScopeError(scope, `project_id=${entry.project.id}`);
-      }
+      await this._ensureInScope(entry.project?.id as string | number, true);
     }
 
     const time_entry: Partial<TimeEntryPayload> = {};
@@ -1457,7 +1468,7 @@ export class RedmineClient {
    * @param projectId - Optional project ID to filter users by membership.
    */
   async listUsers(projectId?: string): Promise<RedmineUser[]> {
-    const enforcedProjectId = this._enforceProjectId(projectId);
+    const enforcedProjectId = await this._enforceProjectId(projectId);
     if (enforcedProjectId) {
       const response = await this.client.get(
         `/projects/${pathSegment(enforcedProjectId)}/memberships.json`
@@ -1478,23 +1489,107 @@ export class RedmineClient {
   async listVersions(
     projectId: string | number
   ): Promise<{ versions: RedmineVersion[]; total_count: number }> {
-    const target = String(projectId);
-    const scope = this.getProjectScope();
-    if (scope && target !== scope && !(await this._namesScopedProject(scope, target))) {
-      throw new ProjectScopeError(scope, target);
-    }
+    const target = String(projectId).trim();
+    await this._ensureInScope(target);
     const response = await this.client.get(`/projects/${pathSegment(target)}/versions.json`);
     const versions = (response.data.versions ?? []) as RedmineVersion[];
     return { versions, total_count: response.data.total_count ?? versions.length };
   }
 
-  private async _namesScopedProject(scope: string, target: string): Promise<boolean> {
-    const scopedId = await this._resolveProjectNumericId(scope);
-    if (/^\d+$/.test(target)) {
-      return Number(target) === scopedId;
+  /**
+   * List the issue categories of a project.
+   * @param projectId - Project ID or identifier.
+   */
+  async listCategories(
+    projectId: string | number
+  ): Promise<{ categories: RedmineCategory[]; total_count: number }> {
+    const target = String(projectId).trim();
+    await this._ensureInScope(target);
+    const response = await this.client.get(
+      `/projects/${pathSegment(target)}/issue_categories.json`
+    );
+    const categories = (response.data.issue_categories ?? []) as RedmineCategory[];
+    return { categories, total_count: response.data.total_count ?? categories.length };
+  }
+
+  /**
+   * Get one issue category by ID.
+   * @param categoryId - The category ID.
+   */
+  async showCategory(categoryId: number): Promise<RedmineCategory> {
+    const response = await this.client.get(`/issue_categories/${pathSegment(categoryId)}.json`);
+    return response.data.issue_category;
+  }
+
+  /**
+   * Create an issue category in a project.
+   * @param projectId - Project ID or identifier.
+   * @param options - Category fields.
+   * @param options.name - Category name.
+   * @param options.assigned_to_id - Default assignee user ID.
+   */
+  async createCategory(
+    projectId: string | number,
+    options: { name: string; assigned_to_id?: number }
+  ): Promise<RedmineCategory> {
+    const target = String(projectId).trim();
+    await this._ensureInScope(target);
+    const issue_category: { name: string; assigned_to_id?: number } = { name: options.name };
+    if (options.assigned_to_id) issue_category.assigned_to_id = options.assigned_to_id;
+    const response = await this._asCategoryManager(() =>
+      this.client.post(`/projects/${pathSegment(target)}/issue_categories.json`, {
+        issue_category,
+      })
+    );
+    return response.data.issue_category;
+  }
+
+  /**
+   * Update an issue category by ID.
+   * @param categoryId - The category ID.
+   * @param options - Fields to change.
+   * @param options.name - New category name.
+   * @param options.assigned_to_id - New default assignee user ID.
+   */
+  async updateCategory(
+    categoryId: number,
+    options: { name?: string; assigned_to_id?: number | null }
+  ): Promise<void> {
+    const issue_category: { name?: string; assigned_to_id?: number | null } = {};
+    if (options.name !== undefined) issue_category.name = options.name;
+    if (options.assigned_to_id !== undefined)
+      issue_category.assigned_to_id = options.assigned_to_id;
+    if (Object.keys(issue_category).length === 0) {
+      throw new Error(
+        `Nothing to update on category ${categoryId}: no field was given, so no request was sent to Redmine. Pass name or assigned_to_id.`
+      );
     }
-    const response = await this.client.get(`/projects/${pathSegment(target)}.json`);
-    return response.data.project?.id === scopedId;
+    await this._asCategoryManager(() =>
+      this.client.put(`/issue_categories/${pathSegment(categoryId)}.json`, { issue_category })
+    );
+  }
+
+  /**
+   * Delete an issue category by ID.
+   * @param categoryId - The category ID.
+   * @param reassignToId - Category that takes over the issues.
+   */
+  async deleteCategory(categoryId: number, reassignToId?: number): Promise<void> {
+    const params = reassignToId === undefined ? {} : { reassign_to_id: reassignToId };
+    await this._asCategoryManager(() =>
+      this.client.delete(`/issue_categories/${pathSegment(categoryId)}.json`, { params })
+    );
+  }
+
+  private async _asCategoryManager<T>(request: () => Promise<T>): Promise<T> {
+    try {
+      return await request();
+    } catch (error) {
+      if (axios.isAxiosError(error) && error.response?.status === 403) {
+        throw new Error(CATEGORY_PERMISSION_DENIED);
+      }
+      throw error;
+    }
   }
 
   /**
@@ -1543,7 +1638,7 @@ export class RedmineClient {
     const scope = this.getProjectScope();
 
     if (scope) {
-      const project = await this.showProject(scope);
+      const project = await this._fetchConfiguredProject(scope);
       if (options.status && options.status !== 'all') {
         const statusValue = REDMINE_STATUS_MAP[options.status];
         if (statusValue !== undefined && project.status !== statusValue) {
@@ -1589,15 +1684,25 @@ export class RedmineClient {
       params.include = options.include.join(',');
     }
 
-    const response = await this.client.get(`/projects/${pathSegment(projectId)}.json`, { params });
-    const project = response.data.project;
+    const target = String(projectId).trim();
+    await this._ensureInScope(target);
 
-    const scope = this.getProjectScope();
-    if (scope && project.identifier !== scope && project.id.toString() !== scope) {
-      throw new ProjectScopeError(scope, project.identifier);
-    }
+    return this._fetchProject(target, params);
+  }
 
-    return project;
+  private async _fetchProject(
+    reference: string | number,
+    params: Record<string, string>
+  ): Promise<RedmineProject> {
+    const response = await this.client.get(`/projects/${pathSegment(reference)}.json`, { params });
+
+    return response.data.project;
+  }
+
+  private async _fetchConfiguredProject(configured: string): Promise<RedmineProject> {
+    const scope = await this._resolveScope(configured);
+
+    return this._fetchProject(scope.id, {});
   }
 
   /**
@@ -1619,7 +1724,7 @@ export class RedmineClient {
     const scope = this.getProjectScope();
 
     if (scope) {
-      const project = await this.showProject(scope);
+      const project = await this._fetchConfiguredProject(scope);
       const matches =
         project.name.toLowerCase().includes(queryLower) ||
         project.identifier.toLowerCase().includes(queryLower) ||

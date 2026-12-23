@@ -1,6 +1,3 @@
-//! Process manager for the singleton mcp-os Node MCP worker. `McpOsProcess` is a type alias over
-//! [`crate::host_mcp_process::HostMcpProcess`] with `McpOsSpec` as the per-worker `WorkerSpec`.
-
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -9,7 +6,6 @@ use crate::consts;
 use crate::host_mcp_process::lock::{self, LockService};
 use crate::host_mcp_process::{HostMcpProcess, LivenessProbe, SpawnContext, WorkerSpec};
 
-/// `WorkerSpec` for the mcp-os singleton.
 #[derive(Clone, Copy, Debug)]
 pub struct McpOsSpec;
 
@@ -27,24 +23,18 @@ impl WorkerSpec for McpOsSpec {
         cmd.env("PORT", "0")
             .env("MCP_OS_AUTH_TOKEN", ctx.auth_token);
     }
-    /// Write the standalone token mount file *before* the generic spawn
-    /// writes `lock.json` (crash-safety order).
     fn pre_spawn(&self, ctx: &SpawnContext) -> anyhow::Result<()> {
         let token_mount_path = ctx.data_dir.join(consts::MCP_OS_AUTH_TOKEN_FILE);
-        crate::fs_perms::write_restricted_file(&token_mount_path, ctx.auth_token)
+        speedwave_fs::write_restricted_file(&token_mount_path, ctx.auth_token)
     }
     fn probe(&self) -> LivenessProbe {
         LivenessProbe::Custom(is_mcp_os_alive_static)
     }
-    /// Standalone token mount file written by [`McpOsSpec::pre_spawn`] — must be removed on Drop
-    /// alongside `lock.json` so the hub does not see a stale token.
     fn extra_cleanup_files(&self, ctx: &SpawnContext) -> Vec<PathBuf> {
         vec![ctx.data_dir.join(consts::MCP_OS_AUTH_TOKEN_FILE)]
     }
 }
 
-/// Static probe wrapper for [`LivenessProbe::Custom`]; the `fn` pointer
-/// cannot capture `data_dir`, so it reads `consts::data_dir()` directly.
 fn is_mcp_os_alive_static(_state_dir: &Path) -> bool {
     is_mcp_os_alive()
 }
@@ -59,18 +49,7 @@ impl McpOsProcess {
         Self::spawn_with_data_dir(script_path, consts::data_dir())
     }
 
-    /// Test-only entry point; lets tests redirect lock + audit log to
-    /// a temp directory without poking the global `data_dir()` OnceLock.
     pub(crate) fn spawn_with_data_dir(script_path: &str, data_dir: &Path) -> anyhow::Result<Self> {
-        let _ = lock::migrate_legacy_with_target(
-            data_dir,
-            LockService::McpOs,
-            consts::MCP_OS_LOCK_FILE,
-            consts::MCP_OS_LEGACY_PORT_FILE,
-            consts::MCP_OS_LEGACY_PID_FILE,
-            consts::MCP_OS_AUTH_TOKEN_FILE,
-        );
-
         HostMcpProcess::spawn_with_spec(
             McpOsSpec,
             data_dir,
@@ -136,12 +115,7 @@ mod tests {
         // SSOT-allow: test fixture spawn
         let mut cmd = Command::new("true");
         let tmp = tempfile::tempdir().unwrap();
-        let lock_path = tmp.path().join("lock");
-        let log_path = tmp.path().join("log");
         let ctx = SpawnContext {
-            state_dir: tmp.path(),
-            lock_path: &lock_path,
-            log_path: &log_path,
             auth_token: "uuid-token",
             data_dir: tmp.path(),
         };
@@ -168,12 +142,8 @@ mod tests {
     fn pre_spawn_writes_token_mount_before_lock_json() {
         let tmp = tempfile::tempdir().unwrap();
         let lock_path = tmp.path().join(consts::MCP_OS_LOCK_FILE);
-        let log_path = tmp.path().join("log");
         let token_path = tmp.path().join(consts::MCP_OS_AUTH_TOKEN_FILE);
         let ctx = SpawnContext {
-            state_dir: tmp.path(),
-            lock_path: &lock_path,
-            log_path: &log_path,
             auth_token: "fresh-token-uuid",
             data_dir: tmp.path(),
         };
@@ -195,13 +165,8 @@ mod tests {
     fn pre_spawn_token_file_is_owner_only() {
         use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
-        let lock_path = tmp.path().join(consts::MCP_OS_LOCK_FILE);
-        let log_path = tmp.path().join("log");
         let token_path = tmp.path().join(consts::MCP_OS_AUTH_TOKEN_FILE);
         let ctx = SpawnContext {
-            state_dir: tmp.path(),
-            lock_path: &lock_path,
-            log_path: &log_path,
             auth_token: "tok",
             data_dir: tmp.path(),
         };
@@ -250,8 +215,6 @@ mod tests {
         drop(listener);
     }
 
-    /// Regression: `respawn` must not let the dropped old instance delete
-    /// the replacement's freshly-written token mount.
     #[cfg(unix)]
     #[test]
     #[serial_test::parallel(host_addressing)]
@@ -288,63 +251,6 @@ mod tests {
         proc.stop().unwrap();
     }
 
-    /// Migration e2e: a legacy 3-file layout is collapsed into `lock.json`
-    /// when the singleton spawns.
-    #[cfg(unix)]
-    #[test]
-    #[serial_test::parallel(host_addressing)]
-    #[serial(env)]
-    #[expect(
-        clippy::expect_used,
-        reason = "test code: panics on setup failure are acceptable"
-    )]
-    fn spawn_migrates_legacy_three_file_layout() {
-        let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(tmp.path().join("mcp-os-port"), "54321").unwrap();
-        std::fs::write(tmp.path().join("mcp-os-pid"), "1").unwrap();
-        std::fs::write(tmp.path().join("mcp-os-auth-token"), "legacy-token").unwrap();
-
-        let script = write_fake_worker(tmp.path(), "fake.js");
-        // SSOT-allow: test fixture spawn
-        let node_ok = Command::new("node")
-            .arg("--version")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
-        if !node_ok {
-            return;
-        }
-
-        let res = McpOsProcess::spawn_with_data_dir(&script.to_string_lossy(), tmp.path());
-        if let Ok(mut proc) = res {
-            let lock_path = tmp.path().join(consts::MCP_OS_LOCK_FILE);
-            assert!(lock_path.exists(), "lock.json must exist after spawn");
-            let lock = lock::read(&lock_path, LockService::McpOs)
-                .expect("lock.json must parse with service McpOs");
-            assert!(lock.port > 0, "lock.json port must be assigned");
-            assert!(
-                !tmp.path().join("mcp-os-port").exists(),
-                "legacy port removed"
-            );
-            assert!(
-                !tmp.path().join("mcp-os-pid").exists(),
-                "legacy pid removed"
-            );
-            assert!(
-                !tmp.path().join("mcp-os-auth-token").exists()
-                    || std::fs::read_to_string(tmp.path().join("mcp-os-auth-token"))
-                        .map(|s| s != "legacy-token")
-                        .unwrap_or(true),
-                "legacy auth-token file replaced by fresh standalone mount (dual-write)"
-            );
-            proc.stop().unwrap();
-        }
-    }
-
-    /// Upgrade-path e2e: migration against the *real* bundled mcp-os worker.
-    /// Gated behind `mcp-os-bundle-e2e` (run via `make test-mcp-os-bundle`).
     #[cfg(all(unix, feature = "mcp-os-bundle-e2e"))]
     #[test]
     #[serial_test::parallel(host_addressing)]
@@ -353,7 +259,7 @@ mod tests {
         clippy::expect_used,
         reason = "test code: panics on setup failure are acceptable"
     )]
-    fn upgrade_path_with_real_bundled_mcp_os() {
+    fn spawn_with_real_bundled_mcp_os() {
         let script = "../../desktop/src-tauri/mcp-os/os/dist/index.js";
         assert!(
             std::path::Path::new(script).exists(),
@@ -361,14 +267,6 @@ mod tests {
              (it stages the worker before enabling the mcp-os-bundle-e2e feature)"
         );
         let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(tmp.path().join("mcp-os-port"), "12345").unwrap();
-        std::fs::write(tmp.path().join("mcp-os-pid"), "1").unwrap();
-        std::fs::write(
-            tmp.path().join("mcp-os-auth-token"),
-            "deadbeef-aaaa-bbbb-cccc-1234567890ab",
-        )
-        .unwrap();
-
         let mut proc = McpOsProcess::spawn_with_data_dir(script, tmp.path())
             .expect("real bundled mcp-os must spawn");
         let lock = lock::read(
@@ -377,8 +275,6 @@ mod tests {
         )
         .expect("lock.json must parse");
         assert!(lock.port > 0);
-        assert!(!tmp.path().join("mcp-os-port").exists(), "legacy port gone");
-        assert!(!tmp.path().join("mcp-os-pid").exists(), "legacy pid gone");
 
         let addr = std::net::SocketAddr::from(([127, 0, 0, 1], lock.port));
         std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(2))

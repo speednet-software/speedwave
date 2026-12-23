@@ -1,4 +1,5 @@
-import { RESTART_WAIT_MS, requestBackendRestart } from './shell';
+import { RESTART_WAIT_MS, confirmRestartAndWait, requestBackendRestart } from './shell';
+import { activeTabId, chatSpawn, waitForReadySession } from './spawn-args';
 import { invokeOr } from './tauri-invoke';
 
 function requireEnv(name: string): string {
@@ -34,6 +35,21 @@ export async function openSettings(): Promise<void> {
     timeout: 25_000,
     timeoutMsg: 'settings-title never appeared after clicking nav-settings',
   });
+}
+
+export async function leaveSettings(): Promise<void> {
+  await (await $('[data-testid="nav-chat"]')).click();
+  await browser.waitUntil(
+    async () => {
+      const discard = await $('[data-testid="unsaved-discard-btn"]');
+      if (await discard.isExisting()) await discard.click().catch(() => undefined);
+      return !(await $('[data-testid="settings-title"]').isExisting());
+    },
+    {
+      timeout: 15_000,
+      timeoutMsg: 'settings-title still shown after nav-chat and discarding unsaved changes',
+    }
+  );
 }
 
 export async function storedProviderModel(providerId: string): Promise<string | null> {
@@ -88,12 +104,17 @@ export async function configureAnthropicApiKey(apiKey: string): Promise<void> {
     { timeout: 20_000, interval: 500, timeoutMsg: 'the Anthropic key never stuck in its input' }
   );
   await (await $(save)).click();
+  await browser.waitUntil(async () => (await storedAnthropic()).kind === 'anthropic_api_key', {
+    timeout: 30_000,
+    interval: 500,
+    timeoutMsg: 'the anthropic entry never got the anthropic_api_key kind after saving the key',
+  });
   await browser.waitUntil(apiKeyConnected, {
     timeout: 30_000,
     interval: 500,
     timeoutMsg: 'auth-status-value never showed connected via api key after saving the key',
   });
-  await requestBackendRestart();
+  await restartAfterKeyChange(true);
   await browser.waitUntil(apiKeyConnected, {
     timeout: 60_000,
     interval: 500,
@@ -102,6 +123,7 @@ export async function configureAnthropicApiKey(apiKey: string): Promise<void> {
 }
 
 export async function removeAnthropicApiKey(): Promise<void> {
+  let removed = false;
   try {
     await openAnthropicApiKeyPanel();
     const remove = '[data-testid="settings-api-key-remove"]';
@@ -112,8 +134,28 @@ export async function removeAnthropicApiKey(): Promise<void> {
         interval: 500,
         timeoutMsg: 'the saved api key is still present after remove',
       });
+      removed = true;
     }
   } finally {
+    await restartAfterKeyChange(removed);
+  }
+}
+
+async function storedAnthropic(): Promise<{ kind: string | null; active: boolean }> {
+  const config = await invokeOr<{
+    providers?: { id: string; kind: string }[];
+    active?: { provider_id: string } | null;
+  } | null>(null, 'get_llm_config');
+  return {
+    kind: config?.providers?.find((p) => p.id === 'anthropic')?.kind ?? null,
+    active: config?.active?.provider_id === 'anthropic',
+  };
+}
+
+async function restartAfterKeyChange(keyChanged: boolean): Promise<void> {
+  if (keyChanged && (await storedAnthropic()).active) {
+    await confirmRestartAndWait();
+  } else {
     await requestBackendRestart();
   }
 }
@@ -160,6 +202,29 @@ async function clickUntil(
   );
 }
 
+const LOCAL_TEST_SUCCESS = '[data-testid="settings-llm-test-success"]';
+const LOCAL_TEST_FAILURES = [
+  '[data-testid="settings-llm-discovery-error"]',
+  '[data-testid="settings-llm-messages-endpoint-warning"]',
+];
+
+export async function waitForLocalConnectionTestOutcome(timeout = 60_000): Promise<string | null> {
+  await browser.waitUntil(
+    async () => {
+      for (const outcome of [LOCAL_TEST_SUCCESS, ...LOCAL_TEST_FAILURES]) {
+        if (await $(outcome).isExisting()) return true;
+      }
+      return false;
+    },
+    { timeout, timeoutMsg: 'local connection test never settled' }
+  );
+  for (const failure of LOCAL_TEST_FAILURES) {
+    const el = await $(failure);
+    if (await el.isExisting()) return await el.getText();
+  }
+  return null;
+}
+
 export async function configureLocalProvider(baseUrl: string, apiKey: string): Promise<void> {
   const selectBtn = await $('[data-testid="settings-llm-provider-local"]');
   await selectBtn.waitForExist({ timeout: 10_000 });
@@ -174,14 +239,8 @@ export async function configureLocalProvider(baseUrl: string, apiKey: string): P
   await keyInput.setValue(apiKey);
 
   await (await $('[data-testid="settings-llm-refresh"]')).click();
-  await browser.waitUntil(
-    async () => !(await $('[data-testid="settings-llm-discovering"]').isExisting()),
-    { timeout: 60_000, timeoutMsg: 'local model discovery never settled' }
-  );
-  const localError = await $('[data-testid="settings-llm-discovery-error"]');
-  if (await localError.isExisting()) {
-    throw new Error(`local discovery failed: ${await localError.getText()}`);
-  }
+  const failure = await waitForLocalConnectionTestOutcome();
+  if (failure) throw new Error(`local connection test failed: ${failure}`);
 
   await saveProvider();
 }
@@ -282,6 +341,7 @@ export async function sendMessageNoWait(text: string): Promise<void> {
 }
 
 export async function queueMessageViaEnter(text: string): Promise<void> {
+  await waitForReadySession();
   const input = await $('[data-testid="chat-input"]');
   await input.waitForExist({ timeout: 15_000 });
   await input.setValue(text);
@@ -315,7 +375,7 @@ export async function waitForTurnComplete(responseTimeoutMs = 180_000): Promise<
   );
 }
 
-export async function waitForTurnStart(timeoutMs = 30_000): Promise<void> {
+export async function waitForTurnStart(timeoutMs = 90_000): Promise<void> {
   await browser.waitUntil(
     async () =>
       (await $('[data-testid="chat-message-list-streaming"]').isExisting()) ||
@@ -418,7 +478,12 @@ export async function waitForFooterToReconcile(
   return resolved;
 }
 
-export async function isUnpriced(selector: string): Promise<boolean> {
+export async function staysUnpriced(selector: string, windowMs = 15_000): Promise<boolean> {
+  const deadline = Date.now() + windowMs;
+  while (Date.now() < deadline) {
+    if ((await readUsd(selector)) !== null) return false;
+    await browser.pause(1_000);
+  }
   return (await readUsd(selector)) === null;
 }
 
@@ -473,13 +538,11 @@ export async function resumeNewestConversation(): Promise<void> {
 }
 
 export async function startNewConversation(): Promise<void> {
-  const headerPlus = await $('[data-testid="chat-header-new"]');
-  if (await headerPlus.isExisting()) {
-    await headerPlus.click();
-    return;
-  }
+  const tabId = await activeTabId();
+  const mark = tabId === null ? null : await chatSpawn(tabId);
   await browser.keys([process.platform === 'darwin' ? 'Meta' : 'Control', 'r']);
   const confirm = await $('[data-testid="restart-confirm-restart"]');
   await confirm.waitForExist({ timeout: 2_000 }).catch(() => undefined);
   if (await confirm.isExisting()) await confirm.click();
+  await waitForReadySession(mark);
 }

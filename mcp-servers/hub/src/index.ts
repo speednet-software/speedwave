@@ -23,8 +23,9 @@ import { initializeBridges } from './executor.js';
 
 import { initializeRegistry } from './tool-registry.js';
 
-import { loadAuthTokens } from './auth-tokens.js';
-
+import { loadAccess } from './access-config.js';
+import { createCallerAuth } from './caller-auth.js';
+import { OAUTH_COMPAT_PATH, createOAuthCompatHandler, OAuthCompatOptions } from './oauth-compat.js';
 import { loadPolicy } from './policy.js';
 
 const PORT = parseInt(process.env.PORT || '3000', 10);
@@ -48,9 +49,9 @@ async function main() {
   console.log(`${ts()} 🚀 Starting Speedwave Code Executor MCP Server...`);
   console.log(`${ts()} 📊 Token reduction: 44 tools → 2 meta-tools (97.6% reduction)`);
 
-  loadAuthTokens();
-
   loadPolicy();
+
+  loadAccess();
 
   console.log(`${ts()} 🔧 Initializing dynamic tool registry...`);
   await initializeRegistry();
@@ -83,6 +84,7 @@ async function main() {
     console.log(`${ts()}    POST /              - MCP protocol endpoint`);
     console.log(`${ts()}    DELETE /            - Session termination`);
     console.log(`${ts()}    GET  /health        - Health check`);
+    console.log(`${ts()}    POST ${OAUTH_COMPAT_PATH}  - OAuth compat wait for old plugins`);
     console.log(`${ts()} 🛠️  Meta-tools:`);
     registrations.forEach(({ tool }, i) => console.log(`${ts()}    ${i + 1}. ${tool.name}`));
   });
@@ -135,17 +137,29 @@ export function createSessionRateLimiter() {
 /**
  * Create the Hub Express app with MCP transport endpoints.
  * @param rpcHandler - JSON-RPC handler to process incoming requests
+ * @param oauthCompat - wait and concurrency limits of the OAuth compat endpoint
+ * @param callerTokenPath - file holding the caller token `POST /` and `DELETE /` require
  */
-export function createHubApp(rpcHandler: JSONRPCHandler): Express {
+export function createHubApp(
+  rpcHandler: JSONRPCHandler,
+  oauthCompat: OAuthCompatOptions = {},
+  callerTokenPath?: string
+): Express {
   const app = express();
 
   app.disable('x-powered-by');
+
+  const requireCaller = createCallerAuth(callerTokenPath);
+  app.post('/', requireCaller);
+  app.delete('/', requireCaller);
 
   app.use(express.json({ limit: '1mb' }));
 
   app.get('/health', (_req: Request, res: Response) => {
     res.json({ status: 'ok' });
   });
+
+  app.post(OAUTH_COMPAT_PATH, createOAuthCompatHandler(oauthCompat));
 
   app.use(createSessionRateLimiter());
 

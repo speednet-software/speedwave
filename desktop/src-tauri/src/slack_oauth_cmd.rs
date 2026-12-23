@@ -1,9 +1,10 @@
 use crate::oauth_flow::{self, FlowRegistry, ProgressStatus};
 use crate::oauth_loopback::{build_authorize_url, wait_for_callback, CallbackFailure};
 use crate::slack_features;
+use crate::slack_message_footer;
 use crate::types::check_project;
 use serde::Deserialize;
-use speedwave_runtime::consts::{self, SlackFeature};
+use speedwave_runtime::api::consts::{self, SlackFeature};
 use std::path::Path;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
@@ -12,8 +13,6 @@ const PROGRESS_EVENT: &str = "slack_oauth_progress";
 
 static FLOW_STATE: FlowRegistry = FlowRegistry::new(PROGRESS_EVENT);
 
-/// `authed_user` block of an `oauth.v2.access` user-scope exchange — the ONLY
-/// place the user token lives (a top-level `access_token` would be a bot token).
 #[derive(Deserialize)]
 struct SlackAuthedUser {
     #[serde(default)]
@@ -30,7 +29,6 @@ struct SlackAuthedUser {
     token_type: Option<String>,
 }
 
-/// Workspace identity, persisted into providerData for the UI.
 #[derive(Deserialize)]
 struct SlackTeam {
     #[serde(default)]
@@ -39,8 +37,6 @@ struct SlackTeam {
     name: Option<String>,
 }
 
-/// Slack token-endpoint envelope. Slack signals failure as HTTP 200 +
-/// `{ok:false, error}` — never trust the HTTP status alone.
 #[derive(Deserialize)]
 struct SlackTokenResponse {
     ok: bool,
@@ -52,7 +48,6 @@ struct SlackTokenResponse {
     team: Option<SlackTeam>,
 }
 
-/// Validated outcome of the exchange — everything persist needs.
 struct SlackUserToken {
     access_token: String,
     refresh_token: String,
@@ -64,11 +59,9 @@ struct SlackUserToken {
     authed_user_name: Option<String>,
 }
 
-/// Returned immediately when the flow starts; the outcome arrives via
-/// `slack_oauth_progress` events keyed on `request_id`.
 #[derive(serde::Serialize, Clone)]
 pub(crate) struct SlackOAuthResult {
-    pub request_id: String,
+    request_id: String,
 }
 
 #[tauri::command]
@@ -90,8 +83,8 @@ pub async fn start_slack_oauth(
     let cancel = CancellationToken::new();
     let my_generation = FLOW_STATE.install(request_id.clone(), cancel.clone());
 
-    let pkce = speedwave_runtime::pkce::generate_pkce();
-    let state = speedwave_runtime::pkce::generate_state();
+    let pkce = speedwave_runtime::api::pkce::generate_pkce();
+    let state = speedwave_runtime::api::pkce::generate_state();
 
     let port = consts::SLACK_OAUTH_REDIRECT_PORT;
     // SSOT-allow: browser-side OAuth redirect listener, not a container-reach bind (see ADR-071; same rationale as plugin_oauth_cmd).
@@ -178,6 +171,7 @@ pub async fn start_slack_oauth(
                 &request_id,
             ),
             FlowEnd::Done => {
+                crate::integrations_cmd::restage_container_secrets(&project);
                 FLOW_STATE.clear_if_current(&request_id);
                 oauth_flow::emit_progress(
                     &app,
@@ -200,7 +194,6 @@ pub fn cancel_slack_oauth() {
 
 const FEATURE_REFUSAL_CODES: &[&str] = &["invalid_scope", "unapproved_scope", "access_denied"];
 
-/// How a sign-in attempt ended; only `Done` has written anything.
 #[derive(Debug, PartialEq)]
 enum FlowEnd {
     Cancelled,
@@ -215,8 +208,6 @@ struct ExchangeRequest<'a> {
     verifier: &'a str,
 }
 
-/// Runs everything after the browser callback: exchange the code, then persist. Nothing is written
-/// unless both succeed, so a refused, cancelled or timed-out sign-in keeps the previous grant.
 async fn complete_flow(
     data_dir: &Path,
     project: &str,
@@ -256,8 +247,6 @@ async fn complete_flow(
     }
 }
 
-/// Wording for a callback failure. When the sign-in requested features, a refusal or timeout names
-/// them; otherwise the consent-screen dead end is explained.
 fn callback_failure_message(failure: &CallbackFailure, features: &[&SlackFeature]) -> String {
     let refused = match failure {
         CallbackFailure::TimedOut => true,
@@ -281,8 +270,6 @@ fn callback_failure_message(failure: &CallbackFailure, features: &[&SlackFeature
 const ACCESS_DENIED_MESSAGE: &str = "Slack authorization was declined. If your workspace requires \
      app approval, ask a workspace admin to approve Speedwave and try again.";
 
-/// Wording for a token-exchange failure, which reaches us as text only: the Slack error code is
-/// looked up in it when the sign-in requested features.
 fn exchange_failure_message(raw: &str, features: &[&SlackFeature]) -> String {
     let refused = FEATURE_REFUSAL_CODES.iter().any(|code| raw.contains(code));
     if refused && !features.is_empty() {
@@ -291,7 +278,6 @@ fn exchange_failure_message(raw: &str, features: &[&SlackFeature]) -> String {
     raw.to_string()
 }
 
-/// `users.info` profile — only the display fields we persist for the UI.
 #[derive(Deserialize)]
 struct SlackUserInfoProfile {
     #[serde(default)]
@@ -315,7 +301,6 @@ struct SlackUserInfoResponse {
     user: Option<SlackUserInfoUser>,
 }
 
-/// Best human-readable name from a users.info payload (display > real).
 fn pick_display_name(user: SlackUserInfoUser) -> Option<String> {
     let from_profile = user.profile.and_then(|p| {
         p.display_name
@@ -325,8 +310,6 @@ fn pick_display_name(user: SlackUserInfoUser) -> Option<String> {
     from_profile.or(user.real_name.filter(|s| !s.is_empty()))
 }
 
-/// Best-effort display-name lookup via `users.info`; returns None on any
-/// failure. `users_info_url` is derived from the token URL.
 async fn fetch_slack_display_name(
     users_info_url: &str,
     access_token: &str,
@@ -351,8 +334,6 @@ async fn fetch_slack_display_name(
     body.user.and_then(pick_display_name)
 }
 
-/// `users.info` endpoint derived from the token URL (`…/oauth.v2.access` →
-/// `…/users.info`) — keeps a single SSOT for the Slack API base.
 fn users_info_url_from(token_url: &str) -> String {
     match token_url.rsplit_once('/') {
         Some((base, _)) => format!("{base}/users.info"),
@@ -360,8 +341,6 @@ fn users_info_url_from(token_url: &str) -> String {
     }
 }
 
-/// Exchanges the authorization code for a user token at `oauth.v2.access`.
-/// PKCE public client: `code_verifier` + `client_id`, never a client_secret.
 async fn exchange_slack_code(
     token_url: &str,
     code: &str,
@@ -446,16 +425,16 @@ async fn exchange_slack_code(
     })
 }
 
-/// Persists the outcome in the order oauth state (refresh token), `features.json`, mounted access
-/// token: a crash in between leaves recoverable state, and a failed write never pairs a new access
-/// token with a feature file from the previous sign-in.
-/// `data_dir`-parameterised so tests pass a tempdir (cf. `save_oauth_state_in`).
 fn persist_slack_tokens_in(
     data_dir: &Path,
     project: &str,
     token: &SlackUserToken,
     requested_scopes: &[String],
 ) -> Result<(), String> {
+    let max = crate::types::MAX_CREDENTIAL_BYTES;
+    if token.access_token.len() > max {
+        return Err(format!("access_token exceeds {max} bytes"));
+    }
     let mut provider_data = std::collections::BTreeMap::new();
     provider_data.insert(
         "clientId".to_string(),
@@ -474,23 +453,25 @@ fn persist_slack_tokens_in(
         provider_data.insert("authedUserName".to_string(), user_name.clone());
     }
 
-    let state_path = speedwave_runtime::plugin::oauth_state_file_in(data_dir, project, "slack");
-    speedwave_runtime::oauth_persist::write_oauth_state(
-        &state_path,
-        &speedwave_runtime::oauth_persist::OAuthStateParams {
+    let svc_dir = speedwave_runtime::api::plugin::token_dir_in(data_dir, project, "slack");
+    slack_features::write_features_file_in(&svc_dir, &token.granted_scopes)?;
+    slack_message_footer::write_effective_file_for_sign_in(data_dir, project)?;
+
+    speedwave_runtime::api::oauth_persist::write_oauth_state(
+        data_dir,
+        project,
+        "slack",
+        &speedwave_runtime::api::oauth_persist::OAuthStateParams {
             provider: crate::oauth_providers::SLACK_PROVIDER_ID,
             grant_type: Some("refresh_token"),
             provider_data,
             scopes: requested_scopes.to_vec(),
             granted_scopes: token.granted_scopes.clone(),
             refresh_token: &token.refresh_token,
+            access_token: Some(&token.access_token),
             expires_in: token.expires_in,
         },
-    )?;
-
-    let svc_dir = speedwave_runtime::plugin::token_dir_in(data_dir, project, "slack");
-    slack_features::write_features_file_in(&svc_dir, &token.granted_scopes)?;
-    oauth_flow::save_credential_file(&svc_dir, "access_token", &token.access_token)
+    )
 }
 
 #[cfg(test)]
@@ -499,8 +480,6 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    /// One-shot stub token endpoint: replies `status` + JSON `body`, returns the raw request.
-    /// Second occurrence of this helper (first: plugin_oauth_cmd) — extract on the third.
     async fn stub_token_endpoint(
         status: u16,
         body: &'static str,
@@ -766,10 +745,22 @@ mod tests {
         slack_features::requested_scopes(&[], None)
     }
 
+    const SENTINEL_AT: &str = "SENTINEL-997-slack-access";
+    const SENTINEL_RT: &str = "SENTINEL-997-slack-refresh";
+
+    fn read_secret(data_dir: &Path, field: &str) -> Option<String> {
+        let name = speedwave_secret_store::SecretName::integration("proj", "slack", field).unwrap();
+        speedwave_secret_store::SecretStore::open(data_dir)
+            .unwrap()
+            .read(&name)
+            .unwrap()
+            .map(|value| value.as_str().to_string())
+    }
+
     fn sample_token() -> SlackUserToken {
         SlackUserToken {
-            access_token: "xoxe.xoxp-at".to_string(),
-            refresh_token: "xoxe-1-rt".to_string(),
+            access_token: SENTINEL_AT.to_string(),
+            refresh_token: SENTINEL_RT.to_string(),
             expires_in: 43200,
             granted_scopes: vec!["chat:write".to_string()],
             team_id: Some("T123".to_string()),
@@ -784,16 +775,18 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         persist_slack_tokens_in(tmp.path(), "proj", &sample_token(), &requested()).unwrap();
 
-        let state_raw = std::fs::read_to_string(speedwave_runtime::plugin::oauth_state_file_in(
-            tmp.path(),
-            "proj",
-            "slack",
-        ))
+        let state_raw = std::fs::read_to_string(
+            speedwave_runtime::api::plugin::oauth_state_file_in(tmp.path(), "proj", "slack"),
+        )
         .unwrap();
         let state: serde_json::Value = serde_json::from_str(&state_raw).unwrap();
         assert_eq!(state["provider"], "slack");
         assert_eq!(state["grantType"], "refresh_token");
-        assert_eq!(state["refreshToken"], "xoxe-1-rt");
+        assert!(state.get("refreshToken").is_none());
+        assert_eq!(
+            read_secret(tmp.path(), "refresh_token").as_deref(),
+            Some(SENTINEL_RT)
+        );
         assert_eq!(
             state["providerData"]["clientId"],
             consts::SLACK_OAUTH_CLIENT_ID
@@ -808,18 +801,24 @@ mod tests {
         );
 
         let features = std::fs::read_to_string(
-            speedwave_runtime::plugin::token_dir_in(tmp.path(), "proj", "slack")
+            speedwave_runtime::api::plugin::token_dir_in(tmp.path(), "proj", "slack")
                 .join(consts::SLACK_FEATURES_FILE),
         )
         .unwrap();
         assert_eq!(features, r#"{"enabled":[]}"#);
 
-        let access = std::fs::read_to_string(
-            speedwave_runtime::plugin::token_dir_in(tmp.path(), "proj", "slack")
-                .join("access_token"),
-        )
-        .unwrap();
-        assert_eq!(access, "xoxe.xoxp-at");
+        assert_eq!(
+            read_secret(tmp.path(), "access_token").as_deref(),
+            Some(SENTINEL_AT)
+        );
+        assert!(
+            !speedwave_runtime::api::plugin::token_dir_in(tmp.path(), "proj", "slack")
+                .join("access_token")
+                .exists()
+        );
+        assert!(
+            crate::types::test_support::files_containing(tmp.path(), "SENTINEL-997").is_empty()
+        );
     }
 
     #[test]
@@ -886,11 +885,9 @@ mod tests {
         token.team_name = None;
         token.authed_user_id = None;
         persist_slack_tokens_in(tmp.path(), "proj", &token, &requested()).unwrap();
-        let state_raw = std::fs::read_to_string(speedwave_runtime::plugin::oauth_state_file_in(
-            tmp.path(),
-            "proj",
-            "slack",
-        ))
+        let state_raw = std::fs::read_to_string(
+            speedwave_runtime::api::plugin::oauth_state_file_in(tmp.path(), "proj", "slack"),
+        )
         .unwrap();
         let state: serde_json::Value = serde_json::from_str(&state_raw).unwrap();
         assert!(state["providerData"].get("teamName").is_none());
@@ -898,20 +895,47 @@ mod tests {
     }
 
     #[test]
-    fn persist_writes_the_features_file_before_the_access_token() {
+    fn persist_writes_the_features_file_before_the_state_and_the_tokens() {
         let tmp = tempfile::tempdir().unwrap();
         let mut token = sample_token();
-        token.access_token = "x".repeat(crate::types::MAX_CREDENTIAL_BYTES + 1);
-        let svc_dir = speedwave_runtime::plugin::token_dir_in(tmp.path(), "proj", "slack");
+        token.expires_in = 0;
+        let svc_dir = speedwave_runtime::api::plugin::token_dir_in(tmp.path(), "proj", "slack");
 
         let result = persist_slack_tokens_in(tmp.path(), "proj", &token, &requested());
 
         assert!(result.is_err());
         assert!(svc_dir.join(consts::SLACK_FEATURES_FILE).exists());
-        assert!(!svc_dir.join("access_token").exists());
         assert!(
-            speedwave_runtime::plugin::oauth_state_file_in(tmp.path(), "proj", "slack").exists()
+            !speedwave_runtime::api::plugin::oauth_state_file_in(tmp.path(), "proj", "slack")
+                .exists()
         );
+    }
+
+    #[test]
+    fn persist_writes_the_message_footer_file_with_the_stored_choice() {
+        let tmp = tempfile::tempdir().unwrap();
+        let svc_dir = speedwave_runtime::api::plugin::token_dir_in(tmp.path(), "proj", "slack");
+
+        persist_slack_tokens_in(tmp.path(), "proj", &sample_token(), &requested()).unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(svc_dir.join(consts::SLACK_MESSAGE_FOOTER_FILE)).unwrap(),
+            r#"{"enabled":true}"#
+        );
+    }
+
+    #[test]
+    fn persist_rejects_an_oversized_access_token_before_writing_anything() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut token = sample_token();
+        token.access_token = "x".repeat(crate::types::MAX_CREDENTIAL_BYTES + 1);
+
+        let err = persist_slack_tokens_in(tmp.path(), "proj", &token, &requested()).unwrap_err();
+
+        assert!(err.contains("access_token"));
+        assert!(!tmp.path().join("tokens").exists());
+        assert!(!tmp.path().join("oauth").exists());
+        assert!(!tmp.path().join("secrets").exists());
     }
 
     struct Stored {
@@ -921,13 +945,13 @@ mod tests {
     }
 
     fn stored(data_dir: &Path) -> Stored {
-        let svc_dir = speedwave_runtime::plugin::token_dir_in(data_dir, "proj", "slack");
+        let svc_dir = speedwave_runtime::api::plugin::token_dir_in(data_dir, "proj", "slack");
         let read = |path: std::path::PathBuf| std::fs::read_to_string(path).unwrap();
         Stored {
-            state: read(speedwave_runtime::plugin::oauth_state_file_in(
+            state: read(speedwave_runtime::api::plugin::oauth_state_file_in(
                 data_dir, "proj", "slack",
             )),
-            access_token: read(svc_dir.join("access_token")),
+            access_token: read_secret(data_dir, "access_token").unwrap(),
             features: read(svc_dir.join(consts::SLACK_FEATURES_FILE)),
         }
     }
@@ -1039,11 +1063,9 @@ mod tests {
         let requested = slack_features::requested_scopes(&[], feature);
         persist_slack_tokens_in(tmp.path(), "proj", &token, &requested).unwrap();
 
-        let state_raw = std::fs::read_to_string(speedwave_runtime::plugin::oauth_state_file_in(
-            tmp.path(),
-            "proj",
-            "slack",
-        ))
+        let state_raw = std::fs::read_to_string(
+            speedwave_runtime::api::plugin::oauth_state_file_in(tmp.path(), "proj", "slack"),
+        )
         .unwrap();
         let state: serde_json::Value = serde_json::from_str(&state_raw).unwrap();
         let persisted: Vec<String> = state["scopes"]
@@ -1056,7 +1078,7 @@ mod tests {
         assert!(persisted.contains(&"files:write".to_string()));
 
         let features = std::fs::read_to_string(
-            speedwave_runtime::plugin::token_dir_in(tmp.path(), "proj", "slack")
+            speedwave_runtime::api::plugin::token_dir_in(tmp.path(), "proj", "slack")
                 .join(consts::SLACK_FEATURES_FILE),
         )
         .unwrap();

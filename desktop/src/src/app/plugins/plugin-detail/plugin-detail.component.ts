@@ -9,6 +9,19 @@ import {
 import { CommonModule } from '@angular/common';
 import { ActivatedRoute, Router } from '@angular/router';
 import { TauriService } from '../../services/tauri.service';
+import {
+  cancelPluginOauth,
+  deletePluginCredentialField,
+  deletePluginCredentials,
+  getIntegrations,
+  getPlugins,
+  pluginLoadSettings,
+  pluginSaveSettings,
+  removePlugin,
+  savePluginCredentials,
+  setPluginEnabled,
+  startPluginOauth,
+} from '../../services/tauri-commands.generated';
 import { ProjectStateService } from '../../services/project-state.service';
 import { LoggerService } from '../../services/logger.service';
 import {
@@ -23,6 +36,7 @@ import {
 } from '../../models/integration';
 import { PluginSettingsFormComponent } from '../plugin-settings-form/plugin-settings-form.component';
 import { PluginCredentialsFormComponent } from '../plugin-credentials-form/plugin-credentials-form.component';
+import { IntegrationAccessComponent } from '../../shared/integration-access/integration-access.component';
 import { ProjectPillComponent } from '../../project-switcher/project-pill.component';
 import { TooltipDirective } from '../../shared/tooltip.directive';
 import { parseMarkdownSync, pluginMarkdown } from '../../shared/markdown';
@@ -43,6 +57,7 @@ const NO_ACTIVE_PROJECT_MSG = 'No active project — open or create a project fi
     PluginSettingsFormComponent,
     PluginCredentialsFormComponent,
     ProjectPillComponent,
+    IntegrationAccessComponent,
     TooltipDirective,
     BridgeConnectionComponent,
     MermaidSlotsDirective,
@@ -188,6 +203,19 @@ const NO_ACTIVE_PROJECT_MSG = 'No active project — open or create a project fi
                   >
                   {{ plugin.verification_error }}
                 </p>
+              }
+
+              @if (activeProject && plugin.service_id) {
+                <div
+                  class="mb-4 rounded border border-[var(--line)] bg-[var(--bg-1)] p-4"
+                  data-testid="plugin-access"
+                >
+                  <app-integration-access
+                    [project]="activeProject"
+                    [service]="plugin.service_id"
+                    [displayName]="plugin.name"
+                  />
+                </div>
               }
 
               <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
@@ -467,7 +495,7 @@ export class PluginDetailComponent implements OnInit, OnDestroy {
   private tauri = inject(TauriService);
   private projectState = inject(ProjectStateService);
   private log = inject(LoggerService);
-  private activeProject: string | null = null;
+  protected activeProject: string | null = null;
   private unsubProjectReady: (() => void) | null = null;
 
   /** Returns integration names that are not yet configured. */
@@ -597,7 +625,7 @@ export class PluginDetailComponent implements OnInit, OnDestroy {
     this.success = '';
     this.cdr.markForCheck();
     try {
-      await this.tauri.invoke('remove_plugin', { slug: this.plugin.slug });
+      await removePlugin(this.tauri, { slug: this.plugin.slug });
       this.projectState.requestRestart();
       this.router.navigate(['/plugins']);
     } catch (e: unknown) {
@@ -617,7 +645,7 @@ export class PluginDetailComponent implements OnInit, OnDestroy {
     this.cdr.markForCheck();
     const sid = this.plugin.service_id ?? this.plugin.slug;
     try {
-      await this.tauri.invoke<void>('set_plugin_enabled', {
+      await setPluginEnabled<void>(this.tauri, {
         project: this.activeProject,
         serviceId: sid,
         enabled: next,
@@ -637,16 +665,8 @@ export class PluginDetailComponent implements OnInit, OnDestroy {
     return `${sid} · v${this.plugin.version}`;
   }
 
-  /**
-   * Shared skeleton for credentials/settings mutations; captures slug/project before the first await.
-   * @param command - Tauri command name to invoke
-   * @param buildPayload - given validated (slug, project), returns the payload
-   * @param successMsg - message to show on success
-   * @returns true if the invoke succeeded, false otherwise
-   */
   private async runPluginMutation(
-    command: string,
-    buildPayload: (slug: string, project: string) => Record<string, unknown>,
+    mutate: (slug: string, project: string) => Promise<unknown>,
     successMsg: string
   ): Promise<boolean> {
     if (!this.plugin || !this.activeProject) {
@@ -662,7 +682,7 @@ export class PluginDetailComponent implements OnInit, OnDestroy {
     this.saving = true;
     this.cdr.markForCheck();
     try {
-      await this.tauri.invoke(command, buildPayload(slug, project));
+      await mutate(slug, project);
     } catch (e: unknown) {
       this.error = e instanceof Error ? e.message : String(e);
       this.saving = false;
@@ -707,8 +727,7 @@ export class PluginDetailComponent implements OnInit, OnDestroy {
    */
   async onSaveSettings(values: Record<string, unknown>): Promise<void> {
     const ok = await this.runPluginMutation(
-      'plugin_save_settings',
-      (slug, project) => ({ project, slug, settings: values }),
+      (slug, project) => pluginSaveSettings(this.tauri, { project, slug, settings: values }),
       'Settings saved'
     );
     if (ok) this.settings = values;
@@ -721,8 +740,8 @@ export class PluginDetailComponent implements OnInit, OnDestroy {
   async onSaveCredentials(event: PluginSaveCredentialsEvent): Promise<void> {
     const fieldCount = Object.keys(event.credentials).length;
     await this.runPluginMutation(
-      'save_plugin_credentials',
-      (slug, project) => ({ project, slug, credentials: event.credentials }),
+      (slug, project) =>
+        savePluginCredentials(this.tauri, { project, slug, credentials: event.credentials }),
       `Credentials saved (${fieldCount} field${fieldCount === 1 ? '' : 's'})`
     );
   }
@@ -736,7 +755,7 @@ export class PluginDetailComponent implements OnInit, OnDestroy {
     this.oauthRedirectUri = null;
     this.cdr.markForCheck();
     try {
-      const result = await this.tauri.invoke<{ request_id: string }>('start_plugin_oauth', {
+      const result = await startPluginOauth<{ request_id: string }>(this.tauri, {
         project: this.activeProject,
         slug,
       });
@@ -755,7 +774,7 @@ export class PluginDetailComponent implements OnInit, OnDestroy {
   /** Cancels an in-flight plugin OAuth flow. */
   async handleCancelPluginOAuth(): Promise<void> {
     try {
-      await this.tauri.invoke('cancel_plugin_oauth');
+      await cancelPluginOauth(this.tauri);
     } catch {}
     this.oauthStatus = null;
     this.oauthRedirectUri = null;
@@ -817,8 +836,7 @@ export class PluginDetailComponent implements OnInit, OnDestroy {
    */
   async onClearField(key: string): Promise<void> {
     await this.runPluginMutation(
-      'delete_plugin_credential_field',
-      (slug, project) => ({ project, slug, key }),
+      (slug, project) => deletePluginCredentialField(this.tauri, { project, slug, key }),
       `Cleared "${key}"`
     );
   }
@@ -828,8 +846,7 @@ export class PluginDetailComponent implements OnInit, OnDestroy {
     this.resetting = true;
     this.cdr.markForCheck();
     await this.runPluginMutation(
-      'delete_plugin_credentials',
-      (slug, project) => ({ project, slug }),
+      (slug, project) => deletePluginCredentials(this.tauri, { project, slug }),
       'All credentials cleared'
     );
     this.resetting = false;
@@ -844,7 +861,7 @@ export class PluginDetailComponent implements OnInit, OnDestroy {
   private async loadPlugin(slug: string): Promise<void> {
     if (!this.activeProject) return;
     try {
-      const response = await this.tauri.invoke<PluginsResponse>('get_plugins', {
+      const response = await getPlugins<PluginsResponse>(this.tauri, {
         project: this.activeProject,
       });
       this.plugin = response.plugins.find((p) => p.slug === slug) ?? null;
@@ -859,7 +876,7 @@ export class PluginDetailComponent implements OnInit, OnDestroy {
   private async loadSettings(slug: string): Promise<void> {
     if (!this.activeProject) return;
     try {
-      this.settings = await this.tauri.invoke<Record<string, unknown>>('plugin_load_settings', {
+      this.settings = await pluginLoadSettings<Record<string, unknown>>(this.tauri, {
         project: this.activeProject,
         slug,
       });
@@ -872,7 +889,7 @@ export class PluginDetailComponent implements OnInit, OnDestroy {
     if (!this.activeProject || !this.plugin) return;
     if (this.plugin.requires_integrations.length === 0) return;
     try {
-      const resp = await this.tauri.invoke<IntegrationsResponse>('get_integrations', {
+      const resp = await getIntegrations<IntegrationsResponse>(this.tauri, {
         project: this.activeProject,
       });
       for (const integration of this.plugin.requires_integrations) {

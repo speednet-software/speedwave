@@ -1,10 +1,7 @@
-//! Host timezone detection: returns an IANA name for the `TZ` env var injected into every container service.
-
 #[cfg(any(unix, test))]
 use std::path::Path;
 
-/// Returns the host IANA timezone name (e.g. `"Europe/Warsaw"`); warns and returns `"Etc/UTC"` on failure.
-pub fn detect_host_timezone() -> String {
+pub(crate) fn detect_host_timezone() -> String {
     let detected = detect_platform();
     match detected {
         Some(tz) => tz,
@@ -47,7 +44,6 @@ fn detect_platform() -> Option<String> {
     detect_windows(String::from_utf8_lossy(&output.stdout).trim())
 }
 
-/// Extracts IANA name from `/etc/localtime` symlink; falls back to validated `$TZ` env value.
 #[cfg(unix)]
 pub(crate) fn detect_unix(localtime_path: &Path, tz_env: Option<&str>) -> Option<String> {
     if let Ok(target) = std::fs::read_link(localtime_path) {
@@ -66,13 +62,11 @@ pub(crate) fn detect_unix(localtime_path: &Path, tz_env: Option<&str>) -> Option
     })
 }
 
-/// Maps a Windows timezone ID (as returned by `Get-TimeZone -Id`) to IANA.
 #[cfg(target_os = "windows")]
 pub(crate) fn detect_windows(windows_tz_id: &str) -> Option<String> {
     windows_to_iana(windows_tz_id).map(|s| s.to_string())
 }
 
-/// Returns IANA name for the given Windows timezone ID, or `None` if unmapped.
 #[cfg(any(target_os = "windows", test))]
 pub(crate) fn windows_to_iana(id: &str) -> Option<&'static str> {
     WINDOWS_TO_IANA
@@ -80,7 +74,6 @@ pub(crate) fn windows_to_iana(id: &str) -> Option<&'static str> {
         .find_map(|(win, iana)| if *win == id { Some(*iana) } else { None })
 }
 
-/// Extracts IANA name from a `zoneinfo/...` symlink target (macOS layout).
 #[cfg(any(unix, test))]
 fn extract_zoneinfo_suffix(target: &Path) -> Option<String> {
     let s = target.to_str()?;
@@ -94,7 +87,6 @@ fn extract_zoneinfo_suffix(target: &Path) -> Option<String> {
     }
 }
 
-/// IANA-shape validator: 1–3 segments of `[A-Za-z0-9_+-]`; rejects empty, leading-colon, traversal, absolute.
 #[cfg(any(unix, test))]
 fn is_valid_iana_name(s: &str) -> bool {
     if s.is_empty() {
@@ -112,7 +104,6 @@ fn is_valid_iana_name(s: &str) -> bool {
     })
 }
 
-/// Windows zone ID → IANA map (CLDR windowsZones.xml territory 001; ~140 entries, linear scan is fine).
 #[cfg(any(target_os = "windows", test))]
 const WINDOWS_TO_IANA: &[(&str, &str)] = &[
     ("Dateline Standard Time", "Etc/GMT+12"),

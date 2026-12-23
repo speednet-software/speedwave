@@ -1,7 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
+import { GitlabConnectionTestComponent } from '../gitlab-connection-test/gitlab-connection-test.component';
 import { ServiceCardComponent } from './service-card.component';
 import { IntegrationStatusEntry } from '../../models/integration';
+import { TauriService } from '../../services/tauri.service';
+import { MockTauriService } from '../../testing/mock-tauri.service';
 
 function makeGitlabSvc(): IntegrationStatusEntry {
   return {
@@ -161,10 +165,13 @@ function makeSlackSvc(over: Partial<IntegrationStatusEntry> = {}): IntegrationSt
 describe('ServiceCardComponent', () => {
   let component: ServiceCardComponent;
   let fixture: ComponentFixture<ServiceCardComponent>;
+  let tauri: MockTauriService;
 
   beforeEach(async () => {
+    tauri = new MockTauriService();
     await TestBed.configureTestingModule({
       imports: [ServiceCardComponent],
+      providers: [{ provide: TauriService, useValue: tauri }],
     }).compileComponents();
 
     fixture = TestBed.createComponent(ServiceCardComponent);
@@ -353,6 +360,60 @@ describe('ServiceCardComponent', () => {
     fixture.detectChanges();
     const card = fixture.nativeElement.querySelector('[data-testid="integrations-service-gitlab"]');
     expect(card).not.toBeNull();
+  });
+
+  describe('GitLab connection test', () => {
+    const testButton = (): HTMLButtonElement | null =>
+      fixture.nativeElement.querySelector('[data-testid="gitlab-test-button"]');
+    const type = (index: number, value: string): void => {
+      const input = fixture.nativeElement.querySelectorAll('[data-testid="auth-field-input"]')[
+        index
+      ] as HTMLInputElement;
+      input.value = value;
+      input.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+    };
+
+    it('offers the test for GitLab when a project is known', () => {
+      fixture.componentRef.setInput('expanded', true);
+      fixture.componentRef.setInput('project', 'proj');
+      fixture.detectChanges();
+      expect(testButton()).not.toBeNull();
+    });
+
+    it('offers no test without a project or for another service', () => {
+      fixture.componentRef.setInput('expanded', true);
+      fixture.detectChanges();
+      expect(testButton()).toBeNull();
+
+      fixture.componentRef.setInput('svc', makeRedmineSvc());
+      fixture.componentRef.setInput('project', 'proj');
+      fixture.detectChanges();
+      expect(testButton()).toBeNull();
+    });
+
+    it('passes the typed address and token to the connection test', () => {
+      fixture.componentRef.setInput('expanded', true);
+      fixture.componentRef.setInput('project', 'proj');
+      fixture.detectChanges();
+      type(0, 'glpat-typed');
+      type(1, 'https://typed.example.com');
+
+      const child = fixture.debugElement.query(By.directive(GitlabConnectionTestComponent))
+        .componentInstance as GitlabConnectionTestComponent;
+      expect(child.hostUrl()).toBe('https://typed.example.com');
+      expect(child.token()).toBe('glpat-typed');
+    });
+
+    it('passes the default GitLab address when only the token is shown', () => {
+      fixture.componentRef.setInput('expanded', true);
+      fixture.componentRef.setInput('project', 'proj');
+      fixture.detectChanges();
+
+      const child = fixture.debugElement.query(By.directive(GitlabConnectionTestComponent))
+        .componentInstance as GitlabConnectionTestComponent;
+      expect(child.hostUrl()).toBe('https://gitlab.com');
+    });
   });
 
   describe('terminal-minimal restyle', () => {

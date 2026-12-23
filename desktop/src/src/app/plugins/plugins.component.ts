@@ -10,6 +10,15 @@ import {
 import { CommonModule } from '@angular/common';
 import { Router } from '@angular/router';
 import { TauriService } from '../services/tauri.service';
+import {
+  deletePluginCredentials,
+  getPlugins,
+  installPlugin,
+  peekPluginManifest,
+  removePlugin,
+  savePluginCredentials,
+  setPluginEnabled,
+} from '../services/tauri-commands.generated';
 import { ProjectStateService } from '../services/project-state.service';
 import {
   PluginInstallProgress,
@@ -334,7 +343,7 @@ export class PluginsComponent implements OnInit, OnDestroy {
   async loadPlugins(): Promise<void> {
     if (!this.activeProject) return;
     try {
-      const response = await this.tauri.invoke<PluginsResponse>('get_plugins', {
+      const response = await getPlugins<PluginsResponse>(this.tauri, {
         project: this.activeProject,
       });
       this.plugins = response.plugins;
@@ -446,7 +455,7 @@ export class PluginsComponent implements OnInit, OnDestroy {
 
     let summary: PluginManifestSummary;
     try {
-      summary = await this.tauri.invoke<PluginManifestSummary>('peek_plugin_manifest', { zipPath });
+      summary = await peekPluginManifest<PluginManifestSummary>(this.tauri, { zipPath });
     } catch (e: unknown) {
       this.installing = false;
       this.error = e instanceof Error ? e.message : String(e);
@@ -465,7 +474,7 @@ export class PluginsComponent implements OnInit, OnDestroy {
     );
 
     try {
-      const msg = await this.tauri.invoke<string>('install_plugin', {
+      const msg = await installPlugin<string>(this.tauri, {
         zipPath,
       });
       this.success = msg;
@@ -543,7 +552,7 @@ export class PluginsComponent implements OnInit, OnDestroy {
     this.cdr.markForCheck();
     const sid = plugin.service_id ?? plugin.slug;
     try {
-      await this.tauri.invoke<void>('set_plugin_enabled', {
+      await setPluginEnabled<void>(this.tauri, {
         project: this.activeProject,
         serviceId: sid,
         enabled: next,
@@ -567,7 +576,7 @@ export class PluginsComponent implements OnInit, OnDestroy {
     const enabled = (event.target as HTMLInputElement).checked;
     const sid = plugin.service_id ?? plugin.slug;
     try {
-      await this.tauri.invoke<void>('set_plugin_enabled', {
+      await setPluginEnabled<void>(this.tauri, {
         project: this.activeProject,
         serviceId: sid,
         enabled,
@@ -594,7 +603,7 @@ export class PluginsComponent implements OnInit, OnDestroy {
     this.error = '';
     this.success = '';
     try {
-      await this.tauri.invoke('save_plugin_credentials', {
+      await savePluginCredentials(this.tauri, {
         project: this.activeProject,
         slug: payload.plugin.slug,
         credentials: payload.credentials,
@@ -605,7 +614,7 @@ export class PluginsComponent implements OnInit, OnDestroy {
       const updated = this.plugins.find((p) => p.slug === payload.plugin.slug);
       if (updated && updated.configured && !updated.enabled) {
         const sid = updated.service_id ?? updated.slug;
-        await this.tauri.invoke<void>('set_plugin_enabled', {
+        await setPluginEnabled<void>(this.tauri, {
           project: this.activeProject,
           serviceId: sid,
           enabled: true,
@@ -628,7 +637,7 @@ export class PluginsComponent implements OnInit, OnDestroy {
     this.error = '';
     this.success = '';
     try {
-      await this.tauri.invoke('delete_plugin_credentials', {
+      await deletePluginCredentials(this.tauri, {
         project: this.activeProject,
         slug: plugin.slug,
       });
@@ -648,7 +657,7 @@ export class PluginsComponent implements OnInit, OnDestroy {
     this.error = '';
     this.success = '';
     try {
-      await this.tauri.invoke('remove_plugin', { slug: plugin.slug });
+      await removePlugin(this.tauri, { slug: plugin.slug });
       this.success = `Plugin '${plugin.name}' removed`;
       this.projectState.requestRestart();
       await this.loadPlugins();

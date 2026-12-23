@@ -2,6 +2,31 @@ import { computed, signal, type Signal } from '@angular/core';
 import { warn as pluginLogWarn } from '@tauri-apps/plugin-log';
 import { Clipboard } from '@angular/cdk/clipboard';
 import { TauriService } from './tauri.service';
+import {
+  applyChatEffort,
+  cancelQueuedMessage,
+  clearModelPin,
+  closeChatTab,
+  getConversation,
+  getConversationCost,
+  getEffortPin,
+  getLlmConfig,
+  getModelPin,
+  getUsageForResponse,
+  listProjects,
+  queueMessage,
+  restoreModelPin,
+  resumeConversation,
+  retryLastTurn,
+  sendMessage,
+  setEffortPin,
+  setModelPin,
+  startChat,
+  stopChat,
+  submitQuestionAnswer,
+  switchChatModel,
+} from './tauri-commands.generated';
+import { isTabWorking } from './tab-working';
 import { ProjectStateService } from './project-state.service';
 import { AnthropicModelsService } from './anthropic-models.service';
 import { ClaudeControlService } from './claude-control.service';
@@ -10,7 +35,11 @@ import { LoggerService } from './logger.service';
 import { DEFAULT_ALIAS } from './model-picker.service';
 import type { ClaudeContextUsage, ModelSwitchOutcome } from '../models/claude-control';
 import type { ChatSessionEventKind } from '../models/notifications';
-import { isBlankOrSlashOnly, isControlShaped } from '../chat/slash/slash.service';
+import {
+  isBlankOrSlashOnly,
+  isControlShaped,
+  type SlashService,
+} from '../chat/slash/slash.service';
 import { ComposerAttachments } from '../chat/composer/composer-attachments';
 import { DEFAULT_FIND_STATE, escapeRegExp, type ChatFindState } from '../chat/find/chat-find';
 import {
@@ -28,12 +57,33 @@ import {
   type ConversationStateTree,
   type MessageBlockState,
 } from '../models/state-tree';
+import { foldTaskPlan, type PlannedTask } from '../chat/task-plan/task-plan';
+import {
+  NO_AGENT_RUNS,
+  agentRunsFromTranscript,
+  foldAgents,
+  sameAgents,
+  withAgentActivity,
+  withAgentStatus,
+  type AgentRuns,
+  type AgentView,
+} from '../chat/agents/agents';
+import {
+  NO_WORKFLOW_RUNS,
+  foldWorkflows,
+  sameWorkflows,
+  withWorkflowProgress,
+  withWorkflowStatus,
+  type WorkflowRuns,
+  type WorkflowView,
+} from '../chat/agents/workflows';
 import {
   chatInputFromText,
   chatInputToBlocks,
   contextTokensFrom,
   watchdogErrorKind,
   type ChatInput,
+  type ErrorBlockKind,
   type ChatMessage,
   type MessageBlock,
   type SessionStats,
@@ -48,17 +98,15 @@ import {
   type QueuedMessage,
   type WireContentBlock,
   type ConversationTranscript,
+  type HistoryMessageBlock,
   type StagedTranscript,
 } from '../models/chat';
 
 type StartOutcome = 'started' | 'skipped' | 'auth' | 'failed';
 
-interface StartResult {
-  outcome: StartOutcome;
-  sessionKept: boolean;
-}
-
 interface ConversationView extends LegacyStateSnapshot {
+  subagentRuns: AgentRuns;
+  workflowRuns: WorkflowRuns;
   totalOutputTokens: number;
   contextWindowSize: number | null;
   contextSnapshot: ClaudeContextUsage | null;
@@ -80,6 +128,8 @@ function emptyConversationView(): ConversationView {
     pendingQueue: null,
     sessionStats: null,
     model: '',
+    subagentRuns: NO_AGENT_RUNS,
+    workflowRuns: NO_WORKFLOW_RUNS,
     totalOutputTokens: 0,
     contextWindowSize: null,
     contextSnapshot: null,
@@ -169,15 +219,25 @@ export function mapContextOverflowError(raw: string): string | null {
   return null;
 }
 
+const SESSION_EXPIRED_MESSAGE = 'Your claude.ai session expired. Sign in again in Settings.';
+
+const CREDENTIALS_REJECTED_MESSAGE =
+  'The provider rejected the credentials. Check the API key or provider settings.';
+
 /**
  * Claude Code's own message points at `/login`, which doesn't apply here.
  * @param raw - Raw error message from the backend.
+ * @param provider - Kind of the active provider.
  */
-export function mapNotLoggedInError(raw: string): string | null {
+export function mapNotLoggedInError(raw: string, provider: LlmProviderKind | null): string | null {
   if (/not logged in/i.test(raw) || /not authenticated/i.test(raw)) {
-    return 'Not logged in. Go to Settings and choose an LLM provider.';
+    return rejectedCredentialsMessage(provider);
   }
   return null;
+}
+
+function rejectedCredentialsMessage(provider: LlmProviderKind | null): string {
+  return provider === 'anthropic_oauth' ? SESSION_EXPIRED_MESSAGE : CREDENTIALS_REJECTED_MESSAGE;
 }
 
 /**
@@ -215,6 +275,27 @@ export interface ModelSelectionInput {
  */
 export const MAX_CHAT_TABS = 10;
 
+const CHUNK_ACCEPTED_OUTSIDE_TURN: Record<StreamChunk['chunk_type'], boolean> = {
+  Text: false,
+  Thinking: false,
+  ToolStart: false,
+  ToolInputDelta: false,
+  ToolInputComplete: false,
+  ToolResult: false,
+  AskUserQuestion: false,
+  Result: false,
+  Error: false,
+  SystemInit: true,
+  ControlChip: false,
+  RateLimit: true,
+  UserMessageCommit: false,
+  QueueDrained: true,
+  TurnStarted: true,
+  SubagentActivity: true,
+  TaskStatus: true,
+  WorkflowProgress: true,
+};
+
 /** Angular services and service-owned callbacks a `ChatSessionStore` needs. */
 export interface ChatStoreDeps {
   tauri: TauriService;
@@ -224,6 +305,7 @@ export interface ChatStoreDeps {
   planUsage: PlanUsageService;
   clipboard: Clipboard;
   log: LoggerService;
+  slash: SlashService;
   /** Ensures the (service-owned, single per project) stream listener is set up. */
   ensureListeners: () => Promise<void>;
 }
@@ -256,9 +338,12 @@ export class ChatSessionStore {
 
   private _pendingQueue: QueuedMessage | null = null;
   private _queueAwaitingSession = false;
+  private _startSlot: QueuedMessage | null = null;
+  private readonly _returnedStartSlot = signal<string | null>(null);
+  readonly returnedStartSlot: Signal<string | null> = this._returnedStartSlot.asReadonly();
   /** Public read-only accessor for the queued slot. */
   get pendingQueue(): QueuedMessage | null {
-    return this._pendingQueue;
+    return this._pendingQueue ?? this._startSlot;
   }
 
   private readonly _pendingModelPick = signal<ModelPick | null>(null);
@@ -282,11 +367,15 @@ export class ChatSessionStore {
   readonly deferredEffort: Signal<string | null> = this._deferredEffort.asReadonly();
 
   private releasePendingPicks(): void {
-    if (this.isStreaming) return;
+    void this.takePendingPicks();
+  }
+
+  private takePendingPicks(): Promise<void> {
+    if (this.isStreaming) return Promise.resolve();
     const model = this._pendingModelPick();
     const effort = this._pendingEffort;
     this.clearPendingPicks();
-    void this.takeReleasedPicks(model, effort);
+    return this.takeReleasedPicks(model, effort);
   }
 
   private clearPendingPicks(): void {
@@ -329,7 +418,7 @@ export class ChatSessionStore {
       let pin: string | null = null;
       try {
         pin =
-          (await this.deps.tauri.invoke<string | null>('get_model_pin', {
+          (await getModelPin<string | null>(this.deps.tauri, {
             projectId: pick.project ?? '',
           })) ?? null;
       } catch (e: unknown) {
@@ -338,7 +427,7 @@ export class ChatSessionStore {
       return { routed: false, model: this._tabModel(), pin };
     }
     try {
-      const config = await this.deps.tauri.invoke<LlmConfigResponse>('get_llm_config', {
+      const config = await getLlmConfig<LlmConfigResponse>(this.deps.tauri, {
         project: pick.project,
       });
       const entry = config.providers?.find((p) => p.id === pick.sel.providerId);
@@ -355,7 +444,7 @@ export class ChatSessionStore {
     if (!saved.routed) {
       this._tabModel.set(saved.model);
       try {
-        await this.deps.tauri.invoke('restore_model_pin', {
+        await restoreModelPin(this.deps.tauri, {
           projectId: pick.project ?? '',
           model: saved.pin,
         });
@@ -454,7 +543,7 @@ export class ChatSessionStore {
     const generation = this._sessionGeneration;
     this._launchedFor = launchedFor === null ? null : { wireId: launchedFor, generation };
     this.initialized = true;
-    const { outcome } = await this.startChatSession();
+    const outcome = await this.startChatSession();
     if (outcome !== 'started' && this._launchedFor?.generation === generation) {
       this._launchedFor = null;
     }
@@ -483,7 +572,7 @@ export class ChatSessionStore {
 
   private async saveEffortPin(project: string | null, level: string): Promise<PinSave> {
     try {
-      await this.deps.tauri.invoke('set_effort_pin', { projectId: project ?? '', level });
+      await setEffortPin(this.deps.tauri, { projectId: project ?? '', level });
       return { saved: true };
     } catch (error: unknown) {
       return { saved: false, error };
@@ -493,7 +582,7 @@ export class ChatSessionStore {
   private async applySavedPin(failed: EffortPick): Promise<void> {
     let pin: string | null;
     try {
-      pin = await this.deps.tauri.invoke<string | null>('get_effort_pin', {
+      pin = await getEffortPin<string | null>(this.deps.tauri, {
         projectId: failed.project ?? '',
       });
     } catch (e: unknown) {
@@ -531,7 +620,7 @@ export class ChatSessionStore {
     const generation = this._sessionGeneration;
     let applied = true;
     try {
-      await this.deps.tauri.invoke('apply_chat_effort', {
+      await applyChatEffort(this.deps.tauri, {
         project: effort.project,
         tabId: this.tabId,
         level: effort.level,
@@ -607,7 +696,7 @@ export class ChatSessionStore {
       const project = this.deps.projectState.activeProject();
       if (project) {
         try {
-          const pin = await this.deps.tauri.invoke<string | null>('get_model_pin', {
+          const pin = await getModelPin<string | null>(this.deps.tauri, {
             projectId: project,
           });
           if (this._tabModel() === null) this._tabModel.set(pin ?? DEFAULT_ALIAS);
@@ -663,9 +752,9 @@ export class ChatSessionStore {
   private async persistProjectDefault(pick: ModelPick): Promise<void> {
     const projectId = pick.project ?? '';
     if (pick.clearsPin) {
-      await this.deps.tauri.invoke('clear_model_pin', { projectId });
+      await clearModelPin(this.deps.tauri, { projectId });
     } else {
-      await this.deps.tauri.invoke('set_model_pin', { projectId, model: pick.wireId });
+      await setModelPin(this.deps.tauri, { projectId, model: pick.wireId });
     }
   }
 
@@ -715,7 +804,7 @@ export class ChatSessionStore {
     this._launchedFor = null;
     let answer: ModelSwitchOutcome;
     try {
-      answer = await this.deps.tauri.invoke<ModelSwitchOutcome>('switch_chat_model', {
+      answer = await switchChatModel<ModelSwitchOutcome>(this.deps.tauri, {
         project: pick.project ?? '',
         tabId: this.tabId,
         model: pick.wireId,
@@ -880,6 +969,10 @@ export class ChatSessionStore {
   readonly autoScrollRequested: Signal<number> = this._autoScrollRequested.asReadonly();
   /** Per-tab plan-mode flag restored when a background tab is reactivated, or on a nav-rail remount. */
   readonly composerPlanMode = signal(false);
+  readonly taskPlanExpanded = signal(false);
+  readonly agentPanelExpanded = signal(false);
+  private readonly _subagentRuns = signal<AgentRuns>(NO_AGENT_RUNS);
+  private readonly _workflowRuns = signal<WorkflowRuns>(NO_WORKFLOW_RUNS);
   /** Per-tab staged image attachments (SPEED-785) — a paste/drop resolves into this instance regardless of which tab's composer is active when it finishes. */
   readonly composerAttachments = new ComposerAttachments();
   private readonly _stagedTranscript = signal<StagedTranscript | null>(null);
@@ -907,9 +1000,33 @@ export class ChatSessionStore {
     this.find.update((s) => ({ ...s, open: false }));
   }
 
+  private readonly _authFailure = signal<'checking' | 'confirmed' | null>(null);
+  readonly authFailed: Signal<boolean> = computed(() => this._authFailure() !== null);
+
+  /** Re-enables input once the project is signed in again. */
+  releaseAuthFailure(): void {
+    if (this._authFailure() !== 'confirmed') return;
+    this._authFailure.set(null);
+    const id = this._lastKnownSessionId;
+    if (id !== null) void this.resumeConversation(id);
+  }
+
   private readonly _sessionEnded = signal(false);
   /** Set for a background tab whose backend session ended without this store driving it (phase 3 surfaces this). */
   readonly sessionEnded: Signal<boolean> = this._sessionEnded.asReadonly();
+
+  /**
+   * Whether a send with this many attachments resumes the session and leaves the draft in the composer.
+   * @param attachmentCount - attachments in the draft.
+   * @returns true when the composer must keep the draft.
+   */
+  holdsDraftOnSend(attachmentCount: number): boolean {
+    return attachmentCount > 0 && this.resumesOnSend;
+  }
+
+  private get resumesOnSend(): boolean {
+    return this._sessionEnded() && this._lastKnownSessionId !== null;
+  }
 
   /**
    * Stages a transcript for this tab's next message.
@@ -961,10 +1078,6 @@ export class ChatSessionStore {
   private readonly _titledSession = signal<{ sessionId: string; title: string | null } | null>(
     null
   );
-  /**
-   * The session title the backend read from the transcript (a custom title, else the AI title),
-   * or null while the transcript holds none or the title belongs to another session.
-   */
   readonly title: Signal<string | null> = computed(() => {
     const titled = this._titledSession();
     const sessionId = this._sessionStats()?.session_id;
@@ -972,8 +1085,7 @@ export class ChatSessionStore {
   });
 
   /**
-   * Records the title the backend announced for a session; it shows only while this tab holds
-   * that session.
+   * Records the title announced for a session.
    * @param sessionId - The session the title belongs to.
    * @param title - The title, or null when the transcript holds none.
    */
@@ -1103,6 +1215,50 @@ export class ChatSessionStore {
     () => this._state().pending_queue
   );
 
+  private readonly toolCalls = computed(() =>
+    this._state().entries.flatMap((entry) =>
+      entry.blocks.flatMap((b) => (b.kind === 'tool_use' ? [b] : []))
+    )
+  );
+
+  readonly taskPlan: Signal<readonly PlannedTask[] | null> = computed(() =>
+    foldTaskPlan(this.toolCalls())
+  );
+
+  private readonly agentViews: Signal<readonly AgentView[]> = computed(
+    () => foldAgents(this.toolCalls(), this._subagentRuns()),
+    { equal: sameAgents }
+  );
+
+  /**
+   * Whether the tab has a response in progress or a running agent.
+   */
+  isWorking(): boolean {
+    return isTabWorking(this.isStreaming, this.agentViews());
+  }
+
+  readonly agentsById: Signal<ReadonlyMap<string, AgentView>> = computed(
+    () => new Map(this.agentViews().map((a) => [a.id, a]))
+  );
+
+  readonly workflowsById: Signal<ReadonlyMap<string, WorkflowView>> = computed(
+    () => foldWorkflows(this.toolCalls(), this._workflowRuns()),
+    { equal: sameWorkflows }
+  );
+
+  readonly agentPanel: Signal<readonly AgentView[]> = computed(
+    () => {
+      if (this._sessionEnded()) return [];
+      const inTurn = new Set(
+        this.currentBlocksFromState().flatMap((b) =>
+          b.type === 'tool_use' ? [b.tool.tool_id] : []
+        )
+      );
+      return this.agentViews().filter((a) => a.status === 'running' || inTurn.has(a.id));
+    },
+    { equal: sameAgents }
+  );
+
   /**
    * Test-only setter for private backing fields; rebuilds the state tree so derived signals see it.
    * @param state - Partial state to merge into the store.
@@ -1134,7 +1290,7 @@ export class ChatSessionStore {
     if (model === DEFAULT_ALIAS) {
       this._tabModel.set(DEFAULT_ALIAS);
       try {
-        await this.deps.tauri.invoke('clear_model_pin', { projectId });
+        await clearModelPin(this.deps.tauri, { projectId });
       } catch (err: unknown) {
         this.deps.log.warn(
           `[chat-state] typed /model project default persist failed: ${String(err)}`
@@ -1143,7 +1299,7 @@ export class ChatSessionStore {
       return;
     }
     try {
-      await this.deps.tauri.invoke('restore_model_pin', { projectId, model });
+      await restoreModelPin(this.deps.tauri, { projectId, model });
       this._tabModel.set(model);
     } catch (err: unknown) {
       this.deps.log.warn(`[chat-state] typed /model rejected: ${String(err)}`);
@@ -1160,7 +1316,7 @@ export class ChatSessionStore {
         messages: this._messages,
         currentBlocks: this._currentBlocks,
         isStreaming: this.isStreaming,
-        pendingQueue: this._pendingQueue,
+        pendingQueue: this.pendingQueue,
         sessionStats: this._sessionStats(),
         model: this._model,
       })
@@ -1193,19 +1349,16 @@ export class ChatSessionStore {
     }
   }
 
-  /**
-   * Starts a backend chat session unless a resume or another start already owns it.
-   * @param keepPicksForKeptSession - Keep the queued picks when the backend kept the prior session.
-   */
-  async startChatSession(keepPicksForKeptSession = false): Promise<StartResult> {
-    if (this._disposed) return { outcome: 'skipped', sessionKept: false };
+  /** Starts a backend chat session unless a resume or another start already owns it. */
+  async startChatSession(): Promise<StartOutcome> {
+    if (this._disposed) return 'skipped';
     const project = this.deps.projectState.activeProject();
     const mark = this.deps.projectState.settledMark(project);
     const current = (gen: number): boolean =>
       gen === this._sessionGeneration && this.deps.projectState.isStillSettledOn(project, mark);
     if (this._resumeInProgress || this._lastKnownSessionId) {
       this.deps.log.debug('[chat-state] startChatSession: skipped (resume owns the session)');
-      return { outcome: 'skipped', sessionKept: false };
+      return 'skipped';
     }
     if (project && !this.startingSession) {
       this.startingSession = true;
@@ -1213,10 +1366,9 @@ export class ChatSessionStore {
       const gen = this._sessionGeneration;
       this.deps.log.debug(`[chat-state] startChatSession: project=${project}`);
       let outcome: StartOutcome = 'failed';
-      let sessionKept = false;
       try {
         if (this._modelWork.size > 0) await this.modelPicksSettled();
-        await this.deps.tauri.invoke('start_chat', {
+        await startChat(this.deps.tauri, {
           project,
           tabId: this.tabId,
           model: await this.resolveLaunchModel(),
@@ -1231,7 +1383,6 @@ export class ChatSessionStore {
           outcome = 'skipped';
         } else {
           const msg = String(err);
-          sessionKept = msg.includes(SESSION_KEPT_MARKER);
           if (isNotAuthenticatedError(msg)) {
             this.deps.projectState.status.set('auth_required');
             this.notifyChange();
@@ -1248,24 +1399,17 @@ export class ChatSessionStore {
           this.startingSession = false;
         }
       }
-      if (outcome === 'started') this.releasePendingPicks();
-      else if (outcome !== 'skipped' && !(keepPicksForKeptSession && sessionKept)) {
+      if (outcome === 'started') this.releaseForReadySession();
+      else if (outcome !== 'skipped') {
         this.dropPendingPicks();
+        this.returnStartSlot();
       }
-      return { outcome, sessionKept };
+      return outcome;
     }
-    return { outcome: 'skipped', sessionKept: false };
+    return 'skipped';
   }
 
-  /**
-   * Clears the conversation and awaits a fresh backend session, so the caller can send
-   * into an empty chat. Refuses before clearing; a failed start clears first, then throws.
-   */
-  async startNewConversation(): Promise<void> {
-    await this.replaceConversation(true);
-  }
-
-  private async replaceConversation(priorProcessMayRun: boolean): Promise<void> {
+  private async replaceConversation(): Promise<void> {
     await this.deps.ensureListeners();
     const blocked = this.isStreaming
       ? NEW_CONVERSATION_STREAMING
@@ -1274,25 +1418,20 @@ export class ChatSessionStore {
     const project = this.deps.projectState.activeProject();
     const mark = this.deps.projectState.settledMark(project);
     const prior = this.captureConversationView();
-    const droppedPick = this.detachPendingModelPick();
+    void this.detachPendingModelPick();
     this.resetForNewConversation();
     this.initialized = true;
     this._sessionGeneration += 1;
     const gen = this._sessionGeneration;
-    const keepsPrior = priorProcessMayRun && prior.lastKnownSessionId !== null;
-    const { outcome, sessionKept } = await this.startChatSession(keepsPrior);
+    const outcome = await this.startChatSession();
     if (!this.deps.projectState.isStillSettledOn(project, mark)) {
       throw new Error(NEW_CONVERSATION_PROJECT_CHANGED);
     }
     if (outcome === 'started') return;
     if (gen === this._sessionGeneration) {
-      if (keepsPrior && sessionKept) {
-        this.returnToKeptSession(prior, droppedPick);
-      } else {
-        this.initialized = false;
-        this._lastKnownSessionId = prior.lastKnownSessionId;
-        this._deferredEffort.set(prior.deferredEffort);
-      }
+      this.initialized = false;
+      this._lastKnownSessionId = prior.lastKnownSessionId;
+      this._deferredEffort.set(prior.deferredEffort);
     }
     if (outcome === 'auth') throw new Error(NEW_CONVERSATION_AUTH);
     throw new Error(outcome === 'skipped' ? NEW_CONVERSATION_BUSY : NEW_CONVERSATION_FAILED);
@@ -1310,6 +1449,10 @@ export class ChatSessionStore {
     if (!hasContent || this.chatBusy()) return;
     if (chatInput.attachments.length === 0 && isBlankOrSlashOnly(chatInput.text)) return;
     this.deps.log.debug(`[chat-state] sendMessage: isStreaming=${this.isStreaming}`);
+    if (this.resumesOnSend && this._lastKnownSessionId !== null) {
+      await this.resumeForSend(this._lastKnownSessionId, chatInput, true);
+      return;
+    }
 
     const displayBlocks: MessageBlock[] = [];
     const surfaceText = displayText ?? chatInput.text;
@@ -1325,19 +1468,7 @@ export class ChatSessionStore {
     }
     const isControlSend = chatInput.attachments.length === 0 && isControlShaped(chatInput.text);
     if (isControlSend) this.recordTypedModelCommand(chatInput.text);
-    if (!isControlSend) {
-      this._messages = [
-        ...this._messages,
-        {
-          role: 'user',
-          blocks: displayBlocks,
-          timestamp: Date.now(),
-        },
-      ];
-    }
-    this.isStreaming = true;
-    this._turnId += 1;
-    this._currentBlocks = [];
+    this.openTurn(isControlSend ? null : displayBlocks);
     this.requestAutoScroll();
     this.notifyChange();
 
@@ -1351,7 +1482,7 @@ export class ChatSessionStore {
     const sameProject = (): boolean => this.deps.projectState.isStillSettledOn(project, mark);
     try {
       await this.deps.ensureListeners();
-      await this.deps.tauri.invoke('send_message', invokeArgs);
+      await sendMessage(this.deps.tauri, invokeArgs);
     } catch (err) {
       const errStr = String(err);
       if (
@@ -1366,7 +1497,13 @@ export class ChatSessionStore {
         }
         try {
           if (!sameConversation()) return;
-          const result = await this.deps.tauri.invoke<ProjectList>('list_projects');
+          if (this._lastKnownSessionId !== null) {
+            this.isStreaming = false;
+            this._sessionEnded.set(true);
+            await this.resumeForSend(this._lastKnownSessionId, chatInput, false);
+            return;
+          }
+          const result = await listProjects<ProjectList>(this.deps.tauri);
           if (this._disposed) {
             this.isStreaming = false;
             this.notifyChange();
@@ -1396,7 +1533,7 @@ export class ChatSessionStore {
             this._deferredEffort.set(null);
             try {
               if (this._modelWork.size > 0) await this.modelPicksSettled();
-              await this.deps.tauri.invoke('start_chat', {
+              await startChat(this.deps.tauri, {
                 project: result.active_project,
                 tabId: this.tabId,
                 model: await this.resolveLaunchModel(),
@@ -1410,7 +1547,8 @@ export class ChatSessionStore {
               return;
             }
             if (!sameConversation()) return;
-            await this.deps.tauri.invoke('send_message', invokeArgs);
+            this.takeStartSlot();
+            await sendMessage(this.deps.tauri, invokeArgs);
             return;
           }
           this.isStreaming = false;
@@ -1476,6 +1614,41 @@ export class ChatSessionStore {
     }
   }
 
+  private async resumeForSend(
+    sessionId: string,
+    input: ChatInput,
+    composerKeepsDraft: boolean
+  ): Promise<void> {
+    const carriesAttachments = input.attachments.length > 0;
+    if (!carriesAttachments) {
+      this._startSlot = { text: input.text, queued_at: Date.now() };
+      this._returnedStartSlot.set(null);
+      this.notifyChange();
+    }
+    const resumed = await this.resumeConversation(sessionId);
+    if (!carriesAttachments || composerKeepsDraft) return;
+    if (resumed) this.returnTextWithoutAttachments(input.text);
+    else if (input.text) this._returnedStartSlot.set(input.text);
+  }
+
+  private returnTextWithoutAttachments(text: string): void {
+    if (text) this._returnedStartSlot.set(text);
+    this.loadMessages([
+      ...this.messagesFromState(),
+      {
+        role: 'assistant',
+        blocks: [
+          {
+            type: 'error',
+            content:
+              'The session had ended and was resumed. The message was not sent because its attachments cannot be resent automatically. Attach them again and send.',
+          },
+        ],
+        timestamp: Date.now(),
+      },
+    ]);
+  }
+
   private requestAutoScroll(): void {
     this._autoScrollRequested.update((n) => n + 1);
   }
@@ -1507,7 +1680,7 @@ export class ChatSessionStore {
     this.notifyChange();
 
     try {
-      await this.deps.tauri.invoke('submit_question_answer', {
+      await submitQuestionAnswer(this.deps.tauri, {
         toolUseId,
         questionIdx,
         answer: value,
@@ -1573,7 +1746,7 @@ export class ChatSessionStore {
     this.finalizeInterruptedTurn();
 
     try {
-      await this.deps.tauri.invoke('stop_chat', { tabId: this.tabId });
+      await stopChat(this.deps.tauri, { tabId: this.tabId });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (msg.includes('no active session')) {
@@ -1598,6 +1771,16 @@ export class ChatSessionStore {
       return false;
     }
     return true;
+  }
+
+  /**
+   * Takes a chunk routed to this tab and drops it when the store cannot use it right now.
+   * @param chunk - The stream chunk addressed to this tab.
+   */
+  receiveChunk(chunk: StreamChunk): void {
+    if (this.sessionStartInFlightFromState()) return;
+    if (!this.isStreaming && !CHUNK_ACCEPTED_OUTSIDE_TURN[chunk.chunk_type]) return;
+    this.handleStreamChunk(chunk);
   }
 
   /**
@@ -1662,8 +1845,8 @@ export class ChatSessionStore {
         if (finished && parseError !== null) {
           this.deps.log.warn(
             `Failed to parse tool input for "${finished.tool_name}" (${finished.tool_id}, ` +
-              `${finished.input_json.length} chars): ${previewForLog(finished.input_json)} ` +
-              `(${parseError})`
+              `${finished.input_json.length} chars, ${parseError}, ` +
+              `ends with closing bracket: ${/[}\]]$/.test(finished.input_json.trimEnd())})`
           );
         }
         break;
@@ -1688,6 +1871,9 @@ export class ChatSessionStore {
         if (chunk.data.session_id) {
           this.seedSessionId(chunk.data.session_id);
           void this.flushDeferredQueue(chunk.data.session_id);
+        }
+        if (chunk.data.slash_commands) {
+          this.deps.slash.setSessionCommands(this.tabId, chunk.data.slash_commands);
         }
         break;
 
@@ -1788,7 +1974,7 @@ export class ChatSessionStore {
       case 'Error': {
         const errContent =
           mapContextOverflowError(chunk.data.content) ??
-          mapNotLoggedInError(chunk.data.content) ??
+          mapNotLoggedInError(chunk.data.content, this._activeKind) ??
           chunk.data.content;
         const watchdogKind = watchdogErrorKind(errContent);
         this._currentBlocks = [
@@ -1799,33 +1985,57 @@ export class ChatSessionStore {
             ...(watchdogKind !== undefined ? { kind: watchdogKind } : {}),
           },
         ];
-        this._messages = [
-          ...this._messages,
-          { role: 'assistant', blocks: [...this._currentBlocks], timestamp: Date.now() },
-        ];
+        const errorMessage: ChatMessage = {
+          role: 'assistant',
+          blocks: [...this._currentBlocks],
+          timestamp: Date.now(),
+          ...(chunk.data.response_ids?.length
+            ? { meta: { response_ids: chunk.data.response_ids } }
+            : {}),
+        };
+        this._messages = [...this._messages, errorMessage];
         this._currentBlocks = [];
         this.isStreaming = false;
         if (chunk.data.turn_ended) this.releasePendingPicks();
         void this.refreshControlData();
+        if (chunk.data.kind === 'authentication_failed') {
+          void this.handleAuthenticationFailure(errorMessage);
+        }
         break;
+      }
+
+      case 'TurnStarted':
+        if (chunk.data.origin === 'user' || this.isStreaming) return;
+        this.openTurn([{ type: 'turn_origin', origin: chunk.data.origin }]);
+        break;
+
+      case 'SubagentActivity': {
+        const { parent_tool_id, tool_id, tool_name, input_json } = chunk.data;
+        this._subagentRuns.update((runs) =>
+          withAgentActivity(runs, parent_tool_id, { tool_id, tool_name, input_json })
+        );
+        return;
+      }
+
+      case 'TaskStatus': {
+        const { tool_id, status, summary } = chunk.data;
+        this._subagentRuns.update((runs) => withAgentStatus(runs, tool_id, status, summary));
+        this._workflowRuns.update((runs) => withWorkflowStatus(runs, tool_id, status));
+        return;
+      }
+
+      case 'WorkflowProgress': {
+        const { tool_id, phases, agents } = chunk.data;
+        this._workflowRuns.update((runs) => withWorkflowProgress(runs, tool_id, phases, agents));
+        return;
       }
 
       case 'QueueDrained': {
         this._pendingQueue = null;
         this._queueAwaitingSession = false;
-        if (!isControlShaped(chunk.data.text)) {
-          this._messages = [
-            ...this._messages,
-            {
-              role: 'user',
-              blocks: [{ type: 'text', content: chunk.data.text }],
-              timestamp: Date.now(),
-            },
-          ];
-        }
-        this.isStreaming = true;
-        this._turnId += 1;
-        this._currentBlocks = [];
+        this.openTurn(
+          isControlShaped(chunk.data.text) ? null : [{ type: 'text', content: chunk.data.text }]
+        );
         break;
       }
 
@@ -1833,6 +2043,49 @@ export class ChatSessionStore {
         return;
     }
     this.notifyChange();
+  }
+
+  private async handleAuthenticationFailure(failed: ChatMessage): Promise<void> {
+    this._authFailure.set('checking');
+    await this.deps.projectState.retryAuth();
+    if (this.deps.projectState.status() !== 'auth_required') {
+      this._authFailure.set(null);
+      return;
+    }
+    if (this._activeKind === null) await this.refreshLlmConfigCache();
+    this._authFailure.set('confirmed');
+    const authBlock: MessageBlock = {
+      type: 'error',
+      content: rejectedCredentialsMessage(this._activeKind),
+      kind: 'auth_required',
+    };
+    this._messages = this._messages.map((m) =>
+      m === failed ? { ...m, blocks: [...m.blocks.slice(0, -1), authBlock] } : m
+    );
+    this.notifyChange();
+    await this.stopBackendSession();
+  }
+
+  private async stopBackendSession(): Promise<void> {
+    try {
+      await closeChatTab(this.deps.tauri, { tabId: this.tabId });
+    } catch (err) {
+      this.deps.log.warn(
+        `[chat-state] stopping the session after auth failure failed: ${String(err)}`
+      );
+    }
+  }
+
+  private openTurn(userBlocks: MessageBlock[] | null): void {
+    if (userBlocks) {
+      this._messages = [
+        ...this._messages,
+        { role: 'user', blocks: userBlocks, timestamp: Date.now() },
+      ];
+    }
+    this.isStreaming = true;
+    this._turnId += 1;
+    this._currentBlocks = [];
   }
 
   private forgetContextWindow(): void {
@@ -1844,6 +2097,8 @@ export class ChatSessionStore {
 
   private captureConversationView(): ConversationView {
     return {
+      subagentRuns: this._subagentRuns(),
+      workflowRuns: this._workflowRuns(),
       messages: this._messages,
       currentBlocks: this._currentBlocks,
       isStreaming: this.isStreaming,
@@ -1868,6 +2123,8 @@ export class ChatSessionStore {
   }
 
   private restoreConversationView(view: ConversationView): void {
+    this._subagentRuns.set(view.subagentRuns);
+    this._workflowRuns.set(view.workflowRuns);
     this._messages = [...view.messages];
     this._currentBlocks = [...view.currentBlocks];
     this.isStreaming = view.isStreaming;
@@ -1898,6 +2155,7 @@ export class ChatSessionStore {
     this._sessionGeneration += 1;
     this.startingSession = false;
     this.dropPendingPicks();
+    this.deps.slash.clearSession(this.tabId);
     this._sessionEnded.set(false);
     this.restoreConversationView(emptyConversationView());
   }
@@ -1945,6 +2203,14 @@ export class ChatSessionStore {
    */
   async queueMessage(text: string): Promise<string | null> {
     if (!text) return null;
+    if (this.sessionStartInFlightFromState() && !this.isStreaming) {
+      const displaced = this.pendingQueue?.text ?? null;
+      this._startSlot = { text, queued_at: Date.now() };
+      this._returnedStartSlot.set(null);
+      this.requestAutoScroll();
+      this.notifyChange();
+      return displaced;
+    }
     const prior = this._pendingQueue?.text ?? null;
     this._pendingQueue = { text, queued_at: Date.now() };
     this.requestAutoScroll();
@@ -1955,8 +2221,8 @@ export class ChatSessionStore {
       return prior;
     }
     try {
-      const displaced = await this.deps.tauri.invoke<{ text: string; queued_at: number } | null>(
-        'queue_message',
+      const displaced = await queueMessage<{ text: string; queued_at: number } | null>(
+        this.deps.tauri,
         { sessionId, text }
       );
       return displaced?.text ?? prior;
@@ -1972,7 +2238,7 @@ export class ChatSessionStore {
     const queued = this._pendingQueue;
     if (!queued) return;
     try {
-      await this.deps.tauri.invoke('queue_message', { sessionId, text: queued.text });
+      await queueMessage(this.deps.tauri, { sessionId, text: queued.text });
     } catch (err) {
       this.deps.log.warn(`[chat-state] flushDeferredQueue: backend invoke failed: ${String(err)}`);
     }
@@ -1980,6 +2246,10 @@ export class ChatSessionStore {
 
   /** Cancel the queued message for the active session; no-op when empty. */
   async cancelQueuedMessage(): Promise<void> {
+    if (!this._pendingQueue && this._startSlot) {
+      this.clearStartSlot();
+      return;
+    }
     this._queueAwaitingSession = false;
     const sessionId = this._sessionStats()?.session_id;
     if (!sessionId) {
@@ -1988,12 +2258,17 @@ export class ChatSessionStore {
       return;
     }
     try {
-      await this.deps.tauri.invoke('cancel_queued_message', { sessionId });
+      await cancelQueuedMessage(this.deps.tauri, { sessionId });
     } catch (err) {
       this.deps.log.warn(`[chat-state] cancelQueuedMessage: backend invoke failed: ${String(err)}`);
     }
     this._pendingQueue = null;
     this.notifyChange();
+  }
+
+  /** Drops the start slot. */
+  settleReturnedStartSlot(): void {
+    this.clearStartSlot();
   }
 
   /**
@@ -2049,7 +2324,7 @@ export class ChatSessionStore {
     this.notifyChange();
 
     try {
-      await this.deps.tauri.invoke('retry_last_turn', {
+      await retryLastTurn(this.deps.tauri, {
         sessionId,
         userUuid,
         tabId: this.tabId,
@@ -2121,7 +2396,7 @@ export class ChatSessionStore {
     const project = this.deps.projectState.activeProject();
     const mark = this.deps.projectState.settledMark(project);
     try {
-      await this.replaceConversation(false);
+      await this.replaceConversation();
     } catch (err) {
       const content = `Could not start a new conversation: ${err instanceof Error ? err.message : String(err)}`;
       this.deps.log.error(`[chat-state] startFreshSession failed: ${String(err)}`);
@@ -2137,9 +2412,10 @@ export class ChatSessionStore {
   /**
    * Service-level (not component-level) so it works whether or not a ChatComponent is mounted.
    * @param sessionId - session UUID to resume.
+   * @returns whether the session was resumed and ready.
    */
-  async resumeConversation(sessionId: string): Promise<void> {
-    if (this._disposed || this._resumeInProgress) return;
+  async resumeConversation(sessionId: string): Promise<boolean> {
+    if (this._disposed || this._resumeInProgress) return false;
     this._resumeInProgress = true;
     const outlasted = !this.deps.projectState.restartInFlight || (await this.outlastRestart());
     const project = this.deps.projectState.activeProject();
@@ -2153,9 +2429,11 @@ export class ChatSessionStore {
     }
     if (!settled) {
       this._resumeInProgress = false;
-      return;
+      this.returnStartSlot();
+      return false;
     }
     const prior = this.captureConversationView();
+    const wasEnded = this._sessionEnded();
     const droppedPick = this.detachPendingModelPick();
     this.resetForNewConversation();
     this.beginTranscriptLoad();
@@ -2167,25 +2445,32 @@ export class ChatSessionStore {
     let outcome: StartOutcome = 'started';
     let sessionKept = false;
     try {
-      if (!project) return;
+      if (!project) {
+        this.returnStartSlot();
+        return false;
+      }
 
       if (this._modelWork.size > 0) await this.modelPicksSettled();
-      await this.deps.tauri.invoke('resume_conversation', {
+      await resumeConversation(this.deps.tauri, {
         project,
         sessionId,
         tabId: this.tabId,
         model: await this.resolveLaunchModel(),
       });
-      if (gen !== this._sessionGeneration || !sameProject()) return;
-      const transcript = await this.deps.tauri
-        .invoke<ConversationTranscript>('get_conversation', { project, sessionId })
-        .catch((err) => {
-          this.deps.log.error(`[chat-state] get_conversation failed: ${String(err)}`);
-          return null;
-        });
-      if (gen !== this._sessionGeneration || !sameProject()) return;
+      if (gen !== this._sessionGeneration || !sameProject()) return false;
+      const transcript = await getConversation<ConversationTranscript>(this.deps.tauri, {
+        project,
+        sessionId,
+      }).catch((err) => {
+        this.deps.log.error(`[chat-state] get_conversation failed: ${String(err)}`);
+        return null;
+      });
+      if (gen !== this._sessionGeneration || !sameProject()) return false;
       if (transcript) {
         this.loadMessages(toChatMessages(transcript));
+        this._subagentRuns.update(
+          (live) => new Map([...agentRunsFromTranscript(transcript), ...live])
+        );
       } else {
         this.loadMessages([
           {
@@ -2209,10 +2494,10 @@ export class ChatSessionStore {
         this.deps.log.debug(
           `[chat-state] resumeConversation superseded by a reset: ${String(err)}`
         );
-        return;
+        return false;
       }
       this.deps.log.error(`[chat-state] resumeConversation failed: ${String(err)}`);
-      if (!sameProject()) return;
+      if (!sameProject()) return false;
       const msg = String(err);
       sessionKept = msg.includes(SESSION_KEPT_MARKER);
       if (sessionKept) this.returnToKeptSession(prior, droppedPick);
@@ -2221,6 +2506,7 @@ export class ChatSessionStore {
         await this.deps.projectState.retryAuth();
       } else {
         outcome = 'failed';
+        if (wasEnded && !sessionKept) this._sessionEnded.set(true);
         this.loadMessages([
           ...this.messagesFromState(),
           {
@@ -2244,9 +2530,39 @@ export class ChatSessionStore {
         void this.startChatSession();
       }
     }
-    if (gen !== this._sessionGeneration || this._disposed || !sameProject()) return;
-    if (outcome === 'started') this.releasePendingPicks();
-    else if (!sessionKept) this.dropPendingPicks();
+    if (gen !== this._sessionGeneration || this._disposed || !sameProject()) return false;
+    if (outcome === 'started') {
+      this.releaseForReadySession();
+      return true;
+    }
+    if (!sessionKept) this.dropPendingPicks();
+    this.returnStartSlot();
+    return false;
+  }
+
+  private releaseForReadySession(): void {
+    const generation = this._sessionGeneration;
+    void this.takePendingPicks().finally(() => {
+      if (generation === this._sessionGeneration) this.takeStartSlot();
+    });
+  }
+
+  private takeStartSlot(): void {
+    const slot = this._startSlot;
+    if (!slot || this._returnedStartSlot() !== null || this.sessionStartInFlightFromState()) return;
+    this.clearStartSlot();
+    if (this.isStreaming) void this.queueMessage(slot.text);
+    else void this.sendMessage(slot.text);
+  }
+
+  private returnStartSlot(): void {
+    if (this._startSlot) this._returnedStartSlot.set(this._startSlot.text);
+  }
+
+  private clearStartSlot(): void {
+    this._startSlot = null;
+    this._returnedStartSlot.set(null);
+    this.notifyChange();
   }
 
   private static readonly DEFERRED_RECONCILE_BACKOFF_MS = [
@@ -2259,7 +2575,7 @@ export class ChatSessionStore {
     if (!project) return;
     const capturedTurn = this._turnId;
     try {
-      const u = await this.deps.tauri.invoke<ResponseUsage | null>('get_usage_for_response', {
+      const u = await getUsageForResponse<ResponseUsage | null>(this.deps.tauri, {
         project,
         responseId: assistantUuid,
       });
@@ -2269,13 +2585,10 @@ export class ChatSessionStore {
         const cur = this._sessionStats();
         if (cur) {
           const responseIds = this.conversationResponseIds(assistantUuid);
-          const conversationCost = await this.deps.tauri.invoke<number | null>(
-            'get_conversation_cost',
-            {
-              project,
-              responseIds,
-            }
-          );
+          const conversationCost = await getConversationCost<number | null>(this.deps.tauri, {
+            project,
+            responseIds,
+          });
           this._sessionStats.set({ ...cur, total_cost: conversationCost });
         }
         this.notifyChange();
@@ -2296,7 +2609,8 @@ export class ChatSessionStore {
   private conversationResponseIds(latestUuid: string): string[] {
     const ids = new Set<string>();
     for (const m of this._messages) {
-      if (m.role === 'assistant' && m.uuid) ids.add(m.uuid);
+      if (m.role !== 'assistant') continue;
+      for (const id of m.meta?.response_ids ?? (m.uuid ? [m.uuid] : [])) ids.add(id);
     }
     ids.add(latestUuid);
     return [...ids];
@@ -2339,7 +2653,7 @@ export class ChatSessionStore {
   /** Re-reads `get_llm_config()` and updates the chat fallback-chain cache. */
   async refreshLlmConfigCache(): Promise<void> {
     try {
-      const config = await this.deps.tauri.invoke<LlmConfigResponse>('get_llm_config');
+      const config = await getLlmConfig<LlmConfigResponse>(this.deps.tauri);
       this._persistedContextTokens = config.context_tokens ?? null;
       this._currentProvider = config.provider;
       const kind = config.providers?.find((p) => p.id === config.active?.provider_id)?.kind ?? null;
@@ -2376,6 +2690,7 @@ export class ChatSessionStore {
     this._launchedFor = null;
     this.dropPendingPicks();
     this.setResumeDecider(null);
+    this.deps.slash.clearSession(this.tabId);
     this.composerAttachments.dispose();
   }
 }
@@ -2450,20 +2765,12 @@ function jsonParseError(input: string): string | null {
     JSON.parse(input);
     return null;
   } catch (err) {
-    return String(err);
+    return err instanceof Error ? err.name : 'UnknownError';
   }
 }
 
 function isNoArgumentTool(streamed: string, complete: string): boolean {
   return streamed === '' && complete === '{}';
-}
-
-const TOOL_INPUT_LOG_PREVIEW_CHARS = 200;
-
-function previewForLog(input: string): string {
-  const points = Array.from(input);
-  if (points.length <= TOOL_INPUT_LOG_PREVIEW_CHARS) return input;
-  return `${points.slice(0, TOOL_INPUT_LOG_PREVIEW_CHARS).join('')}…`;
 }
 
 function findRetryAnchorIn(
@@ -2492,6 +2799,7 @@ function findRetryAnchorIn(
     if (m.uuid_status !== undefined && m.uuid_status !== committedTag) return null;
     const firstBlock = m.blocks?.[0];
     if (firstBlock?.type === 'chip' || firstBlock?.kind === 'chip') return null;
+    if (firstBlock?.type === 'turn_origin' || firstBlock?.kind === 'turn_origin') return null;
     return { userUuid: m.uuid, lastAssistantIdx, userIdx: i };
   }
   return null;
@@ -2502,18 +2810,21 @@ function buildEntryMeta(
     turn_usage?: TurnUsage;
     turn_cost?: number;
     model?: string;
+    response_ids?: string[];
   },
   resolvedModel: string | undefined,
   suppressCost = false
 ): EntryMeta | undefined {
   const { turn_usage, turn_cost } = data;
   const model = data.model ?? resolvedModel;
-  if (!turn_usage && !model && turn_cost === undefined) {
+  const responseIds = data.response_ids?.length ? data.response_ids : undefined;
+  if (!turn_usage && !model && turn_cost === undefined && !responseIds) {
     return undefined;
   }
   const meta: EntryMeta = {};
   if (model) meta.model = model;
   if (turn_usage) meta.usage = turn_usage;
+  if (responseIds) meta.response_ids = responseIds;
 
   if (!suppressCost && turn_cost !== undefined && Number.isFinite(turn_cost)) {
     meta.cost = turn_cost;
@@ -2525,17 +2836,23 @@ function completeToolBlock(
   blocks: MessageBlock[],
   data: { tool_id: string; content: string; is_error: boolean }
 ): MessageBlock[] {
-  return updateToolBlock(blocks, data.tool_id, (t) => {
-    const base = {
-      type: 'tool_use' as const,
-      tool_id: t.tool_id,
-      tool_name: t.tool_name,
-      input_json: t.input_json,
-    };
-    return data.is_error
-      ? { ...base, status: 'error', result: data.content, result_is_error: true }
-      : { ...base, status: 'done', result: data.content, result_is_error: false };
-  });
+  return updateToolBlock(blocks, data.tool_id, (t) => finishedTool(t, data.content, data.is_error));
+}
+
+function finishedTool(
+  tool: Pick<ToolUseBlock, 'tool_id' | 'tool_name' | 'input_json'>,
+  result: string,
+  isError: boolean
+): ToolUseBlock {
+  const base = {
+    type: 'tool_use' as const,
+    tool_id: tool.tool_id,
+    tool_name: tool.tool_name,
+    input_json: tool.input_json,
+  };
+  return isError
+    ? { ...base, status: 'error', result, result_is_error: true }
+    : { ...base, status: 'done', result, result_is_error: false };
 }
 
 function findLastUserIndexMissingUuid(msgs: readonly ChatMessage[]): number {
@@ -2592,6 +2909,7 @@ export function buildStateTreeFromLegacy(src: LegacyStateSnapshot): Conversation
             model: m.meta.model,
             usage: m.meta.usage,
             cost: m.meta.cost,
+            response_ids: m.meta.response_ids,
           }
         : null,
       edited_at: m.edited_at ?? null,
@@ -2685,9 +3003,7 @@ export function stateBlocksToMessageBlocks(blocks: readonly MessageBlockState[])
         const tool: ToolUseBlock =
           b.result === null
             ? { ...baseTool, status: 'running' }
-            : b.is_error
-              ? { ...baseTool, status: 'error', result: b.result, result_is_error: true }
-              : { ...baseTool, status: 'done', result: b.result, result_is_error: false };
+            : finishedTool(baseTool, b.result, b.is_error);
         out.push({ type: 'tool_use', tool });
         break;
       }
@@ -2703,11 +3019,11 @@ export function stateBlocksToMessageBlocks(blocks: readonly MessageBlockState[])
         });
         break;
       case 'error': {
-        const watchdogKind = watchdogErrorKind(b.content);
+        const errorKind = watchdogErrorKind(b.content) ?? authErrorBlockKind(b.content);
         out.push({
           type: 'error',
           content: b.content,
-          ...(watchdogKind !== undefined ? { kind: watchdogKind } : {}),
+          ...(errorKind !== undefined ? { kind: errorKind } : {}),
         });
         break;
       }
@@ -2720,6 +3036,9 @@ export function stateBlocksToMessageBlocks(blocks: readonly MessageBlockState[])
       case 'chip':
         out.push({ type: 'chip', command: b.command, argument: b.argument });
         break;
+      case 'turn_origin':
+        out.push({ type: 'turn_origin', origin: b.origin });
+        break;
       default: {
         const unknownKind = (b as { kind: string }).kind;
         pluginLogWarn(
@@ -2731,6 +3050,12 @@ export function stateBlocksToMessageBlocks(blocks: readonly MessageBlockState[])
     }
   }
   return out;
+}
+
+function authErrorBlockKind(content: string): ErrorBlockKind | undefined {
+  return content === SESSION_EXPIRED_MESSAGE || content === CREDENTIALS_REJECTED_MESSAGE
+    ? 'auth_required'
+    : undefined;
 }
 
 function cloneQuestionItem(q: AskUserQuestionItem): AskUserQuestionItem {
@@ -2792,6 +3117,9 @@ export function messageBlocksToState(blocks: readonly MessageBlock[]): MessageBl
       case 'chip':
         out.push({ kind: 'chip', command: b.command, argument: b.argument });
         break;
+      case 'turn_origin':
+        out.push({ kind: 'turn_origin', origin: b.origin });
+        break;
     }
   }
   return out;
@@ -2823,24 +3151,6 @@ export function historyFitsTarget(
   return historyTokens < windowTokens;
 }
 
-interface HistoryToolUseBlock {
-  type: 'tool_use';
-  tool_name: string;
-  input_json: string;
-}
-
-interface HistoryToolResultBlock {
-  type: 'tool_result';
-  content: string;
-  is_error: boolean;
-}
-
-interface HistoryControlChipBlock {
-  type: 'control_chip';
-  command: string;
-  argument: string;
-}
-
 /**
  * Maps a backend `ConversationTranscript` into the live-chat `ChatMessage[]` shape.
  * @param transcript - Backend conversation transcript to convert.
@@ -2848,64 +3158,50 @@ interface HistoryControlChipBlock {
 export function toChatMessages(transcript: ConversationTranscript): ChatMessage[] {
   return transcript.messages.map((msg) => {
     const role: 'user' | 'assistant' = msg.role === 'user' ? 'user' : 'assistant';
-    const rawBlocks =
+    const blocks: MessageBlock[] =
       msg.blocks && msg.blocks.length > 0
-        ? (msg.blocks as unknown as (
-            MessageBlock | HistoryToolUseBlock | HistoryToolResultBlock | HistoryControlChipBlock
-          )[])
-        : ([{ type: 'text' as const, content: msg.content }] as MessageBlock[]);
-    const blocks = normalizeHistoryBlocks(rawBlocks);
+        ? msg.blocks.map(historyBlockToMessageBlock)
+        : [{ type: 'text', content: msg.content }];
     const timestamp = msg.timestamp ? new Date(msg.timestamp).getTime() : Date.now();
     const base: ChatMessage = { role, blocks, timestamp };
     if (msg.uuid) {
       base.uuid = msg.uuid;
       base.uuid_status = 'Committed';
     }
-    if (msg.model !== undefined || msg.usage !== undefined) {
+    if (msg.model !== undefined || msg.usage !== undefined || msg.response_ids?.length) {
       base.meta = {};
       if (msg.model !== undefined) base.meta.model = msg.model;
       if (msg.usage !== undefined) base.meta.usage = msg.usage;
+      if (msg.response_ids?.length) base.meta.response_ids = msg.response_ids;
     }
     return base;
   });
 }
 
-function normalizeHistoryBlocks(
-  blocks: (MessageBlock | HistoryToolUseBlock | HistoryToolResultBlock | HistoryControlChipBlock)[]
-): MessageBlock[] {
-  const result: MessageBlock[] = [];
-
-  for (const block of blocks) {
-    if (block.type === 'tool_use' && !('tool' in block)) {
-      const hist = block as HistoryToolUseBlock;
-      result.push({
+function historyBlockToMessageBlock(block: HistoryMessageBlock): MessageBlock {
+  switch (block.type) {
+    case 'text':
+      return { type: 'text', content: block.content };
+    case 'thinking':
+      return { type: 'thinking', content: block.content, collapsed: true };
+    case 'error':
+      return { type: 'error', content: block.content };
+    case 'control_chip':
+      return { type: 'chip', command: block.command, argument: block.argument };
+    case 'turn_origin':
+      return { type: 'turn_origin', origin: block.origin };
+    case 'tool_use':
+      return {
         type: 'tool_use',
-        tool: {
-          type: 'tool_use',
-          tool_id: '',
-          tool_name: hist.tool_name,
-          input_json: hist.input_json,
-          status: 'done',
-          result: '',
-          result_is_error: false,
-        },
-      });
-    } else if (block.type === 'tool_result') {
-      const hist = block as HistoryToolResultBlock;
-      const prev = result[result.length - 1];
-      if (prev?.type === 'tool_use') {
-        const base = { ...prev.tool, result: hist.content };
-        prev.tool = hist.is_error
-          ? { ...base, status: 'error' as const, result_is_error: true as const }
-          : { ...base, status: 'done' as const, result_is_error: false as const };
-      }
-    } else if (block.type === 'control_chip') {
-      const hist = block as HistoryControlChipBlock;
-      result.push({ type: 'chip', command: hist.command, argument: hist.argument });
-    } else {
-      result.push(block as MessageBlock);
-    }
+        tool: finishedTool(
+          {
+            tool_id: block.tool_id,
+            tool_name: block.tool_name,
+            input_json: block.input,
+          },
+          block.result ?? '',
+          block.is_error
+        ),
+      };
   }
-
-  return result;
 }

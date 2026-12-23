@@ -3,9 +3,11 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod access_cmd;
 mod auth;
 mod auth_commands;
 mod bridges;
+mod browser;
 mod chat;
 mod chat_registry;
 mod chat_session_cmd;
@@ -17,8 +19,9 @@ mod control_channel;
 mod diagnostics;
 #[cfg(any(test, feature = "e2e"))]
 mod e2e_support;
-mod firewall;
 mod git_cmd;
+mod git_repositories_cmd;
+mod gitlab_connection_cmd;
 mod health;
 mod health_cmd;
 mod history;
@@ -30,6 +33,7 @@ use bridges::ide_bridge;
 mod github_oauth_cmd;
 mod ide_bridge_cmd;
 mod integrations_cmd;
+mod keep_awake;
 mod llm_cmd;
 mod logging_cmd;
 mod mic_permission_cmd;
@@ -54,10 +58,13 @@ mod queue_cmd;
 mod reconcile;
 mod redmine_api_cmd;
 mod retry_cmd;
+mod secret_store_cmd;
 mod session_model;
+mod session_refresh;
 mod session_title;
 mod setup_wizard;
 mod slack_features;
+mod slack_message_footer;
 mod slack_oauth_cmd;
 mod slash_cmd;
 mod system_settings_cmd;
@@ -71,11 +78,12 @@ mod update_commands;
 mod updater;
 mod url_validation;
 mod window;
+mod workflow_progress;
 
 use types::check_project;
 
 use chat_registry::SharedChatSessions;
-use speedwave_runtime::config;
+use speedwave_runtime::api::config;
 
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -84,8 +92,7 @@ use tauri::tray::TrayIconBuilder;
 use tauri::Manager;
 
 use reconcile::{
-    ExitCleanupContext, SharedAutoCheckHandle, SharedIdeBridge, SharedMcpOs, SharedOauth,
-    SharedPluginBridges,
+    ExitCleanupContext, SharedAutoCheckHandle, SharedIdeBridge, SharedMcpOs, SharedPluginBridges,
 };
 
 pub(crate) use project_cmd::{clear_chat_sessions, rollback_and_emit_failed};
@@ -93,11 +100,11 @@ pub(crate) use project_cmd::{clear_chat_sessions, rollback_and_emit_failed};
 pub(crate) fn join_with_exit_watchdog(handle: std::thread::JoinHandle<()>) {
     let watchdog = std::thread::spawn(|| {
         std::thread::sleep(std::time::Duration::from_secs(
-            speedwave_runtime::consts::EXIT_CLEANUP_TIMEOUT_SECS,
+            speedwave_runtime::api::consts::EXIT_CLEANUP_TIMEOUT_SECS,
         ));
         log::error!(
             "exit cleanup timed out after {}s — force-exiting",
-            speedwave_runtime::consts::EXIT_CLEANUP_TIMEOUT_SECS
+            speedwave_runtime::api::consts::EXIT_CLEANUP_TIMEOUT_SECS
         );
         std::process::exit(1);
     });
@@ -142,9 +149,6 @@ fn blocked_navigation_origin(url: &url::Url) -> String {
 }
 
 static WATCHDOG_STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-static OAUTH_WATCHDOG_STOP: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
 
 pub(crate) const MSG_NOT_AUTHENTICATED: &str =
     "Claude is not authenticated. Please authenticate first.";
@@ -362,7 +366,7 @@ pub(crate) fn ensure_ide_bridge_running(
     ide_bridge: &SharedIdeBridge,
     app_handle: &tauri::AppHandle,
 ) {
-    firewall::ensure_firewall_rule();
+    speedwave_runtime::api::firewall::ensure_firewall_rule();
     let mut guard = match ide_bridge.lock() {
         Ok(g) => g,
         Err(e) => {
@@ -379,7 +383,7 @@ pub(crate) fn ensure_ide_bridge_running(
 }
 
 fn ensure_mcp_os_running(mcp_os: &SharedMcpOs, app_handle: &tauri::AppHandle) {
-    firewall::ensure_firewall_rule();
+    speedwave_runtime::api::firewall::ensure_firewall_rule();
     let mut guard = match mcp_os.lock() {
         Ok(g) => g,
         Err(e) => {
@@ -390,10 +394,10 @@ fn ensure_mcp_os_running(mcp_os: &SharedMcpOs, app_handle: &tauri::AppHandle) {
     if guard.is_some() {
         return;
     }
-    let script = speedwave_runtime::build::resolve_mcp_os_script();
+    let script = speedwave_runtime::api::build::resolve_mcp_os_script();
     if let Some(script_path) = script {
         let script_str = script_path.to_string_lossy().to_string();
-        match speedwave_runtime::mcp_os_process::McpOsProcess::spawn(&script_str) {
+        match speedwave_runtime::api::mcp_os_process::McpOsProcess::spawn(&script_str) {
             Ok(proc) => {
                 let worker = crate::mirror_relay::RelayedWorker::new(proc);
                 log::info!("mcp-os started (port {})", worker.port());
@@ -405,214 +409,6 @@ fn ensure_mcp_os_running(mcp_os: &SharedMcpOs, app_handle: &tauri::AppHandle) {
             Err(e) => log::error!("mcp-os spawn failed: {e}"),
         }
     }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum OauthReconcile {
-    NoChange,
-    Respawn { clear_bearer_map: bool },
-}
-
-pub(crate) fn oauth_reconcile_action(current: &[String], desired: &[String]) -> OauthReconcile {
-    if current == desired {
-        OauthReconcile::NoChange
-    } else {
-        OauthReconcile::Respawn {
-            clear_bearer_map: desired.is_empty(),
-        }
-    }
-}
-
-pub(crate) fn ensure_oauth_running(oauth_arc: &SharedOauth, project: &str) -> bool {
-    let mut map = match oauth_arc.lock() {
-        Ok(g) => g,
-        Err(e) => {
-            log::error!("oauth worker map mutex poisoned: {e}");
-            return false;
-        }
-    };
-    let user_config = match config::load_user_config() {
-        Ok(c) => c,
-        Err(e) => {
-            log::warn!("cannot load user config: {e}");
-            return false;
-        }
-    };
-    let project_dir = match user_config.find_project(project) {
-        Some(p) => std::path::PathBuf::from(&p.dir),
-        None => {
-            log::warn!("unknown project '{project}'");
-            return false;
-        }
-    };
-    let resolved = config::resolve_integrations(&project_dir, &user_config, project);
-
-    let installed = speedwave_runtime::plugin::list_installed_plugins().unwrap_or_default();
-    let mut oauth_consumers =
-        speedwave_runtime::compose::oauth_consumer_service_ids(&resolved, &installed);
-    oauth_consumers.sort();
-
-    let mut retired_relay: Option<crate::mirror_relay::RetiredRelay> = None;
-
-    if let Some(running) = map.get(project) {
-        let mut current: Vec<String> = running.inner().spec().consumers().to_vec();
-        current.sort();
-        match oauth_reconcile_action(&current, &oauth_consumers) {
-            OauthReconcile::NoChange => {
-                running.ensure_relay();
-                return false;
-            }
-            OauthReconcile::Respawn { clear_bearer_map } => {
-                log::info!(
-                    "oauth worker for '{project}' consumer set changed ({current:?} -> {oauth_consumers:?}); respawning"
-                );
-                if let Some(proc) = map.remove(project) {
-                    retired_relay = Some(proc.stop_for_replacement(&format!("oauth[{project}]")));
-                }
-                if clear_bearer_map {
-                    let dir = speedwave_runtime::oauth_process::oauth_project_dir(
-                        speedwave_runtime::consts::data_dir(),
-                        project,
-                    );
-                    let _ = std::fs::remove_file(
-                        dir.join(speedwave_runtime::consts::OAUTH_BEARER_MAP_FILE),
-                    );
-                }
-            }
-        }
-    }
-
-    if oauth_consumers.is_empty() {
-        log::debug!(
-            "no oauth-consuming integration enabled for '{project}' — not spawning oauth worker"
-        );
-        return false;
-    }
-    let consumer_refs: Vec<&str> = oauth_consumers.iter().map(String::as_str).collect();
-
-    firewall::ensure_firewall_rule();
-
-    let script = match speedwave_runtime::build::resolve_oauth_script() {
-        Some(s) => s.to_string_lossy().to_string(),
-        None => {
-            log::warn!(
-                "oauth worker script not found — \
-                 OAuth refresh will be unavailable for '{project}'"
-            );
-            return false;
-        }
-    };
-    match speedwave_runtime::oauth_process::OauthProcess::spawn_in(
-        project,
-        &script,
-        speedwave_runtime::consts::data_dir(),
-        &consumer_refs,
-    ) {
-        Ok(proc) => {
-            let worker = crate::mirror_relay::RelayedWorker::new(proc);
-            let port = worker.port();
-            log::info!("oauth worker for '{project}' started (port {port})");
-            if let Some(retired) = retired_relay.as_mut() {
-                retired.adopt_port(port);
-            }
-            map.insert(project.to_string(), worker);
-            drop(map);
-            OAUTH_WATCHDOG_STOP.store(false, Ordering::Relaxed);
-            true
-        }
-        Err(e) => {
-            log::error!("oauth worker for '{project}' spawn failed: {e}");
-            false
-        }
-    }
-}
-
-fn sweep_per_project_workers<P>(
-    workers: &mut std::collections::HashMap<String, P>,
-    log_prefix: &str,
-) -> Vec<String>
-where
-    P: WatchdogWorker,
-{
-    let mut respawned = Vec::new();
-    let names: Vec<String> = workers.keys().cloned().collect();
-    for name in names {
-        let Some(proc) = workers.get_mut(&name) else {
-            continue;
-        };
-        if proc.is_alive() {
-            continue;
-        }
-        log::warn!("{log_prefix} worker for '{name}' unhealthy — respawning");
-        match proc.respawn() {
-            Ok(new_port) => {
-                log::info!("{log_prefix} respawned '{name}' (port {new_port})");
-                respawned.push(name);
-            }
-            Err(e) => {
-                log::error!("{log_prefix} respawn for '{name}' failed: {e}");
-            }
-        }
-    }
-    respawned
-}
-
-pub(crate) trait WatchdogWorker {
-    fn is_alive(&self) -> bool;
-    fn respawn(&mut self) -> anyhow::Result<u16>;
-}
-
-impl<I: mirror_relay::RelayWorkerInner> WatchdogWorker for mirror_relay::RelayedWorker<I> {
-    fn is_alive(&self) -> bool {
-        mirror_relay::RelayedWorker::is_alive(self)
-    }
-    fn respawn(&mut self) -> anyhow::Result<u16> {
-        mirror_relay::RelayedWorker::respawn(self)
-    }
-}
-
-fn start_per_project_watchdog<P>(
-    workers: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, P>>>,
-    stop_flag: &'static std::sync::atomic::AtomicBool,
-    log_prefix: &'static str,
-) where
-    P: WatchdogWorker + Send + 'static,
-{
-    std::thread::spawn(move || {
-        use std::time::Duration;
-        const CHECK_INTERVAL: Duration = Duration::from_secs(30);
-        loop {
-            std::thread::sleep(CHECK_INTERVAL);
-            if stop_flag.load(Ordering::Relaxed) {
-                break;
-            }
-            let respawned = {
-                let mut map = match workers.lock() {
-                    Ok(g) => g,
-                    Err(e) => {
-                        log::error!("{log_prefix} worker map mutex poisoned: {e}");
-                        break;
-                    }
-                };
-                sweep_per_project_workers(&mut map, log_prefix)
-            };
-            for name in respawned {
-                let n = name.clone();
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    containers_cmd::recreate_project_containers_if_running(&n);
-                }));
-                if let Err(payload) = result {
-                    let msg = speedwave_runtime::log_sanitizer::panic_payload_to_string(&*payload);
-                    log::error!("{log_prefix} recreate panicked for '{name}': {msg}");
-                }
-            }
-        }
-        log::info!("{log_prefix} stopped");
-    });
-}
-
-fn start_oauth_watchdog(oauth_arc: SharedOauth) {
-    start_per_project_watchdog(oauth_arc, &OAUTH_WATCHDOG_STOP, "oauth watchdog");
 }
 
 fn show_audit_failure_dialog_and_exit(app: &tauri::AppHandle, title: &str, body: String) -> ! {
@@ -667,7 +463,7 @@ where
 fn main() {
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let sanitized = speedwave_runtime::log_sanitizer::sanitize(&format!("{info}"));
+        let sanitized = speedwave_runtime::api::log_sanitizer::sanitize(&format!("{info}"));
         log::error!("PANIC: {sanitized}");
         #[cfg(debug_assertions)]
         default_hook(info);
@@ -678,14 +474,18 @@ fn main() {
         }
     }));
 
+    let migrations = speedwave_migrations::run_all(speedwave_runtime::api::consts::data_dir());
+    let migration_notices =
+        secret_store_cmd::MigrationNotices::from_report(migrations.as_ref().ok());
+
     let setup_started = setup_wizard::SetupState::load().runtime_ready;
 
     if let Ok(exe) = std::env::current_exe() {
         if let Some(parent) = exe.parent() {
             if let Some(res) = reconcile::resolve_resources_dir(parent) {
-                std::env::set_var(speedwave_runtime::consts::BUNDLE_RESOURCES_ENV, &res);
+                std::env::set_var(speedwave_runtime::api::consts::BUNDLE_RESOURCES_ENV, &res);
                 if setup_started {
-                    if let Err(e) = speedwave_runtime::build::write_resources_marker(&res) {
+                    if let Err(e) = speedwave_runtime::api::build::write_resources_marker(&res) {
                         log::warn!("could not write resources-dir marker: {e}");
                     }
                 }
@@ -694,11 +494,11 @@ fn main() {
     }
 
     let chat_sessions: SharedChatSessions = Arc::new(chat_registry::ChatSessions::default());
-    let queue_service = speedwave_runtime::session::QueuedMessageService::new();
+    let queue_service = speedwave_runtime::api::session::QueuedMessageService::new();
     let transcript_store: transcription_cmd::TranscriptStoreHandle =
-        Arc::new(speedwave_runtime::transcription::TranscriptStore::new());
+        Arc::new(speedwave_runtime::api::transcription::TranscriptStore::new());
     let model_store: transcription_cmd::ModelStoreHandle =
-        Arc::new(speedwave_runtime::transcription::ModelStore::new());
+        Arc::new(speedwave_runtime::api::transcription::ModelStore::new());
     let transcript_drivers: transcription_cmd::DriversHandle =
         Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
     let transcript_forwarders: transcription_cmd::ForwardersHandle =
@@ -711,12 +511,12 @@ fn main() {
     let plugin_bridges: SharedPluginBridges =
         Arc::new(Mutex::new(std::collections::HashMap::new()));
     let mcp_os: SharedMcpOs = Arc::new(Mutex::new(None));
-    let pii_ner: pii_ner_service::SharedPiiNer = Arc::new(Mutex::new(None));
-    let oauth: SharedOauth = Arc::new(Mutex::new(std::collections::HashMap::new()));
+    let pii_ner =
+        Arc::new(speedwave_runtime::api::pii_ner_service::DetectorHost::with_firewall_rule());
     let auto_check_handle: SharedAutoCheckHandle = Arc::new(Mutex::new(None));
 
     reconcile::set_global_plugin_bridges(plugin_bridges.clone());
-    pii_ner_service::set_global_pii_ner(pii_ner.clone());
+    pii_ner_service::start_guardian(pii_ner.clone());
 
     let tray_available = Arc::new(AtomicBool::new(false));
     let tray_available_setup = tray_available.clone();
@@ -727,16 +527,12 @@ fn main() {
         plugin_bridges: plugin_bridges.clone(),
         mcp_os: mcp_os.clone(),
         pii_ner: pii_ner.clone(),
-        oauth: oauth.clone(),
         auto_check_handle: auto_check_handle.clone(),
     };
     let cleanup_ctx_window = cleanup_ctx.clone();
     let cleanup_ctx_runevent = cleanup_ctx.clone();
 
-    let initial_beta_enabled = config::load_user_config()
-        .map(|c| c.beta_enabled())
-        .unwrap_or(false);
-    let tray_state = tray::TrayMenuState::new(initial_beta_enabled);
+    let tray_state = tray::TrayMenuState::default();
 
     let cleanup_ctx_signal = cleanup_ctx.clone();
     match ctrlc::set_handler(move || {
@@ -819,8 +615,8 @@ fn main() {
                 .rotation_strategy(RotationStrategy::KeepSome(10))
                 .format(move |callback, message, record| {
                     let sanitized =
-                        speedwave_runtime::log_sanitizer::sanitize(&format!("{message}"));
-                    let ts = speedwave_runtime::log_ts::log_timestamp();
+                        speedwave_runtime::api::log_sanitizer::sanitize(&format!("{message}"));
+                    let ts = speedwave_runtime::api::log_ts::log_timestamp();
                     callback.finish(format_args!(
                         "{ts} [{level}][{target}] {sanitized}",
                         level = record.level(),
@@ -841,11 +637,11 @@ fn main() {
             }
         }))
         .manage(chat_sessions)
+        .manage(migration_notices)
         .manage(ide_bridge.clone())
         .manage(clipboard_bridge_slot.clone())
         .manage(plugin_bridges.clone())
         .manage(mcp_os.clone())
-        .manage(oauth.clone())
         .manage(queue_service.clone())
         .manage(transcript_store.clone())
         .manage(model_store.clone())
@@ -856,16 +652,39 @@ fn main() {
         .setup(move |app| {
             log::set_max_level(log::LevelFilter::Trace);
             logging_cmd::init_bundle_identifier(app.config().identifier.clone());
-            if let Err(e) = speedwave_runtime::config::migrate_drop_log_level_in(
-                speedwave_runtime::consts::data_dir(),
-            ) {
-                log::warn!("config migration failed: {e:#}");
+            match &migrations {
+                Ok(report) if report.failures.is_empty() => {
+                    log::debug!("migrations: {report}");
+                    for message in &report.messages {
+                        log::info!("migration: {message}");
+                    }
+                }
+                Ok(report) => {
+                    log::warn!("migrations: {report}");
+                    for message in &report.messages {
+                        log::info!("migration: {message}");
+                    }
+                    for (name, reason) in &report.failures {
+                        log::warn!("migration {name} failed: {reason}");
+                    }
+                }
+                Err(e) => {
+                    log::error!("startup migrations failed: the migrations lock could not be taken");
+                    let body = format!(
+                        "Speedwave could not update its data directory.\n\n{e}\n\n\
+                         Close other Speedwave windows and start the app again."
+                    );
+                    show_audit_failure_dialog_and_exit(
+                        app.handle(),
+                        "Startup migrations failed",
+                        body,
+                    );
+                }
             }
-            if let Err(e) = speedwave_runtime::config::heal_llm_config_on_disk() {
-                log::warn!("LLM config heal failed: {e:#}");
-            }
+            secret_store_cmd::log_startup_state(speedwave_runtime::api::consts::data_dir());
 
             notifications::install(app.handle());
+            keep_awake::install();
 
             if let Ok(mut slot) = clipboard_bridge_slot.lock() {
                 *slot = clipboard_bridge::spawn(app.handle().clone());
@@ -877,13 +696,13 @@ fn main() {
             }
             transcription_cmd::spawn_change_forwarder(app.handle().clone(), transcript_store);
 
-            if let Err(failures) = speedwave_runtime::plugin::audit_all() {
+            if let Err(failures) = speedwave_runtime::api::plugin::audit_all() {
                 let body = format_audit_failure_message(&failures);
                 log::error!("plugin audit failed:\n{}", body);
                 show_audit_failure_dialog_and_exit(app.handle(), "Plugin verification failed", body);
             }
 
-            if let Err(e) = speedwave_runtime::config::check_telemetry_policy_at_boot() {
+            if let Err(e) = speedwave_runtime::api::config::check_telemetry_policy_at_boot() {
                 let body = format!(
                     "Speedwave could not apply the organization telemetry policy.\n\n{e}\n\n\
                      Contact your administrator to correct the managed configuration."
@@ -892,7 +711,7 @@ fn main() {
                 show_audit_failure_dialog_and_exit(app.handle(), "Organization policy error", body);
             }
 
-            if let Err(e) = speedwave_runtime::pii_policy::check_pii_policy_at_boot() {
+            if let Err(e) = speedwave_runtime::api::pii_policy::check_pii_policy_at_boot() {
                 let body = format!(
                     "Speedwave could not apply the organization PII policy.\n\n{e}\n\n\
                      Contact your administrator to correct the managed configuration."
@@ -901,16 +720,11 @@ fn main() {
                 show_audit_failure_dialog_and_exit(app.handle(), "Organization policy error", body);
             }
 
+            slack_message_footer::write_effective_files_at_start(
+                speedwave_runtime::api::consts::data_dir(),
+            );
+
             if setup_started {
-                let cleaned =
-                    speedwave_runtime::legacy_token_cleanup::run_legacy_token_cleanup_at_startup();
-                if cleaned > 0 {
-                    log::info!("legacy token cleanup sanitised {cleaned} project(s)");
-                }
-
-                let _ =
-                    speedwave_runtime::oauth_state_migration::run_oauth_state_migration_at_startup();
-
                 init_and_start_ide_bridge(&ide_bridge, app.handle());
 
                 crate::bridges::plugin_bridge_manager::init_and_start(
@@ -918,10 +732,10 @@ fn main() {
                     app.handle(),
                 );
 
-                let script = speedwave_runtime::build::resolve_mcp_os_script();
+                let script = speedwave_runtime::api::build::resolve_mcp_os_script();
                 if let Some(script_path) = script {
                     let script_str = script_path.to_string_lossy().to_string();
-                    match speedwave_runtime::mcp_os_process::McpOsProcess::spawn(&script_str) {
+                    match speedwave_runtime::api::mcp_os_process::McpOsProcess::spawn(&script_str) {
                         Ok(proc) => {
                             let worker = crate::mirror_relay::RelayedWorker::new(proc);
                             log::info!("mcp-os process started (port {})", worker.port());
@@ -939,10 +753,9 @@ fn main() {
 
                 start_mcp_os_watchdog(mcp_os.clone(), app.handle().clone());
 
-                OAUTH_WATCHDOG_STOP.store(false, Ordering::Relaxed);
-                start_oauth_watchdog(oauth.clone());
+                session_refresh::start_sync(app.handle().clone());
             } else {
-                log::info!("setup not started, deferring IDE Bridge / mcp-os / oauth / link_cli until setup completes");
+                log::info!("setup not started, deferring IDE Bridge / mcp-os / token refresh / link_cli until setup completes");
             }
 
             let handle = updater::spawn_auto_check(app.handle().clone());
@@ -989,12 +802,7 @@ fn main() {
             }
 
             use tauri::Manager;
-            let tray_menu = tray::build_tray_menu(
-                app.handle(),
-                None,
-                app.state::<tray::TrayMenuState>().beta_enabled(),
-                setup_wizard::is_setup_complete(),
-            )?;
+            let tray_menu = tray::build_tray_menu(app.handle(), None)?;
             let tray_icon = tray::load_tray_icon()?;
 
             let mut tray_builder = TrayIconBuilder::with_id(tray::TRAY_ID)
@@ -1050,18 +858,6 @@ fn main() {
                                 log::warn!(
                                     "install_update clicked from tray but no version available"
                                 );
-                            }
-                        });
-                    }
-                    "toggle_beta" => {
-                        let app_clone = app.clone();
-                        tauri::async_runtime::spawn(async move {
-                            let current =
-                                app_clone.state::<tray::TrayMenuState>().beta_enabled();
-                            if let Err(e) =
-                                ui_prefs_cmd::apply_beta_toggle_inner(&app_clone, !current).await
-                            {
-                                log::error!("beta toggle from tray failed: {e}");
                             }
                         });
                     }
@@ -1178,6 +974,12 @@ fn main() {
             containers_cmd::set_provider_model,
             containers_cmd::clear_active_llm_provider,
             containers_cmd::restart_llm_proxy,
+            secret_store_cmd::get_secret_store_status,
+            secret_store_cmd::reset_secret_store,
+            access_cmd::get_access_settings,
+            access_cmd::set_read_only_mode,
+            access_cmd::get_integration_access,
+            access_cmd::set_integration_access_mode,
             pin_cmd::get_effort_pin,
             pin_cmd::set_effort_pin,
             pin_cmd::get_model_hint,
@@ -1196,7 +998,6 @@ fn main() {
             llm_cmd::discover_llm_models,
             llm_cmd::get_llm_usage,
             llm_cmd::get_usage_for_response,
-            llm_cmd::get_session_cost,
             llm_cmd::get_conversation_cost,
             auth_commands::save_api_key,
             auth_commands::delete_api_key,
@@ -1237,11 +1038,14 @@ fn main() {
             transcription_cmd::delete_transcript,
             transcription_cmd::get_transcript_markdown,
             transcription_cmd::rename_transcript,
+            transcription_cmd::rename_speaker,
             transcription_cmd::transcribe_transcript,
             transcription_cmd::postpone_transcription,
             transcription_cmd::import_transcription,
             transcription_cmd::export_transcript,
             transcription_cmd::reveal_transcript_audio,
+            transcription_cmd::transcript_audio_clip,
+            transcription_cmd::transcript_playable_secs,
             transcription_cmd::recommended_transcription_model,
             transcription_cmd::list_transcription_models,
             transcription_cmd::download_transcription_model,
@@ -1268,10 +1072,24 @@ fn main() {
             update_commands::get_update_settings,
             update_commands::set_update_settings,
             update_commands::get_bundle_reconcile_state,
-            ui_prefs_cmd::get_beta_enabled,
+            ui_prefs_cmd::get_feature_flags,
+            ui_prefs_cmd::set_feature_flag,
             export_diagnostics,
             integrations_cmd::get_integrations,
             integrations_cmd::set_integration_enabled,
+            browser::browser_status,
+            browser::browser_pairing_start,
+            browser::browser_pairing_confirm,
+            browser::browser_pairing_revoke,
+            browser::browser_session_open,
+            browser::browser_session_end,
+            browser::browser_session_stop,
+            browser::browser_settings,
+            browser::set_browser_settings,
+            git_repositories_cmd::get_git_repositories,
+            git_repositories_cmd::add_git_repository,
+            git_repositories_cmd::remove_git_repository,
+            gitlab_connection_cmd::test_gitlab_connection,
             integrations_cmd::set_os_integration_enabled,
             integrations_cmd::validate_os_integrations_on_startup,
             integrations_cmd::save_integration_credentials,
@@ -1288,7 +1106,8 @@ fn main() {
             slack_oauth_cmd::start_slack_oauth,
             slack_oauth_cmd::cancel_slack_oauth,
             slack_features::get_slack_features,
-            plugin_oauth_cmd::forget_plugin_oauth,
+            slack_message_footer::get_slack_message_footer,
+            slack_message_footer::set_slack_message_footer,
             redmine_api_cmd::validate_redmine_credentials,
             redmine_api_cmd::fetch_redmine_enumerations,
             plugin_cmd::get_plugins,
@@ -1312,10 +1131,12 @@ fn main() {
             system_settings_cmd::open_audio_capture_pane,
             notifications::get_notification_settings,
             notifications::set_notification_prefs,
+            keep_awake::get_keep_awake,
+            keep_awake::set_keep_awake,
             notifications::request_notification_permission,
             notifications::open_notification_settings,
             #[cfg(feature = "e2e")]
-            e2e_support::e2e_last_spawn_args,
+            e2e_support::e2e_chat_spawn,
             #[cfg(feature = "e2e")]
             e2e_support::e2e_last_applied_effort,
             #[cfg(feature = "e2e")]
@@ -1394,10 +1215,6 @@ fn main() {
 )]
 mod tests {
     use super::*;
-
-    fn v(items: &[&str]) -> Vec<String> {
-        items.iter().map(|s| s.to_string()).collect()
-    }
 
     #[test]
     fn is_own_origin_allows_app_and_dev_origins() {
@@ -1525,44 +1342,6 @@ mod tests {
     }
 
     #[test]
-    fn oauth_reconcile_no_change_when_sets_equal() {
-        assert_eq!(
-            oauth_reconcile_action(&v(&["a", "b"]), &v(&["a", "b"])),
-            OauthReconcile::NoChange
-        );
-    }
-
-    #[test]
-    fn oauth_reconcile_respawn_when_set_grows() {
-        assert_eq!(
-            oauth_reconcile_action(&v(&["a"]), &v(&["a", "b"])),
-            OauthReconcile::Respawn {
-                clear_bearer_map: false
-            }
-        );
-    }
-
-    #[test]
-    fn oauth_reconcile_respawn_when_set_shrinks_but_nonempty() {
-        assert_eq!(
-            oauth_reconcile_action(&v(&["a", "b"]), &v(&["a"])),
-            OauthReconcile::Respawn {
-                clear_bearer_map: false
-            }
-        );
-    }
-
-    #[test]
-    fn oauth_reconcile_clears_bearer_map_when_set_emptied() {
-        assert_eq!(
-            oauth_reconcile_action(&v(&["a"]), &[]),
-            OauthReconcile::Respawn {
-                clear_bearer_map: true
-            }
-        );
-    }
-
-    #[test]
     fn plugin_bridge_credentials_response_wire_format() {
         let resp = PluginBridgeCredentialsResponse {
             slug: "example-plugin".into(),
@@ -1640,85 +1419,6 @@ mod tests {
             1,
             "exactly one bullet for one failure"
         );
-    }
-
-    struct FakeWorker {
-        alive: bool,
-        respawn_result: Result<u16, String>,
-        respawn_calls: std::cell::Cell<u32>,
-    }
-    impl FakeWorker {
-        fn new(alive: bool, respawn_result: Result<u16, String>) -> Self {
-            Self {
-                alive,
-                respawn_result,
-                respawn_calls: std::cell::Cell::new(0),
-            }
-        }
-    }
-    impl WatchdogWorker for FakeWorker {
-        fn is_alive(&self) -> bool {
-            self.alive
-        }
-        fn respawn(&mut self) -> anyhow::Result<u16> {
-            self.respawn_calls.set(self.respawn_calls.get() + 1);
-            match &self.respawn_result {
-                Ok(p) => {
-                    self.alive = true;
-                    Ok(*p)
-                }
-                Err(e) => Err(anyhow::anyhow!(e.clone())),
-            }
-        }
-    }
-
-    #[test]
-    fn sweep_per_project_workers_empty_map_returns_empty() {
-        let mut map: std::collections::HashMap<String, FakeWorker> = Default::default();
-        assert!(sweep_per_project_workers(&mut map, "test").is_empty());
-    }
-
-    #[test]
-    fn sweep_per_project_workers_skips_alive_workers() {
-        let mut map = std::collections::HashMap::new();
-        map.insert("p".to_string(), FakeWorker::new(true, Ok(9999)));
-        let respawned = sweep_per_project_workers(&mut map, "test");
-        assert!(respawned.is_empty(), "alive worker must not be respawned");
-        assert_eq!(map["p"].respawn_calls.get(), 0);
-    }
-
-    #[test]
-    fn sweep_per_project_workers_collects_all_unhealthy_in_one_pass() {
-        let mut map = std::collections::HashMap::new();
-        map.insert("a".to_string(), FakeWorker::new(false, Ok(1111)));
-        map.insert("b".to_string(), FakeWorker::new(false, Ok(2222)));
-        let mut names = sweep_per_project_workers(&mut map, "test");
-        names.sort();
-        assert_eq!(names, vec!["a".to_string(), "b".to_string()]);
-    }
-
-    #[test]
-    fn sweep_per_project_workers_failed_respawn_excluded_from_respawned() {
-        let mut map = std::collections::HashMap::new();
-        map.insert(
-            "bad".to_string(),
-            FakeWorker::new(false, Err("spawn failed".into())),
-        );
-        map.insert("good".to_string(), FakeWorker::new(false, Ok(3333)));
-        let respawned = sweep_per_project_workers(&mut map, "test");
-        assert_eq!(respawned, vec!["good".to_string()]);
-        assert_eq!(map["bad"].respawn_calls.get(), 1);
-    }
-
-    #[test]
-    fn sweep_per_project_workers_mixed_alive_and_dead() {
-        let mut map = std::collections::HashMap::new();
-        map.insert("alive".to_string(), FakeWorker::new(true, Ok(0)));
-        map.insert("dead".to_string(), FakeWorker::new(false, Ok(4444)));
-        let respawned = sweep_per_project_workers(&mut map, "test");
-        assert_eq!(respawned, vec!["dead".to_string()]);
-        assert_eq!(map["alive"].respawn_calls.get(), 0);
-        assert_eq!(map["dead"].respawn_calls.get(), 1);
     }
 
     #[test]
@@ -1879,6 +1579,27 @@ mod tests {
         assert!(
             directive.contains("data:"),
             "CSP image directive must allow data: for image sources; got: {directive}"
+        );
+    }
+
+    #[test]
+    fn csp_media_src_allows_blob_for_transcript_playback() {
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json"))
+            .expect("tauri.conf.json parses");
+        let csp = conf["app"]["security"]["csp"]
+            .as_str()
+            .expect("app.security.csp is a string");
+
+        let directive = csp
+            .split(';')
+            .map(str::trim)
+            .find(|d| d.starts_with("media-src"))
+            .unwrap_or_else(|| panic!("CSP must define media-src; got: {csp}"));
+
+        assert_eq!(
+            directive, "media-src 'self' blob:",
+            "the transcript pane plays a recording span from a blob: URL, and WebView2 \
+             refuses it without media-src blob:; nothing else may load media; got: {directive}"
         );
     }
 

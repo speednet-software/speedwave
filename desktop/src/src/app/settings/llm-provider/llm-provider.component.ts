@@ -14,9 +14,24 @@ import {
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { TauriService } from '../../services/tauri.service';
+import {
+  anthropicLogout,
+  clearActiveLlmProvider,
+  deleteApiKey,
+  discoverLlmModels,
+  getAuthStatus,
+  getDefaultBaseUrl,
+  getLlmConfig,
+  getOpenrouterDefaultModel,
+  restartLlmProxy,
+  saveApiKey,
+  setLlmProviderKey,
+  updateLlmConfig,
+} from '../../services/tauri-commands.generated';
 import { ProjectStateService } from '../../services/project-state.service';
 import { ChatStateService } from '../../services/chat-state.service';
 import { LoggerService } from '../../services/logger.service';
+import { SettingsDirtyService } from '../settings-dirty.service';
 import { TooltipDirective } from '../../shared/tooltip.directive';
 import { eventValue } from '../../shared/dom-event';
 import { AuthTerminalComponent } from '../auth-terminal.component';
@@ -35,6 +50,11 @@ import {
   ProviderCardId,
   ProviderTarget,
 } from '../../models/llm';
+
+interface ApiKeyChange {
+  needs_restart: boolean;
+  restage_error: string | null;
+}
 
 interface ExtraProviderEdit {
   id: ExtraProviderId;
@@ -130,6 +150,15 @@ function classifyDiscoveryFailure(msg: string): {
   template: `
     <section id="section-llm-provider">
       <h2 class="view-title view-title-section text-[var(--ink)]">LLM providers</h2>
+
+      @if (managedByPolicy()) {
+        <div
+          class="mono mt-3 rounded border border-[var(--accent-dim)] bg-[var(--accent-soft)] px-3 py-2 text-[11px] text-[var(--accent)]"
+          data-testid="settings-llm-managed-notice"
+        >
+          Managed by your organization. Model traffic goes through your organization's gateway.
+        </div>
+      }
 
       @if (legacyMigrationProvider()) {
         <div
@@ -294,242 +323,248 @@ function classifyDiscoveryFailure(msg: string): {
         }
       </div>
 
-      <div
-        class="mt-2 rounded border"
-        [class]="
-          selectedTarget() === 'local'
-            ? 'border-[var(--accent-dim)] bg-[var(--accent-soft)]'
-            : 'border-[var(--line)] bg-[var(--bg-1)]'
-        "
-      >
-        <button
-          type="button"
-          role="radio"
-          [attr.aria-checked]="selectedTarget() === 'local'"
-          class="mono flex w-full items-center justify-between px-3 py-2 text-left text-[11px] font-medium"
-          [class]="selectedTarget() === 'local' ? 'text-[var(--accent)]' : 'text-[var(--ink-dim)]'"
-          data-testid="settings-llm-provider-local"
-          (click)="selectProvider('local')"
-        >
-          <span>
-            {{ selectedTarget() === 'local' ? '● ' : '○ ' }}local
-            <span class="text-[10px] text-[var(--ink-mute)]"> · own server</span>
-          </span>
-          @if (selectedTarget() !== 'local' && baseUrlByProviderView()) {
-            <span class="mono text-[10px] text-[var(--ink-mute)]">{{
-              baseUrlByProviderView()
-            }}</span>
-          }
-        </button>
-
-        @if (selectedTarget() === 'local') {
-          <div class="border-t border-[var(--line)] px-3 py-3">
-            <!-- Order: base_url → api_key → discover → model (only after a
-                 successful discover or a saved model) → advanced. -->
-            <div>
-              <label
-                class="mono mb-1 block text-[10px] uppercase tracking-widest text-[var(--ink-mute)]"
-                for="llm-base-url"
-                >base_url</label
-              >
-              <input
-                id="llm-base-url"
-                type="text"
-                [value]="baseUrl()"
-                (input)="onBaseUrlInput(inputValue($event))"
-                [placeholder]="defaultBaseUrl()"
-                class="mono w-full rounded border border-[var(--line)] bg-[var(--bg-1)] px-2 py-1.5 text-[12px] text-[var(--ink)]"
-                data-testid="settings-llm-base-url"
-              />
-            </div>
-
-            <!-- Bearer for servers requiring auth; on a load-balanced cluster
-                 a unique per-user value also pins session stickiness. -->
-            <div class="mt-3">
-              <label
-                class="mono mb-1 block text-[10px] uppercase tracking-widest text-[var(--ink-mute)]"
-                for="llm-api-key"
-                >api_key (optional)</label
-              >
-              <input
-                id="llm-api-key"
-                type="password"
-                autocomplete="off"
-                spellcheck="false"
-                [value]="apiKey()"
-                (input)="onApiKeyInput(inputValue($event))"
-                [placeholder]="
-                  hasApiKey()
-                    ? '••••• (key saved — type to replace, clear to remove)'
-                    : 'Bearer token (e.g. sk-…)'
-                "
-                class="mono w-full rounded border border-[var(--line)] bg-[var(--bg-1)] px-2 py-1.5 text-[12px] text-[var(--ink)]"
-                data-testid="settings-llm-api-key"
-              />
-            </div>
-
-            <button
-              type="button"
-              data-testid="settings-llm-refresh"
-              class="mono mt-3 inline-flex items-center gap-1 rounded bg-[var(--accent)] px-3 py-1.5 text-[11px] font-medium text-[var(--on-accent)] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
-              [disabled]="discoveryState().kind === 'in-flight'"
-              (click)="discoverModels(true)"
-              appTooltip="Test the connection to this server (models list + Messages API)"
-              placement="top"
-            >
-              @if (discoveryState().kind === 'in-flight') {
-                &#8635; testing connection...
-              } @else {
-                &#8635; test connection
-              }
-            </button>
-
-            @let discovery = discoveryState();
-            @if (discovery.kind === 'failed') {
-              <p
-                class="mono mt-1 text-[11px] text-[var(--amber)]"
-                [attr.data-testid]="
-                  discovery.reason === 'messages-endpoint'
-                    ? 'settings-llm-messages-endpoint-warning'
-                    : 'settings-llm-discovery-error'
-                "
-              >
-                {{ discoveryFailureMessage() }} Fix the connection to save.
-              </p>
-            }
-            @if (discovery.kind === 'in-flight') {
-              <p
-                class="mono mt-1 text-[11px] text-[var(--ink-mute)]"
-                data-testid="settings-llm-discovering"
-              >
-                Probing {{ discovery.url }}...
-              </p>
-            }
-
-            @if (discovery.kind === 'ready') {
-              <p
-                class="mono mt-3 text-[11px] text-[var(--ink-mute)]"
-                data-testid="settings-llm-test-success"
-              >
-                Server OK · {{ discovery.models.length }} models · Messages API OK · new sessions
-                start on {{ localStartModel(discovery.models) }} until you pick one in chat
-              </p>
-            }
-
-            <details class="mt-3">
-              <summary
-                class="mono cursor-pointer text-[10px] uppercase tracking-widest text-[var(--ink-mute)]"
-              >
-                advanced
-              </summary>
-              <div class="mt-2">
-                <label
-                  class="mono mb-1 block text-[10px] uppercase tracking-widest text-[var(--ink-mute)]"
-                  for="llm-custom-headers"
-                  >custom_headers</label
-                >
-                <textarea
-                  id="llm-custom-headers"
-                  rows="3"
-                  spellcheck="false"
-                  [value]="customHeaders()"
-                  (input)="onCustomHeadersInput(inputValue($event))"
-                  [placeholder]="
-                    hasCustomHeaders()
-                      ? '••••• (saved — type to replace, clear to remove)'
-                      : 'X-Tenant-ID: foo'
-                  "
-                  class="mono w-full rounded border border-[var(--line)] bg-[var(--bg-1)] px-2 py-1.5 text-[12px] text-[var(--ink)]"
-                  data-testid="settings-llm-custom-headers"
-                ></textarea>
-                <p class="mono mt-1 text-[10px] text-[var(--ink-mute)]">
-                  One header per line, <code>Name: Value</code>. Cannot set Authorization. Sessions
-                  with custom headers bypass the proxy (no usage tracking).
-                </p>
-              </div>
-            </details>
-          </div>
-        }
-      </div>
-
-      @for (entry of extraProviders(); track entry.id) {
+      @if (!managedByPolicy()) {
         <div
           class="mt-2 rounded border"
           [class]="
-            selectedTarget() === entry.id
+            selectedTarget() === 'local'
               ? 'border-[var(--accent-dim)] bg-[var(--accent-soft)]'
               : 'border-[var(--line)] bg-[var(--bg-1)]'
           "
-          [attr.data-testid]="'settings-llm-extra-' + entry.id"
         >
           <button
             type="button"
             role="radio"
-            [attr.aria-checked]="selectedTarget() === entry.id"
-            class="mono flex w-full items-center gap-2 px-3 py-2 text-left text-[11px] font-medium"
+            [attr.aria-checked]="selectedTarget() === 'local'"
+            class="mono flex w-full items-center justify-between px-3 py-2 text-left text-[11px] font-medium"
             [class]="
-              selectedTarget() === entry.id ? 'text-[var(--accent)]' : 'text-[var(--ink-dim)]'
+              selectedTarget() === 'local' ? 'text-[var(--accent)]' : 'text-[var(--ink-dim)]'
             "
-            [attr.data-testid]="'settings-llm-extra-select-' + entry.id"
-            (click)="onExtraHeaderClick(entry)"
+            data-testid="settings-llm-provider-local"
+            (click)="selectProvider('local')"
           >
-            {{ selectedTarget() === entry.id ? '●' : '○' }} {{ entry.id }}
-            <span class="text-[10px] text-[var(--ink-mute)]"> · openrouter </span>
+            <span>
+              {{ selectedTarget() === 'local' ? '● ' : '○ ' }}local
+              <span class="text-[10px] text-[var(--ink-mute)]"> · own server</span>
+            </span>
+            @if (selectedTarget() !== 'local' && baseUrlByProviderView()) {
+              <span class="mono text-[10px] text-[var(--ink-mute)]">{{
+                baseUrlByProviderView()
+              }}</span>
+            }
           </button>
-          @if (expandedExtraId === entry.id) {
-            <!-- Order: api_key → discover → model (only after catalog loads),
-                 matching the local card. -->
+
+          @if (selectedTarget() === 'local') {
             <div class="border-t border-[var(--line)] px-3 py-3">
-              <label
-                class="mono mb-1 block text-[10px] uppercase tracking-widest text-[var(--ink-mute)]"
-                [attr.for]="'extra-key-' + entry.id"
-                >api_key</label
-              >
-              <input
-                [id]="'extra-key-' + entry.id"
-                type="password"
-                autocomplete="off"
-                spellcheck="false"
-                [value]="entry.keyInput"
-                (input)="onExtraKeyInput(entry, inputValue($event))"
-                [placeholder]="
-                  entry.hasKey ? '••••• (key saved — type to replace, clear to remove)' : 'api key'
-                "
-                class="mono w-full rounded border border-[var(--line)] bg-[var(--bg-1)] px-2 py-1.5 text-[12px] text-[var(--ink)]"
-                [attr.data-testid]="'settings-llm-extra-key-' + entry.id"
-              />
+              <!-- Order: base_url → api_key → discover → model (only after a
+                 successful discover or a saved model) → advanced. -->
+              <div>
+                <label
+                  class="mono mb-1 block text-[10px] uppercase tracking-widest text-[var(--ink-mute)]"
+                  for="llm-base-url"
+                  >base_url</label
+                >
+                <input
+                  id="llm-base-url"
+                  type="text"
+                  [value]="baseUrl()"
+                  (input)="onBaseUrlInput(inputValue($event))"
+                  [placeholder]="defaultBaseUrl()"
+                  class="mono w-full rounded border border-[var(--line)] bg-[var(--bg-1)] px-2 py-1.5 text-[12px] text-[var(--ink)]"
+                  data-testid="settings-llm-base-url"
+                />
+              </div>
+
+              <!-- Bearer for servers requiring auth; on a load-balanced cluster
+                 a unique per-user value also pins session stickiness. -->
+              <div class="mt-3">
+                <label
+                  class="mono mb-1 block text-[10px] uppercase tracking-widest text-[var(--ink-mute)]"
+                  for="llm-api-key"
+                  >api_key (optional)</label
+                >
+                <input
+                  id="llm-api-key"
+                  type="password"
+                  autocomplete="off"
+                  spellcheck="false"
+                  [value]="apiKey()"
+                  (input)="onApiKeyInput(inputValue($event))"
+                  [placeholder]="
+                    hasApiKey()
+                      ? '••••• (key saved — type to replace, clear to remove)'
+                      : 'Bearer token (e.g. sk-…)'
+                  "
+                  class="mono w-full rounded border border-[var(--line)] bg-[var(--bg-1)] px-2 py-1.5 text-[12px] text-[var(--ink)]"
+                  data-testid="settings-llm-api-key"
+                />
+              </div>
 
               <button
                 type="button"
+                data-testid="settings-llm-refresh"
                 class="mono mt-3 inline-flex items-center gap-1 rounded bg-[var(--accent)] px-3 py-1.5 text-[11px] font-medium text-[var(--on-accent)] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
-                [disabled]="entry.discovering || !canDiscoverExtra(entry)"
-                (click)="discoverExtraModels(entry)"
-                [attr.data-testid]="'settings-llm-extra-refresh-' + entry.id"
+                [disabled]="discoveryState().kind === 'in-flight'"
+                (click)="discoverModels(true)"
+                appTooltip="Test the connection to this server (models list + Messages API)"
+                placement="top"
               >
-                {{ entry.discovering ? '↻ testing connection...' : '↻ test connection' }}
+                @if (discoveryState().kind === 'in-flight') {
+                  &#8635; testing connection...
+                } @else {
+                  &#8635; test connection
+                }
               </button>
 
-              @if (entry.discoverError) {
+              @let discovery = discoveryState();
+              @if (discovery.kind === 'failed') {
                 <p
                   class="mono mt-1 text-[11px] text-[var(--amber)]"
-                  [attr.data-testid]="'settings-llm-extra-discovery-error-' + entry.id"
+                  [attr.data-testid]="
+                    discovery.reason === 'messages-endpoint'
+                      ? 'settings-llm-messages-endpoint-warning'
+                      : 'settings-llm-discovery-error'
+                  "
                 >
-                  {{ extraDiscoveryErrorMessage(entry) }} Fix the connection to save.
+                  {{ discoveryFailureMessage() }} Fix the connection to save.
+                </p>
+              }
+              @if (discovery.kind === 'in-flight') {
+                <p
+                  class="mono mt-1 text-[11px] text-[var(--ink-mute)]"
+                  data-testid="settings-llm-discovering"
+                >
+                  Probing {{ discovery.url }}...
                 </p>
               }
 
-              @if (entry.lastTest?.passed) {
+              @if (discovery.kind === 'ready') {
                 <p
                   class="mono mt-3 text-[11px] text-[var(--ink-mute)]"
-                  [attr.data-testid]="'settings-llm-extra-test-success-' + entry.id"
+                  data-testid="settings-llm-test-success"
                 >
-                  Key OK · new sessions start on {{ extraStartModel(entry) }} until you pick one in
-                  chat
+                  Server OK · {{ discovery.models.length }} models · Messages API OK · new sessions
+                  start on {{ localStartModel(discovery.models) }} until you pick one in chat
                 </p>
               }
+
+              <details class="mt-3">
+                <summary
+                  class="mono cursor-pointer text-[10px] uppercase tracking-widest text-[var(--ink-mute)]"
+                >
+                  advanced
+                </summary>
+                <div class="mt-2">
+                  <label
+                    class="mono mb-1 block text-[10px] uppercase tracking-widest text-[var(--ink-mute)]"
+                    for="llm-custom-headers"
+                    >custom_headers</label
+                  >
+                  <textarea
+                    id="llm-custom-headers"
+                    rows="3"
+                    spellcheck="false"
+                    [value]="customHeaders()"
+                    (input)="onCustomHeadersInput(inputValue($event))"
+                    [placeholder]="
+                      hasCustomHeaders()
+                        ? '••••• (saved — type to replace, clear to remove)'
+                        : 'X-Tenant-ID: foo'
+                    "
+                    class="mono w-full rounded border border-[var(--line)] bg-[var(--bg-1)] px-2 py-1.5 text-[12px] text-[var(--ink)]"
+                    data-testid="settings-llm-custom-headers"
+                  ></textarea>
+                  <p class="mono mt-1 text-[10px] text-[var(--ink-mute)]">
+                    One header per line, <code>Name: Value</code>. Cannot set Authorization.
+                    Sessions with custom headers bypass the proxy (no usage tracking).
+                  </p>
+                </div>
+              </details>
             </div>
           }
         </div>
+
+        @for (entry of extraProviders(); track entry.id) {
+          <div
+            class="mt-2 rounded border"
+            [class]="
+              selectedTarget() === entry.id
+                ? 'border-[var(--accent-dim)] bg-[var(--accent-soft)]'
+                : 'border-[var(--line)] bg-[var(--bg-1)]'
+            "
+            [attr.data-testid]="'settings-llm-extra-' + entry.id"
+          >
+            <button
+              type="button"
+              role="radio"
+              [attr.aria-checked]="selectedTarget() === entry.id"
+              class="mono flex w-full items-center gap-2 px-3 py-2 text-left text-[11px] font-medium"
+              [class]="
+                selectedTarget() === entry.id ? 'text-[var(--accent)]' : 'text-[var(--ink-dim)]'
+              "
+              [attr.data-testid]="'settings-llm-extra-select-' + entry.id"
+              (click)="onExtraHeaderClick(entry)"
+            >
+              {{ selectedTarget() === entry.id ? '●' : '○' }} {{ entry.id }}
+              <span class="text-[10px] text-[var(--ink-mute)]"> · openrouter </span>
+            </button>
+            @if (expandedExtraId === entry.id) {
+              <!-- Order: api_key → discover → model (only after catalog loads),
+                 matching the local card. -->
+              <div class="border-t border-[var(--line)] px-3 py-3">
+                <label
+                  class="mono mb-1 block text-[10px] uppercase tracking-widest text-[var(--ink-mute)]"
+                  [attr.for]="'extra-key-' + entry.id"
+                  >api_key</label
+                >
+                <input
+                  [id]="'extra-key-' + entry.id"
+                  type="password"
+                  autocomplete="off"
+                  spellcheck="false"
+                  [value]="entry.keyInput"
+                  (input)="onExtraKeyInput(entry, inputValue($event))"
+                  [placeholder]="
+                    entry.hasKey
+                      ? '••••• (key saved — type to replace, clear to remove)'
+                      : 'api key'
+                  "
+                  class="mono w-full rounded border border-[var(--line)] bg-[var(--bg-1)] px-2 py-1.5 text-[12px] text-[var(--ink)]"
+                  [attr.data-testid]="'settings-llm-extra-key-' + entry.id"
+                />
+
+                <button
+                  type="button"
+                  class="mono mt-3 inline-flex items-center gap-1 rounded bg-[var(--accent)] px-3 py-1.5 text-[11px] font-medium text-[var(--on-accent)] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+                  [disabled]="entry.discovering || !canDiscoverExtra(entry)"
+                  (click)="discoverExtraModels(entry)"
+                  [attr.data-testid]="'settings-llm-extra-refresh-' + entry.id"
+                >
+                  {{ entry.discovering ? '↻ testing connection...' : '↻ test connection' }}
+                </button>
+
+                @if (entry.discoverError) {
+                  <p
+                    class="mono mt-1 text-[11px] text-[var(--amber)]"
+                    [attr.data-testid]="'settings-llm-extra-discovery-error-' + entry.id"
+                  >
+                    {{ extraDiscoveryErrorMessage(entry) }} Fix the connection to save.
+                  </p>
+                }
+
+                @if (entry.lastTest?.passed) {
+                  <p
+                    class="mono mt-3 text-[11px] text-[var(--ink-mute)]"
+                    [attr.data-testid]="'settings-llm-extra-test-success-' + entry.id"
+                  >
+                    Key OK · new sessions start on {{ extraStartModel(entry) }} until you pick one
+                    in chat
+                  </p>
+                }
+              </div>
+            }
+          </div>
+        }
       }
 
       <div class="mt-4 flex items-center gap-3">
@@ -558,6 +593,7 @@ export class LlmProviderComponent implements OnInit, OnDestroy {
   defaultBaseUrl = signal('');
   saving = signal(false);
   saved = signal(false);
+  protected managedByPolicy = signal(false);
 
   apiKey = signal('');
   apiKeyTouched = signal(false);
@@ -628,6 +664,7 @@ export class LlmProviderComponent implements OnInit, OnDestroy {
   private destroyRef = inject(DestroyRef);
   private tauri = inject(TauriService);
   private projectState = inject(ProjectStateService);
+  private readonly dirtyRegistry = inject(SettingsDirtyService);
 
   /** Reloads the Anthropic auth status whenever the active project changes. */
   constructor() {
@@ -649,6 +686,15 @@ export class LlmProviderComponent implements OnInit, OnDestroy {
         this.oauthWatcher.startPoll();
       }
     });
+    const unregister = this.dirtyRegistry.register({
+      name: 'LLM provider',
+      isDirty: computed(
+        () =>
+          this.loadedConfigSnapshot() !== '' && this.loadedAuthSnapshot() !== '' && this.isDirty()
+      ),
+      save: () => this.saveConfig(),
+    });
+    inject(DestroyRef).onDestroy(unregister);
   }
 
   private chatState = inject(ChatStateService);
@@ -671,7 +717,7 @@ export class LlmProviderComponent implements OnInit, OnDestroy {
 
   private async loadOpenrouterDefaultModel(): Promise<void> {
     try {
-      const id = await this.tauri.invoke<string>('get_openrouter_default_model');
+      const id = await getOpenrouterDefaultModel<string>(this.tauri);
       this.openrouterDefaultModel.set(id);
       this.cdr.markForCheck();
     } catch {}
@@ -783,7 +829,7 @@ export class LlmProviderComponent implements OnInit, OnDestroy {
     this.cdr.markForCheck();
     try {
       const apiKey = entry.keyInput.trim() ? entry.keyInput.trim() : undefined;
-      const res = await this.tauri.invoke<DiscoverResult>('discover_llm_models', {
+      const res = await discoverLlmModels<DiscoverResult>(this.tauri, {
         args: { provider: 'openrouter', baseUrl: '', apiKey },
       });
       const models = res?.models ?? [];
@@ -889,7 +935,7 @@ export class LlmProviderComponent implements OnInit, OnDestroy {
     this.cdr.markForCheck();
     if (provider !== 'anthropic' && !this.defaultBaseUrlsByProvider[provider]) {
       try {
-        const freshDefault = await this.tauri.invoke<string | null>('get_default_base_url', {
+        const freshDefault = await getDefaultBaseUrl<string | null>(this.tauri, {
           provider,
         });
         if (freshDefault) {
@@ -944,7 +990,7 @@ export class LlmProviderComponent implements OnInit, OnDestroy {
       if (this.customHeadersTouched()) {
         args.customHeaders = nullIfEmpty(this.customHeaders());
       }
-      const result = await this.tauri.invoke<DiscoverResult>('discover_llm_models', {
+      const result = await discoverLlmModels<DiscoverResult>(this.tauri, {
         args,
       });
       const messagesOk = result.messages_endpoint_ok ?? null;
@@ -979,7 +1025,7 @@ export class LlmProviderComponent implements OnInit, OnDestroy {
     const project = this.activeProject();
     if (!project) return;
     try {
-      const status = await this.tauri.invoke<AuthStatusResponse>('get_auth_status', { project });
+      const status = await getAuthStatus<AuthStatusResponse>(this.tauri, { project });
       this.applyAuthStatusFor(project, status);
     } catch (e) {
       if (this.activeProject() === project && this.oauthSignIn() === 'pending') {
@@ -1007,7 +1053,7 @@ export class LlmProviderComponent implements OnInit, OnDestroy {
     if (this.projectState.isSettledOn(project)) this.projectState.applyAuthStatus(status);
   }
 
-  /** Saves the Anthropic API key to the project's secrets directory. */
+  /** Saves the Anthropic API key, which also records the `anthropic_api_key` kind, and asks for the restart the backend reports. */
   async saveAnthropicApiKey(): Promise<void> {
     const project = this.activeProject();
     const apiKey = this.anthropicApiKeyInput();
@@ -1016,13 +1062,13 @@ export class LlmProviderComponent implements OnInit, OnDestroy {
     this.anthropicApiKeySaved.set(false);
     this.errorOccurred.emit('');
     try {
-      await this.tauri.invoke('save_api_key', {
+      const change = await saveApiKey<ApiKeyChange>(this.tauri, {
         project,
         apiKey,
       });
       this.anthropicApiKeySaved.set(true);
       this.anthropicApiKeyInput.set('');
-      await this.loadAuthStatus();
+      await this.applyAnthropicKeyChange(project, change);
       setTimeout(() => {
         this.anthropicApiKeySaved.set(false);
         this.cdr.markForCheck();
@@ -1034,18 +1080,26 @@ export class LlmProviderComponent implements OnInit, OnDestroy {
     this.cdr.markForCheck();
   }
 
-  /** Removes the stored Anthropic API key for the active project. */
+  /** Removes the stored Anthropic API key, which restores the `anthropic_oauth` kind, and asks for the restart the backend reports. */
   async deleteAnthropicApiKey(): Promise<void> {
     const project = this.activeProject();
     if (!project) return;
     this.errorOccurred.emit('');
     try {
-      await this.tauri.invoke('delete_api_key', { project });
-      await this.loadAuthStatus();
+      const change = await deleteApiKey<ApiKeyChange>(this.tauri, { project });
+      await this.applyAnthropicKeyChange(project, change);
     } catch (e: unknown) {
       this.errorOccurred.emit(e instanceof Error ? e.message : String(e));
     }
     this.cdr.markForCheck();
+  }
+
+  private async applyAnthropicKeyChange(project: string, change: ApiKeyChange): Promise<void> {
+    await this.loadAuthStatus();
+    if (change.restage_error) this.errorOccurred.emit(change.restage_error);
+    if (!change.needs_restart) return;
+    this.projectState.requestRestartFor(project);
+    await this.loadConfig();
   }
 
   private oauthDoneInFlight = false;
@@ -1063,6 +1117,7 @@ export class LlmProviderComponent implements OnInit, OnDestroy {
       if (this.oauthAuthenticated()) {
         this.selectedTarget.set('anthropic');
         this.provider.set('anthropic');
+        await this.saveInFlight;
         await this.saveConfig(true);
       }
     } finally {
@@ -1078,8 +1133,8 @@ export class LlmProviderComponent implements OnInit, OnDestroy {
   async anthropicLogout(project: string): Promise<void> {
     this.loggingOut.set(true);
     try {
-      await this.tauri.invoke<void>('anthropic_logout', { project });
-      await this.tauri.invoke<void>('clear_active_llm_provider', { project });
+      await anthropicLogout<void>(this.tauri, { project });
+      await clearActiveLlmProvider<void>(this.tauri, { project });
       if (this.projectState.isSettledOn(project)) this.projectState.forceUnconfigured();
       await this.loadAuthStatus();
       this.oauthWatcher.startPoll();
@@ -1274,11 +1329,24 @@ export class LlmProviderComponent implements OnInit, OnDestroy {
     return fp !== savedFp;
   }
 
+  private saveInFlight: Promise<void> | null = null;
+
   /**
-   * Persists the LLM provider configuration to the backend.
+   * Single-flight wrapper: a save already in flight is returned as-is, never started twice.
+   * A concurrent call while one is in flight ignores its own `forceRestart` and rides the
+   * in-flight save's — acceptable because the UI disables Save while saving, so only the
+   * guard (always default `forceRestart`) can race a user-initiated save.
    * @param forceRestart - forces a full restart even if `active` is unchanged, so a running container can't stay routed to a stale provider
    */
   async saveConfig(forceRestart = false): Promise<void> {
+    if (this.saveInFlight) return this.saveInFlight;
+    this.saveInFlight = this.doSaveConfig(forceRestart).finally(() => {
+      this.saveInFlight = null;
+    });
+    return this.saveInFlight;
+  }
+
+  private async doSaveConfig(forceRestart = false): Promise<void> {
     const project = this.activeProject();
     const provider = this.provider();
     const localIsActive = this.effectiveTarget() === 'local';
@@ -1366,14 +1434,16 @@ export class LlmProviderComponent implements OnInit, OnDestroy {
         update.custom_headers = nullIfEmpty(this.customHeaders());
       }
       const touchedExtras = this.extraProviders().filter((e) => e.keyTouched);
+      let restageError: string | null = null;
       for (const extra of touchedExtras) {
-        await this.tauri.invoke('set_llm_provider_key', {
+        const failed = await setLlmProviderKey<string | null>(this.tauri, {
           providerId: extra.id,
           key: nullIfEmpty(extra.keyInput),
           project,
         });
+        restageError ??= failed ?? null;
       }
-      await this.tauri.invoke('update_llm_config', { update });
+      await updateLlmConfig(this.tauri, { update });
 
       const savedLocal = update.providers.find((p) => p.id === 'local');
       this.loadedLocalEntry = savedLocal ? { ...savedLocal } : null;
@@ -1406,7 +1476,11 @@ export class LlmProviderComponent implements OnInit, OnDestroy {
       void this.chatState.refreshLlmConfigCacheAll();
       if (!this.destroyRef.destroyed) this.providerChange.emit(provider);
       const activeKey = this.computeActiveKey(active.provider_id, active.model, update.providers);
-      await this.applySavedConfig(project, forceRestart || activeKey !== this.loadedActiveKey);
+      await this.applySavedConfig(
+        project,
+        forceRestart || restageError !== null || activeKey !== this.loadedActiveKey
+      );
+      if (restageError !== null) this.errorOccurred.emit(restageError);
       this.loadedActiveKey = activeKey;
       this.snapshotSavedForm();
       setTimeout(() => {
@@ -1433,7 +1507,7 @@ export class LlmProviderComponent implements OnInit, OnDestroy {
       return;
     }
     try {
-      await this.tauri.invoke('restart_llm_proxy', { project });
+      await restartLlmProxy(this.tauri, { project });
     } catch (e: unknown) {
       this.log.warn(
         `restart_llm_proxy failed, falling back to full restart: ${
@@ -1449,12 +1523,13 @@ export class LlmProviderComponent implements OnInit, OnDestroy {
     let rowPickedWhileLoading: ExtraProviderEdit | undefined;
     let loadedActiveRow: ExtraProviderEdit | undefined;
     try {
-      const config = await this.tauri.invoke<LlmConfigResponse>('get_llm_config', {
+      const config = await getLlmConfig<LlmConfigResponse>(this.tauri, {
         project: this.activeProject(),
       });
       rowPickedWhileLoading = this.extraProviders().find(
         (p) => p.id === this.targetPickedWhileLoading
       );
+      this.managedByPolicy.set(!!config.managed_by_policy);
       const persistedProvider = config.provider || 'anthropic';
       if (LEGACY_LOCAL_PROVIDERS.includes(persistedProvider)) {
         this.legacyMigrationProvider.set(persistedProvider);

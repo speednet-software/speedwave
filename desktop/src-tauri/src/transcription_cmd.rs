@@ -1,11 +1,8 @@
-//! Tauri commands for meeting transcription (ADR-056); thin layer over `transcription` module.
-//! Events forward via per-session `transcript_event::<id>` channels (ADR-043 delivery shape).
-
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
-use speedwave_runtime::transcription::{
+use speedwave_runtime::api::transcription::{
     self, AudioSource, AudioSourceInfo, CaptureCapabilities, Diarizer, DiarizerLoader,
     DriverConfig, DriverError, FinalizeConfig, GpuClass, Language, ModelStatusEntry, ModelStore,
     NemotronDiarizer, StopSignal, StoreError, TranscribeOptions, TranscriptDriver, TranscriptEvent,
@@ -16,42 +13,28 @@ use tauri::{AppHandle, Emitter};
 use tokio::sync::broadcast;
 use uuid::Uuid;
 
-/// Tauri-managed `TranscriptStore`.
 pub type TranscriptStoreHandle = Arc<TranscriptStore>;
-/// Tauri-managed `ModelStore`.
 pub type ModelStoreHandle = Arc<ModelStore>;
-/// Tauri-managed map of in-flight recordings → their stop signal.
 pub type DriversHandle = Arc<Mutex<HashMap<Uuid, StopSignal>>>;
-/// Sessions that already have a live event forwarder — guards against
-/// double-spawning on repeated `subscribe_transcript` calls.
 pub type ForwardersHandle = Arc<Mutex<HashSet<Uuid>>>;
-/// Model keys with a download in flight — single-flight guard: a second
-/// concurrent download would corrupt the shared `.part` temp file.
 pub type DownloadsHandle = Arc<Mutex<HashSet<String>>>;
 
-/// Per-session Tauri event name for transcript streams.
 pub fn transcript_event_name(id: Uuid) -> String {
     format!("transcript_event::{id}")
 }
 
-/// Per-model-download progress event name.
 pub const MODEL_PROGRESS_EVENT: &str = "transcription_model_status";
 
-/// App-wide event carrying the id of a session whose recordings-list row changed.
 pub const TRANSCRIPTS_CHANGED_EVENT: &str = "transcripts_changed";
 
 const NO_WHISPER_MODEL: &str =
     "no Whisper model is downloaded; download it in Settings → Meeting transcription";
 
-/// Validates a transcript id (UUID v4 string). Same shape as
-/// `history::validate_session_id` but parses to `Uuid`.
 fn parse_transcript_id(s: &str) -> Result<Uuid, String> {
     crate::history::validate_session_id(s).map_err(|e| e.to_string())?;
     Uuid::parse_str(s).map_err(|e| format!("invalid transcript id: {e}"))
 }
 
-/// Truncates a UUID for log lines so CodeQL's "log sensitive" heuristics (keyed off the
-/// `session_id` name) don't flag every diagnostic; first 8 hex chars are enough to correlate.
 fn short_id(id: Uuid) -> String {
     let mut s = id.to_string();
     s.truncate(8);
@@ -67,28 +50,20 @@ pub async fn list_audio_sources() -> Result<Vec<AudioSourceInfo>, String> {
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
 pub struct StartAck {
-    /// New session id.
     pub session_id: Uuid,
-    /// Tauri event channel for the live stream.
     pub event_name: String,
-    /// Initial snapshot — apply this before listening to events.
     pub snapshot: TranscriptSession,
 }
 
-/// Frontend-supplied inputs for `start_transcription`. Grouped so the Tauri
-/// command stays under the 7-argument clippy limit.
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StartParams {
     pub source: serde_json::Value,
     pub language: String,
-    /// `false` = record-only: skip the live pass entirely; the transcript comes from the
-    /// offline pass after stop (ADR-056 Am. 13). Defaults on for older frontends.
     #[serde(default = "default_live")]
     pub live: bool,
 }
 
-/// Serde default for [`StartParams::live`].
 fn default_live() -> bool {
     true
 }
@@ -187,8 +162,6 @@ pub async fn start_transcription(
     })
 }
 
-/// Claims the driver-registry slot for `id`; rejecting an occupied slot is the one-recording-
-/// per-session invariant (a blind insert would let a losing start/resume clobber the winner).
 fn register_driver(drivers: &DriversHandle, id: Uuid, stop: &StopSignal) -> Result<(), String> {
     let mut g = drivers
         .lock()
@@ -204,8 +177,6 @@ fn register_driver(drivers: &DriversHandle, id: Uuid, stop: &StopSignal) -> Resu
     }
 }
 
-/// Releases the registry slot for `id` only while it still holds `stop` (a stale cleanup must
-/// not clobber a successor); recovers a poisoned lock, as a skipped removal blocks resume/delete.
 fn unregister_driver(drivers: &DriversHandle, id: Uuid, stop: &StopSignal) {
     let mut g = drivers
         .lock()
@@ -243,8 +214,6 @@ fn unregister_driver_and_repaint_tray(
     crate::tray::refresh_tray_icon(app);
 }
 
-/// Runs a built driver on a blocking task; cleans up the stop-signal registry
-/// and wakes `await_finished()` waiters when it winds down.
 fn spawn_driver(
     cfg: DriverConfig,
     audio_wav: std::path::PathBuf,
@@ -255,6 +224,7 @@ fn spawn_driver(
     let stop_for_cleanup = cfg.stop.clone();
     let driver = TranscriptDriver::new(cfg);
     tokio::task::spawn_blocking(move || {
+        let _awake = crate::keep_awake::hold("a recording");
         if let Err(e) = driver.run(&audio_wav) {
             log::warn!(
                 "transcript driver for {} ended with error: {e}",
@@ -266,12 +236,10 @@ fn spawn_driver(
     });
 }
 
-/// Sums prior parts' durations to place the new part on the session timeline; an
-/// unreadable part aborts the resume (treating it as zero would overlap the timelines).
 fn resume_time_base(parts: &[std::path::PathBuf]) -> Result<std::time::Duration, String> {
     let mut total = std::time::Duration::ZERO;
     for part in parts {
-        match speedwave_runtime::transcription::wav_duration(part) {
+        match speedwave_runtime::api::transcription::wav_duration(part) {
             Some(d) => total += d,
             None => {
                 log::warn!("unreadable recorded audio part {}", part.display());
@@ -374,8 +342,6 @@ pub async fn resume_transcription(
     })
 }
 
-/// Pauses a running recording: the capture ends and its part is closed like on Stop, the
-/// microphone is released, and the session waits as `Paused` for Resume or Stop.
 #[tauri::command]
 pub async fn pause_transcription(
     session_id: String,
@@ -393,8 +359,6 @@ pub async fn pause_transcription(
     Ok(())
 }
 
-/// Stops a capture and starts its offline pass; `speaker_mode` is the Settings switch "Tell
-/// speakers apart in the meeting audio" as it stands now (ADR-098, read at the pass's start).
 #[tauri::command]
 pub async fn stop_transcription(
     session_id: String,
@@ -433,10 +397,6 @@ pub async fn stop_transcription(
     Ok(())
 }
 
-/// Runs the offline pass again over a session's recorded parts: a failed one (an interrupted
-/// recording, or a model missing at Stop), a finished one made with a smaller model, or one the
-/// user put off. The session goes back to `Finalizing` and ends `Done`, `Failed`, or `Postponed`
-/// when it is put off again. `speaker_mode` is as in `stop_transcription`.
 #[tauri::command]
 pub async fn transcribe_transcript(
     session_id: String,
@@ -465,8 +425,6 @@ pub async fn transcribe_transcript(
     Ok(())
 }
 
-/// Puts off a running or queued offline pass ("Later"): a running decode is aborted and its
-/// progress is lost, and the session waits as `Postponed` until `transcribe_transcript`.
 #[tauri::command]
 pub async fn postpone_transcription(
     session_id: String,
@@ -476,9 +434,6 @@ pub async fn postpone_transcription(
     store.postpone(id).map(|_| ()).map_err(|e| e.to_string())
 }
 
-/// Asks for an audio file on this machine and transcribes it like a stopped recording (SPEED-462);
-/// `None` when the picker is closed. A file that cannot be decoded leaves no session.
-/// `speaker_mode` is as in `stop_transcription`.
 #[tauri::command]
 pub async fn import_transcription(
     language: Language,
@@ -558,11 +513,8 @@ fn import_audio_file(
     Ok(session)
 }
 
-/// One offline pass at a time: two passes loading two large models side by side can exhaust the
-/// memory of a 16 GiB host, so a second Stop waits its turn (the list row says "queued").
 static OFFLINE_PASS_TURN: Mutex<()> = Mutex::new(());
 
-/// Waits for the offline-pass turn, marking the session queued while another pass holds it.
 fn take_offline_pass_turn(store: &TranscriptStore, id: Uuid) -> std::sync::MutexGuard<'static, ()> {
     match OFFLINE_PASS_TURN.try_lock() {
         Ok(turn) => turn,
@@ -578,11 +530,6 @@ fn take_offline_pass_turn(store: &TranscriptStore, id: Uuid) -> std::sync::Mutex
     }
 }
 
-/// Loads the offline-pass model and transcribes `audio_paths` on a blocking task, one pass at a
-/// time; every failure lands on the session as `Failed`, so the UI always learns how it ended. It
-/// first waits for a capture driver still winding down after Stop, and a pass whose recording was
-/// put off or deleted meanwhile ends without touching it. With `speaker_mode` it also tells the
-/// meeting-channel speakers apart when the diarization model loads.
 fn spawn_offline_pass(
     store_arc: TranscriptStoreHandle,
     models_arc: ModelStoreHandle,
@@ -605,6 +552,7 @@ fn spawn_offline_pass(
                 return;
             }
         }
+        let _awake = crate::keep_awake::hold("an offline transcription pass");
         let _turn = take_offline_pass_turn(&store_arc, id);
         let pass = match store_arc.begin_offline_pass(id) {
             Ok(pass) => pass,
@@ -647,7 +595,7 @@ fn spawn_offline_pass(
             match WhisperCppTranscriber::load(&path, key.clone(), transcription::gpu_class()) {
                 Ok(mut t) => {
                     attach_vad(&mut t, &models_arc);
-                    Box::new(t) as Box<dyn speedwave_runtime::transcription::Transcriber>
+                    Box::new(t) as Box<dyn speedwave_runtime::api::transcription::Transcriber>
                 }
                 Err(e) => {
                     fail(format!("transcriber: {e}"));
@@ -664,7 +612,7 @@ fn spawn_offline_pass(
             pass,
             diarizer,
         };
-        match speedwave_runtime::transcription::run_finalize(cfg) {
+        match speedwave_runtime::api::transcription::run_finalize(cfg) {
             Ok(()) => {}
             Err(DriverError::Deleted) => {
                 log::info!(
@@ -703,8 +651,6 @@ fn offline_diarizer(
     }))
 }
 
-/// Logs a store refusal of an offline pass: a recording the user put off, replaced or deleted is
-/// expected and logged at info; any other store failure is a fault and logged at warn.
 fn log_pass_store_error(id: Uuid, what: &str, e: &StoreError) {
     match e {
         StoreError::PassEnded(_) | StoreError::InvalidState(_) | StoreError::NotFound(_) => {
@@ -714,8 +660,6 @@ fn log_pass_store_error(id: Uuid, what: &str, e: &StoreError) {
     }
 }
 
-/// Resolves every recorded part for the offline pass (resumed sessions have several); a store
-/// failure aborts the finalize, because degrading to `audio.wav` alone would drop resumed parts.
 fn offline_pass_parts(
     store: &TranscriptStore,
     id: Uuid,
@@ -729,8 +673,6 @@ fn offline_pass_parts(
     })
 }
 
-/// Validates a requested `AudioSource` against the host's `CaptureCapabilities`.
-/// `SystemWide`/`Mixed` need system audio; `Microphone`/`Mixed` need a mic.
 fn validate_source_against_caps(
     src: &AudioSource,
     caps: &CaptureCapabilities,
@@ -757,10 +699,8 @@ fn validate_source_against_caps(
     Ok(())
 }
 
-/// A short label for the picked source — uses `enumerate_sources` to find a
-/// matching entry's label, falling back to a generic name.
 fn source_label(
-    capture: &dyn speedwave_runtime::transcription::AudioCapture,
+    capture: &dyn speedwave_runtime::api::transcription::AudioCapture,
     src: &AudioSource,
 ) -> String {
     if let Ok(list) = capture.enumerate_sources() {
@@ -779,13 +719,10 @@ fn source_label(
     generic(src)
 }
 
-/// Reads a session's forced language (defaults to PL if it can't be read).
 fn session_language(store: &TranscriptStore, id: Uuid) -> Language {
     store.get(id).map(|s| s.language).unwrap_or(Language::Pl)
 }
 
-/// Picks the model for the offline pass: this build's finalize model if downloaded, else the
-/// first downloaded one; `None` when nothing is (record-only sessions load no live model).
 fn pick_offline_model(models: &ModelStore) -> Option<String> {
     let best = transcription::finalize_model_for_this_build().key;
     if models.whisper_is_present_by_key(best) {
@@ -798,8 +735,6 @@ fn pick_offline_model(models: &ModelStore) -> Option<String> {
         .map(|m| m.key)
 }
 
-/// The shared start/resume gate (ADR-056 Am. 13): loads the live transcriber, or for record-only
-/// verifies the offline pass has a model — fail at Start (actionable), not at Stop.
 async fn prepare_live_transcriber(
     live: bool,
     models: &ModelStoreHandle,
@@ -818,8 +753,6 @@ async fn prepare_live_transcriber(
     .map_err(|e| format!("model check task panicked: {e}"))?
 }
 
-/// Picks the live model (recommended → any downloaded), ensures it on disk,
-/// loads the transcriber, and attaches the VAD gate — shared by start and resume.
 async fn load_live_transcriber(
     models: &ModelStoreHandle,
 ) -> Result<(String, WhisperCppTranscriber), String> {
@@ -840,8 +773,6 @@ async fn load_live_transcriber(
     .map_err(|e| format!("transcriber load task panicked: {e}"))?
 }
 
-/// Attaches the Silero VAD gate when its model is on disk; otherwise kicks off a background
-/// download so this session's offline pass and later sessions get it. Never fails the caller.
 fn attach_vad(transcriber: &mut WhisperCppTranscriber, models: &ModelStoreHandle) {
     if models.vad_is_present() {
         if let Err(e) = transcriber.enable_vad(&models.vad_path()) {
@@ -857,8 +788,6 @@ fn attach_vad(transcriber: &mut WhisperCppTranscriber, models: &ModelStoreHandle
     });
 }
 
-/// Picks the model for the live pass: `recommended` (if downloaded) → first downloaded model
-/// live-capable on this host's `class` → download-hint error (no auto-dl; UI prompts).
 fn pick_live_model(
     models: &ModelStore,
     recommended: &str,
@@ -887,9 +816,7 @@ fn pick_live_model(
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
 pub struct SubscribeAck {
-    /// Tauri event channel for the live stream.
     pub event_name: String,
-    /// Current state — apply before listening to events.
     pub snapshot: TranscriptSession,
 }
 
@@ -909,7 +836,6 @@ pub async fn subscribe_transcript(
     })
 }
 
-/// Drains a session's broadcast into Tauri events. Detached task.
 fn spawn_event_forwarder(
     app: AppHandle,
     store: Arc<TranscriptStore>,
@@ -971,8 +897,6 @@ pub async fn list_transcripts(
         .map_err(|e| format!("list task panicked: {e}"))
 }
 
-/// Forwards the store's change channel as [`TRANSCRIPTS_CHANGED_EVENT`] for the whole app run,
-/// so the recordings list refreshes on change instead of polling.
 pub fn spawn_change_forwarder(app: AppHandle, store: TranscriptStoreHandle) {
     let mut changes = store.watch();
     tauri::async_runtime::spawn(async move {
@@ -992,7 +916,6 @@ pub fn spawn_change_forwarder(app: AppHandle, store: TranscriptStoreHandle) {
     });
 }
 
-/// Renames a session; a blank title restores the default name. Returns the stored title.
 #[tauri::command]
 pub async fn rename_transcript(
     session_id: String,
@@ -1003,8 +926,19 @@ pub async fn rename_transcript(
     store.rename(id, &title).map_err(|e| e.to_string())
 }
 
-/// Saves the session's markdown transcript where the user picks in a native save dialog.
-/// Returns `false` when the user cancels.
+#[tauri::command]
+pub async fn rename_speaker(
+    session_id: String,
+    speaker: u32,
+    name: String,
+    store: tauri::State<'_, TranscriptStoreHandle>,
+) -> Result<Option<String>, String> {
+    let id = parse_transcript_id(&session_id)?;
+    store
+        .rename_speaker(id, speaker, &name)
+        .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub async fn export_transcript(
     session_id: String,
@@ -1037,7 +971,6 @@ pub async fn export_transcript(
     .map_err(|e| format!("export task panicked: {e}"))?
 }
 
-/// Default export file name: the title (or the start date) made safe for every filesystem.
 fn export_file_name(session: &TranscriptSession) -> String {
     let base = session.title.clone().unwrap_or_else(|| {
         let day = session.created_at.get(..10).unwrap_or(&session.created_at);
@@ -1059,7 +992,6 @@ fn export_file_name(session: &TranscriptSession) -> String {
     }
 }
 
-/// Shows the session's audio in Finder (macOS) or Explorer (Windows).
 #[tauri::command]
 pub async fn reveal_transcript_audio(
     session_id: String,
@@ -1074,9 +1006,52 @@ pub async fn reveal_transcript_audio(
     reveal_in_file_manager(&target)
 }
 
+#[tauri::command]
+pub async fn transcript_audio_clip(
+    session_id: String,
+    start_secs: f64,
+    end_secs: f64,
+    source: Option<transcription::transcriber::TranscriptSource>,
+    store: tauri::State<'_, TranscriptStoreHandle>,
+) -> Result<tauri::ipc::Response, String> {
+    let id = parse_transcript_id(&session_id)?;
+    let (start, end) = clip_span(start_secs, end_secs)?;
+    let parts = store.get(id).map_err(|e| e.to_string())?.all_audio_parts();
+    tokio::task::spawn_blocking(move || transcription::recording::clip(&parts, start, end, source))
+        .await
+        .map_err(|e| format!("clip task panicked: {e}"))?
+        .map(tauri::ipc::Response::new)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn transcript_playable_secs(
+    session_id: String,
+    store: tauri::State<'_, TranscriptStoreHandle>,
+) -> Result<f64, String> {
+    let id = parse_transcript_id(&session_id)?;
+    let parts = store.get(id).map_err(|e| e.to_string())?.all_audio_parts();
+    tokio::task::spawn_blocking(move || {
+        transcription::recording::playable_until(&parts).as_secs_f64()
+    })
+    .await
+    .map_err(|e| format!("playable length task panicked: {e}"))
+}
+
+fn clip_span(
+    start_secs: f64,
+    end_secs: f64,
+) -> Result<(std::time::Duration, std::time::Duration), String> {
+    let at = |secs: f64| {
+        std::time::Duration::try_from_secs_f64(secs)
+            .map_err(|_| format!("invalid time in the recording: {secs}"))
+    };
+    Ok((at(start_secs)?, at(end_secs)?))
+}
+
 #[cfg(target_os = "macos")]
 fn reveal_in_file_manager(path: &std::path::Path) -> Result<(), String> {
-    speedwave_runtime::binary::system_command("open")
+    speedwave_runtime::api::binary::system_command("open")
         .arg("-R")
         .arg(path)
         .spawn()
@@ -1087,7 +1062,7 @@ fn reveal_in_file_manager(path: &std::path::Path) -> Result<(), String> {
 #[cfg(target_os = "windows")]
 fn reveal_in_file_manager(path: &std::path::Path) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
-    speedwave_runtime::binary::system_command("explorer.exe")
+    speedwave_runtime::api::binary::system_command("explorer.exe")
         .raw_arg(format!("/select,\"{}\"", path.display()))
         .spawn()
         .map(|_| ())
@@ -1131,8 +1106,6 @@ pub async fn get_transcript_markdown(
     Ok(s.to_markdown())
 }
 
-/// RAII slot in the in-flight download registry: removed on drop, so the
-/// registry empties on every exit path of the owning download task.
 struct DownloadSlot {
     downloads: DownloadsHandle,
     key: String,
@@ -1146,7 +1119,6 @@ impl Drop for DownloadSlot {
     }
 }
 
-/// Claims the single download slot for `key`; errors if one is already live.
 fn try_begin_download(downloads: &DownloadsHandle, key: &str) -> Result<DownloadSlot, String> {
     let mut set = downloads
         .lock()
@@ -1160,54 +1132,34 @@ fn try_begin_download(downloads: &DownloadsHandle, key: &str) -> Result<Download
     })
 }
 
-/// `true` while a download of `key` is in flight.
 fn is_downloading(downloads: &DownloadsHandle, key: &str) -> bool {
     downloads.lock().map(|s| s.contains(key)).unwrap_or(false)
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq, Eq)]
 pub struct ModelsAck {
-    /// Status of each Whisper model in the catalogue.
     pub whisper: Vec<ModelStatusEntry>,
-    /// Total bytes the downloaded models occupy on disk.
     pub total_bytes_used: u64,
 }
 
-/// One model the pipeline needs, with its on-disk state.
 #[derive(Serialize, Debug, Clone, PartialEq, Eq)]
 pub struct RecommendedModelEntry {
-    /// Catalogue key to download.
     pub key: String,
-    /// Human-readable model name.
     pub display_name: String,
-    /// Download/on-disk size in bytes.
     pub size_bytes: u64,
-    /// `true` if already downloaded.
     pub downloaded: bool,
-    /// `true` while a download is in flight (a remounted UI re-syncs on this).
     pub downloading: bool,
 }
 
-/// The models Speedwave needs on this hardware: one for the live pass and, when they differ,
-/// one for the higher-quality offline pass, plus the optional speaker-diarization model. The UI
-/// offers exactly these, with no picker.
 #[derive(Serialize, Debug, Clone, PartialEq, Eq)]
 pub struct RecommendedModelAck {
-    /// The live-pass model.
     pub live: RecommendedModelEntry,
-    /// The offline-pass model, or `None` when the live model serves both passes.
     pub finalize: Option<RecommendedModelEntry>,
-    /// The speaker-diarization model; Settings offers its download next to the switch.
     pub diarization: RecommendedModelEntry,
-    /// Acceleration label for the UI (e.g. `"Metal (GPU)"`, `"CPU"`).
     pub accel_label: String,
-    /// The host's GPU class, for the Settings text on what diarization costs here.
     pub gpu_class: GpuClass,
 }
 
-/// Resolves one catalogue model to its UI entry (on-disk state plus any in-flight download).
-/// `status` is a pre-scanned `whisper_status()` list — the Settings UI polls this every 2 s,
-/// so the directory is scanned once per call, not once per entry.
 fn model_entry(
     info: &transcription::WhisperModelInfo,
     status: &[ModelStatusEntry],
@@ -1333,14 +1285,14 @@ fn download_model_by_key(
 )]
 mod tests {
     use super::*;
-    use speedwave_runtime::transcription::TranscriptSession;
+    use speedwave_runtime::api::transcription::TranscriptSession;
     use std::path::PathBuf;
 
     fn mk_session_in(store: &TranscriptStore) -> Uuid {
         let s = TranscriptSession::new(
             Language::Pl,
             AudioSourceInfo {
-                source: speedwave_runtime::transcription::AudioSource::SystemWide,
+                source: speedwave_runtime::api::transcription::AudioSource::SystemWide,
                 label: "Test".to_string(),
             },
             PathBuf::from("/tmp/a.wav"),
@@ -1479,7 +1431,6 @@ mod tests {
         assert!(g.is_empty(), "cleanup must survive a poisoned lock");
     }
 
-    /// Minimal valid 16-bit mono PCM WAV of `secs` seconds at 16 kHz.
     fn write_test_wav(path: &std::path::Path, secs: u32) {
         let sample_rate: u32 = 16_000;
         let data_len = sample_rate * 2 * secs;
@@ -1563,8 +1514,6 @@ mod tests {
         assert!(err.contains("offline pass"), "got: {err}");
     }
 
-    /// The resume error path the command runs on a failed capture start:
-    /// unregister + rollback must return the session to a resumable `Done`.
     #[tokio::test]
     async fn failed_capture_start_on_resume_rolls_the_session_back_to_done() {
         let dir = tempfile::tempdir().unwrap();
@@ -1629,7 +1578,7 @@ mod tests {
         let mut s = TranscriptSession::new(
             Language::Pl,
             AudioSourceInfo {
-                source: speedwave_runtime::transcription::AudioSource::SystemWide,
+                source: speedwave_runtime::api::transcription::AudioSource::SystemWide,
                 label: "Test".to_string(),
             },
             PathBuf::from("/tmp/a.wav"),
@@ -1690,7 +1639,11 @@ mod tests {
     #[test]
     fn stop_and_transcribe_share_the_one_offline_pass_spawner() {
         let src = include_str!("transcription_cmd.rs");
-        for name in ["stop_transcription", "transcribe_transcript"] {
+        for name in [
+            "stop_transcription",
+            "transcribe_transcript",
+            "import_transcription",
+        ] {
             assert_eq!(
                 count_calls(fn_body(src, name), "spawn_offline_pass"),
                 1,
@@ -1702,6 +1655,40 @@ mod tests {
             1,
             "run_finalize has exactly one caller, spawn_offline_pass"
         );
+    }
+
+    #[test]
+    fn a_capture_keeps_the_computer_awake_until_its_driver_returns() {
+        let body = fn_body(include_str!("transcription_cmd.rs"), "spawn_driver");
+        let hold = body
+            .find("let _awake = crate::keep_awake::hold(")
+            .expect("the capture must hold the computer awake");
+        assert!(hold < body.find("driver.run(").expect("driver run"));
+        assert_eq!(count_calls(body, "hold"), 1);
+        let src = include_str!("transcription_cmd.rs");
+        let production = &src[..src.find("#[cfg(test)]").expect("test module")];
+        assert_eq!(
+            count_calls(production, "TranscriptDriver::new"),
+            1,
+            "a capture started outside spawn_driver would record with nothing keeping the computer awake"
+        );
+    }
+
+    #[test]
+    fn every_offline_pass_keeps_the_computer_awake_from_its_turn_to_its_end() {
+        let body = fn_body(include_str!("transcription_cmd.rs"), "spawn_offline_pass");
+        let hold = body
+            .find("let _awake = crate::keep_awake::hold(")
+            .expect("the pass must hold the computer awake");
+        assert!(
+            body.find("wait_while_recording").expect("wind-down wait") < hold,
+            "a recording put off or deleted during Stop starts no pass and holds nothing"
+        );
+        assert!(
+            hold < body.find("take_offline_pass_turn").expect("turn"),
+            "a pass queued behind another one is still work the user started"
+        );
+        assert_eq!(count_calls(body, "hold"), 1);
     }
 
     #[test]
@@ -1751,6 +1738,34 @@ mod tests {
             count_calls(fn_body(src, "postpone_transcription"), "postpone"),
             1
         );
+    }
+
+    #[test]
+    fn clip_span_takes_seconds_from_the_start_of_the_recording() {
+        assert_eq!(
+            clip_span(1.5, 4.25).unwrap(),
+            (
+                std::time::Duration::from_millis(1500),
+                std::time::Duration::from_millis(4250)
+            )
+        );
+        assert_eq!(
+            clip_span(0.0, 0.0).unwrap(),
+            (std::time::Duration::ZERO, std::time::Duration::ZERO)
+        );
+    }
+
+    #[test]
+    fn clip_span_refuses_a_negative_or_non_finite_time() {
+        for (start, end) in [
+            (-1.0, 2.0),
+            (1.0, f64::NAN),
+            (f64::INFINITY, 2.0),
+            (0.0, -0.5),
+        ] {
+            let err = clip_span(start, end).unwrap_err();
+            assert!(err.starts_with("invalid time in the recording"), "{err}");
+        }
     }
 
     #[test]
@@ -1804,8 +1819,6 @@ mod tests {
         );
     }
 
-    /// Driving Tauri commands fully needs a `tauri::State` wrapper, not trivial to fabricate in
-    /// unit tests; instead exercise the underlying `TranscriptStore` calls each command makes.
     #[tokio::test]
     async fn store_round_trip_matches_what_the_commands_will_do() {
         let dir = tempfile::tempdir().unwrap();
@@ -1816,7 +1829,7 @@ mod tests {
         store
             .append_segment(
                 id,
-                speedwave_runtime::transcription::Segment {
+                speedwave_runtime::api::transcription::Segment {
                     start: std::time::Duration::ZERO,
                     end: std::time::Duration::from_secs(1),
                     text: "hi".to_string(),
@@ -2034,7 +2047,7 @@ mod tests {
         assert_eq!(pick_offline_model(&store), None);
         plant_model(dir.path(), "tiny");
         assert_eq!(pick_offline_model(&store).as_deref(), Some("tiny"));
-        let best = speedwave_runtime::transcription::finalize_model_for_this_build().key;
+        let best = speedwave_runtime::api::transcription::finalize_model_for_this_build().key;
         plant_model(dir.path(), best);
         assert_eq!(pick_offline_model(&store).as_deref(), Some(best));
     }
@@ -2065,7 +2078,7 @@ mod tests {
         let e = pick_live_model(
             &store,
             "large-v3-turbo",
-            speedwave_runtime::transcription::GpuClass::Discrete,
+            speedwave_runtime::api::transcription::GpuClass::Discrete,
         )
         .unwrap_err();
         assert!(
@@ -2075,10 +2088,8 @@ mod tests {
         assert!(!e.contains("large-v3-turbo"));
     }
 
-    /// Plants a catalogue model as "downloaded" (a sparse file of the expected size —
-    /// presence checks are size-window based, the SHA runs only at download time).
     fn plant_model(root: &std::path::Path, key: &str) {
-        let info = speedwave_runtime::transcription::whisper_model(key).unwrap();
+        let info = speedwave_runtime::api::transcription::whisper_model(key).unwrap();
         let dir = root.join("whisper");
         std::fs::create_dir_all(&dir).unwrap();
         let f = std::fs::File::create(dir.join(info.file)).unwrap();
@@ -2087,7 +2098,7 @@ mod tests {
 
     #[test]
     fn pick_live_model_falls_back_only_to_models_live_capable_on_the_host_class() {
-        use speedwave_runtime::transcription::GpuClass;
+        use speedwave_runtime::api::transcription::GpuClass;
         let dir = tempfile::tempdir().unwrap();
         let store = ModelStore::with_root(dir.path());
         plant_model(dir.path(), "large-v3");
@@ -2109,18 +2120,18 @@ mod tests {
 
     #[test]
     fn source_label_falls_back_when_no_match() {
-        let cap = speedwave_runtime::transcription::FileAudioCapture::new();
+        let cap = speedwave_runtime::api::transcription::FileAudioCapture::new();
         assert_eq!(
             source_label(
                 &cap,
-                &speedwave_runtime::transcription::AudioSource::SystemWide
+                &speedwave_runtime::api::transcription::AudioSource::SystemWide
             ),
             "System (everything)"
         );
         assert_eq!(
             source_label(
                 &cap,
-                &speedwave_runtime::transcription::AudioSource::Microphone { device: None }
+                &speedwave_runtime::api::transcription::AudioSource::Microphone { device: None }
             ),
             "Microphone"
         );
@@ -2128,7 +2139,7 @@ mod tests {
 
     #[test]
     fn source_label_for_a_mixed_source_falls_back_to_system_plus_microphone() {
-        use speedwave_runtime::transcription::{AudioSource, FileAudioCapture};
+        use speedwave_runtime::api::transcription::{AudioSource, FileAudioCapture};
         let cap = FileAudioCapture::new();
         assert_eq!(
             source_label(&cap, &AudioSource::Mixed { mic: None }),
@@ -2199,7 +2210,7 @@ mod tests {
 
     #[test]
     fn an_imported_file_is_never_captured_or_continued() {
-        use speedwave_runtime::transcription::CaptureCapabilities;
+        use speedwave_runtime::api::transcription::CaptureCapabilities;
         let full = CaptureCapabilities {
             supports_system_audio: true,
             supports_microphone: true,
@@ -2213,7 +2224,7 @@ mod tests {
 
     #[test]
     fn validate_source_against_caps_gates_microphone_and_mixed() {
-        use speedwave_runtime::transcription::{AudioSource, CaptureCapabilities};
+        use speedwave_runtime::api::transcription::{AudioSource, CaptureCapabilities};
         let full = CaptureCapabilities {
             supports_system_audio: true,
             supports_microphone: true,

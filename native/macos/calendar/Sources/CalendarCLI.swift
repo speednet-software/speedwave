@@ -24,6 +24,7 @@ struct CalendarCLI {
     static let commandList =
         "check_permission, list_calendars, list_events, get_event, create_event, update_event, delete_event"
 
+    // swiftlint:disable:next unused_declaration
     static func main() {
         let store = EKEventStore()
         runCLI(

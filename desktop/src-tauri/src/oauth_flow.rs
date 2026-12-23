@@ -5,10 +5,10 @@ use tokio_util::sync::CancellationToken;
 
 #[derive(Serialize, Clone)]
 pub(crate) struct DeviceCodeInfo {
-    pub user_code: String,
-    pub verification_uri: String,
-    pub expires_in: u64,
-    pub request_id: String,
+    pub(crate) user_code: String,
+    pub(crate) verification_uri: String,
+    pub(crate) expires_in: u64,
+    pub(crate) request_id: String,
 }
 
 #[derive(Serialize, Clone)]
@@ -18,8 +18,6 @@ struct OAuthProgressEvent {
     request_id: String,
 }
 
-/// Every `status` the host emits on an OAuth progress event. TS mirror is
-/// `OAuthProgressEvent['status']` (`integration.ts`); test `progress_statuses_match_ts_union`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum ProgressStatus {
     AwaitingRedirect,
@@ -31,17 +29,6 @@ pub(crate) enum ProgressStatus {
 }
 
 impl ProgressStatus {
-    /// Used by the TS-union guard test only.
-    #[cfg(test)]
-    pub(crate) const ALL: &'static [ProgressStatus] = &[
-        ProgressStatus::AwaitingRedirect,
-        ProgressStatus::Exchanging,
-        ProgressStatus::Success,
-        ProgressStatus::Error,
-        ProgressStatus::Cancelled,
-        ProgressStatus::Expired,
-    ];
-
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             ProgressStatus::AwaitingRedirect => "awaiting_redirect",
@@ -55,22 +42,22 @@ impl ProgressStatus {
 }
 
 pub(crate) struct ActiveFlow {
-    pub request_id: String,
-    pub cancel: CancellationToken,
+    request_id: String,
+    pub(crate) cancel: CancellationToken,
 }
 
 pub(crate) struct FlowState {
-    pub current: Option<ActiveFlow>,
-    pub generation: u64,
+    current: Option<ActiveFlow>,
+    generation: u64,
 }
 
 pub(crate) struct FlowRegistry {
-    pub state: Mutex<FlowState>,
-    pub event_name: &'static str,
+    state: Mutex<FlowState>,
+    event_name: &'static str,
 }
 
 impl FlowRegistry {
-    pub const fn new(event_name: &'static str) -> Self {
+    pub(crate) const fn new(event_name: &'static str) -> Self {
         Self {
             state: Mutex::new(FlowState {
                 current: None,
@@ -80,15 +67,13 @@ impl FlowRegistry {
         }
     }
 
-    /// Recovers from poisoning so cancellation still works mid-teardown.
     fn lock_state(&self) -> std::sync::MutexGuard<'_, FlowState> {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Returned generation lets the caller detect mid-HTTP supersession.
-    pub fn install(&self, request_id: String, cancel: CancellationToken) -> u64 {
+    pub(crate) fn install(&self, request_id: String, cancel: CancellationToken) -> u64 {
         let mut state = self.lock_state();
         state.generation += 1;
         if let Some(prev) = state.current.take() {
@@ -99,20 +84,18 @@ impl FlowRegistry {
         gen
     }
 
-    pub fn current_generation(&self) -> u64 {
+    pub(crate) fn current_generation(&self) -> u64 {
         self.lock_state().generation
     }
 
-    /// Drop only if `request_id` still matches — a fresh flow must not be
-    /// erased by the old flow's polling task.
-    pub fn clear_if_current(&self, request_id: &str) {
+    pub(crate) fn clear_if_current(&self, request_id: &str) {
         let mut state = self.lock_state();
         if state.current.as_ref().map(|f| f.request_id.as_str()) == Some(request_id) {
             state.current = None;
         }
     }
 
-    pub fn cancel(&self) {
+    pub(crate) fn cancel(&self) {
         let mut state = self.lock_state();
         state.generation += 1;
         if let Some(active) = state.current.take() {
@@ -138,7 +121,6 @@ pub(crate) fn emit_progress(
     }
 }
 
-/// Emit a terminal progress event and clear the flow slot.
 pub(crate) fn emit_terminal(
     app: &tauri::AppHandle,
     registry: &FlowRegistry,
@@ -150,7 +132,6 @@ pub(crate) fn emit_terminal(
     registry.clear_if_current(request_id);
 }
 
-/// True when this flow was superseded by a newer one; clears its slot.
 pub(crate) fn superseded(registry: &FlowRegistry, my_generation: u64, request_id: &str) -> bool {
     if registry.current_generation() != my_generation {
         registry.clear_if_current(request_id);
@@ -160,23 +141,18 @@ pub(crate) fn superseded(registry: &FlowRegistry, my_generation: u64, request_id
     }
 }
 
-/// Canonical "device code expired" message — one wording across providers.
 pub(crate) const DEVICE_CODE_EXPIRED_MSG: &str = "Device code expired — please try again.";
 
-/// One step of the device-code polling decision, returned by the provider after inspecting a
-/// token-endpoint response. The loop turns this into an `emit_progress` call + terminate, or polls.
 pub(crate) enum PollStep {
-    /// Emit `(status, message)` and end the flow (success or terminal error).
     Emit {
         status: ProgressStatus,
         message: String,
     },
-    /// Keep polling. `slow_down` bumps the interval by 5 s (RFC 8628 §3.5).
-    KeepPolling { slow_down: bool },
+    KeepPolling {
+        slow_down: bool,
+    },
 }
 
-/// Terminal `PollStep::Emit` with the `Error` status — the common shape both
-/// providers return for save/parse/unexpected-response failures.
 pub(crate) fn emit_error(message: String) -> PollStep {
     PollStep::Emit {
         status: ProgressStatus::Error,
@@ -184,21 +160,14 @@ pub(crate) fn emit_error(message: String) -> PollStep {
     }
 }
 
-/// What the device-poll loop does with one token-endpoint response. The
-/// per-IdP classifier maps a `(error_code, error_description)` to one of these.
 pub(crate) enum PollAction {
-    /// Keep polling at the current interval (`authorization_pending`).
     KeepPolling,
-    /// Back off: add 5s to the interval, then keep polling (`slow_down`).
     SlowDown,
-    /// Device code expired — emit `expired` status and stop.
     Expired(String),
-    /// Terminal failure — emit `error` status with this message and stop.
     Failed(String),
 }
 
 impl PollAction {
-    /// Bridges a pure classification into the loop's [`PollStep`] vocabulary.
     pub(crate) fn into_step(self) -> PollStep {
         match self {
             PollAction::KeepPolling => PollStep::KeepPolling { slow_down: false },
@@ -215,15 +184,9 @@ impl PollAction {
     }
 }
 
-/// Per-provider token-endpoint behaviour: the request and the response
-/// handling (including token persistence and failure classification).
 pub(crate) trait DeviceCodeProvider: Send + Sync + 'static {
-    /// Builds the token-endpoint POST (URL, body, provider-specific headers).
-    /// Called once per poll iteration from the shared loop.
     fn token_request(&self, client: &reqwest::Client) -> reqwest::RequestBuilder;
 
-    /// Classifies a token-endpoint response into a `PollStep`. `body_bytes`
-    /// is the size-limited body; provider persists tokens on success.
     fn handle_token_response(
         &self,
         http_status: reqwest::StatusCode,
@@ -231,16 +194,14 @@ pub(crate) trait DeviceCodeProvider: Send + Sync + 'static {
     ) -> PollStep;
 }
 
-/// Inputs to the shared device-code polling loop (RFC 8628 §3.4–3.5);
-/// `run_device_code_poll` clears the flow slot for `request_id` on every exit.
 pub(crate) struct DeviceCodePoll {
-    pub app: tauri::AppHandle,
-    pub registry: &'static FlowRegistry,
-    pub cancel: CancellationToken,
-    pub request_id: String,
-    pub http_client: reqwest::Client,
-    pub interval: u64,
-    pub expires_in: u64,
+    pub(crate) app: tauri::AppHandle,
+    pub(crate) registry: &'static FlowRegistry,
+    pub(crate) cancel: CancellationToken,
+    pub(crate) request_id: String,
+    pub(crate) http_client: reqwest::Client,
+    pub(crate) interval: u64,
+    pub(crate) expires_in: u64,
 }
 
 pub(crate) async fn run_device_code_poll<P: DeviceCodeProvider>(poll: DeviceCodePoll, provider: P) {
@@ -335,7 +296,24 @@ pub(crate) async fn run_device_code_poll<P: DeviceCodeProvider>(poll: DeviceCode
     }
 }
 
-/// Atomic 0o600 write of a single credential into `svc_dir/<file_name>`.
+pub(crate) fn save_secret_credential(
+    data_dir: &std::path::Path,
+    project: &str,
+    service: &str,
+    field: &str,
+    value: &str,
+) -> Result<(), String> {
+    let max = crate::types::MAX_CREDENTIAL_BYTES;
+    if value.len() > max {
+        return Err(format!("{field} exceeds {max} bytes"));
+    }
+    let name = speedwave_secret_store::SecretName::integration(project, service, field)
+        .map_err(|e| e.to_string())?;
+    speedwave_secret_store::SecretStore::open(data_dir)
+        .and_then(|store| store.write(&name, value))
+        .map_err(|e| e.to_string())
+}
+
 pub(crate) fn save_credential_file(
     svc_dir: &std::path::Path,
     file_name: &str,
@@ -347,7 +325,7 @@ pub(crate) fn save_credential_file(
     }
     std::fs::create_dir_all(svc_dir).map_err(|e| e.to_string())?;
     let path = svc_dir.join(file_name);
-    speedwave_runtime::fs_perms::write_restricted_file(&path, value).map_err(|e| e.to_string())?;
+    speedwave_fs::write_restricted_file(&path, value).map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -360,6 +338,17 @@ pub(crate) fn save_credential_file(
 mod tests {
     use super::*;
     use serial_test::serial;
+
+    impl ProgressStatus {
+        const ALL: &'static [ProgressStatus] = &[
+            ProgressStatus::AwaitingRedirect,
+            ProgressStatus::Exchanging,
+            ProgressStatus::Success,
+            ProgressStatus::Error,
+            ProgressStatus::Cancelled,
+            ProgressStatus::Expired,
+        ];
+    }
 
     #[test]
     #[serial]
@@ -519,6 +508,36 @@ mod tests {
                 & 0o777;
             assert_eq!(mode, 0o600);
         }
+    }
+
+    #[test]
+    fn save_secret_credential_seals_the_value_and_leaves_no_plaintext() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sentinel = "SENTINEL-997-oauth-flow";
+        save_secret_credential(tmp.path(), "proj", "github", "token", sentinel).unwrap();
+
+        let name =
+            speedwave_secret_store::SecretName::integration("proj", "github", "token").unwrap();
+        assert!(speedwave_secret_store::secret_exists_in(tmp.path(), &name));
+        let store = speedwave_secret_store::SecretStore::open(tmp.path()).unwrap();
+        assert_eq!(store.read(&name).unwrap().unwrap().as_str(), sentinel);
+        assert!(crate::types::test_support::files_containing(tmp.path(), sentinel).is_empty());
+        assert!(!tmp.path().join("tokens").exists());
+    }
+
+    #[test]
+    fn save_secret_credential_rejects_oversized() {
+        let tmp = tempfile::tempdir().unwrap();
+        let big = "x".repeat(crate::types::MAX_CREDENTIAL_BYTES + 1);
+        let err = save_secret_credential(tmp.path(), "proj", "github", "token", &big).unwrap_err();
+        assert!(err.contains("exceeds"));
+        assert!(!tmp.path().join("secrets").exists());
+    }
+
+    #[test]
+    fn save_secret_credential_rejects_an_invalid_field_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(save_secret_credential(tmp.path(), "proj", "github", "../x", "v").is_err());
     }
 
     #[test]

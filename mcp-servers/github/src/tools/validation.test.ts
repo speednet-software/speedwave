@@ -3,7 +3,8 @@
  */
 
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { withValidation, withNumericForgiveness } from './validation.js';
+import { inspect } from 'node:util';
+import { withValidation, withNumericForgiveness, withOwnerRepoForgiveness } from './validation.js';
 import { GitHubClient } from '../client.js';
 import {
   notConfiguredMessage,
@@ -28,6 +29,17 @@ function defWith(
     return jsonResult({ ok: true });
   };
   return { tool, handler };
+}
+
+const CONSOLE_METHODS = ['log', 'info', 'warn', 'error', 'debug'] as const;
+
+function spyOnConsole(): () => string {
+  const spies = CONSOLE_METHODS.map((m) => vi.spyOn(console, m).mockImplementation(() => {}));
+  return () =>
+    inspect(
+      spies.map((s) => s.mock.calls),
+      { depth: 8 }
+    );
 }
 
 afterEach(() => {
@@ -81,10 +93,21 @@ describe('withValidation', () => {
       content: [{ type: 'text', text: 'Error: boom from handler' }],
       isError: true,
     });
-    expect(errSpy).toHaveBeenCalledWith(
-      expect.stringContaining('Unexpected (non-Octokit) error'),
-      expect.any(Error)
-    );
+    expect(errSpy).toHaveBeenCalledWith(expect.stringContaining('Unexpected (non-Octokit) error'));
+  });
+
+  it('keeps the message of an unexpected error out of the log', async () => {
+    const logged = spyOnConsole();
+    const client = new GitHubClient({ token: 'x' });
+    const wrapped = withValidation<undefined>(client, async () => {
+      throw new Error('boom SENTINEL-997-github');
+    });
+
+    const result = await wrapped(undefined);
+
+    expect(result.content[0]).toEqual({ type: 'text', text: 'Error: boom SENTINEL-997-github' });
+    expect(logged()).toContain('Unexpected (non-Octokit) error');
+    expect(logged()).not.toContain('SENTINEL-997');
   });
 
   it('formats categorized API errors (e.g. 401) thrown by the handler without logging them', async () => {
@@ -134,66 +157,55 @@ describe('withValidation', () => {
     const result = await wrapped(undefined);
 
     expect(result.isError).toBe(true);
-    expect(errSpy).toHaveBeenCalledWith(
-      expect.stringContaining('Unexpected (non-Octokit) error'),
-      expect.any(Error)
-    );
+    expect(errSpy).toHaveBeenCalledWith(expect.stringContaining('Unexpected (non-Octokit) error'));
   });
 
-  describe('owner/repo forgiveness', () => {
+  describe('owner/repo forgiveness (withOwnerRepoForgiveness)', () => {
+    const ownerRepoProps = { owner: { type: 'string' }, repo: { type: 'string' } };
+
     it('splits a combined owner/repo string passed in repo when owner is omitted', async () => {
-      const client = new GitHubClient({ token: 'x' });
-      let seen: Record<string, unknown> | undefined;
-      const wrapped = withValidation<{ repo: string }>(client, async (_c, params) => {
-        seen = params as unknown as Record<string, unknown>;
-        return jsonResult({ ok: true });
-      });
+      const seen: { value?: Record<string, unknown> } = {};
+      const wrapped = withOwnerRepoForgiveness(defWith(ownerRepoProps, seen));
 
-      await wrapped({ repo: 'octocat/hello-world' });
+      await wrapped.handler({ repo: 'octocat/hello-world' });
 
-      expect(seen).toEqual({ owner: 'octocat', repo: 'hello-world' });
+      expect(seen.value).toEqual({ owner: 'octocat', repo: 'hello-world' });
     });
 
     it('leaves params untouched when owner is already present', async () => {
-      const client = new GitHubClient({ token: 'x' });
-      let seen: Record<string, unknown> | undefined;
-      const wrapped = withValidation<{ owner: string; repo: string }>(
-        client,
-        async (_c, params) => {
-          seen = params as unknown as Record<string, unknown>;
-          return jsonResult({ ok: true });
-        }
-      );
+      const seen: { value?: Record<string, unknown> } = {};
+      const wrapped = withOwnerRepoForgiveness(defWith(ownerRepoProps, seen));
 
-      await wrapped({ owner: 'octocat', repo: 'octocat/hello-world' });
+      await wrapped.handler({ owner: 'octocat', repo: 'octocat/hello-world' });
 
-      expect(seen).toEqual({ owner: 'octocat', repo: 'octocat/hello-world' });
+      expect(seen.value).toEqual({ owner: 'octocat', repo: 'octocat/hello-world' });
     });
 
     it('leaves repo untouched when it has no slash', async () => {
-      const client = new GitHubClient({ token: 'x' });
-      let seen: Record<string, unknown> | undefined;
-      const wrapped = withValidation<{ repo: string }>(client, async (_c, params) => {
-        seen = params as unknown as Record<string, unknown>;
-        return jsonResult({ ok: true });
-      });
+      const seen: { value?: Record<string, unknown> } = {};
+      const wrapped = withOwnerRepoForgiveness(defWith(ownerRepoProps, seen));
 
-      await wrapped({ repo: 'hello-world' });
+      await wrapped.handler({ repo: 'hello-world' });
 
-      expect(seen).toEqual({ repo: 'hello-world' });
+      expect(seen.value).toEqual({ repo: 'hello-world' });
+    });
+
+    it('returns the unwrapped definition when the tool does not declare both owner and repo', () => {
+      const seen: { value?: Record<string, unknown> } = {};
+      const onlyRepo = defWith({ repo: { type: 'string' } }, seen);
+      const onlyOwner = defWith({ owner: { type: 'string' } }, seen);
+
+      expect(withOwnerRepoForgiveness(onlyRepo)).toBe(onlyRepo);
+      expect(withOwnerRepoForgiveness(onlyOwner)).toBe(onlyOwner);
     });
 
     it('teaches instead of forwarding a repo with more than one slash (nested owner segment)', async () => {
-      const client = new GitHubClient({ token: 'x' });
-      let handlerCalled = false;
-      const wrapped = withValidation<{ repo: string }>(client, async () => {
-        handlerCalled = true;
-        return jsonResult({ ok: true });
-      });
+      const seen: { value?: Record<string, unknown> } = {};
+      const wrapped = withOwnerRepoForgiveness(defWith(ownerRepoProps, seen));
 
-      const result = await wrapped({ repo: 'octocat/hello/world' });
+      const result = await wrapped.handler({ repo: 'octocat/hello/world' });
 
-      expect(handlerCalled).toBe(false);
+      expect(seen.value).toBeUndefined();
       expect(result.isError).toBe(true);
       expect(result.content[0].text).toContain(
         "Pass repo as either a bare repository name (with a separate 'owner' param) or a single 'owner/repo' string"
@@ -201,16 +213,12 @@ describe('withValidation', () => {
     });
 
     it('returns a teaching error and never calls the handler when the repo split yields an empty segment', async () => {
-      const client = new GitHubClient({ token: 'x' });
-      let handlerCalled = false;
-      const wrapped = withValidation<{ repo: string }>(client, async () => {
-        handlerCalled = true;
-        return jsonResult({ ok: true });
-      });
+      const seen: { value?: Record<string, unknown> } = {};
+      const wrapped = withOwnerRepoForgiveness(defWith(ownerRepoProps, seen));
 
-      const result = await wrapped({ repo: '/hello-world' });
+      const result = await wrapped.handler({ repo: '/hello-world' });
 
-      expect(handlerCalled).toBe(false);
+      expect(seen.value).toBeUndefined();
       expect(result.isError).toBe(true);
       expect(result.content[0].text).toBe(
         'Error: Invalid repo (received: "/hello-world"). Pass repo as either a bare repository name ' +

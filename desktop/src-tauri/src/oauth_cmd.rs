@@ -1,6 +1,5 @@
 use crate::oauth_flow::{
-    self, emit_error, save_credential_file, DeviceCodeInfo, DeviceCodeProvider, FlowRegistry,
-    PollStep, ProgressStatus,
+    self, emit_error, DeviceCodeInfo, DeviceCodeProvider, FlowRegistry, PollStep, ProgressStatus,
 };
 use crate::types::check_project;
 use serde::Deserialize;
@@ -79,16 +78,15 @@ fn validate_tenant_id(tenant_id: &str) -> Result<(), String> {
     Err(format!("invalid tenant_id: {tenant_id}"))
 }
 
-/// Inputs for the SharePoint off-mount OAuth state write (ADR-060 split).
 struct SpOAuthState<'a> {
     client_id: &'a str,
     tenant_id: &'a str,
     refresh_token: &'a str,
+    access_token: &'a str,
     scopes: &'a str,
     expires_in: u64,
 }
 
-/// `data_dir`-parameterised variant; production reaches this via `save_tokens_in`.
 fn save_oauth_state_in(
     data_dir: &std::path::Path,
     project: &str,
@@ -99,28 +97,31 @@ fn save_oauth_state_in(
     if st.refresh_token.len() > max {
         return Err(format!("refresh_token exceeds {max} bytes"));
     }
+    if st.access_token.len() > max {
+        return Err(format!("access_token exceeds {max} bytes"));
+    }
     let scopes_vec: Vec<String> = st.scopes.split_whitespace().map(String::from).collect();
     let mut provider_data = std::collections::BTreeMap::new();
     provider_data.insert("clientId".to_string(), st.client_id.to_string());
     provider_data.insert("tenantId".to_string(), st.tenant_id.to_string());
 
-    let path = speedwave_runtime::plugin::oauth_state_file_in(data_dir, project, service);
-    speedwave_runtime::oauth_persist::write_oauth_state(
-        &path,
-        &speedwave_runtime::oauth_persist::OAuthStateParams {
+    speedwave_runtime::api::oauth_persist::write_oauth_state(
+        data_dir,
+        project,
+        service,
+        &speedwave_runtime::api::oauth_persist::OAuthStateParams {
             provider: crate::oauth_providers::MICROSOFT_PROVIDER_ID,
             grant_type: None,
             provider_data,
             scopes: scopes_vec.clone(),
             granted_scopes: scopes_vec,
             refresh_token: st.refresh_token,
+            access_token: Some(st.access_token),
             expires_in: st.expires_in,
         },
     )
 }
 
-/// Keeps the AADSTS trace code; drops free text (ADR-060 live-compromise).
-/// Mirror of `redactErrorDescription` in `mcp-servers/oauth/src/providers/microsoft.ts`.
 fn redact_ms_error_description(raw: &str) -> String {
     if raw.is_empty() {
         return "no description".to_string();
@@ -138,8 +139,6 @@ fn redact_ms_error_description(raw: &str) -> String {
     "redacted".to_string()
 }
 
-/// Classifies a Microsoft token-poll body into a [`PollAction`], or `Ok(())`
-/// when it carries tokens. Pure — the shared poll loop drives the effects.
 fn classify_sharepoint_response(status: u16, bytes: &[u8]) -> Result<(), oauth_flow::PollAction> {
     use oauth_flow::PollAction;
     if serde_json::from_slice::<MsTokenResponse>(bytes).is_ok() {
@@ -171,7 +170,6 @@ fn classify_sharepoint_response(status: u16, bytes: &[u8]) -> Result<(), oauth_f
     )))
 }
 
-/// `data_dir`-parameterised variant (see `save_oauth_state_in`).
 fn save_tokens_in(
     data_dir: &std::path::Path,
     project: &str,
@@ -187,17 +185,13 @@ fn save_tokens_in(
             client_id,
             tenant_id,
             refresh_token: &tokens.refresh_token,
-            scopes: speedwave_runtime::consts::SHAREPOINT_OAUTH_SCOPES,
+            access_token: &tokens.access_token,
+            scopes: speedwave_runtime::api::consts::SHAREPOINT_OAUTH_SCOPES,
             expires_in: tokens.expires_in(),
         },
-    )?;
-    let svc_dir = speedwave_runtime::plugin::token_dir_in(data_dir, project, "sharepoint");
-    save_credential_file(&svc_dir, "access_token", &tokens.access_token)?;
-    Ok(())
+    )
 }
 
-/// SharePoint/Microsoft device-code polling behaviour. Drives the shared
-/// `run_device_code_poll` loop in `oauth_flow`.
 struct SharepointProvider {
     project: String,
     client_id: String,
@@ -240,6 +234,7 @@ impl DeviceCodeProvider for SharepointProvider {
                 ) {
                     return emit_error(format!("Failed to save tokens: {e}"));
                 }
+                crate::integrations_cmd::restage_container_secrets(&self.project);
                 PollStep::Emit {
                     status: ProgressStatus::Success,
                     message: "Authentication successful".to_string(),
@@ -266,7 +261,7 @@ pub async fn start_sharepoint_oauth(
     let cancel_token = CancellationToken::new();
     let my_generation = FLOW_STATE.install(request_id.clone(), cancel_token.clone());
 
-    let scopes = speedwave_runtime::consts::SHAREPOINT_OAUTH_SCOPES;
+    let scopes = speedwave_runtime::api::consts::SHAREPOINT_OAUTH_SCOPES;
     let devicecode_url = format!(
         "https://login.microsoftonline.com/{}/oauth2/v2.0/devicecode",
         tenant_id
@@ -333,7 +328,7 @@ pub async fn start_sharepoint_oauth(
         tenant_id: tenant_id.clone(),
         device_code: dc_resp.device_code.clone(),
         token_url,
-        data_dir: speedwave_runtime::consts::data_dir().to_path_buf(),
+        data_dir: speedwave_runtime::api::consts::data_dir().to_path_buf(),
     };
     tokio::spawn(oauth_flow::run_device_code_poll(
         oauth_flow::DeviceCodePoll {
@@ -360,6 +355,19 @@ pub fn cancel_sharepoint_oauth() {
 #[expect(clippy::unwrap_used, reason = "unwrap is fine in test assertions")]
 mod tests {
     use super::*;
+    use speedwave_secret_store::{SecretName, SecretStore};
+
+    const SENTINEL_RT: &str = "SENTINEL-997-sharepoint-refresh";
+    const SENTINEL_AT: &str = "SENTINEL-997-sharepoint-access";
+
+    fn read_secret(data_dir: &std::path::Path, field: &str) -> Option<String> {
+        let name = SecretName::integration("test-project", "sharepoint", field).unwrap();
+        SecretStore::open(data_dir)
+            .unwrap()
+            .read(&name)
+            .unwrap()
+            .map(|value| value.as_str().to_string())
+    }
 
     #[test]
     fn validate_tenant_id_accepts_uuid_with_hyphens() {
@@ -546,14 +554,15 @@ mod tests {
             &SpOAuthState {
                 client_id: "11111111-1111-1111-1111-111111111111",
                 tenant_id: "common",
-                refresh_token: "rt-secret",
-                scopes: speedwave_runtime::consts::SHAREPOINT_OAUTH_SCOPES,
+                refresh_token: SENTINEL_RT,
+                access_token: SENTINEL_AT,
+                scopes: speedwave_runtime::api::consts::SHAREPOINT_OAUTH_SCOPES,
                 expires_in: 3600,
             },
         )
         .unwrap();
 
-        let path = speedwave_runtime::plugin::oauth_state_file_in(
+        let path = speedwave_runtime::api::plugin::oauth_state_file_in(
             tmp.path(),
             "test-project",
             "sharepoint",
@@ -568,7 +577,18 @@ mod tests {
         assert_eq!(json["providerData"]["tenantId"], "common");
         assert!(json.get("clientId").is_none());
         assert!(json.get("tenantId").is_none());
-        assert_eq!(json["refreshToken"], "rt-secret");
+        assert!(json.get("refreshToken").is_none());
+        assert_eq!(
+            read_secret(tmp.path(), "refresh_token").as_deref(),
+            Some(SENTINEL_RT)
+        );
+        assert_eq!(
+            read_secret(tmp.path(), "access_token").as_deref(),
+            Some(SENTINEL_AT)
+        );
+        assert!(
+            crate::types::test_support::files_containing(tmp.path(), "SENTINEL-997").is_empty()
+        );
         assert!(json["scopes"].as_array().unwrap().len() >= 2);
         assert!(json["grantedScopes"].as_array().unwrap().len() >= 2);
         assert!(json["expiresAt"].as_str().unwrap().ends_with('Z'));
@@ -588,8 +608,6 @@ mod tests {
         }
     }
 
-    /// SSOT parity guard: written key set must equal
-    /// `mcp-servers/oauth/src/oauth-state.ts::assertOAuthState`.
     #[test]
     fn save_oauth_state_key_set_matches_documented_ts_schema() {
         const EXPECTED_TOP_LEVEL: &[&str] = &[
@@ -597,7 +615,6 @@ mod tests {
             "providerData",
             "scopes",
             "grantedScopes",
-            "refreshToken",
             "expiresAt",
             "lastRefreshAt",
         ];
@@ -611,14 +628,15 @@ mod tests {
             &SpOAuthState {
                 client_id: "11111111-1111-1111-1111-111111111111",
                 tenant_id: "common",
-                refresh_token: "rt-secret",
-                scopes: speedwave_runtime::consts::SHAREPOINT_OAUTH_SCOPES,
+                refresh_token: SENTINEL_RT,
+                access_token: SENTINEL_AT,
+                scopes: speedwave_runtime::api::consts::SHAREPOINT_OAUTH_SCOPES,
                 expires_in: 3600,
             },
         )
         .unwrap();
 
-        let path = speedwave_runtime::plugin::oauth_state_file_in(
+        let path = speedwave_runtime::api::plugin::oauth_state_file_in(
             tmp.path(),
             "test-project",
             "sharepoint",
@@ -665,7 +683,8 @@ mod tests {
                 client_id: "11111111-1111-1111-1111-111111111111",
                 tenant_id: "common",
                 refresh_token: &big,
-                scopes: speedwave_runtime::consts::SHAREPOINT_OAUTH_SCOPES,
+                access_token: "at",
+                scopes: speedwave_runtime::api::consts::SHAREPOINT_OAUTH_SCOPES,
                 expires_in: 3600,
             },
         );
@@ -673,11 +692,32 @@ mod tests {
     }
 
     #[test]
-    fn save_tokens_splits_into_two_locations() {
+    fn save_oauth_state_rejects_oversized_access_token() {
+        let tmp = tempfile::tempdir().unwrap();
+        let big = "x".repeat(crate::types::MAX_CREDENTIAL_BYTES + 1);
+        let result = save_oauth_state_in(
+            tmp.path(),
+            "test-project",
+            "sharepoint",
+            &SpOAuthState {
+                client_id: "11111111-1111-1111-1111-111111111111",
+                tenant_id: "common",
+                refresh_token: "rt",
+                access_token: &big,
+                scopes: speedwave_runtime::api::consts::SHAREPOINT_OAUTH_SCOPES,
+                expires_in: 3600,
+            },
+        );
+        assert!(result.unwrap_err().contains("access_token"));
+        assert!(!tmp.path().join("secrets").exists());
+    }
+
+    #[test]
+    fn save_tokens_stores_secrets_and_keeps_metadata_in_the_state_file() {
         let tmp = tempfile::tempdir().unwrap();
         let tokens = MsTokenResponse {
-            access_token: "at-secret".to_string(),
-            refresh_token: "rt-secret".to_string(),
+            access_token: SENTINEL_AT.to_string(),
+            refresh_token: SENTINEL_RT.to_string(),
             _token_type: "Bearer".to_string(),
             expires_in: 3600,
         };
@@ -691,28 +731,63 @@ mod tests {
         .unwrap();
 
         let svc_dir =
-            speedwave_runtime::plugin::token_dir_in(tmp.path(), "test-project", "sharepoint");
-        assert_eq!(
-            std::fs::read_to_string(svc_dir.join("access_token")).unwrap(),
-            "at-secret"
-        );
+            speedwave_runtime::api::plugin::token_dir_in(tmp.path(), "test-project", "sharepoint");
+        assert!(!svc_dir.join("access_token").exists());
         assert!(
             !svc_dir.join("refresh_token").exists(),
             "refresh_token must NOT be in the worker-mounted dir"
         );
-        let state_path = speedwave_runtime::plugin::oauth_state_file_in(
+        assert_eq!(
+            read_secret(tmp.path(), "access_token").as_deref(),
+            Some(SENTINEL_AT)
+        );
+        assert_eq!(
+            read_secret(tmp.path(), "refresh_token").as_deref(),
+            Some(SENTINEL_RT)
+        );
+        assert!(
+            crate::types::test_support::files_containing(tmp.path(), "SENTINEL-997").is_empty()
+        );
+        let state_path = speedwave_runtime::api::plugin::oauth_state_file_in(
             tmp.path(),
             "test-project",
             "sharepoint",
         );
         let content = std::fs::read_to_string(&state_path).unwrap();
         let json: serde_json::Value = serde_json::from_str(&content).unwrap();
-        assert_eq!(json["refreshToken"], "rt-secret");
+        assert!(json.get("refreshToken").is_none());
         assert_eq!(
             json["providerData"]["clientId"],
             "11111111-1111-1111-1111-111111111111"
         );
         assert_eq!(json["providerData"]["tenantId"], "common");
+    }
+
+    #[test]
+    fn save_tokens_fails_without_writing_the_state_when_the_install_key_is_missing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let other = SecretName::integration("test-project", "gitlab", "token").unwrap();
+        SecretStore::open(tmp.path())
+            .unwrap()
+            .write(&other, "x")
+            .unwrap();
+        std::fs::remove_file(tmp.path().join("secret-store.key")).unwrap();
+        let tokens = MsTokenResponse {
+            access_token: SENTINEL_AT.to_string(),
+            refresh_token: SENTINEL_RT.to_string(),
+            _token_type: "Bearer".to_string(),
+            expires_in: 3600,
+        };
+
+        let err = save_tokens_in(tmp.path(), "test-project", "cid", "common", &tokens).unwrap_err();
+
+        assert!(!err.contains("SENTINEL-997"));
+        assert!(!speedwave_runtime::api::plugin::oauth_state_file_in(
+            tmp.path(),
+            "test-project",
+            "sharepoint"
+        )
+        .exists());
     }
 
     #[test]
@@ -876,9 +951,13 @@ mod tests {
             PollStep::Emit { status, .. } => assert_eq!(status, ProgressStatus::Success),
             PollStep::KeepPolling { .. } => panic!("success must terminate"),
         }
-        let at_path =
-            speedwave_runtime::plugin::token_dir_in(tmp.path(), "test-project", "sharepoint")
-                .join("access_token");
-        assert_eq!(std::fs::read_to_string(&at_path).unwrap(), "at-secret");
+        assert_eq!(
+            read_secret(tmp.path(), "access_token").as_deref(),
+            Some("at-secret")
+        );
+        assert_eq!(
+            read_secret(tmp.path(), "refresh_token").as_deref(),
+            Some("rt-secret")
+        );
     }
 }

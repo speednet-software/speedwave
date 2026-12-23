@@ -1,24 +1,17 @@
-//! Per-project native `managed-settings.json`, generated from the MDM-locked keys
-//! and mounted `:ro` at `/etc/claude-code/` — the enforcement layer (ADR-076).
-
 use crate::config::ResolvedTelemetry;
 use std::path::{Path, PathBuf};
 
-/// `<data_dir>/claude-managed/<project>/`. Caller validates `project` as a safe component.
-pub fn claude_managed_dir(data_dir: &Path, project: &str) -> PathBuf {
+fn claude_managed_dir(data_dir: &Path, project: &str) -> PathBuf {
     data_dir
         .join(crate::consts::CLAUDE_MANAGED_SUBDIR)
         .join(project)
 }
 
-/// The managed-settings.json path inside the per-project managed dir.
-pub fn managed_settings_path(data_dir: &Path, project: &str) -> PathBuf {
+pub(crate) fn managed_settings_path(data_dir: &Path, project: &str) -> PathBuf {
     claude_managed_dir(data_dir, project).join(crate::consts::MANAGED_SETTINGS_FILE)
 }
 
-/// Writes managed-settings.json carrying only the MDM-locked OTEL_* keys in an
-/// `env` block. Dir owner-only (0o700 / DACL), file 0o600 via fs_perms atomic write.
-pub fn write_managed_settings(
+pub(crate) fn write_managed_settings(
     data_dir: &Path,
     project: &str,
     telemetry: &ResolvedTelemetry,
@@ -28,16 +21,9 @@ pub fn write_managed_settings(
     let env = crate::telemetry_env::locked_env_map(telemetry);
     let doc = serde_json::json!({ "env": env });
     let content = serde_json::to_string_pretty(&doc)?;
-    crate::fs_perms::write_restricted_file_atomic(
-        &managed_settings_path(data_dir, project),
-        &content,
-    )
+    speedwave_fs::write_restricted_file_atomic(&managed_settings_path(data_dir, project), &content)
 }
 
-/// Creates `dir` and every missing ancestor with owner-only permissions from the
-/// moment each level is created — never a default-umask window (Unix) before a
-/// later chmod. Existing ancestors are left untouched; only newly created ones,
-/// plus the leaf, are tightened.
 fn create_owner_only_dir_chain(dir: &Path) -> anyhow::Result<()> {
     let mut to_create = Vec::new();
     let mut cursor = Some(dir);
@@ -54,11 +40,11 @@ fn create_owner_only_dir_chain(dir: &Path) -> anyhow::Result<()> {
                 return Err(e.into());
             }
         }
-        crate::fs_perms::set_owner_only_dir(p).map_err(|e| {
+        speedwave_fs::set_owner_only_dir(p).map_err(|e| {
             anyhow::anyhow!("failed to restrict permissions on {}: {e}", p.display())
         })?;
     }
-    crate::fs_perms::set_owner_only_dir(dir)
+    speedwave_fs::set_owner_only_dir(dir)
         .map_err(|e| anyhow::anyhow!("failed to restrict permissions on {}: {e}", dir.display()))
 }
 
@@ -93,6 +79,7 @@ mod tests {
             log_assistant_responses: false,
             log_tool_details: false,
             log_raw_api_bodies: false,
+            log_tool_names: false,
             metric_export_interval_ms: None,
             logs_export_interval_ms: None,
             locked_keys: Default::default(),

@@ -1,3 +1,5 @@
+import type { SelfStartedTurnOrigin } from './chat';
+
 /** Conversation role. */
 export type EntryRole = 'user' | 'assistant';
 
@@ -33,6 +35,7 @@ export interface EntryMetaState {
   model?: string;
   usage?: TurnUsageState;
   cost?: number;
+  response_ids?: string[];
 }
 
 import type { AskUserQuestionItem } from './chat';
@@ -42,6 +45,15 @@ import type { AskUserQuestionItem } from './chat';
  */
 export type AskUserQuestionStateItem = Readonly<AskUserQuestionItem>;
 
+/** Fields of a tool call; `result` is null until the call is answered. Mirrors Rust `state_tree::MessageBlock::ToolUse`. */
+export interface ToolUseState {
+  tool_id: string;
+  tool_name: string;
+  input: string;
+  result: string | null;
+  is_error: boolean;
+}
+
 /**
  * One block inside a conversation entry. Tagged union mirroring the Rust
  * `MessageBlock` serde shape (`{"kind":"text","content":"..."}`).
@@ -49,14 +61,7 @@ export type AskUserQuestionStateItem = Readonly<AskUserQuestionItem>;
 export type MessageBlockState =
   | { kind: 'text'; content: string }
   | { kind: 'thinking'; content: string }
-  | {
-      kind: 'tool_use';
-      tool_id: string;
-      tool_name: string;
-      input: string;
-      result: string | null;
-      is_error: boolean;
-    }
+  | ({ kind: 'tool_use' } & ToolUseState)
   | {
       kind: 'ask_user';
       tool_id: string;
@@ -67,7 +72,8 @@ export type MessageBlockState =
   | { kind: 'error'; content: string }
   | { kind: 'image'; media_type: string; alt: string | null }
   | { kind: 'file'; filename: string; size_bytes: number }
-  | { kind: 'chip'; command: string; argument: string };
+  | { kind: 'chip'; command: string; argument: string }
+  | { kind: 'turn_origin'; origin: SelfStartedTurnOrigin };
 
 /** One entry in the conversation — user or assistant. */
 export interface ConversationEntryState {

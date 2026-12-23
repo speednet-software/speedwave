@@ -1,6 +1,6 @@
 # ADR-069: Generic Plugin OAuth2 via the Host-Side Worker
 
-> **Status:** Accepted
+> **Status:** Accepted. The refresh side moved from the `oauth` process to the CLI or Desktop process that owns the session ([ADR-111](ADR-111-oauth-refresh-in-the-session-process.md), 2026-11-18); the client copy plugins vendor and the compat endpoint for old copies are described in "Refresh-retry in plugin workers" below.
 > **Context:** Plugins (separate `speedwave-plugins` repo) need to authenticate against third-party services from the Settings UI. The host-side `oauth` worker (ADR-060) previously hard-coded one IdP (Microsoft, `refresh_token` grant only) and the device-code initial flow was bespoke per built-in. The lead plugin (GLPI) requires **per-human attribution** — the service's audit log must show the actual user who authorized, not a shared technical account.
 
 ## Decision
@@ -21,9 +21,11 @@ GLPI's API supports all three grants, and the actor in its historical records de
 The host runs the initial exchange:
 
 1. Generate a PKCE verifier + S256 challenge[^4] and a random `state` (CSRF).
-2. Bind a one-shot callback server on **`127.0.0.1:<port>`** — the browser-side loopback, deliberately distinct from `host_bind_address()` (which targets container reach — the WSL adapter IP under **NAT**, but loopback fronted by the ADR-080 guest relay under **mirrored** mode). A fixed `redirect_port` is supported for IdPs that require a registered redirect URI; otherwise an ephemeral port is used.[^5]
+2. Bind a one-shot callback server on **`127.0.0.1:<port>`** — the browser-side loopback, deliberately distinct from `host_bind_address()` (which targets container reach — the WSL adapter IP under **NAT**, but loopback fronted by the ADR-080 guest relay under **mirrored** mode). A fixed `redirect_port` is supported for IdPs that require a registered redirect URI; otherwise an ephemeral port is used.[^5] A plugin with `redirect_host: "localhost"` also binds `::1` on the same port (see the `redirect_host` amendment below).
 3. Open the browser to `authorize_url` with `redirect_uri` + `state` + `code_challenge`.
 4. Receive the callback, verify `state`, exchange the `code` (+ verifier) for access + refresh tokens, and persist the full state via the shared writer.
+
+**Amendment (SPEED-1034, 2026-11-24): `redirect_host`.** `127.0.0.1` stays the default, as RFC 8252 recommends it over `localhost` (§8.3: an IP literal does not depend on host name resolution or reach other interfaces).[^9] Microsoft Entra ID accepts an `http` redirect URI only for `localhost` in the portal; its documentation adds `http://127.0.0.1` through the application manifest instead,[^10] and in the Speednet tenant the manifest rejected it too (observed in SPEED-1034: `AADSTS50011` for `http://127.0.0.1:47821/callback`). A plugin therefore may declare `oauth.redirect_host: "localhost"` (`plugin.rs::OAuthRedirectHost`; any other value than `"127.0.0.1"` or `"localhost"` fails manifest parsing). The redirect URI is then `http://localhost:<port>/callback`, the same value goes into the token exchange, and the callback server listens on `127.0.0.1` and on `::1` at the same port (`oauth_loopback.rs::bind_callback_listeners`), because the browser may resolve `localhost` to either. A `::1` bind that fails with `AddrInUse` or `PermissionDenied` (Windows reports a port held for exclusive use or reserved for Hyper-V that way) is treated as a port another process may own, so the redirect never reaches a listener Speedwave does not own. With a fixed `redirect_port` the flow then fails. With an ephemeral port Speedwave binds a new ephemeral port, up to 8 times. Any other `::1` bind error means the host has no IPv6 loopback, and only `127.0.0.1` is served, with a warning in the log. Entra ignores the port of a `localhost` redirect URI when matching,[^10] so the ephemeral port works there without `redirect_port`.
 
 ## Instance-specific endpoints (self-hosted IdPs)
 
@@ -35,18 +37,20 @@ A self-hosted IdP (e.g. GLPI[^8]) has no fixed `authorize_url`/`token_url` — t
 - PKCE/CSRF generation — `crates/speedwave-runtime/src/pkce.rs`.
 - On-disk OAuth-state writer (shared by SharePoint, GitHub, plugins) — `crates/speedwave-runtime/src/oauth_persist.rs`.
 - SSRF validator (shared SSOT) — `crates/speedwave-runtime/src/url_validation.rs`.
-- Generic worker provider + discriminated grant state — `mcp-servers/oauth/src/providers/generic.ts`, `mcp-servers/oauth/src/oauth-state.ts`.
+- Generic refresh provider + discriminated grant state — `crates/speedwave-runtime/src/oauth_refresh/generic.rs` and `store.rs` (moved from `mcp-servers/oauth` by ADR-111).
 - Host-side flows — `desktop/src-tauri/src/plugin_oauth_cmd.rs` (authorization_code) and the shared `oauth_flow::run_device_poll` for device-code.
-- Compose injection + worker respawn on consumer-set change — `crates/speedwave-runtime/src/compose.rs` (`oauth_consumer_service_ids`, `oauth_consumer_compose_name`), `desktop/src-tauri/src/main.rs` (`ensure_oauth_running`).
+- Compose injection of the fixed compat URL and bearer file into the containers of enabled OAuth plugins — `crates/speedwave-runtime/src/compose/mod.rs` (`apply_oauth_compat_in`). Refresh runs in `oauth_refresh::spawn_session_refresher`, started by the CLI (`crates/speedwave-cli/src/commands/session.rs`) and Desktop (`desktop/src-tauri/src/session_refresh.rs`) (ADR-111).
 - UI — `desktop/src/src/app/shared/oauth-connect/` (shared connect component), `plugin-credentials-form`, `plugin-detail`.
 
 ## Refresh-retry in plugin workers
 
 Plugins reuse the shared `authedRequest` refresh-retry (ADR-060) by **vendoring** it — copying `oauth-authed-request.ts` plus a trimmed `oauth-client` into the plugin's own `src/server/`, the same literal-copy pattern already used for the rest of `mcp-shared` (since `@speedwave/mcp-shared` is not published to npm, a plugin cannot import it). Plugins must **not** hand-roll their own refresh loop. GLPI opts `400` into the auth-failure status set alongside the default `401`, because in our testing a GLPI 11 instance returns HTTP `400` (not `401`) for an expired token (observed instance behavior, not a documented contract).
 
+**Amendment (ADR-111, 2026-11-18).** `authedRequest` no longer calls a worker. On an auth-failure status it waits up to 30 s for the host to rewrite `/tokens/access_token`, then retries with the new token. A copy of the older client (today `glpi`) still calls `WORKER_OAUTH_URL` with the bearer from `/secrets/oauth-auth-token-<service>`, so compose writes a fixed `WORKER_OAUTH_URL` and bearer file into the containers of enabled plugins with an `oauth` block, and `mcp-hub` answers that call at `POST /oauth-compat` after about 15 s with `{"expiresIn": 0, "grantedScopes": []}`. The endpoint refreshes nothing and checks no credentials; the old client then re-reads the token file the host rewrote. It stays until a minimum plugin version mechanism exists.
+
 ## Security surface
 
-Manifest-declared URLs are dialed by the host, so every endpoint goes through the shared SSRF validator (https-only, no private/loopback) at install and again on each worker refresh — a signed plugin is **not** exempt.[^6] The worker hardens the data-driven token request (timeout, no redirect-following, content-type + body-size cap) and redacts IdP `error_description` free text. The `:ro`-everywhere token-mount invariant (ADR-060) is preserved: plugin OAuth secrets never enter `/tokens`.
+Manifest-declared URLs are dialed by the host, so every endpoint goes through the shared SSRF validator (https-only, no private/loopback) at install and again on each refresh — a signed plugin is **not** exempt.[^6] The worker hardens the data-driven token request (timeout, no redirect-following, content-type + body-size cap) and redacts IdP `error_description` free text. The `:ro`-everywhere token-mount invariant (ADR-060) is preserved: plugin OAuth secrets never enter `/tokens`.
 
 ## Rejected alternatives
 
@@ -74,3 +78,7 @@ Manifest-declared URLs are dialed by the host, so every endpoint goes through th
 [^7]: SharePoint's device-code flow is user-delegated - a specific human authenticates at Microsoft and the issued token represents that user (ADR-060 §"Decision"): <https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-device-code>
 
 [^8]: GLPI 11 is self-hosted; its High-Level REST API v2 OAuth endpoints are `<instance>/api.php/authorize` and `<instance>/api.php/token`, derived from the user's instance URL: <https://help.glpi-project.org/documentation/modules/configuration/general/api/restful-api-v2>
+
+[^9]: OAuth 2.0 for Native Apps, loopback redirect considerations - the use of `localhost` is NOT RECOMMENDED in favour of the loopback IP literal: <https://datatracker.ietf.org/doc/html/rfc8252#section-8.3>
+
+[^10]: Microsoft Entra redirect URI restrictions - `http` is supported only for localhost URIs, the port of a localhost redirect URI is ignored for matching, and an `http://127.0.0.1` redirect URI must be added through the application manifest, not the portal: <https://learn.microsoft.com/en-us/entra/identity-platform/reply-url>

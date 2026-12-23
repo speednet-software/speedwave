@@ -1,16 +1,12 @@
-//! One-slot replace-semantics queued message per session (ADR-045).
-
 use std::sync::Arc;
 
 use dashmap::DashMap;
 
 use crate::stream::QueuedMessage;
 
-/// Snapshot of queue contents for diagnostic and UX surfaces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct QueueStats {
-    /// Number of sessions that currently hold a queued message.
-    pub occupied_slots: usize,
+    occupied_slots: usize,
 }
 
 /// Concurrent one-slot-per-session queued message store. Cloning is cheap (`Arc` clone) — pass

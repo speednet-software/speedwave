@@ -1,18 +1,21 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { Component, signal, computed } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
 import { Router, RouterModule } from '@angular/router';
 import { ShellComponent } from './shell.component';
 import { TauriService } from '../services/tauri.service';
-import { BetaService } from '../services/beta.service';
 import { ChatStateService } from '../services/chat-state.service';
 import { ProjectStateService } from '../services/project-state.service';
+import { SecretStoreService } from '../services/secret-store.service';
 import { ThemeService } from '../services/theme.service';
 import { UiStateService } from '../services/ui-state.service';
 import { TabSwitcherService } from '../services/tab-switcher.service';
 import { MockTauriService, MOCK_BUNDLE_RECONCILE_DONE } from '../testing/mock-tauri.service';
 import { TranscriptionService } from '../services/transcription.service';
 import { ModalOverlayComponent } from './modal-overlay/modal-overlay.component';
+import { FeatureFlagsService } from '../services/feature-flags.service';
+import { FakeFeatureFlagsService } from '../testing/fake-feature-flags.service';
 
 /**
  * Stand-in for every routed view in the test router config below — routing to `ShellComponent`
@@ -46,13 +49,17 @@ class FakeChatState {
   );
   private readonly _activeTabId = signal('t1');
   private readonly _canOpenTab = signal(true);
+  private readonly _closeRequest = signal<string | null>(null);
 
+  readonly closeRequest = this._closeRequest.asReadonly();
   readonly tabs = this._tabs.asReadonly();
   readonly activeTabId = this._activeTabId.asReadonly();
   readonly canOpenTab = this._canOpenTab.asReadonly();
 
   readonly openTab = vi.fn().mockResolvedValue('new-tab-id');
-  readonly closeTab = vi.fn().mockResolvedValue(undefined);
+  readonly requestCloseTab = vi.fn().mockResolvedValue(undefined);
+  readonly confirmCloseTab = vi.fn().mockResolvedValue(undefined);
+  readonly cancelCloseTab = vi.fn();
   readonly activateTab = vi.fn();
 
   setTabCount(n: number): void {
@@ -62,6 +69,9 @@ class FakeChatState {
   }
   setCanOpenTab(v: boolean): void {
     this._canOpenTab.set(v);
+  }
+  setCloseRequest(id: string | null): void {
+    this._closeRequest.set(id);
   }
   setActiveTabId(id: string): void {
     this._activeTabId.set(id);
@@ -86,15 +96,15 @@ describe('ShellComponent', () => {
   let projectState: ProjectStateService;
   let chatState: FakeChatState;
   let tabSwitcher: FakeTabSwitcher;
-  const betaEnabled = signal(true);
+  let flags: FakeFeatureFlagsService;
   const recordingSessionId = signal<string | null>(null);
 
   beforeEach(async () => {
-    betaEnabled.set(true);
     recordingSessionId.set(null);
     mockTauri = new MockTauriService();
     chatState = new FakeChatState();
     tabSwitcher = new FakeTabSwitcher();
+    flags = new FakeFeatureFlagsService();
     mockTauri.invokeHandler = async (cmd: string) => {
       if (cmd === 'list_projects')
         return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
@@ -122,9 +132,9 @@ describe('ShellComponent', () => {
       ],
       providers: [
         { provide: TauriService, useValue: mockTauri },
-        { provide: BetaService, useValue: { enabled: betaEnabled.asReadonly() } },
         { provide: ChatStateService, useValue: chatState },
         { provide: TabSwitcherService, useValue: tabSwitcher },
+        { provide: FeatureFlagsService, useValue: flags },
         {
           provide: TranscriptionService,
           useValue: {
@@ -176,6 +186,50 @@ describe('ShellComponent', () => {
   it('should render router-outlet', () => {
     const el = fixture.nativeElement.querySelector('router-outlet');
     expect(el).toBeTruthy();
+  });
+
+  it('renders the secret store notice and dialog hosts', () => {
+    expect(fixture.nativeElement.querySelector('app-secret-store-notice')).toBeTruthy();
+    expect(fixture.nativeElement.querySelector('app-secret-store-dialog')).toBeTruthy();
+    expect(fixture.nativeElement.querySelector('[data-testid="secret-store-dialog"]')).toBeNull();
+  });
+
+  it('blocks with the recovery dialog when the secret store key is missing', async () => {
+    const previous = mockTauri.invokeHandler;
+    mockTauri.invokeHandler = async (cmd, args) =>
+      cmd === 'get_secret_store_status'
+        ? {
+            state: 'keyMissing',
+            integrations: [{ project: 'test', service: 'slack' }],
+            unreadable: [],
+            migrationNotices: [],
+          }
+        : previous(cmd, args);
+
+    await TestBed.inject(SecretStoreService).refresh();
+    fixture.detectChanges();
+
+    const dialog = fixture.nativeElement.querySelector('[data-testid="secret-store-dialog"]');
+    expect(dialog).not.toBeNull();
+    expect(dialog.textContent).toContain('test: slack');
+  });
+
+  it('re-reads the secret store status when the active project changes', async () => {
+    let reads = 0;
+    const previous = mockTauri.invokeHandler;
+    mockTauri.invokeHandler = async (cmd, args) => {
+      if (cmd === 'get_secret_store_status') reads += 1;
+      return previous(cmd, args);
+    };
+    projectState.activeProject.set('first');
+    fixture.detectChanges();
+    await vi.waitFor(() => expect(reads).toBeGreaterThan(0));
+    const before = reads;
+
+    projectState.activeProject.set('second');
+    fixture.detectChanges();
+
+    await vi.waitFor(() => expect(reads).toBeGreaterThan(before));
   });
 
   it('shows loading overlay by default', () => {
@@ -404,23 +458,55 @@ describe('ShellComponent', () => {
     expect(fixture.nativeElement.querySelector('[data-testid="nav-chat"]')).not.toBeNull();
   });
 
-  it('hides the meeting-transcription nav entry when beta is disabled', () => {
-    betaEnabled.set(false);
+  it('lists the meeting-transcription nav entry between Plugins and Usage', () => {
     fixture.detectChanges();
 
     const nav = fixture.nativeElement.querySelector('[data-testid="nav-rail"]');
     const ids = Array.from(nav.querySelectorAll('a[data-testid^="nav-"]')).map((a) =>
       (a as HTMLAnchorElement).getAttribute('data-testid')
     );
-    expect(ids).not.toContain('nav-meeting-transcription');
     expect(ids).toEqual([
       'nav-chat',
       'nav-integrations',
       'nav-plugins',
+      'nav-meeting-transcription',
       'nav-usage',
       'nav-settings',
       'nav-logs',
     ]);
+  });
+
+  it('lists the Browser nav entry after LLM usage only while the browser flag is on', () => {
+    const navIds = (): (string | null)[] => {
+      const nav = fixture.nativeElement.querySelector('[data-testid="nav-rail"]');
+      return Array.from(nav.querySelectorAll('a[data-testid^="nav-"]')).map((a) =>
+        (a as HTMLAnchorElement).getAttribute('data-testid')
+      );
+    };
+    fixture.detectChanges();
+    expect(navIds()).not.toContain('nav-browser');
+
+    flags.setFlag('browser', true);
+    fixture.detectChanges();
+    expect(navIds()).toEqual([
+      'nav-chat',
+      'nav-integrations',
+      'nav-plugins',
+      'nav-meeting-transcription',
+      'nav-usage',
+      'nav-browser',
+      'nav-settings',
+      'nav-logs',
+    ]);
+    expect(component.visibleEntries().find((e) => e.id === 'browser')).toMatchObject({
+      label: 'Browser',
+      route: '/browser',
+      shortcut: '⌘6',
+    });
+
+    flags.setFlag('browser', false);
+    fixture.detectChanges();
+    expect(navIds()).not.toContain('nav-browser');
   });
 
   describe('recording indicator', () => {
@@ -471,29 +557,64 @@ describe('ShellComponent', () => {
       const dots = fixture.nativeElement.querySelectorAll('[data-testid^="nav-recording-dot-"]');
       expect(dots.length).toBe(1);
     });
+  });
 
-    it('keeps the entry and its dot when beta is turned off mid-recording', () => {
-      startRecording();
-      betaEnabled.set(false);
+  describe('close tab confirmation', () => {
+    function q(sel: string): HTMLElement | null {
+      return document.querySelector(sel) as HTMLElement | null;
+    }
+
+    function openRequest(id: string | null): void {
+      chatState.setCloseRequest(id);
+      component['cdr'].markForCheck();
       fixture.detectChanges();
+    }
 
-      expect(
-        fixture.nativeElement.querySelector('[data-testid="nav-meeting-transcription"]')
-      ).not.toBeNull();
-      expect(fixture.nativeElement.querySelector(DOT)).not.toBeNull();
+    it('shows no modal without a pending close request', () => {
+      openRequest(null);
+
+      expect(q('[data-testid="close-tab-confirm-overlay"]')).toBeNull();
     });
 
-    it('drops the entry again once the recording ends with beta off', () => {
-      startRecording();
-      betaEnabled.set(false);
-      fixture.detectChanges();
+    it('shows the modal with the agent-still-working text for a pending close request', () => {
+      openRequest('t1');
 
-      recordingSessionId.set(null);
-      fixture.detectChanges();
+      const overlay = q('[data-testid="close-tab-confirm-overlay"]');
+      expect(overlay).not.toBeNull();
+      expect(overlay!.textContent).toContain('close tab');
+      expect(overlay!.textContent).toContain('Close tab?');
+      expect(overlay!.textContent).toContain(
+        'The agent is still working. Closing the tab stops it.'
+      );
+    });
 
-      expect(
-        fixture.nativeElement.querySelector('[data-testid="nav-meeting-transcription"]')
-      ).toBeNull();
+    it('confirms the close through the Close tab button', () => {
+      openRequest('t1');
+
+      (q('[data-testid="close-tab-confirm-close"]') as HTMLButtonElement).click();
+
+      expect(chatState.confirmCloseTab).toHaveBeenCalledTimes(1);
+      expect(chatState.cancelCloseTab).not.toHaveBeenCalled();
+    });
+
+    it('cancels through the Cancel button', () => {
+      openRequest('t1');
+
+      (q('[data-testid="close-tab-confirm-cancel"]') as HTMLButtonElement).click();
+
+      expect(chatState.cancelCloseTab).toHaveBeenCalledTimes(1);
+      expect(chatState.confirmCloseTab).not.toHaveBeenCalled();
+    });
+
+    it('cancels when the modal is dismissed by Escape or a backdrop click', () => {
+      openRequest('t1');
+
+      fixture.debugElement
+        .query(By.directive(ModalOverlayComponent))
+        .componentInstance.closed.emit();
+
+      expect(chatState.cancelCloseTab).toHaveBeenCalledTimes(1);
+      expect(chatState.confirmCloseTab).not.toHaveBeenCalled();
     });
   });
 
@@ -725,24 +846,41 @@ describe('ShellComponent', () => {
       document.dispatchEvent(new KeyboardEvent('keydown', { key: '4', metaKey: true }));
     }
 
-    it('navigates when beta is enabled', () => {
+    it('navigates to the meeting-transcription view', () => {
       const nav = vi.spyOn(TestBed.inject(Router), 'navigateByUrl').mockResolvedValue(true);
       pressCmd4();
+      expect(nav).toHaveBeenCalledTimes(1);
       expect(nav).toHaveBeenCalledWith('/meeting-transcription');
     });
+  });
 
-    it('navigates during a recording even with beta disabled', () => {
-      betaEnabled.set(false);
-      recordingSessionId.set('a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d');
+  describe('Cmd+6 / Ctrl+6 browser shortcut', () => {
+    function press6(init: KeyboardEventInit): KeyboardEvent {
+      const event = new KeyboardEvent('keydown', { key: '6', cancelable: true, ...init });
+      document.dispatchEvent(event);
+      return event;
+    }
+
+    it('opens /browser on Cmd+6 and Ctrl+6 while the browser flag is on', () => {
+      flags.setFlag('browser', true);
       const nav = vi.spyOn(TestBed.inject(Router), 'navigateByUrl').mockResolvedValue(true);
-      pressCmd4();
-      expect(nav).toHaveBeenCalledWith('/meeting-transcription');
+      expect(press6({ metaKey: true }).defaultPrevented).toBe(true);
+      expect(press6({ ctrlKey: true }).defaultPrevented).toBe(true);
+      expect(nav).toHaveBeenCalledTimes(2);
+      expect(nav).toHaveBeenNthCalledWith(1, '/browser');
+      expect(nav).toHaveBeenNthCalledWith(2, '/browser');
     });
 
-    it('stays inert with beta disabled and no recording', () => {
-      betaEnabled.set(false);
+    it('is inert while the browser flag is off and leaves the key to the webview', () => {
       const nav = vi.spyOn(TestBed.inject(Router), 'navigateByUrl').mockResolvedValue(true);
-      pressCmd4();
+      expect(press6({ metaKey: true }).defaultPrevented).toBe(false);
+      expect(nav).not.toHaveBeenCalled();
+    });
+
+    it('ignores a plain `6` keypress', () => {
+      flags.setFlag('browser', true);
+      const nav = vi.spyOn(TestBed.inject(Router), 'navigateByUrl').mockResolvedValue(true);
+      press6({});
       expect(nav).not.toHaveBeenCalled();
     });
   });
@@ -754,16 +892,9 @@ describe('ShellComponent', () => {
       return event;
     }
 
-    it('opens a new tab when beta is on and under the cap', () => {
+    it('opens a new tab under the cap', () => {
       pressCmdT();
       expect(chatState.openTab).toHaveBeenCalled();
-    });
-
-    it('is inert when beta is off, and never prevents the default browser action', () => {
-      betaEnabled.set(false);
-      const event = pressCmdT();
-      expect(chatState.openTab).not.toHaveBeenCalled();
-      expect(event.defaultPrevented).toBe(false);
     });
 
     it('is inert at the tab cap, and never prevents the default browser action', () => {
@@ -781,41 +912,9 @@ describe('ShellComponent', () => {
       return event;
     }
 
-    it('opens a new tab when beta is on and under the cap, same guard as ⌘T', () => {
+    it('opens a new tab under the cap, same guard as ⌘T', () => {
       pressCmdN();
       expect(chatState.openTab).toHaveBeenCalled();
-    });
-
-    it('without beta, requests a conversation restart on the chat route with a ready project (the header plus button path)', async () => {
-      betaEnabled.set(false);
-      const router = TestBed.inject(Router);
-      await router.navigate(['/chat']);
-      projectState.status.set('ready');
-      fixture.detectChanges();
-      const ui = TestBed.inject(UiStateService);
-      const before = ui.restartRequested();
-
-      const event = pressCmdN();
-
-      expect(chatState.openTab).not.toHaveBeenCalled();
-      expect(ui.restartRequested()).toBe(before + 1);
-      expect(event.defaultPrevented).toBe(true);
-    });
-
-    it('without beta, is inert off the chat route and never prevents the default browser action', async () => {
-      betaEnabled.set(false);
-      const router = TestBed.inject(Router);
-      await router.navigate(['/settings']);
-      projectState.status.set('ready');
-      fixture.detectChanges();
-      const ui = TestBed.inject(UiStateService);
-      const before = ui.restartRequested();
-
-      const event = pressCmdN();
-
-      expect(chatState.openTab).not.toHaveBeenCalled();
-      expect(ui.restartRequested()).toBe(before);
-      expect(event.defaultPrevented).toBe(false);
     });
 
     it('is inert at the tab cap, and never prevents the default browser action', () => {
@@ -851,21 +950,6 @@ describe('ShellComponent', () => {
 
       expect(ui.restartRequested()).toBe(before + 1);
       expect(event.defaultPrevented).toBe(true);
-    });
-
-    it('is inert without beta, where the header plus button and ⌘N restart instead', async () => {
-      betaEnabled.set(false);
-      const router = TestBed.inject(Router);
-      await router.navigate(['/chat']);
-      projectState.status.set('ready');
-      fixture.detectChanges();
-      const ui = TestBed.inject(UiStateService);
-      const before = ui.restartRequested();
-
-      const event = pressCmdR();
-
-      expect(ui.restartRequested()).toBe(before);
-      expect(event.defaultPrevented).toBe(false);
     });
 
     it('is inert off the chat route (the header plus is not rendered there either)', async () => {
@@ -1000,30 +1084,31 @@ describe('ShellComponent', () => {
       return event;
     }
 
-    it('closes the active tab when beta is on and more than one tab is open', () => {
+    it('asks to close the active tab when more than one tab is open', () => {
       chatState.setTabCount(2);
       chatState.setActiveTabId('t1');
       const event = pressCmdW();
-      expect(chatState.closeTab).toHaveBeenCalledWith('t1');
+      expect(chatState.requestCloseTab).toHaveBeenCalledWith('t1');
       expect(event.defaultPrevented).toBe(true);
     });
 
-    it('is inert when beta is off, and never prevents the default browser/native close', () => {
+    it('swallows the shortcut while the close confirmation is open', () => {
       chatState.setTabCount(2);
-      betaEnabled.set(false);
+      chatState.setActiveTabId('t1');
+      chatState.setCloseRequest('t1');
       const event = pressCmdW();
-      expect(chatState.closeTab).not.toHaveBeenCalled();
-      expect(event.defaultPrevented).toBe(false);
+      expect(chatState.requestCloseTab).not.toHaveBeenCalled();
+      expect(event.defaultPrevented).toBe(true);
     });
 
     it('never closes the last remaining tab, and never prevents the default browser/native close', () => {
       const event = pressCmdW();
-      expect(chatState.closeTab).not.toHaveBeenCalled();
+      expect(chatState.requestCloseTab).not.toHaveBeenCalled();
       expect(event.defaultPrevented).toBe(false);
     });
   });
 
-  describe('Ctrl+Tab tab switcher (SPEED-914)', () => {
+  describe('Ctrl+Tab tab switcher', () => {
     afterEach(() => {
       document.querySelectorAll('[data-testid="spec-modal"]').forEach((el) => el.remove());
     });
@@ -1081,7 +1166,7 @@ describe('ShellComponent', () => {
       const event = press({ key: 'w', ctrlKey: true });
 
       expect(event.defaultPrevented).toBe(true);
-      expect(chatState.closeTab).not.toHaveBeenCalled();
+      expect(chatState.requestCloseTab).not.toHaveBeenCalled();
     });
 
     it('cancels on Escape before the focused field or the chat sees it', async () => {
@@ -1152,7 +1237,6 @@ describe('ShellComponent', () => {
     });
 
     it.each([
-      ['beta is off', () => betaEnabled.set(false)],
       ['a dialog is open', () => document.body.appendChild(modalDialog())],
       [
         'a modal overlay is open',

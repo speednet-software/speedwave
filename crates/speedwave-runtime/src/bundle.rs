@@ -1,5 +1,3 @@
-//! Resolution and staging of bundled assets (build context, Node, binaries).
-
 use crate::{build, consts};
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
@@ -8,8 +6,7 @@ use std::path::{Path, PathBuf};
 
 /// Filename of the bundled manifest describing the shipped app version.
 pub const BUNDLE_MANIFEST_FILE: &str = "bundle-manifest.json";
-/// Filename of the persisted bundle reconciliation state.
-pub const BUNDLE_STATE_FILE: &str = "bundle-state.json";
+pub(crate) const BUNDLE_STATE_FILE: &str = "bundle-state.json";
 
 const REQUIRED_CLAUDE_RESOURCES: &[&str] = &[
     "CLAUDE.md",
@@ -29,21 +26,17 @@ pub enum BundledAssetKind {
     ExecutableFile,
 }
 
-/// One asset shipped in the app bundle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BundledAssetSpec {
-    /// Path relative to the bundle resources root.
     pub path: &'static str,
-    /// Asset kind.
     pub kind: BundledAssetKind,
 }
 
-/// Bundle-relative directory of the PII NER model artifact (ADR-095).
-pub const PII_NER_ASSET_DIR: &str = "pii-ner";
-/// Manifest file inside [`PII_NER_ASSET_DIR`]; the loader reads weights and tokenizer names from it.
-pub const PII_NER_MANIFEST: &str = "manifest.json";
-/// Repo-relative output of `make prepare-pii-ner-model`, the dev-tree source of the asset dir.
-pub const PII_NER_DEV_ARTIFACT_DIR: &str = "desktop/src-tauri/pii-ner";
+pub(crate) const PII_NER_ASSET_DIR: &str = "pii-ner";
+pub(crate) const PII_NER_MANIFEST: &str = "manifest.json";
+pub(crate) const PII_NER_DEV_ARTIFACT_DIR: &str = "desktop/src-tauri/pii-ner";
+
+const BROWSER_HOST_ASSET_DIR: &str = "browser-host";
 
 const COMMON_BUNDLED_ASSETS: &[BundledAssetSpec] = &[
     BundledAssetSpec {
@@ -76,30 +69,6 @@ const COMMON_BUNDLED_ASSETS: &[BundledAssetSpec] = &[
     },
     BundledAssetSpec {
         path: "mcp-os/os/node_modules/@speedwave/mcp-shared",
-        kind: BundledAssetKind::Directory,
-    },
-    BundledAssetSpec {
-        path: "oauth/oauth/dist/index.js",
-        kind: BundledAssetKind::File,
-    },
-    BundledAssetSpec {
-        path: "oauth/shared/dist",
-        kind: BundledAssetKind::Directory,
-    },
-    BundledAssetSpec {
-        path: "oauth/shared/package.json",
-        kind: BundledAssetKind::File,
-    },
-    BundledAssetSpec {
-        path: "oauth/shared/package-lock.json",
-        kind: BundledAssetKind::File,
-    },
-    BundledAssetSpec {
-        path: "oauth/shared/node_modules",
-        kind: BundledAssetKind::Directory,
-    },
-    BundledAssetSpec {
-        path: "oauth/oauth/node_modules/@speedwave/mcp-shared",
         kind: BundledAssetKind::Directory,
     },
     BundledAssetSpec {
@@ -157,13 +126,15 @@ const MACOS_BUNDLED_ASSETS: &[BundledAssetSpec] = &[
         path: "audio-capture-cli",
         kind: BundledAssetKind::ExecutableFile,
     },
+    BundledAssetSpec {
+        path: "browser-host/speedwave-browser-host",
+        kind: BundledAssetKind::ExecutableFile,
+    },
 ];
 
-/// Bundle-relative path of the nerdctl-full tarball (Windows offline install).
-pub const NERDCTL_TARBALL_ASSET: &str = "wsl/nerdctl-full.tar.gz";
+pub(crate) const NERDCTL_TARBALL_ASSET: &str = "wsl/nerdctl-full.tar.gz";
 
-/// Bundle-relative path of the Ubuntu WSL rootfs tarball (Windows offline install).
-pub const UBUNTU_ROOTFS_ASSET: &str = "wsl/ubuntu-rootfs.tar.gz";
+pub(crate) const UBUNTU_ROOTFS_ASSET: &str = "wsl/ubuntu-rootfs.tar.gz";
 
 const WINDOWS_BUNDLED_ASSETS: &[BundledAssetSpec] = &[
     BundledAssetSpec {
@@ -180,6 +151,10 @@ const WINDOWS_BUNDLED_ASSETS: &[BundledAssetSpec] = &[
     },
     BundledAssetSpec {
         path: "cli/speedwave.exe",
+        kind: BundledAssetKind::File,
+    },
+    BundledAssetSpec {
+        path: "browser-host/speedwave-browser-host.exe",
         kind: BundledAssetKind::File,
     },
     BundledAssetSpec {
@@ -205,7 +180,6 @@ pub struct BundleManifest {
 }
 
 impl BundleManifest {
-    /// Build-input hash for image `name`; errors on names outside the catalogue.
     pub(crate) fn image_hash(&self, name: &str) -> anyhow::Result<&str> {
         self.image_hashes
             .get(name)
@@ -290,9 +264,7 @@ pub fn load_current_bundle_manifest() -> anyhow::Result<BundleManifest> {
     load_current_bundle_manifest_from(&build::resolve_build_root()?)
 }
 
-/// Env-free core of [`load_current_bundle_manifest`]: takes an explicit build
-/// root instead of reading `SPEEDWAVE_RESOURCES_DIR` from env.
-pub fn load_current_bundle_manifest_from(build_root: &Path) -> anyhow::Result<BundleManifest> {
+fn load_current_bundle_manifest_from(build_root: &Path) -> anyhow::Result<BundleManifest> {
     let manifest_path = build_root.join(BUNDLE_MANIFEST_FILE);
     let mut resources_version = None;
     if manifest_path.exists() {
@@ -386,8 +358,6 @@ pub fn generate_bundle_manifest(
     })
 }
 
-/// Pure hash of one image's build inputs: name + per-input component hashes +
-/// effective build args. 16-char hex, used as the image tag suffix.
 pub(crate) fn image_content_hash(
     name: &str,
     build_args: &[(&str, &str)],
@@ -408,13 +378,11 @@ pub(crate) fn image_content_hash(
         hasher.update(value.as_bytes());
         hasher.update(b"\0");
     }
-    let mut hash = bytes_to_hex(&hasher.finalize());
+    let mut hash = speedwave_crypto::hex_encode(&hasher.finalize());
     hash.truncate(16);
     hash
 }
 
-/// Reconcile id: app_version + sorted per-image hashes + resources hash.
-/// app_version deliberately included — rationale in ADR-072.
 fn reconcile_id(
     app_version: &str,
     image_hashes: &std::collections::BTreeMap<String, String>,
@@ -430,7 +398,7 @@ fn reconcile_id(
         hasher.update(b"\0");
     }
     hasher.update(claude_resources_hash.as_bytes());
-    let mut id = bytes_to_hex(&hasher.finalize());
+    let mut id = speedwave_crypto::hex_encode(&hasher.finalize());
     id.truncate(16);
     id
 }
@@ -499,6 +467,15 @@ pub fn required_bundled_assets(target_os: &str) -> anyhow::Result<Vec<BundledAss
     Ok(assets)
 }
 
+/// Bundle path of the browser native host.
+pub fn browser_host_asset(is_windows: bool) -> String {
+    let suffix = if is_windows { ".exe" } else { "" };
+    format!(
+        "{BROWSER_HOST_ASSET_DIR}/{}{suffix}",
+        speedwave_browser_protocol::HOST_BINARY
+    )
+}
+
 /// Validates every required bundled asset exists at `resources_root`.
 pub fn validate_bundled_runtime_assets(
     resources_root: &Path,
@@ -511,9 +488,8 @@ pub fn validate_bundled_runtime_assets(
     Ok(())
 }
 
-/// Finds a bundled asset by bundle-relative path across every known resources
-/// root (env var, exe dir, Tauri Windows `resources/` layout, Desktop marker).
-pub fn find_bundled_asset(relative_path: &str) -> Option<PathBuf> {
+#[cfg(target_os = "windows")]
+pub(crate) fn find_bundled_asset(relative_path: &str) -> Option<PathBuf> {
     let roots = bundled_resource_roots(
         std::env::var(consts::BUNDLE_RESOURCES_ENV)
             .ok()
@@ -526,8 +502,7 @@ pub fn find_bundled_asset(relative_path: &str) -> Option<PathBuf> {
     find_bundled_asset_in(&roots, relative_path)
 }
 
-/// Candidate resources roots in priority order; pure core of [`find_bundled_asset`].
-/// The exe parent covers a binary living one level inside the resources root.
+#[cfg(any(target_os = "windows", test))]
 fn bundled_resource_roots(
     env_root: Option<PathBuf>,
     exe_dir: Option<PathBuf>,
@@ -546,7 +521,7 @@ fn bundled_resource_roots(
     roots
 }
 
-/// Reads the Desktop-written resources marker under `data_dir`; absolute only.
+#[cfg(any(target_os = "windows", test))]
 fn resources_marker_dir(data_dir: &Path) -> Option<PathBuf> {
     let marker = data_dir.join(consts::RESOURCES_MARKER);
     let content = std::fs::read_to_string(marker).ok()?;
@@ -554,7 +529,7 @@ fn resources_marker_dir(data_dir: &Path) -> Option<PathBuf> {
     path.is_absolute().then_some(path)
 }
 
-/// First root that actually contains `relative_path`.
+#[cfg(any(target_os = "windows", test))]
 fn find_bundled_asset_in(roots: &[PathBuf], relative_path: &str) -> Option<PathBuf> {
     roots
         .iter()
@@ -577,46 +552,7 @@ fn save_bundle_state_to(state: &BundleState, path: &Path) -> anyhow::Result<()> 
     }
 
     let json = serde_json::to_string_pretty(state)?;
-    crate::fs_perms::write_restricted_file_atomic(path, &json)
-}
-
-#[cfg(test)]
-fn sync_claude_resources_to(build_root: &Path, home: &Path) -> anyhow::Result<()> {
-    let source = build_root.join("containers").join("claude-resources");
-    validate_claude_resources(&source)?;
-
-    let data_dir = home.join(consts::DATA_DIR);
-    std::fs::create_dir_all(&data_dir)?;
-
-    let target = data_dir.join("claude-resources");
-    let staging = data_dir.join(format!("claude-resources.tmp-{}", uuid::Uuid::new_v4()));
-    let backup = data_dir.join(format!("claude-resources.bak-{}", uuid::Uuid::new_v4()));
-
-    copy_dir_recursive(&source, &staging)?;
-    validate_claude_resources(&staging)?;
-
-    if target.exists() {
-        std::fs::rename(&target, &backup)?;
-    }
-
-    if let Err(err) = std::fs::rename(&staging, &target) {
-        if backup.exists() {
-            let _ = std::fs::rename(&backup, &target);
-        }
-        let _ = std::fs::remove_dir_all(&staging);
-        return Err(anyhow::Error::new(err));
-    }
-
-    if backup.exists() {
-        if let Err(e) = std::fs::remove_dir_all(&backup) {
-            log::warn!(
-                "sync_claude_resources: failed to remove backup dir {}: {e}",
-                backup.display()
-            );
-        }
-    }
-
-    Ok(())
+    speedwave_fs::write_restricted_file_atomic(path, &json)
 }
 
 fn validate_claude_resources(dir: &Path) -> anyhow::Result<()> {
@@ -682,8 +618,6 @@ fn validate_bundled_asset(
     Ok(())
 }
 
-/// A hash input is repo-root-relative; in the bundled build-context the bundle scripts stage
-/// vendored sources under `containers/`, so a missing direct path falls back to that layout.
 fn resolve_hash_input(build_root: &Path, input: &str) -> anyhow::Result<PathBuf> {
     let direct = build_root.join(input);
     if direct.exists() {
@@ -708,13 +642,27 @@ pub fn hash_inputs_resolvable(build_root: &Path) -> bool {
         .all(|input| resolve_hash_input(build_root, input).is_ok())
 }
 
-/// Test-only seam: `build.rs`'s catalog tests assert every declared input resolves.
-#[cfg(test)]
-pub(crate) fn resolve_hash_input_for_test(
-    build_root: &Path,
-    input: &str,
-) -> anyhow::Result<PathBuf> {
-    resolve_hash_input(build_root, input)
+/// Path of a script of the bundle's `windows` directory.
+#[cfg(target_os = "windows")]
+pub fn resolve_bundled_windows_script(name: &str) -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let exe_dir = exe.parent()?;
+    let from_env = std::env::var(crate::consts::BUNDLE_RESOURCES_ENV)
+        .ok()
+        .map(|resources_dir| {
+            std::path::PathBuf::from(resources_dir)
+                .join("windows")
+                .join(name)
+        });
+    let beside = exe_dir.join("resources").join("windows").join(name);
+    let dev = exe_dir
+        .parent()
+        .and_then(|p| p.parent())
+        .map(|p| p.join("windows").join(name));
+    [from_env, Some(beside), dev]
+        .into_iter()
+        .flatten()
+        .find(|candidate| candidate.exists())
 }
 
 fn digest_paths(paths: &[(&str, &Path)]) -> anyhow::Result<String> {
@@ -730,11 +678,9 @@ fn digest_paths(paths: &[(&str, &Path)]) -> anyhow::Result<String> {
         hasher.update(b"\0");
         hasher.update(&content);
     }
-    Ok(bytes_to_hex(&hasher.finalize()))
+    Ok(speedwave_crypto::hex_encode(&hasher.finalize()))
 }
 
-/// Host build-output dir names that are never image content — skipped from digests here, skipped at
-/// copy time by bundle-build-context.{sh,ps1}, ignored via `containers/.dockerignore` (test-enforced).
 pub(crate) const HOST_BUILD_OUTPUT_DIRS: &[&str] = &["node_modules", "target", "dist"];
 
 fn collect_directory_entries(
@@ -799,13 +745,10 @@ fn collect_directory_entries(
     Ok(())
 }
 
-/// List of the files a release ships, written into each staged build-context tree by
-/// `bundle-build-context.{sh,ps1}` and read by [`prune_unshipped_files`].
 pub(crate) const SHIPPED_FILES_LIST: &str = ".speedwave-shipped-files";
-/// Build-context trees that carry a [`SHIPPED_FILES_LIST`].
 pub(crate) const SHIPPED_TREES: [&str; 2] = ["containers", "mcp-servers"];
 
-/// Removes from each build-context tree under `build_root` the files its [`SHIPPED_FILES_LIST`]
+/// Removes from each build-context tree under `build_root` the files its `SHIPPED_FILES_LIST`
 /// does not name, without following links. A tree without a list is left alone, and a list that
 /// does not describe its tree is refused before anything is removed. Returns the removed paths.
 pub fn prune_unshipped_files(build_root: &Path) -> anyhow::Result<Vec<PathBuf>> {
@@ -914,15 +857,23 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> anyhow::Result<()> {
             std::fs::copy(&src_path, &dst_path)?;
             let file = std::fs::File::open(&dst_path)
                 .map_err(|e| anyhow::anyhow!("open {} for fsync: {e}", dst_path.display()))?;
-            crate::fs_perms::fsync_file_durable(&file)
+            speedwave_fs::fsync_file_durable(&file)
                 .map_err(|e| anyhow::anyhow!("fsync {}: {e}", dst_path.display()))?;
         }
     }
     Ok(())
 }
 
-pub(crate) fn bytes_to_hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::*;
+
+    pub(crate) fn resolve_hash_input_for_test(
+        build_root: &Path,
+        input: &str,
+    ) -> anyhow::Result<PathBuf> {
+        resolve_hash_input(build_root, input)
+    }
 }
 
 #[cfg(test)]
@@ -933,6 +884,44 @@ pub(crate) fn bytes_to_hex(bytes: &[u8]) -> String {
 )]
 mod tests {
     use super::*;
+
+    fn sync_claude_resources_to(build_root: &Path, home: &Path) -> anyhow::Result<()> {
+        let source = build_root.join("containers").join("claude-resources");
+        validate_claude_resources(&source)?;
+
+        let data_dir = home.join(consts::DATA_DIR);
+        std::fs::create_dir_all(&data_dir)?;
+
+        let target = data_dir.join("claude-resources");
+        let staging = data_dir.join(format!("claude-resources.tmp-{}", uuid::Uuid::new_v4()));
+        let backup = data_dir.join(format!("claude-resources.bak-{}", uuid::Uuid::new_v4()));
+
+        copy_dir_recursive(&source, &staging)?;
+        validate_claude_resources(&staging)?;
+
+        if target.exists() {
+            std::fs::rename(&target, &backup)?;
+        }
+
+        if let Err(err) = std::fs::rename(&staging, &target) {
+            if backup.exists() {
+                let _ = std::fs::rename(&backup, &target);
+            }
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(anyhow::Error::new(err));
+        }
+
+        if backup.exists() {
+            if let Err(e) = std::fs::remove_dir_all(&backup) {
+                log::warn!(
+                    "sync_claude_resources: failed to remove backup dir {}: {e}",
+                    backup.display()
+                );
+            }
+        }
+
+        Ok(())
+    }
 
     #[test]
     fn resolve_hash_input_prefers_the_direct_path() {
@@ -1078,7 +1067,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let locked = tmp.path().join("locked.txt");
         std::fs::write(&locked, "x").unwrap();
-        crate::fs_perms::make_unreadable_for_test(&locked);
+        speedwave_fs::make_unreadable_for_test(&locked);
 
         let err = digest_paths(&[("p", tmp.path())]).unwrap_err();
 
@@ -1091,7 +1080,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let locked = tmp.path().join("locked.txt");
         std::fs::write(&locked, "x").unwrap();
-        crate::fs_perms::make_unreadable_for_test(&locked);
+        speedwave_fs::make_unreadable_for_test(&locked);
 
         let err = digest_paths(&[("p", &locked)]).unwrap_err();
 
@@ -1442,8 +1431,6 @@ mod tests {
         .unwrap();
     }
 
-    /// Materializes every `hash_inputs` path of every catalogue image so
-    /// `generate_bundle_manifest` can digest a synthetic build root.
     fn write_build_tree(root: &Path) {
         write_resource_tree(root);
         for img in build::IMAGES {
@@ -1467,7 +1454,6 @@ mod tests {
         }
     }
 
-    /// Image names whose hash differs between two manifests.
     fn changed_images(a: &BundleManifest, b: &BundleManifest) -> Vec<String> {
         a.image_hashes
             .iter()
@@ -1513,24 +1499,6 @@ mod tests {
         std::fs::write(mcp_shared_dest.join("dist/index.js"), "export {};").unwrap();
         std::fs::write(mcp_shared_dest.join("package.json"), "{}").unwrap();
         std::fs::write(mcp_shared_dest.join("package-lock.json"), "{}").unwrap();
-
-        std::fs::create_dir_all(root.join("oauth/oauth/dist")).unwrap();
-        std::fs::create_dir_all(root.join("oauth/shared/dist")).unwrap();
-        std::fs::create_dir_all(root.join("oauth/shared/node_modules/pkg")).unwrap();
-        std::fs::write(root.join("oauth/oauth/dist/index.js"), "console.log('ok');").unwrap();
-        std::fs::write(root.join("oauth/shared/dist/index.js"), "export {};").unwrap();
-        std::fs::write(root.join("oauth/shared/package.json"), "{}").unwrap();
-        std::fs::write(root.join("oauth/shared/package-lock.json"), "{}").unwrap();
-        std::fs::write(
-            root.join("oauth/shared/node_modules/pkg/index.js"),
-            "module.exports = {};",
-        )
-        .unwrap();
-        let oa_shared_dest = root.join("oauth/oauth/node_modules/@speedwave/mcp-shared");
-        std::fs::create_dir_all(oa_shared_dest.join("dist")).unwrap();
-        std::fs::write(oa_shared_dest.join("dist/index.js"), "export {};").unwrap();
-        std::fs::write(oa_shared_dest.join("package.json"), "{}").unwrap();
-        std::fs::write(oa_shared_dest.join("package-lock.json"), "{}").unwrap();
     }
 
     #[cfg(unix)]
@@ -1563,6 +1531,8 @@ mod tests {
                 write_executable(&root.join("mail-cli"));
                 write_executable(&root.join("notes-cli"));
                 write_executable(&root.join("audio-capture-cli"));
+                std::fs::create_dir_all(root.join("browser-host")).unwrap();
+                write_executable(&root.join("browser-host/speedwave-browser-host"));
             }
             "windows" => {
                 std::fs::create_dir_all(root.join("wsl")).unwrap();
@@ -1573,6 +1543,12 @@ mod tests {
                 std::fs::write(root.join("nodejs/node.exe"), "binary").unwrap();
                 std::fs::write(root.join("cli/speedwave.exe"), "binary").unwrap();
                 std::fs::write(root.join("vulkan-1.dll"), "binary").unwrap();
+                std::fs::create_dir_all(root.join("browser-host")).unwrap();
+                std::fs::write(
+                    root.join("browser-host/speedwave-browser-host.exe"),
+                    "binary",
+                )
+                .unwrap();
             }
             other => panic!("unexpected target os in test: {other}"),
         }
@@ -1836,8 +1812,6 @@ mod tests {
         assert_ne!(manifest.bundle_id, "legacy0123456789");
     }
 
-    /// Regeneration over an OLDER Desktop's incomplete tree must name the
-    /// real remedy (update the Desktop app), not a bare digest error.
     #[test]
     fn stale_resources_regeneration_error_names_desktop_update() {
         let temp = tempfile::tempdir().unwrap();
@@ -1855,8 +1829,6 @@ mod tests {
         assert!(msg.contains("v0.1.0"), "error must name the stale version");
     }
 
-    /// Same failure with a matching app_version keeps the raw error (a real
-    /// corruption, not a version skew).
     #[test]
     fn same_version_regeneration_error_stays_raw() {
         let temp = tempfile::tempdir().unwrap();
@@ -1980,8 +1952,6 @@ mod tests {
             .any(|asset| asset.path == "mcp-os/os/dist/index.js"));
     }
 
-    /// Drift guard: every signed macOS Mach-O (sign-bundled-binaries.sh SIGN_TARGETS /
-    /// tauri.macos.conf.json bundle.resources) must be a bundled asset, else it ships unverified.
     #[test]
     fn required_bundled_assets_for_macos_include_audio_capture_cli() {
         let assets = required_bundled_assets("macos").unwrap();
@@ -2051,17 +2021,6 @@ mod tests {
         std::fs::write(temp.path().join("mcp-os/os/dist/index.js"), "").unwrap();
         std::fs::write(temp.path().join("mcp-os/shared/package.json"), "").unwrap();
         std::fs::write(temp.path().join("mcp-os/shared/package-lock.json"), "").unwrap();
-        std::fs::create_dir_all(temp.path().join("oauth/oauth/dist")).unwrap();
-        std::fs::create_dir_all(temp.path().join("oauth/shared/dist")).unwrap();
-        std::fs::create_dir_all(temp.path().join("oauth/shared/node_modules")).unwrap();
-        std::fs::create_dir_all(
-            temp.path()
-                .join("oauth/oauth/node_modules/@speedwave/mcp-shared"),
-        )
-        .unwrap();
-        std::fs::write(temp.path().join("oauth/oauth/dist/index.js"), "").unwrap();
-        std::fs::write(temp.path().join("oauth/shared/package.json"), "").unwrap();
-        std::fs::write(temp.path().join("oauth/shared/package-lock.json"), "").unwrap();
         std::fs::write(temp.path().join("lima/bin/limactl"), "").unwrap();
         std::fs::write(temp.path().join("nodejs/bin/node"), "").unwrap();
         std::fs::write(temp.path().join("cli/speedwave"), "").unwrap();
@@ -2070,6 +2029,8 @@ mod tests {
         std::fs::write(temp.path().join("mail-cli"), "").unwrap();
         std::fs::write(temp.path().join("notes-cli"), "").unwrap();
         std::fs::write(temp.path().join("audio-capture-cli"), "").unwrap();
+        std::fs::create_dir_all(temp.path().join("browser-host")).unwrap();
+        std::fs::write(temp.path().join("browser-host/speedwave-browser-host"), "").unwrap();
         std::fs::create_dir_all(temp.path().join("pii-ner")).unwrap();
         std::fs::write(temp.path().join("pii-ner/manifest.json"), "").unwrap();
         std::fs::write(temp.path().join("pii-ner/redact-bert.safetensors"), "").unwrap();
@@ -2164,6 +2125,18 @@ mod tests {
                 body.contains(expected),
                 "scripts/{name} must reference {expected}; the staged filename drifted"
             );
+        }
+    }
+
+    #[test]
+    fn the_browser_host_is_a_required_asset_on_both_platforms() {
+        for (os, is_windows, expected) in [
+            ("macos", false, "browser-host/speedwave-browser-host"),
+            ("windows", true, "browser-host/speedwave-browser-host.exe"),
+        ] {
+            assert_eq!(browser_host_asset(is_windows), expected);
+            let assets = required_bundled_assets(os).unwrap();
+            assert!(assets.iter().any(|a| a.path == expected), "{os}");
         }
     }
 

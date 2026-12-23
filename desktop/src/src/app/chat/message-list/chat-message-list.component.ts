@@ -17,6 +17,7 @@ import {
   viewChild,
 } from '@angular/core';
 import type { ChatMessage, MessageBlock } from '../../models/chat';
+import type { WorkStepsGroup } from '../blocks/work-steps';
 import { ChatMessageComponent } from '../message/chat-message.component';
 import { SpinIconComponent } from '../../shared/spin-icon.component';
 import { IconComponent } from '../../shared/icon.component';
@@ -62,6 +63,7 @@ const SCROLL_BOTTOM_THRESHOLD_PX = 16;
             [entry]="msg"
             [precedingEdited]="isPrecedingUserEdited(i)"
             (questionAnswered)="questionAnswered.emit($event)"
+            (stepsOpened)="stepsOpened.emit($event)"
           />
         }
         @if (showStreaming()) {
@@ -71,6 +73,7 @@ const SCROLL_BOTTOM_THRESHOLD_PX = 16;
             role="assistant"
             [streaming]="true"
             (questionAnswered)="questionAnswered.emit($event)"
+            (stepsOpened)="stepsOpened.emit($event)"
           />
         } @else if (showAwaitingCaret()) {
           <!-- Standalone caret placeholder: streaming started, no block yet. -->
@@ -128,6 +131,7 @@ export class ChatMessageListComponent implements AfterViewChecked, OnChanges, On
   readonly findFocusRequest = input(0);
 
   readonly questionAnswered = output<{ toolId: string; questionIdx: number; value: string }>();
+  readonly stepsOpened = output<WorkStepsGroup>();
   /** The next find state after a typed query, a toggle, or a moved current match. */
   readonly findChanged = output<ChatFindState>();
   /** The bar asked to close (Escape or its button). */

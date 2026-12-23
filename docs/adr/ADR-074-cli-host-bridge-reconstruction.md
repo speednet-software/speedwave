@@ -111,7 +111,7 @@ implements a redacting `Debug` instead of deriving it.
 ### SSOT for the token filename
 
 `BRIDGE_TOKEN_FILENAME` ("bridge-token") moves to
-`speedwave_runtime::plugin`; the Desktop bridge re-exports it. Both the
+`speedwave_runtime::api::plugin`; the Desktop bridge re-exports it. Both the
 writer (Desktop) and the reader (off-Desktop renders) now share one
 constant, pinned by a literal test so a rename stays a deliberate
 cross-component change.
@@ -122,7 +122,7 @@ cross-component change.
 | ------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
 | `crates/speedwave-runtime/src/plugin.rs`                                                                      | + `BRIDGE_TOKEN_FILENAME` (SSOT), `read_persistent_bridge_token_from` (symlink-rejecting, UUID-validated) + tests     |
 | `crates/speedwave-runtime/src/compose/mod.rs`                                                                 | + `host_bridges_from_disk{,_in}`, `collect_host_bridges`, `build_host_bridge_registration`, redacting `Debug` + tests |
-| `crates/speedwave-cli/src/main.rs`                                                                            | build registrations from disk before `render_compose` + structural test                                               |
+| `crates/speedwave-cli/src/commands/compose_inputs.rs`                                                         | build registrations from disk before `render_compose`                                                                 |
 | `crates/speedwave-runtime/src/update.rs`                                                                      | `update_containers` reconstructs bridges from disk + structural test                                                  |
 | `crates/speedwave-runtime/src/project.rs`                                                                     | `add_project_with_validated_dir` reconstructs bridges from disk + structural test                                     |
 | `desktop/src-tauri/src/bridges/plugin_host_bridge.rs`                                                         | `BRIDGE_TOKEN_FILENAME` becomes a `pub use` re-export from runtime                                                    |
@@ -168,6 +168,10 @@ cross-component change.
   under `plugin-state/`.
 - [ADR-008](ADR-008-no-background-daemon.md) — no background daemon;
   the listener's lifetime is the Desktop process.
+
+## Amendment (2026-12-10): the browser endpoint lock (RM-87100, proposed with ADR-122)
+
+The browser MCP endpoint of [ADR-122](ADR-122-browser-mcp-endpoint-in-the-desktop-process.md) lives in Desktop like the bridges above, and every render, the off-Desktop ones included, finds it the way it finds mcp-os: from a lock on disk. `render_compose_in` reads `<data_dir>/browser/mcp.lock.json` (`LockService::BrowserMcp`, `compose/browser.rs::wired_endpoint_port_in`) when the project's browser integration resolves on, and wires the hub only when the lock names a live PID. The bearer needs no file: it is derived per project (`derive_token("bearer", project, "browser")`), so the CLI computes the same value as Desktop. Without a live endpoint the browser wiring is absent from the render and a warning names the project (`compose/browser.rs::unserved_warning`), as for a stopped mcp-os. Nothing of the browser bridge (its lock, port or token) is reconstructed from disk or reaches `HostBridgesInfo`.
 
 ## Footnotes
 

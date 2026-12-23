@@ -1,7 +1,7 @@
 use crate::reconcile;
 use crate::types::BundleReconcileStatus;
 use crate::updater;
-use speedwave_runtime::{bundle, config};
+use speedwave_runtime::api::{bundle, config};
 
 #[tauri::command]
 pub(crate) async fn check_for_update(
@@ -35,7 +35,7 @@ pub(crate) async fn install_update_and_reconcile(
                 config::SpeedwaveUserConfig::default()
             }
         };
-        let rt = speedwave_runtime::runtime::detect_runtime();
+        let rt = speedwave_runtime::api::runtime::detect_runtime();
         let running_projects = if rt.is_available() {
             reconcile::list_running_projects(&rt, &user_config)?
         } else {
@@ -79,7 +79,7 @@ pub(crate) async fn install_update_and_reconcile(
                 return Ok::<Vec<String>, String>(Vec::new());
             }
 
-            let rt = speedwave_runtime::runtime::detect_runtime();
+            let rt = speedwave_runtime::api::runtime::detect_runtime();
             if !rt.is_available() {
                 return Err(
                     "Runtime unavailable while restoring containers after failed update"

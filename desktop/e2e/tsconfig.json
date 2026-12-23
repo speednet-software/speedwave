@@ -7,7 +7,7 @@
     "strict": true,
     "skipLibCheck": true,
     "outDir": "dist",
-    "rootDir": ".",
+    "rootDir": "..",
     "types": ["@wdio/globals/types", "@wdio/mocha-framework", "node"]
   },
   "include": ["**/*.ts"],

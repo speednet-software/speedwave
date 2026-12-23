@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { signal } from '@angular/core';
+import { Injector, afterNextRender, signal } from '@angular/core';
 import { By } from '@angular/platform-browser';
 import { CdkTextareaAutosize } from '@angular/cdk/text-field';
 import { ComposerComponent } from './composer.component';
@@ -9,6 +9,7 @@ import { ProjectStateService, type AuthStatusResponse } from '../../services/pro
 import { TauriService } from '../../services/tauri.service';
 import { LoggerService } from '../../services/logger.service';
 import { FileAttachmentService } from '../../services/file-attachment.service';
+import { ImagePreprocessorService } from '../../services/image-preprocessor.service';
 import type { StagedAttachment } from '../../models/chat';
 import { MockTauriService } from '../../testing/mock-tauri.service';
 import { makeMockLogger } from '../../testing/mock-logger';
@@ -129,6 +130,64 @@ describe('ComposerComponent', () => {
     });
   });
 
+  describe('dictionary and writing suggestions', () => {
+    function assistAttributes(): Record<string, string | null> {
+      const ta = textarea();
+      return {
+        spellcheck: ta.getAttribute('spellcheck'),
+        autocorrect: ta.getAttribute('autocorrect'),
+        writingsuggestions: ta.getAttribute('writingsuggestions'),
+      };
+    }
+
+    const ON = { spellcheck: 'true', autocorrect: 'on', writingsuggestions: 'true' };
+    const OFF = { spellcheck: 'false', autocorrect: 'off', writingsuggestions: 'false' };
+
+    it('turns them on for an empty field', () => {
+      expect(assistAttributes()).toEqual(ON);
+    });
+
+    it('turns them on for plain text', () => {
+      component.text.setValue('Napisz test');
+      fixture.detectChanges();
+      expect(assistAttributes()).toEqual(ON);
+    });
+
+    it('turns them on when a slash appears mid-sentence', () => {
+      component.text.setValue('hello /');
+      fixture.detectChanges();
+      expect(assistAttributes()).toEqual(ON);
+    });
+
+    it('turns them off when the text starts with a slash', () => {
+      component.text.setValue('/model sonnet');
+      fixture.detectChanges();
+      expect(assistAttributes()).toEqual(OFF);
+    });
+
+    it('turns them off when the slash follows leading whitespace', () => {
+      component.text.setValue('  /model');
+      fixture.detectChanges();
+      expect(assistAttributes()).toEqual(OFF);
+    });
+
+    it('turns them off while the command menu is open', () => {
+      component.slashOpen.set(true);
+      fixture.detectChanges();
+      expect(assistAttributes()).toEqual(OFF);
+    });
+
+    it('turns them back on after the slash is removed', () => {
+      component.text.setValue('/model');
+      fixture.detectChanges();
+      expect(assistAttributes()).toEqual(OFF);
+
+      component.text.setValue('model');
+      fixture.detectChanges();
+      expect(assistAttributes()).toEqual(ON);
+    });
+  });
+
   describe('Shift+Enter', () => {
     it('does NOT submit when Shift+Enter is pressed', () => {
       const emitted: string[] = [];
@@ -226,6 +285,57 @@ describe('ComposerComponent', () => {
     });
   });
 
+  describe('draft held for a resume (SPEED-1045)', () => {
+    async function attachImage(): Promise<void> {
+      await component
+        .attachmentDraft()
+        .add(new File(['x'], 'img.png', { type: 'image/png' }), 'image', async () =>
+          makeStagedImage('img.png')
+        );
+    }
+
+    it('keeps the text and attachments after a submit when the send only resumes the session', async () => {
+      const emitted: string[] = [];
+      component.submitted.subscribe((v) => emitted.push(v.payload));
+      fixture.componentRef.setInput('holdsDraftOnSend', (n: number) => n > 0);
+      component.text.setValue('with a picture');
+      await attachImage();
+      fixture.detectChanges();
+
+      component.submit();
+
+      expect(emitted).toEqual(['with a picture']);
+      expect(component.text.value).toBe('with a picture');
+      expect(component.attachmentDraft().records()).toHaveLength(1);
+    });
+
+    it('keeps the draft when the predicate flips to false during the emit', async () => {
+      let holds = true;
+      fixture.componentRef.setInput('holdsDraftOnSend', (n: number) => holds && n > 0);
+      component.submitted.subscribe(() => {
+        holds = false;
+      });
+      component.text.setValue('with a picture');
+      await attachImage();
+      fixture.detectChanges();
+
+      component.submit();
+
+      expect(component.text.value).toBe('with a picture');
+      expect(component.attachmentDraft().records()).toHaveLength(1);
+    });
+
+    it('clears a text-only draft after a submit that resumes the session', () => {
+      fixture.componentRef.setInput('holdsDraftOnSend', (n: number) => n > 0);
+      component.text.setValue('only text');
+      fixture.detectChanges();
+
+      component.submit();
+
+      expect(component.text.value).toBe('');
+    });
+  });
+
   describe('disabled state', () => {
     it('prevents submission via Enter when disabled', () => {
       const emitted: string[] = [];
@@ -272,52 +382,111 @@ describe('ComposerComponent', () => {
   });
 
   describe('send blocked while a session starts', () => {
-    it('keeps the text and emits nothing on Enter', () => {
-      const emitted: string[] = [];
-      component.submitted.subscribe((v) => emitted.push(v.payload));
+    function enter(): void {
+      textarea().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: false }));
+    }
+
+    function routes(): { submitted: string[]; queued: string[] } {
+      const out = { submitted: [] as string[], queued: [] as string[] };
+      component.submitted.subscribe((v) => out.submitted.push(v.payload));
+      component.queueRequested.subscribe((v) => out.queued.push(v));
+      return out;
+    }
+
+    async function attachImage(): Promise<void> {
+      await component
+        .attachmentDraft()
+        .add(new File(['x'], 'img.png', { type: 'image/png' }), 'image', async () =>
+          makeStagedImage('img.png')
+        );
+    }
+
+    it('queues the text on Enter and clears the field', () => {
+      const out = routes();
       fixture.componentRef.setInput('sendBlocked', () => true);
       component.text.setValue('wait for the session');
       fixture.detectChanges();
 
-      textarea().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: false }));
+      enter();
 
-      expect(emitted).toEqual([]);
-      expect(component.text.value).toBe('wait for the session');
+      expect(out).toEqual({ submitted: [], queued: ['wait for the session'] });
+      expect(component.text.value).toBe('');
     });
 
-    it('refuses a submit when a start began after the last render', () => {
-      const emitted: string[] = [];
-      component.submitted.subscribe((v) => emitted.push(v.payload));
+    it('queues a submit when a start began after the last render', () => {
+      const out = routes();
       const blocked = signal(false);
       fixture.componentRef.setInput('sendBlocked', blocked);
       component.text.setValue('typed before the start');
       fixture.detectChanges();
 
       blocked.set(true);
-      textarea().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: false }));
+      enter();
 
-      expect(emitted).toEqual([]);
-      expect(component.text.value).toBe('typed before the start');
+      expect(out).toEqual({ submitted: [], queued: ['typed before the start'] });
     });
 
-    it('disables the send button but leaves the field editable', () => {
+    it('queues the plan-mode payload', () => {
+      const out = routes();
+      fixture.componentRef.setInput('sendBlocked', () => true);
+      component.setPlanMode(true);
+      component.text.setValue('plan it');
+      fixture.detectChanges();
+
+      enter();
+
+      expect(out.queued).toHaveLength(1);
+      expect(out.queued[0].startsWith('[Plan mode]')).toBe(true);
+      expect(out.queued[0].endsWith('plan it')).toBe(true);
+    });
+
+    it('keeps the send button enabled for text and the field editable', () => {
       fixture.componentRef.setInput('sendBlocked', () => true);
       component.text.setValue('ready');
       fixture.detectChanges();
 
-      expect(sendButton().hasAttribute('disabled')).toBe(true);
+      expect(component.canSubmit()).toBe(true);
+      expect(sendButton().hasAttribute('disabled')).toBe(false);
       expect(textarea().hasAttribute('disabled')).toBe(false);
     });
 
-    it('tells the user the session is starting, ahead of the queue hint', () => {
+    it('disables the send for blank text', () => {
+      fixture.componentRef.setInput('sendBlocked', () => true);
+      component.text.setValue('   ');
+      fixture.detectChanges();
+
+      expect(component.canSubmit()).toBe(false);
+      expect(sendButton().hasAttribute('disabled')).toBe(true);
+    });
+
+    it('refuses a submit with an attachment and keeps the draft (ADR-065)', async () => {
+      const out = routes();
+      fixture.componentRef.setInput('sendBlocked', () => true);
+      component.text.setValue('with a picture');
+      await attachImage();
+      fixture.detectChanges();
+
+      expect(component.canSubmit()).toBe(false);
+      enter();
+
+      expect(out).toEqual({ submitted: [], queued: [] });
+      expect(component.text.value).toBe('with a picture');
+      expect(component.attachmentDraft().records()).toHaveLength(1);
+    });
+
+    it('tells the user the session is starting and that Enter queues, ahead of the streaming hint', () => {
       const blocked = signal(true);
       fixture.componentRef.setInput('sendBlocked', blocked);
       fixture.detectChanges();
-      expect(textarea().getAttribute('placeholder')).toBe('starting session...');
+      expect(textarea().getAttribute('placeholder')).toBe(
+        'starting session... Enter queues your message'
+      );
 
       fixture.componentRef.setInput('streaming', true);
       fixture.detectChanges();
-      expect(textarea().getAttribute('placeholder')).toBe('starting session...');
+      expect(textarea().getAttribute('placeholder')).toBe(
+        'starting session... Enter queues your message'
+      );
 
       blocked.set(false);
       fixture.detectChanges();
@@ -325,33 +494,120 @@ describe('ComposerComponent', () => {
     });
 
     it('sends when the block lifted after the last render', () => {
-      const emitted: string[] = [];
-      component.submitted.subscribe((v) => emitted.push(v.payload));
+      const out = routes();
       const blocked = signal(true);
       fixture.componentRef.setInput('sendBlocked', blocked);
       component.text.setValue('the start just ended');
       fixture.detectChanges();
 
       blocked.set(false);
-      textarea().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: false }));
+      enter();
 
-      expect(emitted).toEqual(['the start just ended']);
+      expect(out).toEqual({ submitted: ['the start just ended'], queued: [] });
     });
+  });
 
-    it('sends the kept text once the block lifts', () => {
-      const emitted: string[] = [];
-      component.submitted.subscribe((v) => emitted.push(v.payload));
-      const blocked = signal(true);
-      fixture.componentRef.setInput('sendBlocked', blocked);
-      component.text.setValue('now it goes');
+  describe('text returned from a failed session start', () => {
+    function handled(): { count: number } {
+      const out = { count: 0 };
+      component.returnedTextHandled.subscribe(() => out.count++);
+      return out;
+    }
+
+    it('puts the text into an empty field', () => {
+      const out = handled();
+      fixture.componentRef.setInput('returnedText', 'my early message');
       fixture.detectChanges();
 
-      blocked.set(false);
-      fixture.detectChanges();
-      textarea().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: false }));
-
-      expect(emitted).toEqual(['now it goes']);
+      expect(component.text.value).toBe('my early message');
+      expect(component.planMode()).toBe(false);
+      expect(out.count).toBe(1);
     });
+
+    it('restores plan mode and strips its prefix from a plan-mode payload', () => {
+      const payload = planPayload('plan it');
+      const out = handled();
+
+      fixture.componentRef.setInput('returnedText', payload);
+      fixture.detectChanges();
+
+      expect(component.text.value).toBe('plan it');
+      expect(component.planMode()).toBe(true);
+      expect(out.count).toBe(1);
+    });
+
+    it('puts the returned text before text the user typed meanwhile, after a blank line', () => {
+      const out = handled();
+      component.text.setValue('something newer');
+      fixture.detectChanges();
+
+      fixture.componentRef.setInput('returnedText', 'my early message');
+      fixture.detectChanges();
+
+      expect(component.text.value).toBe('my early message\n\nsomething newer');
+      expect(component.planMode()).toBe(false);
+      expect(out.count).toBe(1);
+    });
+
+    it('turns plan mode on when a plan-mode payload comes back into a typed field', () => {
+      const payload = planPayload('plan it');
+      const out = handled();
+      component.text.setValue('something newer');
+      fixture.detectChanges();
+
+      fixture.componentRef.setInput('returnedText', payload);
+      fixture.detectChanges();
+
+      expect(component.text.value).toBe('plan it\n\nsomething newer');
+      expect(component.planMode()).toBe(true);
+      expect(out.count).toBe(1);
+    });
+
+    it('takes the text back after the render, so a draft restored in that render keeps it', () => {
+      const out = handled();
+      fixture.componentRef.setInput('returnedText', 'my early message');
+      afterNextRender(() => component.setText('restored draft'), {
+        injector: TestBed.inject(Injector),
+      });
+      fixture.detectChanges();
+
+      expect(component.text.value).toBe('my early message\n\nrestored draft');
+      expect(out.count).toBe(1);
+    });
+
+    it('treats a whitespace-only field as empty', () => {
+      const out = handled();
+      component.text.setValue('  \n ');
+      fixture.detectChanges();
+
+      fixture.componentRef.setInput('returnedText', 'my early message');
+      fixture.detectChanges();
+
+      expect(component.text.value).toBe('my early message');
+      expect(out.count).toBe(1);
+    });
+
+    it('does nothing for an empty returned text', () => {
+      const out = handled();
+      component.text.setValue('typed');
+      fixture.componentRef.setInput('returnedText', '');
+      fixture.detectChanges();
+
+      expect(component.text.value).toBe('typed');
+      expect(out.count).toBe(0);
+    });
+
+    function planPayload(text: string): string {
+      let payload = '';
+      component.queueRequested.subscribe((v) => (payload = v));
+      component.setPlanMode(true);
+      fixture.componentRef.setInput('sendBlocked', () => true);
+      component.text.setValue(text);
+      component.submit();
+      fixture.componentRef.setInput('sendBlocked', () => false);
+      component.setPlanMode(false);
+      return payload;
+    }
   });
 
   describe('slash menu trigger', () => {
@@ -1151,6 +1407,222 @@ describe('ComposerComponent', () => {
 
       expect(component.attachmentDraft().announcement()).toBe('File removed: notes.pdf');
       expect(staged?.discard).toHaveBeenCalledOnce();
+    });
+  });
+
+  describe('attach menu (SPEED-74)', () => {
+    type PickItem = 'composer-attach-files' | 'composer-attach-images';
+
+    let uploads: FileAttachmentStub;
+
+    function flush(): Promise<void> {
+      return new Promise((resolve) => setTimeout(resolve, 0));
+    }
+
+    function setProject(name: string | null): void {
+      (TestBed.inject(ProjectStateService) as unknown as ProjectStateStub).activeProject.set(name);
+    }
+
+    function attachButton(): HTMLButtonElement {
+      return rootEl.querySelector<HTMLButtonElement>('[data-testid="composer-attach"]')!;
+    }
+
+    function pick(item: PickItem, files: File[]): void {
+      const input = rootEl.querySelector<HTMLInputElement>('[data-testid="composer-file-picker"]')!;
+      input.click = vi.fn<() => void>();
+      attachButton().click();
+      fixture.detectChanges();
+      document.querySelector<HTMLButtonElement>(`[data-testid="${item}"]`)!.click();
+      fixture.detectChanges();
+      Object.defineProperty(input, 'files', { value: files, configurable: true });
+      input.dispatchEvent(new Event('change'));
+    }
+
+    function errorText(): string | undefined {
+      return rootEl.querySelector('[data-testid="composer-attachment-error"]')?.textContent?.trim();
+    }
+
+    const pdf = (): File => new File(['%PDF-1.7'], 'notes.pdf', { type: 'application/pdf' });
+    const png = (): File => new File(['p'], 'shot.png', { type: 'image/png' });
+
+    beforeEach(() => {
+      uploads = TestBed.inject(FileAttachmentService) as unknown as FileAttachmentStub;
+    });
+
+    it('puts the "+" left of the message field', () => {
+      const row = textarea().parentElement!;
+
+      expect(row.firstElementChild?.tagName.toLowerCase()).toBe('app-attach-menu');
+    });
+
+    it('stages a picked file like a dropped one and renders its pill', async () => {
+      setProject('acme');
+      const file = pdf();
+
+      pick('composer-attach-files', [file]);
+      await flush();
+      fixture.detectChanges();
+
+      expect(uploads.stage).toHaveBeenCalledWith(file, 'acme', expect.any(AbortSignal));
+      expect(
+        rootEl.querySelector('[data-testid="composer-attachment-file"]')?.textContent
+      ).toContain('notes.pdf');
+      expect(errorText()).toBeUndefined();
+    });
+
+    it('stages every file of a multi-file pick in order', async () => {
+      setProject('acme');
+
+      pick('composer-attach-files', [
+        new File(['a'], 'a.txt', { type: 'text/plain' }),
+        new File(['b'], 'b.txt', { type: 'text/plain' }),
+      ]);
+      await flush();
+
+      expect(uploads.stage.mock.calls.map(([f]) => f.name)).toEqual(['a.txt', 'b.txt']);
+    });
+
+    it('sends a picked image through the image pipeline and shows its preview', async () => {
+      setProject('acme');
+      const preprocess = vi
+        .spyOn(TestBed.inject(ImagePreprocessorService), 'preprocess')
+        .mockResolvedValue(makeStagedImage('shot.png'));
+      const image = png();
+
+      pick('composer-attach-files', [image]);
+      await flush();
+      fixture.detectChanges();
+
+      expect(preprocess).toHaveBeenCalledWith(image, 'sonnet', 'acme');
+      expect(uploads.stage).not.toHaveBeenCalled();
+      const preview = rootEl.querySelector<HTMLImageElement>(
+        '[data-testid="composer-attachment-strip"] img'
+      );
+      expect(preview?.getAttribute('src')).toBe('blob:shot.png');
+    });
+
+    it('attaches the images of a mixed "Attach images…" pick and names the rest', async () => {
+      setProject('acme');
+      vi.spyOn(TestBed.inject(ImagePreprocessorService), 'preprocess').mockResolvedValue(
+        makeStagedImage('shot.png')
+      );
+
+      pick('composer-attach-images', [png(), pdf()]);
+      await flush();
+      fixture.detectChanges();
+
+      expect(errorText()).toBe('Only images can be attached with Attach images…: notes.pdf');
+      expect(uploads.stage).not.toHaveBeenCalled();
+      expect(
+        component
+          .attachmentDraft()
+          .records()
+          .map((r) => [r.filename, r.kind])
+      ).toEqual([['shot.png', 'image']]);
+    });
+
+    it('shows the same no-project error as a drop', () => {
+      pick('composer-attach-files', [pdf()]);
+      fixture.detectChanges();
+
+      expect(errorText()).toBe('Select a project before attaching a file.');
+      expect(uploads.stage).not.toHaveBeenCalled();
+    });
+
+    it('stages a file picked while a response streams and blocks its send, as a drop does', async () => {
+      setProject('acme');
+      fixture.componentRef.setInput('streaming', true);
+      fixture.detectChanges();
+
+      pick('composer-attach-files', [pdf()]);
+      await flush();
+      fixture.detectChanges();
+
+      expect(uploads.stage).toHaveBeenCalledOnce();
+      expect(component.attachmentDraft().records()).toHaveLength(1);
+      expect(component.canSubmit()).toBe(false);
+      expect(component.submitBlockedReason()).toBe(
+        'Wait for the response to finish before sending an attachment.'
+      );
+    });
+
+    it('explains a file blocked while the session starts', async () => {
+      setProject('acme');
+      fixture.componentRef.setInput('sendBlocked', () => true);
+      fixture.detectChanges();
+
+      pick('composer-attach-files', [pdf()]);
+      await flush();
+      fixture.detectChanges();
+
+      expect(component.canSubmit()).toBe(false);
+      expect(component.submitBlockedReason()).toBe(
+        'Wait for the session to start before sending an attachment.'
+      );
+    });
+
+    it('attaches the same file again after it was removed from the strip', async () => {
+      setProject('acme');
+      const file = pdf();
+      pick('composer-attach-files', [file]);
+      await flush();
+      fixture.detectChanges();
+      rootEl
+        .querySelector<HTMLButtonElement>('[data-testid="composer-attachment-remove"]')!
+        .click();
+
+      pick('composer-attach-files', [file]);
+      await flush();
+      fixture.detectChanges();
+
+      expect(uploads.stage).toHaveBeenCalledTimes(2);
+      expect(
+        component
+          .attachmentDraft()
+          .records()
+          .map((r) => r.filename)
+      ).toEqual(['notes.pdf']);
+    });
+
+    it('replaces the errors of an earlier drop', () => {
+      const dropTarget = rootEl.querySelector('[appFileDrop]') as HTMLElement;
+      dropTarget.dispatchEvent(makeDragEvent('drop', [{ directory: 'docs' }]));
+
+      pick('composer-attach-images', [pdf()]);
+      fixture.detectChanges();
+
+      expect(errorText()).toBe('Only images can be attached with Attach images…: notes.pdf');
+    });
+
+    it('returns the caret to the message field after a pick', async () => {
+      setProject('acme');
+      attachButton().focus();
+
+      pick('composer-attach-files', [pdf()]);
+      await flush();
+
+      expect(document.activeElement).toBe(textarea());
+    });
+
+    it('keeps a height the user dragged the field to, as a drop does', async () => {
+      setProject('acme');
+      component.onResizeStart();
+      component.onResizeBy(120);
+      const dragged = textarea().style.height;
+
+      pick('composer-attach-files', [pdf()]);
+      await flush();
+
+      expect(dragged).not.toBe('');
+      expect(textarea().style.height).toBe(dragged);
+      expect(component.resizeValueNow()).not.toBeNull();
+    });
+
+    it('disables the "+" while the composer is disabled', () => {
+      fixture.componentRef.setInput('disabled', true);
+      fixture.detectChanges();
+
+      expect(attachButton().disabled).toBe(true);
     });
   });
 

@@ -1,0 +1,8 @@
+{
+  "extName": {
+    "message": "Speedwave"
+  },
+  "extDescription": {
+    "message": "Lets the Speedwave agent read the tabs you add to its tab group, after pairing with Speedwave Desktop."
+  }
+}

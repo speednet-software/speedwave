@@ -1,7 +1,8 @@
 import { Routes } from '@angular/router';
 import { setupCompleteGuard } from './guards/setup-complete.guard';
 import { setupNotCompleteGuard } from './guards/setup-not-complete.guard';
-import { transcriptionRouteGuard } from './guards/transcription-route.guard';
+import { settingsUnsavedChangesGuard } from './guards/settings-unsaved-changes.guard';
+import { browserFlagGuard } from './guards/browser-flag.guard';
 
 export const routes: Routes = [
   {
@@ -38,7 +39,6 @@ export const routes: Routes = [
       },
       {
         path: 'meeting-transcription',
-        canActivate: [transcriptionRouteGuard],
         loadComponent: () =>
           import('./meeting-transcription/meeting-transcription.component').then(
             (m) => m.MeetingTranscriptionComponent
@@ -50,7 +50,14 @@ export const routes: Routes = [
           import('./usage-view/usage-view.component').then((m) => m.UsageViewComponent),
       },
       {
+        path: 'browser',
+        canActivate: [browserFlagGuard],
+        loadComponent: () =>
+          import('./browser-view/browser-view.component').then((m) => m.BrowserViewComponent),
+      },
+      {
         path: 'settings',
+        canDeactivate: [settingsUnsavedChangesGuard],
         loadComponent: () =>
           import('./settings/settings.component').then((m) => m.SettingsComponent),
       },

@@ -1,14 +1,9 @@
-//! Child-process environment policy shared by every host MCP worker. `apply_child_env` clears
-//! the inherited environment, then re-adds only the variables the child needs.
-
 use std::process::Command;
 
 use crate::consts;
 
-/// Windows system env vars required for Node.js OpenSSL CSPRNG (BCryptGenRandom) init. Without
-/// these, `node.exe` aborts with "Assertion failed: ncrypto::CSPRNG(nullptr, 0)".
 #[cfg(target_os = "windows")]
-pub const WINDOWS_SYSTEM_ENV_VARS: &[&str] = &[
+const WINDOWS_SYSTEM_ENV_VARS: &[&str] = &[
     "SystemRoot",
     "SYSTEMDRIVE",
     "TEMP",
@@ -19,20 +14,11 @@ pub const WINDOWS_SYSTEM_ENV_VARS: &[&str] = &[
     "PROGRAMDATA",
 ];
 
-/// On non-Windows targets the list is empty — Unix-y shells don't have
-/// equivalent system vars Node.js depends on at startup.
-#[cfg(not(target_os = "windows"))]
-pub const WINDOWS_SYSTEM_ENV_VARS: &[&str] = &[];
-
-/// Source of environment values. Production reads `std::env`; tests provide a `FakeEnv` so
-/// they don't race with each other or with concurrent Speedwave instances on the host.
-pub trait EnvSource {
-    /// Looks up an environment value by key.
+pub(crate) trait EnvSource {
     fn var(&self, key: &str) -> Option<String>;
 }
 
-/// Real implementation reading from `std::env`.
-pub struct CurrentProcessEnv;
+pub(crate) struct CurrentProcessEnv;
 
 impl EnvSource for CurrentProcessEnv {
     fn var(&self, key: &str) -> Option<String> {
@@ -40,9 +26,7 @@ impl EnvSource for CurrentProcessEnv {
     }
 }
 
-/// Apply the child-process environment policy to `cmd`: clear inherited env, then re-add PATH,
-/// HOME, optional Windows CSPRNG vars, and the bundle resources-dir/prod env pair.
-pub fn apply_child_env(cmd: &mut Command, env: &dyn EnvSource) {
+pub(crate) fn apply_child_env(cmd: &mut Command, env: &dyn EnvSource) {
     cmd.env_clear();
 
     #[cfg(target_os = "windows")]
@@ -74,20 +58,18 @@ pub(crate) mod test_support {
     use super::EnvSource;
     use std::collections::HashMap;
 
-    /// Test-only [`EnvSource`] that returns canned values without reading `std::env`. Used by
-    /// every worker's env-policy tests so they don't race with each other or the host shell.
-    pub struct FakeEnv {
-        pub vars: HashMap<String, String>,
+    pub(crate) struct FakeEnv {
+        vars: HashMap<String, String>,
     }
 
     impl FakeEnv {
-        pub fn empty() -> Self {
+        pub(crate) fn empty() -> Self {
             Self {
                 vars: HashMap::new(),
             }
         }
 
-        pub fn with(mut self, key: &str, value: &str) -> Self {
+        pub(crate) fn with(mut self, key: &str, value: &str) -> Self {
             self.vars.insert(key.to_string(), value.to_string());
             self
         }

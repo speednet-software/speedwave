@@ -10,11 +10,13 @@ permissions:
 jobs:
   e2e-macos:
     concurrency:
-      group: rig-macos
+      group: ${{ github.ref_name == 'probe/e2e-probe' && 'probe-guard-rig-macos' || 'rig-macos' }}
       cancel-in-progress: false
     runs-on: [self-hosted, macOS, ARM64]
     environment: e2e
     timeout-minutes: 120
+    env:
+      E2E_LOCK_OWNER: gh-${{ github.run_id }}-${{ github.run_attempt }}-macos
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -30,6 +32,10 @@ jobs:
           LOCAL_LLM_MODEL: ${{ secrets.LOCAL_LLM_MODEL }}
         run: SPEEDWAVE_MACOS_HOST="$(whoami)@127.0.0.1" bash scripts/e2e-vm.sh macos
 
+      - name: Release the rig lock
+        if: always()
+        run: SPEEDWAVE_MACOS_HOST="$(whoami)@127.0.0.1" bash scripts/e2e-vm.sh release-lock macos
+
       - name: Upload failure screenshots and the app log
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -42,11 +48,13 @@ jobs:
 
   e2e-windows:
     concurrency:
-      group: rig-windows
+      group: ${{ github.ref_name == 'probe/e2e-probe' && 'probe-guard-rig-windows' || 'rig-windows' }}
       cancel-in-progress: false
     runs-on: [self-hosted, Windows, X64]
     environment: e2e
     timeout-minutes: 120
+    env:
+      E2E_LOCK_OWNER: gh-${{ github.run_id }}-${{ github.run_attempt }}-windows
     defaults:
       run:
         shell: bash
@@ -68,6 +76,10 @@ jobs:
           LOCAL_LLM_API_KEY: ${{ secrets.LOCAL_LLM_API_KEY }}
           LOCAL_LLM_MODEL: ${{ secrets.LOCAL_LLM_MODEL }}
         run: SPEEDWAVE_WINDOWS_HOST="$USERNAME@127.0.0.1" bash scripts/e2e-vm.sh windows
+
+      - name: Release the rig lock
+        if: always()
+        run: SPEEDWAVE_WINDOWS_HOST="$USERNAME@127.0.0.1" bash scripts/e2e-vm.sh release-lock windows
 
       - name: Upload failure screenshots and the app log
         if: failure()

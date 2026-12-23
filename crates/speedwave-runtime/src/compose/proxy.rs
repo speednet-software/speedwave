@@ -1,6 +1,14 @@
-use crate::config::{LlmConfig, LlmProviderKind};
+use crate::config::{
+    GitRepositoryLists, LlmConfig, LlmProviderKind, ResolvedClaudeConfig,
+    ResolvedIntegrationsConfig,
+};
+use crate::git_allowlist::{enforced_entries, forge_host_in, GitForgeService, GitHost};
+use crate::llm_egress::LlmEgress;
 use serde::Serialize;
-use std::path::{Path, PathBuf};
+use speedwave_access_policy::{AccessMode, AccessPolicy};
+use speedwave_secret_store::{SecretName, SecretStore};
+use std::collections::BTreeMap;
+use std::path::Path;
 
 #[derive(Serialize)]
 #[serde(untagged)]
@@ -19,85 +27,276 @@ struct RenderRoute {
     auth: RouteAuth,
     provider_kind: &'static str,
     provider_id: String,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    headers: BTreeMap<String, String>,
+}
+
+const NATIVE_ANTHROPIC_BASE_URL: &str = "https://api.anthropic.com";
+
+struct AnthropicEndpoint {
+    base_url: String,
+    headers: BTreeMap<String, String>,
+}
+
+impl AnthropicEndpoint {
+    fn of(egress: Option<&LlmEgress>, project: &str) -> Self {
+        match egress {
+            Some(egress) => Self {
+                base_url: egress.base_url().to_string(),
+                headers: egress.route_headers(project),
+            },
+            None => Self {
+                base_url: NATIVE_ANTHROPIC_BASE_URL.to_string(),
+                headers: BTreeMap::new(),
+            },
+        }
+    }
 }
 
 #[derive(Serialize)]
 struct RenderConfig<'a> {
     routes: Vec<RenderRoute>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    caller_token: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     ner: Option<&'a super::pii_ner::NerRenderConfig>,
+    #[serde(skip_serializing_if = "<[GitForge]>::is_empty")]
+    git_forges: &'a [GitForge],
 }
-
-/// Port the proxy container listens on (fixed in the forwarder binary).
-pub const PROXY_PORT: u16 = 4000;
 
 /// In-network proxy URL every session points `ANTHROPIC_BASE_URL` at; routing
 /// is by the request body's model prefix, not the URL path.
 pub const PROXY_BASE_URL: &str = "http://proxy:4000";
 
-/// `SPW_KEY_<ID>` env name (hyphens → underscores, uppercased — like
-/// `plugin::derive_worker_env`). SSOT inverse: `containers/proxy/src/keys.rs::provider_id_from_env_name`.
-pub fn spw_key_env_name(provider_id: &str) -> String {
-    format!(
-        "SPW_KEY_{}",
-        provider_id.to_ascii_uppercase().replace('-', "_")
-    )
-}
+const GIT_TOKENS_MOUNT_ROOT: &str = "/git-tokens";
 
-/// Per-project proxy config dir: `<data_dir>/proxy/<project>/`.
-pub fn proxy_config_dir_in(data_dir: &Path, project: &str) -> PathBuf {
-    data_dir.join("proxy").join(project)
-}
+impl GitForgeService {
+    pub(super) fn token_mount_target(self) -> String {
+        format!("{GIT_TOKENS_MOUNT_ROOT}/{}", self.config_key())
+    }
 
-/// Path of the rendered config: `<data_dir>/proxy/<project>/proxy.json`.
-pub fn proxy_config_path_in(data_dir: &Path, project: &str) -> PathBuf {
-    proxy_config_dir_in(data_dir, project).join("proxy.json")
-}
-
-/// Header carrying the per-project caller secret; mirror of the proxy's
-/// `CALLER_AUTH_HEADER` in `containers/proxy/src/main.rs`.
-pub const PROXY_CALLER_AUTH_HEADER: &str = "x-speedwave-proxy-auth";
-
-fn caller_token_path_in(data_dir: &Path, project: &str) -> PathBuf {
-    proxy_config_dir_in(data_dir, project).join("caller-token")
-}
-
-pub fn ensure_caller_token_in(data_dir: &Path, project: &str) -> anyhow::Result<String> {
-    crate::validation::validate_project_name(project)?;
-    let path = caller_token_path_in(data_dir, project);
-    if let Ok(existing) = std::fs::read_to_string(&path) {
-        let trimmed = existing.trim();
-        if !trimmed.is_empty() {
-            return Ok(trimmed.to_string());
+    fn login(self) -> &'static str {
+        match self {
+            Self::Github => "x-access-token",
+            Self::Gitlab => "oauth2",
         }
     }
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-        crate::fs_perms::ensure_owner_only_dir(parent)?;
+
+    fn token_file(self) -> String {
+        format!("{}/token", self.token_mount_target())
     }
-    let token = crate::pkce::generate_state();
-    crate::fs_perms::write_restricted_file_atomic(&path, &token)?;
-    Ok(token)
 }
 
-/// Renders the proxy routing config (a `routes` array consumed by the forwarder
-/// `containers/proxy/src/router.rs`). Pure; `write_proxy_config_in` persists it.
-pub fn render_proxy_config(llm: &LlmConfig) -> String {
-    render_proxy_config_with(llm, None)
+#[derive(Serialize)]
+pub(super) struct GitForge {
+    #[serde(skip)]
+    pub(super) kind: GitForgeService,
+    pub(super) host: String,
+    #[serde(skip)]
+    pub(super) git_host: GitHost,
+    base_url: String,
+    login: &'static str,
+    token_file: String,
+    repositories: Vec<String>,
+    #[serde(skip_serializing_if = "AccessMode::is_full")]
+    access: AccessMode,
 }
 
-pub fn render_proxy_config_with(llm: &LlmConfig, caller_token: Option<&str>) -> String {
-    render_proxy_config_full(llm, caller_token, None)
+impl GitForge {
+    fn new(
+        kind: GitForgeService,
+        git_host: GitHost,
+        repositories: Vec<String>,
+        access: AccessMode,
+    ) -> Self {
+        Self {
+            kind,
+            host: git_host.authority.clone(),
+            base_url: git_host.base_url(),
+            git_host,
+            login: kind.login(),
+            token_file: kind.token_file(),
+            repositories,
+            access,
+        }
+    }
 }
 
-/// [`render_proxy_config_with`] plus the optional `ner` section pointing the proxy at the
-/// live host-side detector (ADR-096).
-pub(crate) fn render_proxy_config_full(
+pub(super) struct RenderedProxyConfig {
+    pub(super) content: String,
+    pub(super) ner_url: Option<String>,
+}
+
+pub(super) struct ProjectProxyConfig {
+    pub(super) git_forges: Vec<GitForge>,
+    pub(super) config: RenderedProxyConfig,
+}
+
+pub(super) fn project_proxy_config_in(
+    data_dir: &Path,
+    project: &str,
+    resolved_config: &ResolvedClaudeConfig,
+    integrations: &ResolvedIntegrationsConfig,
+) -> anyhow::Result<ProjectProxyConfig> {
+    let llm_egress = resolved_config
+        .llm_egress
+        .as_ref()
+        .map_err(|e| anyhow::anyhow!("LLM egress policy cannot be applied: {e}"))?;
+    let git_forges = git_forges_in(
+        data_dir,
+        project,
+        integrations,
+        &resolved_config.git_repositories,
+        &resolved_config.access,
+    );
+    let config = render_proxy_config_in(
+        data_dir,
+        project,
+        &resolved_config.llm,
+        resolved_config.pii_ner_enabled,
+        &git_forges,
+        llm_egress.as_ref(),
+    )?;
+    Ok(ProjectProxyConfig { git_forges, config })
+}
+
+pub(crate) fn enabled_git_forge_kinds_in(
+    data_dir: &Path,
+    project: &str,
+    integrations: &ResolvedIntegrationsConfig,
+    repositories: &GitRepositoryLists,
+    access: &AccessPolicy,
+) -> Vec<GitForgeService> {
+    git_forges_in(data_dir, project, integrations, repositories, access)
+        .into_iter()
+        .map(|forge| forge.kind)
+        .collect()
+}
+
+pub(super) fn git_forges_in(
+    data_dir: &Path,
+    project: &str,
+    integrations: &ResolvedIntegrationsConfig,
+    repositories: &GitRepositoryLists,
+    access: &AccessPolicy,
+) -> Vec<GitForge> {
+    let mut forges = Vec::new();
+    for service in GitForgeService::ALL {
+        if integrations.is_service_enabled(service.config_key()) != Some(true) {
+            continue;
+        }
+        let Some(git_host) = forge_host_in(data_dir, project, service) else {
+            continue;
+        };
+        let host = git_host.transport_form();
+        let (allowed, rejected) = enforced_entries(repositories.of(service), &git_host);
+        for index in rejected {
+            log::warn!(
+                "{} repository entry {index} is not valid for {host} and is not passed to the proxy",
+                service.config_key()
+            );
+        }
+        forges.push(GitForge::new(
+            service,
+            git_host,
+            allowed,
+            access.mode_of(service.config_key()),
+        ));
+    }
+    forges.sort_by(|a, b| a.host.cmp(&b.host));
+    forges
+}
+
+const PROXY_CALLER_AUTH_HEADER: &str = "x-speedwave-proxy-auth";
+
+pub(super) fn caller_header_value(caller_token: &str) -> String {
+    format!("{PROXY_CALLER_AUTH_HEADER}: {caller_token}")
+}
+
+pub(super) fn proxy_state_digest_in(
+    content: &str,
+    data_dir: &Path,
+    project: &str,
+) -> anyhow::Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(super::secret_slots::PROXY_CONFIG_FILE.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(content.as_bytes());
+    hasher.update(b"\0");
+    let store = SecretStore::open(data_dir)?;
+    let salt = store.derive_token(super::workers::DIGEST_PURPOSE, project, "proxy")?;
+    hasher.update(salt.as_bytes());
+    hasher.update(b"\0");
+    let secrets = store.read_project(project)?;
+    for (name, value) in &secrets.values {
+        if name.service() != super::LLM_TOKEN_SERVICE {
+            continue;
+        }
+        hasher.update(name.field().as_bytes());
+        hasher.update(b"\0");
+        hasher.update(Sha256::digest(value.as_bytes()));
+        hasher.update(b"\n");
+    }
+    Ok(speedwave_crypto::hex_encode(&hasher.finalize()))
+}
+
+/// Stores one provider's API key in the secret store.
+pub fn write_llm_provider_key_in(
+    data_dir: &Path,
+    project: &str,
+    provider_id: &str,
+    key: &str,
+) -> anyhow::Result<()> {
+    let value = key.trim();
+    let value = value.strip_prefix("Bearer ").unwrap_or(value).trim();
+    if value.is_empty() {
+        anyhow::bail!("API key must not be empty");
+    }
+    if value.chars().any(|c| c.is_control()) {
+        anyhow::bail!("API key must not contain control characters");
+    }
+    let name = SecretName::llm_provider_key(project, provider_id)?;
+    SecretStore::open(data_dir)?.write(&name, value)?;
+    Ok(())
+}
+
+/// Removes one provider's key from the secret store.
+pub fn remove_llm_provider_key_in(
+    data_dir: &Path,
+    project: &str,
+    provider_id: &str,
+) -> anyhow::Result<()> {
+    let name = SecretName::llm_provider_key(project, provider_id)?;
+    SecretStore::open(data_dir)?.delete(&name)?;
+    Ok(())
+}
+
+fn render_proxy_config_in(
+    data_dir: &Path,
+    project: &str,
     llm: &LlmConfig,
-    caller_token: Option<&str>,
+    pii_ner_enabled: bool,
+    git_forges: &[GitForge],
+    egress: Option<&LlmEgress>,
+) -> anyhow::Result<RenderedProxyConfig> {
+    crate::validation::validate_project_name(project)?;
+    let ner = super::pii_ner::ner_config_in(data_dir, pii_ner_enabled)?;
+    let content = render_proxy_config_full(
+        llm,
+        ner.as_ref(),
+        git_forges,
+        AnthropicEndpoint::of(egress, project),
+    );
+    Ok(RenderedProxyConfig {
+        content,
+        ner_url: ner.map(|ner| ner.url().to_string()),
+    })
+}
+
+fn render_proxy_config_full(
+    llm: &LlmConfig,
     ner: Option<&super::pii_ner::NerRenderConfig>,
+    git_forges: &[GitForge],
+    anthropic: AnthropicEndpoint,
 ) -> String {
     let mut routes = Vec::new();
 
@@ -108,10 +307,11 @@ pub(crate) fn render_proxy_config_full(
 
     routes.push(RenderRoute {
         prefix: "anthropic".into(),
-        base_url: "https://api.anthropic.com".into(),
+        base_url: anthropic.base_url,
         auth: RouteAuth::Bare("passthrough"),
         provider_kind: anthropic_kind,
         provider_id: "anthropic".into(),
+        headers: anthropic.headers,
     });
 
     for entry in &llm.providers {
@@ -131,6 +331,7 @@ pub(crate) fn render_proxy_config_full(
                     },
                     provider_kind: "openrouter",
                     provider_id: entry.id.clone(),
+                    headers: BTreeMap::new(),
                 });
             }
             LlmProviderKind::Local => {
@@ -160,6 +361,7 @@ pub(crate) fn render_proxy_config_full(
                     auth,
                     provider_kind: "local",
                     provider_id: entry.id.clone(),
+                    headers: BTreeMap::new(),
                 });
             }
         }
@@ -167,151 +369,41 @@ pub(crate) fn render_proxy_config_full(
 
     serde_json::to_string(&RenderConfig {
         routes,
-        caller_token: caller_token.map(str::to_string),
         ner,
+        git_forges,
     })
     .unwrap_or_else(|_| r#"{"routes":[]}"#.into())
 }
 
-/// Renders + atomically persists the config (0600 + fsync) under `<data_dir>/proxy/<project>/`.
-/// `ner` is rendered only when `pii_ner_enabled` and the detector's lock names a live process.
-pub fn write_proxy_config_in(
-    data_dir: &Path,
-    project: &str,
-    llm: &LlmConfig,
-    pii_ner_enabled: bool,
-) -> anyhow::Result<PathBuf> {
-    crate::validation::validate_project_name(project)?;
-    let path = proxy_config_path_in(data_dir, project);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-        crate::fs_perms::ensure_owner_only_dir(parent)?;
-    }
-    let token = ensure_caller_token_in(data_dir, project)?;
-    let ner = pii_ner_enabled
-        .then(|| super::pii_ner::live_service_in(data_dir))
-        .flatten()
-        .map(|live| {
-            log::info!(
-                "rendering proxy.json with the host PII NER detector on port {}",
-                live.port
-            );
-            super::pii_ner::ner_render_config(&live)
-        });
-    let content = render_proxy_config_full(llm, Some(&token), ner.as_ref());
-    crate::fs_perms::write_restricted_file_atomic(&path, &content)?;
-    Ok(path)
-}
-
-pub(crate) fn proxy_state_digest_in(data_dir: &Path, project: &str) -> String {
-    use sha2::{Digest, Sha256};
-    let mut hasher = Sha256::new();
-    let config_dir = proxy_config_dir_in(data_dir, project);
-    let mut rendered: Vec<PathBuf> = std::fs::read_dir(&config_dir)
-        .map(|dir| {
-            dir.filter_map(|e| e.ok())
-                .map(|e| e.path())
-                .filter(|p| p.is_file())
-                .collect()
-        })
-        .unwrap_or_default();
-    rendered.sort();
-    for path in rendered {
-        hasher.update(path.file_name().unwrap_or_default().as_encoded_bytes());
-        hasher.update(b"\0");
-        hasher.update(std::fs::read(&path).unwrap_or_default());
-        hasher.update(b"\0");
-    }
-    let tokens_dir = data_dir.join("tokens").join(project).join("llm");
-    let mut entries: Vec<(std::ffi::OsString, Vec<u8>)> = std::fs::read_dir(&tokens_dir)
-        .map(|dir| {
-            dir.filter_map(|e| e.ok())
-                .map(|e| {
-                    let content_hash = Sha256::digest(std::fs::read(e.path()).unwrap_or_default());
-                    (e.file_name(), content_hash.to_vec())
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    entries.sort_by(|a, b| a.0.cmp(&b.0));
-    for (name, content_hash) in entries {
-        hasher.update(name.as_encoded_bytes());
-        hasher.update(b"\0");
-        hasher.update(&content_hash);
-        hasher.update(b"\n");
-    }
-    crate::bundle::bytes_to_hex(&hasher.finalize())
-}
-
-pub(crate) fn migrate_legacy_local_key_in(data_dir: &Path, project: &str, llm: &LlmConfig) {
-    let has_local_entry = llm
-        .providers
-        .iter()
-        .any(|p| p.id == "local" && p.kind == LlmProviderKind::Local);
-    if !has_local_entry {
-        return;
-    }
-    let Ok(target) = super::tokens::llm_provider_key_path_in(data_dir, project, "local") else {
-        return;
-    };
-    if target.exists() {
-        return;
-    }
-    let Some(value) = super::llm::read_local_llm_token_opt_in(data_dir, project, "api_key") else {
-        log::debug!("no legacy local-llm api_key to migrate (missing or unreadable)");
-        return;
-    };
-    if let Err(e) = write_llm_provider_key_in(data_dir, project, "local", &value) {
-        log::warn!("legacy local key migration failed: {e}");
-    } else {
-        log::info!("migrated legacy local-llm api_key into the llm token namespace");
-    }
-}
-
-/// Validates + persists one provider's API key in the llm token namespace:
-/// strips `Bearer `, rejects control chars and empty values (ADR-040).
-pub fn write_llm_provider_key_in(
-    data_dir: &Path,
-    project: &str,
-    provider_id: &str,
-    key: &str,
-) -> anyhow::Result<PathBuf> {
-    let value = key.trim();
-    let value = value.strip_prefix("Bearer ").unwrap_or(value).trim();
-    if value.is_empty() {
-        anyhow::bail!("API key must not be empty");
-    }
-    if value.chars().any(|c| c.is_control()) {
-        anyhow::bail!("API key must not contain control characters");
-    }
-    let path = super::tokens::llm_provider_key_path_in(data_dir, project, provider_id)?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-        crate::fs_perms::ensure_owner_only_dir(parent)?;
-    }
-    crate::fs_perms::write_restricted_file_atomic(&path, value)?;
-    Ok(path)
-}
-
-/// Removes one provider's key file (e.g. provider deleted in Settings).
-/// Missing file is not an error.
-pub fn remove_llm_provider_key_in(
-    data_dir: &Path,
-    project: &str,
-    provider_id: &str,
-) -> anyhow::Result<()> {
-    let path = super::tokens::llm_provider_key_path_in(data_dir, project, provider_id)?;
-    match std::fs::remove_file(&path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e.into()),
-    }
+fn spw_key_env_name(provider_id: &str) -> String {
+    format!(
+        "SPW_KEY_{}",
+        provider_id.to_ascii_uppercase().replace('-', "_")
+    )
 }
 
 #[cfg(test)]
 #[expect(clippy::unwrap_used, reason = "test assertions may unwrap freely")]
 mod tests {
     use super::*;
+
+    fn render_full_mix(forges: &[GitForge], endpoint: AnthropicEndpoint) -> String {
+        render_proxy_config_full(&full_provider_mix(), None, forges, endpoint)
+    }
+
+    fn render_proxy_config(llm: &LlmConfig) -> String {
+        render_proxy_config_full(llm, None, &[], AnthropicEndpoint::of(None, "proj"))
+    }
+
+    #[test]
+    fn proxy_auth_rule_matches_proxy_header_ssot() {
+        let probe = format!("{PROXY_CALLER_AUTH_HEADER}: secret-token-value");
+        let out = crate::log_sanitizer::sanitize(&probe);
+        assert!(
+            !out.contains("secret-token-value"),
+            "rule literal drifted from PROXY_CALLER_AUTH_HEADER: {out}"
+        );
+    }
     use crate::config::{LlmActive, LlmProviderEntry};
 
     fn entry(id: &str, kind: LlmProviderKind) -> LlmProviderEntry {
@@ -361,64 +453,86 @@ mod tests {
     }
 
     #[test]
-    fn render_embeds_caller_token_when_present_and_omits_when_none() {
-        let cfg = full_provider_mix();
-        let with = render_proxy_config_with(&cfg, Some("secret-abc"));
-        assert!(
-            with.contains(r#""caller_token":"secret-abc""#),
-            "token must be embedded"
-        );
-        let without = render_proxy_config(&cfg);
-        assert!(
-            !without.contains("caller_token"),
-            "no token field when absent: {without}"
-        );
+    fn render_proxy_config_carries_no_caller_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let rendered = rendered_content(dir.path(), &full_provider_mix(), &[]);
+        assert!(!rendered.contains("caller_token"), "{rendered}");
+        assert!(!render_proxy_config(&full_provider_mix()).contains("caller_token"));
+    }
+
+    fn stored_key(dir: &Path, provider_id: &str) -> Option<String> {
+        let name = SecretName::llm_provider_key("proj", provider_id).unwrap();
+        SecretStore::open(dir)
+            .unwrap()
+            .read(&name)
+            .unwrap()
+            .map(|value| value.to_string())
+    }
+
+    fn rendered_content(dir: &Path, llm: &LlmConfig, forges: &[GitForge]) -> String {
+        render_proxy_config_in(dir, "proj", llm, false, forges, None)
+            .unwrap()
+            .content
     }
 
     #[test]
-    fn ensure_caller_token_is_stable_and_restricted() {
-        let dir = tempfile::tempdir().unwrap();
-        let t1 = ensure_caller_token_in(dir.path(), "proj").unwrap();
-        let t2 = ensure_caller_token_in(dir.path(), "proj").unwrap();
-        assert_eq!(t1, t2, "token must be stable across renders");
-        assert!(!t1.is_empty());
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(caller_token_path_in(dir.path(), "proj"))
-                .unwrap()
-                .permissions()
-                .mode();
-            assert_eq!(mode & 0o777, 0o600, "token file must be 0600");
+    fn render_proxy_config_writes_no_proxy_json_and_no_caller_token_file() {
+        fn files_named(dir: &Path, name: &str, found: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    files_named(&path, name, found);
+                } else if path.file_name().is_some_and(|n| n == name) {
+                    found.push(path);
+                }
+            }
         }
-    }
 
-    #[test]
-    fn write_proxy_config_embeds_the_caller_token() {
         let dir = tempfile::tempdir().unwrap();
-        let cfg = full_provider_mix();
-        write_proxy_config_in(dir.path(), "proj", &cfg, true).unwrap();
-        let written = std::fs::read_to_string(proxy_config_path_in(dir.path(), "proj")).unwrap();
-        let token = ensure_caller_token_in(dir.path(), "proj").unwrap();
-        assert!(
-            written.contains(&format!(r#""caller_token":"{token}""#)),
-            "written proxy.json must carry the caller token"
-        );
+        let llm = LlmConfig {
+            providers: vec![entry("anthropic", LlmProviderKind::AnthropicOauth)],
+            ..Default::default()
+        };
+        let rendered = rendered_content(dir.path(), &llm, &[]);
+        assert!(!rendered.is_empty());
+
+        let mut proxy_jsons = Vec::new();
+        files_named(dir.path(), "proxy.json", &mut proxy_jsons);
+        assert!(proxy_jsons.is_empty(), "found {proxy_jsons:?}");
+
+        let mut token_files = Vec::new();
+        files_named(dir.path(), "caller-token", &mut token_files);
+        assert!(token_files.is_empty(), "found {token_files:?}");
     }
 
     #[test]
-    fn write_proxy_config_renders_ner_only_for_a_live_detector() {
+    fn render_proxy_config_rejects_an_invalid_project_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let result = render_proxy_config_in(
+            dir.path(),
+            "../evil",
+            &full_provider_mix(),
+            false,
+            &[],
+            None,
+        );
+        assert!(result.is_err());
+        assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn render_proxy_config_refuses_an_enabled_project_while_no_detector_was_ever_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let result =
+            render_proxy_config_in(dir.path(), "proj", &full_provider_mix(), true, &[], None);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn render_proxy_config_gives_an_enabled_project_the_recorded_detector_address() {
         use crate::host_mcp_process::lock::{self, LockFile, LockService};
         let dir = tempfile::tempdir().unwrap();
         let cfg = full_provider_mix();
-        write_proxy_config_in(dir.path(), "proj", &cfg, true).unwrap();
-        let written = std::fs::read_to_string(proxy_config_path_in(dir.path(), "proj")).unwrap();
-        assert!(!written.contains(r#""ner":"#));
-        assert_eq!(
-            super::super::pii_ner::ner_url_state(&written, None),
-            super::super::workers::RenderedUrlState::Absent
-        );
-
         let lock = LockFile::new(
             LockService::PiiNer,
             std::process::id(),
@@ -426,9 +540,8 @@ mod tests {
             "ner-tok".into(),
         );
         lock::write(&dir.path().join(crate::consts::PII_NER_LOCK_FILE), &lock).unwrap();
-        write_proxy_config_in(dir.path(), "proj", &cfg, true).unwrap();
-        let written = std::fs::read_to_string(proxy_config_path_in(dir.path(), "proj")).unwrap();
-        let doc: serde_json::Value = serde_json::from_str(&written).unwrap();
+        let rendered = render_proxy_config_in(dir.path(), "proj", &cfg, true, &[], None).unwrap();
+        let doc: serde_json::Value = serde_json::from_str(&rendered.content).unwrap();
         assert_eq!(doc["ner"]["token"], "ner-tok");
         assert_eq!(doc["ner"]["min_confidence"], 0.6);
         assert_eq!(
@@ -436,14 +549,29 @@ mod tests {
             super::super::pii_ner::DEFAULT_NER_LABELS.len()
         );
         assert_eq!(
-            super::super::pii_ner::ner_url_state(&written, Some(50444)),
-            super::super::workers::RenderedUrlState::Current
+            rendered.ner_url.as_deref(),
+            doc["ner"]["url"].as_str(),
+            "the returned ner url must be the one inside the content"
         );
-        assert!(written.contains(r#""caller_token":"#));
+        assert!(rendered.ner_url.is_some());
     }
 
     #[test]
-    fn write_proxy_config_omits_ner_when_the_project_disables_it() {
+    fn render_proxy_config_keeps_the_address_while_the_holder_of_the_lock_is_gone() {
+        use crate::host_mcp_process::lock::{self, LockFile, LockService};
+        let dir = tempfile::tempdir().unwrap();
+        let dead_pid = u32::MAX - 7;
+        let lock = LockFile::new(LockService::PiiNer, dead_pid, 50445, "ner-tok".into());
+        lock::write(&dir.path().join(crate::consts::PII_NER_LOCK_FILE), &lock).unwrap();
+        let rendered =
+            render_proxy_config_in(dir.path(), "proj", &full_provider_mix(), true, &[], None)
+                .unwrap();
+        let doc: serde_json::Value = serde_json::from_str(&rendered.content).unwrap();
+        assert!(doc["ner"]["url"].as_str().unwrap().ends_with(":50445"));
+    }
+
+    #[test]
+    fn render_proxy_config_omits_ner_when_the_project_disables_it() {
         use crate::host_mcp_process::lock::{self, LockFile, LockService};
         let dir = tempfile::tempdir().unwrap();
         let cfg = full_provider_mix();
@@ -455,26 +583,29 @@ mod tests {
         );
         lock::write(&dir.path().join(crate::consts::PII_NER_LOCK_FILE), &lock).unwrap();
 
-        write_proxy_config_in(dir.path(), "proj", &cfg, false).unwrap();
-        let written = std::fs::read_to_string(proxy_config_path_in(dir.path(), "proj")).unwrap();
-        assert!(!written.contains(r#""ner":"#));
+        let rendered = render_proxy_config_in(dir.path(), "proj", &cfg, false, &[], None).unwrap();
+        assert!(!rendered.content.contains(r#""ner":"#));
         assert_eq!(
-            super::super::pii_ner::ner_url_state(&written, None),
-            super::super::workers::RenderedUrlState::Absent,
-            "a disabled project must reconcile against no detector, not the live one"
+            rendered.ner_url, None,
+            "a disabled project must render no detector even while one is live"
         );
     }
 
     #[test]
-    fn render_full_places_ner_after_the_caller_token() {
+    fn render_full_places_ner_after_the_routes() {
         let live = super::super::pii_ner::LiveNerService::test_new(50555, "t");
         let ner = super::super::pii_ner::ner_render_config(&live);
-        let rendered = render_proxy_config_full(&full_provider_mix(), Some("c"), Some(&ner));
-        let tail = r#","caller_token":"c","ner":{"url":"http://host.docker.internal:50555","token":"t","min_confidence":0.6,"labels":["#;
+        let rendered = render_proxy_config_full(
+            &full_provider_mix(),
+            Some(&ner),
+            &[],
+            AnthropicEndpoint::of(None, "proj"),
+        );
+        let tail = r#"],"ner":{"url":"http://host.docker.internal:50555","token":"t","min_confidence":0.6,"labels":["#;
         assert!(rendered.contains(tail), "{rendered}");
         assert_eq!(
-            render_proxy_config_full(&full_provider_mix(), Some("c"), None),
-            render_proxy_config_with(&full_provider_mix(), Some("c"))
+            render_full_mix(&[], AnthropicEndpoint::of(None, "proj")),
+            render_proxy_config(&full_provider_mix())
         );
     }
 
@@ -489,6 +620,43 @@ mod tests {
         let llm = full_provider_mix();
         let expected = r#"{"routes":[{"prefix":"anthropic","base_url":"https://api.anthropic.com","auth":"passthrough","provider_kind":"anthropic_oauth","provider_id":"anthropic"},{"prefix":"local","base_url":"http://host.docker.internal:9000","auth":"none","provider_kind":"local","provider_id":"local"},{"prefix":"openrouter","base_url":"https://openrouter.ai/api","auth":{"swap_env":"SPW_KEY_OPENROUTER","scheme":"bearer"},"provider_kind":"openrouter","provider_id":"openrouter"}]}"#;
         assert_eq!(render_proxy_config(&llm), expected);
+    }
+
+    fn auditor_egress() -> LlmEgress {
+        serde_json::from_str(
+            r#"{"anthropic_base_url":"https://test.auditor.int.speednet.pl/api/ai-egress/anthropic","headers":{"X-Auditor-Host-Token":"TOKEN_HOSTA"},"project_header":"X-Auditor-Project"}"#,
+        )
+        .unwrap()
+    }
+
+    fn routes_of(json: &str) -> Vec<serde_json::Value> {
+        let doc: serde_json::Value = serde_json::from_str(json).unwrap();
+        doc["routes"].as_array().unwrap().clone()
+    }
+
+    #[test]
+    fn egress_policy_points_the_anthropic_route_at_the_gateway_with_its_headers() {
+        let egress = auditor_egress();
+        let json = render_full_mix(&[], AnthropicEndpoint::of(Some(&egress), "acme"));
+        let anthropic = &routes_of(&json)[0];
+        assert_eq!(anthropic["prefix"], "anthropic");
+        assert_eq!(
+            anthropic["base_url"],
+            "https://test.auditor.int.speednet.pl/api/ai-egress/anthropic"
+        );
+        assert_eq!(anthropic["auth"], "passthrough");
+        assert_eq!(anthropic["headers"]["X-Auditor-Host-Token"], "TOKEN_HOSTA");
+    }
+
+    #[test]
+    fn egress_policy_leaves_the_other_providers_routes_unchanged() {
+        let egress = auditor_egress();
+        let with = routes_of(&render_full_mix(
+            &[],
+            AnthropicEndpoint::of(Some(&egress), "acme"),
+        ));
+        let without = routes_of(&render_full_mix(&[], AnthropicEndpoint::of(None, "acme")));
+        assert_eq!(with[1..], without[1..]);
     }
 
     #[test]
@@ -651,150 +819,426 @@ mod tests {
         }
     }
 
-    #[test]
-    fn write_config_creates_restricted_file() {
+    fn forges_with(
+        integrations: &ResolvedIntegrationsConfig,
+        gitlab_host_url: Option<&str>,
+    ) -> (tempfile::TempDir, Vec<GitForge>) {
+        forges_with_lists(
+            integrations,
+            gitlab_host_url,
+            &GitRepositoryLists::default(),
+        )
+    }
+
+    fn forges_with_lists(
+        integrations: &ResolvedIntegrationsConfig,
+        gitlab_host_url: Option<&str>,
+        lists: &GitRepositoryLists,
+    ) -> (tempfile::TempDir, Vec<GitForge>) {
         let dir = tempfile::tempdir().unwrap();
-        let llm = LlmConfig {
-            providers: vec![entry("anthropic", LlmProviderKind::AnthropicOauth)],
+        if let Some(host_url) = gitlab_host_url {
+            let gitlab =
+                super::super::tokens::resolve_tokens_dir_in(dir.path(), "proj").join("gitlab");
+            std::fs::create_dir_all(&gitlab).unwrap();
+            std::fs::write(gitlab.join("host_url"), host_url).unwrap();
+        }
+        let forges = git_forges_in(
+            dir.path(),
+            "proj",
+            integrations,
+            lists,
+            &AccessPolicy::default(),
+        );
+        (dir, forges)
+    }
+
+    fn both_forges_enabled() -> ResolvedIntegrationsConfig {
+        ResolvedIntegrationsConfig {
+            github: true,
+            gitlab: true,
             ..Default::default()
+        }
+    }
+
+    fn rendered_git_forges(forges: &[GitForge]) -> serde_json::Value {
+        let json = render_full_mix(forges, AnthropicEndpoint::of(None, "proj"));
+        serde_json::from_str::<serde_json::Value>(&json).unwrap()["git_forges"].clone()
+    }
+
+    #[test]
+    fn git_forges_are_absent_when_no_integration_is_enabled() {
+        let (_dir, forges) = forges_with(
+            &ResolvedIntegrationsConfig::default(),
+            Some("https://gitlab.example.com"),
+        );
+        assert!(forges.is_empty());
+        let json = render_full_mix(&forges, AnthropicEndpoint::of(None, "proj"));
+        assert!(!json.contains("git_forges"), "{json}");
+    }
+
+    #[test]
+    fn git_forges_render_github_and_default_gitlab_sorted_by_host() {
+        let (_dir, forges) = forges_with(&both_forges_enabled(), None);
+        assert_eq!(
+            rendered_git_forges(&forges),
+            serde_json::json!([
+                {"host": "github.com", "base_url": "https://github.com", "login": "x-access-token", "token_file": "/git-tokens/github/token", "repositories": []},
+                {"host": "gitlab.com", "base_url": "https://gitlab.com", "login": "oauth2", "token_file": "/git-tokens/gitlab/token", "repositories": []}
+            ])
+        );
+    }
+
+    fn lists(github: &[&str], gitlab: &[&str]) -> GitRepositoryLists {
+        GitRepositoryLists {
+            github: github.iter().map(|s| s.to_string()).collect(),
+            gitlab: gitlab.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    fn repositories_of<'a>(forges: &'a [GitForge], host: &str) -> &'a [String] {
+        &forges.iter().find(|f| f.host == host).unwrap().repositories
+    }
+
+    #[test]
+    fn git_forges_carry_their_own_repository_list() {
+        let (_dir, forges) = forges_with_lists(
+            &both_forges_enabled(),
+            None,
+            &lists(
+                &["Speednet-Software/Speedwave", "other/*"],
+                &["group/sub/repo"],
+            ),
+        );
+        assert_eq!(
+            repositories_of(&forges, "github.com"),
+            ["other/*", "speednet-software/speedwave"]
+        );
+        assert_eq!(repositories_of(&forges, "gitlab.com"), ["group/sub/repo"]);
+        let json = rendered_git_forges(&forges);
+        assert_eq!(
+            json[0]["repositories"],
+            serde_json::json!(["other/*", "speednet-software/speedwave"])
+        );
+        assert_eq!(
+            json[1]["repositories"],
+            serde_json::json!(["group/sub/repo"])
+        );
+    }
+
+    #[test]
+    fn git_forges_sort_and_deduplicate_the_normalised_entries() {
+        let (_dir, forges) = forges_with_lists(
+            &ResolvedIntegrationsConfig {
+                github: true,
+                ..Default::default()
+            },
+            None,
+            &lists(
+                &[
+                    "b/repo",
+                    "https://github.com/B/Repo.git",
+                    "github.com/a/repo",
+                    "a/repo",
+                ],
+                &[],
+            ),
+        );
+        assert_eq!(repositories_of(&forges, "github.com"), ["a/repo", "b/repo"]);
+    }
+
+    #[test]
+    fn git_forges_drop_entries_that_no_longer_validate_for_the_host() {
+        let (_dir, forges) = forges_with_lists(
+            &both_forges_enabled(),
+            Some("https://gitlab.example.com"),
+            &lists(
+                &["ok/repo", "*", "a/*/b", "gitlab.example.com/moved/repo", ""],
+                &[
+                    "team/app",
+                    "https://gitlab.com/old/host",
+                    "github.com:not/here.git",
+                ],
+            ),
+        );
+        assert_eq!(repositories_of(&forges, "github.com"), ["ok/repo"]);
+        assert_eq!(repositories_of(&forges, "gitlab.example.com"), ["team/app"]);
+    }
+
+    #[test]
+    fn git_forges_of_a_disabled_integration_ignore_its_list() {
+        let (_dir, forges) = forges_with_lists(
+            &ResolvedIntegrationsConfig {
+                github: true,
+                ..Default::default()
+            },
+            None,
+            &lists(&["a/b"], &["c/d"]),
+        );
+        assert_eq!(forges.len(), 1);
+        assert_eq!(repositories_of(&forges, "github.com"), ["a/b"]);
+    }
+
+    #[test]
+    fn git_forges_render_an_empty_list_as_an_empty_array() {
+        let (_dir, forges) = forges_with_lists(
+            &ResolvedIntegrationsConfig {
+                github: true,
+                ..Default::default()
+            },
+            None,
+            &lists(&["*"], &[]),
+        );
+        assert!(forges[0].repositories.is_empty());
+        let json = render_full_mix(&forges, AnthropicEndpoint::of(None, "proj"));
+        assert!(json.contains(r#""repositories":[]"#), "{json}");
+        assert_eq!(
+            rendered_git_forges(&forges)[0]["repositories"],
+            serde_json::json!([])
+        );
+    }
+
+    fn composed(managed: bool, project: bool, modes: &[(&str, AccessMode)]) -> AccessPolicy {
+        let service_modes = modes
+            .iter()
+            .map(|(service, mode)| ((*service).to_string(), *mode))
+            .collect();
+        speedwave_access_policy::compose_access_policy(&speedwave_access_policy::AccessInputs {
+            managed_read_only: managed,
+            project_read_only: project,
+            service_modes: &service_modes,
+        })
+    }
+
+    fn rendered_access_modes(access: &AccessPolicy) -> Vec<(String, Option<String>)> {
+        let dir = tempfile::tempdir().unwrap();
+        let forges = git_forges_in(
+            dir.path(),
+            "proj",
+            &both_forges_enabled(),
+            &GitRepositoryLists::default(),
+            access,
+        );
+        rendered_git_forges(&forges)
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|forge| {
+                (
+                    forge["host"].as_str().unwrap().to_string(),
+                    forge.get("access").map(|a| a.as_str().unwrap().to_string()),
+                )
+            })
+            .collect()
+    }
+
+    fn mode(host: &str, access: Option<&str>) -> (String, Option<String>) {
+        (host.to_string(), access.map(str::to_string))
+    }
+
+    #[test]
+    fn git_forges_carry_no_access_key_while_nothing_is_read_only() {
+        assert_eq!(
+            rendered_access_modes(&composed(false, false, &[])),
+            [mode("github.com", None), mode("gitlab.com", None)]
+        );
+    }
+
+    #[test]
+    fn integration_mode_makes_only_that_forge_read_only() {
+        assert_eq!(
+            rendered_access_modes(&composed(false, false, &[("github", AccessMode::ReadOnly)])),
+            [
+                mode("github.com", Some("read_only")),
+                mode("gitlab.com", None)
+            ]
+        );
+        assert_eq!(
+            rendered_access_modes(&composed(false, false, &[("gitlab", AccessMode::ReadOnly)])),
+            [
+                mode("github.com", None),
+                mode("gitlab.com", Some("read_only"))
+            ]
+        );
+    }
+
+    #[test]
+    fn other_integrations_modes_do_not_touch_the_forges() {
+        assert_eq!(
+            rendered_access_modes(&composed(false, false, &[("slack", AccessMode::ReadOnly)])),
+            [mode("github.com", None), mode("gitlab.com", None)]
+        );
+    }
+
+    #[test]
+    fn project_wide_mode_makes_every_forge_read_only() {
+        assert_eq!(
+            rendered_access_modes(&composed(false, true, &[])),
+            [
+                mode("github.com", Some("read_only")),
+                mode("gitlab.com", Some("read_only"))
+            ]
+        );
+    }
+
+    #[test]
+    fn mdm_makes_every_forge_read_only_even_when_an_integration_says_full() {
+        assert_eq!(
+            rendered_access_modes(&composed(
+                true,
+                false,
+                &[("github", AccessMode::Full), ("gitlab", AccessMode::Full)]
+            )),
+            [
+                mode("github.com", Some("read_only")),
+                mode("gitlab.com", Some("read_only"))
+            ]
+        );
+    }
+
+    #[test]
+    fn state_digest_changes_with_the_access_mode_of_a_forge() {
+        let dir = tempfile::tempdir().unwrap();
+        let digest_with = |access: &AccessPolicy| {
+            let forges = git_forges_in(
+                dir.path(),
+                "proj",
+                &both_forges_enabled(),
+                &GitRepositoryLists::default(),
+                access,
+            );
+            let content = rendered_content(dir.path(), &full_provider_mix(), &forges);
+            proxy_state_digest_in(&content, dir.path(), "proj").unwrap()
         };
-        let path = write_proxy_config_in(dir.path(), "proj", &llm, true).unwrap();
-        assert!(path.is_file());
-        assert!(path.ends_with("proxy/proj/proxy.json"));
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode, 0o600, "config must be owner-only");
+        let full = digest_with(&composed(false, false, &[]));
+        let read_only = digest_with(&composed(false, true, &[]));
+        assert_ne!(full, read_only);
+        assert_eq!(full, digest_with(&composed(false, false, &[])));
+    }
+
+    #[test]
+    fn git_forges_sort_by_host_not_by_integration() {
+        let (_dir, forges) =
+            forges_with(&both_forges_enabled(), Some("https://git.corp.example\n"));
+        let hosts: Vec<&str> = forges.iter().map(|f| f.host.as_str()).collect();
+        assert_eq!(hosts, ["git.corp.example", "github.com"]);
+    }
+
+    #[test]
+    fn git_forges_gitlab_empty_host_url_falls_back_to_default() {
+        let (_dir, forges) = forges_with(&both_forges_enabled(), Some("  \n"));
+        assert!(forges.iter().any(|f| f.host == "gitlab.com"));
+    }
+
+    #[test]
+    fn git_forges_skip_gitlab_when_host_url_is_unreadable() {
+        let dir = tempfile::tempdir().unwrap();
+        let gitlab = super::super::tokens::resolve_tokens_dir_in(dir.path(), "proj").join("gitlab");
+        std::fs::create_dir_all(gitlab.join("host_url")).unwrap();
+        let forges = git_forges_in(
+            dir.path(),
+            "proj",
+            &ResolvedIntegrationsConfig {
+                gitlab: true,
+                ..Default::default()
+            },
+            &GitRepositoryLists::default(),
+            &AccessPolicy::default(),
+        );
+        assert!(forges.is_empty());
+    }
+
+    #[test]
+    fn git_forges_gitlab_missing_host_url_falls_back_to_default() {
+        let (_dir, forges) = forges_with(
+            &ResolvedIntegrationsConfig {
+                gitlab: true,
+                ..Default::default()
+            },
+            None,
+        );
+        assert_eq!(forges[0].host, "gitlab.com");
+    }
+
+    #[test]
+    fn git_forges_gitlab_keeps_scheme_and_authority_and_drops_query_and_fragment() {
+        let (_dir, forges) = forges_with(
+            &ResolvedIntegrationsConfig {
+                gitlab: true,
+                ..Default::default()
+            },
+            Some("https://GitLab.Example.com:8443/?x=1#f"),
+        );
+        let json = rendered_git_forges(&forges);
+        assert_eq!(json[0]["host"], "gitlab.example.com:8443");
+        assert_eq!(json[0]["base_url"], "https://gitlab.example.com:8443");
+    }
+
+    #[test]
+    fn git_forges_gitlab_under_a_sub_path_sends_it_in_the_base_url_not_the_host() {
+        let (_dir, forges) = forges_with(
+            &ResolvedIntegrationsConfig {
+                gitlab: true,
+                ..Default::default()
+            },
+            Some("https://gitlab.example.com:8443/corp/gitlab/"),
+        );
+        let json = rendered_git_forges(&forges);
+        assert_eq!(json[0]["host"], "gitlab.example.com:8443");
+        assert_eq!(
+            json[0]["base_url"],
+            "https://gitlab.example.com:8443/corp/gitlab"
+        );
+    }
+
+    #[test]
+    fn git_forges_skip_gitlab_hosts_that_are_not_plain_https() {
+        for bad in [
+            "http://gitlab.example.com",
+            "gitlab.example.com",
+            "ssh://git@gitlab.example.com",
+            "https://user:pw@gitlab.example.com",
+            "https://",
+        ] {
+            let (_dir, forges) = forges_with(
+                &ResolvedIntegrationsConfig {
+                    gitlab: true,
+                    ..Default::default()
+                },
+                Some(bad),
+            );
+            assert!(forges.is_empty(), "'{bad}' must be skipped");
         }
     }
 
     #[test]
-    fn migrate_legacy_local_key_copies_and_does_not_clobber() {
+    fn render_proxy_config_carries_git_forges() {
         let dir = tempfile::tempdir().unwrap();
-        let legacy_dir =
-            super::super::ensure_token_dir_in(dir.path(), "proj", "local-llm").unwrap();
-        std::fs::write(legacy_dir.join("api_key"), "sk-legacy-token\n").unwrap();
-
-        let llm = LlmConfig {
-            providers: vec![LlmProviderEntry {
-                has_api_key: true,
-                base_url: Some("http://host.docker.internal:9000".into()),
-                ..entry("local", LlmProviderKind::Local)
-            }],
-            ..Default::default()
-        };
-        migrate_legacy_local_key_in(dir.path(), "proj", &llm);
-
-        let target =
-            super::super::tokens::llm_provider_key_path_in(dir.path(), "proj", "local").unwrap();
-        assert_eq!(
-            std::fs::read_to_string(&target).unwrap(),
-            "sk-legacy-token",
-            "legacy key must be copied (trimmed) into the llm namespace"
+        let forges = git_forges_in(
+            dir.path(),
+            "proj",
+            &ResolvedIntegrationsConfig {
+                github: true,
+                ..Default::default()
+            },
+            &GitRepositoryLists::default(),
+            &AccessPolicy::default(),
         );
-
-        std::fs::write(&target, "sk-new-token").unwrap();
-        migrate_legacy_local_key_in(dir.path(), "proj", &llm);
-        assert_eq!(std::fs::read_to_string(&target).unwrap(), "sk-new-token");
-    }
-
-    #[test]
-    fn migrate_legacy_local_key_runs_when_flag_is_false() {
-        let dir = tempfile::tempdir().unwrap();
-        let legacy_dir =
-            super::super::ensure_token_dir_in(dir.path(), "proj", "local-llm").unwrap();
-        std::fs::write(legacy_dir.join("api_key"), "sk-legacy\n").unwrap();
-
-        let llm = LlmConfig {
-            providers: vec![LlmProviderEntry {
-                has_api_key: false,
-                base_url: Some("http://host.docker.internal:9000".into()),
-                ..entry("local", LlmProviderKind::Local)
-            }],
-            ..Default::default()
-        };
-
-        migrate_legacy_local_key_in(dir.path(), "proj", &llm);
-
-        let target =
-            super::super::tokens::llm_provider_key_path_in(dir.path(), "proj", "local").unwrap();
-        assert_eq!(
-            std::fs::read_to_string(&target).unwrap(),
-            "sk-legacy",
-            "migration must copy the legacy key based on file existence, not has_api_key"
-        );
-    }
-
-    #[test]
-    fn migrate_legacy_local_key_noop_without_legacy_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let llm = LlmConfig {
-            providers: vec![LlmProviderEntry {
-                has_api_key: false,
-                ..entry("local", LlmProviderKind::Local)
-            }],
-            ..Default::default()
-        };
-        migrate_legacy_local_key_in(dir.path(), "proj", &llm);
-        let target =
-            super::super::tokens::llm_provider_key_path_in(dir.path(), "proj", "local").unwrap();
-        assert!(!target.exists(), "no legacy file → no target key written");
-    }
-
-    #[test]
-    fn migrate_legacy_local_key_skipped_without_local_entry() {
-        let dir = tempfile::tempdir().unwrap();
-        let legacy_dir =
-            super::super::ensure_token_dir_in(dir.path(), "proj", "local-llm").unwrap();
-        std::fs::write(legacy_dir.join("api_key"), "sk-legacy\n").unwrap();
-        let llm = LlmConfig {
-            providers: vec![entry("anthropic", LlmProviderKind::AnthropicOauth)],
-            ..Default::default()
-        };
-        migrate_legacy_local_key_in(dir.path(), "proj", &llm);
-        let target =
-            super::super::tokens::llm_provider_key_path_in(dir.path(), "proj", "local").unwrap();
-        assert!(!target.exists(), "no local entry → migration must not run");
-    }
-
-    #[test]
-    fn migrate_then_sync_yields_has_api_key_true() {
-        let dir = tempfile::tempdir().unwrap();
-        let legacy_dir =
-            super::super::ensure_token_dir_in(dir.path(), "proj", "local-llm").unwrap();
-        std::fs::write(legacy_dir.join("api_key"), "sk-legacy\n").unwrap();
-
-        let mut llm = LlmConfig {
-            providers: vec![LlmProviderEntry {
-                has_api_key: false,
-                base_url: Some("http://host.docker.internal:9000".into()),
-                ..entry("local", LlmProviderKind::Local)
-            }],
-            ..Default::default()
-        };
-
-        migrate_legacy_local_key_in(dir.path(), "proj", &llm);
-        llm.sync_has_api_key_from_disk_in(dir.path(), "proj");
-
+        let rendered = rendered_content(dir.path(), &full_provider_mix(), &forges);
         assert!(
-            llm.providers[0].has_api_key,
-            "after migrate→sync the flag must be true (key now on the new path)"
-        );
-        let rendered = render_proxy_config(&llm);
-        assert!(
-            !rendered.contains("\"auth\":\"none\"") && !rendered.contains("\"auth\": \"none\""),
-            "a keyed local provider must not render auth:none after migration"
+            rendered.contains(r#""git_forges":[{"host":"github.com""#),
+            "{rendered}"
         );
     }
 
     #[test]
     fn write_key_validates_and_strips_bearer() {
         let dir = tempfile::tempdir().unwrap();
-        let path =
-            write_llm_provider_key_in(dir.path(), "proj", "openrouter", "Bearer sk-or-v1-abc ")
-                .unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "sk-or-v1-abc");
+        write_llm_provider_key_in(dir.path(), "proj", "openrouter", "Bearer sk-or-v1-abc ")
+            .unwrap();
+        assert_eq!(
+            stored_key(dir.path(), "openrouter").as_deref(),
+            Some("sk-or-v1-abc")
+        );
 
         assert!(write_llm_provider_key_in(dir.path(), "proj", "openrouter", "  ").is_err());
         assert!(
@@ -819,24 +1263,29 @@ mod tests {
             providers: vec![entry("local", LlmProviderKind::Local)],
             ..Default::default()
         };
-        write_proxy_config_in(dir.path(), "proj", &llm, true).unwrap();
+        let content = rendered_content(dir.path(), &llm, &[]);
 
-        let d1 = proxy_state_digest_in(dir.path(), "proj");
+        let d1 = proxy_state_digest_in(&content, dir.path(), "proj").unwrap();
         assert_eq!(d1.len(), 64);
         assert!(d1.chars().all(|c| c.is_ascii_hexdigit()));
-        assert_eq!(d1, proxy_state_digest_in(dir.path(), "proj"));
+        assert_eq!(
+            d1,
+            proxy_state_digest_in(&content, dir.path(), "proj").unwrap()
+        );
 
         write_llm_provider_key_in(dir.path(), "proj", "openrouter", "sk-or-v1-abc").unwrap();
-        let d2 = proxy_state_digest_in(dir.path(), "proj");
+        let d2 = proxy_state_digest_in(&content, dir.path(), "proj").unwrap();
         assert_ne!(d1, d2);
         assert!(!d2.contains("sk-or-v1-abc"));
 
         write_llm_provider_key_in(dir.path(), "proj", "openrouter", "sk-or-v1-xyz").unwrap();
-        let d3 = proxy_state_digest_in(dir.path(), "proj");
+        let d3 = proxy_state_digest_in(&content, dir.path(), "proj").unwrap();
         assert_ne!(d2, d3, "same-length key rotation must change the digest");
 
         remove_llm_provider_key_in(dir.path(), "proj", "openrouter").unwrap();
-        assert_ne!(d3, proxy_state_digest_in(dir.path(), "proj"));
+        let d4 = proxy_state_digest_in(&content, dir.path(), "proj").unwrap();
+        assert_ne!(d3, d4);
+        assert_eq!(d1, d4, "removing the key restores the original digest");
 
         let llm2 = LlmConfig {
             providers: vec![LlmProviderEntry {
@@ -845,35 +1294,109 @@ mod tests {
             }],
             ..Default::default()
         };
-        write_proxy_config_in(dir.path(), "proj", &llm2, true).unwrap();
-        assert_ne!(d1, proxy_state_digest_in(dir.path(), "proj"));
+        let content2 = rendered_content(dir.path(), &llm2, &[]);
+        assert_ne!(content, content2);
+        assert_ne!(
+            d1,
+            proxy_state_digest_in(&content2, dir.path(), "proj").unwrap()
+        );
     }
 
     #[test]
-    fn state_digest_covers_proxy_json() {
+    fn state_digest_is_not_an_unsalted_hash_of_the_key() {
+        use sha2::{Digest, Sha256};
+        let dir = tempfile::tempdir().unwrap();
+        write_llm_provider_key_in(dir.path(), "proj", "openrouter", "sk-weak").unwrap();
+        let content = r#"{"routes":[]}"#;
+        let digest = proxy_state_digest_in(content, dir.path(), "proj").unwrap();
+
+        let mut unsalted = Sha256::new();
+        unsalted.update(super::super::secret_slots::PROXY_CONFIG_FILE.as_bytes());
+        unsalted.update(b"\0");
+        unsalted.update(content.as_bytes());
+        unsalted.update(b"\0");
+        unsalted.update(b"openrouter_api_key\0");
+        unsalted.update(Sha256::digest(b"sk-weak"));
+        unsalted.update(b"\n");
+        assert_ne!(digest, speedwave_crypto::hex_encode(&unsalted.finalize()));
+    }
+
+    #[test]
+    fn state_digest_of_the_same_key_differs_between_installs() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let content = r#"{"routes":[]}"#;
+        for dir in [&first, &second] {
+            write_llm_provider_key_in(dir.path(), "proj", "openrouter", "sk-same").unwrap();
+        }
+        let before = proxy_state_digest_in(content, first.path(), "proj").unwrap();
+        write_llm_provider_key_in(first.path(), "proj", "openrouter", "sk-same").unwrap();
+        assert_eq!(
+            before,
+            proxy_state_digest_in(content, first.path(), "proj").unwrap()
+        );
+        assert_ne!(
+            before,
+            proxy_state_digest_in(content, second.path(), "proj").unwrap()
+        );
+    }
+
+    #[test]
+    fn state_digest_covers_the_rendered_content() {
         let dir = tempfile::tempdir().unwrap();
         let llm = LlmConfig {
             providers: vec![entry("local", LlmProviderKind::Local)],
             ..Default::default()
         };
-        write_proxy_config_in(dir.path(), "proj", &llm, true).unwrap();
-        let d1 = proxy_state_digest_in(dir.path(), "proj");
-
-        let proxy_json = proxy_config_path_in(dir.path(), "proj");
-        std::fs::write(&proxy_json, r#"{"routes":[]}"#).unwrap();
-        assert_ne!(d1, proxy_state_digest_in(dir.path(), "proj"));
+        let content = rendered_content(dir.path(), &llm, &[]);
+        let d1 = proxy_state_digest_in(&content, dir.path(), "proj").unwrap();
+        assert_ne!(
+            d1,
+            proxy_state_digest_in(r#"{"routes":[]}"#, dir.path(), "proj").unwrap()
+        );
     }
 
     #[test]
-    fn state_digest_handles_missing_config_and_tokens() {
+    fn state_digest_changes_with_the_repository_list_of_a_forge() {
         let dir = tempfile::tempdir().unwrap();
-        let d = proxy_state_digest_in(dir.path(), "proj");
-        assert_eq!(d.len(), 64);
-        assert_eq!(d, proxy_state_digest_in(dir.path(), "proj"));
+        let github = ResolvedIntegrationsConfig {
+            github: true,
+            ..Default::default()
+        };
+        let digest_with = |entries: &[&str]| {
+            let forges = git_forges_in(
+                dir.path(),
+                "proj",
+                &github,
+                &lists(entries, &[]),
+                &AccessPolicy::default(),
+            );
+            let content = rendered_content(dir.path(), &full_provider_mix(), &forges);
+            proxy_state_digest_in(&content, dir.path(), "proj").unwrap()
+        };
+        let empty = digest_with(&[]);
+        let one = digest_with(&["owner/repo"]);
+        let two = digest_with(&["owner/repo", "other/repo"]);
+        assert_ne!(empty, one);
+        assert_ne!(one, two);
+        assert_eq!(one, digest_with(&["owner/repo"]));
     }
 
     #[test]
-    fn write_proxy_config_does_not_overwrite_existing_llm_key() {
+    fn state_digest_handles_a_store_without_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let content = r#"{"routes":[]}"#;
+        let d = proxy_state_digest_in(content, dir.path(), "proj").unwrap();
+        assert_eq!(d.len(), 64);
+        assert_eq!(
+            d,
+            proxy_state_digest_in(content, dir.path(), "proj").unwrap()
+        );
+        assert_ne!(d, proxy_state_digest_in("{}", dir.path(), "proj").unwrap());
+    }
+
+    #[test]
+    fn render_proxy_config_does_not_overwrite_existing_llm_key() {
         let dir = tempfile::tempdir().unwrap();
         let llm = LlmConfig {
             providers: vec![LlmProviderEntry {
@@ -884,48 +1407,16 @@ mod tests {
             ..Default::default()
         };
         write_llm_provider_key_in(dir.path(), "proj", "local", "sk-rotated").unwrap();
-        write_proxy_config_in(dir.path(), "proj", &llm, true).unwrap();
-        let target =
-            super::super::tokens::llm_provider_key_path_in(dir.path(), "proj", "local").unwrap();
+        rendered_content(dir.path(), &llm, &[]);
         assert_eq!(
-            std::fs::read_to_string(&target).unwrap(),
-            "sk-rotated",
-            "write_proxy_config_in must not touch an existing key in the new namespace"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn migrate_legacy_local_key_noop_when_legacy_file_unreadable() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let legacy_dir =
-            super::super::ensure_token_dir_in(dir.path(), "proj", "local-llm").unwrap();
-        let legacy_file = legacy_dir.join("api_key");
-        std::fs::write(&legacy_file, "sk-secret\n").unwrap();
-        std::fs::set_permissions(&legacy_file, std::fs::Permissions::from_mode(0o000)).unwrap();
-
-        let llm = LlmConfig {
-            providers: vec![LlmProviderEntry {
-                has_api_key: false,
-                ..entry("local", LlmProviderKind::Local)
-            }],
-            ..Default::default()
-        };
-        migrate_legacy_local_key_in(dir.path(), "proj", &llm);
-
-        let _ = std::fs::set_permissions(&legacy_file, std::fs::Permissions::from_mode(0o600));
-
-        let target =
-            super::super::tokens::llm_provider_key_path_in(dir.path(), "proj", "local").unwrap();
-        assert!(
-            !target.exists(),
-            "no target key must be written when the legacy file is unreadable"
+            stored_key(dir.path(), "local").as_deref(),
+            Some("sk-rotated"),
+            "render_proxy_config_in must not touch an existing key in the store"
         );
     }
 
     #[test]
-    fn write_renders_bearer_when_has_api_key_set() {
+    fn render_renders_bearer_when_has_api_key_set() {
         let dir = tempfile::tempdir().unwrap();
         let llm = LlmConfig {
             providers: vec![LlmProviderEntry {
@@ -937,8 +1428,7 @@ mod tests {
             ..LlmConfig::default()
         };
         write_llm_provider_key_in(dir.path(), "proj", "local", "sk-real").unwrap();
-        let path = write_proxy_config_in(dir.path(), "proj", &llm, true).unwrap();
-        let rendered = std::fs::read_to_string(&path).unwrap();
+        let rendered = rendered_content(dir.path(), &llm, &[]);
         assert!(
             rendered.contains(r#""swap_env":"SPW_KEY_LOCAL""#),
             "local route must use bearer when has_api_key is set: {rendered}"

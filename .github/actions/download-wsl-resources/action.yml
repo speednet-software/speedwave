@@ -9,16 +9,16 @@ runs:
         CONSTS=crates/speedwave-runtime/src/consts.rs
 
         # Read versions and hashes from SSOT (grep -A1 handles multiline const declarations)
-        NERDCTL_VERSION=$(grep -A1 '^pub const NERDCTL_FULL_VERSION' "$CONSTS" | grep '"' | sed 's/.*"\(.*\)".*/\1/')
+        NERDCTL_VERSION=$(grep -A1 -E '^pub(\(crate\))? const NERDCTL_FULL_VERSION' "$CONSTS" | grep '"' | sed 's/.*"\(.*\)".*/\1/')
         [ -n "$NERDCTL_VERSION" ] || { echo "::error::Failed to parse NERDCTL_FULL_VERSION from consts.rs"; exit 1; }
 
-        NERDCTL_SHA256=$(grep -A1 '^pub const NERDCTL_FULL_SHA256_AMD64' "$CONSTS" | grep '"' | sed 's/.*"\(.*\)".*/\1/')
+        NERDCTL_SHA256=$(grep -A1 -E '^pub(\(crate\))? const NERDCTL_FULL_SHA256_AMD64' "$CONSTS" | grep '"' | sed 's/.*"\(.*\)".*/\1/')
         [ -n "$NERDCTL_SHA256" ] || { echo "::error::Failed to parse NERDCTL_FULL_SHA256_AMD64 from consts.rs"; exit 1; }
 
-        ROOTFS_URL=$(grep -A1 '^pub const WSL_ROOTFS_URL_AMD64' "$CONSTS" | grep '"' | sed 's/.*"\(.*\)".*/\1/')
+        ROOTFS_URL=$(grep -A1 -E '^pub(\(crate\))? const WSL_ROOTFS_URL_AMD64' "$CONSTS" | grep '"' | sed 's/.*"\(.*\)".*/\1/')
         [ -n "$ROOTFS_URL" ] || { echo "::error::Failed to parse WSL_ROOTFS_URL_AMD64 from consts.rs"; exit 1; }
 
-        ROOTFS_SHA256=$(grep -A1 '^pub const WSL_ROOTFS_SHA256_AMD64' "$CONSTS" | grep '"' | sed 's/.*"\(.*\)".*/\1/')
+        ROOTFS_SHA256=$(grep -A1 -E '^pub(\(crate\))? const WSL_ROOTFS_SHA256_AMD64' "$CONSTS" | grep '"' | sed 's/.*"\(.*\)".*/\1/')
         [ -n "$ROOTFS_SHA256" ] || { echo "::error::Failed to parse WSL_ROOTFS_SHA256_AMD64 from consts.rs"; exit 1; }
 
         mkdir -p desktop/src-tauri/wsl

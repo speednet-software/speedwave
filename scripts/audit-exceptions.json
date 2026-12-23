@@ -2,5 +2,12 @@
   { "id": "RUSTSEC-2026-0367", "expires": "2027-01-28", "jira": "SPEED-906" },
   { "id": "RUSTSEC-2026-0368", "expires": "2027-01-28", "jira": "SPEED-906" },
   { "id": "RUSTSEC-2026-0369", "expires": "2027-01-28", "jira": "SPEED-906" },
-  { "id": "RUSTSEC-2026-0403", "expires": "2027-01-28", "jira": "SPEED-906" }
+  { "id": "RUSTSEC-2026-0403", "expires": "2027-01-28", "jira": "SPEED-906" },
+  { "id": "RUSTSEC-2026-0429", "expires": "2027-01-28", "jira": "SPEED-970" },
+  { "id": "RUSTSEC-2026-0545", "expires": "2027-01-28", "jira": "SPEED-970" },
+  { "id": "RUSTSEC-2026-0546", "expires": "2027-01-28", "jira": "SPEED-970" },
+  { "id": "RUSTSEC-2026-0547", "expires": "2027-01-28", "jira": "SPEED-970" },
+  { "id": "RUSTSEC-2026-0548", "expires": "2027-01-28", "jira": "SPEED-970" },
+  { "id": "CVE-2026-137940", "expires": "2027-01-12", "jira": "RM-87580" },
+  { "id": "GHSA-wp8c-jm64-5g84", "expires": "2027-01-12", "jira": "RM-87580" }
 ]

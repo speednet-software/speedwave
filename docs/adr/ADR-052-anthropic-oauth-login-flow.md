@@ -84,13 +84,13 @@ This is distro-internal config — distinct from the host `%USERPROFILE%\.wslcon
 
 - **CLI**: `speedwave login [--project <name>]` runs `compose up`, ensures the claude container is exec-healthy, then runs `nerdctl exec -it … claude <flags>`. The user types `/login` and follows Claude Code's prompts. `speedwave logout` mirrors this for credential removal.
 - **Desktop**: a "Open terminal and log in" button in `auth-terminal.component.ts` invokes the Tauri command `start_oauth_login`, which spawns the host's terminal application running `speedwave login --project <name>`. On macOS, iTerm2 is preferred when installed (it honors OSC 52 — see Steps 9/10 below); otherwise Apple Terminal.app via `osascript`. On Windows: PowerShell via `cmd.exe /c start powershell.exe -NoExit -Command`. The existing `get_auth_status` poll detects when `claude auth status` inside the container starts succeeding.
-- A secondary "Or run this command yourself" copy block (`get_auth_command`) renders the same `cd … && speedwave login --project '…'` for users whose preferred terminal is not auto-detected.
+- A secondary "Or run this command yourself" copy block (`get_auth_command`) renders the same `'<instance CLI path>' login --project '…'` (no `cd`, no `SPEEDWAVE_DATA_DIR`: the installed CLI derives its data dir from its own filename) for users whose preferred terminal is not auto-detected.
 
 ### Scope: no Speedwave-managed token storage
 
 The `CLAUDE_CODE_OAUTH_TOKEN` env-var injection path was considered (an earlier draft of this ADR described it) but **rejected**: it requires Speedwave to capture the token from `claude setup-token` stdout, which is a brittle parser dependency on Anthropic's CLI output format. The `claude /login` path requires zero token handling on the Speedwave side — Anthropic owns the entire credential lifecycle. `SecurityCheck::check_no_tokens_in_claude` keeps `CLAUDE_CODE_OAUTH_TOKEN` on its env-var allowlist anyway: a user can still set it via shell environment for CI scenarios, and the allowlist guards against future regressions if we ever revisit injection.
 
-The legacy API-key path (`ANTHROPIC_API_KEY` injected from `~/.speedwave/secrets/<project>/anthropic_api_key`) remains untouched for users who set their key via Settings → Authentication → API key.
+The legacy API-key path (`ANTHROPIC_API_KEY` injected from `~/.speedwave/secrets/<project>/anthropic_api_key`) remains untouched for users who set their key via Settings → Authentication → API key.  *Amended by [ADR-116](ADR-116-secret-store.md) (2026-11-24): the API key is the encrypted secret `anthropic.api_key.enc` in `secrets/<project>/`, not a plaintext file.*
 
 ## Alternatives Considered
 
@@ -176,7 +176,7 @@ Implementation: `containers/osc52-copy.sh`, `containers/Containerfile.claude`
 
 ## Implementation
 
-- `crates/speedwave-cli/src/main.rs` — `CliAction::Login`/`CliAction::Logout` dispatch
+- `crates/speedwave-cli/src/commands/login.rs`, `crates/speedwave-cli/src/commands/logout.rs` — `CliAction::Login`/`CliAction::Logout` handlers
 - `crates/speedwave-runtime/src/claude_home.rs` — `claude_home_dir()` (compose mount + CLI) and `remove_claude_credentials()` (logout); SSOT for the per-project claude-home path layout
 - `crates/speedwave-runtime/src/consts.rs` — `CLAUDE_HOME_SUBDIR` constant
 - `containers/entrypoint.sh` — pre-creates `~/.claude.json`

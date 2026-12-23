@@ -12,6 +12,15 @@ import { CommonModule } from '@angular/common';
 import { Router } from '@angular/router';
 import { TauriService } from '../services/tauri.service';
 import {
+  buildImages,
+  checkRuntime,
+  deferContainerStart,
+  getPlatform,
+  initVm,
+  linkCli,
+  listProjects,
+} from '../services/tauri-commands.generated';
+import {
   ProgressStepsComponent,
   type SetupStep,
   type StepState,
@@ -199,7 +208,7 @@ export class SetupWizardComponent {
 
   private async detectPlatform(): Promise<void> {
     try {
-      const platform = await this.tauri.invoke<string>('get_platform');
+      const platform = await getPlatform<string>(this.tauri);
       const next = [...this.stepsSig()];
       switch (platform) {
         case 'macos':
@@ -258,10 +267,10 @@ export class SetupWizardComponent {
 
   private async runAutoSteps(): Promise<void> {
     try {
-      const result = await this.tauri.invoke<{
+      const result = await listProjects<{
         projects: Array<{ name: string; dir: string }>;
         active_project: string | null;
-      }>('list_projects');
+      }>(this.tauri);
       this.existingProjects = result.projects;
       this.activeProject = result.active_project;
     } catch {
@@ -311,7 +320,7 @@ export class SetupWizardComponent {
     try {
       switch (index) {
         case 0: {
-          const status = await this.tauri.invoke<string>('check_runtime');
+          const status = await checkRuntime<string>(this.tauri);
           this.setStep(0, 'done');
           if (status === 'Ready') {
             this.setStep(1, 'done', 'Already available');
@@ -321,21 +330,21 @@ export class SetupWizardComponent {
           break;
         }
         case 1:
-          await this.tauri.invoke('init_vm');
+          await initVm(this.tauri);
           this.setStep(1, 'done');
           break;
         case 2:
-          await this.tauri.invoke('build_images');
+          await buildImages(this.tauri);
           this.setStep(2, 'done');
           break;
         case 4:
-          await this.tauri.invoke('defer_container_start', { project: this.projectName() });
+          await deferContainerStart(this.tauri, { project: this.projectName() });
           this.setStep(4, 'done', 'Deferred until a provider is chosen');
           break;
         case 5:
           this.setStep(5, 'active', 'Linking CLI...');
           this.cdr.markForCheck();
-          await this.tauri.invoke('link_cli');
+          await linkCli(this.tauri);
           this.setStep(5, 'done');
           break;
       }

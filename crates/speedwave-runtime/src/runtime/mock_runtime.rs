@@ -1,5 +1,3 @@
-//! Mock-runtime builder for `LockedRuntime`. `ContainerRuntime` is `pub(crate)`, so this is
-//! the only legal way for downstream crates to build a mock. Gated behind `test-support`.
 #![expect(
     clippy::unwrap_used,
     reason = "test-support builder/mock: unwrap on locked test fixtures is sound"
@@ -57,37 +55,31 @@ pub struct MockHandles {
     pub remove_network_calls: Arc<Mutex<Vec<String>>>,
     /// Recorded `network_exists` name args.
     pub network_exists_calls: Arc<Mutex<Vec<String>>>,
+    /// Recorded `remove_dead_ip_reservations` candidate network lists.
+    pub reservation_sweep_calls: Arc<Mutex<Vec<Vec<String>>>>,
+    /// Order in which the compose up variants and the reservation sweep ran.
+    pub start_order: Arc<Mutex<Vec<&'static str>>>,
 }
 
-/// Recorded arguments of a `build_image` call.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BuildCall {
-    /// Image tag.
-    pub tag: String,
-    /// Build context directory.
-    pub context_dir: String,
-    /// Containerfile path.
-    pub containerfile: String,
-    /// Build args passed.
-    pub build_args: Vec<(String, String)>,
+    pub(crate) tag: String,
+    pub(crate) context_dir: String,
+    pub(crate) containerfile: String,
+    pub(crate) build_args: Vec<(String, String)>,
 }
 
-/// Recorded arguments of a container exec call.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExecCall {
-    /// Target container.
     pub container: String,
-    /// Command argv.
     pub argv: Vec<String>,
 }
 
-/// Recorded arguments of a `vm_exec` call.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VmExecCall {
-    /// Command executed.
-    pub cmd: String,
-    /// Command args.
-    pub args: Vec<String>,
+    pub(super) cmd: String,
+    pub(super) args: Vec<String>,
+    pub stdin: Vec<u8>,
 }
 
 impl MockHandles {
@@ -153,6 +145,14 @@ impl MockHandles {
     pub fn probed_networks(&self) -> Vec<String> {
         self.network_exists_calls.lock().unwrap().clone()
     }
+    /// Candidate networks of every reservation sweep, in call order.
+    pub fn reservation_sweeps(&self) -> Vec<Vec<String>> {
+        self.reservation_sweep_calls.lock().unwrap().clone()
+    }
+    /// `sweep`, `up`, `recreate` and `up_service` in the order they ran.
+    pub fn start_events(&self) -> Vec<&'static str> {
+        self.start_order.lock().unwrap().clone()
+    }
 }
 
 /// Builder for a fully-configurable mock runtime.
@@ -189,6 +189,8 @@ pub struct MockRuntimeBuilder {
     validate_script: Arc<Mutex<Vec<Result<(), String>>>>,
     validate_default: Result<(), String>,
     vm_exec_responses: HashMap<String, anyhow::Result<VmExecOutput>>,
+    vm_exec_as_root_exit: (i32, String),
+    vm_exec_as_root_stdout: String,
     reset_vm_result: Result<(), String>,
     stop_vm_result: Result<(), String>,
     restart_engine_result: Result<(), String>,
@@ -200,6 +202,7 @@ pub struct MockRuntimeBuilder {
     remove_network_error: Option<String>,
     existing_networks: HashSet<String>,
     network_exists_error: Option<String>,
+    reservation_sweep_error: Option<String>,
     data_dir: Option<std::path::PathBuf>,
 }
 
@@ -267,6 +270,8 @@ impl MockRuntimeBuilder {
             validate_script: Arc::new(Mutex::new(Vec::new())),
             validate_default: Ok(()),
             vm_exec_responses: HashMap::new(),
+            vm_exec_as_root_exit: (0, String::new()),
+            vm_exec_as_root_stdout: String::new(),
             reset_vm_result: Ok(()),
             stop_vm_result: Ok(()),
             restart_engine_result: Ok(()),
@@ -278,6 +283,7 @@ impl MockRuntimeBuilder {
             remove_network_error: None,
             existing_networks: HashSet::new(),
             network_exists_error: None,
+            reservation_sweep_error: None,
             data_dir: None,
         }
     }
@@ -472,6 +478,17 @@ impl MockRuntimeBuilder {
         self.stop_vm_result = Err(msg.to_string());
         self
     }
+    /// Makes every `vm_exec_as_root` call exit with `code` and print `stderr` (the call is still
+    /// recorded in `vm_exec_calls`); the default is exit code 0 with empty output.
+    pub fn with_vm_exec_as_root_exit(mut self, code: i32, stderr: &str) -> Self {
+        self.vm_exec_as_root_exit = (code, stderr.to_string());
+        self
+    }
+    /// Makes every `vm_exec_as_root` call print `stdout`.
+    pub fn with_vm_exec_as_root_stdout(mut self, stdout: &str) -> Self {
+        self.vm_exec_as_root_stdout = stdout.to_string();
+        self
+    }
     /// Makes the runtime read project compose files under `data_dir` instead of the empty
     /// temporary data dir the mock owns by default.
     pub fn with_data_dir(mut self, data_dir: &std::path::Path) -> Self {
@@ -496,6 +513,11 @@ impl MockRuntimeBuilder {
     /// Makes every `network_exists` fail with `msg` (the call is still recorded).
     pub fn with_network_exists_error(mut self, msg: &str) -> Self {
         self.network_exists_error = Some(msg.to_string());
+        self
+    }
+    /// Makes every `remove_dead_ip_reservations` fail with `msg` (the call is still recorded).
+    pub fn with_reservation_sweep_error(mut self, msg: &str) -> Self {
+        self.reservation_sweep_error = Some(msg.to_string());
         self
     }
     /// Sets the path `prepare_build_context` returns.
@@ -549,6 +571,8 @@ impl MockRuntimeBuilder {
             validate_script: self.validate_script,
             validate_default: self.validate_default,
             vm_exec_responses: self.vm_exec_responses,
+            vm_exec_as_root_exit: self.vm_exec_as_root_exit,
+            vm_exec_as_root_stdout: self.vm_exec_as_root_stdout,
             reset_vm_result: self.reset_vm_result,
             stop_vm_result: self.stop_vm_result,
             restart_engine_result: self.restart_engine_result,
@@ -559,6 +583,7 @@ impl MockRuntimeBuilder {
             remove_network_error: self.remove_network_error,
             existing_networks: Mutex::new(self.existing_networks),
             network_exists_error: self.network_exists_error,
+            reservation_sweep_error: self.reservation_sweep_error,
         };
         (
             LockedRuntime::new(Box::new(mock), self.engine_teardown_check)
@@ -602,6 +627,8 @@ struct MockRuntime {
     validate_script: Arc<Mutex<Vec<Result<(), String>>>>,
     validate_default: Result<(), String>,
     vm_exec_responses: HashMap<String, anyhow::Result<VmExecOutput>>,
+    vm_exec_as_root_exit: (i32, String),
+    vm_exec_as_root_stdout: String,
     reset_vm_result: Result<(), String>,
     stop_vm_result: Result<(), String>,
     restart_engine_result: Result<(), String>,
@@ -612,10 +639,12 @@ struct MockRuntime {
     remove_network_error: Option<String>,
     existing_networks: Mutex<HashSet<String>>,
     network_exists_error: Option<String>,
+    reservation_sweep_error: Option<String>,
 }
 
 impl ContainerRuntime for MockRuntime {
     fn compose_up(&self, project: &str) -> anyhow::Result<()> {
+        self.handles.start_order.lock().unwrap().push("up");
         self.handles
             .up_calls
             .lock()
@@ -850,6 +879,7 @@ impl ContainerRuntime for MockRuntime {
     }
 
     fn compose_up_recreate(&self, project: &str) -> anyhow::Result<()> {
+        self.handles.start_order.lock().unwrap().push("recreate");
         self.handles
             .recreate_calls
             .lock()
@@ -863,6 +893,7 @@ impl ContainerRuntime for MockRuntime {
 
     fn compose_up_service(&self, project: &str, service: &str) -> anyhow::Result<()> {
         super::validate_builtin_service_name(service)?;
+        self.handles.start_order.lock().unwrap().push("up_service");
         self.handles
             .up_service_calls
             .lock()
@@ -907,6 +938,22 @@ impl ContainerRuntime for MockRuntime {
         match &self.network_exists_error {
             Some(msg) => anyhow::bail!("{msg}"),
             None => Ok(self.existing_networks.lock().unwrap().contains(name)),
+        }
+    }
+
+    fn remove_dead_ip_reservations(
+        &self,
+        candidate_networks: &[String],
+    ) -> anyhow::Result<Vec<super::ip_reservations::Reservation>> {
+        self.handles.start_order.lock().unwrap().push("sweep");
+        self.handles
+            .reservation_sweep_calls
+            .lock()
+            .unwrap()
+            .push(candidate_networks.to_vec());
+        match &self.reservation_sweep_error {
+            Some(msg) => anyhow::bail!("{msg}"),
+            None => Ok(Vec::new()),
         }
     }
 
@@ -990,12 +1037,13 @@ impl ContainerRuntime for MockRuntime {
         &self,
         cmd: &str,
         args: &[&str],
-        _stdin: &[u8],
+        stdin: &[u8],
         _timeout: std::time::Duration,
     ) -> anyhow::Result<VmExecOutput> {
         self.handles.vm_exec_calls.lock().unwrap().push(VmExecCall {
             cmd: cmd.to_string(),
             args: args.iter().map(|s| s.to_string()).collect(),
+            stdin: stdin.to_vec(),
         });
         let key = format!("{} {}", cmd, args.join(" "));
         match self.vm_exec_responses.get(&key) {
@@ -1008,6 +1056,36 @@ impl ContainerRuntime for MockRuntime {
             None => anyhow::bail!("mock vm_exec: no response configured for '{key}'"),
         }
     }
+
+    fn vm_exec_as_root(
+        &self,
+        cmd: &str,
+        args: &[&str],
+        stdin: &[u8],
+        _timeout: std::time::Duration,
+    ) -> anyhow::Result<VmExecOutput> {
+        self.handles.vm_exec_calls.lock().unwrap().push(VmExecCall {
+            cmd: cmd.to_string(),
+            args: args.iter().map(|s| s.to_string()).collect(),
+            stdin: stdin.to_vec(),
+        });
+        let (code, stderr) = &self.vm_exec_as_root_exit;
+        Ok(VmExecOutput {
+            status: exit_status(*code),
+            stdout: self.vm_exec_as_root_stdout.clone().into_bytes(),
+            stderr: stderr.clone().into_bytes(),
+        })
+    }
+}
+
+#[cfg(unix)]
+fn exit_status(code: i32) -> std::process::ExitStatus {
+    std::os::unix::process::ExitStatusExt::from_raw(code << 8)
+}
+
+#[cfg(windows)]
+fn exit_status(code: i32) -> std::process::ExitStatus {
+    std::os::windows::process::ExitStatusExt::from_raw(code as u32)
 }
 
 #[cfg(test)]

@@ -1,10 +1,6 @@
-//! PII audit-directory path helper: `<data_dir>/audit/<project>/`, mounted `:rw`
-//! into `proxy` and `mcp-hub` (mirrors `pii_policy`'s layout; writers land in F3/F4).
-
 use std::path::{Path, PathBuf};
 
-/// `<data_dir>/audit/<project>/`. Caller validates `project` as a safe component.
-pub fn audit_dir_in(data_dir: &Path, project: &str) -> PathBuf {
+pub(crate) fn audit_dir_in(data_dir: &Path, project: &str) -> PathBuf {
     data_dir.join("audit").join(project)
 }
 

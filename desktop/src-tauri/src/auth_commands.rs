@@ -1,4 +1,4 @@
-use crate::types::{check_project, AuthStatusResponse, OauthSignIn};
+use crate::types::{check_project, ApiKeyChange, AuthStatusResponse, OauthSignIn};
 
 use super::{auth, setup_wizard};
 
@@ -67,34 +67,123 @@ pub(crate) fn invalidate_sign_in_verdict(project: &str) {
 }
 
 #[tauri::command]
-pub async fn save_api_key(project: String, api_key: String) -> Result<(), String> {
+pub async fn save_api_key(project: String, api_key: String) -> Result<ApiKeyChange, String> {
     check_project(&project)?;
     if api_key.len() > crate::types::MAX_CREDENTIAL_BYTES {
         return Err("API key too long".to_string());
     }
     tokio::task::spawn_blocking(move || {
-        log::info!("saving API key for project {project}");
-        auth::save_api_key(&project, &api_key).map_err(|e| {
-            log::error!("failed to save API key: {e}");
-            e.to_string()
-        })
+        save_api_key_then(
+            speedwave_runtime::api::consts::data_dir(),
+            &project,
+            &api_key,
+            crate::integrations_cmd::restage_container_secrets_now,
+        )
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
+fn save_api_key_then(
+    data_dir: &std::path::Path,
+    project: &str,
+    api_key: &str,
+    restage: impl FnOnce(&str) -> Result<(), String>,
+) -> Result<ApiKeyChange, String> {
+    log::info!("saving API key for project {project}");
+    let needs_restart = auth::save_api_key_in(data_dir, project, api_key)
+        .and_then(|()| record_anthropic_key_in(data_dir, project, true))
+        .map_err(|e| {
+            log::error!("failed to save API key: {e}");
+            e.to_string()
+        })?;
+    Ok(api_key_change(needs_restart, restage(project)))
+}
+
 #[tauri::command]
-pub async fn delete_api_key(project: String) -> Result<(), String> {
+pub async fn delete_api_key(project: String) -> Result<ApiKeyChange, String> {
     check_project(&project)?;
     tokio::task::spawn_blocking(move || {
-        log::info!("deleting API key for project {project}");
-        auth::delete_api_key(&project).map_err(|e| {
-            log::error!("failed to delete API key: {e}");
-            e.to_string()
-        })
+        delete_api_key_then(
+            speedwave_runtime::api::consts::data_dir(),
+            &project,
+            crate::integrations_cmd::restage_container_secrets_now,
+        )
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+fn delete_api_key_then(
+    data_dir: &std::path::Path,
+    project: &str,
+    restage: impl FnOnce(&str) -> Result<(), String>,
+) -> Result<ApiKeyChange, String> {
+    log::info!("deleting API key for project {project}");
+    let needs_restart = auth::delete_api_key_in(data_dir, project)
+        .and_then(|()| record_anthropic_key_in(data_dir, project, false))
+        .map_err(|e| {
+            log::error!("failed to delete API key: {e}");
+            e.to_string()
+        })?;
+    Ok(api_key_change(needs_restart, restage(project)))
+}
+
+fn api_key_change(needs_restart: bool, restage: Result<(), String>) -> ApiKeyChange {
+    let restage_error = restage.err();
+    ApiKeyChange {
+        needs_restart: needs_restart || restage_error.is_some(),
+        restage_error,
+    }
+}
+
+fn record_anthropic_key_in(
+    data_dir: &std::path::Path,
+    project: &str,
+    key_present: bool,
+) -> anyhow::Result<bool> {
+    use speedwave_runtime::api::config::{self, AnthropicEvidence, LlmProviderKind};
+    invalidate_sign_in_verdict(project);
+    let config_path = data_dir.join("config.json");
+    config::with_config_lock_in(data_dir, || {
+        let mut user_config = config::load_user_config_from(&config_path)?;
+        let entry = user_config
+            .find_project_mut(project)
+            .ok_or_else(|| anyhow::anyhow!("project '{project}' not found in config"))?;
+        let llm = entry
+            .claude
+            .get_or_insert_with(Default::default)
+            .llm
+            .get_or_insert_with(Default::default);
+        let evidence = if key_present {
+            AnthropicEvidence::ApiKey
+        } else {
+            AnthropicEvidence::detect_in(data_dir, project)
+        };
+        config::migrate_llm(llm, evidence);
+        if key_present && llm.is_unconfigured() {
+            llm.set_active_to_anthropic();
+        }
+        let kind = if key_present {
+            LlmProviderKind::AnthropicApiKey
+        } else {
+            LlmProviderKind::AnthropicOauth
+        };
+        for provider in llm
+            .providers
+            .iter_mut()
+            .filter(|p| p.id == config::ANTHROPIC_PROVIDER_ID)
+        {
+            provider.kind = kind;
+            provider.has_api_key = key_present;
+        }
+        config::sync_llm_legacy_fields(llm);
+        let needs_restart = llm
+            .active_provider()
+            .is_some_and(|p| p.id == config::ANTHROPIC_PROVIDER_ID);
+        config::save_user_config_to(&user_config, &config_path)?;
+        Ok(needs_restart)
+    })
 }
 
 #[tauri::command]
@@ -103,8 +192,8 @@ pub async fn anthropic_logout(project: String) -> Result<(), String> {
     tokio::task::spawn_blocking(move || {
         log::info!("logging out of Anthropic for project {project}");
         invalidate_sign_in_verdict(&project);
-        speedwave_runtime::claude_home::remove_claude_credentials(
-            speedwave_runtime::consts::data_dir().as_path(),
+        speedwave_runtime::api::claude_home::remove_claude_credentials(
+            speedwave_runtime::api::consts::data_dir().as_path(),
             &project,
         )
         .map(|_| ())
@@ -118,25 +207,25 @@ pub async fn anthropic_logout(project: String) -> Result<(), String> {
 }
 
 fn migrated_llm_for(
-    user_config: &speedwave_runtime::config::SpeedwaveUserConfig,
+    user_config: &speedwave_runtime::api::config::SpeedwaveUserConfig,
     project: &str,
-    evidence: speedwave_runtime::config::AnthropicEvidence,
-) -> speedwave_runtime::config::LlmConfig {
+    evidence: speedwave_runtime::api::config::AnthropicEvidence,
+) -> speedwave_runtime::api::config::LlmConfig {
     let mut llm = user_config
         .find_project(project)
         .and_then(|p| p.claude.as_ref())
         .and_then(|c| c.llm.clone())
         .unwrap_or_default();
-    speedwave_runtime::config::migrate_llm(&mut llm, evidence);
+    speedwave_runtime::api::config::migrate_llm(&mut llm, evidence);
     llm
 }
 
 pub(crate) fn project_llm_configured_in(
     data_dir: &std::path::Path,
-    user_config: &speedwave_runtime::config::SpeedwaveUserConfig,
+    user_config: &speedwave_runtime::api::config::SpeedwaveUserConfig,
     project: &str,
 ) -> bool {
-    let evidence = speedwave_runtime::config::AnthropicEvidence::detect_in(data_dir, project);
+    let evidence = speedwave_runtime::api::config::AnthropicEvidence::detect_in(data_dir, project);
     !migrated_llm_for(user_config, project, evidence).is_unconfigured()
 }
 
@@ -161,12 +250,15 @@ pub async fn get_auth_status(project: String) -> Result<AuthStatusResponse, Stri
     tokio::task::spawn_blocking(move || {
         crate::containers_cmd::ensure_images_ready()?;
         log::info!("resolving auth status for project {project}");
-        let api_key_configured = auth::has_api_key(&project);
-        let oauth_saved = speedwave_runtime::claude_home::has_anthropic_oauth_credentials(
-            speedwave_runtime::consts::data_dir().as_path(),
+        let api_key_configured =
+            auth::has_api_key_in(speedwave_runtime::api::consts::data_dir(), &project);
+        let oauth_saved = speedwave_runtime::api::claude_home::has_anthropic_oauth_credentials(
+            speedwave_runtime::api::consts::data_dir().as_path(),
             &project,
         );
-        let user_config = speedwave_runtime::config::load_user_config().unwrap_or_default();
+        let mut user_config =
+            speedwave_runtime::api::config::load_user_config().unwrap_or_default();
+        crate::llm_cmd::restrict_to_llm_policy(&mut user_config)?;
         let needs_anthropic_auth =
             setup_wizard::project_needs_anthropic_auth(&user_config, &project);
         let verdict = if needs_anthropic_auth {
@@ -176,11 +268,11 @@ pub async fn get_auth_status(project: String) -> Result<AuthStatusResponse, Stri
         };
         let oauth_sign_in = oauth_sign_in_from(needs_anthropic_auth, verdict, oauth_saved);
         let evidence = if api_key_configured {
-            speedwave_runtime::config::AnthropicEvidence::ApiKey
+            speedwave_runtime::api::config::AnthropicEvidence::ApiKey
         } else if oauth_saved {
-            speedwave_runtime::config::AnthropicEvidence::Oauth
+            speedwave_runtime::api::config::AnthropicEvidence::Oauth
         } else {
-            speedwave_runtime::config::AnthropicEvidence::None
+            speedwave_runtime::api::config::AnthropicEvidence::None
         };
         let migrated = migrated_llm_for(&user_config, &project, evidence);
         let provider_configured = !migrated.is_unconfigured();
@@ -199,7 +291,7 @@ pub(crate) fn shell_escape_single_quoted(s: &str) -> String {
     s.replace('\'', "'\\''")
 }
 
-pub(crate) use speedwave_runtime::engine_path::strip_extended_length_prefix as strip_windows_extended_length_prefix;
+pub(crate) use speedwave_runtime::api::engine_path::strip_extended_length_prefix as strip_windows_extended_length_prefix;
 
 pub(crate) fn ps_escape_single_quoted(s: &str) -> String {
     s.replace('\'', "''")
@@ -207,98 +299,46 @@ pub(crate) fn ps_escape_single_quoted(s: &str) -> String {
 
 pub(crate) fn build_auth_command_for_platform(
     project: &str,
-    project_dir: &str,
     home: &std::path::Path,
     data_dir: &std::path::Path,
-    default_data_dir: Option<&std::path::Path>,
     is_windows: bool,
 ) -> String {
-    let needs_env_pin = default_data_dir.map(|d| d != data_dir).unwrap_or(false);
-    let data_dir_str = data_dir.to_string_lossy();
-    let cli_path = speedwave_runtime::consts::cli_install_path_for(is_windows, home, data_dir);
+    let cli_path = speedwave_runtime::api::consts::cli_install_path_for(is_windows, home, data_dir);
 
     if is_windows {
-        let pdir = strip_windows_extended_length_prefix(project_dir);
-        let ddir = strip_windows_extended_length_prefix(&data_dir_str);
-        let cli_path = strip_windows_extended_length_prefix(&cli_path);
-        if needs_env_pin {
-            format!(
-                "$env:{} = '{}'; Set-Location '{}'; & '{}' login --project '{}'",
-                speedwave_runtime::consts::DATA_DIR_ENV,
-                ps_escape_single_quoted(ddir),
-                ps_escape_single_quoted(pdir),
-                ps_escape_single_quoted(cli_path),
-                ps_escape_single_quoted(project),
-            )
-        } else {
-            format!(
-                "Set-Location '{}'; & '{}' login --project '{}'",
-                ps_escape_single_quoted(pdir),
-                ps_escape_single_quoted(cli_path),
-                ps_escape_single_quoted(project),
-            )
-        }
-    } else if needs_env_pin {
         format!(
-            "export {}='{}' && cd '{}' && '{}' login --project '{}'",
-            speedwave_runtime::consts::DATA_DIR_ENV,
-            shell_escape_single_quoted(&data_dir_str),
-            shell_escape_single_quoted(project_dir),
-            shell_escape_single_quoted(&cli_path),
-            shell_escape_single_quoted(project),
+            "& '{}' login --project '{}'",
+            ps_escape_single_quoted(strip_windows_extended_length_prefix(&cli_path)),
+            ps_escape_single_quoted(project),
         )
     } else {
         format!(
-            "cd '{}' && '{}' login --project '{}'",
-            shell_escape_single_quoted(project_dir),
+            "'{}' login --project '{}'",
             shell_escape_single_quoted(&cli_path),
             shell_escape_single_quoted(project),
         )
     }
 }
 
-fn build_auth_command(
-    project: &str,
-    project_dir: &str,
-    home: &std::path::Path,
-    data_dir: &std::path::Path,
-    default_data_dir: Option<&std::path::Path>,
-) -> String {
-    build_auth_command_for_platform(
-        project,
-        project_dir,
-        home,
-        data_dir,
-        default_data_dir,
-        cfg!(target_os = "windows"),
-    )
+fn build_auth_command(project: &str, home: &std::path::Path, data_dir: &std::path::Path) -> String {
+    build_auth_command_for_platform(project, home, data_dir, cfg!(target_os = "windows"))
 }
 
-pub(crate) fn resolve_project_dirs(
+pub(crate) fn resolve_login_dirs(
     project: &str,
-) -> Result<
-    (
-        String,
-        std::path::PathBuf,
-        std::path::PathBuf,
-        Option<std::path::PathBuf>,
-    ),
-    String,
-> {
-    let user_config = speedwave_runtime::config::load_user_config()
+) -> Result<(std::path::PathBuf, std::path::PathBuf), String> {
+    let user_config = speedwave_runtime::api::config::load_user_config()
         .map_err(|e| format!("Failed to load config: {e}"))?;
-    let project_dir = user_config
-        .find_project(project)
-        .map(|p| p.dir.clone())
-        .ok_or_else(|| format!("project '{project}' not found in config"))?;
+    if user_config.find_project(project).is_none() {
+        return Err(format!("project '{project}' not found in config"));
+    }
     let home = dirs::home_dir().ok_or_else(|| "cannot determine home directory".to_string())?;
-    let data_dir = speedwave_runtime::consts::data_dir().clone();
-    let default_data_dir = Some(home.join(speedwave_runtime::consts::DATA_DIR));
-    Ok((project_dir, home, data_dir, default_data_dir))
+    let data_dir = speedwave_runtime::api::consts::data_dir().clone();
+    Ok((home, data_dir))
 }
 
 pub(crate) fn ensure_cli_installed() -> Result<(), String> {
-    let install = speedwave_runtime::consts::cli_install_path()
+    let install = speedwave_runtime::api::consts::cli_install_path()
         .ok_or_else(|| "cannot determine home directory".to_string())?;
     ensure_cli_installed_at(std::path::Path::new(&install))
 }
@@ -319,15 +359,9 @@ pub async fn get_auth_command(project: String) -> Result<String, String> {
     check_project(&project)?;
     tokio::task::spawn_blocking(move || {
         log::info!("building auth command for project {project}");
-        let (project_dir, home, data_dir, default_data_dir) = resolve_project_dirs(&project)?;
+        let (home, data_dir) = resolve_login_dirs(&project)?;
         ensure_cli_installed()?;
-        Ok(build_auth_command(
-            &project,
-            &project_dir,
-            &home,
-            &data_dir,
-            default_data_dir.as_deref(),
-        ))
+        Ok(build_auth_command(&project, &home, &data_dir))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -667,26 +701,27 @@ mod tests {
 
     #[test]
     fn provider_configured_is_false_for_fresh_llm_default() {
-        let mut user_config = speedwave_runtime::config::SpeedwaveUserConfig::default();
+        let mut user_config = speedwave_runtime::api::config::SpeedwaveUserConfig::default();
         user_config
             .projects
-            .push(speedwave_runtime::config::ProjectUserEntry {
+            .push(speedwave_runtime::api::config::ProjectUserEntry {
                 name: "proj".to_string(),
                 dir: "/tmp/proj".to_string(),
-                claude: Some(speedwave_runtime::config::ClaudeOverrides {
+                claude: Some(speedwave_runtime::api::config::ClaudeOverrides {
                     env: None,
                     settings: None,
-                    llm: Some(speedwave_runtime::config::LlmConfig::default()),
+                    llm: Some(speedwave_runtime::api::config::LlmConfig::default()),
                 }),
                 integrations: None,
                 plugin_settings: None,
                 policy: None,
                 effort_pin: None,
+                read_only: false,
             });
         let migrated = migrated_llm_for(
             &user_config,
             "proj",
-            speedwave_runtime::config::AnthropicEvidence::None,
+            speedwave_runtime::api::config::AnthropicEvidence::None,
         );
         let provider_configured = !migrated.is_unconfigured();
         assert!(
@@ -697,15 +732,15 @@ mod tests {
 
     #[test]
     fn provider_configured_is_true_once_active_provider_resolves() {
-        let mut llm = speedwave_runtime::config::LlmConfig::default();
+        let mut llm = speedwave_runtime::api::config::LlmConfig::default();
         assert!(llm.set_active_to_anthropic());
-        let mut user_config = speedwave_runtime::config::SpeedwaveUserConfig::default();
+        let mut user_config = speedwave_runtime::api::config::SpeedwaveUserConfig::default();
         user_config
             .projects
-            .push(speedwave_runtime::config::ProjectUserEntry {
+            .push(speedwave_runtime::api::config::ProjectUserEntry {
                 name: "proj".to_string(),
                 dir: "/tmp/proj".to_string(),
-                claude: Some(speedwave_runtime::config::ClaudeOverrides {
+                claude: Some(speedwave_runtime::api::config::ClaudeOverrides {
                     env: None,
                     settings: None,
                     llm: Some(llm),
@@ -714,11 +749,12 @@ mod tests {
                 plugin_settings: None,
                 policy: None,
                 effort_pin: None,
+                read_only: false,
             });
         let migrated = migrated_llm_for(
             &user_config,
             "proj",
-            speedwave_runtime::config::AnthropicEvidence::None,
+            speedwave_runtime::api::config::AnthropicEvidence::None,
         );
         let provider_configured = !migrated.is_unconfigured();
         assert!(provider_configured);
@@ -726,10 +762,10 @@ mod tests {
 
     #[test]
     fn provider_configured_is_false_when_claude_override_absent() {
-        let mut user_config = speedwave_runtime::config::SpeedwaveUserConfig::default();
+        let mut user_config = speedwave_runtime::api::config::SpeedwaveUserConfig::default();
         user_config
             .projects
-            .push(speedwave_runtime::config::ProjectUserEntry {
+            .push(speedwave_runtime::api::config::ProjectUserEntry {
                 name: "proj".to_string(),
                 dir: "/tmp/proj".to_string(),
                 claude: None,
@@ -737,28 +773,84 @@ mod tests {
                 plugin_settings: None,
                 policy: None,
                 effort_pin: None,
+                read_only: false,
             });
         let migrated = migrated_llm_for(
             &user_config,
             "proj",
-            speedwave_runtime::config::AnthropicEvidence::None,
+            speedwave_runtime::api::config::AnthropicEvidence::None,
         );
         let provider_configured = !migrated.is_unconfigured();
         assert!(!provider_configured);
     }
 
     #[test]
+    fn under_the_llm_policy_a_stored_openrouter_project_has_no_configured_provider() {
+        use speedwave_runtime::api::config::{
+            ClaudeOverrides, LlmActive, LlmConfig, LlmProviderEntry, LlmProviderKind,
+            ProjectUserEntry, SpeedwaveUserConfig, LLM_SCHEMA_VERSION,
+        };
+        let llm = LlmConfig {
+            schema_version: Some(LLM_SCHEMA_VERSION),
+            providers: vec![LlmProviderEntry {
+                id: "openrouter".to_string(),
+                kind: LlmProviderKind::OpenRouter,
+                base_url: None,
+                model: Some("vendor/model".to_string()),
+                has_api_key: true,
+                context_tokens: None,
+                has_custom_headers: false,
+            }],
+            active: Some(LlmActive {
+                provider_id: "openrouter".to_string(),
+                model: None,
+            }),
+            ..Default::default()
+        };
+        let mut user_config = SpeedwaveUserConfig::default();
+        user_config.projects.push(ProjectUserEntry {
+            name: "proj".to_string(),
+            dir: "/tmp/proj".to_string(),
+            claude: Some(ClaudeOverrides {
+                env: None,
+                settings: None,
+                llm: Some(llm),
+            }),
+            integrations: None,
+            plugin_settings: None,
+            policy: None,
+            effort_pin: None,
+            read_only: false,
+        });
+        let data_dir = tempfile::tempdir().unwrap();
+        assert!(project_llm_configured_in(
+            data_dir.path(),
+            &user_config,
+            "proj"
+        ));
+        let policy = crate::llm_cmd::test_support::llm_egress_policy();
+
+        speedwave_runtime::api::llm_policy::restrict_user_config(&mut user_config, Some(&policy));
+
+        assert!(!project_llm_configured_in(
+            data_dir.path(),
+            &user_config,
+            "proj"
+        ));
+    }
+
+    #[test]
     fn migrated_llm_for_reads_configured_for_legacy_v1_with_api_key() {
-        let mut user_config = speedwave_runtime::config::SpeedwaveUserConfig::default();
+        let mut user_config = speedwave_runtime::api::config::SpeedwaveUserConfig::default();
         user_config
             .projects
-            .push(speedwave_runtime::config::ProjectUserEntry {
+            .push(speedwave_runtime::api::config::ProjectUserEntry {
                 name: "proj".to_string(),
                 dir: "/tmp/proj".to_string(),
-                claude: Some(speedwave_runtime::config::ClaudeOverrides {
+                claude: Some(speedwave_runtime::api::config::ClaudeOverrides {
                     env: None,
                     settings: None,
-                    llm: Some(speedwave_runtime::config::LlmConfig {
+                    llm: Some(speedwave_runtime::api::config::LlmConfig {
                         provider: Some("anthropic".to_string()),
                         ..Default::default()
                     }),
@@ -767,11 +859,12 @@ mod tests {
                 plugin_settings: None,
                 policy: None,
                 effort_pin: None,
+                read_only: false,
             });
         let migrated = migrated_llm_for(
             &user_config,
             "proj",
-            speedwave_runtime::config::AnthropicEvidence::ApiKey,
+            speedwave_runtime::api::config::AnthropicEvidence::ApiKey,
         );
         let provider_configured = !migrated.is_unconfigured();
         assert!(provider_configured);
@@ -779,21 +872,21 @@ mod tests {
 
     #[test]
     fn migrated_llm_for_returns_none_for_unknown_project() {
-        let user_config = speedwave_runtime::config::SpeedwaveUserConfig::default();
+        let user_config = speedwave_runtime::api::config::SpeedwaveUserConfig::default();
         assert!(migrated_llm_for(
             &user_config,
             "missing",
-            speedwave_runtime::config::AnthropicEvidence::None
+            speedwave_runtime::api::config::AnthropicEvidence::None
         )
         .is_unconfigured());
     }
 
     #[test]
     fn blockless_project_with_oauth_evidence_reads_configured() {
-        let mut user_config = speedwave_runtime::config::SpeedwaveUserConfig::default();
+        let mut user_config = speedwave_runtime::api::config::SpeedwaveUserConfig::default();
         user_config
             .projects
-            .push(speedwave_runtime::config::ProjectUserEntry {
+            .push(speedwave_runtime::api::config::ProjectUserEntry {
                 name: "proj".to_string(),
                 dir: "/tmp/proj".to_string(),
                 claude: None,
@@ -801,11 +894,12 @@ mod tests {
                 plugin_settings: None,
                 policy: None,
                 effort_pin: None,
+                read_only: false,
             });
         let migrated = migrated_llm_for(
             &user_config,
             "proj",
-            speedwave_runtime::config::AnthropicEvidence::Oauth,
+            speedwave_runtime::api::config::AnthropicEvidence::Oauth,
         );
         assert!(!migrated.is_unconfigured());
         let entry = migrated.active_provider().expect("active entry");
@@ -815,16 +909,16 @@ mod tests {
 
     #[test]
     fn migrated_llm_for_reconciles_legacy_v1_raw_contradiction() {
-        let mut user_config = speedwave_runtime::config::SpeedwaveUserConfig::default();
+        let mut user_config = speedwave_runtime::api::config::SpeedwaveUserConfig::default();
         user_config
             .projects
-            .push(speedwave_runtime::config::ProjectUserEntry {
+            .push(speedwave_runtime::api::config::ProjectUserEntry {
                 name: "proj".to_string(),
                 dir: "/tmp/proj".to_string(),
-                claude: Some(speedwave_runtime::config::ClaudeOverrides {
+                claude: Some(speedwave_runtime::api::config::ClaudeOverrides {
                     env: None,
                     settings: None,
-                    llm: Some(speedwave_runtime::config::LlmConfig {
+                    llm: Some(speedwave_runtime::api::config::LlmConfig {
                         provider: Some("anthropic".to_string()),
                         ..Default::default()
                     }),
@@ -833,6 +927,7 @@ mod tests {
                 plugin_settings: None,
                 policy: None,
                 effort_pin: None,
+                read_only: false,
             });
 
         let needs_anthropic_auth = setup_wizard::project_needs_anthropic_auth(&user_config, "proj");
@@ -841,7 +936,7 @@ mod tests {
         let migrated = migrated_llm_for(
             &user_config,
             "proj",
-            speedwave_runtime::config::AnthropicEvidence::None,
+            speedwave_runtime::api::config::AnthropicEvidence::None,
         );
         let provider_configured = !migrated.is_unconfigured();
         assert!(
@@ -920,233 +1015,95 @@ mod tests {
     }
 
     #[test]
-    fn login_command_path_matches_install_path() {
+    fn login_command_runs_the_instance_cli_without_env_or_cd() {
         let home = std::path::Path::new("/Users/test");
-        let default_dd = home.join(".speedwave");
-        let custom_dd = home.join(".speedwave-dev");
-        let win_dd = std::path::Path::new("C:\\Users\\test\\.speedwave");
-        let cases: [(bool, &std::path::Path, Option<&std::path::Path>); 4] = [
-            (false, default_dd.as_path(), Some(default_dd.as_path())),
-            (false, custom_dd.as_path(), Some(default_dd.as_path())),
-            (true, win_dd, Some(win_dd)),
-            (true, win_dd, None),
-        ];
-        for (is_windows, dd, default) in cases {
-            let install = speedwave_runtime::consts::cli_install_path_for(is_windows, home, dd);
-            let cmd =
-                build_auth_command_for_platform("proj", "/proj", home, dd, default, is_windows);
-            assert!(
-                cmd.contains(&install),
-                "login command must reference install path {install}: got {cmd}"
+        for (dir, cli) in [
+            (".speedwave", "speedwave"),
+            (".speedwave-dev", "speedwave-dev"),
+        ] {
+            let cmd = build_auth_command_for_platform("myproj", home, &home.join(dir), false);
+            assert_eq!(
+                cmd,
+                format!("'/Users/test/.local/bin/{cli}' login --project 'myproj'")
             );
         }
     }
 
     #[test]
-    fn build_auth_command_default_data_dir() {
+    fn login_command_cli_resolves_its_own_data_dir() {
         let home = std::path::Path::new("/Users/test");
-        let dd = std::path::Path::new("/Users/test/.speedwave");
+        for dir in [".speedwave", ".speedwave-dev", ".speedwave-ss989"] {
+            let data_dir = home.join(dir);
+            let cmd = build_auth_command_for_platform("p", home, &data_dir, false);
+            let cli = cmd
+                .strip_prefix('\'')
+                .and_then(|rest| rest.split_once('\''))
+                .map(|(cli, _)| cli)
+                .expect("command starts with a quoted CLI path");
+            assert_eq!(
+                speedwave_runtime::api::consts::data_dir_from_cli_exe(
+                    false,
+                    std::path::Path::new(cli),
+                    home
+                ),
+                Some(data_dir),
+                "the CLI in {cmd} must pick its data dir without SPEEDWAVE_DATA_DIR"
+            );
+        }
+    }
+
+    #[test]
+    fn login_command_escapes_single_quotes() {
+        let home = std::path::Path::new("/Users/O'Brien");
+        let cmd =
+            build_auth_command_for_platform("weird'name", home, &home.join(".speedwave"), false);
+        assert_eq!(
+            cmd,
+            r"'/Users/O'\''Brien/.local/bin/speedwave' login --project 'weird'\''name'"
+        );
+    }
+
+    #[test]
+    fn login_command_windows_runs_the_instance_cli_without_env_or_location() {
+        let home = std::path::Path::new(r"C:\Users\test");
         let cmd = build_auth_command_for_platform(
             "myproj",
-            "/Users/test/Projects",
             home,
-            dd,
-            Some(dd),
-            false,
+            std::path::Path::new(r"C:\Users\test\.speedwave-dev"),
+            true,
         );
         assert_eq!(
             cmd,
-            "cd '/Users/test/Projects' && '/Users/test/.local/bin/speedwave' login --project 'myproj'"
-        );
-        assert!(!cmd.contains("export"));
-    }
-
-    #[test]
-    fn build_auth_command_custom_data_dir() {
-        let cmd = build_auth_command_for_platform(
-            "myproj",
-            "/Users/test/Projects",
-            std::path::Path::new("/Users/test"),
-            std::path::Path::new("/Users/test/.speedwave-dev"),
-            Some(std::path::Path::new("/Users/test/.speedwave")),
-            false,
-        );
-        assert!(cmd.starts_with(&format!(
-            "export {}=",
-            speedwave_runtime::consts::DATA_DIR_ENV
-        )));
-        assert!(cmd.contains("/Users/test/.speedwave-dev"));
-        assert!(cmd.contains("cd '/Users/test/Projects'"));
-        assert!(
-            cmd.ends_with("'/Users/test/.local/bin/speedwave-dev' login --project 'myproj'"),
-            "a dev data dir must invoke its own CLI, not the production one: {cmd}"
+            r"& 'C:\Users\test\.speedwave-dev\bin\speedwave-dev.exe' login --project 'myproj'"
         );
     }
 
     #[test]
-    fn build_auth_command_custom_data_dir_quotes_value() {
+    fn login_command_windows_strips_extended_length_prefix_issue_612() {
         let cmd = build_auth_command_for_platform(
             "p",
-            "/proj",
-            std::path::Path::new("/Users/test"),
-            std::path::Path::new("/Users/test/.speedwave-dev"),
-            Some(std::path::Path::new("/Users/test/.speedwave")),
-            false,
-        );
-        assert!(cmd.contains("='/Users/test/.speedwave-dev'"));
-    }
-
-    #[test]
-    fn build_auth_command_no_default_data_dir() {
-        let home = std::path::Path::new("/data");
-        let dd = std::path::Path::new("/data/.speedwave");
-        let cmd = build_auth_command_for_platform("p", "/projects", home, dd, None, false);
-        assert_eq!(
-            cmd,
-            "cd '/projects' && '/data/.local/bin/speedwave' login --project 'p'"
-        );
-    }
-
-    #[test]
-    fn build_auth_command_quotes_paths_with_spaces() {
-        let cmd = build_auth_command_for_platform(
-            "p",
-            "/Users/John Smith/My Projects",
-            std::path::Path::new("/Users/John Smith"),
-            std::path::Path::new("/Users/John Smith/.speedwave"),
-            Some(std::path::Path::new("/Users/John Smith/.speedwave")),
-            false,
-        );
-        assert!(cmd.contains("cd '/Users/John Smith/My Projects'"));
-    }
-
-    #[test]
-    fn build_auth_command_escapes_single_quotes_in_project_dir() {
-        let cmd = build_auth_command_for_platform(
-            "p",
-            "/Users/O'Brien/project",
-            std::path::Path::new("/Users/O'Brien"),
-            std::path::Path::new("/Users/O'Brien/.speedwave"),
-            Some(std::path::Path::new("/Users/O'Brien/.speedwave")),
-            false,
-        );
-        assert!(cmd.contains("O'\\''Brien"));
-        assert!(cmd.contains("cd '"));
-        assert!(cmd.ends_with("speedwave' login --project 'p'"));
-    }
-
-    #[test]
-    fn build_auth_command_escapes_single_quotes_in_data_dir() {
-        let cmd = build_auth_command_for_platform(
-            "p",
-            "/projects",
-            std::path::Path::new("/Users/O'Brien"),
-            std::path::Path::new("/Users/O'Brien/.speedwave-dev"),
-            Some(std::path::Path::new("/Users/O'Brien/.speedwave")),
-            false,
-        );
-        assert!(cmd.contains("export"));
-        assert!(cmd.contains("O'\\''Brien"));
-    }
-
-    #[test]
-    fn build_auth_command_quotes_paths_with_special_chars() {
-        let cmd = build_auth_command_for_platform(
-            "p",
-            "/Users/test/proj&ect",
-            std::path::Path::new("/Users/test"),
-            std::path::Path::new("/Users/test/.speedwave"),
-            Some(std::path::Path::new("/Users/test/.speedwave")),
-            false,
-        );
-        assert!(cmd.contains("cd '/Users/test/proj&ect'"));
-    }
-
-    #[test]
-    fn build_auth_command_unicode_paths() {
-        let cmd = build_auth_command(
-            "p",
-            "/Users/tëst/プロジェクト",
-            std::path::Path::new("/Users/tëst"),
-            std::path::Path::new("/Users/tëst/.speedwave"),
-            Some(std::path::Path::new("/Users/tëst/.speedwave")),
-        );
-        assert!(cmd.contains("プロジェクト"));
-    }
-
-    #[test]
-    fn build_auth_command_trailing_slash_does_not_cause_mismatch() {
-        let home = std::path::Path::new("/Users/test");
-        let dd = std::path::Path::new("/Users/test/.speedwave/");
-        let cmd = build_auth_command_for_platform(
-            "p",
-            "/projects",
-            home,
-            dd,
-            Some(std::path::Path::new("/Users/test/.speedwave")),
-            false,
-        );
-        assert!(
-            !cmd.contains("export"),
-            "trailing slash must not trigger export (Path normalizes)"
+            std::path::Path::new(r"C:\Users\test"),
+            std::path::Path::new(r"\\?\C:\Users\test\.speedwave"),
+            true,
         );
         assert_eq!(
             cmd,
-            "cd '/projects' && '/Users/test/.local/bin/speedwave' login --project 'p'"
+            r"& 'C:\Users\test\.speedwave\bin\speedwave.exe' login --project 'p'"
         );
     }
 
     #[test]
-    fn build_auth_command_ordering() {
-        let cmd = build_auth_command_for_platform(
-            "p",
-            "/proj",
-            std::path::Path::new("/data"),
-            std::path::Path::new("/data-dev"),
-            Some(std::path::Path::new("/data")),
-            false,
-        );
-        let export_pos = cmd.find("export").unwrap();
-        let cd_pos = cmd.find("cd ").unwrap();
-        let sw_pos = cmd.find("speedwave").unwrap();
-        assert!(export_pos < cd_pos);
-        assert!(cd_pos < sw_pos);
-    }
-
-    #[test]
-    fn build_auth_command_empty_project_dir() {
-        let home = std::path::Path::new("/data");
-        let dd = std::path::Path::new("/data/.speedwave");
-        let cmd = build_auth_command_for_platform("p", "", home, dd, Some(dd), false);
-        assert_eq!(
-            cmd,
-            "cd '' && '/data/.local/bin/speedwave' login --project 'p'"
-        );
-    }
-
-    #[test]
-    fn build_auth_command_includes_project_in_login_argument() {
-        let cmd = build_auth_command(
-            "specific-project-name",
-            "/proj",
-            std::path::Path::new("/data"),
-            std::path::Path::new("/data"),
-            Some(std::path::Path::new("/data")),
-        );
-        assert!(cmd.contains("--project 'specific-project-name'"));
-    }
-
-    #[test]
-    fn build_auth_command_escapes_single_quote_in_project_name() {
+    fn login_command_windows_escapes_single_quotes() {
         let cmd = build_auth_command_for_platform(
             "weird'name",
-            "/proj",
-            std::path::Path::new("/data"),
-            std::path::Path::new("/data"),
-            Some(std::path::Path::new("/data")),
-            false,
+            std::path::Path::new(r"C:\Users\O'Brien"),
+            std::path::Path::new(r"C:\Users\O'Brien\.speedwave"),
+            true,
         );
-        assert!(cmd.contains("--project 'weird'\\''name'"));
+        assert_eq!(
+            cmd,
+            r"& 'C:\Users\O''Brien\.speedwave\bin\speedwave.exe' login --project 'weird''name'"
+        );
     }
 
     #[test]
@@ -1252,198 +1209,6 @@ mod tests {
     }
 
     #[test]
-    fn build_auth_command_for_platform_windows_default_data_dir() {
-        let cmd = build_auth_command_for_platform(
-            "myproj",
-            r"C:\Users\test\Projects",
-            std::path::Path::new(r"C:\Users\test"),
-            std::path::Path::new(r"C:\Users\test\.speedwave"),
-            Some(std::path::Path::new(r"C:\Users\test\.speedwave")),
-            true,
-        );
-        assert_eq!(
-            cmd,
-            r"Set-Location 'C:\Users\test\Projects'; & 'C:\Users\test\.speedwave\bin\speedwave.exe' login --project 'myproj'"
-        );
-        assert!(!cmd.contains("&&"));
-        assert!(!cmd.contains("export"));
-        assert!(!cmd.starts_with("cd "));
-    }
-
-    #[test]
-    fn build_auth_command_for_platform_windows_custom_data_dir() {
-        let cmd = build_auth_command_for_platform(
-            "myproj",
-            r"C:\Users\test\Projects",
-            std::path::Path::new(r"C:\Users\test"),
-            std::path::Path::new(r"C:\Users\test\.speedwave-dev"),
-            Some(std::path::Path::new(r"C:\Users\test\.speedwave")),
-            true,
-        );
-        assert_eq!(
-            cmd,
-            format!(
-                "$env:{} = 'C:\\Users\\test\\.speedwave-dev'; \
-                 Set-Location 'C:\\Users\\test\\Projects'; \
-                 & 'C:\\Users\\test\\.speedwave-dev\\bin\\speedwave-dev.exe' \
-                 login --project 'myproj'",
-                speedwave_runtime::consts::DATA_DIR_ENV,
-            )
-        );
-        assert!(!cmd.contains("&&"));
-        assert!(!cmd.contains("export "));
-    }
-
-    #[test]
-    fn build_auth_command_for_platform_windows_custom_data_dir_pins_cli_path() {
-        let cmd = build_auth_command_for_platform(
-            "p",
-            r"C:\proj",
-            std::path::Path::new(r"C:\Users\test"),
-            std::path::Path::new(r"C:\Users\test\.speedwave-dev"),
-            Some(std::path::Path::new(r"C:\Users\test\.speedwave")),
-            true,
-        );
-        assert!(
-            cmd.contains(r"& 'C:\Users\test\.speedwave-dev\bin\speedwave-dev.exe'"),
-            "env-pinned PS command must invoke this instance's CLI by absolute path, got: {cmd}"
-        );
-        assert!(
-            !cmd.contains("; speedwave login"),
-            "bare `speedwave` would let PATH pick a foreign install, got: {cmd}"
-        );
-    }
-
-    #[test]
-    fn build_auth_command_for_platform_strips_extended_length_prefix_issue_612() {
-        let cmd = build_auth_command_for_platform(
-            "p",
-            r"\\?\C:\Users\NikodemDeja\testproject",
-            std::path::Path::new(r"C:\Users\test"),
-            std::path::Path::new(r"C:\Users\NikodemDeja\.speedwave"),
-            Some(std::path::Path::new(r"C:\Users\NikodemDeja\.speedwave")),
-            true,
-        );
-        assert_eq!(
-            cmd,
-            r"Set-Location 'C:\Users\NikodemDeja\testproject'; & 'C:\Users\NikodemDeja\.speedwave\bin\speedwave.exe' login --project 'p'"
-        );
-        assert!(!cmd.contains(r"\\?\"));
-        assert!(!cmd.contains(" && "));
-        assert!(!cmd.contains("export "));
-        assert!(!cmd.contains(" cd "));
-    }
-
-    #[test]
-    fn build_auth_command_for_platform_windows_escapes_single_quote_in_path() {
-        let cmd = build_auth_command_for_platform(
-            "p",
-            r"C:\Users\O'Brien\proj",
-            std::path::Path::new(r"C:\Users\test"),
-            std::path::Path::new(r"C:\Users\O'Brien\.speedwave"),
-            Some(std::path::Path::new(r"C:\Users\O'Brien\.speedwave")),
-            true,
-        );
-        assert!(cmd.contains("O''Brien"));
-        assert!(!cmd.contains("O'\\''Brien"));
-    }
-
-    #[test]
-    fn build_auth_command_for_platform_windows_unicode_path() {
-        let cmd = build_auth_command_for_platform(
-            "p",
-            r"C:\Users\test\プロジェクト",
-            std::path::Path::new(r"C:\Users\test"),
-            std::path::Path::new(r"C:\Users\test\.speedwave"),
-            Some(std::path::Path::new(r"C:\Users\test\.speedwave")),
-            true,
-        );
-        assert!(cmd.contains("プロジェクト"));
-    }
-
-    #[test]
-    fn build_auth_command_for_platform_windows_no_double_ampersand() {
-        let cmd_no_env = build_auth_command_for_platform(
-            "p",
-            r"C:\proj",
-            std::path::Path::new(r"C:\Users\test"),
-            std::path::Path::new(r"C:\.speedwave"),
-            Some(std::path::Path::new(r"C:\.speedwave")),
-            true,
-        );
-        assert!(!cmd_no_env.contains(" && "));
-
-        let cmd_with_env = build_auth_command_for_platform(
-            "p",
-            r"C:\proj",
-            std::path::Path::new(r"C:\Users\test"),
-            std::path::Path::new(r"C:\.speedwave-dev"),
-            Some(std::path::Path::new(r"C:\.speedwave")),
-            true,
-        );
-        assert!(!cmd_with_env.contains(" && "));
-    }
-
-    #[test]
-    fn build_auth_command_for_platform_windows_escapes_single_quote_in_data_dir() {
-        let cmd = build_auth_command_for_platform(
-            "p",
-            r"C:\proj",
-            std::path::Path::new(r"C:\Users\test"),
-            std::path::Path::new(r"C:\Users\O'Brien\.speedwave-dev"),
-            Some(std::path::Path::new(r"C:\Users\O'Brien\.speedwave")),
-            true,
-        );
-        assert!(cmd.contains("O''Brien"));
-        assert!(!cmd.contains("O'\\''Brien"));
-        assert!(cmd.starts_with(&format!(
-            "$env:{} = 'C:\\Users\\O''Brien\\.speedwave-dev'",
-            speedwave_runtime::consts::DATA_DIR_ENV
-        )));
-    }
-
-    #[test]
-    fn build_auth_command_for_platform_windows_strips_extended_length_prefix_in_data_dir() {
-        let cmd = build_auth_command_for_platform(
-            "p",
-            r"C:\proj",
-            std::path::Path::new(r"C:\Users\test"),
-            std::path::Path::new(r"\\?\C:\Users\test\.speedwave-dev"),
-            Some(std::path::Path::new(r"C:\Users\test\.speedwave")),
-            true,
-        );
-        assert!(!cmd.contains(r"\\?\"));
-        assert!(cmd.contains(r"$env:"));
-        assert!(cmd.contains(r"'C:\Users\test\.speedwave-dev'"));
-    }
-
-    #[test]
-    fn build_auth_command_for_platform_windows_passthrough_bare_drive() {
-        let cmd = build_auth_command_for_platform(
-            "p",
-            r"\\?\C:",
-            std::path::Path::new(r"C:\Users\test"),
-            std::path::Path::new(r"C:\.speedwave"),
-            Some(std::path::Path::new(r"C:\.speedwave")),
-            true,
-        );
-        assert!(cmd.contains(r"Set-Location '\\?\C:'"));
-    }
-
-    #[test]
-    fn build_auth_command_for_platform_windows_escapes_single_quote_in_project_name() {
-        let cmd = build_auth_command_for_platform(
-            "weird'name",
-            r"C:\proj",
-            std::path::Path::new(r"C:\Users\test"),
-            std::path::Path::new(r"C:\.speedwave"),
-            Some(std::path::Path::new(r"C:\.speedwave")),
-            true,
-        );
-        assert!(cmd.contains("--project 'weird''name'"));
-    }
-
-    #[test]
     fn cli_presence_gate_rejects_missing_and_accepts_existing() {
         let tmp = tempfile::tempdir().expect("tempdir");
 
@@ -1497,5 +1262,247 @@ mod tests {
         );
         let json = serde_json::to_value(&resp).unwrap();
         assert_eq!(json["status"], "auth_required");
+    }
+
+    fn data_dir_with_llm(llm: serde_json::Value) -> tempfile::TempDir {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut project = serde_json::json!({ "name": "proj", "dir": "/tmp/proj" });
+        if !llm.is_null() {
+            project["claude"] = serde_json::json!({ "llm": llm });
+        }
+        let config = serde_json::json!({ "projects": [project], "active_project": "proj" });
+        std::fs::write(tmp.path().join("config.json"), config.to_string()).unwrap();
+        tmp
+    }
+
+    fn stored_llm(data_dir: &std::path::Path) -> speedwave_runtime::api::config::LlmConfig {
+        speedwave_runtime::api::config::load_user_config_from(&data_dir.join("config.json"))
+            .unwrap()
+            .find_project("proj")
+            .and_then(|p| p.claude.clone())
+            .and_then(|c| c.llm)
+            .unwrap()
+    }
+
+    fn anthropic_entry(
+        llm: &speedwave_runtime::api::config::LlmConfig,
+    ) -> &speedwave_runtime::api::config::LlmProviderEntry {
+        llm.providers.iter().find(|p| p.id == "anthropic").unwrap()
+    }
+
+    fn data_dir_with_project(name: &str) -> tempfile::TempDir {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = serde_json::json!({
+            "projects": [{ "name": name, "dir": "/tmp/proj" }],
+            "active_project": name
+        });
+        std::fs::write(tmp.path().join("config.json"), config.to_string()).unwrap();
+        tmp
+    }
+
+    #[test]
+    fn saving_a_key_restages_the_project_after_the_key_is_written() {
+        let project = "save-restage".to_string();
+        let tmp = data_dir_with_project(&project);
+        let restaged = std::cell::RefCell::new(Vec::new());
+
+        let result = save_api_key_then(tmp.path(), &project, "sk-ant-test", |p| {
+            restaged
+                .borrow_mut()
+                .push((p.to_string(), auth::has_api_key_in(tmp.path(), p)));
+            Ok(())
+        });
+
+        assert_eq!(
+            result,
+            Ok(ApiKeyChange {
+                needs_restart: true,
+                restage_error: None
+            })
+        );
+        assert_eq!(*restaged.borrow(), vec![(project, true)]);
+    }
+
+    #[test]
+    fn a_failed_restage_after_saving_a_key_keeps_the_key_and_asks_for_a_restart() {
+        let project = "save-restage-fail".to_string();
+        let tmp = data_dir_with_project(&project);
+
+        let result = save_api_key_then(tmp.path(), &project, "sk-ant-test", |_| {
+            Err("engine did not answer".to_string())
+        });
+
+        assert_eq!(
+            result,
+            Ok(ApiKeyChange {
+                needs_restart: true,
+                restage_error: Some("engine did not answer".to_string())
+            })
+        );
+        assert!(auth::has_api_key_in(tmp.path(), &project));
+    }
+
+    #[test]
+    fn a_key_that_could_not_be_recorded_in_the_config_is_not_restaged() {
+        let project = "save-no-restage".to_string();
+        let tmp = data_dir_with_project("another-project");
+        let restaged = std::cell::Cell::new(false);
+
+        let result = save_api_key_then(tmp.path(), &project, "sk-ant-test", |_| {
+            restaged.set(true);
+            Ok(())
+        });
+
+        assert!(result.is_err());
+        assert!(!restaged.get());
+    }
+
+    #[test]
+    fn a_failed_restage_asks_for_a_restart_even_when_the_key_change_did_not() {
+        assert_eq!(
+            api_key_change(false, Err("engine did not answer".to_string())),
+            ApiKeyChange {
+                needs_restart: true,
+                restage_error: Some("engine did not answer".to_string())
+            }
+        );
+        assert_eq!(
+            api_key_change(false, Ok(())),
+            ApiKeyChange {
+                needs_restart: false,
+                restage_error: None
+            }
+        );
+    }
+
+    #[test]
+    fn deleting_a_key_restages_the_project_after_the_key_is_removed() {
+        let project = "delete-restage".to_string();
+        let tmp = data_dir_with_project(&project);
+        auth::save_api_key_in(tmp.path(), &project, "sk-ant-test").unwrap();
+        let restaged = std::cell::RefCell::new(Vec::new());
+
+        let result = delete_api_key_then(tmp.path(), &project, |p| {
+            restaged
+                .borrow_mut()
+                .push((p.to_string(), auth::has_api_key_in(tmp.path(), p)));
+            Ok(())
+        });
+
+        assert_eq!(result.map(|change| change.restage_error), Ok(None));
+        assert_eq!(*restaged.borrow(), vec![(project, false)]);
+    }
+
+    #[test]
+    fn a_failed_restage_after_deleting_a_key_keeps_the_deletion_and_asks_for_a_restart() {
+        let project = "delete-restage-fail".to_string();
+        let tmp = data_dir_with_project(&project);
+        auth::save_api_key_in(tmp.path(), &project, "sk-ant-test").unwrap();
+
+        let result = delete_api_key_then(tmp.path(), &project, |_| {
+            Err("engine did not answer".to_string())
+        });
+
+        assert_eq!(
+            result,
+            Ok(ApiKeyChange {
+                needs_restart: true,
+                restage_error: Some("engine did not answer".to_string())
+            })
+        );
+        assert!(!auth::has_api_key_in(tmp.path(), &project));
+    }
+
+    #[test]
+    fn saving_a_key_turns_the_active_oauth_entry_into_an_api_key_entry() {
+        let tmp = data_dir_with_llm(serde_json::json!({
+            "provider": "anthropic",
+            "model": null,
+            "base_url": null,
+            "schema_version": 3,
+            "providers": [{ "id": "anthropic", "kind": "anthropic_oauth" }],
+            "active": { "provider_id": "anthropic" }
+        }));
+
+        let needs_restart = record_anthropic_key_in(tmp.path(), "proj", true).unwrap();
+
+        let llm = stored_llm(tmp.path());
+        assert!(needs_restart);
+        assert_eq!(
+            anthropic_entry(&llm).kind,
+            speedwave_runtime::api::config::LlmProviderKind::AnthropicApiKey
+        );
+        assert!(anthropic_entry(&llm).has_api_key);
+        assert_eq!(llm.active_provider().unwrap().id, "anthropic");
+    }
+
+    #[test]
+    fn saving_a_key_in_a_project_without_a_provider_activates_an_api_key_entry() {
+        let tmp = data_dir_with_llm(serde_json::Value::Null);
+
+        let needs_restart = record_anthropic_key_in(tmp.path(), "proj", true).unwrap();
+
+        let llm = stored_llm(tmp.path());
+        assert!(needs_restart);
+        assert_eq!(
+            llm.active_provider().unwrap().kind,
+            speedwave_runtime::api::config::LlmProviderKind::AnthropicApiKey
+        );
+    }
+
+    #[test]
+    fn saving_a_key_keeps_another_active_provider_and_needs_no_restart() {
+        let tmp = data_dir_with_llm(serde_json::json!({
+            "provider": "anthropic",
+            "model": null,
+            "base_url": null,
+            "schema_version": 3,
+            "providers": [
+                { "id": "anthropic", "kind": "anthropic_oauth" },
+                { "id": "openrouter", "kind": "open_router", "model": "openai/gpt-5", "has_api_key": true }
+            ],
+            "active": { "provider_id": "openrouter", "model": "openai/gpt-5" }
+        }));
+
+        let needs_restart = record_anthropic_key_in(tmp.path(), "proj", true).unwrap();
+
+        let llm = stored_llm(tmp.path());
+        assert!(!needs_restart);
+        assert_eq!(llm.active_provider().unwrap().id, "openrouter");
+        assert_eq!(
+            anthropic_entry(&llm).kind,
+            speedwave_runtime::api::config::LlmProviderKind::AnthropicApiKey
+        );
+    }
+
+    #[test]
+    fn deleting_the_key_restores_the_oauth_entry_and_needs_a_restart_while_active() {
+        let tmp = data_dir_with_llm(serde_json::json!({
+            "provider": "anthropic",
+            "model": null,
+            "base_url": null,
+            "schema_version": 3,
+            "providers": [{ "id": "anthropic", "kind": "anthropic_api_key", "has_api_key": true }],
+            "active": { "provider_id": "anthropic" }
+        }));
+
+        let needs_restart = record_anthropic_key_in(tmp.path(), "proj", false).unwrap();
+
+        let llm = stored_llm(tmp.path());
+        assert!(needs_restart);
+        assert_eq!(
+            anthropic_entry(&llm).kind,
+            speedwave_runtime::api::config::LlmProviderKind::AnthropicOauth
+        );
+        assert!(!anthropic_entry(&llm).has_api_key);
+    }
+
+    #[test]
+    fn recording_a_key_for_an_unknown_project_fails() {
+        let tmp = data_dir_with_llm(serde_json::Value::Null);
+
+        let err = record_anthropic_key_in(tmp.path(), "other", true).unwrap_err();
+
+        assert!(err.to_string().contains("not found"));
     }
 }

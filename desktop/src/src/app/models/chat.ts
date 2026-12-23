@@ -1,4 +1,9 @@
 import type { ClaudeContextUsage } from './claude-control';
+import type { ToolUseState } from './state-tree';
+import type { SlashCommand } from './slash';
+
+/** Mirror of Rust `speedwave_runtime::stream::TurnErrorKind`. */
+export type TurnErrorKind = 'authentication_failed';
 
 /** Tagged union matching Rust StreamChunk enum (serde tagged) */
 export type StreamChunk =
@@ -32,10 +37,22 @@ export type StreamChunk =
         turn_cost?: number;
         model?: string;
         context_usage?: TurnUsage;
+        response_ids?: string[];
       };
     }
-  | { chunk_type: 'Error'; data: { content: string; turn_ended?: boolean } }
-  | { chunk_type: 'SystemInit'; data: { model: string; session_id?: string } }
+  | {
+      chunk_type: 'Error';
+      data: {
+        content: string;
+        turn_ended?: boolean;
+        kind?: TurnErrorKind;
+        response_ids?: string[];
+      };
+    }
+  | {
+      chunk_type: 'SystemInit';
+      data: { model: string; session_id?: string; slash_commands?: readonly SlashCommand[] };
+    }
   | {
       chunk_type: 'ControlChip';
       data: { command: string; argument: string; uuid?: string };
@@ -51,7 +68,47 @@ export type StreamChunk =
   | {
       chunk_type: 'QueueDrained';
       data: { session_id: string; text: string };
+    }
+  | { chunk_type: 'TurnStarted'; data: { origin: TurnOrigin } }
+  | {
+      chunk_type: 'SubagentActivity';
+      data: { parent_tool_id: string; tool_id: string; tool_name: string; input_json: string };
+    }
+  | {
+      chunk_type: 'TaskStatus';
+      data: { tool_id: string; status: TaskState; summary: string };
+    }
+  | {
+      chunk_type: 'WorkflowProgress';
+      data: { tool_id: string; phases: WorkflowPhase[]; agents: WorkflowAgent[] };
     };
+
+/** Mirror of Rust `chat.rs::TaskState`. */
+export type TaskState = 'running' | 'completed' | 'error' | 'stopped';
+
+/** One phase of a workflow run. Mirror of Rust `workflow_progress.rs::WorkflowPhase`. */
+export interface WorkflowPhase {
+  index: number;
+  title: string;
+}
+
+/** One agent of a workflow run. Mirror of Rust `workflow_progress.rs::WorkflowAgent`. */
+export interface WorkflowAgent {
+  label: string;
+  phase_index: number;
+  state: TaskState;
+  last_tool_name?: string;
+  last_tool_summary?: string;
+  tool_calls: number;
+  duration_ms: number;
+  result_preview?: string;
+}
+
+/** What started a Claude Code turn. */
+export type TurnOrigin = 'user' | 'scheduled' | 'task_notification';
+
+/** Origin of a turn Claude Code started without a user message. */
+export type SelfStartedTurnOrigin = Exclude<TurnOrigin, 'user'>;
 
 /** `chat_stream` payload: the tagged chunk plus the owning tab. Mirror of Rust chat.rs::TabStreamChunk. */
 export type TabStreamChunk = StreamChunk & { tab_id: string };
@@ -146,6 +203,7 @@ export interface EntryMeta {
   model?: string;
   usage?: TurnUsage;
   cost?: number;
+  response_ids?: string[];
 }
 
 /**
@@ -171,6 +229,7 @@ export type MessageBlock =
       decided?: 'allow_once' | 'allow_always' | 'deny';
     }
   | { type: 'chip'; command: string; argument: string }
+  | { type: 'turn_origin'; origin: SelfStartedTurnOrigin }
   | { type: 'image'; media_type: string; alt?: string }
   | { type: 'file'; filename: string; size_bytes: number };
 
@@ -225,9 +284,28 @@ export type NormalizedToolInput =
       kind: 'todo_write';
       todos: Array<{ content: string; status: string; activeForm?: string }>;
     }
+  | { kind: 'task_create'; subject: string; description: string; activeForm?: string }
+  | {
+      kind: 'task_update';
+      task_id: string;
+      status?: string;
+      subject?: string;
+      activeForm?: string;
+    }
+  | { kind: 'task_list' }
+  | { kind: 'task_get'; task_id: string }
   | { kind: 'web_search'; query: string }
   | { kind: 'web_fetch'; url: string }
-  | { kind: 'agent'; description: string }
+  | { kind: 'agent'; description: string; subagent_type?: string; run_in_background?: boolean }
+  | {
+      kind: 'workflow';
+      title: string;
+      description?: string;
+      args: Array<{ key: string; value: string }>;
+      script?: string;
+      scriptPath?: string;
+      resumeFromRunId?: string;
+    }
   | { kind: 'generic'; raw_json: string };
 
 /** Retry-anchor UUID commit state for a ChatMessage (ADR-046). */
@@ -287,10 +365,31 @@ export interface ConversationTranscript {
   messages: ConversationMessage[];
 }
 
-/** Tauri event raised when the backend reads a session's title from its transcript. */
+/** A tool call a subagent made. Mirror of Rust `chat.rs::SubagentCall`. */
+export interface SubagentCall {
+  tool_id: string;
+  tool_name: string;
+  input_json: string;
+}
+
+/** A tool call in a transcript, paired with its result; `result` is null when the call was never answered. */
+export interface HistoryToolUse extends ToolUseState {
+  type: 'tool_use';
+  activities: readonly SubagentCall[];
+}
+
+/** One block of a transcript message, as `get_conversation` returns it. */
+export type HistoryMessageBlock =
+  | { type: 'text'; content: string }
+  | { type: 'thinking'; content: string }
+  | HistoryToolUse
+  | { type: 'error'; content: string }
+  | { type: 'control_chip'; command: string; argument: string }
+  | { type: 'turn_origin'; origin: SelfStartedTurnOrigin };
+
 export const CHAT_TITLE_CHANGED_EVENT = 'chat_title_changed';
 
-/** Payload of {@link CHAT_TITLE_CHANGED_EVENT}; `title` is null while the transcript holds none. */
+/** Payload of the title event. */
 export interface ChatTitleChangedEvent {
   project: string;
   tab_id: string;
@@ -303,10 +402,11 @@ export interface ConversationMessage {
   role: string;
   content: string;
   timestamp: string | null;
-  blocks?: MessageBlock[];
+  blocks?: HistoryMessageBlock[];
   uuid?: string;
   model?: string;
   usage?: TurnUsage;
+  response_ids?: string[];
 }
 
 /** Text segment of a wire user message. */

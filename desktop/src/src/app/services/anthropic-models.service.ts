@@ -1,5 +1,6 @@
 import { Injectable, inject, signal } from '@angular/core';
 import { TauriService } from './tauri.service';
+import { listAnthropicModels, setProviderModel } from './tauri-commands.generated';
 import { LoggerService } from './logger.service';
 import { AnthropicModel } from '../models/llm';
 import { canonicalModelId } from '../models/model-picker';
@@ -32,7 +33,7 @@ export class AnthropicModelsService {
     if (this.inflight) return this.inflight;
     this.inflight = (async () => {
       try {
-        const result = await this.tauri.invoke<AnthropicModel[]>('list_anthropic_models');
+        const result = await listAnthropicModels<AnthropicModel[]>(this.tauri);
         if (Array.isArray(result)) {
           this.cache = result;
           return result;
@@ -103,7 +104,7 @@ export class AnthropicModelsService {
     model: string,
     contextTokens: number | null
   ): Promise<void> {
-    await this.tauri.invoke<void>('set_provider_model', {
+    await setProviderModel<void>(this.tauri, {
       projectId,
       providerId,
       model,

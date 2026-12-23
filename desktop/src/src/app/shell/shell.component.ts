@@ -3,10 +3,12 @@ import {
   ChangeDetectorRef,
   Component,
   computed,
+  effect,
   inject,
   OnDestroy,
   OnInit,
   signal,
+  untracked,
 } from '@angular/core';
 import { DOCUMENT } from '@angular/common';
 import { Dialog } from '@angular/cdk/dialog';
@@ -16,20 +18,24 @@ import type { Subscription } from 'rxjs';
 import { filter } from 'rxjs/operators';
 import { ProjectSwitcherComponent } from '../project-switcher/project-switcher.component';
 import { UpdateNotificationComponent } from '../update-notification/update-notification.component';
-import { BetaService } from '../services/beta.service';
 import { ChatStateService } from '../services/chat-state.service';
 import { NotificationsService } from '../services/notifications.service';
 import { ProjectStateService } from '../services/project-state.service';
+import { SecretStoreService } from '../services/secret-store.service';
 import { TabSwitcherService } from '../services/tab-switcher.service';
 import { TranscriptionService } from '../services/transcription.service';
+import { FeatureFlagsService } from '../services/feature-flags.service';
 import { UiStateService } from '../services/ui-state.service';
 import { CommandPaletteComponent } from './command-palette/command-palette.component';
 import { ModalOverlayComponent } from './modal-overlay/modal-overlay.component';
 import { NavRailComponent, type NavRailEntry } from './nav-rail/nav-rail.component';
 import { SpinIconComponent } from '../shared/spin-icon.component';
 import { CloudStorageModalComponent } from '../shared/cloudstorage-modal/cloudstorage-modal.component';
+import { SecretStoreDialogComponent } from './secret-store-dialog/secret-store-dialog.component';
+import { SecretStoreNoticeComponent } from './secret-store-notice/secret-store-notice.component';
 
 const TRANSCRIPTION_ENTRY_ID = 'meeting-transcription';
+const BROWSER_ENTRY_ID = 'browser';
 
 /**
  * Application shell — hosts the icon rail, routed content, global keyboard
@@ -46,6 +52,8 @@ const TRANSCRIPTION_ENTRY_ID = 'meeting-transcription';
     CommandPaletteComponent,
     SpinIconComponent,
     CloudStorageModalComponent,
+    SecretStoreDialogComponent,
+    SecretStoreNoticeComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { '(document:keydown)': 'onKeydown($event)' },
@@ -154,13 +162,33 @@ const TRANSCRIPTION_ENTRY_ID = 'meeting-transcription';
           (closed)="dismissRestart()"
         />
       }
+      @if (chat.closeRequest() !== null) {
+        <app-modal-overlay
+          [open]="true"
+          kicker="⚠ close tab"
+          kickerColor="amber"
+          modalTitle="Close tab?"
+          body="The agent is still working. Closing the tab stops it."
+          primaryLabel="Close tab"
+          secondaryLabel="Cancel"
+          testId="close-tab-confirm-overlay"
+          primaryTestId="close-tab-confirm-close"
+          secondaryTestId="close-tab-confirm-cancel"
+          (primary)="chat.confirmCloseTab()"
+          (secondary)="chat.cancelCloseTab()"
+          (closed)="chat.cancelCloseTab()"
+        />
+      }
       <app-update-notification />
+      <app-secret-store-notice />
 
       <!-- CloudStorage TCC modal — shown when project dir is in OneDrive/Dropbox/etc. and TCC is denied -->
       <app-cloudstorage-modal
         [visible]="projectState.errorKind === 'cloudstorage_tcc_required'"
         [provider]="projectState.failureProvider"
       />
+
+      <app-secret-store-dialog />
 
       <div class="flex flex-1 overflow-hidden">
         <app-nav-rail
@@ -180,30 +208,22 @@ const TRANSCRIPTION_ENTRY_ID = 'meeting-transcription';
 
       <!-- Command palette modal — ⌘K opens, ESC (handled in shell) closes. -->
       <app-command-palette />
-
-      @if (beta.enabled()) {
-        <span
-          class="mono pointer-events-none fixed bottom-1.5 right-2 z-[1000] select-none rounded border border-[var(--line)] px-1.5 py-0.5 text-[10px] uppercase tracking-wider text-[var(--ink-mute)]"
-          data-testid="beta-badge"
-          aria-label="Beta features enabled"
-          >Beta</span
-        >
-      }
     </div>
   `,
 })
 export class ShellComponent implements OnInit, OnDestroy {
   readonly projectState = inject(ProjectStateService);
   readonly ui = inject(UiStateService);
-  readonly beta = inject(BetaService);
-  private readonly chat = inject(ChatStateService);
+  protected readonly chat = inject(ChatStateService);
   private readonly transcription = inject(TranscriptionService);
+  private readonly flags = inject(FeatureFlagsService);
   private readonly tabSwitcher = inject(TabSwitcherService);
   private readonly document = inject(DOCUMENT);
   private readonly dialogs = inject(Dialog);
   private cdr = inject(ChangeDetectorRef);
   private router = inject(Router);
   private readonly notifications = inject(NotificationsService);
+  private readonly secretStore = inject(SecretStoreService);
   private unsubscribe: (() => void) | null = null;
   private routerSub: Subscription | null = null;
   private stopNotificationRouting: UnlistenFn | null = null;
@@ -242,6 +262,13 @@ export class ShellComponent implements OnInit, OnDestroy {
       shortcut: '⌘5',
     },
     {
+      id: BROWSER_ENTRY_ID,
+      label: 'Browser',
+      route: '/browser',
+      iconName: 'globe',
+      shortcut: '⌘6',
+    },
+    {
       id: 'settings',
       label: 'Settings',
       route: '/settings',
@@ -255,9 +282,9 @@ export class ShellComponent implements OnInit, OnDestroy {
 
   readonly visibleEntries = computed<readonly NavRailEntry[]>(() => {
     const recording = this.transcription.recording();
-    const show = this.beta.enabled() || this.transcription.captureOpen();
+    const browser = this.flags.enabled('browser');
     return this.entryCatalog
-      .filter((e) => e.id !== TRANSCRIPTION_ENTRY_ID || show)
+      .filter((e) => browser || e.id !== BROWSER_ENTRY_ID)
       .map((e) => (e.id === TRANSCRIPTION_ENTRY_ID ? { ...e, recording } : e));
   });
 
@@ -289,6 +316,16 @@ export class ShellComponent implements OnInit, OnDestroy {
       default:
         return '';
     }
+  }
+
+  /** Re-reads the secret store status whenever the active project changes. */
+  constructor() {
+    effect(() => {
+      if (this.projectState.activeProject() === null) return;
+      untracked(() => {
+        void this.secretStore.refresh();
+      });
+    });
   }
 
   /** Bootstraps project state, tracks the current URL and routes notification clicks. */
@@ -353,13 +390,17 @@ export class ShellComponent implements OnInit, OnDestroy {
         return;
       case '4':
         event.preventDefault();
-        if (this.beta.enabled() || this.transcription.captureOpen()) {
-          void this.router.navigateByUrl('/meeting-transcription');
-        }
+        void this.router.navigateByUrl('/meeting-transcription');
         return;
       case '5':
         event.preventDefault();
         void this.router.navigateByUrl('/usage');
+        return;
+      case '6':
+        if (this.flags.enabled('browser')) {
+          event.preventDefault();
+          void this.router.navigateByUrl('/browser');
+        }
         return;
       case ',':
         event.preventDefault();
@@ -376,29 +417,24 @@ export class ShellComponent implements OnInit, OnDestroy {
         }
         return;
       case 'r':
-        if (this.beta.enabled() && this.chatViewReady()) {
+        if (this.chatViewReady()) {
           event.preventDefault();
           this.ui.requestRestart();
         }
         return;
       case 't':
       case 'n':
-        if (this.beta.enabled()) {
-          if (this.chat.canOpenTab()) {
-            event.preventDefault();
-            void this.chat.openTab();
-          }
-          return;
-        }
-        if (key.toLowerCase() === 'n' && this.chatViewReady()) {
+        if (this.chat.canOpenTab()) {
           event.preventDefault();
-          this.ui.requestRestart();
+          void this.chat.openTab();
         }
         return;
       case 'w':
-        if (this.beta.enabled() && this.chat.tabs().size > 1) {
+        if (this.chat.tabs().size > 1 || this.chat.closeRequest() !== null) {
           event.preventDefault();
-          void this.chat.closeTab(this.chat.activeTabId());
+          if (this.chat.closeRequest() === null) {
+            void this.chat.requestCloseTab(this.chat.activeTabId());
+          }
         }
         return;
       default:
@@ -491,7 +527,6 @@ export class ShellComponent implements OnInit, OnDestroy {
       event.ctrlKey &&
       !event.metaKey &&
       !event.altKey &&
-      this.beta.enabled() &&
       this.chatViewReady() &&
       !this.ui.paletteOpen() &&
       !this.ui.projectSwitcherOpen() &&

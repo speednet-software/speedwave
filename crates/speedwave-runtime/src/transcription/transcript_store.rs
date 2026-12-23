@@ -1,6 +1,3 @@
-//! Per-session state store + live event stream (snapshot + seq, like ADR-043's
-//! history_plus_stream). Mutators atomically: update session, bump seq, push event, persist.
-
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -23,15 +20,11 @@ const IMPORT_RENAME_ATTEMPTS: u32 = 10;
 
 const IMPORT_RENAME_PAUSE: std::time::Duration = std::time::Duration::from_millis(200);
 
-/// Capacity of each session's `broadcast` channel — generous enough that a slow subscriber
-/// falls behind only after thousands of events; if it does, it re-subscribes via the snapshot.
 const CHANNEL_CAPACITY: usize = 4096;
 
-/// Capacity of the store-wide change channel; a lagging listener just re-reads the list.
 const CHANGES_CAPACITY: usize = 256;
 
-/// Failure reason of a session the app closed while it was recording or transcribing.
-pub const INTERRUPTED_REASON: &str =
+const INTERRUPTED_REASON: &str =
     "interrupted: Speedwave closed before this recording was transcribed";
 
 /// Live events on a transcript stream. Every event carries a `seq` (1-indexed, monotonic per
@@ -75,6 +68,8 @@ pub enum TranscriptEvent {
         seq: u64,
         /// The higher-quality offline segments.
         segments: Vec<Segment>,
+        /// The names the speakers had before this pass numbered them again.
+        previous_speaker_names: Vec<String>,
     },
     /// The session reached `Done`; the snapshot reflects the final state.
     Finished {
@@ -122,13 +117,9 @@ impl TranscriptEvent {
     }
 }
 
-/// What `subscribe()` returns: a current-state snapshot plus a stream of future events.
-/// Consumers replay the snapshot first, then apply events with `seq > snapshot.last_seq`.
 #[derive(Debug)]
 pub struct Subscription {
-    /// Current session state.
-    pub snapshot: TranscriptSession,
-    /// Stream of future events.
+    snapshot: TranscriptSession,
     pub events: broadcast::Receiver<TranscriptEvent>,
 }
 
@@ -152,8 +143,6 @@ pub enum StoreError {
     Import(#[from] ImportError),
 }
 
-/// One offline pass's claim on its session. The store accepts the pass's writes only while the
-/// session still holds this claim; putting the pass off or starting another one cancels it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OfflinePass(DecodeCancel);
 
@@ -162,13 +151,11 @@ impl OfflinePass {
         Self(DecodeCancel::default())
     }
 
-    /// Whether the pass was put off, replaced or its session deleted.
     pub fn cancelled(&self) -> bool {
         self.0.is_cancelled()
     }
 
-    /// The flag Whisper polls, so a cancelled pass stops mid-decode.
-    pub fn decode_cancel(&self) -> DecodeCancel {
+    pub(super) fn decode_cancel(&self) -> DecodeCancel {
         self.0.clone()
     }
 
@@ -177,7 +164,6 @@ impl OfflinePass {
     }
 }
 
-/// Per-session: the live session struct + its broadcast channel.
 struct Entry {
     session: Arc<RwLock<TranscriptSession>>,
     tx: broadcast::Sender<TranscriptEvent>,
@@ -192,8 +178,6 @@ pub struct TranscriptStore {
     queued: parking_lot::Mutex<std::collections::HashSet<Uuid>>,
 }
 
-/// Drains the raised capture warnings into one recovery event each, starting at `next_seq` —
-/// the set retires through the stream, not just in the snapshot.
 fn drain_capture_warnings(s: &mut TranscriptSession, next_seq: u64) -> Vec<TranscriptEvent> {
     std::mem::take(&mut s.active_warnings)
         .into_iter()
@@ -277,7 +261,7 @@ impl TranscriptStore {
             remove_failed_import(&staging);
             return Err(e);
         }
-        crate::fs_perms::fsync_parent_dir(&self.root);
+        speedwave_fs::fsync_parent_dir(&self.root);
         self.register(session.clone());
         Ok(session)
     }
@@ -400,7 +384,6 @@ impl TranscriptStore {
         }
     }
 
-    /// Every session on disk (in-memory copy for active ones), newest first.
     fn sessions_on_disk(&self) -> Vec<TranscriptSession> {
         let Ok(entries) = std::fs::read_dir(&self.root) else {
             return Vec::new();
@@ -464,6 +447,34 @@ impl TranscriptStore {
         })?;
         self.notify(id);
         Ok(title)
+    }
+
+    /// Names speaker `speaker` of a finished transcript as [`TranscriptSession::name_speaker`] does,
+    /// refusing with the reason [`TranscriptSession::check_speaker_name`] gives. Returns the name.
+    pub fn rename_speaker(
+        &self,
+        id: Uuid,
+        speaker: u32,
+        name: &str,
+    ) -> Result<Option<String>, StoreError> {
+        let reason = std::cell::RefCell::new(String::new());
+        let mut stored = None;
+        self.guarded_batch(
+            id,
+            |s| match s.check_speaker_name(speaker, name) {
+                Ok(()) => true,
+                Err(why) => {
+                    *reason.borrow_mut() = why;
+                    false
+                }
+            },
+            || StoreError::InvalidState(reason.take()),
+            |s, _| {
+                stored = s.name_speaker(speaker, name);
+                Vec::new()
+            },
+        )?;
+        Ok(stored)
     }
 
     /// Moves a `Failed`, `Done` or `Postponed` session to `Finalizing` for another offline pass over
@@ -591,27 +602,6 @@ impl TranscriptStore {
         Ok(Subscription { snapshot, events })
     }
 
-    /// Test fixture: moves the session to `Finalizing` when it is elsewhere and claims it.
-    #[cfg(test)]
-    pub(crate) fn claim_finalizing(&self, id: Uuid) -> OfflinePass {
-        if !matches!(
-            self.get(id).map(|s| s.status),
-            Ok(TranscriptStatus::Finalizing { .. })
-        ) {
-            let _ = self.set_status(id, TranscriptStatus::Finalizing { progress: 0.0 });
-        }
-        self.begin_offline_pass(id)
-            .unwrap_or_else(|e| panic!("cannot claim transcript {id}: {e}"))
-    }
-
-    /// Number of in-memory active sessions (for tests).
-    #[cfg(test)]
-    pub fn active_count(&self) -> usize {
-        self.sessions.len()
-    }
-
-    /// Loads `id` into cache if needed; returns its `Entry`. Atomic against concurrent callers:
-    /// the entry living in `sessions` is the one returned, so no subscriber holds an orphaned `tx`.
     fn activate(&self, id: Uuid) -> Result<EntryHandle, StoreError> {
         use dashmap::mapref::entry::Entry as MapEntry;
         match self.sessions.entry(id) {
@@ -640,8 +630,6 @@ impl TranscriptStore {
         }
     }
 
-    /// Helper: lock-mutate-persist-emit. Bumps `last_seq`, runs `mutate` with
-    /// the new seq (so it can attach it to the event), persists, and emits.
     fn with_session<F>(&self, id: Uuid, mutate: F) -> Result<(), StoreError>
     where
         F: FnOnce(&mut TranscriptSession, u64) -> TranscriptEvent,
@@ -650,8 +638,6 @@ impl TranscriptStore {
             .map(|_| ())
     }
 
-    /// Like [`Self::with_session`], but `mutate` (called with the next seq) returns every event
-    /// to emit for one lock + save — one fsync'd write for the whole batch.
     fn with_session_batch<F>(&self, id: Uuid, mutate: F) -> Result<Vec<TranscriptEvent>, StoreError>
     where
         F: FnOnce(&mut TranscriptSession, u64) -> Vec<TranscriptEvent>,
@@ -659,8 +645,6 @@ impl TranscriptStore {
         self.with_session_inner(id, true, mutate)
     }
 
-    /// Like [`Self::with_session`], but never touches disk — for `#[serde(skip)]` fields (e.g.
-    /// `live_draft`) where a save would persist nothing. Seq still bumps in-memory and broadcasts.
     fn with_session_no_save<F>(&self, id: Uuid, mutate: F) -> Result<(), StoreError>
     where
         F: FnOnce(&mut TranscriptSession, u64) -> TranscriptEvent,
@@ -669,7 +653,6 @@ impl TranscriptStore {
             .map(|_| ())
     }
 
-    /// Shared lock-mutate-persist-emit body; `save` toggles the disk write.
     fn with_session_inner<F>(
         &self,
         id: Uuid,
@@ -922,8 +905,11 @@ impl TranscriptStore {
     ) -> Result<u64, StoreError> {
         self.pass_write(id, pass, |s, seq| {
             s.set_final_segments(final_segs, diarization);
-            let segments = s.final_segments.clone().unwrap_or_default();
-            vec![TranscriptEvent::FinalSegmentsReady { seq, segments }]
+            vec![TranscriptEvent::FinalSegmentsReady {
+                seq,
+                segments: s.final_segments.clone().unwrap_or_default(),
+                previous_speaker_names: s.previous_speaker_names.clone(),
+            }]
         })
     }
 
@@ -952,8 +938,6 @@ impl TranscriptStore {
         })
     }
 
-    /// Applies one offline-pass write only while the session is `Finalizing` and still holds
-    /// `pass`'s claim, checked under the session lock, so a put-off or replaced pass writes nothing.
     fn pass_write<F>(&self, id: Uuid, pass: &OfflinePass, mutate: F) -> Result<u64, StoreError>
     where
         F: FnOnce(&mut TranscriptSession, u64) -> Vec<TranscriptEvent>,
@@ -969,9 +953,6 @@ impl TranscriptStore {
         )
     }
 
-    /// Runs `mutate` under the session lock when `allowed` accepts the session, then persists,
-    /// emits its events and notifies the list. Returns the last event's seq (0 when it emits none);
-    /// a refused session gets `refused()` and is left unchanged.
     fn guarded_batch<A, M>(
         &self,
         id: Uuid,
@@ -1055,8 +1036,26 @@ fn remove_failed_import(dir: &Path) {
 }
 
 fn restrict_dir_perms(dir: &Path) {
-    if let Err(e) = crate::fs_perms::set_owner_only_dir(dir) {
+    if let Err(e) = speedwave_fs::set_owner_only_dir(dir) {
         log::warn!("failed to restrict permissions on {}: {e}", dir.display());
+    }
+}
+
+#[cfg(test)]
+pub(super) mod test_support {
+    use super::*;
+
+    impl TranscriptStore {
+        pub(in crate::transcription) fn claim_finalizing(&self, id: Uuid) -> OfflinePass {
+            if !matches!(
+                self.get(id).map(|s| s.status),
+                Ok(TranscriptStatus::Finalizing { .. })
+            ) {
+                let _ = self.set_status(id, TranscriptStatus::Finalizing { progress: 0.0 });
+            }
+            self.begin_offline_pass(id)
+                .unwrap_or_else(|e| panic!("cannot claim transcript {id}: {e}"))
+        }
     }
 }
 
@@ -1070,6 +1069,12 @@ mod tests {
     use crate::transcription::audio::{AudioSource, AudioSourceInfo};
     use crate::transcription::transcriber::Language;
     use std::time::Duration;
+
+    impl TranscriptStore {
+        fn active_count(&self) -> usize {
+            self.sessions.len()
+        }
+    }
 
     fn mk_session(audio_path: &Path) -> TranscriptSession {
         TranscriptSession::new(
@@ -1789,6 +1794,178 @@ mod tests {
 
         assert_eq!(store.rename(id, "   ").unwrap(), None);
         assert_eq!(store.get(id).unwrap().title, None);
+    }
+
+    fn diarized(store: &TranscriptStore, dir: &Path) -> Uuid {
+        let mut session = mk_session(&dir.join("a.wav"));
+        let labelled = |start: f32, text: &str, n: u32| Segment {
+            speaker_id: Some(n),
+            ..seg(start, start + 1.0, text)
+        };
+        session.set_final_segments(
+            vec![
+                labelled(0.0, "Zaczynamy.", 1),
+                labelled(1.0, "Pytanie.", 2),
+                labelled(2.0, "Odpowiedź.", 1),
+            ],
+            None,
+        );
+        session.status = TranscriptStatus::Done;
+        store.create(session).unwrap()
+    }
+
+    #[tokio::test]
+    async fn rename_speaker_persists_a_normalised_name_and_a_blank_one_takes_it_away() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::with_root(dir.path());
+        let id = diarized(&store, dir.path());
+        let seq_before = store.get(id).unwrap().last_seq;
+
+        assert_eq!(
+            store
+                .rename_speaker(id, 2, "  Paweł\n ")
+                .unwrap()
+                .as_deref(),
+            Some("Paweł")
+        );
+        let on_disk = TranscriptSession::load(&store.session_dir(id)).unwrap();
+        assert_eq!(
+            on_disk.named_speakers.get(&2).map(String::as_str),
+            Some("Paweł")
+        );
+        assert_eq!(
+            store.get(id).unwrap().last_seq,
+            seq_before,
+            "naming a speaker emits no stream event"
+        );
+
+        assert_eq!(store.rename_speaker(id, 2, " \t ").unwrap(), None);
+        assert!(store.get(id).unwrap().named_speakers.is_empty());
+        assert!(TranscriptSession::load(&store.session_dir(id))
+            .unwrap()
+            .named_speakers
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn rename_speaker_to_a_name_another_speaker_has_takes_that_spelling() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::with_root(dir.path());
+        let id = diarized(&store, dir.path());
+        store.rename_speaker(id, 1, "Marta").unwrap();
+
+        assert_eq!(
+            store.rename_speaker(id, 2, " marta ").unwrap().as_deref(),
+            Some("Marta")
+        );
+        assert_eq!(
+            store.rename_speaker(id, 1, "MARTA").unwrap().as_deref(),
+            Some("Marta"),
+            "a speaker renamed to the name it shares keeps the shared spelling"
+        );
+        assert_eq!(
+            store
+                .rename_speaker(id, 2, "Marta Nowak")
+                .unwrap()
+                .as_deref(),
+            Some("Marta Nowak"),
+            "another name splits the two again"
+        );
+        let names = store.get(id).unwrap().named_speakers;
+        assert_eq!(names.get(&1).map(String::as_str), Some("Marta"));
+        assert_eq!(names.get(&2).map(String::as_str), Some("Marta Nowak"));
+    }
+
+    #[tokio::test]
+    async fn rename_speaker_refuses_a_speaker_the_transcript_lacks_and_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::with_root(dir.path());
+        let id = diarized(&store, dir.path());
+
+        let err = store.rename_speaker(id, 3, "Ola").unwrap_err();
+        assert!(
+            matches!(&err, StoreError::InvalidState(msg) if msg.contains("Speaker 3")),
+            "{err:?}"
+        );
+        assert!(store.get(id).unwrap().named_speakers.is_empty());
+
+        let plain = store.create(mk_session(&dir.path().join("b.wav"))).unwrap();
+        assert!(matches!(
+            store.rename_speaker(plain, 1, "Ola").unwrap_err(),
+            StoreError::InvalidState(_)
+        ));
+        assert!(matches!(
+            store.rename_speaker(Uuid::new_v4(), 1, "Ola").unwrap_err(),
+            StoreError::NotFound(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn rename_speaker_is_refused_with_its_reason_while_the_transcript_is_made_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::with_root(dir.path());
+        let id = diarized(&store, dir.path());
+        store.begin_retranscribe(id).unwrap();
+
+        let err = store.rename_speaker(id, 1, "Marta").unwrap_err();
+        assert!(
+            matches!(&err, StoreError::InvalidState(msg) if msg.contains("once the transcription is over")),
+            "{err:?}"
+        );
+        assert!(store.get(id).unwrap().named_speakers.is_empty());
+    }
+
+    #[tokio::test]
+    async fn rename_speaker_refuses_a_label_as_a_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::with_root(dir.path());
+        let id = diarized(&store, dir.path());
+        assert!(matches!(
+            store.rename_speaker(id, 1, "Speaker 2").unwrap_err(),
+            StoreError::InvalidState(msg) if msg.contains("is a label")
+        ));
+        assert!(store.get(id).unwrap().named_speakers.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_new_offline_pass_detaches_the_names_and_sends_them_with_its_segments() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::with_root(dir.path());
+        let id = diarized(&store, dir.path());
+        store.rename_speaker(id, 1, "Marta").unwrap();
+        store.rename_speaker(id, 2, "Paweł").unwrap();
+        store.begin_retranscribe(id).unwrap();
+        let pass = store.begin_offline_pass(id).unwrap();
+        let mut sub = store.subscribe(id).unwrap();
+
+        store
+            .set_final_segments(id, &pass, vec![seg(0.0, 1.0, "nowe")], None)
+            .unwrap();
+
+        match sub.events.try_recv().unwrap() {
+            TranscriptEvent::FinalSegmentsReady {
+                previous_speaker_names,
+                ..
+            } => assert_eq!(previous_speaker_names, vec!["Marta", "Paweł"]),
+            other => panic!("expected FinalSegmentsReady, got {other:?}"),
+        }
+        let on_disk = TranscriptSession::load(&store.session_dir(id)).unwrap();
+        assert!(on_disk.named_speakers.is_empty());
+        assert_eq!(on_disk.previous_speaker_names, vec!["Marta", "Paweł"]);
+    }
+
+    #[tokio::test]
+    async fn a_put_off_pass_keeps_the_names_of_the_transcript_on_screen() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TranscriptStore::with_root(dir.path());
+        let id = diarized(&store, dir.path());
+        store.rename_speaker(id, 1, "Marta").unwrap();
+        store.begin_retranscribe(id).unwrap();
+        store.postpone(id).unwrap();
+
+        let s = store.get(id).unwrap();
+        assert_eq!(s.named_speakers.get(&1).map(String::as_str), Some("Marta"));
+        assert!(s.previous_speaker_names.is_empty());
     }
 
     #[tokio::test]
@@ -2615,8 +2792,6 @@ mod tests {
         ));
     }
 
-    /// Regression: a session persisted by an earlier run (on disk, never in this store's cache)
-    /// is still mutable — a cache-only lookup used to return NotFound for it.
     #[tokio::test]
     async fn mutators_work_on_a_disk_only_session() {
         let dir = tempfile::tempdir().unwrap();
@@ -2692,6 +2867,7 @@ mod tests {
             TranscriptEvent::FinalSegmentsReady {
                 seq: 7,
                 segments: vec![seg(0.0, 1.0, "f")],
+                previous_speaker_names: Vec::new(),
             },
             TranscriptEvent::Finished { seq: 9 },
             TranscriptEvent::CaptureWarning {
@@ -3027,14 +3203,21 @@ mod tests {
     }
 
     #[test]
-    fn final_segments_ready_serde_round_trip() {
+    fn final_segments_ready_serde_round_trip_and_ts_mirror() {
         let ev = TranscriptEvent::FinalSegmentsReady {
             seq: 7,
             segments: vec![seg(0.0, 1.0, "f")],
+            previous_speaker_names: vec!["Marta".to_string()],
         };
-        assert_eq!(
-            serde_json::from_str::<TranscriptEvent>(&serde_json::to_string(&ev).unwrap()).unwrap(),
-            ev
+        let json = serde_json::to_string(&ev).unwrap();
+        assert!(json.contains(r#""previous_speaker_names":["Marta"]"#));
+        assert_eq!(serde_json::from_str::<TranscriptEvent>(&json).unwrap(), ev);
+        let src = include_str!("../../../../desktop/src/src/app/models/transcript.ts");
+        let member = &src[src.find("kind: 'final_segments_ready';").unwrap()..];
+        let member = &member[..member.find('}').unwrap()];
+        assert!(
+            member.contains("previous_speaker_names: string[];"),
+            "TS final_segments_ready must carry previous_speaker_names"
         );
     }
 

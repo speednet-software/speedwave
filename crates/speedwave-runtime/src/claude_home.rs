@@ -1,6 +1,3 @@
-//! Per-project Claude Code home (`<data_dir>/claude-home/<project>/`): bind-mount target for
-//! credentials/sessions/onboarding state; Speedwave only locates/clears it (`speedwave logout`).
-
 use std::io;
 use std::path::{Path, PathBuf};
 

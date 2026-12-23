@@ -1,6 +1,3 @@
-//! Per-project compose transaction lock — in-process Mutex + cross-process file lock
-//! (`<data_dir>/compose/<project>/compose.lock`). Innermost layer of `LockedRuntime` transaction.
-
 use anyhow::Context;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -15,7 +12,6 @@ fn in_process_lock_for(project: &str) -> Arc<Mutex<()>> {
         .clone()
 }
 
-/// Holds in-process + file lock for `project`, runs `f`, releases in reverse.
 pub(crate) fn with_project_compose_lock<F, T>(project: &str, f: F) -> anyhow::Result<T>
 where
     F: FnOnce() -> anyhow::Result<T>,
@@ -23,8 +19,6 @@ where
     with_project_compose_lock_in(crate::consts::data_dir(), project, f)
 }
 
-/// Testable variant — lock-file root supplied explicitly.
-/// RAII guard releasing the cross-process file lock on drop — panic-safe.
 struct FileLockGuard(std::fs::File);
 
 impl Drop for FileLockGuard {
@@ -48,8 +42,6 @@ where
     with_file_lock_in(&inner_arc, &lock_path, f)
 }
 
-/// Holds `in_process` + an exclusive file lock at `lock_path`, runs `f`, releases in reverse.
-/// Shared by the per-project compose lock and `build::with_build_lock` (ADR-072).
 pub(crate) fn with_file_lock_in<F, T>(
     in_process: &Mutex<()>,
     lock_path: &std::path::Path,
@@ -76,8 +68,12 @@ where
 }
 
 #[cfg(test)]
-pub(crate) fn remove_project_lock_dir_for_test(project: &str) {
-    let _ = std::fs::remove_dir_all(crate::consts::data_dir().join("compose").join(project));
+pub(crate) mod test_support {
+
+    pub(crate) fn remove_project_lock_dir_for_test(project: &str) {
+        // SSOT-allow: the mock runtime takes its locks through with_project_compose_lock, under the real data_dir, so the cleanup targets the same directory.
+        let _ = std::fs::remove_dir_all(crate::consts::data_dir().join("compose").join(project));
+    }
 }
 
 #[cfg(test)]

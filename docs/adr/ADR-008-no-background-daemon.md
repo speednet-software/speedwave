@@ -7,6 +7,8 @@
 
 Speedwave installs no system service. The IDE Bridge (and the other host-side services: mcp-os, host_exec, oauth) start and stop together with the Desktop app. When the Desktop app is not running, the IDE Bridge is not available. The CLI runs containers and attaches to Claude directly and never needs the IDE Bridge.
 
+> **Addendum (2026-12-22):** the PII NER detector (ADR-096) may live in the CLI process as well as the Desktop process: whichever process needs it starts it, and another process takes it over when the holder exits. It is still no system service and no background process of its own; it ends with the process that holds it. Replacing this decision with a runtime daemon that the CLI and Desktop talk to is a separate change.
+
 ## Why
 
 - **KISS** — a system service adds platform-specific registration, uninstall cleanup, and privilege escalation with marginal benefit. Most users open the Desktop app before a coding session anyway.

@@ -32,7 +32,7 @@ There are two plugin types: an **MCP service plugin** has a `service_id` and a r
 ## Service ID constants (current values — verify against `consts.rs`)
 
 - `consts::BUILT_IN_SERVICES` (compose names, for SecurityCheck): `claude`, `mcp-hub`, `mcp-slack`, `mcp-sharepoint`, `mcp-redmine`, `mcp-gitlab`, `mcp-github`, `mcp-atlassian`, `mcp-office`, `mcp-playwright`, `mcp-context7`.
-- `consts::BUILT_IN_SERVICE_IDS` (logical IDs, for plugin collision check): `slack`, `sharepoint`, `redmine`, `gitlab`, `github`, `atlassian`, `office`, `playwright`, `context7`, `os`, `oauth`, `ide`. (`oauth` and `ide` have no compose service — they are host-side workers/bridges reserved purely so a plugin slug cannot shadow them; ADR-060, ADR-063.)
+- `consts::BUILT_IN_SERVICE_IDS` (logical IDs, for plugin collision check): `slack`, `sharepoint`, `redmine`, `gitlab`, `github`, `atlassian`, `office`, `playwright`, `context7`, `os`, `oauth`, `ide`, `llm`, `pii`, `anthropic`, `local-llm`. (`oauth` and `ide` have no compose service — they are host-side workers/bridges reserved purely so a plugin slug cannot shadow them; ADR-060, ADR-063. `llm`, `pii`, `anthropic` and `local-llm` are secret store namespaces, ADR-116.)
 - A guard test verifies no overlap between the two lists.
 
 ## Where it lives in code
@@ -42,7 +42,7 @@ There are two plugin types: an **MCP service plugin** has a `service_id` and a r
 - `apply_plugins()`, `generate_plugin_service()`, `WORKER_*_URL` injection, plugin SecurityChecks — `crates/speedwave-runtime/src/compose.rs`
 - Service-ID constants and reserved env keys — `crates/speedwave-runtime/src/consts.rs`
 - Per-project enable state and `plugin_settings` — `crates/speedwave-runtime/src/config.rs`
-- CLI subcommands — `crates/speedwave-cli/src/main.rs`
+- CLI subcommands — `crates/speedwave-cli/src/commands/` (parser in `cli_action.rs`)
 - Container resource symlinking — `containers/entrypoint.sh`
 - Hub discovery — `mcp-servers/hub/src/service-list.ts`, `tool-discovery.ts`, `tool-registry.ts`, `http-bridge.ts`, `auth-tokens.ts`
 - Tauri commands (10) — `desktop/src-tauri/src/plugin_cmd.rs`
@@ -61,6 +61,10 @@ There are two plugin types: an **MCP service plugin** has a `service_id` and a r
 - [ADR-038](ADR-038-single-internal-worker-port.md) — single internal worker port (3000)
 - [ADR-051](ADR-051-plugin-signature-runtime-verification.md) — plugin signature as a runtime invariant
 - [ADR-060](ADR-060-host-side-oauth-refresh-worker.md), [ADR-063](ADR-063-host-bridge-generic.md) — host-side workers/bridges reserved in `BUILT_IN_SERVICE_IDS`
+
+## Amendment (2026-12-10): the browser integration is built in (RM-87100, proposed with ADR-122)
+
+The browser integration ([ADR-122](ADR-122-browser-mcp-endpoint-in-the-desktop-process.md)) is a built-in integration, not a plugin: it has no manifest, no signature, no container and no `plugin-state/`, and Desktop serves its tools. `browser` joins `consts::BUILT_IN_SERVICE_IDS`, so a plugin with the slug or service id `browser` is refused at install and at render. The reason is the lock directory: a plugin's host bridge is named after its slug, so a plugin `browser` with a `host_bridge` block would write into `<data_dir>/browser-bridge/`, the lock directory of the browser bridge ([ADR-123](ADR-123-browser-channel-and-pairing.md)).
 
 [^1]: RFC 8032, Edwards-Curve Digital Signature Algorithm (EdDSA), specifies Ed25519: https://datatracker.ietf.org/doc/html/rfc8032
 

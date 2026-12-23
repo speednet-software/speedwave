@@ -1,6 +1,7 @@
 import { Injectable, OnDestroy, WritableSignal, inject, signal, type Signal } from '@angular/core';
 import type { UnlistenFn } from '@tauri-apps/api/event';
 import { TauriService } from './tauri.service';
+import { pluginBridgeGetCredentials, pluginBridgeGetStatus } from './tauri-commands.generated';
 import { LoggerService } from './logger.service';
 import type { PluginBridgeCredentials, PluginBridgeStatus } from '../models/plugin';
 
@@ -34,7 +35,7 @@ export class PluginBridgeService implements OnDestroy {
    */
   async refresh(slug: string): Promise<void> {
     await this.ensureListening();
-    const snapshot = await this.tauri.invoke<PluginBridgeStatus>('plugin_bridge_get_status', {
+    const snapshot = await pluginBridgeGetStatus<PluginBridgeStatus>(this.tauri, {
       slug,
     });
     this.getOrCreateSig(slug).set(snapshot);
@@ -46,7 +47,7 @@ export class PluginBridgeService implements OnDestroy {
    */
   async credentials(slug: string): Promise<PluginBridgeCredentials> {
     await this.ensureListening();
-    return this.tauri.invoke<PluginBridgeCredentials>('plugin_bridge_get_credentials', { slug });
+    return pluginBridgeGetCredentials<PluginBridgeCredentials>(this.tauri, { slug });
   }
 
   /** Releases the Tauri event subscription when the service is torn down. */

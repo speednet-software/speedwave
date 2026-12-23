@@ -46,13 +46,18 @@ const WSL_NO_DISTRIBUTIONS_CODE: &str = "WSL_E_DEFAULT_DISTRO_NOT_FOUND";
 const WSL_NO_DISTRIBUTIONS_MESSAGE: &str = "has no installed distributions";
 
 #[cfg(any(target_os = "windows", test))]
+const ROOT_SCRIPT_FILE_PREFIX: &str = "/run/speedwave-vm-exec";
+
+const UNC_SEPARATORS: [char; 2] = ['\\', '/'];
+
+#[cfg(any(target_os = "windows", test))]
 fn lists_no_distributions(err: &anyhow::Error) -> bool {
     let msg = err.to_string();
     msg.contains(WSL_NO_DISTRIBUTIONS_CODE) || msg.contains(WSL_NO_DISTRIBUTIONS_MESSAGE)
 }
 
 #[cfg(any(target_os = "windows", test))]
-pub struct WslRuntime {
+pub(crate) struct WslRuntime {
     runner: Box<dyn CommandRunner>,
     retry_delay: std::time::Duration,
     restart_ready_delay: std::time::Duration,
@@ -68,7 +73,7 @@ impl Default for WslRuntime {
 
 #[cfg(any(target_os = "windows", test))]
 impl WslRuntime {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             runner: Box::new(RealRunner),
             retry_delay: std::time::Duration::from_secs(consts::WSL_SERVICE_START_DELAY_SECS),
@@ -76,28 +81,6 @@ impl WslRuntime {
                 consts::CONTAINERD_RESTART_READY_DELAY_SECS,
             ),
             distro_name: consts::wsl_distro_name().to_string(),
-        }
-    }
-
-    #[cfg(test)]
-    pub fn with_runner(runner: Box<dyn CommandRunner>) -> Self {
-        Self {
-            runner,
-            retry_delay: std::time::Duration::from_secs(consts::WSL_SERVICE_START_DELAY_SECS),
-            restart_ready_delay: std::time::Duration::from_secs(
-                consts::CONTAINERD_RESTART_READY_DELAY_SECS,
-            ),
-            distro_name: consts::wsl_distro_name().to_string(),
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn with_distro_name(name: String, runner: Box<dyn CommandRunner>) -> Self {
-        Self {
-            runner,
-            retry_delay: std::time::Duration::ZERO,
-            restart_ready_delay: std::time::Duration::ZERO,
-            distro_name: name,
         }
     }
 
@@ -113,8 +96,6 @@ impl WslRuntime {
         )
     }
 
-    /// Runs `argv` via `sh -c` with POSIX quoting: wsl.exe re-parses the post-`--` line via the
-    /// default shell, so bare splicing breaks on %USERPROFILE% metachars (`'`, `(`, `$`, backtick).
     fn run_in_distro(&self, argv: &[&str], root: bool) -> anyhow::Result<String> {
         let remote_cmd = super::shell_quote_argv(argv);
         let mut full: Vec<&str> = vec!["-d", self.distro()];
@@ -125,23 +106,34 @@ impl WslRuntime {
         self.runner.run("wsl.exe", &full)
     }
 
-    /// Flushes the stale CNI iptables chains / bridges in `targets`, as root in the
-    /// distro. Best-effort; see [`super::cni_cleanup_command`].
+    fn vm_exec_command(&self, cmd: &str, args: &[&str], root: bool) -> Command {
+        let argv: Vec<&str> = std::iter::once(cmd).chain(args.iter().copied()).collect();
+        let remote_cmd = match (root, argv.as_slice()) {
+            (true, ["sh", "-c", script, _, script_args @ ..]) => {
+                base64_script_file_command(script, script_args)
+            }
+            _ => super::shell_quote_argv(&argv),
+        };
+        let mut command = crate::binary::system_command("wsl.exe");
+        command.args(["-d", self.distro()]);
+        if root {
+            command.args(["-u", "root"]);
+        }
+        command.args(["--", "sh", "-c", &remote_cmd]);
+        command
+    }
+
     fn cleanup_stale_cni(&self, targets: &super::CniTargets) -> anyhow::Result<()> {
         self.run_in_distro(&["sh", "-c", &super::cni_cleanup_command(targets)], true)
             .map(|_| ())
     }
 
-    /// Releases the project's provably-dead name-store reservations named in `err`
-    /// (fail-closed, under the store flock); see [`super::name_store_heal_command_in`].
     fn cleanup_stale_name_store(&self, err: &anyhow::Error, project: &str) -> anyhow::Result<()> {
         let cmd =
             super::name_store_heal_command_in(&super::NameStoreLayout::production(), err, project);
         self.run_in_distro(&["sh", "-c", &cmd], true).map(|_| ())
     }
 
-    /// Ghost sweep for a project with no rendered compose.yml (down path);
-    /// see [`super::name_store_sweep_command_in`].
     fn sweep_stale_name_store(&self, project: &str) -> anyhow::Result<()> {
         let cmd = super::name_store_sweep_command_in(
             &super::NameStoreLayout::production(),
@@ -169,8 +161,6 @@ impl WslRuntime {
         )
     }
 
-    /// Chowns claude-home (incl. the nested .claude/ide mountpoint) to the container uid around
-    /// every `up` — nerdctl root-creates missing bind-mount sources (ADR-052). Fail-open.
     fn ensure_claude_home_writable(&self, project: &str) {
         let host = crate::claude_home::claude_home_dir(consts::data_dir(), project);
         let path = match crate::engine_path::to_engine_path(&host) {
@@ -213,6 +203,24 @@ impl WslRuntime {
         )
     }
 
+    fn run_root_sh(&self, command: &str) -> anyhow::Result<String> {
+        let remote_cmd = super::shell_quote_argv(&["sh", "-c", command]);
+        self.runner.run_bounded(
+            "wsl.exe",
+            &[
+                "-d",
+                self.distro(),
+                "-u",
+                "root",
+                "--",
+                "sh",
+                "-c",
+                &remote_cmd,
+            ],
+            consts::CONTAINER_EXEC_PROBE_TIMEOUT,
+        )
+    }
+
     fn run_bounded_up(&self, up_argv: &[String]) -> anyhow::Result<()> {
         let args: Vec<&str> = up_argv.iter().map(String::as_str).collect();
         self.run_in_distro(&args, false)
@@ -220,16 +228,6 @@ impl WslRuntime {
             .map_err(super::explain_compose_up_deadline)
     }
 
-    /// Sets retry delay and restart ready delay to zero for tests to avoid sleeping.
-    #[cfg(test)]
-    fn with_zero_delay(mut self) -> Self {
-        self.retry_delay = std::time::Duration::ZERO;
-        self.restart_ready_delay = std::time::Duration::ZERO;
-        self
-    }
-
-    /// Checks a service runs in the WSL distro; on failure starts it via systemctl
-    /// and retries up to `WSL_SERVICE_CHECK_MAX_RETRIES` times.
     fn check_service(
         &self,
         distro: &str,
@@ -288,28 +286,19 @@ impl WslRuntime {
     }
 }
 
-/// Parsed WSL UNC path: `\\wsl.localhost\<distro>\<rest>` and equivalent forms. Server and
-/// distro names are matched case-insensitively (Windows UNC and WSL distro names both are).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WslUncInfo {
-    /// Distro name as written by the user (preserves original casing for messages).
-    pub distro: String,
-    /// Path inside the distro, leading slash stripped, backslashes normalized to `/`.
-    /// Empty string for bare-root paths (`\\wsl.localhost\Speedwave\`).
-    pub rest: String,
+pub(crate) struct WslUncInfo {
+    pub(crate) distro: String,
+    pub(crate) rest: String,
 }
 
 impl WslUncInfo {
-    /// Returns `true` if `distro` matches Speedwave's own runtime distro
-    /// (case-insensitive).
-    pub fn is_runtime_distro(&self) -> bool {
+    pub(crate) fn is_runtime_distro(&self) -> bool {
         self.distro.eq_ignore_ascii_case(consts::wsl_distro_name())
     }
 }
 
-/// Returns `true` if the path is the WSL distro root (`/` after translation).
-/// Normalises trailing separators, `.` and `..` segments before comparing.
-pub fn is_root_path(p: &Path) -> bool {
+pub(crate) fn is_root_path(p: &Path) -> bool {
     use std::path::Component;
     let mut depth: i32 = 0;
     for c in p.components() {
@@ -324,34 +313,37 @@ pub fn is_root_path(p: &Path) -> bool {
     depth == 0
 }
 
-/// SSOT parser for the WSL UNC prefix: strips `\\?\UNC\` (UNC segment case-insensitive)
-/// or `\\`, returning the remainder; `None` if no UNC marker.
 fn strip_unc_prefix(s: &str) -> Option<&str> {
     let bytes = s.as_bytes();
+    let separator = |i: usize| matches!(bytes.get(i), Some(b'\\' | b'/'));
     if bytes.len() >= 8
-        && &bytes[0..4] == br"\\?\"
+        && separator(0)
+        && separator(1)
+        && bytes[2] == b'?'
+        && separator(3)
         && bytes[4].eq_ignore_ascii_case(&b'U')
         && bytes[5].eq_ignore_ascii_case(&b'N')
         && bytes[6].eq_ignore_ascii_case(&b'C')
-        && bytes[7] == b'\\'
+        && separator(7)
     {
         return Some(&s[8..]);
     }
-    s.strip_prefix(r"\\")
+    (separator(0) && separator(1)).then(|| &s[2..])
 }
 
-/// Returns `true` if `server` is a WSL UNC server name (`wsl.localhost` or
-/// `wsl$`, case-insensitive). Single SSOT for server matching.
 fn is_wsl_server(server: &str) -> bool {
     server.eq_ignore_ascii_case("wsl.localhost") || server.eq_ignore_ascii_case("wsl$")
 }
 
-/// Recognizes WSL UNC paths in all four forms Windows emits (`\\wsl.localhost\<distro>\<rest>`,
-/// `\\wsl$\<distro>\<rest>`, and `\\?\UNC\...` variants). `None` for network UNC/drive/Unix paths.
-pub fn is_wsl_unc_path(s: &str) -> Option<WslUncInfo> {
+/// Whether `path` is a WSL UNC path.
+pub fn is_wsl_unc(path: &Path) -> bool {
+    is_wsl_unc_path(&path.to_string_lossy()).is_some()
+}
+
+pub(crate) fn is_wsl_unc_path(s: &str) -> Option<WslUncInfo> {
     let after_double_backslash = strip_unc_prefix(s)?;
 
-    let mut parts = after_double_backslash.splitn(3, '\\');
+    let mut parts = after_double_backslash.splitn(3, UNC_SEPARATORS);
     let server = parts.next()?;
     let distro = parts.next()?;
 
@@ -372,21 +364,17 @@ pub fn is_wsl_unc_path(s: &str) -> Option<WslUncInfo> {
     })
 }
 
-/// Returns `true` if a path looks like a WSL UNC server prefix (`\\wsl.localhost\...`,
-/// `\\wsl$\...`, or canonicalized `\\?\UNC\...`), even when malformed (e.g. missing distro).
 #[cfg(any(target_os = "windows", test))]
-pub fn looks_like_wsl_unc_prefix(s: &str) -> bool {
+fn looks_like_wsl_unc_prefix(s: &str) -> bool {
     match strip_unc_prefix(s) {
         Some(rest) => {
-            let server = rest.split('\\').next().unwrap_or("");
+            let server = rest.split(UNC_SEPARATORS).next().unwrap_or("");
             is_wsl_server(server)
         }
         None => false,
     }
 }
 
-/// Converts a Windows path (`C:\foo`, `C:/foo`, `\\?\C:\...`) to a WSL mount path (`/mnt/c/foo`);
-/// passes Unix paths through. WSL UNC: runtime distro → `/<rest>`; other → error; network UNC → error.
 #[cfg(any(target_os = "windows", test))]
 pub(crate) fn windows_to_wsl_path(path: &Path) -> anyhow::Result<PathBuf> {
     let s = path.to_string_lossy();
@@ -441,7 +429,6 @@ pub(crate) fn windows_to_wsl_path(path: &Path) -> anyhow::Result<PathBuf> {
     Ok(path.to_path_buf())
 }
 
-/// Returns the compose file path translated to a WSL mount path (`/mnt/c/...`).
 #[cfg(any(target_os = "windows", test))]
 fn wsl_compose_file_path(project: &str) -> anyhow::Result<String> {
     let win_path = super::compose_file_path(project)?;
@@ -571,12 +558,17 @@ impl ContainerRuntime for WslRuntime {
         stdin: &[u8],
         timeout: std::time::Duration,
     ) -> anyhow::Result<super::VmExecOutput> {
-        let distro = self.distro();
-        let argv: Vec<&str> = std::iter::once(cmd).chain(args.iter().copied()).collect();
-        let remote_cmd = super::shell_quote_argv(&argv);
-        let mut command = crate::binary::system_command("wsl.exe");
-        command.args(["-d", distro, "--", "sh", "-c", &remote_cmd]);
-        super::vm_exec_run(command, stdin, timeout)
+        super::vm_exec_run(self.vm_exec_command(cmd, args, false), stdin, timeout)
+    }
+
+    fn vm_exec_as_root(
+        &self,
+        cmd: &str,
+        args: &[&str],
+        stdin: &[u8],
+        timeout: std::time::Duration,
+    ) -> anyhow::Result<super::VmExecOutput> {
+        super::vm_exec_run(self.vm_exec_command(cmd, args, true), stdin, timeout)
     }
 
     fn is_available(&self) -> bool {
@@ -678,6 +670,17 @@ impl ContainerRuntime for WslRuntime {
 
     fn network_exists(&self, name: &str) -> anyhow::Result<bool> {
         super::networks::network_exists_with(name, &|args| self.network_command(args))
+    }
+
+    fn remove_dead_ip_reservations(
+        &self,
+        candidate_networks: &[String],
+    ) -> anyhow::Result<Vec<super::ip_reservations::Reservation>> {
+        super::ip_reservations::remove_dead_with(
+            candidate_networks,
+            &|args| self.network_command(args),
+            &|script| self.run_root_sh(script),
+        )
     }
 
     fn compose_validate(&self, project: &str) -> anyhow::Result<()> {
@@ -868,7 +871,7 @@ impl WslRuntime {
     fn ensure_ready_inner(&self) -> anyhow::Result<()> {
         let violations = crate::os_prereqs::check_os_prereqs();
         if let Some(v) = violations.first() {
-            if v.rule == crate::os_prereqs::PrereqRule::WslUnresponsive {
+            if v.rule == crate::os_prereqs::PrereqRule::Unresponsive {
                 return Err(super::VmStatusUnreadable::error(v.to_string()));
             }
             anyhow::bail!("{v}");
@@ -911,6 +914,25 @@ impl WslRuntime {
     }
 }
 
+#[cfg(any(target_os = "windows", test))]
+fn base64_script_file_command(script: &str, script_args: &[&str]) -> String {
+    use base64::Engine;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT_SCRIPT: AtomicU64 = AtomicU64::new(0);
+    let b64 = base64::engine::general_purpose::STANDARD.encode(script);
+    let file = format!(
+        "{ROOT_SCRIPT_FILE_PREFIX}-{}-{}.sh",
+        std::process::id(),
+        NEXT_SCRIPT.fetch_add(1, Ordering::Relaxed)
+    );
+    let mut run = vec!["sh", file.as_str()];
+    run.extend_from_slice(script_args);
+    format!(
+        "trap 'rm -f {file}' EXIT INT TERM HUP; echo {b64} | base64 -d > {file} && {}",
+        super::shell_quote_argv(&run)
+    )
+}
+
 #[cfg(test)]
 #[expect(
     clippy::unwrap_used,
@@ -921,6 +943,34 @@ mod tests {
     use super::*;
     use crate::runtime::test_support::MockRunner;
 
+    impl WslRuntime {
+        fn with_runner(runner: Box<dyn CommandRunner>) -> Self {
+            Self {
+                runner,
+                retry_delay: std::time::Duration::from_secs(consts::WSL_SERVICE_START_DELAY_SECS),
+                restart_ready_delay: std::time::Duration::from_secs(
+                    consts::CONTAINERD_RESTART_READY_DELAY_SECS,
+                ),
+                distro_name: consts::wsl_distro_name().to_string(),
+            }
+        }
+
+        fn with_distro_name(name: String, runner: Box<dyn CommandRunner>) -> Self {
+            Self {
+                runner,
+                retry_delay: std::time::Duration::ZERO,
+                restart_ready_delay: std::time::Duration::ZERO,
+                distro_name: name,
+            }
+        }
+
+        fn with_zero_delay(mut self) -> Self {
+            self.retry_delay = std::time::Duration::ZERO;
+            self.restart_ready_delay = std::time::Duration::ZERO;
+            self
+        }
+    }
+
     #[test]
     fn test_is_available_distro_exists() {
         let runner = MockRunner::new().with_response(
@@ -929,6 +979,98 @@ mod tests {
         );
         let rt = WslRuntime::with_runner(Box::new(runner));
         assert!(rt.is_available());
+    }
+
+    #[test]
+    fn vm_exec_as_root_runs_as_root_and_vm_exec_does_not() {
+        let rt = WslRuntime::with_runner(Box::new(MockRunner::new()));
+        let args_of = |root: bool| -> Vec<String> {
+            rt.vm_exec_command("true", &[], root)
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect()
+        };
+        let root = args_of(true);
+        let user = args_of(false);
+        assert_eq!(
+            root[..4],
+            [
+                "-d".to_string(),
+                rt.distro().to_string(),
+                "-u".into(),
+                "root".into()
+            ]
+        );
+        assert!(!user.contains(&"-u".to_string()), "got: {user:?}");
+        assert_eq!(root[4..], user[2..]);
+    }
+
+    fn root_script_remote(rt: &WslRuntime, script: &str) -> String {
+        rt.vm_exec_command("sh", &["-c", script, "sh", "/run/speedwave"], true)
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .last()
+            .unwrap()
+    }
+
+    #[test]
+    fn vm_exec_as_root_script_goes_through_a_file_so_stdin_stays_free() {
+        use base64::Engine;
+        let rt = WslRuntime::with_runner(Box::new(MockRunner::new()));
+        let script = "root=$1\nid=${1%%/*}\necho $$ \"$root\" 'x'\n";
+        let remote = root_script_remote(&rt, script);
+        assert!(!remote.contains('$'), "got: {remote}");
+        assert!(!remote.contains("| sh"), "got: {remote}");
+        let b64 = remote
+            .split("echo ")
+            .nth(1)
+            .and_then(|r| r.split(" | base64 -d").next())
+            .unwrap();
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .unwrap();
+        assert_eq!(String::from_utf8(decoded).unwrap(), script);
+        let file = remote
+            .split("> ")
+            .nth(1)
+            .and_then(|r| r.split(' ').next())
+            .unwrap();
+        assert!(file.starts_with("/run/speedwave-vm-exec-"), "got: {remote}");
+        assert!(
+            remote.ends_with(&format!("&& sh {file} /run/speedwave")),
+            "got: {remote}"
+        );
+        assert!(
+            remote.starts_with(&format!("trap 'rm -f {file}' EXIT INT TERM HUP; ")),
+            "got: {remote}"
+        );
+    }
+
+    #[test]
+    fn vm_exec_as_root_scripts_use_distinct_files() {
+        let rt = WslRuntime::with_runner(Box::new(MockRunner::new()));
+        let file_of = |remote: &str| {
+            remote
+                .split("> ")
+                .nth(1)
+                .and_then(|r| r.split(' ').next())
+                .unwrap()
+                .to_string()
+        };
+        let first = file_of(&root_script_remote(&rt, "true\n"));
+        let second = file_of(&root_script_remote(&rt, "true\n"));
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn vm_exec_as_root_other_commands_keep_plain_quoting() {
+        let rt = WslRuntime::with_runner(Box::new(MockRunner::new()));
+        let args: Vec<String> = rt
+            .vm_exec_command("true", &[], true)
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args.last().unwrap(), "true");
     }
 
     #[test]
@@ -1021,13 +1163,14 @@ mod tests {
 
     #[test]
     fn ensure_ready_bails_on_an_os_prereq_violation_before_touching_the_distro() {
-        let _pin =
-            crate::os_prereqs::PinnedPrereqs::pin(vec![crate::os_prereqs::PrereqViolation {
-                rule: crate::os_prereqs::PrereqRule::WslNotAvailable,
+        let _pin = crate::os_prereqs::test_support::PinnedPrereqs::pin(vec![
+            crate::os_prereqs::PrereqViolation {
+                rule: crate::os_prereqs::PrereqRule::NotAvailable,
                 message: "wsl.exe --status reports that WSL2 cannot start on this machine"
                     .to_string(),
                 remediation: consts::WSL_NOT_AVAILABLE_MSG,
-            }]);
+            },
+        ]);
         let rt = WslRuntime::with_runner(Box::new(
             MockRunner::new().with_response("wsl.exe --list --quiet", "Speedwave\n"),
         ));
@@ -1040,13 +1183,14 @@ mod tests {
 
     #[test]
     fn ensure_ready_reads_an_unresponsive_wsl_as_an_unreadable_state() {
-        let _pin =
-            crate::os_prereqs::PinnedPrereqs::pin(vec![crate::os_prereqs::PrereqViolation {
-                rule: crate::os_prereqs::PrereqRule::WslUnresponsive,
+        let _pin = crate::os_prereqs::test_support::PinnedPrereqs::pin(vec![
+            crate::os_prereqs::PrereqViolation {
+                rule: crate::os_prereqs::PrereqRule::Unresponsive,
                 message: "wsl.exe --status did not answer: child process timed out after 10s"
                     .to_string(),
                 remediation: consts::WSL_UNRESPONSIVE_MSG,
-            }]);
+            },
+        ]);
         let rt = WslRuntime::with_runner(Box::new(
             MockRunner::new().with_response("wsl.exe --list --quiet", "Speedwave\n"),
         ));
@@ -1267,8 +1411,6 @@ mod tests {
         assert_eq!(logs, "log output here");
     }
 
-    /// Mock key must come from `wsl_compose_file_path` (the `/mnt/c/...`-translating
-    /// helper production `compose_logs` uses), not `compose_file_path`.
     #[test]
     fn test_compose_logs() {
         let compose_file = wsl_compose_file_path("acme").unwrap();
@@ -1363,8 +1505,6 @@ mod tests {
         );
     }
 
-    /// Same regression as lima's `test_container_exec_remote_cmd_survives_shell_roundtrip`:
-    /// wsl.exe execs everything after `--` via bash — `(`, `'`, backtick must shell-quote.
     #[test]
     #[serial_test::serial(env_term)]
     fn test_container_exec_remote_cmd_survives_shell_roundtrip() {
@@ -1380,7 +1520,7 @@ mod tests {
             &["sh", "-c", r#"echo "hello \"world\"""#],
         ];
 
-        let _term_guard = crate::runtime::TermGuard::set("xterm-256color");
+        let _term_guard = crate::runtime::test_support::TermGuard::set("xterm-256color");
         let term_env = crate::runtime::resolved_term_env();
 
         for args in nasty_args {
@@ -2032,6 +2172,36 @@ mod tests {
             !info.is_runtime_distro(),
             "Unicode distro must never collide with Speedwave"
         );
+    }
+
+    #[test]
+    fn a_wsl_unc_path_with_forward_or_mixed_slashes_is_one() {
+        for path in [
+            "//wsl.localhost/Ubuntu/home/ola/demo",
+            "//wsl$/Ubuntu/home",
+            r"\\WSL.LOCALHOST/Ubuntu/home",
+            "//?/UNC/wsl.localhost/Ubuntu/home",
+            r"\\?\unc/wsl$/Ubuntu",
+        ] {
+            let info = is_wsl_unc_path(path).unwrap();
+            assert_eq!(info.distro, "Ubuntu", "{path}");
+            assert!(is_wsl_unc(Path::new(path)), "{path}");
+        }
+        assert_eq!(
+            is_wsl_unc_path("//wsl.localhost/Ubuntu/home/ola/")
+                .unwrap()
+                .rest,
+            "home/ola"
+        );
+        for path in [
+            "//fileserver/share/x",
+            "/wsl.localhost/Ubuntu",
+            "C:/wsl.localhost/Ubuntu",
+            "//wsl.localhost.evil.com/Ubuntu/x",
+            "//wsl.localhost//x",
+        ] {
+            assert!(!is_wsl_unc(Path::new(path)), "{path}");
+        }
     }
 
     #[test]
@@ -2818,7 +2988,6 @@ mod tests {
         use crate::runtime::test_support::SequentialMockRunner;
         use std::sync::Arc;
 
-        /// Engine-side claude-home path exactly as the runtime derives it.
         fn engine_home(project: &str) -> String {
             // SSOT-allow: mirrors production chown (wsl.rs:101), which reads data_dir() directly.
             let host = crate::claude_home::claude_home_dir(consts::data_dir(), project);
@@ -2830,7 +2999,6 @@ mod tests {
             format!("{uid}:{gid}")
         }
 
-        /// Expected argv per step: mkdir, stat probe, chown -R, chmod -R.
         fn chown_steps(distro: &str, project: &str) -> [Vec<String>; 4] {
             let home = engine_home(project);
             let nested = format!("{home}/.claude/ide");
@@ -2854,7 +3022,6 @@ mod tests {
             ]
         }
 
-        /// Responses for one not-yet-owned chown pass (probe says root-owned).
         fn unowned_pass() -> Vec<anyhow::Result<String>> {
             vec![
                 Ok("".into()),
@@ -2864,7 +3031,6 @@ mod tests {
             ]
         }
 
-        /// Responses for an already-owned pass (probe short-circuits).
         fn owned_pass() -> Vec<anyhow::Result<String>> {
             vec![Ok("".into()), Ok(format!("{u}\n{u}", u = uidgid()))]
         }
@@ -3037,7 +3203,7 @@ mod tests {
                     calls[i].1
                 );
                 let argv = shlex::split(&last(i)).unwrap();
-                let script = crate::runtime::decode_payload(&argv[2]);
+                let script = crate::runtime::test_support::decode_payload(&argv[2]);
                 assert!(
                     script.contains(&format!("iptables -t nat -X {own}")),
                     "cleanup {i} flushes the chain its own failure named: {script}"
@@ -3361,6 +3527,24 @@ mod tests {
             calls.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>(),
             vec![inspect.clone(), inspect]
         );
+        assert!(calls
+            .iter()
+            .all(|(_, t)| *t == consts::CONTAINER_EXEC_PROBE_TIMEOUT));
+    }
+
+    #[test]
+    fn remove_dead_ip_reservations_lists_as_root_in_the_distro_bounded() {
+        use crate::runtime::networks::tests::BRIDGED_INSPECT;
+        let (rt, calls) = network_script(&[Ok(BRIDGED_INSPECT), Ok("")]);
+        let removed = rt
+            .remove_dead_ip_reservations(&["acme_speedwave_acme_network_office".to_string()])
+            .unwrap();
+        assert!(removed.is_empty());
+        let calls = calls.lock().unwrap();
+        let root_prefix = format!("wsl.exe -d {} -u root -- sh -c ", consts::wsl_distro_name());
+        assert_eq!(calls.len(), 2);
+        assert!(calls[1].0.starts_with(&root_prefix), "{}", calls[1].0);
+        assert!(!calls[0].0.contains("-u root"), "{}", calls[0].0);
         assert!(calls
             .iter()
             .all(|(_, t)| *t == consts::CONTAINER_EXEC_PROBE_TIMEOUT));

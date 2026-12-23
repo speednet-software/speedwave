@@ -6,6 +6,7 @@ import {
   input,
 } from '@angular/core';
 import { TauriService } from '../../services/tauri.service';
+import { openFilesFoldersPane } from '../../services/tauri-commands.generated';
 import { ProjectStateService } from '../../services/project-state.service';
 import { LoggerService } from '../../services/logger.service';
 
@@ -100,7 +101,7 @@ export class CloudStorageModalComponent {
   /** Launches macOS System Settings → Privacy & Security → Files and Folders pane. */
   async openSystemSettings(): Promise<void> {
     try {
-      await this.tauri.invoke('open_files_folders_pane');
+      await openFilesFoldersPane(this.tauri);
     } catch (err) {
       this.log.warn(`[CloudStorageModal] open_files_folders_pane failed: ${String(err)}`);
     }

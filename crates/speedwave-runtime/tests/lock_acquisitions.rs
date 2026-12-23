@@ -6,12 +6,12 @@
     reason = "test assertions on setup/mock calls that must not silently fail"
 )]
 
-use speedwave_runtime::runtime::mock_runtime::MockRuntimeBuilder;
+use speedwave_runtime::api::runtime::mock_runtime::MockRuntimeBuilder;
 
 extern crate speedwave_runtime as _runtime;
 
 fn count() -> usize {
-    speedwave_runtime::runtime::lock_acquisitions_for_test()
+    speedwave_runtime::api::runtime::lock_acquisitions_for_test()
 }
 
 #[test]

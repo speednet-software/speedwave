@@ -16,12 +16,18 @@ import {
 import { CommonModule } from '@angular/common';
 import { Router, RouterLink } from '@angular/router';
 import { TauriService } from '../services/tauri.service';
+import {
+  deleteConversation,
+  getGitBranch,
+  getProjectMemory,
+  listConversations,
+  openUrl,
+} from '../services/tauri-commands.generated';
 import { ChatStateService } from '../services/chat-state.service';
 import { PlanUsageService } from '../services/plan-usage.service';
 import { ProjectStateService } from '../services/project-state.service';
 import { UiStateService } from '../services/ui-state.service';
 import { LoggerService } from '../services/logger.service';
-import { BetaService } from '../services/beta.service';
 import type { ConversationSummary, ChatAttachment, StagedTranscript } from '../models/chat';
 import { formatContextLabel } from '../models/llm';
 import { ChatHeaderComponent } from './header/chat-header.component';
@@ -30,6 +36,10 @@ import { ChatMessageListComponent } from './message-list/chat-message-list.compo
 import { ComposerComponent } from './composer/composer.component';
 import { SessionStatsComponent } from './session-stats/session-stats.component';
 import { MemoryPanelComponent } from './memory-panel/memory-panel.component';
+import { TaskPlanPanelComponent } from './task-plan/task-plan-panel.component';
+import { WorkStepsDrawerComponent } from './work-steps-drawer/work-steps-drawer.component';
+import { findGroup, syncTarget, type GroupTarget, type WorkStepsGroup } from './blocks/work-steps';
+import { AgentPanelComponent } from './agents/agent-panel.component';
 import { ConversationsSidebarComponent } from './conversations-sidebar/conversations-sidebar.component';
 import { ModalOverlayComponent } from '../shell/modal-overlay/modal-overlay.component';
 import { capitalizeLevel } from './composer/model-selector/effort-slider.component';
@@ -47,6 +57,9 @@ import { onRequestCounter } from '../shared/request-counter';
     ComposerComponent,
     SessionStatsComponent,
     MemoryPanelComponent,
+    WorkStepsDrawerComponent,
+    TaskPlanPanelComponent,
+    AgentPanelComponent,
     ConversationsSidebarComponent,
     ModalOverlayComponent,
   ],
@@ -65,6 +78,17 @@ export class ChatComponent implements OnInit, OnDestroy {
   projectMemory = '';
   memoryError = '';
   readonly gitBranch = signal<string | null>(null);
+  private readonly workStepsTarget = signal<GroupTarget | null>(null);
+  protected readonly workStepsFocusError = signal(false);
+  protected readonly workStepsGroup = computed(() => {
+    const target = this.workStepsTarget();
+    if (target === null) return null;
+    const entries = this.chat.messagesFromState();
+    const live = this.chat.currentBlocksFromState();
+    const streaming = this.chat.isStreamingFromState();
+    const followed = syncTarget(target, entries, live, streaming);
+    return followed && findGroup(followed, entries, live, streaming);
+  });
   readonly lastAssistantIndex = computed(() => {
     const msgs = this.chat.messagesFromState();
     for (let i = msgs.length - 1; i >= 0; i -= 1) {
@@ -101,10 +125,12 @@ export class ChatComponent implements OnInit, OnDestroy {
   @ViewChild(ChatMessageListComponent) private messageList?: ChatMessageListComponent;
 
   readonly chat = inject(ChatStateService);
+
+  readonly holdsDraftOnSend = (attachmentCount: number): boolean =>
+    this.chat.activeStore().holdsDraftOnSend(attachmentCount);
   readonly projectState = inject(ProjectStateService);
   private readonly planUsage = inject(PlanUsageService);
   readonly ui = inject(UiStateService);
-  private readonly beta = inject(BetaService);
   private cdr = inject(ChangeDetectorRef);
   private tauri = inject(TauriService);
   private router = inject(Router);
@@ -153,6 +179,24 @@ export class ChatComponent implements OnInit, OnDestroy {
     });
     effect(() => {
       if (this.ui.memoryOpen()) void this.loadProjectMemory();
+    });
+
+    effect(() => {
+      void this.chat.activeTabId();
+      void this.projectState.activeProject();
+      untracked(() => this.closeWorkSteps());
+    });
+
+    effect(() => {
+      const target = this.workStepsTarget();
+      if (target === null) return;
+      const entries = this.chat.messagesFromState();
+      const live = this.chat.currentBlocksFromState();
+      const streaming = this.chat.isStreamingFromState();
+      untracked(() => {
+        const next = syncTarget(target, entries, live, streaming);
+        if (next !== target) this.workStepsTarget.set(next);
+      });
     });
 
     effect(() => {
@@ -249,7 +293,7 @@ export class ChatComponent implements OnInit, OnDestroy {
     this.cdr.markForCheck();
 
     this.unsubAuthWatch = this.projectState.onChange(() => {
-      if (this.projectState.status() === 'auth_required') {
+      if (this.projectState.status() === 'auth_required' && !this.chat.sessionAuthFailed()) {
         this.router.navigate(['/settings']);
       }
     });
@@ -288,7 +332,7 @@ export class ChatComponent implements OnInit, OnDestroy {
     }
     this.gitBranchLastReadAt = now;
     try {
-      const branch = await this.tauri.invoke<string | null>('get_git_branch', { project });
+      const branch = await getGitBranch<string | null>(this.tauri, { project });
       this.gitBranch.set(branch);
     } catch {
       this.gitBranch.set(null);
@@ -307,6 +351,12 @@ export class ChatComponent implements OnInit, OnDestroy {
    * @param event - keyboard event; consumed (preventDefault) when we handle it.
    */
   onEscape(event: Event): void {
+    if (this.workStepsTarget() !== null) {
+      this.closeWorkSteps();
+      event.preventDefault();
+      return;
+    }
+    if (event.defaultPrevented) return;
     if (!this.chat.isStreaming) return;
     if (this.hasUnansweredQuestion()) return;
     event.preventDefault();
@@ -342,11 +392,12 @@ export class ChatComponent implements OnInit, OnDestroy {
     this.cdr.markForCheck();
     const store = this.chat.activeStore();
     const staged = store.stagedTranscript();
+    const draftHeld = store.holdsDraftOnSend(attachments.length);
     await this.chat.sendMessage(
       { text: withStagedTranscript(event.payload ?? '', staged), attachments },
       event.displayText
     );
-    if (staged) store.unstageTranscript(staged);
+    if (staged && !draftHeld) store.unstageTranscript(staged);
   }
 
   /**
@@ -413,7 +464,7 @@ export class ChatComponent implements OnInit, OnDestroy {
         this.conversations = [];
         return;
       }
-      this.conversations = await this.tauri.invoke<ConversationSummary[]>('list_conversations', {
+      this.conversations = await listConversations<ConversationSummary[]>(this.tauri, {
         project,
       });
     } catch (err) {
@@ -446,7 +497,7 @@ export class ChatComponent implements OnInit, OnDestroy {
     const wasActive = this.currentViewSessionId === sessionId;
     this.historyError = '';
     try {
-      await this.tauri.invoke('delete_conversation', { project, sessionId });
+      await deleteConversation(this.tauri, { project, sessionId });
       this.conversations = this.conversations.filter((c) => c.session_id !== sessionId);
       if (sessionId === this.chat.lastKnownSessionId) this.chat.clearSessionTracking();
       if (wasActive) {
@@ -462,11 +513,11 @@ export class ChatComponent implements OnInit, OnDestroy {
   }
 
   /**
-   * Restarts the current conversation (plus button, ⌘N; ⌘R with beta). With beta on, a tab holding
-   * content or a streaming turn asks for confirmation first; without beta it resets at once.
+   * Restarts the current conversation (⌘R, the session-ended banner). A tab holding content or a
+   * streaming turn asks for confirmation first.
    */
   async newConversation(): Promise<void> {
-    if (this.beta.enabled() && (this.chat.isStreaming || this.chat.hasConversation())) {
+    if (this.chat.isStreaming || this.chat.hasConversation()) {
       this.restartConfirmBody.set(
         this.chat.isStreaming
           ? 'The response in progress will be discarded.'
@@ -495,10 +546,24 @@ export class ChatComponent implements OnInit, OnDestroy {
   private async resetConversation(): Promise<void> {
     this.ui.closeSidebar();
     this.ui.closeMemory();
+    this.closeWorkSteps();
     this.chat.resetForNewConversation();
     this.cdr.markForCheck();
     await this.chat.init();
     this.composer?.focusInput();
+  }
+
+  protected openWorkSteps(group: WorkStepsGroup): void {
+    this.workStepsFocusError.set(group.errorCount > 0);
+    this.workStepsTarget.set({
+      timestamp: group.timestamp,
+      firstIndex: group.firstIndex,
+      toolId: group.toolId,
+    });
+  }
+
+  protected closeWorkSteps(): void {
+    this.workStepsTarget.set(null);
   }
 
   /** Flips the memory signal; data load is driven by the constructor effect. */
@@ -516,7 +581,7 @@ export class ChatComponent implements OnInit, OnDestroy {
         this.projectMemory = '';
         return;
       }
-      this.projectMemory = await this.tauri.invoke<string>('get_project_memory', { project });
+      this.projectMemory = await getProjectMemory<string>(this.tauri, { project });
     } catch (err) {
       this.log.error(`[chat] loadProjectMemory failed: ${String(err)}`);
       this.projectMemory = '';
@@ -526,23 +591,19 @@ export class ChatComponent implements OnInit, OnDestroy {
   }
 
   /**
-   * Intercept anchor clicks so http(s) links open in the system browser, not in-app.
-   * @param event - the click event; preventDefault is called when we route to open_url.
+   * Intercept anchor clicks so http(s) links open in the system browser and other links do nothing.
+   * @param event - the click event; preventDefault is called for every link except in-page fragments.
    */
   onLinkClick(event: MouseEvent): void {
     const target = (event.target as HTMLElement).closest('a');
     if (!target) return;
 
     const href = target.getAttribute('href');
-    if (!href) return;
-
-    const schemeMatch = /^([a-z][a-z0-9+.-]*):/i.exec(href);
-    if (!schemeMatch) return;
+    if (href === null || href.startsWith('#')) return;
 
     event.preventDefault();
-    const scheme = schemeMatch[1].toLowerCase();
-    if (scheme === 'http' || scheme === 'https') {
-      this.tauri.invoke('open_url', { url: href });
+    if (/^https?:/i.test(href)) {
+      openUrl(this.tauri, { url: href });
     }
   }
 

@@ -270,6 +270,34 @@ describe('user-directory', () => {
       expect(messages[2].author).toBeUndefined();
     });
 
+    it('resolves reaction authors and omits IDs without a name', async () => {
+      const usersList = vi
+        .fn()
+        .mockResolvedValue(pageResponse([member('U1', 'pawel', { real_name: 'Paweł' })]));
+      const clients = clientsWith(usersList);
+      const messages = [
+        msg('U1', { reactions: [{ name: 'eyes', count: 2, users: ['U1', 'UX'], authors: [] }] }),
+      ];
+
+      await enrichMessagesWithAuthors(clients, messages);
+
+      expect(messages[0].reactions).toEqual([
+        { name: 'eyes', count: 2, users: ['U1', 'UX'], authors: ['Paweł'] },
+      ]);
+    });
+
+    it('leaves reaction authors empty when the directory is unavailable', async () => {
+      const usersList = vi.fn().mockRejectedValue(new Error('boom'));
+      const clients = clientsWith(usersList);
+      const messages = [
+        msg('U1', { reactions: [{ name: 'eyes', count: 1, users: ['U1'], authors: [] }] }),
+      ];
+
+      await enrichMessagesWithAuthors(clients, messages);
+
+      expect(messages[0].reactions?.[0].authors).toEqual([]);
+    });
+
     it('returns messages unchanged when the directory is unavailable (never throws)', async () => {
       const usersList = vi.fn().mockRejectedValue(new Error('boom'));
       const clients = clientsWith(usersList);

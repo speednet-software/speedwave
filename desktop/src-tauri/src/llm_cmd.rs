@@ -1,6 +1,3 @@
-//! LLM command surface: discovery probes and usage/cost aggregation.
-//! Holds shared helpers and re-exports the submodules' Tauri commands.
-
 pub(crate) mod discovery;
 pub(crate) mod usage;
 
@@ -10,26 +7,27 @@ pub(crate) use discovery::{
     __cmd__discover_llm_models, __tauri_command_name_discover_llm_models, discover_llm_models,
 };
 pub(crate) use usage::{
-    __cmd__get_conversation_cost, __cmd__get_llm_usage, __cmd__get_session_cost,
-    __cmd__get_usage_for_response, __tauri_command_name_get_conversation_cost,
-    __tauri_command_name_get_llm_usage, __tauri_command_name_get_session_cost,
+    __cmd__get_conversation_cost, __cmd__get_llm_usage, __cmd__get_usage_for_response,
+    __tauri_command_name_get_conversation_cost, __tauri_command_name_get_llm_usage,
     __tauri_command_name_get_usage_for_response, get_conversation_cost, get_llm_usage,
-    get_session_cost, get_usage_for_response,
+    get_usage_for_response,
 };
 
-/// Production timeout for the HTTP probe. A model still loading times out and
-/// the UI falls back to free-text input.
 pub(crate) const DISCOVERY_TIMEOUT_SECS: u64 = 5;
 
-/// Builds an HTTP client without auth. Test-only convenience; production
-/// always goes through `build_llm_probe_client_with_auth`.
-#[cfg(test)]
-pub(crate) fn build_llm_probe_client() -> Result<reqwest::Client, String> {
-    build_llm_probe_client_with_auth(None, None)
+pub(crate) fn load_managed_config(
+) -> Result<Option<speedwave_runtime::api::managed_config::ManagedConfig>, String> {
+    speedwave_runtime::api::managed_config::load_managed_config().map_err(|e| e.to_string())
 }
 
-/// Builds an HTTP client with optional Bearer auth and custom default headers.
-/// Rejects `Authorization` in `custom_headers`.
+pub(crate) fn restrict_to_llm_policy(
+    user_config: &mut speedwave_runtime::api::config::SpeedwaveUserConfig,
+) -> Result<(), String> {
+    let managed = load_managed_config()?;
+    speedwave_runtime::api::llm_policy::restrict_user_config(user_config, managed.as_ref());
+    Ok(())
+}
+
 pub(crate) fn build_llm_probe_client_with_auth(
     bearer: Option<&str>,
     custom_headers: Option<&str>,
@@ -70,8 +68,6 @@ pub(crate) fn build_llm_probe_client_with_auth(
     crate::http_util::build_hardened_client(Some(headers))
 }
 
-/// Strips a leading `Bearer ` (case-insensitive) and trims whitespace.
-/// Returns `None` when the result is empty.
 pub(crate) fn strip_bearer_prefix(s: &str) -> Option<String> {
     let trimmed = s.trim();
     let stripped = if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("Bearer ") {
@@ -83,6 +79,15 @@ pub(crate) fn strip_bearer_prefix(s: &str) -> Option<String> {
         None
     } else {
         Some(stripped.to_string())
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    #[expect(clippy::expect_used, reason = "test fixture")]
+    pub(crate) fn llm_egress_policy() -> speedwave_runtime::api::managed_config::ManagedConfig {
+        serde_json::from_str(r#"{"llm_egress":{"anthropic_base_url":"https://gw.example/a"}}"#)
+            .expect("policy fixture parses")
     }
 }
 

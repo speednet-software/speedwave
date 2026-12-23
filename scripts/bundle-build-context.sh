@@ -27,7 +27,7 @@ source "$REPO_ROOT/scripts/mkdir-lock.sh"
 acquire_lock "$LOCK_DIR"
 acquire_lock "$WASM_LOCK_DIR"
 
-rm -rf "$DEST/build-context" "$DEST/mcp-os" "$DEST/oauth"
+rm -rf "$DEST/build-context" "$DEST/mcp-os"
 
 if ! bash "$REPO_ROOT/crates/pii-engine-wasm/build-wasm.sh" "$WASM_PKG_DIR"; then
   echo "ERROR: failed to build the PII engine wasm artifact (crates/pii-engine-wasm)." >&2
@@ -53,7 +53,9 @@ copy_tree() {
 
 copy_tree "$CONTAINERS_DIR" "$DEST/build-context/containers"
 
+copy_tree "$REPO_ROOT/crates/access-policy" "$DEST/build-context/containers/crates/access-policy"
 copy_tree "$REPO_ROOT/crates/pii-engine" "$DEST/build-context/containers/crates/pii-engine"
+copy_tree "$REPO_ROOT/crates/speedwave-crypto" "$DEST/build-context/containers/crates/speedwave-crypto"
 
 mkdir -p "$DEST/build-context/containers/mcp-servers/policies"
 cp "$MCP_SERVERS_DIR/policies/rules.yaml" "$DEST/build-context/containers/mcp-servers/policies/"
@@ -100,8 +102,7 @@ done
 if [[ "${1:-}" == "--ci" ]]; then
   (cd "$MCP_SERVERS_DIR" && npm ci \
     && npm run build --workspace=shared \
-    && npm run build --workspace=os \
-    && npm run build --workspace=oauth)
+    && npm run build --workspace=os)
 fi
 
 stage_host_worker() {
@@ -123,4 +124,3 @@ stage_host_worker() {
 }
 
 stage_host_worker os mcp-os
-stage_host_worker oauth oauth

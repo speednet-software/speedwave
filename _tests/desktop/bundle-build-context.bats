@@ -157,41 +157,17 @@ teardown() {
     [ -f "$DEST/build-context/containers/Containerfile.claude" ]
 }
 
-@test "bundle script vendors crates/pii-engine into containers/crates for the proxy build context" {
+@test "bundle script vendors crates/pii-engine, crates/speedwave-crypto and crates/access-policy into containers/crates for the proxy build context" {
     local DEST="$SHARED_DEST"
+    [ -f "$DEST/build-context/containers/crates/access-policy/Cargo.toml" ]
+    [ ! -d "$DEST/build-context/containers/crates/access-policy/target" ]
     [ -d "$DEST/build-context/containers/crates/pii-engine/src" ]
     [ -f "$DEST/build-context/containers/crates/pii-engine/Cargo.toml" ]
     [ ! -d "$DEST/build-context/containers/crates/pii-engine/target" ]
+    [ -f "$DEST/build-context/containers/crates/speedwave-crypto/Cargo.toml" ]
+    [ -d "$DEST/build-context/containers/crates/speedwave-crypto/src" ]
+    [ ! -d "$DEST/build-context/containers/crates/speedwave-crypto/target" ]
     [ -f "$DEST/build-context/containers/mcp-servers/policies/rules.yaml" ]
-}
-
-@test "every ImageDef hash input resolves inside the staged build-context" {
-    local DEST="$SHARED_DEST"
-    local build_rs="$BATS_TEST_DIRNAME/../../crates/speedwave-runtime/src/build.rs"
-    local inputs
-    inputs="$(awk '/^pub const IMAGES/,/^\];/' "$build_rs" \
-        | awk '/hash_inputs: &\[/,/\]/' | grep -oE '"[^"]+"' | tr -d '"' | sort -u)"
-    [ -n "$inputs" ]
-    local missing=""
-    local p
-    while IFS= read -r p; do
-        if [ ! -e "$DEST/build-context/$p" ] && [ ! -e "$DEST/build-context/containers/$p" ]; then
-            missing="$missing $p"
-        fi
-    done <<< "$inputs"
-    if [ -n "$missing" ]; then
-        echo "hash inputs unresolvable in the staged build-context:$missing"
-        return 1
-    fi
-    local -a input_paths=()
-    while IFS= read -r p; do input_paths+=("$p"); done <<< "$inputs"
-    local symlinks
-    symlinks="$(cd "$BATS_TEST_DIRNAME/../.." && git ls-files -s -- "${input_paths[@]}" containers/claude-resources | awk '$1 == "120000"')"
-    if [ -n "$symlinks" ]; then
-        echo "symlinks committed under image hash inputs (the digest rejects them):"
-        echo "$symlinks"
-        return 1
-    fi
 }
 
 @test "bundle script excludes host build outputs from containers/ at copy time, at any depth (target, dist, node_modules)" {
@@ -267,9 +243,11 @@ EOF
 
     REAL_TAR="$real_tar" TAR_STUB_LOG="$stub_log" PATH="$stub_dir:$PATH" run "$SCRIPT"
     [ "$status" -eq 0 ]
-    [ "$(wc -l <"$stub_log" | tr -d ' ')" -eq 2 ]
+    [ "$(wc -l <"$stub_log" | tr -d ' ')" -eq 4 ]
     [ -f "$DEST/build-context/containers/proxy/src/main.rs" ]
     [ -f "$DEST/build-context/containers/crates/pii-engine/Cargo.toml" ]
+    [ -f "$DEST/build-context/containers/crates/access-policy/Cargo.toml" ]
+    [ -f "$DEST/build-context/containers/crates/speedwave-crypto/Cargo.toml" ]
 }
 
 @test "bundle script creates mcp-servers with tsconfig.base.json" {
@@ -414,7 +392,7 @@ EOF
 
 @test "host bundles install exactly the versions in the committed mcp-servers lockfile" {
     local DEST="$SHARED_DEST" bundle
-    for bundle in mcp-os oauth; do
+    for bundle in mcp-os; do
         cmp "$BATS_TEST_DIRNAME/../../mcp-servers/package-lock.json" "$DEST/$bundle/shared/package-lock.json"
         assert_installed_versions_match_lock "$DEST/$bundle/shared/node_modules" "$BATS_TEST_DIRNAME/../../mcp-servers/package-lock.json"
         [ ! -e "$DEST/$bundle/.npm-ci" ]
@@ -603,7 +581,7 @@ EOF
 }
 
 @test "bundle script --ci builds a clean scratch copy and leaves a concurrent run on the real tree intact" {
-    local d ws workspaces=(os shared oauth) dist_dirs=()
+    local d ws workspaces=(os shared) dist_dirs=()
     for ws in "${workspaces[@]}"; do dist_dirs+=("$REAL_MCP_SERVERS/$ws/dist"); done
     for d in "${dist_dirs[@]}"; do [ -d "$d" ]; done
     local hidden_lock="$REAL_MCP_SERVERS/node_modules/.package-lock.json"

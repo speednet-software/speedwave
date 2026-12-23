@@ -1,0 +1,57 @@
+//! Protocol v1 between Speedwave Desktop and the browser extension.
+
+mod action;
+mod body;
+mod codes;
+mod consts;
+mod crypto;
+mod extension;
+mod frame;
+mod schema;
+mod sites;
+mod version;
+mod wire;
+
+pub use action::{
+    ActionArgs, ClickArgs, DialogRespondArgs, HoverArgs, Inconsistency, NavigateArgs, PressKeyArgs,
+    SelectArgs, TypeArgs, UploadArgs, UploadFile, WaitArgs,
+};
+pub use body::{
+    ActionOutput, AuthHelloBody, Body, BrowserInfo, ByeBody, ClosedTabOutput, ConsentAnswerBody,
+    ConsentRequestBody, DesktopHelloBody, Digest, EmptyBody, ErrorBody, EventBody, ExtHelloBody,
+    ExtPolicy, HostHelloBody, KeyTarget, Limits, ListTabsOutput, Nonce, OpCallBody, OpCancelBody,
+    OpCommitBody, OpOutput, OpPrepareBody, OpPreparedBody, OpResultBody, PairOfferBody,
+    PairRequestBody, PairRevealBody, PairRevokeBody, PairingId, PreparedReport, ProjectActiveBody,
+    ProofBody, PublicKey, ReadPageOutput, ScreenshotOutput, SessionCloseBody, SessionOpenBody,
+    SessionPagesBody, SessionPolicyBody, SessionRequestBody, SiteRequestBody, SkippedFrame,
+    TabInfo, TabOutput, WaitOutput,
+};
+pub use codes::{
+    ActionEffect, ActionKind, ByeReason, Channel, ConsentAnswer, ConsentMode, DialogKind,
+    Direction, ErrorCode, EventKind, FrameType, HistoryStep, Key, Level, MouseButton, Op,
+    ScrollDirection, SessionCloseReason, SitesMode, SkipReason, UserStep,
+};
+pub use consts::{
+    ALLOWED_EXTENSION_IDS, BRIDGE_AUTH_HEADER, BRIDGE_LOCK_SUBDIR, BRIDGE_NAME, BROWSER_SUBDIR,
+    CAPABILITY_LEVEL_ACT, CAPABILITY_LEVEL_BROWSE, HOST_BINARY, HOST_SUBDIR, MAX_FRAME_TO_DESKTOP,
+    MAX_FRAME_TO_EXTENSION, MAX_PAGE_PATTERN_CHARS, MAX_PAGE_TEXT_CHARS, MAX_PAGE_URL_CHARS,
+    MAX_PREPARE_TTL_MS, MAX_SESSION_SENSITIVE_PAGES, MAX_SITE_RULES, MAX_SKIPPED_FRAMES,
+    MAX_UPLOAD_BYTES, MAX_UPLOAD_FILES, NATIVE_HOST_NAME, PAIRING_WINDOW_SECS, PROTOCOL_CURRENT,
+    PROTOCOL_PREVIOUS,
+};
+pub use crypto::{
+    auth_transcript_hash, commitment, desktop_auth_proof, extension_auth_proof, instance_id,
+    pair_done_proof, pair_transcript_hash, pairing_code, pairing_key, proofs_match, session_keys,
+    verify_commitment, DirectionKey, EcdhKeyPair, InvalidKey, PairTranscript, PairingKey,
+    PairingKeyError, SessionKeys, SharedSecret, INSTANCE_PURPOSE, PAIRING_ECDH_PURPOSE,
+};
+pub use extension::{extension_origin, is_unpacked_origin};
+pub use frame::{Frame, FrameError, FrameReceiver, FrameSender};
+pub use schema::protocol_schema;
+pub use sites::{denied, SitesPolicy, FIXED_DENYLIST};
+pub use version::{negotiate, UpdateSide, VersionRange};
+pub use wire::{
+    AxRole, BrowserBrand, Bytes, ConsentId, ExtensionId, FrameId, InstallId, InstanceId,
+    InvalidValue, JpegImage, LinkRef, Origin, PagePattern, PageUrl, PrepareId, SessionId, Site,
+    TabRef,
+};

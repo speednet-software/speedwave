@@ -9,14 +9,32 @@ import {
   signal,
 } from '@angular/core';
 import { TauriService } from '../services/tauri.service';
+import {
+  cancelGithubOauth,
+  cancelSharepointOauth,
+  cancelSlackOauth,
+  deleteIntegrationCredentials,
+  getIntegrations,
+  getSlackFeatures,
+  openUrl,
+  saveIntegrationCredentials,
+  saveRedmineMappings,
+  setIntegrationEnabled,
+  setOsIntegrationEnabled,
+  startGithubOauth,
+  startSharepointOauth,
+  startSlackOauth,
+  validateOsIntegrationsOnStartup,
+} from '../services/tauri-commands.generated';
 import { ProjectStateService } from '../services/project-state.service';
 import { LoggerService } from '../services/logger.service';
-import { BetaService } from '../services/beta.service';
+import { FeatureFlagsService } from '../services/feature-flags.service';
 import {
   DeviceCodeInfo,
   LoopbackFlowStart,
   IntegrationsResponse,
   IntegrationStatusEntry,
+  isGitForge,
   OAuthFlowStatus,
   OAuthProgressEvent,
   OsIntegrationStatusEntry,
@@ -24,8 +42,11 @@ import {
   SlackFeatureStatus,
 } from '../models/integration';
 import { ServiceCardComponent, SaveCredentialsEvent } from './service-card/service-card.component';
+import { IntegrationAccessComponent } from '../shared/integration-access/integration-access.component';
 import { RedmineConfigComponent } from './redmine-config/redmine-config.component';
+import { GitRepositoriesComponent } from './git-repositories/git-repositories.component';
 import { IdeBridgeComponent } from './ide-bridge/ide-bridge.component';
+import { SlackMessageFooterComponent } from './slack-message-footer/slack-message-footer.component';
 import { ProjectPillComponent } from '../project-switcher/project-pill.component';
 
 /** Per-service dot colour cycle used in the table. */
@@ -50,7 +71,15 @@ function dotColourFor(svc: IntegrationStatusEntry, index: number): string {
 /** Manages MCP service integrations and native OS integration toggles. */
 @Component({
   selector: 'app-integrations',
-  imports: [ServiceCardComponent, RedmineConfigComponent, IdeBridgeComponent, ProjectPillComponent],
+  imports: [
+    ServiceCardComponent,
+    RedmineConfigComponent,
+    GitRepositoriesComponent,
+    IntegrationAccessComponent,
+    IdeBridgeComponent,
+    SlackMessageFooterComponent,
+    ProjectPillComponent,
+  ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div
@@ -97,8 +126,8 @@ function dotColourFor(svc: IntegrationStatusEntry, index: number): string {
             </div>
             @for (entry of osIntegrationsAutoDisabled; track entry.service) {
               <div class="mb-1">
-                <span class="mono uppercase tracking-wider">{{ entry.service }}</span
-                >: {{ entry.reason }}
+                <span class="mono uppercase tracking-wider">{{ entry.service }}</span>:
+                {{ entry.reason }}
               </div>
             }
             <button
@@ -273,6 +302,7 @@ function dotColourFor(svc: IntegrationStatusEntry, index: number): string {
                   }
                   <app-service-card
                     [svc]="svc"
+                    [project]="activeProject"
                     [expanded]="true"
                     [oauthStatus]="oauthService === svc.service ? oauthStatus : null"
                     [deviceCodeInfo]="oauthService === svc.service ? deviceCodeInfo : null"
@@ -286,6 +316,13 @@ function dotColourFor(svc: IntegrationStatusEntry, index: number): string {
                     (cancelOAuth)="handleCancelOAuth()"
                     (openVerificationUrl)="handleOpenVerificationUrl($event)"
                   />
+                  @if (activeProject && isGitForge(svc.service)) {
+                    <app-git-repositories
+                      [project]="activeProject"
+                      [service]="svc.service"
+                      [enabled]="svc.enabled"
+                    />
+                  }
                   @if (svc.service === 'slack' && slackFeatures().length > 0) {
                     <div
                       class="m-3 rounded border border-[var(--line)] p-3 text-sm"
@@ -335,6 +372,18 @@ function dotColourFor(svc: IntegrationStatusEntry, index: number): string {
                     </div>
                   }
                 }
+                @if (svc.service === 'slack' && svc.configured && activeProject) {
+                  <app-slack-message-footer [project]="activeProject" />
+                }
+                @if (activeProject) {
+                  <div class="px-5 py-3">
+                    <app-integration-access
+                      [project]="activeProject"
+                      [service]="svc.service"
+                      [displayName]="svc.display_name"
+                    />
+                  </div>
+                }
               </div>
             }
           }
@@ -355,20 +404,31 @@ function dotColourFor(svc: IntegrationStatusEntry, index: number): string {
             <div class="overflow-hidden rounded border border-[var(--line)]">
               <div class="divide-y divide-[var(--line)]">
                 @for (os of osIntegrations; track os.service) {
-                  <div class="flex items-center gap-3 px-4 py-2.5">
-                    <span class="mono text-[13px] text-[var(--ink)]">{{ os.display_name }}</span>
-                    <span class="mono text-[11px] text-[var(--ink-mute)]">{{
-                      os.description
-                    }}</span>
-                    <button
-                      type="button"
-                      class="toggle ml-auto"
-                      [class.on]="os.enabled"
-                      [attr.aria-pressed]="os.enabled"
-                      [attr.aria-label]="(os.enabled ? 'Disable ' : 'Enable ') + os.service"
-                      [attr.data-testid]="'integrations-os-toggle-' + os.service"
-                      (click)="onOsToggleClick(os, $event)"
-                    ></button>
+                  <div [attr.data-testid]="'integrations-os-row-' + os.service">
+                    <div class="flex items-center gap-3 px-4 py-2.5">
+                      <span class="mono text-[13px] text-[var(--ink)]">{{ os.display_name }}</span>
+                      <span class="mono text-[11px] text-[var(--ink-mute)]">{{
+                        os.description
+                      }}</span>
+                      <button
+                        type="button"
+                        class="toggle ml-auto"
+                        [class.on]="os.enabled"
+                        [attr.aria-pressed]="os.enabled"
+                        [attr.aria-label]="(os.enabled ? 'Disable ' : 'Enable ') + os.service"
+                        [attr.data-testid]="'integrations-os-toggle-' + os.service"
+                        (click)="onOsToggleClick(os, $event)"
+                      ></button>
+                    </div>
+                    @if (os.enabled && activeProject) {
+                      <div class="border-t border-[var(--line)] bg-[var(--bg-1)] px-4 py-3">
+                        <app-integration-access
+                          [project]="activeProject"
+                          [service]="os.service"
+                          [displayName]="os.display_name"
+                        />
+                      </div>
+                    }
                   </div>
                 }
               </div>
@@ -383,8 +443,6 @@ function dotColourFor(svc: IntegrationStatusEntry, index: number): string {
   },
 })
 export class IntegrationsComponent implements OnInit, OnDestroy {
-  private static readonly BETA_ONLY_SERVICES = new Set(['office']);
-
   /** List of container-based MCP service integrations. */
   services: IntegrationStatusEntry[] = [];
   /** List of native OS integrations (reminders, calendar, mail, notes). */
@@ -425,16 +483,16 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
   private tauri = inject(TauriService);
   private projectState = inject(ProjectStateService);
   private logger = inject(LoggerService);
-  private beta = inject(BetaService);
+  private flags = inject(FeatureFlagsService);
   private unsubProjectSettled: (() => void) | null = null;
   private unsubStatusRefresher: (() => void) | null = null;
 
-  readonly betaEnabled = this.beta.enabled;
+  protected readonly isGitForge = isGitForge;
 
-  /** Re-fetch on beta toggle — response.services is not cached, so filter-only won't reveal beta-only services. */
+  /** Reloads the list when the Office flag changes. */
   constructor() {
     effect(() => {
-      this.betaEnabled();
+      this.flags.enabled('office');
       if (this.activeProject) void this.loadIntegrations();
     });
   }
@@ -579,10 +637,9 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
     }
     this.logger.info(`[integrations] validateOsIntegrations start project=${this.activeProject}`);
     try {
-      const result = await this.tauri.invoke<OsIntegrationValidation[]>(
-        'validate_os_integrations_on_startup',
-        { project: this.activeProject }
-      );
+      const result = await validateOsIntegrationsOnStartup<OsIntegrationValidation[]>(this.tauri, {
+        project: this.activeProject,
+      });
       this.osIntegrationsAutoDisabled = Array.isArray(result) ? result : [];
       if (this.osIntegrationsAutoDisabled.length === 0) {
         this.logger.info('[integrations] validateOsIntegrations done — no auto-disabled services');
@@ -614,13 +671,11 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
   async loadIntegrations(): Promise<void> {
     if (!this.activeProject) return;
     try {
-      const response = await this.tauri.invoke<IntegrationsResponse>('get_integrations', {
+      const response = await getIntegrations<IntegrationsResponse>(this.tauri, {
         project: this.activeProject,
       });
-      const betaOn = this.betaEnabled();
-      this.services = response.services.filter(
-        (s) => betaOn || !IntegrationsComponent.BETA_ONLY_SERVICES.has(s.service)
-      );
+      const officeOn = this.flags.enabled('office');
+      this.services = response.services.filter((s) => officeOn || s.service !== 'office');
       this.osIntegrations = response.os;
       await this.loadSlackFeatures();
     } catch (e: unknown) {
@@ -636,7 +691,7 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
       this.slackFeatures.set([]);
       return;
     }
-    const features = await this.tauri.invoke<SlackFeatureStatus[]>('get_slack_features', {
+    const features = await getSlackFeatures<SlackFeatureStatus[]>(this.tauri, {
       project: this.activeProject,
     });
     this.slackFeatures.set(features ?? []);
@@ -744,7 +799,7 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
 
   /**
    * Every built-in worker mounts /tokens read-only (ADR-060: OAuth refresh
-   * moved to the host-side oauth worker, so no worker needs :rw).
+   * runs on the host, so no worker needs :rw).
    * @param svc - the integration status entry
    */
   mountFor(svc: IntegrationStatusEntry): string {
@@ -789,7 +844,7 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
   async handleSaveCredentials(payload: SaveCredentialsEvent): Promise<void> {
     this.error = '';
     try {
-      await this.tauri.invoke('save_integration_credentials', {
+      await saveIntegrationCredentials(this.tauri, {
         project: this.activeProject,
         service: payload.svc.service,
         credentials: payload.credentials,
@@ -800,7 +855,7 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
         for (const [k, v] of Object.entries(payload.mappings)) {
           mappings[k] = v;
         }
-        await this.tauri.invoke('save_redmine_mappings', {
+        await saveRedmineMappings(this.tauri, {
           project: this.activeProject,
           mappings,
         });
@@ -822,7 +877,7 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
   private async autoEnableIfConfigured(service: string): Promise<void> {
     const updated = this.services.find((s) => s.service === service);
     if (updated && updated.configured && !updated.enabled) {
-      await this.tauri.invoke('set_integration_enabled', {
+      await setIntegrationEnabled(this.tauri, {
         project: this.activeProject,
         service,
         enabled: true,
@@ -856,7 +911,7 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
     const nonOAuthCreds = { ...payload.credentials };
     if (Object.keys(nonOAuthCreds).length > 0) {
       try {
-        await this.tauri.invoke('save_integration_credentials', {
+        await saveIntegrationCredentials(this.tauri, {
           project: this.activeProject,
           service: payload.svc.service,
           credentials: nonOAuthCreds,
@@ -901,12 +956,12 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
     enableFeature?: string
   ): Promise<DeviceCodeInfo | LoopbackFlowStart> {
     if (service === 'github') {
-      return this.tauri.invoke<DeviceCodeInfo>('start_github_oauth', {
+      return startGithubOauth<DeviceCodeInfo>(this.tauri, {
         project: this.activeProject,
       });
     }
     if (service === 'slack') {
-      return this.tauri.invoke<LoopbackFlowStart>('start_slack_oauth', {
+      return startSlackOauth<LoopbackFlowStart>(this.tauri, {
         project: this.activeProject,
         ...(enableFeature ? { enableFeature } : {}),
       });
@@ -916,7 +971,7 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
     if (!clientId || !tenantId) {
       return Promise.reject(new Error('Client ID and Tenant ID are required to start OAuth'));
     }
-    return this.tauri.invoke<DeviceCodeInfo>('start_sharepoint_oauth', {
+    return startSharepointOauth<DeviceCodeInfo>(this.tauri, {
       project: this.activeProject,
       clientId,
       tenantId,
@@ -926,14 +981,14 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
   /** Cancels any active or starting OAuth flow. */
   async handleCancelOAuth(): Promise<void> {
     ++this.oauthStartNonce;
-    const cancelCommand =
+    const cancel =
       this.oauthService === 'github'
-        ? 'cancel_github_oauth'
+        ? cancelGithubOauth
         : this.oauthService === 'slack'
-          ? 'cancel_slack_oauth'
-          : 'cancel_sharepoint_oauth';
+          ? cancelSlackOauth
+          : cancelSharepointOauth;
     try {
-      await this.tauri.invoke(cancelCommand);
+      await cancel(this.tauri);
     } catch {}
     this.oauthService = null;
     this.activeOAuthRequestId = null;
@@ -952,7 +1007,7 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
    */
   async handleOpenVerificationUrl(url: string): Promise<void> {
     try {
-      await this.tauri.invoke('open_url', { url });
+      await openUrl(this.tauri, { url });
     } catch {}
   }
 
@@ -978,7 +1033,7 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
    * @param enabled - target enabled state
    */
   private async applyServiceToggle(svc: IntegrationStatusEntry, enabled: boolean): Promise<void> {
-    await this.tauri.invoke('set_integration_enabled', {
+    await setIntegrationEnabled(this.tauri, {
       project: this.activeProject,
       service: svc.service,
       enabled,
@@ -1005,7 +1060,7 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
       `[integrations] os toggle clicked service=${os.service} previous=${previous} next=${next}`
     );
     try {
-      await this.tauri.invoke('set_os_integration_enabled', {
+      await setOsIntegrationEnabled(this.tauri, {
         project: this.activeProject,
         service: os.service,
         enabled: next,
@@ -1036,7 +1091,7 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
   async toggleOsService(os: OsIntegrationStatusEntry, event: Event): Promise<void> {
     const enabled = (event.target as HTMLInputElement).checked;
     try {
-      await this.tauri.invoke('set_os_integration_enabled', {
+      await setOsIntegrationEnabled(this.tauri, {
         project: this.activeProject,
         service: os.service,
         enabled,
@@ -1057,7 +1112,7 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
   async deleteCredentials(svc: IntegrationStatusEntry): Promise<void> {
     this.error = '';
     try {
-      await this.tauri.invoke('delete_integration_credentials', {
+      await deleteIntegrationCredentials(this.tauri, {
         project: this.activeProject,
         service: svc.service,
       });
@@ -1067,7 +1122,7 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
       if (updated) {
         updated.configured = false;
         if (updated.enabled) {
-          await this.tauri.invoke('set_integration_enabled', {
+          await setIntegrationEnabled(this.tauri, {
             project: this.activeProject,
             service: svc.service,
             enabled: false,

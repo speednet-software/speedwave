@@ -21,7 +21,14 @@ dirs = "6"
 fs2 = "0.4"
 log = { workspace = true }
 regex = "1"
+speedwave-access-policy = { path = "../access-policy" }
+speedwave-browser-policy = { path = "../browser-policy" }
+speedwave-browser-protocol = { path = "../browser-protocol" }
+speedwave-crypto = { path = "../speedwave-crypto" }
+speedwave-fs = { path = "../speedwave-fs" }
 speedwave-pii-engine = { path = "../pii-engine" }
+speedwave-pii-ner = { path = "../pii-ner" }
+speedwave-secret-store = { path = "../speedwave-secret-store" }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 ed25519-dalek = "3"
 sha2 = "0.11"
@@ -29,13 +36,15 @@ base64 = "0.23"
 rand = "0.10.2"
 semver = "1"
 url = "2"
-tokio = { version = "1", default-features = false, features = ["sync"] }
+tokio = { version = "1", default-features = false, features = ["sync", "rt", "net", "time"] }
+axum = "0.8"
 parking_lot = "0.12"
 dashmap = "6"
 shlex = "2.0"
 strum = { version = "0.28", features = ["derive"] }
 strum_macros = "0.28"
 tempfile = "3"
+zeroize = "1"
 
 hound = { version = "3", optional = true }
 symphonia = { version = "0.6.1", optional = true, default-features = false, features = ["aac", "flac", "isomp4", "mp3", "ogg", "pcm", "vorbis", "wav"] }
@@ -52,7 +61,7 @@ cpal = { version = "0.18", optional = true }
 wasapi = { version = "0.24", optional = true }
 whisper-rs = { version = "0.16", optional = true, features = ["vulkan"] }
 ash = { version = "0.38", optional = true, default-features = false, features = ["loaded"] }
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",
@@ -75,9 +84,12 @@ test-support = []
 mcp-os-bundle-e2e = []
 
 [dev-dependencies]
+speedwave-fs = { path = "../speedwave-fs", features = ["test-support"] }
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time"] }
 mockito = "1"
 serial_test = "4"
+http-body-util = "0.1"
+tower = { version = "0.5", features = ["util"] }
 
 [build-dependencies]
 cc = "1.5"
@@ -112,3 +124,7 @@ name = "ssot_enforcement"
 [[test]]
 name = "apply_transaction_behaviour"
 required-features = ["test-support"]
+
+[package.metadata.cargo-shear]
+# false positive: build.rs reads DEP_WHISPER_WHISPER_CPP_VERSION from whisper-rs-sys
+ignored = ["whisper-rs-sys"]

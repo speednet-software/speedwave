@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Text added after load</title>
+    <link rel="stylesheet" href="style.css" />
+    <script src="log.js"></script>
+  </head>
+  <body>
+    <h1>Text added after load</h1>
+    <p id="intro">A project from the</p>
+    <p id="status" class="note"></p>
+    <script>
+      window.addEventListener("load", () => {
+        setTimeout(() => {
+          document.getElementById("intro").textContent = "A project from the Speedwave team.";
+          document.getElementById("status").textContent = "Open issues: 12. Added 800 ms after the load.";
+        }, 800);
+      });
+    </script>
+  </body>
+</html>

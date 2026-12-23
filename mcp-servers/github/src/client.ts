@@ -20,6 +20,8 @@ import type {
   GitHubConfig,
   GitHubRepo,
   GitHubPullRequest,
+  GitHubMergeResult,
+  MergeStatus,
   GitHubIssue,
   GitHubBranch,
   GitHubCommit,
@@ -37,6 +39,12 @@ import type {
 } from './types.js';
 import type { ConnectionTestResult } from '@speedwave/mcp-shared';
 import { TOOL_NAMES } from './tool-names.js';
+
+const MERGE_API_VERSION = '2026-03-10';
+const MERGE_POLL_INTERVAL_MS = 2000;
+const MERGE_MAX_POLLS = 10;
+
+type MergeProgress = GitHubMergeResult & { uuid?: string };
 
 export type {
   GitHubConfig,
@@ -60,6 +68,10 @@ export type {
 export type { ConnectionTestResult } from '@speedwave/mcp-shared';
 
 const MyOctokit = Octokit.plugin(throttling, retry);
+
+function withoutQuery(text: unknown): string {
+  return String(text).replace(/[?#]\S*/g, '');
+}
 
 /** Default page size cap used when no explicit limit is provided. */
 const DEFAULT_LIMIT = 100;
@@ -210,7 +222,6 @@ async function withValidationMessage<T>(
  */
 export class GitHubClient {
   private octokit: InstanceType<typeof MyOctokit>;
-  private config: GitHubConfig;
   /** Connection status tracker. Updated by background test scheduled in init. */
   public readonly statusTracker = new ConnectionStatusTracker();
 
@@ -227,10 +238,15 @@ export class GitHubClient {
     if (!config.token || config.token.trim() === '') {
       throw new Error('GitHubClient requires a non-empty authentication token.');
     }
-    this.config = config;
     this.octokit = new MyOctokit({
       auth: config.token,
       baseUrl: config.baseUrl,
+      log: {
+        debug: () => {},
+        info: () => {},
+        warn: (message: unknown) => console.warn(withoutQuery(message)),
+        error: (message: unknown) => console.error(withoutQuery(message)),
+      },
       throttle: {
         onRateLimit: (
           retryAfter: number,
@@ -239,7 +255,7 @@ export class GitHubClient {
           retryCount: number
         ): boolean => {
           console.warn(
-            `${ts()} GitHub rate limit hit for ${options.method} ${options.url}, retrying after ${retryAfter}s (attempt ${retryCount})`
+            `${ts()} GitHub rate limit hit for ${options.method} ${withoutQuery(options.url)}, retrying after ${retryAfter}s (attempt ${retryCount})`
           );
           return retryCount < 2;
         },
@@ -250,7 +266,7 @@ export class GitHubClient {
           retryCount: number
         ): boolean => {
           console.warn(
-            `${ts()} GitHub secondary rate limit for ${options.method} ${options.url}, retrying after ${retryAfter}s (attempt ${retryCount})`
+            `${ts()} GitHub secondary rate limit for ${options.method} ${withoutQuery(options.url)}, retrying after ${retryAfter}s (attempt ${retryCount})`
           );
           return retryCount < 2;
         },
@@ -372,6 +388,7 @@ export class GitHubClient {
       created_at: String(pr.created_at || ''),
       updated_at: String(pr.updated_at || ''),
       draft: pr.draft === undefined ? undefined : Boolean(pr.draft),
+      merge_commit_sha: pr.merge_commit_sha ? String(pr.merge_commit_sha) : undefined,
     };
   }
 
@@ -793,12 +810,12 @@ export class GitHubClient {
   }
 
   /**
-   * Merges a pull request using `options.merge_method` ("merge"/"squash"/"rebase", default "merge").
+   * Requests an asynchronous merge and waits up to 20 seconds for GitHub to decide: the PR is enqueued, merged or failed.
    * @param owner - Repository owner login
    * @param repo - Repository name
    * @param number - Pull request number
-   * @param options - Merge options
-   * @param options.merge_method - Merge strategy: "merge", "squash", or "rebase" (default "merge")
+   * @param options - Merge options, sent only when given and only valid for a direct merge (a merge queue rejects them)
+   * @param options.merge_method - Merge strategy: "merge", "squash", or "rebase"
    * @param options.commit_title - Optional commit title for the merge commit
    */
   async mergePullRequest(
@@ -806,20 +823,84 @@ export class GitHubClient {
     repo: string,
     number: number,
     options: { merge_method?: 'merge' | 'squash' | 'rebase'; commit_title?: string } = {}
-  ): Promise<{ merged: boolean; sha: string; message: string }> {
+  ): Promise<GitHubMergeResult> {
     this.validateRequired({ owner, repo, number });
-    const res = await this.octokit.rest.pulls.merge({
-      owner,
-      repo,
-      pull_number: number,
-      merge_method: options.merge_method || 'merge',
-      commit_title: options.commit_title,
-    });
-    const data = res.data as Record<string, unknown>;
+    let result = await this.requestMerge(owner, repo, number, options);
+    for (
+      let poll = 0;
+      poll < MERGE_MAX_POLLS && result.status === 'pending' && result.uuid;
+      poll++
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, MERGE_POLL_INTERVAL_MS));
+      const res = await this.octokit.request(
+        'GET /repos/{owner}/{repo}/pulls/{pull_number}/merge-async/{uuid}',
+        {
+          owner,
+          repo,
+          pull_number: number,
+          uuid: result.uuid,
+          headers: { 'X-GitHub-Api-Version': MERGE_API_VERSION },
+          request: { retries: 0 },
+        }
+      );
+      const polled = this.mapMergeResult(res.data as Record<string, unknown>);
+      result = { ...polled, uuid: polled.uuid ?? result.uuid };
+    }
     return {
-      merged: Boolean(data.merged),
-      sha: String(data.sha || ''),
-      message: String(data.message || ''),
+      status: result.status,
+      merged: result.merged,
+      sha: result.sha,
+      message: result.message,
+    };
+  }
+
+  private async requestMerge(
+    owner: string,
+    repo: string,
+    number: number,
+    options: { merge_method?: 'merge' | 'squash' | 'rebase'; commit_title?: string }
+  ): Promise<MergeProgress> {
+    try {
+      const res = await this.octokit.request(
+        'PUT /repos/{owner}/{repo}/pulls/{pull_number}/merge-async',
+        {
+          owner,
+          repo,
+          pull_number: number,
+          ...(options.merge_method && { merge_method: options.merge_method }),
+          ...(options.commit_title && { commit_title: options.commit_title }),
+          headers: { 'X-GitHub-Api-Version': MERGE_API_VERSION },
+          request: { retries: 0 },
+        }
+      );
+      return this.mapMergeResult(res.data as Record<string, unknown>);
+    } catch (error) {
+      const failure = error as { status?: number; message?: string; response?: { data?: unknown } };
+      if (failure.status !== 409) throw error;
+      const pending = this.mapMergeResult({
+        status: 'pending',
+        ...(failure.response?.data as Record<string, unknown> | undefined),
+      });
+      return { ...pending, message: pending.message ?? (failure.message || undefined) };
+    }
+  }
+
+  private mapMergeResult(data: Record<string, unknown>): MergeProgress {
+    const status = (data.status ? String(data.status) : 'pending') as MergeStatus;
+    const details =
+      data.details && typeof data.details === 'object'
+        ? (data.details as Record<string, unknown>)
+        : {};
+    const pick = (key: string): string | undefined => {
+      const value = details[key] ?? data[key];
+      return value ? String(value) : undefined;
+    };
+    return {
+      status,
+      merged: status === 'merged',
+      sha: pick('sha'),
+      message: pick('message'),
+      uuid: pick('uuid'),
     };
   }
 
@@ -1379,75 +1460,6 @@ export class GitHubClient {
       encoding,
       sha: String(file.sha || ''),
       size: Number(file.size || 0),
-    };
-  }
-
-  /**
-   * Creates or updates a file (commits the change); if `params.sha` is omitted, the existing file's SHA is fetched first (ignored if absent).
-   * @param owner - Repository owner login
-   * @param repo - Repository name
-   * @param params - File parameters
-   * @param params.path - File path from the repository root
-   * @param params.content - File content (UTF-8; base64-encoded before sending)
-   * @param params.message - Commit message
-   * @param params.branch - Branch to commit to (default: the repo's default branch)
-   * @param params.sha - Blob SHA of the file being replaced (required by GitHub for updates)
-   */
-  async createOrUpdateFile(
-    owner: string,
-    repo: string,
-    params: { path: string; content: string; message: string; branch?: string; sha?: string }
-  ): Promise<{ commit_sha: string; path: string; html_url: string }> {
-    this.validateRequired({ owner, repo, path: params.path, message: params.message });
-    let sha = params.sha;
-    if (!sha) {
-      let existingData: unknown;
-      try {
-        const existing = await this.octokit.rest.repos.getContent({
-          owner,
-          repo,
-          path: params.path,
-          ref: params.branch,
-        });
-        existingData = existing.data;
-      } catch (error) {
-        const status = (error as OctokitErrorLike)?.status;
-        if (status !== 404) {
-          if (typeof status !== 'number') {
-            throw error;
-          }
-          throw new TeachingError(
-            `Could not check whether '${params.path}' already exists in ${owner}/${repo} before writing: ${GitHubClient.formatError(error)}`,
-            status
-          );
-        }
-      }
-      if (existingData) {
-        const file = existingData as Record<string, unknown>;
-        if (Array.isArray(existingData) || file.type !== 'file') {
-          throw new TeachingError(
-            `Path '${params.path}' is a directory, not a file. Use ${TOOL_NAMES.GET_TREE} to list its contents.`
-          );
-        }
-        sha = typeof file.sha === 'string' ? file.sha : undefined;
-      }
-    }
-    const res = await this.octokit.rest.repos.createOrUpdateFileContents({
-      owner,
-      repo,
-      path: params.path,
-      message: params.message,
-      content: Buffer.from(params.content, 'utf-8').toString('base64'),
-      branch: params.branch,
-      sha,
-    });
-    const data = res.data as Record<string, unknown>;
-    const commit = (data.commit || {}) as Record<string, unknown>;
-    const contentObj = (data.content || {}) as Record<string, unknown>;
-    return {
-      commit_sha: String(commit.sha || ''),
-      path: String(contentObj.path || params.path),
-      html_url: String(contentObj.html_url || ''),
     };
   }
 

@@ -2,3 +2,4 @@
 /.github/actions/ @MikolajKakol
 /_tests/ci/ @MikolajKakol
 /.github/CODEOWNERS @MikolajKakol @slawomir-it
+/browser-extension/ @kamilparczewski @MikolajKakol

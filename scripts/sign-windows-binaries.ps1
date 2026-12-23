@@ -15,6 +15,7 @@ $SrcTauri = if ($env:SRC_TAURI) { $env:SRC_TAURI } else { Join-Path $RepoRoot 'd
 
 $SignTargets = @(
     'cli\speedwave.exe'
+    'browser-host\speedwave-browser-host.exe'
 )
 
 $Endpoint = $env:AZURE_ARTIFACT_SIGNING_ENDPOINT

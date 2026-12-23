@@ -7,10 +7,11 @@ mod tests {
     const FIREWALL_PS1: &str = include_str!("../windows/firewall.ps1");
     const SWEEP_WXS: &str = include_str!("../windows/sweep.wxs");
     const FIREWALL_WXS: &str = include_str!("../windows/firewall.wxs");
+    const BROWSER_HOST_WXS: &str = include_str!("../windows/browser-host.wxs");
     const RESET_PS1: &str = include_str!("../windows/reset.ps1");
     const TAURI_CONF: &str = include_str!("../tauri.conf.json");
     const TAURI_WINDOWS_CONF: &str = include_str!("../tauri.windows.conf.json");
-    const RETIRED_DIRECTORY_RESOURCE_ROOTS: [&str; 1] = ["host_exec"];
+    const RETIRED_DIRECTORY_RESOURCE_ROOTS: [&str; 2] = ["host_exec", "oauth"];
     const INSTALLER_PS1_SOURCES: [(&str, &str); 3] = [
         ("sweep.ps1", SWEEP_PS1),
         ("firewall.ps1", FIREWALL_PS1),
@@ -82,12 +83,12 @@ mod tests {
     #[test]
     fn reset_trees_cover_every_bundled_directory_asset() {
         let trees = reset_trees();
-        let assets = speedwave_runtime::bundle::required_bundled_assets("windows")
+        let assets = speedwave_runtime::api::bundle::required_bundled_assets("windows")
             .expect("the Windows bundled assets must resolve");
         for asset in assets.iter().filter(|a| {
             matches!(
                 a.kind,
-                speedwave_runtime::bundle::BundledAssetKind::Directory
+                speedwave_runtime::api::bundle::BundledAssetKind::Directory
             )
         }) {
             let root = asset.path.split('/').next().unwrap_or_default();
@@ -186,6 +187,95 @@ mod tests {
             )),
             "POSTINSTALL must invoke firewall.ps1 -Mode install without a console window"
         );
+    }
+
+    fn native_host_key() -> String {
+        format!(
+            r"Software\Google\Chrome\NativeMessagingHosts\{}",
+            speedwave_browser_protocol::NATIVE_HOST_NAME
+        )
+    }
+
+    #[test]
+    fn postuninstall_removes_the_native_host_key_only_when_it_names_this_data_dir() {
+        let post = section(HOOKS, "NSIS_HOOK_POSTUNINSTALL");
+        let key = native_host_key();
+        assert!(
+            post.contains(&format!(r#"ReadRegStr $0 HKCU "{key}" """#)),
+            "POSTUNINSTALL must read the registered manifest first"
+        );
+        let manifest = format!(
+            r#"${{If}} $0 == "$1\{}\{}\{}.json""#,
+            speedwave_browser_protocol::BROWSER_SUBDIR,
+            speedwave_browser_protocol::HOST_SUBDIR,
+            speedwave_browser_protocol::NATIVE_HOST_NAME
+        );
+        let compare = post
+            .find(&manifest)
+            .expect("POSTUNINSTALL must compare the key with this data dir's manifest");
+        let delete = post
+            .find(&format!(r#"DeleteRegKey HKCU "{key}""#))
+            .expect("POSTUNINSTALL must delete the native host key");
+        assert!(compare < delete);
+        assert!(post.contains(r#"StrCpy $1 "$PROFILE\.speedwave""#));
+        assert!(post.contains(r#"StrCpy $1 "$SpeedwaveDataDirOverride""#));
+    }
+
+    #[test]
+    fn postuninstall_keeps_the_native_host_key_during_an_update() {
+        let post = section(HOOKS, "NSIS_HOOK_POSTUNINSTALL");
+        let guard = post
+            .find("${If} $UpdateMode <> 1")
+            .expect("POSTUNINSTALL must skip the native host key in update mode");
+        let read = post
+            .find("ReadRegStr $0 HKCU")
+            .expect("POSTUNINSTALL must read the native host key");
+        let delete = post
+            .find(&format!(r#"DeleteRegKey HKCU "{}""#, native_host_key()))
+            .expect("POSTUNINSTALL must delete the native host key");
+        let firewall = post
+            .find("!insertmacro SPEEDWAVE_MATERIALIZE_FIREWALL")
+            .expect("POSTUNINSTALL must remove the firewall rule");
+        assert!(guard < read && read < delete && delete < firewall);
+        assert!(
+            !post[guard..read].contains("${EndIf}"),
+            "the update guard must still be open when the key is read"
+        );
+        assert_eq!(
+            post[delete..firewall].matches("${EndIf}").count(),
+            2,
+            "the update guard must close after the key is deleted"
+        );
+    }
+
+    #[test]
+    fn msi_uninstall_removes_the_native_host_key_as_the_user_but_not_on_upgrade() {
+        assert!(
+            BROWSER_HOST_WXS.contains(&format!(
+                r#"delete &quot;HKCU\{}&quot; /f"#,
+                native_host_key()
+            )),
+            "browser-host.wxs must delete the native host key"
+        );
+        assert!(BROWSER_HOST_WXS.contains(r#"Property="QtExec64CmdLine""#));
+        assert!(BROWSER_HOST_WXS.contains(r#"DllEntry="CAQuietExec64""#));
+        assert!(
+            !BROWSER_HOST_WXS.contains("deferred"),
+            "a deferred action runs as LocalSystem, whose HKCU is not the user's"
+        );
+        assert_eq!(
+            BROWSER_HOST_WXS
+                .matches(r#"REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE"#)
+                .count(),
+            2
+        );
+        let conf: serde_json::Value =
+            serde_json::from_str(TAURI_WINDOWS_CONF).expect("tauri.windows.conf.json must parse");
+        assert!(conf["bundle"]["windows"]["wix"]["fragmentPaths"]
+            .as_array()
+            .expect("fragmentPaths must be a list")
+            .iter()
+            .any(|path| path == "windows/browser-host.wxs"));
     }
 
     #[test]
@@ -298,20 +388,20 @@ mod tests {
             SWEEP_PS1.contains(&format!("Combine($instDir, '{stem}.exe')")),
             "sweep.ps1 must target $INSTDIR\\{stem}.exe, the binary Tauri installs"
         );
-        let nodejs = speedwave_runtime::consts::NODEJS_SUBDIR;
+        let nodejs = speedwave_runtime::api::consts::NODEJS_SUBDIR;
         assert!(
             SWEEP_PS1.contains(&format!("Combine($instDir, '{nodejs}')")),
             "sweep.ps1 must target $instDir\\{nodejs}\\ workers"
         );
         let cli_dir = format!(
             "Combine($dataDir, '{}', $cliName)",
-            speedwave_runtime::consts::CLI_BIN_SUBDIR
+            speedwave_runtime::api::consts::CLI_BIN_SUBDIR
         );
         assert!(
             SWEEP_PS1.contains(&cli_dir),
             "sweep.ps1 must target the CLI through {cli_dir}"
         );
-        let prod = speedwave_runtime::consts::installed_cli_filename(
+        let prod = speedwave_runtime::api::consts::installed_cli_filename(
             true,
             std::path::Path::new("/home/u/.speedwave"),
         );
@@ -585,7 +675,6 @@ mod tests {
         );
     }
 
-    #[cfg(test)]
     fn win32_argv(cmd: &str) -> Vec<String> {
         let mut args = Vec::new();
         let mut cur = String::new();

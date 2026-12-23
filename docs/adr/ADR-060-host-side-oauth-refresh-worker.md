@@ -1,6 +1,6 @@
 # ADR-060: Host-Side OAuth Refresh Worker (`oauth`)
 
-> **Status:** Accepted
+> **Status:** Superseded in part by [ADR-111](ADR-111-oauth-refresh-in-the-session-process.md) (2026-11-18): the host `oauth` process, its `refresh`/`forget` tools, the bearer map and the Desktop-only spawner are gone; refresh runs in the CLI or Desktop process that owns the session. The `:ro` token mount, the off-mount state file and the audit log of this ADR remain in force. The text below is the original decision.
 > **Context:** SharePoint was the only worker mounting `/tokens:rw` (the lone exception to the `:ro` invariant, per ADR-009) so it could refresh its own OAuth token in-container. That `:rw` mount widened the blast radius of a worker compromise and made every `/tokens` read a refresh-token leak risk.
 
 ## Decision
@@ -34,7 +34,7 @@ Live compromise is **not** mitigated by isolation alone. An attacker with RCE in
 
 ## On-disk shape
 
-State lives at `~/.speedwave/oauth/<project>/<service>.json` (mode 0o600, parent 0o700), never mounted into any container. Each file carries `provider`, `providerData` (IdP-specific keys — for Microsoft `clientId` + `tenantId`), `scopes`, `grantedScopes`, `refreshToken`, `expiresAt`, `lastRefreshAt`. A bearer → service map and an append-only audit log (rotated past ~1 MiB, one historical copy) sit alongside it in the same per-project directory. The whole tree is enumerated by the file-security check, so a world-readable mode regression is caught by `speedwave check` and auto-fixed on startup.
+State lives at `~/.speedwave/oauth/<project>/<service>.json` (mode 0o600, parent 0o700), never mounted into any container. Each file carries `provider`, `providerData` (IdP-specific keys — for Microsoft `clientId` + `tenantId`), `scopes`, `grantedScopes`, `refreshToken`, `expiresAt`, `lastRefreshAt`. A bearer → service map and an append-only audit log (rotated past ~1 MiB, one historical copy) sit alongside it in the same per-project directory. The whole tree is enumerated by the file-security check, so a world-readable mode regression is caught by `speedwave check` and auto-fixed on startup.  *Amended by [ADR-116](ADR-116-secret-store.md) (2026-11-24): the refresh token and the client secret are separate encrypted secrets in the store, and the state file holds the non-secret metadata only; the refresh lock moved to `secrets/<project>/<service>.refresh_token.enc.lock`.*
 
 A startup migration (`crates/speedwave-runtime/src/oauth_state_migration.rs`, also reused by Desktop's in-process repair) nests any legacy top-level `clientId`/`tenantId` under `providerData` — shape-only, idempotent, secrets are never fabricated or moved. The re-authorize banner is computed regardless of `configured` so a file too damaged to migrate still surfaces a recovery path.
 

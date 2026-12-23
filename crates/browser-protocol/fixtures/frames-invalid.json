@@ -1,0 +1,1163 @@
+[
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"v\":1,\"ts\":0,\"type\":\"error\",\"id\":\"f1\",\"re\":null,\"seq\":null,\"session\":null,\"body\":\"{\\\"code\\\":\\\"PAIRING_NOT_STARTED\\\"}\",\"mac\":null}"
+    ],
+    "key": null,
+    "name": "unknown envelope key",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"v\":1,\"type\":\"error\",\"id\":\"f1\",\"seq\":null,\"session\":null,\"body\":\"{\\\"code\\\":\\\"PAIRING_NOT_STARTED\\\"}\",\"mac\":null}"
+    ],
+    "key": null,
+    "name": "missing envelope key",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"v\":1,\"v\":1,\"type\":\"error\",\"id\":\"f1\",\"re\":null,\"seq\":null,\"session\":null,\"body\":\"{\\\"code\\\":\\\"PAIRING_NOT_STARTED\\\"}\",\"mac\":null}"
+    ],
+    "key": null,
+    "name": "duplicate envelope key",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"v\":1,\"type\":\"error\",\"id\":\"f1\",\"re\":null,\"seq\":null,\"session\":null,\"body\":\"{\\\"message\\\":\\\"x\\\",\\\"code\\\":\\\"PAIRING_NOT_STARTED\\\"}\",\"mac\":null}"
+    ],
+    "key": null,
+    "name": "unknown body key",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"v\":1,\"type\":\"error\",\"id\":\"f1\",\"re\":null,\"seq\":null,\"session\":null,\"body\":\"{\\\"code\\\":\\\"BAD_MAC\\\",\\\"code\\\":\\\"PAIRING_NOT_STARTED\\\"}\",\"mac\":null}"
+    ],
+    "key": null,
+    "name": "duplicate body key",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"v\":1,\"type\":\"ext.hello\",\"id\":\"f1\",\"re\":null,\"seq\":null,\"session\":null,\"body\":\"{\\\"protocol_min\\\":1,\\\"protocol_max\\\":1,\\\"ext_version\\\":\\\"0.0.0\\\",\\\"channel\\\":\\\"dev\\\",\\\"capabilities\\\":[\\\"future.capability\\\"],\\\"ext_install_id\\\":\\\"6f9619ff-8b86-4d01-b42d-00c04fc964ff\\\",\\\"pairing_id\\\":\\\"WlpaWlpaWlpaWlpaWlpaWg\\\",\\\"browser\\\":{\\\"brand\\\":\\\"Google Chrome\\\",\\\"major\\\":140},\\\"limits\\\":{\\\"max_frame_to_extension\\\":524288,\\\"max_frame_to_desktop\\\":8388608},\\\"policy\\\":{\\\"managed\\\":false,\\\"managed\\\":true},\\\"halted\\\":false,\\\"lost_sessions\\\":[]}\",\"mac\":null}"
+    ],
+    "key": null,
+    "name": "duplicate key in a nested body object",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"v\":1,\"type\":\"error.v2\",\"id\":\"f1\",\"re\":null,\"seq\":null,\"session\":null,\"body\":\"{\\\"code\\\":\\\"PAIRING_NOT_STARTED\\\"}\",\"mac\":null}"
+    ],
+    "key": null,
+    "name": "unknown type",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"v\":1,\"type\":\"error\",\"id\":\"f1\",\"re\":null,\"seq\":null,\"session\":null,\"body\":\"{\\\"code\\\":\\\"NOT_A_CODE\\\"}\",\"mac\":null}"
+    ],
+    "key": null,
+    "name": "unknown error code",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"v\":1,\"type\":\"pair.offer\",\"id\":\"f1\",\"re\":null,\"seq\":null,\"session\":null,\"body\":\"{\\\"code\\\":\\\"PAIRING_NOT_STARTED\\\"}\",\"mac\":null}"
+    ],
+    "key": null,
+    "name": "type in the wrong direction",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"v\":1,\"type\":\"error\",\"id\":\"f.1\",\"re\":null,\"seq\":null,\"session\":null,\"body\":\"{\\\"code\\\":\\\"PAIRING_NOT_STARTED\\\"}\",\"mac\":null}"
+    ],
+    "key": null,
+    "name": "id outside the charset",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"v\":1,\"type\":\"bye\",\"id\":\"f1\",\"re\":null,\"seq\":null,\"session\":null,\"body\":\"{\\\"reason\\\":\\\"shutdown\\\"}\",\"mac\":null}",
+      "{\"v\":1,\"type\":\"bye\",\"id\":\"f1\",\"re\":null,\"seq\":null,\"session\":null,\"body\":\"{\\\"reason\\\":\\\"shutdown\\\"}\",\"mac\":null}"
+    ],
+    "key": null,
+    "name": "duplicate id",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"v\":1,\"type\":\"error\",\"id\":\"f1\",\"re\":null,\"seq\":null,\"session\":null,\"body\":\"[{\\\"code\\\":\\\"PAIRING_NOT_STARTED\\\"}\",\"mac\":null}"
+    ],
+    "key": null,
+    "name": "body that is not JSON",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"v\":1,\"type\":\"auth.hello\",\"id\":\"f1\",\"re\":null,\"seq\":null,\"session\":null,\"body\":\"{\\\"pairing_id\\\":\\\"WlpaWlpaWlpaWlpaWlpaWg==\\\",\\\"ext_nonce\\\":\\\"oaKjpKWmp6ipqqusra6vsLGys7S1tre4ubq7vL2-v8A\\\"}\",\"mac\":null}"
+    ],
+    "key": null,
+    "name": "padded base64url",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"v\":2,\"type\":\"ext.hello\",\"id\":\"f1\",\"re\":null,\"seq\":null,\"session\":null,\"body\":\"{\\\"protocol_min\\\":1,\\\"protocol_max\\\":1,\\\"ext_version\\\":\\\"0.0.0\\\",\\\"channel\\\":\\\"dev\\\",\\\"capabilities\\\":[\\\"future.capability\\\"],\\\"ext_install_id\\\":\\\"6f9619ff-8b86-4d01-b42d-00c04fc964ff\\\",\\\"pairing_id\\\":\\\"WlpaWlpaWlpaWlpaWlpaWg\\\",\\\"browser\\\":{\\\"brand\\\":\\\"Google Chrome\\\",\\\"major\\\":140},\\\"limits\\\":{\\\"max_frame_to_extension\\\":524288,\\\"max_frame_to_desktop\\\":8388608},\\\"policy\\\":{\\\"managed\\\":false},\\\"halted\\\":false,\\\"lost_sessions\\\":[]}\",\"mac\":null}"
+    ],
+    "key": null,
+    "name": "hello whose v is not protocol_max",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"result\\\":{\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":\\\"https://example.com\\\",\\\"text\\\":\\\"Example Domain\\\",\\\"cursor\\\":null,\\\"skipped_frames\\\":[]},\\\"error\\\":\\\"INTERNAL\\\"}\",\"id\":\"f1\",\"mac\":\"vGGlQtQKz-Q9CSYrU3HJkPKe-AntGGjAd4ncQ9qjwKo\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.result\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "op.result with both result and error",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{}\",\"id\":\"f1\",\"mac\":\"CdvGvmioN_kqyDhDHfvog3fA1jFQasuzkVOOcLn9-Jo\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"session.request\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "session.request without a project label",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"result\\\":{\\\"tabs\\\":[{\\\"tab\\\":\\\"t1\\\",\\\"title\\\":\\\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\\",\\\"origin\\\":\\\"https://example.com\\\"}]},\\\"error\\\":null}\",\"id\":\"f1\",\"mac\":\"Kzm2HNDayRUKQsJ1FWkYN9jjooE1am2iwjx6mrCWCXI\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.result\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "listed tab title over 512 characters",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"kind\\\":\\\"tab.added\\\",\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":\\\"https://example.com\\\",\\\"title\\\":\\\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\\",\\\"blocker\\\":null}\",\"id\":\"f1\",\"mac\":\"Clr9ZAxcKK6Yg-PWBsFKCMFwg87i_2NpKCRSa8sAyNg\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"event\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "event title over 512 characters",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"kind\\\":\\\"tab.paused\\\",\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":null,\\\"title\\\":null,\\\"blocker\\\":\\\"nngceckbapebfimnlniiiahkandclblq\\\"}\",\"id\":\"f1\",\"mac\":\"6CNs7gA7j0grzahkM6MJTyzhopKmoAEUIvbzKRWQWbU\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"event\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "event blocker that is not an extension id",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"kind\\\":\\\"tab.paused\\\",\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":null,\\\"title\\\":null}\",\"id\":\"f1\",\"mac\":\"ARDx5rsPoHB5kl8jMS3bxaShaFQr3jWr4X2sFbiyGP0\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"event\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "event without the blocker key",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"reason\\\":\\\"tab_closed\\\"}\",\"id\":\"f1\",\"mac\":\"rzpPw8YWd5vZ1pGJ7r-jSQbmGZrCygF4zIzrHREC2uw\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"session.close\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "unknown session.close reason",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_MAC",
+    "frames": [
+      "{\"v\":1,\"type\":\"op.call\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"op\\\":\\\"read_page\\\",\\\"tab\\\":\\\"t1\\\",\\\"cursor\\\":null,\\\"link\\\":null,\\\"url\\\":null,\\\"direction\\\":null}\",\"mac\":\"tJawiHc9xmskZ-ThITLtaERQT3bz6yVdpJejqBbGelE\"}"
+    ],
+    "key": null,
+    "name": "mac before authentication",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_MAC",
+    "frames": [
+      "{\"v\":1,\"type\":\"op.call\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"op\\\":\\\"read_page\\\",\\\"tab\\\":\\\"t1\\\",\\\"cursor\\\":null,\\\"link\\\":null,\\\"url\\\":null,\\\"direction\\\":null}\",\"mac\":\"AJawiHc9xmskZ-ThITLtaERQT3bz6yVdpJejqBbGelE\"}"
+    ],
+    "key": "k_d2e",
+    "name": "bad MAC",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_MAC",
+    "frames": [
+      "{\"v\":1,\"type\":\"session.close\",\"id\":\"f1\",\"re\":null,\"seq\":1,\"session\":\"s1\",\"body\":\"{\\\"reason\\\":\\\"closed\\\"}\",\"mac\":\"q_mLRkL9kXgl1lr7lwXsLXHAIsQtMT2hlAIsclmyLig\"}"
+    ],
+    "key": "k_d2e",
+    "name": "wrong seq",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_MAC",
+    "frames": [
+      "{\"v\":1,\"type\":\"error\",\"id\":\"f1\",\"re\":null,\"seq\":null,\"session\":null,\"body\":\"{\\\"code\\\":\\\"PAIRING_NOT_STARTED\\\"}\",\"mac\":null}"
+    ],
+    "key": "k_d2e",
+    "name": "missing seq after authentication",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_MAC",
+    "frames": [
+      "{\"v\":1,\"type\":\"error\",\"id\":\"f1\",\"re\":null,\"seq\":0,\"session\":null,\"body\":\"{\\\"code\\\":\\\"INTERNAL\\\"}\",\"mac\":\"KvzmRWOk-15uc3Ky4KQ3lSt79vHxjepCl0XYgNmrYsc\"}"
+    ],
+    "key": "k_e2d",
+    "name": "reflected frame",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_MAC",
+    "frames": [
+      "{\"v\":1,\"type\":\"session.close\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s2\",\"body\":\"{\\\"reason\\\":\\\"closed\\\"}\",\"mac\":\"XeW2Rr9heqXFdX-pZ2uEJwsYF-VHjE8EZLoZ_cJ3Qww\"}"
+    ],
+    "key": "k_d2e",
+    "name": "changed session under the MAC",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "FRAME_TOO_LARGE",
+    "frames": [
+      "{\"v\":1,\"type\":\"error\",\"id\":\"f1\",\"re\":null,\"seq\":null,\"session\":null,\"body\":\"{\\\"code\\\":\\\"PAIRING_NOT_STARTED\\\"}\",\"mac\":null}"
+    ],
+    "key": null,
+    "name": "frame over the limit",
+    "pad_to_bytes": 524289
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "FRAME_TOO_LARGE",
+    "frames": [
+      "{\"v\":1,\"type\":\"bye\",\"id\":\"f1\",\"re\":null,\"seq\":null,\"session\":null,\"body\":\"{\\\"reason\\\":\\\"shutdown\\\"}\",\"mac\":null}"
+    ],
+    "key": null,
+    "name": "frame over the limit",
+    "pad_to_bytes": 8388609
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"press_key\\\":{\\\"key\\\":\\\"Tab\\\",\\\"element\\\":null}},\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"Avgd12P0IP-sphm91rOX5MtOV5x9BdcjOPsjlrDaEL4\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "press_key with Tab",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"press_key\\\":{\\\"key\\\":\\\"a\\\",\\\"element\\\":null}},\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"0gCdNhyc3wPKIukU3KaXUp_sgwXDfDrjDhdALPKQPUE\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "press_key with a letter",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"press_key\\\":{\\\"key\\\":\\\"ArrowDown\\\",\\\"element\\\":null,\\\"modifiers\\\":[\\\"Control\\\"]}},\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"ZoOstnTVPkK81VXtqpZ6PCPLmDRkAD5Sg_fsQaGlyz0\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "press_key with modifiers",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"hover\\\":{\\\"element\\\":\\\"e9\\\"},\\\"close_tab\\\":{}},\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"TDxXmrVQhL69LgBo_R-B_ShLKN-HW2IJ3MF5ZbxBXeE\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "two actions in one prepare",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"evaluate\\\":{\\\"element\\\":\\\"e9\\\"}},\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"6ca5wNZwDmX83DmIfk6o_8V6CSO7fqs-T8v_ziUeznE\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "unknown action",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":\\\"close_tab\\\",\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"u0yOsJgCQ1ERvSPXqnrc8OrlCuhJnz31wwTmsLnZ5JQ\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "close_tab as a bare string",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"click\\\":{\\\"element\\\":\\\"e31\\\",\\\"button\\\":\\\"left\\\",\\\"click_count\\\":3}},\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"-jRBysnm1wL0Qyb4L9KGnwFP8UDLhqYHJxo9a4o1w4s\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "click count of three",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"click\\\":{\\\"element\\\":\\\"e31\\\",\\\"button\\\":\\\"middle\\\",\\\"click_count\\\":1}},\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"8H5HMrIZjGtX6CH5xdsX95PH6k303xtpRfS5bzPHC9A\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "middle button",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"type\\\":{\\\"element\\\":\\\"e40\\\",\\\"text\\\":\\\"\\\",\\\"replace\\\":false}},\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"p8EgVgWh9p8eU-QGU0Ioh-3ZFa5OfD3B6A-xYmFKDIU\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "typing an empty text",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"type\\\":{\\\"element\\\":\\\"e40\\\",\\\"text\\\":\\\"Gotowe, PR #12\\\"}},\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"d6uGjLtUToDvu8dcnJ3wUmDYLVphe3fc0yrFXP-nRiQ\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "typing without the replace switch",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"press_key\\\":{\\\"key\\\":\\\"ArrowDown\\\"}},\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"ktIKLO5B9XsWU1EG2leCpswGAhzoOR48OjlAwL9naTs\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "press_key without the element",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"press_key\\\":{\\\"key\\\":\\\"Backspace\\\",\\\"element\\\":\\\"#e42\\\"}},\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"pCwhZI7ofXtt5lhM47HAsd2ad1E4MJYhFFcJcvCygak\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "press_key on a malformed element",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"result\\\":{\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":\\\"https://example.com\\\",\\\"effect\\\":\\\"none\\\",\\\"selected\\\":null,\\\"dialog\\\":null,\\\"target\\\":{\\\"role\\\":\\\"text box\\\",\\\"name\\\":\\\"Notatki\\\"},\\\"length_before\\\":null,\\\"length_after\\\":null},\\\"error\\\":null}\",\"id\":\"f1\",\"mac\":\"XhOPbM_0srkpfxzRoT9iVNZGMDftT4-ntgWllcHOzPE\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.result\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "key target with a role that is not a word",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"wait\\\":{\\\"ms\\\":2000,\\\"text\\\":\\\"Saved\\\",\\\"navigation\\\":null}},\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"Vh0QzGtV_GXDF9d0zBs2aWMMhqQL6a91hnm7MfD4VRQ\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "wait for a time and a text",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"wait\\\":{\\\"ms\\\":null,\\\"text\\\":null,\\\"navigation\\\":false}},\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"vLAj-O1r51P_qL6ZRd0mS9ZOuIs9xeg2j1iLjwC2uVM\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "wait for no navigation",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"wait\\\":{\\\"ms\\\":60001,\\\"text\\\":null,\\\"navigation\\\":null}},\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"FcUnOE7bYfVvLGp47vOfevEWwXliuIqPkfq0KU42MfM\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "wait over a minute",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"dialog_respond\\\":{\\\"accept\\\":false,\\\"prompt_text\\\":\\\"x\\\"}},\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"zHXlCq33ZJYtJgcKsJtsswVQaxZwzS2MA-vyfmcpxu4\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "prompt text on a dismissed dialog",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"upload\\\":{\\\"element\\\":\\\"e50\\\",\\\"files\\\":[{\\\"path\\\":\\\"/Users/a/project/docs/\\\\nraport.pdf\\\",\\\"bytes\\\":52311},{\\\"path\\\":\\\"C:\\\\\\\\Users\\\\\\\\a\\\\\\\\project\\\\\\\\docs\\\\\\\\zał.png\\\",\\\"bytes\\\":0}]}},\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"r9IEfLgQBrR87J_T3KKCZMD982HPKLT13yYDhKNfMIc\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "upload path with a newline",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"navigate\\\":{\\\"url\\\":\\\"https://example.com/\\\",\\\"link\\\":null,\\\"history\\\":\\\"back\\\"}},\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"SZF8_JeBYP05teBkgLmFSwfiF8NuUN0KRMoB38nRuLA\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "navigate with a url and a history step",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"navigate\\\":{\\\"url\\\":null,\\\"link\\\":null,\\\"history\\\":\\\"home\\\"}},\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"CskNwFEay-Ku1Gx6Xzzd3bH9CP0sWUvuZtnCP5dPrUo\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "unknown history step",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"hover\\\":{\\\"element\\\":\\\"e9\\\"}}}\",\"id\":\"f1\",\"mac\":\"XYl0jMHceM-SkPRiDD5CNPn-KT9uaEYSlghR9eQZqas\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "prepare without a ttl",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"hover\\\":{\\\"element\\\":\\\"e9\\\"}},\\\"ttl_ms\\\":0}\",\"id\":\"f1\",\"mac\":\"hAiizA7dDm2CC1vwZMu4sK9yBtZ8KVGbcNCZiuWdHzY\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "prepare ttl of zero",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"hover\\\":{\\\"element\\\":\\\"e9\\\"}},\\\"ttl_ms\\\":600001}\",\"id\":\"f1\",\"mac\":\"AORbxdd2F5Z8TimKnL5fTDjKqoi8Y7wGYGyiM6DgDx8\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "prepare ttl over ten minutes",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"report\\\":{\\\"kind\\\":\\\"submit\\\",\\\"user_step\\\":null,\\\"top_origin\\\":\\\"https://example.com\\\",\\\"frame_origin\\\":\\\"https://frame.example\\\",\\\"destination_origin\\\":\\\"https://example.com\\\",\\\"basis_digest\\\":\\\"wcLDxMXGx8jJysvMzc7P0NHS09TV1tfY2drb3N3e3-A\\\",\\\"action_digest\\\":\\\"0LcQMkwYWBLE2muyqm1u7emoyc6tDRMfbuZGn-4RM9k\\\"},\\\"error\\\":\\\"STALE_REF\\\"}\",\"id\":\"f1\",\"mac\":\"vG8xTbfYYqJseVwHZqWydB416Gmanni-CqYK3lSmxeI\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepared\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "prepared with a report and an error",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"report\\\":null,\\\"error\\\":null}\",\"id\":\"f1\",\"mac\":\"8SY_IxM_xWWmu9ZAijRTrVcuvG4LtAj8YZ2UUbW_5Mc\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepared\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "prepared without a report or an error",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"report\\\":{\\\"kind\\\":\\\"input\\\",\\\"user_step\\\":\\\"pin\\\",\\\"top_origin\\\":\\\"https://example.com\\\",\\\"frame_origin\\\":\\\"https://frame.example\\\",\\\"destination_origin\\\":null,\\\"basis_digest\\\":\\\"wcLDxMXGx8jJysvMzc7P0NHS09TV1tfY2drb3N3e3-A\\\",\\\"action_digest\\\":\\\"0LcQMkwYWBLE2muyqm1u7emoyc6tDRMfbuZGn-4RM9k\\\"},\\\"error\\\":null}\",\"id\":\"f1\",\"mac\":\"UmrmwTnt83gGokAFXjEG40bjDYomwgwxuJ0SEglFyYw\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepared\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "unknown user step",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"report\\\":{\\\"kind\\\":\\\"pay\\\",\\\"user_step\\\":null,\\\"top_origin\\\":\\\"https://example.com\\\",\\\"frame_origin\\\":\\\"https://frame.example\\\",\\\"destination_origin\\\":\\\"https://example.com\\\",\\\"basis_digest\\\":\\\"wcLDxMXGx8jJysvMzc7P0NHS09TV1tfY2drb3N3e3-A\\\",\\\"action_digest\\\":\\\"0LcQMkwYWBLE2muyqm1u7emoyc6tDRMfbuZGn-4RM9k\\\"},\\\"error\\\":null}\",\"id\":\"f1\",\"mac\":\"6RuOWaSm1wtBFgDTp0jLPsIKscCGVm0ikXHlqeTIMKw\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepared\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "unknown action kind",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"report\\\":{\\\"kind\\\":\\\"submit\\\",\\\"user_step\\\":null,\\\"top_origin\\\":\\\"https://example.com\\\",\\\"frame_origin\\\":\\\"https://frame.example/admin\\\",\\\"destination_origin\\\":\\\"https://example.com\\\",\\\"basis_digest\\\":\\\"wcLDxMXGx8jJysvMzc7P0NHS09TV1tfY2drb3N3e3-A\\\",\\\"action_digest\\\":\\\"0LcQMkwYWBLE2muyqm1u7emoyc6tDRMfbuZGn-4RM9k\\\"},\\\"error\\\":null}\",\"id\":\"f1\",\"mac\":\"ruK0D1TxFpHz1S_38CW_Q9ZBESaitx4Y7MvLKdeY1Q4\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepared\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "report origin with a path",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"action_digest\\\":\\\"AA0LcQMkwYWBLE2muyqm1u7emoyc6tDRMfbuZGn-4RM9k\\\"}\",\"id\":\"f1\",\"mac\":\"iUycw69AjGaMpJg0-gbfgBmVzuTB_BIgXJmvZMp7buc\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.commit\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "short action digest",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"consent_id\\\":\\\"k1\\\",\\\"action_digest\\\":\\\"0LcQMkwYWBLE2muyqm1u7emoyc6tDRMfbuZGn-4RM9k\\\",\\\"answer\\\":\\\"always\\\"}\",\"id\":\"f1\",\"mac\":\"d2CVJ6xyHJyVr5b69YtXixnekPDFCAqpJjDHGHXu76k\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"consent.answer\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "unknown consent answer",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"consent_id\\\":\\\"k1\\\",\\\"digest\\\":\\\"0LcQMkwYWBLE2muyqm1u7emoyc6tDRMfbuZGn-4RM9k\\\",\\\"answer\\\":\\\"once\\\"}\",\"id\":\"f1\",\"mac\":\"c20mCzowzwDM5jtplEEdE_k8aAuLzZ8C7leOJ5EKgeY\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"consent.answer\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "consent answer without a digest",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"consent_id\\\":\\\"k1\\\",\\\"prepare_id\\\":\\\"p1\\\",\\\"action_digest\\\":\\\"0LcQMkwYWBLE2muyqm1u7emoyc6tDRMfbuZGn-4RM9k\\\"}\",\"id\":\"f1\",\"mac\":\"Jp5O7-8_ODP-cxdLAEVuXDEFu9Yz4uqr-qHUjevAQf0\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"consent.request\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "consent request without task_allowed",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"kind\\\":\\\"consent.pending\\\",\\\"tab\\\":null,\\\"origin\\\":null,\\\"title\\\":null,\\\"blocker\\\":null}\",\"id\":\"f1\",\"mac\":\"PoBeKD2sHLZpLSpX_S-tmuJG5nhhwrd6XxNr1pWjxoQ\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"event\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "consent.pending without a tab",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"kind\\\":\\\"action.started\\\",\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":\\\"https://example.com\\\",\\\"title\\\":null,\\\"blocker\\\":null}\",\"id\":\"f1\",\"mac\":\"6LIGVw66omAFDro8HyYiATfCPkTAdT3OdfDifaRoqw4\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"event\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "action.started with an origin",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"kind\\\":\\\"consent.pending\\\",\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":null,\\\"title\\\":null,\\\"blocker\\\":\\\"nngceckbapebfimnlniiiahkandclblb\\\"}\",\"id\":\"f1\",\"mac\":\"_u04ClAkipE7ikDzWedHXb4q2F45vxiWgiMJFZ7rf8g\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"event\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "consent.pending with a blocker",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"kind\\\":\\\"action.started\\\",\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":null,\\\"title\\\":null,\\\"blocker\\\":\\\"nngceckbapebfimnlniiiahkandclblb\\\"}\",\"id\":\"f1\",\"mac\":\"4BuCK6KvyeQL6UpYNas46xIdCOBRLTkRjm_dIAgM0fY\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"event\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "action.started with a blocker",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"extra\\\":1,\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"hover\\\":{\\\"element\\\":\\\"e9\\\"}},\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"CJq5PUIbAeYN59qVyhtKmCsXKf4DUgr5gZj8WpYgEXI\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "extra key in op.prepare",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"report\\\":{\\\"extra\\\":1,\\\"kind\\\":\\\"submit\\\",\\\"user_step\\\":null,\\\"top_origin\\\":\\\"https://example.com\\\",\\\"frame_origin\\\":\\\"https://frame.example\\\",\\\"destination_origin\\\":\\\"https://example.com\\\",\\\"basis_digest\\\":\\\"wcLDxMXGx8jJysvMzc7P0NHS09TV1tfY2drb3N3e3-A\\\",\\\"action_digest\\\":\\\"0LcQMkwYWBLE2muyqm1u7emoyc6tDRMfbuZGn-4RM9k\\\"},\\\"error\\\":null}\",\"id\":\"f1\",\"mac\":\"8fRUelxOKFRoGIXaDWHB_ukXJTti0x_6leNFhzI1kMo\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepared\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "extra key in the prepared report",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"extra\\\":1,\\\"prepare_id\\\":\\\"p1\\\",\\\"action_digest\\\":\\\"0LcQMkwYWBLE2muyqm1u7emoyc6tDRMfbuZGn-4RM9k\\\"}\",\"id\":\"f1\",\"mac\":\"Z5XxUkwvPG9mviTQlTMhDCtk1azG_EzT1D6BO0WE6NM\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.commit\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "extra key in op.commit",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"extra\\\":1,\\\"sensitive_pages\\\":[\\\"gitlab.example.com/-/user_settings/*\\\",\\\"*.bank.example\\\"],\\\"show_actions\\\":true}\",\"id\":\"f1\",\"mac\":\"WnPbRxHCiPuxeSzItz7KQCWnN9A66I8iAS5D0rsB5To\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"session.pages\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "extra key in session.pages",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"extra\\\":1}\",\"id\":\"f1\",\"mac\":\"adfByupLhfCumbqy_J26kQl4KnxILOyvAmy2K65y2yI\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"session.stop\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "extra key in session.stop",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"extra\\\":1,\\\"origin\\\":\\\"http://homeassistant.local:8123\\\"}\",\"id\":\"f1\",\"mac\":\"lmBx6QfjLINkIG-srQek_4Eg2J8GCtSDsJwtriu0D4E\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"site.request\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "extra key in site.request",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"origin\\\":\\\"http://homeassistant.local:8123/lovelace\\\"}\",\"id\":\"f1\",\"mac\":\"ugvNEG7PGTG031dnrZsFPXVp1tHUYdynylyGZUIhiZE\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"site.request\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "site.request with an address instead of an origin",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"extra\\\":1,\\\"prepare_id\\\":\\\"p1\\\"}\",\"id\":\"f1\",\"mac\":\"HCYVFCfLj49ve1lbXaaJchzfIig6mKUkOrxcsBO59Pc\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.cancel\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "extra key in op.cancel",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"extra\\\":1,\\\"consent_id\\\":\\\"k1\\\",\\\"prepare_id\\\":\\\"p1\\\",\\\"action_digest\\\":\\\"0LcQMkwYWBLE2muyqm1u7emoyc6tDRMfbuZGn-4RM9k\\\",\\\"task_allowed\\\":true}\",\"id\":\"f1\",\"mac\":\"c8b6jEhSHckQ-Pfebq-LumP1PKh_aYJ70DSCLpGtDeA\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"consent.request\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "extra key in consent.request",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"extra\\\":1,\\\"consent_id\\\":\\\"k1\\\",\\\"action_digest\\\":\\\"0LcQMkwYWBLE2muyqm1u7emoyc6tDRMfbuZGn-4RM9k\\\",\\\"answer\\\":\\\"once\\\"}\",\"id\":\"f1\",\"mac\":\"Pjrn_Q5572PgIlWDalRXEio9wOZHiY0QT5a4Im5ZO-M\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"consent.answer\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "extra key in consent.answer",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"result\\\":{\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":\\\"https://example.com\\\",\\\"extra\\\":1,\\\"effect\\\":\\\"navigated\\\",\\\"selected\\\":null,\\\"dialog\\\":null,\\\"target\\\":null,\\\"length_before\\\":null,\\\"length_after\\\":null},\\\"error\\\":null}\",\"id\":\"f1\",\"mac\":\"w8yR_jaFeeEQU9weej-1mwJ5WJSO97AlyOXcLotb3U8\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.result\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "extra key in an action result",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"upload\\\":{\\\"element\\\":\\\"e50\\\",\\\"files\\\":[{\\\"path\\\":\\\"docs/raport.pdf\\\",\\\"bytes\\\":52311},{\\\"path\\\":\\\"C:\\\\\\\\Users\\\\\\\\a\\\\\\\\project\\\\\\\\docs\\\\\\\\zał.png\\\",\\\"bytes\\\":0}]}},\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"A1Wt7Jt8lQMFGO0rCwru4kRLOkJbGy4Ee66q_SNIUVw\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "upload of a relative path",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"upload\\\":{\\\"element\\\":\\\"e50\\\",\\\"files\\\":[{\\\"path\\\":\\\"/Users/a/project/../../b/.ssh/id_rsa\\\",\\\"bytes\\\":52311},{\\\"path\\\":\\\"C:\\\\\\\\Users\\\\\\\\a\\\\\\\\project\\\\\\\\docs\\\\\\\\zał.png\\\",\\\"bytes\\\":0}]}},\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"a1M8sCUTs8vex6ZSYxrIM_odJPH0wJbj1bagPxRHQCM\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "upload path with a parent segment",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"upload\\\":{\\\"element\\\":\\\"e50\\\",\\\"files\\\":[{\\\"path\\\":\\\"/Users/a/project/docs/raport.pdf\\\",\\\"bytes\\\":10485761},{\\\"path\\\":\\\"C:\\\\\\\\Users\\\\\\\\a\\\\\\\\project\\\\\\\\docs\\\\\\\\zał.png\\\",\\\"bytes\\\":0}]}},\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"M1iJC68TX3DeYJ3RszBOxfiVtqHP5uh40MSY28PFRmg\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "upload file over the byte limit",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"result\\\":{\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":\\\"https://example.com\\\",\\\"effect\\\":\\\"downloaded\\\",\\\"selected\\\":null,\\\"dialog\\\":null,\\\"target\\\":null,\\\"length_before\\\":null,\\\"length_after\\\":null},\\\"error\\\":null}\",\"id\":\"f1\",\"mac\":\"4KaIXHrgMC0V7cFmYcZdugzIaUt2nU_X5SFOxBYwNNU\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.result\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "action result with an unknown effect",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"result\\\":{\\\"tab\\\":\\\"t1\\\",\\\"met\\\":\\\"true\\\"},\\\"error\\\":null}\",\"id\":\"f1\",\"mac\":\"pQfkF51YGLJKJO9kJ4CXOabB1TjFU7BoX7pLI4SCSIk\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.result\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "wait result with met as text",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"action\\\":{\\\"upload\\\":{\\\"element\\\":\\\"e50\\\",\\\"files\\\":[]}},\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"l02Wc13ryD-iteEs58Glqf1sJ_KoyqbiS8gQBBwDMwk\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "upload without files",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"action\\\":{\\\"upload\\\":{\\\"element\\\":\\\"e50\\\",\\\"files\\\":[{\\\"bytes\\\":1,\\\"path\\\":\\\"\\\\\\\\\\\\\\\\wsl.localhost\\\\\\\\Ubuntu\\\\\\\\home\\\\\\\\a\\\\\\\\x.txt\\\"}]}},\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"Cnfk2RvZFQdxZerAJhJ7nIu6JPSqGGG4I7j2fiJC7U4\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "upload from a network path",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"action\\\":{\\\"upload\\\":{\\\"element\\\":\\\"e50\\\",\\\"files\\\":[{\\\"bytes\\\":1,\\\"path\\\":\\\"//fileserver/share/x.txt\\\"}]}},\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"38drsJo7sttGRjy7r5GcLlU_8rcErqy3VXDJDxbFuYA\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "upload from a network path with forward slashes",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"action\\\":{\\\"upload\\\":{\\\"element\\\":\\\"e50\\\",\\\"files\\\":[{\\\"bytes\\\":1,\\\"path\\\":\\\"/\\\\\\\\fileserver\\\\\\\\share\\\\\\\\x.txt\\\"}]}},\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"Lk9qPdf1fEVvPcHD6QRYry4GpKGa0Ehr7UzT2k7Erng\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "upload from a network path with mixed slashes",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"action\\\":{\\\"upload\\\":{\\\"element\\\":\\\"e50\\\",\\\"files\\\":[{\\\"bytes\\\":5242880,\\\"path\\\":\\\"/a\\\"},{\\\"bytes\\\":5242881,\\\"path\\\":\\\"/b\\\"}]}},\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"4BYOUDP-uO5KmUrj9x1x2tH10yC_nymU8uH5UmTYLzg\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "upload over the byte limit in total",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"sensitive_pages\\\":[\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\",\\\"a.example/x\\\"],\\\"show_actions\\\":true}\",\"id\":\"f1\",\"mac\":\"FkoYx96ksPLJkZgqXtYUqLQmN4a0QhxHHXpZHYymg6I\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"session.pages\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "too many sensitive pages",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"sensitive_pages\\\":[\\\"https://a.example/x\\\"],\\\"show_actions\\\":true}\",\"id\":\"f1\",\"mac\":\"NHFGhyhJThQn6ogBmkRGgZIUcQq10kvIHZ4XK6OnTk8\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"session.pages\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "sensitive page with a scheme",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"sensitive_pages\\\":[\\\"a.example:8443/x\\\"],\\\"show_actions\\\":true}\",\"id\":\"f1\",\"mac\":\"sUNdYmgIw821u0Fdru5vBnLD8TO6Ak-wTVjFEPgeFQ0\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"session.pages\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "sensitive page with a port",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"sensitive_pages\\\":[\\\"a.example/x?tab=1\\\"],\\\"show_actions\\\":true}\",\"id\":\"f1\",\"mac\":\"cqP37ezXlbNCFoAxG8m9Ii-ZtaF-RH_wMO2YYTfDo4s\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"session.pages\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "sensitive page with a query",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"sensitive_pages\\\":[\\\"A.example/x\\\"],\\\"show_actions\\\":true}\",\"id\":\"f1\",\"mac\":\"4Gy2hEo1hn0CdfvbOO1gjecB4recsk0Zkcwe_YOIxx0\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"session.pages\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "sensitive page in capitals",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"sensitive_pages\\\":[\\\"/x\\\"],\\\"show_actions\\\":true}\",\"id\":\"f1\",\"mac\":\"bXBXsZ07V0z-FJlI8QXu2RFTRhQ1gp8e_6I5uCSggpQ\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"session.pages\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "sensitive page without a host",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"sensitive_pages\\\":[\\\"a.example/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\\\"],\\\"show_actions\\\":true}\",\"id\":\"f1\",\"mac\":\"zoef-bswRrx-9ZO2JC9XRQwCoHm1GRcrAfc4WbMKR9s\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"session.pages\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "sensitive page over the length limit",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"sensitive_pages\\\":[\\\"gitlab.example.com/-/user_settings/*\\\",\\\"*.bank.example\\\"],\\\"show_actions\\\":true}\",\"id\":\"f1\",\"mac\":\"YCng77WdmfH9gDtFyKgrXpS9D8Ekob1hVA0nd0IM-Zo\",\"re\":null,\"seq\":0,\"session\":null,\"type\":\"session.pages\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "session.pages without a session",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{}\",\"id\":\"f1\",\"mac\":\"LLYDYklRHA8Z7Jw5uj9hwv7Ed75WTgn8xmmQmjy9V-8\",\"re\":null,\"seq\":0,\"session\":null,\"type\":\"session.stop\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "session.stop without a session",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{}\",\"id\":\"f1\",\"mac\":\"hQpaCsU2HzjMYXS4IpbWpIZJUgmYQqHqdozgnl1uQ-Q\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"session.stop\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "session.stop from the extension",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"origin\\\":\\\"http://homeassistant.local:8123\\\"}\",\"id\":\"f1\",\"mac\":\"Nj_K6YPFeZoX0fJ7EAV_oVz5mij85NDMP54h0hIX28Y\",\"re\":null,\"seq\":0,\"session\":null,\"type\":\"site.request\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "site.request without a session",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"origin\\\":\\\"http://homeassistant.local:8123\\\"}\",\"id\":\"f1\",\"mac\":\"1eevxjeXYm0xxuPVuxANjuYCWeV04EBq861soS1Z5gc\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"site.request\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "site.request from the extension",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"hover\\\":{\\\"element\\\":\\\"e9\\\"}},\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"KAEnYUJ63IvTzg2e-EgOGvkBik4BPO2FFoPNWXkj1Nc\",\"re\":null,\"seq\":0,\"session\":null,\"type\":\"op.prepare\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "op.prepare without a session",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"hover\\\":{\\\"element\\\":\\\"e9\\\"}},\\\"ttl_ms\\\":600000}\",\"id\":\"f1\",\"mac\":\"8FqGNDtVW9JgWXvNzoTrL66w9K0O2EADWsGE1qyvhCU\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepare\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "op.prepare from the extension",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"op\\\":\\\"list_tabs\\\",\\\"tab\\\":null,\\\"cursor\\\":0,\\\"link\\\":null,\\\"url\\\":null,\\\"direction\\\":null}\",\"id\":\"f1\",\"mac\":\"RN_KbIDXlQUHYn9GnWQykwatQQ8WUOC_IxYnENL3GDs\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.call\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "list_tabs with a cursor",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"op\\\":\\\"screenshot\\\",\\\"tab\\\":\\\"t1\\\",\\\"cursor\\\":0,\\\"link\\\":null,\\\"url\\\":null,\\\"direction\\\":null}\",\"id\":\"f1\",\"mac\":\"RJNZR262UeweOTPm3pXbmwhh9BRKK6GdIyyjfLtUTf8\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.call\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "screenshot with a cursor",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"result\\\":{\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":\\\"https://example.com\\\",\\\"text\\\":\\\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\\",\\\"cursor\\\":null,\\\"skipped_frames\\\":[]},\\\"error\\\":null}\",\"id\":\"f1\",\"mac\":\"AExr7LCeSFMwquRwUqBCeACFwy4WSkfsDyACQC5nmY8\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.result\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "read_page text over 48000 characters",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"result\\\":{\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":\\\"https://example.com\\\",\\\"text\\\":\\\"Example Domain\\\",\\\"cursor\\\":null,\\\"skipped_frames\\\":[{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"unavailable\\\"}]},\\\"error\\\":null}\",\"id\":\"f1\",\"mac\":\"0ZA5GfBUzEyJD-nDYXJjndhA-mZ39EQ-l-nUFKm0mMA\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.result\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "more than 64 skipped frames",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"result\\\":{\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":\\\"https://example.com\\\",\\\"text\\\":\\\"Report\\\\n[Frame 1: https://euc-excel.officeapps.live.com]\\\\nfield [Name Box](#e3)\\\",\\\"cursor\\\":null,\\\"skipped_frames\\\":[],\\\"frame_origins\\\":[\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\",\\\"https://frame.example\\\"]},\\\"error\\\":null}\",\"id\":\"f1\",\"mac\":\"3Gj8SP5VbDGDTlIPMesfVEQfwDjirlGiEjlzHPjG0Dw\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.result\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "more than 64 frame origins",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"result\\\":{\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":\\\"https://example.com\\\",\\\"image\\\":\\\"iVBORw0KGgo\\\",\\\"width\\\":8,\\\"height\\\":8,\\\"masked\\\":1},\\\"error\\\":null}\",\"id\":\"f1\",\"mac\":\"iq-Vv3EcSLJ9rjI9BUZ5YLWrHak61fDieCgh_y4Xpa8\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.result\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "screenshot image that is not a JPEG",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"op\\\":\\\"navigate\\\",\\\"tab\\\":\\\"t1\\\",\\\"cursor\\\":null,\\\"link\\\":\\\"e12\\\",\\\"url\\\":\\\"https://example.com/\\\",\\\"direction\\\":null}\",\"id\":\"f1\",\"mac\":\"Df2bX1dpl8sNLmRvDavKwxDmkHe1CY7WjwNYp35dzqM\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.call\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "navigate with both a link and a url",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"kind\\\":\\\"site.denied\\\",\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":\\\"https://example.com\\\",\\\"title\\\":null,\\\"blocker\\\":null}\",\"id\":\"f1\",\"mac\":\"2TnYU3nZQpP-XrdQ1_kybL1qJklX7x6SjHXlPNBj5RM\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"event\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "site.denied with a tab",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"op\\\":\\\"navigate\\\",\\\"tab\\\":\\\"t1\\\",\\\"cursor\\\":null,\\\"link\\\":\\\"e12\\\",\\\"url\\\":null,\\\"direction\\\":null,\\\"new_site\\\":true}\",\"id\":\"f1\",\"mac\":\"t1aEvnRAoUFadEY16FUv6vuFwNd0-y5NfQjS0CyDxaA\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.call\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "new_site on a navigate to a link",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"op\\\":\\\"navigate\\\",\\\"tab\\\":\\\"t1\\\",\\\"cursor\\\":null,\\\"link\\\":null,\\\"url\\\":\\\"https://new.example/search?q=1\\\",\\\"direction\\\":null,\\\"new_site\\\":\\\"yes\\\"}\",\"id\":\"f1\",\"mac\":\"5drEEpHiiDF7u3ZzWxdq8K5Yijrv3t4ZNEZzJ6ktM-4\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.call\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "new_site that is not a boolean",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"op\\\":\\\"open_tab\\\",\\\"tab\\\":\\\"t1\\\",\\\"cursor\\\":null,\\\"link\\\":\\\"e012\\\",\\\"url\\\":null,\\\"direction\\\":null}\",\"id\":\"f1\",\"mac\":\"2Jw3gCimnxz_IhbcizK_ufDzcgR9ZeoRV1wGmLAnKjY\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.call\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "link ref with a leading zero",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"project_label\\\":\\\"demo\\\",\\\"level\\\":\\\"view\\\",\\\"sites\\\":{\\\"mode\\\":\\\"list\\\",\\\"rules\\\":[\\\"https://example.com:443\\\",\\\"*.example.org\\\"]},\\\"consent\\\":\\\"ask\\\"}\",\"id\":\"f1\",\"mac\":\"r_a7LRvn4xBbsscmx0beaMktq4YTJpcT9sUNMppw8s8\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"session.open\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "site with the default port",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"level\\\":\\\"browse\\\",\\\"sites\\\":{\\\"mode\\\":\\\"always\\\",\\\"rules\\\":[]},\\\"consent\\\":\\\"relaxed\\\"}\",\"id\":\"f1\",\"mac\":\"9bNxGJIoVrfc_vc4mw01Nj54BUL7XQwhSwfSBcIMGd8\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"session.policy\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "unknown sites mode",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"level\\\":\\\"browse\\\",\\\"sites\\\":{\\\"mode\\\":\\\"ask\\\",\\\"rules\\\":[]},\\\"consent\\\":\\\"careful\\\"}\",\"id\":\"f1\",\"mac\":\"TGdfwQ-HcgWcnTLU3c7fH6vx-7-a3KKws4rhpAccNHs\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"session.policy\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "unknown consent mode",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "desktop_to_extension",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"project_label\\\":\\\"demo\\\",\\\"level\\\":\\\"view\\\",\\\"sites\\\":{\\\"mode\\\":\\\"list\\\",\\\"rules\\\":[\\\"https://example.com\\\",\\\"*.example.org\\\"]}}\",\"id\":\"f1\",\"mac\":\"xNED32Toly8FDfAQAD0X7p5aghRzu9caVJpRIC4pefw\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"session.open\",\"v\":1}"
+    ],
+    "key": "k_d2e",
+    "name": "session open without a consent mode",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"result\\\":{\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":\\\"https://example.com\\\",\\\"text\\\":\\\"# Example Domain\\\\n[More information](#e12)\\\",\\\"cursor\\\":42,\\\"skipped_frames\\\":[{\\\"origin\\\":\\\"https://ads.example\\\",\\\"reason\\\":\\\"ad\\\"},{\\\"origin\\\":\\\"https://other.example\\\",\\\"reason\\\":\\\"origin_not_allowed\\\"},{\\\"origin\\\":null,\\\"reason\\\":\\\"hidden\\\"}]},\\\"error\\\":null}\",\"id\":\"f1\",\"mac\":\"Pgz0J5lVlf-_uEKlDEbpQDfF3K9G2P-Vh_hXGdonXR4\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.result\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "unknown skip reason",
+    "pad_to_bytes": null
+  }
+]

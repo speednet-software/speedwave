@@ -1,20 +1,15 @@
 use serde::Serialize;
 
-/// Response from `detect_cloudstorage_path`.
 #[derive(Debug, Serialize)]
 pub struct CloudStorageDetectionResult {
-    /// Whether the given path is inside a known CloudStorage managed directory.
     pub is_cloudstorage: bool,
-    /// Human-readable provider name if detected (e.g. "OneDrive"), or null.
     pub provider: Option<String>,
 }
 
-/// Detects whether `dir` is inside a known CloudStorage managed directory. Used by
-/// `CreateProjectModal` to warn before adding a project that may require TCC permission.
 #[tauri::command]
 pub fn detect_cloudstorage_path(dir: String) -> Result<CloudStorageDetectionResult, String> {
     let path = std::path::Path::new(&dir);
-    match speedwave_runtime::cloudstorage::detect_cloudstorage_provider(path) {
+    match speedwave_runtime::api::cloudstorage::detect_cloudstorage_provider(path) {
         Some(provider) => Ok(CloudStorageDetectionResult {
             is_cloudstorage: true,
             provider: Some(provider.display_name().to_string()),

@@ -121,3 +121,5 @@ export interface SecurityPolicyUpdate {
   /** The user's own detector selection, without an MDM-forced value. */
   pii_ner_enabled: boolean;
 }
+
+export const SECURITY_SECTION_ID = 'section-security';

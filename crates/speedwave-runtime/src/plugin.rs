@@ -1,35 +1,14 @@
-//! Plugin manifest schema, validation, and install/remove lifecycle.
-
 use crate::compose::container_user;
 use crate::consts;
 use crate::signing;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use speedwave_secret_store::{secret_exists_in, SecretName, SecretStore};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-/// Slug validation: lowercase letters, digits, hyphens. Starts with letter. Max 64 chars.
-const SLUG_PATTERN: &str = r"^[a-z][a-z0-9-]{0,63}$";
+pub use speedwave_fs::is_valid_slug;
+use speedwave_fs::validate_slug;
 
-/// Public predicate version of [`validate_slug`], for callers wanting a `bool` rather than
-/// `Result<()>` (e.g. defense-in-depth checks in worker spec hooks).
-pub fn is_valid_slug(slug: &str) -> bool {
-    validate_slug(slug).is_ok()
-}
-
-/// Token-readiness verdict for a plugin. Test-only: Desktop computes readiness with
-/// `blocks_plugin_readiness` directly (`plugin_cmd.rs`); this crate only models it in tests.
-#[cfg(test)]
-#[derive(Debug, PartialEq)]
-enum TokenStatus {
-    /// All required secret fields have token files.
-    Configured,
-    /// Some or all required secret fields are missing token files.
-    NotConfigured { missing: Vec<String> },
-    /// Plugin has no auth fields requiring tokens.
-    NoTokensRequired,
-}
-
-/// RAII guard that removes a temporary directory on drop.
 struct TmpDirGuard(PathBuf);
 impl Drop for TmpDirGuard {
     fn drop(&mut self) {
@@ -48,7 +27,7 @@ pub struct AuthFieldDef {
     pub field_type: String,
     /// Placeholder text for the input.
     pub placeholder: String,
-    /// Whether the value is a secret (stored as a token file).
+    /// Whether the value is a secret (kept in the encrypted secret store, never a token file).
     pub is_secret: bool,
     /// Whether the user must provide a value before the plugin can run. Defaults to `true` so
     /// manifests that omit the field keep the pre-existing strict behavior.
@@ -68,15 +47,13 @@ pub struct AuthFieldDef {
     pub oauth_flow: bool,
 }
 
-/// Allowed `auth_fields[].field_type` values. Public plugin contract — mirrored by the TS
-/// `PluginAuthFieldType` union (`models/plugin.ts`); parity is test-enforced.
 pub(crate) const ALLOWED_AUTH_FIELD_TYPES: &[&str] = &["text", "password", "textarea"];
 
 /// A regex format constraint for an [`AuthFieldDef`] value (manifest schema, public plugin
 /// contract): a single anchored pattern plus an optional human-readable message.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct AuthFieldValidation {
-    /// Raw regex string from the manifest, always funnelled through [`compile_anchored_pattern`]
+    /// Raw regex string from the manifest, always funnelled through `compile_anchored_pattern`
     /// — see that fn for cap+compile invariants.
     pub pattern: String,
     /// Optional message shown when the value fails the pattern. When absent,
@@ -85,9 +62,7 @@ pub struct AuthFieldValidation {
     pub message: Option<String>,
 }
 
-/// Single gate for `auth_fields[].validation.pattern`: rejects empty/oversized, compiles anchored
-/// full-match (`^(?:pattern)$`); mirrors Desktop's `validationErrorFor` (JS/RE2 differ, ADR-015).
-pub fn compile_anchored_pattern(pattern: &str) -> Result<regex::Regex, String> {
+fn compile_anchored_pattern(pattern: &str) -> Result<regex::Regex, String> {
     if pattern.is_empty() {
         return Err("has an empty validation.pattern (omit `validation` instead)".to_string());
     }
@@ -184,6 +159,28 @@ pub enum OAuthAuthStyle {
     Body,
 }
 
+/// Host of the OAuth loopback redirect URI.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OAuthRedirectHost {
+    /// `127.0.0.1`.
+    #[default]
+    #[serde(rename = "127.0.0.1")]
+    Loopback,
+    /// `localhost`.
+    #[serde(rename = "localhost")]
+    Localhost,
+}
+
+impl OAuthRedirectHost {
+    /// Host name in the redirect URI.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            OAuthRedirectHost::Loopback => "127.0.0.1",
+            OAuthRedirectHost::Localhost => "localhost",
+        }
+    }
+}
+
 /// OAuth2 declaration in `plugin.json`. Drives the host-side `generic` provider
 /// and the `start_plugin_oauth` flow. See ADR-069.
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -226,6 +223,9 @@ pub struct PluginOAuthSpec {
     /// `None` picks an ephemeral port (RFC 8252 §7.3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub redirect_port: Option<u16>,
+    /// Host of the loopback redirect URI.
+    #[serde(default)]
+    pub redirect_host: OAuthRedirectHost,
 }
 
 /// Parsed `plugin.json` manifest (contract surface — see CLAUDE.md).
@@ -246,8 +246,7 @@ pub struct PluginManifest {
     /// `description`). Omitted → `None`; capped at [`consts::PLUGIN_INSTRUCTIONS_MAX_BYTES`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions: Option<String>,
-    /// Deprecated, ignored by the compose emitter — all workers listen on [`consts::PORT_WORKER`]
-    /// (ADR-038). Kept `Option<u16>` for old signed manifests; non-zero warns at render time.
+    /// Deprecated, ignored by the compose emitter.
     #[serde(default, skip_serializing)]
     pub port: Option<u16>,
     /// Pre-built image tag, if the plugin ships one.
@@ -284,8 +283,8 @@ pub struct PluginManifest {
     /// desktop-side app. Desktop spawns one `HostBridge`; worker gets URL/token via env (ADR-063).
     #[serde(default)]
     pub host_bridge: Option<HostBridgeManifest>,
-    /// Optional OAuth2 declaration. Drives host-side authorization + refresh
-    /// via the `oauth` worker; secrets stay off-mount. See ADR-069.
+    /// Optional OAuth2 declaration. Drives host-side authorization and refresh; secrets stay
+    /// off-mount. See ADR-069.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oauth: Option<PluginOAuthSpec>,
 }
@@ -368,21 +367,16 @@ pub enum HostBridgeCollisionPolicy {
     EvictOlder,
 }
 
-/// Streaming progress event emitted while `install_plugin` runs. Phase strings are the public IPC
-/// contract (`plugin_install_status`, [`ALL_PLUGIN_INSTALL_PHASES`]); `error` is always sanitized.
 #[derive(Serialize, Debug, Clone)]
 #[serde(rename_all = "snake_case")]
 pub struct PluginInstallProgress {
-    /// Current install phase (see [`ALL_PLUGIN_INSTALL_PHASES`]).
-    pub phase: String,
-    /// Human-readable progress message.
-    pub message: String,
-    /// Sanitized error message if the phase failed.
-    pub error: Option<String>,
+    phase: String,
+    message: String,
+    error: Option<String>,
 }
 
 /// Outcome returned by [`install_plugin`]: distinguishes a fully-installed plugin from one whose
-/// image build deferred to the next launch (`.image_pending` marker remains).
+/// image build deferred to the next launch (the `plugin-state/<slug>/image_pending` marker remains).
 #[derive(Debug, Clone)]
 pub enum InstallOutcome {
     /// Fully installed and image built.
@@ -390,17 +384,6 @@ pub enum InstallOutcome {
     /// Installed; image build deferred to the next launch.
     InstalledPendingBuild(PluginManifest),
 }
-
-/// SSOT for the phase strings emitted by [`install_plugin`]; mirrored as `PLUGIN_INSTALL_PHASES`
-/// in `models/plugin.ts` (no codegen — update both sides by hand on any change).
-pub const ALL_PLUGIN_INSTALL_PHASES: &[&str] = &[
-    "verifying",
-    "extracting",
-    "building",
-    "done",
-    "failed",
-    "done_with_pending_build",
-];
 
 /// Lightweight summary of a plugin manifest for the install-overlay pre-fetch path. Read by
 /// `peek_plugin_manifest` from the ZIP without signature verification, extraction, or side-effects.
@@ -414,8 +397,7 @@ pub struct PluginManifestSummary {
     pub has_service_id: bool,
 }
 
-/// Returns `~/.speedwave/plugins/`
-pub fn plugins_base_dir() -> anyhow::Result<PathBuf> {
+pub(crate) fn plugins_base_dir() -> anyhow::Result<PathBuf> {
     Ok(plugins_base_dir_in(consts::data_dir()))
 }
 
@@ -423,13 +405,10 @@ pub(crate) fn plugins_base_dir_in(data_dir: &Path) -> PathBuf {
     data_dir.join("plugins")
 }
 
-/// The claude-resources dir a plugin's `/speedwave/plugins/<slug>` mount must come from —
-/// shared by the renderer (`compose/plugins.rs`) and `SecurityCheck::check_claude_workspace_mount`.
-pub fn plugin_claude_resources_dir(plugin_dir: &Path) -> PathBuf {
+pub(crate) fn plugin_claude_resources_dir(plugin_dir: &Path) -> PathBuf {
     plugin_dir.join("claude-resources")
 }
 
-/// Returns the base directory for mutable per-plugin state — default `~/.speedwave/plugin-state/`.
 fn plugin_state_base_for(plugins_dir: &Path) -> PathBuf {
     plugins_dir
         .parent()
@@ -458,8 +437,6 @@ pub fn plugin_state_dir(slug: &str) -> PathBuf {
 /// Desktop's `HostBridge` writes it, the CLI compose builder reads it back (ADR-063, ADR-074).
 pub const BRIDGE_TOKEN_FILENAME: &str = "bridge-token";
 
-/// Read a plugin's persisted host-bridge token from `plugin-state/<slug>/bridge-token`. Returns
-/// the trimmed UUID, or `None` if absent/empty/non-UUID — no malformed value reaches compose.
 pub(crate) fn read_persistent_bridge_token_from(plugins_dir: &Path, slug: &str) -> Option<String> {
     read_bridge_token_at(&plugin_state_dir_for(plugins_dir, slug).join(BRIDGE_TOKEN_FILENAME))
 }
@@ -496,15 +473,10 @@ fn image_pending_marker_for(plugins_dir: &Path, slug: &str) -> PathBuf {
     plugin_state_dir_for(plugins_dir, slug).join("image_pending")
 }
 
-/// Returns true if the plugin has a pending image build, looking in both
-/// the new state directory and the legacy in-tree location.
-fn has_pending_image_build_for(plugins_dir: &Path, plugin_dir: &Path, slug: &str) -> bool {
+fn has_pending_image_build_for(plugins_dir: &Path, slug: &str) -> bool {
     image_pending_marker_for(plugins_dir, slug).exists()
-        || plugin_dir.join(".image_pending").exists()
 }
 
-/// Marks the plugin's image build as pending. Always writes to the new state directory
-/// (`<plugin-state-base>/<slug>/image_pending`), never into the signed plugin tree.
 fn mark_image_pending_for(plugins_dir: &Path, slug: &str) -> anyhow::Result<()> {
     let dir = plugin_state_dir_for(plugins_dir, slug);
     std::fs::create_dir_all(&dir)?;
@@ -512,23 +484,16 @@ fn mark_image_pending_for(plugins_dir: &Path, slug: &str) -> anyhow::Result<()> 
     Ok(())
 }
 
-/// Clears the pending marker for `slug`, in both the state directory and
-/// the legacy in-tree location. Best-effort — a missing marker is fine.
-fn clear_image_pending_for(plugins_dir: &Path, plugin_dir: &Path, slug: &str) {
+fn clear_image_pending_for(plugins_dir: &Path, slug: &str) {
     let _ = std::fs::remove_file(image_pending_marker_for(plugins_dir, slug));
-    let _ = std::fs::remove_file(plugin_dir.join(".image_pending"));
 }
 
-/// Marker under `plugin-state/<slug>/` holding the previously-built image tag
-/// in use while a failed content-addressed rebuild is pending retry (ADR-072).
 const IMAGE_REBUILD_PENDING_MARKER: &str = "image_rebuild_pending";
 
 fn image_rebuild_pending_marker_for(plugins_dir: &Path, slug: &str) -> PathBuf {
     plugin_state_dir_for(plugins_dir, slug).join(IMAGE_REBUILD_PENDING_MARKER)
 }
 
-/// Charset gate for tags read back from plugin-state before they reach the
-/// compose `image:` field — blocks YAML injection via a tampered marker.
 fn is_safe_image_ref(tag: &str) -> bool {
     !tag.is_empty()
         && tag.len() <= 256
@@ -537,7 +502,6 @@ fn is_safe_image_ref(tag: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ':' | '/'))
 }
 
-/// Reads the recorded fallback tag; `None` when absent, a symlink, or unsafe.
 fn read_image_fallback_tag_for(plugins_dir: &Path, slug: &str) -> Option<String> {
     let path = image_rebuild_pending_marker_for(plugins_dir, slug);
     if path
@@ -567,108 +531,13 @@ pub(crate) fn write_image_fallback_tag_for(
     Ok(())
 }
 
-/// Best-effort clear — after a successful rebuild, or when the
-/// content-addressed image turns out to be present after all.
 fn clear_image_rebuild_pending_for(plugins_dir: &Path, slug: &str) {
     let _ = std::fs::remove_file(image_rebuild_pending_marker_for(plugins_dir, slug));
 }
 
-/// Moves a legacy marker into the plugin-state dir. Returns `true` only
-/// on a clean relocation.
-fn relocate_legacy_marker(slug: &str, legacy: &Path, target: &Path) -> bool {
-    if std::fs::rename(legacy, target).is_ok() {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        log::warn!(
-            "plugin '{slug}': cannot move .image_pending across filesystems on Windows \
-             (link count unknown); leaving legacy marker — audit will refuse this plugin"
-        );
-        false
-    }
-    #[cfg(not(windows))]
-    {
-        if let Err(e) = std::fs::write(target, b"") {
-            log::warn!(
-                "plugin '{slug}': failed to write replacement marker {}: {e}",
-                target.display()
-            );
-            return false;
-        }
-        if let Err(e) = std::fs::remove_file(legacy) {
-            log::warn!(
-                "plugin '{slug}': wrote replacement marker but failed to remove legacy {}: {e}; \
-                 audit will refuse this plugin on next load",
-                legacy.display()
-            );
-            return false;
-        }
-        true
-    }
-}
-
-/// Migrates the legacy in-tree `.image_pending` marker out of the signed plugin tree (idempotent,
-/// root-level regular files only, not symlinks). Run before `audit_all`/`list_verified_*`.
-fn migrate_legacy_image_pending(plugins_dir: &Path, plugin_dir: &Path, slug: &str) {
-    let legacy = plugin_dir.join(".image_pending");
-    let Ok(meta) = std::fs::symlink_metadata(&legacy) else {
-        return;
-    };
-    if !meta.file_type().is_file() {
-        log::warn!(
-            "plugin '{}': legacy .image_pending is not a regular file ({:?}); leaving untouched",
-            slug,
-            meta.file_type()
-        );
-        return;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if meta.nlink() > 1 {
-            log::warn!(
-                "plugin '{}': legacy .image_pending has nlink={} (hardlink); leaving untouched",
-                slug,
-                meta.nlink()
-            );
-            return;
-        }
-    }
-    let target_dir = plugin_state_dir_for(plugins_dir, slug);
-    if let Err(e) = std::fs::create_dir_all(&target_dir) {
-        log::warn!(
-            "plugin '{}': failed to create plugin-state dir {}: {e}",
-            slug,
-            target_dir.display()
-        );
-        return;
-    }
-    let target = target_dir.join("image_pending");
-    if relocate_legacy_marker(slug, &legacy, &target) {
-        log::info!(
-            "plugin '{}': migrated legacy .image_pending to {}",
-            slug,
-            target.display()
-        );
-    }
-}
-
-/// Returns `~/.speedwave/tokens/<project>/<service_id>/`
-pub fn token_dir(project: &str, service_id: &str) -> anyhow::Result<PathBuf> {
-    Ok(token_dir_in(consts::data_dir(), project, service_id))
-}
-
-/// `data_dir`-parameterised variant (cf. `oauth_state_file_in`) so test code
-/// can bypass the `consts::data_dir()` OnceLock.
+/// `~/.speedwave/tokens/<project>/<service_id>/` under `data_dir`.
 pub fn token_dir_in(data_dir: &Path, project: &str, service_id: &str) -> PathBuf {
     data_dir.join("tokens").join(project).join(service_id)
-}
-
-/// Path to a plugin's non-secret settings file in its token dir, mounted `:ro` at
-/// `/tokens/_settings.json`; `data_dir`-parameterised for tests. Secrets stay in `auth_fields`.
-pub fn settings_file_in(data_dir: &Path, project: &str, service_id: &str) -> PathBuf {
-    token_dir_in(data_dir, project, service_id).join(consts::PLUGIN_SETTINGS_FILE)
 }
 
 /// Writes the (caller-validated) settings JSON into the per-plugin token dir, owner-only and
@@ -681,29 +550,27 @@ pub fn write_settings_file(
     write_settings_file_in(consts::data_dir(), project, service_id, settings)
 }
 
-/// `data_dir`-parameterised variant of [`write_settings_file`] for tests.
-pub fn write_settings_file_in(
+fn write_settings_file_in(
     data_dir: &Path,
     project: &str,
     service_id: &str,
     settings: &serde_json::Value,
 ) -> anyhow::Result<()> {
     let dir = token_dir_in(data_dir, project, service_id);
-    crate::fs_perms::ensure_owner_only_dir(&dir)?;
+    speedwave_fs::ensure_owner_only_dir(&dir)?;
     let path = dir.join(consts::PLUGIN_SETTINGS_FILE);
     let body = serde_json::to_string_pretty(settings)? + "\n";
-    crate::fs_perms::write_restricted_file(&path, &body)?;
+    speedwave_fs::write_restricted_file(&path, &body)?;
     Ok(())
 }
 
 /// Host-only OAuth state `~/.speedwave/oauth/<project>/<service_id>.json`
-/// (refreshToken + providerData + scopes; ADR-060). Never mounted into a worker.
+/// (providerData + scopes + expiry, no secrets; ADR-060). Never mounted into a worker.
 pub fn oauth_state_file(project: &str, service_id: &str) -> PathBuf {
     oauth_state_file_in(consts::data_dir(), project, service_id)
 }
 
-/// `data_dir`-parameterised variant so migration/test code can bypass the
-/// `consts::data_dir()` `OnceLock`. Production goes through `oauth_state_file`.
+/// Path of the OAuth state file of a service under `data_dir`.
 pub fn oauth_state_file_in(data_dir: &Path, project: &str, service_id: &str) -> PathBuf {
     data_dir
         .join(consts::OAUTH_SUBDIR)
@@ -711,13 +578,7 @@ pub fn oauth_state_file_in(data_dir: &Path, project: &str, service_id: &str) -> 
         .join(format!("{service_id}.json"))
 }
 
-/// Host-only pre-auth seed `~/.speedwave/oauth/<project>/<slug>.seed.json`: client id/secret saved
-/// before authorization. `start_plugin_oauth` reads it and writes full state; never mounted.
-pub fn oauth_seed_file(project: &str, slug: &str) -> PathBuf {
-    oauth_seed_file_in(consts::data_dir(), project, slug)
-}
-
-/// `data_dir`-parameterised variant of [`oauth_seed_file`] for tests.
+/// Path of the pre-auth seed file of a plugin under `data_dir`.
 pub fn oauth_seed_file_in(data_dir: &Path, project: &str, slug: &str) -> PathBuf {
     data_dir
         .join(consts::OAUTH_SUBDIR)
@@ -725,137 +586,212 @@ pub fn oauth_seed_file_in(data_dir: &Path, project: &str, slug: &str) -> PathBuf
         .join(format!("{slug}.seed.json"))
 }
 
-/// Testable version: constructs `<base>/.speedwave/tokens/<project>/<service_id>/`
-#[cfg(test)]
-fn token_dir_with_base(home: &Path, project: &str, service_id: &str) -> PathBuf {
-    home.join(consts::DATA_DIR)
-        .join("tokens")
-        .join(project)
-        .join(service_id)
-}
-
-/// Writes credential/token files for a plugin to a token directory. Creates `<dir>/<key>` per
-/// entry with 0o600 perms. Test-only: Desktop owns the production write path (`plugin_cmd.rs`).
-#[cfg(test)]
-fn configure_plugin_tokens_with_base(
-    home: &Path,
+/// Saves credential values of one plugin.
+pub fn write_plugin_credentials_in(
+    data_dir: &Path,
     project: &str,
     service_id: &str,
-    tokens: &HashMap<String, String>,
+    fields: &[AuthFieldDef],
+    values: &HashMap<String, String>,
 ) -> anyhow::Result<()> {
-    let token_dir = token_dir_with_base(home, project, service_id);
-    write_token_files(&token_dir, tokens)
+    let mut secrets = Vec::new();
+    let mut plain = Vec::new();
+    let mut seed = BTreeMap::new();
+    for (key, value) in values {
+        let field = fields
+            .iter()
+            .find(|f| f.key == *key)
+            .ok_or_else(|| anyhow::anyhow!("field '{key}' is not declared by the plugin"))?;
+        if field.is_secret {
+            if value.is_empty() {
+                anyhow::bail!("field '{key}' must not be empty");
+            }
+            secrets.push((secret_name(project, service_id, key)?, value));
+        } else if field.oauth_flow {
+            seed.insert(key.clone(), value.clone());
+        } else {
+            if key.is_empty() || key.contains(['/', '\\', '\0']) || key.contains("..") {
+                anyhow::bail!("field '{key}' is not a valid token file name");
+            }
+            plain.push((key, value));
+        }
+    }
+
+    if !secrets.is_empty() {
+        let store = SecretStore::open(data_dir)?;
+        for (name, value) in secrets {
+            store.write(&name, value)?;
+        }
+    }
+    if !plain.is_empty() {
+        let token_dir = token_dir_in(data_dir, project, service_id);
+        for dir in token_dir.ancestors().take(3) {
+            speedwave_fs::ensure_owner_only_dir(dir)?;
+        }
+        for (key, value) in plain {
+            speedwave_fs::write_restricted_file(&token_dir.join(key), value)?;
+        }
+    }
+    if !seed.is_empty() {
+        write_oauth_seed_in(data_dir, project, service_id, &seed)?;
+    }
+    Ok(())
 }
 
-#[cfg(test)]
-fn write_token_files(token_dir: &Path, tokens: &HashMap<String, String>) -> anyhow::Result<()> {
-    std::fs::create_dir_all(token_dir)?;
+/// Whether one credential field of a plugin has a value: a secret is checked by the existence of its
+/// encrypted file (nothing is decrypted), any other field by a non-empty token file.
+pub fn plugin_credential_present_in(
+    data_dir: &Path,
+    project: &str,
+    service_id: &str,
+    field: &AuthFieldDef,
+) -> bool {
+    if field.is_secret {
+        return secret_name(project, service_id, &field.key)
+            .is_ok_and(|name| secret_exists_in(data_dir, &name));
+    }
+    token_dir_in(data_dir, project, service_id)
+        .join(&field.key)
+        .metadata()
+        .is_ok_and(|m| m.len() > 0)
+}
 
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode_700 = std::fs::Permissions::from_mode(0o700);
-        std::fs::set_permissions(token_dir, mode_700.clone())?;
-        if let Some(project_dir) = token_dir.parent() {
-            std::fs::set_permissions(project_dir, mode_700.clone())?;
-            if let Some(tokens_dir) = project_dir.parent() {
-                std::fs::set_permissions(tokens_dir, mode_700)?;
+/// Keys of the required, non-OAuth secret fields that have no value yet.
+pub fn missing_required_credentials_in(
+    data_dir: &Path,
+    project: &str,
+    service_id: &str,
+    fields: &[AuthFieldDef],
+) -> Vec<String> {
+    fields
+        .iter()
+        .filter(|f| blocks_plugin_readiness(f) && !f.oauth_flow)
+        .filter(|f| !plugin_credential_present_in(data_dir, project, service_id, f))
+        .map(|f| f.key.clone())
+        .collect()
+}
+
+/// Reads the pre-auth seed of an OAuth plugin.
+pub fn read_oauth_seed_in(
+    data_dir: &Path,
+    project: &str,
+    slug: &str,
+    fields: &[AuthFieldDef],
+) -> anyhow::Result<HashMap<String, String>> {
+    let mut seed = read_plain_seed(data_dir, project, slug)?;
+    let stored: Vec<(&AuthFieldDef, SecretName)> = oauth_secret_fields(fields, project, slug)?
+        .into_iter()
+        .filter(|(_, name)| secret_exists_in(data_dir, name))
+        .collect();
+    if !stored.is_empty() {
+        let store = SecretStore::open(data_dir)?;
+        for (field, name) in stored {
+            if let Some(value) = store.read(&name)? {
+                seed.insert(field.key.clone(), value.as_str().to_string());
             }
         }
     }
-
-    for (key, value) in tokens {
-        let file_path = token_dir.join(key);
-        std::fs::write(&file_path, value)?;
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&file_path, std::fs::Permissions::from_mode(0o600))?;
-        }
+    if seed.is_empty() {
+        anyhow::bail!("OAuth client credentials are not configured yet");
     }
+    Ok(seed)
+}
+
+/// Keys the pre-auth seed holds, secret ones included; nothing is decrypted.
+pub fn oauth_seed_keys_in(
+    data_dir: &Path,
+    project: &str,
+    slug: &str,
+    fields: &[AuthFieldDef],
+) -> HashSet<String> {
+    let mut keys: HashSet<String> = read_plain_seed(data_dir, project, slug)
+        .map(|seed| seed.into_keys().collect())
+        .unwrap_or_default();
+    if let Ok(secret_fields) = oauth_secret_fields(fields, project, slug) {
+        keys.extend(
+            secret_fields
+                .into_iter()
+                .filter(|(_, name)| secret_exists_in(data_dir, name))
+                .map(|(field, _)| field.key.clone()),
+        );
+    }
+    keys
+}
+
+/// Deletes every stored secret of one plugin service in a project.
+pub fn remove_plugin_secrets_in(
+    data_dir: &Path,
+    project: &str,
+    service_id: &str,
+) -> anyhow::Result<()> {
+    SecretStore::open(data_dir)?.delete_service(project, service_id)?;
     Ok(())
 }
 
-/// Checks whether a plugin's required auth_fields have corresponding token files. Test-only:
-/// Desktop owns the production readiness check (`plugin_cmd`).
-#[cfg(test)]
-fn get_plugin_token_status_in(
+/// Deletes the stored secret of one plugin field; a missing one is fine.
+pub fn remove_plugin_secret_in(
     data_dir: &Path,
     project: &str,
-    manifest: &PluginManifest,
-) -> TokenStatus {
-    if manifest.auth_fields.is_empty() {
-        return TokenStatus::NoTokensRequired;
-    }
-
-    let secret_fields: Vec<&AuthFieldDef> = manifest
-        .auth_fields
-        .iter()
-        .filter(|f| blocks_plugin_readiness(f))
-        .collect();
-
-    if secret_fields.is_empty() {
-        return TokenStatus::NoTokensRequired;
-    }
-
-    let token_dir = data_dir
-        .join("tokens")
-        .join(project)
-        .join(manifest.config_key());
-
-    let mut missing = Vec::new();
-    for field in &secret_fields {
-        let file_path = token_dir.join(&field.key);
-        let has_content = file_path.metadata().map(|m| m.len() > 0).unwrap_or(false);
-        if !has_content {
-            missing.push(field.key.clone());
-        }
-    }
-
-    if missing.is_empty() {
-        TokenStatus::Configured
-    } else {
-        TokenStatus::NotConfigured { missing }
-    }
+    service_id: &str,
+    key: &str,
+) -> anyhow::Result<()> {
+    let name = secret_name(project, service_id, key)?;
+    SecretStore::open(data_dir)?.delete(&name)?;
+    Ok(())
 }
 
-/// Testable variant — accepts explicit home dir (tests use fake_home pattern).
-#[cfg(test)]
-fn get_plugin_token_status_with_base(
-    home: &Path,
+fn secret_name(project: &str, service_id: &str, key: &str) -> anyhow::Result<SecretName> {
+    SecretName::integration(project, service_id, key)
+        .map_err(|_| anyhow::anyhow!("plugin field '{key}' cannot be stored as a secret"))
+}
+
+fn oauth_secret_fields<'a>(
+    fields: &'a [AuthFieldDef],
     project: &str,
-    manifest: &PluginManifest,
-) -> TokenStatus {
-    get_plugin_token_status_in(&home.join(consts::DATA_DIR), project, manifest)
+    slug: &str,
+) -> anyhow::Result<Vec<(&'a AuthFieldDef, SecretName)>> {
+    fields
+        .iter()
+        .filter(|f| f.is_secret && f.oauth_flow)
+        .map(|f| -> anyhow::Result<_> { Ok((f, secret_name(project, slug, &f.key)?)) })
+        .collect()
 }
 
-/// Derives WORKER_{SID}_URL from a service_id. E.g. "example-plugin" → "WORKER_EXAMPLE_PLUGIN_URL"
-pub fn derive_worker_env(service_id: &str) -> String {
+fn read_plain_seed(
+    data_dir: &Path,
+    project: &str,
+    slug: &str,
+) -> anyhow::Result<HashMap<String, String>> {
+    let path = oauth_seed_file_in(data_dir, project, slug);
+    match speedwave_fs::read_regular_file_no_follow(&path) {
+        Ok(Some(text)) => serde_json::from_str(&text)
+            .map_err(|_| anyhow::anyhow!("the OAuth seed of plugin '{slug}' is corrupt")),
+        Ok(None) => Ok(HashMap::new()),
+        Err(_) => anyhow::bail!("the OAuth seed of plugin '{slug}' cannot be read"),
+    }
+}
+
+fn write_oauth_seed_in(
+    data_dir: &Path,
+    project: &str,
+    slug: &str,
+    seed: &BTreeMap<String, String>,
+) -> anyhow::Result<()> {
+    let path = oauth_seed_file_in(data_dir, project, slug);
+    let parent = path
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("the OAuth seed has no parent directory"))?;
+    speedwave_fs::ensure_owner_only_dir(parent)?;
+    let body = serde_json::to_string_pretty(seed)? + "\n";
+    speedwave_fs::write_restricted_file(&path, &body)
+}
+
+pub(crate) fn derive_worker_env(service_id: &str) -> String {
     format!("WORKER_{}_URL", service_id.to_uppercase().replace('-', "_"))
 }
 
-/// Derives compose service name from service_id. E.g. "example-plugin" → "mcp-example-plugin"
-pub fn derive_compose_name(service_id: &str) -> String {
+pub(crate) fn derive_compose_name(service_id: &str) -> String {
     format!("mcp-{}", service_id)
-}
-
-/// Validates a slug matches the required pattern.
-fn validate_slug(slug: &str) -> anyhow::Result<()> {
-    static SLUG_RE: std::sync::OnceLock<Result<regex::Regex, regex::Error>> =
-        std::sync::OnceLock::new();
-    let re = SLUG_RE
-        .get_or_init(|| regex::Regex::new(SLUG_PATTERN))
-        .as_ref()
-        .map_err(|e| anyhow::anyhow!("invalid SLUG_PATTERN regex: {e}"))?;
-    if !re.is_match(slug) {
-        anyhow::bail!(
-            "Invalid plugin slug '{}': must match {} (lowercase, starts with letter, max 64 chars)",
-            slug,
-            SLUG_PATTERN
-        );
-    }
-    Ok(())
 }
 
 fn check_speedwave_compat_against(
@@ -899,7 +835,6 @@ fn validate_speedwave_compat(compat: Option<&str>) -> anyhow::Result<()> {
     check_speedwave_compat_against(compat, &current_version)
 }
 
-/// Validates manifest constraints at install time.
 pub(crate) fn validate_manifest(
     manifest: &PluginManifest,
     plugin_dir: &Path,
@@ -1120,8 +1055,6 @@ pub(crate) fn validate_manifest(
     Ok(())
 }
 
-/// Validates a plugin's `oauth` block: cross-field invariant with `oauth_flow`, grant gating,
-/// grant-specific endpoints, SSRF on every URL, scope caps, `client_*_field` references.
 fn validate_oauth_spec(
     oauth: Option<&PluginOAuthSpec>,
     auth_fields: &[AuthFieldDef],
@@ -1221,8 +1154,6 @@ fn validate_oauth_spec(
     Ok(())
 }
 
-/// Grant-specific endpoint requirements (`derived` = endpoints come from `base_url_field` +
-/// suffixes). Kept separate from `SUPPORTED_OAUTH_GRANT_TYPES` so unlisted grants stay tested.
 fn validate_grant_endpoints(spec: &PluginOAuthSpec, derived: bool) -> anyhow::Result<()> {
     match spec.grant_type {
         OAuthGrantType::AuthorizationCode if !derived => {
@@ -1251,8 +1182,6 @@ fn validate_grant_endpoints(spec: &PluginOAuthSpec, derived: bool) -> anyhow::Re
     Ok(())
 }
 
-/// SSRF + length gate for one OAuth endpoint URL: caps length, runs `validate_url` (rejects every
-/// private/reserved/loopback IP and localhost), enforces https. `field` names the manifest key.
 fn validate_oauth_url(field: &str, url: &str) -> anyhow::Result<()> {
     if url.len() > consts::PLUGIN_OAUTH_URL_MAX_LEN {
         anyhow::bail!("{field} exceeds {} bytes", consts::PLUGIN_OAUTH_URL_MAX_LEN);
@@ -1265,8 +1194,6 @@ fn validate_oauth_url(field: &str, url: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Validates a path suffix appended to a per-instance base URL: required,
-/// bounded, relative (leading `/`, no scheme/authority), no `..` traversal.
 fn validate_oauth_suffix(field: &str, suffix: Option<&str>) -> anyhow::Result<()> {
     let s =
         suffix.ok_or_else(|| anyhow::anyhow!("{field} is required with oauth.base_url_field"))?;
@@ -1319,8 +1246,6 @@ pub fn resolve_oauth_endpoints(
     Ok((authorize_url, token_url))
 }
 
-/// Manifest-time checks for the optional `host_bridge` block: missing, empty (zero roles, blank
-/// display_name), malformed (control chars/`=` in env names), reserved (RESERVED_ENV_KEYS).
 fn validate_host_bridge_manifest(bridge: &HostBridgeManifest) -> anyhow::Result<()> {
     if bridge.roles.is_empty() {
         anyhow::bail!("host_bridge.roles must declare at least one role");
@@ -1429,8 +1354,6 @@ fn validate_bridge_env_name(field: &str, name: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Parses a Docker-style memory limit string into MiB. Accepts bare bytes (`"512000"`) or
-/// `<number><unit>` (`b/k/m/g`, case-insensitive); errors on malformed/negative/zero/overflow.
 pub(crate) fn parse_mem_limit_to_mib(s: &str) -> anyhow::Result<u64> {
     let trimmed = s.trim();
     if trimmed.is_empty() {
@@ -1489,7 +1412,7 @@ pub fn peek_plugin_manifest(zip_path: &Path) -> anyhow::Result<PluginManifestSum
 }
 
 /// Installs a plugin from a ZIP into `~/.speedwave/plugins/<slug>/`: verify signature, validate
-/// manifest, `.image_pending` marker; `InstalledPendingBuild` retries via [`ensure_plugin_images`].
+/// manifest, `plugin-state/<slug>/image_pending` marker; `InstalledPendingBuild` retries via [`ensure_plugin_images`].
 pub fn install_plugin(
     zip_path: &Path,
     runtime: Option<&crate::runtime::LockedRuntime>,
@@ -1499,8 +1422,6 @@ pub fn install_plugin(
     install_plugin_with_base(zip_path, runtime, on_progress, &plugins_dir)
 }
 
-/// Testable variant of [`install_plugin`] — accepts an explicit plugins base directory so unit
-/// tests can isolate file-system mutation under `tempfile::tempdir()`.
 fn install_plugin_with_base(
     zip_path: &Path,
     runtime: Option<&crate::runtime::LockedRuntime>,
@@ -1653,8 +1574,6 @@ pub fn remove_plugin(
     remove_plugin_with_base(slug, &plugins_dir, runtime)
 }
 
-/// Testable variant of [`remove_plugin`] — explicit plugins base dir for unit tests to isolate
-/// file-system mutation under `tempfile::tempdir()`; mirrors [`install_plugin_with_base`].
 fn remove_plugin_with_base(
     slug: &str,
     plugins_dir: &Path,
@@ -1731,8 +1650,6 @@ fn remove_plugin_with_base(
     Ok(())
 }
 
-/// A plugin whose Ed25519 signature is verified and directory name matches its manifest slug. Path
-/// is included so callers never reconstruct via `plugins_base.join(slug)`, defeating enforcement.
 #[derive(Debug)]
 pub struct VerifiedPlugin {
     manifest: PluginManifest,
@@ -1741,8 +1658,6 @@ pub struct VerifiedPlugin {
 }
 
 impl VerifiedPlugin {
-    /// Constructs a `VerifiedPlugin`. Only callers that just ran full verification
-    /// (`verify_one_plugin_dir`) or tests reach this; private fields block struct-literal bypass.
     pub(crate) fn new(manifest: PluginManifest, dir: PathBuf, digest_hex: String) -> Self {
         Self {
             manifest,
@@ -1751,19 +1666,15 @@ impl VerifiedPlugin {
         }
     }
 
-    /// Hex digest of the signed tree — drives the content-addressed image tag.
-    pub fn tree_digest_hex(&self) -> &str {
+    pub(crate) fn tree_digest_hex(&self) -> &str {
         &self.digest_hex
     }
 
-    /// The verified manifest.
     pub fn manifest(&self) -> &PluginManifest {
         &self.manifest
     }
 
-    /// The on-disk plugin directory (`dir.file_name() == manifest.slug`, enforced at verification).
-    /// Callers must use this rather than reconstructing via `plugins_base.join(slug)`.
-    pub fn dir(&self) -> &Path {
+    pub(crate) fn dir(&self) -> &Path {
         &self.dir
     }
 }
@@ -1805,8 +1716,6 @@ pub struct PluginListEntry {
 }
 
 impl PluginListEntry {
-    /// Constructs a `Verified` entry. Manifest is required (always parsed for a verified plugin);
-    /// error is always `None`.
     pub(crate) fn verified(
         slug: String,
         dir: PathBuf,
@@ -1823,8 +1732,6 @@ impl PluginListEntry {
         }
     }
 
-    /// Constructs a failed entry. `status` must not be `Verified` (debug-asserted); `error` is
-    /// always recorded. `manifest` is `Some` when the file parsed but a later check failed.
     pub(crate) fn failed(
         slug: String,
         dir: PathBuf,
@@ -1848,8 +1755,6 @@ impl PluginListEntry {
     }
 }
 
-/// Returns true for entries excluded from any user-facing or runtime-relevant listing: in-flight
-/// installs (`.installing.*`), removals (`.removing.*`), and dot-files — not real plugins.
 fn is_transient_plugin_dir(name: &str) -> bool {
     name.contains(".installing.") || name.contains(".removing.") || name.starts_with('.')
 }
@@ -1906,7 +1811,6 @@ pub fn list_verified_plugins() -> anyhow::Result<Vec<VerifiedPlugin>> {
     list_verified_from_dir(&plugins_dir)
 }
 
-/// Test-friendly variant of [`list_verified_plugins`].
 pub(crate) fn list_verified_from_dir(plugins_dir: &Path) -> anyhow::Result<Vec<VerifiedPlugin>> {
     if !plugins_dir.exists() {
         return Ok(vec![]);
@@ -1924,20 +1828,13 @@ pub(crate) fn list_verified_from_dir(plugins_dir: &Path) -> anyhow::Result<Vec<V
             continue;
         }
         let plugin_dir = entry.path();
-        let vp = verify_one_plugin_dir(plugins_dir, &plugin_dir, &dir_name)?;
+        let vp = verify_one_plugin_dir(&plugin_dir, &dir_name)?;
         out.push(vp);
     }
     Ok(out)
 }
 
-/// Verifies one plugin dir (signature, manifest parse, dir/slug equality, `validate_manifest`);
-/// also idempotently migrates a legacy in-tree `.image_pending` marker before the digest.
-fn verify_one_plugin_dir(
-    plugins_dir: &Path,
-    plugin_dir: &Path,
-    dir_name: &str,
-) -> anyhow::Result<VerifiedPlugin> {
-    migrate_legacy_image_pending(plugins_dir, plugin_dir, dir_name);
+fn verify_one_plugin_dir(plugin_dir: &Path, dir_name: &str) -> anyhow::Result<VerifiedPlugin> {
     signing::verify_plugin_signature(plugin_dir)
         .map_err(|e| anyhow::anyhow!("plugin '{dir_name}': signature verification failed: {e}"))?;
     let manifest_path = plugin_dir.join("plugin.json");
@@ -1973,7 +1870,6 @@ pub fn list_for_ui() -> Vec<PluginListEntry> {
     }
 }
 
-/// Test-friendly variant of [`list_for_ui`].
 pub(crate) fn list_for_ui_from_dir(plugins_dir: &Path) -> Vec<PluginListEntry> {
     if !plugins_dir.exists() {
         return Vec::new();
@@ -2081,8 +1977,6 @@ fn classify_plugin_for_ui(plugin_dir: &Path, dir_name: &str) -> PluginListEntry 
     PluginListEntry::verified(slug, dir, m, changelog)
 }
 
-/// Reads the plugin's `CHANGELOG.md` for the UI listing. `None` when absent, non-UTF-8, unreadable,
-/// or over `PLUGIN_CHANGELOG_MAX_BYTES` (withheld with a warn; never an install error).
 fn read_changelog_for_ui(plugin_dir: &Path) -> Option<String> {
     use std::io::Read;
     let path = plugin_dir.join(consts::PLUGIN_CHANGELOG_FILE);
@@ -2143,7 +2037,6 @@ pub fn audit_all() -> Result<(), Vec<(String, String)>> {
     }
 }
 
-/// Test-friendly variant of [`audit_all`].
 pub(crate) fn audit_all_in_dir(plugins_dir: &Path) -> Result<(), Vec<(String, String)>> {
     if !plugins_dir.exists() {
         return Ok(());
@@ -2176,7 +2069,7 @@ pub(crate) fn audit_all_in_dir(plugins_dir: &Path) -> Result<(), Vec<(String, St
             continue;
         }
         let plugin_dir = entry.path();
-        if let Err(e) = verify_one_plugin_dir(plugins_dir, &plugin_dir, &dir_name) {
+        if let Err(e) = verify_one_plugin_dir(&plugin_dir, &dir_name) {
             failures.push((dir_name, crate::log_sanitizer::sanitize(&e.to_string())));
         }
     }
@@ -2187,7 +2080,7 @@ pub(crate) fn audit_all_in_dir(plugins_dir: &Path) -> Result<(), Vec<(String, St
     }
 }
 
-/// Ensures plugin images exist for enabled service IDs: pending-build pass (`.image_pending`,
+/// Ensures plugin images exist for enabled service IDs: pending-build pass (`image_pending` marker,
 /// errors propagate) then rebuild missing images (errors accumulate); fixes image loss after reset.
 pub fn ensure_plugin_images(
     runtime: &crate::runtime::LockedRuntime,
@@ -2197,7 +2090,6 @@ pub fn ensure_plugin_images(
     ensure_plugin_images_from_dir(runtime, enabled_service_ids, &plugins_dir)
 }
 
-/// Inner implementation of `ensure_plugin_images()` — accepts explicit plugins dir for testability.
 fn ensure_plugin_images_from_dir(
     runtime: &crate::runtime::LockedRuntime,
     enabled_service_ids: &[&str],
@@ -2281,8 +2173,6 @@ fn ensure_plugin_images_from_dir(
     }
 }
 
-/// First previously-built tag for this plugin still present in the engine:
-/// the recorded fallback, the last applied tag, then the legacy pre-ADR-072 tag.
 fn usable_fallback_tag(
     runtime: &crate::runtime::LockedRuntime,
     plugins_dir: &Path,
@@ -2309,8 +2199,6 @@ fn usable_fallback_tag(
         .find(|t| runtime.image_exists(t).unwrap_or(false))
 }
 
-/// Builds pending plugin images (`.image_pending`). `Some(list)` builds only listed `service_id`s
-/// (resource-only plugins yield `sid = ""`, never matching, skipped); `None` builds all (tests).
 fn build_pending_from_dir(
     runtime: &crate::runtime::LockedRuntime,
     enabled_service_ids: Option<&[&str]>,
@@ -2331,7 +2219,7 @@ fn build_pending_from_dir(
             continue;
         }
         let plugin_dir = entry.path();
-        if !has_pending_image_build_for(plugins_dir, &plugin_dir, &slug) {
+        if !has_pending_image_build_for(plugins_dir, &slug) {
             continue;
         }
         let manifest_path = plugin_dir.join("plugin.json");
@@ -2372,8 +2260,6 @@ fn build_pending_from_dir(
     }
 }
 
-/// Builds a single plugin image. Re-verifies signature before building — a post-install write to
-/// `Containerfile` could otherwise get `RUN` executed; verify gates *before* build context prep.
 fn build_single_plugin_image(
     runtime: &crate::runtime::LockedRuntime,
     manifest: &PluginManifest,
@@ -2389,9 +2275,6 @@ fn build_single_plugin_image_locked(
     manifest: &PluginManifest,
     plugin_dir: &Path,
 ) -> anyhow::Result<()> {
-    if let Some(plugins_dir) = plugin_dir.parent() {
-        migrate_legacy_image_pending(plugins_dir, plugin_dir, &manifest.slug);
-    }
     signing::verify_plugin_signature(plugin_dir).map_err(|e| {
         anyhow::anyhow!(
             "refusing to build image for plugin '{}': {e}",
@@ -2422,7 +2305,7 @@ fn build_single_plugin_image_locked(
         &plugin_legacy_image_tag(manifest),
     );
     if let Some(plugins_dir) = plugin_dir.parent() {
-        clear_image_pending_for(plugins_dir, plugin_dir, &manifest.slug);
+        clear_image_pending_for(plugins_dir, &manifest.slug);
         clear_image_rebuild_pending_for(plugins_dir, &manifest.slug);
     } else {
         log::warn!(
@@ -2443,8 +2326,6 @@ fn build_single_plugin_image_locked(
     Ok(())
 }
 
-/// Content-addressed plugin image tag (ADR-072): `<version|image_tag>-<digest16>`.
-/// Any tree change retags, so idempotent `compose up` recreates the container.
 fn plugin_image_tag(manifest: &PluginManifest, digest_hex: &str) -> String {
     let mut base = manifest
         .image_tag
@@ -2460,15 +2341,10 @@ fn plugin_image_tag(manifest: &PluginManifest, digest_hex: &str) -> String {
     format!("speedwave-mcp-{}:{base}-{short}", manifest.slug)
 }
 
-/// Marker file under `plugin-state/<slug>/` holding the last-built image tag.
 const APPLIED_IMAGE_TAG_MARKER: &str = "applied_image_tag";
 
-/// Pending-prune list (one tag per line): superseded tags whose `rmi` failed
-/// (worker still running on them) — retried on every subsequent build.
 const SUPERSEDED_TAGS_FILE: &str = "superseded_image_tags";
 
-/// Queues the superseded tag(s), retries the pending prunes, records the new
-/// tag. First content-addressed build also queues the legacy `slug:version`.
 fn record_applied_image_tag_and_prune(
     runtime: &crate::runtime::LockedRuntime,
     plugin_dir: &Path,
@@ -2531,14 +2407,11 @@ fn record_applied_image_tag_and_prune(
     }
 }
 
-/// Legacy (pre-content-addressed) tag: `speedwave-mcp-<slug>:<version|image_tag>`.
 fn plugin_legacy_image_tag(manifest: &PluginManifest) -> String {
     let base = manifest.image_tag.as_deref().unwrap_or(&manifest.version);
     format!("speedwave-mcp-{}:{base}", manifest.slug)
 }
 
-/// Compose-facing tag: the recorded fallback while a rebuild is pending
-/// (ADR-072 upgrade resilience), otherwise the content-addressed tag.
 fn effective_plugin_image_tag(
     manifest: &PluginManifest,
     digest_hex: &str,
@@ -2552,15 +2425,13 @@ fn effective_plugin_image_tag(
     plugin_image_tag(manifest, digest_hex)
 }
 
-/// Generates a fully-resolved compose service definition for a plugin.
-/// Follows the `apply_llm_config()` pattern (format! + serde_yaml insert).
-pub fn generate_plugin_service(
+pub(crate) fn generate_plugin_service(
     manifest: &PluginManifest,
     digest_hex: &str,
     plugin_dir: &Path,
     project_name: &str,
     network_name: &str,
-    tokens_dir: &Path,
+    tokens_source: &str,
     project_dir: &str,
 ) -> anyhow::Result<serde_yaml_ng::Value> {
     let sid = manifest
@@ -2583,8 +2454,6 @@ pub fn generate_plugin_service(
         TokenMount::ReadWrite { .. } => "rw",
     };
 
-    let tokens_path =
-        crate::engine_path::vm_path_join(&crate::engine_path::to_engine_path(tokens_dir)?, sid);
     let workspace_path = crate::engine_path::to_engine_path(Path::new(project_dir))?;
     let mem_limit = manifest
         .mem_limit
@@ -2621,7 +2490,7 @@ security_opt:
 tmpfs:
   - /tmp:noexec,nosuid,size={plugin_tmpfs}
 volumes:
-  - {tokens_path}:/tokens:{token_mount_mode}
+  - {tokens_source}:/tokens:{token_mount_mode}
   - {workspace_path}:/workspace:rw
 environment:
 {env_lines}
@@ -2638,7 +2507,7 @@ deploy:
         tag = tag,
         container_name = container_name,
         user = user,
-        tokens_path = tokens_path,
+        tokens_source = tokens_source,
         token_mount_mode = token_mount_mode,
         workspace_path = workspace_path,
         env_lines = env_lines,
@@ -2652,8 +2521,6 @@ deploy:
     Ok(value)
 }
 
-/// YAML-safe quoting for `KEY=VALUE` env entries embedded via `format!()`. If the entry contains
-/// YAML-special chars, wraps it in single quotes (only the quote itself needs escaping, as `''`).
 fn yaml_quote_entry(entry: &str) -> String {
     const YAML_SPECIAL: &[char] = &[
         ':', '{', '}', '[', ']', '"', '\'', '#', '&', '*', '!', '|', '>', '%', '@', '`',
@@ -2666,8 +2533,6 @@ fn yaml_quote_entry(entry: &str) -> String {
     }
 }
 
-/// ZIP-bomb caps enforced by [`extract_zip`]; defaults are the `consts` SSOT values.
-/// Production callers never override them; tests inject small values to hit the boundaries.
 struct ZipExtractionLimits {
     max_entries: usize,
     max_total_uncompressed: u64,
@@ -2738,8 +2603,6 @@ fn extract_zip_with_limits(
     Ok(())
 }
 
-/// Validates that all files within a directory stay within the directory boundary.
-/// Detects Zip Slip attacks where archives contain paths like `../../etc/passwd`.
 fn validate_extracted_paths(base_dir: &Path) -> anyhow::Result<()> {
     let canonical_base = base_dir.canonicalize()?;
     validate_dir_recursive(&canonical_base, base_dir)
@@ -2764,7 +2627,6 @@ fn validate_dir_recursive(canonical_base: &Path, dir: &Path) -> anyhow::Result<(
     Ok(())
 }
 
-/// Find the plugin directory inside the extraction. Handles ZIPs with a top-level dir.
 fn find_plugin_dir(extract_dir: &Path) -> anyhow::Result<PathBuf> {
     if extract_dir.join("plugin.json").exists() {
         return Ok(extract_dir.to_path_buf());
@@ -2799,7 +2661,6 @@ fn copy_dir_recursive(src: &Path, dest: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Emit a warning if legacy addon directory exists and is non-empty.
 fn warn_legacy_addons() {
     let addons_dir = consts::data_dir().join("addons");
     if !addons_dir.exists() {
@@ -2826,6 +2687,91 @@ fn warn_legacy_addons() {
 mod tests {
     use super::*;
     use crate::signing::test_support::{unsigned_env_lock, UnsignedBypassGuard};
+
+    fn settings_file_in(data_dir: &Path, project: &str, service_id: &str) -> PathBuf {
+        token_dir_in(data_dir, project, service_id).join(consts::PLUGIN_SETTINGS_FILE)
+    }
+
+    #[derive(Debug, PartialEq)]
+    enum TokenStatus {
+        Configured,
+        NotConfigured { missing: Vec<String> },
+        NoTokensRequired,
+    }
+
+    fn token_dir_with_base(home: &Path, project: &str, service_id: &str) -> PathBuf {
+        home.join(consts::DATA_DIR)
+            .join("tokens")
+            .join(project)
+            .join(service_id)
+    }
+
+    fn configure_plugin_tokens_with_base(
+        home: &Path,
+        project: &str,
+        service_id: &str,
+        is_secret: bool,
+        tokens: &HashMap<String, String>,
+    ) -> anyhow::Result<()> {
+        let fields: Vec<AuthFieldDef> = tokens
+            .keys()
+            .map(|key| test_field(key, is_secret))
+            .collect();
+        write_plugin_credentials_in(
+            &home.join(consts::DATA_DIR),
+            project,
+            service_id,
+            &fields,
+            tokens,
+        )
+    }
+
+    fn test_field(key: &str, is_secret: bool) -> AuthFieldDef {
+        AuthFieldDef {
+            key: key.to_string(),
+            label: key.to_string(),
+            field_type: "text".to_string(),
+            placeholder: String::new(),
+            is_secret,
+            required: true,
+            description: None,
+            validation: None,
+            oauth_flow: false,
+        }
+    }
+
+    fn get_plugin_token_status_with_base(
+        home: &Path,
+        project: &str,
+        manifest: &PluginManifest,
+    ) -> TokenStatus {
+        get_plugin_token_status_in(&home.join(consts::DATA_DIR), project, manifest)
+    }
+
+    fn get_plugin_token_status_in(
+        data_dir: &Path,
+        project: &str,
+        manifest: &PluginManifest,
+    ) -> TokenStatus {
+        let any_blocking = manifest
+            .auth_fields
+            .iter()
+            .any(|f| blocks_plugin_readiness(f) && !f.oauth_flow);
+        if !any_blocking {
+            return TokenStatus::NoTokensRequired;
+        }
+        let missing = missing_required_credentials_in(
+            data_dir,
+            project,
+            manifest.config_key(),
+            &manifest.auth_fields,
+        );
+        if missing.is_empty() {
+            TokenStatus::Configured
+        } else {
+            TokenStatus::NotConfigured { missing }
+        }
+    }
 
     const FIXTURE_UUID: &str = "11111111-2222-3333-4444-555555555555";
 
@@ -2992,28 +2938,6 @@ mod tests {
     }
 
     #[test]
-    fn test_slug_validation_valid() {
-        assert!(validate_slug("example-plugin").is_ok());
-        assert!(validate_slug("my-plugin").is_ok());
-        assert!(validate_slug("a").is_ok());
-        assert!(validate_slug("plugin123").is_ok());
-    }
-
-    #[test]
-    fn test_slug_validation_invalid() {
-        assert!(validate_slug("").is_err(), "empty");
-        assert!(validate_slug("UPPERCASE").is_err(), "uppercase");
-        assert!(validate_slug("123start").is_err(), "starts with digit");
-        assert!(validate_slug("-dash").is_err(), "starts with dash");
-        assert!(validate_slug("has space").is_err(), "has space");
-        assert!(validate_slug("has_underscore").is_err(), "has underscore");
-        assert!(
-            validate_slug(&"a".repeat(65)).is_err(),
-            "too long (65 chars)"
-        );
-    }
-
-    #[test]
     fn test_slug_not_in_built_in_service_ids() {
         for &sid in consts::BUILT_IN_SERVICE_IDS {
             let manifest = PluginManifest {
@@ -3045,6 +2969,44 @@ mod tests {
                 sid
             );
         }
+    }
+
+    #[test]
+    fn validate_manifest_rejects_secret_store_namespaces_as_slug_and_service_id() {
+        let tmp = tempfile::tempdir().unwrap();
+        for namespace in ["pii", "anthropic", "local-llm"] {
+            let mut manifest = manifest_with_validation(None);
+            manifest.slug = namespace.to_string();
+            manifest.service_id = Some(namespace.to_string());
+            let err = validate_manifest(&manifest, tmp.path())
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("built-in service ID"), "{namespace}: {err}");
+
+            manifest.service_id = None;
+            assert!(
+                validate_manifest(&manifest, tmp.path()).is_err(),
+                "{namespace}"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_manifest_rejects_browser_as_slug_and_service_id() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut manifest = manifest_with_validation(None);
+        manifest.slug = "browser".to_string();
+        manifest.service_id = Some("browser".to_string());
+        let err = validate_manifest(&manifest, tmp.path())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("built-in service ID"), "{err}");
+
+        manifest.service_id = None;
+        let err = validate_manifest(&manifest, tmp.path())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("built-in service ID"), "{err}");
     }
 
     #[test]
@@ -3180,14 +3142,14 @@ mod tests {
             oauth: None,
         };
 
-        let tokens_dir = PathBuf::from("/home/user/.speedwave/tokens/myproject");
+        let tokens_source = "/run/speedwave-secrets/proj/mcp-example/tokens";
         let result = generate_plugin_service(
             &manifest,
             "f00ddeadbeefcafe0123456789abcdef",
             Path::new("/nonexistent/plugins/example-plugin"),
             "myproject",
             "speedwave_myproject_network",
-            &tokens_dir,
+            tokens_source,
             "/home/user/projects/myproject",
         )
         .unwrap();
@@ -3217,7 +3179,7 @@ mod tests {
             "default tmpfs from PLUGIN_DEFAULT_TMPFS: {yaml}"
         );
         assert!(
-            yaml.contains("/home/user/.speedwave/tokens/myproject/example-plugin:/tokens:ro"),
+            yaml.contains(&format!("{tokens_source}:/tokens:ro")),
             "token mount: {yaml}"
         );
         assert!(yaml.contains("/workspace:rw"), "workspace mount: {yaml}");
@@ -3267,14 +3229,14 @@ mod tests {
             oauth: None,
         };
 
-        let tokens_dir = PathBuf::from("/home/user/.speedwave/tokens/proj");
+        let tokens_source = "/run/speedwave-secrets/proj/mcp-example/tokens";
         let result = generate_plugin_service(
             &manifest,
             "f00ddeadbeefcafe0123456789abcdef",
             Path::new("/nonexistent/plugins/sp-ext"),
             "proj",
             "speedwave_proj_network",
-            &tokens_dir,
+            tokens_source,
             "/test/project",
         )
         .unwrap();
@@ -3312,14 +3274,14 @@ mod tests {
             oauth: None,
         };
 
-        let tokens_dir = PathBuf::from("/tokens");
+        let tokens_source = "/run/speedwave-secrets/proj/mcp-example/tokens";
         let result = generate_plugin_service(
             &manifest,
             "f00ddeadbeefcafe0123456789abcdef",
             Path::new("/nonexistent/plugins/test-env"),
             "proj",
             "net",
-            &tokens_dir,
+            tokens_source,
             "/test/project",
         )
         .unwrap();
@@ -3542,16 +3504,34 @@ mod tests {
         );
     }
 
+    const SENTINEL_SECRET: &str = "SENTINEL-997-plugin-secret";
+
+    fn put_plugin_secret(home: &Path, project: &str, sid: &str, key: &str, value: &str) {
+        SecretStore::open(&home.join(consts::DATA_DIR))
+            .unwrap()
+            .write(&SecretName::integration(project, sid, key).unwrap(), value)
+            .unwrap();
+    }
+
+    fn read_plugin_secret(home: &Path, project: &str, sid: &str, key: &str) -> Option<String> {
+        SecretStore::open(&home.join(consts::DATA_DIR))
+            .unwrap()
+            .read(&SecretName::integration(project, sid, key).unwrap())
+            .unwrap()
+            .map(|value| value.as_str().to_string())
+    }
+
     #[test]
     fn test_configure_plugin_tokens_creates_files() {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path();
 
         let mut tokens = HashMap::new();
-        tokens.insert("api_key".to_string(), "sk-secret-123".to_string());
-        tokens.insert("refresh_token".to_string(), "rt-abc".to_string());
+        tokens.insert("label".to_string(), "My Label".to_string());
+        tokens.insert("site".to_string(), "https://example.test".to_string());
 
-        configure_plugin_tokens_with_base(home, "myproject", "example-plugin", &tokens).unwrap();
+        configure_plugin_tokens_with_base(home, "myproject", "example-plugin", false, &tokens)
+            .unwrap();
 
         let token_dir = home
             .join(consts::DATA_DIR)
@@ -3560,12 +3540,109 @@ mod tests {
             .join("example-plugin");
 
         assert_eq!(
-            std::fs::read_to_string(token_dir.join("api_key")).unwrap(),
-            "sk-secret-123"
+            std::fs::read_to_string(token_dir.join("label")).unwrap(),
+            "My Label"
         );
         assert_eq!(
-            std::fs::read_to_string(token_dir.join("refresh_token")).unwrap(),
-            "rt-abc"
+            std::fs::read_to_string(token_dir.join("site")).unwrap(),
+            "https://example.test"
+        );
+    }
+
+    #[test]
+    fn secret_credentials_go_to_the_store_and_no_plaintext_file_holds_them() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+
+        let mut tokens = HashMap::new();
+        tokens.insert("api_key".to_string(), SENTINEL_SECRET.to_string());
+        tokens.insert("refresh_token".to_string(), "rt-abc".to_string());
+
+        configure_plugin_tokens_with_base(home, "myproject", "example-plugin", true, &tokens)
+            .unwrap();
+
+        assert_eq!(
+            read_plugin_secret(home, "myproject", "example-plugin", "api_key").as_deref(),
+            Some(SENTINEL_SECRET)
+        );
+        assert_eq!(
+            read_plugin_secret(home, "myproject", "example-plugin", "refresh_token").as_deref(),
+            Some("rt-abc")
+        );
+        assert!(
+            crate::oauth_persist::test_support::files_containing(home, SENTINEL_SECRET).is_empty()
+        );
+        assert!(!token_dir_with_base(home, "myproject", "example-plugin").exists());
+    }
+
+    #[test]
+    fn mixed_credentials_are_split_by_secrecy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path();
+        let fields = vec![test_field("api_key", true), test_field("label", false)];
+        let values = HashMap::from([
+            ("api_key".to_string(), SENTINEL_SECRET.to_string()),
+            ("label".to_string(), "L".to_string()),
+        ]);
+
+        write_plugin_credentials_in(data_dir, "proj", "svc", &fields, &values).unwrap();
+
+        let token_dir = token_dir_in(data_dir, "proj", "svc");
+        assert_eq!(
+            std::fs::read_to_string(token_dir.join("label")).unwrap(),
+            "L"
+        );
+        assert!(!token_dir.join("api_key").exists());
+        assert!(plugin_credential_present_in(
+            data_dir, "proj", "svc", &fields[0]
+        ));
+        assert!(plugin_credential_present_in(
+            data_dir, "proj", "svc", &fields[1]
+        ));
+        assert!(
+            crate::oauth_persist::test_support::files_containing(data_dir, SENTINEL_SECRET)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn saving_an_undeclared_empty_or_unsafe_field_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path();
+        let fields = vec![test_field("api_key", true), test_field("../x", false)];
+        let save = |key: &str, value: &str| {
+            write_plugin_credentials_in(
+                data_dir,
+                "proj",
+                "svc",
+                &fields,
+                &HashMap::from([(key.to_string(), value.to_string())]),
+            )
+        };
+        assert!(save("other", "v").is_err());
+        assert!(save("api_key", "").is_err());
+        assert!(save("../x", "v").is_err());
+        assert!(!plugin_credential_present_in(
+            data_dir, "proj", "svc", &fields[0]
+        ));
+    }
+
+    #[test]
+    fn a_secret_field_name_the_store_cannot_hold_is_refused_by_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fields = vec![test_field("ApiKey", true)];
+        let err = write_plugin_credentials_in(
+            tmp.path(),
+            "proj",
+            "svc",
+            &fields,
+            &HashMap::from([("ApiKey".to_string(), "SENTINEL-997-x".to_string())]),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("ApiKey") && !err.contains("SENTINEL-997"),
+            "{err}"
         );
     }
 
@@ -3578,16 +3655,16 @@ mod tests {
         let home = tmp.path();
 
         let mut tokens = HashMap::new();
-        tokens.insert("secret".to_string(), "value".to_string());
+        tokens.insert("label".to_string(), "value".to_string());
 
-        configure_plugin_tokens_with_base(home, "proj", "svc", &tokens).unwrap();
+        configure_plugin_tokens_with_base(home, "proj", "svc", false, &tokens).unwrap();
 
         let file_path = home
             .join(consts::DATA_DIR)
             .join("tokens")
             .join("proj")
             .join("svc")
-            .join("secret");
+            .join("label");
 
         let perms = std::fs::metadata(&file_path).unwrap().permissions();
         assert_eq!(
@@ -3596,6 +3673,182 @@ mod tests {
             "Token file should have 0o600 permissions, got {:o}",
             perms.mode() & 0o777
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stored_plugin_secret_file_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let tokens = HashMap::from([("secret".to_string(), "value".to_string())]);
+        configure_plugin_tokens_with_base(home, "proj", "svc", true, &tokens).unwrap();
+
+        let file = home
+            .join(consts::DATA_DIR)
+            .join("secrets")
+            .join("proj")
+            .join("svc.secret.enc");
+        assert_eq!(
+            std::fs::metadata(file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
+    #[test]
+    fn the_oauth_seed_keeps_secret_values_in_the_store_and_reads_back_whole() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path();
+        let mut client_id = test_field("client_id", false);
+        client_id.oauth_flow = true;
+        let mut client_secret = test_field("client_secret", true);
+        client_secret.oauth_flow = true;
+        let fields = vec![client_id, client_secret];
+        let values = HashMap::from([
+            ("client_id".to_string(), "cid".to_string()),
+            ("client_secret".to_string(), SENTINEL_SECRET.to_string()),
+        ]);
+
+        write_plugin_credentials_in(data_dir, "proj", "svc", &fields, &values).unwrap();
+
+        let seed_text =
+            std::fs::read_to_string(oauth_seed_file_in(data_dir, "proj", "svc")).unwrap();
+        assert!(seed_text.contains("cid") && !seed_text.contains("client_secret"));
+        assert!(
+            crate::oauth_persist::test_support::files_containing(data_dir, SENTINEL_SECRET)
+                .is_empty()
+        );
+        assert_eq!(
+            read_oauth_seed_in(data_dir, "proj", "svc", &fields).unwrap(),
+            values
+        );
+        assert_eq!(
+            oauth_seed_keys_in(data_dir, "proj", "svc", &fields),
+            HashSet::from(["client_id".to_string(), "client_secret".to_string()])
+        );
+        let same_file = SecretName::oauth_client_secret("proj", "svc").unwrap();
+        assert_eq!(
+            SecretStore::open(data_dir)
+                .unwrap()
+                .read(&same_file)
+                .unwrap()
+                .unwrap()
+                .as_str(),
+            SENTINEL_SECRET
+        );
+    }
+
+    #[test]
+    fn an_unconfigured_oauth_seed_is_an_error_and_has_no_keys() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut secret = test_field("client_secret", true);
+        secret.oauth_flow = true;
+        let fields = vec![secret];
+        assert!(read_oauth_seed_in(tmp.path(), "proj", "svc", &fields).is_err());
+        assert!(oauth_seed_keys_in(tmp.path(), "proj", "svc", &fields).is_empty());
+    }
+
+    #[test]
+    fn a_corrupt_seed_or_an_unreadable_secret_fails_the_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path();
+        let mut secret = test_field("client_secret", true);
+        secret.oauth_flow = true;
+        let fields = vec![secret];
+        let seed = oauth_seed_file_in(data_dir, "proj", "svc");
+        std::fs::create_dir_all(seed.parent().unwrap()).unwrap();
+        std::fs::write(&seed, "{not json").unwrap();
+        assert!(read_oauth_seed_in(data_dir, "proj", "svc", &fields).is_err());
+
+        std::fs::write(&seed, "{}").unwrap();
+        let name = SecretName::integration("proj", "svc", "client_secret").unwrap();
+        SecretStore::open(data_dir)
+            .unwrap()
+            .write(&name, "x")
+            .unwrap();
+        let file = std::fs::read_dir(data_dir.join("secrets").join("proj"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.extension().is_some_and(|ext| ext == "enc"))
+            .unwrap();
+        std::fs::write(file, "garbage").unwrap();
+        assert!(read_oauth_seed_in(data_dir, "proj", "svc", &fields).is_err());
+        assert!(oauth_seed_keys_in(data_dir, "proj", "svc", &fields).contains("client_secret"));
+    }
+
+    #[test]
+    fn removing_plugin_secrets_deletes_every_secret_of_that_service_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path();
+        let store = SecretStore::open(data_dir).unwrap();
+        let mine = ["api_key", "client_secret", "refresh_token", "access_token"];
+        for field in mine {
+            let name = SecretName::integration("proj", "svc", field).unwrap();
+            store.write(&name, "v").unwrap();
+        }
+        let other_service = SecretName::integration("proj", "svc-two", "api_key").unwrap();
+        let other_project = SecretName::integration("other", "svc", "api_key").unwrap();
+        store.write(&other_service, "v").unwrap();
+        store.write(&other_project, "v").unwrap();
+        store
+            .with_lock(
+                &SecretName::oauth_refresh_token("proj", "svc").unwrap(),
+                |_| (),
+            )
+            .unwrap();
+        assert_eq!(lock_files_of(data_dir, "svc"), 1);
+
+        remove_plugin_secrets_in(data_dir, "proj", "svc").unwrap();
+        remove_plugin_secrets_in(data_dir, "proj", "svc").unwrap();
+
+        for field in mine {
+            let name = SecretName::integration("proj", "svc", field).unwrap();
+            assert!(!store.exists(&name), "{field}");
+        }
+        assert_eq!(lock_files_of(data_dir, "svc"), 0);
+        assert!(store.exists(&other_service));
+        assert!(store.exists(&other_project));
+    }
+
+    fn lock_files_of(data_dir: &Path, service: &str) -> usize {
+        let prefix = format!("{service}.");
+        let mut found = 0;
+        let mut pending = vec![data_dir.join("secrets")];
+        while let Some(dir) = pending.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if path.is_dir() {
+                    pending.push(path);
+                } else if name.starts_with(&prefix) && name.ends_with(".lock") {
+                    found += 1;
+                }
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn removing_secrets_without_any_is_fine_and_one_field_can_be_removed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path();
+        remove_plugin_secrets_in(data_dir, "proj", "svc").unwrap();
+
+        let fields = vec![test_field("api_key", true)];
+        let values = HashMap::from([("api_key".to_string(), "v".to_string())]);
+        write_plugin_credentials_in(data_dir, "proj", "svc", &fields, &values).unwrap();
+        assert!(plugin_credential_present_in(
+            data_dir, "proj", "svc", &fields[0]
+        ));
+        remove_plugin_secret_in(data_dir, "proj", "svc", "api_key").unwrap();
+        remove_plugin_secret_in(data_dir, "proj", "svc", "api_key").unwrap();
+        assert!(!plugin_credential_present_in(
+            data_dir, "proj", "svc", &fields[0]
+        ));
     }
 
     #[test]
@@ -3609,8 +3862,8 @@ mod tests {
             .join("proj")
             .join("test-svc");
         std::fs::create_dir_all(&token_dir).unwrap();
-        std::fs::write(token_dir.join("api_key"), "sk-123").unwrap();
-        std::fs::write(token_dir.join("token"), "tok-abc").unwrap();
+        put_plugin_secret(home, "proj", "test-svc", "api_key", "sk-123");
+        put_plugin_secret(home, "proj", "test-svc", "token", "tok-abc");
 
         let manifest = PluginManifest {
             name: "Test".to_string(),
@@ -3683,7 +3936,7 @@ mod tests {
             .join("proj")
             .join("test-svc");
         std::fs::create_dir_all(&token_dir).unwrap();
-        std::fs::write(token_dir.join("api_key"), "sk-123").unwrap();
+        put_plugin_secret(home, "proj", "test-svc", "api_key", "sk-123");
 
         let manifest = PluginManifest {
             name: "Test".to_string(),
@@ -3812,7 +4065,7 @@ mod tests {
     }
 
     #[test]
-    fn test_get_plugin_token_status_empty_file_counts_as_missing() {
+    fn test_get_plugin_token_status_empty_value_is_refused_and_stays_missing() {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path();
 
@@ -3822,7 +4075,16 @@ mod tests {
             .join("proj")
             .join("test-svc");
         std::fs::create_dir_all(&token_dir).unwrap();
-        std::fs::write(token_dir.join("api_key"), "").unwrap();
+        let fields = vec![test_field("api_key", true)];
+        let empty = HashMap::from([("api_key".to_string(), String::new())]);
+        assert!(write_plugin_credentials_in(
+            &home.join(consts::DATA_DIR),
+            "proj",
+            "test-svc",
+            &fields,
+            &empty
+        )
+        .is_err());
 
         let manifest = PluginManifest {
             name: "Test".to_string(),
@@ -3865,23 +4127,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_all_plugin_install_phases_lists_expected_strings() {
-        assert_eq!(
-            ALL_PLUGIN_INSTALL_PHASES,
-            &[
-                "verifying",
-                "extracting",
-                "building",
-                "done",
-                "failed",
-                "done_with_pending_build",
-            ]
-        );
-    }
-
-    /// Builds a minimal valid signed-bypass plugin ZIP for tests.
-    /// Caller must set SPEEDWAVE_ALLOW_UNSIGNED to skip signature verification.
     fn build_test_plugin_zip(zip_path: &Path, slug: &str, with_service_id: bool) {
         use std::io::{Cursor, Write};
         use zip::write::SimpleFileOptions;
@@ -3995,15 +4240,12 @@ mod tests {
         );
     }
 
-    /// Progress collector for install_plugin tests.
     fn collect_progress(
         progresses: &std::sync::Mutex<Vec<PluginInstallProgress>>,
     ) -> impl FnMut(PluginInstallProgress) + '_ {
         move |p| progresses.lock().unwrap().push(p)
     }
 
-    /// `plugin_state_base_for` must keep mutable state under the same parent as `plugins_dir`, so
-    /// unit tests pointing `plugins_dir` at a temp dir don't leak markers into `~/.speedwave/`.
     #[test]
     fn test_plugin_state_base_is_sibling_of_plugins_dir() {
         let tmp = tempfile::tempdir().unwrap();
@@ -4012,41 +4254,19 @@ mod tests {
         assert_eq!(state, tmp.path().join("plugin-state"));
     }
 
-    /// Legacy plugins carry an `.image_pending` marker inside the signed tree.
-    /// `has_pending_image_build_for` must honour either location during the migration window.
     #[test]
-    fn test_has_pending_image_build_honours_legacy_in_tree_marker() {
+    fn test_clear_image_pending_for_removes_the_state_marker() {
         let tmp = tempfile::tempdir().unwrap();
         let plugins = tmp.path().join("plugins");
-        let plugin_dir = plugins.join("legacy-slug");
-        std::fs::create_dir_all(&plugin_dir).unwrap();
-        std::fs::write(plugin_dir.join(".image_pending"), b"").unwrap();
+        std::fs::create_dir_all(&plugins).unwrap();
+        mark_image_pending_for(&plugins, "marked").unwrap();
+        assert!(has_pending_image_build_for(&plugins, "marked"));
 
-        assert!(
-            has_pending_image_build_for(&plugins, &plugin_dir, "legacy-slug"),
-            "legacy in-tree marker must still trigger pending build"
-        );
+        clear_image_pending_for(&plugins, "marked");
+
+        assert!(!has_pending_image_build_for(&plugins, "marked"));
     }
 
-    /// Successful build clears markers in both places, so a plugin that
-    /// migrates from legacy to new layout doesn't loop on the old marker.
-    #[test]
-    fn test_clear_image_pending_for_removes_both_locations() {
-        let tmp = tempfile::tempdir().unwrap();
-        let plugins = tmp.path().join("plugins");
-        let plugin_dir = plugins.join("dual-marker");
-        std::fs::create_dir_all(&plugin_dir).unwrap();
-        std::fs::write(plugin_dir.join(".image_pending"), b"").unwrap();
-        mark_image_pending_for(&plugins, "dual-marker").unwrap();
-
-        clear_image_pending_for(&plugins, &plugin_dir, "dual-marker");
-
-        assert!(!plugin_dir.join(".image_pending").exists());
-        assert!(!image_pending_marker_for(&plugins, "dual-marker").exists());
-    }
-
-    /// Helper: synthesises a plugin dir where directory name and `slug` deliberately differ, to
-    /// verify the loader rejects it (attacker's `evil/plugin.json` claiming `slug: "good"`).
     fn make_dir_with_mismatched_slug(plugins_dir: &Path, dir_name: &str, manifest_slug: &str) {
         let plugin_dir = plugins_dir.join(dir_name);
         std::fs::create_dir_all(&plugin_dir).unwrap();
@@ -4056,8 +4276,6 @@ mod tests {
         std::fs::write(plugin_dir.join("plugin.json"), manifest).unwrap();
     }
 
-    /// The frontend `PluginVerificationStatus` union in `models/plugin.ts` mirrors these exact
-    /// snake_case literals — if this test changes, that file must change too.
     #[test]
     fn test_verification_status_serializes_to_snake_case() {
         let cases = [
@@ -4109,8 +4327,6 @@ mod tests {
         assert!(err.to_string().contains("does not match manifest slug"));
     }
 
-    /// A plugin dir with a well-formed manifest but no `SIGNATURE` file is the canonical "manually
-    /// pasted, never installed" case: UI flags `MissingSignature`, fail-closed loader rejects.
     #[test]
     fn test_unsigned_plugin_flagged_missing_signature() {
         let _g = unsigned_env_lock();
@@ -4141,7 +4357,6 @@ mod tests {
         assert!(failures.iter().any(|(slug, _)| slug == "pasted"));
     }
 
-    /// `SPEEDWAVE_ALLOW_UNSIGNED=1` must let an unsigned plugin list as Verified.
     #[test]
     fn test_unsigned_plugin_is_verified_when_bypass_active() {
         let _g = unsigned_env_lock();
@@ -4174,11 +4389,9 @@ mod tests {
         assert_eq!(verified[0].dir(), plugin_dir.as_path());
     }
 
-    /// A plugin dir with a `SIGNATURE` produced by a non-production key: present so not
-    /// `MissingSignature`, but Ed25519 fails, so `InvalidSignature`. WITHOUT the unsigned bypass.
     #[test]
     fn test_list_for_ui_reports_invalid_signature() {
-        use crate::signing::{generate_keypair, sign_plugin};
+        use crate::signing::test_support::{generate_keypair, sign_plugin};
         let _g = unsigned_env_lock();
         std::env::remove_var("SPEEDWAVE_ALLOW_UNSIGNED");
         let tmp = tempfile::tempdir().unwrap();
@@ -4305,8 +4518,6 @@ mod tests {
         );
     }
 
-    /// An unverified plugin's changelog must be withheld at the source —
-    /// the listing itself — not just by a downstream UI guard.
     #[test]
     fn test_list_for_ui_withholds_changelog_for_unverified() {
         let _g = unsigned_env_lock();
@@ -4451,8 +4662,6 @@ mod tests {
         assert!(!bad.contains(&"good"), "good plugin must not be reported");
     }
 
-    /// Atomic install: the existing plugin must not vanish mid-replace. Rename failure is
-    /// impractical to trigger, so assert two sequential installs leave no leftover staging dirs.
     #[test]
     fn test_install_leaves_no_staging_or_removing_dirs() {
         let _g = UnsignedBypassGuard::new();
@@ -4479,100 +4688,6 @@ mod tests {
         );
     }
 
-    /// Legacy `.image_pending` inside the signed tree shifts the digest once signature is a
-    /// runtime invariant. Sign, drop marker, migrate, re-verify — no-op migration fails. No bypass.
-    #[test]
-    fn test_migration_restores_verifiable_tree() {
-        use crate::signing::{generate_keypair, sign_plugin, verify_plugin_signature_with_key};
-        let tmp = tempfile::tempdir().unwrap();
-        let plugins = tmp.path().join("plugins");
-        let plugin_dir = plugins.join("legacy-mcp");
-        std::fs::create_dir_all(&plugin_dir).unwrap();
-        std::fs::write(
-            plugin_dir.join("plugin.json"),
-            r#"{"name":"x","slug":"legacy-mcp","version":"1.0.0","description":"x"}"#,
-        )
-        .unwrap();
-
-        let (priv_key, pub_key) = generate_keypair();
-        sign_plugin(&plugin_dir, &priv_key).unwrap();
-        let pub_key: [u8; 32] = pub_key.try_into().unwrap();
-
-        std::fs::write(plugin_dir.join(".image_pending"), b"").unwrap();
-        verify_plugin_signature_with_key(&plugin_dir, &pub_key).expect_err(
-            "sanity: legacy marker must break verification, else the test proves nothing",
-        );
-
-        migrate_legacy_image_pending(&plugins, &plugin_dir, "legacy-mcp");
-
-        verify_plugin_signature_with_key(&plugin_dir, &pub_key)
-            .expect("migration must restore a tree that verifies against the original key");
-        assert!(!plugin_dir.join(".image_pending").exists());
-        assert!(image_pending_marker_for(&plugins, "legacy-mcp").exists());
-    }
-
-    /// Wires the migration test through `audit_all_in_dir` to pin the caller chain — a regression
-    /// short-circuiting `verify_one_plugin_dir` before migration lets the legacy marker survive.
-    #[test]
-    fn test_audit_calls_migration() {
-        let _g = UnsignedBypassGuard::new();
-        let tmp = tempfile::tempdir().unwrap();
-        let plugins = tmp.path().join("plugins");
-        let plugin_dir = plugins.join("legacy-mcp");
-        std::fs::create_dir_all(&plugin_dir).unwrap();
-        std::fs::write(
-            plugin_dir.join("plugin.json"),
-            r#"{"name":"x","slug":"legacy-mcp","version":"1.0.0","description":"x"}"#,
-        )
-        .unwrap();
-        std::fs::write(plugin_dir.join(".image_pending"), b"").unwrap();
-
-        let _ = audit_all_in_dir(&plugins);
-
-        assert!(!plugin_dir.join(".image_pending").exists());
-        assert!(image_pending_marker_for(&plugins, "legacy-mcp").exists());
-    }
-
-    /// Migration must refuse a non-regular-file `.image_pending` — a symlink could target a host
-    /// secret; following it would copy that content into `plugin-state/`. Leave it and fail loudly.
-    #[cfg(unix)]
-    #[test]
-    fn test_migrate_rejects_symlinked_image_pending() {
-        let tmp = tempfile::tempdir().unwrap();
-        let plugins = tmp.path().join("plugins");
-        let plugin_dir = plugins.join("evil-legacy");
-        std::fs::create_dir_all(&plugin_dir).unwrap();
-        std::os::unix::fs::symlink("/etc/passwd", plugin_dir.join(".image_pending")).unwrap();
-
-        migrate_legacy_image_pending(&plugins, &plugin_dir, "evil-legacy");
-
-        assert!(plugin_dir.join(".image_pending").is_symlink());
-        assert!(!image_pending_marker_for(&plugins, "evil-legacy").exists());
-    }
-
-    /// A hardlinked `.image_pending` (`nlink > 1`) must not be relocated: an attacker pre-creating
-    /// it as a hardlink would otherwise get a free `rename` out of the plugin tree.
-    #[cfg(unix)]
-    #[test]
-    fn test_migrate_rejects_hardlinked_image_pending() {
-        let tmp = tempfile::tempdir().unwrap();
-        let plugins = tmp.path().join("plugins");
-        let plugin_dir = plugins.join("evil-legacy");
-        std::fs::create_dir_all(&plugin_dir).unwrap();
-        let decoy = tmp.path().join("decoy.txt");
-        std::fs::write(&decoy, b"do not touch").unwrap();
-        let marker = plugin_dir.join(".image_pending");
-        std::fs::hard_link(&decoy, &marker).unwrap();
-
-        migrate_legacy_image_pending(&plugins, &plugin_dir, "evil-legacy");
-
-        assert!(marker.exists());
-        assert_eq!(std::fs::read(&decoy).unwrap(), b"do not touch");
-        assert!(!image_pending_marker_for(&plugins, "evil-legacy").exists());
-    }
-
-    /// Two threads racing to install the same slug must not corrupt the destination tree —
-    /// `install_plugin_with_base`'s exclusive flock serialises stage-then-rename per call.
     #[test]
     fn test_install_concurrent_no_corruption() {
         use std::sync::Barrier;
@@ -4778,7 +4893,6 @@ mod tests {
         );
     }
 
-    /// Helper: install a plugin into `plugins_dir` so we have something to remove.
     fn write_plugin_dir(plugins_dir: &Path, slug: &str, with_service_id: bool) {
         let plugin_dir = plugins_dir.join(slug);
         std::fs::create_dir_all(&plugin_dir).unwrap();
@@ -4997,14 +5111,14 @@ mod tests {
             oauth: None,
         };
 
-        let tokens_dir = PathBuf::from("/tokens");
+        let tokens_source = "/run/speedwave-secrets/proj/mcp-example/tokens";
         let result = generate_plugin_service(
             &manifest,
             "f00ddeadbeefcafe0123456789abcdef",
             Path::new("/nonexistent/plugins/test-special"),
             "proj",
             "net",
-            &tokens_dir,
+            tokens_source,
             "/test/project",
         )
         .unwrap();
@@ -5243,14 +5357,14 @@ mod tests {
             oauth: None,
         };
 
-        let tokens_dir = PathBuf::from("/home/user/.speedwave/tokens/proj");
+        let tokens_source = "/run/speedwave-secrets/proj/mcp-example/tokens";
         let result = generate_plugin_service(
             &manifest,
             "f00ddeadbeefcafe0123456789abcdef",
             Path::new("/nonexistent/plugins/heavy"),
             "proj",
             "speedwave_proj_network",
-            &tokens_dir,
+            tokens_source,
             "/home/user/projects/proj",
         )
         .unwrap();
@@ -5639,8 +5753,6 @@ mod tests {
         assert_eq!(field.description.as_deref(), Some(""));
     }
 
-    /// Builds a minimal valid manifest carrying a single secret auth field
-    /// with the supplied optional validation, for `validate_manifest` tests.
     fn manifest_with_validation(validation: Option<AuthFieldValidation>) -> PluginManifest {
         PluginManifest {
             name: "Test".to_string(),
@@ -5781,7 +5893,6 @@ mod tests {
         }
     }
 
-    /// auth_fields a `valid_oauth_spec` references (client id + secret).
     fn oauth_auth_fields() -> Vec<AuthFieldDef> {
         vec![oauth_field("client_id"), oauth_field("client_secret")]
     }
@@ -5800,6 +5911,7 @@ mod tests {
             client_id_field: "client_id".to_string(),
             client_secret_field: Some("client_secret".to_string()),
             redirect_port: None,
+            redirect_host: OAuthRedirectHost::Loopback,
         }
     }
 
@@ -6202,6 +6314,72 @@ mod tests {
         assert_eq!(spec.auth_style, OAuthAuthStyle::Basic);
         assert!(spec.client_secret_field.is_none());
         assert!(spec.redirect_port.is_none());
+        assert_eq!(spec.redirect_host, OAuthRedirectHost::Loopback);
+    }
+
+    fn spec_with_redirect_host(value: serde_json::Value) -> serde_json::Result<PluginOAuthSpec> {
+        serde_json::from_value(serde_json::json!({
+            "grant_type": "authorization_code",
+            "token_url": "https://idp.example.com/token",
+            "authorize_url": "https://idp.example.com/authorize",
+            "client_id_field": "client_id",
+            "redirect_host": value,
+        }))
+    }
+
+    #[test]
+    fn redirect_host_parses_both_hosts() {
+        let loopback = spec_with_redirect_host(serde_json::json!("127.0.0.1")).unwrap();
+        assert_eq!(loopback.redirect_host, OAuthRedirectHost::Loopback);
+        let localhost = spec_with_redirect_host(serde_json::json!("localhost")).unwrap();
+        assert_eq!(localhost.redirect_host, OAuthRedirectHost::Localhost);
+    }
+
+    #[test]
+    fn redirect_host_rejects_other_values() {
+        for bad in [
+            serde_json::json!(""),
+            serde_json::json!("LOCALHOST"),
+            serde_json::json!("::1"),
+            serde_json::json!("[::1]"),
+            serde_json::json!("0.0.0.0"),
+            serde_json::json!("evil.example.com"),
+            serde_json::json!("localhost\u{0}"),
+            serde_json::json!("l".repeat(10_000)),
+            serde_json::json!(null),
+            serde_json::json!(1),
+            serde_json::json!(["localhost"]),
+        ] {
+            assert!(
+                spec_with_redirect_host(bad.clone()).is_err(),
+                "redirect_host {bad} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn redirect_host_as_str_matches_its_wire_name() {
+        for host in [OAuthRedirectHost::Loopback, OAuthRedirectHost::Localhost] {
+            assert_eq!(
+                serde_json::to_value(host).unwrap(),
+                serde_json::json!(host.as_str())
+            );
+        }
+    }
+
+    #[test]
+    fn manifest_with_unknown_redirect_host_does_not_parse() {
+        let json = r#"{
+            "name": "P", "slug": "p", "version": "1.0.0", "description": "d",
+            "auth_fields": [{"key": "client_id", "label": "C", "field_type": "text",
+                             "placeholder": "", "is_secret": false, "oauth_flow": true}],
+            "oauth": {"grant_type": "authorization_code",
+                      "token_url": "https://idp.example.com/token",
+                      "authorize_url": "https://idp.example.com/authorize",
+                      "client_id_field": "client_id", "redirect_host": "::1"}
+        }"#;
+        let err = serde_json::from_str::<PluginManifest>(json).unwrap_err();
+        assert!(err.to_string().contains("unknown variant"), "{err}");
     }
 
     #[test]
@@ -6533,7 +6711,6 @@ mod tests {
         );
     }
 
-    /// Writes a ZIP of Stored (ratio-1) entries so only the cap under test can trip.
     fn write_stored_zip(zip_path: &Path, entries: &[(&str, &[u8])]) {
         use std::io::{Cursor, Write};
         use zip::write::SimpleFileOptions;
@@ -7475,8 +7652,6 @@ mod tests {
         assert!(parse_mem_limit_to_mib("0g").is_err());
     }
 
-    /// Builds a mock runtime whose `build_image` always errors with "mock build failure".
-    /// `image_exists` defaults to `false`; tests that need it `true` can override.
     fn failing_build_runtime() -> crate::runtime::LockedRuntime {
         let (rt, _) = crate::runtime::mock_runtime::MockRuntimeBuilder::new()
             .with_all_builds_failing("mock build failure")
@@ -7487,16 +7662,16 @@ mod tests {
     #[test]
     fn test_build_pending_accumulates_parse_errors() {
         let tmp = tempfile::tempdir().unwrap();
-        let plugins_dir = tmp.path();
+        let plugins_dir = tmp.path().join("plugins");
 
         let bad_dir = plugins_dir.join("bad-json");
         std::fs::create_dir_all(&bad_dir).unwrap();
-        std::fs::write(bad_dir.join(".image_pending"), "").unwrap();
+        mark_image_pending_for(&plugins_dir, "bad-json").unwrap();
         std::fs::write(bad_dir.join("plugin.json"), "NOT VALID JSON").unwrap();
 
         let missing_fields_dir = plugins_dir.join("missing-fields");
         std::fs::create_dir_all(&missing_fields_dir).unwrap();
-        std::fs::write(missing_fields_dir.join(".image_pending"), "").unwrap();
+        mark_image_pending_for(&plugins_dir, "missing-fields").unwrap();
         std::fs::write(
             missing_fields_dir.join("plugin.json"),
             r#"{"only_one_field": true}"#,
@@ -7504,7 +7679,7 @@ mod tests {
         .unwrap();
 
         let rt = failing_build_runtime();
-        let result = build_pending_from_dir(&rt, None, plugins_dir);
+        let result = build_pending_from_dir(&rt, None, &plugins_dir);
 
         assert!(
             result.is_err(),
@@ -7529,11 +7704,11 @@ mod tests {
     fn test_build_pending_accumulates_build_errors() {
         let _g = UnsignedBypassGuard::new();
         let tmp = tempfile::tempdir().unwrap();
-        let plugins_dir = tmp.path();
+        let plugins_dir = tmp.path().join("plugins");
 
         let valid_dir = plugins_dir.join("valid-plugin");
         std::fs::create_dir_all(&valid_dir).unwrap();
-        std::fs::write(valid_dir.join(".image_pending"), "").unwrap();
+        mark_image_pending_for(&plugins_dir, "valid-plugin").unwrap();
         std::fs::write(
             valid_dir.join("plugin.json"),
             r#"{
@@ -7549,7 +7724,7 @@ mod tests {
         std::fs::write(valid_dir.join("Containerfile"), "FROM scratch").unwrap();
 
         let rt = failing_build_runtime();
-        let result = build_pending_from_dir(&rt, None, plugins_dir);
+        let result = build_pending_from_dir(&rt, None, &plugins_dir);
 
         assert!(result.is_err(), "should return error when build fails");
         let err_msg = result.unwrap_err().to_string();
@@ -7567,16 +7742,16 @@ mod tests {
     fn test_build_pending_mixed_parse_and_build_errors() {
         let _g = UnsignedBypassGuard::new();
         let tmp = tempfile::tempdir().unwrap();
-        let plugins_dir = tmp.path();
+        let plugins_dir = tmp.path().join("plugins");
 
         let bad_dir = plugins_dir.join("broken-manifest");
         std::fs::create_dir_all(&bad_dir).unwrap();
-        std::fs::write(bad_dir.join(".image_pending"), "").unwrap();
+        mark_image_pending_for(&plugins_dir, "broken-manifest").unwrap();
         std::fs::write(bad_dir.join("plugin.json"), "{invalid").unwrap();
 
         let good_dir = plugins_dir.join("buildable");
         std::fs::create_dir_all(&good_dir).unwrap();
-        std::fs::write(good_dir.join(".image_pending"), "").unwrap();
+        mark_image_pending_for(&plugins_dir, "buildable").unwrap();
         std::fs::write(
             good_dir.join("plugin.json"),
             r#"{
@@ -7592,7 +7767,7 @@ mod tests {
         std::fs::write(good_dir.join("Containerfile"), "FROM scratch").unwrap();
 
         let rt = failing_build_runtime();
-        let result = build_pending_from_dir(&rt, None, plugins_dir);
+        let result = build_pending_from_dir(&rt, None, &plugins_dir);
 
         assert!(result.is_err(), "should accumulate both error types");
         let err_msg = result.unwrap_err().to_string();
@@ -7609,17 +7784,17 @@ mod tests {
     #[test]
     fn test_build_pending_skips_dirs_without_marker() {
         let tmp = tempfile::tempdir().unwrap();
-        let plugins_dir = tmp.path();
+        let plugins_dir = tmp.path().join("plugins");
 
         let no_marker_dir = plugins_dir.join("no-marker");
         std::fs::create_dir_all(&no_marker_dir).unwrap();
         std::fs::write(no_marker_dir.join("plugin.json"), "INVALID").unwrap();
 
         let rt = failing_build_runtime();
-        let result = build_pending_from_dir(&rt, None, plugins_dir);
+        let result = build_pending_from_dir(&rt, None, &plugins_dir);
         assert!(
             result.is_ok(),
-            "plugins without .image_pending should be skipped, not cause errors"
+            "plugins without a pending marker should be skipped, not cause errors"
         );
     }
 
@@ -7638,7 +7813,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn write_token_files_secures_token_dirs() {
+    fn writing_plain_plugin_credentials_secures_token_dirs() {
         use std::os::unix::fs::PermissionsExt;
 
         let tmp = tempfile::tempdir().unwrap();
@@ -7647,7 +7822,14 @@ mod tests {
 
         let token_dir = data_dir.join("tokens").join("proj").join("slack");
         let tokens = HashMap::from([("token.txt".to_string(), "secret".to_string())]);
-        write_token_files(&token_dir, &tokens).unwrap();
+        write_plugin_credentials_in(
+            data_dir,
+            "proj",
+            "slack",
+            &[test_field("token.txt", false)],
+            &tokens,
+        )
+        .unwrap();
 
         assert_eq!(
             std::fs::metadata(&token_dir).unwrap().permissions().mode() & 0o777,
@@ -7690,8 +7872,6 @@ mod tests {
         );
     }
 
-    /// Builds a mock with the given image tags marked as present. Successful builds insert the
-    /// tag into `image_exists` (mirrors real-runtime), letting tests assert exact build counts.
     fn tracking_runtime(
         existing: &[&str],
     ) -> (
@@ -7705,8 +7885,6 @@ mod tests {
         b.build()
     }
 
-    /// Same as [`tracking_runtime`] but every `build_image` call fails with
-    /// "mock build failure". Used for build-error accumulation tests.
     fn failing_tracking_runtime(
         existing: &[&str],
     ) -> (
@@ -8060,7 +8238,6 @@ mod tests {
         assert!(prunes.contains(&"buildkit"), "BuildKit cache pruned");
     }
 
-    /// Expected content-addressed tag for a plugin dir created by a test.
     fn expected_tag_for(plugins_dir: &Path, slug: &str) -> String {
         let dir = plugins_dir.join(slug);
         let manifest: PluginManifest =
@@ -8070,7 +8247,6 @@ mod tests {
         plugin_image_tag(&manifest, &digest)
     }
 
-    /// Plugins dir nested in the tempdir so `plugin-state/` (a sibling) stays inside it.
     fn nested_plugins_dir(tmp: &Path) -> PathBuf {
         let plugins_dir = tmp.join("plugins");
         std::fs::create_dir_all(&plugins_dir).unwrap();
@@ -8285,11 +8461,12 @@ mod tests {
     fn test_ensure_plugin_images_also_builds_pending_for_enabled() {
         let _g = UnsignedBypassGuard::new();
         let tmp = tempfile::tempdir().unwrap();
-        make_mcp_plugin_dir(tmp.path(), "example-plugin", "1.4.6");
-        std::fs::write(tmp.path().join("example-plugin").join(".image_pending"), "").unwrap();
+        let plugins = tmp.path().join("plugins");
+        make_mcp_plugin_dir(&plugins, "example-plugin", "1.4.6");
+        mark_image_pending_for(&plugins, "example-plugin").unwrap();
 
         let (rt, handle) = tracking_runtime(&[]);
-        ensure_plugin_images_from_dir(&rt, &["example-plugin"], tmp.path()).unwrap();
+        ensure_plugin_images_from_dir(&rt, &["example-plugin"], &plugins).unwrap();
 
         assert_eq!(
             handle.build_call_count(),
@@ -8457,13 +8634,14 @@ mod tests {
     fn test_ensure_plugin_images_pending_marker_cleared_after_build() {
         let _g = UnsignedBypassGuard::new();
         let tmp = tempfile::tempdir().unwrap();
-        make_mcp_plugin_dir(tmp.path(), "example-plugin", "1.0.0");
-        let pending = tmp.path().join("example-plugin").join(".image_pending");
-        std::fs::write(&pending, "").unwrap();
+        let plugins = tmp.path().join("plugins");
+        make_mcp_plugin_dir(&plugins, "example-plugin", "1.0.0");
+        mark_image_pending_for(&plugins, "example-plugin").unwrap();
+        let pending = image_pending_marker_for(&plugins, "example-plugin");
         assert!(pending.exists(), "marker should exist before build");
 
         let (rt, _handle) = tracking_runtime(&[]);
-        ensure_plugin_images_from_dir(&rt, &["example-plugin"], tmp.path()).unwrap();
+        ensure_plugin_images_from_dir(&rt, &["example-plugin"], &plugins).unwrap();
 
         assert!(
             !pending.exists(),

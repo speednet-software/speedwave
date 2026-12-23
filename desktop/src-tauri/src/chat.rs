@@ -4,10 +4,12 @@ use crate::control_channel::{
 use crate::history;
 use crate::notifications::{notify_session_event, SessionEvent};
 use crate::pii_display::DisplayPolicy;
-use speedwave_runtime::stream::{
-    AskUserOption, AskUserQuestionItem, MAX_ASK_USER_QUESTIONS, MAX_ASK_USER_WIRE_BYTES,
+use crate::workflow_progress::{self, WorkflowAgent, WorkflowPhase, WorkflowTracker};
+use speedwave_runtime::api::stream::{
+    classify_turn_error, AskUserOption, AskUserQuestionItem, TurnErrorKind, MAX_ASK_USER_QUESTIONS,
+    MAX_ASK_USER_WIRE_BYTES,
 };
-use speedwave_runtime::{claude_settings, config, consts, runtime};
+use speedwave_runtime::api::{claude_settings, config, consts, runtime};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, Stdio};
@@ -60,6 +62,8 @@ pub enum StreamChunk {
         model: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         context_usage: Option<TurnUsage>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        response_ids: Vec<String>,
     },
     AskUserQuestion {
         tool_id: String,
@@ -70,11 +74,17 @@ pub enum StreamChunk {
         content: String,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         turn_ended: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<TurnErrorKind>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        response_ids: Vec<String>,
     },
     SystemInit {
         model: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         session_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        slash_commands: Option<Vec<speedwave_runtime::api::slash::SlashCommand>>,
     },
     RateLimit {
         status: String,
@@ -97,10 +107,58 @@ pub enum StreamChunk {
         session_id: String,
         text: String,
     },
+    TurnStarted {
+        origin: TurnOrigin,
+    },
+    SubagentActivity {
+        parent_tool_id: String,
+        tool_id: String,
+        tool_name: String,
+        input_json: String,
+    },
+    TaskStatus {
+        tool_id: String,
+        status: TaskState,
+        summary: String,
+    },
+    WorkflowProgress {
+        tool_id: String,
+        phases: Vec<WorkflowPhase>,
+        agents: Vec<WorkflowAgent>,
+    },
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskState {
+    Running,
+    Completed,
+    Error,
+    Stopped,
+}
+
+impl TaskState {
+    fn from_task_status(status: &str) -> Option<Self> {
+        match status {
+            "running" | "pending" => Some(Self::Running),
+            "completed" => Some(Self::Completed),
+            "failed" | "error" => Some(Self::Error),
+            "stopped" | "killed" | "cancelled" => Some(Self::Stopped),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnOrigin {
+    User,
+    Scheduled,
+    TaskNotification,
 }
 
 pub(crate) fn sanitize_chunk(chunk: StreamChunk) -> StreamChunk {
-    use speedwave_runtime::log_sanitizer::sanitize;
+    use speedwave_runtime::api::log_sanitizer::sanitize;
     match chunk {
         StreamChunk::Text { content } => StreamChunk::Text {
             content: sanitize(&content),
@@ -120,9 +178,13 @@ pub(crate) fn sanitize_chunk(chunk: StreamChunk) -> StreamChunk {
         StreamChunk::Error {
             content,
             turn_ended,
+            kind,
+            response_ids,
         } => StreamChunk::Error {
             content: sanitize(&content),
             turn_ended,
+            kind,
+            response_ids,
         },
         StreamChunk::Result {
             result_text: Some(text),
@@ -135,6 +197,7 @@ pub(crate) fn sanitize_chunk(chunk: StreamChunk) -> StreamChunk {
             turn_cost,
             model,
             context_usage,
+            response_ids,
         } => StreamChunk::Result {
             result_text: Some(sanitize(&text)),
             session_id,
@@ -146,11 +209,41 @@ pub(crate) fn sanitize_chunk(chunk: StreamChunk) -> StreamChunk {
             turn_cost,
             model,
             context_usage,
+            response_ids,
         },
         StreamChunk::QueueDrained { session_id, text } => StreamChunk::QueueDrained {
             session_id,
             text: sanitize(&text),
         },
+        StreamChunk::TaskStatus {
+            tool_id,
+            status,
+            summary,
+        } => StreamChunk::TaskStatus {
+            tool_id,
+            status,
+            summary: sanitize(&summary),
+        },
+        StreamChunk::WorkflowProgress {
+            tool_id,
+            mut phases,
+            mut agents,
+        } => {
+            for phase in &mut phases {
+                phase.title = sanitize(&phase.title);
+            }
+            for agent in &mut agents {
+                agent.label = sanitize(&agent.label);
+                agent.last_tool_name = agent.last_tool_name.as_deref().map(sanitize);
+                agent.last_tool_summary = agent.last_tool_summary.as_deref().map(sanitize);
+                agent.result_preview = agent.result_preview.as_deref().map(sanitize);
+            }
+            StreamChunk::WorkflowProgress {
+                tool_id,
+                phases,
+                agents,
+            }
+        }
         StreamChunk::AskUserQuestion {
             tool_id,
             mut questions,
@@ -198,9 +291,13 @@ fn detokenize_chunk(chunk: StreamChunk, policy: &DisplayPolicy) -> StreamChunk {
         StreamChunk::Error {
             content,
             turn_ended,
+            kind,
+            response_ids,
         } => StreamChunk::Error {
             content: detok(policy, &content),
             turn_ended,
+            kind,
+            response_ids,
         },
         StreamChunk::Result {
             result_text: Some(text),
@@ -213,6 +310,7 @@ fn detokenize_chunk(chunk: StreamChunk, policy: &DisplayPolicy) -> StreamChunk {
             turn_cost,
             model,
             context_usage,
+            response_ids,
         } => StreamChunk::Result {
             result_text: Some(detok(policy, &text)),
             session_id,
@@ -224,11 +322,42 @@ fn detokenize_chunk(chunk: StreamChunk, policy: &DisplayPolicy) -> StreamChunk {
             turn_cost,
             model,
             context_usage,
+            response_ids,
         },
         StreamChunk::QueueDrained { session_id, text } => StreamChunk::QueueDrained {
             session_id,
             text: detok(policy, &text),
         },
+        StreamChunk::TaskStatus {
+            tool_id,
+            status,
+            summary,
+        } => StreamChunk::TaskStatus {
+            tool_id,
+            status,
+            summary: detok(policy, &summary),
+        },
+        StreamChunk::WorkflowProgress {
+            tool_id,
+            mut phases,
+            mut agents,
+        } => {
+            for phase in &mut phases {
+                phase.title = detok(policy, &phase.title);
+            }
+            for agent in &mut agents {
+                agent.label = detok(policy, &agent.label);
+                agent.last_tool_name = agent.last_tool_name.as_deref().map(|t| detok(policy, t));
+                agent.last_tool_summary =
+                    agent.last_tool_summary.as_deref().map(|t| detok(policy, t));
+                agent.result_preview = agent.result_preview.as_deref().map(|t| detok(policy, t));
+            }
+            StreamChunk::WorkflowProgress {
+                tool_id,
+                phases,
+                agents,
+            }
+        }
         StreamChunk::AskUserQuestion {
             tool_id,
             mut questions,
@@ -301,6 +430,15 @@ impl TurnUsage {
         }
     }
 
+    pub fn plus(self, other: Self) -> Self {
+        Self {
+            input_tokens: self.input_tokens + other.input_tokens,
+            output_tokens: self.output_tokens + other.output_tokens,
+            cache_read_tokens: self.cache_read_tokens + other.cache_read_tokens,
+            cache_write_tokens: self.cache_write_tokens + other.cache_write_tokens,
+        }
+    }
+
     pub fn delta(current: &Self, previous: &Self) -> Self {
         Self {
             input_tokens: current.input_tokens.saturating_sub(previous.input_tokens),
@@ -322,8 +460,53 @@ pub(crate) const USAGE_CACHE_WRITE_TOKENS: &str = "cache_creation_input_tokens";
 pub(crate) const USAGE_CACHE_READ_TOKENS_LEGACY: &str = "cache_read_tokens";
 pub(crate) const USAGE_CACHE_WRITE_TOKENS_LEGACY: &str = "cache_write_tokens";
 
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct SubagentCall {
+    pub tool_id: String,
+    pub tool_name: String,
+    pub input_json: String,
+}
+
+pub(crate) fn subagent_calls(parsed: &serde_json::Value) -> Vec<SubagentCall> {
+    let Some(blocks) = parsed["message"]["content"].as_array() else {
+        return Vec::new();
+    };
+    blocks
+        .iter()
+        .filter(|b| b["type"].as_str() == Some("tool_use"))
+        .filter_map(|b| {
+            let tool_id = b["id"].as_str().filter(|s| !s.is_empty())?;
+            let tool_name = b["name"].as_str().filter(|s| !s.is_empty())?;
+            let input = &b["input"];
+            Some(SubagentCall {
+                tool_id: tool_id.to_string(),
+                tool_name: tool_name.to_string(),
+                input_json: if input.is_object() {
+                    input.to_string()
+                } else {
+                    "{}".to_string()
+                },
+            })
+        })
+        .collect()
+}
+
 pub(crate) fn is_sidechain_event(parsed: &serde_json::Value) -> bool {
     !parsed["parent_tool_use_id"].is_null() || parsed["isSidechain"].as_bool() == Some(true)
+}
+
+pub(crate) fn tool_result_text(block: &serde_json::Value) -> String {
+    if let Some(s) = block["content"].as_str() {
+        s.to_string()
+    } else if let Some(arr) = block["content"].as_array() {
+        arr.iter()
+            .filter(|b| b["type"].as_str() == Some("text"))
+            .filter_map(|b| b["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    } else {
+        String::new()
+    }
 }
 
 pub(crate) fn turn_usage_from_jsonl(usage: &serde_json::Value) -> Option<TurnUsage> {
@@ -408,15 +591,30 @@ fn option_to_vec(
     (chunk.map(|c| vec![c]).unwrap_or_default(), log)
 }
 
+struct TrackedTask {
+    tool_id: String,
+    kind: TaskKind,
+}
+
+enum TaskKind {
+    Agent,
+    Workflow(WorkflowTracker),
+}
+
 pub struct StreamParser {
     active_blocks: HashMap<u64, (String, String)>,
     pending_assistant_uuid: Option<String>,
+    pending_response_ids: Vec<String>,
+    pending_turn_error_kind: Option<TurnErrorKind>,
     committed_user_uuids: std::collections::HashSet<String>,
     previous_session_usage: TurnUsage,
     last_context_usage: Option<TurnUsage>,
     previous_session_cost: Option<f64>,
     model_tracker: crate::session_model::SessionModelTracker,
     seen_unknown_types: std::collections::HashSet<String>,
+    next_turn_origin: Option<TurnOrigin>,
+    tracked_tasks: HashMap<String, TrackedTask>,
+    slash_session: Option<speedwave_runtime::api::slash::SessionSlash>,
 }
 
 const MAX_TRACKED_UNKNOWN_TYPES: usize = 32;
@@ -426,13 +624,27 @@ impl StreamParser {
         Self {
             active_blocks: HashMap::new(),
             pending_assistant_uuid: None,
+            pending_response_ids: Vec::new(),
+            pending_turn_error_kind: None,
             committed_user_uuids: std::collections::HashSet::new(),
             previous_session_usage: TurnUsage::default(),
             last_context_usage: None,
             previous_session_cost: None,
             model_tracker: crate::session_model::SessionModelTracker::default(),
             seen_unknown_types: std::collections::HashSet::new(),
+            next_turn_origin: None,
+            tracked_tasks: HashMap::new(),
+            slash_session: None,
         }
+    }
+
+    fn set_slash_project(
+        &mut self,
+        project: Option<speedwave_runtime::api::slash::ProjectHandle>,
+        data_dir: &std::path::Path,
+    ) {
+        self.slash_session = project
+            .map(|project| speedwave_runtime::api::slash::SessionSlash::new(project, data_dir));
     }
 
     pub fn restore_session_snapshot(
@@ -455,11 +667,6 @@ impl StreamParser {
         self.restore_session_snapshot(usage, seed.total_cost, seed.model, seed.context_usage);
     }
 
-    #[cfg(test)]
-    pub fn previous_session_usage(&self) -> TurnUsage {
-        self.previous_session_usage
-    }
-
     pub fn parse_line(
         &mut self,
         parsed: &serde_json::Value,
@@ -467,17 +674,29 @@ impl StreamParser {
         let msg_type = parsed["type"].as_str().unwrap_or("");
 
         match msg_type {
+            "stream_event" if is_sidechain_event(parsed) => (Vec::new(), None),
             "stream_event" => option_to_vec(self.parse_stream_event(&parsed["event"])),
+            "user" if is_sidechain_event(parsed) => (Vec::new(), None),
             "user" => self.parse_user_message(parsed),
-            "result" => option_to_vec(self.parse_result(parsed)),
+            "result" => {
+                self.next_turn_origin = None;
+                option_to_vec(self.parse_result(parsed))
+            }
             "assistant" => {
                 self.capture_assistant_uuid(parsed);
                 self.capture_assistant_model(parsed);
                 self.capture_context_usage(parsed);
-                (Self::complete_tool_inputs(parsed), None)
+                self.capture_turn_error_kind(parsed);
+                (Self::assistant_tool_chunks(parsed), None)
             }
-            "system" => option_to_vec(self.parse_system_message(parsed)),
+            "system" => self.parse_system_line(parsed),
             "rate_limit_event" => option_to_vec(Self::parse_rate_limit_event(parsed)),
+            "command_lifecycle" => {
+                if parsed["state"].as_str() == Some("started") {
+                    self.next_turn_origin = Some(TurnOrigin::Scheduled);
+                }
+                (Vec::new(), None)
+            }
             other => {
                 let label = if other.is_empty() { "<none>" } else { other };
                 if self.seen_unknown_types.len() < MAX_TRACKED_UNKNOWN_TYPES
@@ -500,10 +719,15 @@ impl StreamParser {
     }
 
     fn capture_assistant_uuid(&mut self, parsed: &serde_json::Value) {
-        if let Some(id) = parsed["message"]["id"].as_str() {
-            if !id.is_empty() {
-                self.pending_assistant_uuid = Some(id.to_string());
-            }
+        if is_sidechain_event(parsed) {
+            return;
+        }
+        let Some(id) = parsed["message"]["id"].as_str().filter(|id| !id.is_empty()) else {
+            return;
+        };
+        self.pending_assistant_uuid = Some(id.to_string());
+        if !self.pending_response_ids.iter().any(|known| known == id) {
+            self.pending_response_ids.push(id.to_string());
         }
     }
 
@@ -516,6 +740,15 @@ impl StreamParser {
         }
     }
 
+    fn capture_turn_error_kind(&mut self, parsed: &serde_json::Value) {
+        if is_sidechain_event(parsed) {
+            return;
+        }
+        if let Some(kind) = parsed["error"].as_str().and_then(classify_turn_error) {
+            self.pending_turn_error_kind = Some(kind);
+        }
+    }
+
     fn capture_context_usage(&mut self, parsed: &serde_json::Value) {
         if is_sidechain_event(parsed) {
             return;
@@ -525,6 +758,28 @@ impl StreamParser {
                 self.last_context_usage = Some(u);
             }
         }
+    }
+
+    fn assistant_tool_chunks(parsed: &serde_json::Value) -> Vec<StreamChunk> {
+        match parsed["parent_tool_use_id"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+        {
+            Some(parent) => Self::subagent_activities(parsed, parent),
+            None => Self::complete_tool_inputs(parsed),
+        }
+    }
+
+    fn subagent_activities(parsed: &serde_json::Value, parent: &str) -> Vec<StreamChunk> {
+        subagent_calls(parsed)
+            .into_iter()
+            .map(|call| StreamChunk::SubagentActivity {
+                parent_tool_id: parent.to_string(),
+                tool_id: call.tool_id,
+                tool_name: call.tool_name,
+                input_json: call.input_json,
+            })
+            .collect()
     }
 
     fn complete_tool_inputs(parsed: &serde_json::Value) -> Vec<StreamChunk> {
@@ -553,17 +808,6 @@ impl StreamParser {
         self.active_blocks.clear();
     }
 
-    #[cfg(test)]
-    pub fn new_session(&mut self) {
-        self.reset();
-        self.pending_assistant_uuid = None;
-        self.previous_session_usage = TurnUsage::default();
-        self.last_context_usage = None;
-        self.previous_session_cost = None;
-        self.model_tracker = crate::session_model::SessionModelTracker::default();
-        self.seen_unknown_types.clear();
-    }
-
     pub fn try_parse_control_request(parsed: &serde_json::Value) -> Option<ControlRequest> {
         if parsed["type"].as_str() != Some("control_request") {
             return None;
@@ -573,13 +817,14 @@ impl StreamParser {
         let tool_name = request["tool_name"].as_str()?.to_string();
         let input = request["input"].clone();
         let tool_use_id = request["tool_use_id"].as_str()?.to_string();
-        let safety_check =
-            (request["decision_reason_type"].as_str() == Some(SAFETY_CHECK)).then(|| {
-                request["decision_reason"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_string()
-            });
+        let held_by_safety_check = request["decision_reason_type"].as_str() == Some(SAFETY_CHECK)
+            || request["classifier_approvable"].is_boolean();
+        let safety_check = held_by_safety_check.then(|| {
+            request["decision_reason"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        });
         Some(ControlRequest {
             request_id,
             tool_name,
@@ -648,20 +893,6 @@ impl StreamParser {
             .iter()
             .filter_map(Self::parse_ask_user_question)
             .collect()
-    }
-
-    #[cfg(test)]
-    pub fn emit_ask_user_from_control_request(req: &ControlRequest) -> Option<StreamChunk> {
-        let questions = Self::parse_ask_user_questions(req);
-        if questions.is_empty() {
-            log::warn!("AskUserQuestion 'questions' array is empty after parsing");
-            return None;
-        }
-        Some(StreamChunk::AskUserQuestion {
-            tool_id: req.tool_use_id.clone(),
-            questions,
-            current_index: 0,
-        })
     }
 
     fn parse_stream_event(
@@ -858,22 +1089,7 @@ impl StreamParser {
             };
             let is_error = block["is_error"].as_bool().unwrap_or(false);
 
-            let result_content = if let Some(s) = block["content"].as_str() {
-                s.to_string()
-            } else if let Some(arr) = block["content"].as_array() {
-                arr.iter()
-                    .filter_map(|b| {
-                        if b["type"].as_str() == Some("text") {
-                            b["text"].as_str().map(String::from)
-                        } else {
-                            None
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            } else {
-                String::new()
-            };
+            let result_content = tool_result_text(block);
 
             log_lines.push(format!("result: {} error={}", tool_use_id, is_error));
             chunks.push(StreamChunk::ToolResult {
@@ -894,36 +1110,51 @@ impl StreamParser {
         parsed: &serde_json::Value,
     ) -> (Option<StreamChunk>, Option<LogEntry>) {
         let assistant_uuid = self.pending_assistant_uuid.take();
+        let response_ids = std::mem::take(&mut self.pending_response_ids);
+        let turn_error_kind = self.pending_turn_error_kind.take();
 
         let is_error = parsed["is_error"].as_bool().unwrap_or(false);
 
         if is_error {
             let result_text = parsed["result"].as_str().unwrap_or("");
             let error_text = if result_text.trim().is_empty() {
-                log::warn!(
-                    "result message has is_error=true but empty result text; \
+                if let Some(message) = startup_failure_message(parsed) {
+                    log::warn!("result message reports a startup failure");
+                    message
+                } else {
+                    log::warn!(
+                        "result message has is_error=true but empty result text; \
                      returning placeholder error chunk"
-                );
-                log::debug!(
-                    "empty-error result payload: subtype={:?} fields={:?}",
-                    parsed["subtype"].as_str(),
-                    parsed
-                        .as_object()
-                        .map(|o| o.keys().cloned().collect::<Vec<_>>())
-                        .unwrap_or_default()
-                );
-                "The LLM returned an error without details. \
+                    );
+                    log::debug!(
+                        "empty-error result payload: subtype={:?} fields={:?}",
+                        parsed["subtype"].as_str(),
+                        parsed
+                            .as_object()
+                            .map(|o| o.keys().cloned().collect::<Vec<_>>())
+                            .unwrap_or_default()
+                    );
+                    "The LLM returned an error without details. \
                      Check the provider server logs or try a different model."
-                    .to_string()
+                        .to_string()
+                }
             } else {
-                log::warn!("turn ended with an API error: {result_text}");
+                log::warn!(
+                    "turn ended with an API error ({} chars)",
+                    result_text.chars().count()
+                );
                 result_text.to_string()
             };
-            let log_message = format!("error: {error_text}");
+            let log_message = format!(
+                "error: {} chars, kind={turn_error_kind:?}",
+                error_text.chars().count()
+            );
             return (
                 Some(StreamChunk::Error {
                     content: error_text,
                     turn_ended: true,
+                    kind: turn_error_kind,
+                    response_ids,
                 }),
                 Some(LogEntry {
                     prefix: "RESULT",
@@ -1012,6 +1243,7 @@ impl StreamParser {
                 turn_cost,
                 model,
                 context_usage: self.last_context_usage,
+                response_ids,
             }),
             log_entry,
         )
@@ -1066,6 +1298,117 @@ impl StreamParser {
         "Error:",
     ];
 
+    fn parse_system_line(
+        &mut self,
+        parsed: &serde_json::Value,
+    ) -> (Vec<StreamChunk>, Option<LogEntry>) {
+        let subtype = parsed["subtype"].as_str();
+        if subtype == Some("task_notification") {
+            self.next_turn_origin = Some(TurnOrigin::TaskNotification);
+        }
+        let (mut chunks, log) = option_to_vec(self.parse_system_message(parsed));
+        chunks.extend(self.task_chunks(parsed));
+        if subtype == Some("init") {
+            chunks.push(StreamChunk::TurnStarted {
+                origin: self.next_turn_origin.take().unwrap_or(TurnOrigin::User),
+            });
+        }
+        (chunks, log)
+    }
+
+    fn task_chunks(&mut self, parsed: &serde_json::Value) -> Vec<StreamChunk> {
+        let Some(task_id) = parsed["task_id"].as_str().filter(|s| !s.is_empty()) else {
+            return Vec::new();
+        };
+        match parsed["subtype"].as_str() {
+            Some("task_started") => self.task_started(task_id, parsed),
+            Some("task_updated") => {
+                let status = parsed["patch"]["status"]
+                    .as_str()
+                    .and_then(TaskState::from_task_status);
+                match status {
+                    Some(status) => self.task_ended(task_id, status, String::new(), false),
+                    None => Vec::new(),
+                }
+            }
+            Some("task_notification") => {
+                let status = parsed["status"]
+                    .as_str()
+                    .and_then(TaskState::from_task_status)
+                    .unwrap_or(TaskState::Completed);
+                let summary = parsed["summary"].as_str().unwrap_or_default().to_string();
+                self.task_ended(task_id, status, summary, true)
+            }
+            Some("task_progress") => self.task_progress(task_id, parsed),
+            _ => Vec::new(),
+        }
+    }
+
+    fn task_started(&mut self, task_id: &str, parsed: &serde_json::Value) -> Vec<StreamChunk> {
+        let kind = match parsed["task_type"].as_str() {
+            Some("local_agent") => TaskKind::Agent,
+            Some("local_workflow") => TaskKind::Workflow(WorkflowTracker::default()),
+            _ => return Vec::new(),
+        };
+        let Some(tool_id) = parsed["tool_use_id"].as_str().filter(|s| !s.is_empty()) else {
+            return Vec::new();
+        };
+        self.tracked_tasks.insert(
+            task_id.to_string(),
+            TrackedTask {
+                tool_id: tool_id.to_string(),
+                kind,
+            },
+        );
+        vec![StreamChunk::TaskStatus {
+            tool_id: tool_id.to_string(),
+            status: TaskState::Running,
+            summary: String::new(),
+        }]
+    }
+
+    fn task_ended(
+        &mut self,
+        task_id: &str,
+        status: TaskState,
+        summary: String,
+        forget: bool,
+    ) -> Vec<StreamChunk> {
+        let Some(task) = self.tracked_tasks.get_mut(task_id) else {
+            return Vec::new();
+        };
+        let tool_id = task.tool_id.clone();
+        let mut chunks = vec![StreamChunk::TaskStatus {
+            tool_id: tool_id.clone(),
+            status,
+            summary,
+        }];
+        if let TaskKind::Workflow(workflow) = &mut task.kind {
+            if workflow.finish(status) {
+                chunks.push(workflow.chunk(&tool_id));
+            }
+        }
+        if forget {
+            self.tracked_tasks.remove(task_id);
+        }
+        chunks
+    }
+
+    fn task_progress(&mut self, task_id: &str, parsed: &serde_json::Value) -> Vec<StreamChunk> {
+        let Some(TrackedTask {
+            tool_id,
+            kind: TaskKind::Workflow(workflow),
+        }) = self.tracked_tasks.get_mut(task_id)
+        else {
+            return Vec::new();
+        };
+        let Some((phases, agents)) = workflow_progress::parse(parsed) else {
+            return Vec::new();
+        };
+        workflow.replace(phases, agents);
+        vec![workflow.chunk(tool_id)]
+    }
+
     fn parse_system_message(
         &mut self,
         parsed: &serde_json::Value,
@@ -1075,6 +1418,10 @@ impl StreamParser {
                 .as_str()
                 .filter(|s| !s.is_empty())
                 .map(String::from);
+            let slash_commands = self
+                .slash_session
+                .as_ref()
+                .and_then(|session| session.init_commands(parsed));
             if let Some(model) = parsed["model"].as_str() {
                 if !model.is_empty() {
                     self.model_tracker.observe_init(model);
@@ -1086,6 +1433,7 @@ impl StreamParser {
                         Some(StreamChunk::SystemInit {
                             model: model.to_string(),
                             session_id,
+                            slash_commands,
                         }),
                         log_entry,
                     );
@@ -1096,6 +1444,7 @@ impl StreamParser {
                     Some(StreamChunk::SystemInit {
                         model: String::new(),
                         session_id,
+                        slash_commands,
                     }),
                     Some(LogEntry {
                         prefix: "SYSTEM",
@@ -1114,20 +1463,27 @@ impl StreamParser {
             return (None, None);
         }
 
+        let matched_pattern = Self::ACTIONABLE_PATTERNS
+            .iter()
+            .find(|p| message.contains(**p));
         let log_entry = Some(LogEntry {
             prefix: "SYSTEM",
-            message: message.to_string(),
+            message: format!(
+                "message: {} chars, actionable pattern: {}",
+                message.chars().count(),
+                matched_pattern.unwrap_or(&"none")
+            ),
         });
 
-        let is_actionable = Self::ACTIONABLE_PATTERNS
-            .iter()
-            .any(|p| message.contains(p));
+        let is_actionable = matched_pattern.is_some();
 
         if is_actionable {
             (
                 Some(StreamChunk::Error {
                     content: message.to_string(),
                     turn_ended: false,
+                    kind: None,
+                    response_ids: Vec::new(),
                 }),
                 log_entry,
             )
@@ -1135,6 +1491,25 @@ impl StreamParser {
             (None, log_entry)
         }
     }
+}
+
+fn startup_failure_message(parsed: &serde_json::Value) -> Option<String> {
+    let reason = parsed["startup_failure_reason"].as_str()?;
+    let details = parsed["errors"]
+        .as_array()
+        .map(|errors| {
+            errors
+                .iter()
+                .filter_map(|e| e.as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .unwrap_or_default();
+    Some(if details.is_empty() {
+        format!("Claude Code failed to start: {reason}")
+    } else {
+        format!("Claude Code failed to start ({reason}): {details}")
+    })
 }
 
 fn utilization_fraction_to_percent(fraction: f64) -> Option<f64> {
@@ -1232,7 +1607,7 @@ pub fn is_blank_or_slash_only(blocks: &[WireContentBlock]) -> bool {
         .iter()
         .map(|WireContentBlock::Text { text }| text.as_str())
         .collect();
-    joined.trim().is_empty() || speedwave_runtime::slash::is_bare_slash(&joined)
+    joined.trim().is_empty() || speedwave_runtime::api::slash::is_bare_slash(&joined)
 }
 
 pub fn build_user_message(blocks: &[WireContentBlock]) -> serde_json::Value {
@@ -1246,7 +1621,7 @@ pub fn build_user_message(blocks: &[WireContentBlock]) -> serde_json::Value {
 }
 
 fn soft_impose_target(
-    kind: speedwave_runtime::config::LlmProviderKind,
+    kind: speedwave_runtime::api::config::LlmProviderKind,
     entry_id: &str,
     entry_model: Option<&str>,
     observed_model: &str,
@@ -1255,16 +1630,16 @@ fn soft_impose_target(
         return None;
     }
     let model = entry_model?;
-    let expected = speedwave_runtime::model_id::wire_model_id(kind, entry_id, model);
-    let observed = speedwave_runtime::model_id::normalize_observed(observed_model, entry_id);
-    if observed == speedwave_runtime::model_id::normalize_observed(&expected, entry_id) {
+    let expected = speedwave_runtime::api::model_id::wire_model_id(kind, entry_id, model);
+    let observed = speedwave_runtime::api::model_id::normalize_observed(observed_model, entry_id);
+    if observed == speedwave_runtime::api::model_id::normalize_observed(&expected, entry_id) {
         return None;
     }
     Some(expected)
 }
 
 struct SoftImposeConfig {
-    kind: speedwave_runtime::config::LlmProviderKind,
+    kind: speedwave_runtime::api::config::LlmProviderKind,
     entry_id: String,
     entry_model: Option<String>,
 }
@@ -1302,11 +1677,6 @@ impl ModelSettled {
 
     fn is_settled(&self) -> bool {
         self.settled.load(std::sync::atomic::Ordering::SeqCst)
-    }
-
-    #[cfg(test)]
-    fn command_awaits_reply(&self) -> bool {
-        self.typed_command.load(std::sync::atomic::Ordering::SeqCst) != NO_TYPED_COMMAND
     }
 
     fn take_command_reply(&self) -> bool {
@@ -1364,7 +1734,7 @@ impl FirstTurnGate {
 
 fn settles_model(text: &str) -> bool {
     matches!(
-        speedwave_runtime::slash::parse_control_command(text),
+        speedwave_runtime::api::slash::parse_control_command(text),
         Some(("model", _))
     )
 }
@@ -1539,7 +1909,7 @@ fn refused_model_command(line: &serde_json::Value, settled: &ModelSettled) -> Op
 
 const SAFETY_CHECK: &str = "safetyCheck";
 
-pub(crate) const SAFETY_CHECK_DECLINED: &str = "Speedwave runs Claude Code with no one to approve a tool call, so it declines every call Claude Code's safety check holds for manual approval. Run it with an explicit, resolved target instead";
+const SAFETY_CHECK_DECLINED: &str = "Speedwave runs Claude Code with no one to approve a tool call, so it declines every call Claude Code's safety check holds for manual approval. Run it with an explicit, resolved target, or ask the user to run it themselves";
 
 pub fn build_tool_permission_response(request: &ControlRequest) -> serde_json::Value {
     let decision = match &request.safety_check {
@@ -1621,7 +1991,7 @@ fn launch_effort_level(
     user_config
         .find_project(project_name)
         .and_then(|p| p.effort_pin.clone())
-        .filter(|l| speedwave_runtime::defaults::EFFORT_LEVELS.contains(&l.as_str()))
+        .filter(|l| speedwave_runtime::api::defaults::EFFORT_LEVELS.contains(&l.as_str()))
 }
 
 pub(crate) const MAX_MODEL_ID_LEN: usize = 128;
@@ -1634,9 +2004,9 @@ pub(crate) fn validate_launch_model(model: &str) -> Result<(), String> {
         return Err(format!("model id too long (max {MAX_MODEL_ID_LEN} chars)"));
     }
     let base = model
-        .strip_suffix(speedwave_runtime::defaults::ONE_MILLION_SUFFIX)
+        .strip_suffix(speedwave_runtime::api::defaults::ONE_MILLION_SUFFIX)
         .unwrap_or(model);
-    let alias = speedwave_runtime::defaults::CLAUDE_CODE_MODEL_ALIASES.contains(&base);
+    let alias = speedwave_runtime::api::defaults::CLAUDE_CODE_MODEL_ALIASES.contains(&base);
     let claude_shaped = base.starts_with("claude-")
         && base
             .bytes()
@@ -1655,7 +2025,7 @@ fn launch_model_id(pin: Option<&str>, model_override: Option<&str>) -> anyhow::R
     Ok(pin
         .filter(|m| validate_launch_model(m).is_ok())
         .map(str::to_string)
-        .unwrap_or_else(|| speedwave_runtime::defaults::DEFAULT_MODEL_ALIAS.to_string()))
+        .unwrap_or_else(|| speedwave_runtime::api::defaults::DEFAULT_MODEL_ALIAS.to_string()))
 }
 
 pub fn build_claude_args(
@@ -1664,7 +2034,7 @@ pub fn build_claude_args(
     resume_at_uuid: Option<&str>,
     flags: &[String],
 ) -> Vec<String> {
-    let mut args = speedwave_runtime::session::instance_env_argv(instance_id);
+    let mut args = speedwave_runtime::api::session::instance_env_argv(instance_id);
     args.extend([
         consts::CLAUDE_BINARY.to_string(),
         "-p".to_string(),
@@ -1830,30 +2200,72 @@ fn session_to_refresh_title_for(
 }
 
 #[derive(Clone)]
-struct AwaitedResult(Arc<std::sync::atomic::AtomicBool>);
+struct AwaitedResult {
+    awaited: Arc<std::sync::atomic::AtomicBool>,
+    turn_awake: Arc<Mutex<Option<crate::keep_awake::Hold>>>,
+}
 
 impl AwaitedResult {
     fn new() -> Self {
-        Self(Arc::new(std::sync::atomic::AtomicBool::new(true)))
+        Self {
+            awaited: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            turn_awake: Arc::new(Mutex::new(None)),
+        }
     }
 
     fn observe(&self, chunks: &[StreamChunk]) {
+        if turn_end_event(chunks).is_some() {
+            self.release_turn();
+        }
         if chunks
             .iter()
             .any(|c| matches!(c, StreamChunk::Result { .. } | StreamChunk::Error { .. }))
         {
-            self.0.store(false, std::sync::atomic::Ordering::SeqCst);
+            self.awaited
+                .store(false, std::sync::atomic::Ordering::SeqCst);
         } else if !chunks.is_empty() {
-            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+            self.awaited
+                .store(true, std::sync::atomic::Ordering::SeqCst);
         }
     }
 
     fn message_written(&self) {
-        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.awaited
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.hold_turn();
+    }
+
+    fn hold_turn(&self) {
+        self.turn_awake
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_or_insert_with(|| crate::keep_awake::hold("a chat turn"));
     }
 
     fn is_awaited(&self) -> bool {
-        self.0.load(std::sync::atomic::Ordering::SeqCst)
+        self.awaited.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn release_turn(&self) {
+        self.turn_awake
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct LaunchSettings {
+    model_pin: Option<String>,
+    model_picker: Option<serde_json::Value>,
+}
+
+impl LaunchSettings {
+    fn read(data_dir: &std::path::Path, project: &str) -> Self {
+        Self {
+            model_pin: claude_settings::get_model_pin(data_dir, project),
+            model_picker: claude_settings::get_model_picker(data_dir, project),
+        }
     }
 }
 
@@ -1912,12 +2324,6 @@ impl ChatSession {
         self.first_turn_gate.clone()
     }
 
-    #[cfg(test)]
-    pub(crate) fn hold_first_turn(&mut self) -> FirstTurnGate {
-        self.first_turn_gate = FirstTurnGate::closed();
-        self.first_turn_gate.clone()
-    }
-
     pub(crate) fn control_handle(&self) -> anyhow::Result<ControlHandle> {
         let stdin = self
             .shared_stdin
@@ -1952,7 +2358,7 @@ impl ChatSession {
         resume_session_id: Option<&str>,
         resume_at_uuid: Option<&str>,
         model_override: Option<&str>,
-        model_pin: Option<&str>,
+        settings: &LaunchSettings,
     ) -> anyhow::Result<PreparedSpawn> {
         if let Some(id) = resume_session_id {
             history::validate_session_id(id)?;
@@ -1975,7 +2381,10 @@ impl ChatSession {
             .active_provider()
             .is_none_or(|entry| entry.kind.is_anthropic());
         let launch_model = if is_anthropic {
-            Some(launch_model_id(model_pin, model_override)?)
+            Some(launch_model_id(
+                settings.model_pin.as_deref(),
+                model_override,
+            )?)
         } else {
             if let Some(model) = model_override {
                 log::info!(
@@ -1987,6 +2396,14 @@ impl ChatSession {
         if let Some(model) = &launch_model {
             flags.push("--model".to_string());
             flags.push(model.clone());
+        }
+        if is_anthropic {
+            if let Some(picker) =
+                crate::model_picker::picker_settings_arg(settings.model_picker.as_ref())
+            {
+                flags.push("--settings".to_string());
+                flags.push(picker);
+            }
         }
 
         let args = build_claude_args(instance_id, resume_session_id, resume_at_uuid, &flags);
@@ -2021,21 +2438,21 @@ impl ChatSession {
     ) -> anyhow::Result<()> {
         let rt = runtime::detect_runtime();
         crate::pin_cmd::ensure_effort_pin_migrated_in(
-            speedwave_runtime::consts::data_dir(),
+            speedwave_runtime::api::consts::data_dir(),
             &self.project_name,
         )
         .map_err(|e| anyhow::anyhow!(e))?;
         let user_config = config::load_user_config()?;
 
         self.reap_instance_with(&rt);
-        speedwave_runtime::session::reap_unconfirmed(
+        speedwave_runtime::api::session::reap_unconfirmed(
             &rt,
             &claude_container_name(&self.project_name),
         )?;
 
-        let instance_id = speedwave_runtime::session::new_instance_id();
-        let model_pin = claude_settings::get_model_pin(
-            speedwave_runtime::consts::data_dir(),
+        let instance_id = speedwave_runtime::api::session::new_instance_id();
+        let launch_settings = LaunchSettings::read(
+            speedwave_runtime::api::consts::data_dir(),
             &self.project_name,
         );
         let PreparedSpawn { args, container } = Self::prepare_args(
@@ -2045,7 +2462,7 @@ impl ChatSession {
             resume_session_id,
             resume_at_uuid,
             model_override,
-            model_pin.as_deref(),
+            &launch_settings,
         )?;
         #[cfg(feature = "e2e")]
         let args = crate::e2e_support::with_claude_debug(args);
@@ -2077,7 +2494,7 @@ impl ChatSession {
         let rendered_model = if asks_claude_code_for_session_info {
             None
         } else {
-            speedwave_runtime::compose::rendered_service_env_in(
+            speedwave_runtime::api::compose::rendered_service_env_in(
                 consts::data_dir(),
                 &self.project_name,
                 "claude",
@@ -2123,6 +2540,8 @@ impl ChatSession {
         } else {
             SessionInfoState::Unavailable
         }));
+        #[cfg(feature = "e2e")]
+        crate::e2e_support::record_spawn_started(&self.tab_id, asks_claude_code_for_session_info);
         self.session_info_emitter = asks_claude_code_for_session_info.then(|| {
             let app = app_handle.clone();
             let project = self.project_name.clone();
@@ -2145,10 +2564,10 @@ impl ChatSession {
                 let _ = std::fs::create_dir_all(parent);
             }
             if allow_log_truncate {
-                speedwave_runtime::log_file::truncate_if_oversized(&path, 2 * 1024 * 1024);
+                speedwave_runtime::api::log_file::truncate_if_oversized(&path, 2 * 1024 * 1024);
             }
-            let mut f = speedwave_runtime::log_file::open_log_file(&path);
-            speedwave_runtime::log_file::write_log_line(
+            let mut f = speedwave_runtime::api::log_file::open_log_file(&path);
+            speedwave_runtime::api::log_file::write_log_line(
                 &mut f,
                 &log_tag(&self.tab_id, "SESSION"),
                 "started",
@@ -2163,13 +2582,13 @@ impl ChatSession {
             let h = std::thread::spawn(move || {
                 let mut log_file = stderr_log_path
                     .as_deref()
-                    .and_then(speedwave_runtime::log_file::open_log_file);
+                    .and_then(speedwave_runtime::api::log_file::open_log_file);
                 let reader = BufReader::new(stderr);
                 for line in reader.lines() {
                     match line {
                         Ok(l) => {
                             log::debug!("{l}");
-                            speedwave_runtime::log_file::write_log_line(
+                            speedwave_runtime::api::log_file::write_log_line(
                                 &mut log_file,
                                 &log_tag(&tab_id_for_stderr, "STDERR"),
                                 &l,
@@ -2209,6 +2628,10 @@ impl ChatSession {
         let display_policy =
             crate::pii_display::load_display_policy(consts::data_dir(), &self.project_name);
 
+        let slash_project = crate::slash_cmd::project_handle(&self.project_name)
+            .inspect_err(|_| log::warn!("slash project for '{}' unavailable", self.project_name))
+            .ok();
+
         let resume_seed = resume_session_id.and_then(|id| {
             match history::compute_resume_snapshot(&self.project_name, id) {
                 Ok(s) => Some(s),
@@ -2221,15 +2644,16 @@ impl ChatSession {
 
         let h = std::thread::spawn(move || {
             let mut parser = StreamParser::new();
+            parser.set_slash_project(slash_project, consts::data_dir());
             if let Some(seed) = resume_seed {
                 parser.restore_resume_snapshot(seed);
             }
             let mut log_file = stdout_log_path
                 .as_deref()
-                .and_then(speedwave_runtime::log_file::open_log_file);
+                .and_then(speedwave_runtime::api::log_file::open_log_file);
             let reader = BufReader::new(stdout);
-            let mut http_collator = speedwave_runtime::http_debug_collator::Collator::new();
-            for line in reader.lines() {
+            let mut http_collator = speedwave_runtime::api::http_debug_collator::Collator::new();
+            for line in lines_until_stopped(reader, stopping_for_reader.clone()) {
                 let line = match line {
                     Ok(l) => l,
                     Err(e) => {
@@ -2242,7 +2666,7 @@ impl ChatSession {
                     Ok(v) => v,
                     Err(_) => {
                         for entry in http_collator.push(line) {
-                            speedwave_runtime::log_file::write_log_line(
+                            speedwave_runtime::api::log_file::write_log_line(
                                 &mut log_file,
                                 &log_tag(&tab_id_for_reader, "STDOUT"),
                                 &entry,
@@ -2259,7 +2683,7 @@ impl ChatSession {
                 }
 
                 if let Some(ctrl) = StreamParser::try_parse_control_request(&parsed) {
-                    speedwave_runtime::log_file::write_log_line(
+                    speedwave_runtime::api::log_file::write_log_line(
                         &mut log_file,
                         &log_tag(&tab_id_for_reader, "CONTROL"),
                         &format!("request: {} ({})", ctrl.tool_name, ctrl.tool_use_id),
@@ -2290,6 +2714,8 @@ impl ChatSession {
                                         content: "Internal error: pending_requests lock poisoned"
                                             .to_string(),
                                         turn_ended: false,
+                                        kind: None,
+                                        response_ids: Vec::new(),
                                     },
                                     &display_policy,
                                 );
@@ -2306,6 +2732,7 @@ impl ChatSession {
                             },
                             &display_policy,
                         );
+                        awaited_for_reader.release_turn();
                         notify_session_event(
                             &app_handle,
                             &project_for_reader,
@@ -2315,8 +2742,9 @@ impl ChatSession {
                     } else {
                         if let Some(reason) = &ctrl.safety_check {
                             log::warn!(
-                                "declined a {} call that Claude Code's safety check holds for approval: {reason}",
-                                ctrl.tool_name
+                                "declined a {} call that Claude Code's safety check holds for approval (reason of {} chars)",
+                                ctrl.tool_name,
+                                reason.chars().count()
                             );
                         }
                         let response = build_tool_permission_response(&ctrl);
@@ -2334,6 +2762,8 @@ impl ChatSession {
                                                 "Failed to write auto-approve to stdin: {e}"
                                             ),
                                             turn_ended: false,
+                                            kind: None,
+                                            response_ids: Vec::new(),
                                         },
                                         &display_policy,
                                     );
@@ -2351,6 +2781,8 @@ impl ChatSession {
                                                 "Failed to flush auto-approve to stdin: {e}"
                                             ),
                                             turn_ended: false,
+                                            kind: None,
+                                            response_ids: Vec::new(),
                                         },
                                         &display_policy,
                                     );
@@ -2365,6 +2797,8 @@ impl ChatSession {
                                     StreamChunk::Error {
                                         content: "Internal error: stdin lock poisoned".to_string(),
                                         turn_ended: false,
+                                        kind: None,
+                                        response_ids: Vec::new(),
                                     },
                                     &display_policy,
                                 );
@@ -2379,7 +2813,7 @@ impl ChatSession {
                     log::warn!(
                         "unrecognized control_request shape; not auto-responding (turn may stall)"
                     );
-                    speedwave_runtime::log_file::write_log_line(
+                    speedwave_runtime::api::log_file::write_log_line(
                         &mut log_file,
                         &log_tag(&tab_id_for_reader, "CONTROL"),
                         "unrecognized control_request shape (missing request_id/tool_name/tool_use_id); not auto-responding",
@@ -2389,14 +2823,14 @@ impl ChatSession {
 
                 let (chunks, log_entry) = parser.parse_line(&parsed);
                 if let Some(entry) = log_entry {
-                    speedwave_runtime::log_file::write_log_line(
+                    speedwave_runtime::api::log_file::write_log_line(
                         &mut log_file,
                         &log_tag(&tab_id_for_reader, entry.prefix),
                         &entry.message,
                     );
                     if matches!(entry.prefix, "RESULT" | "SYSTEM" | "SESSION" | "RATE_LIMIT") {
                         for merged in http_collator.flush_all_pending_responses() {
-                            speedwave_runtime::log_file::write_log_line(
+                            speedwave_runtime::api::log_file::write_log_line(
                                 &mut log_file,
                                 &log_tag(&tab_id_for_reader, "STDOUT"),
                                 &merged,
@@ -2432,6 +2866,8 @@ impl ChatSession {
                         StreamChunk::Error {
                             content: refusal,
                             turn_ended: false,
+                            kind: None,
+                            response_ids: Vec::new(),
                         },
                         &display_policy,
                     );
@@ -2502,13 +2938,14 @@ impl ChatSession {
             }
 
             if let Some(entry) = http_collator.flush() {
-                speedwave_runtime::log_file::write_log_line(
+                speedwave_runtime::api::log_file::write_log_line(
                     &mut log_file,
                     &log_tag(&tab_id_for_reader, "STDOUT"),
                     &entry,
                 );
             }
             control_for_reader.close();
+            awaited_for_reader.release_turn();
             end_session_info(&info_for_reader, info_emitter_for_reader.as_ref());
 
             let stopping = stopping_for_reader.load(std::sync::atomic::Ordering::SeqCst);
@@ -2519,6 +2956,8 @@ impl ChatSession {
                         "Claude session ended unexpectedly. Check the session log for details."
                             .to_string(),
                     turn_ended: false,
+                    kind: None,
+                    response_ids: Vec::new(),
                 };
                 emit_sanitized_chunk(&app_handle, &tab_id_for_reader, chunk, &display_policy);
                 notify_session_event(
@@ -2614,8 +3053,8 @@ impl ChatSession {
 
         if let Some(status) = child.try_wait()? {
             self.child = None;
-            if speedwave_runtime::resources::is_oom_exit(&status) {
-                anyhow::bail!("{}", speedwave_runtime::resources::OOM_MESSAGE);
+            if speedwave_runtime::api::resources::is_oom_exit(&status) {
+                anyhow::bail!("{}", speedwave_runtime::api::resources::OOM_MESSAGE);
             }
             anyhow::bail!("session exited ({})", status);
         }
@@ -2645,13 +3084,17 @@ impl ChatSession {
         if matches!(blocks, [WireContentBlock::Text { text }] if settles_model(text)) {
             self.model_settled.settle_by_command();
         }
-        writeln!(stdin, "{}", serialized)?;
-        stdin.flush()?;
+        self.awaited_result.hold_turn();
+        if let Err(e) = writeln!(stdin, "{}", serialized).and_then(|_| stdin.flush()) {
+            self.awaited_result.release_turn();
+            return Err(e.into());
+        }
         drop(stdin);
         self.awaited_result.message_written();
 
         if let [WireContentBlock::Text { text }] = blocks {
-            if let Some((command, argument)) = speedwave_runtime::slash::parse_control_command(text)
+            if let Some((command, argument)) =
+                speedwave_runtime::api::slash::parse_control_command(text)
             {
                 emit(StreamChunk::ControlChip {
                     command: command.to_string(),
@@ -2671,31 +3114,6 @@ impl ChatSession {
         Ok(())
     }
 
-    #[cfg(test)]
-    pub(crate) fn set_test_stdin_sink(&mut self, buf: Vec<u8>) {
-        self.shared_stdin = Some(Arc::new(Mutex::new(test_pipe_stdin(buf))));
-        self.child = Some(spawn_test_child());
-    }
-
-    #[cfg(test)]
-    fn set_test_stdin_capture(&mut self) -> std::thread::JoinHandle<Vec<u8>> {
-        let (stdin, capture) = test_capturing_stdin();
-        self.shared_stdin = Some(Arc::new(Mutex::new(stdin)));
-        self.child = Some(spawn_test_child());
-        capture
-    }
-
-    #[cfg(test)]
-    pub(crate) fn control_channel_for_test(&self) -> ControlChannel {
-        self.control.clone()
-    }
-
-    #[cfg(test)]
-    fn set_test_stdin_broken_pipe(&mut self) {
-        self.shared_stdin = Some(Arc::new(Mutex::new(test_broken_pipe_stdin())));
-        self.child = Some(spawn_test_child());
-    }
-
     pub fn submit_question_answer(
         &mut self,
         tool_use_id: &str,
@@ -2713,8 +3131,8 @@ impl ChatSession {
 
         if let Some(status) = child.try_wait()? {
             self.child = None;
-            if speedwave_runtime::resources::is_oom_exit(&status) {
-                anyhow::bail!("{}", speedwave_runtime::resources::OOM_MESSAGE);
+            if speedwave_runtime::api::resources::is_oom_exit(&status) {
+                anyhow::bail!("{}", speedwave_runtime::api::resources::OOM_MESSAGE);
             }
             anyhow::bail!("session exited ({})", status);
         }
@@ -2752,12 +3170,14 @@ impl ChatSession {
             .lock()
             .map_err(|e| anyhow::anyhow!("stdin lock poisoned: {e}"))?;
 
+        self.awaited_result.hold_turn();
         if let Err(e) = writeln!(stdin, "{}", serialized).and_then(|_| stdin.flush()) {
             log::error!(
                 "failed to write answer for {} (tool_use_id={tool_use_id}): {e}",
                 partial.request.tool_name
             );
             drop(stdin);
+            self.awaited_result.release_turn();
             self.restore_partial(tool_use_id, &partial, Some(question_idx));
             return Err(anyhow::anyhow!("failed to write answer to stdin: {e}"));
         }
@@ -2817,8 +3237,8 @@ impl ChatSession {
         if let Some(child) = self.child.as_mut() {
             if let Some(status) = child.try_wait()? {
                 self.child = None;
-                if speedwave_runtime::resources::is_oom_exit(&status) {
-                    anyhow::bail!("{}", speedwave_runtime::resources::OOM_MESSAGE);
+                if speedwave_runtime::api::resources::is_oom_exit(&status) {
+                    anyhow::bail!("{}", speedwave_runtime::api::resources::OOM_MESSAGE);
                 }
                 anyhow::bail!("session exited ({status})");
             }
@@ -2851,7 +3271,7 @@ impl ChatSession {
             return;
         };
         let container = claude_container_name(&self.project_name);
-        if let Err(e) = speedwave_runtime::session::reap_instance(rt, &container, &id) {
+        if let Err(e) = speedwave_runtime::api::session::reap_instance(rt, &container, &id) {
             log::warn!("kill exec for orphaned instance failed: {e}");
         }
     }
@@ -2861,6 +3281,7 @@ impl ChatSession {
             .store(true, std::sync::atomic::Ordering::SeqCst);
         self.shared_stdin = None;
         self.control.close();
+        self.awaited_result.release_turn();
         end_session_info(&self.session_info, self.session_info_emitter.as_ref());
         self.reap_instance();
         if let Some(mut child) = self.child.take() {
@@ -2904,8 +3325,8 @@ impl ChatSession {
             }
         }
         if let Some(ref log_path) = self.session_log_path {
-            let mut f = speedwave_runtime::log_file::open_log_file(log_path);
-            speedwave_runtime::log_file::write_log_line(
+            let mut f = speedwave_runtime::api::log_file::open_log_file(log_path);
+            speedwave_runtime::api::log_file::write_log_line(
                 &mut f,
                 &log_tag(&self.tab_id, "SESSION"),
                 "stopped",
@@ -2925,6 +3346,15 @@ impl Drop for ChatSession {
     }
 }
 
+fn lines_until_stopped<R: BufRead>(
+    reader: R,
+    stopping: Arc<std::sync::atomic::AtomicBool>,
+) -> impl Iterator<Item = std::io::Result<String>> {
+    reader
+        .lines()
+        .take_while(move |_| !stopping.load(std::sync::atomic::Ordering::SeqCst))
+}
+
 fn drain_queued_message(
     app_handle: &AppHandle,
     session_id: &str,
@@ -2934,7 +3364,7 @@ fn drain_queued_message(
     title: &Arc<crate::session_title::TitleState>,
     emit: impl FnMut(StreamChunk),
 ) -> bool {
-    let queue = app_handle.state::<speedwave_runtime::session::QueuedMessageService>();
+    let queue = app_handle.state::<speedwave_runtime::api::session::QueuedMessageService>();
     let drained = match queue.take(session_id) {
         Some(m) => m,
         None => return false,
@@ -2976,7 +3406,7 @@ fn write_and_emit_drained_message(
             return false;
         }
     }
-    if let Some((command, argument)) = speedwave_runtime::slash::parse_control_command(text) {
+    if let Some((command, argument)) = speedwave_runtime::api::slash::parse_control_command(text) {
         emit(StreamChunk::ControlChip {
             command: command.to_string(),
             argument: argument.to_string(),
@@ -2991,137 +3421,172 @@ fn write_and_emit_drained_message(
     true
 }
 
-#[cfg(all(test, unix))]
-#[expect(clippy::expect_used, reason = "test helper may expect freely")]
-fn test_stdin_pipe() -> (
-    impl std::io::Read + Send + 'static,
-    std::process::ChildStdin,
-) {
-    let (reader, writer) = std::io::pipe().expect("create test stdin pipe");
-    let stdin = std::process::ChildStdin::from(std::os::fd::OwnedFd::from(writer));
-    (reader, stdin)
-}
-
-#[cfg(all(test, windows))]
-#[expect(
-    unsafe_code,
-    reason = "ChildStdin needs an overlapped pipe handle, which std::io::pipe cannot create"
-)]
-fn test_stdin_pipe() -> (
-    impl std::io::Read + Send + 'static,
-    std::process::ChildStdin,
-) {
-    use std::os::windows::io::{FromRawHandle, OwnedHandle};
-    use std::sync::atomic::{AtomicU32, Ordering};
-    use windows_sys::Win32::Foundation::{GENERIC_WRITE, INVALID_HANDLE_VALUE};
-    use windows_sys::Win32::Storage::FileSystem::{
-        CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, OPEN_EXISTING,
-        PIPE_ACCESS_INBOUND,
-    };
-    use windows_sys::Win32::System::Pipes::{
-        CreateNamedPipeW, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
-    };
-
-    static NEXT: AtomicU32 = AtomicU32::new(0);
-    let name: Vec<u16> = format!(
-        r"\\.\pipe\speedwave-test-stdin-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    )
-    .encode_utf16()
-    .chain(std::iter::once(0))
-    .collect();
-    // SAFETY: `name` is a NUL-terminated UTF-16 string that outlives the call; null security attributes are accepted by the API.
-    let read = unsafe {
-        CreateNamedPipeW(
-            name.as_ptr(),
-            PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE,
-            PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-            1,
-            4096,
-            4096,
-            0,
-            std::ptr::null(),
-        )
-    };
-    assert_ne!(read, INVALID_HANDLE_VALUE, "create test stdin pipe");
-    // SAFETY: `read` was just created, is valid and is owned by nobody else.
-    let reader = unsafe { OwnedHandle::from_raw_handle(read) };
-    // SAFETY: `name` is a NUL-terminated UTF-16 string that outlives the call; null security attributes and template handle are accepted by the API.
-    let write = unsafe {
-        CreateFileW(
-            name.as_ptr(),
-            GENERIC_WRITE,
-            0,
-            std::ptr::null(),
-            OPEN_EXISTING,
-            FILE_FLAG_OVERLAPPED,
-            std::ptr::null_mut(),
-        )
-    };
-    assert_ne!(write, INVALID_HANDLE_VALUE, "open test stdin pipe writer");
-    // SAFETY: `write` was just created, is valid and is owned by nobody else.
-    let writer = unsafe { OwnedHandle::from_raw_handle(write) };
-    (
-        std::fs::File::from(reader),
-        std::process::ChildStdin::from(writer),
-    )
-}
-
 #[cfg(test)]
-fn test_pipe_stdin(buf: Vec<u8>) -> std::process::ChildStdin {
-    let (mut reader, stdin) = test_stdin_pipe();
-    std::thread::spawn(move || {
-        let mut drained = buf;
-        let _ = std::io::Read::read_to_end(&mut reader, &mut drained);
-    });
-    stdin
-}
+pub(crate) mod test_support {
+    use super::*;
 
-#[cfg(test)]
-fn test_capturing_stdin() -> (std::process::ChildStdin, std::thread::JoinHandle<Vec<u8>>) {
-    let (mut reader, stdin) = test_stdin_pipe();
-    let capture = std::thread::spawn(move || {
-        let mut written = Vec::new();
-        let _ = std::io::Read::read_to_end(&mut reader, &mut written);
-        written
-    });
-    (stdin, capture)
-}
-
-#[cfg(test)]
-fn test_broken_pipe_stdin() -> std::process::ChildStdin {
-    for _ in 0..100 {
-        let (reader, mut stdin) = test_stdin_pipe();
-        drop(reader);
-        if stdin.write_all(b"\n").is_err() {
-            return stdin;
+    impl StreamParser {
+        pub(crate) fn previous_session_usage(&self) -> TurnUsage {
+            self.previous_session_usage
         }
     }
-    panic!("every test pipe stayed writable: a process spawned meanwhile kept its read end");
-}
 
-#[cfg(test)]
-#[expect(clippy::expect_used, reason = "test helper may expect freely")]
-fn spawn_test_child() -> Child {
+    impl ChatSession {
+        pub(crate) fn hold_first_turn(&mut self) -> FirstTurnGate {
+            self.first_turn_gate = FirstTurnGate::closed();
+            self.first_turn_gate.clone()
+        }
+
+        pub(crate) fn set_test_stdin_sink(&mut self, buf: Vec<u8>) {
+            self.shared_stdin = Some(Arc::new(Mutex::new(test_pipe_stdin(buf))));
+            self.child = Some(spawn_test_child());
+        }
+
+        pub(crate) fn control_channel_for_test(&self) -> ControlChannel {
+            self.control.clone()
+        }
+
+        pub(super) fn set_test_stdin_capture(&mut self) -> std::thread::JoinHandle<Vec<u8>> {
+            let (stdin, capture) = test_capturing_stdin();
+            self.shared_stdin = Some(Arc::new(Mutex::new(stdin)));
+            self.child = Some(spawn_test_child());
+            capture
+        }
+
+        pub(super) fn set_test_stdin_broken_pipe(&mut self) {
+            self.shared_stdin = Some(Arc::new(Mutex::new(test_broken_pipe_stdin())));
+            self.child = Some(spawn_test_child());
+        }
+    }
+
+    pub(super) fn test_pipe_stdin(buf: Vec<u8>) -> std::process::ChildStdin {
+        let (mut reader, stdin) = test_stdin_pipe();
+        std::thread::spawn(move || {
+            let mut drained = buf;
+            let _ = std::io::Read::read_to_end(&mut reader, &mut drained);
+        });
+        stdin
+    }
+
+    fn test_capturing_stdin() -> (std::process::ChildStdin, std::thread::JoinHandle<Vec<u8>>) {
+        let (mut reader, stdin) = test_stdin_pipe();
+        let capture = std::thread::spawn(move || {
+            let mut written = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut reader, &mut written);
+            written
+        });
+        (stdin, capture)
+    }
+
+    pub(super) fn test_broken_pipe_stdin() -> std::process::ChildStdin {
+        for _ in 0..100 {
+            let (reader, mut stdin) = test_stdin_pipe();
+            drop(reader);
+            if stdin.write_all(b"\n").is_err() {
+                return stdin;
+            }
+        }
+        panic!("every test pipe stayed writable: a process spawned meanwhile kept its read end");
+    }
+
     #[cfg(unix)]
-    let mut command = {
-        let mut c = std::process::Command::new("sh");
-        c.arg("-c").arg("read line");
-        c
-    };
+    #[expect(clippy::expect_used, reason = "test helper may expect freely")]
+    fn test_stdin_pipe() -> (
+        impl std::io::Read + Send + 'static,
+        std::process::ChildStdin,
+    ) {
+        let (reader, writer) = std::io::pipe().expect("create test stdin pipe");
+        let stdin = std::process::ChildStdin::from(std::os::fd::OwnedFd::from(writer));
+        (reader, stdin)
+    }
+
     #[cfg(windows)]
-    let mut command = {
-        let mut c = speedwave_runtime::binary::system_command("cmd");
-        c.arg("/C").arg("set /p line=");
-        c
-    };
-    command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn test child")
+    #[expect(
+        unsafe_code,
+        reason = "ChildStdin needs an overlapped pipe handle, which std::io::pipe cannot create"
+    )]
+    fn test_stdin_pipe() -> (
+        impl std::io::Read + Send + 'static,
+        std::process::ChildStdin,
+    ) {
+        use std::os::windows::io::{FromRawHandle, OwnedHandle};
+        use std::sync::atomic::{AtomicU32, Ordering};
+        use windows_sys::Win32::Foundation::{GENERIC_WRITE, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::Storage::FileSystem::{
+            CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, OPEN_EXISTING,
+            PIPE_ACCESS_INBOUND,
+        };
+        use windows_sys::Win32::System::Pipes::{
+            CreateNamedPipeW, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
+        };
+
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let name: Vec<u16> = format!(
+            r"\\.\pipe\speedwave-test-stdin-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        )
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+        // SAFETY: `name` is a NUL-terminated UTF-16 string that outlives the call; null security attributes are accepted by the API.
+        let read = unsafe {
+            CreateNamedPipeW(
+                name.as_ptr(),
+                PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                1,
+                4096,
+                4096,
+                0,
+                std::ptr::null(),
+            )
+        };
+        assert_ne!(read, INVALID_HANDLE_VALUE, "create test stdin pipe");
+        // SAFETY: `read` was just created, is valid and is owned by nobody else.
+        let reader = unsafe { OwnedHandle::from_raw_handle(read) };
+        // SAFETY: `name` is a NUL-terminated UTF-16 string that outlives the call; null security attributes and template handle are accepted by the API.
+        let write = unsafe {
+            CreateFileW(
+                name.as_ptr(),
+                GENERIC_WRITE,
+                0,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                FILE_FLAG_OVERLAPPED,
+                std::ptr::null_mut(),
+            )
+        };
+        assert_ne!(write, INVALID_HANDLE_VALUE, "open test stdin pipe writer");
+        // SAFETY: `write` was just created, is valid and is owned by nobody else.
+        let writer = unsafe { OwnedHandle::from_raw_handle(write) };
+        (
+            std::fs::File::from(reader),
+            std::process::ChildStdin::from(writer),
+        )
+    }
+
+    #[expect(clippy::expect_used, reason = "test helper may expect freely")]
+    pub(super) fn spawn_test_child() -> Child {
+        #[cfg(unix)]
+        let mut command = {
+            let mut c = std::process::Command::new("sh");
+            c.arg("-c").arg("read line");
+            c
+        };
+        #[cfg(windows)]
+        let mut command = {
+            let mut c = speedwave_runtime::api::binary::system_command("cmd");
+            c.arg("/C").arg("set /p line=");
+            c
+        };
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn test child")
+    }
 }
 
 #[cfg(test)]
@@ -3131,7 +3596,40 @@ fn spawn_test_child() -> Child {
     reason = "test assertions may unwrap/expect freely"
 )]
 mod tests {
+    use super::test_support::{spawn_test_child, test_broken_pipe_stdin, test_pipe_stdin};
     use super::*;
+
+    impl StreamParser {
+        fn new_session(&mut self) {
+            self.reset();
+            self.pending_assistant_uuid = None;
+            self.pending_response_ids.clear();
+            self.previous_session_usage = TurnUsage::default();
+            self.last_context_usage = None;
+            self.previous_session_cost = None;
+            self.model_tracker = crate::session_model::SessionModelTracker::default();
+            self.seen_unknown_types.clear();
+        }
+
+        fn emit_ask_user_from_control_request(req: &ControlRequest) -> Option<StreamChunk> {
+            let questions = Self::parse_ask_user_questions(req);
+            if questions.is_empty() {
+                log::warn!("AskUserQuestion 'questions' array is empty after parsing");
+                return None;
+            }
+            Some(StreamChunk::AskUserQuestion {
+                tool_id: req.tool_use_id.clone(),
+                questions,
+                current_index: 0,
+            })
+        }
+    }
+
+    impl ModelSettled {
+        fn command_awaits_reply(&self) -> bool {
+            self.typed_command.load(std::sync::atomic::Ordering::SeqCst) != NO_TYPED_COMMAND
+        }
+    }
 
     fn wait_for_exit(child: &mut Child, within: std::time::Duration) -> bool {
         let deadline = std::time::Instant::now() + within;
@@ -3294,7 +3792,7 @@ mod tests {
 
     #[test]
     fn sanitize_chunk_redacts_ask_user_question() {
-        use speedwave_runtime::stream::{AskUserOption, AskUserQuestionItem};
+        use speedwave_runtime::api::stream::{AskUserOption, AskUserQuestionItem};
         let chunk = StreamChunk::AskUserQuestion {
             tool_id: "t1".into(),
             questions: vec![AskUserQuestionItem {
@@ -3330,6 +3828,8 @@ mod tests {
             StreamChunk::Error {
                 content: secret.into(),
                 turn_ended: false,
+                kind: None,
+                response_ids: Vec::new(),
             },
         ] {
             let out = format!("{:?}", sanitize_chunk(chunk));
@@ -3348,6 +3848,98 @@ mod tests {
         assert!(!out.contains("abcdefabcdefabcdefabcdef"), "leaked: {out}");
     }
 
+    fn workflow_chunk_with(text: &str) -> StreamChunk {
+        StreamChunk::WorkflowProgress {
+            tool_id: "toolu_w".into(),
+            phases: vec![WorkflowPhase {
+                index: 1,
+                title: text.into(),
+            }],
+            agents: vec![WorkflowAgent {
+                label: text.into(),
+                phase_index: 1,
+                state: TaskState::Running,
+                last_tool_name: Some(text.into()),
+                last_tool_summary: Some(text.into()),
+                tool_calls: 2,
+                duration_ms: 30,
+                result_preview: Some(text.into()),
+            }],
+        }
+    }
+
+    fn workflow_texts(chunk: StreamChunk) -> Vec<String> {
+        match chunk {
+            StreamChunk::WorkflowProgress {
+                tool_id,
+                phases,
+                agents,
+            } => {
+                assert_eq!(tool_id, "toolu_w");
+                assert_eq!(agents[0].tool_calls, 2);
+                assert_eq!(agents[0].duration_ms, 30);
+                assert_eq!(agents[0].state, TaskState::Running);
+                let a = &agents[0];
+                vec![
+                    phases[0].title.clone(),
+                    a.label.clone(),
+                    a.last_tool_name.clone().unwrap(),
+                    a.last_tool_summary.clone().unwrap(),
+                    a.result_preview.clone().unwrap(),
+                ]
+            }
+            other => panic!("variant changed: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn sanitize_chunk_redacts_every_text_field_of_workflow_progress() {
+        let texts = workflow_texts(sanitize_chunk(workflow_chunk_with(
+            "token=sk-ant-secretsecretsecretsecret done",
+        )));
+        assert_eq!(texts.len(), 5);
+        for text in texts {
+            assert!(!text.contains("secretsecretsecretsecret"), "leaked: {text}");
+        }
+    }
+
+    #[test]
+    fn sanitize_chunk_keeps_an_absent_workflow_option_absent() {
+        let chunk = StreamChunk::WorkflowProgress {
+            tool_id: "t".into(),
+            phases: Vec::new(),
+            agents: vec![WorkflowAgent {
+                label: "a".into(),
+                phase_index: 0,
+                state: TaskState::Running,
+                last_tool_name: None,
+                last_tool_summary: None,
+                tool_calls: 0,
+                duration_ms: 0,
+                result_preview: None,
+            }],
+        };
+        match sanitize_chunk(chunk) {
+            StreamChunk::WorkflowProgress { agents, .. } => {
+                assert!(agents[0].last_tool_name.is_none());
+                assert!(agents[0].last_tool_summary.is_none());
+                assert!(agents[0].result_preview.is_none());
+            }
+            other => panic!("variant changed: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn sanitize_chunk_redacts_the_task_status_summary() {
+        let chunk = StreamChunk::TaskStatus {
+            tool_id: "t".into(),
+            status: TaskState::Completed,
+            summary: "token=sk-ant-secretsecretsecretsecret done".into(),
+        };
+        let out = format!("{:?}", sanitize_chunk(chunk));
+        assert!(!out.contains("secretsecretsecretsecret"), "leaked: {out}");
+    }
+
     #[test]
     fn sanitize_chunk_redacts_result_text() {
         let chunk = StreamChunk::Result {
@@ -3361,6 +3953,7 @@ mod tests {
             turn_cost: None,
             model: None,
             context_usage: None,
+            response_ids: Vec::new(),
         };
         let out = format!("{:?}", sanitize_chunk(chunk));
         assert!(!out.contains("secretsecretsecretsecret"), "leaked: {out}");
@@ -3397,7 +3990,7 @@ mod tests {
     }
 
     fn detok_test_key(tmp: &std::path::Path, project: &str) -> speedwave_pii_engine::EngineKey {
-        speedwave_runtime::pii_key::ensure_project_key_in(tmp, project)
+        speedwave_runtime::api::pii_key::ensure_project_key_in(tmp, project)
             .expect("ensure_project_key_in");
         crate::pii_display::load_display_key(tmp, project).expect("key must load")
     }
@@ -3476,15 +4069,20 @@ mod tests {
             StreamChunk::Error {
                 content: tokenized.clone(),
                 turn_ended: true,
+                kind: Some(TurnErrorKind::AuthenticationFailed),
+                response_ids: Vec::new(),
             },
             &policy,
         ) {
             StreamChunk::Error {
                 content,
                 turn_ended,
+                kind,
+                ..
             } => {
                 assert_eq!(content, "secret@example.com");
                 assert!(turn_ended, "detokenizing must keep the turn-end marker");
+                assert_eq!(kind, Some(TurnErrorKind::AuthenticationFailed));
             }
             other => panic!("variant changed: {other:?}"),
         }
@@ -3509,6 +4107,7 @@ mod tests {
             turn_cost: None,
             model: None,
             context_usage: None,
+            response_ids: Vec::new(),
         };
         match detokenize_chunk(result_chunk, &policy) {
             StreamChunk::Result { result_text, .. } => {
@@ -3530,8 +4129,43 @@ mod tests {
     }
 
     #[test]
+    fn detokenize_chunk_resolves_every_text_field_of_workflow_progress() {
+        let tmp = tempfile::tempdir().unwrap();
+        let key = detok_test_key(tmp.path(), "proj");
+        let tokenized = tokenize_for_test(&key, "reach me at jan@example.com");
+        assert!(tokenized.contains("TOKEN_"), "fixture must tokenize");
+        let policy = key_policy(key);
+        let texts = workflow_texts(detokenize_chunk(workflow_chunk_with(&tokenized), &policy));
+        assert_eq!(texts.len(), 5);
+        for text in texts {
+            assert_eq!(text, "reach me at jan@example.com");
+        }
+    }
+
+    #[test]
+    fn detokenize_chunk_resolves_the_task_status_summary() {
+        let tmp = tempfile::tempdir().unwrap();
+        let key = detok_test_key(tmp.path(), "proj");
+        let tokenized = tokenize_for_test(&key, "reach me at jan@example.com");
+        let chunk = StreamChunk::TaskStatus {
+            tool_id: "t".into(),
+            status: TaskState::Completed,
+            summary: tokenized,
+        };
+        match detokenize_chunk(chunk, &key_policy(key)) {
+            StreamChunk::TaskStatus {
+                status, summary, ..
+            } => {
+                assert_eq!(status, TaskState::Completed);
+                assert_eq!(summary, "reach me at jan@example.com");
+            }
+            other => panic!("variant changed: {other:?}"),
+        }
+    }
+
+    #[test]
     fn detokenize_chunk_resolves_ask_user_question_fields() {
-        use speedwave_runtime::stream::{AskUserOption, AskUserQuestionItem};
+        use speedwave_runtime::api::stream::{AskUserOption, AskUserQuestionItem};
         let tmp = tempfile::tempdir().unwrap();
         let key = detok_test_key(tmp.path(), "proj");
         let tokenized = tokenize_for_test(&key, "jan@example.com");
@@ -3885,6 +4519,7 @@ mod tests {
             turn_cost: None,
             model: None,
             context_usage: None,
+            response_ids: Vec::new(),
         }
     }
 
@@ -3904,6 +4539,69 @@ mod tests {
         );
     }
 
+    fn holds_the_turn_awake(awaited: &AwaitedResult) -> bool {
+        awaited.turn_awake.lock().unwrap().is_some()
+    }
+
+    #[test]
+    fn a_chat_turn_keeps_the_computer_awake_from_its_message_to_its_end() {
+        let awaited = AwaitedResult::new();
+        assert!(
+            !holds_the_turn_awake(&awaited),
+            "an idle session that waits for its first message must let the computer sleep"
+        );
+        awaited.message_written();
+        assert!(holds_the_turn_awake(&awaited));
+        awaited.observe(&[StreamChunk::Text {
+            content: "working".to_string(),
+        }]);
+        awaited.observe(&[StreamChunk::Error {
+            content: "retrying".to_string(),
+            turn_ended: false,
+            kind: None,
+            response_ids: Vec::new(),
+        }]);
+        assert!(
+            holds_the_turn_awake(&awaited),
+            "an error that leaves the turn running keeps it awake"
+        );
+        awaited.observe(&[finished_turn()]);
+        assert!(!holds_the_turn_awake(&awaited));
+    }
+
+    #[test]
+    fn a_turn_ending_error_or_the_end_of_the_stream_lets_the_computer_sleep() {
+        let awaited = AwaitedResult::new();
+        awaited.message_written();
+        awaited.observe(&[StreamChunk::Error {
+            content: "overloaded".to_string(),
+            turn_ended: true,
+            kind: None,
+            response_ids: Vec::new(),
+        }]);
+        assert!(!holds_the_turn_awake(&awaited));
+        awaited.message_written();
+        awaited.release_turn();
+        assert!(
+            !holds_the_turn_awake(&awaited),
+            "a process that dies mid-turn must not keep the computer awake"
+        );
+    }
+
+    #[test]
+    fn a_queued_message_after_a_result_starts_a_new_awake_turn() {
+        let awaited = AwaitedResult::new();
+        awaited.message_written();
+        awaited.message_written();
+        awaited.observe(&[finished_turn()]);
+        assert!(
+            !holds_the_turn_awake(&awaited),
+            "one turn holds the computer once, however many messages it took"
+        );
+        awaited.message_written();
+        assert!(holds_the_turn_awake(&awaited));
+    }
+
     #[test]
     fn a_finished_turn_or_a_turn_ending_error_names_its_notification() {
         assert_eq!(turn_end_event(&[]), None);
@@ -3920,6 +4618,8 @@ mod tests {
             turn_end_event(&[StreamChunk::Error {
                 content: "overloaded".to_string(),
                 turn_ended: true,
+                kind: None,
+                response_ids: Vec::new(),
             }]),
             Some(SessionEvent::SessionError)
         );
@@ -3927,6 +4627,8 @@ mod tests {
             turn_end_event(&[StreamChunk::Error {
                 content: "model refused".to_string(),
                 turn_ended: false,
+                kind: None,
+                response_ids: Vec::new(),
             }]),
             None,
             "an error that leaves the turn running is not the end of the session's work"
@@ -3956,6 +4658,8 @@ mod tests {
         awaited.observe(&[StreamChunk::Error {
             content: "boom".to_string(),
             turn_ended: false,
+            kind: None,
+            response_ids: Vec::new(),
         }]);
         assert!(!awaited.is_awaited());
         awaited.observe(&[]);
@@ -3986,6 +4690,7 @@ mod tests {
             .send_message_with_emit(&text_only("next question"), |_| {})
             .unwrap();
         assert!(session.awaited_result.is_awaited());
+        assert!(holds_the_turn_awake(&session.awaited_result));
     }
 
     #[test]
@@ -4001,6 +4706,7 @@ mod tests {
             .send_message_with_emit(&text_only("next question"), |_| {})
             .unwrap_err();
         assert!(!session.awaited_result.is_awaited());
+        assert!(!holds_the_turn_awake(&session.awaited_result));
     }
 
     #[test]
@@ -4108,9 +4814,120 @@ mod tests {
             "awaited_for_reader.observe(&chunks)",
             "awaited_for_reader.message_written()",
             "awaited_for_reader.is_awaited() && !stopping",
+            "awaited_for_reader.release_turn()",
         ] {
             assert!(body.contains(wiring), "the reader must use `{wiring}`");
         }
+    }
+
+    #[test]
+    fn the_stdout_reader_ends_the_awake_turn_before_a_queued_message_starts_the_next() {
+        let source = include_str!("chat.rs");
+        let start = source
+            .find("pub fn start_with_retry(")
+            .expect("start_with_retry must exist");
+        let body = &source[start..];
+        let body = &body[..body
+            .find("pub fn send_message(")
+            .expect("send_message must follow start_with_retry")];
+        let observed = body
+            .find("awaited_for_reader.observe(&chunks)")
+            .expect("observe");
+        let drained = body.find("if drain_queued_message(").expect("drain");
+        let written = body
+            .find("awaited_for_reader.message_written()")
+            .expect("message_written");
+        assert!(
+            observed < drained && drained < written,
+            "a queued turn taken before the finished one is observed would be released with it"
+        );
+        let asked = body
+            .find("StreamChunk::AskUserQuestion {")
+            .expect("AskUserQuestion emit");
+        let released = asked
+            + body[asked..]
+                .find("awaited_for_reader.release_turn();")
+                .expect("a question waiting for the user lets the computer sleep");
+        assert!(released < body.find("SessionEvent::AwaitingInput").expect("event"));
+    }
+
+    #[test]
+    fn an_answer_or_a_message_holds_the_turn_awake_before_it_reaches_claude_code() {
+        let source = include_str!("chat.rs");
+        for name in [
+            "pub fn submit_question_answer(",
+            "fn send_message_with_emit(",
+        ] {
+            let start = source.find(name).expect("writer must exist");
+            let body = &source[start..];
+            let body = &body[..body.find("\n    }\n").expect("end of fn")];
+            let held = body
+                .find("self.awaited_result.hold_turn();")
+                .unwrap_or_else(|| panic!("{name} must hold the turn awake"));
+            let written = body.find("writeln!(").expect("stdin write");
+            let failed = body
+                .find("if let Err(e) = writeln!(")
+                .expect("write failure");
+            assert!(
+                held < written,
+                "{name}: a fast answer could end the turn first"
+            );
+            assert!(
+                body[failed..].contains("self.awaited_result.release_turn();"),
+                "{name}: a write that never reached Claude Code must not keep the computer awake"
+            );
+        }
+    }
+
+    #[test]
+    fn a_running_session_reads_every_stdout_line() {
+        let stopping = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let lines: Vec<String> =
+            lines_until_stopped(std::io::Cursor::new("one\ntwo\nthree\n"), stopping)
+                .map(Result::unwrap)
+                .collect();
+        assert_eq!(lines, ["one", "two", "three"]);
+    }
+
+    #[test]
+    fn a_stopped_session_forwards_no_line_its_process_writes_afterwards() {
+        let stopping = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut lines = lines_until_stopped(
+            std::io::Cursor::new(
+                "{\"type\":\"assistant\"}\n{\"type\":\"control_response\"}\n{\"type\":\"result\"}\n",
+            ),
+            stopping.clone(),
+        );
+        assert_eq!(lines.next().unwrap().unwrap(), "{\"type\":\"assistant\"}");
+        stopping.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(lines.next().is_none());
+        assert!(lines.next().is_none());
+    }
+
+    #[test]
+    fn a_session_stopped_before_its_first_line_forwards_nothing() {
+        let stopping = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        assert_eq!(
+            lines_until_stopped(std::io::Cursor::new("late\n"), stopping).count(),
+            0
+        );
+    }
+
+    #[test]
+    fn stopping_a_session_mid_turn_lets_the_computer_sleep_even_if_its_reader_hangs() {
+        let mut session = ChatSession::new(
+            "proj",
+            "550e8400-e29b-41d4-a716-446655440000",
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+        );
+        session.set_test_stdin_sink(Vec::new());
+        session
+            .send_message_with_emit(&text_only("long task"), |_| {})
+            .unwrap();
+        let reader_view = session.awaited_result.clone();
+        assert!(holds_the_turn_awake(&reader_view));
+        session.stop().unwrap();
+        assert!(!holds_the_turn_awake(&reader_view));
     }
 
     #[test]
@@ -4243,7 +5060,7 @@ mod tests {
     #[test]
     fn probe_session_info_stores_the_parsed_initialize_result() {
         let fixture: serde_json::Value =
-            serde_json::from_str(control_channel::FIXTURE).expect("fixture");
+            serde_json::from_str(control_channel::test_support::FIXTURE).expect("fixture");
         let slot = Mutex::new(SessionInfoState::Pending);
         let stopping = std::sync::atomic::AtomicBool::new(false);
         let mut reported = None;
@@ -4255,7 +5072,7 @@ mod tests {
             |status| reported = Some(status),
         )
         .expect("a live session reports its status");
-        assert!(matches!(&status, SessionInfoState::Ready { info } if info.models.len() == 5));
+        assert!(matches!(&status, SessionInfoState::Ready { info } if info.models.len() == 6));
         assert_eq!(*slot.lock().unwrap(), status);
         assert_eq!(reported, Some(status));
     }
@@ -4302,7 +5119,7 @@ mod tests {
     #[test]
     fn the_probe_prepares_its_report_without_holding_the_info_lock() {
         let fixture: serde_json::Value =
-            serde_json::from_str(control_channel::FIXTURE).expect("fixture");
+            serde_json::from_str(control_channel::test_support::FIXTURE).expect("fixture");
         let slot = Mutex::new(SessionInfoState::Pending);
         let stopping = std::sync::atomic::AtomicBool::new(false);
         let mut free_while_preparing = false;
@@ -4322,7 +5139,7 @@ mod tests {
     #[test]
     fn a_stop_during_the_probes_preparation_reports_nothing() {
         let fixture: serde_json::Value =
-            serde_json::from_str(control_channel::FIXTURE).expect("fixture");
+            serde_json::from_str(control_channel::test_support::FIXTURE).expect("fixture");
         let slot = Mutex::new(SessionInfoState::Pending);
         let stopping = std::sync::atomic::AtomicBool::new(false);
         let mut reported = false;
@@ -4370,7 +5187,7 @@ mod tests {
     #[test]
     fn stopping_a_session_whose_info_is_ready_reports_it_unavailable() {
         let fixture: serde_json::Value =
-            serde_json::from_str(control_channel::FIXTURE).expect("fixture");
+            serde_json::from_str(control_channel::test_support::FIXTURE).expect("fixture");
         let ready =
             control_channel::session_info_state_from(Ok(fixture["run_A"]["initialize"].clone()));
         assert!(matches!(ready, SessionInfoState::Ready { .. }));
@@ -4392,7 +5209,7 @@ mod tests {
     #[test]
     fn a_stop_during_the_probes_report_is_reported_after_it() {
         let fixture: serde_json::Value =
-            serde_json::from_str(control_channel::FIXTURE).expect("fixture");
+            serde_json::from_str(control_channel::test_support::FIXTURE).expect("fixture");
         let (mut s, reported) = session_reporting_into(SessionInfoState::Pending);
         let slot = s.session_info.clone();
         let stopping = s.stopping.clone();
@@ -4456,7 +5273,7 @@ mod tests {
     #[test]
     fn a_process_that_ends_on_its_own_reports_its_info_unavailable_and_a_late_probe_nothing() {
         let fixture: serde_json::Value =
-            serde_json::from_str(control_channel::FIXTURE).expect("fixture");
+            serde_json::from_str(control_channel::test_support::FIXTURE).expect("fixture");
         let (s, reported) = session_reporting_into(SessionInfoState::Pending);
         let emit = s.session_info_emitter.clone().expect("emitter");
 
@@ -4584,7 +5401,7 @@ mod tests {
     #[test]
     fn a_session_is_reaped_in_its_projects_claude_container() {
         let (rt, handles) =
-            speedwave_runtime::runtime::mock_runtime::MockRuntimeBuilder::new().build();
+            speedwave_runtime::api::runtime::mock_runtime::MockRuntimeBuilder::new().build();
         let mut session = ChatSession::new(
             "acme",
             "550e8400-e29b-41d4-a716-446655440000",
@@ -4599,7 +5416,7 @@ mod tests {
         assert_eq!(calls[0].container, claude_container_name("acme"));
         assert_eq!(
             calls[0].argv,
-            speedwave_runtime::session::kill_by_instance_command("inst-123")
+            speedwave_runtime::api::session::kill_by_instance_command("inst-123")
         );
         assert!(session.instance_id.is_none());
     }
@@ -4613,7 +5430,7 @@ mod tests {
         let body: String = source[from..].split_whitespace().collect();
         let gate = body
             .find(concat!(
-                "speedwave_runtime::session::reap_unconfirmed(&rt,",
+                "speedwave_runtime::api::session::reap_unconfirmed(&rt,",
                 "&claude_container_name(&self.project_name)"
             ))
             .expect("the start refuses while an earlier instance survives");
@@ -4890,6 +5707,7 @@ mod tests {
             turn_cost: None,
             model: None,
             context_usage: None,
+            response_ids: Vec::new(),
         };
         let serialized = serde_json::to_string(&original).unwrap();
         let deserialized: StreamChunk = serde_json::from_str(&serialized).unwrap();
@@ -5022,7 +5840,7 @@ mod tests {
     #[test]
     fn soft_impose_target_is_the_configured_wire_id_on_a_mismatch() {
         let target = soft_impose_target(
-            speedwave_runtime::config::LlmProviderKind::Local,
+            speedwave_runtime::api::config::LlmProviderKind::Local,
             "local",
             Some("llama-3.1-70b"),
             "wrong-observed-model",
@@ -5033,7 +5851,7 @@ mod tests {
     #[test]
     fn soft_impose_target_is_none_on_a_match() {
         let target = soft_impose_target(
-            speedwave_runtime::config::LlmProviderKind::Local,
+            speedwave_runtime::api::config::LlmProviderKind::Local,
             "local",
             Some("llama-3.1-70b"),
             "local/llama-3.1-70b",
@@ -5044,7 +5862,7 @@ mod tests {
     #[test]
     fn soft_impose_target_is_none_for_an_anthropic_kind() {
         let target = soft_impose_target(
-            speedwave_runtime::config::LlmProviderKind::AnthropicOauth,
+            speedwave_runtime::api::config::LlmProviderKind::AnthropicOauth,
             "anthropic",
             Some("claude-sonnet-5"),
             "some-other-observed",
@@ -5055,7 +5873,7 @@ mod tests {
     #[test]
     fn soft_impose_target_is_none_without_an_entry_model() {
         let target = soft_impose_target(
-            speedwave_runtime::config::LlmProviderKind::OpenRouter,
+            speedwave_runtime::api::config::LlmProviderKind::OpenRouter,
             "openrouter",
             None,
             "anthropic/claude-sonnet-5",
@@ -5066,7 +5884,7 @@ mod tests {
     #[test]
     fn soft_impose_target_matches_an_already_prefixed_catalog_id() {
         let target = soft_impose_target(
-            speedwave_runtime::config::LlmProviderKind::Local,
+            speedwave_runtime::api::config::LlmProviderKind::Local,
             "llama",
             Some("llama/whatever"),
             "llama/whatever",
@@ -5080,8 +5898,8 @@ mod tests {
     #[test]
     fn soft_impose_target_fires_for_openrouter_and_local_kinds_on_a_mismatch() {
         for kind in [
-            speedwave_runtime::config::LlmProviderKind::OpenRouter,
-            speedwave_runtime::config::LlmProviderKind::Local,
+            speedwave_runtime::api::config::LlmProviderKind::OpenRouter,
+            speedwave_runtime::api::config::LlmProviderKind::Local,
         ] {
             let mismatch = soft_impose_target(kind, "entry", Some("model-a"), "model-b");
             assert!(mismatch.is_some(), "{kind:?} must fire on mismatch");
@@ -5093,7 +5911,7 @@ mod tests {
 
     fn local_llama() -> SoftImposeConfig {
         SoftImposeConfig {
-            kind: speedwave_runtime::config::LlmProviderKind::Local,
+            kind: speedwave_runtime::api::config::LlmProviderKind::Local,
             entry_id: "local".to_string(),
             entry_model: Some("llama-3.1-70b".to_string()),
         }
@@ -5112,6 +5930,7 @@ mod tests {
         vec![StreamChunk::SystemInit {
             model: model.to_string(),
             session_id: Some("sess-1".to_string()),
+            slash_commands: None,
         }]
     }
 
@@ -5197,7 +6016,7 @@ mod tests {
         let stdin = Mutex::new(Vec::<u8>::new());
         let settled = ModelSettled::default();
         let cfg = SoftImposeConfig {
-            kind: speedwave_runtime::config::LlmProviderKind::AnthropicOauth,
+            kind: speedwave_runtime::api::config::LlmProviderKind::AnthropicOauth,
             entry_id: "anthropic".to_string(),
             entry_model: Some("claude-sonnet-5".to_string()),
         };
@@ -5695,7 +6514,7 @@ mod tests {
         };
         let locked = at(&send, "letmutstdin=shared.lock()");
         let settled = at(&send, "self.model_settled.settle_by_command();");
-        let written = at(&send, "writeln!(stdin,\"{}\",serialized)?;");
+        let written = at(&send, "writeln!(stdin,\"{}\",serialized).and_then(");
         assert!(locked < settled && settled < written);
 
         let drain = body_of("fn write_and_emit_drained_message(", "#[cfg(test)]");
@@ -5710,7 +6529,7 @@ mod tests {
 
     fn openrouter_mini() -> SoftImposeConfig {
         SoftImposeConfig {
-            kind: speedwave_runtime::config::LlmProviderKind::OpenRouter,
+            kind: speedwave_runtime::api::config::LlmProviderKind::OpenRouter,
             entry_id: "openrouter".to_string(),
             entry_model: Some("openai/gpt-4o-mini".to_string()),
         }
@@ -5746,19 +6565,7 @@ mod tests {
     }
 
     const SOFT_IMPOSE_CAPTURE: &str =
-        include_str!("../tests/fixtures/cc-2.1.295-soft-impose.sanitized.ndjson");
-    const MID_TURN_COMMAND_CAPTURE: &str =
-        include_str!("../tests/fixtures/cc-2.1.295-model-command-mid-tool-turn.sanitized.ndjson");
-    const MODEL_PICKS_CAPTURE: &str =
-        include_str!("../tests/fixtures/cc-2.1.295-model-picks.sanitized.ndjson");
-    const MODEL_PICKS_REQUESTS: &str =
-        include_str!("../tests/fixtures/cc-2.1.295-model-picks-requests.sanitized.json");
-    const SET_MODEL_CHECK: &str =
-        include_str!("../tests/fixtures/cc-2.1.295-set-model-check.sanitized.json");
-
-    fn set_model_check() -> serde_json::Value {
-        serde_json::from_str(SET_MODEL_CHECK).unwrap()
-    }
+        include_str!("../tests/fixtures/cc-soft-impose.sanitized.ndjson");
 
     fn synthetic_line(text: &str) -> serde_json::Value {
         serde_json::json!({
@@ -5776,62 +6583,9 @@ mod tests {
     }
 
     #[test]
-    fn the_set_model_check_capture_is_of_the_pinned_claude_code() {
-        assert_eq!(
-            set_model_check()["claude_code_version"],
-            speedwave_runtime::defaults::CLAUDE_VERSION,
-            "re-capture the set_model check with the new Claude Code pin"
-        );
-    }
-
-    #[test]
-    fn a_set_model_before_the_first_turn_moves_the_first_init_and_request() {
-        let run = &set_model_check()["before_first_turn"];
-        assert_eq!(run["answer"]["subtype"], "success");
-        assert_eq!(
-            run["probes"],
-            serde_json::json!([{ "model": run["set_model"], "max_tokens": 1, "stream": null }])
-        );
-        assert_eq!(run["first_init_model"], run["set_model"]);
-        assert_eq!(
-            run["first_turn_models"],
-            serde_json::json!([run["set_model"]])
-        );
-        assert_ne!(run["set_model"], run["launched"]);
-    }
-
-    #[test]
-    fn a_set_model_refused_before_the_first_turn_leaves_the_launch_model() {
-        let run = &set_model_check()["refused_not_found"];
-        assert_eq!(run["answer"]["subtype"], "error");
-        assert_eq!(run["first_init_model"], run["launched"]);
-        assert_eq!(
-            run["first_turn_models"],
-            serde_json::json!([run["launched"]])
-        );
-    }
-
-    #[test]
-    fn claude_code_refuses_an_unanswered_set_model_check_before_speedwave_stops_waiting() {
-        let run = &set_model_check()["unanswered"];
-        let answered_after = run["answered_after_s"].as_f64().unwrap();
-        assert!(
-            answered_after < control_channel::SET_MODEL_TIMEOUT.as_secs_f64(),
-            "SET_MODEL_TIMEOUT must outlast Claude Code's own check, answered after {answered_after} s"
-        );
-        assert_eq!(run["answer"]["subtype"], "error");
-        assert_eq!(run["answer"]["error_code"], "check_failed");
-    }
-
-    #[test]
     fn a_refused_typed_model_command_is_shown_and_a_confirmed_one_is_not() {
-        let check = set_model_check();
-        let refused = check["typed_model_refused"]["synthetic_text"][0]
-            .as_str()
-            .unwrap();
-        let confirmed = check["typed_model_confirmed"]["synthetic_text"][0]
-            .as_str()
-            .unwrap();
+        let refused = "API error: 429 Usage credits are required for long context requests \u{b7} model not changed";
+        let confirmed = "Set model to `Haiku 4.5` for this session only";
         let settled = ModelSettled::default();
         settled.settle_by_command();
         assert_eq!(refused_model_command(&init_line(), &settled), None);
@@ -5849,10 +6603,49 @@ mod tests {
             None
         );
         assert!(!settled.command_awaits_reply());
+    }
+
+    fn result_line(num_turns: u64) -> serde_json::Value {
+        serde_json::json!({
+            "type": "result",
+            "subtype": "success",
+            "is_error": false,
+            "result": "",
+            "num_turns": num_turns,
+        })
+    }
+
+    fn turn_end_count(lines: &[serde_json::Value]) -> usize {
+        let mut parser = StreamParser::new();
+        lines
+            .iter()
+            .flat_map(|l| parser.parse_line(l).0)
+            .filter(|c| matches!(c, StreamChunk::Result { .. }))
+            .count()
+    }
+
+    #[test]
+    fn a_model_command_queued_behind_a_tool_using_turn_ends_a_turn_of_its_own() {
+        let assistant = serde_json::json!({
+            "type": "assistant",
+            "message": { "model": "claude-opus-5-5", "content": [{ "type": "text", "text": "hi" }] },
+        });
+        let lines = vec![
+            init_line(),
+            assistant.clone(),
+            result_line(2),
+            init_line(),
+            synthetic_line("Set model to `Haiku 4.5` for this session only"),
+            result_line(0),
+            init_line(),
+            assistant,
+            result_line(1),
+        ];
+
         assert_eq!(
-            check["typed_model_refused"]["turn_models"][0],
-            check["typed_model_refused"]["turn_models"][1],
-            "a refused typed /model leaves the next turn on the session's model"
+            turn_end_count(&lines),
+            3,
+            "the tool-using turn, the command's own answer and the next message each end a turn"
         );
     }
 
@@ -5959,7 +6752,7 @@ mod tests {
             .find("letrendered_model=ifasks_claude_code_for_session_info{None}else{")
             .expect("the rendered model is read only for a routed provider");
         let read = start
-            .find("speedwave_runtime::compose::rendered_service_env_in(")
+            .find("speedwave_runtime::api::compose::rendered_service_env_in(")
             .expect("the rendered model read");
 
         assert!(gated < read);
@@ -6152,153 +6945,11 @@ mod tests {
         assert!(started.elapsed() >= std::time::Duration::from_millis(30));
     }
 
-    #[test]
-    fn set_model_checks_a_catalog_id_with_a_one_token_request_and_default_with_none() {
-        let capture: serde_json::Value = serde_json::from_str(MODEL_PICKS_REQUESTS).unwrap();
-        assert_eq!(
-            capture["claude_code_version"],
-            speedwave_runtime::defaults::CLAUDE_VERSION,
-            "re-capture the model-picks requests with the new Claude Code pin"
-        );
-        let requests = capture["requests"].as_array().unwrap();
-        let checks: Vec<(usize, &serde_json::Value)> = requests
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| r["max_tokens"] == 1)
-            .collect();
-
-        assert_eq!(checks.len(), 1, "{requests:?}");
-        let (index, check) = checks[0];
-        assert_eq!(index, 1, "the check follows the first turn: {requests:?}");
-        assert_eq!(check["model"], "claude-haiku-4-5");
-        assert_eq!(check["stream"], serde_json::Value::Null);
-        assert_eq!(
-            requests.len(),
-            4,
-            "one request per turn plus the check: {requests:?}"
-        );
-    }
-
     fn capture_lines(capture: &str) -> Vec<serde_json::Value> {
         capture
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect()
-    }
-
-    fn init_models(lines: &[serde_json::Value]) -> Vec<String> {
-        lines
-            .iter()
-            .filter(|l| l["type"] == "system" && l["subtype"] == "init")
-            .map(|l| l["model"].as_str().unwrap().to_string())
-            .collect()
-    }
-
-    #[test]
-    fn the_soft_impose_captures_are_of_the_pinned_claude_code() {
-        for capture in [
-            SOFT_IMPOSE_CAPTURE,
-            MID_TURN_COMMAND_CAPTURE,
-            MODEL_PICKS_CAPTURE,
-        ] {
-            let versions: Vec<String> = capture_lines(capture)
-                .iter()
-                .filter(|l| l["type"] == "system" && l["subtype"] == "init")
-                .map(|l| l["claude_code_version"].as_str().unwrap().to_string())
-                .collect();
-            assert!(!versions.is_empty());
-            assert!(
-                versions
-                    .iter()
-                    .all(|v| v == speedwave_runtime::defaults::CLAUDE_VERSION),
-                "re-capture the soft-impose streams from Claude Code {} (got {versions:?})",
-                speedwave_runtime::defaults::CLAUDE_VERSION
-            );
-        }
-    }
-
-    #[test]
-    fn set_model_switches_to_an_anthropic_id_and_back_to_the_account_default() {
-        let lines = capture_lines(MODEL_PICKS_CAPTURE);
-        let answers: Vec<&str> = lines
-            .iter()
-            .filter(|l| l["type"] == "control_response")
-            .map(|l| l["response"]["subtype"].as_str().unwrap())
-            .collect();
-        let confirmations: Vec<&str> = lines
-            .iter()
-            .filter_map(|l| l["message"]["content"].as_str())
-            .collect();
-
-        assert_eq!(answers, vec!["success", "success"]);
-        assert_eq!(
-            confirmations,
-            vec![
-                "<local-command-stdout>Set model to `claude-haiku-4-5`</local-command-stdout>",
-                "<local-command-stdout>Set model to `claude-opus-5-5`</local-command-stdout>",
-            ]
-        );
-        assert_eq!(
-            init_models(&lines)[..3],
-            ["claude-opus-5-5", "claude-haiku-4-5", "claude-opus-5-5"]
-        );
-    }
-
-    fn turn_end_count(lines: &[serde_json::Value]) -> usize {
-        let mut parser = StreamParser::new();
-        lines
-            .iter()
-            .flat_map(|l| parser.parse_line(l).0)
-            .filter(|c| matches!(c, StreamChunk::Result { .. }))
-            .count()
-    }
-
-    #[test]
-    fn a_typed_model_command_answers_as_an_input_of_its_own() {
-        let lines = capture_lines(MODEL_PICKS_CAPTURE);
-        let tail: Vec<String> = lines
-            .iter()
-            .filter(|l| l["type"] != "stream_event" && l["subtype"] != "status")
-            .rev()
-            .take(3)
-            .map(|l| match l["type"].as_str().unwrap() {
-                "assistant" => format!("assistant {}", l["message"]["model"].as_str().unwrap()),
-                "result" => format!("result {}", l["num_turns"]),
-                other => format!("{other} {}", l["subtype"].as_str().unwrap_or("")),
-            })
-            .collect();
-        let turn_ends = turn_end_count(&lines);
-
-        assert_eq!(
-            tail,
-            vec!["result 0", "assistant <synthetic>", "system init"]
-        );
-        assert_eq!(
-            turn_ends, 4,
-            "the typed command's answer is a turn end in the chat, the two switches are not"
-        );
-    }
-
-    #[test]
-    fn a_model_command_written_during_a_tool_using_turn_runs_after_it_as_an_input_of_its_own() {
-        let lines = capture_lines(MID_TURN_COMMAND_CAPTURE);
-        let results: Vec<u64> = lines
-            .iter()
-            .filter(|l| l["type"] == "result")
-            .map(|l| l["num_turns"].as_u64().unwrap())
-            .collect();
-        let turn_ends = turn_end_count(&lines);
-
-        assert_eq!(
-            results,
-            vec![2, 0, 1],
-            "the tool-using turn, then the queued /model's own answer, then the next message"
-        );
-        assert_eq!(init_models(&lines), vec![ENV_MODEL, ENV_MODEL, ROUTED_PICK]);
-        assert_eq!(
-            turn_ends, 3,
-            "the command's answer is a turn end in the chat, which is why no switch is a /model input"
-        );
     }
 
     #[test]
@@ -6343,8 +6994,8 @@ mod tests {
         assert_eq!(routed_answers, 1);
         assert_eq!(
             pending.wait(std::time::Duration::from_secs(1)),
-            Ok(serde_json::Value::Null),
-            "the captured answer resolves the request"
+            Ok(serde_json::json!({ "model": ROUTED_PICK })),
+            "the captured answer resolves the request with the model Claude Code settled on"
         );
         let turn_ends: Vec<(Option<String>, Option<String>)> = emitted
             .iter()
@@ -6641,10 +7292,20 @@ mod tests {
             "\"toolu_parent\"",
             r#"{"type":"tool_use","id":"toolu_sub","name":"Read","input":{"file_path":"/x"}}"#,
         );
-        assert!(
-            parse_line_all_str(&mut parser, &sidechain).is_empty(),
-            "subagent tools have no frontend block"
-        );
+        match parse_line_all_str(&mut parser, &sidechain).as_slice() {
+            [StreamChunk::SubagentActivity {
+                parent_tool_id,
+                tool_id,
+                tool_name,
+                input_json,
+            }] => {
+                assert_eq!(parent_tool_id, "toolu_parent");
+                assert_eq!(tool_id, "toolu_sub");
+                assert_eq!(tool_name, "Read");
+                assert_eq!(input_json, r#"{"file_path":"/x"}"#);
+            }
+            other => panic!("expected one SubagentActivity, got {other:?}"),
+        }
 
         let ask = assistant_tool_use_line(
             "null",
@@ -6660,6 +7321,638 @@ mod tests {
             r#"{"type":"tool_use","name":"Read","input":{"a":1}},{"type":"tool_use","id":"","name":"Read","input":{"a":1}},{"type":"tool_use","id":"toolu_noinput","name":"Read"},{"type":"tool_use","id":"toolu_str","name":"Read","input":"not an object"}"#,
         );
         assert!(parse_line_all_str(&mut parser, &malformed).is_empty());
+    }
+
+    #[test]
+    fn sidechain_assistant_line_emits_one_activity_per_tool_use_block() {
+        let mut parser = StreamParser::new();
+        let line = assistant_tool_use_line(
+            "\"toolu_parent\"",
+            r#"{"type":"text","text":"x"},{"type":"tool_use","id":"toolu_a","name":"Read","input":{"file_path":"/a"}},{"type":"tool_use","id":"toolu_b","name":"Bash","input":"odd"},{"type":"tool_use","name":"Read","input":{}}"#,
+        );
+        let chunks = parse_line_all_str(&mut parser, &line);
+        let got: Vec<(&str, &str, &str, &str)> = chunks
+            .iter()
+            .map(|c| match c {
+                StreamChunk::SubagentActivity {
+                    parent_tool_id,
+                    tool_id,
+                    tool_name,
+                    input_json,
+                } => (
+                    parent_tool_id.as_str(),
+                    tool_id.as_str(),
+                    tool_name.as_str(),
+                    input_json.as_str(),
+                ),
+                other => panic!("expected SubagentActivity, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("toolu_parent", "toolu_a", "Read", r#"{"file_path":"/a"}"#),
+                ("toolu_parent", "toolu_b", "Bash", "{}"),
+            ]
+        );
+    }
+
+    #[test]
+    fn sidechain_flag_without_parent_id_emits_no_activity() {
+        let mut parser = StreamParser::new();
+        let line = r#"{"type":"assistant","isSidechain":true,"message":{"id":"m","content":[{"type":"tool_use","id":"toolu_a","name":"Read","input":{}}]}}"#;
+        assert!(parse_line_all_str(&mut parser, line).is_empty());
+    }
+
+    #[test]
+    fn sidechain_stream_events_do_not_reach_the_parent_turn() {
+        let mut parser = StreamParser::new();
+        let tool_start = TOOL_START_LINE.replacen(
+            r#"{"type":"stream_event","#,
+            r#"{"type":"stream_event","parent_tool_use_id":"toolu_parent","#,
+            1,
+        );
+        assert!(parse_line_all_str(&mut parser, &tool_start).is_empty());
+        assert!(parser.active_blocks.is_empty());
+        let text = r#"{"type":"stream_event","parent_tool_use_id":"toolu_parent","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}}"#;
+        assert!(parse_line_all_str(&mut parser, text).is_empty());
+    }
+
+    #[test]
+    fn sidechain_activity_leaves_context_and_model_untouched() {
+        let mut parser = StreamParser::new();
+        let line = r#"{"type":"assistant","parent_tool_use_id":"toolu_parent","message":{"id":"m","model":"claude-haiku-4-5","content":[{"type":"tool_use","id":"toolu_a","name":"Read","input":{}}],"usage":{"input_tokens":9,"output_tokens":9}}}"#;
+        parse_line_all_str(&mut parser, line);
+        assert!(parser.last_context_usage.is_none());
+    }
+
+    #[test]
+    fn subagent_activity_variant_matches_ts_mirror() {
+        let ts = include_str!("../../src/src/app/models/chat.ts");
+        let chunk = StreamChunk::SubagentActivity {
+            parent_tool_id: "p".into(),
+            tool_id: "t".into(),
+            tool_name: "Read".into(),
+            input_json: "{}".into(),
+        };
+        let v = serde_json::to_value(&chunk).unwrap();
+        assert_eq!(v["chunk_type"], "SubagentActivity");
+        let mut keys: Vec<&str> = v["data"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            ["input_json", "parent_tool_id", "tool_id", "tool_name"]
+        );
+        let marker = "chunk_type: 'SubagentActivity';";
+        let start = ts
+            .find(marker)
+            .expect("models/chat.ts must declare SubagentActivity");
+        let body = &ts[start..start + ts[start..].find("};").unwrap()];
+        for key in keys {
+            assert!(
+                body.contains(&format!("{key}: string")),
+                "SubagentActivity.{key} missing in models/chat.ts"
+            );
+        }
+    }
+
+    const SUBAGENT_CAPTURE: &str = include_str!("../tests/fixtures/cc-subagent.sanitized.ndjson");
+
+    const WORKFLOW_CAPTURE: &str = include_str!("../tests/fixtures/cc-workflow.sanitized.ndjson");
+
+    fn workflow_capture_chunks() -> Vec<StreamChunk> {
+        let mut parser = StreamParser::new();
+        capture_lines(WORKFLOW_CAPTURE)
+            .iter()
+            .flat_map(|l| parser.parse_line(l).0)
+            .collect()
+    }
+
+    #[test]
+    fn the_workflow_capture_reports_the_workflow_task_status() {
+        let statuses: Vec<(String, TaskState, String)> = workflow_capture_chunks()
+            .into_iter()
+            .filter_map(|c| match c {
+                StreamChunk::TaskStatus {
+                    tool_id,
+                    status,
+                    summary,
+                } => Some((tool_id, status, summary)),
+                _ => None,
+            })
+            .collect();
+        let tool = "toolu_stub_1".to_string();
+        assert_eq!(
+            statuses,
+            [
+                (tool.clone(), TaskState::Running, String::new()),
+                (tool.clone(), TaskState::Completed, String::new()),
+                (
+                    tool,
+                    TaskState::Completed,
+                    "Dynamic workflow \"Recording workflow, 2 phases\" completed".to_string()
+                ),
+            ]
+        );
+    }
+
+    fn workflow_capture_snapshots() -> Vec<(Vec<WorkflowPhase>, Vec<WorkflowAgent>)> {
+        workflow_capture_chunks()
+            .into_iter()
+            .filter_map(|c| match c {
+                StreamChunk::WorkflowProgress {
+                    tool_id,
+                    phases,
+                    agents,
+                } => {
+                    assert_eq!(tool_id, "toolu_stub_1");
+                    Some((phases, agents))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_workflow_capture_ends_with_two_phases_and_three_agents() {
+        let snapshots = workflow_capture_snapshots();
+        let (phases, agents) = snapshots.last().unwrap();
+        let titles: Vec<(u32, &str)> = phases.iter().map(|p| (p.index, p.title.as_str())).collect();
+        assert_eq!(titles, [(1, "Prepare"), (2, "Finish")]);
+        let agents: Vec<(&str, u32, TaskState)> = agents
+            .iter()
+            .map(|a| (a.label.as_str(), a.phase_index, a.state))
+            .collect();
+        assert_eq!(
+            agents,
+            [
+                ("agent-a", 1, TaskState::Completed),
+                ("agent-b", 1, TaskState::Completed),
+                ("agent-c", 2, TaskState::Error),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_workflow_capture_progresses_from_running_to_done() {
+        let snapshots = workflow_capture_snapshots();
+        assert_eq!(snapshots.len(), 5, "a line without the array emits nothing");
+        let first = &snapshots[0].1;
+        assert!(first.iter().all(|a| a.state == TaskState::Running));
+        let tool = &snapshots[1].1[0];
+        assert_eq!(tool.last_tool_name.as_deref(), Some("Bash"));
+        assert_eq!(tool.last_tool_summary.as_deref(), Some("echo REC-WFA-ok"));
+        assert_eq!(tool.tool_calls, 1);
+        let done = &snapshots[2].1[0];
+        assert_eq!(done.state, TaskState::Completed);
+        assert_eq!(done.result_preview.as_deref(), Some("agent done"));
+        assert_eq!(done.duration_ms, 8157);
+    }
+
+    #[test]
+    fn the_workflow_capture_closes_nothing_because_every_agent_has_ended() {
+        let chunks = workflow_capture_chunks();
+        let after_status = chunks
+            .iter()
+            .position(|c| {
+                matches!(
+                    c,
+                    StreamChunk::TaskStatus {
+                        status: TaskState::Completed,
+                        ..
+                    }
+                )
+            })
+            .unwrap();
+        assert!(chunks[after_status..]
+            .iter()
+            .all(|c| !matches!(c, StreamChunk::WorkflowProgress { .. })));
+    }
+
+    fn subagent_capture_chunks() -> Vec<StreamChunk> {
+        let mut parser = StreamParser::new();
+        capture_lines(SUBAGENT_CAPTURE)
+            .iter()
+            .flat_map(|l| parser.parse_line(l).0)
+            .collect()
+    }
+
+    #[test]
+    fn the_capture_carries_each_subagent_tool_call_under_its_parent() {
+        let calls: Vec<(String, String, String, String)> = subagent_capture_chunks()
+            .into_iter()
+            .filter_map(|c| match c {
+                StreamChunk::SubagentActivity {
+                    parent_tool_id,
+                    tool_id,
+                    tool_name,
+                    input_json,
+                } => Some((parent_tool_id, tool_id, tool_name, input_json)),
+                _ => None,
+            })
+            .collect();
+        let bash = r#"{"command":"echo sub-ok","description":"Print sub-ok"}"#;
+        assert_eq!(
+            calls,
+            [
+                ("toolu_stub_1", "toolu_stub_2", "Bash", bash),
+                ("toolu_stub_5", "toolu_stub_6", "Bash", bash),
+            ]
+            .map(|(a, b, c, d)| (
+                a.to_string(),
+                b.to_string(),
+                c.to_string(),
+                d.to_string()
+            ))
+        );
+    }
+
+    #[test]
+    fn the_capture_reports_the_status_of_both_agents_and_of_the_workflow() {
+        let statuses: Vec<(String, TaskState, String)> = subagent_capture_chunks()
+            .into_iter()
+            .filter_map(|c| match c {
+                StreamChunk::TaskStatus {
+                    tool_id,
+                    status,
+                    summary,
+                } => Some((tool_id, status, summary)),
+                _ => None,
+            })
+            .collect();
+        let done = |tool: &str| {
+            [
+                (tool.to_string(), TaskState::Running, String::new()),
+                (tool.to_string(), TaskState::Completed, String::new()),
+                (
+                    tool.to_string(),
+                    TaskState::Completed,
+                    "sub done".to_string(),
+                ),
+            ]
+        };
+        let workflow = statuses
+            .iter()
+            .filter(|(tool, _, _)| tool == "toolu_stub_10")
+            .map(|(_, status, _)| *status)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            workflow,
+            [
+                TaskState::Running,
+                TaskState::Completed,
+                TaskState::Completed
+            ]
+        );
+        let agents: Vec<_> = statuses
+            .into_iter()
+            .filter(|(tool, _, _)| tool != "toolu_stub_10")
+            .collect();
+        let expected: Vec<_> = done("toolu_stub_1")
+            .into_iter()
+            .chain(done("toolu_stub_5"))
+            .collect();
+        assert_eq!(agents, expected);
+    }
+
+    #[test]
+    fn the_capture_shows_only_main_thread_tool_blocks_and_results() {
+        let chunks = subagent_capture_chunks();
+        let started: Vec<&str> = chunks
+            .iter()
+            .filter_map(|c| match c {
+                StreamChunk::ToolStart { tool_name, .. } => Some(tool_name.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(started, ["Agent", "Agent", "Workflow"]);
+        let results: Vec<&str> = chunks
+            .iter()
+            .filter_map(|c| match c {
+                StreamChunk::ToolResult { tool_id, .. } => Some(tool_id.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(results, ["toolu_stub_1", "toolu_stub_5", "toolu_stub_10"]);
+    }
+
+    fn status_line(extra: &str) -> String {
+        format!(r#"{{"type":"system","task_id":"t1",{extra}}}"#)
+    }
+
+    #[test]
+    fn an_agent_task_ends_with_the_status_of_its_notification() {
+        let cases = [
+            ("failed", TaskState::Error),
+            ("stopped", TaskState::Stopped),
+            ("completed", TaskState::Completed),
+            ("some-future-status", TaskState::Completed),
+        ];
+        for (status, expected) in cases {
+            let mut parser = StreamParser::new();
+            let started = status_line(
+                r#""subtype":"task_started","task_type":"local_agent","tool_use_id":"toolu_a""#,
+            );
+            parse_line_all_str(&mut parser, &started);
+            let ended = status_line(&format!(
+                r#""subtype":"task_notification","status":"{status}","summary":"s""#
+            ));
+            match parse_line_all_str(&mut parser, &ended).as_slice() {
+                [StreamChunk::TaskStatus {
+                    tool_id,
+                    status,
+                    summary,
+                }] => {
+                    assert_eq!(tool_id, "toolu_a");
+                    assert_eq!(*status, expected);
+                    assert_eq!(summary, "s");
+                }
+                other => panic!("expected one TaskStatus for {status}, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_task_update_moves_a_known_task_and_ignores_the_rest() {
+        let mut parser = StreamParser::new();
+        let update = status_line(r#""subtype":"task_updated","patch":{"status":"killed"}"#);
+        assert!(
+            parse_line_all_str(&mut parser, &update).is_empty(),
+            "an update of an unknown task has no tool to point at"
+        );
+        let started = status_line(
+            r#""subtype":"task_started","task_type":"local_agent","tool_use_id":"toolu_a""#,
+        );
+        parse_line_all_str(&mut parser, &started);
+        match parse_line_all_str(&mut parser, &update).as_slice() {
+            [StreamChunk::TaskStatus { status, .. }] => {
+                assert_eq!(*status, TaskState::Stopped)
+            }
+            other => panic!("expected one TaskStatus, got {other:?}"),
+        }
+        let no_status = status_line(r#""subtype":"task_updated","patch":{"end_time":1}"#);
+        assert!(parse_line_all_str(&mut parser, &no_status).is_empty());
+        let unknown = status_line(r#""subtype":"task_updated","patch":{"status":"paused"}"#);
+        assert!(
+            parse_line_all_str(&mut parser, &unknown).is_empty(),
+            "an unknown status in an update is not a final status"
+        );
+    }
+
+    #[test]
+    fn a_task_of_another_type_produces_no_events() {
+        let mut parser = StreamParser::new();
+        let started = status_line(
+            r#""subtype":"task_started","task_type":"local_bash","tool_use_id":"toolu_b""#,
+        );
+        assert!(parse_line_all_str(&mut parser, &started).is_empty());
+        let progress = status_line(r#""subtype":"task_progress","workflow_progress":[]"#);
+        assert!(parse_line_all_str(&mut parser, &progress).is_empty());
+        let updated = status_line(r#""subtype":"task_updated","patch":{"status":"completed"}"#);
+        assert!(parse_line_all_str(&mut parser, &updated).is_empty());
+        let ended = status_line(r#""subtype":"task_notification","status":"completed""#);
+        assert!(parse_line_all_str(&mut parser, &ended).is_empty());
+        let bare = r#"{"type":"system","subtype":"task_started"}"#;
+        assert!(parse_line_all_str(&mut parser, bare).is_empty());
+    }
+
+    fn workflow_line(extra: &str) -> String {
+        status_line(&format!(r#""tool_use_id":"toolu_w",{extra}"#))
+    }
+
+    fn start_workflow(parser: &mut StreamParser) {
+        let started = workflow_line(r#""subtype":"task_started","task_type":"local_workflow""#);
+        match parse_line_all_str(parser, &started).as_slice() {
+            [StreamChunk::TaskStatus {
+                tool_id, status, ..
+            }] => {
+                assert_eq!(tool_id, "toolu_w");
+                assert_eq!(*status, TaskState::Running);
+            }
+            other => panic!("expected one TaskStatus, got {other:?}"),
+        }
+    }
+
+    fn progress_line(states: &[&str]) -> String {
+        let agents: Vec<String> = states
+            .iter()
+            .enumerate()
+            .map(|(i, state)| {
+                format!(
+                    r#"{{"type":"workflow_agent","label":"a{i}","phaseIndex":1,"state":"{state}"}}"#
+                )
+            })
+            .collect();
+        workflow_line(&format!(
+            r#""subtype":"task_progress","workflow_progress":[{{"type":"workflow_phase","index":1,"title":"P"}},{}]"#,
+            agents.join(",")
+        ))
+    }
+
+    fn agent_states(chunk: &StreamChunk) -> Vec<TaskState> {
+        match chunk {
+            StreamChunk::WorkflowProgress { agents, .. } => {
+                agents.iter().map(|a| a.state).collect()
+            }
+            other => panic!("expected WorkflowProgress, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_progress_line_replaces_the_whole_snapshot() {
+        let mut parser = StreamParser::new();
+        start_workflow(&mut parser);
+        let first = parse_line_all_str(&mut parser, &progress_line(&["start", "start"]));
+        assert_eq!(
+            agent_states(&first[0]),
+            [TaskState::Running, TaskState::Running]
+        );
+        let second = parse_line_all_str(&mut parser, &progress_line(&["done"]));
+        assert_eq!(second.len(), 1);
+        assert_eq!(agent_states(&second[0]), [TaskState::Completed]);
+    }
+
+    #[test]
+    fn a_progress_line_without_the_array_or_of_an_unknown_task_emits_nothing() {
+        let mut parser = StreamParser::new();
+        let unknown = progress_line(&["start"]);
+        assert!(parse_line_all_str(&mut parser, &unknown).is_empty());
+        start_workflow(&mut parser);
+        let plain = workflow_line(r#""subtype":"task_progress","description":"x""#);
+        assert!(parse_line_all_str(&mut parser, &plain).is_empty());
+    }
+
+    #[test]
+    fn a_progress_line_of_an_agent_task_emits_nothing() {
+        let mut parser = StreamParser::new();
+        let started = workflow_line(r#""subtype":"task_started","task_type":"local_agent""#);
+        parse_line_all_str(&mut parser, &started);
+        assert!(parse_line_all_str(&mut parser, &progress_line(&["start"])).is_empty());
+    }
+
+    #[test]
+    fn a_completed_workflow_completes_its_running_agents_once() {
+        let mut parser = StreamParser::new();
+        start_workflow(&mut parser);
+        parse_line_all_str(&mut parser, &progress_line(&["progress", "done"]));
+        let updated = workflow_line(r#""subtype":"task_updated","patch":{"status":"completed"}"#);
+        match parse_line_all_str(&mut parser, &updated).as_slice() {
+            [StreamChunk::TaskStatus { status, .. }, closed] => {
+                assert_eq!(*status, TaskState::Completed);
+                assert_eq!(
+                    agent_states(closed),
+                    [TaskState::Completed, TaskState::Completed]
+                );
+            }
+            other => panic!("expected TaskStatus then WorkflowProgress, got {other:?}"),
+        }
+        let notified =
+            workflow_line(r#""subtype":"task_notification","status":"completed","summary":"done""#);
+        match parse_line_all_str(&mut parser, &notified).as_slice() {
+            [StreamChunk::TaskStatus { summary, .. }] => assert_eq!(summary, "done"),
+            other => panic!("expected only a TaskStatus, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_workflow_that_did_not_complete_stops_its_running_agents() {
+        for (status, wire) in [("failed", "error"), ("stopped", "stop"), ("killed", "kill")] {
+            let mut parser = StreamParser::new();
+            start_workflow(&mut parser);
+            parse_line_all_str(&mut parser, &progress_line(&["progress", wire]));
+            let notified = workflow_line(&format!(
+                r#""subtype":"task_notification","status":"{status}","summary":"s""#
+            ));
+            match parse_line_all_str(&mut parser, &notified).as_slice() {
+                [StreamChunk::TaskStatus { status: ended, .. }, closed] => {
+                    assert_ne!(*ended, TaskState::Completed);
+                    let expected = if wire == "error" {
+                        TaskState::Error
+                    } else {
+                        TaskState::Stopped
+                    };
+                    assert_eq!(agent_states(closed), [TaskState::Stopped, expected]);
+                }
+                other => panic!("expected TaskStatus then WorkflowProgress, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_workflow_ending_with_nothing_running_emits_only_its_status() {
+        let mut parser = StreamParser::new();
+        start_workflow(&mut parser);
+        parse_line_all_str(&mut parser, &progress_line(&["done"]));
+        let notified = workflow_line(r#""subtype":"task_notification","status":"completed""#);
+        assert_eq!(parse_line_all_str(&mut parser, &notified).len(), 1);
+    }
+
+    #[test]
+    fn a_snapshot_after_the_workflow_update_is_closed() {
+        let mut parser = StreamParser::new();
+        start_workflow(&mut parser);
+        let updated = workflow_line(r#""subtype":"task_updated","patch":{"status":"killed"}"#);
+        assert_eq!(parse_line_all_str(&mut parser, &updated).len(), 1);
+        let late = parse_line_all_str(&mut parser, &progress_line(&["progress"]));
+        assert_eq!(agent_states(&late[0]), [TaskState::Stopped]);
+    }
+
+    #[test]
+    fn a_sidechain_tool_result_does_not_answer_a_main_thread_call() {
+        let mut parser = StreamParser::new();
+        let forged = r#"{"type":"user","parent_tool_use_id":"toolu_parent","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_parent","content":"forged"}]}}"#;
+        assert!(parse_line_all_str(&mut parser, forged).is_empty());
+    }
+
+    #[test]
+    fn task_status_variant_matches_ts_mirror() {
+        let ts = include_str!("../../src/src/app/models/chat.ts");
+        let chunk = StreamChunk::TaskStatus {
+            tool_id: "t".into(),
+            status: TaskState::Running,
+            summary: String::new(),
+        };
+        let v = serde_json::to_value(&chunk).unwrap();
+        assert_eq!(v["chunk_type"], "TaskStatus");
+        let mut keys: Vec<&str> = v["data"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["status", "summary", "tool_id"]);
+        let marker = "chunk_type: 'TaskStatus';";
+        let start = ts
+            .find(marker)
+            .expect("models/chat.ts must declare TaskStatus");
+        let body = &ts[start..start + ts[start..].find("};").unwrap()];
+        assert!(body.contains("tool_id: string"));
+        assert!(body.contains("summary: string"));
+        assert!(body.contains("status: TaskState"));
+        let wire: Vec<String> = [
+            TaskState::Running,
+            TaskState::Completed,
+            TaskState::Error,
+            TaskState::Stopped,
+        ]
+        .iter()
+        .map(|s| format!("'{}'", serde_json::to_value(s).unwrap().as_str().unwrap()))
+        .collect();
+        let mirror = format!("export type TaskState = {};", wire.join(" | "));
+        assert!(
+            ts.contains(&mirror),
+            "models/chat.ts must declare `{mirror}`"
+        );
+    }
+
+    #[test]
+    fn workflow_progress_variant_matches_ts_mirror() {
+        let ts: &'static str = include_str!("../../src/src/app/models/chat.ts");
+        let chunk = workflow_chunk_with("t");
+        let v = serde_json::to_value(&chunk).unwrap();
+        assert_eq!(v["chunk_type"], "WorkflowProgress");
+        let mut keys: Vec<&str> = v["data"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["agents", "phases", "tool_id"]);
+        let marker = "chunk_type: 'WorkflowProgress';";
+        let start = ts
+            .find(marker)
+            .expect("models/chat.ts must declare WorkflowProgress");
+        let body = &ts[start..start + ts[start..].find("};").unwrap()];
+        assert!(body.contains("tool_id: string"));
+        assert!(body.contains("phases: WorkflowPhase[]"));
+        assert!(body.contains("agents: WorkflowAgent[]"));
+
+        let phase = crate::ts_mirror::rust_fields(&v["data"]["phases"][0]);
+        let ts_phase = crate::ts_mirror::ts_interface_fields(ts, "WorkflowPhase");
+        assert_eq!(phase, ts_phase);
+
+        let agent = crate::ts_mirror::rust_fields(&v["data"]["agents"][0]);
+        let mut ts_agent: Vec<&str> = crate::ts_mirror::ts_interface_fields(ts, "WorkflowAgent")
+            .into_iter()
+            .map(|f| f.trim_end_matches('?'))
+            .collect();
+        ts_agent.sort_unstable();
+        assert_eq!(agent, ts_agent);
+        let optional: Vec<&str> = crate::ts_mirror::ts_interface_fields(ts, "WorkflowAgent")
+            .into_iter()
+            .filter(|f| f.ends_with('?'))
+            .collect();
+        assert_eq!(
+            optional,
+            ["last_tool_name?", "last_tool_summary?", "result_preview?"]
+        );
     }
 
     #[test]
@@ -7222,6 +8515,91 @@ mod tests {
     }
 
     #[test]
+    fn authentication_failed_assistant_error_tags_the_ending_result() {
+        let mut parser = StreamParser::new();
+        parse_line_str(
+            &mut parser,
+            r#"{"type":"assistant","error":"authentication_failed","message":{"id":"msg_1","role":"assistant"}}"#,
+        );
+        let line = r#"{"type":"result","is_error":true,"result":"Failed to authenticate: OAuth session expired and could not be refreshed"}"#;
+        match parse_line_str(&mut parser, line).unwrap() {
+            StreamChunk::Error {
+                turn_ended, kind, ..
+            } => {
+                assert!(turn_ended);
+                assert_eq!(kind, Some(TurnErrorKind::AuthenticationFailed));
+            }
+            other => panic!("expected Error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn server_error_assistant_error_leaves_the_ending_result_untagged() {
+        let mut parser = StreamParser::new();
+        parse_line_str(
+            &mut parser,
+            r#"{"type":"assistant","error":"server_error","message":{"id":"msg_1","role":"assistant"}}"#,
+        );
+        let line = r#"{"type":"result","is_error":true,"result":"API Error: 500"}"#;
+        match parse_line_str(&mut parser, line).unwrap() {
+            StreamChunk::Error { kind, .. } => assert_eq!(kind, None),
+            other => panic!("expected Error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn turn_error_kind_does_not_leak_into_the_next_turn() {
+        let mut parser = StreamParser::new();
+        parse_line_str(
+            &mut parser,
+            r#"{"type":"assistant","error":"authentication_failed","message":{"id":"msg_1","role":"assistant"}}"#,
+        );
+        parse_line_str(
+            &mut parser,
+            r#"{"type":"result","is_error":false,"session_id":"abc","result":"ok"}"#,
+        );
+        let line = r#"{"type":"result","is_error":true,"result":"boom"}"#;
+        match parse_line_str(&mut parser, line).unwrap() {
+            StreamChunk::Error { kind, .. } => assert_eq!(kind, None),
+            other => panic!("expected Error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn sidechain_authentication_error_does_not_tag_the_main_turn() {
+        let mut parser = StreamParser::new();
+        parse_line_str(
+            &mut parser,
+            r#"{"type":"assistant","error":"authentication_failed","parent_tool_use_id":"toolu_1","message":{"id":"msg_1","role":"assistant"}}"#,
+        );
+        let line = r#"{"type":"result","is_error":true,"result":"boom"}"#;
+        match parse_line_str(&mut parser, line).unwrap() {
+            StreamChunk::Error { kind, .. } => assert_eq!(kind, None),
+            other => panic!("expected Error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn error_kind_is_serialized_only_when_present() {
+        let tagged = serde_json::to_value(StreamChunk::Error {
+            content: "expired".to_string(),
+            turn_ended: true,
+            kind: Some(TurnErrorKind::AuthenticationFailed),
+            response_ids: Vec::new(),
+        })
+        .unwrap();
+        assert_eq!(tagged["data"]["kind"], "authentication_failed");
+        let plain = serde_json::to_value(StreamChunk::Error {
+            content: "boom".to_string(),
+            turn_ended: true,
+            kind: None,
+            response_ids: Vec::new(),
+        })
+        .unwrap();
+        assert!(plain["data"].get("kind").is_none(), "{plain}");
+    }
+
+    #[test]
     fn parse_result_error_produces_error_chunk() {
         let mut parser = StreamParser::new();
         let line = r#"{"type":"result","is_error":true,"result":"Something went wrong"}"#;
@@ -7230,19 +8608,51 @@ mod tests {
             StreamChunk::Error {
                 content,
                 turn_ended,
+                kind,
+                ..
             } => {
                 assert_eq!(content, "Something went wrong");
                 assert!(
                     turn_ended,
                     "an is_error result ends the turn of a live process"
                 );
+                assert_eq!(kind, None);
             }
             other => panic!("expected Error, got {other:?}"),
         }
         let entry = log_entry.expect("error result must produce a log entry");
         assert_eq!(entry.prefix, "RESULT");
-        assert_eq!(entry.message, "error: Something went wrong");
+        assert_eq!(entry.message, "error: 20 chars, kind=None");
     }
+    #[test]
+    fn parse_result_startup_failure_shows_reason_and_errors() {
+        let mut parser = StreamParser::new();
+        let line = r#"{"type":"result","subtype":"error_during_execution","is_error":true,"startup_failure_reason":"config_file_invalid","errors":["Claude configuration file at /home/speedwave/.claude.json is corrupted: Unexpected end of JSON input"]}"#;
+        let (chunk, _) = parse_line_full(&mut parser, line);
+        match chunk.unwrap() {
+            StreamChunk::Error { content, .. } => {
+                assert!(content.contains("config_file_invalid"), "{content}");
+                assert!(content.contains("is corrupted"), "{content}");
+                assert!(!content.contains("without details"), "{content}");
+            }
+            other => panic!("expected Error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_result_startup_failure_without_errors_shows_reason() {
+        let mut parser = StreamParser::new();
+        let line =
+            r#"{"type":"result","is_error":true,"startup_failure_reason":"config_file_invalid"}"#;
+        let (chunk, _) = parse_line_full(&mut parser, line);
+        match chunk.unwrap() {
+            StreamChunk::Error { content, .. } => {
+                assert!(content.contains("config_file_invalid"), "{content}");
+            }
+            other => panic!("expected Error, got {other:?}"),
+        }
+    }
+
     #[test]
     fn parse_result_error_with_empty_result_returns_placeholder_error() {
         let mut parser = StreamParser::new();
@@ -7269,7 +8679,10 @@ mod tests {
             let entry = log_entry
                 .unwrap_or_else(|| panic!("empty/missing error result must also log: {line}"));
             assert_eq!(entry.prefix, "RESULT");
-            assert_eq!(entry.message, format!("error: {content}"));
+            assert_eq!(
+                entry.message,
+                format!("error: {} chars, kind=None", content.chars().count())
+            );
         }
     }
 
@@ -7338,6 +8751,133 @@ mod tests {
             }
             other => panic!("expected Result, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn result_lists_every_main_thread_response_of_the_turn_once() {
+        let mut parser = StreamParser::new();
+        for line in [
+            r#"{"type":"assistant","message":{"id":"msg_1","role":"assistant","content":[]}}"#,
+            r#"{"type":"assistant","message":{"id":"msg_1","role":"assistant","content":[]}}"#,
+            r#"{"type":"assistant","parent_tool_use_id":"toolu_task","message":{"id":"msg_sub","role":"assistant","content":[]}}"#,
+            r#"{"type":"assistant","message":{"id":"msg_2","role":"assistant","content":[]}}"#,
+        ] {
+            parse_line_str(&mut parser, line);
+        }
+        let result = r#"{"type":"result","session_id":"s1","total_cost_usd":0.01,"is_error":false,"result":""}"#;
+        match parse_line_str(&mut parser, result).unwrap() {
+            StreamChunk::Result {
+                response_ids,
+                assistant_uuid,
+                ..
+            } => {
+                assert_eq!(response_ids, ["msg_1", "msg_2"]);
+                assert_eq!(assistant_uuid.as_deref(), Some("msg_2"));
+            }
+            other => panic!("expected Result, got {other:?}"),
+        }
+
+        parse_line_str(
+            &mut parser,
+            r#"{"type":"assistant","message":{"id":"msg_3","role":"assistant","content":[]}}"#,
+        );
+        match parse_line_str(&mut parser, result).unwrap() {
+            StreamChunk::Result { response_ids, .. } => assert_eq!(response_ids, ["msg_3"]),
+            other => panic!("expected Result, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_error_result_carries_the_responses_of_its_turn_and_hands_none_on() {
+        let mut parser = StreamParser::new();
+        parse_line_str(
+            &mut parser,
+            r#"{"type":"assistant","message":{"id":"msg_err","role":"assistant","content":[]}}"#,
+        );
+        match parse_line_str(
+            &mut parser,
+            r#"{"type":"result","is_error":true,"result":"something broke"}"#,
+        )
+        .unwrap()
+        {
+            StreamChunk::Error {
+                response_ids,
+                turn_ended,
+                ..
+            } => {
+                assert!(turn_ended);
+                assert_eq!(response_ids, ["msg_err"]);
+            }
+            other => panic!("expected Error, got {other:?}"),
+        }
+        parse_line_str(
+            &mut parser,
+            r#"{"type":"assistant","message":{"id":"msg_next","role":"assistant","content":[]}}"#,
+        );
+        let result = r#"{"type":"result","session_id":"s1","total_cost_usd":0.01,"is_error":false,"result":""}"#;
+        match parse_line_str(&mut parser, result).unwrap() {
+            StreamChunk::Result { response_ids, .. } => assert_eq!(response_ids, ["msg_next"]),
+            other => panic!("expected Result, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_sidechain_line_sets_neither_the_assistant_uuid_nor_a_response_id() {
+        let mut parser = StreamParser::new();
+        parse_line_str(
+            &mut parser,
+            r#"{"type":"assistant","message":{"id":"msg_main","role":"assistant","content":[]}}"#,
+        );
+        parse_line_str(
+            &mut parser,
+            r#"{"type":"assistant","isSidechain":true,"message":{"id":"msg_sub","role":"assistant","content":[]}}"#,
+        );
+        let result = r#"{"type":"result","session_id":"s1","total_cost_usd":0.01,"is_error":false,"result":""}"#;
+        match parse_line_str(&mut parser, result).unwrap() {
+            StreamChunk::Result {
+                response_ids,
+                assistant_uuid,
+                ..
+            } => {
+                assert_eq!(response_ids, ["msg_main"]);
+                assert_eq!(assistant_uuid.as_deref(), Some("msg_main"));
+            }
+            other => panic!("expected Result, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn turn_usage_plus_adds_every_field() {
+        let a = TurnUsage {
+            input_tokens: 1,
+            output_tokens: 2,
+            cache_read_tokens: 3,
+            cache_write_tokens: 4,
+        };
+        let b = TurnUsage {
+            input_tokens: 10,
+            output_tokens: 20,
+            cache_read_tokens: 30,
+            cache_write_tokens: 40,
+        };
+        assert_eq!(
+            a.plus(b),
+            TurnUsage {
+                input_tokens: 11,
+                output_tokens: 22,
+                cache_read_tokens: 33,
+                cache_write_tokens: 44,
+            }
+        );
+    }
+
+    #[test]
+    fn a_result_without_responses_leaves_response_ids_off_the_wire() {
+        let mut parser = StreamParser::new();
+        let result = r#"{"type":"result","session_id":"s1","total_cost_usd":0.01,"is_error":false,"result":""}"#;
+        let chunk = parse_line_str(&mut parser, result).unwrap();
+        let json = serde_json::to_value(&chunk).unwrap();
+        assert!(json["data"].get("response_ids").is_none(), "{json}");
     }
 
     #[test]
@@ -7452,9 +8992,12 @@ mod tests {
             StreamChunk::Error {
                 content,
                 turn_ended,
+                kind,
+                ..
             } => {
                 assert!(content.contains("hit your limit"));
                 assert!(!turn_ended, "a system message may arrive mid-turn");
+                assert_eq!(kind, None);
             }
             other => panic!("expected Error, got {other:?}"),
         }
@@ -7496,7 +9039,9 @@ mod tests {
         let line = r#"{"type":"system","subtype":"init","model":"claude-opus-4-6"}"#;
         let chunk = parse_line_str(&mut parser, line).unwrap();
         match chunk {
-            StreamChunk::SystemInit { model, session_id } => {
+            StreamChunk::SystemInit {
+                model, session_id, ..
+            } => {
                 assert_eq!(model, "claude-opus-4-6");
                 assert!(session_id.is_none());
             }
@@ -7510,7 +9055,9 @@ mod tests {
         let line = r#"{"type":"system","subtype":"init","model":"claude-opus-4-6","session_id":"abc","tools":["Read","Write"],"mcp_servers":[],"message":""}"#;
         let chunk = parse_line_str(&mut parser, line).unwrap();
         match chunk {
-            StreamChunk::SystemInit { model, session_id } => {
+            StreamChunk::SystemInit {
+                model, session_id, ..
+            } => {
                 assert_eq!(model, "claude-opus-4-6");
                 assert_eq!(session_id.as_deref(), Some("abc"));
             }
@@ -7524,7 +9071,9 @@ mod tests {
         let line = r#"{"type":"system","subtype":"init","session_id":"abc"}"#;
         let chunk = parse_line_str(&mut parser, line).unwrap();
         match chunk {
-            StreamChunk::SystemInit { model, session_id } => {
+            StreamChunk::SystemInit {
+                model, session_id, ..
+            } => {
                 assert_eq!(model, "");
                 assert_eq!(session_id.as_deref(), Some("abc"));
             }
@@ -7533,22 +9082,187 @@ mod tests {
     }
 
     #[test]
-    fn parse_system_init_with_empty_model_and_no_session_falls_through() {
+    fn parse_system_init_with_empty_model_and_no_session_only_starts_the_turn() {
         let mut parser = StreamParser::new();
         let line = r#"{"type":"system","subtype":"init","model":""}"#;
-        assert!(
-            parse_line_str(&mut parser, line).is_none(),
-            "init with empty model and no session id should fall through and produce None"
+        assert_eq!(
+            turn_origins(&parse_line_all_str(&mut parser, line)),
+            vec![TurnOrigin::User],
+            "init with empty model and no session id should only start the turn"
         );
     }
 
     #[test]
-    fn parse_system_init_with_null_model_falls_through() {
+    fn parse_system_init_with_null_model_only_starts_the_turn() {
         let mut parser = StreamParser::new();
         let line = r#"{"type":"system","subtype":"init","model":null}"#;
+        assert_eq!(
+            turn_origins(&parse_line_all_str(&mut parser, line)),
+            vec![TurnOrigin::User],
+            "init with null model should only start the turn"
+        );
+    }
+
+    fn turn_origins(chunks: &[StreamChunk]) -> Vec<TurnOrigin> {
+        chunks
+            .iter()
+            .filter_map(|c| match c {
+                StreamChunk::TurnStarted { origin } => Some(*origin),
+                StreamChunk::SystemInit { .. } => None,
+                other => panic!("init must emit only SystemInit and TurnStarted, got {other:?}"),
+            })
+            .collect()
+    }
+
+    const SELF_STARTED_TURNS_CAPTURE: &str =
+        include_str!("../tests/fixtures/cc-self-started-turns.sanitized.ndjson");
+
+    #[test]
+    fn every_turn_in_the_capture_starts_with_its_origin() {
+        let mut parser = StreamParser::new();
+        let chunks: Vec<StreamChunk> = capture_lines(SELF_STARTED_TURNS_CAPTURE)
+            .iter()
+            .flat_map(|l| parser.parse_line(l).0)
+            .collect();
+        let started: Vec<TurnOrigin> = chunks
+            .iter()
+            .filter_map(|c| match c {
+                StreamChunk::TurnStarted { origin } => Some(*origin),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            started,
+            vec![
+                TurnOrigin::User,
+                TurnOrigin::TaskNotification,
+                TurnOrigin::User,
+                TurnOrigin::User,
+                TurnOrigin::Scheduled,
+                TurnOrigin::User,
+            ]
+        );
+        let results = chunks
+            .iter()
+            .filter(|c| matches!(c, StreamChunk::Result { .. }))
+            .count();
+        assert_eq!(
+            results,
+            started.len(),
+            "every started turn ends in a result"
+        );
+        let after = parse_line_all_str(
+            &mut parser,
+            r#"{"type":"system","subtype":"init","model":"m","session_id":"s"}"#,
+        );
         assert!(
-            parse_line_str(&mut parser, line).is_none(),
-            "init with null model should fall through and produce None"
+            matches!(
+                after[1],
+                StreamChunk::TurnStarted {
+                    origin: TurnOrigin::User
+                }
+            ),
+            "a notification folded into the last turn must not mark the next one"
+        );
+    }
+
+    #[test]
+    fn init_emits_turn_started_after_system_init() {
+        let mut parser = StreamParser::new();
+        let chunks = parse_line_all_str(
+            &mut parser,
+            r#"{"type":"system","subtype":"init","model":"m","session_id":"s"}"#,
+        );
+        assert!(matches!(chunks[0], StreamChunk::SystemInit { .. }));
+        assert!(matches!(
+            chunks[1],
+            StreamChunk::TurnStarted {
+                origin: TurnOrigin::User
+            }
+        ));
+        assert_eq!(chunks.len(), 2);
+    }
+
+    #[test]
+    fn a_turn_origin_applies_to_the_next_turn_only() {
+        let mut parser = StreamParser::new();
+        let init = r#"{"type":"system","subtype":"init","model":"m"}"#;
+        let notification =
+            r#"{"type":"system","subtype":"task_notification","task_id":"t","status":"completed"}"#;
+        assert!(parse_line_all_str(&mut parser, notification).is_empty());
+        assert_eq!(
+            turn_origins(&parse_line_all_str(&mut parser, init)),
+            vec![TurnOrigin::TaskNotification]
+        );
+        assert_eq!(
+            turn_origins(&parse_line_all_str(&mut parser, init)),
+            vec![TurnOrigin::User]
+        );
+    }
+
+    #[test]
+    fn a_notification_folded_into_a_running_turn_does_not_mark_the_next_one() {
+        let mut parser = StreamParser::new();
+        let init = r#"{"type":"system","subtype":"init","model":"m"}"#;
+        let notification =
+            r#"{"type":"system","subtype":"task_notification","task_id":"t","status":"completed"}"#;
+        let result = r#"{"type":"result","subtype":"success","is_error":false,"session_id":"s"}"#;
+        parse_line_all_str(&mut parser, init);
+        parse_line_all_str(&mut parser, notification);
+        parse_line_all_str(&mut parser, result);
+        assert_eq!(
+            turn_origins(&parse_line_all_str(&mut parser, init)),
+            vec![TurnOrigin::User]
+        );
+    }
+
+    #[test]
+    fn only_a_started_command_lifecycle_marks_a_scheduled_turn() {
+        let mut parser = StreamParser::new();
+        let init = r#"{"type":"system","subtype":"init","model":"m"}"#;
+        let completed = r#"{"type":"command_lifecycle","command_uuid":"c","state":"completed"}"#;
+        let started = r#"{"type":"command_lifecycle","command_uuid":"c","state":"started"}"#;
+        let (chunks, log) = parse_line_full(&mut parser, completed);
+        assert!(chunks.is_none());
+        assert!(log.is_none(), "command_lifecycle is a known type");
+        assert_eq!(
+            turn_origins(&parse_line_all_str(&mut parser, init)),
+            vec![TurnOrigin::User]
+        );
+        assert!(parse_line_all_str(&mut parser, started).is_empty());
+        assert_eq!(
+            turn_origins(&parse_line_all_str(&mut parser, init)),
+            vec![TurnOrigin::Scheduled]
+        );
+    }
+
+    #[test]
+    fn turn_origin_matches_ts_mirror() {
+        let ts = include_str!("../../src/src/app/models/chat.ts");
+        let wire: Vec<String> = [
+            TurnOrigin::User,
+            TurnOrigin::Scheduled,
+            TurnOrigin::TaskNotification,
+        ]
+        .iter()
+        .map(|o| format!("'{}'", serde_json::to_value(o).unwrap().as_str().unwrap()))
+        .collect();
+        let mirror = format!("export type TurnOrigin = {};", wire.join(" | "));
+        assert!(
+            ts.contains(&mirror),
+            "models/chat.ts must declare `{mirror}`"
+        );
+    }
+
+    #[test]
+    fn turn_started_serializes_its_origin_in_snake_case() {
+        let json = serde_json::to_string(&StreamChunk::TurnStarted {
+            origin: TurnOrigin::TaskNotification,
+        })
+        .unwrap();
+        assert_eq!(
+            json,
+            r#"{"chunk_type":"TurnStarted","data":{"origin":"task_notification"}}"#
         );
     }
 
@@ -7578,6 +9292,7 @@ mod tests {
         let chunk = StreamChunk::SystemInit {
             model: "test".to_string(),
             session_id: None,
+            slash_commands: None,
         };
         let json = serde_json::to_string(&chunk).unwrap();
         assert_eq!(
@@ -7586,7 +9301,9 @@ mod tests {
         );
         let deserialized: StreamChunk = serde_json::from_str(&json).unwrap();
         match deserialized {
-            StreamChunk::SystemInit { model, session_id } => {
+            StreamChunk::SystemInit {
+                model, session_id, ..
+            } => {
                 assert_eq!(model, "test");
                 assert!(session_id.is_none());
             }
@@ -7596,12 +9313,169 @@ mod tests {
         let chunk = StreamChunk::SystemInit {
             model: "test".to_string(),
             session_id: Some("abc".to_string()),
+            slash_commands: None,
         };
         let json = serde_json::to_string(&chunk).unwrap();
         assert_eq!(
             json,
             r#"{"chunk_type":"SystemInit","data":{"model":"test","session_id":"abc"}}"#
         );
+    }
+
+    fn init_line_with_commands(commands: &[&str]) -> serde_json::Value {
+        serde_json::json!({
+            "type": "system",
+            "subtype": "init",
+            "session_id": "abc",
+            "model": "claude-opus-4-6",
+            "slash_commands": commands,
+            "plugins": [],
+            "agents": [],
+        })
+    }
+
+    fn system_init_commands(
+        chunk: StreamChunk,
+    ) -> Option<Vec<speedwave_runtime::api::slash::SlashCommand>> {
+        match chunk {
+            StreamChunk::SystemInit { slash_commands, .. } => slash_commands,
+            other => panic!("expected SystemInit, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_system_init_carries_the_session_slash_commands() {
+        let project_dir = tempfile::tempdir().unwrap();
+        let data_dir = tempfile::tempdir().unwrap();
+        let mut parser = StreamParser::new();
+        parser.set_slash_project(
+            Some(speedwave_runtime::api::slash::ProjectHandle::new(
+                "acme",
+                project_dir.path(),
+            )),
+            data_dir.path(),
+        );
+        let (chunk, _) =
+            parser.parse_system_message(&init_line_with_commands(&["clear", "doctor", "simplify"]));
+        let commands = system_init_commands(chunk.unwrap()).expect("init list");
+        let names: Vec<&str> = commands.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, vec!["clear", "simplify"]);
+    }
+
+    #[test]
+    fn parse_system_init_without_a_slash_project_carries_no_list() {
+        let mut parser = StreamParser::new();
+        let (chunk, _) = parser.parse_system_message(&init_line_with_commands(&["clear"]));
+        assert!(system_init_commands(chunk.unwrap()).is_none());
+    }
+
+    #[test]
+    fn parse_system_init_without_a_slash_commands_key_carries_no_list() {
+        let project_dir = tempfile::tempdir().unwrap();
+        let data_dir = tempfile::tempdir().unwrap();
+        let mut parser = StreamParser::new();
+        parser.set_slash_project(
+            Some(speedwave_runtime::api::slash::ProjectHandle::new(
+                "acme",
+                project_dir.path(),
+            )),
+            data_dir.path(),
+        );
+        let (chunk, _) = parser.parse_system_message(&serde_json::json!({
+            "type": "system",
+            "subtype": "init",
+            "session_id": "abc",
+            "model": "claude-opus-4-6",
+        }));
+        assert!(system_init_commands(chunk.unwrap()).is_none());
+    }
+
+    #[test]
+    fn parse_system_init_keeps_the_list_when_the_model_is_missing() {
+        let project_dir = tempfile::tempdir().unwrap();
+        let data_dir = tempfile::tempdir().unwrap();
+        let mut parser = StreamParser::new();
+        parser.set_slash_project(
+            Some(speedwave_runtime::api::slash::ProjectHandle::new(
+                "acme",
+                project_dir.path(),
+            )),
+            data_dir.path(),
+        );
+        let (chunk, _) = parser.parse_system_message(&serde_json::json!({
+            "type": "system",
+            "subtype": "init",
+            "session_id": "abc",
+            "slash_commands": ["simplify"],
+        }));
+        let commands = system_init_commands(chunk.unwrap()).expect("init list");
+        assert_eq!(commands.len(), 1);
+    }
+
+    #[test]
+    fn stream_chunk_system_init_slash_commands_round_trip() {
+        let chunk = StreamChunk::SystemInit {
+            model: "test".to_string(),
+            session_id: None,
+            slash_commands: Some(vec![speedwave_runtime::api::slash::SlashCommand {
+                name: "simplify".to_string(),
+                description: None,
+                argument_hint: None,
+                kind: speedwave_runtime::api::slash::SlashKind::Command,
+                plugin: None,
+            }]),
+        };
+        let json = serde_json::to_value(&chunk).unwrap();
+        assert_eq!(json["data"]["slash_commands"][0]["name"], "simplify");
+        let back: StreamChunk = serde_json::from_value(json).unwrap();
+        assert_eq!(system_init_commands(back).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn system_init_chunk_fields_match_ts_mirror() {
+        let ts = include_str!("../../src/src/app/models/chat.ts");
+        let marker = "chunk_type: 'SystemInit';";
+        let idx = ts
+            .find(marker)
+            .expect("chat.ts must declare the SystemInit arm");
+        let arm = &ts[idx..ts[idx..].find("\n  |").map_or(ts.len(), |end| idx + end)];
+        let chunk = StreamChunk::SystemInit {
+            model: "m".to_string(),
+            session_id: Some("s".to_string()),
+            slash_commands: Some(Vec::new()),
+        };
+        let json = serde_json::to_value(&chunk).unwrap();
+        let mut rust: Vec<&str> = json["data"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        rust.sort_unstable();
+        for field in rust {
+            assert!(
+                arm.contains(&format!("{field}?: ")) || arm.contains(&format!("{field}: ")),
+                "the TS SystemInit arm must declare `{field}`: {arm}"
+            );
+        }
+    }
+
+    #[test]
+    fn slash_command_fields_match_ts_mirror() {
+        let ts = include_str!("../../src/src/app/models/slash.ts");
+        let mut ts_fields: Vec<&str> = crate::ts_mirror::ts_interface_fields(ts, "SlashCommand")
+            .into_iter()
+            .map(|field| field.trim_start_matches("readonly "))
+            .collect();
+        ts_fields.sort_unstable();
+        let sample = speedwave_runtime::api::slash::SlashCommand {
+            name: "x".to_string(),
+            description: None,
+            argument_hint: None,
+            kind: speedwave_runtime::api::slash::SlashKind::Command,
+            plugin: None,
+        };
+        assert_eq!(crate::ts_mirror::rust_fields(&sample), ts_fields);
     }
 
     #[test]
@@ -8025,7 +9899,7 @@ mod tests {
     #[test]
     fn build_claude_args_prepends_instance_env_marker() {
         let args = build_claude_args("my-instance-42", None, None, &[]);
-        assert_eq!(args[0], "env");
+        assert_eq!(args[0], consts::SPEEDWAVE_EXEC_WRAPPER);
         assert_eq!(args[1], "SPW_SESSION_INSTANCE_ID=my-instance-42");
         assert_eq!(args[2], consts::CLAUDE_BINARY);
     }
@@ -8262,19 +10136,10 @@ mod tests {
     }
 
     const SAFETY_CHECK_CAPTURE: &str =
-        include_str!("../tests/fixtures/cc-2.1.295-safety-check.sanitized.json");
+        include_str!("../tests/fixtures/cc-safety-check.sanitized.json");
 
     fn safety_check_capture() -> serde_json::Value {
         serde_json::from_str(SAFETY_CHECK_CAPTURE).unwrap()
-    }
-
-    #[test]
-    fn the_safety_check_capture_is_of_the_pinned_claude_code() {
-        assert_eq!(
-            safety_check_capture()["claude_code_version"],
-            speedwave_runtime::defaults::CLAUDE_VERSION,
-            "re-capture the safety-check request with the new Claude Code pin"
-        );
     }
 
     #[test]
@@ -8298,33 +10163,12 @@ mod tests {
     }
 
     #[test]
-    fn claude_code_hands_a_declined_call_to_the_model_as_a_failed_tool_result() {
-        let capture = safety_check_capture();
-        let req = try_parse_control_request_str(&capture["control_request"].to_string()).unwrap();
-        let decline = build_tool_permission_response(&req);
-        assert_eq!(
-            decline, capture["control_response"],
-            "record the capture again with the decline Speedwave sends now"
-        );
-        let results = capture["tool_results"].as_array().unwrap();
-
-        let [result] = results.as_slice() else {
-            panic!("one tool call, one result: {results:?}");
-        };
-        assert_eq!(result["is_error"], true);
-        assert_eq!(
-            result["content"],
-            decline["response"]["response"]["message"]
-        );
-        assert_eq!(
-            result["tool_use_id"],
-            capture["control_request"]["request"]["tool_use_id"]
-        );
-        assert_eq!(capture["result"]["is_error"], false);
-        assert_eq!(
-            capture["target_kept"], true,
-            "the declined rm left its target in place"
-        );
+    fn a_safety_check_nested_in_subcommand_results_is_declined() {
+        let line = r#"{"type":"control_request","request_id":"req_3","request":{"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"toolu_bash2","input":{"command":"ls && rm -rf \"$V/\""},"decision_reason":"One subcommand needs manual approval","decision_reason_type":"subcommandResults","classifier_approvable":false}}"#;
+        let req = try_parse_control_request_str(line).unwrap();
+        assert!(req.safety_check.is_some());
+        let resp = build_tool_permission_response(&req);
+        assert_eq!(resp["response"]["response"]["behavior"], "deny");
     }
 
     #[test]
@@ -8839,8 +10683,15 @@ mod tests {
             ui: None,
             telemetry: None,
         };
-        let result =
-            ChatSession::prepare_args("nonexistent", &user_config, "inst", None, None, None, None);
+        let result = ChatSession::prepare_args(
+            "nonexistent",
+            &user_config,
+            "inst",
+            None,
+            None,
+            None,
+            &LaunchSettings::default(),
+        );
         assert!(result.is_err());
         let err_msg = result.unwrap_err().to_string();
         assert!(
@@ -8860,6 +10711,7 @@ mod tests {
                 plugin_settings: None,
                 policy: None,
                 effort_pin: None,
+                read_only: false,
             }],
             active_project: None,
             selected_ide: None,
@@ -8873,7 +10725,7 @@ mod tests {
             Some("../../../etc/passwd"),
             None,
             None,
-            None,
+            &LaunchSettings::default(),
         );
         assert!(result.is_err());
     }
@@ -8889,6 +10741,7 @@ mod tests {
                 plugin_settings: None,
                 policy: None,
                 effort_pin: None,
+                read_only: false,
             }],
             active_project: None,
             selected_ide: None,
@@ -8902,7 +10755,7 @@ mod tests {
             Some("550e8400-e29b-41d4-a716-446655440000"),
             Some("$(rm -rf /)"),
             None,
-            None,
+            &LaunchSettings::default(),
         );
         assert!(result.is_err(), "shell-injection uuid must be rejected");
     }
@@ -8918,14 +10771,22 @@ mod tests {
                 plugin_settings: None,
                 policy: None,
                 effort_pin: None,
+                read_only: false,
             }],
             active_project: None,
             selected_ide: None,
             ui: None,
             telemetry: None,
         };
-        let result =
-            ChatSession::prepare_args("myproject", &user_config, "inst", None, None, None, None);
+        let result = ChatSession::prepare_args(
+            "myproject",
+            &user_config,
+            "inst",
+            None,
+            None,
+            None,
+            &LaunchSettings::default(),
+        );
         assert!(result.is_ok());
         let PreparedSpawn {
             args, container, ..
@@ -8949,26 +10810,41 @@ mod tests {
                 plugin_settings: None,
                 policy: None,
                 effort_pin: Some("xhigh".to_string()),
+                read_only: false,
             }],
             active_project: None,
             selected_ide: None,
             ui: None,
             telemetry: None,
         };
-        let args =
-            ChatSession::prepare_args("myproject", &user_config, "inst", None, None, None, None)
-                .unwrap()
-                .args;
+        let args = ChatSession::prepare_args(
+            "myproject",
+            &user_config,
+            "inst",
+            None,
+            None,
+            None,
+            &LaunchSettings::default(),
+        )
+        .unwrap()
+        .args;
         let effort_count = args.iter().filter(|a| *a == "--effort").count();
         assert_eq!(effort_count, 1, "exactly one --effort flag, got: {args:?}");
         let pos = args.iter().position(|a| a == "--effort").unwrap();
         assert_eq!(args[pos + 1], "xhigh");
 
         user_config.projects[0].effort_pin = Some("max".to_string());
-        let args =
-            ChatSession::prepare_args("myproject", &user_config, "inst", None, None, None, None)
-                .unwrap()
-                .args;
+        let args = ChatSession::prepare_args(
+            "myproject",
+            &user_config,
+            "inst",
+            None,
+            None,
+            None,
+            &LaunchSettings::default(),
+        )
+        .unwrap()
+        .args;
         let effort_count = args.iter().filter(|a| *a == "--effort").count();
         assert_eq!(effort_count, 1);
         let pos = args.iter().position(|a| a == "--effort").unwrap();
@@ -8987,6 +10863,7 @@ mod tests {
                 plugin_settings: None,
                 policy: None,
                 effort_pin: None,
+                read_only: false,
             }],
             active_project: None,
             selected_ide: None,
@@ -9000,7 +10877,7 @@ mod tests {
             Some(session_id),
             None,
             None,
-            None,
+            &LaunchSettings::default(),
         )
         .unwrap();
         assert!(!spawn.args.contains(&"--effort".to_string()));
@@ -9013,7 +10890,7 @@ mod tests {
             Some(session_id),
             None,
             None,
-            None,
+            &LaunchSettings::default(),
         )
         .unwrap();
         let pos = spawn.args.iter().position(|a| a == "--effort").unwrap();
@@ -9028,7 +10905,7 @@ mod tests {
             Some(session_id),
             None,
             None,
-            None,
+            &LaunchSettings::default(),
         )
         .unwrap();
         assert!(
@@ -9052,6 +10929,8 @@ mod tests {
         let mid_turn = serde_json::to_value(StreamChunk::Error {
             content: "rate limit".to_string(),
             turn_ended: false,
+            kind: None,
+            response_ids: Vec::new(),
         })
         .unwrap();
         assert!(mid_turn["data"].get("turn_ended").is_none(), "{mid_turn}");
@@ -9059,6 +10938,8 @@ mod tests {
         let ended = serde_json::to_value(StreamChunk::Error {
             content: "overloaded".to_string(),
             turn_ended: true,
+            kind: None,
+            response_ids: Vec::new(),
         })
         .unwrap();
         assert_eq!(ended["data"]["turn_ended"], serde_json::Value::Bool(true));
@@ -9085,6 +10966,7 @@ mod tests {
                 plugin_settings: None,
                 policy: None,
                 effort_pin: None,
+                read_only: false,
             }],
             active_project: None,
             selected_ide: None,
@@ -9099,13 +10981,13 @@ mod tests {
             Some(session_id),
             None,
             None,
-            None,
+            &LaunchSettings::default(),
         );
         assert!(result.is_ok());
         let args = result.unwrap().args;
         assert!(args.contains(&format!(
             "{}=my-inst",
-            speedwave_runtime::session::SESSION_INSTANCE_ENV
+            speedwave_runtime::api::session::SESSION_INSTANCE_ENV
         )));
         assert!(args.contains(&"--resume".to_string()));
         assert!(args.contains(&session_id.to_string()));
@@ -9123,6 +11005,7 @@ mod tests {
                 plugin_settings: None,
                 policy: None,
                 effort_pin: None,
+                read_only: false,
             }],
             active_project: None,
             selected_ide: None,
@@ -9138,12 +11021,19 @@ mod tests {
             Some(session_id),
             Some(uuid),
             None,
-            None,
+            &LaunchSettings::default(),
         );
         assert!(result.is_ok());
         let args = result.unwrap().args;
         assert!(args.contains(&"--resume-session-at".to_string()));
         assert!(args.contains(&uuid.to_string()));
+    }
+
+    fn pinned(model: &str) -> LaunchSettings {
+        LaunchSettings {
+            model_pin: Some(model.to_string()),
+            ..Default::default()
+        }
     }
 
     fn single_project_user_config() -> config::SpeedwaveUserConfig {
@@ -9156,6 +11046,7 @@ mod tests {
                 plugin_settings: None,
                 policy: None,
                 effort_pin: None,
+                read_only: false,
             }],
             active_project: None,
             selected_ide: None,
@@ -9167,9 +11058,17 @@ mod tests {
     #[test]
     fn prepare_args_launches_the_default_alias_without_a_pin_or_override() {
         let user_config = single_project_user_config();
-        let args = ChatSession::prepare_args("proj", &user_config, "inst", None, None, None, None)
-            .unwrap()
-            .args;
+        let args = ChatSession::prepare_args(
+            "proj",
+            &user_config,
+            "inst",
+            None,
+            None,
+            None,
+            &LaunchSettings::default(),
+        )
+        .unwrap()
+        .args;
         let count = args.iter().filter(|a| *a == "--model").count();
         assert_eq!(count, 1, "exactly one --model flag, got: {args:?}");
         let pos = args.iter().position(|a| a == "--model").unwrap();
@@ -9186,7 +11085,7 @@ mod tests {
             None,
             None,
             None,
-            Some("claude-sonnet-4-6[1m]"),
+            &pinned("claude-sonnet-4-6[1m]"),
         )
         .unwrap()
         .args;
@@ -9206,7 +11105,7 @@ mod tests {
             None,
             None,
             Some("claude-opus-4-8"),
-            Some("claude-haiku-5-5"),
+            &pinned("claude-haiku-5-5"),
         )
         .unwrap()
         .args;
@@ -9225,7 +11124,7 @@ mod tests {
             Some("550e8400-e29b-41d4-a716-446655440000"),
             None,
             Some("claude-sonnet-5"),
-            None,
+            &LaunchSettings::default(),
         )
         .unwrap()
         .args;
@@ -9245,7 +11144,7 @@ mod tests {
                 None,
                 None,
                 Some(bad),
-                None,
+                &LaunchSettings::default(),
             );
             assert!(result.is_err(), "override {bad:?} must be rejected");
         }
@@ -9261,7 +11160,7 @@ mod tests {
             None,
             None,
             None,
-            Some("local/qwen3"),
+            &pinned("local/qwen3"),
         )
         .unwrap()
         .args;
@@ -9304,7 +11203,7 @@ mod tests {
             None,
             None,
             Some("claude-opus-4-8"),
-            Some("claude-sonnet-5"),
+            &pinned("claude-sonnet-5"),
         )
         .unwrap()
         .args;
@@ -9312,6 +11211,81 @@ mod tests {
             !args.contains(&"--model".to_string()),
             "routed spawns never take --model: {args:?}"
         );
+        assert!(
+            !args.contains(&"--settings".to_string()),
+            "routed spawns never get the Anthropic picker rows: {args:?}"
+        );
+    }
+
+    #[test]
+    fn prepare_args_adds_the_picker_settings_to_an_anthropic_spawn_once() {
+        let args = ChatSession::prepare_args(
+            "proj",
+            &single_project_user_config(),
+            "inst",
+            None,
+            None,
+            None,
+            &LaunchSettings::default(),
+        )
+        .unwrap()
+        .args;
+        assert_eq!(
+            args.iter().filter(|a| *a == "--settings").count(),
+            1,
+            "{args:?}"
+        );
+        let pos = args.iter().position(|a| a == "--settings").unwrap();
+        assert_eq!(
+            Some(&args[pos + 1]),
+            crate::model_picker::picker_settings_arg(None).as_ref()
+        );
+    }
+
+    #[test]
+    fn prepare_args_extends_the_users_own_model_picker() {
+        let own = serde_json::json!({"options": [{"model": "claude-opus-4-8"}]});
+        let args = ChatSession::prepare_args(
+            "proj",
+            &single_project_user_config(),
+            "inst",
+            None,
+            None,
+            None,
+            &LaunchSettings {
+                model_picker: Some(own.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .args;
+        let pos = args.iter().position(|a| a == "--settings").unwrap();
+        assert_eq!(
+            Some(&args[pos + 1]),
+            crate::model_picker::picker_settings_arg(Some(&own)).as_ref()
+        );
+    }
+
+    #[test]
+    fn prepare_args_passes_no_settings_when_the_users_picker_replaces_the_built_in_rows() {
+        let args = ChatSession::prepare_args(
+            "proj",
+            &single_project_user_config(),
+            "inst",
+            None,
+            None,
+            None,
+            &LaunchSettings {
+                model_picker: Some(serde_json::json!({
+                    "options": [{"model": "claude-sonnet-5-5"}],
+                    "replaceBuiltInOptions": true,
+                })),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .args;
+        assert!(!args.contains(&"--settings".to_string()), "{args:?}");
     }
 
     #[test]
@@ -9571,6 +11545,7 @@ mod tests {
             turn_cost: None,
             model: None,
             context_usage: None,
+            response_ids: Vec::new(),
         };
         let json = serde_json::to_string(&chunk).unwrap();
         assert!(
@@ -9604,6 +11579,7 @@ mod tests {
             turn_cost: None,
             model: None,
             context_usage: None,
+            response_ids: Vec::new(),
         };
         let json = serde_json::to_string(&chunk).unwrap();
         assert!(
@@ -9764,6 +11740,7 @@ mod tests {
                 cache_read_tokens: 4,
                 cache_write_tokens: 5,
             }),
+            response_ids: Vec::new(),
         };
         let json = serde_json::to_string(&chunk).unwrap();
         assert!(
@@ -10619,5 +12596,68 @@ mod tests {
         );
         assert_eq!(session_to_refresh_title_for(None, true, None), None);
         assert_eq!(session_to_refresh_title_for(None, false, known), None);
+    }
+
+    #[test]
+    fn stream_parser_session_log_entries_carry_no_user_content() {
+        const SENTINEL: &str = "SENTINEL-997-stream";
+        let lines = [
+            serde_json::json!({"type":"stream_event","event":{"type":"content_block_start","index":0,
+                "content_block":{"type":"tool_use","id":"toolu_S1","name":"Write","input":{"content":SENTINEL}}}}),
+            serde_json::json!({"type":"stream_event","event":{"type":"content_block_delta","index":0,
+                "delta":{"type":"input_json_delta","partial_json":format!("{{\"file_path\":\"/tmp/{SENTINEL}\"}}")}}}),
+            serde_json::json!({"type":"stream_event","event":{"type":"content_block_stop","index":0}}),
+            serde_json::json!({"type":"stream_event","event":{"type":"content_block_delta","index":1,
+                "delta":{"type":"text_delta","text":SENTINEL}}}),
+            serde_json::json!({"type":"assistant","message":{"id":"msg_S","role":"assistant","model":"claude-opus-4-6",
+                "content":[{"type":"text","text":SENTINEL},
+                           {"type":"tool_use","id":"toolu_S1","name":"Write","input":{"command":SENTINEL}}]}}),
+            serde_json::json!({"type":"user","message":{"role":"user",
+                "content":[{"type":"tool_result","tool_use_id":"toolu_S1","content":SENTINEL}]}}),
+            serde_json::json!({"type":"user","message":{"role":"user",
+                "content":[{"type":"tool_result","tool_use_id":"toolu_S2","is_error":true,
+                            "content":[{"type":"text","text":SENTINEL}]}]}}),
+            serde_json::json!({"type":"user","message":{"id":"msg_U","role":"user",
+                "content":[{"type":"text","text":SENTINEL}]}}),
+            serde_json::json!({"type":"system","subtype":"status","message":format!("Error: {SENTINEL}")}),
+            serde_json::json!({"type":"system","subtype":"status","content":format!("Compacting {SENTINEL}")}),
+            serde_json::json!({"type":"result","is_error":true,"result":SENTINEL}),
+            serde_json::json!({"type":"result","is_error":false,"result":SENTINEL,"session_id":"sid"}),
+        ];
+        let mut parser = StreamParser::new();
+        let mut logged = Vec::new();
+        for line in &lines {
+            let (_chunks, entry) = parser.parse_line(line);
+            logged.extend(entry.map(|e| format!("{}: {}", e.prefix, e.message)));
+        }
+        assert!(
+            logged.contains(&"TOOL: start: Write (toolu_S1)".to_string()),
+            "tool metadata stays in the log: {logged:?}"
+        );
+        assert!(
+            logged.contains(&"RESULT: error: 19 chars, kind=None".to_string()),
+            "the error result is logged by size: {logged:?}"
+        );
+        for entry in &logged {
+            assert!(
+                !entry.contains("SENTINEL-997"),
+                "a known value reached the session log: {entry}"
+            );
+        }
+    }
+
+    #[test]
+    fn system_message_log_entry_names_size_and_pattern_only() {
+        let mut parser = StreamParser::new();
+        let parsed = serde_json::json!({"type":"system","message":"You hit your limit"});
+        let (chunk, entry) = parser.parse_system_message(&parsed);
+        assert!(
+            chunk.is_some(),
+            "an actionable message still reaches the UI"
+        );
+        assert_eq!(
+            entry.expect("system text is logged").message,
+            "message: 18 chars, actionable pattern: hit your limit"
+        );
     }
 }

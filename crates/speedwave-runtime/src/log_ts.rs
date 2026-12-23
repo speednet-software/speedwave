@@ -1,6 +1,3 @@
-//! Single timestamp format for all Speedwave logs (RFC 3339, millis, offset).
-//! Rust SSOT; the TS counterpart is `@speedwave/mcp-shared`'s `ts()`.
-
 use chrono::{DateTime, Local, SecondsFormat, TimeZone};
 
 /// Current local time as an RFC 3339 string with millisecond precision and a

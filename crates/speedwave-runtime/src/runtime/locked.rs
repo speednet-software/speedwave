@@ -1,17 +1,10 @@
-//! Per-project compose lock wrapper around `ContainerRuntime`. SSOT for "any VM-side compose.yml
-//! read or write is serialised per project". `HELD_LOCKS` thread-local lets `transaction()` nest.
-
 use super::ContainerRuntime;
+use crate::secrets_tmpfs::stage::CallerTokenSource;
 use std::cell::RefCell;
 use std::collections::HashSet;
 
 thread_local! {
     static HELD_LOCKS: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
-}
-
-#[cfg(test)]
-pub(super) fn held_locks_snapshot() -> HashSet<String> {
-    HELD_LOCKS.with(|s| s.borrow().clone())
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -20,8 +13,13 @@ pub(super) static LOCK_ACQUISITIONS: std::sync::atomic::AtomicUsize =
 
 type SettledProjects = std::sync::Mutex<HashSet<(std::path::PathBuf, String)>>;
 
-/// RAII: inserts the project into `HELD_LOCKS` on construction and removes it
-/// on drop (even on panic).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TokenRotation {
+    Keep,
+    Rotate,
+    WhenSessionStopped,
+}
+
 struct HeldGuard {
     project: String,
 }
@@ -45,8 +43,6 @@ impl Drop for HeldGuard {
     }
 }
 
-/// Acquires the per-project compose lock if not already held by this thread,
-/// then runs `f`. Reentrant: nested calls on the same project skip re-acquire.
 pub(crate) fn with_acquired<F, T>(project: &str, f: F) -> anyhow::Result<T>
 where
     F: FnOnce() -> anyhow::Result<T>,
@@ -68,6 +64,7 @@ where
 pub struct LockedRuntime {
     inner: Box<dyn ContainerRuntime>,
     engine_teardown_started: fn() -> bool,
+    secret_staging: bool,
     #[cfg(any(test, feature = "test-support"))]
     data_dir_override: Option<std::path::PathBuf>,
 }
@@ -80,9 +77,15 @@ impl LockedRuntime {
         Self {
             inner,
             engine_teardown_started,
+            secret_staging: false,
             #[cfg(any(test, feature = "test-support"))]
             data_dir_override: None,
         }
+    }
+
+    pub(crate) fn with_secret_staging(mut self) -> Self {
+        self.secret_staging = true;
+        self
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -103,7 +106,7 @@ impl LockedRuntime {
     /// refused once [`super::begin_engine_teardown`] ran.
     pub fn compose_up(&self, project: &str) -> anyhow::Result<()> {
         with_acquired(project, || {
-            self.start_isolated(project, || {
+            self.start_isolated(project, TokenRotation::WhenSessionStopped, || {
                 let result = self.inner.compose_up(project);
                 crate::slash::invalidate_cache(project);
                 result
@@ -120,7 +123,7 @@ impl LockedRuntime {
     /// networks exist isolated; refused once [`super::begin_engine_teardown`] ran.
     pub fn compose_up_recreate(&self, project: &str) -> anyhow::Result<()> {
         with_acquired(project, || {
-            self.start_isolated(project, || {
+            self.start_isolated(project, TokenRotation::Rotate, || {
                 let result = self.inner.compose_up_recreate(project);
                 crate::slash::invalidate_cache(project);
                 result
@@ -128,11 +131,16 @@ impl LockedRuntime {
         })
     }
 
-    /// Recreates one built-in service alone (ADR-073 proxy hot-reload; project lock, no teardown);
-    /// a pre-isolation network left fails it with [`super::NetworkMigrationPending`], stack as is.
+    /// Recreates one built-in service alone.
     pub fn compose_up_service(&self, project: &str, service: &str) -> anyhow::Result<()> {
         with_acquired(project, || {
             self.refuse_during_engine_teardown()?;
+            let rotation = if service == crate::consts::CLAUDE_COMPOSE_SERVICE {
+                TokenRotation::WhenSessionStopped
+            } else {
+                TokenRotation::Keep
+            };
+            self.stage_secrets_when_enabled(project, rotation)?;
             let legacy = self.isolate_egress_less_networks(project)?;
             if !legacy.is_empty() {
                 log::warn!(
@@ -141,6 +149,7 @@ impl LockedRuntime {
                 );
                 return Err(anyhow::Error::new(super::NetworkMigrationPending));
             }
+            self.release_dead_ip_reservations(project);
             let result = self.inner.compose_up_service(project, service);
             if service == crate::consts::CLAUDE_COMPOSE_SERVICE {
                 crate::slash::invalidate_cache(project);
@@ -283,6 +292,29 @@ impl LockedRuntime {
         self.inner.vm_exec(cmd, args, stdin, timeout)
     }
 
+    /// Rewrites the project's secrets in the VM tmpfs from the host sources (under the
+    /// per-project lock), for callers that change credentials while containers run.
+    pub fn stage_project_secrets(&self, project: &str) -> anyhow::Result<()> {
+        with_acquired(project, || self.stage_secrets(project, TokenRotation::Keep))
+    }
+
+    pub(crate) fn put_secret_file(
+        &self,
+        project: &str,
+        slot: &crate::secrets_tmpfs::Slot,
+        name: &str,
+        content: &[u8],
+    ) -> anyhow::Result<()> {
+        with_acquired(project, || {
+            crate::secrets_tmpfs::stage::put_file(
+                self.inner.as_ref(),
+                project,
+                slot,
+                &crate::secrets_tmpfs::layout::SecretFile::new(name, content),
+            )
+        })
+    }
+
     /// Runs a multi-step compose transaction under the per-project lock. Inner compose ops on
     /// the same project nest reentrantly. Use for snapshot+build+down+save+validate+up.
     pub fn transaction<F, T>(&self, project: &str, f: F) -> anyhow::Result<T>
@@ -295,10 +327,13 @@ impl LockedRuntime {
     fn start_isolated(
         &self,
         project: &str,
+        rotation: TokenRotation,
         up: impl FnOnce() -> anyhow::Result<()>,
     ) -> anyhow::Result<()> {
         self.refuse_during_engine_teardown()?;
+        self.stage_secrets_when_enabled(project, rotation)?;
         let legacy = self.isolate_egress_less_networks(project)?;
+        self.release_dead_ip_reservations(project);
         if legacy.is_empty() {
             return up();
         }
@@ -322,6 +357,50 @@ impl LockedRuntime {
         Ok(())
     }
 
+    fn stage_secrets_when_enabled(
+        &self,
+        project: &str,
+        rotation: TokenRotation,
+    ) -> anyhow::Result<()> {
+        if self.secret_staging {
+            self.stage_secrets(project, rotation)?;
+        }
+        Ok(())
+    }
+
+    fn stage_secrets(&self, project: &str, rotation: TokenRotation) -> anyhow::Result<()> {
+        let token_source = match rotation {
+            TokenRotation::Rotate => CallerTokenSource::DrawNew,
+            TokenRotation::Keep => CallerTokenSource::ReuseStaged,
+            TokenRotation::WhenSessionStopped if self.claude_container_running(project) => {
+                CallerTokenSource::ReuseStaged
+            }
+            TokenRotation::WhenSessionStopped => CallerTokenSource::DrawNew,
+        };
+        crate::secrets_tmpfs::stage::stage_project(
+            self.inner.as_ref(),
+            self.data_dir(),
+            project,
+            token_source,
+        )
+    }
+
+    fn claude_container_running(&self, project: &str) -> bool {
+        match self.inner.compose_ps(project) {
+            Ok(rows) => rows.iter().any(|row| {
+                row.get("Service").and_then(|v| v.as_str())
+                    == Some(crate::consts::CLAUDE_COMPOSE_SERVICE)
+                    && row.get("State").and_then(|v| v.as_str()) == Some("running")
+            }),
+            Err(e) => {
+                log::warn!(
+                    "could not list the containers of project '{project}', keeping the caller token: {e}"
+                );
+                true
+            }
+        }
+    }
+
     fn isolate_egress_less_networks(&self, project: &str) -> anyhow::Result<Vec<String>> {
         let settled = self.legacy_networks_are_settled(project);
         let mut probed = false;
@@ -341,6 +420,20 @@ impl LockedRuntime {
             self.settle_legacy_networks(project);
         }
         Ok(legacy)
+    }
+
+    fn release_dead_ip_reservations(&self, project: &str) {
+        let candidates = crate::compose::project_network_candidates(project);
+        match self.inner.remove_dead_ip_reservations(&candidates) {
+            Ok(removed) => {
+                if let Some(warning) = super::ip_reservations::removal_warning(project, &removed) {
+                    log::warn!("{warning}");
+                }
+            }
+            Err(e) => log::warn!(
+                "could not remove dead CNI IP reservations of project {project}, starting anyway: {e:#}"
+            ),
+        }
     }
 
     fn data_dir(&self) -> &std::path::Path {
@@ -383,6 +476,10 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
 
+    fn held_locks_snapshot() -> HashSet<String> {
+        HELD_LOCKS.with(|s| s.borrow().clone())
+    }
+
     #[test]
     fn no_compose_stack_starts_once_the_engine_teardown_began() {
         let (rt, handles) = MockRuntimeBuilder::new()
@@ -402,6 +499,460 @@ mod tests {
         }
         assert!(handles.up_projects().is_empty());
         assert!(!handles.was_recreated());
+    }
+
+    #[test]
+    fn dead_reservations_are_swept_before_every_compose_up_variant() {
+        let (rt, handles) = MockRuntimeBuilder::new().build();
+        rt.compose_up("acme").unwrap();
+        rt.compose_up_recreate("acme").unwrap();
+        rt.compose_up_service("acme", crate::consts::CLAUDE_COMPOSE_SERVICE)
+            .unwrap();
+        assert_eq!(
+            handles.start_events(),
+            vec!["sweep", "up", "sweep", "recreate", "sweep", "up_service"]
+        );
+    }
+
+    #[test]
+    fn a_failing_reservation_sweep_does_not_stop_any_compose_up_variant() {
+        let (rt, handles) = MockRuntimeBuilder::new()
+            .with_reservation_sweep_error("containerd unreachable")
+            .build();
+        rt.compose_up("acme").unwrap();
+        rt.compose_up_recreate("acme").unwrap();
+        rt.compose_up_service("acme", crate::consts::CLAUDE_COMPOSE_SERVICE)
+            .unwrap();
+        assert_eq!(handles.up_projects(), vec!["acme"]);
+        assert!(handles.was_recreated());
+        assert_eq!(handles.up_service_calls.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_compose_up_refused_during_engine_teardown_sweeps_nothing() {
+        let (rt, handles) = MockRuntimeBuilder::new()
+            .with_engine_teardown_check(|| true)
+            .build();
+        assert!(rt.compose_up("acme").is_err());
+        assert!(handles.reservation_sweeps().is_empty());
+    }
+
+    fn staged_runtime(
+        project: &str,
+        builder: MockRuntimeBuilder,
+    ) -> (
+        LockedRuntime,
+        crate::runtime::mock_runtime::MockHandles,
+        tempfile::TempDir,
+    ) {
+        let data_dir = tempfile::tempdir().unwrap();
+        let config = crate::config::SpeedwaveUserConfig {
+            projects: vec![crate::config::ProjectUserEntry {
+                name: project.to_string(),
+                dir: data_dir
+                    .path()
+                    .join("project")
+                    .to_string_lossy()
+                    .into_owned(),
+                claude: None,
+                integrations: None,
+                plugin_settings: None,
+                policy: None,
+                effort_pin: None,
+                read_only: false,
+            }],
+            ..Default::default()
+        };
+        crate::config::save_user_config_to(&config, &data_dir.path().join("config.json")).unwrap();
+        speedwave_secret_store::SecretStore::open(data_dir.path())
+            .unwrap()
+            .write(
+                &speedwave_secret_store::SecretName::anthropic_api_key(project).unwrap(),
+                "sk-ant-test",
+            )
+            .unwrap();
+        let (rt, handles) = builder.with_data_dir(data_dir.path()).build();
+        (rt.with_secret_staging(), handles, data_dir)
+    }
+
+    #[test]
+    fn a_failed_secret_write_aborts_every_way_of_starting_the_stack() {
+        let (rt, handles, _data_dir) = staged_runtime(
+            "acme",
+            MockRuntimeBuilder::new().with_vm_exec_as_root_exit(1, "mount: permission denied"),
+        );
+        for started in [
+            rt.compose_up("acme"),
+            rt.compose_up_recreate("acme"),
+            rt.compose_up_service("acme", crate::consts::CLAUDE_COMPOSE_SERVICE),
+        ] {
+            let err = started.unwrap_err();
+            assert!(
+                format!("{err:#}").contains("mount: permission denied"),
+                "got: {err:#}"
+            );
+        }
+        assert!(handles.up_projects().is_empty());
+        assert!(!handles.was_recreated());
+        assert!(handles.up_service_calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn secrets_are_written_as_a_sync_frame_before_each_start() {
+        let (rt, handles, _data_dir) = staged_runtime("acme", MockRuntimeBuilder::new());
+
+        rt.compose_up("acme").unwrap();
+        rt.compose_up_service("acme", crate::consts::CLAUDE_COMPOSE_SERVICE)
+            .unwrap();
+
+        assert_eq!(handles.up_projects(), vec!["acme".to_string()]);
+        let calls = handles.vm_exec_calls.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        for call in calls.iter() {
+            assert_eq!(call.cmd, "sh");
+            assert_eq!(call.args[0], "-c");
+            assert_eq!(
+                call.args.last().unwrap(),
+                crate::secrets_tmpfs::layout::VM_ROOT
+            );
+            assert!(call.stdin.starts_with(b"sync acme\n"));
+        }
+    }
+
+    const STAGED_TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    fn staged_value(frame: &[u8], slot: &str, name: &str) -> String {
+        use base64::Engine;
+        let text = String::from_utf8(frame.to_vec()).unwrap();
+        let prefix = format!("F {slot} {name} ");
+        let encoded = text
+            .lines()
+            .find_map(|line| line.strip_prefix(prefix.as_str()))
+            .unwrap_or_else(|| panic!("{slot} {name} is not in the frame"));
+        String::from_utf8(
+            base64::engine::general_purpose::STANDARD
+                .decode(encoded)
+                .unwrap(),
+        )
+        .unwrap()
+    }
+
+    fn sync_frames(handles: &crate::runtime::mock_runtime::MockHandles) -> Vec<Vec<u8>> {
+        handles
+            .vm_exec_calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|call| call.stdin.starts_with(b"sync acme\n"))
+            .map(|call| call.stdin.clone())
+            .collect()
+    }
+
+    fn read_calls(handles: &crate::runtime::mock_runtime::MockHandles) -> usize {
+        handles
+            .vm_exec_calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|call| {
+                call.args
+                    .last()
+                    .is_some_and(|a| a.ends_with("/caller-token"))
+            })
+            .count()
+    }
+
+    fn is_fresh_token(value: &str) -> bool {
+        value.len() == STAGED_TOKEN.len()
+            && value.bytes().all(|b| b.is_ascii_hexdigit())
+            && value != STAGED_TOKEN
+    }
+
+    #[test]
+    fn a_restage_keeps_the_token_staged_in_the_vm_for_every_reader() {
+        let (rt, handles, _data_dir) = staged_runtime(
+            "acme",
+            MockRuntimeBuilder::new().with_vm_exec_as_root_stdout(STAGED_TOKEN),
+        );
+
+        rt.stage_project_secrets("acme").unwrap();
+
+        let frames = sync_frames(&handles);
+        assert_eq!(frames.len(), 1);
+        for slot in ["claude/secrets", "mcp-hub/secrets", "proxy/config"] {
+            assert_eq!(
+                staged_value(&frames[0], slot, "caller-token"),
+                STAGED_TOKEN,
+                "{slot}"
+            );
+        }
+        assert_eq!(read_calls(&handles), 1);
+    }
+
+    #[test]
+    fn a_proxy_reload_does_not_change_the_token() {
+        let (rt, handles, _data_dir) = staged_runtime(
+            "acme",
+            MockRuntimeBuilder::new().with_vm_exec_as_root_stdout(STAGED_TOKEN),
+        );
+
+        rt.compose_up_service("acme", "proxy").unwrap();
+
+        let frames = sync_frames(&handles);
+        assert_eq!(
+            staged_value(&frames[0], "claude/secrets", "caller-token"),
+            STAGED_TOKEN
+        );
+    }
+
+    #[test]
+    fn every_recreate_draws_a_new_token_without_reading_the_old_one() {
+        let (rt, handles, _data_dir) = staged_runtime(
+            "acme",
+            MockRuntimeBuilder::new().with_vm_exec_as_root_stdout(STAGED_TOKEN),
+        );
+
+        rt.compose_up_recreate("acme").unwrap();
+        rt.compose_up_recreate("acme").unwrap();
+
+        let frames = sync_frames(&handles);
+        assert_eq!(frames.len(), 2);
+        let first = staged_value(&frames[0], "claude/secrets", "caller-token");
+        let second = staged_value(&frames[1], "claude/secrets", "caller-token");
+        assert!(is_fresh_token(&first), "{first}");
+        assert!(is_fresh_token(&second), "{second}");
+        assert_ne!(first, second);
+        for slot in ["mcp-hub/secrets", "proxy/config"] {
+            assert_eq!(staged_value(&frames[0], slot, "caller-token"), first);
+        }
+        assert_eq!(read_calls(&handles), 0);
+    }
+
+    #[test]
+    fn starting_the_claude_service_draws_a_new_token_when_no_session_runs() {
+        let (rt, handles, _data_dir) = staged_runtime(
+            "acme",
+            MockRuntimeBuilder::new().with_vm_exec_as_root_stdout(STAGED_TOKEN),
+        );
+
+        rt.compose_up_service("acme", crate::consts::CLAUDE_COMPOSE_SERVICE)
+            .unwrap();
+
+        let frames = sync_frames(&handles);
+        assert!(is_fresh_token(&staged_value(
+            &frames[0],
+            "claude/secrets",
+            "caller-token"
+        )));
+    }
+
+    #[test]
+    fn starting_the_claude_service_keeps_the_token_while_a_session_runs() {
+        let (rt, handles, _data_dir) = staged_runtime(
+            "acme",
+            MockRuntimeBuilder::new()
+                .with_vm_exec_as_root_stdout(STAGED_TOKEN)
+                .with_ps_response(
+                    "acme",
+                    vec![serde_json::json!({"Service": "claude", "State": "running"})],
+                ),
+        );
+
+        rt.compose_up_service("acme", crate::consts::CLAUDE_COMPOSE_SERVICE)
+            .unwrap();
+
+        let frames = sync_frames(&handles);
+        assert_eq!(
+            staged_value(&frames[0], "claude/secrets", "caller-token"),
+            STAGED_TOKEN
+        );
+    }
+
+    #[test]
+    fn a_start_joining_a_running_claude_keeps_the_token() {
+        let (rt, handles, _data_dir) = staged_runtime(
+            "acme",
+            MockRuntimeBuilder::new()
+                .with_vm_exec_as_root_stdout(STAGED_TOKEN)
+                .with_ps_response(
+                    "acme",
+                    vec![serde_json::json!({"Service": "claude", "State": "running"})],
+                ),
+        );
+
+        rt.compose_up("acme").unwrap();
+
+        let frames = sync_frames(&handles);
+        assert_eq!(
+            staged_value(&frames[0], "claude/secrets", "caller-token"),
+            STAGED_TOKEN
+        );
+    }
+
+    #[test]
+    fn a_start_with_the_claude_container_stopped_draws_a_new_token() {
+        for rows in [
+            vec![],
+            vec![serde_json::json!({"Service": "claude", "State": "exited"})],
+            vec![serde_json::json!({"Service": "proxy", "State": "running"})],
+        ] {
+            let (rt, handles, _data_dir) = staged_runtime(
+                "acme",
+                MockRuntimeBuilder::new()
+                    .with_vm_exec_as_root_stdout(STAGED_TOKEN)
+                    .with_ps_response("acme", rows.clone()),
+            );
+
+            rt.compose_up("acme").unwrap();
+
+            let frames = sync_frames(&handles);
+            assert!(
+                is_fresh_token(&staged_value(&frames[0], "claude/secrets", "caller-token")),
+                "{rows:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_start_that_cannot_list_the_containers_keeps_the_token() {
+        let (rt, handles, _data_dir) = staged_runtime(
+            "acme",
+            MockRuntimeBuilder::new()
+                .with_vm_exec_as_root_stdout(STAGED_TOKEN)
+                .with_ps_error("engine unreachable"),
+        );
+
+        rt.compose_up("acme").unwrap();
+
+        let frames = sync_frames(&handles);
+        assert_eq!(
+            staged_value(&frames[0], "claude/secrets", "caller-token"),
+            STAGED_TOKEN
+        );
+    }
+
+    #[test]
+    fn a_restage_with_no_token_in_the_vm_draws_one() {
+        let (rt, handles, _data_dir) = staged_runtime("acme", MockRuntimeBuilder::new());
+
+        rt.stage_project_secrets("acme").unwrap();
+
+        let frames = sync_frames(&handles);
+        assert!(is_fresh_token(&staged_value(
+            &frames[0],
+            "claude/secrets",
+            "caller-token"
+        )));
+    }
+
+    #[test]
+    fn a_restage_whose_token_read_fails_writes_nothing() {
+        let (rt, handles, _data_dir) = staged_runtime(
+            "acme",
+            MockRuntimeBuilder::new().with_vm_exec_as_root_exit(1, "vm unreachable"),
+        );
+
+        let err = rt.stage_project_secrets("acme").unwrap_err();
+
+        assert!(format!("{err:#}").contains("vm unreachable"), "{err:#}");
+        assert!(sync_frames(&handles).is_empty());
+    }
+
+    #[test]
+    fn secrets_are_written_under_the_project_lock_before_the_start() {
+        let (rt, handles, _data_dir) = staged_runtime("locked-start", MockRuntimeBuilder::new());
+        let rt = Arc::new(rt);
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let holder = {
+            let rt = Arc::clone(&rt);
+            std::thread::spawn(move || {
+                rt.transaction("locked-start", |_| {
+                    held_tx.send(()).unwrap();
+                    release_rx.recv().unwrap();
+                    Ok(())
+                })
+            })
+        };
+        held_rx.recv().unwrap();
+        let starter = {
+            let rt = Arc::clone(&rt);
+            std::thread::spawn(move || rt.compose_up("locked-start"))
+        };
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(handles.vm_exec_calls.lock().unwrap().is_empty());
+        assert!(handles.up_projects().is_empty());
+        release_tx.send(()).unwrap();
+        holder.join().unwrap().unwrap();
+        starter.join().unwrap().unwrap();
+        assert_eq!(handles.vm_exec_calls.lock().unwrap().len(), 1);
+        assert_eq!(handles.up_projects(), vec!["locked-start".to_string()]);
+    }
+
+    #[test]
+    fn a_runtime_without_secret_staging_starts_without_touching_the_vm() {
+        let (rt, handles) = MockRuntimeBuilder::new()
+            .with_vm_exec_as_root_exit(1, "must not run")
+            .build();
+
+        rt.compose_up("plain").unwrap();
+        rt.compose_up_recreate("plain").unwrap();
+        rt.compose_up_service("plain", crate::consts::CLAUDE_COMPOSE_SERVICE)
+            .unwrap();
+
+        assert!(handles.vm_exec_calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn staging_an_unknown_project_fails_without_writing() {
+        let (rt, handles, _data_dir) = staged_runtime("acme", MockRuntimeBuilder::new());
+
+        let err = rt.stage_project_secrets("other").unwrap_err();
+
+        assert!(format!("{err:#}").contains("not found"), "got: {err:#}");
+        assert!(handles.vm_exec_calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn put_secret_file_sends_a_put_frame_without_staging_or_starting() {
+        let (rt, handles) = MockRuntimeBuilder::new().build();
+        let slot = crate::secrets_tmpfs::Slot::new(
+            "mcp-slack",
+            crate::secrets_tmpfs::layout::PURPOSE_TOKENS,
+        )
+        .unwrap();
+
+        rt.put_secret_file("acme", &slot, "access_token", b"fresh")
+            .unwrap();
+
+        let calls = handles.vm_exec_calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        let frame = String::from_utf8(calls[0].stdin.clone()).unwrap();
+        assert!(frame.starts_with("put acme\nF mcp-slack/tokens access_token "));
+        assert!(handles.up_projects().is_empty());
+    }
+
+    #[test]
+    fn a_failed_put_reports_the_vm_stderr_only() {
+        let (rt, _handles) = MockRuntimeBuilder::new()
+            .with_vm_exec_as_root_exit(1, "speedwave-secrets: bad slot")
+            .build();
+        let slot = crate::secrets_tmpfs::Slot::new(
+            "mcp-slack",
+            crate::secrets_tmpfs::layout::PURPOSE_TOKENS,
+        )
+        .unwrap();
+
+        let err = rt
+            .put_secret_file("acme", &slot, "access_token", b"super-secret-value")
+            .unwrap_err();
+
+        let message = format!("{err:#}");
+        assert!(
+            message.contains("speedwave-secrets: bad slot"),
+            "got: {message}"
+        );
+        assert!(!message.contains("super-secret-value"));
     }
 
     #[test]

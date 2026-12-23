@@ -1,31 +1,33 @@
-//! The keys of a project's Claude Code `settings.json` that Speedwave owns: the model pin and
-//! the legacy `effortLevel` takeover; every write is locked, atomic and keeps the other keys.
-
 use std::path::Path;
 
-use crate::fs_perms;
+use speedwave_fs::{
+    ensure_owner_only_dir, read_regular_file_no_follow, with_file_lock_in, write_shared_file_atomic,
+};
 
 /// The `model` pin of the project's `settings.json`, or `None` when unset or unreadable.
 pub fn get_model_pin(data_dir: &Path, project: &str) -> Option<String> {
-    read_settings_string_key(data_dir, project, "model")
+    read_settings_key(data_dir, project, MODEL_KEY)?
+        .as_str()
+        .map(str::to_string)
 }
 
-fn read_settings_string_key(data_dir: &Path, project: &str, key: &str) -> Option<String> {
+/// The user's own `modelPicker` value, or `None` when unset or unreadable.
+pub fn get_model_picker(data_dir: &Path, project: &str) -> Option<serde_json::Value> {
+    read_settings_key(data_dir, project, "modelPicker")
+}
+
+fn read_settings_key(data_dir: &Path, project: &str, key: &str) -> Option<serde_json::Value> {
     let path = settings_path(data_dir, project);
-    let contents = fs_perms::read_regular_file_no_follow(&path)
-        .ok()
-        .flatten()?;
-    let value: serde_json::Value = serde_json::from_str(&contents).ok()?;
-    value.get(key)?.as_str().map(str::to_string)
+    let contents = read_regular_file_no_follow(&path).ok().flatten()?;
+    let mut value: serde_json::Value = serde_json::from_str(&contents).ok()?;
+    value.get_mut(key).map(serde_json::Value::take)
 }
 
 /// Removes the legacy `effortLevel` key and returns its string value, if any.
 pub fn take_legacy_effort_pin(data_dir: &Path, project: &str) -> Result<Option<String>, String> {
     let path = settings_path(data_dir, project);
-    fs_perms::with_file_lock_in(&settings_lock_path(data_dir, project), || {
-        let Some(contents) =
-            fs_perms::read_regular_file_no_follow(&path).map_err(anyhow::Error::msg)?
-        else {
+    with_file_lock_in(&settings_lock_path(data_dir, project), || {
+        let Some(contents) = read_regular_file_no_follow(&path).map_err(anyhow::Error::msg)? else {
             return Ok(None);
         };
         let mut value: serde_json::Value = serde_json::from_str(&contents)
@@ -38,7 +40,7 @@ pub fn take_legacy_effort_pin(data_dir: &Path, project: &str) -> Result<Option<S
         };
         let level = removed.as_str().map(str::to_string);
         let rendered = serde_json::to_string_pretty(&value)?;
-        fs_perms::write_shared_file_atomic(&path, &rendered)?;
+        write_shared_file_atomic(&path, &rendered)?;
         Ok(level)
     })
     .map_err(|e| e.to_string())
@@ -130,13 +132,13 @@ fn edit_settings(
     if !create_if_missing && !path.exists() {
         return Ok(false);
     }
-    fs_perms::with_file_lock_in(&settings_lock_path(data_dir, project), || {
+    with_file_lock_in(&settings_lock_path(data_dir, project), || {
         if create_if_missing {
             if let Some(parent) = path.parent() {
-                fs_perms::ensure_owner_only_dir(parent)?;
+                ensure_owner_only_dir(parent)?;
             }
         }
-        let existing = fs_perms::read_regular_file_no_follow(&path).map_err(anyhow::Error::msg)?;
+        let existing = read_regular_file_no_follow(&path).map_err(anyhow::Error::msg)?;
         let mut value: serde_json::Value = match existing {
             Some(contents) => serde_json::from_str(&contents)
                 .map_err(|e| anyhow::anyhow!("malformed settings.json: {e}"))?,
@@ -150,7 +152,7 @@ fn edit_settings(
             return Ok(false);
         }
         let rendered = serde_json::to_string_pretty(&value)?;
-        fs_perms::write_shared_file_atomic(&path, &rendered)?;
+        write_shared_file_atomic(&path, &rendered)?;
         Ok(true)
     })
     .map_err(|e| e.to_string())
@@ -187,6 +189,33 @@ mod tests {
             get_model_pin(tmp.path(), "proj"),
             Some("claude-fable-5[1m]".to_string())
         );
+    }
+
+    #[test]
+    fn get_model_picker_returns_the_users_value_whole() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_settings(
+            tmp.path(),
+            "proj",
+            r#"{"model":"opus","modelPicker":{"options":[{"model":"claude-opus-4-8"}],"replaceBuiltInOptions":true}}"#,
+        );
+        assert_eq!(
+            get_model_picker(tmp.path(), "proj"),
+            Some(serde_json::json!({
+                "options": [{"model": "claude-opus-4-8"}],
+                "replaceBuiltInOptions": true,
+            }))
+        );
+    }
+
+    #[test]
+    fn get_model_picker_is_none_without_the_key_the_file_or_valid_json() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(get_model_picker(tmp.path(), "proj"), None);
+        write_settings(tmp.path(), "proj", r#"{"model":"opus"}"#);
+        assert_eq!(get_model_picker(tmp.path(), "proj"), None);
+        write_settings(tmp.path(), "proj", r#"{"modelPicker":"#);
+        assert_eq!(get_model_picker(tmp.path(), "proj"), None);
     }
 
     #[test]

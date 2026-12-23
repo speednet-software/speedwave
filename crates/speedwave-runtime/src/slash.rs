@@ -1,6 +1,3 @@
-//! Slash command discovery: parses the `system/init` line from `claude -p`
-//! for commands, plugins, and agents (cached per project, single-flight per project).
-
 use crate::consts;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -18,13 +15,9 @@ const NEGATIVE_CACHE_TTL: Duration = Duration::from_secs(30);
 
 const FRONTMATTER_READ_LIMIT: u64 = 64 * 1024;
 
-/// Indicates whether the discovery result came from Claude Code itself
-/// (`Init`) or discovery could not run (`Unavailable`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DiscoverySource {
-    /// Discovered from the `system/init` event emitted by `claude -p`.
     Init,
-    /// Discovery timed out or the container was down; no commands to show.
     Unavailable,
 }
 
@@ -103,12 +96,48 @@ impl ProjectHandle {
 }
 
 /// Discovers slash commands for `project`'s active Claude session. Returns a
-/// cached result younger than [`CACHE_STALENESS`], else runs+caches discovery.
+/// cached result younger than `CACHE_STALENESS`, else runs+caches discovery.
 pub fn discover_slash_commands(
     runtime: &crate::runtime::LockedRuntime,
     project: &ProjectHandle,
 ) -> anyhow::Result<SlashDiscovery> {
     discover_slash_commands_with_timeout(runtime, project, DISCOVERY_TIMEOUT)
+}
+
+/// A live session's project, data dir and plugin lookup roots, resolved once.
+#[derive(Debug, Clone)]
+pub struct SessionSlash {
+    project: ProjectHandle,
+    data_dir: PathBuf,
+    resource_dirs: Vec<PathBuf>,
+}
+
+impl SessionSlash {
+    /// Resolves the lookup roots once, so each `system/init` of the session skips plugin verification.
+    pub fn new(project: ProjectHandle, data_dir: impl Into<PathBuf>) -> Self {
+        let data_dir = data_dir.into();
+        let resource_dirs = linked_resource_dirs(&data_dir, &project.enabled_plugins);
+        Self {
+            project,
+            data_dir,
+            resource_dirs,
+        }
+    }
+
+    /// Commands for one `system/init` event, `None` without a `slash_commands` list; hidden natives and `user-invocable: false` are dropped.
+    pub fn init_commands(&self, init: &serde_json::Value) -> Option<Vec<SlashCommand>> {
+        let raw = parse_init_value(init, true)?;
+        Some(
+            enrich_with_dirs(
+                raw,
+                &self.project,
+                &self.data_dir,
+                &self.resource_dirs,
+                UnlistedNames::Keep,
+            )
+            .commands,
+        )
+    }
 }
 
 fn discover_slash_commands_with_timeout(
@@ -128,7 +157,12 @@ fn discover_slash_commands_with_timeout(
 
     match outcome {
         Ok(raw) => {
-            let discovery = enrich_and_filter(raw, project, consts::data_dir().as_path());
+            let discovery = enrich_and_filter(
+                raw,
+                project,
+                consts::data_dir().as_path(),
+                UnlistedNames::Drop,
+            );
             cache_put(&project.name, generation, discovery.clone());
             Ok(discovery)
         }
@@ -241,10 +275,7 @@ pub fn is_bare_slash(text: &str) -> bool {
     text.trim() == "/"
 }
 
-/// Parses `text` as a `/rename <name>`, `/model <id>` or `/effort <level>` control command
-/// and returns `(command, argument)`; the separator after the command name is a literal
-/// space (not `\s+` — a tab does not match). SSOT for control-chip shape, called by both
-/// live emission and history reconstruction.
+/// Parses a control command into `(command, argument)`.
 pub fn parse_control_command(text: &str) -> Option<(&str, &str)> {
     let trimmed = text.trim();
     if let Some(name) = trimmed.strip_prefix("/rename ") {
@@ -323,15 +354,6 @@ fn cache_get(project_name: &str) -> Option<SlashDiscovery> {
     }
 }
 
-#[cfg(test)]
-fn backdate_cache_entry(project_name: &str, age: Duration) {
-    if let Ok(mut state) = cache().lock() {
-        if let Some(entry) = state.entries.get_mut(project_name) {
-            entry.stored_at -= age;
-        }
-    }
-}
-
 fn cache_put(project_name: &str, generation: Option<u64>, discovery: SlashDiscovery) {
     let Some(generation) = generation else {
         return;
@@ -376,6 +398,10 @@ fn parse_init_line(line: &str) -> Option<RawDiscovery> {
         return None;
     }
     let value: serde_json::Value = serde_json::from_str(trimmed).ok()?;
+    parse_init_value(&value, false)
+}
+
+fn parse_init_value(value: &serde_json::Value, require_commands: bool) -> Option<RawDiscovery> {
     let obj = value.as_object()?;
     if obj.get("type")?.as_str()? != "system" {
         return None;
@@ -384,15 +410,17 @@ fn parse_init_line(line: &str) -> Option<RawDiscovery> {
         return None;
     }
 
-    let slash_commands = obj
+    let slash_commands: Option<Vec<String>> = obj
         .get("slash_commands")
         .and_then(|v| v.as_array())
         .map(|arr| {
             arr.iter()
                 .filter_map(|v| v.as_str().map(str::to_string))
                 .collect()
-        })
-        .unwrap_or_default();
+        });
+    if require_commands && slash_commands.is_none() {
+        return None;
+    }
 
     let plugins = obj
         .get("plugins")
@@ -420,18 +448,10 @@ fn parse_init_line(line: &str) -> Option<RawDiscovery> {
         .unwrap_or_default();
 
     Some(RawDiscovery {
-        slash_commands,
+        slash_commands: slash_commands.unwrap_or_default(),
         plugins,
         agents,
     })
-}
-
-#[cfg(test)]
-fn run_discovery(
-    runtime: &crate::runtime::LockedRuntime,
-    container: &str,
-) -> anyhow::Result<RawDiscovery> {
-    run_discovery_with_timeout(runtime, container, DISCOVERY_TIMEOUT)
 }
 
 enum ReaderEvent {
@@ -550,18 +570,13 @@ fn run_discovery_with_timeout(
     }
 }
 
-#[cfg(test)]
-fn background_joins_completed() -> &'static std::sync::atomic::AtomicUsize {
-    static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    &COUNT
-}
-
 fn spawn_background_joiner(reader: std::thread::JoinHandle<()>, container: String) {
     std::thread::spawn(move || {
         let _ = reader.join();
         log::debug!("discovery reap: background-joined reader thread for '{container}'");
         #[cfg(test)]
-        background_joins_completed().fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        test_support::background_joins_completed()
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     });
 }
 
@@ -585,13 +600,30 @@ fn linked_resource_dirs(data_dir: &Path, enabled_plugins: &[String]) -> Vec<Path
     .collect()
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum UnlistedNames {
+    Drop,
+    Keep,
+}
+
 fn enrich_and_filter(
     raw: RawDiscovery,
     project: &ProjectHandle,
     data_dir: &Path,
+    unlisted: UnlistedNames,
+) -> SlashDiscovery {
+    let resource_dirs = linked_resource_dirs(data_dir, &project.enabled_plugins);
+    enrich_with_dirs(raw, project, data_dir, &resource_dirs, unlisted)
+}
+
+fn enrich_with_dirs(
+    raw: RawDiscovery,
+    project: &ProjectHandle,
+    data_dir: &Path,
+    resource_dirs: &[PathBuf],
+    unlisted: UnlistedNames,
 ) -> SlashDiscovery {
     let project_dir = project.dir.as_path();
-    let resource_dirs = linked_resource_dirs(data_dir, &project.enabled_plugins);
     let personal_dir = crate::claude_home::claude_config_dir(data_dir, &project.name);
     let mut commands: Vec<SlashCommand> = Vec::new();
 
@@ -638,7 +670,7 @@ fn enrich_and_filter(
             clean_name,
             plugin.as_deref(),
             project_dir,
-            if unprefixed { &resource_dirs } else { &[] },
+            if unprefixed { resource_dirs } else { &[] },
             unprefixed.then_some(personal_dir.as_path()),
             &raw.plugins,
         );
@@ -659,6 +691,8 @@ fn enrich_and_filter(
                 SlashKind::Command
             };
             (fm, kind)
+        } else if unlisted == UnlistedNames::Keep {
+            (frontmatter, kind)
         } else {
             continue;
         };
@@ -890,6 +924,15 @@ fn claude_container_name(project: &str) -> String {
 }
 
 #[cfg(test)]
+mod test_support {
+
+    pub(super) fn background_joins_completed() -> &'static std::sync::atomic::AtomicUsize {
+        static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        &COUNT
+    }
+}
+
+#[cfg(test)]
 #[expect(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -898,6 +941,21 @@ fn claude_container_name(project: &str) -> String {
 mod tests {
     use super::*;
     use crate::runtime::mock_runtime::{MockHandles, MockRuntimeBuilder};
+
+    fn backdate_cache_entry(project_name: &str, age: Duration) {
+        if let Ok(mut state) = cache().lock() {
+            if let Some(entry) = state.entries.get_mut(project_name) {
+                entry.stored_at -= age;
+            }
+        }
+    }
+
+    fn run_discovery(
+        runtime: &crate::runtime::LockedRuntime,
+        container: &str,
+    ) -> anyhow::Result<RawDiscovery> {
+        run_discovery_with_timeout(runtime, container, DISCOVERY_TIMEOUT)
+    }
 
     #[test]
     fn is_bare_slash_matches_lone_slash_with_surrounding_whitespace() {
@@ -1233,7 +1291,12 @@ mod tests {
             plugins: vec![],
             agents: vec!["code-review".into()],
         };
-        let d = enrich_and_filter(raw, &test_project(tmp.path()), data_tmp.path());
+        let d = enrich_and_filter(
+            raw,
+            &test_project(tmp.path()),
+            data_tmp.path(),
+            UnlistedNames::Drop,
+        );
         let names: Vec<&str> = d.commands.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(
             names,
@@ -1265,7 +1328,12 @@ mod tests {
             ..RawDiscovery::default()
         };
         let data_tmp = tempfile::tempdir().unwrap();
-        let d = enrich_and_filter(raw, &test_project(tmp.path()), data_tmp.path());
+        let d = enrich_and_filter(
+            raw,
+            &test_project(tmp.path()),
+            data_tmp.path(),
+            UnlistedNames::Drop,
+        );
         let names: Vec<&str> = d.commands.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, vec!["visible"]);
     }
@@ -1286,7 +1354,12 @@ mod tests {
             ..RawDiscovery::default()
         };
         let data_tmp = tempfile::tempdir().unwrap();
-        let d = enrich_and_filter(raw, &test_project(tmp.path()), data_tmp.path());
+        let d = enrich_and_filter(
+            raw,
+            &test_project(tmp.path()),
+            data_tmp.path(),
+            UnlistedNames::Drop,
+        );
         assert_eq!(d.commands.len(), 1);
         assert_eq!(d.commands[0].name, "user-only");
         assert_eq!(d.commands[0].description.as_deref(), Some("user only"));
@@ -1308,7 +1381,12 @@ mod tests {
             ..RawDiscovery::default()
         };
         let data_tmp = tempfile::tempdir().unwrap();
-        let d = enrich_and_filter(raw, &test_project(tmp.path()), data_tmp.path());
+        let d = enrich_and_filter(
+            raw,
+            &test_project(tmp.path()),
+            data_tmp.path(),
+            UnlistedNames::Drop,
+        );
         assert_eq!(d.commands.len(), 1);
         assert_eq!(d.commands[0].description.as_deref(), Some("from project"));
     }
@@ -1329,7 +1407,12 @@ mod tests {
             ..RawDiscovery::default()
         };
         let data_tmp = tempfile::tempdir().unwrap();
-        let d = enrich_and_filter(raw, &test_project(tmp.path()), data_tmp.path());
+        let d = enrich_and_filter(
+            raw,
+            &test_project(tmp.path()),
+            data_tmp.path(),
+            UnlistedNames::Drop,
+        );
         assert_eq!(d.commands.len(), 1);
         assert_eq!(d.commands[0].name, "model");
         assert_eq!(d.commands[0].kind, SlashKind::Builtin);
@@ -1348,7 +1431,12 @@ mod tests {
             ..RawDiscovery::default()
         };
         let data_tmp = tempfile::tempdir().unwrap();
-        let d = enrich_and_filter(raw, &test_project(tmp.path()), data_tmp.path());
+        let d = enrich_and_filter(
+            raw,
+            &test_project(tmp.path()),
+            data_tmp.path(),
+            UnlistedNames::Drop,
+        );
         assert_eq!(d.commands.len(), 1);
         assert_eq!(
             d.commands[0].description.as_deref(),
@@ -1372,7 +1460,12 @@ mod tests {
             ..RawDiscovery::default()
         };
         let data_tmp = tempfile::tempdir().unwrap();
-        let d = enrich_and_filter(raw, &test_project(tmp.path()), data_tmp.path());
+        let d = enrich_and_filter(
+            raw,
+            &test_project(tmp.path()),
+            data_tmp.path(),
+            UnlistedNames::Drop,
+        );
         assert!(
             d.commands.is_empty(),
             "expected 'model' to be hidden by on-disk user-invocable: false, got {:?}",
@@ -1396,7 +1489,12 @@ mod tests {
             }],
             agents: vec!["code-review".into()],
         };
-        let d = enrich_and_filter(raw, &test_project(tmp.path()), data_tmp.path());
+        let d = enrich_and_filter(
+            raw,
+            &test_project(tmp.path()),
+            data_tmp.path(),
+            UnlistedNames::Drop,
+        );
         let by_name: HashMap<&str, &SlashCommand> =
             d.commands.iter().map(|c| (c.name.as_str(), c)).collect();
 
@@ -1415,7 +1513,12 @@ mod tests {
         };
         let tmp = tempfile::tempdir().unwrap();
         let data_tmp = tempfile::tempdir().unwrap();
-        let d = enrich_and_filter(raw, &test_project(tmp.path()), data_tmp.path());
+        let d = enrich_and_filter(
+            raw,
+            &test_project(tmp.path()),
+            data_tmp.path(),
+            UnlistedNames::Drop,
+        );
         assert_eq!(d.commands.len(), 1);
     }
 
@@ -1466,7 +1569,7 @@ mod tests {
             .build();
         let _ = run_discovery(&runtime, "test-container");
         let calls = handles.exec_calls.lock().unwrap();
-        assert_eq!(calls[0].argv[0], "env");
+        assert_eq!(calls[0].argv[0], consts::SPEEDWAVE_EXEC_WRAPPER);
         assert!(calls[0].argv[1].starts_with("SPW_SESSION_INSTANCE_ID="));
     }
 
@@ -1512,7 +1615,7 @@ mod tests {
         let reap_argv = &calls[1].argv;
         assert_eq!(reap_argv[0], "sh");
         assert_eq!(reap_argv[1], "-c");
-        let reap_script = crate::runtime::decode_payload(&reap_argv[2]);
+        let reap_script = crate::runtime::test_support::decode_payload(&reap_argv[2]);
         assert!(
             reap_script.contains("SPW_SESSION_INSTANCE_ID"),
             "reap must target the marker: {reap_script}"
@@ -1543,7 +1646,8 @@ mod tests {
 
     #[test]
     fn abandoned_reader_thread_is_background_joined_once_pipe_closes() {
-        let before = background_joins_completed().load(std::sync::atomic::Ordering::SeqCst);
+        let before =
+            test_support::background_joins_completed().load(std::sync::atomic::Ordering::SeqCst);
         let (runtime, _handles) = MockRuntimeBuilder::new()
             .with_exec_piped_orphan_hang(4)
             .with_exec_piped_script("")
@@ -1558,7 +1662,8 @@ mod tests {
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
-            let after = background_joins_completed().load(std::sync::atomic::Ordering::SeqCst);
+            let after = test_support::background_joins_completed()
+                .load(std::sync::atomic::Ordering::SeqCst);
             if after > before {
                 break;
             }
@@ -1692,7 +1797,7 @@ mod tests {
 
     fn reap_compose_lock_dirs(projects: &[&str]) {
         for project in projects {
-            crate::runtime::compose_locks::remove_project_lock_dir_for_test(project);
+            crate::runtime::compose_locks::test_support::remove_project_lock_dir_for_test(project);
         }
     }
 
@@ -2054,7 +2159,12 @@ mod tests {
             agents: vec![],
         };
         let data_tmp = tempfile::tempdir().unwrap();
-        let discovery = enrich_and_filter(raw, &test_project(&project), data_tmp.path());
+        let discovery = enrich_and_filter(
+            raw,
+            &test_project(&project),
+            data_tmp.path(),
+            UnlistedNames::Drop,
+        );
         assert_eq!(discovery.commands.len(), 1);
         assert_eq!(discovery.commands[0].kind, SlashKind::Skill);
     }
@@ -2067,7 +2177,12 @@ mod tests {
         };
         let tmp = tempfile::tempdir().unwrap();
         let data_tmp = tempfile::tempdir().unwrap();
-        let d = enrich_and_filter(raw, &test_project(tmp.path()), data_tmp.path());
+        let d = enrich_and_filter(
+            raw,
+            &test_project(tmp.path()),
+            data_tmp.path(),
+            UnlistedNames::Drop,
+        );
         assert_eq!(d.commands.len(), 1);
         assert_eq!(d.commands[0].kind, SlashKind::Builtin);
         assert!(!d.commands[0]
@@ -2085,7 +2200,12 @@ mod tests {
         };
         let tmp = tempfile::tempdir().unwrap();
         let data_tmp = tempfile::tempdir().unwrap();
-        let d = enrich_and_filter(raw, &test_project(tmp.path()), data_tmp.path());
+        let d = enrich_and_filter(
+            raw,
+            &test_project(tmp.path()),
+            data_tmp.path(),
+            UnlistedNames::Drop,
+        );
         assert!(d.commands.is_empty());
     }
 
@@ -2097,8 +2217,143 @@ mod tests {
         };
         let tmp = tempfile::tempdir().unwrap();
         let data_tmp = tempfile::tempdir().unwrap();
-        let d = enrich_and_filter(raw, &test_project(tmp.path()), data_tmp.path());
+        let d = enrich_and_filter(
+            raw,
+            &test_project(tmp.path()),
+            data_tmp.path(),
+            UnlistedNames::Drop,
+        );
         assert!(d.commands.is_empty());
+    }
+
+    fn session_init(slash_commands: &[&str], agents: &[&str]) -> serde_json::Value {
+        serde_json::json!({
+            "type": "system",
+            "subtype": "init",
+            "session_id": "s-1",
+            "slash_commands": slash_commands,
+            "plugins": [],
+            "agents": agents,
+        })
+    }
+
+    fn init_names(commands: &[SlashCommand]) -> Vec<&str> {
+        commands.iter().map(|c| c.name.as_str()).collect()
+    }
+
+    #[test]
+    fn session_init_commands_reads_commands_plugins_and_agents() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_tmp = tempfile::tempdir().unwrap();
+        let init = serde_json::json!({
+            "type": "system",
+            "subtype": "init",
+            "slash_commands": ["clear", "redmine:ticket"],
+            "plugins": [{"name": "redmine", "path": "/opt/plugins/redmine"}],
+            "agents": ["code-review"],
+        });
+        let commands = SessionSlash::new(test_project(tmp.path()), data_tmp.path())
+            .init_commands(&init)
+            .unwrap();
+        let by_name: HashMap<&str, &SlashCommand> =
+            commands.iter().map(|c| (c.name.as_str(), c)).collect();
+        assert_eq!(by_name["clear"].kind, SlashKind::Builtin);
+        assert_eq!(by_name["redmine:ticket"].kind, SlashKind::Plugin);
+        assert_eq!(by_name["redmine:ticket"].plugin.as_deref(), Some("redmine"));
+        assert_eq!(by_name["code-review"].kind, SlashKind::Agent);
+    }
+
+    #[test]
+    fn session_init_commands_keeps_a_built_in_name_without_a_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_tmp = tempfile::tempdir().unwrap();
+        let init = session_init(&["simplify", "loop"], &[]);
+        let commands = SessionSlash::new(test_project(tmp.path()), data_tmp.path())
+            .init_commands(&init)
+            .unwrap();
+        assert_eq!(init_names(&commands), vec!["loop", "simplify"]);
+        assert!(commands.iter().all(|c| c.kind == SlashKind::Command));
+        assert!(commands.iter().all(|c| c.description.is_none()));
+    }
+
+    #[test]
+    fn session_init_commands_describes_a_name_found_on_disk() {
+        let tmp = tempfile::tempdir().unwrap();
+        let skill_dir = tmp.path().join(".claude/skills/my-skill");
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        std::fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\ndescription: does a thing\n---\nbody\n",
+        )
+        .unwrap();
+        let data_tmp = tempfile::tempdir().unwrap();
+        let init = session_init(&["my-skill"], &[]);
+        let commands = SessionSlash::new(test_project(tmp.path()), data_tmp.path())
+            .init_commands(&init)
+            .unwrap();
+        assert_eq!(commands.len(), 1);
+        assert_eq!(commands[0].kind, SlashKind::Skill);
+        assert_eq!(commands[0].description.as_deref(), Some("does a thing"));
+    }
+
+    #[test]
+    fn session_init_commands_drops_hidden_natives() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_tmp = tempfile::tempdir().unwrap();
+        let init = session_init(&["clear", "doctor", "config", "mcp"], &[]);
+        let commands = SessionSlash::new(test_project(tmp.path()), data_tmp.path())
+            .init_commands(&init)
+            .unwrap();
+        assert_eq!(init_names(&commands), vec!["clear"]);
+    }
+
+    #[test]
+    fn session_init_commands_drops_user_invocable_false() {
+        let tmp = tempfile::tempdir().unwrap();
+        let skill_dir = tmp.path().join(".claude/skills/model-only");
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        std::fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nuser-invocable: false\ndescription: model-only\n---\nbody\n",
+        )
+        .unwrap();
+        let data_tmp = tempfile::tempdir().unwrap();
+        let init = session_init(&["model-only", "simplify"], &[]);
+        let commands = SessionSlash::new(test_project(tmp.path()), data_tmp.path())
+            .init_commands(&init)
+            .unwrap();
+        assert_eq!(init_names(&commands), vec!["simplify"]);
+    }
+
+    #[test]
+    fn session_init_commands_is_none_without_a_slash_commands_list() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_tmp = tempfile::tempdir().unwrap();
+        let bare = serde_json::json!({"type": "system", "subtype": "init"});
+        assert!(SessionSlash::new(test_project(tmp.path()), data_tmp.path())
+            .init_commands(&bare)
+            .is_none());
+    }
+
+    #[test]
+    fn session_init_commands_is_none_for_a_non_init_line() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_tmp = tempfile::tempdir().unwrap();
+        let other = serde_json::json!({"type": "system", "subtype": "task_started", "slash_commands": ["x"]});
+        assert!(SessionSlash::new(test_project(tmp.path()), data_tmp.path())
+            .init_commands(&other)
+            .is_none());
+    }
+
+    #[test]
+    fn session_init_commands_keeps_an_empty_list() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_tmp = tempfile::tempdir().unwrap();
+        let init = session_init(&[], &[]);
+        let commands = SessionSlash::new(test_project(tmp.path()), data_tmp.path())
+            .init_commands(&init)
+            .unwrap();
+        assert!(commands.is_empty());
     }
 
     #[test]
@@ -2113,7 +2368,12 @@ mod tests {
         };
         let tmp = tempfile::tempdir().unwrap();
         let data_tmp = tempfile::tempdir().unwrap();
-        let d = enrich_and_filter(raw, &test_project(tmp.path()), data_tmp.path());
+        let d = enrich_and_filter(
+            raw,
+            &test_project(tmp.path()),
+            data_tmp.path(),
+            UnlistedNames::Drop,
+        );
         let names: Vec<&str> = d.commands.iter().map(|c| c.name.as_str()).collect();
         assert!(names.contains(&"redmine:ticket"));
         assert!(names.contains(&"my-agent"));
@@ -2141,7 +2401,12 @@ mod tests {
             ..RawDiscovery::default()
         };
         let tmp = tempfile::tempdir().unwrap();
-        let d = enrich_and_filter(raw, &test_project(tmp.path()), data_tmp.path());
+        let d = enrich_and_filter(
+            raw,
+            &test_project(tmp.path()),
+            data_tmp.path(),
+            UnlistedNames::Drop,
+        );
         assert!(d.commands.is_empty());
     }
 
@@ -2163,7 +2428,12 @@ mod tests {
             ..RawDiscovery::default()
         };
         let tmp = tempfile::tempdir().unwrap();
-        let d = enrich_and_filter(raw, &test_project(tmp.path()), data_tmp.path());
+        let d = enrich_and_filter(
+            raw,
+            &test_project(tmp.path()),
+            data_tmp.path(),
+            UnlistedNames::Drop,
+        );
         assert_eq!(d.commands.len(), 1);
         assert_eq!(d.commands[0].kind, SlashKind::Skill);
         assert_eq!(d.commands[0].description.as_deref(), Some("redmine skill"));
@@ -2230,6 +2500,7 @@ mod tests {
             discover_names(&["glpi-operations"]),
             &with_plugins(tmp.path(), &["glpi"]),
             data_tmp.path(),
+            UnlistedNames::Drop,
         );
 
         assert_eq!(d.commands.len(), 1, "got {:?}", d.commands);
@@ -2255,6 +2526,7 @@ mod tests {
             discover_names(&["presale"]),
             &with_plugins(tmp.path(), &["presale"]),
             data_tmp.path(),
+            UnlistedNames::Drop,
         );
 
         assert_eq!(d.commands.len(), 1, "got {:?}", d.commands);
@@ -2282,6 +2554,7 @@ mod tests {
             discover_names(&["presale-add"]),
             &with_plugins(tmp.path(), &["presale"]),
             data_tmp.path(),
+            UnlistedNames::Drop,
         );
 
         assert!(d.commands.is_empty(), "got {:?}", d.commands);
@@ -2303,6 +2576,7 @@ mod tests {
             discover_names(&["glpi-operations"]),
             &with_plugins(tmp.path(), &["presale"]),
             data_tmp.path(),
+            UnlistedNames::Drop,
         );
 
         assert!(d.commands.is_empty(), "got {:?}", d.commands);
@@ -2329,6 +2603,7 @@ mod tests {
             discover_names(&["shared"]),
             &test_project(tmp.path()),
             data_tmp.path(),
+            UnlistedNames::Drop,
         );
 
         assert_eq!(d.commands.len(), 1, "got {:?}", d.commands);
@@ -2356,6 +2631,7 @@ mod tests {
             discover_names(&["shared"]),
             &with_plugins(tmp.path(), &["extra"]),
             data_tmp.path(),
+            UnlistedNames::Drop,
         );
 
         assert_eq!(d.commands.len(), 1, "got {:?}", d.commands);
@@ -2380,6 +2656,7 @@ mod tests {
             discover_names(&["shared"]),
             &with_plugins(tmp.path(), &["alpha", "zeta"]),
             data_tmp.path(),
+            UnlistedNames::Drop,
         );
 
         assert_eq!(d.commands.len(), 1, "got {:?}", d.commands);
@@ -2412,7 +2689,12 @@ mod tests {
         };
         let tmp = tempfile::tempdir().unwrap();
 
-        let d = enrich_and_filter(raw, &with_plugins(tmp.path(), &["extra"]), data_tmp.path());
+        let d = enrich_and_filter(
+            raw,
+            &with_plugins(tmp.path(), &["extra"]),
+            data_tmp.path(),
+            UnlistedNames::Drop,
+        );
 
         assert_eq!(d.commands.len(), 1, "got {:?}", d.commands);
         assert_eq!(d.commands[0].name, "superpowers:review");
@@ -2435,6 +2717,7 @@ mod tests {
             discover_names(&["my-own"]),
             &test_project(tmp.path()),
             data_tmp.path(),
+            UnlistedNames::Drop,
         );
 
         assert_eq!(d.commands.len(), 1, "got {:?}", d.commands);
@@ -2467,6 +2750,7 @@ mod tests {
             discover_names(&["shared"]),
             &with_plugins(tmp.path(), &["extra"]),
             data_tmp.path(),
+            UnlistedNames::Drop,
         );
 
         assert_eq!(d.commands.len(), 1, "got {:?}", d.commands);
@@ -2483,6 +2767,7 @@ mod tests {
             discover_names(&["theirs"]),
             &test_project(tmp.path()),
             data_tmp.path(),
+            UnlistedNames::Drop,
         );
 
         assert!(d.commands.is_empty(), "got {:?}", d.commands);
@@ -2506,6 +2791,7 @@ mod tests {
             discover_names(&["linked-only"]),
             &test_project(tmp.path()),
             data_tmp.path(),
+            UnlistedNames::Drop,
         );
 
         assert!(d.commands.is_empty(), "got {:?}", d.commands);
@@ -2536,6 +2822,7 @@ mod tests {
             discover_names(&["unsigned-skill"]),
             &with_plugins(tmp.path(), &["unsigned"]),
             data_tmp.path(),
+            UnlistedNames::Drop,
         );
 
         assert!(d.commands.is_empty(), "got {:?}", d.commands);
@@ -2554,6 +2841,7 @@ mod tests {
             discover_names(&["../outside"]),
             &test_project(tmp.path()),
             data_tmp.path(),
+            UnlistedNames::Drop,
         );
 
         assert!(d.commands.is_empty(), "got {:?}", d.commands);
@@ -2576,6 +2864,7 @@ mod tests {
             discover_names(&["long"]),
             &test_project(tmp.path()),
             data_tmp.path(),
+            UnlistedNames::Drop,
         );
 
         assert_eq!(d.commands.len(), 1, "got {:?}", d.commands);

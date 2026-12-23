@@ -11,6 +11,7 @@ import {
 } from '@angular/core';
 import { LoggerService } from '../services/logger.service';
 import { TauriService } from '../services/tauri.service';
+import { listProjects } from '../services/tauri-commands.generated';
 import { ProjectStateService } from '../services/project-state.service';
 import { UiStateService } from '../services/ui-state.service';
 import type { ProjectEntry, ProjectList } from '../models/update';
@@ -256,14 +257,14 @@ export class ProjectSwitcherComponent implements OnInit, OnDestroy {
   /** Loads available projects from the backend on initialization. */
   async ngOnInit(): Promise<void> {
     try {
-      const result = await this.tauri.invoke<ProjectList>('list_projects');
+      const result = await listProjects<ProjectList>(this.tauri);
       this.projects.set(result.projects);
       this.activeProject.set(result.active_project);
     } catch {}
 
     this.unsubProjectSettled = this.projectState.onProjectSettled(async () => {
       try {
-        const result = await this.tauri.invoke<ProjectList>('list_projects');
+        const result = await listProjects<ProjectList>(this.tauri);
         this.projects.set(result.projects);
         this.activeProject.set(result.active_project);
       } catch (err) {

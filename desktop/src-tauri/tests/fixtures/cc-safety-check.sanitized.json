@@ -1,0 +1,22 @@
+{
+  "control_request": {
+    "type": "control_request",
+    "request_id": "99de25b6-de34-4879-bbe5-18ed0debdb38",
+    "request": {
+      "subtype": "can_use_tool",
+      "tool_name": "Bash",
+      "display_name": "Bash",
+      "input": {
+        "command": "rm -rf \"$(echo /capture/keep-me)\"",
+        "description": "cleanup"
+      },
+      "description": "cleanup",
+      "permission_suggestions": [],
+      "decision_reason": "Dangerous rm operation on statically-unresolvable target: command substitution output",
+      "decision_reason_type": "safetyCheck",
+      "classifier_approvable": false,
+      "tool_use_id": "toolu_stub_rm",
+      "suppress_always_allow_rule": true
+    }
+  }
+}

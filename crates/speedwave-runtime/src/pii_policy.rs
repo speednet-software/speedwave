@@ -1,25 +1,12 @@
-//! PII policy config model: the built-in rule library, built-in templates, the
-//! resolved `policy.json` v3 contract, and save-time validation (TS counterpart:
-//! `mcp-servers/policies`). Rules are an open id set: the library
-//! (`mcp-servers/policies/rules.yaml`) defines what a rule id detects, and
-//! templates/user policies decide which ids are tokenized/logged and add their
-//! own additive rules and literal keyword substitutions.
-
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-/// Maximum stored length (bytes) of a rule's display name.
 const PII_RULE_NAME_MAX_LEN: usize = 64;
-/// Minimum length (bytes) of an additive rule's regex source, mirroring `pattern-lint.ts`'s `MIN_LENGTH`.
 const PII_PATTERN_MIN_LEN: usize = 3;
-/// Maximum bound of a group-applied counted quantifier (the `){n}`/`){n,}`/`){n,m}`
-/// form), mirroring `pattern-lint.ts`'s `MAX_QUANTIFIER_COUNT`. Atom and char-class
-/// quantifiers are exempt (linear-time, not a ReDoS risk), as in the TS lint.
 const PII_PATTERN_MAX_QUANTIFIER: u32 = 128;
-/// Validator names the engine (`pii-engine::patterns::validator_by_name`) recognizes.
 const KNOWN_VALIDATORS: [&str; 4] = ["pesel", "nip", "iban", "luhn"];
 
 fn default_true() -> bool {
@@ -38,8 +25,6 @@ pub struct RuleFlags {
     pub log: bool,
 }
 
-/// Field-by-field OR of two flag pairs (union semantics: a rule is on/logged
-/// if ANY policy in the effective set turns it on).
 fn or_rule_flags(a: RuleFlags, b: RuleFlags) -> RuleFlags {
     RuleFlags {
         tokenize: a.tokenize || b.tokenize,
@@ -85,19 +70,12 @@ pub struct OwnRuleV3 {
     pub log: bool,
 }
 
-/// One rule from the built-in library (`mcp-servers/policies/rules.yaml`):
-/// detection only, no flags — the library defines what to detect, policies
-/// (templates/user configs) decide what to do with it via `categories`.
 #[derive(Deserialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LibraryRule {
-    /// Rule id, `^[A-Z][A-Z0-9_]{0,63}$`; referenced by a policy's `categories` map.
     pub id: String,
-    /// Human-readable name shown in UI and audit.
     pub display_name: String,
-    /// Regex patterns; a hit on any one counts as a hit on the rule.
     pub patterns: Vec<String>,
-    /// Named checksum validator (`pesel`/`nip`/`iban`/`luhn`).
     #[serde(default)]
     pub validator: Option<String>,
 }
@@ -108,25 +86,19 @@ struct LibraryFile {
     rules: Vec<LibraryRule>,
 }
 
-/// A rule id, in either the library or an additive `rules` list, must match
-/// `^[A-Z][A-Z0-9_]{0,63}$` (mirrors `pii-engine::policy::RULE_ID_RE`).
 static RULE_ID_RE: LazyLock<Result<Regex, regex::Error>> =
     LazyLock::new(|| Regex::new(r"^[A-Z][A-Z0-9_]{0,63}$"));
-/// A keyword alias must match `^[A-Za-z][A-Za-z0-9]*$` (mirrors `pii-engine::policy::ALIAS_RE`).
 static KEYWORD_ALIAS_RE: LazyLock<Result<Regex, regex::Error>> =
     LazyLock::new(|| Regex::new(r"^[A-Za-z][A-Za-z0-9]*$"));
 static TEMPLATE_ID_RE: LazyLock<Result<Regex, regex::Error>> =
     LazyLock::new(|| Regex::new(r"^[a-z][a-z0-9-]{1,63}$"));
 
-/// Fetches a lazily-compiled id-shape regex, mapping a compile failure to a
-/// validation error instead of a panic (no-panic rule outside tests).
 fn id_regex(re: &'static LazyLock<Result<Regex, regex::Error>>) -> Result<&'static Regex, String> {
     (**re)
         .as_ref()
         .map_err(|e| format!("internal id pattern failed to compile: {e}"))
 }
 
-/// Validates a rule id's shape (library or additive `rules` entry): `^[A-Z][A-Z0-9_]{0,63}$`.
 fn validate_rule_id(id: &str) -> Result<(), String> {
     if !id_regex(&RULE_ID_RE)?.is_match(id) {
         return Err(format!(
@@ -169,38 +141,25 @@ pub fn rule_library() -> anyhow::Result<&'static [LibraryRule]> {
     }
 }
 
-/// A named, shippable policy preset loaded from `templates/*.yaml` (v3 schema).
-/// Unknown top-level keys are hard rejected.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PolicyTemplate {
-    /// Schema version; the resolver supports exactly 3.
-    pub version: u32,
-    /// Template id, `^[a-z][a-z0-9-]{1,63}$`; "custom" is reserved.
+    version: u32,
     pub id: String,
-    /// Human-readable template name.
     pub name: String,
-    /// Human-readable template description.
     pub description: String,
-    /// Per-library-rule-id `{tokenize, log}` overrides; a rule id absent here
-    /// is disabled by this template. Every key must be a real library rule id.
     #[serde(default)]
     pub categories: HashMap<String, RuleFlags>,
-    /// Additive custom detection rules shipped with the template.
     #[serde(default)]
     pub rules: Vec<OwnRuleV3>,
-    /// Literal keyword substitutions shipped with the template.
     #[serde(default)]
-    pub keywords: Vec<KeywordV3>,
+    keywords: Vec<KeywordV3>,
 }
 
-/// Provenance of a resolved policy.json v3 (mirrors the contract's `source` object).
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ResolvedPiiPolicySource {
-    /// The effective policy id set (user selection ∪ MDM-forced ids).
     pub policies: Vec<String>,
-    /// The subset of `policies` forced on by MDM.
     pub forced: Vec<String>,
 }
 
@@ -251,9 +210,6 @@ impl Default for ResolvedPiiPolicy {
     }
 }
 
-/// Fail-closed fallback (every library rule tokenized, no additive rules or
-/// keywords): both `Default` and the empty-effective-set resolution, kept
-/// panic-free so it can back `Default`.
 fn safe_default_policy() -> ResolvedPiiPolicy {
     let rules = rule_library()
         .map(|lib| {
@@ -278,60 +234,38 @@ fn safe_default_policy() -> ResolvedPiiPolicy {
     }
 }
 
-/// The beta-off no-op policy: nothing tokenized or logged, no rules, no
-/// keywords — the proxy and hub engines compile it to zero rules.
-pub fn disabled_policy() -> ResolvedPiiPolicy {
-    ResolvedPiiPolicy {
-        version: 3,
-        source: ResolvedPiiPolicySource::default(),
-        rules: Vec::new(),
-        keywords: Vec::new(),
-    }
+/// Resolves the detector switch: the user opt-in.
+pub fn resolve_pii_ner(user: Option<&crate::config::PiiPolicyUserConfig>) -> bool {
+    user.and_then(|u| u.pii_ner_enabled).unwrap_or(false)
 }
 
-/// PII tokenization is beta-gated (ADR-058); MDM-forced policies apply
-/// regardless of the toggle — an org policy must never silently vanish.
-pub fn pii_feature_enabled(
-    beta_enabled: bool,
-    managed: Option<&crate::config::ManagedPiiPolicyConfig>,
-) -> bool {
-    beta_enabled || managed.is_some_and(|m| !m.forced_policies.is_empty())
-}
-
-/// Resolves the detector switch: the user opt-in, under the PII feature gate.
-pub fn resolve_pii_ner(
-    beta_enabled: bool,
-    managed: Option<&crate::config::ManagedPiiPolicyConfig>,
+/// Whether the hub filters this project's tool results for PII.
+pub fn pii_protection_active(
     user: Option<&crate::config::PiiPolicyUserConfig>,
+    managed: Option<&crate::config::ManagedPiiPolicyConfig>,
 ) -> bool {
-    pii_feature_enabled(beta_enabled, managed)
-        && user.and_then(|u| u.pii_ner_enabled).unwrap_or(false)
+    resolve_pii_ner(user)
+        || resolve_pii_policy(user, managed)
+            .map_or(true, |p| !p.rules.is_empty() || !p.keywords.is_empty())
 }
 
-/// Resolved detector switch for one project, read from the on-disk layers.
+/// Resolved detector switch for one project, read from the user config.
 pub fn pii_ner_enabled_for_project(project: &str) -> bool {
-    let user_config = crate::config::load_user_config().unwrap_or_default();
-    resolve_pii_ner(
-        user_config.beta_enabled(),
-        managed_pii_policy_from_disk().as_ref(),
+    let config_path = crate::consts::data_dir().join("config.json");
+    pii_ner_enabled_for_project_in(&config_path, project).unwrap_or(false)
+}
+
+/// Detector switch of one project, or the config read error.
+pub fn pii_ner_enabled_for_project_in(config_path: &Path, project: &str) -> anyhow::Result<bool> {
+    let user_config = crate::config::load_user_config_from(config_path)?;
+    Ok(resolve_pii_ner(
         user_config
             .find_project(project)
             .and_then(|p| p.policy.as_ref()),
-    )
+    ))
 }
 
-fn managed_pii_policy_from_disk() -> Option<crate::config::ManagedPiiPolicyConfig> {
-    crate::managed_config::load_managed_config()
-        .ok()
-        .flatten()
-        .and_then(|m| m.pii_policy)
-}
-
-/// Save-time gate, a superset of the TS load lint so a saved rule never gets silently dropped
-/// at load: length in [`PII_PATTERN_MIN_LEN`]..=`consts::PII_MAX_PATTERN_LENGTH` bytes, compiles under `regex`,
-/// does not match the empty string, no group-applied counted quantifier over
-/// [`PII_PATTERN_MAX_QUANTIFIER`], free of `(a+)+`-nesting.
-pub fn validate_value_pattern(pattern: &str) -> Result<(), String> {
+fn validate_value_pattern(pattern: &str) -> Result<(), String> {
     if pattern.len() < PII_PATTERN_MIN_LEN || pattern.len() > crate::consts::PII_MAX_PATTERN_LENGTH
     {
         return Err(format!(
@@ -348,8 +282,6 @@ pub fn validate_value_pattern(pattern: &str) -> Result<(), String> {
     scan_nested_quantifiers(pattern)
 }
 
-/// Validates one additive rule (template/policy `rules[]` entry): id shape and
-/// no collision with a library rule id, display name, pattern set, validator name.
 fn validate_own_rule(r: &OwnRuleV3, library_ids: &HashSet<&str>) -> Result<(), String> {
     validate_rule_id(&r.id)?;
     if library_ids.contains(r.id.as_str()) {
@@ -381,8 +313,6 @@ fn validate_own_rule(r: &OwnRuleV3, library_ids: &HashSet<&str>) -> Result<(), S
     Ok(())
 }
 
-/// Validates one keyword's own fields (length, alias shape, match != alias);
-/// cross-policy checks (uniqueness, alias/match collisions) run at merge time.
 fn validate_keyword_fields(kw: &KeywordV3) -> Result<(), String> {
     let min = crate::consts::PII_KEYWORD_MIN_CHARS;
     let max = crate::consts::PII_KEYWORD_MAX_CHARS;
@@ -415,11 +345,6 @@ fn validate_keyword_fields(kw: &KeywordV3) -> Result<(), String> {
     Ok(())
 }
 
-/// Unions keywords from every member of the effective policy set: per-field
-/// validation, count cap, identical-duplicate collapse, then the cross-policy
-/// checks from the design doc (`SPEED-311-yaml-rules-design.md` §4): the same
-/// `match` with a different `alias`/`caseSensitive` is an error, an `alias`
-/// must be unique, and an `alias` must never equal another keyword's `match`.
 fn merge_and_validate_keywords(raw: Vec<KeywordV3>) -> Result<Vec<KeywordV3>, String> {
     if raw.len() > crate::consts::PII_MAX_KEYWORDS {
         return Err(format!(
@@ -468,8 +393,6 @@ fn merge_and_validate_keywords(raw: Vec<KeywordV3>) -> Result<Vec<KeywordV3>, St
     Ok(merged)
 }
 
-/// Validates a template: version, id shape/reservation, `categories` keys are
-/// real library rule ids, additive rules and keywords are well-formed and unique.
 fn validate_template(t: &PolicyTemplate, library_ids: &HashSet<&str>) -> Result<(), String> {
     if t.version != 3 {
         return Err(format!("unsupported version {}, expected 3", t.version));
@@ -554,8 +477,6 @@ pub fn builtin_templates() -> anyhow::Result<&'static [PolicyTemplate]> {
     }
 }
 
-/// Validates a policy id: shape plus no collision with a built-in template id.
-/// Shared by save-time validation and resolve-time defense-in-depth.
 fn validate_policy_id_against_templates(
     id: &str,
     templates: &[PolicyTemplate],
@@ -573,8 +494,6 @@ fn validate_policy_id_against_templates(
     Ok(())
 }
 
-/// Save-time gate for one policy definition's own contents: `categories` keys,
-/// additive rules, and keywords, plus the list-size caps.
 fn validate_policy_definition_contents(
     def: &crate::config::PiiPolicyDefinition,
     library_ids: &HashSet<&str>,
@@ -649,8 +568,6 @@ pub fn validate_user_policy_config(cfg: &crate::config::PiiPolicyUserConfig) -> 
     Ok(())
 }
 
-/// A quantifier at `b[i]`: `(length consumed, is open-ended)`. A `{` whose
-/// body doesn't start with a digit is left as a literal (not a real quantifier).
 fn quantifier_at(b: &[u8], i: usize) -> Option<(usize, bool)> {
     match b.get(i) {
         Some(b'*') | Some(b'+') => {
@@ -686,16 +603,12 @@ fn quantifier_at(b: &[u8], i: usize) -> Option<(usize, bool)> {
     }
 }
 
-/// Records an open-ended quantifier against the innermost open group (or
-/// drops it if we are at the top level — nothing can wrap the top level).
 fn mark_unbounded(stack: &mut [bool]) {
     if let Some(last) = stack.last_mut() {
         *last = true;
     }
 }
 
-/// Parses a `{...}` body (`n`, `n,`, or `n,m`) into `(lower, upper)`; `upper` is
-/// `None` for the open-ended `n,` form. `None` overall if either number doesn't parse.
 fn parse_counted_bounds(body: &str) -> Option<(u32, Option<u32>)> {
     match body.split_once(',') {
         None => {
@@ -707,8 +620,6 @@ fn parse_counted_bounds(body: &str) -> Option<(u32, Option<u32>)> {
     }
 }
 
-/// If a counted quantifier (`{n}`/`{n,}`/`{n,m}`) starts at `b[i]`, returns its
-/// inner body (between the braces) and the byte length it spans; `None` otherwise.
 fn counted_quantifier_at(b: &[u8], i: usize) -> Option<(&str, usize)> {
     if b.get(i) != Some(&b'{') || !matches!(b.get(i + 1), Some(c) if c.is_ascii_digit()) {
         return None;
@@ -724,10 +635,6 @@ fn counted_quantifier_at(b: &[u8], i: usize) -> Option<(&str, usize)> {
     Some((body, j + 1 - i))
 }
 
-/// Save-time cap mirroring `pattern-lint.ts`'s `MAX_QUANTIFIER_COUNT`: a counted
-/// quantifier applied to a GROUP (the `){n}`/`){n,}`/`){n,m}` form) may not exceed
-/// [`PII_PATTERN_MAX_QUANTIFIER`]. Atom and char-class quantifiers are exempt (linear-time,
-/// not a ReDoS risk). Escape/char-class handling mirrors `scan_nested_quantifiers`.
 fn scan_quantifier_bounds(pattern: &str) -> Result<(), String> {
     let b = pattern.as_bytes();
     let mut i = 0usize;
@@ -773,8 +680,6 @@ fn scan_quantifier_bounds(pattern: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Scans a compiled-valid pattern for the `(a+)+`-class: a quantified group
-/// whose body already contains another open-ended quantifier, incl. `((a+)b)+`.
 fn scan_nested_quantifiers(pattern: &str) -> Result<(), String> {
     let b = pattern.as_bytes();
     let mut i = 0usize;
@@ -857,8 +762,6 @@ fn scan_nested_quantifiers(pattern: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// A resolved policy-set member, borrowed from either a builtin template or a
-/// user policy definition — symmetric inputs to the union.
 struct PolicyMember<'a> {
     id: &'a str,
     categories: &'a HashMap<String, RuleFlags>,
@@ -895,7 +798,7 @@ pub fn resolve_pii_policy(
     }
 
     if effective.is_empty() {
-        return Ok(safe_default_policy());
+        return Ok(empty_policy());
     }
 
     let mut seen_custom_ids = HashSet::new();
@@ -1045,8 +948,15 @@ pub fn resolve_pii_policy(
     })
 }
 
-/// True when MDM is implicated in a `resolve_pii_policy` failure: present AND
-/// the same user config resolves cleanly without it (mirrors telemetry's helper).
+fn empty_policy() -> ResolvedPiiPolicy {
+    ResolvedPiiPolicy {
+        version: 3,
+        source: ResolvedPiiPolicySource::default(),
+        rules: Vec::new(),
+        keywords: Vec::new(),
+    }
+}
+
 fn pii_policy_error_implicates_mdm(
     user: Option<&crate::config::PiiPolicyUserConfig>,
     managed: Option<&crate::config::ManagedPiiPolicyConfig>,
@@ -1065,10 +975,6 @@ pub fn check_pii_policy_at_boot() -> Result<(), String> {
         .map_err(|e| e.to_string())?
         .and_then(|m| m.pii_policy);
 
-    if !pii_feature_enabled(user_config.beta_enabled(), managed.as_ref()) {
-        return Ok(());
-    }
-
     if let Err(e) = resolve_pii_policy(policy, managed.as_ref()) {
         if pii_policy_error_implicates_mdm(policy, managed.as_ref()) {
             return Err(e);
@@ -1080,8 +986,7 @@ pub fn check_pii_policy_at_boot() -> Result<(), String> {
     Ok(())
 }
 
-/// `<data_dir>/policies/<project>/`. Caller validates `project` as a safe component.
-pub fn policy_config_dir_in(data_dir: &Path, project: &str) -> PathBuf {
+pub(crate) fn policy_config_dir_in(data_dir: &Path, project: &str) -> PathBuf {
     data_dir.join("policies").join(project)
 }
 
@@ -1090,29 +995,36 @@ pub fn policy_config_path_in(data_dir: &Path, project: &str) -> PathBuf {
     policy_config_dir_in(data_dir, project).join("policy.json")
 }
 
-/// Writes the resolved PII policy as `policy.json`, mounted `:ro` into mcp-hub.
-/// Dir owner-only (0o700 / DACL), file 0o600 via fs_perms atomic write (mirrors
-/// `claude_managed.rs::write_managed_settings`).
-pub fn write_policy_config_in(
+pub(crate) fn write_policy_config_in(
     data_dir: &Path,
     project: &str,
     policy: &ResolvedPiiPolicy,
 ) -> anyhow::Result<()> {
     let dir = policy_config_dir_in(data_dir, project);
-    crate::fs_perms::ensure_owner_only_dir(&dir)?;
+    speedwave_fs::ensure_owner_only_dir(&dir)?;
     let content = serde_json::to_string_pretty(policy)?;
-    crate::fs_perms::write_restricted_file_atomic(
+    speedwave_fs::write_restricted_file_atomic_if_changed(
         &policy_config_path_in(data_dir, project),
         &content,
-    )
+    )?;
+    Ok(())
 }
 
-/// sha256 of the rendered `policy.json`; digest change forces mcp-hub recreate
-/// (mirrors `compose/proxy.rs::proxy_state_digest_in`).
 pub(crate) fn policy_state_digest_in(data_dir: &Path, project: &str) -> String {
     use sha2::{Digest, Sha256};
-    let content = std::fs::read(policy_config_path_in(data_dir, project)).unwrap_or_default();
-    crate::bundle::bytes_to_hex(&Sha256::digest(content))
+    let mut hasher = Sha256::new();
+    hasher.update(std::fs::read(policy_config_path_in(data_dir, project)).unwrap_or_default());
+    match std::fs::read(crate::access_policy::access_config_path_in(
+        data_dir, project,
+    )) {
+        Ok(access) => {
+            hasher.update(b"\0access.json\0");
+            hasher.update(access);
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => hasher.update(b"\0access.json unreadable\0"),
+    }
+    speedwave_crypto::hex_encode(&hasher.finalize())
 }
 
 #[cfg(test)]
@@ -1242,7 +1154,6 @@ mod tests {
         let strict = templates.iter().find(|t| t.id == "strict").unwrap();
         assert_eq!(strict.categories, all_on_categories());
         let default = ResolvedPiiPolicy::default();
-        assert_eq!(resolve_pii_policy(None, None).unwrap(), default);
         let strict_resolved = resolve_pii_policy(
             Some(&PiiPolicyUserConfig {
                 policies: vec!["strict".to_string()],
@@ -1340,10 +1251,78 @@ keywords: []
     }
 
     #[test]
-    fn resolve_with_no_user_and_no_managed_is_safe_default() {
+    fn pii_protection_is_active_with_the_detector_a_rule_or_an_unresolvable_policy() {
+        assert!(!pii_protection_active(None, None));
+        assert!(!pii_protection_active(
+            Some(&PiiPolicyUserConfig::default()),
+            Some(&ManagedPiiPolicyConfig::default())
+        ));
+        let detector = PiiPolicyUserConfig {
+            pii_ner_enabled: Some(true),
+            ..Default::default()
+        };
+        assert!(pii_protection_active(Some(&detector), None));
+        let chosen = PiiPolicyUserConfig {
+            policies: vec!["gdpr-art32".to_string()],
+            ..Default::default()
+        };
+        assert!(pii_protection_active(Some(&chosen), None));
+        let forced = ManagedPiiPolicyConfig {
+            forced_policies: vec!["gdpr-art32".to_string()],
+        };
+        assert!(pii_protection_active(None, Some(&forced)));
+        let unknown = PiiPolicyUserConfig {
+            policies: vec!["no-such-policy".to_string()],
+            ..Default::default()
+        };
+        assert!(resolve_pii_policy(Some(&unknown), None).is_err());
+        assert!(pii_protection_active(Some(&unknown), None));
+    }
+
+    #[test]
+    fn pii_protection_is_active_with_only_keywords_or_only_logging_rules() {
+        let only = |def: crate::config::PiiPolicyDefinition| PiiPolicyUserConfig {
+            policies: vec![def.id.clone()],
+            custom_policies: vec![def],
+            pii_ner_enabled: None,
+        };
+        let keywords = only(custom_policy(
+            "acme",
+            HashMap::new(),
+            Vec::new(),
+            vec![keyword("Acme Corp", "Client", true)],
+        ));
+        assert!(pii_protection_active(Some(&keywords), None));
+        let logging_rule = only(custom_policy(
+            "acme",
+            HashMap::new(),
+            vec![own_rule("EMPLOYEE_ID", r"\d{3}", false, true)],
+            Vec::new(),
+        ));
+        assert!(pii_protection_active(Some(&logging_rule), None));
+        let library_id = rule_library().unwrap()[0].id.clone();
+        let logging_category = only(custom_policy(
+            "acme",
+            HashMap::from([(library_id, flags(false, true))]),
+            Vec::new(),
+            Vec::new(),
+        ));
+        assert!(pii_protection_active(Some(&logging_category), None));
+        let all_off = only(custom_policy(
+            "acme",
+            HashMap::new(),
+            vec![own_rule("EMPLOYEE_ID", r"\d{3}", false, false)],
+            Vec::new(),
+        ));
+        assert!(!pii_protection_active(Some(&all_off), None));
+    }
+
+    #[test]
+    fn resolve_with_no_user_and_no_managed_is_the_empty_policy() {
         let resolved = resolve_pii_policy(None, None).unwrap();
-        assert_eq!(resolved.rules.len(), 7);
-        assert!(resolved.rules.iter().all(|r| r.tokenize && !r.log));
+        assert_eq!(resolved.version, 3);
+        assert!(resolved.rules.is_empty());
+        assert!(resolved.keywords.is_empty());
         assert_eq!(
             resolved.source,
             ResolvedPiiPolicySource {
@@ -1351,42 +1330,56 @@ keywords: []
                 forced: Vec::new(),
             }
         );
+    }
+
+    #[test]
+    fn the_empty_policy_compiles_to_engine_noop() {
+        let resolved = resolve_pii_policy(None, None).unwrap();
+        let compiled =
+            speedwave_pii_engine::compile_policy_v3(&serde_json::to_string(&resolved).unwrap())
+                .expect("empty policy must be a valid v3 document for the engine");
+        assert!(compiled.keywords().is_empty());
+        assert!(compiled.rules().is_empty());
+    }
+
+    #[test]
+    fn user_config_without_policies_resolves_the_empty_policy() {
+        let user = PiiPolicyUserConfig {
+            pii_ner_enabled: Some(true),
+            ..Default::default()
+        };
+        let resolved =
+            resolve_pii_policy(Some(&user), Some(&ManagedPiiPolicyConfig::default())).unwrap();
+        assert!(resolved.rules.is_empty());
         assert!(resolved.keywords.is_empty());
     }
 
     #[test]
-    fn disabled_policy_compiles_to_engine_noop() {
-        let policy = disabled_policy();
-        assert!(policy.rules.is_empty());
-        assert!(policy.keywords.is_empty());
-        let compiled =
-            speedwave_pii_engine::compile_policy_v3(&serde_json::to_string(&policy).unwrap())
-                .expect("the beta-off policy must be a valid v3 document");
-        assert!(compiled.rules().is_empty(), "no rules");
-        assert!(compiled.keywords().is_empty(), "no keywords");
-    }
-
-    #[test]
-    fn pii_feature_enabled_gates_on_beta_or_mdm_forced() {
-        let forced = ManagedPiiPolicyConfig {
+    fn forced_policy_without_user_policies_enables_its_rules() {
+        let managed = ManagedPiiPolicyConfig {
             forced_policies: vec!["gdpr-art32".to_string()],
         };
-        let empty = ManagedPiiPolicyConfig::default();
-        assert!(pii_feature_enabled(true, None));
-        assert!(pii_feature_enabled(true, Some(&forced)));
-        assert!(
-            pii_feature_enabled(false, Some(&forced)),
-            "MDM-forced policies must apply with beta off"
-        );
-        assert!(!pii_feature_enabled(false, None));
-        assert!(
-            !pii_feature_enabled(false, Some(&empty)),
-            "a managed file forcing nothing must not enable the feature"
+        let resolved = resolve_pii_policy(None, Some(&managed)).unwrap();
+        assert!(resolved.rules.iter().any(|r| r.id == "NIP" && r.tokenize));
+        assert_eq!(
+            resolved.source,
+            ResolvedPiiPolicySource {
+                policies: vec!["gdpr-art32".to_string()],
+                forced: vec!["gdpr-art32".to_string()],
+            }
         );
     }
 
     #[test]
-    fn resolve_pii_ner_follows_the_user_opt_in_under_the_feature_gate() {
+    fn default_policy_tokenizes_every_library_rule() {
+        let default = ResolvedPiiPolicy::default();
+        assert_eq!(default.rules.len(), rule_library().unwrap().len());
+        assert!(default.rules.iter().all(|r| r.tokenize && !r.log));
+        assert!(default.keywords.is_empty());
+    }
+
+    #[test]
+    fn resolve_pii_ner_follows_the_user_opt_in() {
         let user_on = PiiPolicyUserConfig {
             pii_ner_enabled: Some(true),
             ..Default::default()
@@ -1396,29 +1389,27 @@ keywords: []
             ..Default::default()
         };
         let unset = PiiPolicyUserConfig::default();
-        let forced = ManagedPiiPolicyConfig {
-            forced_policies: vec!["gdpr-art32".to_string()],
-        };
 
-        assert!(resolve_pii_ner(true, None, Some(&user_on)));
-        assert!(!resolve_pii_ner(true, None, Some(&user_off)));
-        assert!(
-            !resolve_pii_ner(true, None, Some(&unset)),
-            "an absent switch is off"
-        );
-        assert!(!resolve_pii_ner(true, None, None));
-        assert!(
-            !resolve_pii_ner(false, None, Some(&user_on)),
-            "the PII feature gate wins over the user opt-in"
-        );
-        assert!(
-            resolve_pii_ner(false, Some(&forced), Some(&user_on)),
-            "MDM-forced policies open the gate for the user opt-in with beta off"
-        );
-        assert!(
-            !resolve_pii_ner(false, Some(&forced), None),
-            "MDM-forced policies never turn the detector on by themselves"
-        );
+        assert!(resolve_pii_ner(Some(&user_on)));
+        assert!(!resolve_pii_ner(Some(&user_off)));
+        assert!(!resolve_pii_ner(Some(&unset)), "an absent switch is off");
+        assert!(!resolve_pii_ner(None));
+    }
+
+    #[test]
+    fn the_checked_detector_switch_reports_an_unreadable_config() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.json");
+        assert!(!pii_ner_enabled_for_project_in(&path, "proj").unwrap());
+        std::fs::write(
+            &path,
+            r#"{"projects":[{"name":"proj","dir":"/tmp/proj","policy":{"pii_ner_enabled":true}}]}"#,
+        )
+        .unwrap();
+        assert!(pii_ner_enabled_for_project_in(&path, "proj").unwrap());
+        assert!(!pii_ner_enabled_for_project_in(&path, "other").unwrap());
+        std::fs::write(&path, "{not json").unwrap();
+        assert!(pii_ner_enabled_for_project_in(&path, "proj").is_err());
     }
 
     #[test]
@@ -2142,7 +2133,6 @@ keywords: []
         );
     }
 
-    /// Snapshot: written JSON matches the pinned v3 contract shape.
     #[test]
     fn write_policy_config_matches_pinned_contract_shape() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2236,5 +2226,36 @@ keywords: []
         let d = policy_state_digest_in(tmp.path(), "proj");
         assert_eq!(d.len(), 64);
         assert_eq!(d, policy_state_digest_in(tmp.path(), "proj"));
+    }
+
+    #[test]
+    fn policy_state_digest_covers_access_json() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_policy_config_in(tmp.path(), "proj", &ResolvedPiiPolicy::default()).unwrap();
+        crate::access_policy::write_access_config_in(tmp.path(), "proj", &Default::default())
+            .unwrap();
+        let full = policy_state_digest_in(tmp.path(), "proj");
+        let access = speedwave_access_policy::AccessPolicy {
+            default: speedwave_access_policy::AccessMode::ReadOnly,
+            services: Default::default(),
+        };
+        crate::access_policy::write_access_config_in(tmp.path(), "proj", &access).unwrap();
+        assert_ne!(full, policy_state_digest_in(tmp.path(), "proj"));
+        crate::access_policy::write_access_config_in(tmp.path(), "proj", &Default::default())
+            .unwrap();
+        assert_eq!(full, policy_state_digest_in(tmp.path(), "proj"));
+    }
+
+    #[test]
+    fn policy_state_digest_tells_an_unreadable_access_json_from_a_missing_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_policy_config_in(tmp.path(), "proj", &ResolvedPiiPolicy::default()).unwrap();
+        let missing = policy_state_digest_in(tmp.path(), "proj");
+        std::fs::create_dir_all(crate::access_policy::access_config_path_in(
+            tmp.path(),
+            "proj",
+        ))
+        .unwrap();
+        assert_ne!(missing, policy_state_digest_in(tmp.path(), "proj"));
     }
 }

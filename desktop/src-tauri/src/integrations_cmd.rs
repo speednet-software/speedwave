@@ -2,22 +2,20 @@ use crate::types::{
     check_project, get_allowed_fields, get_auth_fields, is_secret_field, IntegrationStatusEntry,
     IntegrationsResponse, OsIntegrationStatusEntry,
 };
-use speedwave_runtime::config;
-use speedwave_runtime::plugin;
+use speedwave_runtime::api::config;
+use speedwave_runtime::api::plugin;
+use speedwave_runtime::api::secret_store::{builtin_secret_fields, is_builtin_secret_field};
+use speedwave_secret_store::{secret_exists_in, SecretName, SecretStore};
 
-/// Re-auth banner trigger (SharePoint, Slack). ScopeMismatch, Stale, and an
-/// expired Slack refresh token all collapse to one UI code.
 fn detect_oauth_action_required(project: &str, service: &str) -> Option<String> {
-    detect_oauth_action_required_in(speedwave_runtime::consts::data_dir(), project, service)
+    detect_oauth_action_required_in(speedwave_runtime::api::consts::data_dir(), project, service)
 }
 
-/// Required scopes per OAuth-refresh service (lowercase). `None` = service has
-/// no banner logic yet — better no banner than a permanently wrong one.
 fn required_scopes_for(service: &str) -> Option<Vec<String>> {
     match service {
         "sharepoint" => Some(sharepoint_required_scopes()),
         "slack" => Some(
-            speedwave_runtime::consts::SLACK_OAUTH_BASE_SCOPES
+            speedwave_runtime::api::consts::SLACK_OAUTH_BASE_SCOPES
                 .iter()
                 .map(|s| s.to_lowercase())
                 .collect(),
@@ -26,12 +24,9 @@ fn required_scopes_for(service: &str) -> Option<Vec<String>> {
     }
 }
 
-/// Slack PKCE refresh tokens expire after 30 days (ADR-071) — past that, the
-/// stored state cannot refresh and only a new sign-in helps.
+const BROWSER_SERVICE: &str = "browser";
 const SLACK_REFRESH_TOKEN_MAX_AGE_DAYS: i64 = 30;
 
-/// True when `lastRefreshAt` is older than the Slack refresh-token lifetime.
-/// Malformed JSON / missing field return false — the Stale path covers those.
 fn slack_refresh_token_expired(oauth_json_raw: &str, now: chrono::DateTime<chrono::Utc>) -> bool {
     let json: serde_json::Value = match serde_json::from_str(oauth_json_raw) {
         Ok(v) => v,
@@ -46,14 +41,12 @@ fn slack_refresh_token_expired(oauth_json_raw: &str, now: chrono::DateTime<chron
     now.signed_duration_since(last) > chrono::Duration::days(SLACK_REFRESH_TOKEN_MAX_AGE_DAYS)
 }
 
-/// Parameterised by `data_dir` so unit tests avoid the `consts::data_dir()`
-/// `OnceLock` cache. Production callers go through `detect_oauth_action_required`.
 fn detect_oauth_action_required_in(
     data_dir: &std::path::Path,
     project: &str,
     service: &str,
 ) -> Option<String> {
-    match speedwave_runtime::consts::find_mcp_service(service) {
+    match speedwave_runtime::api::consts::find_mcp_service(service) {
         Some(d) if d.uses_oauth_refresh => {}
         _ => return None,
     }
@@ -81,20 +74,13 @@ fn detect_oauth_action_required_in(
     }
 }
 
-/// Outcome of inspecting `oauth.json` for re-consent triggers.
 #[derive(Debug, PartialEq, Eq)]
 enum ReauthorizeReason {
-    /// State is well-formed and covers the required scopes.
     Ok,
-    /// State is well-formed but granted scopes ⊊ required scopes.
     ScopeMismatch,
-    /// State cannot be interpreted — corrupted JSON, wrong root type, missing
-    /// `providerData` (pre-refactor file), or no `grantedScopes` array.
     Stale,
 }
 
-/// Pure helper for `detect_oauth_action_required`. Extracted so unit tests do not round-trip
-/// through the filesystem and the `consts::data_dir()` `OnceLock` cache.
 fn detect_scope_mismatch_or_stale(oauth_json_raw: &str, required: &[String]) -> ReauthorizeReason {
     let json: serde_json::Value = match serde_json::from_str(oauth_json_raw) {
         Ok(v) => v,
@@ -126,24 +112,19 @@ fn detect_scope_mismatch_or_stale(oauth_json_raw: &str, required: &[String]) -> 
     }
 }
 
-/// OIDC control scope (lowercase) excluded from the response-scope coverage
-/// check — Microsoft does not return it in the token-response `scope` field.
 const OFFLINE_ACCESS_SCOPE: &str = "offline_access";
 
 fn sharepoint_required_scopes() -> Vec<String> {
-    speedwave_runtime::consts::SHAREPOINT_OAUTH_SCOPES
+    speedwave_runtime::api::consts::SHAREPOINT_OAUTH_SCOPES
         .split_whitespace()
         .map(|s| s.to_lowercase())
         .collect()
 }
 
-/// "Connected to <team> · <user>" for services persisting workspace identity
-/// in providerData (Slack). Best-effort: any read/parse failure yields `None`.
 fn oauth_identity_for(project: &str, service: &str) -> Option<String> {
-    oauth_identity_for_in(speedwave_runtime::consts::data_dir(), project, service)
+    oauth_identity_for_in(speedwave_runtime::api::consts::data_dir(), project, service)
 }
 
-/// `data_dir`-parameterised variant for tests (cf. `detect_oauth_action_required_in`).
 fn oauth_identity_for_in(
     data_dir: &std::path::Path,
     project: &str,
@@ -168,9 +149,8 @@ fn oauth_identity_for_in(
     }
 }
 
-/// Returns the field keys that Redmine stores in config.json (derived from SSOT in consts).
 fn redmine_config_json_fields() -> Vec<&'static str> {
-    speedwave_runtime::consts::find_mcp_service("redmine")
+    speedwave_runtime::api::consts::find_mcp_service("redmine")
         .map(|svc| {
             svc.auth_fields
                 .iter()
@@ -181,13 +161,26 @@ fn redmine_config_json_fields() -> Vec<&'static str> {
         .unwrap_or_default()
 }
 
-/// True when any of `files` exists as a non-empty file under `svc_token_dir`.
-fn has_any_credential_file(svc_token_dir: &std::path::Path, files: &[&str]) -> bool {
+fn has_any_credential_file(
+    data_dir: &std::path::Path,
+    project: &str,
+    service: &str,
+    files: &[&str],
+) -> bool {
+    let svc_token_dir = plugin::token_dir_in(data_dir, project, service);
     files.iter().any(|name| {
+        if is_builtin_secret_field(service, name) {
+            return secret_present(data_dir, project, service, name);
+        }
         std::fs::metadata(svc_token_dir.join(name))
             .map(|m| m.len() > 0)
             .unwrap_or(false)
     })
+}
+
+fn secret_present(data_dir: &std::path::Path, project: &str, service: &str, field: &str) -> bool {
+    SecretName::integration(project, service, field)
+        .is_ok_and(|name| secret_exists_in(data_dir, &name))
 }
 
 fn read_service_config(svc_token_dir: &std::path::Path) -> serde_json::Value {
@@ -198,8 +191,6 @@ fn read_service_config(svc_token_dir: &std::path::Path) -> serde_json::Value {
         .unwrap_or_else(|| serde_json::json!({}))
 }
 
-/// Reads current values for Redmine-specific fields from config.json and
-/// extracts mappings. Called by `get_integrations` for the redmine service.
 fn read_redmine_current_values(
     svc_token_dir: &std::path::Path,
     auth_fields: &[crate::types::AuthField],
@@ -237,17 +228,27 @@ fn read_redmine_current_values(
     (current_values, mappings)
 }
 
-/// Saves Redmine credentials: secret fields go to individual files,
-/// config fields (host_url, project_id) go into config.json.
 fn save_redmine_credentials(
-    svc_dir: &std::path::Path,
+    data_dir: &std::path::Path,
+    project: &str,
     credentials: &std::collections::HashMap<String, String>,
     allowed: &[&str],
 ) -> Result<(), String> {
+    let svc_dir = plugin::token_dir_in(data_dir, project, "redmine");
+    let config_fields = redmine_config_json_fields();
+    for (key, value) in credentials {
+        if !allowed.contains(&key.as_str()) {
+            return Err(format!("field '{}' not allowed for service 'redmine'", key));
+        }
+        validate_credential_field(key, value)?;
+        if key == "host_url" {
+            crate::redmine_api_cmd::validate_redmine_host_url(value)?;
+        }
+    }
+
     let has_config_fields = credentials
         .keys()
-        .any(|k| redmine_config_json_fields().contains(&k.as_str()));
-
+        .any(|k| config_fields.contains(&k.as_str()));
     let config_path = svc_dir.join("config.json");
     let mut config_obj = if has_config_fields {
         if let Ok(content) = std::fs::read_to_string(&config_path) {
@@ -260,34 +261,67 @@ fn save_redmine_credentials(
         serde_json::json!({})
     };
 
+    let mut secrets: Vec<(&str, &str)> = Vec::new();
+    let mut plain: Vec<(&str, &str)> = Vec::new();
     for (key, value) in credentials {
-        if !allowed.contains(&key.as_str()) {
-            return Err(format!("field '{}' not allowed for service 'redmine'", key));
-        }
-        validate_credential_field(key, value)?;
-        if key == "host_url" {
-            crate::redmine_api_cmd::validate_redmine_host_url(value)?;
-        }
-
-        if redmine_config_json_fields().contains(&key.as_str()) {
+        if is_builtin_secret_field("redmine", key) {
+            secrets.push((key.as_str(), value.as_str()));
+        } else if config_fields.contains(&key.as_str()) {
             config_obj[key] = serde_json::Value::String(value.clone());
         } else {
-            let file_path = svc_dir.join(key);
-            speedwave_runtime::fs_perms::write_restricted_file(&file_path, value)
-                .map_err(|e| e.to_string())?;
+            plain.push((key.as_str(), value.as_str()));
         }
     }
 
+    write_secret_fields(data_dir, project, "redmine", &secrets)?;
+    write_plain_token_files(&svc_dir, &plain)?;
+
     if has_config_fields {
+        std::fs::create_dir_all(&svc_dir).map_err(|e| e.to_string())?;
         let json = serde_json::to_string_pretty(&config_obj).map_err(|e| e.to_string())?;
-        speedwave_runtime::fs_perms::write_restricted_file(&config_path, &json)
-            .map_err(|e| e.to_string())?;
+        speedwave_fs::write_restricted_file(&config_path, &json).map_err(|e| e.to_string())?;
     }
 
     Ok(())
 }
 
-/// Validates a credential field name and value.
+fn write_secret_fields(
+    data_dir: &std::path::Path,
+    project: &str,
+    service: &str,
+    secrets: &[(&str, &str)],
+) -> Result<(), String> {
+    if secrets.is_empty() {
+        return Ok(());
+    }
+    let store = SecretStore::open(data_dir).map_err(|e| e.to_string())?;
+    for (field, value) in secrets {
+        let name = SecretName::integration(project, service, field).map_err(|e| e.to_string())?;
+        let written = if value.is_empty() {
+            store.delete(&name)
+        } else {
+            store.write(&name, value)
+        };
+        written.map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn write_plain_token_files(
+    svc_dir: &std::path::Path,
+    files: &[(&str, &str)],
+) -> Result<(), String> {
+    if files.is_empty() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(svc_dir).map_err(|e| e.to_string())?;
+    for (key, value) in files {
+        speedwave_fs::write_restricted_file(&svc_dir.join(key), value)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 fn validate_credential_field(key: &str, value: &str) -> Result<(), String> {
     if key.contains('/') || key.contains('\\') || key.contains("..") || key.contains('\0') {
         return Err(format!("invalid field name: {}", key));
@@ -316,13 +350,13 @@ pub fn get_integrations(project: String) -> Result<IntegrationsResponse, String>
     let integrations =
         config::resolve_integrations(std::path::Path::new(project_dir), &user_config, &project);
 
-    let tokens_dir = speedwave_runtime::consts::data_dir()
+    let tokens_dir = speedwave_runtime::api::consts::data_dir()
         .join("tokens")
         .join(&project);
 
     let mut service_entries = Vec::new();
 
-    for svc_desc in speedwave_runtime::consts::TOGGLEABLE_MCP_SERVICES {
+    for svc_desc in speedwave_runtime::api::consts::TOGGLEABLE_MCP_SERVICES {
         let svc = svc_desc.config_key;
         let display_name = svc_desc.display_name;
         let description = svc_desc.description;
@@ -346,7 +380,7 @@ pub fn get_integrations(project: String) -> Result<IntegrationsResponse, String>
                     None
                 };
             for field in &auth_fields {
-                if is_secret_field(&field.key) {
+                if is_builtin_secret_field(svc, &field.key) {
                     continue;
                 }
                 let descriptor = svc_desc
@@ -356,8 +390,8 @@ pub fn get_integrations(project: String) -> Result<IntegrationsResponse, String>
                     .map(|f| f.storage);
                 match descriptor {
                     Some(
-                        storage @ (speedwave_runtime::consts::FieldStorage::OAuthState
-                        | speedwave_runtime::consts::FieldStorage::OAuthStateProviderData),
+                        storage @ (speedwave_runtime::api::consts::FieldStorage::OAuthState
+                        | speedwave_runtime::api::consts::FieldStorage::OAuthStateProviderData),
                     ) => {
                         if let Some(json) = &oauth_state_json {
                             if let Some(v) = get_oauth_field(json, storage, &field.key) {
@@ -387,8 +421,12 @@ pub fn get_integrations(project: String) -> Result<IntegrationsResponse, String>
             !svc_desc.auth_fields.is_empty() && svc_desc.auth_fields.iter().all(|f| f.optional);
         let badge = if all_optional
             && configured
-            && has_any_credential_file(&svc_token_dir, svc_desc.credential_files)
-        {
+            && has_any_credential_file(
+                speedwave_runtime::api::consts::data_dir(),
+                &project,
+                svc,
+                svc_desc.credential_files,
+            ) {
             None
         } else {
             svc_desc.badge.map(|b| b.to_string())
@@ -411,7 +449,7 @@ pub fn get_integrations(project: String) -> Result<IntegrationsResponse, String>
     }
 
     let os = if cfg!(target_os = "macos") {
-        speedwave_runtime::consts::TOGGLEABLE_OS_SERVICES
+        speedwave_runtime::api::consts::TOGGLEABLE_OS_SERVICES
             .iter()
             .map(|svc| OsIntegrationStatusEntry {
                 service: svc.config_key.to_string(),
@@ -433,16 +471,18 @@ pub fn get_integrations(project: String) -> Result<IntegrationsResponse, String>
 }
 
 pub(crate) fn is_service_configured(project: &str, service: &str) -> bool {
-    is_service_configured_in(speedwave_runtime::consts::data_dir(), project, service)
+    is_service_configured_in(speedwave_runtime::api::consts::data_dir(), project, service)
 }
 
-/// `data_dir`-parameterised variant (see `plugin_oauth_expires_at_in` in `plugin_cmd.rs`).
 pub(crate) fn is_service_configured_in(
     data_dir: &std::path::Path,
     project: &str,
     service: &str,
 ) -> bool {
-    let svc_desc = match speedwave_runtime::consts::find_mcp_service(service) {
+    if service == BROWSER_SERVICE {
+        return true;
+    }
+    let svc_desc = match speedwave_runtime::api::consts::find_mcp_service(service) {
         Some(d) => d,
         None => return false,
     };
@@ -459,7 +499,7 @@ pub(crate) fn is_service_configured_in(
     };
 
     let oauth_state_json: Option<serde_json::Value> = if svc_desc.oauth_state_fields.is_some() {
-        let path = speedwave_runtime::plugin::oauth_state_file_in(data_dir, project, service);
+        let path = speedwave_runtime::api::plugin::oauth_state_file_in(data_dir, project, service);
         std::fs::read_to_string(&path)
             .ok()
             .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
@@ -471,39 +511,44 @@ pub(crate) fn is_service_configured_in(
         .auth_fields
         .iter()
         .filter(|f| !f.optional)
-        .all(|f| match f.storage {
-            speedwave_runtime::consts::FieldStorage::OAuthState
-            | speedwave_runtime::consts::FieldStorage::OAuthStateProviderData => oauth_state_json
-                .as_ref()
-                .and_then(|j| get_oauth_field(j, f.storage, f.key))
-                .map(|s| !s.is_empty())
-                .unwrap_or(false),
-            speedwave_runtime::consts::FieldStorage::WorkerMountedConfig => config_json
-                .get(f.key)
-                .and_then(|v| v.as_str())
-                .map(|s| !s.is_empty())
-                .unwrap_or(false),
-            speedwave_runtime::consts::FieldStorage::WorkerMountedToken => {
-                let path = svc_token_dir.join(f.key);
-                std::fs::metadata(&path)
-                    .map(|m| m.len() > 0)
-                    .unwrap_or(false)
+        .all(|f| {
+            if f.is_secret {
+                return secret_present(data_dir, project, service, f.key);
+            }
+            match f.storage {
+                speedwave_runtime::api::consts::FieldStorage::OAuthState
+                | speedwave_runtime::api::consts::FieldStorage::OAuthStateProviderData => {
+                    oauth_state_json
+                        .as_ref()
+                        .and_then(|j| get_oauth_field(j, f.storage, f.key))
+                        .map(|s| !s.is_empty())
+                        .unwrap_or(false)
+                }
+                speedwave_runtime::api::consts::FieldStorage::WorkerMountedConfig => config_json
+                    .get(f.key)
+                    .and_then(|v| v.as_str())
+                    .map(|s| !s.is_empty())
+                    .unwrap_or(false),
+                speedwave_runtime::api::consts::FieldStorage::WorkerMountedToken => {
+                    let path = svc_token_dir.join(f.key);
+                    std::fs::metadata(&path)
+                        .map(|m| m.len() > 0)
+                        .unwrap_or(false)
+                }
             }
         })
 }
 
-/// snake_case descriptor key → camelCase property name used in oauth.json.
-/// Delegates to the runtime SSOT so the mapping lives in one place.
 fn snake_to_oauth_json_key(key: &str) -> &str {
-    speedwave_runtime::oauth_state_migration::oauth_json_key_for(key)
+    speedwave_runtime::api::oauth_persist::oauth_json_key_for(key)
 }
 
 fn get_oauth_field<'a>(
     json: &'a serde_json::Value,
-    storage: speedwave_runtime::consts::FieldStorage,
+    storage: speedwave_runtime::api::consts::FieldStorage,
     key: &str,
 ) -> Option<&'a str> {
-    use speedwave_runtime::consts::FieldStorage;
+    use speedwave_runtime::api::consts::FieldStorage;
     let value = match storage {
         FieldStorage::OAuthStateProviderData => {
             let prop = snake_to_oauth_json_key(key);
@@ -513,12 +558,6 @@ fn get_oauth_field<'a>(
         _ => return None,
     };
     value.and_then(|v| v.as_str())
-}
-
-#[cfg(test)]
-fn is_service_configured_with_home(home: &std::path::Path, project: &str, service: &str) -> bool {
-    let data_dir = home.join(speedwave_runtime::consts::DATA_DIR);
-    is_service_configured_in(&data_dir, project, service)
 }
 
 #[tauri::command]
@@ -546,6 +585,7 @@ pub fn set_integration_enabled(
         let integrations = entry.integrations.get_or_insert_with(Default::default);
         let cfg = config::IntegrationConfig {
             enabled: Some(enabled),
+            ..Default::default()
         };
 
         if !integrations.set_service(&service, cfg) {
@@ -554,11 +594,13 @@ pub fn set_integration_enabled(
 
         config::save_user_config(&user_config)
     })
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    if service == BROWSER_SERVICE {
+        crate::browser::sync_with_active_project();
+    }
+    Ok(())
 }
 
-/// Resolves the absolute path to a native macOS CLI binary. `resources_dir` `Some` selects the
-/// bundle dir; `None` selects the dev fallback under `native/macos/<pkg>/.build/release/<binary>`.
 fn resolve_native_cli_binary_in(
     service: &str,
     resources_dir: Option<&std::path::Path>,
@@ -600,8 +642,6 @@ impl From<String> for PermissionRefusal {
     }
 }
 
-/// Parses `check_permission` JSON `{"granted": bool, "status": str, "error": str}`. `Ok(())` if
-/// `granted` is boolean `true`; otherwise the refusal, with the CLI's status when it gave one.
 fn parse_permission_output(stdout: &str) -> Result<(), PermissionRefusal> {
     let parsed: serde_json::Value = serde_json::from_str(stdout.trim())
         .map_err(|e| format!("Failed to parse permission check output: {e}"))?;
@@ -625,12 +665,10 @@ fn parse_permission_output(stdout: &str) -> Result<(), PermissionRefusal> {
             .get("status")
             .and_then(|v| v.as_str())
             .map(str::to_string),
-        reason: speedwave_runtime::log_sanitizer::sanitize(raw_error),
+        reason: speedwave_runtime::api::log_sanitizer::sanitize(raw_error),
     })
 }
 
-/// Checks macOS TCC/Automation permission for the given OS service.
-/// Spawns the native CLI with `check_permission` and parses the JSON output.
 fn check_os_permission(service: &str, launch_if_needed: bool) -> Result<(), PermissionRefusal> {
     check_os_permission_with_timeout(
         service,
@@ -639,14 +677,12 @@ fn check_os_permission(service: &str, launch_if_needed: bool) -> Result<(), Perm
     )
 }
 
-/// Inner implementation with configurable timeout for testability. `launch_if_needed=true`
-/// auto-launches the target app; `false` keeps the check passive.
 fn check_os_permission_with_timeout(
     service: &str,
     launch_if_needed: bool,
     timeout: std::time::Duration,
 ) -> Result<(), PermissionRefusal> {
-    let resources_dir = std::env::var(speedwave_runtime::consts::BUNDLE_RESOURCES_ENV)
+    let resources_dir = std::env::var(speedwave_runtime::api::consts::BUNDLE_RESOURCES_ENV)
         .ok()
         .map(std::path::PathBuf::from);
     check_os_permission_with_timeout_in(
@@ -657,8 +693,6 @@ fn check_os_permission_with_timeout(
     )
 }
 
-/// Parameterised by `resources_dir` so unit tests pass a tempdir directly
-/// instead of mutating the global `BUNDLE_RESOURCES_ENV`.
 fn check_os_permission_with_timeout_in(
     service: &str,
     launch_if_needed: bool,
@@ -677,8 +711,8 @@ fn check_os_permission_with_timeout_in(
     if launch_if_needed {
         cmd.arg("--launch");
     }
-    let output =
-        speedwave_runtime::binary::run_with_timeout_capture(&mut cmd, timeout).map_err(|e| {
+    let output = speedwave_runtime::api::binary::run_with_timeout_capture(&mut cmd, timeout)
+        .map_err(|e| {
             if e.to_string().contains("timed out after") {
                 log::warn!(
                     "{service}-cli run failed: {e} (binary={})",
@@ -769,6 +803,7 @@ pub fn set_os_integration_enabled(
         let os = integrations.os.get_or_insert_with(Default::default);
         let cfg = config::IntegrationConfig {
             enabled: Some(enabled),
+            ..Default::default()
         };
 
         if !os.set_service(&service, cfg) {
@@ -790,8 +825,6 @@ pub fn set_os_integration_enabled(
     result
 }
 
-/// Result of validating one OS integration against the actual macOS TCC state. Returned per-service
-/// to the frontend so the UI can render a toast for each integration that was auto-disabled.
 #[derive(serde::Serialize, Debug, Clone, PartialEq)]
 pub struct OsIntegrationValidation {
     pub service: String,
@@ -800,8 +833,6 @@ pub struct OsIntegrationValidation {
     pub reason: String,
 }
 
-/// Reconcile enabled OS integrations with live macOS TCC state — auto-disable any whose
-/// permission no longer holds. No-op on non-macOS. Embedded-Info.plist ID migration: ADR-049.
 #[tauri::command]
 pub fn validate_os_integrations_on_startup(
     project: String,
@@ -813,7 +844,7 @@ pub fn validate_os_integrations_on_startup(
     check_project(&project)?;
     log::info!("validating OS integrations on startup project={project} — start");
 
-    let os_services: Vec<&'static str> = speedwave_runtime::consts::TOGGLEABLE_OS_SERVICES
+    let os_services: Vec<&'static str> = speedwave_runtime::api::consts::TOGGLEABLE_OS_SERVICES
         .iter()
         .map(|s| s.config_key)
         .collect();
@@ -891,6 +922,7 @@ pub fn validate_os_integrations_on_startup(
                     svc,
                     config::IntegrationConfig {
                         enabled: Some(false),
+                        ..Default::default()
                     },
                 );
             }
@@ -954,34 +986,30 @@ pub fn save_integration_credentials(
     let allowed =
         get_allowed_fields(&service).ok_or_else(|| format!("unknown service: {}", service))?;
 
-    let svc_dir = speedwave_runtime::consts::data_dir()
-        .join("tokens")
-        .join(&project)
-        .join(&service);
-    std::fs::create_dir_all(&svc_dir).map_err(|e| e.to_string())?;
-
+    let data_dir = speedwave_runtime::api::consts::data_dir();
     if service == "redmine" {
-        return save_redmine_credentials(&svc_dir, &credentials, allowed);
+        save_redmine_credentials(data_dir, &project, &credentials, allowed)?;
+    } else {
+        save_with_field_storage(data_dir, &project, &service, &credentials)?;
     }
-
-    save_with_field_storage(&project, &service, &svc_dir, &credentials)
+    restage_container_secrets(&project);
+    Ok(())
 }
 
-/// Generic per-field routing of UI credentials by `FieldStorage` tier. Partitions `credentials`
-/// into the worker-mounted file set and the OAuth state JSON merge set, writing both with `0o600`.
 fn save_with_field_storage(
+    data_dir: &std::path::Path,
     project: &str,
     service: &str,
-    svc_dir: &std::path::Path,
     credentials: &std::collections::HashMap<String, String>,
 ) -> Result<(), String> {
     use std::collections::HashMap;
-    let svc_desc = speedwave_runtime::consts::find_mcp_service(service)
+    let svc_desc = speedwave_runtime::api::consts::find_mcp_service(service)
         .ok_or_else(|| format!("unknown service: {}", service))?;
 
-    let mut to_oauth_json: HashMap<&str, (speedwave_runtime::consts::FieldStorage, &str)> =
+    let mut to_oauth_json: HashMap<&str, (speedwave_runtime::api::consts::FieldStorage, &str)> =
         HashMap::new();
-    let mut to_tokens_dir: HashMap<&str, &str> = HashMap::new();
+    let mut to_tokens_dir: Vec<(&str, &str)> = Vec::new();
+    let mut to_store: Vec<(&str, &str)> = Vec::new();
     for (key, value) in credentials {
         if !crate::types::is_allowed_field(service, key) {
             return Err(format!(
@@ -990,70 +1018,62 @@ fn save_with_field_storage(
             ));
         }
         validate_credential_field(key, value)?;
+        if is_builtin_secret_field(service, key) {
+            to_store.push((key.as_str(), value.as_str()));
+            continue;
+        }
         match crate::types::field_storage(service, key) {
-            Some(s @ speedwave_runtime::consts::FieldStorage::OAuthState)
-            | Some(s @ speedwave_runtime::consts::FieldStorage::OAuthStateProviderData) => {
+            Some(s @ speedwave_runtime::api::consts::FieldStorage::OAuthState)
+            | Some(s @ speedwave_runtime::api::consts::FieldStorage::OAuthStateProviderData) => {
                 to_oauth_json.insert(key.as_str(), (s, value.as_str()));
             }
-            _ => {
-                to_tokens_dir.insert(key.as_str(), value.as_str());
-            }
+            _ => to_tokens_dir.push((key.as_str(), value.as_str())),
         }
     }
-
-    for (key, value) in &to_tokens_dir {
-        let file_path = svc_dir.join(key);
-        speedwave_runtime::fs_perms::write_restricted_file(&file_path, value)
-            .map_err(|e| e.to_string())?;
+    if !to_oauth_json.is_empty() && svc_desc.oauth_state_fields.is_none() {
+        return Err(format!(
+            "service '{}' has no oauth_state_fields but received OAuth-state values",
+            service
+        ));
     }
 
+    write_secret_fields(data_dir, project, service, &to_store)?;
+    write_plain_token_files(
+        &plugin::token_dir_in(data_dir, project, service),
+        &to_tokens_dir,
+    )?;
     if !to_oauth_json.is_empty() {
-        if svc_desc.oauth_state_fields.is_none() {
-            return Err(format!(
-                "service '{}' has no oauth_state_fields but received OAuth-state values",
-                service
-            ));
-        }
-        merge_oauth_state_json(project, service, &to_oauth_json)?;
+        merge_oauth_state_json_in(data_dir, project, service, &to_oauth_json)?;
     }
     Ok(())
 }
 
-/// Read-modify-write merge into `oauth/<project>/<service>.json`. `provider` is derived from the
-/// descriptor; IdP-specific fields land under `providerData`, rest top-level (ADR-060). 0o600 kept.
-fn merge_oauth_state_json(
-    project: &str,
-    service: &str,
-    fields: &std::collections::HashMap<&str, (speedwave_runtime::consts::FieldStorage, &str)>,
-) -> Result<(), String> {
-    merge_oauth_state_json_in(
-        speedwave_runtime::consts::data_dir(),
-        project,
-        service,
-        fields,
-    )
-}
-
-/// Parameterised by `data_dir` so unit tests avoid the `consts::data_dir()`
-/// `OnceLock` cache. Production callers go through `merge_oauth_state_json`.
 fn merge_oauth_state_json_in(
     data_dir: &std::path::Path,
     project: &str,
     service: &str,
-    fields: &std::collections::HashMap<&str, (speedwave_runtime::consts::FieldStorage, &str)>,
+    fields: &std::collections::HashMap<&str, (speedwave_runtime::api::consts::FieldStorage, &str)>,
 ) -> Result<(), String> {
-    use speedwave_runtime::consts::FieldStorage;
+    use speedwave_runtime::api::consts::FieldStorage;
+    if let Some(secret) = fields
+        .keys()
+        .find(|key| is_builtin_secret_field(service, key))
+    {
+        return Err(format!(
+            "field '{secret}' is a secret and not stored in the OAuth state"
+        ));
+    }
     let provider = provider_id_for_service(service)
         .ok_or_else(|| format!("service '{service}' has no provider id mapping"))?;
-    let path = speedwave_runtime::plugin::oauth_state_file_in(data_dir, project, service);
+    let path = speedwave_runtime::api::plugin::oauth_state_file_in(data_dir, project, service);
     let parent = path.parent().ok_or_else(|| "no parent".to_string())?;
     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    speedwave_runtime::fs_perms::set_owner_only_dir(parent)?;
+    speedwave_fs::set_owner_only_dir(parent)?;
     let mut state: serde_json::Value = read_existing_oauth_state(&path, provider)?;
     let obj = state
         .as_object_mut()
         .ok_or_else(|| "oauth state must be a JSON object".to_string())?;
-    speedwave_runtime::oauth_state_migration::ensure_provider_data_object(obj);
+    speedwave_runtime::api::oauth_persist::ensure_provider_data_object(obj);
     for (key, (storage, value)) in fields {
         let prop = snake_to_oauth_json_key(key).to_string();
         match storage {
@@ -1071,10 +1091,9 @@ fn merge_oauth_state_json_in(
         }
     }
     let body = serde_json::to_string_pretty(&state).map_err(|e| e.to_string())? + "\n";
-    speedwave_runtime::fs_perms::write_restricted_file(&path, &body).map_err(|e| e.to_string())
+    speedwave_fs::write_restricted_file(&path, &body).map_err(|e| e.to_string())
 }
 
-/// Corrupt JSON: warn + fresh skeleton (silent loss would orphan the user).
 fn read_existing_oauth_state(
     path: &std::path::Path,
     provider: &str,
@@ -1114,7 +1133,7 @@ pub fn save_redmine_mappings(
 ) -> Result<(), String> {
     check_project(&project)?;
     log::info!("saving Redmine mappings project={project}");
-    let config_path = speedwave_runtime::consts::data_dir()
+    let config_path = speedwave_runtime::api::consts::data_dir()
         .join("tokens")
         .join(&project)
         .join("redmine")
@@ -1148,8 +1167,8 @@ pub fn save_redmine_mappings(
     config_obj["mappings"] = serde_json::Value::Object(mappings.into_iter().collect());
 
     let json = serde_json::to_string_pretty(&config_obj).map_err(|e| e.to_string())?;
-    speedwave_runtime::fs_perms::write_restricted_file(&config_path, &json)
-        .map_err(|e| e.to_string())?;
+    speedwave_fs::write_restricted_file(&config_path, &json).map_err(|e| e.to_string())?;
+    restage_container_secrets(&project);
 
     Ok(())
 }
@@ -1164,6 +1183,49 @@ fn remove_credential_files(svc_dir: &std::path::Path, files: &[&str]) -> Result<
     Ok(())
 }
 
+fn remove_integration_credentials_in(
+    data_dir: &std::path::Path,
+    project: &str,
+    service: &str,
+    files: &[&str],
+) -> Result<(), String> {
+    remove_integration_secrets_in(data_dir, project, service)?;
+    remove_credential_files(&plugin::token_dir_in(data_dir, project, service), files)?;
+    let svc_desc = speedwave_runtime::api::consts::find_mcp_service(service);
+    if svc_desc.is_some_and(|d| d.oauth_state_fields.is_some()) {
+        let oauth_path = plugin::oauth_state_file_in(data_dir, project, service);
+        if oauth_path.exists() {
+            std::fs::remove_file(&oauth_path).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+fn remove_integration_secrets_in(
+    data_dir: &std::path::Path,
+    project: &str,
+    service: &str,
+) -> Result<(), String> {
+    let mut names = Vec::new();
+    for field in builtin_secret_fields(service) {
+        names.push(SecretName::integration(project, service, field));
+    }
+    if speedwave_runtime::api::consts::find_mcp_service(service)
+        .is_some_and(|d| d.oauth_state_fields.is_some())
+    {
+        names.push(SecretName::oauth_client_secret(project, service));
+    }
+    if names.is_empty() {
+        return Ok(());
+    }
+    let store = SecretStore::open(data_dir).map_err(|e| e.to_string())?;
+    for name in names {
+        let name = name.map_err(|e| e.to_string())?;
+        store.delete(&name).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub fn delete_integration_credentials(project: String, service: String) -> Result<(), String> {
     check_project(&project)?;
@@ -1171,21 +1233,14 @@ pub fn delete_integration_credentials(project: String, service: String) -> Resul
     let allowed =
         get_allowed_fields(&service).ok_or_else(|| format!("unknown service: {}", service))?;
 
-    let svc_dir = speedwave_runtime::consts::data_dir()
-        .join("tokens")
-        .join(&project)
-        .join(&service);
+    remove_integration_credentials_in(
+        speedwave_runtime::api::consts::data_dir(),
+        &project,
+        &service,
+        allowed,
+    )?;
 
-    remove_credential_files(&svc_dir, allowed)?;
-
-    let svc_desc = speedwave_runtime::consts::find_mcp_service(&service);
-    if svc_desc.is_some_and(|d| d.oauth_state_fields.is_some()) {
-        let oauth_path = speedwave_runtime::plugin::oauth_state_file(&project, &service);
-        if oauth_path.exists() {
-            std::fs::remove_file(&oauth_path).map_err(|e| e.to_string())?;
-        }
-    }
-
+    let svc_desc = speedwave_runtime::api::consts::find_mcp_service(&service);
     let all_optional = svc_desc
         .map(|d| !d.auth_fields.is_empty() && d.auth_fields.iter().all(|f| f.optional))
         .unwrap_or(false);
@@ -1197,6 +1252,7 @@ pub fn delete_integration_credentials(project: String, service: String) -> Resul
                 let integrations = entry.integrations.get_or_insert_with(Default::default);
                 let cfg = config::IntegrationConfig {
                     enabled: Some(false),
+                    ..Default::default()
                 };
                 integrations.set_service(&service, cfg);
                 config::save_user_config(&user_config)?;
@@ -1206,42 +1262,72 @@ pub fn delete_integration_credentials(project: String, service: String) -> Resul
         .map_err(|e| e.to_string())?;
     }
 
+    restage_container_secrets(&project);
     Ok(())
 }
 
-/// Builds missing worker images for `project`. Returns sanitized error on failure.
-pub fn ensure_project_images_built(
-    rt: &speedwave_runtime::runtime::LockedRuntime,
+pub(crate) fn restage_container_secrets(project: &str) {
+    let project = project.to_string();
+    let spawned = std::thread::Builder::new()
+        .name("restage-secrets".to_string())
+        .spawn(move || {
+            let _ = restage_secrets(&speedwave_runtime::api::runtime::detect_runtime(), &project);
+        });
+    if spawned.is_err() {
+        log::warn!("failed to start the container secrets update");
+    }
+}
+
+pub(crate) fn restage_container_secrets_now(project: &str) -> Result<(), String> {
+    restage_secrets(&speedwave_runtime::api::runtime::detect_runtime(), project)
+}
+
+fn restage_secrets(
+    rt: &speedwave_runtime::api::runtime::LockedRuntime,
     project: &str,
 ) -> Result<(), String> {
-    let user_config = speedwave_runtime::config::load_user_config()
+    if !rt.is_available() {
+        return Ok(());
+    }
+    rt.stage_project_secrets(project).map_err(|e| {
+        log::warn!("could not update the container secrets of project {project}: {e:#}");
+        format!(
+            "The change is saved on this computer, but the running containers could not be updated ({}). Restart the project to apply it.",
+            speedwave_runtime::api::build::user_facing_engine_error(&e)
+        )
+    })
+}
+
+pub fn ensure_project_images_built(
+    rt: &speedwave_runtime::api::runtime::LockedRuntime,
+    project: &str,
+) -> Result<(), String> {
+    let user_config = speedwave_runtime::api::config::load_user_config()
         .map_err(|e| format!("failed to load user config: {e}"))?;
     let dir = user_config
         .require_project(project)
         .map_err(|e| e.to_string())?
         .dir
         .clone();
-    let integrations = speedwave_runtime::config::resolve_integrations(
+    let integrations = speedwave_runtime::api::config::resolve_integrations(
         std::path::Path::new(&dir),
         &user_config,
         project,
     );
-    let manifest = speedwave_runtime::bundle::load_current_bundle_manifest()
+    let manifest = speedwave_runtime::api::bundle::load_current_bundle_manifest()
         .map_err(|e| format!("failed to load bundle manifest: {e:#}"))?;
-    let enabled = speedwave_runtime::build::enabled_images(&integrations);
-    speedwave_runtime::build::build_missing_images_locked(rt, &enabled, &manifest)
-        .map_err(|e| speedwave_runtime::build::user_facing_engine_error(&e))?;
+    let enabled = speedwave_runtime::api::build::enabled_images(&integrations);
+    speedwave_runtime::api::build::build_missing_images_locked(rt, &enabled, &manifest)
+        .map_err(|e| speedwave_runtime::api::build::user_facing_engine_error(&e))?;
 
     let enabled_plugin_ids = integrations.enabled_plugin_service_ids();
-    speedwave_runtime::plugin::ensure_plugin_images(rt, &enabled_plugin_ids)
-        .map_err(|e| speedwave_runtime::build::user_facing_engine_error(&e))?;
+    speedwave_runtime::api::plugin::ensure_plugin_images(rt, &enabled_plugin_ids)
+        .map_err(|e| speedwave_runtime::api::build::user_facing_engine_error(&e))?;
     Ok(())
 }
 
-/// Removes worker images that `project` no longer enables. Per-project scope (ADR-057): switching
-/// to a project that needs a pruned image triggers a lazy build. Warn-only — never blocks restart.
-fn prune_unused_worker_images(rt: &speedwave_runtime::runtime::LockedRuntime, project: &str) {
-    let user_config = match speedwave_runtime::config::load_user_config() {
+fn prune_unused_worker_images(rt: &speedwave_runtime::api::runtime::LockedRuntime, project: &str) {
+    let user_config = match speedwave_runtime::api::config::load_user_config() {
         Ok(c) => c,
         Err(e) => {
             log::warn!("failed to load user config while pruning worker images: {e}");
@@ -1255,27 +1341,26 @@ fn prune_unused_worker_images(rt: &speedwave_runtime::runtime::LockedRuntime, pr
             return;
         }
     };
-    let integrations = speedwave_runtime::config::resolve_integrations(
+    let integrations = speedwave_runtime::api::config::resolve_integrations(
         std::path::Path::new(&dir),
         &user_config,
         project,
     );
-    let keep = speedwave_runtime::build::enabled_images(&integrations);
-    let manifest = match speedwave_runtime::bundle::load_current_bundle_manifest() {
+    let keep = speedwave_runtime::api::build::enabled_images(&integrations);
+    let manifest = match speedwave_runtime::api::bundle::load_current_bundle_manifest() {
         Ok(m) => m,
         Err(e) => {
             log::warn!("failed to load bundle manifest while pruning worker images: {e:#}");
             return;
         }
     };
-    if let Err(e) =
-        speedwave_runtime::build::prune_orphan_current_bundle_images_locked(rt, &manifest, &keep)
-    {
+    if let Err(e) = speedwave_runtime::api::build::prune_orphan_current_bundle_images_locked(
+        rt, &manifest, &keep,
+    ) {
         log::warn!("failed to prune unused worker images: {e}");
     }
 }
 
-/// Rolls a service back to `enabled: false`; called when on-demand build fails.
 fn rollback_integration_to_disabled(project: &str, service: &str) {
     let result = config::with_config_lock(|| {
         let mut user_config = config::load_user_config()?;
@@ -1285,9 +1370,10 @@ fn rollback_integration_to_disabled(project: &str, service: &str) {
         let integrations = entry.integrations.get_or_insert_with(Default::default);
         let cfg = config::IntegrationConfig {
             enabled: Some(false),
+            ..Default::default()
         };
         if !integrations.set_service(service, cfg) {
-            let is_installed_plugin = speedwave_runtime::plugin::list_installed_plugins()
+            let is_installed_plugin = speedwave_runtime::api::plugin::list_installed_plugins()
                 .unwrap_or_default()
                 .iter()
                 .any(|m| m.service_id.as_deref() == Some(service) || m.slug == service);
@@ -1307,15 +1393,14 @@ fn rollback_integration_to_disabled(project: &str, service: &str) {
 pub async fn restart_integration_containers(
     project: String,
     just_enabled: Option<String>,
-    oauth: tauri::State<'_, crate::reconcile::SharedOauth>,
 ) -> Result<(), String> {
-    let oauth_arc = oauth.inner().clone();
     tokio::task::spawn_blocking(move || {
+        crate::secret_store_cmd::ensure_ready_for_start()?;
         crate::containers_cmd::ensure_images_ready()?;
         check_project(&project)?;
-        if let Ok(cfg) = speedwave_runtime::config::load_user_config() {
+        if let Ok(cfg) = speedwave_runtime::api::config::load_user_config() {
             if let Some(p) = cfg.find_project(&project) {
-                speedwave_runtime::cloudstorage::check_project_readable_or_err(
+                speedwave_runtime::api::cloudstorage::check_project_readable_or_err(
                     std::path::Path::new(&p.dir),
                 )?;
             }
@@ -1323,7 +1408,7 @@ pub async fn restart_integration_containers(
         log::info!(
             "restarting integration containers project={project} just_enabled={just_enabled:?}"
         );
-        let rt = speedwave_runtime::runtime::detect_runtime();
+        let rt = speedwave_runtime::api::runtime::detect_runtime();
         rt.ensure_ready().map_err(|e| e.to_string())?;
 
         if let Err(sanitized) = ensure_project_images_built(&rt, &project) {
@@ -1337,19 +1422,17 @@ pub async fn restart_integration_containers(
         }
 
         rt.transaction(&project, |rt| -> anyhow::Result<()> {
-            speedwave_runtime::update::save_snapshot(&project).map_err(|e| {
+            speedwave_runtime::api::update::save_snapshot(&project).map_err(|e| {
                 anyhow::anyhow!(
                     "Cannot safely restart: failed to write rollback snapshot ({e})"
                 )
             })?;
 
-            crate::ensure_oauth_running(&oauth_arc, &project);
-
             use crate::types::IntoAnyhow;
             crate::containers_cmd::render_and_save_compose(&project).into_anyhow()?;
 
             let up_result =
-                speedwave_runtime::runtime::compose_validate_with_retry(rt, &project)
+                speedwave_runtime::api::runtime::compose_validate_with_retry(rt, &project)
                     .and_then(|()| rt.compose_up(&project));
 
             if let Err(e) = up_result {
@@ -1357,7 +1440,7 @@ pub async fn restart_integration_containers(
                 if let Some(svc) = just_enabled.as_deref() {
                     rollback_integration_to_disabled(&project, svc);
                 }
-                if let Err(rb_err) = speedwave_runtime::update::rollback_containers(rt, &project) {
+                if let Err(rb_err) = speedwave_runtime::api::update::rollback_containers(rt, &project) {
                     log::error!("rollback also failed after restart failure: {rb_err}");
                     anyhow::bail!(
                         "Restart failed: {e}. Rollback also failed: {rb_err}. Containers may be in an inconsistent state. Run speedwave to restart manually."
@@ -1388,23 +1471,95 @@ pub async fn restart_integration_containers(
 mod tests {
     use super::*;
 
-    /// Drift guard: the camelCase keys derived from `OAuthStateProviderData` descriptors must
-    /// equal the runtime `IDENTITY_KEYS` nested under `providerData`.
+    fn is_service_configured_with_home(
+        home: &std::path::Path,
+        project: &str,
+        service: &str,
+    ) -> bool {
+        let data_dir = home.join(speedwave_runtime::api::consts::DATA_DIR);
+        is_service_configured_in(&data_dir, project, service)
+    }
+
+    const SENTINEL: &str = "SENTINEL-997-integrations";
+
+    fn data_dir_of(home: &std::path::Path) -> std::path::PathBuf {
+        home.join(speedwave_runtime::api::consts::DATA_DIR)
+    }
+
+    fn plant_secret(
+        data_dir: &std::path::Path,
+        project: &str,
+        service: &str,
+        field: &str,
+        value: &str,
+    ) {
+        std::fs::create_dir_all(data_dir).unwrap();
+        let name = SecretName::integration(project, service, field).unwrap();
+        SecretStore::open(data_dir)
+            .unwrap()
+            .write(&name, value)
+            .unwrap();
+    }
+
+    fn plant_secret_without_install_key(
+        data_dir: &std::path::Path,
+        project: &str,
+        service: &str,
+        field: &str,
+        value: &str,
+    ) {
+        std::fs::create_dir_all(data_dir).unwrap();
+        let name = SecretName::integration(project, service, field).unwrap();
+        SecretStore::open(data_dir)
+            .unwrap()
+            .write(&name, value)
+            .unwrap();
+        std::fs::remove_file(data_dir.join("secret-store.key")).unwrap();
+    }
+
+    fn read_secret(
+        data_dir: &std::path::Path,
+        project: &str,
+        service: &str,
+        field: &str,
+    ) -> Option<String> {
+        let name = SecretName::integration(project, service, field).unwrap();
+        SecretStore::open(data_dir)
+            .unwrap()
+            .read(&name)
+            .unwrap()
+            .map(|value| value.as_str().to_string())
+    }
+
+    fn secret_file_exists(
+        data_dir: &std::path::Path,
+        project: &str,
+        service: &str,
+        field: &str,
+    ) -> bool {
+        let name = SecretName::integration(project, service, field).unwrap();
+        secret_exists_in(data_dir, &name)
+    }
+
+    fn no_plaintext_secret(data_dir: &std::path::Path, value: &str) {
+        let leaks = crate::types::test_support::files_containing(data_dir, value);
+        assert!(leaks.is_empty(), "a secret is stored as plaintext");
+    }
+
     #[test]
     fn provider_data_descriptor_keys_match_runtime_identity_keys() {
-        let mut got: Vec<&str> = speedwave_runtime::consts::TOGGLEABLE_MCP_SERVICES
+        let mut got: Vec<&str> = speedwave_runtime::api::consts::TOGGLEABLE_MCP_SERVICES
             .iter()
             .flat_map(|svc| svc.auth_fields.iter())
             .filter(|f| {
-                f.storage == speedwave_runtime::consts::FieldStorage::OAuthStateProviderData
+                f.storage == speedwave_runtime::api::consts::FieldStorage::OAuthStateProviderData
             })
             .map(|f| snake_to_oauth_json_key(f.key))
             .collect();
         got.sort_unstable();
         got.dedup();
 
-        let mut expected: Vec<&str> =
-            speedwave_runtime::oauth_state_migration::IDENTITY_KEYS.to_vec();
+        let mut expected: Vec<&str> = speedwave_runtime::api::oauth_persist::IDENTITY_KEYS.to_vec();
         expected.sort_unstable();
 
         assert_eq!(
@@ -1418,6 +1573,7 @@ mod tests {
         let mut cfg = config::IntegrationsConfig::default();
         let ic = config::IntegrationConfig {
             enabled: Some(true),
+            ..Default::default()
         };
         assert!(cfg.set_service("slack", ic));
         assert_eq!(cfg.slack.unwrap().enabled, Some(true));
@@ -1438,6 +1594,7 @@ mod tests {
             let mut cfg = config::IntegrationsConfig::default();
             let ic = config::IntegrationConfig {
                 enabled: Some(true),
+                ..Default::default()
             };
             assert!(
                 cfg.set_service(key, ic),
@@ -1452,12 +1609,14 @@ mod tests {
         let mut cfg = config::IntegrationsConfig::default();
         let ic = config::IntegrationConfig {
             enabled: Some(true),
+            ..Default::default()
         };
         assert!(!cfg.set_service("unknown", ic));
         assert!(!cfg.set_service(
             "os",
             config::IntegrationConfig {
-                enabled: Some(true)
+                enabled: Some(true),
+                ..Default::default()
             }
         ));
     }
@@ -1637,13 +1796,12 @@ mod tests {
         assert!(detect_oauth_action_required_in(tmp.path(), "any-project", "github").is_none());
     }
 
-    /// Writes a slack oauth.json for detect tests; scopes/lastRefreshAt knobs.
     fn write_slack_state_for_detect(
         data_dir: &std::path::Path,
         granted: &[&str],
         last_refresh_at: &str,
     ) {
-        let path = speedwave_runtime::plugin::oauth_state_file_in(data_dir, "p", "slack");
+        let path = speedwave_runtime::api::plugin::oauth_state_file_in(data_dir, "p", "slack");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(
             &path,
@@ -1651,7 +1809,6 @@ mod tests {
                 "provider": "slack",
                 "providerData": { "clientId": "1.2" },
                 "grantedScopes": granted,
-                "refreshToken": "xoxe-1-rt",
                 "lastRefreshAt": last_refresh_at,
             })
             .to_string(),
@@ -1659,13 +1816,10 @@ mod tests {
         .unwrap();
     }
 
-    /// Every currently-required slack scope, as Slack echoes them (SSOT-derived).
     fn all_slack_scopes() -> Vec<&'static str> {
-        speedwave_runtime::consts::SLACK_OAUTH_BASE_SCOPES.to_vec()
+        speedwave_runtime::api::consts::SLACK_OAUTH_BASE_SCOPES.to_vec()
     }
 
-    /// The pre-DM grant (8 scopes, shipped before im/mpim support). Deliberately
-    /// hardcoded — NOT SSOT-derived — so the upgrade-path test below can fail.
     const LEGACY_PRE_DM_SLACK_SCOPES: &[&str] = &[
         "chat:write",
         "channels:read",
@@ -1750,7 +1904,7 @@ mod tests {
     #[test]
     fn detect_oauth_action_required_slack_some_on_stale_shape() {
         let tmp = tempfile::tempdir().unwrap();
-        let path = speedwave_runtime::plugin::oauth_state_file_in(tmp.path(), "p", "slack");
+        let path = speedwave_runtime::api::plugin::oauth_state_file_in(tmp.path(), "p", "slack");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, r#"{"provider":"slack"}"#).unwrap();
         assert_eq!(
@@ -1784,7 +1938,7 @@ mod tests {
     #[test]
     fn oauth_identity_built_from_provider_data() {
         let tmp = tempfile::tempdir().unwrap();
-        let path = speedwave_runtime::plugin::oauth_state_file_in(tmp.path(), "p", "slack");
+        let path = speedwave_runtime::api::plugin::oauth_state_file_in(tmp.path(), "p", "slack");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(
             &path,
@@ -1848,7 +2002,8 @@ mod tests {
     #[test]
     fn detect_oauth_action_required_some_when_present_but_stale() {
         let tmp = tempfile::tempdir().unwrap();
-        let path = speedwave_runtime::plugin::oauth_state_file_in(tmp.path(), "p", "sharepoint");
+        let path =
+            speedwave_runtime::api::plugin::oauth_state_file_in(tmp.path(), "p", "sharepoint");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(
             &path,
@@ -1865,7 +2020,8 @@ mod tests {
     #[test]
     fn detect_oauth_action_required_none_when_well_formed_and_scopes_cover() {
         let tmp = tempfile::tempdir().unwrap();
-        let path = speedwave_runtime::plugin::oauth_state_file_in(tmp.path(), "p", "sharepoint");
+        let path =
+            speedwave_runtime::api::plugin::oauth_state_file_in(tmp.path(), "p", "sharepoint");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let granted: Vec<String> = sharepoint_required_scopes();
         std::fs::write(
@@ -1885,7 +2041,7 @@ mod tests {
     #[test]
     fn sharepoint_required_scopes_matches_ssot_lowercased() {
         let scopes = sharepoint_required_scopes();
-        let expected: Vec<String> = speedwave_runtime::consts::SHAREPOINT_OAUTH_SCOPES
+        let expected: Vec<String> = speedwave_runtime::api::consts::SHAREPOINT_OAUTH_SCOPES
             .split_whitespace()
             .map(|s| s.to_lowercase())
             .collect();
@@ -1900,12 +2056,14 @@ mod tests {
             "slack",
             config::IntegrationConfig {
                 enabled: Some(true),
+                ..Default::default()
             },
         );
         cfg.set_service(
             "slack",
             config::IntegrationConfig {
                 enabled: Some(false),
+                ..Default::default()
             },
         );
         assert_eq!(cfg.slack.unwrap().enabled, Some(false));
@@ -1948,14 +2106,15 @@ mod tests {
 
     #[test]
     fn os_integrations_config_get_service_covers_every_toggleable_service() {
-        use speedwave_runtime::config::{IntegrationConfig, OsIntegrationsConfig};
+        use speedwave_runtime::api::config::{IntegrationConfig, OsIntegrationsConfig};
         let mut cfg = OsIntegrationsConfig::default();
-        for svc in speedwave_runtime::consts::TOGGLEABLE_OS_SERVICES {
+        for svc in speedwave_runtime::api::consts::TOGGLEABLE_OS_SERVICES {
             assert!(
                 cfg.set_service(
                     svc.config_key,
                     IntegrationConfig {
-                        enabled: Some(true)
+                        enabled: Some(true),
+                        ..Default::default()
                     }
                 ),
                 "set_service must accept '{}'",
@@ -1973,7 +2132,7 @@ mod tests {
 
     #[test]
     fn os_integrations_config_get_service_rejects_unknown() {
-        use speedwave_runtime::config::OsIntegrationsConfig;
+        use speedwave_runtime::api::config::OsIntegrationsConfig;
         let cfg = OsIntegrationsConfig::default();
         assert!(cfg.get_service("contacts").is_none());
         assert!(cfg.get_service("").is_none());
@@ -2054,19 +2213,24 @@ mod tests {
     }
 
     #[test]
-    fn save_redmine_credentials_writes_config_fields_to_json() {
+    fn save_redmine_credentials_writes_config_fields_to_json_and_the_key_to_the_store() {
         let tmp = tempfile::tempdir().unwrap();
-        let svc_dir = tmp.path();
+        let data_dir = tmp.path();
+        let svc_dir = plugin::token_dir_in(data_dir, "proj", "redmine");
         let mut creds = std::collections::HashMap::new();
         creds.insert("host_url".to_string(), "https://r.test".to_string());
         creds.insert("project_id".to_string(), "proj1".to_string());
-        creds.insert("api_key".to_string(), "secret123".to_string());
+        creds.insert("api_key".to_string(), SENTINEL.to_string());
 
         let allowed = &["api_key", "host_url", "project_id", "config.json"];
-        save_redmine_credentials(svc_dir, &creds, allowed).unwrap();
+        save_redmine_credentials(data_dir, "proj", &creds, allowed).unwrap();
 
-        let api_key = std::fs::read_to_string(svc_dir.join("api_key")).unwrap();
-        assert_eq!(api_key, "secret123");
+        assert_eq!(
+            read_secret(data_dir, "proj", "redmine", "api_key").as_deref(),
+            Some(SENTINEL)
+        );
+        assert!(!svc_dir.join("api_key").exists());
+        no_plaintext_secret(data_dir, SENTINEL);
 
         let config_content = std::fs::read_to_string(svc_dir.join("config.json")).unwrap();
         let config_json: serde_json::Value = serde_json::from_str(&config_content).unwrap();
@@ -2083,7 +2247,7 @@ mod tests {
         creds.insert("evil_field".to_string(), "value".to_string());
 
         let allowed = &["api_key", "host_url"];
-        let result = save_redmine_credentials(tmp.path(), &creds, allowed);
+        let result = save_redmine_credentials(tmp.path(), "proj", &creds, allowed);
         assert!(result.is_err());
         assert!(result.unwrap_err().contains("not allowed"));
     }
@@ -2099,10 +2263,12 @@ mod tests {
             let tmp = tempfile::tempdir().unwrap();
             let mut creds = std::collections::HashMap::new();
             creds.insert("host_url".to_string(), bad.to_string());
-            let result = save_redmine_credentials(tmp.path(), &creds, allowed);
+            let result = save_redmine_credentials(tmp.path(), "proj", &creds, allowed);
             assert!(result.is_err(), "must reject host_url {bad}");
             assert!(
-                !tmp.path().join("config.json").exists(),
+                !plugin::token_dir_in(tmp.path(), "proj", "redmine")
+                    .join("config.json")
+                    .exists(),
                 "no config.json must be written for a rejected host_url {bad}"
             );
         }
@@ -2111,19 +2277,240 @@ mod tests {
     #[test]
     fn save_redmine_credentials_skips_config_json_when_only_secret_fields() {
         let tmp = tempfile::tempdir().unwrap();
-        let svc_dir = tmp.path();
+        let data_dir = tmp.path();
+        let svc_dir = plugin::token_dir_in(data_dir, "proj", "redmine");
         let mut creds = std::collections::HashMap::new();
-        creds.insert("api_key".to_string(), "secret123".to_string());
+        creds.insert("api_key".to_string(), SENTINEL.to_string());
 
         let allowed = &["api_key", "host_url", "project_id", "config.json"];
-        save_redmine_credentials(svc_dir, &creds, allowed).unwrap();
+        save_redmine_credentials(data_dir, "proj", &creds, allowed).unwrap();
 
-        assert!(svc_dir.join("api_key").exists());
-
+        assert!(secret_file_exists(data_dir, "proj", "redmine", "api_key"));
+        assert!(!svc_dir.join("api_key").exists());
         assert!(
             !svc_dir.join("config.json").exists(),
             "config.json should not be written when only secret fields are saved"
         );
+    }
+
+    #[test]
+    fn save_redmine_credentials_writes_nothing_when_one_field_is_invalid() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path();
+        let mut creds = std::collections::HashMap::new();
+        creds.insert("api_key".to_string(), SENTINEL.to_string());
+        creds.insert("host_url".to_string(), "http://127.0.0.1/".to_string());
+
+        let allowed = &["api_key", "host_url", "project_id", "config.json"];
+        assert!(save_redmine_credentials(data_dir, "proj", &creds, allowed).is_err());
+
+        assert!(!secret_file_exists(data_dir, "proj", "redmine", "api_key"));
+        assert!(!data_dir.join("tokens").exists());
+    }
+
+    #[test]
+    fn saving_credentials_leaves_no_secret_in_a_plaintext_file() {
+        let cases: [(&str, &[(&str, &str)]); 5] = [
+            (
+                "gitlab",
+                &[
+                    ("token", SENTINEL),
+                    ("host_url", "https://gitlab.example.com"),
+                ],
+            ),
+            ("github", &[("token", SENTINEL)]),
+            (
+                "atlassian",
+                &[
+                    ("api_token", SENTINEL),
+                    ("email", "dev@example.test"),
+                    ("site_url", "https://x.atlassian.net"),
+                ],
+            ),
+            ("context7", &[("api_key", SENTINEL)]),
+            (
+                "sharepoint",
+                &[
+                    ("client_id", "cid"),
+                    ("tenant_id", "tid"),
+                    ("site_id", "site"),
+                ],
+            ),
+        ];
+        for (service, fields) in cases {
+            let tmp = tempfile::tempdir().unwrap();
+            let data_dir = tmp.path();
+            let creds: std::collections::HashMap<String, String> = fields
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+
+            save_with_field_storage(data_dir, "proj", service, &creds).unwrap();
+
+            no_plaintext_secret(data_dir, SENTINEL);
+            let svc_dir = plugin::token_dir_in(data_dir, "proj", service);
+            for (key, value) in fields {
+                if is_builtin_secret_field(service, key) {
+                    assert_eq!(
+                        read_secret(data_dir, "proj", service, key).as_deref(),
+                        Some(*value),
+                        "{service}.{key} must be in the store"
+                    );
+                    assert!(!svc_dir.join(key).exists());
+                } else if *key == "client_id" || *key == "tenant_id" {
+                    let state = std::fs::read_to_string(plugin::oauth_state_file_in(
+                        data_dir, "proj", service,
+                    ))
+                    .unwrap();
+                    assert!(state.contains(value));
+                } else {
+                    assert_eq!(std::fs::read_to_string(svc_dir.join(key)).unwrap(), *value);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn saving_a_refresh_token_goes_to_the_store_and_never_to_the_state_json() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path();
+        let creds: std::collections::HashMap<String, String> = [
+            ("client_id".to_string(), "cid".to_string()),
+            ("refresh_token".to_string(), SENTINEL.to_string()),
+        ]
+        .into_iter()
+        .collect();
+
+        save_with_field_storage(data_dir, "proj", "sharepoint", &creds).unwrap();
+
+        let name = SecretName::oauth_refresh_token("proj", "sharepoint").unwrap();
+        assert!(secret_exists_in(data_dir, &name));
+        let state: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(plugin::oauth_state_file_in(data_dir, "proj", "sharepoint"))
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(state.get("refreshToken").is_none());
+        assert_eq!(state["providerData"]["clientId"], "cid");
+        no_plaintext_secret(data_dir, SENTINEL);
+    }
+
+    #[test]
+    fn saving_an_empty_secret_removes_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path();
+        plant_secret(data_dir, "proj", "github", "token", SENTINEL);
+        let creds: std::collections::HashMap<String, String> =
+            [("token".to_string(), String::new())].into_iter().collect();
+
+        save_with_field_storage(data_dir, "proj", "github", &creds).unwrap();
+
+        assert!(!secret_file_exists(data_dir, "proj", "github", "token"));
+        assert!(!is_service_configured_in(data_dir, "proj", "github"));
+    }
+
+    #[test]
+    fn saving_rejects_a_field_the_service_does_not_allow_and_writes_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path();
+        let creds: std::collections::HashMap<String, String> = [
+            ("token".to_string(), SENTINEL.to_string()),
+            ("evil".to_string(), "x".to_string()),
+        ]
+        .into_iter()
+        .collect();
+
+        let err = save_with_field_storage(data_dir, "proj", "github", &creds).unwrap_err();
+
+        assert!(err.contains("not allowed"));
+        assert!(!secret_file_exists(data_dir, "proj", "github", "token"));
+    }
+
+    #[test]
+    fn merge_oauth_state_json_refuses_a_secret_field() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fields: std::collections::HashMap<_, _> = [merge_field("refresh_token", SENTINEL)]
+            .into_iter()
+            .collect();
+
+        let err = merge_oauth_state_json_in(tmp.path(), "p", "sharepoint", &fields).unwrap_err();
+
+        assert!(err.contains("refresh_token"));
+        assert!(!err.contains(SENTINEL));
+        assert!(!plugin::oauth_state_file_in(tmp.path(), "p", "sharepoint").exists());
+    }
+
+    fn restage_runtime(
+        available: bool,
+        exit: i32,
+        data_dir: &std::path::Path,
+    ) -> (
+        speedwave_runtime::api::runtime::LockedRuntime,
+        speedwave_runtime::api::runtime::mock_runtime::MockHandles,
+    ) {
+        let config = config::SpeedwaveUserConfig {
+            projects: vec![config::ProjectUserEntry {
+                name: "acme".to_string(),
+                dir: data_dir.join("project").to_string_lossy().into_owned(),
+                claude: None,
+                integrations: None,
+                plugin_settings: None,
+                policy: None,
+                effort_pin: None,
+                read_only: false,
+            }],
+            ..Default::default()
+        };
+        config::save_user_config_to(&config, &data_dir.join("config.json")).unwrap();
+        SecretStore::open(data_dir)
+            .unwrap()
+            .write(
+                &SecretName::anthropic_api_key("acme").unwrap(),
+                "sk-ant-test",
+            )
+            .unwrap();
+        speedwave_runtime::api::runtime::mock_runtime::MockRuntimeBuilder::new()
+            .with_is_available(available)
+            .with_vm_exec_as_root_exit(exit, "")
+            .with_data_dir(data_dir)
+            .build()
+    }
+
+    #[test]
+    fn restaging_skips_an_engine_that_is_not_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let (rt, handles) = restage_runtime(false, 0, dir.path());
+
+        restage_secrets(&rt, "acme").unwrap();
+
+        assert!(handles.vm_exec_calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn restaging_a_running_engine_syncs_the_project_secrets() {
+        let dir = tempfile::tempdir().unwrap();
+        let (rt, handles) = restage_runtime(true, 0, dir.path());
+
+        restage_secrets(&rt, "acme").unwrap();
+
+        let calls = handles.vm_exec_calls.lock().unwrap();
+        assert_eq!(
+            calls.len(),
+            2,
+            "one read of the staged caller token, one sync"
+        );
+        assert!(calls[1].stdin.starts_with(b"sync acme\n"));
+    }
+
+    #[test]
+    fn a_failed_restage_is_reported_after_one_attempt() {
+        let dir = tempfile::tempdir().unwrap();
+        let (rt, handles) = restage_runtime(true, 1, dir.path());
+
+        let err = restage_secrets(&rt, "acme").unwrap_err();
+
+        assert!(err.contains("could not be updated"), "{err}");
+        assert_eq!(handles.vm_exec_calls.lock().unwrap().len(), 1);
     }
 
     // -- restart_integration_containers structural tests --
@@ -2145,26 +2532,6 @@ mod tests {
         assert!(
             build_pos < render_pos,
             "ensure_project_images_built (offset {build_pos}) must appear before render (offset {render_pos}) — builds stay outside the compose lock (ADR-066)"
-        );
-    }
-
-    #[test]
-    fn restart_reconciles_oauth_worker_before_compose_render() {
-        let source = include_str!("integrations_cmd.rs");
-        let fn_start = source
-            .find("fn restart_integration_containers(")
-            .expect("restart_integration_containers function must exist");
-        let fn_body = &source[fn_start..];
-
-        let oauth_pos = fn_body
-            .find("ensure_oauth_running")
-            .expect("restart must reconcile the oauth worker (ensure_oauth_running)");
-        let render_pos = fn_body
-            .find("render_and_save_compose")
-            .expect("render_and_save_compose call must exist");
-        assert!(
-            oauth_pos < render_pos,
-            "ensure_oauth_running (offset {oauth_pos}) must run before render_and_save_compose (offset {render_pos})"
         );
     }
 
@@ -2284,14 +2651,13 @@ mod tests {
         );
     }
 
-    /// Helper: creates the token directory for a service under a fake home.
     fn make_svc_token_dir(
         home: &std::path::Path,
         project: &str,
         service: &str,
     ) -> std::path::PathBuf {
         let dir = home
-            .join(speedwave_runtime::consts::DATA_DIR)
+            .join(speedwave_runtime::api::consts::DATA_DIR)
             .join("tokens")
             .join(project)
             .join(service);
@@ -2302,9 +2668,9 @@ mod tests {
     #[test]
     fn is_service_configured_returns_false_when_only_secrets_exist() {
         let tmp = tempfile::tempdir().unwrap();
-        let svc_dir = make_svc_token_dir(tmp.path(), "proj", "sharepoint");
-        std::fs::write(svc_dir.join("access_token"), "tok").unwrap();
-        std::fs::write(svc_dir.join("refresh_token"), "ref").unwrap();
+        let data_dir = data_dir_of(tmp.path());
+        plant_secret(&data_dir, "proj", "sharepoint", "access_token", "tok");
+        plant_secret(&data_dir, "proj", "sharepoint", "refresh_token", "ref");
 
         assert!(
             !is_service_configured_with_home(tmp.path(), "proj", "sharepoint"),
@@ -2315,8 +2681,10 @@ mod tests {
     #[test]
     fn is_service_configured_returns_true_when_all_fields_present() {
         let tmp = tempfile::tempdir().unwrap();
+        let data_dir = data_dir_of(tmp.path());
         let svc_dir = make_svc_token_dir(tmp.path(), "proj", "sharepoint");
-        std::fs::write(svc_dir.join("access_token"), "tok").unwrap();
+        plant_secret(&data_dir, "proj", "sharepoint", "access_token", "tok");
+        plant_secret(&data_dir, "proj", "sharepoint", "refresh_token", "ref");
         std::fs::write(svc_dir.join("site_id"), "my-site").unwrap();
 
         let oauth_dir = tmp.path().join(".speedwave").join("oauth").join("proj");
@@ -2329,7 +2697,6 @@ mod tests {
                     "clientId": "550e8400-e29b-41d4-a716-446655440000",
                     "tenantId": "common",
                 },
-                "refreshToken": "ref",
             })
             .to_string(),
         )
@@ -2342,10 +2709,64 @@ mod tests {
     }
 
     #[test]
+    fn is_service_configured_does_not_need_the_install_key() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = data_dir_of(tmp.path());
+        plant_secret_without_install_key(&data_dir, "proj", "github", "token", SENTINEL);
+
+        assert!(SecretStore::open(&data_dir).is_err());
+        assert!(is_service_configured_in(&data_dir, "proj", "github"));
+        assert!(has_any_credential_file(
+            &data_dir,
+            "proj",
+            "github",
+            &["token"]
+        ));
+    }
+
+    #[test]
+    fn has_any_credential_file_checks_secrets_in_the_store_and_the_rest_in_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path();
+        assert!(!has_any_credential_file(
+            data_dir,
+            "proj",
+            "gitlab",
+            &["token", "host_url"]
+        ));
+
+        let svc_dir = plugin::token_dir_in(data_dir, "proj", "gitlab");
+        std::fs::create_dir_all(&svc_dir).unwrap();
+        std::fs::write(svc_dir.join("token"), "legacy plaintext").unwrap();
+        assert!(
+            !has_any_credential_file(data_dir, "proj", "gitlab", &["token"]),
+            "a plaintext file does not count as a secret"
+        );
+
+        plant_secret(data_dir, "proj", "gitlab", "token", SENTINEL);
+        assert!(has_any_credential_file(
+            data_dir,
+            "proj",
+            "gitlab",
+            &["token"]
+        ));
+
+        std::fs::write(svc_dir.join("host_url"), "https://g.example.com").unwrap();
+        assert!(has_any_credential_file(
+            data_dir,
+            "proj",
+            "gitlab",
+            &["host_url"]
+        ));
+    }
+
+    #[test]
     fn is_service_configured_returns_false_for_pre_provider_data_layout() {
         let tmp = tempfile::tempdir().unwrap();
+        let data_dir = data_dir_of(tmp.path());
         let svc_dir = make_svc_token_dir(tmp.path(), "proj", "sharepoint");
-        std::fs::write(svc_dir.join("access_token"), "tok").unwrap();
+        plant_secret(&data_dir, "proj", "sharepoint", "access_token", "tok");
+        plant_secret(&data_dir, "proj", "sharepoint", "refresh_token", "ref");
         std::fs::write(svc_dir.join("site_id"), "site").unwrap();
 
         let oauth_dir = tmp.path().join(".speedwave").join("oauth").join("proj");
@@ -2356,7 +2777,6 @@ mod tests {
                 "provider": "microsoft",
                 "clientId": "550e8400-e29b-41d4-a716-446655440000",
                 "tenantId": "common",
-                "refreshToken": "ref",
             })
             .to_string(),
         )
@@ -2371,9 +2791,10 @@ mod tests {
     #[test]
     fn is_service_configured_checks_stored_in_config_json_for_redmine() {
         let tmp = tempfile::tempdir().unwrap();
+        let data_dir = data_dir_of(tmp.path());
         let svc_dir = make_svc_token_dir(tmp.path(), "proj", "redmine");
 
-        std::fs::write(svc_dir.join("api_key"), "secret").unwrap();
+        plant_secret(&data_dir, "proj", "redmine", "api_key", "secret");
         assert!(
             !is_service_configured_with_home(tmp.path(), "proj", "redmine"),
             "should be false when required config.json field (host_url) is missing"
@@ -2407,10 +2828,27 @@ mod tests {
         );
     }
 
-    /// Writes a minimal slack oauth.json with the given refreshToken.
-    fn write_slack_oauth_state(home: &std::path::Path, project: &str, refresh_token: &str) {
-        let data_dir = home.join(speedwave_runtime::consts::DATA_DIR);
-        let path = speedwave_runtime::plugin::oauth_state_file_in(&data_dir, project, "slack");
+    #[test]
+    fn is_service_configured_ignores_a_plaintext_secret_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let svc_dir = make_svc_token_dir(tmp.path(), "proj", "redmine");
+        std::fs::write(svc_dir.join("api_key"), "legacy").unwrap();
+        std::fs::write(
+            svc_dir.join("config.json"),
+            r#"{"host_url":"https://r.test"}"#,
+        )
+        .unwrap();
+
+        assert!(!is_service_configured_with_home(
+            tmp.path(),
+            "proj",
+            "redmine"
+        ));
+    }
+
+    fn write_slack_oauth_state(home: &std::path::Path, project: &str) {
+        let data_dir = home.join(speedwave_runtime::api::consts::DATA_DIR);
+        let path = speedwave_runtime::api::plugin::oauth_state_file_in(&data_dir, project, "slack");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(
             &path,
@@ -2419,7 +2857,6 @@ mod tests {
                 "grantType": "refresh_token",
                 "providerData": {"clientId": "1.2"},
                 "grantedScopes": [],
-                "refreshToken": refresh_token,
             })
             .to_string(),
         )
@@ -2427,35 +2864,39 @@ mod tests {
     }
 
     #[test]
-    fn is_service_configured_returns_false_for_empty_files() {
+    fn is_service_configured_slack_needs_both_stored_tokens() {
         let tmp = tempfile::tempdir().unwrap();
-        let svc_dir = make_svc_token_dir(tmp.path(), "proj", "slack");
+        let data_dir = data_dir_of(tmp.path());
+        write_slack_oauth_state(tmp.path(), "proj");
 
-        std::fs::write(svc_dir.join("access_token"), "").unwrap();
-        write_slack_oauth_state(tmp.path(), "proj", "xoxe-1-rt");
+        plant_secret(&data_dir, "proj", "slack", "refresh_token", "rt");
         assert!(
             !is_service_configured_with_home(tmp.path(), "proj", "slack"),
-            "should be false when access_token is empty (0 bytes)"
+            "should be false without an access token"
         );
 
-        std::fs::write(svc_dir.join("access_token"), "xoxe.xoxp-123").unwrap();
+        plant_secret(&data_dir, "proj", "slack", "access_token", "at");
         assert!(
             is_service_configured_with_home(tmp.path(), "proj", "slack"),
-            "should be true when access_token and refreshToken are present"
+            "should be true when both tokens are stored"
         );
 
-        write_slack_oauth_state(tmp.path(), "proj", "");
+        let refresh = SecretName::oauth_refresh_token("proj", "slack").unwrap();
+        SecretStore::open(&data_dir)
+            .unwrap()
+            .delete(&refresh)
+            .unwrap();
         assert!(
             !is_service_configured_with_home(tmp.path(), "proj", "slack"),
-            "should be false when the oauth state has no refreshToken"
+            "should be false without a refresh token"
         );
     }
 
     #[test]
     fn is_service_configured_slack_false_without_oauth_state() {
         let tmp = tempfile::tempdir().unwrap();
-        let svc_dir = make_svc_token_dir(tmp.path(), "proj", "slack");
-        std::fs::write(svc_dir.join("access_token"), "xoxe.xoxp-123").unwrap();
+        let data_dir = data_dir_of(tmp.path());
+        plant_secret(&data_dir, "proj", "slack", "access_token", "at");
         assert!(!is_service_configured_with_home(
             tmp.path(),
             "proj",
@@ -2466,8 +2907,9 @@ mod tests {
     #[test]
     fn is_service_configured_returns_false_for_empty_config_json_values() {
         let tmp = tempfile::tempdir().unwrap();
+        let data_dir = data_dir_of(tmp.path());
         let svc_dir = make_svc_token_dir(tmp.path(), "proj", "redmine");
-        std::fs::write(svc_dir.join("api_key"), "secret").unwrap();
+        plant_secret(&data_dir, "proj", "redmine", "api_key", "secret");
         let config = serde_json::json!({
             "host_url": "",
             "project_id": "proj"
@@ -2491,6 +2933,21 @@ mod tests {
             is_service_configured_with_home(tmp.path(), "proj", "playwright"),
             "credential-less service (playwright) should be always-configured"
         );
+    }
+
+    #[test]
+    fn is_service_configured_returns_true_for_the_browser() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(is_service_configured_with_home(
+            tmp.path(),
+            "proj",
+            "browser"
+        ));
+        assert!(!is_service_configured_with_home(
+            tmp.path(),
+            "proj",
+            "browserx"
+        ));
     }
 
     #[test]
@@ -2749,7 +3206,7 @@ mod tests {
     #[test]
     fn resolve_native_cli_binary_covers_all_os_services() {
         let os_services: std::collections::HashSet<&str> =
-            speedwave_runtime::consts::TOGGLEABLE_OS_SERVICES
+            speedwave_runtime::api::consts::TOGGLEABLE_OS_SERVICES
                 .iter()
                 .map(|s| s.config_key)
                 .collect();
@@ -2927,7 +3384,7 @@ mod tests {
 
     #[test]
     fn badge_propagated_for_playwright() {
-        let svc_desc = speedwave_runtime::consts::find_mcp_service("playwright")
+        let svc_desc = speedwave_runtime::api::consts::find_mcp_service("playwright")
             .expect("playwright must exist");
         assert_eq!(
             svc_desc.badge,
@@ -2946,7 +3403,7 @@ mod tests {
             "github",
             "atlassian",
         ] {
-            let svc_desc = speedwave_runtime::consts::find_mcp_service(key)
+            let svc_desc = speedwave_runtime::api::consts::find_mcp_service(key)
                 .unwrap_or_else(|| panic!("service '{}' must exist", key));
             assert_eq!(
                 svc_desc.badge, None,
@@ -2959,21 +3416,92 @@ mod tests {
     #[test]
     fn disconnecting_slack_removes_the_features_file_with_the_access_token() {
         let tmp = tempfile::tempdir().unwrap();
-        let svc_dir = tmp.path().join("slack");
+        let data_dir = tmp.path();
+        let svc_dir = plugin::token_dir_in(data_dir, "proj", "slack");
         std::fs::create_dir_all(&svc_dir).unwrap();
-        for name in ["access_token", "features.json"] {
-            std::fs::write(svc_dir.join(name), "x").unwrap();
-        }
+        std::fs::write(svc_dir.join("features.json"), "{}").unwrap();
+        plant_secret(data_dir, "proj", "slack", "access_token", SENTINEL);
+        plant_secret(data_dir, "proj", "slack", "refresh_token", SENTINEL);
+        let client = SecretName::oauth_client_secret("proj", "slack").unwrap();
+        SecretStore::open(data_dir)
+            .unwrap()
+            .write(&client, SENTINEL)
+            .unwrap();
+        let state = plugin::oauth_state_file_in(data_dir, "proj", "slack");
+        std::fs::create_dir_all(state.parent().unwrap()).unwrap();
+        std::fs::write(&state, "{}").unwrap();
+        plant_secret(data_dir, "proj", "sharepoint", "access_token", "other");
 
-        remove_credential_files(&svc_dir, get_allowed_fields("slack").unwrap()).unwrap();
+        remove_integration_credentials_in(
+            data_dir,
+            "proj",
+            "slack",
+            get_allowed_fields("slack").unwrap(),
+        )
+        .unwrap();
 
-        assert!(!svc_dir.join("access_token").exists());
         assert!(!svc_dir.join("features.json").exists());
+        assert!(!state.exists());
+        assert!(!secret_file_exists(
+            data_dir,
+            "proj",
+            "slack",
+            "access_token"
+        ));
+        assert!(!secret_file_exists(
+            data_dir,
+            "proj",
+            "slack",
+            "refresh_token"
+        ));
+        assert!(!secret_exists_in(data_dir, &client));
+        assert!(
+            secret_file_exists(data_dir, "proj", "sharepoint", "access_token"),
+            "another service keeps its secrets"
+        );
+    }
+
+    #[test]
+    fn disconnecting_is_idempotent_and_needs_no_store_when_nothing_is_stored() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path();
+        for _ in 0..2 {
+            remove_integration_credentials_in(
+                data_dir,
+                "proj",
+                "github",
+                get_allowed_fields("github").unwrap(),
+            )
+            .unwrap();
+        }
+        assert!(!data_dir.join("secrets").exists());
+    }
+
+    #[test]
+    fn disconnecting_with_a_missing_install_key_reports_the_error_and_keeps_the_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path();
+        plant_secret_without_install_key(data_dir, "proj", "github", "token", SENTINEL);
+        let svc_dir = plugin::token_dir_in(data_dir, "proj", "github");
+        std::fs::create_dir_all(&svc_dir).unwrap();
+        std::fs::write(svc_dir.join("token"), "legacy").unwrap();
+
+        let err = remove_integration_credentials_in(
+            data_dir,
+            "proj",
+            "github",
+            get_allowed_fields("github").unwrap(),
+        )
+        .unwrap_err();
+
+        assert!(!err.contains(SENTINEL));
+        assert!(secret_file_exists(data_dir, "proj", "github", "token"));
+        assert!(svc_dir.join("token").exists());
     }
 
     #[test]
     fn credential_files_allowlist_covers_legacy_project_name_file() {
-        let svc = speedwave_runtime::consts::find_mcp_service("redmine").unwrap();
+        let svc = speedwave_runtime::api::consts::find_mcp_service("redmine").unwrap();
 
         assert!(
             svc.credential_files.contains(&"project_name"),
@@ -3017,7 +3545,7 @@ mod tests {
 
     #[test]
     fn get_oauth_field_routes_provider_specific_through_provider_data() {
-        use speedwave_runtime::consts::FieldStorage;
+        use speedwave_runtime::api::consts::FieldStorage;
         let json = serde_json::json!({
             "provider": "microsoft",
             "providerData": { "clientId": "cid", "tenantId": "tid" },
@@ -3044,7 +3572,7 @@ mod tests {
 
     #[test]
     fn get_oauth_field_returns_none_when_provider_data_absent() {
-        use speedwave_runtime::consts::FieldStorage;
+        use speedwave_runtime::api::consts::FieldStorage;
         let json = serde_json::json!({ "provider": "microsoft", "refreshToken": "rt" });
         assert_eq!(
             get_oauth_field(&json, FieldStorage::OAuthStateProviderData, "client_id"),
@@ -3062,7 +3590,7 @@ mod tests {
 
     #[test]
     fn get_oauth_field_returns_none_when_value_not_string() {
-        use speedwave_runtime::consts::FieldStorage;
+        use speedwave_runtime::api::consts::FieldStorage;
         let json = serde_json::json!({
             "providerData": { "clientId": 42 },
             "refreshToken": ["arr"],
@@ -3079,7 +3607,7 @@ mod tests {
 
     #[test]
     fn get_oauth_field_returns_none_for_non_oauth_storage_tiers() {
-        use speedwave_runtime::consts::FieldStorage;
+        use speedwave_runtime::api::consts::FieldStorage;
         let json = serde_json::json!({ "refreshToken": "rt" });
         assert_eq!(
             get_oauth_field(&json, FieldStorage::WorkerMountedToken, "refresh_token"),
@@ -3096,9 +3624,9 @@ mod tests {
         value: &'static str,
     ) -> (
         &'static str,
-        (speedwave_runtime::consts::FieldStorage, &'static str),
+        (speedwave_runtime::api::consts::FieldStorage, &'static str),
     ) {
-        use speedwave_runtime::consts::FieldStorage;
+        use speedwave_runtime::api::consts::FieldStorage;
         let storage = match key {
             "client_id" | "tenant_id" => FieldStorage::OAuthStateProviderData,
             _ => FieldStorage::OAuthState,
@@ -3114,19 +3642,18 @@ mod tests {
         let fields: std::collections::HashMap<_, _> = [
             merge_field("client_id", "cid"),
             merge_field("tenant_id", "tid"),
-            merge_field("refresh_token", "rt"),
         ]
         .into_iter()
         .collect();
         merge_oauth_state_json_in(data_dir, "p", "sharepoint", &fields).unwrap();
 
-        let path = speedwave_runtime::plugin::oauth_state_file_in(data_dir, "p", "sharepoint");
+        let path = speedwave_runtime::api::plugin::oauth_state_file_in(data_dir, "p", "sharepoint");
         let json: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(json["provider"], "microsoft");
         assert_eq!(json["providerData"]["clientId"], "cid");
         assert_eq!(json["providerData"]["tenantId"], "tid");
-        assert_eq!(json["refreshToken"], "rt");
+        assert!(json.get("refreshToken").is_none());
         assert!(json.get("clientId").is_none());
         assert!(json.get("tenantId").is_none());
 
@@ -3150,25 +3677,21 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let data_dir = tmp.path();
 
-        let path = speedwave_runtime::plugin::oauth_state_file_in(data_dir, "p", "sharepoint");
+        let path = speedwave_runtime::api::plugin::oauth_state_file_in(data_dir, "p", "sharepoint");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(
             &path,
             serde_json::json!({
                 "provider": "microsoft",
                 "providerData": { "clientId": "old-cid" },
-                "refreshToken": "old-rt",
+                "expiresAt": "old-expiry",
             })
             .to_string(),
         )
         .unwrap();
 
-        let fields: std::collections::HashMap<_, _> = [
-            merge_field("tenant_id", "new-tid"),
-            merge_field("refresh_token", "new-rt"),
-        ]
-        .into_iter()
-        .collect();
+        let fields: std::collections::HashMap<_, _> =
+            [merge_field("tenant_id", "new-tid")].into_iter().collect();
         merge_oauth_state_json_in(data_dir, "p", "sharepoint", &fields).unwrap();
 
         let json: serde_json::Value =
@@ -3176,7 +3699,8 @@ mod tests {
         assert_eq!(json["providerData"]["clientId"], "old-cid");
         assert_eq!(json["providerData"]["tenantId"], "new-tid");
         assert!(json.get("tenantId").is_none());
-        assert_eq!(json["refreshToken"], "new-rt");
+        assert_eq!(json["expiresAt"], "old-expiry");
+        assert!(json.get("refreshToken").is_none());
         assert_eq!(json["provider"], "microsoft");
 
         #[cfg(unix)]
@@ -3195,7 +3719,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let data_dir = tmp.path();
 
-        let path = speedwave_runtime::plugin::oauth_state_file_in(data_dir, "p", "sharepoint");
+        let path = speedwave_runtime::api::plugin::oauth_state_file_in(data_dir, "p", "sharepoint");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(
             &path,
@@ -3218,7 +3742,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let data_dir = tmp.path();
 
-        let path = speedwave_runtime::plugin::oauth_state_file_in(data_dir, "p", "sharepoint");
+        let path = speedwave_runtime::api::plugin::oauth_state_file_in(data_dir, "p", "sharepoint");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, "not json at all").unwrap();
 
@@ -3237,11 +3761,11 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let data_dir = tmp.path();
 
-        let path = speedwave_runtime::plugin::oauth_state_file_in(data_dir, "p", "sharepoint");
+        let path = speedwave_runtime::api::plugin::oauth_state_file_in(data_dir, "p", "sharepoint");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(
             &path,
-            serde_json::json!({ "provider": "microsoft", "refreshToken": "old" }).to_string(),
+            serde_json::json!({ "provider": "microsoft", "expiresAt": "old" }).to_string(),
         )
         .unwrap();
 
@@ -3252,7 +3776,7 @@ mod tests {
         let json: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(json["providerData"]["clientId"], "cid");
-        assert_eq!(json["refreshToken"], "old");
+        assert_eq!(json["expiresAt"], "old");
     }
 
     #[test]
@@ -3260,7 +3784,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let data_dir = tmp.path();
 
-        let path = speedwave_runtime::plugin::oauth_state_file_in(data_dir, "p", "sharepoint");
+        let path = speedwave_runtime::api::plugin::oauth_state_file_in(data_dir, "p", "sharepoint");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(
             &path,
@@ -3268,7 +3792,7 @@ mod tests {
                 "provider": "microsoft",
                 "clientId": "legacy-cid",
                 "tenantId": "legacy-tid",
-                "refreshToken": "rt"
+                "expiresAt": "x"
             })
             .to_string(),
         )
@@ -3284,6 +3808,6 @@ mod tests {
         assert_eq!(json["providerData"]["tenantId"], "new-tid");
         assert!(json.get("clientId").is_none());
         assert!(json.get("tenantId").is_none());
-        assert_eq!(json["refreshToken"], "rt");
+        assert_eq!(json["expiresAt"], "x");
     }
 }

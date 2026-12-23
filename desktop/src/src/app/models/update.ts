@@ -1,4 +1,5 @@
 import { TauriService } from '../services/tauri.service';
+import { checkForUpdate } from '../services/tauri-commands.generated';
 import { formatBytes } from '../shared/format-bytes';
 
 /** Metadata for an available application update from GitHub Releases. */
@@ -77,7 +78,7 @@ export async function recheckNewerVersion(
   triedVersion: string
 ): Promise<string | null> {
   try {
-    const outcome = await tauri.invoke<UpdateCheckOutcome>('check_for_update');
+    const outcome = await checkForUpdate<UpdateCheckOutcome>(tauri);
     if (outcome.kind === 'update_available' && outcome.version !== triedVersion) {
       return outcome.version;
     }

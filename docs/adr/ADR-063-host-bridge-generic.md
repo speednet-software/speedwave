@@ -15,6 +15,7 @@ Extract the shared bridge skeleton — loopback TCP listener, `0o600` lock file 
 - The lock file uses an atomic create-temp-then-rename write, which closes the short window where a partial write could expose the file if directory permissions were ever weakened. A watchdog re-creates the lock file (default every 5 s) if it is deleted, mirroring the IDE Bridge's behaviour.
 - Pairing collisions are refused at the HTTP layer with 409 Conflict[^2] before the upgrade, because WebSocket Close frames are only meaningful after a successful opening handshake[^3] — so a third or same-role connection cannot be refused with a close code.
 - A `pair_id` generation counter prevents a race where a very fast pair disconnect would clear the active slot after the main loop had already recorded a new pair.
+- The skeleton accepts each TCP connection and runs its WebSocket handshake in a separate task with a 5 s timeout and at most 16 handshakes in flight per bridge (`HANDSHAKE_TIMEOUT`, `MAX_IN_FLIGHT_HANDSHAKES` in `desktop/src-tauri/src/bridges/host_bridge.rs`), so one silent connection blocks neither later clients nor `stop()`; under `RoleCollisionPolicy::Reject` the same-role 409 check reserves the role under the pairing-state mutex, so parallel handshakes of one role yield one pair slot and one 409 (under `EvictOlder` the newer connection evicts the older one). When a pair becomes active between a handshake callback and the slot being occupied (possible with parallel handshakes), the late connection is closed after the upgrade and a `PairBusy` event is emitted, because the 409 is only possible before the upgrade (see `occupy_slot` in `desktop/src-tauri/src/bridges/host_bridge.rs`).
 
 ## Manifest options (stable port and persistent token)
 
@@ -37,6 +38,12 @@ For plugins that pair a worker with an external app the user configures once, th
 ## Related
 
 - ADR-062 — Playwright host-gateway access, which uses the same `host.docker.internal` canonical alias the bridges expose to containers (`docs/adr/ADR-062-playwright-host-gateway-access.md`).
+
+## Amendment (2026-12-10): host-only mode and the browser bridge (RM-87100, proposed with ADR-123)
+
+1. **Host-only mode.** `HostBridgeConfigBuilder::host_only(true)` makes a bridge that only host processes reach. It binds `[::1]:0` and falls back to `127.0.0.1:0` only when the IPv6 bind fails, and reports which one it got (`BindMode::Ipv6`, `BindMode::Ipv4Fallback`, `HostBridge::bind_mode`). It never calls `host_bind_address()` and never touches the WSL mirror relay at start, in the watchdog or at stop, and its stale-lock cleanup (`cleanup_stale_host_only_lock_files`) probes the address the lock body names. `build()` rejects `host_only` together with `container_facing_lock`. `LockBodyContext` gains the bound `addr`, so a lock can carry `addr`, `port` and `token`. The two addresses are `compose/addressing.rs::HOST_ONLY_BIND_IPV6` and `HOST_ONLY_BIND_IPV4_FALLBACK`, next to `host_bind_address()`.
+2. **The browser bridge is the second Endpoint-mode client of the skeleton**, next to the IDE Bridge: an instance named `browser` (lock directory `<data_dir>/browser-bridge/`), host-only, header auth `x-speedwave-browser-authorization`, `OriginPolicy::RejectIfPresent`, a new token per start, for the native messaging host of the browser extension ([ADR-123](ADR-123-browser-channel-and-pairing.md)).
+3. **The IDE Bridge and the browser bridge never share a listener or a token.** The IDE Bridge token is mounted into the `claude` container on purpose; the browser bridge token reaches no container (`SecurityRule::NoBrowserBridgeMount`).
 
 [^1]: The WebSocket `constructor(url, protocols)` accepts only a URL and an optional subprotocol list - no mechanism to set arbitrary request headers such as `Origin` or auth headers: https://websockets.spec.whatwg.org/
 

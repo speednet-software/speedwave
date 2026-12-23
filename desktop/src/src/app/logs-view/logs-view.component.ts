@@ -13,6 +13,7 @@ import {
 } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { TauriService } from '../services/tauri.service';
+import { exportDiagnostics, getAllLogs } from '../services/tauri-commands.generated';
 import { ProjectStateService } from '../services/project-state.service';
 import { HEALTH_REFRESH_INTERVAL_MS, SystemHealthService } from '../services/system-health.service';
 import { ProjectPillComponent } from '../project-switcher/project-pill.component';
@@ -35,6 +36,18 @@ export interface LogFilters {
   level: LogLevel;
   source: string;
 }
+
+/** Time window of a diagnostics export. */
+export type ExportWindow = '2h' | '24h' | '7d' | '30d';
+
+export const EXPORT_WINDOWS: readonly { value: ExportWindow; label: string }[] = [
+  { value: '2h', label: '2 h' },
+  { value: '24h', label: '24 h' },
+  { value: '7d', label: '7 days' },
+  { value: '30d', label: '30 days' },
+];
+
+export const DEFAULT_EXPORT_WINDOW: ExportWindow = '7d';
 
 /** How many lines to request from the backend on each fetch. */
 export const LOGS_TAIL_LINES = 500;
@@ -293,13 +306,26 @@ export function sortLogLinesByTime(lines: LogLine[]): LogLine[] {
         >
           ↻<span class="hidden sm:inline"> refresh</span>
         </button>
+        <select
+          class="mono flex-shrink-0 rounded border border-[var(--line-strong)] bg-[var(--bg-2)] px-2 py-1 text-[11px] text-[var(--ink)] hover:bg-[var(--bg-3)] focus:outline-none focus:ring-1 focus:ring-[var(--accent)] disabled:opacity-40 disabled:cursor-not-allowed"
+          data-testid="logs-export-window"
+          aria-label="Time window of the diagnostics export"
+          [disabled]="diagnosticsExporting()"
+          (change)="onExportWindowChange($event)"
+        >
+          @for (opt of exportWindows; track opt.value) {
+            <option [value]="opt.value" [selected]="opt.value === exportWindow()">
+              {{ opt.label }}
+            </option>
+          }
+        </select>
         <button
           type="button"
           class="mono flex-shrink-0 rounded border border-[var(--line-strong)] bg-[var(--bg-2)] px-2 py-1 text-[11px] text-[var(--ink)] hover:bg-[var(--bg-3)] disabled:opacity-40 disabled:cursor-not-allowed"
           data-testid="logs-export"
           [disabled]="diagnosticsExporting() || !projectState.activeProject()"
           (click)="exportDiagnostics()"
-          appTooltip="Collects app logs, container logs, and system info into a sanitized ZIP (no tokens or secrets)."
+          appTooltip="Collects app logs, container logs, and system info from the chosen time window into a sanitized ZIP (no tokens or secrets)."
           placement="bottom"
         >
           {{ diagnosticsExporting() ? 'exporting…' : 'export diagnostics' }}
@@ -526,6 +552,8 @@ export class LogsViewComponent implements OnInit, OnDestroy {
   readonly health = this.systemHealth.health;
   /** Whether the expandable details row is open. */
   readonly detailsOpen = signal<boolean>(false);
+  readonly exportWindow = signal<ExportWindow>(DEFAULT_EXPORT_WINDOW);
+  protected readonly exportWindows = EXPORT_WINDOWS;
   /** True while a diagnostics export is in flight. */
   readonly diagnosticsExporting = signal<boolean>(false);
   /** Path to the most recently exported diagnostics ZIP (empty when none). */
@@ -762,7 +790,7 @@ export class LogsViewComponent implements OnInit, OnDestroy {
     if (!silent) this.loading.set(true);
     this.refreshInFlight = true;
     try {
-      const raw = await this.tauri.invoke<string>('get_all_logs', {
+      const raw = await getAllLogs<string>(this.tauri, {
         project,
         tail: LOGS_TAIL_LINES,
       });
@@ -805,7 +833,10 @@ export class LogsViewComponent implements OnInit, OnDestroy {
     this.diagnosticsPath.set('');
     this.diagnosticsCopied.set(false);
     try {
-      const path = await this.tauri.invoke<string>('export_diagnostics', { project });
+      const path = await exportDiagnostics<string>(this.tauri, {
+        project,
+        window: this.exportWindow(),
+      });
       const trimmed = (path ?? '').trim();
       this.diagnosticsPath.set(trimmed);
       if (trimmed.length > 0) {
@@ -816,6 +847,12 @@ export class LogsViewComponent implements OnInit, OnDestroy {
     } finally {
       this.diagnosticsExporting.set(false);
     }
+  }
+
+  protected onExportWindowChange(event: Event): void {
+    const value = (event.target as HTMLSelectElement | null)?.value;
+    const chosen = EXPORT_WINDOWS.find((w) => w.value === value);
+    if (chosen) this.exportWindow.set(chosen.value);
   }
 
   /** Copies the diagnostics path to the clipboard; on rejection surfaces the error banner. */

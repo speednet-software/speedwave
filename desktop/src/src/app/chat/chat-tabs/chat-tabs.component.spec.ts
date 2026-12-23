@@ -51,7 +51,7 @@ class FakeChatState {
   readonly canOpenTab = this._canOpenTab.asReadonly();
 
   readonly openTab = vi.fn().mockResolvedValue('new-tab-id');
-  readonly closeTab = vi.fn().mockResolvedValue(undefined);
+  readonly requestCloseTab = vi.fn().mockResolvedValue(undefined);
   readonly activateTab = vi.fn((id: string) => this._activeTabId.set(id));
   readonly moveTab = vi.fn();
 
@@ -163,7 +163,7 @@ describe('ChatTabsComponent', () => {
     );
   }
 
-  describe('session title (SPEED-916)', () => {
+  describe('session title', () => {
     it('shows the session title the backend read over the first user message', () => {
       const store = new FakeStore();
       store.setMessages([userMessage('napraw logowanie w auth.rs')]);
@@ -286,7 +286,7 @@ describe('ChatTabsComponent', () => {
     ) as HTMLButtonElement;
     closeBtn.click();
 
-    expect(chat.closeTab).toHaveBeenCalledWith('t2');
+    expect(chat.requestCloseTab).toHaveBeenCalledWith('t2');
     expect(chat.activateTab).not.toHaveBeenCalledWith('t2');
   });
 

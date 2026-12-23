@@ -1,5 +1,3 @@
-//! SSOT for secret redaction — `sanitize()` masks tokens/keys/paths in logs.
-
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -60,6 +58,7 @@ static RULES: LazyLock<Vec<SanitizeRule>> = LazyLock::new(|| {
             "${1}***REDACTED***",
         ),
         (r"(?i)(x-speedwave-proxy-auth:\s*)\S+", "${1}***REDACTED***"),
+        (r#"("headers"\s*:\s*\{)[^}]*(\})"#, "${1}***REDACTED***${2}"),
     ];
 
     definitions
@@ -112,8 +111,7 @@ pub fn panic_payload_to_string(payload: &(dyn std::any::Any + Send)) -> String {
 mod tests {
     use super::*;
 
-    /// Expected number of compiled rules; a mismatch flags a silently dropped rule.
-    const EXPECTED_RULE_COUNT: usize = 25;
+    const EXPECTED_RULE_COUNT: usize = 26;
 
     #[test]
     fn test_rules_count() {
@@ -156,6 +154,7 @@ mod tests {
             r#"(?i)((?:password|passwd|secret|api_key|apikey|api_secret|access_token|private_key|[a-z0-9_]*_token)\s*[=:]\s*)(?:"[^"]*"|'[^']*'|[^\s"',;&]+)"?"#,
             r"(OTEL_EXPORTER_OTLP_HEADERS=)[^\r\n]+",
             r"(?i)(x-speedwave-proxy-auth:\s*)\S+",
+            r#"("headers"\s*:\s*\{)[^}]*(\})"#,
         ];
 
         assert_eq!(
@@ -1273,22 +1272,36 @@ mod tests {
     }
 
     #[test]
+    fn redacts_caller_token_env_value() {
+        let s = "-e SPEEDWAVE_CALLER_TOKEN=synthetic-caller-secret-0000 -e SPEEDWAVE_GIT_HOSTS=github.com";
+        let out = sanitize(s);
+        assert!(!out.contains("synthetic-caller-secret-0000"), "{out}");
+        assert!(out.contains("SPEEDWAVE_CALLER_TOKEN=***REDACTED***"));
+        assert!(out.contains("SPEEDWAVE_GIT_HOSTS=github.com"));
+    }
+
+    #[test]
     fn does_not_redact_proxy_auth_header_name_alone() {
         let s = "the x-speedwave-proxy-auth header is required";
         assert_eq!(sanitize(s), s, "bare header-name prose must pass through");
     }
 
-    /// Pins the rule's literal to the compose::proxy SSOT header name.
     #[test]
-    fn proxy_auth_rule_matches_proxy_header_ssot() {
-        let probe = format!(
-            "{}: secret-token-value",
-            crate::compose::PROXY_CALLER_AUTH_HEADER
+    fn redacts_the_values_of_a_rendered_headers_object() {
+        let out = sanitize(
+            r#"{"prefix":"anthropic","headers":{"X-Auditor-Host-Token":"TOKEN_HOSTA","X-Project":"acme"},"auth":"passthrough"}"#,
         );
-        let out = sanitize(&probe);
         assert!(
-            !out.contains("secret-token-value"),
-            "rule literal drifted from PROXY_CALLER_AUTH_HEADER: {out}"
+            !out.contains("TOKEN_HOSTA") && !out.contains("acme"),
+            "{out}"
         );
+        assert!(out.contains(r#""headers":{***REDACTED***}"#), "{out}");
+        assert!(out.contains(r#""auth":"passthrough""#), "{out}");
+    }
+
+    #[test]
+    fn does_not_redact_the_word_headers_in_prose() {
+        let s = "the headers of the request are logged by name only";
+        assert_eq!(sanitize(s), s);
     }
 }

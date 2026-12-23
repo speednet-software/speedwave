@@ -1,5 +1,5 @@
 /**
- * Isolated Slack client for mcp-slack worker (@module slack/client): only accesses the Slack user access token (`/tokens/access_token`, RO), refreshed by the host-side oauth worker (ADR-060/071). All calls run as the signed-in user.
+ * Isolated Slack client for mcp-slack worker (@module slack/client): only accesses the Slack user access token (`/tokens/access_token`, RO), rewritten by the host (ADR-071). All calls run as the signed-in user.
  * Error convention: `initializeSlackClients` returns a `_tokensStatus:'missing'` container on config failures (never throws); instance methods throw on API failures.
  */
 
@@ -7,6 +7,13 @@ import { createReadStream } from 'fs';
 import { mkdir, writeFile } from 'fs/promises';
 import { Readable } from 'stream';
 import type { UserDirectoryCache } from './user-directory.js';
+import { InvalidParamError } from './invalid-param.js';
+import { flattenBlocks, type RawBlockNode } from './blocks-text.js';
+import {
+  assertThreadTsShape,
+  buildOutgoingMessage,
+  buildUploadComment,
+} from './outgoing-message.js';
 import path from 'path';
 import {
   WebClient,
@@ -29,11 +36,10 @@ import {
   OAuthRefreshError,
   clampPageSize,
   resolveWorkspaceFile,
+  sanitizeFilename,
   workspaceRoot,
-  buildTeachingMessage,
   WorkspaceFileError,
   type AuthedTokenState,
-  type TeachingErrorParams,
   type WorkspaceFile,
   type WorkspaceFileErrorKind,
 } from '@speedwave/mcp-shared';
@@ -75,6 +81,19 @@ export interface SlackMessage {
   files?: SlackFileMeta[];
   /** Flattened text of legacy attachments (Jira/app messages often have empty `text`). */
   attachments_text?: string;
+  subtype?: string;
+  app_id?: string;
+  bot_id?: string;
+  blocks_text?: string;
+  reactions?: SlackReaction[];
+}
+
+/** An emoji reaction on a message. */
+export interface SlackReaction {
+  name: string;
+  count: number;
+  users: string[];
+  authors: string[];
 }
 
 /** Metadata of a file shared in a message. */
@@ -122,7 +141,7 @@ export interface SlackCurrentUser extends SlackUser {
 }
 
 /**
- * Initialize the Slack client from `access_token` in /tokens/ (written at sign-in by Desktop, refreshed by the host-side oauth worker).
+ * Initialize the Slack client from `access_token` in /tokens/ (written at sign-in by Desktop, rewritten by the host on refresh).
  * Returns a `'missing'` container (never throws) when absent — graceful degradation so the server starts unconfigured. DO NOT change to throw.
  */
 export async function initializeSlackClients(): Promise<SlackClients> {
@@ -273,10 +292,18 @@ const SLACK_ERROR_MESSAGES: Readonly<Record<string, string>> = Object.freeze({
   is_archived:
     'This channel is archived and cannot receive new messages. Choose a different channel.',
   msg_too_long: "Message text exceeds Slack's length limit; shorten it and retry.",
+  msg_blocks_too_long:
+    "Message is too long for Slack's blocks; split it into several shorter messages and retry.",
   not_in_channel:
     'The signed-in user is not a member of this channel; use listChannelIds to see channels you can post to.',
   cant_dm_bot:
     'Slack apps/bots cannot receive DMs. Use findUsers to confirm the recipient is a real person.',
+  time_in_past: 'The scheduled time is in the past. Pass a time in the future.',
+  time_too_far: 'Slack schedules at most 120 days ahead. Pass an earlier time.',
+  restricted_too_many:
+    'Slack allows at most 30 scheduled messages per 5 minutes to one channel. Wait and try again.',
+  invalid_scheduled_message_id:
+    'Slack does not know this scheduled message: it was already sent, or it is less than 60 seconds from sending. Check listScheduledMessages.',
   no_text: MALFORMED_FIELD_MESSAGE,
   invalid_arguments: MALFORMED_FIELD_MESSAGE,
 });
@@ -287,12 +314,7 @@ const SLACK_ERROR_MESSAGES: Readonly<Record<string, string>> = Object.freeze({
  */
 export function formatSlackError(error: unknown): string {
   if (error instanceof OAuthRefreshError) {
-    if (error.message.includes('invalid_grant')) {
-      return withSetupGuidance(
-        'Slack sign-in expired. Reconnect Slack in Speedwave Desktop (Integrations → Slack).'
-      );
-    }
-    return `Slack token refresh failed: ${error.message}`;
+    return error.message;
   }
 
   const e = error as { message?: string; data?: { error?: string }; error?: string };
@@ -311,20 +333,6 @@ export function formatSlackError(error: unknown): string {
   }
 
   return e.message || 'Slack API error';
-}
-
-/** Thrown when a tool parameter is rejected; the tool layer turns it into a teaching error. */
-export class InvalidParamError extends Error {
-  readonly teaching: TeachingErrorParams;
-
-  /**
-   * Build the error from the teaching-error fields of the rejected parameter.
-   * @param teaching - What was wrong, where a correct value comes from, and what to do next.
-   */
-  constructor(teaching: TeachingErrorParams) {
-    super(buildTeachingMessage(teaching));
-    this.teaching = teaching;
-  }
 }
 
 const CHANNEL_LIST_PAGE_LIMIT = 1000;
@@ -369,7 +377,7 @@ function nextCursorOf(result: ConversationsListResponse): string | undefined {
  * @param clients - The Slack client container.
  * @param channel - Channel name (with or without `#`) or channel ID.
  */
-async function resolveChannelId(clients: SlackClients, channel: string): Promise<string> {
+export async function resolveChannelId(clients: SlackClients, channel: string): Promise<string> {
   if (/^[CDG][A-Z0-9]+$/.test(channel)) {
     return channel;
   }
@@ -420,38 +428,12 @@ export async function sendChannel(
   clients: SlackClients,
   params: { channel: string; message: string; thread_ts?: string; reply_broadcast?: boolean }
 ): Promise<{ ok: boolean; ts?: string; channel?: string }> {
-  assertThreadTsShape(params.thread_ts);
-  const broadcast = params.reply_broadcast ?? false;
-  if (typeof broadcast !== 'boolean') {
-    throw new InvalidParamError({
-      paramName: 'reply_broadcast',
-      nextStep:
-        'Pass true or false; the string "false" would be read as true and surface the reply to the whole channel.',
-    });
-  }
-  if (broadcast && !params.thread_ts) {
-    throw new InvalidParamError({
-      paramName: 'reply_broadcast',
-      nextStep:
-        'reply_broadcast surfaces a thread reply in the channel, so it needs thread_ts: pass the thread ' +
-        'parent ts copied from getChannelMessages or getThreadMessages, or drop reply_broadcast to post at channel level.',
-    });
-  }
-
-  const channelId = await resolveChannelId(clients, params.channel);
-
-  const threadArgs = params.thread_ts
-    ? broadcast
-      ? { thread_ts: params.thread_ts, reply_broadcast: true }
-      : { thread_ts: params.thread_ts }
-    : {};
+  const outgoing = await buildOutgoingMessage(params, (channel) =>
+    resolveChannelId(clients, channel)
+  );
 
   const result = (await slackCall(clients, (c) =>
-    c.chat.postMessage({
-      channel: channelId,
-      text: params.message,
-      ...threadArgs,
-    })
+    c.chat.postMessage(outgoing)
   )) as ChatPostMessageResponse;
 
   return {
@@ -514,12 +496,13 @@ export async function uploadFile(
     staged.push({ id: target.file_id, name: file.name });
   }
 
+  const comment = await buildUploadComment(params.initial_comment);
   const result = await slackCall(clients, (c) =>
     c.files.completeUploadExternal({
       files: toCompletionFiles(staged),
       channel_id: channelId,
       ...(params.thread_ts ? { thread_ts: params.thread_ts } : {}),
-      ...(params.initial_comment ? { initial_comment: params.initial_comment } : {}),
+      ...comment,
     })
   );
 
@@ -682,6 +665,17 @@ interface RawMessage {
   reply_count?: number;
   files?: RawFile[];
   attachments?: RawAttachment[];
+  subtype?: string;
+  app_id?: string;
+  bot_id?: string;
+  blocks?: RawBlockNode[];
+  reactions?: RawReaction[];
+}
+
+interface RawReaction {
+  name?: string;
+  count?: number;
+  users?: string[];
 }
 
 /**
@@ -738,6 +732,11 @@ function toHistoryPage(
     reply_count: msg.reply_count,
     files: mapFiles(msg.files),
     attachments_text: flattenAttachments(msg.attachments),
+    subtype: msg.subtype,
+    app_id: msg.app_id,
+    bot_id: msg.bot_id,
+    blocks_text: flattenBlocks(msg.blocks),
+    reactions: mapReactions(msg.reactions),
   }));
 
   const nextCursor = result.response_metadata?.next_cursor || undefined;
@@ -749,32 +748,15 @@ function toHistoryPage(
   };
 }
 
-/** Shape of a genuine Slack message timestamp — seconds dot 6-digit microseconds. */
-const SLACK_TS_RE = /^\d+\.\d{6}$/;
-
-/**
- * True when `value` looks like a real Slack `ts` (e.g. "1717000000.000100"); guards against a reformatted/rounded copy.
- * @param value - The candidate timestamp string.
- */
-function looksLikeSlackTs(value: string): boolean {
-  return SLACK_TS_RE.test(value);
-}
-
-/**
- * Throw a teaching error when `value` is set but is not a genuine Slack `ts`.
- * @param value - The candidate thread timestamp, or undefined.
- */
-function assertThreadTsShape(value: string | undefined): void {
-  if (value && !looksLikeSlackTs(value)) {
-    throw new InvalidParamError({
-      paramName: 'thread_ts',
-      correctValueTool: 'getChannelMessages',
-      nextStep:
-        'Slack silently accepts a malformed thread_ts and posts to the channel instead of the thread. ' +
-        'Copy the ts exactly as returned by getChannelMessages or getThreadMessages ' +
-        '(e.g. "1717000000.000100"); never reformat or round it.',
-    });
-  }
+function mapReactions(reactions: RawReaction[] | undefined): SlackReaction[] | undefined {
+  const named = reactions?.filter((r) => r.name) ?? [];
+  if (!named.length) return undefined;
+  return named.map((r) => ({
+    name: r.name as string,
+    count: r.count || 0,
+    users: r.users || [],
+    authors: [],
+  }));
 }
 
 /**
@@ -950,16 +932,6 @@ export async function getFileContent(
 
 /** Hidden workspace subpath for downloads — keeps the project root clean (same convention as office's `.speedwave/office`). */
 const SLACK_DOWNLOAD_SUBPATH = path.join('.speedwave', 'slack');
-
-/**
- * Reduce a filename to a safe basename (no separators, no leading dots).
- * @param name - Raw filename from Slack's files.info.
- */
-function sanitizeFilename(name: string): string {
-  const base = name.split(/[\\/]/).pop() || 'file';
-  const cleaned = base.replace(/[^A-Za-z0-9._-]/g, '_').replace(/^\.+/, '');
-  return cleaned || 'file';
-}
 
 /** Result of a workspace download. */
 export interface SlackDownloadedFile {

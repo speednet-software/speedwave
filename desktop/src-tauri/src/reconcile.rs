@@ -1,13 +1,12 @@
 use crate::bridges::ide_bridge;
 use crate::bridges::plugin_host_bridge::PluginHostBridge;
 use crate::types::BundleReconcileStatus;
-use speedwave_runtime::compose::{
-    live_pii_ner_service_in, ner_url_state, proxy_config_path_in, worker_os_url_state,
+use speedwave_runtime::api::compose::{
+    browser_url_state, ner_url_state, recorded_pii_ner_service_in, worker_os_url_state,
     HostBridgeRegistration, HostBridgesInfo, RenderedUrlState,
 };
-use speedwave_runtime::mcp_os_process;
-use speedwave_runtime::oauth_process::OauthProcess;
-use speedwave_runtime::{build, bundle, config, plugin};
+use speedwave_runtime::api::mcp_os_process;
+use speedwave_runtime::api::{build, bundle, config, plugin};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
@@ -55,9 +54,6 @@ pub(crate) fn current_bridges_info() -> HostBridgesInfo {
 pub(crate) type SharedMcpOs =
     Arc<Mutex<Option<crate::mirror_relay::RelayedWorker<mcp_os_process::McpOsProcess>>>>;
 
-pub(crate) type SharedOauth =
-    Arc<Mutex<HashMap<String, crate::mirror_relay::RelayedWorker<OauthProcess>>>>;
-
 pub(crate) type SharedAutoCheckHandle = Arc<Mutex<Option<tauri::async_runtime::JoinHandle<()>>>>;
 
 #[derive(Clone)]
@@ -65,33 +61,8 @@ pub(crate) struct ExitCleanupContext {
     pub(crate) ide_bridge: SharedIdeBridge,
     pub(crate) plugin_bridges: SharedPluginBridges,
     pub(crate) mcp_os: SharedMcpOs,
-    /// In-process PII NER detector service (ADR-096) — stopped + lock removed on exit.
-    pub(crate) pii_ner: crate::pii_ner_service::SharedPiiNer,
-    /// Per-project `oauth` workers (ADR-060) — stopped + files cleaned on exit.
-    pub(crate) oauth: SharedOauth,
+    pub(crate) pii_ner: Arc<speedwave_runtime::api::pii_ner_service::DetectorHost>,
     pub(crate) auto_check_handle: SharedAutoCheckHandle,
-}
-
-fn teardown_worker_for_project<I: crate::mirror_relay::RelayWorkerInner>(
-    map: &Arc<Mutex<HashMap<String, crate::mirror_relay::RelayedWorker<I>>>>,
-    project: &str,
-    label: &str,
-) {
-    let proc = match map.lock() {
-        Ok(mut map) => map.remove(project),
-        Err(e) => {
-            log::warn!("map mutex poisoned during {label}[{project}] teardown: {e}");
-            return;
-        }
-    };
-    if let Some(proc) = proc {
-        log::info!("tearing down {label}[{project}] worker");
-        stop_worker(&format!("{label}[{project}]"), proc);
-    }
-}
-
-pub(crate) fn teardown_oauth_for_project(oauth: &SharedOauth, project: &str) {
-    teardown_worker_for_project(oauth, project, "oauth");
 }
 
 const RECONCILE_IDLE: u8 = 0;
@@ -243,16 +214,16 @@ fn emit_bundle_status(app_handle: &tauri::AppHandle) {
 }
 
 pub(crate) fn list_running_projects(
-    rt: &speedwave_runtime::runtime::LockedRuntime,
+    rt: &speedwave_runtime::api::runtime::LockedRuntime,
     user_config: &config::SpeedwaveUserConfig,
 ) -> Result<Vec<String>, String> {
     list_running_projects_with(rt, user_config, |p| {
-        speedwave_runtime::runtime::project_has_compose_file(p)
+        speedwave_runtime::api::runtime::project_has_compose_file(p)
     })
 }
 
 fn list_running_projects_with(
-    rt: &speedwave_runtime::runtime::LockedRuntime,
+    rt: &speedwave_runtime::api::runtime::LockedRuntime,
     user_config: &config::SpeedwaveUserConfig,
     has_compose_file: impl Fn(&str) -> bool,
 ) -> Result<Vec<String>, String> {
@@ -277,16 +248,15 @@ fn list_running_projects_with(
 
 fn restore_one_project(
     project: &str,
-    rt: &speedwave_runtime::runtime::LockedRuntime,
+    rt: &speedwave_runtime::api::runtime::LockedRuntime,
 ) -> Result<(), String> {
-    crate::containers_cmd::wait_for_pending_teardown(project);
     crate::integrations_cmd::ensure_project_images_built(rt, project)?;
 
     use crate::types::IntoAnyhow;
     rt.transaction(project, |rt| -> anyhow::Result<()> {
         let _ = rt.compose_down(project);
         crate::containers_cmd::render_and_save_compose(project).into_anyhow()?;
-        speedwave_runtime::runtime::compose_validate_with_retry(rt, project)?;
+        speedwave_runtime::api::runtime::compose_validate_with_retry(rt, project)?;
         rt.compose_up_recreate(project)
             .map_err(|e| anyhow::anyhow!("compose_up_recreate failed for '{project}': {e}"))?;
         Ok(())
@@ -351,10 +321,10 @@ fn restore_batch(
             None => {}
         }
         if let Err(e) = restore_one(project) {
-            if e.starts_with(speedwave_runtime::consts::CLOUDSTORAGE_TCC_PREFIX) {
+            if e.starts_with(speedwave_runtime::api::consts::CLOUDSTORAGE_TCC_PREFIX) {
                 log::warn!("CloudStorage TCC permission required (raw prefix): {e}");
                 return Err(
-                    speedwave_runtime::cloudstorage::TCC_USER_REMEDIATION_MESSAGE.to_string(),
+                    speedwave_runtime::api::cloudstorage::TCC_USER_REMEDIATION_MESSAGE.to_string(),
                 );
             }
             return Err(e);
@@ -365,10 +335,11 @@ fn restore_batch(
 
 pub(crate) fn restore_projects(
     projects: &[String],
-    rt: &speedwave_runtime::runtime::LockedRuntime,
+    rt: &speedwave_runtime::api::runtime::LockedRuntime,
 ) -> Result<Vec<String>, String> {
-    let data_dir = speedwave_runtime::consts::data_dir();
-    let cfg = config::load_user_config().unwrap_or_default();
+    let data_dir = speedwave_runtime::api::consts::data_dir();
+    let mut cfg = config::load_user_config().unwrap_or_default();
+    crate::llm_cmd::restrict_to_llm_policy(&mut cfg)?;
     restore_batch(
         projects,
         |p| restore_skip_reason(&cfg, data_dir, p),
@@ -378,7 +349,7 @@ pub(crate) fn restore_projects(
 
 pub(crate) fn stop_projects(
     projects: &[String],
-    rt: &speedwave_runtime::runtime::LockedRuntime,
+    rt: &speedwave_runtime::api::runtime::LockedRuntime,
 ) -> Result<(), String> {
     for project in projects {
         rt.compose_down(project)
@@ -389,7 +360,7 @@ pub(crate) fn stop_projects(
 
 fn set_bundle_error(state: &mut bundle::BundleState, message: String) -> String {
     state.last_error = Some(message.clone());
-    if speedwave_runtime::runtime::engine_teardown_started() {
+    if speedwave_runtime::api::runtime::engine_teardown_started() {
         return message;
     }
     if let Err(e) = bundle::save_bundle_state(state) {
@@ -480,7 +451,7 @@ fn reconcile_bundle_update_inner(app_handle: &tauri::AppHandle) -> Result<(), St
         None => config::ResolvedIntegrationsConfig::default(),
     };
 
-    let rt = speedwave_runtime::runtime::detect_runtime();
+    let rt = speedwave_runtime::api::runtime::detect_runtime();
 
     if reconcile_id_changed(&state, &manifest) {
         prepare_rebuild(&mut state, app_handle)?;
@@ -505,7 +476,7 @@ fn reconcile_bundle_update_inner(app_handle: &tauri::AppHandle) -> Result<(), St
         })?;
     } else {
         let images_present = match build::images_exist(&rt, &active_integrations, &manifest, || {
-            !speedwave_runtime::runtime::engine_teardown_started()
+            !speedwave_runtime::api::runtime::engine_teardown_started()
         }) {
             Ok(present) => present,
             Err(e) if e.downcast_ref::<build::ImageCheckCancelled>().is_some() => {
@@ -541,21 +512,6 @@ fn reconcile_bundle_update_inner(app_handle: &tauri::AppHandle) -> Result<(), St
                 state.last_error = None;
                 state.pending_running_projects = retained;
                 bundle::save_bundle_state(&state).map_err(|e| e.to_string())?;
-            }
-
-            match config::load_user_config() {
-                Ok(cfg) => {
-                    for project in crate::containers_cmd::crashed_teardown_intents() {
-                        if cfg.active_project.as_deref() == Some(project.as_str()) {
-                            continue;
-                        }
-                        log::info!("converging crash-interrupted teardown of '{project}'");
-                        crate::containers_cmd::spawn_background_teardown(project);
-                    }
-                }
-                Err(e) => {
-                    log::warn!("skipping teardown convergence, config unreadable: {e}");
-                }
             }
 
             log::info!("no reconcile changes needed, setting images Ready");
@@ -691,17 +647,6 @@ fn reconcile_bundle_update_inner(app_handle: &tauri::AppHandle) -> Result<(), St
         }
     };
 
-    for project in crate::containers_cmd::crashed_teardown_intents() {
-        if user_config.active_project.as_deref() == Some(project.as_str()) {
-            continue;
-        }
-        if state.pending_running_projects.contains(&project) {
-            continue;
-        }
-        log::info!("converging crash-interrupted teardown of '{project}' (id-changed path)");
-        crate::containers_cmd::spawn_background_teardown(project);
-    }
-
     let mut projects = state.pending_running_projects.clone();
     let running_projects = list_running_projects(&rt, &user_config)?;
     for project in running_projects {
@@ -785,7 +730,7 @@ pub(crate) fn reconcile_bundle_update(app_handle: &tauri::AppHandle) -> bool {
                 log::info!("bundle reconcile thread finished successfully");
             }
             Ok(Err(e)) => {
-                if speedwave_runtime::runtime::engine_teardown_started() {
+                if speedwave_runtime::api::runtime::engine_teardown_started() {
                     log::info!("bundle reconcile stopped while the engine shuts down: {e}");
                 } else {
                     log::error!("bundle reconcile failed: {e}");
@@ -793,7 +738,8 @@ pub(crate) fn reconcile_bundle_update(app_handle: &tauri::AppHandle) -> bool {
                 set_image_readiness(ImageReadiness::Failed(e));
             }
             Err(panic_info) => {
-                let msg = speedwave_runtime::log_sanitizer::panic_payload_to_string(&*panic_info);
+                let msg =
+                    speedwave_runtime::api::log_sanitizer::panic_payload_to_string(&*panic_info);
                 log::error!("bundle reconcile panicked: {msg}");
                 set_image_readiness(ImageReadiness::Failed(format!("reconcile panicked: {msg}")));
             }
@@ -808,7 +754,6 @@ pub(crate) fn reconcile_bundle_update(app_handle: &tauri::AppHandle) -> bool {
 static COMPOSE_PORT_RECONCILES: std::sync::LazyLock<(Mutex<u32>, Condvar)> =
     std::sync::LazyLock::new(|| (Mutex::new(0), Condvar::new()));
 
-/// Whether every compose host URL reconcile begun so far has finished within `timeout`.
 pub(crate) fn wait_for_compose_port_reconcile(timeout: Duration) -> bool {
     let (lock, cvar) = &*COMPOSE_PORT_RECONCILES;
     let pending = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -853,7 +798,7 @@ pub(crate) fn reconcile_compose_port(app_handle: &tauri::AppHandle) {
             }
         };
 
-        let rt = speedwave_runtime::runtime::detect_runtime();
+        let rt = speedwave_runtime::api::runtime::detect_runtime();
         if !rt.is_available() {
             log::debug!("runtime not available, skipping compose port reconcile");
             return;
@@ -871,17 +816,18 @@ pub(crate) fn reconcile_compose_port(app_handle: &tauri::AppHandle) {
             return;
         }
 
-        crate::pii_ner_service::start_if_active_wants();
+        crate::pii_ner_service::ensure_for_start(&project);
+        crate::browser::sync_with_active_project();
 
-        let data_dir = speedwave_runtime::consts::data_dir();
-        let lock_path = data_dir.join(speedwave_runtime::consts::MCP_OS_LOCK_FILE);
-        let mcp_os_port = speedwave_runtime::host_mcp_process::lock::read(
+        let data_dir = speedwave_runtime::api::consts::data_dir();
+        let lock_path = data_dir.join(speedwave_runtime::api::consts::MCP_OS_LOCK_FILE);
+        let mcp_os_port = speedwave_runtime::api::host_mcp_process::lock::read(
             &lock_path,
-            speedwave_runtime::host_mcp_process::lock::LockService::McpOs,
+            speedwave_runtime::api::host_mcp_process::lock::LockService::McpOs,
         )
         .map(|lock| lock.port);
-        let ner_port = speedwave_runtime::pii_policy::pii_ner_enabled_for_project(&project)
-            .then(|| live_pii_ner_service_in(data_dir).map(|live| live.port))
+        let ner_port = speedwave_runtime::api::pii_policy::pii_ner_enabled_for_project(&project)
+            .then(|| recorded_pii_ner_service_in(data_dir).map(|recorded| recorded.port))
             .flatten();
 
         let compose_dir = data_dir.join("compose").join(&project);
@@ -898,19 +844,23 @@ pub(crate) fn reconcile_compose_port(app_handle: &tauri::AppHandle) {
             Some(port) => worker_os_url_state(&compose_content, port),
             None => RenderedUrlState::Absent,
         };
-        let ner_state = match std::fs::read_to_string(proxy_config_path_in(data_dir, &project)) {
-            Ok(proxy_json) => ner_url_state(&proxy_json, ner_port),
-            Err(_) => RenderedUrlState::Absent,
-        };
-        if os_state != RenderedUrlState::Stale && ner_state != RenderedUrlState::Stale {
+        let ner_state = ner_url_state(&compose_content, ner_port);
+        let browser_port = crate::browser::endpoint_port();
+        let browser_state = browser_url_state(&compose_content, browser_port);
+        if os_state != RenderedUrlState::Stale
+            && ner_state != RenderedUrlState::Stale
+            && browser_state != RenderedUrlState::Stale
+        {
             log::debug!(
-                "compose host URLs are current (mcp-os {os_state:?}, pii-ner {ner_state:?})"
+                "compose host URLs are current (mcp-os {os_state:?}, pii-ner {ner_state:?}, \
+                 browser {browser_state:?})"
             );
             return;
         }
         log::info!(
             "compose host URLs are stale (mcp-os {os_state:?} port {mcp_os_port:?}, \
-             pii-ner {ner_state:?} port {ner_port:?}), regenerating"
+             pii-ner {ner_state:?} port {ner_port:?}, browser {browser_state:?} port \
+             {browser_port:?}), regenerating"
         );
 
         if let Err(e) = crate::containers_cmd::ensure_images_ready() {
@@ -926,7 +876,7 @@ pub(crate) fn reconcile_compose_port(app_handle: &tauri::AppHandle) {
         use crate::types::IntoAnyhow;
         let result = rt.transaction(&project, |rt| -> anyhow::Result<()> {
             crate::containers_cmd::render_and_save_compose(&project).into_anyhow()?;
-            speedwave_runtime::runtime::compose_validate_with_retry(rt, &project)?;
+            speedwave_runtime::api::runtime::compose_validate_with_retry(rt, &project)?;
             rt.compose_up_recreate(&project)?;
             Ok(())
         });
@@ -946,12 +896,12 @@ pub(crate) fn reconcile_compose_port(app_handle: &tauri::AppHandle) {
 
 #[cfg(target_os = "windows")]
 fn stop_all_containers(
-    rt: &speedwave_runtime::runtime::LockedRuntime,
+    rt: &speedwave_runtime::api::runtime::LockedRuntime,
     projects: &[config::ProjectUserEntry],
     data_dir: &std::path::Path,
 ) -> bool {
     for project in projects {
-        if speedwave_runtime::session::any_cli_session_active(data_dir) {
+        if speedwave_runtime::api::session::any_cli_session_active(data_dir) {
             log::info!(
                 "live speedwave CLI session appeared mid-cleanup — \
                  aborting remaining teardown, leaving the VM running"
@@ -970,11 +920,11 @@ fn stop_all_containers(
 }
 
 pub(crate) fn run_container_cleanup(
-    rt: &speedwave_runtime::runtime::LockedRuntime,
+    rt: &speedwave_runtime::api::runtime::LockedRuntime,
     projects: &[config::ProjectUserEntry],
     data_dir: &std::path::Path,
 ) {
-    if speedwave_runtime::session::any_cli_session_active(data_dir) {
+    if speedwave_runtime::api::session::any_cli_session_active(data_dir) {
         log::info!("live speedwave CLI session — leaving containers and VM running on exit");
         return;
     }
@@ -988,7 +938,7 @@ pub(crate) fn run_container_cleanup(
          — VM shutdown below will kill all containers",
         projects.len()
     );
-    if speedwave_runtime::session::any_cli_session_active(data_dir) {
+    if speedwave_runtime::api::session::any_cli_session_active(data_dir) {
         log::info!("live speedwave CLI session appeared mid-cleanup — leaving the VM running");
         return;
     }
@@ -1003,21 +953,20 @@ pub(crate) fn run_exit_cleanup(ctx: &ExitCleanupContext) -> Option<std::thread::
     if CLEANUP_ONCE.swap(true, Ordering::SeqCst) {
         return None;
     }
-    speedwave_runtime::runtime::begin_engine_teardown();
+    speedwave_runtime::api::runtime::begin_engine_teardown();
+    crate::keep_awake::release_on_exit();
 
     crate::WATCHDOG_STOP.store(true, std::sync::atomic::Ordering::Relaxed);
-    crate::OAUTH_WATCHDOG_STOP.store(true, std::sync::atomic::Ordering::Relaxed);
-    crate::containers_cmd::drain_pending_teardowns();
+    crate::session_refresh::stop_sync();
 
     let ide_bridge = ctx.ide_bridge.clone();
     let plugin_bridges = ctx.plugin_bridges.clone();
     let mcp_os = ctx.mcp_os.clone();
     let pii_ner = ctx.pii_ner.clone();
-    let oauth = ctx.oauth.clone();
     let auto_check = ctx.auto_check_handle.clone();
 
     let handle = std::thread::spawn(move || {
-        let rt = speedwave_runtime::runtime::detect_runtime();
+        let rt = speedwave_runtime::api::runtime::detect_runtime();
         let projects = match config::load_user_config() {
             Ok(user_config) => user_config.projects,
             Err(e) => {
@@ -1025,7 +974,7 @@ pub(crate) fn run_exit_cleanup(ctx: &ExitCleanupContext) -> Option<std::thread::
                 Vec::new()
             }
         };
-        run_container_cleanup(&rt, &projects, speedwave_runtime::consts::data_dir());
+        run_container_cleanup(&rt, &projects, speedwave_runtime::api::consts::data_dir());
 
         match ide_bridge.lock() {
             Ok(mut guard) => {
@@ -1047,16 +996,9 @@ pub(crate) fn run_exit_cleanup(ctx: &ExitCleanupContext) -> Option<std::thread::
             }
             Err(e) => log::warn!("plugin bridges cleanup skipped, mutex poisoned: {e}"),
         }
-        match pii_ner.lock() {
-            Ok(mut guard) => {
-                if let Some(mut service) = guard.take() {
-                    if let Err(e) = service.stop() {
-                        log::warn!("pii-ner service stop error: {e}");
-                    }
-                }
-            }
-            Err(e) => log::warn!("pii-ner cleanup skipped, mutex poisoned: {e}"),
-        }
+        crate::pii_ner_service::stop_guardian();
+        pii_ner.release_at_exit();
+        crate::browser::stop_service();
         match mcp_os.lock() {
             Ok(mut guard) => {
                 if let Some(proc) = guard.take() {
@@ -1064,14 +1006,6 @@ pub(crate) fn run_exit_cleanup(ctx: &ExitCleanupContext) -> Option<std::thread::
                 }
             }
             Err(e) => log::warn!("mcp-os cleanup skipped, mutex poisoned: {e}"),
-        }
-        match oauth.lock() {
-            Ok(mut map) => {
-                for (project, proc) in map.drain() {
-                    stop_worker(&format!("oauth[{project}]"), proc);
-                }
-            }
-            Err(e) => log::warn!("oauth cleanup skipped, map mutex poisoned: {e}"),
         }
         match auto_check.lock() {
             Ok(mut guard) => {
@@ -1109,7 +1043,7 @@ pub(crate) fn resolve_resources_dir(exe_parent: &std::path::Path) -> Option<std:
     candidates.into_iter().find(|p| {
         let has_cli = if cfg!(target_os = "windows") {
             p.join("cli")
-                .join(speedwave_runtime::consts::cli_binary_filename(true))
+                .join(speedwave_runtime::api::consts::cli_binary_filename(true))
                 .exists()
         } else {
             p.join("cli").exists()
@@ -1126,7 +1060,7 @@ pub(crate) fn resolve_resources_dir(exe_parent: &std::path::Path) -> Option<std:
 )]
 mod tests {
     use super::*;
-    use speedwave_runtime::build::{char_boundary_at_or_after, char_boundary_at_or_before};
+    use speedwave_runtime::api::build::{char_boundary_at_or_after, char_boundary_at_or_before};
 
     #[test]
     fn container_cleanup_skips_teardown_while_cli_session_live() {
@@ -1154,25 +1088,6 @@ mod tests {
         assert!(
             stop_pos < sync_pos,
             "sync replaces live bind-mounted dirs — projects must stop first"
-        );
-    }
-
-    #[test]
-    fn restore_one_project_joins_pending_teardown_first() {
-        let source = include_str!("reconcile.rs");
-        let fn_start = source
-            .find("fn restore_one_project(")
-            .expect("restore_one_project must exist");
-        let body = &source[fn_start..fn_start + 1200];
-        let wait_pos = body
-            .find("wait_for_pending_teardown")
-            .expect("restore must join an in-flight teardown of the project");
-        let build_pos = body
-            .find("ensure_project_images_built")
-            .expect("restore must build images");
-        assert!(
-            wait_pos < build_pos,
-            "teardown join must precede any restore work"
         );
     }
 
@@ -1209,85 +1124,22 @@ mod tests {
     }
 
     #[test]
-    fn exit_cleanup_drains_background_teardowns() {
+    fn exit_cleanup_lets_the_computer_sleep_before_the_slow_teardown() {
         let source = include_str!("reconcile.rs");
         let fn_start = source
             .find("pub(crate) fn run_exit_cleanup(")
             .expect("run_exit_cleanup must exist");
-        let body = &source[fn_start..fn_start + 1500];
+        let body = &source[fn_start..];
+        let release = body
+            .find("crate::keep_awake::release_on_exit();")
+            .expect("exit must release the idle-sleep assertion");
         assert!(
-            body.contains("drain_pending_teardowns"),
-            "graceful exit must join in-flight teardowns before container cleanup"
+            release < body.find("std::thread::spawn").expect("teardown thread"),
+            "the assertion lives in a static no exit drops, and the teardown can take minutes"
         );
     }
 
-    #[test]
-    fn no_change_branch_converges_only_recorded_teardown_intents() {
-        let source = include_str!("reconcile.rs");
-        assert!(
-            source.contains("crashed_teardown_intents()"),
-            "convergence must use persisted intents, never ps-vs-active diffing \
-             (which killed legitimate CLI-run projects)"
-        );
-        let removed_marker = format!("converging {} project", "orphaned");
-        assert!(
-            !source.contains(&removed_marker),
-            "the ps-diff orphan sweep must stay removed"
-        );
-    }
-
-    #[test]
-    fn teardown_convergence_skips_when_config_unreadable() {
-        let source = include_str!("reconcile.rs");
-        let anchor = source
-            .find("bundle matches but reconcile state dirty")
-            .expect("convergence block must exist");
-        let window = &source[anchor..anchor + 1400];
-        let load_pos = window
-            .find("match config::load_user_config()")
-            .expect("convergence must branch on the config load result");
-        let intents_pos = window
-            .find("crashed_teardown_intents()")
-            .expect("convergence must read persisted intents");
-        assert!(
-            load_pos < intents_pos,
-            "config must be resolved once, before iterating intents"
-        );
-        assert!(
-            window.contains("skipping teardown convergence"),
-            "the Err arm must skip convergence instead of tearing down blindly"
-        );
-    }
-
-    #[test]
-    fn id_changed_branch_also_converges_teardown_intents() {
-        let source = include_str!("reconcile.rs");
-
-        let anchor = source
-            .find("failed to load user config, using pending list only")
-            .expect("id-changed convergence block must exist");
-        let window = &source[anchor..anchor + 1500];
-        assert!(
-            window.contains("crashed_teardown_intents()"),
-            "id-changed path must read persisted teardown intents"
-        );
-        assert!(
-            window.contains("(id-changed path)"),
-            "id-changed convergence block must be labelled so it is distinguishable from the no-change block"
-        );
-        assert!(
-            window.contains("pending_running_projects.contains"),
-            "id-changed convergence must skip projects about to be restored (teardown vs restore race)"
-        );
-    }
     use serial_test::serial;
-
-    #[test]
-    fn teardown_oauth_for_project_is_noop_when_absent() {
-        let map: SharedOauth = SharedOauth::default();
-        teardown_oauth_for_project(&map, "ghost");
-        assert!(map.lock().unwrap().is_empty());
-    }
 
     #[test]
     fn restore_one_project_wraps_full_sequence_in_transaction() {
@@ -1376,10 +1228,16 @@ mod tests {
     fn reconcile_compose_port_decides_staleness_through_the_compose_ssot() {
         let source = include_str!("reconcile.rs");
         let fn_body = extract_fn_body_braced(source, "pub(crate) fn reconcile_compose_port(");
-        assert!(
-            fn_body.contains("worker_os_url_state("),
-            "reconcile_compose_port must decide staleness via compose::worker_os_url_state"
-        );
+        for verdict in [
+            "worker_os_url_state(",
+            "ner_url_state(",
+            "browser_url_state(",
+        ] {
+            assert!(
+                fn_body.contains(verdict),
+                "reconcile_compose_port must decide staleness via compose::{verdict}"
+            );
+        }
         assert!(
             !fn_body.contains(".contains("),
             "reconcile_compose_port must not probe the compose text for a port substring"
@@ -1438,8 +1296,8 @@ mod tests {
     #[cfg(target_os = "windows")]
     mod stop_all_containers_tests {
         use super::stop_all_containers;
-        use speedwave_runtime::config::ProjectUserEntry;
-        use speedwave_runtime::runtime::mock_runtime::MockRuntimeBuilder;
+        use speedwave_runtime::api::config::ProjectUserEntry;
+        use speedwave_runtime::api::runtime::mock_runtime::MockRuntimeBuilder;
 
         fn project(name: &str) -> ProjectUserEntry {
             ProjectUserEntry {
@@ -1450,6 +1308,7 @@ mod tests {
                 plugin_settings: None,
                 policy: None,
                 effort_pin: None,
+                read_only: false,
             }
         }
 
@@ -1496,7 +1355,8 @@ mod tests {
             let (rt, handles) = MockRuntimeBuilder::new().build();
             let projects = vec![project("alpha"), project("beta"), project("gamma")];
             let tmp = tempfile::tempdir().unwrap();
-            let _cli = speedwave_runtime::session::CliSessionGuard::acquire(tmp.path()).unwrap();
+            let _cli =
+                speedwave_runtime::api::session::CliSessionGuard::acquire(tmp.path()).unwrap();
 
             let completed = stop_all_containers(&rt, &projects, tmp.path());
 
@@ -1513,8 +1373,8 @@ mod tests {
 
     mod run_container_cleanup_tests {
         use super::run_container_cleanup;
-        use speedwave_runtime::config::ProjectUserEntry;
-        use speedwave_runtime::runtime::mock_runtime::MockRuntimeBuilder;
+        use speedwave_runtime::api::config::ProjectUserEntry;
+        use speedwave_runtime::api::runtime::mock_runtime::MockRuntimeBuilder;
 
         fn project(name: &str) -> ProjectUserEntry {
             ProjectUserEntry {
@@ -1525,6 +1385,7 @@ mod tests {
                 plugin_settings: None,
                 policy: None,
                 effort_pin: None,
+                read_only: false,
             }
         }
 
@@ -1605,7 +1466,8 @@ mod tests {
         fn live_cli_session_skips_all_teardown() {
             let (rt, handles) = MockRuntimeBuilder::new().build();
             let tmp = tempfile::tempdir().unwrap();
-            let _cli = speedwave_runtime::session::CliSessionGuard::acquire(tmp.path()).unwrap();
+            let _cli =
+                speedwave_runtime::api::session::CliSessionGuard::acquire(tmp.path()).unwrap();
             run_container_cleanup(&rt, &[project("alpha")], tmp.path());
             assert!(
                 handles.down_projects().is_empty(),
@@ -1624,7 +1486,7 @@ mod tests {
         fn released_cli_session_allows_teardown() {
             let (rt, handles) = MockRuntimeBuilder::new().build();
             let tmp = tempfile::tempdir().unwrap();
-            drop(speedwave_runtime::session::CliSessionGuard::acquire(tmp.path()).unwrap());
+            drop(speedwave_runtime::api::session::CliSessionGuard::acquire(tmp.path()).unwrap());
             run_container_cleanup(&rt, &[], tmp.path());
             assert_eq!(
                 handles
@@ -1640,7 +1502,8 @@ mod tests {
         fn cli_session_appearing_during_compose_down_loop_skips_stop_vm() {
             let (rt, handles) = MockRuntimeBuilder::new().build();
             let tmp = tempfile::tempdir().unwrap();
-            let _cli = speedwave_runtime::session::CliSessionGuard::acquire(tmp.path()).unwrap();
+            let _cli =
+                speedwave_runtime::api::session::CliSessionGuard::acquire(tmp.path()).unwrap();
             run_container_cleanup(&rt, &[project("alpha"), project("beta")], tmp.path());
             assert!(
                 handles.down_projects().is_empty(),
@@ -1683,8 +1546,8 @@ mod tests {
 
     mod list_running_projects_tests {
         use super::list_running_projects_with;
-        use speedwave_runtime::config::{ProjectUserEntry, SpeedwaveUserConfig};
-        use speedwave_runtime::runtime::mock_runtime::MockRuntimeBuilder;
+        use speedwave_runtime::api::config::{ProjectUserEntry, SpeedwaveUserConfig};
+        use speedwave_runtime::api::runtime::mock_runtime::MockRuntimeBuilder;
 
         fn config_with(names: &[&str]) -> SpeedwaveUserConfig {
             SpeedwaveUserConfig {
@@ -1698,6 +1561,7 @@ mod tests {
                         plugin_settings: None,
                         policy: None,
                         effort_pin: None,
+                        read_only: false,
                     })
                     .collect(),
                 ..Default::default()
@@ -1773,11 +1637,11 @@ mod tests {
                 .expect("list_running_projects_with must exist");
             let wrapper = &source[fn_start..core_start];
             assert!(
-                wrapper.contains("speedwave_runtime::runtime::project_has_compose_file"),
+                wrapper.contains("speedwave_runtime::api::runtime::project_has_compose_file"),
                 "wrapper must pass the runtime project_has_compose_file probe"
             );
             assert!(
-                !wrapper.contains("!speedwave_runtime::runtime::project_has_compose_file"),
+                !wrapper.contains("!speedwave_runtime::api::runtime::project_has_compose_file"),
                 "the probe must keep positive polarity — a negation resurrects the fatal-update bug"
             );
         }
@@ -1785,7 +1649,7 @@ mod tests {
 
     mod restore_skip_reason_tests {
         use super::restore_skip_reason;
-        use speedwave_runtime::config::{
+        use speedwave_runtime::api::config::{
             ClaudeOverrides, LlmConfig, ProjectUserEntry, SpeedwaveUserConfig,
         };
 
@@ -1810,6 +1674,7 @@ mod tests {
                     plugin_settings: None,
                     policy: None,
                     effort_pin: None,
+                    read_only: false,
                 }],
                 ..Default::default()
             }
@@ -2021,14 +1886,14 @@ mod tests {
                 |_| {
                     Err(format!(
                         "{}Odmowa dostępu",
-                        speedwave_runtime::consts::CLOUDSTORAGE_TCC_PREFIX
+                        speedwave_runtime::api::consts::CLOUDSTORAGE_TCC_PREFIX
                     ))
                 },
             )
             .expect_err("TCC failure must propagate");
             assert_eq!(
                 err,
-                speedwave_runtime::cloudstorage::TCC_USER_REMEDIATION_MESSAGE
+                speedwave_runtime::api::cloudstorage::TCC_USER_REMEDIATION_MESSAGE
             );
         }
     }
@@ -2788,7 +2653,7 @@ mod tests {
         struct UndoEngineTeardownOnDrop;
         impl Drop for UndoEngineTeardownOnDrop {
             fn drop(&mut self) {
-                speedwave_runtime::runtime::undo_engine_teardown();
+                speedwave_runtime::api::runtime::undo_engine_teardown();
             }
         }
         let _undo_teardown = UndoEngineTeardownOnDrop;
@@ -2796,9 +2661,10 @@ mod tests {
             ide_bridge: SharedIdeBridge::default(),
             plugin_bridges: SharedPluginBridges::default(),
             mcp_os: SharedMcpOs::default(),
-            oauth: SharedOauth::default(),
             auto_check_handle: SharedAutoCheckHandle::default(),
-            pii_ner: crate::pii_ner_service::SharedPiiNer::default(),
+            pii_ner: Arc::new(
+                speedwave_runtime::api::pii_ner_service::DetectorHost::without_firewall_rule(),
+            ),
         };
 
         let first = run_exit_cleanup(&ctx);
@@ -2807,7 +2673,7 @@ mod tests {
             "first call to run_exit_cleanup must return Some(JoinHandle)"
         );
         assert!(
-            speedwave_runtime::runtime::engine_teardown_started(),
+            speedwave_runtime::api::runtime::engine_teardown_started(),
             "exit cleanup must keep the runtime from starting the VM it stops"
         );
         first.unwrap().join().ok();
@@ -3037,7 +2903,7 @@ mod tests {
             .expect("set_bundle_error must exist");
         let body = &body[..body.find("\n}\n").expect("set_bundle_error must end")];
         let gate = body
-            .split("if speedwave_runtime::runtime::engine_teardown_started() {")
+            .split("if speedwave_runtime::api::runtime::engine_teardown_started() {")
             .nth(1)
             .expect("set_bundle_error must skip the save during a teardown");
         let skip = &gate[..gate.find('}').expect("the teardown branch must end")];
@@ -3059,7 +2925,7 @@ mod tests {
             .find("set_image_readiness(ImageReadiness::Failed(e))")
             .expect("a failed reconcile fails the image waiters")];
         let gate = arm
-            .find("speedwave_runtime::runtime::engine_teardown_started()")
+            .find("speedwave_runtime::api::runtime::engine_teardown_started()")
             .expect("the thread must tell a teardown apart from a failure");
         let error_log = arm
             .find("log::error!")
@@ -3077,7 +2943,7 @@ mod tests {
             .find("Ok(present) => present")
             .expect("the image check must hand over its verdict")];
         assert!(
-            call.contains("!speedwave_runtime::runtime::engine_teardown_started()"),
+            call.contains("!speedwave_runtime::api::runtime::engine_teardown_started()"),
             "the retry must stop once exit or factory reset tears the engine down"
         );
     }
@@ -3089,7 +2955,7 @@ mod tests {
             .nth(1)
             .expect("run_exit_cleanup must exist");
         let teardown = body
-            .find("speedwave_runtime::runtime::begin_engine_teardown()")
+            .find("speedwave_runtime::api::runtime::begin_engine_teardown()")
             .expect("exit cleanup must keep the runtime from starting the VM again");
         let cleanup = body
             .find("std::thread::spawn")

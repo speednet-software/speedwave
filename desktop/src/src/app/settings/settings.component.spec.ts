@@ -2,16 +2,18 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
-import { RouterModule } from '@angular/router';
+import { Router, RouterModule } from '@angular/router';
 import { SettingsComponent } from './settings.component';
 import { LlmProviderComponent } from './llm-provider/llm-provider.component';
 import { SecuritySectionComponent } from './security-section/security-section.component';
 import { TauriService } from '../services/tauri.service';
-import { BetaService } from '../services/beta.service';
+import { FeatureFlagsService } from '../services/feature-flags.service';
 import { ProjectStateService } from '../services/project-state.service';
 import { ThemeService, THEME_IDS, THEME_MODES } from '../services/theme.service';
 import { MockTauriService } from '../testing/mock-tauri.service';
+import { FakeFeatureFlagsService } from '../testing/fake-feature-flags.service';
 import { createDeferred } from '../testing/deferred';
+import { SettingsDirtyService } from './settings-dirty.service';
 
 function setupMockTauri(mockTauri: MockTauriService): void {
   mockTauri.invokeHandler = async (cmd: string) => {
@@ -31,6 +33,10 @@ function setupMockTauri(mockTauri: MockTauriService): void {
         return { api_key_configured: false, oauth_authenticated: false };
       case 'list_transcripts':
         return [];
+      case 'get_keep_awake':
+        return true;
+      case 'get_access_settings':
+        return { read_only: false, read_only_locked: false };
       default:
         return undefined;
     }
@@ -41,10 +47,10 @@ describe('SettingsComponent', () => {
   let component: SettingsComponent;
   let fixture: ComponentFixture<SettingsComponent>;
   let mockTauri: MockTauriService;
-  const betaEnabled = signal(true);
+  let flags: FakeFeatureFlagsService;
 
   beforeEach(async () => {
-    betaEnabled.set(true);
+    flags = new FakeFeatureFlagsService();
     mockTauri = new MockTauriService();
     setupMockTauri(mockTauri);
 
@@ -52,7 +58,7 @@ describe('SettingsComponent', () => {
       imports: [SettingsComponent, RouterModule.forRoot([])],
       providers: [
         { provide: TauriService, useValue: mockTauri },
-        { provide: BetaService, useValue: { enabled: betaEnabled.asReadonly() } },
+        { provide: FeatureFlagsService, useValue: flags },
       ],
     }).compileComponents();
 
@@ -113,38 +119,67 @@ describe('SettingsComponent', () => {
     expect(advancedEl).not.toBeNull();
   });
 
-  it('renders TranscriptionSectionComponent when beta is enabled', () => {
+  it.each([
+    ['transcription', 'app-transcription-section'],
+    ['notifications', 'app-notifications-section'],
+    ['sleep', 'app-sleep-section'],
+    ['read-only integrations', 'app-access-section'],
+    ['security', 'app-security-section'],
+    ['experimental features', 'app-experimental-section'],
+  ])('renders the %s section whichever flags are on', (_name, selector) => {
     fixture.detectChanges();
-    const el = fixture.nativeElement.querySelector('app-transcription-section');
-    expect(el).not.toBeNull();
+    expect(fixture.nativeElement.querySelector(selector)).not.toBeNull();
+    flags.setFlag('office', true);
+    flags.setFlag('telemetry_settings', true);
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector(selector)).not.toBeNull();
   });
 
-  it('hides TranscriptionSectionComponent when beta is disabled', () => {
-    betaEnabled.set(false);
-    fixture.detectChanges();
-    expect(fixture.nativeElement.querySelector('app-transcription-section')).toBeNull();
-  });
-
-  it('renders NotificationsSectionComponent when beta is enabled', () => {
-    fixture.detectChanges();
-    expect(fixture.nativeElement.querySelector('app-notifications-section')).not.toBeNull();
-  });
-
-  it('hides NotificationsSectionComponent when beta is disabled', () => {
-    betaEnabled.set(false);
-    fixture.detectChanges();
-    expect(fixture.nativeElement.querySelector('app-notifications-section')).toBeNull();
-  });
-
-  it('renders TelemetrySectionComponent when beta is enabled', () => {
-    fixture.detectChanges();
-    expect(fixture.nativeElement.querySelector('app-telemetry-section')).not.toBeNull();
-  });
-
-  it('hides TelemetrySectionComponent when beta is disabled', () => {
-    betaEnabled.set(false);
+  it('hides TelemetrySectionComponent while telemetry_settings is off', () => {
     fixture.detectChanges();
     expect(fixture.nativeElement.querySelector('app-telemetry-section')).toBeNull();
+  });
+
+  it('shows TelemetrySectionComponent once telemetry_settings turns on, and hides it again', () => {
+    fixture.detectChanges();
+    flags.setFlag('telemetry_settings', true);
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('app-telemetry-section')).not.toBeNull();
+    flags.setFlag('telemetry_settings', false);
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('app-telemetry-section')).toBeNull();
+  });
+
+  it('keeps the telemetry section independent of the office flag', () => {
+    flags.setFlag('office', true);
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('app-telemetry-section')).toBeNull();
+  });
+
+  it('places Experimental features after Update and directly above Advanced', () => {
+    fixture.detectChanges();
+    const tags = Array.from(
+      (fixture.nativeElement as HTMLElement).querySelectorAll(
+        'app-update-section, app-experimental-section, app-advanced-section'
+      )
+    ).map((el) => el.tagName.toLowerCase());
+    expect(tags).toEqual([
+      'app-update-section',
+      'app-experimental-section',
+      'app-advanced-section',
+    ]);
+  });
+
+  it('turning on telemetry_settings in Experimental features shows the Telemetry section at once', async () => {
+    fixture.detectChanges();
+    const input = fixture.nativeElement.querySelector(
+      '[data-testid="experimental-telemetry_settings-toggle"]'
+    ) as HTMLInputElement;
+    input.checked = true;
+    input.dispatchEvent(new Event('change'));
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('app-telemetry-section')).not.toBeNull();
   });
 
   it('smooth-scrolls a section into view for a matching URL fragment', () => {
@@ -714,6 +749,60 @@ describe('SettingsComponent', () => {
       );
       expect(section.textContent?.toLowerCase()).toContain('mode');
       expect(section.textContent).not.toContain('Backgrounds stay dark');
+    });
+  });
+
+  describe('unsaved-changes modal (SPEED-637)', () => {
+    afterEach(() => {
+      TestBed.inject(SettingsDirtyService).resolvePrompt('stay');
+    });
+
+    it('renders the modal with the dirty section names while a prompt is open', async () => {
+      const registry = TestBed.inject(SettingsDirtyService);
+      registry.register({ name: 'Telemetry', isDirty: signal(true), save: async () => {} });
+      component.ngOnInit();
+      await fixture.whenStable();
+      const pending = registry.confirmLeave();
+      fixture.changeDetectorRef.markForCheck();
+      fixture.detectChanges();
+      const modal = document.querySelector('[data-testid="settings-unsaved-modal"]');
+      expect(modal).not.toBeNull();
+      expect(document.querySelector('[data-testid="modal-body"]')?.textContent).toContain(
+        'Telemetry'
+      );
+      expect(document.querySelector('[data-testid="unsaved-stay-btn"]')).toBeNull();
+      (document.querySelector('[data-testid="unsaved-close-btn"]') as HTMLElement).click();
+      await expect(pending).resolves.toBe('stay');
+    });
+
+    it('save and discard buttons resolve their choices and the close ✕ resolves stay', async () => {
+      const registry = TestBed.inject(SettingsDirtyService);
+      registry.register({ name: 'Security', isDirty: signal(true), save: async () => {} });
+      component.ngOnInit();
+      await fixture.whenStable();
+      const pending = registry.confirmLeave();
+      fixture.changeDetectorRef.markForCheck();
+      fixture.detectChanges();
+      (document.querySelector('[data-testid="unsaved-save-btn"]') as HTMLElement).click();
+      await expect(pending).resolves.toBe('save');
+      const pending2 = registry.confirmLeave();
+      fixture.changeDetectorRef.markForCheck();
+      fixture.detectChanges();
+      (document.querySelector('[data-testid="unsaved-discard-btn"]') as HTMLElement).click();
+      await expect(pending2).resolves.toBe('discard');
+      const pending3 = registry.confirmLeave();
+      fixture.changeDetectorRef.markForCheck();
+      fixture.detectChanges();
+      (document.querySelector('[data-testid="unsaved-close-btn"]') as HTMLElement).click();
+      await expect(pending3).resolves.toBe('stay');
+    });
+
+    it('factory reset suppresses the next leave prompt', () => {
+      const registry = TestBed.inject(SettingsDirtyService);
+      const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+      component.onResetCompleted();
+      expect(registry.consumeSuppression()).toBe(true);
+      expect(navigate).toHaveBeenCalledWith(['/setup'], { replaceUrl: true });
     });
   });
 });

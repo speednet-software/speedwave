@@ -3,7 +3,9 @@ import {
   ChangeDetectionStrategy,
   Component,
   ElementRef,
+  Injector,
   ViewChild,
+  afterNextRender,
   computed,
   effect,
   inject,
@@ -21,7 +23,8 @@ import {
 } from '@angular/cdk/overlay';
 import { ProjectStateService } from '../../services/project-state.service';
 import { SlashMenuComponent } from '../slash/slash-menu.component';
-import { SlashService, isBlankOrSlashOnly, type SlashCommand } from '../slash/slash.service';
+import { SlashService, isBlankOrSlashOnly } from '../slash/slash.service';
+import type { SlashCommand } from '../../models/slash';
 import { TooltipDirective } from '../../shared/tooltip.directive';
 import { AttachmentStripComponent, type AttachmentViewModel } from './attachment-strip.component';
 import { FileDropDirective, partitionItems, type DroppedItems } from './file-drop.directive';
@@ -38,8 +41,10 @@ import {
 import { FileAttachmentService } from '../../services/file-attachment.service';
 import type { ChatAttachment } from '../../models/chat';
 import { ComposerAttachments } from './composer-attachments';
+import { AttachMenuComponent, type PickedFiles } from './attach-menu.component';
 
 const SLASH_TRIGGER = /^(\s*)\/([^\s/]*)$/;
+const COMMAND_TEXT = /^\s*\//;
 
 const MIN_COMPOSER_HEIGHT_PX = 56;
 
@@ -49,8 +54,7 @@ const PLAN_MODE_PREFIX =
   '[Plan mode] Produce a plan only — do NOT modify files, do NOT run tools that mutate state. Then ask me to confirm before acting.\n\n';
 
 /**
- * Stateless composer: textarea, slash button, slash-menu popover, send button. Enter submits, Shift+Enter
- * newlines, `/` opens the slash menu; ADR-045: while `streaming`, submit emits `queueRequested`, not `submitted`.
+ * Stateless composer: attach menu, textarea, slash button, slash-menu popover, send button.
  */
 @Component({
   selector: 'app-composer',
@@ -65,6 +69,7 @@ const PLAN_MODE_PREFIX =
     FileDropDirective,
     ResizeHandleDirective,
     ModelSelectorComponent,
+    AttachMenuComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'relative block min-w-0' },
@@ -162,7 +167,8 @@ const PLAN_MODE_PREFIX =
           class="h-0.5 w-8 rounded-full bg-[var(--line-strong)] opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
         ></span>
       </div>
-      <div class="px-3 py-2.5">
+      <div class="flex items-start gap-2 px-3 py-2.5">
+        <app-attach-menu [disabled]="disabled()" (picked)="onPicked($event)" />
         <textarea
           #textarea
           data-testid="chat-input"
@@ -172,8 +178,11 @@ const PLAN_MODE_PREFIX =
           cdkOverlayOrigin
           #overlayOrigin="cdkOverlayOrigin"
           aria-label="Compose message"
-          class="block w-full resize-none border-0 bg-transparent p-0 text-[14px] leading-relaxed text-[var(--ink)] placeholder-[var(--ink-mute)] focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+          class="block w-full min-w-0 resize-none border-0 bg-transparent p-0 text-[14px] leading-relaxed text-[var(--ink)] placeholder-[var(--ink-mute)] focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
           [placeholder]="effectivePlaceholder()"
+          [attr.spellcheck]="proseAssist()"
+          [attr.autocorrect]="proseAssist() ? 'on' : 'off'"
+          [attr.writingsuggestions]="proseAssist()"
           [formControl]="text"
           (keydown.enter)="onEnter($event)"
           (input)="onInput($event)"
@@ -316,6 +325,7 @@ export class ComposerComponent implements AfterViewInit {
   readonly streaming = input(false);
 
   readonly sendBlocked = input<() => boolean>(() => false);
+  readonly holdsDraftOnSend = input<(attachmentCount: number) => boolean>(() => false);
 
   readonly queuedText = input('');
 
@@ -339,6 +349,8 @@ export class ComposerComponent implements AfterViewInit {
 
   readonly draftText = input('');
 
+  readonly returnedText = input('');
+
   /** Per-tab attachment state (`ChatSessionStore.composerAttachments`, SPEED-785) — never instance-held, so it survives a tab switch. */
   readonly attachmentDraft = input.required<ComposerAttachments>();
 
@@ -356,6 +368,8 @@ export class ComposerComponent implements AfterViewInit {
 
   readonly draftApplied = output<void>();
 
+  readonly returnedTextHandled = output<void>();
+
   readonly stopRequested = output<void>();
 
   readonly modelSelected = output<ModelSelection>();
@@ -368,6 +382,7 @@ export class ComposerComponent implements AfterViewInit {
   protected readonly projectState = inject(ProjectStateService);
   private readonly preprocessor = inject(ImagePreprocessorService);
   private readonly fileAttachments = inject(FileAttachmentService);
+  private readonly injector = inject(Injector);
 
   readonly text = new FormControl<string>('', { nonNullable: true });
 
@@ -378,6 +393,10 @@ export class ComposerComponent implements AfterViewInit {
   readonly planMode = signal<boolean>(false);
 
   readonly textValue = toSignal(this.text.valueChanges, { initialValue: '' });
+
+  readonly proseAssist = computed<boolean>(
+    () => !this.slashOpen() && !COMMAND_TEXT.test(this.textValue())
+  );
 
   readonly slashOverlayPositions: ConnectedPosition[] = [
     {
@@ -421,6 +440,17 @@ export class ComposerComponent implements AfterViewInit {
       this.setText(draft);
       this.draftApplied.emit();
     });
+    effect(() => {
+      const returned = this.returnedText();
+      if (!returned) return;
+      afterNextRender(
+        () => {
+          this.takeBackReturnedText(returned, this.textValue());
+          this.returnedTextHandled.emit();
+        },
+        { injector: this.injector }
+      );
+    });
   }
 
   /** Auto-focus the textarea on mount so the user can start typing immediately. */
@@ -449,6 +479,18 @@ export class ComposerComponent implements AfterViewInit {
       ta.focus();
       ta.setSelectionRange(value.length, value.length);
     });
+  }
+
+  private takeBackReturnedText(payload: string, typed: string): void {
+    const planned = payload.startsWith(PLAN_MODE_PREFIX);
+    const text = planned ? payload.slice(PLAN_MODE_PREFIX.length) : payload;
+    if (typed.trim() === '') {
+      this.setPlanMode(planned);
+      this.setText(text);
+      return;
+    }
+    if (planned) this.setPlanMode(true);
+    this.setText(`${text}\n\n${typed}`);
   }
 
   /**
@@ -511,16 +553,16 @@ export class ComposerComponent implements AfterViewInit {
     if (this.autosize) this.autosize.enabled = true;
   }
 
-  /** Text submits queue while streaming (ADR-045); submits with attachments don't (ADR-065). */
+  /** Whether the current draft can be submitted. */
   canSubmit(): boolean {
-    if (this.disabled() || this.sendBlocked()()) return false;
+    if (this.disabled()) return false;
     const draft = this.attachmentDraft();
     if (draft.anyStaging()) return false;
     const text = this.textValue();
     const hasText = !isBlankOrSlashOnly(text);
     const hasAttachments = draft.records().length > 0;
     if (!hasText && !hasAttachments) return false;
-    return !(hasAttachments && this.streaming());
+    return !(hasAttachments && this.queuesSubmit());
   }
 
   /** Truncated preview of the queued slot (single-line, max 80 chars). */
@@ -531,7 +573,7 @@ export class ComposerComponent implements AfterViewInit {
 
   /** Placeholder for the current send state. */
   effectivePlaceholder(): string {
-    if (this.sendBlocked()()) return 'starting session...';
+    if (this.sendBlocked()()) return 'starting session... Enter queues your message';
     if (this.streaming()) return 'queue next message...';
     return this.placeholder();
   }
@@ -547,23 +589,29 @@ export class ComposerComponent implements AfterViewInit {
     this.submit();
   }
 
-  /** Routes to queueRequested while streaming (ADR-045); submitted otherwise. */
+  /** Submits or queues the draft. */
   submit(): void {
     if (!this.canSubmit()) return;
     const text = this.textValue().trim();
     const payload = this.planMode() ? `${PLAN_MODE_PREFIX}${text}` : text;
     const draft = this.attachmentDraft();
     const attachments = draft.ready();
-    if (this.streaming()) {
+    if (this.queuesSubmit()) {
       if (attachments.length > 0) return;
       this.queueRequested.emit(payload);
     } else {
+      const holdsDraft = this.holdsDraftOnSend()(attachments.length);
       this.submitted.emit({ payload, displayText: text, attachments });
+      if (holdsDraft) return;
     }
     this.text.reset('');
     this.restoreAutoSize();
     draft.clear();
     this.closeSlash();
+  }
+
+  private queuesSubmit(): boolean {
+    return this.streaming() || this.sendBlocked()();
   }
 
   /**
@@ -584,6 +632,16 @@ export class ComposerComponent implements AfterViewInit {
    */
   onDropped(items: DroppedItems): void {
     void this.ingest(items);
+  }
+
+  /**
+   * Picked-files handler for the "+" menu (SPEED-74): attaches like a drop, then returns the caret to the
+   * field without resetting a height the user dragged, as a drop or paste leaves it.
+   * @param picked - Files the dialog returned and the menu's notices about refused ones.
+   */
+  onPicked(picked: PickedFiles): void {
+    void this.ingest({ files: picked.files, folders: [] }, picked.notices);
+    queueMicrotask(() => this.textareaRef?.nativeElement?.focus());
   }
 
   /**
@@ -611,18 +669,22 @@ export class ComposerComponent implements AfterViewInit {
     if (this.disabled()) return '';
     const draft = this.attachmentDraft();
     if (draft.anyStaging()) return 'Preparing attachment…';
-    if (draft.records().length > 0 && this.streaming()) {
-      return 'Wait for the response to finish before sending an attachment.';
-    }
+    if (draft.records().length === 0) return '';
+    if (this.streaming()) return 'Wait for the response to finish before sending an attachment.';
+    if (this.sendBlocked()()) return 'Wait for the session to start before sending an attachment.';
     return '';
   });
 
-  private async ingest({ files, folders }: DroppedItems): Promise<void> {
+  private async ingest(
+    { files, folders }: DroppedItems,
+    notices: readonly string[] = []
+  ): Promise<void> {
     const draft = this.attachmentDraft();
     draft.error.set('');
     if (folders.length > 0) {
       draft.reportError(`Folders cannot be attached: ${folders.join(', ')}`);
     }
+    for (const notice of notices) draft.reportError(notice);
     if (files.length === 0) return;
     const project = this.projectState.activeProject();
     if (!project) {

@@ -10,8 +10,10 @@
 )]
 
 use speedwave_pii_engine::compile_policy_v3;
-use speedwave_runtime::config::{PiiPolicyDefinition, PiiPolicyUserConfig};
-use speedwave_runtime::pii_policy::{builtin_templates, resolve_pii_policy, KeywordV3, OwnRuleV3};
+use speedwave_runtime::api::config::{PiiPolicyDefinition, PiiPolicyUserConfig};
+use speedwave_runtime::api::pii_policy::{
+    builtin_templates, resolve_pii_policy, KeywordV3, OwnRuleV3,
+};
 use std::collections::HashMap;
 
 #[test]

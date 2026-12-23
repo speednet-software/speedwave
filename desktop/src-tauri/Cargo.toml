@@ -11,12 +11,22 @@ homepage = "https://github.com/speednet-software/speedwave"
 
 [dependencies]
 speedwave-runtime = { path = "../../crates/speedwave-runtime", features = ["audio-transcription"] }
+speedwave-access-policy = { path = "../../crates/access-policy" }
+speedwave-fs = { path = "../../crates/speedwave-fs" }
+speedwave-migrations = { path = "../../crates/speedwave-migrations" }
+speedwave-secret-store = { path = "../../crates/speedwave-secret-store" }
 speedwave-pii-engine = { path = "../../crates/pii-engine" }
-speedwave-pii-ner = { path = "../../crates/pii-ner" }
+speedwave-browser-protocol = { path = "../../crates/browser-protocol" }
+speedwave-browser-policy = { path = "../../crates/browser-policy" }
+speedwave-browser-journal = { path = "../../crates/browser-journal" }
+speedwave-crypto = { path = "../../crates/speedwave-crypto" }
+getrandom = "0.4"
+zeroize = "1"
 axum = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_with = "3"
+sha2 = "0.11"
 anyhow = "1"
 async-trait = "0.1"
 tokio = { version = "1", features = ["full"] }
@@ -30,7 +40,7 @@ tauri-plugin-dialog = "2"
 tauri-plugin-log = "2"
 tauri-plugin-single-instance = "2"
 tauri-plugin-updater = "2"
-notify = { version = "8", default-features = false, features = ["macos_fsevent"] }
+notify = { version = "9", default-features = false, features = ["macos_fsevent"] }
 tauri-plugin-webdriver = { git = "https://github.com/Choochmeque/tauri-plugin-webdriver", rev = "b94eb81c9d4359cefdde15bd74d0f7d8a00065b6", optional = true }
 url = "2"
 tokio-tungstenite = "0.30"
@@ -59,6 +69,11 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
     "NSError",
     "NSString",
 ] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "CFString",
+] }
+objc2-io-kit = { version = "0.3", default-features = false, features = ["std", "pwr_mgt"] }
 objc2-user-notifications = { version = "0.3", default-features = false, features = [
     "std",
     "block2",
@@ -73,17 +88,21 @@ objc2-user-notifications = { version = "0.3", default-features = false, features
 ] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_System_Threading",
+    "Win32_System_Power",
+    "Win32_System_Registry",
+    "Win32_System_SystemServices",
     "Win32_System_Memory",
     "Win32_System_Pipes",
     "Win32_Storage_FileSystem",
     "Win32_Foundation",
     "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
 ] }
-windows = { version = "0.62", features = ["Data_Xml_Dom", "UI_Notifications"] }
+windows = { version = "0.101", features = ["Data_Xml_Dom", "UI_Notifications"] }
 
 [features]
 e2e = ["dep:tauri-plugin-webdriver"]

@@ -69,7 +69,7 @@ pub(super) fn show(app_id: &str, id: &str, title: &str, body: &str) -> Result<()
 }
 
 pub(super) fn open_system_settings(_app_id: &str) -> Result<(), String> {
-    speedwave_runtime::binary::system_command("explorer.exe")
+    speedwave_runtime::api::binary::system_command("explorer.exe")
         .arg(NOTIFICATIONS_SETTINGS_URI)
         .spawn()
         .map(|_| ())

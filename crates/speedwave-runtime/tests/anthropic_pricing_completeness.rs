@@ -6,7 +6,7 @@
     reason = "test code: expect on fixtures is the sanctioned boundary"
 )]
 
-use speedwave_runtime::defaults::{ModelPricing, ANTHROPIC_MODELS};
+use speedwave_runtime::api::defaults::{ModelPricing, ANTHROPIC_MODELS};
 
 fn assert_priced(model_id: &str, label: &str, p: &ModelPricing) {
     assert!(
@@ -104,6 +104,7 @@ fn million_context_variants_bill_at_standard_rates() {
 #[test]
 fn cache_hit_is_the_standard_01x_multiplier_except_documented_exceptions() {
     let exceptions = [
+        ("claude-fable-5-2", 0.025),
         ("claude-fable-5-1", 0.025),
         ("claude-opus-5-5", 0.05),
         ("claude-sonnet-5-5", 0.05),

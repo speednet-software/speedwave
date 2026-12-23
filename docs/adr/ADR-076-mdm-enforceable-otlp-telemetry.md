@@ -1,6 +1,6 @@
 # ADR-076: MDM-enforceable OTLP Telemetry
 
-**Status:** Accepted
+**Status:** Accepted (amended by [ADR-121](ADR-121-llm-egress-mdm-key-and-unknown-key-handling.md): unknown keys at the top level of the file are ignored with a warning; amended on 2026-12-18 by the `browser` key, see "The `browser` key")
 
 **Date:** 2026-07-04
 
@@ -39,12 +39,22 @@ A **fail-closed boot check is the single detection point**, mirroring the plugin
 
 The privacy gates that send conversation/code content (`OTEL_LOG_USER_PROMPTS`, `OTEL_LOG_ASSISTANT_RESPONSES`, `OTEL_LOG_TOOL_DETAILS`, `OTEL_LOG_RAW_API_BODIES`) default off and require an explicit user confirmation to enable; MDM can force any of them off (or on, for compliance audit).[^5] `OTEL_LOG_TOOL_CONTENT` is intentionally not modelled: it only takes effect with the traces/spans beta, out of scope here — the effective tool-content gate for a metrics+logs export is `OTEL_LOG_TOOL_DETAILS`.[^1] The auth-headers secret rides `OTEL_EXPORTER_OTLP_HEADERS`; its value is masked in the UI, never returned to the frontend (only a `has_headers` boolean), and redacted from logs/diagnostics by a dedicated sanitizer rule.
 
+### The `browser` key
+
+Amendment of 2026-12-18 (RM-87441, RM-87476). The `browser` block limits the browser integration in every project: `max_level` (`view`, `browse`, `act`; the highest level a project gets), `relaxed` (only `false`: the relaxed consent mode is off), `trusted_sites` (only `false`: no site is trusted, every action asks as on any other site) and `sensitive_pages` (host and path patterns of the same shape and limits as the project's own list, added to every project's list). The block only tightens. `relaxed: true` or `trusted_sites: true` is a load error, because the file has no way to grant what a project did not choose and a `true` would otherwise read as an editable default; an unknown field in the block is a load error too (`deny_unknown_fields`), like `access` and `slack`. The type and its rules are `speedwave_browser_policy::OrganizationLimits`, read through `ManagedConfig::browser`.
+
+The limits apply when the policy is used, not to the stored settings: Desktop builds a project's browser policy with `ProjectPolicy::new(...).limited(&limits)`, so a stored `act`, `relaxed` or trusted site above the limits stays in `config.json`, applies clamped, and applies again unchanged once the policy is removed. A settings write that moves a locked field past the limits (a level above `max_level`, `relaxed`, a newly trusted site) is refused server-side; a write that keeps the stored value of such a field, or tightens it, is accepted, so the person can still change the other settings. Desktop returns the limits with the settings, disables the levels above `max_level` and says the organization set them. Consequence: removing the key, or a later file without `relaxed` or `trusted_sites`, brings back the relaxed consent mode, the trusted sites and the level the person saved before the policy, without asking; an administrator who wants them gone for good asks people to change their project settings.
+
 ## Consequences
 
-- **Enforcement is regenerate-on-render, not a tamper-proof store.** The host `managed-settings.json` under `<data_dir>/claude-managed/` is user-writable between renders; every container start re-renders and overwrites it from the current policy, and `fs_security` enforces `0o700`/`0o600` on it. Integrity comes from re-rendering on every start path, not from the file being unmodifiable on disk.
+- **Enforcement is regenerate-on-render, not a tamper-proof store.** The host `managed-settings.json` under `<data_dir>/claude-managed/` is user-writable between renders; every container start re-renders and overwrites it from the current policy, and `fs_security` enforces `0o700` on directories and `0o600` on files there. Integrity comes from re-rendering on every start path, not from the file being unmodifiable on disk.
 - **A broken policy file blocks the whole app at boot, not just a project.** Because the boot check runs before project selection, a malformed `managed-config.json` fails Desktop and CLI startup outright (native dialog / non-zero exit). An admin typo cannot let the app run with the policy silently dropped, but it also means a bad push blocks every user until corrected.
 - **Org-policy interaction is a known limitation.** A Claude Team/Enterprise org telemetry policy set in the Claude console (server-managed settings) never reaches Claude Code inside Speedwave: server-managed settings are bypassed for any non-default `ANTHROPIC_BASE_URL`, which the per-project proxy always sets.[^7] Speedwave delivers policy through the endpoint-managed channel (`/etc/claude-code/managed-settings.json`) generated from `managed-config.json` instead; admins must be told to use that channel, not the Claude console. This ADR's telemetry `env` block does not conflict with plugin policy; a sibling effort that also writes `/etc/claude-code/managed-settings.json` for plugin policy must merge into a single writer.
 - **DISABLE_TELEMETRY is untouched.** Anthropic's own Statsig-backed operational telemetry is independent of OTLP and out of scope; disabling it breaks feature flags and killswitches, so this feature never sets it.[^6]
+
+## Amendment (RM-86665, 2026-12-21: `log_tool_names`)
+
+`OTEL_LOG_TOOL_NAMES` is modelled as the `log_tool_names` field, the same way as the content gates above, and defaults off. The intent is that events carry MCP server, tool and skill names without `tool_input`. The monitoring page[^1] does not document `OTEL_LOG_TOOL_NAMES`, so this effect is unverified against Claude Code's documentation. MDM locks the field by the presence of the `log_tool_names` key, which `managed-config.json` accepts. Through the hub the MCP names are `speedwave-hub` and `execute_code`, so the setting mainly adds skill names.
 
 ## Footnotes
 

@@ -31,6 +31,7 @@ export {
   SUPPORTED_PROTOCOL_VERSIONS,
   LATEST_PROTOCOL_VERSION,
   READ_ONLY_ANNOTATIONS,
+  WORKSPACE_WRITE_ANNOTATIONS,
   WRITE_ANNOTATIONS,
   DESTRUCTIVE_ANNOTATIONS,
 } from './types.js';
@@ -72,7 +73,13 @@ export type { JSONRPCHandlerOptions } from './jsonrpc.js';
 
 export { SSEStream, createSSEStream, sendJSONResponse } from './sse.js';
 
-export { createMCPServer, textResult, jsonResult, errorResult } from './server.js';
+export {
+  createMCPServer,
+  safeTokenCompare,
+  textResult,
+  jsonResult,
+  errorResult,
+} from './server.js';
 export type { MCPServerAuth, MCPServerOptions, MCPServer } from './server.js';
 
 export { bootWorker } from './boot.js';
@@ -80,7 +87,7 @@ export type { BootWorkerOptions, NotConfiguredPolicy } from './boot.js';
 
 export { TIMEOUTS } from './timeouts.js';
 
-export { ts } from './logger.js';
+export { ts, describeError } from './logger.js';
 export { sanitize } from './sanitizer.js';
 
 export { notConfiguredMessage, withSetupGuidance } from './errors.js';
@@ -112,14 +119,12 @@ export type { RetryOptions } from './retry.js';
 export { writeRestrictedSecret } from './restricted-write.js';
 
 export {
-  refreshAccessToken,
-  OAuthScopeMismatchError,
   OAuthRefreshError,
   readJwtExp,
   accessTokenExpiresWithin,
   PROACTIVE_REFRESH_SECONDS,
 } from './oauth-client.js';
-export type { OAuthRefreshOptions, OAuthRefreshCode } from './oauth-client.js';
+export type { OAuthRefreshCode } from './oauth-client.js';
 
 export { authedRequest, authedSdkCall, RefreshLock } from './oauth-authed-request.js';
 export type {
@@ -150,3 +155,11 @@ export {
   WorkspaceFileError,
 } from './workspace-file.js';
 export type { WorkspaceFile, WorkspaceFileErrorKind } from './workspace-file.js';
+export {
+  MAX_WORKSPACE_FILES,
+  WorkspaceFileListError,
+  openWorkspaceFile,
+  resolveWorkspaceFileList,
+  sanitizeFilename,
+  writeWorkspaceDownload,
+} from './workspace-transfer.js';

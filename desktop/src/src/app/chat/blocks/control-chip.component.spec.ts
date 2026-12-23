@@ -119,7 +119,7 @@ describe('ControlChipComponent', () => {
     expect(chipText('effort', 'high')).toBe('effort -> high');
   });
 
-  it('renders a multi-word rename as "rename -> <name>" (SPEED-916)', () => {
+  it('renders a multi-word rename as "rename -> <name>"', () => {
     expect(chipText('rename', 'Poprawka logowania w auth.rs')).toBe(
       'rename -> Poprawka logowania w auth.rs'
     );

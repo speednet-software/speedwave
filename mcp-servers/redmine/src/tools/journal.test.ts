@@ -464,7 +464,7 @@ describe('journal-tools', () => {
 
       expect(tools).toHaveLength(3);
 
-      for (const { tool, handler } of tools) {
+      for (const { handler } of tools) {
         const result = await handler({});
         expect(result).toEqual({
           content: [

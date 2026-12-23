@@ -12,14 +12,14 @@
       "build-context/mcp-servers/": "build-context/mcp-servers/",
       "nodejs/bin/node": "nodejs/bin/node",
       "mcp-os/": "mcp-os/",
-      "oauth/": "oauth/",
       "pii-ner/": "pii-ner/",
       "cli/speedwave": "cli/speedwave",
       "reminders-cli": "reminders-cli",
       "calendar-cli": "calendar-cli",
       "mail-cli": "mail-cli",
       "notes-cli": "notes-cli",
-      "audio-capture-cli": "audio-capture-cli"
+      "audio-capture-cli": "audio-capture-cli",
+      "browser-host/speedwave-browser-host": "browser-host/speedwave-browser-host"
     }
   }
 }

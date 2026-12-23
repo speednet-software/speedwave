@@ -1,6 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { signal } from '@angular/core';
 import { Router } from '@angular/router';
 import { RouterModule } from '@angular/router';
 import { By } from '@angular/platform-browser';
@@ -10,10 +9,10 @@ import { ChatMessageListComponent } from './message-list/chat-message-list.compo
 import { ModalOverlayComponent } from '../shell/modal-overlay/modal-overlay.component';
 import { TauriService } from '../services/tauri.service';
 import { ChatStateService } from '../services/chat-state.service';
+import { ChatSessionStore } from '../services/chat-session-store';
 import { ProjectStateService } from '../services/project-state.service';
 import { UiStateService } from '../services/ui-state.service';
 import { LoggerService } from '../services/logger.service';
-import { BetaService } from '../services/beta.service';
 import { TranscriptionService } from '../services/transcription.service';
 import { MockTauriService } from '../testing/mock-tauri.service';
 import { CHAT_TITLE_CHANGED_EVENT } from '../models/chat';
@@ -34,7 +33,6 @@ describe('ChatComponent', () => {
   let projectState: ProjectStateService;
   let uiState: UiStateService;
   let mockLogger: ReturnType<typeof makeMockLogger>;
-  let betaEnabled: ReturnType<typeof signal<boolean>>;
 
   beforeEach(async () => {
     mockTauri = new MockTauriService();
@@ -67,13 +65,11 @@ describe('ChatComponent', () => {
       }
     };
 
-    betaEnabled = signal(false);
     await TestBed.configureTestingModule({
       imports: [ChatComponent, RouterModule.forRoot([])],
       providers: [
         { provide: TauriService, useValue: mockTauri },
         { provide: LoggerService, useValue: mockLogger },
-        { provide: BetaService, useValue: { enabled: betaEnabled.asReadonly() } },
       ],
     }).compileComponents();
 
@@ -101,11 +97,13 @@ describe('ChatComponent', () => {
       };
 
       const resumePromise = component.resumeConversation('11111111-1111-1111-1111-111111111111');
-      await Promise.resolve();
-      expect(chatState.loadingTranscriptFromState()).toBe(true);
+      const anyLoading = (): boolean =>
+        [...chatState.tabs().values()].some((store) => store.loadingTranscriptFromState());
+      await vi.waitFor(() => expect(anyLoading()).toBe(true));
 
       pendingGetConversation.resolve();
       await resumePromise;
+      expect(anyLoading()).toBe(false);
       expect(chatState.loadingTranscriptFromState()).toBe(false);
     });
 
@@ -125,7 +123,7 @@ describe('ChatComponent', () => {
       projectState.activeProject.set('test');
       const dispose = vi.fn();
       const begin = vi
-        .spyOn(chatState.activeStore(), 'beginStartingSession')
+        .spyOn(ChatSessionStore.prototype, 'beginStartingSession')
         .mockReturnValue(dispose);
 
       const pendingGetConversation = createDeferred();
@@ -137,14 +135,17 @@ describe('ChatComponent', () => {
         return undefined;
       };
 
-      const resumePromise = component.resumeConversation('11111111-1111-1111-1111-111111111111');
-      await Promise.resolve();
-      expect(begin).toHaveBeenCalledTimes(1);
-      expect(dispose).not.toHaveBeenCalled();
+      try {
+        const resumePromise = component.resumeConversation('11111111-1111-1111-1111-111111111111');
+        await vi.waitFor(() => expect(begin).toHaveBeenCalledTimes(1));
+        expect(dispose).not.toHaveBeenCalled();
 
-      pendingGetConversation.resolve();
-      await resumePromise;
-      expect(dispose).toHaveBeenCalledTimes(1);
+        pendingGetConversation.resolve();
+        await resumePromise;
+        expect(dispose).toHaveBeenCalledTimes(1);
+      } finally {
+        begin.mockRestore();
+      }
     });
   });
 
@@ -450,7 +451,7 @@ describe('ChatComponent', () => {
       fixture2.destroy();
     });
 
-    describe('with chat tabs (beta)', () => {
+    describe('with chat tabs', () => {
       function transcriptChip(): Element | null {
         return fixture.nativeElement.querySelector('[data-testid="composer-transcript"]');
       }
@@ -462,7 +463,6 @@ describe('ChatComponent', () => {
       }
 
       beforeEach(async () => {
-        betaEnabled.set(true);
         projectState.activeProject.set('test');
         projectState.status.set('ready');
         await component.ngOnInit();
@@ -673,7 +673,7 @@ describe('ChatComponent', () => {
   });
 
   describe('loadConversations', () => {
-    it('patches a loaded row with the title the backend announces (SPEED-916)', async () => {
+    it('patches a loaded row with the title the backend announces', async () => {
       projectState.activeProject.set('test');
       mockTauri.invokeHandler = async (cmd: string) => {
         if (cmd === 'list_conversations') {
@@ -968,21 +968,7 @@ describe('ChatComponent', () => {
       expect(component.restartConfirmOpen()).toBe(false);
     });
 
-    it('without beta, resets at once even when the tab holds conversation content (no dialog)', async () => {
-      chatState._setState({
-        messages: [{ role: 'user', blocks: [{ type: 'text', content: 'old' }], timestamp: 1 }],
-        currentBlocks: [],
-      });
-      chatState.isStreaming = false;
-
-      await component.newConversation();
-
-      expect(component.restartConfirmOpen()).toBe(false);
-      expect(chatState.messages).toEqual([]);
-    });
-
     it('shows the confirmation instead of resetting when idle with conversation content', async () => {
-      betaEnabled.set(true);
       chatState._setState({
         messages: [{ role: 'user', blocks: [{ type: 'text', content: 'old' }], timestamp: 1 }],
         currentBlocks: [],
@@ -997,7 +983,6 @@ describe('ChatComponent', () => {
     });
 
     it('confirming the idle-conversation dialog resets all state', async () => {
-      betaEnabled.set(true);
       chatState._setState({
         messages: [{ role: 'user', blocks: [{ type: 'text', content: 'old' }], timestamp: 1 }],
         currentBlocks: [],
@@ -1146,7 +1131,6 @@ describe('ChatComponent', () => {
     });
 
     it('⌘R on an idle conversation shows the dialog; confirming performs the plus-button reset', async () => {
-      betaEnabled.set(true);
       projectState.activeProject.set('test');
       projectState.status.set('ready');
       await component.ngOnInit();
@@ -1178,7 +1162,6 @@ describe('ChatComponent', () => {
 
   describe('mid-stream restart confirmation', () => {
     beforeEach(async () => {
-      betaEnabled.set(true);
       projectState.activeProject.set('test');
       projectState.status.set('ready');
       await component.ngOnInit();
@@ -1242,16 +1225,6 @@ describe('ChatComponent', () => {
       expect(component.restartConfirmOpen()).toBe(false);
       expect(chatState.messages).toHaveLength(1);
       expect(chatState.isStreaming).toBe(true);
-    });
-
-    it('without beta, a mid-stream restart resets at once without the dialog', async () => {
-      betaEnabled.set(false);
-
-      await component.newConversation();
-
-      expect(component.restartConfirmOpen()).toBe(false);
-      expect(chatState.messages).toEqual([]);
-      expect(chatState.isStreaming).toBe(false);
     });
 
     it('dismissing the dialog (closed output) performs no reset', async () => {
@@ -1442,35 +1415,33 @@ describe('ChatComponent', () => {
       expect(invokeSpy).not.toHaveBeenCalled();
     });
 
-    it('ignores non-http links (e.g. anchor fragments)', () => {
-      const invokeSpy = vi.spyOn(mockTauri, 'invoke').mockResolvedValue(undefined);
-      const anchor = document.createElement('a');
-      anchor.setAttribute('href', '#section');
-      const event = new MouseEvent('click', { bubbles: true });
-      Object.defineProperty(event, 'target', { value: anchor });
-      const preventSpy = vi.spyOn(event, 'preventDefault');
-
-      component.onLinkClick(event);
-
-      expect(preventSpy).not.toHaveBeenCalled();
-      expect(invokeSpy).not.toHaveBeenCalled();
-    });
-
-    it('leaves scheme-less hrefs (fragments, relative links) to the WebView', () => {
-      for (const href of ['#anchor', './relative', 'relative/path', '../up']) {
+    it('blocks scheme-less hrefs without opening anything', () => {
+      for (const href of ['/workspace/a.md', 'a.md', './a.md', '../up', '//host/x', '']) {
         const invokeSpy = vi.spyOn(mockTauri, 'invoke').mockResolvedValue(undefined);
         const anchor = document.createElement('a');
         anchor.setAttribute('href', href);
-        const event = new MouseEvent('click', { bubbles: true });
+        const event = new MouseEvent('click', { bubbles: true, cancelable: true });
         Object.defineProperty(event, 'target', { value: anchor });
-        const preventSpy = vi.spyOn(event, 'preventDefault');
 
         component.onLinkClick(event);
 
-        expect(preventSpy).not.toHaveBeenCalled();
+        expect(event.defaultPrevented).toBe(true);
         expect(invokeSpy).not.toHaveBeenCalled();
         invokeSpy.mockRestore();
       }
+    });
+
+    it('leaves in-page fragment links to the WebView', () => {
+      const invokeSpy = vi.spyOn(mockTauri, 'invoke').mockResolvedValue(undefined);
+      const anchor = document.createElement('a');
+      anchor.setAttribute('href', '#fn-1');
+      const event = new MouseEvent('click', { bubbles: true, cancelable: true });
+      Object.defineProperty(event, 'target', { value: anchor });
+
+      component.onLinkClick(event);
+
+      expect(event.defaultPrevented).toBe(false);
+      expect(invokeSpy).not.toHaveBeenCalled();
     });
 
     it('handles clicks on elements inside a link (bubbling)', () => {
@@ -1647,6 +1618,25 @@ describe('ChatComponent', () => {
       expect(navigateSpy).toHaveBeenCalledWith(['/settings']);
       navigateSpy.mockRestore();
     });
+
+    it('stays on the chat with its input disabled when a turn failed to authenticate', async () => {
+      const router = TestBed.inject(Router);
+      const navigateSpy = vi.spyOn(router, 'navigate').mockResolvedValue(true);
+      projectState.status.set('ready');
+      await component.ngOnInit();
+      chatState.activeStore()['_authFailure'].set('confirmed');
+
+      projectState.status.set('auth_required');
+      projectState['notifyChange']();
+      fixture.detectChanges();
+      fixture.detectChanges();
+
+      expect(navigateSpy).not.toHaveBeenCalled();
+      expect(fixture.nativeElement.querySelector('[data-testid="chat-view"]')).toBeTruthy();
+      expect(fixture.nativeElement.querySelector('[data-testid="chat-view-blocked"]')).toBeNull();
+      expect(fixture.nativeElement.querySelector('app-composer textarea').disabled).toBe(true);
+      navigateSpy.mockRestore();
+    });
   });
 
   describe('Stop button and ESC handler', () => {
@@ -1680,6 +1670,20 @@ describe('ChatComponent', () => {
       fixture.detectChanges();
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
       expect(spy).toHaveBeenCalledTimes(1);
+    });
+
+    it('pressing ESC already handled by an open dialog does not stop the conversation', () => {
+      const spy = vi.spyOn(chatState, 'stopConversation').mockResolvedValue();
+      chatState.isStreaming = true;
+      fixture.detectChanges();
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
+      expect(spy).toHaveBeenCalledTimes(1);
+      spy.mockClear();
+
+      const handled = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true });
+      handled.preventDefault();
+      document.dispatchEvent(handled);
+      expect(spy).not.toHaveBeenCalled();
     });
 
     it('pressing ESC while idle does nothing', () => {
@@ -1739,6 +1743,182 @@ describe('ChatComponent', () => {
       chatState.isStreaming = true;
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
       expect(spy).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('work steps drawer', () => {
+    const finishedTurn = {
+      role: 'assistant' as const,
+      timestamp: 7,
+      meta: {},
+      blocks: [
+        {
+          type: 'tool_use' as const,
+          tool: {
+            type: 'tool_use' as const,
+            tool_id: 't1',
+            tool_name: 'Read',
+            input_json: '{}',
+            status: 'done' as const,
+            result: 'ok',
+            result_is_error: false as const,
+          },
+        },
+      ],
+    };
+
+    function flush(): void {
+      fixture.detectChanges();
+      TestBed.tick();
+      fixture.detectChanges();
+    }
+
+    const drawer = (): Element | null =>
+      document.querySelector('[data-testid="work-steps-drawer"]');
+
+    async function openDrawer(): Promise<void> {
+      projectState.activeProject.set('test');
+      projectState.status.set('ready');
+      await component.ngOnInit();
+      chatState._setState({ messages: [finishedTurn] });
+      flush();
+      (
+        fixture.nativeElement.querySelector('[data-testid="work-steps-pill"]') as HTMLElement
+      ).click();
+      flush();
+    }
+
+    it('opens the drawer on a click of the pill', async () => {
+      await openDrawer();
+      expect(drawer()).not.toBeNull();
+    });
+
+    it('closes the drawer when the chat tab changes', async () => {
+      await openDrawer();
+      await chatState.openTab();
+      flush();
+      expect(drawer()).toBeNull();
+    });
+
+    it('closes the drawer when the active project changes', async () => {
+      await openDrawer();
+      projectState.activeProject.set('other');
+      flush();
+      expect(drawer()).toBeNull();
+    });
+
+    it('closes the drawer when the conversation is reset', async () => {
+      await openDrawer();
+      chatState._setState({ messages: [] });
+      await component.newConversation();
+      flush();
+      expect(drawer()).toBeNull();
+    });
+
+    it('keeps the drawer open on the same group when the live turn finishes', async () => {
+      projectState.activeProject.set('test');
+      projectState.status.set('ready');
+      await component.ngOnInit();
+      const toolBlock = finishedTurn.blocks[0];
+      chatState.isStreaming = true;
+      chatState._setState({ currentBlocks: [toolBlock] });
+      chatState.activeStore()['notifyChange']();
+      flush();
+      (
+        fixture.nativeElement.querySelector('[data-testid="work-steps-pill"]') as HTMLElement
+      ).click();
+      flush();
+      expect(drawer()).not.toBeNull();
+
+      chatState.isStreaming = false;
+      chatState._setState({ currentBlocks: [], messages: [finishedTurn] });
+      chatState.activeStore()['notifyChange']();
+      flush();
+
+      expect(drawer()).not.toBeNull();
+    });
+
+    const thinking = { type: 'thinking' as const, content: 'hm', collapsed: true };
+
+    function setLive(blocks: unknown[], streaming: boolean): void {
+      chatState.isStreaming = streaming;
+      chatState._setState({ currentBlocks: blocks as never });
+      chatState.activeStore()['notifyChange']();
+      flush();
+    }
+
+    async function openLiveThinkingGroup(): Promise<void> {
+      projectState.activeProject.set('test');
+      projectState.status.set('ready');
+      await component.ngOnInit();
+      setLive([thinking], true);
+      (
+        fixture.nativeElement.querySelector('[data-testid="work-steps-pill"]') as HTMLElement
+      ).click();
+      flush();
+    }
+
+    it('keeps the drawer on a thinking-led group when its first tool call arrives and when the turn finishes', async () => {
+      await openLiveThinkingGroup();
+      expect(drawer()).not.toBeNull();
+
+      setLive([thinking, finishedTurn.blocks[0]], true);
+      expect(drawer()).not.toBeNull();
+      expect(document.querySelectorAll('app-tool-block')).toHaveLength(1);
+
+      chatState._setState({
+        messages: [
+          {
+            role: 'assistant',
+            timestamp: 9,
+            meta: {},
+            blocks: [thinking, finishedTurn.blocks[0], { type: 'text', content: 'done' }],
+          },
+        ],
+      });
+      setLive([], false);
+      expect(drawer()).not.toBeNull();
+      expect(document.querySelectorAll('app-tool-block')).toHaveLength(1);
+    });
+
+    it('keeps the drawer on a thinking-only group when the turn finishes', async () => {
+      await openLiveThinkingGroup();
+
+      chatState._setState({
+        messages: [
+          {
+            role: 'assistant',
+            timestamp: 9,
+            meta: {},
+            blocks: [thinking, { type: 'text', content: 'done' }],
+          },
+        ],
+      });
+      setLive([], false);
+
+      expect(drawer()).not.toBeNull();
+      expect(document.querySelectorAll('app-thinking-block')).toHaveLength(1);
+    });
+
+    it('does not reopen the drawer on the next turn once its group is gone', async () => {
+      await openLiveThinkingGroup();
+      chatState._setState({ messages: [] });
+      setLive([], false);
+      expect(drawer()).toBeNull();
+
+      setLive([thinking], true);
+
+      expect(drawer()).toBeNull();
+    });
+
+    it('closes the drawer on Escape without stopping a streaming turn', async () => {
+      const stop = vi.spyOn(chatState, 'stopConversation').mockResolvedValue();
+      await openDrawer();
+      chatState.isStreaming = true;
+      drawer()?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      flush();
+      expect(drawer()).toBeNull();
+      expect(stop).not.toHaveBeenCalled();
     });
   });
 
@@ -2249,7 +2429,7 @@ describe('ChatComponent', () => {
       await fixture.whenStable();
 
       const revokeSpy = vi.spyOn(URL, 'revokeObjectURL');
-      await chatState.closeTab(tab1);
+      await chatState.requestCloseTab(tab1);
 
       expect(revokeSpy).toHaveBeenCalledWith('blob:to-revoke');
       revokeSpy.mockRestore();
@@ -2284,11 +2464,12 @@ describe('ChatComponent', () => {
       fixture.detectChanges();
 
       expect(banner()).toBeTruthy();
-      expect((banner().nativeElement as HTMLElement).textContent).toContain(
-        'Session ended by a restart'
+      const bannerText = (banner().nativeElement as HTMLElement).textContent ?? '';
+      expect(bannerText.replace(/\s+/g, ' ')).toContain(
+        'Session ended by a restart. Your next message resumes this conversation and resends its history (more tokens).'
       );
       expect(resumeBtn()).toBeTruthy();
-      expect(newBtn()).toBeNull();
+      expect(newBtn()).toBeTruthy();
 
       const invokeCalls: string[] = [];
       mockTauri.invokeHandler = async (cmd: string) => {

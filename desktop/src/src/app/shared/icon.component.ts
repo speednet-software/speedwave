@@ -21,6 +21,7 @@ export type IconName =
   | 'cube'
   | 'settings'
   | 'document'
+  | 'image'
   | 'microphone'
   | 'refresh'
   | 'trash'
@@ -29,7 +30,11 @@ export type IconName =
   | 'search'
   | 'more-horizontal'
   | 'pause'
-  | 'stop';
+  | 'play'
+  | 'replay'
+  | 'stop'
+  | 'lock'
+  | 'globe';
 
 /**
  * Inline SVG icon, glyphs from the terminal-minimal mockup: nav/action icons use `stroke-width="1.75"`
@@ -132,6 +137,11 @@ export type IconName =
             d="M9 12h6m-6 4h6m2 5H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5.586a1 1 0 0 1 .707.293l5.414 5.414a1 1 0 0 1 .293.707V19a2 2 0 0 1-2 2z"
           />
         }
+        @case ('image') {
+          <rect x="3" y="3" width="18" height="18" rx="2" />
+          <circle cx="9" cy="9" r="2" />
+          <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" />
+        }
         @case ('microphone') {
           <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z" />
           <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
@@ -160,8 +170,23 @@ export type IconName =
         @case ('pause') {
           <path d="M9 5v14M15 5v14" />
         }
+        @case ('play') {
+          <path d="M7 4.5v15L19 12z" />
+        }
+        @case ('replay') {
+          <path d="M4 12a8 8 0 1 0 2.34-5.66L4 8.66M4 4v4.66h4.66" />
+        }
         @case ('stop') {
           <path d="M7 7h10v10H7z" />
+        }
+        @case ('lock') {
+          <path d="M7 11h10a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2z" />
+          <path d="M8 11V8a4 4 0 0 1 8 0v3" />
+        }
+        @case ('globe') {
+          <circle cx="12" cy="12" r="9" />
+          <path d="M3 12h18" />
+          <path d="M12 3a14 14 0 0 1 0 18a14 14 0 0 1 0-18z" />
         }
         @case ('pencil') {
           <path

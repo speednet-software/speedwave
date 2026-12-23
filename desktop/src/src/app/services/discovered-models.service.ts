@@ -1,5 +1,6 @@
 import { Injectable, inject, signal } from '@angular/core';
 import { TauriService } from './tauri.service';
+import { discoverLlmModels } from './tauri-commands.generated';
 import { LoggerService } from './logger.service';
 import type { DiscoverResult, DiscoveredModel } from '../models/llm';
 
@@ -42,7 +43,7 @@ export class DiscoveredModelsService {
    */
   async refresh(provider: string, baseUrl: string): Promise<DiscoveryRefresh | null> {
     try {
-      const res = await this.tauri.invoke<DiscoverResult>('discover_llm_models', {
+      const res = await discoverLlmModels<DiscoverResult>(this.tauri, {
         args: { provider, baseUrl, apiKey: undefined },
       });
       const models = res?.models ?? [];

@@ -3,10 +3,6 @@ use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
 use crate::http_util::read_body_limited;
-#[cfg(test)]
-use crate::http_util::MAX_RESPONSE_BODY_BYTES;
-#[cfg(test)]
-use crate::llm_cmd::build_llm_probe_client;
 use crate::llm_cmd::{
     build_llm_probe_client_with_auth, strip_bearer_prefix, DISCOVERY_TIMEOUT_SECS,
 };
@@ -121,7 +117,7 @@ fn is_loopback_host(url: &url::Url) -> bool {
 }
 
 fn normalize_and_validate_discovery_url(base_url: &str) -> Result<url::Url, String> {
-    let normalized = speedwave_runtime::compose::strip_trailing_v1(base_url);
+    let normalized = speedwave_runtime::api::compose::strip_trailing_v1(base_url);
 
     let mut parsed: url::Url = normalized
         .parse()
@@ -146,16 +142,16 @@ pub(crate) trait ProbeTransport: Send + Sync {
 
 #[derive(Debug, Clone)]
 pub(crate) struct ProbeResponse {
-    pub status: u16,
-    pub content_type: Option<String>,
-    pub body: Vec<u8>,
+    status: u16,
+    content_type: Option<String>,
+    body: Vec<u8>,
 }
 
 impl ProbeResponse {
-    pub fn is_success(&self) -> bool {
+    fn is_success(&self) -> bool {
         (200..300).contains(&self.status)
     }
-    pub fn is_redirect(&self) -> bool {
+    fn is_redirect(&self) -> bool {
         (300..400).contains(&self.status)
     }
 }
@@ -166,7 +162,7 @@ pub(crate) struct HostProbe {
 }
 
 impl HostProbe {
-    pub fn new(client: reqwest::Client, timeout: Duration) -> Self {
+    pub(crate) fn new(client: reqwest::Client, timeout: Duration) -> Self {
         Self { client, timeout }
     }
 }
@@ -239,7 +235,11 @@ pub(crate) struct VmProbe {
 }
 
 impl VmProbe {
-    pub fn new(bearer: Option<String>, custom_headers: Option<String>, timeout: Duration) -> Self {
+    pub(crate) fn new(
+        bearer: Option<String>,
+        custom_headers: Option<String>,
+        timeout: Duration,
+    ) -> Self {
         Self {
             bearer,
             custom_headers,
@@ -287,7 +287,7 @@ async fn run_vm_curl(
     let bearer = bearer.map(|s| s.to_string());
     let custom_headers = custom_headers.map(|s| s.to_string());
     tokio::task::spawn_blocking(move || {
-        let runtime = speedwave_runtime::runtime::detect_runtime();
+        let runtime = speedwave_runtime::api::runtime::detect_runtime();
         run_vm_curl_blocking(
             &runtime,
             &method,
@@ -303,7 +303,7 @@ async fn run_vm_curl(
 }
 
 fn run_vm_curl_blocking(
-    runtime: &speedwave_runtime::runtime::LockedRuntime,
+    runtime: &speedwave_runtime::api::runtime::LockedRuntime,
     method: &str,
     url: &str,
     json_body: Option<&serde_json::Value>,
@@ -613,7 +613,7 @@ async fn discover_openrouter(
 
 fn stored_credential(provider: &str, project: Option<&str>, file: &str) -> Option<String> {
     stored_credential_in(
-        speedwave_runtime::consts::data_dir(),
+        speedwave_runtime::api::consts::data_dir(),
         provider,
         project,
         file,
@@ -626,10 +626,12 @@ fn stored_credential_in(
     project: Option<&str>,
     file: &str,
 ) -> Option<String> {
-    if !speedwave_runtime::config::is_local_provider(Some(provider)) {
+    if !speedwave_runtime::api::config::is_local_provider(Some(provider)) {
         return None;
     }
-    project.and_then(|p| speedwave_runtime::compose::read_local_llm_token_opt_in(data_dir, p, file))
+    project.and_then(|p| {
+        speedwave_runtime::api::compose::read_local_llm_token_opt_in(data_dir, p, file)
+    })
 }
 
 fn resolve_transient_credential(
@@ -694,7 +696,7 @@ pub(crate) async fn do_discover_llm_models(
     let validated = normalize_and_validate_discovery_url(base_url)?;
 
     let (raw_models, messages_endpoint_ok) =
-        if speedwave_runtime::config::is_local_provider(Some(provider)) {
+        if speedwave_runtime::api::config::is_local_provider(Some(provider)) {
             let models = discover_local(&validated, transport).await?;
             let first_model = models.first().map(|m| m.id.as_str());
             let sanity = probe_messages_endpoint(&validated, first_model, transport).await;
@@ -741,8 +743,6 @@ fn credential_project(args: &DiscoverLlmModelsArgs, active: Option<String>) -> O
     args.project.clone().or(active)
 }
 
-/// Discovers over the VM transport; when that fails, logs the VM error with its cause at info
-/// (expected for a server on the host's loopback) and retries over the host transport.
 async fn discover_via_vm_then_host<H: ProbeTransport>(
     provider: &str,
     base_url: &str,
@@ -775,7 +775,7 @@ pub(crate) async fn discover_llm_models_with_fallback(
         .map(str::to_string)
         .or_else(|| stored_credential(provider, active_project, "custom_headers"));
     let timeout = Duration::from_secs(DISCOVERY_TIMEOUT_SECS);
-    let runtime = speedwave_runtime::runtime::detect_runtime();
+    let runtime = speedwave_runtime::api::runtime::detect_runtime();
     let vm_available = runtime.is_available();
     let result = if vm_available {
         let vm_transport = VmProbe::new(bearer.clone(), headers.clone(), timeout);
@@ -802,6 +802,15 @@ pub(crate) async fn discover_llm_models_with_fallback(
 
 #[tauri::command]
 pub async fn discover_llm_models(args: DiscoverLlmModelsArgs) -> Result<DiscoverResult, String> {
+    let managed = super::load_managed_config()?;
+    discover_llm_models_in(args, managed.as_ref()).await
+}
+
+async fn discover_llm_models_in(
+    args: DiscoverLlmModelsArgs,
+    managed: Option<&speedwave_runtime::api::managed_config::ManagedConfig>,
+) -> Result<DiscoverResult, String> {
+    speedwave_runtime::api::llm_policy::ensure_provider_allowed(managed, &args.provider)?;
     log::info!(
         "discovering LLM models: provider={} base_url={} api_key_present={} custom_headers_present={}",
         args.provider,
@@ -809,7 +818,7 @@ pub async fn discover_llm_models(args: DiscoverLlmModelsArgs) -> Result<Discover
         args.api_key.is_some(),
         args.custom_headers.is_some(),
     );
-    let active = speedwave_runtime::config::load_user_config()
+    let active = speedwave_runtime::api::config::load_user_config()
         .ok()
         .and_then(|c| c.active_project);
     let project = credential_project(&args, active);
@@ -839,7 +848,12 @@ pub async fn discover_llm_models(args: DiscoverLlmModelsArgs) -> Result<Discover
 #[expect(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 mod tests {
     use super::*;
+    use crate::http_util::MAX_RESPONSE_BODY_BYTES;
     use std::sync::{Mutex, OnceLock};
+
+    fn build_llm_probe_client() -> Result<reqwest::Client, String> {
+        build_llm_probe_client_with_auth(None, None)
+    }
 
     fn model_ids(models: &[DiscoveredModel]) -> Vec<&str> {
         models.iter().map(|m| m.id.as_str()).collect()
@@ -853,6 +867,31 @@ mod tests {
     ) -> Result<DiscoverResult, String> {
         let transport = HostProbe::new(client.clone(), timeout);
         super::do_discover_llm_models(provider, base_url, &transport).await
+    }
+
+    fn discover_args(provider: &str, base_url: &str) -> DiscoverLlmModelsArgs {
+        DiscoverLlmModelsArgs {
+            provider: provider.to_string(),
+            base_url: base_url.to_string(),
+            api_key: None,
+            custom_headers: None,
+            project: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn discovery_for_non_anthropic_providers_is_refused_under_the_policy() {
+        let policy = crate::llm_cmd::test_support::llm_egress_policy();
+        for (provider, base_url) in [
+            ("openrouter", ""),
+            ("local", "http://localhost:1234"),
+            ("ollama", "http://localhost:11434"),
+        ] {
+            let err = discover_llm_models_in(discover_args(provider, base_url), Some(&policy))
+                .await
+                .unwrap_err();
+            assert_eq!(err, "LLM providers are managed by your organization.");
+        }
     }
 
     fn ts_string_after<'a>(src: &'a str, marker: &str) -> &'a str {
@@ -1228,8 +1267,10 @@ mod tests {
             .await;
 
         let client = build_llm_probe_client().unwrap();
-        for provider in speedwave_runtime::config::LOCAL_PROVIDERS {
-            assert!(speedwave_runtime::config::is_local_provider(Some(provider)));
+        for provider in speedwave_runtime::api::config::LOCAL_PROVIDERS {
+            assert!(speedwave_runtime::api::config::is_local_provider(Some(
+                provider
+            )));
             let result =
                 do_discover_llm_models(provider, &server.url(), &client, Duration::from_secs(2))
                     .await;
@@ -1920,7 +1961,7 @@ mod tests {
         assert_eq!(r, None, "Some(Some(\"\")) means no auth");
     }
 
-    fn discover_args(provider: &str, project: Option<&str>) -> DiscoverLlmModelsArgs {
+    fn discover_args_for_project(provider: &str, project: Option<&str>) -> DiscoverLlmModelsArgs {
         DiscoverLlmModelsArgs {
             provider: provider.to_string(),
             base_url: String::new(),
@@ -1934,8 +1975,8 @@ mod tests {
     fn a_probe_reads_the_stored_credentials_of_the_forms_project_else_the_active_one() {
         let active = || Some("alpha".to_string());
 
-        let named = credential_project(&discover_args("local", Some("beta")), active());
-        let unnamed = credential_project(&discover_args("local", None), active());
+        let named = credential_project(&discover_args_for_project("local", Some("beta")), active());
+        let unnamed = credential_project(&discover_args_for_project("local", None), active());
 
         assert_eq!(named.as_deref(), Some("beta"));
         assert_eq!(unnamed.as_deref(), Some("alpha"));
@@ -1948,11 +1989,15 @@ mod tests {
             ("api_key", "sk-local-server"),
             ("custom_headers", "X-Team: a"),
         ] {
-            let path =
-                speedwave_runtime::compose::tokens_path_in(tmp.path(), "alpha", "local-llm", file)
-                    .expect("token path");
-            std::fs::create_dir_all(path.parent().expect("token dir")).expect("create token dir");
-            std::fs::write(&path, format!("{value}\n")).expect("write token");
+            let name = match file {
+                "api_key" => speedwave_secret_store::SecretName::local_llm_api_key("alpha"),
+                _ => speedwave_secret_store::SecretName::local_llm_custom_headers("alpha"),
+            }
+            .expect("secret name");
+            speedwave_secret_store::SecretStore::open(tmp.path())
+                .expect("open store")
+                .write(&name, &format!("{value}\n"))
+                .expect("write secret");
         }
 
         for (file, value) in [

@@ -1,5 +1,6 @@
 import { Injectable, OnDestroy, inject } from '@angular/core';
 import { TauriService } from '../../services/tauri.service';
+import { getAuthStatus } from '../../services/tauri-commands.generated';
 import { WINDOW_FOCUSED_EVENT } from '../../services/window-focus.service';
 import type { AuthStatusResponse, OauthSignIn } from '../../services/project-state.service';
 
@@ -105,7 +106,7 @@ export class OauthCompletionWatcher implements OnDestroy {
     if (!ctx || !project || this.checkInFlight) return;
     this.checkInFlight = true;
     try {
-      const status = await this.tauri.invoke<AuthStatusResponse>('get_auth_status', { project });
+      const status = await getAuthStatus<AuthStatusResponse>(this.tauri, { project });
       if (this.destroyed || ctx.activeProject() !== project) return;
       const observed: OauthSignIn =
         status.oauth_sign_in ?? (status.oauth_authenticated ? 'verified' : 'none');

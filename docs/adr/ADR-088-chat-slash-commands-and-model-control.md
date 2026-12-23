@@ -51,7 +51,8 @@ This is a **display filter only**. A user who hand-types any native command
   unmodified; there is no interception layer. Names that are not in the table,
   not plugin-prefixed, not an agent name, and do not resolve to a known
   skill/command/resource file are hidden by default-deny, but still execute if
-  typed. `user-invocable: false` is always respected, integration-shipped
+  typed. Default-deny applies only to the discovery run before the first
+  `system/init` of a session; the session's init list keeps such names. `user-invocable: false` is always respected, integration-shipped
   skills included: all 13 current integration skills declare it, so they stay
   hidden by their authors' intent regardless of provenance classification.
   This preserves CLI parity: the product controls what it suggests, never what
@@ -265,6 +266,23 @@ the synthetic skip, and only when `parse_control_command` accepts the result,
 so the shape rule stays the single SSOT: `/clear`, an argument-less `/model`
 (the picker) and multi-word arguments remain dropped, previews and unread
 counts still exclude the rebuilt line, and the live path is untouched.
+
+**Amendment (SPEED-911, 2026-11-06: history restores every typed command
+line; replaces the SPEED-545 amendment's "`/clear`, an argument-less `/model`
+and multi-word arguments remain dropped").** Dropping every other synthetic
+command entry also dropped the user's
+message whenever it went through a skill or a custom command: Claude Code
+records `/yt-subs <url> question` only as the `<command-name>` /
+`<command-args>` entry (the skill body follows in a separate `isMeta` entry),
+so a resumed conversation started from the agent's answer. `parse_jsonl_entry`
+now rebuilds the line from every `<command-name>` entry
+(`command_line_from_synthetic_entry`): `name args`, or `name` alone without
+arguments, `/clear` and the argument-less `/model` included. The control-chip
+shape rule is unchanged: only a line `parse_control_command` accepts becomes a
+chip, everything else is a plain user message, and it now counts toward the
+preview and the message count. An entry marked `isMeta` is restored only when
+its line is a control command (the `/effort` entry Claude Code marks that way);
+the command output entries stay dropped.
 
 **Amendment (SPEED-657, 2026-09-21: a routed pick with no live session
 re-renders the compose, the only carrier the next spawn reads).** For local
@@ -587,6 +605,77 @@ release manifest[^11], against the same stub `/v1/messages`, and are now named
   `fallback_credit`, transcript user lines carry `turnPosition`, and transcript
   assistant lines carry `requestedModel`. No parser of these lines denies unknown fields.
 
+**Amendment (SPEED-989, 2026-11-10: the captures move to Claude Code 2.1.322).**
+The `cc-2.1.295-*` captures except `control-responses` were recorded again from
+the 2.1.322 linux-arm64 binary, whose SHA256 matches its release manifest[^13],
+with the same harness and stub; a run of the 2.1.295 binary reproduced the
+committed files before the 2.1.322 runs were trusted. What 2.1.322 changes:
+
+- **The one-token check of `set_model` waits 15 s, not 5 s.** Against a stub that
+  never answers, `set_model` is answered `check_failed` after 15.2 s
+  (`cc-2.1.322-set-model-check.sanitized.json`); 2.1.295 answered after 5.2 s. The
+  15 s `SET_MODEL_TIMEOUT` would have fired first, so it is now 20 s
+  (`control_channel.rs::SET_MODEL_TIMEOUT`), and `FIRST_TURN_WAIT` follows it.
+  `claude_code_refuses_an_unanswered_set_model_check_before_speedwave_stops_waiting`
+  fails again if Claude Code's wait outgrows the timeout.
+- **`set_model` answers carry more.** A success carries `response.model`, the id
+  Claude Code settled on, and an error carries `model`, the id the session stayed
+  on. The error code of an unknown model is `not_found`, where 2.1.295 said
+  `catalog_unknown`. Nothing in Speedwave reads `error_code`.
+- **`fable` resolves to `claude-fable-5-2`.** `set_model` with `claude-fable-5-2`,
+  `claude-fable-5-2[1m]`, `fable` and `fable[1m]` all settle on `claude-fable-5-2`
+  with a 1,000,000 window and a one-token check; `claude-fable-5-1` is still
+  accepted and kept. The account default stays `claude-opus-5-5`.
+- **A typed `/model` for an id Claude Code does not know says so.** The
+  confirmation is "Set model to `<id>` for this session only", then a second
+  line that Claude Code does not recognise the model and assumes a 200k window.
+  `refused_model_command` reads only the prefix.
+- **New fields, none read by Speedwave.** The `modelUsage` entries of `result` lines and
+  transcript lines carry `cacheCreationEphemeral5mInputTokens` and `cacheCreationEphemeral1hInputTokens`,
+  `result` carries `model_usage_since_last_result`, transcript assistant lines carry
+  `promptCacheRequested` and `requestRef`.
+- **Tool search is on by default behind a custom `ANTHROPIC_BASE_URL`** (2.1.304
+  changelog[^14]). The first request of a session behind the proxy lists a handful of
+  built-in tools plus `ToolSearch`, and an MCP tool appears only after the model
+  searches for it; `ENABLE_TOOL_SEARCH=false` restores the full list. The default
+  cut of an MCP tool description is 4096 characters, where 2.1.295 cut at 2048;
+  `CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH=8192` still lifts it. No Speedwave test
+  covers tool search.
+- **Re-checked.** The built-in aliases of Claude Code's model-config page
+  (`default`, `best`, `fable`, `sonnet`, `opus`, `haiku`, the `[1m]` forms,
+  `opusplan`) match `CLAUDE_CODE_MODEL_ALIASES`; the alias strings are also in the
+  binary. The `cost-state` transcript line keeps its keys (`sessionId`,
+  `totalCostUSD`, the duration and line counters, `modelUsage`,
+  `hasUnknownModelCost`; the `type` literal and the schema are in the binary), with
+  the fields listed above. A resumed run
+  ended with SIGTERM exits 143 and still writes its `cost-state` line
+  (`cc-2.1.322-resume-transcript-after.sanitized.jsonl` has two). Structured outputs
+  (`output_config.format` as `json_schema` plus beta `structured-outputs-2025-12-15`)
+  go out only on the request of a `prompt`-type hook, never on the main turn, and
+  `CLAUDE_CODE_DISABLE_STRUCTURED_OUTPUTS=1` removes both, as on 2.1.295.
+- **Unchanged:** event order, `num_turns`, the one-token check request (`max_tokens: 1`,
+  not streamed), the safety-check exchange, the `apply_flag_settings` effects, the
+  resume transcripts apart from the new fields above, the `mid_conv_system` fallback,
+  the attribution block (`cc_entrypoint=sdk-cli`, absent with
+  `CLAUDE_CODE_ATTRIBUTION_HEADER=0`), the `custom-title` line, and the
+  `syncClaudeAiSkills` and `syncClaudeAiPlugins` settings keys.
+
+**Amendment (RM-86665, 2026-12-21: the captures are not pinned to a version).**
+The statement above that the soft-impose captures are pinned to the Claude Code
+version, and the amendments that record them again at each pin, no longer apply.
+The `cc-*` recordings in `desktop/src-tauri/tests/fixtures/` carry no version, are
+not re-recorded at a bump, and no test compares them to
+`defaults.rs::CLAUDE_VERSION`. The `cc-<version>-` prefix of the paths named in this
+ADR is gone: `cc-soft-impose.sanitized.ndjson`, `cc-safety-check.sanitized.json`,
+`cc-control-responses.sanitized.json` and the three resume recordings remain; the
+`model-command-mid-tool-turn`, `model-picks`, `model-picks-requests`,
+`set-model-check` and `apply-effort` recordings and their tests are removed. What
+they showed (a `/model` input answers as a turn of its own, the one-token check of
+`set_model`, the effect of `apply_flag_settings`) stays as measured behaviour in the
+desktop UI and alignment rules. A bump reads the Claude Code changelog between the
+two pins and acts on entries that touch Speedwave; a single-spec e2e probe on
+`probe/e2e-probe` checks what only a running session shows.
+
 ### 5. Effort control: the launch hold, and its release for live wire control
 
 Empirically, sending `/effort <level>` over the wire is refused whenever a
@@ -719,7 +808,7 @@ alone as before.
 **Both halves are Desktop-only, and the CLI is out of scope of this decision.**
 `--effort <pin>` is pushed in `chat.rs::prepare_args` and the migration lives in
 `desktop/src-tauri/src/pin_cmd.rs`; `crates/speedwave-cli` depends only on
-`speedwave-runtime`, so `crates/speedwave-cli/src/main.rs` spawns Claude Code with
+`speedwave-runtime`, so `crates/speedwave-cli/src/commands/session.rs` spawns Claude Code with
 `config::resolve_project_config`'s flags alone, which never carry `--effort`. A
 CLI session therefore gets Claude Code's own default effort, or whatever
 `effortLevel` the user set interactively in a CLI session, which Claude Code
@@ -1349,3 +1438,7 @@ stays selectable without typing its id.
 [^11]: Claude Code 2.1.295 release manifest with the per-platform binary checksums. https://downloads.claude.ai/claude-code-releases/2.1.295/manifest.json
 
 [^12]: Claude Code changelog, 2.1.285. https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md
+
+[^13]: Claude Code 2.1.322 release manifest with the per-platform binary checksums. https://downloads.claude.ai/claude-code-releases/2.1.322/manifest.json
+
+[^14]: Claude Code changelog, 2.1.304: "Changed tool search to be on by default behind a custom `ANTHROPIC_BASE_URL`; a 400 or 422 from the gateway is retried without it". https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md

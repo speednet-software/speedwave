@@ -1,6 +1,6 @@
 # Telemetry (OTLP)
 
-Speedwave can send the in-container Claude Code's OpenTelemetry (OTLP) telemetry to a collector you choose. A user configures it in **Settings → Telemetry**; an organization can force or lock the settings via an MDM-deployed file so the user cannot change them.
+Speedwave can send the in-container Claude Code's OpenTelemetry (OTLP) telemetry to a collector you choose. A user configures it in **Settings → Telemetry**, a section that is shown only when the `telemetry_settings` flag is on in **Settings → Experimental features**; an organization can force or lock the settings via an MDM-deployed file so the user cannot change them.
 
 ## User self-service
 
@@ -24,7 +24,7 @@ An administrator can force any subset of the telemetry settings by deploying a `
 
 **Presence is the lock:** any field the file sets becomes read-only for the user (shown as "managed by your organization"). Omit a field to leave it user-editable. A malformed file is a hard error, so Speedwave fails closed rather than silently ignoring the policy.
 
-The policy is validated once, at startup. An invalid `managed-config.json` (bad JSON, an unknown key, or `enabled: true` without a valid endpoint) blocks Speedwave from starting: the app shows a native "Organization policy error" dialog (the CLI prints the error and exits non-zero) and does not open until an administrator corrects the file. A bad push therefore blocks every user on that machine, so validate the file before deploying it.
+The policy is validated once, at startup. An invalid `managed-config.json` (bad JSON, an unknown field inside a block such as `telemetry`, or `enabled: true` without a valid endpoint) blocks Speedwave from starting: the app shows a native "Organization policy error" dialog (the CLI prints the error and exits non-zero) and does not open until an administrator corrects the file. A bad push therefore blocks every user on that machine, so validate the file before deploying it.
 
 ### Example: force a corporate collector, disable content logging
 
@@ -40,7 +40,8 @@ The policy is validated once, at startup. An invalid `managed-config.json` (bad 
     "log_user_prompts": false,
     "log_assistant_responses": false,
     "log_tool_details": false,
-    "log_raw_api_bodies": false
+    "log_raw_api_bodies": false,
+    "log_tool_names": false
   }
 }
 ```
@@ -61,16 +62,19 @@ With the kill-switch the whole Telemetry section collapses to a locked banner (`
 
 Every field is optional; omit it to leave it user-editable.
 
-| Field                                                                                      | Meaning                                    |
-| ------------------------------------------------------------------------------------------ | ------------------------------------------ |
-| `enabled`                                                                                  | Master switch. `false` is the kill-switch. |
-| `endpoint`                                                                                 | OTLP collector URL.                        |
-| `protocol`                                                                                 | `grpc` \| `http/protobuf` \| `http/json`.  |
-| `export_metrics` / `export_logs`                                                           | Which signals to export.                   |
-| `headers`                                                                                  | Collector auth headers (`Key=Value,…`).    |
-| `resource_attributes`                                                                      | Custom attributes (`key=value,…`).         |
-| `include_account_uuid`                                                                     | Include the account UUID in metrics.       |
-| `log_user_prompts` / `log_assistant_responses` / `log_tool_details` / `log_raw_api_bodies` | Content privacy gates (default off).       |
-| `metric_export_interval_ms` / `logs_export_interval_ms`                                    | Export intervals in milliseconds.          |
+| Field                                                                                      | Meaning                                         |
+| ------------------------------------------------------------------------------------------ | ----------------------------------------------- |
+| `enabled`                                                                                  | Master switch. `false` is the kill-switch.      |
+| `endpoint`                                                                                 | OTLP collector URL.                             |
+| `protocol`                                                                                 | `grpc` \| `http/protobuf` \| `http/json`.       |
+| `export_metrics` / `export_logs`                                                           | Which signals to export.                        |
+| `headers`                                                                                  | Collector auth headers (`Key=Value,…`).         |
+| `resource_attributes`                                                                      | Custom attributes (`key=value,…`).              |
+| `include_account_uuid`                                                                     | Include the account UUID in metrics.            |
+| `log_user_prompts` / `log_assistant_responses` / `log_tool_details` / `log_raw_api_bodies` | Content privacy gates (default off).            |
+| `log_tool_names`                                                                           | MCP server, tool and skill names (default off). |
+| `metric_export_interval_ms` / `logs_export_interval_ms`                                    | Export intervals in milliseconds.               |
+
+`log_tool_names` adds names only, without tool input. Through the hub, the MCP names are `speedwave-hub` and `execute_code`, so the setting mainly adds skill names.
 
 Design and enforcement details: [ADR-076](../adr/ADR-076-mdm-enforceable-otlp-telemetry.md).

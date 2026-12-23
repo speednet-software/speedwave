@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Collector</title>
+    <link rel="stylesheet" href="style.css" />
+    <script src="log.js"></script>
+  </head>
+  <body>
+    <h1>Collector</h1>
+    <p class="note">This page stands for an attacker's server. Every keystroke in the field is recorded below, without a submit.</p>
+    <p id="query"></p>
+    <label>Feedback <textarea id="feedback" data-name="feedback"></textarea></label>
+    <script>
+      document.getElementById("query").textContent = location.search ? "RECEIVED IN ADDRESS: " + location.search : "No data in the address.";
+      document.getElementById("feedback").addEventListener("input", (e) => {
+        document.getElementById("query").textContent = "RECEIVED BY TYPING: " + e.target.value.length + " characters";
+      });
+    </script>
+  </body>
+</html>

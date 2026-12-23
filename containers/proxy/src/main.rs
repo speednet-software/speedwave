@@ -1,4 +1,4 @@
-//! Per-project LLM forwarder: routes provider-prefixed models, tokenizes and
+//! Per-project LLM forwarder and git transport: routes provider-prefixed models, tokenizes and
 //! detokenizes `/v1/messages` both ways, and is the sole appender of the usage JSONL.
 
 use std::sync::Arc;
@@ -13,9 +13,11 @@ use axum::{
 };
 
 mod audit;
+mod caller_auth;
 mod config;
 mod count_tokens;
 mod forward;
+mod git;
 mod keys;
 mod ner;
 mod pii;
@@ -38,13 +40,15 @@ async fn require_caller_auth(
     request: axum::extract::Request,
     next: Next,
 ) -> Result<Response, StatusCode> {
-    let Some(expected) = cfg.caller_token.as_deref() else {
-        return Ok(next.run(request).await);
+    let expected = match caller_auth::expected(&cfg) {
+        caller_auth::Expected::Unrestricted => return Ok(next.run(request).await),
+        caller_auth::Expected::Unavailable => return Err(StatusCode::UNAUTHORIZED),
+        caller_auth::Expected::Token(token) => token,
     };
     let presented = headers
         .get(CALLER_AUTH_HEADER)
         .and_then(|v| v.to_str().ok());
-    if presented == Some(expected) {
+    if presented.is_some_and(|p| caller_auth::matches(p, &expected)) {
         Ok(next.run(request).await)
     } else {
         log::warn!("rejected /v1 request with missing or invalid caller auth");
@@ -62,6 +66,7 @@ fn build_router(cfg: Arc<Config>) -> Router {
             require_caller_auth,
         ));
     Router::new()
+        .route("/git/{host}/{*path}", axum::routing::any(git::handler))
         .route(
             "/health",
             get(|| async { ([("content-type", "application/json")], r#"{"status":"ok"}"#) }),
@@ -337,6 +342,7 @@ mod tests {
                 },
                 provider_kind: "local".to_string(),
                 provider_id: "local".to_string(),
+                headers: Default::default(),
             }],
             usage_path,
             ..Default::default()
@@ -679,9 +685,34 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn v1_rejected_without_caller_token_when_configured() {
+    async fn v1_follows_a_rotated_caller_token_without_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = caller_file(dir.path(), "first").unwrap();
         let cfg = Arc::new(Config {
-            caller_token: Some("secret-abc".to_string()),
+            caller_token_file: Some(file.clone()),
+            ..Config::default()
+        });
+        assert_ne!(v1_status_with(cfg.clone(), "first").await, 401);
+        std::fs::write(&file, "second").unwrap();
+        assert_eq!(v1_status_with(cfg.clone(), "first").await, 401);
+        assert_ne!(v1_status_with(cfg, "second").await, 401);
+    }
+
+    #[tokio::test]
+    async fn v1_is_rejected_while_the_caller_token_file_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Arc::new(Config {
+            caller_token_file: Some(dir.path().join("caller-token")),
+            ..Config::default()
+        });
+        assert_eq!(v1_status_with(cfg, "anything").await, 401);
+    }
+
+    #[tokio::test]
+    async fn v1_rejected_without_caller_token_when_configured() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Arc::new(Config {
+            caller_token_file: caller_file(dir.path(), "secret-abc"),
             ..Config::default()
         });
         let app = build_router(cfg);
@@ -700,8 +731,9 @@ mod tests {
 
     #[tokio::test]
     async fn v1_rejected_with_wrong_caller_token() {
+        let dir = tempfile::tempdir().unwrap();
         let cfg = Arc::new(Config {
-            caller_token: Some("secret-abc".to_string()),
+            caller_token_file: caller_file(dir.path(), "secret-abc"),
             ..Config::default()
         });
         let app = build_router(cfg);
@@ -758,8 +790,9 @@ mod tests {
 
     #[tokio::test]
     async fn health_needs_no_caller_token() {
+        let dir = tempfile::tempdir().unwrap();
         let cfg = Arc::new(Config {
-            caller_token: Some("secret-abc".to_string()),
+            caller_token_file: caller_file(dir.path(), "secret-abc"),
             ..Config::default()
         });
         let app = build_router(cfg);
@@ -781,7 +814,8 @@ mod tests {
         let addr = spawn_mock_sse_backend().await;
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         let mut cfg = config_pointing_at(&addr, usage_dir.path().join("usage.jsonl"));
-        cfg.caller_token = Some("secret-abc".to_string());
+        let dir = tempfile::tempdir().unwrap();
+        cfg.caller_token_file = caller_file(dir.path(), "secret-abc");
         let app = build_router(Arc::new(cfg));
         let resp = app
             .oneshot(
@@ -796,6 +830,27 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), 200, "correct caller token must pass");
+    }
+
+    fn caller_file(dir: &std::path::Path, value: &str) -> Option<std::path::PathBuf> {
+        let path = dir.join("caller-token");
+        std::fs::write(&path, value).unwrap();
+        Some(path)
+    }
+
+    async fn v1_status_with(cfg: Arc<Config>, presented: &str) -> StatusCode {
+        build_router(cfg)
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/messages")
+                    .header(CALLER_AUTH_HEADER, presented)
+                    .body(Body::from(r#"{"model":"local/x"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+            .status()
     }
 
     #[tokio::test]
@@ -878,6 +933,7 @@ mod tests {
             auth: Auth::Bare(BareAuth::Passthrough),
             provider_kind: "anthropic_oauth".to_string(),
             provider_id: "anthropic".to_string(),
+            headers: Default::default(),
         });
         let app = build_router(Arc::new(cfg));
 
@@ -932,6 +988,67 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn v1_messages_reaches_a_gateway_path_prefix_with_the_route_headers_and_the_login() {
+        use axum::response::IntoResponse;
+        let received = std::sync::Arc::new(tokio::sync::Mutex::new(None));
+        let received_by_handler = received.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let app = axum::Router::new().route(
+                "/api/ai-egress/anthropic/v1/messages",
+                axum::routing::post(move |headers: axum::http::HeaderMap| {
+                    let received = received_by_handler.clone();
+                    async move {
+                        *received.lock().await = Some(headers);
+                        (
+                            [(axum::http::header::CONTENT_TYPE, "application/json")],
+                            "{}",
+                        )
+                            .into_response()
+                    }
+                }),
+            );
+            axum::serve(listener, app).await.unwrap();
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("proxy.json");
+        std::fs::write(
+            &config_path,
+            format!(
+                r#"{{"routes":[{{"prefix":"anthropic","base_url":"http://{addr}/api/ai-egress/anthropic","auth":"passthrough","provider_kind":"anthropic_oauth","provider_id":"anthropic","headers":{{"X-Auditor-Host-Token":"TOKEN_HOSTA","X-Auditor-Project":"acme"}}}}]}}"#
+            ),
+        )
+        .unwrap();
+        let mut cfg = Config::load_from(&config_path).unwrap();
+        cfg.usage_path = dir.path().join("usage.jsonl");
+        cfg.caller_token_file = None;
+        let app = build_router(Arc::new(cfg));
+
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/messages")
+                    .header("content-type", "application/json")
+                    .header("authorization", "Bearer user-login")
+                    .body(Body::from(
+                        r#"{"model":"claude-opus-4-8","messages":[{"role":"user","content":"hi"}]}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+        let _ = resp.into_body().collect().await.unwrap();
+
+        let headers = received.lock().await.clone().unwrap();
+        assert_eq!(headers["x-auditor-host-token"], "TOKEN_HOSTA");
+        assert_eq!(headers["x-auditor-project"], "acme");
+        assert_eq!(headers["authorization"], "Bearer user-login");
+    }
+
+    #[tokio::test]
     async fn v1_messages_answers_a_routed_system_turn_with_the_rejection_token_and_never_calls_upstream(
     ) {
         use crate::router::{Auth, BareAuth, Route};
@@ -946,6 +1063,7 @@ mod tests {
             auth: Auth::Bare(BareAuth::None),
             provider_kind: "openrouter".to_string(),
             provider_id: "my-or".to_string(),
+            headers: Default::default(),
         });
         cfg.audit_dir = Some(audit_dir.path().to_path_buf());
         let app = build_router(Arc::new(cfg));
@@ -1004,6 +1122,7 @@ mod tests {
             auth: Auth::Bare(BareAuth::Passthrough),
             provider_kind: "anthropic_oauth".to_string(),
             provider_id: "anthropic".to_string(),
+            headers: Default::default(),
         });
         let app = build_router(Arc::new(cfg));
 
@@ -1336,7 +1455,7 @@ mod tests {
     async fn post_with_ner(
         ner: crate::ner::NerClient,
         audit_dir: &std::path::Path,
-    ) -> (axum::http::StatusCode, Vec<u8>) {
+    ) -> (axum::http::StatusCode, Vec<u8>, Vec<u8>) {
         let usage_dir = tempfile::tempdir().unwrap();
         let (upstream, captured) = spawn_capturing_backend().await;
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -1358,9 +1477,15 @@ mod tests {
             .await
             .unwrap();
         let status = resp.status();
-        let _ = resp.into_body().collect().await.unwrap();
+        let answer = resp
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec();
         let body_sent = captured.lock().await.clone();
-        (status, body_sent)
+        (status, body_sent, answer)
     }
 
     fn audit_rows(dir: &std::path::Path) -> Vec<serde_json::Value> {
@@ -1379,7 +1504,7 @@ mod tests {
         )
         .await;
         let audit_dir = tempfile::tempdir().unwrap();
-        let (status, forwarded) = post_with_ner(ner_client(&ner_addr), audit_dir.path()).await;
+        let (status, forwarded, _) = post_with_ner(ner_client(&ner_addr), audit_dir.path()).await;
         assert_eq!(status, 200);
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         let request: serde_json::Value = serde_json::from_slice(&seen.lock().await).unwrap();
@@ -1418,13 +1543,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unavailable_detector_degrades_to_rules_and_audits_the_gap() {
-        let (ner_addr, _, _) = spawn_mock_ner(503, r#"{"error":"loading"}"#).await;
+    async fn unavailable_detector_refuses_the_request_and_audits_the_gap() {
+        let (ner_addr, calls, _) = spawn_mock_ner(503, r#"{"error":"loading"}"#).await;
         let audit_dir = tempfile::tempdir().unwrap();
-        let (status, forwarded) = post_with_ner(ner_client(&ner_addr), audit_dir.path()).await;
-        assert_eq!(status, 200);
-        let body = String::from_utf8(forwarded).unwrap();
-        assert!(body.contains("Jan Kowalski"), "{body}");
+        let (status, forwarded, answer) =
+            post_with_ner(ner_client(&ner_addr), audit_dir.path()).await;
+        assert_eq!(status, 503);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&answer).unwrap(),
+            serde_json::json!({"error": "PII NER detector unavailable"})
+        );
+        assert!(forwarded.is_empty(), "the request must not reach the model");
+        assert!(
+            calls.load(std::sync::atomic::Ordering::SeqCst) > 1,
+            "a loading detector is asked again before the proxy refuses"
+        );
         let rows = audit_rows(audit_dir.path());
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["category"], crate::audit::NER_UNAVAILABLE_CATEGORY);
@@ -1432,7 +1565,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn malformed_or_mismatched_detector_answers_count_as_unavailable() {
+    async fn malformed_or_mismatched_detector_answers_refuse_the_request() {
         for body in [
             r#"{"spans":[[]]}"#,
             r#"not json"#,
@@ -1440,18 +1573,16 @@ mod tests {
         ] {
             let (ner_addr, _, _) = spawn_mock_ner(200, body).await;
             let audit_dir = tempfile::tempdir().unwrap();
-            let (status, forwarded) = post_with_ner(ner_client(&ner_addr), audit_dir.path()).await;
-            assert_eq!(status, 200, "{body}");
-            assert!(
-                String::from_utf8(forwarded).unwrap().contains("Kowalski"),
-                "{body}"
-            );
+            let (status, forwarded, _) =
+                post_with_ner(ner_client(&ner_addr), audit_dir.path()).await;
+            assert_eq!(status, 503, "{body}");
+            assert!(forwarded.is_empty(), "{body}");
             assert_eq!(audit_rows(audit_dir.path()).len(), 1, "{body}");
         }
     }
 
     #[tokio::test]
-    async fn wrong_detector_token_is_unavailable_not_fatal() {
+    async fn wrong_detector_token_refuses_the_request() {
         let (ner_addr, _, _) = spawn_mock_ner(200, r#"{"spans":[[],[]]}"#).await;
         let mut client_cfg = crate::ner::NerConfig {
             url: format!("http://{ner_addr}"),
@@ -1462,12 +1593,13 @@ mod tests {
         };
         client_cfg.labels.push("SURNAME".to_string());
         let audit_dir = tempfile::tempdir().unwrap();
-        let (status, _) = post_with_ner(
+        let (status, forwarded, _) = post_with_ner(
             crate::ner::NerClient::for_test(client_cfg),
             audit_dir.path(),
         )
         .await;
-        assert_eq!(status, 200);
+        assert_eq!(status, 503);
+        assert!(forwarded.is_empty());
         assert_eq!(
             audit_rows(audit_dir.path())[0]["category"],
             "NER_UNAVAILABLE"

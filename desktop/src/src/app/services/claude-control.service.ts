@@ -1,5 +1,6 @@
 import { Injectable, inject, signal } from '@angular/core';
 import { TauriService } from './tauri.service';
+import { getChatSessionInfo, getContextUsage, getPlanUsage } from './tauri-commands.generated';
 import { LoggerService } from './logger.service';
 import {
   CLAUDE_SESSION_INFO_EVENT,
@@ -73,7 +74,7 @@ export class ClaudeControlService {
   async refreshSessionInfo(project: string): Promise<void> {
     const pushed = this.pushCount(project);
     try {
-      const status = await this.tauri.invoke<ClaudeSessionInfoState>('get_chat_session_info', {
+      const status = await getChatSessionInfo<ClaudeSessionInfoState>(this.tauri, {
         project,
       });
       if (this.pushCount(project) === pushed) this.apply(project, status);
@@ -88,7 +89,7 @@ export class ClaudeControlService {
    */
   async planUsage(project: string): Promise<ClaudePlanUsage | null> {
     try {
-      return await this.tauri.invoke<ClaudePlanUsage>('get_plan_usage', { project });
+      return await getPlanUsage<ClaudePlanUsage>(this.tauri, { project });
     } catch (e: unknown) {
       this.log.debug(`get_plan_usage failed: ${describe(e)}`);
       return null;
@@ -102,7 +103,7 @@ export class ClaudeControlService {
    */
   async contextUsage(project: string, tabId: string): Promise<ClaudeContextUsage | null> {
     try {
-      return await this.tauri.invoke<ClaudeContextUsage>('get_context_usage', { project, tabId });
+      return await getContextUsage<ClaudeContextUsage>(this.tauri, { project, tabId });
     } catch (e: unknown) {
       this.log.debug(`get_context_usage failed: ${describe(e)}`);
       return null;

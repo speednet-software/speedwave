@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use speedwave_runtime::resources::MAX_CHAT_TABS;
+use speedwave_runtime::api::resources::MAX_CHAT_TABS;
 
 use crate::chat::ChatSession;
 

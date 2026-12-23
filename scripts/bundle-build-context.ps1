@@ -60,7 +60,7 @@ try {
 Acquire-Lock $lockDir | Out-Null
 Acquire-Lock $wasmLockDir | Out-Null
 
-Remove-Item -Recurse -Force "$dest\build-context","$dest\mcp-os","$dest\oauth" -ErrorAction SilentlyContinue
+Remove-Item -Recurse -Force "$dest\build-context","$dest\mcp-os" -ErrorAction SilentlyContinue
 
 bash 'crates/pii-engine-wasm/build-wasm.sh' $wasmPkgDir
 if ($LASTEXITCODE -ne 0) {
@@ -91,7 +91,9 @@ function Copy-Tree {
 
 Copy-Tree $containersDir "$dest\build-context\containers"
 
+Copy-Tree crates\access-policy "$dest\build-context\containers\crates\access-policy"
 Copy-Tree crates\pii-engine "$dest\build-context\containers\crates\pii-engine"
+Copy-Tree crates\speedwave-crypto "$dest\build-context\containers\crates\speedwave-crypto"
 
 New-Item -ItemType Directory -Path "$dest\build-context\containers\mcp-servers\policies" -Force | Out-Null
 Copy-Item "$mcpServersDir\policies\rules.yaml" "$dest\build-context\containers\mcp-servers\policies\rules.yaml"
@@ -180,7 +182,6 @@ function Stage-Host-Worker {
 }
 
 Stage-Host-Worker -worker os -bundle mcp-os
-Stage-Host-Worker -worker oauth -bundle oauth
 
 Write-Host "Build context bundled into $dest"
 

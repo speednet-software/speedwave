@@ -1,10 +1,8 @@
-//! Native OS notifications for chat-session events (SPEED-522, ADR-100).
-
 use std::collections::VecDeque;
 use std::sync::{Mutex, OnceLock};
 
 use serde::Serialize;
-use speedwave_runtime::config::{self, NotificationPrefs};
+use speedwave_runtime::api::config::{self, NotificationPrefs};
 use tauri::{AppHandle, Emitter, Manager};
 
 #[cfg(target_os = "macos")]
@@ -16,7 +14,6 @@ mod win;
 #[cfg(windows)]
 use win as platform;
 
-/// Event the frontend receives when the user clicks a notification.
 pub(crate) const ACTIVATED_EVENT: &str = "notification_activated";
 
 const SESSION_EVENT: &str = "chat_session_event";
@@ -31,46 +28,32 @@ const HRESULT_ERROR_NOT_FOUND: i32 = 0x8007_0490_u32.cast_signed();
 
 static ACTIVATION_APP: OnceLock<AppHandle> = OnceLock::new();
 
-/// A chat-session event that can raise a notification; mirrored by `models/notifications.ts`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum SessionEvent {
-    /// The session finished its turn and nothing queued follows it.
     TurnFinished,
-    /// The session asks the user a question (`AskUserQuestion`).
     AwaitingInput,
-    /// The turn or the session ended with an error.
     SessionError,
 }
 
-/// Whether this app may show notifications; mirrored by `models/notifications.ts`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NotificationPermission {
-    /// Notifications are allowed.
     Granted,
-    /// Never asked; the first notification shows the system prompt (macOS).
     #[cfg(any(target_os = "macos", test))]
     Undetermined,
-    /// The user or a policy turned notifications off for this app.
     Denied,
-    /// Allowed, but Windows holds notifications back (full screen, presentation, first hour after sign-in).
     #[cfg(any(windows, test))]
     Suppressed,
-    /// Not available in this build (a development binary outside an installed app).
     Unavailable,
 }
 
-/// Switches and permission state shown in Settings; mirrored by `models/notifications.ts`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct NotificationSettings {
-    /// Resolved switches from the user config.
     pub prefs: NotificationPrefs,
-    /// What the OS currently allows.
     pub permission: NotificationPermission,
 }
 
-/// The tab a notification belongs to; payload of [`ACTIVATED_EVENT`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct NotificationTarget {
     pub(crate) project: String,
@@ -107,7 +90,6 @@ impl TrackedNotifications {
     }
 }
 
-/// Registers the click handler; call once from the app's `setup`.
 pub(crate) fn install(app: &AppHandle) {
     if ACTIVATION_APP.set(app.clone()).is_ok() {
         #[cfg(target_os = "macos")]
@@ -117,8 +99,6 @@ pub(crate) fn install(app: &AppHandle) {
     }
 }
 
-/// Tells the frontend about `event`, then shows a notification when beta, its switch and the
-/// background window allow it.
 pub(crate) fn notify_session_event(
     app: &AppHandle,
     project: &str,
@@ -142,7 +122,21 @@ pub(crate) fn notify_session_event(
     );
 }
 
-/// Reads the switches and the permission state for Settings; never prompts.
+pub(crate) fn notify_reconnect_required(app: &AppHandle, project: &str, service: &str) {
+    let app = app.clone();
+    let (title, body) = reconnect_content(project, service);
+    tauri::async_runtime::spawn_blocking(move || deliver_plain(&app, &title, &body));
+}
+
+pub(crate) fn notify_browser_consent(project: &str) {
+    let Some(app) = ACTIVATION_APP.get().cloned() else {
+        log::debug!("browser consent notification skipped: the app is not set up");
+        return;
+    };
+    let (title, body) = browser_consent_content(project);
+    tauri::async_runtime::spawn_blocking(move || deliver_plain(&app, &title, &body));
+}
+
 #[tauri::command]
 pub async fn get_notification_settings(app: AppHandle) -> Result<NotificationSettings, String> {
     let app_id = app.config().identifier.clone();
@@ -159,7 +153,6 @@ pub async fn get_notification_settings(app: AppHandle) -> Result<NotificationSet
     .map_err(|e| e.to_string())?
 }
 
-/// Stores every notification switch.
 #[tauri::command]
 pub async fn set_notification_prefs(prefs: NotificationPrefs) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -174,7 +167,6 @@ pub async fn set_notification_prefs(prefs: NotificationPrefs) -> Result<(), Stri
     .map_err(|e| e.to_string())
 }
 
-/// Shows the system prompt when the permission is undetermined, then reports the state.
 #[tauri::command]
 pub async fn request_notification_permission(
     app: AppHandle,
@@ -185,7 +177,6 @@ pub async fn request_notification_permission(
         .map_err(|e| e.to_string())
 }
 
-/// Opens the system pane where the user can allow Speedwave's notifications.
 #[tauri::command]
 pub fn open_notification_settings(app: AppHandle) -> Result<(), String> {
     platform::open_system_settings(&app.config().identifier)
@@ -235,7 +226,6 @@ fn deliver(app: &AppHandle, target: NotificationTarget, event: SessionEvent) {
     };
     let app_id = app.config().identifier.clone();
     match decide(
-        cfg.beta_enabled(),
         &cfg.notification_prefs(),
         event,
         main_window_in_background(app),
@@ -258,14 +248,36 @@ fn deliver(app: &AppHandle, target: NotificationTarget, event: SessionEvent) {
     }
 }
 
+fn deliver_plain(app: &AppHandle, title: &str, body: &str) {
+    let cfg = match config::load_user_config() {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            log::warn!("notification skipped: user config unreadable: {e:#}");
+            return;
+        }
+    };
+    if !cfg.notification_prefs().enabled {
+        return;
+    }
+    let app_id = app.config().identifier.clone();
+    let permission = platform::resolve_permission(&app_id);
+    if !may_show(permission) {
+        log::info!("notification not shown: permission {permission:?}");
+        return;
+    }
+    let id = uuid::Uuid::new_v4().to_string();
+    if let Err(e) = platform::show(&app_id, &id, title, body) {
+        log::warn!("failed to show a notification: {e}");
+    }
+}
+
 fn decide(
-    beta_enabled: bool,
     prefs: &NotificationPrefs,
     event: SessionEvent,
     in_background: bool,
     resolve_permission: impl FnOnce() -> NotificationPermission,
 ) -> Result<(), Withheld> {
-    if !beta_enabled || !should_notify(prefs, event) {
+    if !should_notify(prefs, event) {
         return Err(Withheld::Off);
     }
     if !in_background {
@@ -319,6 +331,21 @@ fn content(event: SessionEvent, project: &str) -> (String, String) {
         SessionEvent::SessionError => "Something went wrong. Open the chat to see what happened.",
     };
     (project.to_string(), body.to_string())
+}
+
+fn reconnect_content(project: &str, service: &str) -> (String, String) {
+    let name = speedwave_runtime::api::oauth_refresh::service_display_name(service);
+    (
+        project.to_string(),
+        format!("{name} sign-in expired. Reconnect it in Settings, Integrations, {name}."),
+    )
+}
+
+fn browser_consent_content(project: &str) -> (String, String) {
+    (
+        project.to_string(),
+        format!("Agent in project {project} is waiting for your approval in Chrome."),
+    )
 }
 
 fn tracked() -> &'static Mutex<TrackedNotifications> {
@@ -414,14 +441,13 @@ mod tests {
     ];
 
     fn decide_with(
-        beta: bool,
         p: NotificationPrefs,
         event: SessionEvent,
         in_background: bool,
         permission: NotificationPermission,
     ) -> (Result<(), Withheld>, u32) {
         let mut asked = 0;
-        let result = decide(beta, &p, event, in_background, || {
+        let result = decide(&p, event, in_background, || {
             asked += 1;
             permission
         });
@@ -429,11 +455,10 @@ mod tests {
     }
 
     #[test]
-    fn every_event_notifies_in_the_background_with_beta_and_all_switches_on() {
+    fn every_event_notifies_in_the_background_with_all_switches_on() {
         for event in EVENTS {
             assert_eq!(
                 decide_with(
-                    true,
                     prefs(true, true, true, true),
                     event,
                     true,
@@ -449,7 +474,6 @@ mod tests {
         for event in EVENTS {
             assert_eq!(
                 decide_with(
-                    true,
                     prefs(true, true, true, true),
                     event,
                     false,
@@ -461,26 +485,9 @@ mod tests {
     }
 
     #[test]
-    fn nothing_notifies_or_prompts_without_beta() {
-        for event in EVENTS {
-            assert_eq!(
-                decide_with(
-                    false,
-                    prefs(true, true, true, true),
-                    event,
-                    true,
-                    NotificationPermission::Granted
-                ),
-                (Err(Withheld::Off), 0)
-            );
-        }
-    }
-
-    #[test]
     fn a_switched_off_event_never_asks_for_permission() {
         assert_eq!(
             decide_with(
-                true,
                 prefs(false, true, true, true),
                 SessionEvent::TurnFinished,
                 true,
@@ -490,7 +497,6 @@ mod tests {
         );
         assert_eq!(
             decide_with(
-                true,
                 prefs(true, true, false, true),
                 SessionEvent::AwaitingInput,
                 true,
@@ -509,7 +515,6 @@ mod tests {
         ] {
             assert_eq!(
                 decide_with(
-                    true,
                     prefs(true, true, true, true),
                     SessionEvent::SessionError,
                     true,
@@ -524,7 +529,6 @@ mod tests {
     fn a_suppressed_permission_still_hands_the_notification_to_windows() {
         assert_eq!(
             decide_with(
-                true,
                 prefs(true, true, true, true),
                 SessionEvent::AwaitingInput,
                 true,
@@ -598,6 +602,26 @@ mod tests {
                 assert_eq!(should_notify(&p, event), event != off, "{event:?}");
             }
         }
+    }
+
+    #[test]
+    fn reconnect_content_names_the_project_and_the_integration_path() {
+        let (title, body) = reconnect_content("acme", "slack");
+        assert_eq!(title, "acme");
+        assert_eq!(
+            body,
+            "Slack sign-in expired. Reconnect it in Settings, Integrations, Slack."
+        );
+    }
+
+    #[test]
+    fn the_browser_consent_notice_names_the_project_and_nothing_of_the_page() {
+        let (title, body) = browser_consent_content("acme");
+        assert_eq!(title, "acme");
+        assert_eq!(
+            body,
+            "Agent in project acme is waiting for your approval in Chrome."
+        );
     }
 
     #[test]
@@ -760,7 +784,6 @@ mod tests {
         for event in EVENTS {
             assert_eq!(
                 decide_with(
-                    true,
                     prefs(true, true, true, true),
                     event,
                     true,
@@ -795,7 +818,9 @@ mod tests {
     fn error_not_found_hresult_matches_the_windows_sdk() {
         assert_eq!(
             HRESULT_ERROR_NOT_FOUND,
-            windows::core::HRESULT::from_win32(windows_sys::Win32::Foundation::ERROR_NOT_FOUND).0
+            windows::core::WIN32_ERROR(windows_sys::Win32::Foundation::ERROR_NOT_FOUND)
+                .to_hresult()
+                .0
         );
     }
 

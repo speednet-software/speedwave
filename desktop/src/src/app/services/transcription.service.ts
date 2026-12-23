@@ -19,10 +19,38 @@ import type {
   TranscriptSession,
   TranscriptSummary,
 } from '../models/transcript';
-import { isSessionOngoing } from '../models/transcript';
+import { effectiveSegments, isSessionOngoing } from '../models/transcript';
 import { recordingName } from '../meeting-transcription/recording-format';
+import { speakersOf, uniqueSpeakerNames } from '../meeting-transcription/speaker-names';
 import { ChatStateService } from './chat-state.service';
 import { TauriService } from './tauri.service';
+import {
+  deleteTranscript,
+  deleteTranscriptionModel,
+  downloadTranscriptionModel,
+  exportTranscript,
+  getTranscript,
+  getTranscriptMarkdown,
+  importTranscription,
+  listAudioSources,
+  listTranscriptionModels,
+  listTranscripts,
+  microphonePermissionStatus,
+  openAudioCapturePane,
+  openMicrophonePane,
+  pauseTranscription,
+  postponeTranscription,
+  recommendedTranscriptionModel,
+  renameSpeaker,
+  renameTranscript,
+  requestMicrophonePermission,
+  resumeTranscription,
+  revealTranscriptAudio,
+  startTranscription,
+  stopTranscription,
+  subscribeTranscript,
+  transcribeTranscript,
+} from './tauri-commands.generated';
 import { LoggerService } from './logger.service';
 
 /** Event name the Rust backend emits per model-download progress update. */
@@ -78,6 +106,76 @@ const SPEAKER_LABELS_PROMPT: Record<Language, string> = {
     " 'Speaker N' labels are approximate; assign names only on evidence in the text " +
     'and flag uncertain attributions.',
 };
+
+const NAMED_SPEAKERS_PROMPT: Record<
+  Language,
+  {
+    named: (names: string) => string;
+    one: (label: string) => string;
+    many: (labels: string) => string;
+    approximate: string;
+  }
+> = {
+  pl: {
+    named: (names) => ` Imiona mówców (${names}) podał użytkownik: traktuj je jako pewne.`,
+    one: (label) => ` ${label} nie ma imienia; nazywaj tę osobę tą etykietą i nie zgaduj imienia.`,
+    many: (labels) =>
+      ` ${labels} nie mają imion; nazywaj te osoby ich etykietami i nie zgaduj imion.`,
+    approximate:
+      ' Etykiety są przybliżone: jedna osoba może dostać dwie etykiety, a jedna etykieta może ' +
+      'objąć dwie osoby.',
+  },
+  en: {
+    named: (names) => ` Speaker names (${names}) were set by the user: treat them as certain.`,
+    one: (label) =>
+      ` ${label} is unnamed; refer to that speaker by the label and do not guess a name.`,
+    many: (labels) =>
+      ` ${labels} are unnamed; refer to them by their labels and do not guess names.`,
+    approximate:
+      ' Labels are approximate: one person can get two labels and one label can cover two people.',
+  },
+};
+
+function speakerLabelsPrompt(session: TranscriptSession): string {
+  const segments = effectiveSegments(session);
+  const speakers = speakersOf(segments, session.named_speakers ?? {});
+  const named = speakers.flatMap((s) => (s.name ? [s.name] : []));
+  if (named.length === 0) return SPEAKER_LABELS_PROMPT[session.language];
+  const unnamed = speakers
+    .filter((s) => !s.name)
+    .sort((a, b) => a.id - b.id)
+    .map((s) => s.label);
+  const text = NAMED_SPEAKERS_PROMPT[session.language];
+  return (
+    text.named(uniqueSpeakerNames(named).join(', ')) +
+    unnamedSentence(text, unnamed) +
+    text.approximate
+  );
+}
+
+function unnamedSentence(
+  text: (typeof NAMED_SPEAKERS_PROMPT)[Language],
+  unnamed: string[]
+): string {
+  if (unnamed.length === 0) return '';
+  if (unnamed.length === 1) return text.one(unnamed[0]);
+  return text.many(unnamed.join(', '));
+}
+
+function readStored(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeStored(key: string, value: string | null): void {
+  try {
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+  } catch {}
+}
 
 const sameJson = <T>(a: T, b: T): boolean => JSON.stringify(a) === JSON.stringify(b);
 
@@ -222,18 +320,12 @@ export class TranscriptionService {
 
   /** Drops the pre-`-v2` live-transcript key so its stored choice never applies again. */
   constructor() {
-    try {
-      localStorage.removeItem(LEGACY_LIVE_TRANSCRIPT_STORAGE_KEY);
-    } catch {}
+    writeStored(LEGACY_LIVE_TRANSCRIPT_STORAGE_KEY, null);
   }
 
   /** Whether the next recording should show live text while it records; off unless the user opted in. */
   liveTranscriptPreferred(): boolean {
-    try {
-      return localStorage.getItem(LIVE_TRANSCRIPT_STORAGE_KEY) === 'on';
-    } catch {
-      return false;
-    }
+    return readStored(LIVE_TRANSCRIPT_STORAGE_KEY) === 'on';
   }
 
   /**
@@ -241,18 +333,12 @@ export class TranscriptionService {
    * @param live - the user's pick.
    */
   setLiveTranscriptPreferred(live: boolean): void {
-    try {
-      localStorage.setItem(LIVE_TRANSCRIPT_STORAGE_KEY, live ? 'on' : 'off');
-    } catch {}
+    writeStored(LIVE_TRANSCRIPT_STORAGE_KEY, live ? 'on' : 'off');
   }
 
   /** Whether the offline pass tells meeting speakers apart; off unless the user turned it on. */
   speakerAttribution(): boolean {
-    try {
-      return localStorage.getItem(SPEAKER_ATTRIBUTION_STORAGE_KEY) === 'on';
-    } catch {
-      return false;
-    }
+    return readStored(SPEAKER_ATTRIBUTION_STORAGE_KEY) === 'on';
   }
 
   /**
@@ -260,16 +346,14 @@ export class TranscriptionService {
    * @param on - the user's pick.
    */
   setSpeakerAttribution(on: boolean): void {
-    try {
-      localStorage.setItem(SPEAKER_ATTRIBUTION_STORAGE_KEY, on ? 'on' : 'off');
-    } catch {}
+    writeStored(SPEAKER_ATTRIBUTION_STORAGE_KEY, on ? 'on' : 'off');
   }
 
   /** The language, source and microphone the last recording used; null when none is stored. */
   recordingChoice(): RecordingChoice | null {
+    const raw = readStored(RECORDING_CHOICE_STORAGE_KEY);
+    if (!raw) return null;
     try {
-      const raw = localStorage.getItem(RECORDING_CHOICE_STORAGE_KEY);
-      if (!raw) return null;
       const v = JSON.parse(raw) as Partial<RecordingChoice>;
       if (v.language !== 'pl' && v.language !== 'en') return null;
       if (v.source !== 'system_wide' && v.source !== 'microphone' && v.source !== 'mixed') {
@@ -290,14 +374,12 @@ export class TranscriptionService {
    * @param choice - language, source kind and microphone as picked.
    */
   setRecordingChoice(choice: RecordingChoice): void {
-    try {
-      localStorage.setItem(RECORDING_CHOICE_STORAGE_KEY, JSON.stringify(choice));
-    } catch {}
+    writeStored(RECORDING_CHOICE_STORAGE_KEY, JSON.stringify(choice));
   }
 
   /** Audio sources the user can pick from (depends on host + capabilities). */
   listAudioSources(): Promise<AudioSourceInfo[]> {
-    return this.tauri.invoke<AudioSourceInfo[]>('list_audio_sources');
+    return listAudioSources<AudioSourceInfo[]>(this.tauri);
   }
 
   /**
@@ -307,7 +389,7 @@ export class TranscriptionService {
    * @param live - false = record-only (no live pass; transcript arrives after stop).
    */
   async startRecording(source: AudioSource, language: Language, live: boolean): Promise<StartAck> {
-    const ack = await this.tauri.invoke<StartAck>('start_transcription', {
+    const ack = await startTranscription<StartAck>(this.tauri, {
       params: { source, language, live },
     });
     return this.applyStartAck(ack, source, language, 0);
@@ -320,7 +402,7 @@ export class TranscriptionService {
    * @returns the new recording's id, or null when the file picker was closed.
    */
   importFile(language: Language): Promise<string | null> {
-    return this.tauri.invoke<string | null>('import_transcription', {
+    return importTranscription<string | null>(this.tauri, {
       language,
       speakerMode: this.speakerAttribution(),
     });
@@ -334,7 +416,7 @@ export class TranscriptionService {
    */
   async resumeRecording(sessionId: string, live: boolean): Promise<StartAck> {
     const recordedSecs = this.recordingsSignal().find((r) => r.id === sessionId)?.duration_secs;
-    const ack = await this.tauri.invoke<StartAck>('resume_transcription', { sessionId, live });
+    const ack = await resumeTranscription<StartAck>(this.tauri, { sessionId, live });
     return this.applyStartAck(
       ack,
       ack.snapshot.audio_source.source,
@@ -350,7 +432,7 @@ export class TranscriptionService {
    */
   async pauseRecording(sessionId: string): Promise<void> {
     try {
-      await this.tauri.invoke<void>('pause_transcription', { sessionId });
+      await pauseTranscription<void>(this.tauri, { sessionId });
     } finally {
       this.clearInProgressRecording(sessionId);
     }
@@ -376,7 +458,7 @@ export class TranscriptionService {
       await this.attachRecordingListener(ack.event_name, ack.snapshot);
     } catch (e) {
       try {
-        await this.tauri.invoke<void>('stop_transcription', {
+        await stopTranscription<void>(this.tauri, {
           sessionId: ack.session_id,
           speakerMode: this.speakerAttribution(),
         });
@@ -400,7 +482,7 @@ export class TranscriptionService {
    */
   async stopRecording(sessionId: string): Promise<void> {
     try {
-      await this.tauri.invoke<void>('stop_transcription', {
+      await stopTranscription<void>(this.tauri, {
         sessionId,
         speakerMode: this.speakerAttribution(),
       });
@@ -424,7 +506,7 @@ export class TranscriptionService {
    * @param sessionId - the session to attach to.
    */
   async subscribeToTranscript(sessionId: string): Promise<SubscribeAck> {
-    const ack = await this.tauri.invoke<SubscribeAck>('subscribe_transcript', { sessionId });
+    const ack = await subscribeTranscript<SubscribeAck>(this.tauri, { sessionId });
     this.activateSnapshot(ack.snapshot);
     await this.attachListener(ack.event_name);
     return ack;
@@ -465,9 +547,7 @@ export class TranscriptionService {
       do {
         this.recordingsStale = false;
         try {
-          this.recordingsSignal.set(
-            await this.tauri.invoke<TranscriptSummary[]>('list_transcripts')
-          );
+          this.recordingsSignal.set(await listTranscripts<TranscriptSummary[]>(this.tauri));
           this.recordingsErrorSignal.set('');
         } catch (e) {
           this.recordingsErrorSignal.set(e instanceof Error ? e.message : String(e));
@@ -485,7 +565,7 @@ export class TranscriptionService {
    * @returns the title the backend stored (normalised), or null when cleared.
    */
   async rename(sessionId: string, title: string): Promise<string | null> {
-    const stored = await this.tauri.invoke<string | null>('rename_transcript', {
+    const stored = await renameTranscript<string | null>(this.tauri, {
       sessionId,
       title,
     });
@@ -498,12 +578,37 @@ export class TranscriptionService {
   }
 
   /**
+   * Names a speaker of a recording's transcript; a blank name takes the name away. The open
+   * session takes the stored name only while it still shows the transcript the name was given for.
+   * @param sessionId - the recording.
+   * @param speaker - the speaker number.
+   * @param name - the name as typed.
+   * @returns the name the backend stored, or null when taken away.
+   */
+  async renameSpeaker(sessionId: string, speaker: number, name: string): Promise<string | null> {
+    const transcript = this.activeSignal()?.final_segments;
+    const stored = await renameSpeaker<string | null>(this.tauri, {
+      sessionId,
+      speaker,
+      name,
+    });
+    const cur = this.activeSignal();
+    if (cur?.id === sessionId && cur.final_segments === transcript) {
+      const named = { ...cur.named_speakers };
+      if (stored === null) delete named[String(speaker)];
+      else named[String(speaker)] = stored;
+      this.activeSignal.set({ ...cur, named_speakers: named });
+    }
+    return stored;
+  }
+
+  /**
    * Puts off a running or queued transcription so it stops using the processor; the recording
    * waits as `postponed` until {@link transcribe}. A running pass loses its progress.
    * @param sessionId - the recording whose transcription to put off.
    */
   postpone(sessionId: string): Promise<void> {
-    return this.tauri.invoke<void>('postpone_transcription', { sessionId });
+    return postponeTranscription<void>(this.tauri, { sessionId });
   }
 
   /**
@@ -512,7 +617,7 @@ export class TranscriptionService {
    * @param sessionId - the recording to transcribe.
    */
   async transcribe(sessionId: string): Promise<void> {
-    await this.tauri.invoke<void>('transcribe_transcript', {
+    await transcribeTranscript<void>(this.tauri, {
       sessionId,
       speakerMode: this.speakerAttribution(),
     });
@@ -525,7 +630,7 @@ export class TranscriptionService {
    * @returns false when the user cancelled the save dialog.
    */
   exportMarkdown(sessionId: string): Promise<boolean> {
-    return this.tauri.invoke<boolean>('export_transcript', { sessionId });
+    return exportTranscript<boolean>(this.tauri, { sessionId });
   }
 
   /**
@@ -533,7 +638,7 @@ export class TranscriptionService {
    * @param sessionId - the recording to reveal.
    */
   revealAudio(sessionId: string): Promise<void> {
-    return this.tauri.invoke<void>('reveal_transcript_audio', { sessionId });
+    return revealTranscriptAudio<void>(this.tauri, { sessionId });
   }
 
   /**
@@ -541,7 +646,7 @@ export class TranscriptionService {
    * @param sessionId - the session to load.
    */
   get(sessionId: string): Promise<TranscriptSession> {
-    return this.tauri.invoke<TranscriptSession>('get_transcript', { sessionId });
+    return getTranscript<TranscriptSession>(this.tauri, { sessionId });
   }
 
   /**
@@ -549,7 +654,7 @@ export class TranscriptionService {
    * @param sessionId - the session to delete.
    */
   async delete(sessionId: string): Promise<void> {
-    await this.tauri.invoke<void>('delete_transcript', { sessionId });
+    await deleteTranscript<void>(this.tauri, { sessionId });
     this.recordingsSignal.update((list) => list.filter((r) => r.id !== sessionId));
     if (this.activeSignal()?.id !== sessionId) return;
     await this.detach();
@@ -561,7 +666,7 @@ export class TranscriptionService {
    * @param sessionId - the session to render.
    */
   getMarkdown(sessionId: string): Promise<string> {
-    return this.tauri.invoke<string>('get_transcript_markdown', { sessionId });
+    return getTranscriptMarkdown<string>(this.tauri, { sessionId });
   }
 
   /**
@@ -573,19 +678,18 @@ export class TranscriptionService {
   async stageForChat(sessionId: string, target: SendTarget = 'new-chat'): Promise<void> {
     const originTabId = this.chatState.activeTabId();
     const [session, md] = await Promise.all([this.get(sessionId), this.getMarkdown(sessionId)]);
-    const tabId =
-      target === 'new-chat' ? await this.chatState.openNewChat(originTabId) : originTabId;
+    const tabId = target === 'new-chat' ? await this.chatState.openNewChat() : originTabId;
     const store = this.chatState.claimTab(tabId);
     store.stageTranscript({ markdown: md, name: recordingName(session) });
     store.composerPromptDraft.set(
       TRANSCRIPT_PROMPT_DEFAULTS[session.language] +
-        (session.models_used.diarization ? SPEAKER_LABELS_PROMPT[session.language] : '')
+        (session.models_used.diarization ? speakerLabelsPrompt(session) : '')
     );
   }
 
   /** The single best model for this hardware + its download state. */
   recommendedModel(): Promise<RecommendedModelAck> {
-    return this.tauri.invoke<RecommendedModelAck>('recommended_transcription_model');
+    return recommendedTranscriptionModel<RecommendedModelAck>(this.tauri);
   }
 
   /**
@@ -601,7 +705,7 @@ export class TranscriptionService {
 
   /** Status of all Whisper models on disk. */
   listModels(): Promise<ModelsAck> {
-    return this.tauri.invoke<ModelsAck>('list_transcription_models');
+    return listTranscriptionModels<ModelsAck>(this.tauri);
   }
 
   /** Re-reads {@link modelReady}; a read error fails open so the gate never locks a working setup out. */
@@ -638,7 +742,7 @@ export class TranscriptionService {
     }
     try {
       await this.beginDownloadTracking(modelId);
-      await this.tauri.invoke<void>('download_transcription_model', { modelId });
+      await downloadTranscriptionModel<void>(this.tauri, { modelId });
       await this.refreshModelState();
     } finally {
       this.clearDownloadTracking();
@@ -713,7 +817,7 @@ export class TranscriptionService {
    * @param modelId - catalogue key.
    */
   async deleteModel(modelId: string): Promise<void> {
-    await this.tauri.invoke<void>('delete_transcription_model', { modelId });
+    await deleteTranscriptionModel<void>(this.tauri, { modelId });
     await this.refreshModelState();
   }
 
@@ -722,22 +826,22 @@ export class TranscriptionService {
    * prompt when undetermined, other platforms always report granted.
    */
   requestMicrophonePermission(): Promise<MicPermission> {
-    return this.tauri.invoke<MicPermission>('request_microphone_permission');
+    return requestMicrophonePermission<MicPermission>(this.tauri);
   }
 
   /** Mic-consent state for the Settings panel — never shows a prompt. */
   microphonePermissionStatus(): Promise<MicPermissionStatus> {
-    return this.tauri.invoke<MicPermissionStatus>('microphone_permission_status');
+    return microphonePermissionStatus<MicPermissionStatus>(this.tauri);
   }
 
   /** Opens the macOS System Settings → Privacy → Microphone pane (no-op elsewhere). */
   openMicrophonePrivacyPane(): Promise<void> {
-    return this.tauri.invoke<void>('open_microphone_pane');
+    return openMicrophonePane<void>(this.tauri);
   }
 
   /** Opens the macOS System Settings → Privacy → Audio Recording pane (no-op elsewhere). */
   openAudioCapturePrivacyPane(): Promise<void> {
-    return this.tauri.invoke<void>('open_audio_capture_pane');
+    return openAudioCapturePane<void>(this.tauri);
   }
 
   /**
@@ -867,6 +971,8 @@ export class TranscriptionService {
         break;
       case 'final_segments_ready':
         next.final_segments = ev.segments;
+        next.named_speakers = {};
+        next.previous_speaker_names = ev.previous_speaker_names;
         break;
       case 'finished':
         next.status = { state: 'done' };

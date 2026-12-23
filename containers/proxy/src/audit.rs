@@ -31,6 +31,21 @@ struct PiiAuditLine {
     source: Option<&'static str>,
 }
 
+#[derive(Serialize)]
+struct GitAuditLine<'a> {
+    ts: String,
+    layer: &'static str,
+    method: &'a str,
+    host: &'a str,
+    repo: Option<&'a str>,
+    service: Option<&'a str>,
+    status: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    outcome: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'static str>,
+}
+
 /// Appends one JSONL line per detection to `<audit_dir>/audit-proxy.jsonl`; no-op when `None`.
 /// A write failure warns and is swallowed; timestamp is local `chrono`, not the `ts()` SSOT.
 pub fn write_pii_audit(audit_dir: Option<&Path>, detections: &[Detection]) {
@@ -54,7 +69,7 @@ pub fn write_pii_audit_with_source(
     }
 }
 
-/// Records that a request went out with rules only because the detector did not answer.
+/// Records that a request was refused because the detector did not answer.
 pub fn write_ner_unavailable(audit_dir: Option<&Path>) {
     let row = Detection {
         category: NER_UNAVAILABLE_CATEGORY.to_string(),
@@ -62,6 +77,46 @@ pub fn write_ner_unavailable(audit_dir: Option<&Path>) {
         count: 1,
     };
     write_pii_audit_with_source(audit_dir, &[row], Some(NER_SOURCE));
+}
+
+pub const READ_ONLY_REASON: &str = "read-only";
+
+pub fn write_git_audit(
+    audit_dir: Option<&Path>,
+    method: &str,
+    host: &str,
+    repo: Option<&str>,
+    service: Option<&str>,
+    status: u16,
+    denial: Option<&'static str>,
+) {
+    let Some(dir) = audit_dir else {
+        return;
+    };
+    let line = GitAuditLine {
+        ts: chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, false),
+        layer: "git",
+        method,
+        host,
+        repo,
+        service,
+        status,
+        outcome: denial.map(|_| "denied"),
+        reason: denial,
+    };
+    let write = || -> std::io::Result<()> {
+        std::fs::create_dir_all(dir)?;
+        let mut buf = serde_json::to_vec(&line).map_err(std::io::Error::other)?;
+        buf.push(b'\n');
+        std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(dir.join(AUDIT_FILE_NAME))?
+            .write_all(&buf)
+    };
+    if let Err(e) = write() {
+        log::warn!("git audit append failed ({}): {e}", dir.display());
+    }
 }
 
 fn write_pii_audit_to(

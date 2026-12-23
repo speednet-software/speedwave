@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
-use speedwave_runtime::transcription::audio::parse_wav_to_channels_f32;
-use speedwave_runtime::transcription::{
+use speedwave_runtime::api::transcription::audio::parse_wav_to_channels_f32;
+use speedwave_runtime::api::transcription::{
     decode_threads, DecodeCancel, Diarizer, GpuClass, NemotronDiarizer, SpeakerTurn, SAMPLE_RATE_HZ,
 };
 

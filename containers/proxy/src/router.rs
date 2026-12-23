@@ -1,5 +1,8 @@
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
+
+const CALLER_TOKEN_FILE: &str = "caller-token";
 
 #[derive(Debug, Deserialize, PartialEq)]
 #[serde(untagged)]
@@ -37,6 +40,24 @@ pub enum Scheme {
     None,
 }
 
+#[derive(Default, Deserialize)]
+#[serde(transparent)]
+pub struct StaticHeaders(BTreeMap<String, String>);
+
+impl StaticHeaders {
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.0
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_str()))
+    }
+}
+
+impl std::fmt::Debug for StaticHeaders {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.0.keys()).finish()
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub struct Route {
     pub prefix: String,
@@ -46,13 +67,59 @@ pub struct Route {
     pub provider_kind: String,
     #[serde(default)]
     pub provider_id: String,
+    #[serde(default)]
+    pub headers: StaticHeaders,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct GitForge {
+    pub host: String,
+    pub base_url: String,
+    pub login: String,
+    pub token_file: PathBuf,
+    #[serde(default)]
+    pub repositories: Vec<String>,
+    #[serde(default)]
+    pub access: speedwave_access_policy::AccessMode,
+}
+
+impl GitForge {
+    pub fn allows(&self, repo: &str) -> bool {
+        let wanted = normalise(repo);
+        self.repositories
+            .iter()
+            .any(|entry| entry_matches(&normalise(entry), &wanted))
+    }
+}
+
+pub(crate) fn normalise(path: &str) -> String {
+    let lowered = path.trim_matches('/').to_ascii_lowercase();
+    match lowered.strip_suffix(".git") {
+        Some(stripped) => stripped.to_string(),
+        None => lowered,
+    }
+}
+
+fn entry_matches(entry: &str, repo: &str) -> bool {
+    if !entry.contains('*') {
+        return entry == repo;
+    }
+    match entry.strip_suffix("/*") {
+        Some(prefix) if !prefix.contains('*') => repo
+            .strip_prefix(prefix)
+            .and_then(|rest| rest.strip_prefix('/'))
+            .is_some_and(|rest| !rest.is_empty()),
+        _ => false,
+    }
 }
 
 #[derive(Deserialize)]
 pub struct Config {
     pub routes: Vec<Route>,
     #[serde(default)]
-    pub caller_token: Option<String>,
+    pub git_forges: Vec<GitForge>,
+    #[serde(skip)]
+    pub caller_token_file: Option<PathBuf>,
     #[serde(skip)]
     pub usage_path: PathBuf,
     #[serde(skip, default = "build_forward_client")]
@@ -74,10 +141,8 @@ impl std::fmt::Debug for Config {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Config")
             .field("routes", &self.routes)
-            .field(
-                "caller_token",
-                &self.caller_token.as_ref().map(|_| "[redacted]"),
-            )
+            .field("git_forges", &self.git_forges)
+            .field("caller_token_file", &self.caller_token_file)
             .field("usage_path", &self.usage_path)
             .field("ner", &self.ner)
             .finish_non_exhaustive()
@@ -103,7 +168,8 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             routes: Vec::new(),
-            caller_token: None,
+            git_forges: Vec::new(),
+            caller_token_file: None,
             usage_path: PathBuf::from(
                 std::env::var("SPW_USAGE_PATH")
                     .unwrap_or_else(|_| "/usage/usage.jsonl".to_string()),
@@ -120,7 +186,7 @@ impl Default for Config {
 struct RoutesFile {
     routes: Vec<Route>,
     #[serde(default)]
-    caller_token: Option<String>,
+    git_forges: Vec<GitForge>,
     #[serde(default)]
     ner: Option<crate::ner::NerConfig>,
 }
@@ -140,7 +206,8 @@ impl Config {
         };
         Ok(Self {
             routes: parsed.routes,
-            caller_token: parsed.caller_token,
+            git_forges: parsed.git_forges,
+            caller_token_file: Some(path.with_file_name(CALLER_TOKEN_FILE)),
             ner,
             ..Self::default()
         })
@@ -175,6 +242,7 @@ mod tests {
                     auth: Auth::Bare(BareAuth::Passthrough),
                     provider_kind: "anthropic_oauth".to_string(),
                     provider_id: "anthropic".to_string(),
+                    headers: Default::default(),
                 },
                 Route {
                     prefix: "openrouter".to_string(),
@@ -185,6 +253,7 @@ mod tests {
                     },
                     provider_kind: "openrouter".to_string(),
                     provider_id: "openrouter".to_string(),
+                    headers: Default::default(),
                 },
                 Route {
                     prefix: "local".to_string(),
@@ -195,6 +264,7 @@ mod tests {
                     },
                     provider_kind: "local".to_string(),
                     provider_id: "local".to_string(),
+                    headers: Default::default(),
                 },
             ],
             usage_path: PathBuf::from("/usage/usage.jsonl"),
@@ -202,13 +272,45 @@ mod tests {
         }
     }
 
+    fn forge_allowing(repositories: &[&str]) -> GitForge {
+        GitForge {
+            host: "github.com".to_string(),
+            base_url: "https://github.com".to_string(),
+            login: "x-access-token".to_string(),
+            token_file: PathBuf::from("/git-tokens/github/token"),
+            repositories: repositories.iter().map(|r| r.to_string()).collect(),
+            access: speedwave_access_policy::AccessMode::Full,
+        }
+    }
+
     #[test]
-    fn config_debug_redacts_caller_token() {
-        let mut cfg = fixture_config();
-        cfg.caller_token = Some("super-secret-caller-token".to_string());
-        let dbg = format!("{cfg:?}");
-        assert!(!dbg.contains("super-secret-caller-token"), "leaked: {dbg}");
-        assert!(dbg.contains("[redacted]"));
+    fn exact_entry_matches_only_the_same_repository() {
+        let forge = forge_allowing(&["owner/repo"]);
+        assert!(forge.allows("owner/repo"));
+        assert!(forge.allows("Owner/Repo.GIT"));
+        assert!(!forge.allows("owner/repo-fork"));
+        assert!(!forge.allows("owner/repo/sub"));
+        assert!(!forge.allows("other/owner/repo"));
+    }
+
+    #[test]
+    fn prefix_wildcard_matches_repositories_below_the_prefix() {
+        let forge = forge_allowing(&["group/*", "a/b/*"]);
+        assert!(forge.allows("group/repo"));
+        assert!(forge.allows("Group/Team/Repo.git"));
+        assert!(forge.allows("a/b/c"));
+        assert!(!forge.allows("group"));
+        assert!(!forge.allows("a/b"));
+        assert!(!forge.allows("group-evil/repo"));
+        assert!(!forge.allows("a/bc/d"));
+    }
+
+    #[test]
+    fn rejected_wildcard_shapes_match_nothing() {
+        let forge = forge_allowing(&["*", "a/*/b", "owner/re*", "*/repo"]);
+        for repo in ["a/x/b", "owner/repo", "owner/re", "a/b", "x"] {
+            assert!(!forge.allows(repo), "{repo}");
+        }
     }
 
     #[test]
@@ -251,6 +353,15 @@ mod tests {
     }
 
     #[test]
+    fn route_debug_names_the_headers_and_hides_their_values() {
+        let json = r#"{"prefix":"anthropic","base_url":"https://gw.example/anthropic","auth":"passthrough","headers":{"X-Auditor-Host-Token":"TOKEN_HOSTA"}}"#;
+        let route: Route = serde_json::from_str(json).unwrap();
+        let shown = format!("{route:?}");
+        assert!(shown.contains("X-Auditor-Host-Token"), "{shown}");
+        assert!(!shown.contains("TOKEN_HOSTA"), "{shown}");
+    }
+
+    #[test]
     fn build_forward_client_succeeds_on_primary_path() {
         let _client = build_forward_client();
     }
@@ -282,6 +393,7 @@ mod tests {
                 },
                 provider_kind: "openrouter".to_string(),
                 provider_id: "my-or".to_string(),
+                headers: Default::default(),
             }],
             usage_path: PathBuf::from("/usage/usage.jsonl"),
             ..Default::default()
@@ -319,10 +431,17 @@ mod tests {
     #[test]
     fn load_from_without_a_ner_section_has_no_detector() {
         let dir = tempfile::tempdir().unwrap();
-        let path = write_config(dir.path(), r#"{"routes":[],"caller_token":"c"}"#);
+        let path = write_config(dir.path(), r#"{"routes":[]}"#);
         let cfg = Config::load_from(&path).unwrap();
         assert!(cfg.ner.is_none());
-        assert_eq!(cfg.caller_token.as_deref(), Some("c"));
+    }
+
+    #[test]
+    fn load_from_points_the_caller_token_at_the_file_beside_the_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_config(dir.path(), r#"{"routes":[],"caller_token":"ignored"}"#);
+        let cfg = Config::load_from(&path).unwrap();
+        assert_eq!(cfg.caller_token_file, Some(dir.path().join("caller-token")));
     }
 
     #[test]

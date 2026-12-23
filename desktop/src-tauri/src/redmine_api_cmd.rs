@@ -2,36 +2,34 @@ use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
 use crate::http_util::read_body_limited;
-#[cfg(test)]
-use crate::http_util::MAX_RESPONSE_BODY_BYTES;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct RedmineUser {
-    pub id: u32,
-    pub login: String,
+    id: u32,
+    login: String,
 }
 
 #[derive(Debug, Serialize)]
 pub(crate) struct RedmineValidationResult {
-    pub valid: bool,
-    pub user: Option<RedmineUser>,
-    pub error: Option<String>,
+    valid: bool,
+    user: Option<RedmineUser>,
+    error: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub(crate) struct RedmineEnumEntry {
-    pub id: u32,
-    pub name: String,
+    id: u32,
+    name: String,
 }
 
 #[derive(Debug, Serialize)]
 pub(crate) struct RedmineEnumerations {
-    pub projects: Vec<RedmineEnumEntry>,
-    pub projects_truncated: bool,
-    pub statuses: Vec<RedmineEnumEntry>,
-    pub trackers: Vec<RedmineEnumEntry>,
-    pub priorities: Vec<RedmineEnumEntry>,
-    pub activities: Vec<RedmineEnumEntry>,
+    projects: Vec<RedmineEnumEntry>,
+    projects_truncated: bool,
+    statuses: Vec<RedmineEnumEntry>,
+    trackers: Vec<RedmineEnumEntry>,
+    priorities: Vec<RedmineEnumEntry>,
+    activities: Vec<RedmineEnumEntry>,
 }
 
 #[derive(Deserialize)]
@@ -81,8 +79,6 @@ struct RedmineActivitiesResponse {
     time_entry_activities: Vec<RawEnumEntry>,
 }
 
-/// Validates and normalizes a Redmine host URL for API use. Allows private on-premise IPs
-/// (RFC1918/ULA/CGNAT) with a warning; blocks loopback, link-local, creds, non-HTTP schemes.
 pub(crate) fn validate_redmine_host_url(url: &str) -> Result<String, String> {
     if url.contains('\\') {
         return Err("URL must not contain backslashes".to_string());
@@ -132,7 +128,6 @@ fn build_redmine_client() -> Result<reqwest::Client, String> {
     crate::http_util::build_hardened_client(None)
 }
 
-/// Core credential validation logic. Accepts a pre-validated base URL string.
 async fn do_validate_credentials(
     base_url: &str,
     api_key: &str,
@@ -204,8 +199,6 @@ async fn do_validate_credentials(
     })
 }
 
-/// Core enumeration fetch logic. Accepts a pre-validated base URL string. Fetches all 5 endpoints
-/// in parallel with `tokio::join!` — each endpoint handles its own errors (404/500 → empty vec).
 async fn do_fetch_enumerations(
     base_url: &str,
     api_key: &str,
@@ -299,8 +292,6 @@ async fn do_fetch_enumerations(
     })
 }
 
-/// Validates Redmine credentials by calling `/users/current.json`.
-/// Returns a `RedmineValidationResult` with the authenticated user's info on success.
 #[tauri::command]
 pub async fn validate_redmine_credentials(
     host_url: String,
@@ -314,8 +305,6 @@ pub async fn validate_redmine_credentials(
     do_validate_credentials(&base, &api_key).await
 }
 
-/// Fetches Redmine enumerations (projects, statuses, trackers, priorities, activities).
-/// Makes 5 parallel requests via `tokio::join!`; each endpoint maps 404/500 to an empty vec.
 #[tauri::command]
 pub async fn fetch_redmine_enumerations(
     host_url: String,
@@ -329,8 +318,6 @@ pub async fn fetch_redmine_enumerations(
     do_fetch_enumerations(&base, &api_key).await
 }
 
-/// Fetches and parses a single Redmine enumeration endpoint.
-/// Returns `Ok(T)` on success, `Err(())` on non-success status, or propagates connection errors.
 async fn fetch_enum_endpoint<T: serde::de::DeserializeOwned>(
     client: &reqwest::Client,
     base_url: &str,
@@ -388,6 +375,7 @@ async fn fetch_enum_endpoint<T: serde::de::DeserializeOwned>(
 #[expect(clippy::unwrap_used, reason = "test assertions use unwrap")]
 mod tests {
     use super::*;
+    use crate::http_util::MAX_RESPONSE_BODY_BYTES;
 
     #[test]
     fn validate_url_allows_https_redmine() {

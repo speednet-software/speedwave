@@ -8,12 +8,17 @@ Isolated Redmine MCP server with per-service token isolation for Speedwave.
 **Port**: 3003 (internal Docker network)  
 **Protocol**: MCP 2025-03-26 (Streamable HTTP)
 
-This worker provides **15 Redmine tools** via the Model Context Protocol:
+This worker provides **32 Redmine tools** via the Model Context Protocol:
 
 - 6 issue operations (list, show, search, create, update, comment)
+- 3 attachment operations (add, download, delete)
 - 3 time entry operations (list, create, update)
 - 3 journal operations (list, update, delete)
-- 3 user operations (list, resolve, getMappings)
+- 3 user operations (list, resolve, current user)
+- 4 project operations (list, show, search, versions)
+- 5 category operations (list, show, create, update, delete)
+- 3 relation operations (list, create, delete)
+- 2 configuration operations (mappings, config)
 
 ## Architecture
 
@@ -23,6 +28,7 @@ This worker provides **15 Redmine tools** via the Model Context Protocol:
 
 - ONLY has access to Redmine API key (mounted RO from `/tokens/api_key`)
 - No access to other service tokens (Slack, SharePoint, etc.)
+- Mounts the project directory `/workspace:rw`: the attachment tools read files from it and `downloadAttachment` writes under `/workspace/.speedwave/redmine/`
 - If compromised, only Redmine data is exposed
 
 **Token Isolation**:
@@ -66,7 +72,7 @@ List issue IDs with optional filters.
 
 **Parameters**:
 
-- `project_id` (string, optional): Filter by project ID/identifier
+- `project_id` (string, optional): Filter by project ID/identifier. The configured project can be given as its number or its identifier.
 - `status` (string, optional): `open` (default), `closed`, `*`, or a status name from the mappings
 - `status_id` (number or string, optional): Status ID, or `open` / `closed` / `*`
 - `assigned_to` (string, optional): `me`, a user ID, or a username
@@ -74,7 +80,10 @@ List issue IDs with optional filters.
 - `tracker_id` (number, optional): Filter by tracker
 - `priority_id` (number, optional): Filter by priority
 - `fixed_version_id` (number, optional): Filter by target version (from `listVersions`)
+- `category_id` (number or string, optional): Filter by category (from `listCategories`), passed to Redmine unchanged: `5`, `"5|6"` (any of), `"!5"` (not), `"!*"` (no category), `"*"` (any), history operators `ev`, `!ev`, `cf`. Redmine skips this filter on a query without a project, so the call fails before any request unless `project_id` or the integration Project ID is set
 - `parent_id` (number, optional): Filter by parent issue
+- `start_date`, `due_date`, `done_ratio`, `is_private`, `watcher_id` (string, optional): Redmine filter expression passed unchanged, e.g. `"<=2026-11-30"`, `"<=99"`, `"><2026-11-01|2026-11-30"`, `"me"`
+- `cf` (object, optional): Custom field filters, a map of custom field ID to a Redmine filter expression, sent as `cf_<id>`, e.g. `{ "1": "2.4" }`; keys must be digits and values strings, otherwise the call is rejected
 - `limit` (number, optional): Max results (1-100, default 25)
 - `offset` (number, optional): Pagination offset (default 0)
 
@@ -101,7 +110,9 @@ are absent while unset.
 **Parameters**:
 
 - `issue_id` (number, required): Issue ID
-- `include` (array, optional): journals, attachments, relations, children, watchers, changesets, allowed_statuses
+- `include` (array, optional): `journals` (comments with `private_notes`, `details`, `created_on`, `updated_on`), `attachments`, `relations`, `children`, `watchers` (users set with `watcher_user_ids`), `changesets`, `allowed_statuses`
+
+Custom fields come back as `{ id, name, value, multiple }`.
 
 #### 3. searchIssueIds
 
@@ -110,7 +121,7 @@ Search issues by text query. Returns matching IDs only.
 **Parameters**:
 
 - `query` (string, required): Search query
-- `project_id` (string, optional): Limit to specific project
+- `project_id` (string, optional): Limit to specific project. The configured project can be given as its number or its identifier.
 - `limit` (number, optional): Max results (default 25)
 
 #### 4. createIssue
@@ -119,7 +130,7 @@ Create a new issue.
 
 **Parameters**:
 
-- `project_id` (string, required): Project ID/identifier
+- `project_id` (string, required): Project ID/identifier. The configured project can be given as its number or its identifier.
 - `subject` (string, required): Issue title
 - `description` (string, optional): Textile markup description
 - `tracker_id` (number, optional): Tracker ID (Bug, Feature, etc.)
@@ -129,29 +140,46 @@ Create a new issue.
 - `parent_issue_id` (number, optional): Parent issue (for subtasks)
 - `estimated_hours` (number, optional): Estimated hours
 - `fixed_version_id` (number, optional): Target version (from `listVersions`)
+- `category_id` (number, optional): Category (from `listCategories`) of the issue's project; a category with a default assignee sets the assignee when none is given
+- `start_date`, `due_date` (string, optional): `YYYY-MM-DD`
+- `done_ratio` (number, optional): Percent done, 0 to 100
+- `is_private` (boolean, optional): Private issue
+- `custom_fields` (array, optional): `[{ id, value }]`; `value` is an array for a multiple field
+- `watcher_user_ids` (number[], optional): Users to add as watchers (Redmine accepts them only on create)
+- `file_paths` (string[], optional): 1 to 10 paths under `/workspace` to attach to the new issue
+
+Returns the whole issue as Redmine holds it after the write, plus `ignored_fields`: the sent fields the issue does not hold (no permission, a field disabled for the tracker, or a value derived from status or subtasks; for a custom field, one not enabled for the project or tracker or not editable by the user), with a `message` when it is not empty. Custom fields are listed as `custom_fields.<id>`; `notes`, `private_notes` and `project_id` are not verified.
+
+Empty values follow one rule on every write field: omitted means unchanged, `null` clears a clearable field (its schema type includes `null`; a text field is sent as `""`), `null` on another field is an error, and `''` is an error. Values are type-checked before sending: dates are real `YYYY-MM-DD` dates, `done_ratio` is a whole number from 0 to 100, `estimated_hours` is not negative, `is_private` and `private_notes` are booleans. An error names the field and nothing reaches Redmine.
 
 #### 5. updateIssue
 
-Update an existing issue. Returns `id`, `subject`, `project`, `tracker`, `status`,
-`priority`, `assigned_to`, `fixed_version`, `parent`, and `estimated_hours` as the
-issue holds them after the update, so every changed field can be checked. A call
-whose fields are all empty fails instead of sending an empty update.
+Update an existing issue. Returns the whole issue as Redmine holds it after the update
+plus `ignored_fields` (see `createIssue`), so every changed field can be checked. A call
+with no field fails instead of sending an empty update. Empty values follow the rule of
+`createIssue`.
 
 **Parameters**:
 
 - `issue_id` (number, required): Issue ID to update
-- `project_id` (string, optional): Move the issue to another project
+- `project_id` (string, optional): Move the issue to another project. The configured project can be given as its number or its identifier.
 - `subject` (string, optional): New subject
-- `description` (string, optional): New description (Textile markup)
+- `description` (string or null, optional): New description (Textile markup); `null` clears it
 - `tracker_id` / `tracker` (number / string, optional): New tracker, by ID or mapped name
 - `status_id` / `status` (number / string, optional): New status, by ID or mapped name
 - `priority_id` / `priority` (number / string, optional): New priority, by ID or mapped name
-- `assigned_to_id` (number, optional): New assigned user ID
+- `assigned_to_id` (number or null, optional): New assigned user ID; `null` unassigns
 - `assigned_to` (string, optional): Assignee name, or `'me'` to assign to the current authenticated user (resolved via `resolveUser`)
-- `parent_issue_id` (number, optional): New parent issue (must be in the configured project when scoped)
-- `estimated_hours` (number, optional): New estimated hours
-- `fixed_version_id` (number, optional): New target version, an open one from `listVersions`
+- `parent_issue_id` (number or null, optional): New parent issue (must be in the configured project when scoped); `null` detaches it
+- `estimated_hours` (number or null, optional): New estimated hours; `null` clears them
+- `fixed_version_id` (number or null, optional): New target version, an open one from `listVersions`; `null` clears it
+- `category_id` (number or null, optional): New category from `listCategories`; `null` clears it
+- `start_date`, `due_date` (string or null, optional): `YYYY-MM-DD`; `null` clears it
+- `done_ratio` (number, optional): Percent done, 0 to 100
+- `is_private` (boolean, optional): Private issue
+- `custom_fields` (array, optional): `[{ id, value }]`; `value: null` clears that field
 - `notes` (string, optional): Update notes/comment (Textile markup)
+- `private_notes` (boolean, optional): Make the notes of this update private
 
 #### 6. commentIssue
 
@@ -162,6 +190,40 @@ Add a comment to an issue.
 - `issue_id` (number, required): Issue ID
 - `notes` (string, required): Comment text (Textile markup)
 
+### Attachment Operations
+
+Files move between `/workspace` and Redmine as streams, so the worker's memory does not grow with the file; the only size limit is the Redmine server's. List attachment IDs with `getIssueFull` and `include: ["attachments"]`.
+
+#### addAttachment
+
+Attach 1 to 10 workspace files to an issue; the files and the optional comment are one history entry. Every path is checked before the first Redmine call.
+
+**Parameters**:
+
+- `issue_id` (number, required): Issue ID
+- `file_paths` (string[], required): 1 to 10 paths under `/workspace`
+- `notes` (string, optional): Comment saved with the files
+
+`createIssue` takes the same `file_paths` parameter.
+
+#### downloadAttachment
+
+Save an attachment of the issue to `/workspace/.speedwave/redmine/<attachment_id>-<name>` and return its path, size and type. `attachment_id` must belong to `issue_id`.
+
+**Parameters**:
+
+- `issue_id` (number, required): Issue ID
+- `attachment_id` (number, required): Attachment ID
+
+#### deleteAttachment
+
+Delete an attachment of the issue. `attachment_id` must belong to `issue_id`.
+
+**Parameters**:
+
+- `issue_id` (number, required): Issue ID
+- `attachment_id` (number, required): Attachment ID
+
 ### Time Entry Operations
 
 #### 7. listTimeEntries
@@ -171,7 +233,7 @@ List time entries with optional filters.
 **Parameters**:
 
 - `issue_id` (number, optional): Filter by issue
-- `project_id` (string, optional): Filter by project
+- `project_id` (string, optional): Filter by project. The configured project can be given as its number or its identifier.
 - `user_id` (number, optional): Filter by user
 - `from` (string, optional): From date (YYYY-MM-DD)
 - `to` (string, optional): To date (YYYY-MM-DD)
@@ -185,7 +247,7 @@ Log time on an issue or project.
 
 - `hours` (number, required): Hours spent
 - `issue_id` (number, optional): Issue ID (if not project-level)
-- `project_id` (string, optional): Project ID (if not issue-level)
+- `project_id` (string, optional): Project ID (if not issue-level). The configured project can be given as its number or its identifier.
 - `activity_id` (number, optional): Activity ID
 - `comments` (string, optional): Time entry comments
 - `spent_on` (string, optional): Date (YYYY-MM-DD, default today)
@@ -238,7 +300,7 @@ List users (optionally filtered by project membership).
 
 **Parameters**:
 
-- `project_id` (string, optional): Filter by project membership
+- `project_id` (string, optional): Filter by project membership. The configured project can be given as its number or its identifier.
 
 #### 14. resolveUser
 
@@ -293,7 +355,7 @@ fails with a scope error.
 
 **Parameters**:
 
-- `project_id` (string or number, required): Project ID or identifier, obtained from `listProjectIds` or `searchProjectIds`
+- `project_id` (string or number, required): Project ID or identifier, obtained from `listProjectIds` or `searchProjectIds`. The configured project can be given as its number or its identifier.
 - `include` (array, optional): `trackers`, `issue_categories`, `enabled_modules`, `time_entry_activities`, `issue_custom_fields`
 
 #### searchProjectIds
@@ -312,14 +374,60 @@ List a project's versions (target versions, e.g. a milestone or a planning
 week) in every status, including versions shared from other projects. A version's
 `id` is the `fixed_version_id` that `createIssue`, `updateIssue`, and
 `listIssueIds` take; Redmine assigns only versions whose `status` is `open`.
-If scoped to a single project, another project fails with a scope error; the
-configured project may be named by its numeric ID or its identifier.
+If scoped to a single project, another project fails with a scope error.
 
 **Parameters**:
 
-- `project_id` (string or number, optional): Project ID or identifier; defaults to the configured project
+- `project_id` (string or number, optional): Project ID or identifier; defaults to the configured project. The configured project can be given as its number or its identifier.
 
 **Returns**: `{ versions: [{ id, project, name, description, status, due_date, sharing, wiki_page_title, custom_fields, created_on, updated_on }], total_count }`
+
+### Category Operations
+
+Issue categories belong to one project and are addressed by ID. `listCategories` and `createCategory` take a `project_id` (default: the configured project; another project fails with a scope error when scoped). `getCategory`, `updateCategory` and `deleteCategory` take only the category ID and do not check its project against the configured one. Creating, changing and deleting need the Redmine permission "Manage issue categories" (`manage_categories`) in the project; a 403 says so.
+
+#### listCategories
+
+**Parameters**: `project_id` (string or number, optional). The configured project can be given as its number or its identifier.
+
+**Returns**: `{ categories: [{ id, project, name, assigned_to }], total_count }`; `assigned_to` is the default assignee and absent when none is set.
+
+#### getCategory
+
+**Parameters**: `category_id` (number, required)
+
+**Returns**: `{ id, project, name, assigned_to }`
+
+#### createCategory
+
+**Parameters**:
+
+- `project_id` (string or number, optional): defaults to the configured project. The configured project can be given as its number or its identifier.
+- `name` (string, required): unique within the project
+- `assigned_to_id` (number, optional): default assignee for issues in the category
+
+**Returns**: the created category.
+
+#### updateCategory
+
+**Parameters**:
+
+- `category_id` (number, required)
+- `name` (string, optional)
+- `assigned_to_id` (number or null, optional): `null` clears the default assignee
+
+At least one of `name` and `assigned_to_id` is required. **Returns**: `{ success: true }`
+
+#### deleteCategory
+
+Irreversible. Issues in the category lose their category unless `reassign_to_id` names another category of the same project.
+
+**Parameters**:
+
+- `category_id` (number, required)
+- `reassign_to_id` (number, optional)
+
+**Returns**: `{ success: true }`
 
 ### Relation Operations
 

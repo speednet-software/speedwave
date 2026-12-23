@@ -50,6 +50,12 @@ export interface SlackFeatureStatus {
   enabled: boolean;
 }
 
+/** Footer under agent messages in Slack (`get_slack_message_footer`). */
+export interface SlackMessageFooterView {
+  enabled: boolean;
+  locked_by_org: boolean;
+}
+
 /** Result of starting a loopback (authorization_code) flow — Slack, plugins. */
 export interface LoopbackFlowStart {
   request_id: string;
@@ -93,4 +99,52 @@ export interface OsIntegrationValidation {
   previous_enabled: boolean;
   new_enabled: boolean;
   reason: string;
+}
+
+/** Integration whose repository allowlist the git transport enforces. */
+export type GitForgeService = 'github' | 'gitlab';
+
+const GIT_FORGES: readonly GitForgeService[] = ['github', 'gitlab'];
+
+/**
+ * Whether a service is a git forge.
+ * @param service - Integration service id
+ * @returns True for a git forge
+ */
+export function isGitForge(service: string): service is GitForgeService {
+  return (GIT_FORGES as readonly string[]).includes(service);
+}
+
+export const PLAYWRIGHT_SERVICE = 'playwright';
+
+export const BROWSER_SERVICE = 'browser';
+
+/** A remote found in the project directory and not listed yet. */
+export interface GitRepositorySuggestion {
+  entry: string;
+  source_dir: string;
+}
+
+/** One integration's repository allowlist. */
+export interface GitRepositoriesView {
+  host: string | null;
+  repositories: string[];
+  suggestions: GitRepositorySuggestion[];
+}
+
+interface GitLabTestOutcome {
+  ok: boolean;
+  error: string | null;
+}
+
+interface GitLabRepoTestOutcome extends GitLabTestOutcome {
+  entry: string;
+}
+
+/** Result of the `test_gitlab_connection` command. */
+export interface GitLabTestResult {
+  tested_host_url: string;
+  api: GitLabTestOutcome;
+  git: GitLabTestOutcome;
+  repos: GitLabRepoTestOutcome[];
 }

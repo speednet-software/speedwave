@@ -1,0 +1,218 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { maskRects, type Capture } from "../src/sw/mask.ts";
+
+type Box = [number, number, number, number];
+
+function snapshot(nodes: [string, Box[]][], extraDocument = false): unknown {
+  const strings = ["https://example.com/", "#document"];
+  const index = (value: string): number => {
+    const at = strings.indexOf(value);
+    return at === -1 ? strings.push(value) - 1 : at;
+  };
+  const nodeName = [1, ...nodes.map(([name]) => index(name))];
+  const layoutIndex: number[] = [];
+  const bounds: Box[] = [];
+  nodes.forEach(([, boxes], i) => {
+    for (const box of boxes) {
+      layoutIndex.push(i + 1);
+      bounds.push(box);
+    }
+  });
+  const main = {
+    documentURL: 0,
+    nodes: { parentIndex: [-1, ...nodes.map(() => 0)], nodeType: [9, ...nodes.map(() => 1)], nodeName },
+    layout: { nodeIndex: layoutIndex, bounds },
+  };
+  const other = { documentURL: 0, nodes: { nodeName: [index("INPUT")] }, layout: { nodeIndex: [0], bounds: [[0, 0, 50, 50]] } };
+  return { strings, documents: extraDocument ? [main, other] : [main] };
+}
+
+const VIEW = { pageX: 0, pageY: 0, layoutX: 0, layoutY: 0, clientWidth: 400, clientHeight: 300 };
+const IMAGE = { width: 400, height: 300 };
+
+function tab(...snapshots: unknown[]): Capture[] {
+  return snapshots.map((snapshot) => ({ layers: [{ session: null, snapshot }], owners: [] }));
+}
+
+test("form fields and embedded frames of the main document are painted with a 4 px margin", () => {
+  const s = snapshot([
+    ["INPUT", [[10, 20, 100, 30]]],
+    ["DIV", [[0, 0, 400, 300]]],
+    ["textarea", [[50, 100, 10, 10]]],
+    ["IFRAME", [[200, 200, 100, 50]]],
+  ]);
+  assert.deepEqual(maskRects(tab(s), VIEW, IMAGE), [
+    { x: 6, y: 16, width: 108, height: 38 },
+    { x: 46, y: 96, width: 18, height: 18 },
+    { x: 196, y: 196, width: 108, height: 58 },
+  ]);
+});
+
+test("every masked element name counts; other documents of the snapshot do not", () => {
+  const names = ["INPUT", "TEXTAREA", "SELECT", "IFRAME", "FRAME", "OBJECT", "EMBED", "CANVAS"];
+  const s = snapshot(names.map((name, i): [string, Box[]] => [name, [[i * 50, 0, 10, 10]]]), true);
+  assert.equal(maskRects(tab(s), VIEW, IMAGE).length, names.length);
+});
+
+test("rectangles move by the scroll offset, scale to the image and take the union of a node's boxes", () => {
+  const s = snapshot([["INPUT", [[10, 520, 20, 10], [40, 525, 20, 10]]]]);
+  const scrolled = { ...VIEW, pageY: 500 };
+  assert.deepEqual(maskRects(tab(s), scrolled, IMAGE), [{ x: 6, y: 16, width: 58, height: 23 }]);
+  assert.deepEqual(maskRects(tab(s), scrolled, { width: 800, height: 600 }), [{ x: 12, y: 32, width: 116, height: 46 }]);
+});
+
+test("rectangles are clipped to the image and dropped when nothing is left", () => {
+  const s = snapshot([
+    ["INPUT", [[-50, -50, 60, 60]]],
+    ["INPUT", [[390, 290, 100, 100]]],
+    ["INPUT", [[1000, 1000, 10, 10]]],
+    ["INPUT", [[0, -100, 10, 10]]],
+  ]);
+  assert.deepEqual(maskRects(tab(s), VIEW, IMAGE), [
+    { x: 0, y: 0, width: 14, height: 14 },
+    { x: 386, y: 286, width: 14, height: 14 },
+  ]);
+});
+
+test("both snapshots contribute, so a field that moved is painted at both places; equal rectangles count once", () => {
+  const before = snapshot([["INPUT", [[10, 10, 10, 10]]]]);
+  const after = snapshot([["INPUT", [[10, 60, 10, 10]]]]);
+  assert.deepEqual(maskRects(tab(before, after), VIEW, IMAGE), [
+    { x: 6, y: 6, width: 18, height: 18 },
+    { x: 6, y: 56, width: 18, height: 18 },
+  ]);
+  assert.equal(maskRects(tab(before, before), VIEW, IMAGE).length, 1);
+});
+
+test("fractional bounds round outwards", () => {
+  const s = snapshot([["INPUT", [[10.5, 10.5, 10.2, 10.2]]]]);
+  assert.deepEqual(maskRects(tab(s), VIEW, IMAGE), [{ x: 6, y: 6, width: 19, height: 19 }]);
+});
+
+test("a snapshot of an unexpected shape throws", () => {
+  assert.throws(() => maskRects(tab({ documents: [] }), VIEW, IMAGE));
+  assert.throws(() => maskRects(tab({ strings: [], documents: "x" }), VIEW, IMAGE));
+  assert.throws(() => maskRects([{ layers: [], owners: [] }], VIEW, IMAGE));
+});
+
+interface Doc {
+  frame: string;
+  url?: string;
+  scroll?: [number, number] | null;
+  nodes: [string, Box, number][];
+}
+
+function frames(...docs: Doc[]): unknown {
+  const strings: string[] = [];
+  const index = (value: string): number => {
+    const at = strings.indexOf(value);
+    return at === -1 ? strings.push(value) - 1 : at;
+  };
+  return {
+    strings,
+    documents: docs.map((doc) => ({
+      documentURL: index(doc.url ?? "https://example.com/"),
+      frameId: index(doc.frame),
+      ...(doc.scroll === null ? {} : { scrollOffsetX: doc.scroll?.[0] ?? 0, scrollOffsetY: doc.scroll?.[1] ?? 0 }),
+      nodes: {
+        parentIndex: [-1, ...doc.nodes.map(() => 0)],
+        nodeType: [9, ...doc.nodes.map(() => 1)],
+        nodeName: [index("#document"), ...doc.nodes.map(([name]) => index(name))],
+        backendNodeId: [0, ...doc.nodes.map(([, , id]) => id)],
+      },
+      layout: { nodeIndex: doc.nodes.map((_, i) => i + 1), bounds: doc.nodes.map(([, box]) => box) },
+    })),
+  };
+}
+
+function quad([x, y, width, height]: Box): number[] {
+  return [x, y, x + width, y, x + width, y + height, x, y + height];
+}
+
+function box(border: Box, edge = 2, size: [number, number] = [border[2], border[3]]): unknown {
+  const [x, y, width, height] = border;
+  return {
+    model: {
+      border: quad(border),
+      content: quad([x + edge, y + edge, width - 2 * edge, height - 2 * edge]),
+      width: size[0],
+      height: size[1],
+    },
+  };
+}
+
+const PAGE = frames({ frame: "MAIN", nodes: [["INPUT", [10, 10, 20, 10], 1], ["IFRAME", [100, 50, 200, 100], 50]] });
+const PAGE_INPUT = { x: 6, y: 6, width: 28, height: 18 };
+const WHOLE_FRAME = { x: 96, y: 46, width: 208, height: 108 };
+const CHILD: Doc = { frame: "F1", url: "https://sheet.example/", scroll: [0, 5], nodes: [["INPUT", [10, 20, 30, 10], 7], ["DIV", [0, 0, 196, 400], 8]] };
+const OWNER = { frame: "F1", session: null, node: 50, box: box([100, 50, 200, 100]) };
+
+function withChild(child: unknown, owners: Capture["owners"]): Capture[] {
+  return [{ layers: [{ session: null, snapshot: PAGE }, { session: "S1", snapshot: child }], owners }];
+}
+
+test("a frame with a known place is not painted, its form fields are, moved by its content box and its scroll", () => {
+  assert.deepEqual(maskRects(withChild(frames(CHILD), [OWNER]), VIEW, IMAGE), [PAGE_INPUT, { x: 108, y: 63, width: 38, height: 18 }]);
+});
+
+test("a canvas is painted in the main document and in a frame with a known place, while the frame itself stays visible", () => {
+  const page = frames({ frame: "MAIN", nodes: [["CANVAS", [10, 200, 50, 40], 2], ["IFRAME", [100, 50, 200, 100], 50]] });
+  const child: Doc = { frame: "F1", url: "https://sheet.example/", scroll: [0, 0], nodes: [["CANVAS", [0, 0, 100, 60], 9], ["DIV", [0, 100, 196, 10], 10]] };
+  const captures: Capture[] = [{ layers: [{ session: null, snapshot: page }, { session: "S1", snapshot: frames(child) }], owners: [OWNER] }];
+  assert.deepEqual(maskRects(captures, VIEW, IMAGE), [
+    { x: 6, y: 196, width: 58, height: 48 },
+    { x: 98, y: 48, width: 108, height: 68 },
+  ]);
+});
+
+test("a frame without an owner, which the read rule did not let through, is painted whole and its fields are not looked at", () => {
+  assert.deepEqual(maskRects(withChild(frames(CHILD), []), VIEW, IMAGE), [PAGE_INPUT, WHOLE_FRAME]);
+});
+
+test("a nested frame is painted unless it has an owner too; a nested owner sits in its session's viewport", () => {
+  const nested: Doc = { frame: "F1", scroll: [0, 5], nodes: [["IFRAME", [0, 0, 50, 40], 60]] };
+  const inner: Doc = { frame: "F2", scroll: [0, 0], nodes: [["INPUT", [1, 1, 5, 5], 61]] };
+  assert.deepEqual(maskRects(withChild(frames(nested, inner), [OWNER]), VIEW, IMAGE), [PAGE_INPUT, { x: 98, y: 43, width: 58, height: 48 }]);
+  const innerOwner = { frame: "F2", session: "S1", node: 60, box: box([0, -5, 50, 40]) };
+  assert.deepEqual(maskRects(withChild(frames(nested, inner), [OWNER, innerOwner]), VIEW, IMAGE), [PAGE_INPUT, { x: 101, y: 46, width: 13, height: 13 }]);
+  assert.deepEqual(maskRects(withChild(frames(nested, inner), [innerOwner]), VIEW, IMAGE), [PAGE_INPUT, WHOLE_FRAME]);
+});
+
+test("a nested frame of another origin than its parent frame stays painted whole even with an owner", () => {
+  const nested: Doc = { frame: "F1", url: "https://sheet.example/", scroll: [0, 5], nodes: [["IFRAME", [0, 0, 50, 40], 60]] };
+  const inner: Doc = { frame: "F2", url: "https://example.com/", scroll: [0, 0], nodes: [["INPUT", [1, 1, 5, 5], 61]] };
+  const innerOwner = { frame: "F2", session: "S1", node: 60, box: box([0, -5, 50, 40]) };
+  assert.deepEqual(maskRects(withChild(frames(nested, inner), [OWNER, innerOwner]), VIEW, IMAGE), [PAGE_INPUT, { x: 98, y: 43, width: 58, height: 48 }]);
+});
+
+test("a same-process frame of the tab's snapshot opens through its owner like a frame session", () => {
+  const page = frames({ frame: "MAIN", nodes: [["IFRAME", [100, 50, 200, 100], 50]] }, { ...CHILD, frame: "F1" });
+  assert.deepEqual(maskRects([{ layers: [{ session: null, snapshot: page }], owners: [OWNER] }], VIEW, IMAGE), [{ x: 108, y: 63, width: 38, height: 18 }]);
+});
+
+test("the owner's place comes from the layout viewport and the image from the visual one", () => {
+  const page = frames({ frame: "MAIN", nodes: [["IFRAME", [100, 550, 200, 100], 50]] });
+  const owner = { ...OWNER, box: box([100, 50, 200, 100]) };
+  const view = { ...VIEW, pageY: 520, layoutY: 500 };
+  const layers = [{ session: null, snapshot: page }, { session: "S1", snapshot: frames({ ...CHILD, scroll: [0, 0] }) }];
+  assert.deepEqual(maskRects([{ layers, owners: [owner] }], view, IMAGE), [{ x: 108, y: 48, width: 38, height: 18 }]);
+});
+
+test("a frame whose place or fields cannot be established is painted whole", () => {
+  const cases: [string, unknown, Capture["owners"]][] = [
+    ["rotated", frames(CHILD), [{ ...OWNER, box: { model: { ...(box([100, 50, 200, 100]) as { model: object }).model, border: [100, 50, 300, 60, 290, 160, 90, 150] } } }]],
+    ["scaled", frames(CHILD), [{ ...OWNER, box: box([100, 50, 200, 100], 2, [100, 50]) }]],
+    ["moved since the snapshot", frames(CHILD), [{ ...OWNER, box: box([100, 90, 200, 100]) }]],
+    ["no box", frames(CHILD), [{ ...OWNER, box: null }]],
+    ["a short quad", frames(CHILD), [{ ...OWNER, box: { model: { border: [1, 2, 3], content: [1, 2, 3], width: 200, height: 100 } } }]],
+    ["not a frame element", frames(CHILD), [{ ...OWNER, node: 1 }]],
+    ["an owner node the snapshot lacks", frames(CHILD), [{ ...OWNER, node: 99 }]],
+    ["no scroll offset", frames({ ...CHILD, scroll: null }), [OWNER]],
+    ["field bounds of an unexpected shape", frames({ ...CHILD, nodes: [["INPUT", [10, 20] as unknown as Box, 7]] }), [OWNER]],
+    ["a snapshot of an unexpected shape", { documents: "x" }, [OWNER]],
+  ];
+  for (const [name, child, owners] of cases) {
+    assert.deepEqual(maskRects(withChild(child, owners), VIEW, IMAGE), [PAGE_INPUT, WHOLE_FRAME], name);
+  }
+});

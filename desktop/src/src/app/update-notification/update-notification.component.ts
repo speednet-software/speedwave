@@ -7,6 +7,12 @@ import {
 } from '@angular/core';
 import { type UnlistenFn } from '@tauri-apps/api/event';
 import { TauriService } from '../services/tauri.service';
+import {
+  checkContainersRunning,
+  checkForUpdate,
+  installUpdateAndReconcile,
+  listProjects,
+} from '../services/tauri-commands.generated';
 import { UpdateProgressService } from '../services/update-progress.service';
 import { UpdateProgressBarComponent } from '../shared/update-progress-bar.component';
 import {
@@ -54,43 +60,24 @@ import {
               newerVersionNotice
             }}</span>
           }
-          @if (!confirmUpdate) {
-            <button
-              class="px-3 py-0.5 bg-sw-accent text-on-accent border-none rounded text-xs font-mono cursor-pointer transition-opacity duration-200 hover:not-disabled:opacity-85 disabled:opacity-40 disabled:cursor-not-allowed"
-              (click)="confirmUpdate = true"
-              [disabled]="installInFlight()"
-            >
-              Update now
-            </button>
-          } @else {
-            <button
-              class="px-3 py-0.5 bg-sw-accent text-on-accent border-none rounded text-xs font-mono cursor-pointer transition-opacity duration-200 hover:not-disabled:opacity-85 disabled:opacity-40 disabled:cursor-not-allowed"
-              (click)="installAndRestart()"
-              [disabled]="installInFlight()"
-            >
-              {{ installInFlight() ? 'Updating...' : 'Confirm Update' }}
-            </button>
+          <button
+            class="px-3 py-0.5 bg-sw-accent text-on-accent border-none rounded text-xs font-mono cursor-pointer transition-opacity duration-200 hover:not-disabled:opacity-85 disabled:opacity-40 disabled:cursor-not-allowed"
+            (click)="installAndRestart()"
+            [disabled]="installInFlight()"
+          >
+            {{ installInFlight() ? 'Updating...' : 'Update now' }}
+          </button>
+          @if (containersRunning) {
+            <span class="text-sw-warning text-xs">Running containers will be interrupted</span>
+          }
+          @if (!updateInfo!.is_critical) {
             <button
               class="px-3 py-0.5 bg-transparent text-sw-text-muted border border-sw-slider rounded text-xs font-mono cursor-pointer transition-colors duration-200 hover:not-disabled:text-sw-text hover:not-disabled:border-sw-text-muted disabled:opacity-40 disabled:cursor-not-allowed"
-              (click)="confirmUpdate = false"
+              (click)="dismiss()"
               [disabled]="installInFlight()"
             >
-              Cancel
+              Later
             </button>
-          }
-          @if (!confirmUpdate) {
-            @if (containersRunning) {
-              <span class="text-sw-warning text-xs">Running containers will be interrupted</span>
-            }
-            @if (!updateInfo!.is_critical) {
-              <button
-                class="px-3 py-0.5 bg-transparent text-sw-text-muted border border-sw-slider rounded text-xs font-mono cursor-pointer transition-colors duration-200 hover:not-disabled:text-sw-text hover:not-disabled:border-sw-text-muted disabled:opacity-40 disabled:cursor-not-allowed"
-                (click)="dismiss()"
-                [disabled]="installInFlight()"
-              >
-                Later
-              </button>
-            }
           }
         </div>
       </div>
@@ -103,7 +90,6 @@ export class UpdateNotificationComponent implements OnDestroy {
   installing = false;
   error = '';
   newerVersionNotice = '';
-  confirmUpdate = false;
   containersRunning = false;
 
   private unlisten: UnlistenFn | null = null;
@@ -124,14 +110,13 @@ export class UpdateNotificationComponent implements OnDestroy {
         if (isDifferentVersion && !this.installing) {
           this.dismissed = false;
           this.error = '';
-          this.confirmUpdate = false;
           this.newerVersionNotice = '';
         }
         this.checkContainers();
         this.cdr.markForCheck();
       });
 
-      const outcome = await this.tauri.invoke<UpdateCheckOutcome>('check_for_update');
+      const outcome = await checkForUpdate<UpdateCheckOutcome>(this.tauri);
       if (outcome.kind === 'update_available') {
         this.updateInfo = toUpdateInfo(outcome);
         this.checkContainers();
@@ -142,10 +127,10 @@ export class UpdateNotificationComponent implements OnDestroy {
 
   private async checkContainers(): Promise<void> {
     try {
-      const projectList = await this.tauri.invoke<ProjectList>('list_projects');
+      const projectList = await listProjects<ProjectList>(this.tauri);
       const results = await Promise.all(
         projectList.projects.map((p) =>
-          this.tauri.invoke<boolean>('check_containers_running', { project: p.name })
+          checkContainersRunning<boolean>(this.tauri, { project: p.name })
         )
       );
       this.containersRunning = results.some(Boolean);
@@ -168,7 +153,7 @@ export class UpdateNotificationComponent implements OnDestroy {
     this.cdr.markForCheck();
     const triedVersion = this.updateInfo!.version;
     try {
-      await this.tauri.invoke('install_update_and_reconcile', {
+      await installUpdateAndReconcile(this.tauri, {
         expectedVersion: triedVersion,
       });
     } catch (e: unknown) {
@@ -180,7 +165,6 @@ export class UpdateNotificationComponent implements OnDestroy {
   }
 
   private async handleInstallFailure(e: unknown, triedVersion: string): Promise<void> {
-    this.confirmUpdate = false;
     const newerVersion = await recheckNewerVersion(this.tauri, triedVersion);
     if (newerVersion) {
       this.updateInfo = { ...this.updateInfo!, version: newerVersion };
@@ -193,7 +177,6 @@ export class UpdateNotificationComponent implements OnDestroy {
   /** Hides the notification banner until the next update event. */
   dismiss(): void {
     this.dismissed = true;
-    this.confirmUpdate = false;
     this.cdr.markForCheck();
   }
 

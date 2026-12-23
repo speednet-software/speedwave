@@ -10,7 +10,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use speedwave_runtime::transcription::{
+use speedwave_runtime::api::transcription::{
     run_finalize, AudioCapture, AudioSource, AudioSourceInfo, DriverConfig, FileAudioCapture,
     FinalizeConfig, Language, ModelStore, StopSignal, TranscribeOptions, TranscriptDriver,
     TranscriptSession, TranscriptStore, WhisperCppTranscriber,
@@ -20,8 +20,6 @@ fn env(key: &str) -> Option<String> {
     std::env::var(key).ok().filter(|v| !v.is_empty())
 }
 
-/// Writes a synthetic 16 kHz mono WAV (a quiet tone) — exercises the pipeline
-/// plumbing when no real-speech clip is provided.
 fn synth_wav(dir: &std::path::Path, secs: f32) -> PathBuf {
     let path = dir.join("synth.wav");
     let mut w = hound::WavWriter::create(
@@ -85,7 +83,7 @@ fn full_pipeline_capture_transcribe_finalize_markdown() {
     let transcriber = WhisperCppTranscriber::load(
         &model_path,
         model_key.clone(),
-        speedwave_runtime::transcription::gpu_class(),
+        speedwave_runtime::api::transcription::gpu_class(),
     )
     .expect("load whisper");
     let driver = TranscriptDriver::new(DriverConfig {
@@ -103,7 +101,7 @@ fn full_pipeline_capture_transcribe_finalize_markdown() {
     let finalize_transcriber = WhisperCppTranscriber::load(
         &model_path,
         model_key.clone(),
-        speedwave_runtime::transcription::gpu_class(),
+        speedwave_runtime::api::transcription::gpu_class(),
     )
     .expect("reload whisper");
     run_finalize(FinalizeConfig {

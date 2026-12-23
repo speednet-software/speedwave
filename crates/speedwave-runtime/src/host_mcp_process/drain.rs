@@ -1,6 +1,3 @@
-//! Stdout/stderr drain shared by every host MCP worker manager: reads the `{"port": N}` line,
-//! keeps draining both pipes, appends them to a per-worker audit log. Caller must join the handles.
-
 use std::io::BufRead;
 use std::path::Path;
 use std::process::Child;
@@ -11,15 +8,12 @@ use crate::log_file::{open_log_file, write_log_line};
 
 use super::PORT_READ_TIMEOUT;
 
-/// Scan outcome for a stdout line during the `{"port": N}` handshake.
 pub(crate) enum PortAnnouncement {
     NotPort,
     Valid(u16),
     Invalid(u64),
 }
 
-/// Classifies a stdout line: not a port line, a valid `u16` port, or a port line
-/// whose value is unusable (`0`/overflow — a wrong worker bind address, not noise).
 pub(crate) fn classify_port_line(line: &str) -> PortAnnouncement {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(line.trim()) else {
         return PortAnnouncement::NotPort;
@@ -33,18 +27,7 @@ pub(crate) fn classify_port_line(line: &str) -> PortAnnouncement {
     }
 }
 
-/// Parse a `{"port": N}` JSON line into a valid `u16`. Rejects `0` and values above `u16::MAX`
-/// so a malformed worker can't trick the manager into recording garbage.
-pub fn parse_port_line(line: &str) -> Option<u16> {
-    match classify_port_line(line) {
-        PortAnnouncement::Valid(p) => Some(p),
-        _ => None,
-    }
-}
-
-/// Spawn background threads to drain stdout/stderr, wait for the `{"port": N}` line on stdout,
-/// return the port plus join handles. `service_tag` prefixes the `log::debug`/`warn` and log rows.
-pub fn drain_and_read_port(
+pub(crate) fn drain_and_read_port(
     child: &mut Child,
     log_path: &Path,
     service_tag: &'static str,
@@ -52,8 +35,6 @@ pub fn drain_and_read_port(
     drain_and_read_port_with_timeout(child, log_path, service_tag, PORT_READ_TIMEOUT)
 }
 
-/// The wait is a parameter so behavioural tests are not bound to the product policy value:
-/// a loaded CI runner can exceed it while the code under test is working correctly.
 pub(crate) fn drain_and_read_port_with_timeout(
     child: &mut Child,
     log_path: &Path,
@@ -142,10 +123,8 @@ pub(crate) mod test_support {
     use std::path::{Path, PathBuf};
     use std::process::{Child, Stdio};
 
-    /// Spawn a `bash -c` child whose stdout emits the given lines (one
-    /// per `printf '%s\n'`).
     #[cfg(unix)]
-    pub fn spawn_stdout_lines(lines: &[&str]) -> Child {
+    pub(super) fn spawn_stdout_lines(lines: &[&str]) -> Child {
         let mut script = String::new();
         for line in lines {
             let escaped = line.replace('\'', "'\\''");
@@ -160,10 +139,8 @@ pub(crate) mod test_support {
             .unwrap()
     }
 
-    /// Windows: `bash` resolves to System32's WSL bash.exe (CreateProcess searches
-    /// System32 before PATH), which exits instantly without a distro — use PowerShell.
     #[cfg(windows)]
-    pub fn spawn_stdout_lines(lines: &[&str]) -> Child {
+    pub(super) fn spawn_stdout_lines(lines: &[&str]) -> Child {
         let mut script = String::new();
         for line in lines {
             let escaped = line.replace('\'', "''");
@@ -177,9 +154,7 @@ pub(crate) mod test_support {
             .unwrap()
     }
 
-    /// Minimal Node "fake worker": binds 127.0.0.1 on an OS-assigned port,
-    /// announces it on stdout as `{"port":N}`, then sleeps.
-    pub const FAKE_WORKER_JS: &str = r#"
+    const FAKE_WORKER_JS: &str = r#"
 const http = require('http');
 const srv = http.createServer((_, r) => { r.end('ok'); });
 srv.listen(0, '127.0.0.1', () => {
@@ -188,16 +163,13 @@ srv.listen(0, '127.0.0.1', () => {
 setTimeout(() => {}, 60000);
 "#;
 
-    /// Write [`FAKE_WORKER_JS`] to `<dir>/<name>` and return the full path.
-    /// Convenience for tests that pass a script path to `spawn_in`.
-    pub fn write_fake_worker(dir: &Path, name: &str) -> PathBuf {
+    pub(crate) fn write_fake_worker(dir: &Path, name: &str) -> PathBuf {
         let p = dir.join(name);
         std::fs::write(&p, FAKE_WORKER_JS).unwrap();
         p
     }
 
-    /// Block (up to ~1 s) until `is_node_process(pid)` reports true.
-    pub fn wait_for_node_comm(pid: u32) {
+    pub(super) fn wait_for_node_comm(pid: u32) {
         for _ in 0..40 {
             if super::super::stale::is_node_process(pid) {
                 return;
@@ -216,6 +188,13 @@ setTimeout(() => {}, 60000);
 mod tests {
     use super::test_support::spawn_stdout_lines;
     use super::*;
+
+    fn parse_port_line(line: &str) -> Option<u16> {
+        match classify_port_line(line) {
+            PortAnnouncement::Valid(p) => Some(p),
+            _ => None,
+        }
+    }
 
     fn temp_log() -> tempfile::TempDir {
         tempfile::tempdir().unwrap()

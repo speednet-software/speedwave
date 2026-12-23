@@ -7,6 +7,7 @@ import { ProjectStateService, type AuthStatusResponse } from '../../services/pro
 import { AnthropicModelsService } from '../../services/anthropic-models.service';
 import { ChatStateService } from '../../services/chat-state.service';
 import { LoggerService } from '../../services/logger.service';
+import { SettingsDirtyService } from '../settings-dirty.service';
 import { type LlmProviderEntry } from '../../models/llm';
 import { MockTauriService } from '../../testing/mock-tauri.service';
 import { createDeferred, type Deferred } from '../../testing/deferred';
@@ -264,6 +265,66 @@ describe('LlmProviderComponent', () => {
     expect(update['base_url']).toBe('http://localhost:11434');
     expect(component.saved()).toBe(true);
     expect(component.saving()).toBe(false);
+  });
+
+  it('a save already in flight is not started twice (single-flight)', async () => {
+    component.provider.set('ollama');
+    component.model.set('llama3.3');
+    component.baseUrl.set('http://localhost:11434');
+
+    let calls = 0;
+    const previous = mockTauri.invokeHandler;
+    mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'update_llm_config') calls += 1;
+      return previous ? previous(cmd, args) : undefined;
+    };
+
+    const p1 = component.saveConfig();
+    const p2 = component.saveConfig();
+    await Promise.all([p1, p2]);
+
+    expect(calls).toBe(1);
+  });
+
+  it('onOAuthDone awaits an in-flight save and then runs its own forced save (SPEED-637)', async () => {
+    fixture.componentRef.setInput('activeProject', 'proj');
+    component.model.set('claude-opus-4-8');
+
+    const firstSave = createDeferred();
+    let updateCalls = 0;
+    let firstSettled = false;
+    let secondStartedAfterFirst = false;
+    mockTauri.invokeHandler = async (cmd: string) => {
+      if (cmd === 'update_llm_config') {
+        updateCalls += 1;
+        if (updateCalls === 1) {
+          await firstSave.promise;
+          return undefined;
+        }
+        secondStartedAfterFirst = firstSettled;
+        return undefined;
+      }
+      if (cmd === 'get_auth_status')
+        return {
+          api_key_configured: false,
+          oauth_authenticated: true,
+          needs_anthropic_auth: false,
+          provider_configured: true,
+        };
+      return undefined;
+    };
+
+    const inFlight = component.saveConfig();
+    const oauthDone = component.onOAuthDone(true);
+    await flushMicrotasks();
+    expect(updateCalls).toBe(1);
+
+    firstSettled = true;
+    firstSave.resolve();
+    await Promise.all([inFlight, oauthDone]);
+
+    expect(updateCalls).toBe(2);
+    expect(secondStartedAfterFirst).toBe(true);
   });
 
   it('emits error on save failure', async () => {
@@ -3245,6 +3306,135 @@ describe('LlmProviderComponent', () => {
     expect(calls.some(([c]) => c === 'delete_api_key')).toBe(true);
   });
 
+  it.each([
+    [true, [['proj']]],
+    [false, []],
+  ])(
+    'asks for one restart per anthropic key save and delete when the backend reports %s',
+    async (needsRestart, expectedRequests) => {
+      const calls: string[] = [];
+      mockTauri.invokeHandler = async (cmd: string) => {
+        calls.push(cmd);
+        if (cmd === 'save_api_key' || cmd === 'delete_api_key') {
+          return { needs_restart: needsRestart, restage_error: null };
+        }
+        if (cmd === 'get_auth_status') {
+          return {
+            api_key_configured: true,
+            oauth_authenticated: false,
+            provider_configured: true,
+          };
+        }
+        return undefined;
+      };
+      const projectState = TestBed.inject(ProjectStateService);
+      const requestSpy = vi.spyOn(projectState, 'requestRestartFor');
+      fixture.componentRef.setInput('activeProject', 'proj');
+
+      component.anthropicApiKeyInput.set('sk-ant-test');
+      calls.length = 0;
+      await component.saveAnthropicApiKey();
+      expect(requestSpy.mock.calls).toEqual(expectedRequests);
+      expect(calls.includes('get_llm_config')).toBe(needsRestart);
+
+      requestSpy.mockClear();
+      calls.length = 0;
+      await component.deleteAnthropicApiKey();
+      expect(requestSpy.mock.calls).toEqual(expectedRequests);
+      expect(calls.includes('get_llm_config')).toBe(needsRestart);
+    }
+  );
+
+  it('keeps a saved anthropic key, shows the restage error and asks for the restart when the containers could not be updated', async () => {
+    const restageError =
+      'The change is saved on this computer, but the running containers could not be updated.';
+    const calls: string[] = [];
+    mockTauri.invokeHandler = async (cmd: string) => {
+      calls.push(cmd);
+      if (cmd === 'save_api_key' || cmd === 'delete_api_key') {
+        return { needs_restart: true, restage_error: restageError };
+      }
+      if (cmd === 'get_auth_status') {
+        return { api_key_configured: true, oauth_authenticated: false, provider_configured: true };
+      }
+      return undefined;
+    };
+    const errors: string[] = [];
+    component.errorOccurred.subscribe((m: string) => errors.push(m));
+    const requestSpy = vi.spyOn(TestBed.inject(ProjectStateService), 'requestRestartFor');
+    fixture.componentRef.setInput('activeProject', 'proj');
+    component.anthropicApiKeyInput.set('sk-ant-test');
+
+    await component.saveAnthropicApiKey();
+
+    expect(errors).toContain(restageError);
+    expect(requestSpy.mock.calls).toEqual([['proj']]);
+    expect(calls).toContain('get_auth_status');
+    expect(component.anthropicApiKeySaved()).toBe(true);
+
+    errors.length = 0;
+    requestSpy.mockClear();
+    await component.deleteAnthropicApiKey();
+
+    expect(errors).toContain(restageError);
+    expect(requestSpy.mock.calls).toEqual([['proj']]);
+  });
+
+  it('saves the rest of the form and asks for a full restart when a provider key could not be restaged', async () => {
+    const restageError =
+      'The change is saved on this computer, but the running containers could not be updated.';
+    const calls: string[] = [];
+    mockTauri.invokeHandler = async (cmd: string) => {
+      calls.push(cmd);
+      if (cmd === 'set_llm_provider_key') return restageError;
+      if (cmd === 'get_auth_status') {
+        return { api_key_configured: false, provider_configured: true };
+      }
+      return undefined;
+    };
+    const errors: string[] = [];
+    component.errorOccurred.subscribe((m: string) => errors.push(m));
+    const requestSpy = vi.spyOn(TestBed.inject(ProjectStateService), 'requestRestartFor');
+    fixture.componentRef.setInput('activeProject', 'proj');
+    component.provider.set('anthropic');
+    component.selectedTarget.set('anthropic');
+    component.toggleExtraExpanded(component.extraProviders()[0]);
+    component.onExtraKeyInput(component.extraProviders()[0], 'sk-or-v1-fresh');
+
+    await component.saveConfig();
+
+    expect(calls.indexOf('set_llm_provider_key')).toBeLessThan(calls.indexOf('update_llm_config'));
+    expect(calls).toContain('update_llm_config');
+    expect(requestSpy.mock.calls).toEqual([['proj']]);
+    expect(errors).toContain(restageError);
+    expect(component.saved()).toBe(true);
+  });
+
+  it('asks for the restart after the saved key settles a project without a provider', async () => {
+    mockTauri.invokeHandler = async (cmd: string) => {
+      if (cmd === 'save_api_key') return { needs_restart: true, restage_error: null };
+      if (cmd === 'get_auth_status') {
+        return {
+          api_key_configured: true,
+          oauth_authenticated: false,
+          needs_anthropic_auth: false,
+          provider_configured: true,
+        };
+      }
+      return undefined;
+    };
+    const projectState = TestBed.inject(ProjectStateService);
+    projectState.activeProject.set('proj');
+    projectState.status.set('no_provider');
+    fixture.componentRef.setInput('activeProject', 'proj');
+    component.anthropicApiKeyInput.set('sk-ant-test');
+
+    await component.saveAnthropicApiKey();
+
+    expect(projectState.status()).toBe('ready');
+    expect(projectState.needsRestart).toBe(true);
+  });
+
   it('refreshes auth status when the oauth terminal completes', async () => {
     let statusCalls = 0;
     mockTauri.invokeHandler = async (cmd: string) => {
@@ -3528,5 +3718,713 @@ describe('LlmProviderComponent', () => {
     watcher['context']?.onVerdict('proj', status);
     expect(component.oauthSignIn()).toBe('saved_unverified');
     expect(applySpy).toHaveBeenCalledWith(status);
+  });
+
+  it('registers in the dirty registry and unregisters on destroy (SPEED-637)', async () => {
+    const registry = TestBed.inject(SettingsDirtyService);
+    component.ngOnInit();
+    await fixture.whenStable();
+    await flushMicrotasks();
+    expect(registry.dirtySectionNames()).toEqual([]);
+    component.model.set('claude-opus-4-8');
+    expect(registry.dirtySectionNames()).toEqual(['LLM provider']);
+    fixture.destroy();
+    expect(registry.dirtySectionNames()).toEqual([]);
+  });
+
+  describe('SPEED-555: test-connection gates Save', () => {
+    it('shows the same "test connection" label on the local card and the OpenRouter row', () => {
+      component.provider.set('local');
+      component.selectedTarget.set('local');
+      component.toggleExtraExpanded(component.extraProviders()[0]);
+      fixture.detectChanges();
+      const localBtn = fixture.nativeElement.querySelector("[data-testid='settings-llm-refresh']");
+      const extraBtn = fixture.nativeElement.querySelector(
+        "[data-testid='settings-llm-extra-refresh-openrouter']"
+      );
+      expect(localBtn.textContent.trim()).toBe('\u21BB test connection');
+      expect(extraBtn.textContent.trim()).toBe('\u21BB test connection');
+    });
+
+    it.each([
+      ['offline', 'offline', undefined, 'not reachable'],
+      ['unsupported', 'unsupported', undefined, 'does not support model discovery'],
+      ['auth', 'auth', undefined, 'check the API key'],
+      ['server-error', 'LLM server returned HTTP 500', 500, 'returned HTTP 500'],
+    ])(
+      'save blocks on a local probe failure (%s) and writes nothing',
+      async (reason, message, status, expectedText) => {
+        const projectState = TestBed.inject(ProjectStateService);
+        const restartSpy = vi.spyOn(projectState, 'requestRestart');
+        const restartForSpy = vi.spyOn(projectState, 'requestRestartFor');
+        const writes: string[] = [];
+        mockTauri.invokeHandler = async (cmd: string) => {
+          if (cmd === 'update_llm_config' || cmd === 'restart_llm_proxy') writes.push(cmd);
+          if (cmd === 'discover_llm_models') throw new Error(message);
+          return undefined;
+        };
+        component.provider.set('local');
+        component.selectedTarget.set('local');
+        component.baseUrl.set('http://host.docker.internal:11434');
+        component.model.set('llama3.3');
+
+        await component.saveConfig();
+        fixture.detectChanges();
+
+        expect(writes).toEqual([]);
+        expect(restartSpy).not.toHaveBeenCalled();
+        expect(restartForSpy).not.toHaveBeenCalled();
+        expect(component.discoveryState()).toMatchObject(
+          status ? { kind: 'failed', reason, status } : { kind: 'failed', reason }
+        );
+        const err = fixture.nativeElement.querySelector(
+          "[data-testid='settings-llm-discovery-error']"
+        );
+        expect(err.textContent).toContain(expectedText);
+        expect((err.textContent as string).trim().endsWith('Fix the connection to save.')).toBe(
+          true
+        );
+      }
+    );
+
+    it('save blocks when the server lists models but does not answer POST /v1/messages', async () => {
+      const projectState = TestBed.inject(ProjectStateService);
+      const restartSpy = vi.spyOn(projectState, 'requestRestart');
+      const restartForSpy = vi.spyOn(projectState, 'requestRestartFor');
+      const writes: string[] = [];
+      mockTauri.invokeHandler = async (cmd: string) => {
+        if (cmd === 'update_llm_config' || cmd === 'restart_llm_proxy') writes.push(cmd);
+        if (cmd === 'discover_llm_models') {
+          return { models: [{ id: 'llama3.3' }], messages_endpoint_ok: false };
+        }
+        return undefined;
+      };
+      component.provider.set('local');
+      component.selectedTarget.set('local');
+      component.baseUrl.set('http://host.docker.internal:11434');
+      component.model.set('llama3.3');
+
+      await component.saveConfig();
+      fixture.detectChanges();
+
+      expect(writes).toEqual([]);
+      expect(restartSpy).not.toHaveBeenCalled();
+      expect(restartForSpy).not.toHaveBeenCalled();
+      expect(component.discoveryState()).toMatchObject({
+        kind: 'failed',
+        reason: 'messages-endpoint',
+      });
+      const warn = fixture.nativeElement.querySelector(
+        "[data-testid='settings-llm-messages-endpoint-warning']"
+      );
+      expect(warn).not.toBeNull();
+      expect(warn.textContent).toContain('POST /v1/messages');
+      expect((warn.textContent as string).trim().endsWith('Fix the connection to save.')).toBe(
+        true
+      );
+      expect(warn.textContent).not.toContain('Save is allowed');
+    });
+
+    it('save skips the probe entirely for an unchanged, already-persisted local config', async () => {
+      let discoverCalls = 0;
+      let saveInvoked = false;
+      mockTauri.invokeHandler = async (cmd: string) => {
+        if (cmd === 'get_llm_config') {
+          return {
+            provider: 'local',
+            model: 'llama3.3',
+            base_url: 'http://host.docker.internal:11434',
+            default_base_url: 'http://host.docker.internal:11434',
+            providers: [
+              {
+                id: 'local',
+                kind: 'local',
+                base_url: 'http://host.docker.internal:11434',
+                model: 'llama3.3',
+              },
+            ],
+            active: { provider_id: 'local', model: 'llama3.3' },
+          };
+        }
+        if (cmd === 'discover_llm_models') {
+          discoverCalls++;
+          throw new Error('offline');
+        }
+        if (cmd === 'update_llm_config') {
+          saveInvoked = true;
+          return undefined;
+        }
+        return undefined;
+      };
+
+      component.ngOnInit();
+      await fixture.whenStable();
+      await component.saveConfig();
+
+      expect(discoverCalls).toBe(0);
+      expect(saveInvoked).toBe(true);
+    });
+
+    it('save reuses a passing button-click test for identical field values', async () => {
+      let discoverCalls = 0;
+      let saveInvoked = false;
+      mockTauri.invokeHandler = async (cmd: string) => {
+        if (cmd === 'discover_llm_models') {
+          discoverCalls++;
+          return { models: [{ id: 'llama3.3' }] };
+        }
+        if (cmd === 'update_llm_config') {
+          saveInvoked = true;
+          return undefined;
+        }
+        return undefined;
+      };
+      component.provider.set('local');
+      component.baseUrl.set('http://host.docker.internal:11434');
+      component.model.set('llama3.3');
+
+      await component.discoverModels(true);
+      expect(discoverCalls).toBe(1);
+
+      await component.saveConfig();
+
+      expect(discoverCalls).toBe(1);
+      expect(saveInvoked).toBe(true);
+    });
+
+    it('editing base_url after a passing test forces a fresh probe at Save', async () => {
+      let discoverCalls = 0;
+      mockTauri.invokeHandler = async (cmd: string) => {
+        if (cmd === 'discover_llm_models') {
+          discoverCalls++;
+          return { models: [{ id: 'llama3.3' }] };
+        }
+        return undefined;
+      };
+      component.provider.set('local');
+      component.baseUrl.set('http://host.docker.internal:11434');
+      component.model.set('llama3.3');
+
+      await component.discoverModels(true);
+      expect(discoverCalls).toBe(1);
+
+      component['onBaseUrlInput']('http://host.docker.internal:9999');
+      component.model.set('llama3.3');
+      await component.saveConfig();
+
+      expect(discoverCalls).toBe(2);
+    });
+
+    it('editing the api key after a passing test forces a fresh probe at Save', async () => {
+      let discoverCalls = 0;
+      mockTauri.invokeHandler = async (cmd: string) => {
+        if (cmd === 'discover_llm_models') {
+          discoverCalls++;
+          return { models: [{ id: 'llama3.3' }] };
+        }
+        return undefined;
+      };
+      component.provider.set('local');
+      component.baseUrl.set('http://host.docker.internal:11434');
+      component.model.set('llama3.3');
+
+      await component.discoverModels(true);
+      expect(discoverCalls).toBe(1);
+
+      component['onApiKeyInput']('new-key');
+      await component.saveConfig();
+
+      expect(discoverCalls).toBe(2);
+    });
+
+    it('local success line names the model count, Messages API status and, for an entry without a stored model, the first probed model (models[0], the Rust auto-default order)', async () => {
+      mockTauri.invokeHandler = async (cmd: string) => {
+        if (cmd === 'discover_llm_models') {
+          return {
+            models: [{ id: 'llama3.3' }, { id: 'qwen2.5' }],
+            messages_endpoint_ok: true,
+          };
+        }
+        return undefined;
+      };
+      component.provider.set('local');
+      component.selectedTarget.set('local');
+      component.baseUrl.set('http://host.docker.internal:11434');
+
+      await component.discoverModels(true);
+      fixture.detectChanges();
+
+      const success = fixture.nativeElement.querySelector(
+        "[data-testid='settings-llm-test-success']"
+      );
+      expect(success).not.toBeNull();
+      const text = success.textContent as string;
+      expect(text).toContain('Server OK');
+      expect(text).toContain('2 models');
+      expect(text).toContain('Messages API OK');
+      expect(text).toContain('new sessions start on llama3.3');
+      expect(
+        fixture.nativeElement.querySelector("[data-testid='settings-llm-discovery-error']")
+      ).toBeNull();
+    });
+
+    it('local success line names the stored entry model over the first probed model (Save passes the entry model through)', async () => {
+      mockTauri.invokeHandler = async (cmd: string) => {
+        if (cmd === 'discover_llm_models') {
+          return {
+            models: [{ id: 'llama3.3' }, { id: 'qwen2.5' }],
+            messages_endpoint_ok: true,
+          };
+        }
+        return undefined;
+      };
+      component.provider.set('local');
+      component.selectedTarget.set('local');
+      component.baseUrl.set('http://host.docker.internal:11434');
+      component['loadedLocalEntry'] = {
+        id: 'local',
+        kind: 'local',
+        base_url: 'http://host.docker.internal:11434',
+        model: 'qwen3-coder-30b',
+      };
+
+      await component.discoverModels(true);
+      fixture.detectChanges();
+
+      const text = fixture.nativeElement.querySelector("[data-testid='settings-llm-test-success']")
+        .textContent as string;
+      expect(text).toContain('2 models');
+      expect(text).toContain('new sessions start on qwen3-coder-30b');
+      expect(text).not.toContain('start on llama3.3');
+    });
+
+    it('no hint sentence renders under the local fields before a test', () => {
+      component.provider.set('local');
+      component.selectedTarget.set('local');
+      fixture.detectChanges();
+
+      expect(
+        fixture.nativeElement.querySelector("[data-testid='settings-llm-test-success']")
+      ).toBeNull();
+      expect(
+        fixture.nativeElement.querySelector("[data-testid='settings-llm-discovery-error']")
+      ).toBeNull();
+    });
+
+    it('no hint sentence renders under the OpenRouter row before a test', () => {
+      component.toggleExtraExpanded(component.extraProviders()[0]);
+      fixture.detectChanges();
+
+      expect(
+        fixture.nativeElement.querySelector(
+          "[data-testid='settings-llm-extra-test-success-openrouter']"
+        )
+      ).toBeNull();
+      expect(fixture.nativeElement.textContent).not.toContain('new sessions start on');
+    });
+
+    it('openrouter success line falls back to the SSOT auto-default model id for a row without a stored model, never a literal', async () => {
+      mockTauri.invokeHandler = async (cmd: string) => {
+        if (cmd === 'discover_llm_models') {
+          return {
+            models: [{ id: 'aaa/first-catalog-model' }, { id: 'anthropic/claude-sonnet-5' }],
+          };
+        }
+        if (cmd === 'get_openrouter_default_model') {
+          return 'anthropic/claude-sonnet-5';
+        }
+        return undefined;
+      };
+      await component['loadOpenrouterDefaultModel']();
+      const row = component.extraProviders()[0];
+      component.toggleExtraExpanded(row);
+      component.onExtraKeyInput(row, 'sk-or-x');
+      await component.discoverExtraModels(row);
+      fixture.detectChanges();
+
+      const success = fixture.nativeElement.querySelector(
+        "[data-testid='settings-llm-extra-test-success-openrouter']"
+      );
+      expect(success).not.toBeNull();
+      const text = success.textContent as string;
+      expect(text).toContain('Key OK');
+      expect(text).toContain('new sessions start on anthropic/claude-sonnet-5');
+      expect(text).not.toContain('aaa/first-catalog-model');
+    });
+
+    it('openrouter success line names the stored row model over the SSOT auto-default (a composer pick persists into the entry)', async () => {
+      mockTauri.invokeHandler = async (cmd: string) => {
+        if (cmd === 'discover_llm_models') {
+          return { models: [{ id: 'anthropic/claude-sonnet-5' }] };
+        }
+        if (cmd === 'get_openrouter_default_model') {
+          return 'anthropic/claude-sonnet-5';
+        }
+        return undefined;
+      };
+      await component['loadOpenrouterDefaultModel']();
+      const row = component.extraProviders()[0];
+      component.toggleExtraExpanded(row);
+      component.onExtraKeyInput(row, 'sk-or-x');
+      row.model = 'openai/gpt-4o-mini';
+      await component.discoverExtraModels(row);
+      fixture.detectChanges();
+
+      const text = fixture.nativeElement.querySelector(
+        "[data-testid='settings-llm-extra-test-success-openrouter']"
+      ).textContent as string;
+      expect(text).toContain('Key OK');
+      expect(text).toContain('new sessions start on openai/gpt-4o-mini');
+      expect(text).not.toContain('anthropic/claude-sonnet-5');
+    });
+
+    it('save clicked during a running OpenRouter test joins that test and saves once it passes', async () => {
+      let resolveDiscover = null as ((value: unknown) => void) | null;
+      let discoverCalls = 0;
+      let saveInvoked = false;
+      mockTauri.invokeHandler = async (cmd: string) => {
+        if (cmd === 'discover_llm_models') {
+          discoverCalls++;
+          return new Promise((resolve) => (resolveDiscover = resolve));
+        }
+        if (cmd === 'update_llm_config') saveInvoked = true;
+        return undefined;
+      };
+      const row = component.extraProviders()[0];
+      component.toggleExtraExpanded(row);
+      component.selectExtraProvider(row);
+      component.onExtraKeyInput(row, 'sk-or-x');
+
+      const test = component.discoverExtraModels(row);
+      const save = component.saveConfig();
+      await flushMicrotasks();
+      expect(saveInvoked).toBe(false);
+      expect(resolveDiscover).not.toBeNull();
+
+      if (!resolveDiscover) throw new Error('discover never started');
+      resolveDiscover({ models: [{ id: 'anthropic/claude-sonnet-5' }] });
+      await Promise.all([test, save]);
+
+      expect(discoverCalls).toBe(1);
+      expect(saveInvoked).toBe(true);
+    });
+
+    it('save clicked during a running OpenRouter test blocks when that test fails', async () => {
+      let rejectDiscover = null as ((reason: unknown) => void) | null;
+      let saveInvoked = false;
+      mockTauri.invokeHandler = async (cmd: string) => {
+        if (cmd === 'discover_llm_models') {
+          return new Promise((_resolve, reject) => (rejectDiscover = reject));
+        }
+        if (cmd === 'update_llm_config') saveInvoked = true;
+        return undefined;
+      };
+      const row = component.extraProviders()[0];
+      component.toggleExtraExpanded(row);
+      component.selectExtraProvider(row);
+      component.onExtraKeyInput(row, 'sk-or-x');
+
+      const test = component.discoverExtraModels(row);
+      const save = component.saveConfig();
+      await flushMicrotasks();
+      if (!rejectDiscover) throw new Error('discover never started');
+      rejectDiscover(new Error('auth'));
+      await Promise.all([test, save]);
+      fixture.detectChanges();
+
+      expect(saveInvoked).toBe(false);
+      expect(component.saving()).toBe(false);
+      expect(
+        fixture.nativeElement.querySelector(
+          "[data-testid='settings-llm-extra-discovery-error-openrouter']"
+        )
+      ).not.toBeNull();
+    });
+
+    it('save during a running OpenRouter test for an older key re-tests the current key first', async () => {
+      const probedKeys: unknown[] = [];
+      const resolvers: ((value: unknown) => void)[] = [];
+      let saveInvoked = false;
+      mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === 'discover_llm_models') {
+          probedKeys.push((args?.['args'] as { apiKey?: string } | undefined)?.apiKey);
+          return new Promise((resolve) => resolvers.push(resolve));
+        }
+        if (cmd === 'update_llm_config') saveInvoked = true;
+        return undefined;
+      };
+      const row = component.extraProviders()[0];
+      component.toggleExtraExpanded(row);
+      component.selectExtraProvider(row);
+      component.onExtraKeyInput(row, 'sk-or-old');
+
+      const test = component.discoverExtraModels(row);
+      component.onExtraKeyInput(row, 'sk-or-new');
+      const save = component.saveConfig();
+      await flushMicrotasks();
+      resolvers[0]({ models: [{ id: 'anthropic/claude-sonnet-5' }] });
+      await test;
+      await vi.waitFor(() => expect(probedKeys).toEqual(['sk-or-old', 'sk-or-new']));
+      expect(saveInvoked).toBe(false);
+
+      resolvers[1]({ models: [{ id: 'anthropic/claude-sonnet-5' }] });
+      await save;
+      expect(saveInvoked).toBe(true);
+    });
+
+    it('save during a running local connection test joins it instead of probing twice', async () => {
+      const resolvers: ((value: unknown) => void)[] = [];
+      let saveInvoked = false;
+      mockTauri.invokeHandler = async (cmd: string) => {
+        if (cmd === 'discover_llm_models') return new Promise((resolve) => resolvers.push(resolve));
+        if (cmd === 'update_llm_config') saveInvoked = true;
+        return undefined;
+      };
+      component.provider.set('local');
+      component.selectedTarget.set('local');
+      component.baseUrl.set('http://host.docker.internal:11434');
+      component.model.set('llama3.3');
+
+      const test = component.discoverModels(true);
+      const save = component.saveConfig();
+      await flushMicrotasks();
+      expect(resolvers).toHaveLength(1);
+      expect(saveInvoked).toBe(false);
+
+      resolvers[0]({ models: [{ id: 'llama3.3' }], messages_endpoint_ok: true });
+      await Promise.all([test, save]);
+      expect(resolvers).toHaveLength(1);
+      expect(saveInvoked).toBe(true);
+    });
+
+    it('a superseded local probe cannot overwrite the latest outcome that gates Save', async () => {
+      const pending: { resolve: (v: unknown) => void; reject: (e: unknown) => void }[] = [];
+      let saveInvoked = false;
+      mockTauri.invokeHandler = async (cmd: string) => {
+        if (cmd === 'discover_llm_models') {
+          return new Promise((resolve, reject) => pending.push({ resolve, reject }));
+        }
+        if (cmd === 'update_llm_config') saveInvoked = true;
+        return undefined;
+      };
+      component.provider.set('local');
+      component.selectedTarget.set('local');
+      component.baseUrl.set('http://host.docker.internal:11434');
+      component.model.set('llama3.3');
+
+      const first = component.discoverModels(true);
+      const second = component.discoverModels(true);
+      await flushMicrotasks();
+      pending[1].reject(new Error('offline'));
+      await second;
+      pending[0].resolve({ models: [{ id: 'llama3.3' }], messages_endpoint_ok: true });
+      await first;
+      expect(component.discoveryState().kind).toBe('failed');
+
+      const save = component.saveConfig();
+      await flushMicrotasks();
+      expect(pending).toHaveLength(3);
+      expect(saveInvoked).toBe(false);
+      pending[2].resolve({ models: [{ id: 'llama3.3' }], messages_endpoint_ok: true });
+      await save;
+      expect(saveInvoked).toBe(true);
+    });
+
+    it('a second test-connection click during a running test starts no second probe', async () => {
+      let resolveDiscover = null as ((value: unknown) => void) | null;
+      let discoverCalls = 0;
+      mockTauri.invokeHandler = async (cmd: string) => {
+        if (cmd === 'discover_llm_models') {
+          discoverCalls++;
+          return new Promise((resolve) => (resolveDiscover = resolve));
+        }
+        return undefined;
+      };
+      const row = component.extraProviders()[0];
+      component.toggleExtraExpanded(row);
+      component.onExtraKeyInput(row, 'sk-or-x');
+
+      const first = component.discoverExtraModels(row);
+      const second = component.discoverExtraModels(row);
+      await flushMicrotasks();
+      if (!resolveDiscover) throw new Error('discover never started');
+      resolveDiscover({ models: [{ id: 'anthropic/claude-sonnet-5' }] });
+      await Promise.all([first, second]);
+
+      expect(discoverCalls).toBe(1);
+      expect(row.lastTest?.passed).toBe(true);
+      expect(row.inFlight).toBeNull();
+    });
+
+    it('the anthropic card saves without a connection probe; badges are unchanged', async () => {
+      let discoverCalls = 0;
+      let saveInvoked = false;
+      mockTauri.invokeHandler = async (cmd: string) => {
+        if (cmd === 'discover_llm_models') {
+          discoverCalls++;
+          throw new Error('offline');
+        }
+        if (cmd === 'update_llm_config') {
+          saveInvoked = true;
+          return undefined;
+        }
+        return undefined;
+      };
+      component.provider.set('anthropic');
+      component.selectedTarget.set('anthropic');
+      component.oauthAuthenticated.set(true);
+      fixture.detectChanges();
+      const readBadges = (): string =>
+        Array.from(
+          fixture.nativeElement.querySelectorAll(
+            "[data-testid='auth-status-value'], [data-testid='auth-status-method']"
+          ) as NodeListOf<HTMLElement>
+        )
+          .map((el) => el.textContent?.trim())
+          .join('|');
+      const badgesBefore = readBadges();
+
+      await component.saveConfig();
+
+      expect(discoverCalls).toBe(0);
+      expect(saveInvoked).toBe(true);
+      fixture.detectChanges();
+      expect(readBadges()).toBe(badgesBefore);
+      expect(badgesBefore).toContain('connected');
+    });
+
+    it.each([
+      ['auth', 'auth', 'check the API key'],
+      ['offline', 'offline', 'check the network connection'],
+      ['server-error', 'LLM server returned HTTP 500', 'HTTP 500'],
+    ])(
+      'save with a changed OpenRouter key blocks on a failing probe (%s) and writes nothing',
+      async (_reason, message, expectedText) => {
+        const projectState = TestBed.inject(ProjectStateService);
+        const restartSpy = vi.spyOn(projectState, 'requestRestart');
+        const restartForSpy = vi.spyOn(projectState, 'requestRestartFor');
+        const writes: string[] = [];
+        mockTauri.invokeHandler = async (cmd: string) => {
+          if (cmd === 'update_llm_config' || cmd === 'set_llm_provider_key') writes.push(cmd);
+          if (cmd === 'discover_llm_models') throw new Error(message);
+          return undefined;
+        };
+        const row = component.extraProviders()[0];
+        component.toggleExtraExpanded(row);
+        component.selectExtraProvider(row);
+        component.onExtraKeyInput(row, 'sk-or-bad');
+
+        await component.saveConfig();
+        fixture.detectChanges();
+
+        expect(writes).toEqual([]);
+        expect(restartSpy).not.toHaveBeenCalled();
+        expect(restartForSpy).not.toHaveBeenCalled();
+        expect(component.saving()).toBe(false);
+        const err = fixture.nativeElement.querySelector(
+          "[data-testid='settings-llm-extra-discovery-error-openrouter']"
+        );
+        expect(err).not.toBeNull();
+        expect(err.textContent).toContain(expectedText);
+        expect(err.textContent).toContain('Fix the connection to save.');
+      }
+    );
+
+    it('save reuses a passing OpenRouter button test for the identical key', async () => {
+      let discoverCalls = 0;
+      let saveInvoked = false;
+      mockTauri.invokeHandler = async (cmd: string) => {
+        if (cmd === 'discover_llm_models') {
+          discoverCalls++;
+          return { models: [{ id: 'anthropic/claude-sonnet-5' }] };
+        }
+        if (cmd === 'update_llm_config') saveInvoked = true;
+        return undefined;
+      };
+      const row = component.extraProviders()[0];
+      component.toggleExtraExpanded(row);
+      component.selectExtraProvider(row);
+      component.onExtraKeyInput(row, 'sk-or-x');
+
+      await component.discoverExtraModels(row);
+      expect(discoverCalls).toBe(1);
+
+      await component.saveConfig();
+
+      expect(discoverCalls).toBe(1);
+      expect(saveInvoked).toBe(true);
+    });
+
+    it('editing the OpenRouter key after a passing test forces a fresh probe at Save', async () => {
+      const probedKeys: unknown[] = [];
+      let saveInvoked = false;
+      mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === 'discover_llm_models') {
+          probedKeys.push((args?.['args'] as { apiKey?: string } | undefined)?.apiKey);
+          return { models: [{ id: 'anthropic/claude-sonnet-5' }] };
+        }
+        if (cmd === 'update_llm_config') saveInvoked = true;
+        return undefined;
+      };
+      const row = component.extraProviders()[0];
+      component.toggleExtraExpanded(row);
+      component.selectExtraProvider(row);
+      component.onExtraKeyInput(row, 'sk-or-old');
+
+      await component.discoverExtraModels(row);
+      component.onExtraKeyInput(row, 'sk-or-new');
+      await component.saveConfig();
+
+      expect(probedKeys).toEqual(['sk-or-old', 'sk-or-new']);
+      expect(saveInvoked).toBe(true);
+    });
+  });
+
+  describe('managed by organization policy', () => {
+    async function renderWithConfig(config: Record<string, unknown>): Promise<HTMLElement> {
+      const handler = mockTauri.invokeHandler;
+      mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) =>
+        cmd === 'get_llm_config' ? config : handler?.(cmd, args);
+      fixture.detectChanges();
+      await flushMicrotasks();
+      fixture.detectChanges();
+      return fixture.nativeElement;
+    }
+
+    const managedConfig = {
+      provider: 'anthropic',
+      model: null,
+      base_url: null,
+      default_base_url: null,
+      providers: [{ id: 'anthropic', kind: 'anthropic_oauth' }],
+      active: null,
+      managed_by_policy: true,
+    };
+
+    it('shows the notice and only the anthropic card with its auth method switch', async () => {
+      const el = await renderWithConfig(managedConfig);
+
+      expect(
+        el.querySelector('[data-testid="settings-llm-managed-notice"]')?.textContent
+      ).toContain(
+        "Managed by your organization. Model traffic goes through your organization's gateway."
+      );
+      expect(el.querySelector('[data-testid="settings-llm-provider-anthropic"]')).toBeTruthy();
+      expect(el.querySelector('[data-testid="settings-auth-method-oauth"]')).toBeTruthy();
+      expect(el.querySelector('[data-testid="settings-auth-method-api-key"]')).toBeTruthy();
+      expect(el.querySelector('[data-testid="settings-llm-provider-local"]')).toBeNull();
+      expect(el.querySelector('[data-testid="settings-llm-extra-openrouter"]')).toBeNull();
+    });
+
+    it('shows no notice and keeps every card without the policy field', async () => {
+      const unmanagedConfig = Object.fromEntries(
+        Object.entries(managedConfig).filter(([key]) => key !== 'managed_by_policy')
+      );
+      const el = await renderWithConfig(unmanagedConfig);
+
+      expect(el.querySelector('[data-testid="settings-llm-managed-notice"]')).toBeNull();
+      expect(el.querySelector('[data-testid="settings-llm-provider-local"]')).toBeTruthy();
+      expect(el.querySelector('[data-testid="settings-llm-extra-openrouter"]')).toBeTruthy();
+    });
   });
 });

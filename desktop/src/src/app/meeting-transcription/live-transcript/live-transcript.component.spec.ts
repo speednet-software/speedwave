@@ -21,6 +21,32 @@ import type {
   TranscriptSummary,
 } from '../../models/transcript';
 import { makeTranscriptSession as session } from '../../testing/transcript-session';
+import {
+  RecordingPlaybackService,
+  type Playback,
+  type PlaybackRequest,
+} from '../../services/recording-playback.service';
+import { RECORDING_UNAVAILABLE } from '../../models/transcript';
+
+class FakePlayback {
+  current = signal<Playback | null>(null);
+  position = signal(0);
+  duration = signal(0);
+  playable = Number.POSITIVE_INFINITY;
+  failWith: string | null = null;
+  playableSecs = vi.fn(async () => this.playable);
+  stop = vi.fn(() => this.current.set(null));
+  replay = vi.fn(async () => undefined);
+  toggle = vi.fn(async (request: PlaybackRequest) => {
+    if (this.failWith) throw new Error(this.failWith);
+    const now = this.current();
+    if (now && now.sessionId === request.sessionId && now.key === request.key) {
+      this.current.set({ ...now, state: now.state === 'playing' ? 'paused' : 'playing' });
+      return;
+    }
+    this.current.set({ ...request, state: 'playing' });
+  });
+}
 
 /**
  * The list row of the session under test.
@@ -90,7 +116,9 @@ describe('LiveTranscriptComponent', () => {
     resumeRecording: ReturnType<typeof vi.fn>;
     liveTranscriptPreferred: ReturnType<typeof vi.fn>;
     speakerAttribution: ReturnType<typeof vi.fn>;
+    renameSpeaker: ReturnType<typeof vi.fn>;
   };
+  let playback: FakePlayback;
   let chat: {
     hasConversation: WritableSignal<boolean>;
     isStreamingFromState: WritableSignal<boolean>;
@@ -118,16 +146,19 @@ describe('LiveTranscriptComponent', () => {
       resumeRecording: vi.fn(async () => undefined),
       liveTranscriptPreferred: vi.fn(() => false),
       speakerAttribution: vi.fn(() => false),
+      renameSpeaker: vi.fn(async (_id: string, _n: number, name: string) => name.trim() || null),
     };
     chat = {
       hasConversation: signal(false),
       isStreamingFromState: signal(false),
       newChatBlockedReason: signal(''),
     };
+    playback = new FakePlayback();
     await TestBed.configureTestingModule({
       imports: [LiveTranscriptComponent],
       providers: [
         { provide: TranscriptionService, useValue: svc },
+        { provide: RecordingPlaybackService, useValue: playback },
         { provide: ChatStateService, useValue: chat },
         provideRouter([{ path: '**', children: [] }]),
       ],
@@ -176,6 +207,7 @@ describe('LiveTranscriptComponent', () => {
     fixture.componentRef.setInput(
       'session',
       session({
+        status: { state: 'done' },
         final_segments: [
           sys(0, 'zaczynamy', 1),
           { ...seg(1, 'cześć'), source: 'mic' as const },
@@ -190,35 +222,37 @@ describe('LiveTranscriptComponent', () => {
     fixture.detectChanges();
     const lines = component.lines();
     expect(lines.map((l) => l.speaker)).toEqual([
-      'Meeting · Speaker 1',
+      'Speaker 1',
       'You',
-      'Meeting · Speaker 2',
-      'Meeting · Speaker 1',
+      'Speaker 2',
+      'Speaker 1',
       'Meeting',
-      'Meeting · Speaker 6',
+      'Speaker 6',
     ]);
-    expect(lines[0].speakerColor).toBe(lines[3].speakerColor);
-    expect(lines[0].speakerColor).not.toBe(lines[2].speakerColor);
-    expect(lines[5].speakerColor).toBeNull();
-    expect(lines[1].speakerColor).toBeNull();
-    expect(lines[4].speakerColor).toBeNull();
+    expect(lines.map((l) => l.diarized?.id ?? null)).toEqual([1, null, 2, 1, null, 6]);
+    expect(lines[0].diarized).toEqual(lines[3].diarized);
+    expect(lines[0].diarized?.color).not.toBe(lines[2].diarized?.color);
+    expect(lines[5].diarized).toMatchObject({ color: null, mark: '6' });
+    expect(lines[1].diarized).toBeNull();
     const chips: HTMLElement[] = Array.from(
       fixture.nativeElement.querySelectorAll('[data-testid="line-speaker"]')
     );
-    expect(chips[0].textContent?.trim()).toBe('Meeting · Speaker 1');
-    expect(chips[0].style.color).toBe('');
+    expect(chips[0].textContent?.trim()).toBe('Speaker 1');
+    expect(chips[0].tagName).toBe('BUTTON');
+    expect(chips[1].tagName).toBe('SPAN');
+    expect(chips[4].tagName).toBe('SPAN');
     expect(chips[0].className).toContain('text-[var(--ink-dim)]');
     const dots: HTMLElement[] = Array.from(
-      fixture.nativeElement.querySelectorAll('[data-testid="line-speaker-dot"]')
+      fixture.nativeElement.querySelectorAll(
+        '[data-testid="transcript-body"] [data-testid="speaker-dot"]'
+      )
     );
     expect(dots.map((d) => d.style.backgroundColor)).toEqual([
       'var(--teal)',
       'var(--violet)',
       'var(--teal)',
     ]);
-    expect(chips[1].querySelector('[data-testid="line-speaker-dot"]')).toBeNull();
-    expect(chips[4].querySelector('[data-testid="line-speaker-dot"]')).toBeNull();
-    expect(chips[5].querySelector('[data-testid="line-speaker-dot"]')).toBeNull();
+    expect(chips[5].querySelector('[data-testid="speaker-circle"]')!.textContent).toBe('6');
   });
 
   it('labels diarized segments without a channel as Speaker N in their colour', () => {
@@ -241,11 +275,756 @@ describe('LiveTranscriptComponent', () => {
     fixture.detectChanges();
     const lines = component.lines();
     expect(lines.map((l) => l.speaker)).toEqual(['Speaker 1', 'Speaker 2', null]);
-    expect(lines.map((l) => l.speakerColor)).toEqual(['var(--teal)', 'var(--violet)', null]);
+    expect(lines.map((l) => l.diarized?.color ?? null)).toEqual([
+      'var(--teal)',
+      'var(--violet)',
+      null,
+    ]);
     const chips: HTMLElement[] = Array.from(
       fixture.nativeElement.querySelectorAll('[data-testid="line-speaker"]')
     );
     expect(chips.map((c) => c.textContent?.trim())).toEqual(['Speaker 1', 'Speaker 2']);
+  });
+
+  describe('speaker names', () => {
+    const sys = (start: number, text: string, speaker_id?: number) => ({
+      ...seg(start, text),
+      source: 'system' as const,
+      speaker_id,
+    });
+    const q = (id: string): HTMLElement | null =>
+      fixture.nativeElement.querySelector(`[data-testid="${id}"]`);
+    const all = (id: string): HTMLElement[] =>
+      Array.from(fixture.nativeElement.querySelectorAll(`[data-testid="${id}"]`));
+    const field = (): HTMLInputElement => q('speaker-name-input') as HTMLInputElement;
+    const type = (value: string): void => {
+      field().value = value;
+      field().dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+    };
+
+    function open(named: Record<string, string> = {}, previous: string[] = []): void {
+      fixture.componentRef.setInput(
+        'session',
+        session({
+          status: { state: 'done' },
+          final_segments: [
+            sys(0, 'zaczynamy', 1),
+            { ...seg(1, 'cześć'), source: 'mic' as const },
+            sys(2, 'pytanie', 2),
+            sys(3, 'dalej', 1),
+            sys(4, 'odpowiadam', 3),
+            sys(5, 'jeszcze', 1),
+            sys(6, 'też', 2),
+          ],
+          models_used: { live: null, finalize: 'large-v3', diarization: 'nemotron' },
+          named_speakers: named,
+          previous_speaker_names: previous,
+        })
+      );
+      fixture.detectChanges();
+    }
+
+    it('shows a legend of the speakers, most lines first, and counts the unnamed', () => {
+      open({ '2': 'Paweł' });
+      expect(all('speaker-chip').map((c) => c.getAttribute('aria-label'))).toEqual([
+        'Name Speaker 1, 3 lines',
+        'Rename Paweł, 2 lines',
+        'Name Speaker 3, 1 line',
+      ]);
+      expect(all('speaker-chip')[0].className).toContain('border-dashed');
+      expect(all('speaker-chip')[1].className).not.toContain('border-dashed');
+      expect(all('speaker-chip')[1].getAttribute('aria-label')).toBe('Rename Paweł, 2 lines');
+      expect(q('transcript-meta')!.textContent).toContain('3 speakers · 2 unnamed');
+      expect(q('speaker-approximate')).not.toBeNull();
+    });
+
+    it('shows no legend for a transcript without speakers', () => {
+      fixture.componentRef.setInput(
+        'session',
+        session({ status: { state: 'done' }, live_segments: [seg(0, 'hi')] })
+      );
+      fixture.detectChanges();
+      expect(q('speaker-legend')).toBeNull();
+      expect(q('transcript-meta')!.textContent).not.toContain('speaker');
+    });
+
+    it('labels a named speaker with its name and keeps the pencil out of sight until hover', () => {
+      open({ '1': 'Marta' });
+      const labels = all('line-speaker');
+      expect(labels[0].textContent?.trim()).toBe('Marta');
+      expect(labels[0].getAttribute('aria-label')).toBe('Rename Marta, 3 lines');
+      expect(labels[0].querySelector('app-icon')!.className).toContain('opacity-0');
+      expect(labels[2].getAttribute('aria-label')).toBe('Name Speaker 2, 2 lines');
+      expect(labels[2].querySelector('app-icon')!.className).toContain('opacity-60');
+      expect(q('transcript-meta')!.textContent).toContain('3 speakers · 2 unnamed');
+    });
+
+    it('opens the dialog under the clicked line with the scope of the change', () => {
+      open();
+      all('line-speaker')[2].click();
+      fixture.detectChanges();
+      const lineWithDialog = q('speaker-name-dialog')!.closest('[data-testid="transcript-line"]');
+      expect(lineWithDialog!.textContent).toContain('pytanie');
+      expect(q('speaker-name-dialog')!.getAttribute('aria-label')).toBe('Name for Speaker 2');
+      expect(q('speaker-name-note')!.textContent?.trim()).toBe('Renames Speaker 2 on all 2 lines.');
+      const highlighted = all('transcript-line').filter((l) =>
+        l.className.includes('bg-[var(--bg-1)]')
+      );
+      expect(highlighted.map((l) => l.textContent)).toEqual([
+        expect.stringContaining('pytanie'),
+        expect.stringContaining('też'),
+      ]);
+    });
+
+    it('saves on Enter, closes the dialog and gives the focus back to the label', async () => {
+      open();
+      const label = all('line-speaker')[2];
+      label.click();
+      fixture.detectChanges();
+      type('Paweł');
+      field().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+      await fixture.whenStable();
+      fixture.detectChanges();
+      expect(svc.renameSpeaker).toHaveBeenCalledWith('sess-1', 2, 'Paweł');
+      expect(q('speaker-name-dialog')).toBeNull();
+      expect(document.activeElement).toBe(label);
+    });
+
+    it('says that a name another speaker has puts both together', () => {
+      open({ '1': 'Marta' });
+      all('line-speaker')[2].click();
+      fixture.detectChanges();
+      type(' marta ');
+      expect(q('speaker-name-note')!.textContent?.trim()).toBe(
+        'Renames Speaker 2 on all 2 lines. Same name as Speaker 1, so they count as one person, also in exports and chats. Different people? Add a surname or a number.'
+      );
+      type('Marek');
+      expect(q('speaker-name-note')!.textContent?.trim()).toBe('Renames Speaker 2 on all 2 lines.');
+    });
+
+    it('says a speaker with one line is renamed on that line', () => {
+      open();
+      all('line-speaker')[4].click();
+      fixture.detectChanges();
+      expect(q('speaker-name-note')!.textContent?.trim()).toBe(
+        'Renames Speaker 3 on its one line.'
+      );
+    });
+
+    it('saves nothing on blur, on Cancel, on Esc or on a click outside', async () => {
+      open();
+      all('line-speaker')[0].click();
+      fixture.detectChanges();
+      type('Mar');
+      field().dispatchEvent(new Event('blur'));
+      fixture.detectChanges();
+      expect(q('speaker-name-dialog')).not.toBeNull();
+      q('speaker-name-cancel')!.click();
+      fixture.detectChanges();
+      expect(q('speaker-name-dialog')).toBeNull();
+
+      all('line-speaker')[0].click();
+      fixture.detectChanges();
+      q('speaker-name-dialog')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+      fixture.detectChanges();
+      expect(q('speaker-name-dialog')).toBeNull();
+
+      all('line-speaker')[0].click();
+      fixture.detectChanges();
+      document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+      fixture.detectChanges();
+      expect(q('speaker-name-dialog')).toBeNull();
+      await fixture.whenStable();
+      expect(svc.renameSpeaker).not.toHaveBeenCalled();
+    });
+
+    it('does not call the backend when the name did not change', async () => {
+      open({ '1': 'Marta' });
+      all('line-speaker')[0].click();
+      fixture.detectChanges();
+      expect(field().value).toBe('Marta');
+      q('speaker-name-save')!.click();
+      await fixture.whenStable();
+      expect(svc.renameSpeaker).not.toHaveBeenCalled();
+    });
+
+    it('takes a name away when saved empty and shows the number again', async () => {
+      open({ '1': 'Marta' });
+      all('line-speaker')[0].click();
+      fixture.detectChanges();
+      expect(q('speaker-name-dialog')!.textContent).toContain('empty goes back to Speaker 1');
+      type('');
+      q('speaker-name-save')!.click();
+      await fixture.whenStable();
+      expect(svc.renameSpeaker).toHaveBeenCalledWith('sess-1', 1, '');
+    });
+
+    it('reports a backend refusal', async () => {
+      svc.renameSpeaker.mockRejectedValueOnce(new Error('this transcript has no Speaker 2'));
+      const errSpy = vi.fn();
+      component.errorOccurred.subscribe(errSpy);
+      open();
+      all('line-speaker')[2].click();
+      fixture.detectChanges();
+      type('Paweł');
+      q('speaker-name-save')!.click();
+      await fixture.whenStable();
+      expect(errSpy).toHaveBeenCalledWith('this transcript has no Speaker 2');
+    });
+
+    it('opens the same dialog from a legend chip, under the legend', () => {
+      open();
+      all('speaker-chip')[1].click();
+      fixture.detectChanges();
+      const dialog = q('speaker-name-dialog')!;
+      expect(dialog.closest('[data-testid="transcript-line"]')).toBeNull();
+      expect(dialog.closest('[data-testid="transcript-header"]')).not.toBeNull();
+      expect(dialog.getAttribute('aria-label')).toBe('Name for Speaker 2');
+    });
+
+    it('highlights the lines of a speaker while its chip is hovered, and its chip from a line', () => {
+      open();
+      all('speaker-chip')[0].dispatchEvent(new Event('mouseenter'));
+      fixture.detectChanges();
+      const highlighted = all('transcript-line').filter((l) =>
+        l.className.includes('bg-[var(--bg-1)]')
+      );
+      expect(highlighted.length).toBe(3);
+      all('speaker-chip')[0].dispatchEvent(new Event('mouseleave'));
+      all('line-speaker')[4].dispatchEvent(new Event('mouseenter'));
+      fixture.detectChanges();
+      expect(all('speaker-chip')[2].className).toContain('border-[var(--accent)]');
+    });
+
+    it('treats two labels with one name as one person: together in the legend, numbered, lit up together', () => {
+      open({ '1': 'Marta', '3': 'marta' });
+      expect(all('speaker-chip').map((c) => c.getAttribute('aria-label'))).toEqual([
+        'Rename Marta (Speaker 1), 3 lines',
+        'Rename marta (Speaker 3), 1 line',
+        'Name Speaker 2, 2 lines',
+      ]);
+      expect(q('transcript-meta')!.textContent).toContain('2 speakers · 3 labels · 1 unnamed');
+      expect(all('line-speaker')[0].textContent).toContain('#1');
+      expect(all('line-speaker')[2].textContent).not.toContain('#');
+      const dots = all('line-speaker').map(
+        (l) =>
+          (l.querySelector('[data-testid="speaker-dot"]') as HTMLElement | null)?.style
+            .backgroundColor
+      );
+      expect(dots[0]).toBe('var(--teal)');
+      expect(dots[4]).toBe('var(--teal)');
+      expect(dots[2]).toBe('var(--violet)');
+      all('speaker-chip')[1].dispatchEvent(new Event('mouseenter'));
+      fixture.detectChanges();
+      const lit = all('transcript-line').filter((l) => l.className.includes('bg-[var(--bg-1)]'));
+      expect(
+        lit.map((l) => l.textContent?.match(/zaczynamy|dalej|jeszcze|odpowiadam/)?.[0])
+      ).toEqual(['zaczynamy', 'dalej', 'odpowiadam', 'jeszcze']);
+    });
+
+    it('lights up only the label being named, since its name changes only that label', () => {
+      open({ '1': 'Marta', '3': 'Marta' });
+      all('line-speaker')[4].click();
+      fixture.detectChanges();
+      const lit = all('transcript-line').filter((l) => l.className.includes('bg-[var(--bg-1)]'));
+      expect(lit.length).toBe(1);
+      expect(lit[0].textContent).toContain('odpowiadam');
+      expect(q('speaker-name-note')!.textContent).toContain('Renames Marta on its one line.');
+    });
+
+    it('offers the names from before the last transcription that no speaker has', () => {
+      open({ '1': 'Marta' }, ['marta', 'Paweł', 'Ola']);
+      expect(q('speaker-reapply')).not.toBeNull();
+      q('speaker-reapply')!.click();
+      fixture.detectChanges();
+      expect(q('speaker-name-dialog')!.getAttribute('aria-label')).toBe('Name for Speaker 2');
+      expect(all('speaker-name-suggestion').map((b) => b.textContent?.trim())).toEqual([
+        'Paweł',
+        'Ola',
+      ]);
+      all('speaker-name-suggestion')[0].click();
+      fixture.detectChanges();
+      expect(field().value).toBe('Paweł');
+    });
+
+    it('offers no reapply once every speaker is named', () => {
+      open({ '1': 'Marta', '2': 'Paweł', '3': 'Ola' }, ['Kasia']);
+      expect(q('speaker-reapply')).toBeNull();
+      expect(q('transcript-meta')!.textContent).toContain('3 speakers');
+      expect(q('transcript-meta')!.textContent).not.toContain('unnamed');
+    });
+
+    it('offers no naming while a transcription runs, and the backend would refuse it anyway', () => {
+      open();
+      fixture.componentRef.setInput(
+        'session',
+        session({ ...component.session()!, status: { state: 'finalizing', progress: 0.3 } })
+      );
+      fixture.detectChanges();
+      expect(all('line-speaker').map((l) => l.tagName)).toEqual([
+        'SPAN',
+        'SPAN',
+        'SPAN',
+        'SPAN',
+        'SPAN',
+        'SPAN',
+        'SPAN',
+      ]);
+      expect(all('speaker-chip').every((c) => (c as HTMLButtonElement).disabled)).toBe(true);
+      component.openNaming({ id: 1, trigger: null }, 'legend');
+      fixture.detectChanges();
+      expect(q('speaker-name-dialog')).toBeNull();
+    });
+
+    it('highlights the lines of a speaker while its line label has keyboard focus', () => {
+      open();
+      all('line-speaker')[2].dispatchEvent(new Event('focus'));
+      fixture.detectChanges();
+      expect(
+        all('transcript-line').filter((l) => l.className.includes('bg-[var(--bg-1)]')).length
+      ).toBe(2);
+      all('line-speaker')[2].dispatchEvent(new Event('blur'));
+      fixture.detectChanges();
+      expect(
+        all('transcript-line').filter((l) => l.className.includes('bg-[var(--bg-1)]')).length
+      ).toBe(0);
+    });
+
+    it('warns about a merge for a name that differs only in inner spacing', () => {
+      open({ '1': 'Marta Nowak' });
+      all('line-speaker')[2].click();
+      fixture.detectChanges();
+      type('marta   nowak');
+      expect(q('speaker-name-note')!.textContent).toContain('Same name as Speaker 1');
+    });
+
+    it('does not call the backend when the typed name normalises to the stored one', async () => {
+      open({ '1': 'Marta Nowak' });
+      all('line-speaker')[0].click();
+      fixture.detectChanges();
+      type('  Marta   Nowak ');
+      q('speaker-name-save')!.click();
+      await fixture.whenStable();
+      expect(svc.renameSpeaker).not.toHaveBeenCalled();
+    });
+
+    it('closes the dialog when the transcription starts again', () => {
+      open();
+      all('line-speaker')[0].click();
+      fixture.detectChanges();
+      fixture.componentRef.setInput(
+        'session',
+        session({ ...component.session()!, status: { state: 'finalizing', progress: 0 } })
+      );
+      fixture.detectChanges();
+      expect(q('speaker-name-dialog')).toBeNull();
+    });
+
+    it('folds speakers past the fourth into +N and opens them on request', () => {
+      fixture.componentRef.setInput(
+        'session',
+        session({
+          status: { state: 'done' },
+          final_segments: [1, 2, 3, 4, 5, 6].map((n) => sys(n, `mówca ${n}`, n)),
+          models_used: { live: null, finalize: 'large-v3', diarization: 'nemotron' },
+          named_speakers: { '5': 'Basia' },
+        })
+      );
+      fixture.detectChanges();
+      expect(all('speaker-chip').length).toBe(4);
+      expect(q('speaker-more')!.textContent?.replace(/\s+/g, ' ').trim()).toBe('+2 · 1 unnamed');
+      q('speaker-more')!.click();
+      fixture.detectChanges();
+      expect(all('speaker-chip').length).toBe(6);
+      const circles = all('speaker-circle').filter((c) =>
+        c.closest('[data-testid="speaker-chip"]')
+      );
+      expect(circles.map((c) => c.textContent)).toEqual(['B', '6']);
+      q('speaker-fewer')!.click();
+      fixture.detectChanges();
+      expect(all('speaker-chip').length).toBe(4);
+    });
+
+    it('says Transcribe again detaches the names once a speaker is named', () => {
+      open({ '1': 'Marta' });
+      component.toggleMenu('more');
+      fixture.detectChanges();
+      expect(q('retranscribe-item')!.textContent).toContain(
+        'Speaker names will be detached and offered again.'
+      );
+    });
+  });
+
+  describe('playback', () => {
+    const sys = (start: number, text: string, speaker_id?: number, length = 1) => ({
+      start: { secs: start, nanos: 0 },
+      end: { secs: start + length, nanos: 0 },
+      text,
+      words: [],
+      source: 'system' as const,
+      speaker_id,
+    });
+    const q = (id: string): HTMLElement | null =>
+      fixture.nativeElement.querySelector(`[data-testid="${id}"]`);
+    const all = (id: string): HTMLElement[] =>
+      Array.from(fixture.nativeElement.querySelectorAll(`[data-testid="${id}"]`));
+    const plays = (): HTMLButtonElement[] => all('line-play') as HTMLButtonElement[];
+    const lineRows = (): HTMLElement[] => all('transcript-line');
+
+    async function open(
+      overrides: Parameters<typeof session>[0] = {},
+      named: Record<string, string> = {}
+    ): Promise<void> {
+      fixture.componentRef.setInput(
+        'session',
+        session({
+          status: { state: 'done' },
+          final_segments: [
+            { ...sys(0, 'zaczynamy', 1), start: { secs: 0, nanos: 500_000_000 } },
+            { ...seg(2, 'cześć'), source: 'mic' as const },
+            sys(4, 'długie pytanie o budżet', 2, 12),
+            sys(20, 'dalej', 1, 3),
+          ],
+          models_used: { live: null, finalize: 'large-v3', diarization: 'nemotron' },
+          named_speakers: named,
+          ...overrides,
+        })
+      );
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+    }
+
+    it('turns the time of every line of a finished recording into a play button', async () => {
+      await open();
+      expect(plays().map((b) => b.getAttribute('aria-label'))).toEqual([
+        'Play from 00:00',
+        'Play from 00:02',
+        'Play from 00:04',
+        'Play from 00:20',
+      ]);
+      expect(plays().every((b) => !b.disabled)).toBe(true);
+      expect(plays()[0].textContent?.trim()).toBe('00:00');
+      const icon = plays()[0].querySelector('app-icon')!;
+      expect(icon.className).toContain('opacity-0');
+      expect(icon.className).toContain('group-hover/line:opacity-100');
+      expect(playback.playableSecs).toHaveBeenCalledWith('sess-1');
+    });
+
+    it('offers no playback while the recording runs or is being transcribed', async () => {
+      await open({ status: { state: 'recording' }, live_segments: [seg(0, 'hi')] });
+      expect(plays()).toEqual([]);
+      await open({ status: { state: 'finalizing', progress: 0.3 } });
+      expect(plays()).toEqual([]);
+    });
+
+    it('plays the span of the clicked line with its channel and speaker', async () => {
+      await open();
+      plays()[0].click();
+      plays()[1].click();
+      await fixture.whenStable();
+
+      expect(playback.toggle.mock.calls.map(([r]) => r)).toEqual([
+        {
+          sessionId: 'sess-1',
+          key: 'line:0',
+          startSecs: 0.5,
+          endSecs: 1,
+          source: 'system',
+          speaker: 1,
+        },
+        {
+          sessionId: 'sess-1',
+          key: 'line:1',
+          startSecs: 2,
+          endSecs: 3,
+          source: 'mic',
+          speaker: null,
+        },
+      ]);
+    });
+
+    it('marks the line that plays, offers Pause on it, and shows the bar', async () => {
+      await open();
+      plays()[2].click();
+      await fixture.whenStable();
+      fixture.detectChanges();
+
+      expect(lineRows()[2].getAttribute('aria-current')).toBe('true');
+      expect(lineRows()[2].className).toContain('bg-[var(--accent-soft)]');
+      expect(lineRows()[0].getAttribute('aria-current')).toBeNull();
+      expect(plays()[2].getAttribute('aria-label')).toBe('Pause');
+      expect(plays()[2].querySelector('app-icon')!.className).not.toContain('opacity-0');
+      expect(q('playback-what')?.textContent).toContain('Speaker 2');
+
+      plays()[2].click();
+      await fixture.whenStable();
+      fixture.detectChanges();
+      expect(plays()[2].getAttribute('aria-label')).toBe('Play from 00:04');
+      expect(lineRows()[2].getAttribute('aria-current')).toBe('true');
+    });
+
+    it('disables every line and says why when the recording file is gone', async () => {
+      playback.playable = 0;
+      await open();
+
+      expect(plays().every((b) => b.disabled)).toBe(true);
+      expect(q('recording-missing')?.textContent?.trim()).toBe(RECORDING_UNAVAILABLE);
+      const tooltip = fixture.debugElement
+        .queryAll(By.directive(TooltipDirective))
+        .map((d) => d.injector.get(TooltipDirective).label())
+        .filter((label) => label === RECORDING_UNAVAILABLE);
+      expect(tooltip).toHaveLength(4);
+    });
+
+    it('disables only the lines past a missing part of the recording', async () => {
+      playback.playable = 3;
+      await open();
+
+      expect(plays().map((b) => b.disabled)).toEqual([false, false, true, true]);
+      expect(q('recording-missing')).not.toBeNull();
+    });
+
+    it('says nothing about the recording while its length is not known yet', async () => {
+      playback.playableSecs.mockImplementation(() => new Promise<number>(() => undefined));
+      await open();
+
+      expect(plays().every((b) => b.disabled)).toBe(true);
+      expect(q('recording-missing')).toBeNull();
+    });
+
+    it('reports a failed question about the recording and leaves every line disabled', async () => {
+      const errors: string[] = [];
+      component.errorOccurred.subscribe((e) => errors.push(e));
+      playback.playableSecs.mockRejectedValueOnce('no such transcript session: sess-1');
+      await open();
+
+      expect(errors).toEqual(['no such transcript session: sess-1']);
+      expect(plays().every((b) => b.disabled)).toBe(true);
+      expect(q('recording-missing')).toBeNull();
+    });
+
+    it('offers no sample while no line of the recording can be played', async () => {
+      playback.playable = 0;
+      await open();
+
+      component.openNaming({ id: 1, trigger: null }, 'legend');
+      fixture.detectChanges();
+      expect(q('speaker-name-sample')).toBeNull();
+    });
+
+    it('Esc leaves playback alone while the name dialog is open', async () => {
+      await open();
+      plays()[0].click();
+      await fixture.whenStable();
+      component.openNaming({ id: 1, trigger: null }, 'legend');
+      fixture.detectChanges();
+
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+
+      expect(playback.stop).not.toHaveBeenCalled();
+    });
+
+    it('reports a line that cannot be played and asks again how much can be', async () => {
+      await open();
+      const errors: string[] = [];
+      component.errorOccurred.subscribe((e) => errors.push(e));
+      playback.failWith = RECORDING_UNAVAILABLE;
+      playback.playable = 0;
+
+      plays()[0].click();
+      await fixture.whenStable();
+      fixture.detectChanges();
+
+      expect(errors).toEqual([RECORDING_UNAVAILABLE]);
+      expect(playback.playableSecs).toHaveBeenCalledTimes(2);
+      expect(plays().every((b) => b.disabled)).toBe(true);
+    });
+
+    it('stops playback when another recording opens or this one is transcribed again', async () => {
+      await open();
+      plays()[0].click();
+      await fixture.whenStable();
+
+      await open({ id: 'sess-2' });
+      expect(playback.stop).toHaveBeenCalledTimes(1);
+
+      plays()[0].click();
+      await fixture.whenStable();
+      await open({ id: 'sess-2', status: { state: 'finalizing', progress: 0 } });
+      expect(playback.stop).toHaveBeenCalledTimes(2);
+      expect(playback.current()).toBeNull();
+    });
+
+    it('keeps playing when a speaker is named during playback', async () => {
+      await open();
+      plays()[2].click();
+      await fixture.whenStable();
+
+      await open({}, { '2': 'Marta' });
+
+      expect(playback.stop).not.toHaveBeenCalled();
+      expect(q('playback-what')?.textContent).toContain('Marta');
+    });
+
+    it('stops playback when the pane goes away', async () => {
+      await open();
+      fixture.destroy();
+      expect(playback.stop).toHaveBeenCalled();
+    });
+
+    it('Esc stops playback, but not while it closes a menu or leaves a field', async () => {
+      await open();
+      plays()[0].click();
+      await fixture.whenStable();
+
+      component.openMenu.set('more');
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+      expect(component.openMenu()).toBeNull();
+      expect(playback.stop).not.toHaveBeenCalled();
+
+      const input = document.createElement('input');
+      document.body.appendChild(input);
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      input.remove();
+      expect(playback.stop).not.toHaveBeenCalled();
+
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+      expect(playback.stop).toHaveBeenCalledTimes(1);
+    });
+
+    it('names the speaker of the playing line from the bar, under that line', async () => {
+      await open();
+      plays()[2].click();
+      await fixture.whenStable();
+      fixture.detectChanges();
+
+      q('playback-name')!.click();
+      fixture.detectChanges();
+
+      expect(component.naming()?.speaker).toBe(2);
+      expect(component.naming()?.at).toBe(2);
+      expect(q('speaker-name-dialog')).not.toBeNull();
+    });
+
+    it('plays the last 8 s of the line of a speaker with the most text as a sample', async () => {
+      await open();
+      component.openNaming({ id: 2, trigger: null }, 'legend');
+      fixture.detectChanges();
+      q('speaker-name-sample')!.click();
+      await fixture.whenStable();
+      fixture.detectChanges();
+
+      expect(playback.toggle).toHaveBeenLastCalledWith({
+        sessionId: 'sess-1',
+        key: 'sample:2',
+        startSecs: 8,
+        endSecs: 16,
+        source: 'system',
+        speaker: 2,
+      });
+      expect(q('speaker-name-sample')?.textContent?.trim()).toBe('Pause sample');
+      expect(q('playback-what')?.textContent).toContain('Speaker 2');
+      expect(lineRows().some((r) => r.getAttribute('aria-current') === 'true')).toBe(false);
+    });
+
+    it('samples the line with the most speech, not the one noise stretched', async () => {
+      await open({
+        final_segments: [
+          sys(1486, 'no dobra', 2, 27),
+          sys(1600, 'to policzmy jeszcze raz wszystkie koszty projektu', 2, 12),
+          sys(1700, 'tak', 1, 2),
+        ],
+      });
+      component.openNaming({ id: 2, trigger: null }, 'legend');
+      fixture.detectChanges();
+      q('speaker-name-sample')!.click();
+      await fixture.whenStable();
+
+      expect(playback.toggle).toHaveBeenLastCalledWith(
+        expect.objectContaining({ key: 'sample:2', startSecs: 1604, endSecs: 1612 })
+      );
+    });
+
+    it('plays the end of a long line with the most text that starts after the others', async () => {
+      await open({
+        final_segments: [
+          sys(100, 'krótko', 2, 3),
+          sys(1486, 'no to przejdźmy teraz do budżetu na przyszły kwartał', 2, 27),
+          sys(1700, 'tak', 1, 2),
+        ],
+      });
+      component.openNaming({ id: 2, trigger: null }, 'legend');
+      fixture.detectChanges();
+      q('speaker-name-sample')!.click();
+      await fixture.whenStable();
+
+      expect(playback.toggle).toHaveBeenLastCalledWith(
+        expect.objectContaining({ key: 'sample:2', startSecs: 1505, endSecs: 1513 })
+      );
+    });
+
+    it('takes the longer line when two lines of a speaker have as much text', async () => {
+      await open({
+        final_segments: [sys(0, 'abc', 1, 2), sys(10, 'xyz', 1, 5), sys(20, 'ok', 2, 1)],
+      });
+      component.openNaming({ id: 1, trigger: null }, 'legend');
+      fixture.detectChanges();
+      q('speaker-name-sample')!.click();
+      await fixture.whenStable();
+
+      expect(playback.toggle).toHaveBeenLastCalledWith(
+        expect.objectContaining({ key: 'sample:1', startSecs: 10, endSecs: 15 })
+      );
+    });
+
+    it('samples each label apart when two labels share a name', async () => {
+      await open({}, { '1': 'Marta', '2': 'Marta' });
+      for (const id of [1, 2]) {
+        component.openNaming({ id, trigger: null }, 'legend');
+        fixture.detectChanges();
+        q('speaker-name-sample')!.click();
+        await fixture.whenStable();
+        component.closeNaming();
+        fixture.detectChanges();
+      }
+
+      const keys = playback.toggle.mock.calls.map(([r]) => r.key).sort();
+      expect(keys).toEqual(['sample:1', 'sample:2']);
+    });
+
+    it('plays a sample from the name dialog and names from the bar under the legend', async () => {
+      await open();
+      component.openNaming({ id: 1, trigger: null }, 'legend');
+      fixture.detectChanges();
+
+      q('speaker-name-sample')!.click();
+      await fixture.whenStable();
+      fixture.detectChanges();
+
+      expect(playback.toggle).toHaveBeenLastCalledWith(
+        expect.objectContaining({ key: 'sample:1', startSecs: 0.5, endSecs: 1 })
+      );
+      expect(q('speaker-name-sample')?.textContent?.trim()).toBe('Pause sample');
+
+      component.closeNaming();
+      fixture.detectChanges();
+      q('playback-name')!.click();
+      fixture.detectChanges();
+      expect(component.naming()?.at).toBe('legend');
+    });
+
+    it('offers no sample of a speaker whose every line is past the readable recording', async () => {
+      playback.playable = 3;
+      await open();
+      component.openNaming({ id: 2, trigger: null }, 'legend');
+      fixture.detectChanges();
+      q('speaker-name-sample')?.click();
+      await fixture.whenStable();
+
+      expect(playback.toggle).not.toHaveBeenCalled();
+    });
   });
 
   describe('speaker labels on a microphone-only recording', () => {

@@ -1,60 +1,58 @@
-//! `manifest.json` as written by `tools/fetch_and_convert.py`.
-
 use std::path::Path;
 
 use crate::error::LoadError;
 
 #[derive(Debug, Clone, serde::Deserialize)]
 pub(crate) struct Manifest {
-    pub artifact_format_version: u32,
-    pub model: ModelInfo,
-    pub files: Files,
-    pub config: ModelConfig,
-    pub labels: Vec<String>,
-    pub pipeline: PipelineDefaults,
+    pub(super) artifact_format_version: u32,
+    pub(crate) model: ModelInfo,
+    pub(super) files: Files,
+    pub(crate) config: ModelConfig,
+    pub(crate) labels: Vec<String>,
+    pub(crate) pipeline: PipelineDefaults,
 }
 
 #[derive(Debug, Clone, serde::Deserialize)]
 pub(crate) struct ModelInfo {
-    pub name: String,
-    pub revision: String,
-    pub version: String,
-    pub source_tflite_sha256: String,
-    pub param_count: u64,
+    pub(crate) name: String,
+    pub(crate) revision: String,
+    pub(crate) version: String,
+    pub(super) source_tflite_sha256: String,
+    pub(crate) param_count: u64,
 }
 
 #[derive(Debug, Clone, serde::Deserialize)]
 pub(crate) struct Files {
-    pub weights: String,
-    pub weights_sha256: String,
-    pub tokenizer: String,
-    pub tokenizer_sha256: String,
+    pub(super) weights: String,
+    pub(super) weights_sha256: String,
+    pub(super) tokenizer: String,
+    pub(super) tokenizer_sha256: String,
 }
 
 #[derive(Debug, Clone, serde::Deserialize)]
 pub(crate) struct ModelConfig {
-    pub vocab_size: usize,
-    pub hidden_size: usize,
-    pub num_hidden_layers: usize,
-    pub num_attention_heads: usize,
-    pub head_dim: usize,
-    pub intermediate_size: usize,
-    pub max_seq_len: usize,
-    pub layer_norm_eps: f64,
-    pub attention_scale: f32,
-    pub gelu_approximate: bool,
-    pub num_labels: usize,
-    pub pad_token_id: i32,
-    pub cls_token_id: i32,
-    pub sep_token_id: i32,
+    pub(crate) vocab_size: usize,
+    pub(crate) hidden_size: usize,
+    pub(crate) num_hidden_layers: usize,
+    pub(crate) num_attention_heads: usize,
+    pub(crate) head_dim: usize,
+    pub(crate) intermediate_size: usize,
+    pub(crate) max_seq_len: usize,
+    pub(crate) layer_norm_eps: f64,
+    pub(crate) attention_scale: f32,
+    pub(crate) gelu_approximate: bool,
+    pub(crate) num_labels: usize,
+    pub(crate) pad_token_id: i32,
+    pub(crate) cls_token_id: i32,
+    pub(crate) sep_token_id: i32,
 }
 
 #[derive(Debug, Clone, serde::Deserialize)]
 pub(crate) struct PipelineDefaults {
-    pub max_content: usize,
-    pub stride: usize,
-    pub min_score: f32,
-    pub low_score: f32,
+    max_content: usize,
+    stride: usize,
+    min_score: f32,
+    pub(crate) low_score: f32,
 }
 
 impl Manifest {
@@ -118,17 +116,18 @@ impl Manifest {
 }
 
 #[cfg(test)]
-pub(crate) fn sample_manifest_json(
-    labels: &[&str],
-    hidden: usize,
-    heads: usize,
-    layers: usize,
-    intermediate: usize,
-    vocab: usize,
-) -> String {
-    let labels: Vec<String> = labels.iter().map(|l| format!("\"{l}\"")).collect();
-    format!(
-        r#"{{
+pub(crate) mod test_support {
+    pub(crate) fn sample_manifest_json(
+        labels: &[&str],
+        hidden: usize,
+        heads: usize,
+        layers: usize,
+        intermediate: usize,
+        vocab: usize,
+    ) -> String {
+        let labels: Vec<String> = labels.iter().map(|l| format!("\"{l}\"")).collect();
+        format!(
+            r#"{{
   "artifact_format_version": 1,
   "model": {{"name": "test", "revision": "v0", "version": "0", "source_tflite_sha256": "{sha}", "source_tflite_size": 1, "param_count": 1}},
   "files": {{"weights": "w.safetensors", "weights_sha256": "", "tokenizer": "tokenizer.json", "tokenizer_sha256": ""}},
@@ -138,17 +137,19 @@ pub(crate) fn sample_manifest_json(
   "labels": [{labels}],
   "pipeline": {{"max_content": 254, "stride": 64, "min_score": 0.6, "low_score": 0.3}}
 }}"#,
-        sha = super::SOURCE_TFLITE_SHA256,
-        head_dim = hidden / heads,
-        scale = 1.0 / ((hidden / heads) as f32).sqrt(),
-        n = labels.len(),
-        labels = labels.join(", ")
-    )
+            sha = super::super::SOURCE_TFLITE_SHA256,
+            head_dim = hidden / heads,
+            scale = 1.0 / ((hidden / heads) as f32).sqrt(),
+            n = labels.len(),
+            labels = labels.join(", ")
+        )
+    }
 }
 
 #[cfg(test)]
 #[expect(clippy::unwrap_used, reason = "test code")]
 mod tests {
+    use super::test_support::sample_manifest_json;
     use super::*;
 
     #[test]

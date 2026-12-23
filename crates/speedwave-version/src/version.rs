@@ -11,9 +11,7 @@ pub fn compute_version(repo: &Path, branch: Option<&str>) -> Result<String, Vers
     compute_version_kind(repo, branch).map(|v| v.to_string())
 }
 
-/// Infallible wrapper around [`compute_version`] for build scripts: `0.0.0`
-/// plus the error that caused the fallback, never an `Err`.
-pub fn resolve_version(repo: &Path, branch: Option<&str>) -> (String, Option<VersionError>) {
+pub(crate) fn resolve_version(repo: &Path, branch: Option<&str>) -> (String, Option<VersionError>) {
     match compute_version(repo, branch) {
         Ok(v) => (v, None),
         Err(e) => ("0.0.0".to_string(), Some(e)),

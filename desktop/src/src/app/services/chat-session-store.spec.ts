@@ -7,13 +7,12 @@ import {
   MODEL_SWITCH_NOT_APPLIED,
   MODEL_SWITCH_UNCONFIRMED,
   modelSwitchRefused,
+  SESSION_KEPT_MARKER,
   NEW_CONVERSATION_AUTH,
   NEW_CONVERSATION_BUSY,
   NEW_CONVERSATION_FAILED,
   NEW_CONVERSATION_NO_PROJECT,
-  NEW_CONVERSATION_PROJECT_CHANGED,
   NEW_CONVERSATION_STREAMING,
-  SESSION_KEPT_MARKER,
   historyFitsTarget,
   isNotAuthenticatedError,
   mapContextOverflowError,
@@ -28,12 +27,24 @@ import { TauriService } from './tauri.service';
 import { AnthropicModelsService } from './anthropic-models.service';
 import { ClaudeControlService } from './claude-control.service';
 import { LoggerService } from './logger.service';
+import { SlashService } from '../chat/slash/slash.service';
 import { makeStagedImage } from '../testing/attachments';
 import { PlanUsageService } from './plan-usage.service';
 import { MockTauriService, MOCK_BUNDLE_RECONCILE_DONE } from '../testing/mock-tauri.service';
 import { createDeferred, type Deferred } from '../testing/deferred';
 import { makeMockLogger } from '../testing/mock-logger';
-import type { ConversationTranscript, StreamChunk, ToolUseBlock } from '../models/chat';
+import type {
+  ChatInput,
+  ChatMessage,
+  ConversationTranscript,
+  MessageBlock,
+  HistoryMessageBlock,
+  HistoryToolUse,
+  StreamChunk,
+  TaskState,
+  WorkflowAgent,
+  ToolUseBlock,
+} from '../models/chat';
 import type { ModelSwitchOutcome } from '../models/claude-control';
 import { DEFAULT_CONTEXT_TOKENS } from '../models/llm';
 
@@ -97,6 +108,7 @@ describe('ChatSessionStore', () => {
       planUsage: TestBed.inject(PlanUsageService),
       clipboard: TestBed.inject(Clipboard),
       log: mockLogger,
+      slash: TestBed.inject(SlashService),
       ensureListeners: () => Promise.resolve(),
     };
     store = new ChatSessionStore('test-tab-id', deps);
@@ -244,7 +256,7 @@ describe('ChatSessionStore', () => {
     });
   });
 
-  describe('session title (SPEED-916)', () => {
+  describe('session title', () => {
     function startSession(sessionId: string): void {
       store.handleStreamChunk({
         chunk_type: 'SystemInit',
@@ -638,299 +650,6 @@ describe('ChatSessionStore', () => {
       expect(mockLogger.debug).toHaveBeenCalledWith(
         expect.stringContaining('get_model_pin failed: Error: config unreadable')
       );
-    });
-  });
-
-  describe('startNewConversation', () => {
-    function readyHandler(startChat: () => void) {
-      return async (cmd: string) => {
-        if (cmd === 'start_chat') return startChat();
-        if (cmd === 'list_projects')
-          return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
-        if (cmd === 'get_bundle_reconcile_state') return MOCK_BUNDLE_RECONCILE_DONE;
-        if (cmd === 'check_containers_running') return true;
-        return undefined;
-      };
-    }
-
-    it('clears the conversation and awaits a started session', async () => {
-      const projectState = TestBed.inject(ProjectStateService);
-      await projectState.init();
-      mockTauri.invokeHandler = readyHandler(() => undefined);
-      store._setState({
-        messages: [{ role: 'user', blocks: [{ type: 'text', content: 'old' }], timestamp: 1 }],
-        currentBlocks: [],
-        sessionStats: null,
-      });
-      const spy = vi.spyOn(mockTauri, 'invoke');
-
-      await store.startNewConversation();
-
-      expect(store.messages.length).toBe(0);
-      expect(spy.mock.calls.filter((c) => c[0] === 'start_chat').length).toBe(1);
-      expect(store.lastKnownSessionId).toBeNull();
-      expect(store.hasConversation()).toBe(false);
-    });
-
-    it('claims the bootstrap slot so a later init does not start a second session', async () => {
-      const projectState = TestBed.inject(ProjectStateService);
-      await projectState.init();
-      mockTauri.invokeHandler = readyHandler(() => undefined);
-      const spy = vi.spyOn(mockTauri, 'invoke');
-
-      await store.startNewConversation();
-      await store.init();
-      await new Promise((r) => setTimeout(r, 0));
-
-      expect(spy.mock.calls.filter((c) => c[0] === 'start_chat').length).toBe(1);
-    });
-
-    it('throws and releases the slot when the session never starts', async () => {
-      const projectState = TestBed.inject(ProjectStateService);
-      await projectState.init();
-      let fail = true;
-      mockTauri.invokeHandler = readyHandler(() => {
-        if (fail) throw new Error('chat backend crashed');
-        return undefined;
-      });
-
-      store.seedSessionId('sess-old');
-
-      await expect(store.startNewConversation()).rejects.toThrow(NEW_CONVERSATION_FAILED);
-
-      expect(store.messages.length).toBe(0);
-      expect(store.lastKnownSessionId).toBe('sess-old');
-
-      fail = false;
-      projectState.status.set('ready');
-      const spy = vi.spyOn(mockTauri, 'invoke');
-      await store.startNewConversation();
-      expect(spy.mock.calls.filter((c) => c[0] === 'start_chat').length).toBe(1);
-    });
-
-    it('keeps the conversation and names the cause when the project is not ready', async () => {
-      const projectState = TestBed.inject(ProjectStateService);
-      await projectState.init();
-      mockTauri.invokeHandler = readyHandler(() => undefined);
-      store._setState({
-        messages: [{ role: 'user', blocks: [{ type: 'text', content: 'old' }], timestamp: 1 }],
-        currentBlocks: [],
-        sessionStats: null,
-      });
-      projectState.status.set('starting');
-      const spy = vi.spyOn(mockTauri, 'invoke');
-
-      await expect(store.startNewConversation()).rejects.toThrow(NEW_CONVERSATION_BUSY);
-
-      expect(store.messages.length).toBe(1);
-      expect(spy.mock.calls.filter((c) => c[0] === 'start_chat').length).toBe(0);
-    });
-
-    it('tells the user to open a project instead of asking them to wait', async () => {
-      const projectState = TestBed.inject(ProjectStateService);
-      await projectState.init();
-      projectState.activeProject.set(null);
-
-      await expect(store.startNewConversation()).rejects.toThrow(NEW_CONVERSATION_NO_PROJECT);
-    });
-
-    it('refuses while a resume owns the session', async () => {
-      const projectState = TestBed.inject(ProjectStateService);
-      await projectState.init();
-      mockTauri.invokeHandler = readyHandler(() => undefined);
-      const resuming = store.resumeConversation('sess-1');
-
-      await expect(store.startNewConversation()).rejects.toThrow(NEW_CONVERSATION_BUSY);
-      await resuming;
-    });
-
-    it('leaves a resume that superseded it owning the session id', async () => {
-      const projectState = TestBed.inject(ProjectStateService);
-      await projectState.init();
-      const pendingStart = createDeferred();
-      const pendingResume = createDeferred();
-      const calls: string[] = [];
-      mockTauri.invokeHandler = async (cmd: string) => {
-        calls.push(cmd);
-        switch (cmd) {
-          case 'start_chat':
-            await pendingStart.promise;
-            return undefined;
-          case 'resume_conversation':
-            await pendingResume.promise;
-            return undefined;
-          case 'get_conversation':
-            return { session_id: 'sess-resumed', messages: [] };
-          case 'list_projects':
-            return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
-          case 'get_bundle_reconcile_state':
-            return MOCK_BUNDLE_RECONCILE_DONE;
-          case 'check_containers_running':
-            return true;
-          default:
-            return undefined;
-        }
-      };
-      store.seedSessionId('sess-stale');
-
-      const starting = store.startNewConversation();
-      await vi.waitFor(() => {
-        expect(calls).toContain('start_chat');
-      });
-      const resuming = store.resumeConversation('sess-resumed');
-      pendingStart.resolve();
-
-      await expect(starting).rejects.toThrow(NEW_CONVERSATION_BUSY);
-      expect(store.lastKnownSessionId).toBe('sess-resumed');
-      expect(store.newConversationBlockedReason()).toBe(NEW_CONVERSATION_BUSY);
-
-      pendingResume.resolve();
-      await resuming;
-      expect(store.lastKnownSessionId).toBe('sess-resumed');
-    });
-
-    it('reads the resumed transcript only after the resume stopped the session writing it', async () => {
-      const projectState = TestBed.inject(ProjectStateService);
-      await projectState.init();
-      const pendingResume = createDeferred();
-      let resumed = false;
-      const hello = { role: 'assistant', content: 'Hello', timestamp: null, uuid: 'a-1' };
-      const goodbye = { role: 'assistant', content: 'Goodbye', timestamp: null, uuid: 'a-2' };
-      mockTauri.invokeHandler = async (cmd: string) => {
-        switch (cmd) {
-          case 'resume_conversation':
-            await pendingResume.promise;
-            resumed = true;
-            return undefined;
-          case 'get_conversation':
-            return {
-              session_id: 'sess-resumed',
-              messages: resumed ? [hello, goodbye] : [hello],
-            };
-          case 'list_projects':
-            return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
-          case 'get_bundle_reconcile_state':
-            return MOCK_BUNDLE_RECONCILE_DONE;
-          case 'check_containers_running':
-            return true;
-          default:
-            return undefined;
-        }
-      };
-
-      const resuming = store.resumeConversation('sess-resumed');
-      pendingResume.resolve();
-      await resuming;
-
-      const replies = store
-        .messagesFromState()
-        .filter((m) => m.role === 'assistant')
-        .map((m) => m.blocks.map((b) => ('content' in b ? b.content : '')).join(''));
-      expect(replies).toEqual(['Hello', 'Goodbye']);
-    });
-
-    it('shows the resumed transcript when a header new-conversation start finishes during the resume', async () => {
-      const projectState = TestBed.inject(ProjectStateService);
-      await projectState.init();
-      const pendingStart = createDeferred();
-      const pendingResume = createDeferred();
-      const calls: string[] = [];
-      mockTauri.invokeHandler = async (cmd: string) => {
-        calls.push(cmd);
-        switch (cmd) {
-          case 'start_chat':
-            await pendingStart.promise;
-            return undefined;
-          case 'resume_conversation':
-            await pendingResume.promise;
-            return undefined;
-          case 'get_conversation':
-            return {
-              session_id: 'sess-resumed',
-              messages: [
-                { role: 'user', content: 'Say hello in one word.', timestamp: null },
-                { role: 'assistant', content: 'Hello', timestamp: null, uuid: 'a-1' },
-                { role: 'user', content: 'Say goodbye in one word.', timestamp: null },
-                { role: 'assistant', content: 'Goodbye', timestamp: null, uuid: 'a-2' },
-              ],
-            };
-          case 'list_projects':
-            return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
-          case 'get_bundle_reconcile_state':
-            return MOCK_BUNDLE_RECONCILE_DONE;
-          case 'check_containers_running':
-            return true;
-          default:
-            return undefined;
-        }
-      };
-
-      store.resetForNewConversation();
-      await store.init();
-      await vi.waitFor(() => {
-        expect(calls).toContain('start_chat');
-      });
-      const resuming = store.resumeConversation('sess-resumed');
-      await vi.waitFor(() => {
-        expect(calls).toContain('resume_conversation');
-      });
-      pendingStart.resolve();
-      await pendingStart.promise;
-      pendingResume.resolve();
-      await resuming;
-
-      const replies = store
-        .messagesFromState()
-        .filter((m) => m.role === 'assistant')
-        .map((m) => m.blocks.map((b) => ('content' in b ? b.content : '')).join(''));
-      expect(replies).toEqual(['Hello', 'Goodbye']);
-      expect(store.lastKnownSessionId).toBe('sess-resumed');
-    });
-
-    it('keeps the conversation when a reply is still streaming', async () => {
-      const projectState = TestBed.inject(ProjectStateService);
-      await projectState.init();
-      mockTauri.invokeHandler = readyHandler(() => undefined);
-      store._setState({
-        messages: [{ role: 'user', blocks: [{ type: 'text', content: 'old' }], timestamp: 1 }],
-        currentBlocks: [],
-        sessionStats: null,
-      });
-      store.isStreaming = true;
-      const spy = vi.spyOn(mockTauri, 'invoke');
-
-      await expect(store.startNewConversation()).rejects.toThrow(NEW_CONVERSATION_STREAMING);
-
-      expect(store.messages.length).toBe(1);
-      expect(spy.mock.calls.filter((c) => c[0] === 'start_chat').length).toBe(0);
-    });
-
-    it('keeps the conversation when a session start is already in flight', async () => {
-      const projectState = TestBed.inject(ProjectStateService);
-      await projectState.init();
-      mockTauri.invokeHandler = readyHandler(() => undefined);
-      store._setState({
-        messages: [{ role: 'user', blocks: [{ type: 'text', content: 'old' }], timestamp: 1 }],
-        currentBlocks: [],
-        sessionStats: null,
-      });
-      const release = store.beginStartingSession();
-
-      await expect(store.startNewConversation()).rejects.toThrow(NEW_CONVERSATION_BUSY);
-
-      expect(store.messages.length).toBe(1);
-      release();
-    });
-
-    it('points at Settings when the backend rejects the start as unauthenticated', async () => {
-      const projectState = TestBed.inject(ProjectStateService);
-      await projectState.init();
-      mockTauri.invokeHandler = readyHandler(() => {
-        throw new Error('not authenticated');
-      });
-
-      await expect(store.startNewConversation()).rejects.toThrow(NEW_CONVERSATION_AUTH);
-      expect(projectState.status()).toBe('auth_required');
     });
   });
 
@@ -1895,6 +1614,223 @@ describe('ChatSessionStore', () => {
     });
   });
 
+  describe('a card that knows its conversation resumes it instead of starting a new one (SPEED-1045)', () => {
+    const KNOWN = 'sess-known';
+    const ready = async (
+      extra: (cmd: string, calls: string[]) => Promise<unknown> | undefined = () => undefined
+    ): Promise<string[]> => {
+      const projectState = TestBed.inject(ProjectStateService);
+      await projectState.init();
+      const calls: string[] = [];
+      mockTauri.invokeHandler = async (cmd: string) => {
+        calls.push(cmd);
+        const custom = await extra(cmd, calls);
+        if (custom !== undefined) return custom;
+        switch (cmd) {
+          case 'get_conversation':
+            return {
+              session_id: KNOWN,
+              messages: [{ role: 'assistant', content: 'earlier', timestamp: null, uuid: 'a-1' }],
+            };
+          case 'list_projects':
+            return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
+          case 'get_bundle_reconcile_state':
+            return MOCK_BUNDLE_RECONCILE_DONE;
+          case 'check_containers_running':
+            return true;
+          default:
+            return undefined;
+        }
+      };
+      return calls;
+    };
+
+    it('resumes an ended card and sends the message after the resume, not into the dead process', async () => {
+      const calls = await ready();
+      store.seedSessionId(KNOWN);
+      store.markSessionEnded();
+
+      await store.sendMessage('after the restart');
+      await vi.waitFor(() => {
+        expect(calls).toContain('send_message');
+      });
+
+      expect(calls.indexOf('resume_conversation')).toBeGreaterThan(-1);
+      expect(calls.indexOf('send_message')).toBeGreaterThan(calls.indexOf('get_conversation'));
+      expect(calls.filter((c) => c === 'send_message')).toHaveLength(1);
+      expect(calls).not.toContain('start_chat');
+      expect(store.sessionEnded()).toBe(false);
+    });
+
+    it('resumes on "no active session" with a known id and does not start a new session', async () => {
+      let sends = 0;
+      const calls = await ready(async (cmd) => {
+        if (cmd === 'send_message' && ++sends === 1) throw new Error('no active session');
+        return undefined;
+      });
+      store.seedSessionId(KNOWN);
+
+      await store.sendMessage('hello');
+      await vi.waitFor(() => {
+        expect(sends).toBe(2);
+      });
+
+      expect(calls).toContain('resume_conversation');
+      expect(calls).not.toContain('start_chat');
+    });
+
+    it.each(['session exited (exit status: 1)', 'Broken pipe (os error 32)'])(
+      'resumes on "%s" with a known id',
+      async (failure) => {
+        let sends = 0;
+        const calls = await ready(async (cmd) => {
+          if (cmd === 'send_message' && ++sends === 1) throw new Error(failure);
+          return undefined;
+        });
+        store.seedSessionId(KNOWN);
+
+        await store.sendMessage('hello');
+        await vi.waitFor(() => {
+          expect(sends).toBe(2);
+        });
+
+        expect(calls).toContain('resume_conversation');
+        expect(calls).not.toContain('start_chat');
+      }
+    );
+
+    it('starts a new session on "no active session" when the card has no known id', async () => {
+      let sends = 0;
+      const calls = await ready(async (cmd) => {
+        if (cmd === 'send_message' && ++sends === 1) throw new Error('no active session');
+        return undefined;
+      });
+
+      await store.sendMessage('hello');
+
+      expect(calls).toContain('start_chat');
+      expect(calls).not.toContain('resume_conversation');
+    });
+
+    it('returns the message to the composer, keeps the banner and starts nothing when the resume fails', async () => {
+      const calls = await ready(async (cmd) => {
+        if (cmd === 'resume_conversation') throw new Error('claude exploded');
+        return undefined;
+      });
+      store.seedSessionId(KNOWN);
+      store.markSessionEnded();
+
+      await store.sendMessage('keep me');
+
+      expect(calls).not.toContain('start_chat');
+      expect(calls).not.toContain('send_message');
+      expect(store.returnedStartSlot()).toBe('keep me');
+      expect(store.sessionEnded()).toBe(true);
+      expect(store.lastKnownSessionId).toBe(KNOWN);
+      const last = store.messagesFromState().at(-1);
+      expect((last?.blocks[0] as { content: string }).content).toContain(
+        'Failed to resume session'
+      );
+    });
+
+    it('returns the message and keeps the banner when the resume after a failed send fails', async () => {
+      const calls = await ready(async (cmd) => {
+        if (cmd === 'send_message') throw new Error('no active session');
+        if (cmd === 'resume_conversation') throw new Error('claude exploded');
+        return undefined;
+      });
+      store.seedSessionId(KNOWN);
+
+      await store.sendMessage('keep me');
+
+      expect(calls).not.toContain('start_chat');
+      expect(store.returnedStartSlot()).toBe('keep me');
+      expect(store.sessionEnded()).toBe(true);
+    });
+
+    it('resumes an ended card for a message with attachments but sends nothing', async () => {
+      const calls = await ready();
+      store.seedSessionId(KNOWN);
+      store.markSessionEnded();
+
+      await store.sendMessage({
+        text: 'look at this',
+        attachments: [
+          {
+            kind: 'image',
+            filename: 'a.png',
+            mediaType: 'image/png',
+            containerPath: '/workspace/.speedwave/pastes/a.png',
+          },
+        ],
+      });
+
+      expect(calls).toContain('resume_conversation');
+      expect(calls).not.toContain('send_message');
+      expect(store.returnedStartSlot()).toBeNull();
+      expect(store.messagesFromState().some((m) => m.role === 'user')).toBe(false);
+    });
+
+    const withAttachment: ChatInput = {
+      text: 'look at this',
+      attachments: [
+        {
+          kind: 'image',
+          filename: 'a.png',
+          mediaType: 'image/png',
+          containerPath: '/workspace/.speedwave/pastes/a.png',
+        },
+      ],
+    };
+    const lastError = (): string =>
+      (store.messagesFromState().at(-1)?.blocks[0] as { content: string }).content;
+
+    it('tells the user the attachments were not sent when a failed send with attachments is resumed', async () => {
+      const calls = await ready(async (cmd) => {
+        if (cmd === 'send_message') throw new Error('no active session');
+        return undefined;
+      });
+      store.seedSessionId(KNOWN);
+
+      await store.sendMessage(withAttachment);
+
+      expect(calls).toContain('resume_conversation');
+      expect(calls).not.toContain('start_chat');
+      expect(lastError()).toContain('The message was not sent because its attachments');
+      expect(store.returnedStartSlot()).toBe('look at this');
+    });
+
+    it('reports only the resume failure when a failed send with attachments cannot be resumed', async () => {
+      await ready(async (cmd) => {
+        if (cmd === 'send_message') throw new Error('no active session');
+        if (cmd === 'resume_conversation') throw new Error('claude exploded');
+        return undefined;
+      });
+      store.seedSessionId(KNOWN);
+
+      await store.sendMessage(withAttachment);
+
+      expect(lastError()).toContain('Failed to resume session');
+      expect(
+        store
+          .messagesFromState()
+          .some((m) =>
+            m.blocks.some((b) => 'content' in b && String(b.content).includes('was resumed'))
+          )
+      ).toBe(false);
+      expect(store.returnedStartSlot()).toBe('look at this');
+    });
+
+    it('exposes that a send resumes only for an ended card with a known id', () => {
+      expect(store.holdsDraftOnSend(1)).toBe(false);
+      store.markSessionEnded();
+      expect(store.holdsDraftOnSend(1)).toBe(false);
+      store.seedSessionId(KNOWN);
+      expect(store.holdsDraftOnSend(1)).toBe(true);
+      expect(store.holdsDraftOnSend(0)).toBe(false);
+    });
+  });
+
   describe('control-shape check runs on the wire text, not displayText', () => {
     const PLAN_MODE_PREFIX = '[Plan mode] Produce a plan only.\n\n';
 
@@ -2051,6 +1987,88 @@ describe('ChatSessionStore', () => {
     });
   });
 
+  describe('receiveChunk', () => {
+    const SAMPLES: { [K in StreamChunk['chunk_type']]: Extract<StreamChunk, { chunk_type: K }> } = {
+      Text: { chunk_type: 'Text', data: { content: 'x' } },
+      Thinking: { chunk_type: 'Thinking', data: { content: 'x' } },
+      ToolStart: { chunk_type: 'ToolStart', data: { tool_id: 't1', tool_name: 'Read' } },
+      ToolInputDelta: { chunk_type: 'ToolInputDelta', data: { tool_id: 't1', partial_json: '{' } },
+      ToolInputComplete: {
+        chunk_type: 'ToolInputComplete',
+        data: { tool_id: 't1', input_json: '{}' },
+      },
+      ToolResult: {
+        chunk_type: 'ToolResult',
+        data: { tool_id: 't1', content: 'x', is_error: false },
+      },
+      AskUserQuestion: {
+        chunk_type: 'AskUserQuestion',
+        data: { tool_id: 't1', questions: [], current_index: 0 },
+      },
+      Result: { chunk_type: 'Result', data: { session_id: 's1' } },
+      Error: { chunk_type: 'Error', data: { content: 'x' } },
+      SystemInit: { chunk_type: 'SystemInit', data: { model: 'm' } },
+      ControlChip: { chunk_type: 'ControlChip', data: { command: '/c', argument: '' } },
+      RateLimit: {
+        chunk_type: 'RateLimit',
+        data: {} as Extract<StreamChunk, { chunk_type: 'RateLimit' }>['data'],
+      },
+      UserMessageCommit: { chunk_type: 'UserMessageCommit', data: { uuid: 'u1' } },
+      QueueDrained: { chunk_type: 'QueueDrained', data: { session_id: 's1', text: 'x' } },
+      TurnStarted: { chunk_type: 'TurnStarted', data: { origin: 'user' } },
+      SubagentActivity: {
+        chunk_type: 'SubagentActivity',
+        data: { parent_tool_id: 'p1', tool_id: 't1', tool_name: 'Read', input_json: '{}' },
+      },
+      TaskStatus: {
+        chunk_type: 'TaskStatus',
+        data: { tool_id: 't1', status: 'running', summary: 'x' },
+      },
+      WorkflowProgress: {
+        chunk_type: 'WorkflowProgress',
+        data: { tool_id: 't1', phases: [], agents: [] },
+      },
+    };
+    const OUTSIDE_TURN = [
+      'SystemInit',
+      'RateLimit',
+      'QueueDrained',
+      'TurnStarted',
+      'SubagentActivity',
+      'TaskStatus',
+      'WorkflowProgress',
+    ];
+    const chunkTypes = Object.keys(SAMPLES) as StreamChunk['chunk_type'][];
+
+    it.each(chunkTypes)('%s outside a turn: passes only for the outside-turn types', (type) => {
+      const handle = vi.spyOn(store, 'handleStreamChunk').mockImplementation(() => undefined);
+      store.isStreaming = false;
+
+      store.receiveChunk(SAMPLES[type]);
+
+      expect(handle).toHaveBeenCalledTimes(OUTSIDE_TURN.includes(type) ? 1 : 0);
+    });
+
+    it.each(chunkTypes)('%s during a turn: passes', (type) => {
+      const handle = vi.spyOn(store, 'handleStreamChunk').mockImplementation(() => undefined);
+      store.isStreaming = true;
+
+      store.receiveChunk(SAMPLES[type]);
+
+      expect(handle).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(chunkTypes)('%s while the session is starting: dropped', (type) => {
+      const handle = vi.spyOn(store, 'handleStreamChunk').mockImplementation(() => undefined);
+      vi.spyOn(store, 'sessionStartInFlightFromState').mockReturnValue(true);
+      store.isStreaming = true;
+
+      store.receiveChunk(SAMPLES[type]);
+
+      expect(handle).not.toHaveBeenCalled();
+    });
+  });
+
   describe('handleStreamChunk', () => {
     it('accumulates text chunks into currentBlocks', () => {
       const chunk1: StreamChunk = { chunk_type: 'Text', data: { content: 'Hello ' } };
@@ -2092,6 +2110,20 @@ describe('ChatSessionStore', () => {
         expect(block.tool.tool_name).toBe('Read');
         expect(block.tool.status).toBe('running');
       }
+    });
+
+    it('leaves the blocks untouched on a SubagentActivity chunk', () => {
+      store.handleStreamChunk({
+        chunk_type: 'ToolStart',
+        data: { tool_id: 'p1', tool_name: 'Agent' },
+      });
+      const before = store.currentBlocks;
+      store.handleStreamChunk({
+        chunk_type: 'SubagentActivity',
+        data: { parent_tool_id: 'p1', tool_id: 's1', tool_name: 'Read', input_json: '{}' },
+      });
+
+      expect(store.currentBlocks).toBe(before);
     });
 
     it('handles ToolInputDelta chunk', () => {
@@ -2284,6 +2316,31 @@ describe('ChatSessionStore', () => {
         expect(mockLogger.warn).toHaveBeenCalledTimes(1);
       });
 
+      it('ToolResult warning names tool, id, length, error type and closing bracket flag only', () => {
+        startTool(TRUNCATED);
+        result();
+        expect(mockLogger.warn).toHaveBeenCalledWith(
+          `Failed to parse tool input for "SendMessage" (t1, ${TRUNCATED.length} chars, SyntaxError, ends with closing bracket: false)`
+        );
+      });
+
+      it('ToolResult warning for an unparseable input never carries a SENTINEL-997 value', () => {
+        const sentinel = 'SENTINEL-997-TOOL-INPUT';
+        startTool(
+          `{"file_path":"/tmp/${sentinel}.env","content":"password=${sentinel}" ${sentinel}}`,
+          'Write'
+        );
+        result();
+        const logged = [
+          ...mockLogger.warn.mock.calls,
+          ...mockLogger.info.mock.calls,
+          ...mockLogger.error.mock.calls,
+          ...mockLogger.debug.mock.calls,
+        ].flat();
+        expect(mockLogger.warn).toHaveBeenCalledTimes(1);
+        expect(JSON.stringify(logged)).not.toContain('SENTINEL-997');
+      });
+
       it('ToolResult with is_error also warns once for an unparseable input', () => {
         startTool('{"command":', 'Bash');
         result(true);
@@ -2316,7 +2373,7 @@ describe('ChatSessionStore', () => {
         );
       });
 
-      it('the parse warning names the tool, id and length but bounds the echoed input', () => {
+      it('the parse warning for a long input carries its length and no part of the content', () => {
         const huge = '{"content":"' + 'x'.repeat(5000);
         startTool(huge, 'Write');
         result();
@@ -2324,18 +2381,15 @@ describe('ChatSessionStore', () => {
         expect(message).toContain('"Write"');
         expect(message).toContain('t1');
         expect(message).toContain(`${huge.length} chars`);
-        expect(message).toContain('x'.repeat(50));
-        expect(message).not.toContain('x'.repeat(1000));
+        expect(message).not.toContain('xxxxx');
       });
 
-      it('the parse warning preview never cuts a surrogate pair', () => {
-        const head = '{"content":"';
-        const input = head + 'x'.repeat(199 - head.length) + '😀' + 'y'.repeat(50);
-        startTool(input, 'Write');
+      it('the parse warning flags an input that ends with a closing bracket', () => {
+        startTool('{"to": "a"}}', 'SendMessage');
         result();
-        const message = mockLogger.warn.mock.calls[0][0] as string;
-        expect(message).toContain('😀');
-        expect(message).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+        expect(mockLogger.warn).toHaveBeenCalledWith(
+          'Failed to parse tool input for "SendMessage" (t1, 12 chars, SyntaxError, ends with closing bracket: true)'
+        );
       });
 
       it('Result finalizes a still-running tool block as Interrupted', () => {
@@ -2500,6 +2554,97 @@ describe('ChatSessionStore', () => {
       await new Promise((r) => setTimeout(r, 0));
       expect(sentIds).toContain('msg_1');
       expect(sentIds).toContain('msg_2');
+    });
+
+    it('sends every response of a turn with tools to get_conversation_cost', async () => {
+      TestBed.inject(ProjectStateService).activeProject.set('proj');
+      let sentIds: string[] = [];
+      const spy = vi.spyOn(mockTauri, 'invoke');
+      spy.mockImplementation(async (cmd: string, args?: unknown) => {
+        if (cmd === 'get_usage_for_response') return { cost_usd: 0.1, cost_source: 'catalog' };
+        if (cmd === 'get_conversation_cost') {
+          sentIds = (args as { responseIds: string[] }).responseIds;
+          return 0.3;
+        }
+        return undefined;
+      });
+      store.handleStreamChunk({ chunk_type: 'Text', data: { content: 'a' } });
+      store.handleStreamChunk({
+        chunk_type: 'Result',
+        data: {
+          session_id: 'abc',
+          assistant_uuid: 'msg_3',
+          response_ids: ['msg_1', 'msg_2', 'msg_3'],
+          total_cost: 0.3,
+        },
+      });
+      await new Promise((r) => setTimeout(r, 0));
+      expect([...sentIds].sort()).toEqual(['msg_1', 'msg_2', 'msg_3']);
+      expect(store.messages.at(-1)?.meta?.response_ids).toEqual(['msg_1', 'msg_2', 'msg_3']);
+    });
+
+    it('a turn that ended in an error still counts its responses in get_conversation_cost', async () => {
+      TestBed.inject(ProjectStateService).activeProject.set('proj');
+      let sentIds: string[] = [];
+      const spy = vi.spyOn(mockTauri, 'invoke');
+      spy.mockImplementation(async (cmd: string, args?: unknown) => {
+        if (cmd === 'get_usage_for_response') return { cost_usd: 0.1, cost_source: 'catalog' };
+        if (cmd === 'get_conversation_cost') {
+          sentIds = (args as { responseIds: string[] }).responseIds;
+          return 0.2;
+        }
+        return undefined;
+      });
+      store.handleStreamChunk({ chunk_type: 'Text', data: { content: 'a' } });
+      store.handleStreamChunk({
+        chunk_type: 'Error',
+        data: { content: 'overloaded', turn_ended: true, response_ids: ['msg_e'] },
+      });
+      expect(store.messages.at(-1)?.meta?.response_ids).toEqual(['msg_e']);
+      store.handleStreamChunk({ chunk_type: 'Text', data: { content: 'b' } });
+      store.handleStreamChunk({
+        chunk_type: 'Result',
+        data: { session_id: 'abc', assistant_uuid: 'msg_n', total_cost: 0.2 },
+      });
+      await new Promise((r) => setTimeout(r, 0));
+      expect([...sentIds].sort()).toEqual(['msg_e', 'msg_n']);
+    });
+
+    it('a resumed turn counts every response of that turn in get_conversation_cost', async () => {
+      TestBed.inject(ProjectStateService).activeProject.set('proj');
+      let sentIds: string[] = [];
+      const spy = vi.spyOn(mockTauri, 'invoke');
+      spy.mockImplementation(async (cmd: string, args?: unknown) => {
+        if (cmd === 'get_usage_for_response') return { cost_usd: 0.1, cost_source: 'catalog' };
+        if (cmd === 'get_conversation_cost') {
+          sentIds = (args as { responseIds: string[] }).responseIds;
+          return 0.4;
+        }
+        return undefined;
+      });
+      store.loadMessages(
+        toChatMessages({
+          session_id: 'abc',
+          messages: [
+            { role: 'user', content: 'go', timestamp: null, uuid: 'u1' },
+            {
+              role: 'assistant',
+              content: 'done',
+              timestamp: null,
+              blocks: [{ type: 'text', content: 'done' }],
+              uuid: 'msg_b',
+              response_ids: ['msg_a', 'msg_b'],
+            },
+          ],
+        })
+      );
+      store.handleStreamChunk({ chunk_type: 'Text', data: { content: 'c' } });
+      store.handleStreamChunk({
+        chunk_type: 'Result',
+        data: { session_id: 'abc', assistant_uuid: 'msg_c', total_cost: 0.4 },
+      });
+      await new Promise((r) => setTimeout(r, 0));
+      expect([...sentIds].sort()).toEqual(['msg_a', 'msg_b', 'msg_c']);
     });
 
     it('lagging proxy append (get_usage_for_response null) keeps live CC and skips get_conversation_cost', async () => {
@@ -3061,6 +3206,69 @@ describe('ChatSessionStore', () => {
       });
 
       expect(store.sessionStats?.model).toBeUndefined();
+    });
+  });
+
+  describe('SystemInit slash commands', () => {
+    const initList = [
+      {
+        name: 'simplify',
+        description: null,
+        argument_hint: null,
+        kind: 'Command' as const,
+        plugin: null,
+      },
+    ];
+
+    it('hands the init list to the slash service under its tab id', () => {
+      const slash = TestBed.inject(SlashService);
+      slash.setActiveSession('test-tab-id');
+
+      store.handleStreamChunk({
+        chunk_type: 'SystemInit',
+        data: { model: 'claude-opus-4-6', slash_commands: initList },
+      });
+
+      expect(slash.commands()).toEqual(initList);
+    });
+
+    it('keeps the earlier list when an init carries none', () => {
+      const slash = TestBed.inject(SlashService);
+      slash.setActiveSession('test-tab-id');
+      store.handleStreamChunk({
+        chunk_type: 'SystemInit',
+        data: { model: 'claude-opus-4-6', slash_commands: initList },
+      });
+
+      store.handleStreamChunk({ chunk_type: 'SystemInit', data: { model: 'claude-opus-4-6' } });
+
+      expect(slash.commands()).toEqual(initList);
+    });
+
+    it('drops the list when a new conversation starts', () => {
+      const slash = TestBed.inject(SlashService);
+      slash.setActiveSession('test-tab-id');
+      store.handleStreamChunk({
+        chunk_type: 'SystemInit',
+        data: { model: 'claude-opus-4-6', slash_commands: initList },
+      });
+
+      store.resetForNewConversation();
+
+      expect(slash.commands()).toEqual([]);
+    });
+
+    it('drops the list when the tab is disposed', () => {
+      const slash = TestBed.inject(SlashService);
+      slash.setActiveSession('test-tab-id');
+      store.handleStreamChunk({
+        chunk_type: 'SystemInit',
+        data: { model: 'claude-opus-4-6', slash_commands: initList },
+      });
+
+      store.dispose();
+
+      expect(slash.commands()).toEqual([]);
     });
   });
 
@@ -3971,7 +4179,12 @@ describe('ChatSessionStore', () => {
         const started = createDeferred<void>();
         mockTauri.invokeHandler = async (cmd: string) =>
           cmd === 'start_chat' ? started.promise : undefined;
-        return { started, starting: store.startNewConversation() };
+        return {
+          started,
+          starting: (
+            store as unknown as { startFreshSession(): Promise<void> }
+          ).startFreshSession(),
+        };
       }
 
       it('an effort pick made while a fresh session starts is sent to it once the start completes, before any turn', async () => {
@@ -4074,94 +4287,6 @@ describe('ChatSessionStore', () => {
         expect(store.pendingModelOverride()).toBeNull();
       });
 
-      it('a model pick queued while sign-in refuses a new conversation never undoes a later pick', async () => {
-        liveConversation();
-        await Promise.resolve();
-        const start = createDeferred<void>();
-        overrideInvoke('start_chat', () => start.promise);
-        const invokeSpy = vi.spyOn(mockTauri, 'invoke');
-        const starting = store.startNewConversation();
-        await vi.waitFor(() => {
-          expect(indexOfCall(invokeSpy.mock.calls, (cmd) => cmd === 'start_chat')).toBeGreaterThan(
-            -1
-          );
-        });
-
-        await store.applyModelSelection(haikuPick);
-        expect(store.pendingModelOverride()).toBe('claude-haiku-4-5');
-        start.reject(new Error(`${SESSION_KEPT_MARKER}: Claude is not authenticated.`));
-        await expect(starting).rejects.toThrow();
-        expect(store.lastKnownSessionId).toBe(LIVE);
-        expect(store.pendingModelOverride()).toBe('claude-haiku-4-5');
-
-        await store.applyModelSelection({
-          ...haikuPick,
-          catalogId: 'claude-sonnet-5',
-          wireId: 'claude-sonnet-5',
-        });
-        store.isStreaming = true;
-        store.handleStreamChunk({ chunk_type: 'Result', data: { session_id: LIVE } } as never);
-        await new Promise((r) => setTimeout(r, 0));
-
-        const switched = invokeSpy.mock.calls
-          .filter(([cmd]) => cmd === 'switch_chat_model')
-          .map(([, args]) => (args as { model: string }).model);
-        expect(switched).toEqual(['claude-sonnet-5']);
-      });
-
-      it('an effort pick queued while sign-in refuses a new conversation reaches the earlier session at its next turn end', async () => {
-        liveConversation();
-        await Promise.resolve();
-        const start = createDeferred<void>();
-        overrideInvoke('start_chat', () => start.promise);
-        const invokeSpy = vi.spyOn(mockTauri, 'invoke');
-        const starting = store.startNewConversation();
-        await vi.waitFor(() => {
-          expect(indexOfCall(invokeSpy.mock.calls, (cmd) => cmd === 'start_chat')).toBeGreaterThan(
-            -1
-          );
-        });
-
-        await store.applyEffortSelection('max');
-        start.reject(new Error(`${SESSION_KEPT_MARKER}: Claude is not authenticated.`));
-        await expect(starting).rejects.toThrow();
-        expect(store.lastKnownSessionId).toBe(LIVE);
-        expect(indexOfCall(invokeSpy.mock.calls, (cmd) => cmd === 'apply_chat_effort')).toBe(-1);
-        store.isStreaming = true;
-        store.handleStreamChunk({ chunk_type: 'Result', data: { session_id: LIVE } } as never);
-
-        await vi.waitFor(() => {
-          expect(indexOfCall(invokeSpy.mock.calls, appliedEffort('max'))).toBeGreaterThan(-1);
-        });
-      });
-
-      it('a pick queued while a new conversation fails to spawn is dropped: the earlier process is already stopped', async () => {
-        liveConversation();
-        await Promise.resolve();
-        const start = createDeferred<void>();
-        overrideInvoke('start_chat', () => start.promise);
-        const invokeSpy = vi.spyOn(mockTauri, 'invoke');
-        const starting = store.startNewConversation();
-        await vi.waitFor(() => {
-          expect(indexOfCall(invokeSpy.mock.calls, (cmd) => cmd === 'start_chat')).toBeGreaterThan(
-            -1
-          );
-        });
-
-        await store.applyEffortSelection('max');
-        await store.applyModelSelection(haikuPick);
-        start.reject(new Error('failed to spawn claude'));
-        await expect(starting).rejects.toThrow(NEW_CONVERSATION_FAILED);
-
-        expect(store.lastKnownSessionId).toBe(LIVE);
-        expect(store.pendingModelOverride()).toBeNull();
-        store.isStreaming = true;
-        store.handleStreamChunk({ chunk_type: 'Result', data: { session_id: LIVE } } as never);
-        await new Promise((r) => setTimeout(r, 0));
-        expect(indexOfCall(invokeSpy.mock.calls, (cmd) => cmd === 'apply_chat_effort')).toBe(-1);
-        expect(indexOfCall(invokeSpy.mock.calls, switchedModel)).toBe(-1);
-      });
-
       it('the fresh start after a container restart drops the picks when sign-in refuses it: the restart ended the earlier session', async () => {
         liveConversation();
         await Promise.resolve();
@@ -4185,13 +4310,15 @@ describe('ChatSessionStore', () => {
         expect(store.pendingModelOverride()).toBeNull();
       });
 
-      it('a pick queued while a new conversation waits for images the backend kept the session for reaches it at its next turn end', async () => {
+      it('a pick queued while a new conversation fails to spawn is dropped: the earlier process is already stopped', async () => {
         liveConversation();
         await Promise.resolve();
         const start = createDeferred<void>();
         overrideInvoke('start_chat', () => start.promise);
         const invokeSpy = vi.spyOn(mockTauri, 'invoke');
-        const starting = store.startNewConversation();
+        const fresh = (
+          store as unknown as { startFreshSession(): Promise<void> }
+        ).startFreshSession();
         await vi.waitFor(() => {
           expect(indexOfCall(invokeSpy.mock.calls, (cmd) => cmd === 'start_chat')).toBeGreaterThan(
             -1
@@ -4199,20 +4326,22 @@ describe('ChatSessionStore', () => {
         });
 
         await store.applyEffortSelection('max');
-        start.reject(new Error(`${SESSION_KEPT_MARKER}: container images are still building`));
-        await expect(starting).rejects.toThrow(NEW_CONVERSATION_FAILED);
+        await store.applyModelSelection(haikuPick);
+        start.reject(new Error('failed to spawn claude'));
+        await fresh;
+
         expect(store.lastKnownSessionId).toBe(LIVE);
+        expect(store.pendingModelOverride()).toBeNull();
         store.isStreaming = true;
         store.handleStreamChunk({ chunk_type: 'Result', data: { session_id: LIVE } } as never);
-
-        await vi.waitFor(() => {
-          expect(indexOfCall(invokeSpy.mock.calls, appliedEffort('max'))).toBeGreaterThan(-1);
-        });
+        await new Promise((r) => setTimeout(r, 0));
+        expect(indexOfCall(invokeSpy.mock.calls, (cmd) => cmd === 'apply_chat_effort')).toBe(-1);
+        expect(indexOfCall(invokeSpy.mock.calls, switchedModel)).toBe(-1);
       });
 
       function resumeStarting(): {
         resumed: ReturnType<typeof createDeferred<void>>;
-        resuming: Promise<void>;
+        resuming: Promise<boolean>;
         invokeSpy: ReturnType<typeof vi.spyOn>;
       } {
         const resumed = createDeferred<void>();
@@ -4517,37 +4646,6 @@ describe('ChatSessionStore', () => {
         expect(provider).toEqual({ model: 'qwen3', contextTokens: 8192 });
       });
 
-      it('a New chat the backend kept writes back the pin its reset saved for a queued pick', async () => {
-        liveConversation();
-        await Promise.resolve();
-        const pin = pinStore('opus');
-        store.isStreaming = true;
-        await store.applyModelSelection(haikuPick);
-        store.handleStreamChunk({ chunk_type: 'Error', data: { content: 'upstream hiccup' } });
-        expect(store.pendingModelOverride()).toBe('claude-haiku-4-5');
-        overrideInvoke(
-          'start_chat',
-          rejected(`${SESSION_KEPT_MARKER}: container images are still building`)
-        );
-        const invokeSpy = vi.spyOn(mockTauri, 'invoke');
-
-        await expect(store.startNewConversation()).rejects.toThrow(NEW_CONVERSATION_FAILED);
-
-        await vi.waitFor(() => expect(pin()).toBe('opus'));
-        const calls = invokeSpy.mock.calls;
-        expect(launchModelOf(calls, 'start_chat')).toBe('claude-haiku-4-5');
-        expect(invokeSpy).toHaveBeenCalledWith('get_model_pin', { projectId: 'test' });
-        expect(invokeSpy).toHaveBeenCalledWith('set_model_pin', {
-          projectId: 'test',
-          model: 'claude-haiku-4-5',
-        });
-        expect(invokeSpy).toHaveBeenCalledWith('restore_model_pin', {
-          projectId: 'test',
-          model: null,
-        });
-        expect(store.pendingModelOverride()).toBe('claude-haiku-4-5');
-      });
-
       it('a resume that fails after the running session stopped drops the queued picks', async () => {
         liveConversation();
         await Promise.resolve();
@@ -4735,6 +4833,8 @@ describe('ChatSessionStore', () => {
           },
           pendingEffort: { level: 'max', project: 'test', mark: 0, request: 1 },
           confirmedModel: 'claude-sonnet-5',
+          subagentRuns: new Map([['a1', { activities: [], state: 'running', summary: '' }]]),
+          workflowRuns: new Map([['w1', { state: 'running', phases: [], agents: [] }]]),
         };
 
         internals.restoreConversationView(view);
@@ -4746,49 +4846,6 @@ describe('ChatSessionStore', () => {
         for (const [field, value] of Object.entries(view)) {
           expect(cleared[field], field).not.toEqual(value);
         }
-      });
-
-      it('a new conversation the backend refused before it stopped the running session shows that conversation again', async () => {
-        liveConversation();
-        await Promise.resolve();
-        overrideInvoke(
-          'start_chat',
-          rejected(`${SESSION_KEPT_MARKER}: container images are still building`)
-        );
-
-        await expect(store.startNewConversation()).rejects.toThrow(NEW_CONVERSATION_FAILED);
-
-        expect(JSON.stringify(store.messagesFromState())).toContain('Hello');
-        expect(store.sessionStatsFromState()?.session_id).toBe(LIVE);
-        expect(store.lastKnownSessionId).toBe(LIVE);
-      });
-
-      it('the kept-session prefix never reaches the start error the user reads', async () => {
-        liveConversation();
-        await Promise.resolve();
-        overrideInvoke(
-          'start_chat',
-          rejected(`${SESSION_KEPT_MARKER}: container images are still building`)
-        );
-
-        await expect(store.startNewConversation()).rejects.toThrow(NEW_CONVERSATION_FAILED);
-
-        const projectState = TestBed.inject(ProjectStateService);
-        expect(projectState.error).toContain('container images are still building');
-        expect(projectState.error).not.toContain(SESSION_KEPT_MARKER);
-      });
-
-      it('a new conversation that fails keeps the effort notice of the session it returns to', async () => {
-        liveConversation(rejected('chat session ended before the response'));
-        await Promise.resolve();
-        await store.applyEffortSelection('low');
-        expect(store.deferredEffort()).toBe('low');
-        overrideInvoke('start_chat', rejected('failed to spawn claude'));
-
-        await expect(store.startNewConversation()).rejects.toThrow(NEW_CONVERSATION_FAILED);
-
-        expect(store.lastKnownSessionId).toBe(LIVE);
-        expect(store.deferredEffort()).toBe('low');
       });
 
       it("an older model pick's failed switch is not reported, the newer pick's failed save is", async () => {
@@ -4866,7 +4923,7 @@ describe('ChatSessionStore', () => {
         await store.applyEffortSelection('max');
         await store.applyModelSelection(haikuPick);
         started.reject(new Error('failed to spawn claude'));
-        await expect(starting).rejects.toThrow();
+        await starting;
 
         expect(store.lastKnownSessionId).toBeNull();
         expect(store.pendingModelOverride()).toBeNull();
@@ -6570,6 +6627,18 @@ describe('ChatSessionStore', () => {
       expect(store.canRetryLastAssistant()).toBe(true);
     });
 
+    it('canRetryLastAssistant returns false for a turn Claude Code started on its own', () => {
+      seedRetryableSession();
+      const messages = store.messages;
+      const userIdx = messages.map((m) => m.role).lastIndexOf('user');
+      store._setState({
+        messages: messages.map((m, i) =>
+          i === userIdx ? { ...m, blocks: [{ type: 'turn_origin', origin: 'scheduled' }] } : m
+        ),
+      });
+      expect(store.canRetryLastAssistant()).toBe(false);
+    });
+
     it('canRetryLastAssistant returns false while streaming', () => {
       seedRetryableSession();
       store.isStreaming = true;
@@ -7262,6 +7331,308 @@ describe('ChatSessionStore', () => {
     });
   });
 
+  describe('a message queued during a session start (SPEED-919)', () => {
+    type Call = { cmd: string; args: unknown };
+    let calls: Call[];
+    let pendingStart: Deferred<void>;
+    let pendingResume: Deferred<void>;
+    let startFails: string | null;
+
+    beforeEach(async () => {
+      await TestBed.inject(ProjectStateService).init();
+      calls = [];
+      pendingStart = createDeferred<void>();
+      pendingResume = createDeferred<void>();
+      startFails = null;
+      mockTauri.invokeHandler = async (cmd: string, args?: unknown) => {
+        calls.push({ cmd, args });
+        switch (cmd) {
+          case 'start_chat':
+            await pendingStart.promise;
+            if (startFails) throw new Error(startFails);
+            return undefined;
+          case 'resume_conversation':
+            await pendingResume.promise;
+            if (startFails) throw new Error(startFails);
+            return undefined;
+          case 'get_conversation':
+            return { session_id: 'sess-resumed', messages: [] };
+          case 'list_projects':
+            return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
+          case 'get_bundle_reconcile_state':
+            return MOCK_BUNDLE_RECONCILE_DONE;
+          case 'check_containers_running':
+            return true;
+          default:
+            return undefined;
+        }
+      };
+    });
+
+    function sent(): unknown[] {
+      return calls.filter((c) => c.cmd === 'send_message').map((c) => c.args);
+    }
+
+    function backendQueueCalls(): Call[] {
+      return calls.filter((c) => c.cmd === 'queue_message' || c.cmd === 'cancel_queued_message');
+    }
+
+    async function beginStart(): Promise<{ done: Promise<unknown> }> {
+      const done = store.startChatSession();
+      await vi.waitFor(() => expect(calls.map((c) => c.cmd)).toContain('start_chat'));
+      expect(store.sessionStartInFlightFromState()).toBe(true);
+      return { done };
+    }
+
+    it('holds the text in the store and sends it as a new turn once the start completes', async () => {
+      const { done: starting } = await beginStart();
+
+      const displaced = await store.queueMessage('typed while starting');
+
+      expect(displaced).toBeNull();
+      expect(store.pendingQueue?.text).toBe('typed while starting');
+      expect(store.pendingQueueFromState()?.text).toBe('typed while starting');
+      expect(sent()).toEqual([]);
+      expect(backendQueueCalls()).toEqual([]);
+
+      pendingStart.resolve();
+      await starting;
+
+      await vi.waitFor(() =>
+        expect(sent()).toEqual([
+          {
+            blocks: [{ type: 'text', text: 'typed while starting' }],
+            displayText: 'typed while starting',
+            tabId: 'test-tab-id',
+          },
+        ])
+      );
+      expect(store.pendingQueue).toBeNull();
+      expect(store.isStreaming).toBe(true);
+      expect(store.messages.at(-1)?.blocks).toEqual([
+        { type: 'text', content: 'typed while starting' },
+      ]);
+      expect(backendQueueCalls()).toEqual([]);
+    });
+
+    it('replaces an earlier text queued during the same start', async () => {
+      const { done: starting } = await beginStart();
+
+      await store.queueMessage('first thought');
+      const displaced = await store.queueMessage('second thought');
+
+      expect(displaced).toBe('first thought');
+      pendingStart.resolve();
+      await starting;
+      await vi.waitFor(() => expect(sent()).toHaveLength(1));
+      expect(sent()[0]).toMatchObject({ displayText: 'second thought' });
+    });
+
+    it('hands the text to the backend queue when a turn began before the session was ready', async () => {
+      const { done: starting } = await beginStart();
+      await store.queueMessage('after the running turn');
+
+      store.isStreaming = true;
+      pendingStart.resolve();
+      await starting;
+      await new Promise((r) => setTimeout(r, 0));
+
+      expect(sent()).toEqual([]);
+      expect(store.pendingQueue?.text).toBe('after the running turn');
+      store.handleStreamChunk({
+        chunk_type: 'SystemInit',
+        data: { model: 'claude-opus-4-6', session_id: 'sess-turn' },
+      });
+      await vi.waitFor(() =>
+        expect(backendQueueCalls()).toEqual([
+          {
+            cmd: 'queue_message',
+            args: { sessionId: 'sess-turn', text: 'after the running turn' },
+          },
+        ])
+      );
+      store.handleStreamChunk({
+        chunk_type: 'QueueDrained',
+        data: { session_id: 'sess-turn', text: 'after the running turn' },
+      });
+      expect(store.pendingQueue).toBeNull();
+    });
+
+    it('cancel clears the slot without a backend call and the start sends nothing', async () => {
+      const { done: starting } = await beginStart();
+      await store.queueMessage('never mind');
+
+      await store.cancelQueuedMessage();
+
+      expect(store.pendingQueue).toBeNull();
+      pendingStart.resolve();
+      await starting;
+      await new Promise((r) => setTimeout(r, 0));
+      expect(sent()).toEqual([]);
+      expect(backendQueueCalls()).toEqual([]);
+    });
+
+    it('returns the text after a failed start and drops the slot once the composer took it', async () => {
+      const { done: starting } = await beginStart();
+      await store.queueMessage('lost start');
+
+      startFails = 'chat backend crashed';
+      pendingStart.resolve();
+      await starting;
+
+      expect(store.returnedStartSlot()).toBe('lost start');
+      expect(store.pendingQueue?.text).toBe('lost start');
+      expect(sent()).toEqual([]);
+
+      store.settleReturnedStartSlot();
+
+      expect(store.returnedStartSlot()).toBeNull();
+      expect(store.pendingQueue).toBeNull();
+    });
+
+    it('returns the text after a start refused for sign-in', async () => {
+      const { done: starting } = await beginStart();
+      await store.queueMessage('needs sign-in');
+
+      startFails = 'not authenticated';
+      pendingStart.resolve();
+      await starting;
+
+      expect(store.returnedStartSlot()).toBe('needs sign-in');
+    });
+
+    it('does not send a returned slot no composer took yet with the next successful start', async () => {
+      const { done: failing } = await beginStart();
+      await store.queueMessage('returned while no composer was shown');
+      startFails = 'chat backend crashed';
+      pendingStart.resolve();
+      await failing;
+
+      startFails = null;
+      pendingStart = createDeferred<void>();
+      const { done: retry } = await beginStart();
+      pendingStart.resolve();
+      await retry;
+      await new Promise((r) => setTimeout(r, 0));
+
+      expect(sent()).toEqual([]);
+      expect(store.returnedStartSlot()).toBe('returned while no composer was shown');
+    });
+
+    it('a new text queued during the next start replaces the returned one', async () => {
+      const { done: failing } = await beginStart();
+      await store.queueMessage('older');
+      startFails = 'chat backend crashed';
+      pendingStart.resolve();
+      await failing;
+
+      startFails = null;
+      pendingStart = createDeferred<void>();
+      const { done: retry } = await beginStart();
+      const displaced = await store.queueMessage('newer');
+
+      expect(displaced).toBe('older');
+      expect(store.returnedStartSlot()).toBeNull();
+      pendingStart.resolve();
+      await retry;
+      await vi.waitFor(() => expect(sent()).toHaveLength(1));
+      expect(sent()[0]).toMatchObject({ displayText: 'newer' });
+    });
+
+    it('sends the text after a resume completes', async () => {
+      const resuming = store.resumeConversation('sess-resumed');
+      await vi.waitFor(() => expect(calls.map((c) => c.cmd)).toContain('resume_conversation'));
+      expect(store.sessionStartInFlightFromState()).toBe(true);
+
+      await store.queueMessage('continue please');
+      expect(backendQueueCalls()).toEqual([]);
+
+      pendingResume.resolve();
+      await resuming;
+
+      await vi.waitFor(() => expect(sent()).toHaveLength(1));
+      expect(sent()[0]).toMatchObject({ displayText: 'continue please' });
+      expect(store.pendingQueue).toBeNull();
+    });
+
+    it('returns the text after a failed resume', async () => {
+      const resuming = store.resumeConversation('sess-resumed');
+      await vi.waitFor(() => expect(calls.map((c) => c.cmd)).toContain('resume_conversation'));
+      await store.queueMessage('resume failed');
+
+      startFails = 'failed to spawn claude';
+      pendingResume.resolve();
+      await resuming;
+
+      expect(store.returnedStartSlot()).toBe('resume failed');
+      expect(sent()).toEqual([]);
+    });
+
+    it('does not send a returned slot with the next turn', async () => {
+      const { done: failing } = await beginStart();
+      await store.queueMessage('returned to the composer');
+      startFails = 'chat backend crashed';
+      pendingStart.resolve();
+      await failing;
+      store.settleReturnedStartSlot();
+
+      store.seedSessionId('sess-kept');
+      await store.sendMessage('typed after the failure');
+      await new Promise((r) => setTimeout(r, 0));
+
+      expect(sent()).toHaveLength(1);
+      expect(sent()[0]).toMatchObject({ displayText: 'typed after the failure' });
+      expect(backendQueueCalls()).toEqual([]);
+      expect(store.pendingQueue).toBeNull();
+    });
+
+    it('keeps the slot across a reset and sends it after the start that follows', async () => {
+      const { done: superseded } = await beginStart();
+      await store.queueMessage('survives the reset');
+
+      store.resetForNewConversation();
+      expect(store.pendingQueue?.text).toBe('survives the reset');
+      pendingStart.resolve();
+      await superseded;
+      await new Promise((r) => setTimeout(r, 0));
+      expect(sent()).toEqual([]);
+
+      pendingStart = createDeferred<void>();
+      const { done: next } = await beginStart();
+      pendingStart.resolve();
+      await next;
+
+      await vi.waitFor(() => expect(sent()).toHaveLength(1));
+      expect(sent()[0]).toMatchObject({ displayText: 'survives the reset' });
+    });
+
+    it('returns a held slot when a resume finds no active project', async () => {
+      const { done: failing } = await beginStart();
+      await store.queueMessage('no project to resume in');
+      startFails = 'chat backend crashed';
+      pendingStart.resolve();
+      await failing;
+      TestBed.inject(ProjectStateService).activeProject.set(null);
+
+      await store.resumeConversation('sess-resumed');
+      await new Promise((r) => setTimeout(r, 0));
+
+      expect(sent()).toEqual([]);
+      expect(store.returnedStartSlot()).toBe('no project to resume in');
+    });
+
+    it('queues to the backend as before when no start is in flight', async () => {
+      store.seedSessionId('sess-live');
+      store.isStreaming = true;
+
+      await store.queueMessage('mid-turn');
+
+      expect(backendQueueCalls()).toEqual([
+        { cmd: 'queue_message', args: { sessionId: 'sess-live', text: 'mid-turn' } },
+      ]);
+    });
+  });
+
   describe('state-tree signal projections', () => {
     it('initial state matches DEFAULT_STATE_TREE', () => {
       const s = store.state();
@@ -7623,22 +7994,29 @@ describe('ChatSessionStore', () => {
   });
 
   describe('mapNotLoggedInError', () => {
-    it('maps Claude Code\'s "not logged in" error to a Settings-pointing message', () => {
-      expect(mapNotLoggedInError('Not logged in · Please run /login')).toContain('Settings');
-      expect(mapNotLoggedInError('some unrelated error')).toBeNull();
+    it('maps Claude Code\'s "not logged in" error to a message for the active provider', () => {
+      expect(mapNotLoggedInError('Not logged in · Please run /login', 'anthropic_oauth')).toBe(
+        'Your claude.ai session expired. Sign in again in Settings.'
+      );
+      for (const kind of ['anthropic_api_key', 'local', 'open_router', null] as const) {
+        expect(mapNotLoggedInError('Not logged in · Please run /login', kind)).toBe(
+          'The provider rejected the credentials. Check the API key or provider settings.'
+        );
+      }
+      expect(mapNotLoggedInError('some unrelated error', 'anthropic_oauth')).toBeNull();
     });
 
     it('matches "not authenticated" wording variants', () => {
-      expect(mapNotLoggedInError('Not authenticated')).not.toBeNull();
+      expect(mapNotLoggedInError('Not authenticated', null)).not.toBeNull();
     });
 
     it('is case-insensitive', () => {
-      expect(mapNotLoggedInError('NOT LOGGED IN')).not.toBeNull();
+      expect(mapNotLoggedInError('NOT LOGGED IN', null)).not.toBeNull();
     });
 
     it('returns null for unknown errors', () => {
-      expect(mapNotLoggedInError('')).toBeNull();
-      expect(mapNotLoggedInError('rate limit exceeded')).toBeNull();
+      expect(mapNotLoggedInError('', null)).toBeNull();
+      expect(mapNotLoggedInError('rate limit exceeded', null)).toBeNull();
     });
   });
 
@@ -7694,7 +8072,7 @@ describe('ChatSessionStore', () => {
   });
 
   describe('handleStreamChunk Error — not-logged-in mapping', () => {
-    it('replaces Claude Code\'s "not logged in" error with a Settings-pointing message', () => {
+    it('replaces Claude Code\'s "not logged in" error with a provider-settings message', () => {
       store.isStreaming = true;
 
       store.handleStreamChunk({
@@ -7707,8 +8085,194 @@ describe('ChatSessionStore', () => {
       );
       expect(errBlock).toBeDefined();
       if (errBlock?.type === 'error') {
-        expect(errBlock.content).toContain('Settings');
+        expect(errBlock.content).toContain('provider settings');
       }
+    });
+  });
+
+  describe('handleStreamChunk Error — authentication failure', () => {
+    const AUTH_ERROR: StreamChunk = {
+      chunk_type: 'Error',
+      data: {
+        content: 'Failed to authenticate: OAuth session expired and could not be refreshed',
+        turn_ended: true,
+        kind: 'authentication_failed',
+      },
+    };
+    const AUTH_REQUIRED_STATUS = {
+      status: 'auth_required',
+      api_key_configured: false,
+      oauth_authenticated: false,
+      needs_anthropic_auth: true,
+      provider_configured: true,
+    };
+    const READY_STATUS = {
+      status: 'ready',
+      api_key_configured: false,
+      oauth_authenticated: true,
+      needs_anthropic_auth: true,
+      provider_configured: true,
+    };
+    let projectState: ProjectStateService;
+    let invoked: string[];
+
+    function answerWith(authStatus: object, providerKind = 'anthropic_oauth'): void {
+      invoked = [];
+      mockTauri.invokeHandler = async (cmd: string) => {
+        invoked.push(cmd);
+        if (cmd === 'get_auth_status') return authStatus;
+        if (cmd === 'get_llm_config') {
+          return {
+            provider: 'anthropic',
+            model: null,
+            base_url: null,
+            default_base_url: null,
+            providers: [{ id: 'p1', kind: providerKind }],
+            active: { provider_id: 'p1' },
+          };
+        }
+        return undefined;
+      };
+    }
+
+    function lastErrorBlock(): { content: string; kind?: string } | undefined {
+      const block = store.messages[store.messages.length - 1]?.blocks.find(
+        (b) => b.type === 'error'
+      );
+      return block?.type === 'error' ? block : undefined;
+    }
+
+    beforeEach(() => {
+      projectState = TestBed.inject(ProjectStateService);
+      projectState.activeProject.set('test');
+      projectState.status.set('ready');
+      store.isStreaming = true;
+    });
+
+    it('re-checks the login and turns a confirmed expiry into an auth_required block', async () => {
+      answerWith(AUTH_REQUIRED_STATUS);
+      await store.refreshLlmConfigCache();
+
+      store.handleStreamChunk(AUTH_ERROR);
+      await vi.waitFor(() => expect(lastErrorBlock()?.kind).toBe('auth_required'));
+
+      expect(invoked).toContain('get_auth_status');
+      expect(projectState.status()).toBe('auth_required');
+      expect(lastErrorBlock()?.content).toBe(
+        'Your claude.ai session expired. Sign in again in Settings.'
+      );
+      expect(store.authFailed()).toBe(true);
+      expect(store.isStreaming).toBe(false);
+    });
+
+    it('shows the auth_required kind in the rendered state tree', async () => {
+      answerWith(AUTH_REQUIRED_STATUS);
+      await store.refreshLlmConfigCache();
+
+      store.handleStreamChunk(AUTH_ERROR);
+      await vi.waitFor(() => expect(store.authFailed()).toBe(true));
+      await vi.waitFor(() => expect(invoked).toContain('close_chat_tab'));
+
+      const rendered = store.messagesFromState();
+      const block = rendered[rendered.length - 1]?.blocks.find((b) => b.type === 'error');
+      expect(block).toMatchObject({ kind: 'auth_required' });
+    });
+
+    it('words the message for a provider other than claude.ai', async () => {
+      answerWith(AUTH_REQUIRED_STATUS, 'anthropic_api_key');
+      await store.refreshLlmConfigCache();
+
+      store.handleStreamChunk(AUTH_ERROR);
+      await vi.waitFor(() => expect(lastErrorBlock()?.kind).toBe('auth_required'));
+
+      expect(lastErrorBlock()?.content).toBe(
+        'The provider rejected the credentials. Check the API key or provider settings.'
+      );
+    });
+
+    it('stops the Claude Code session of the tab', async () => {
+      answerWith(AUTH_REQUIRED_STATUS);
+
+      store.handleStreamChunk(AUTH_ERROR);
+      await vi.waitFor(() => expect(invoked).toContain('close_chat_tab'));
+    });
+
+    it('keeps the chat on screen while the check runs and after it confirms the expiry', async () => {
+      answerWith(AUTH_REQUIRED_STATUS);
+      const observed: boolean[] = [];
+      projectState.onChange(() => {
+        if (projectState.status() === 'auth_required') observed.push(store.authFailed());
+      });
+
+      store.handleStreamChunk(AUTH_ERROR);
+      await vi.waitFor(() => expect(invoked).toContain('close_chat_tab'));
+
+      expect(observed).toEqual([true]);
+      expect(store.authFailed()).toBe(true);
+    });
+
+    it('lets the input back once the project is signed in again', async () => {
+      answerWith(AUTH_REQUIRED_STATUS);
+      store.handleStreamChunk(AUTH_ERROR);
+      await vi.waitFor(() => expect(store.authFailed()).toBe(true));
+      await vi.waitFor(() => expect(invoked).toContain('close_chat_tab'));
+
+      store.releaseAuthFailure();
+
+      expect(store.authFailed()).toBe(false);
+    });
+
+    it('resumes the known session once the sign-in is back', async () => {
+      answerWith(AUTH_REQUIRED_STATUS);
+      store.seedSessionId('sess-1');
+      store.handleStreamChunk(AUTH_ERROR);
+      await vi.waitFor(() => expect(invoked).toContain('close_chat_tab'));
+      invoked.length = 0;
+
+      store.releaseAuthFailure();
+
+      await vi.waitFor(() => expect(invoked).toContain('resume_conversation'));
+    });
+
+    it('does not resume when no session is known', async () => {
+      answerWith(AUTH_REQUIRED_STATUS);
+      store.handleStreamChunk(AUTH_ERROR);
+      await vi.waitFor(() => expect(invoked).toContain('close_chat_tab'));
+      invoked.length = 0;
+
+      store.releaseAuthFailure();
+      await new Promise((r) => setTimeout(r, 0));
+
+      expect(invoked).not.toContain('resume_conversation');
+    });
+
+    it('treats the error as a plain one when the login is still valid', async () => {
+      answerWith(READY_STATUS);
+
+      store.handleStreamChunk(AUTH_ERROR);
+      await vi.waitFor(() => expect(invoked).toContain('get_auth_status'));
+      await vi.waitFor(() => expect(store.authFailed()).toBe(false));
+
+      expect(projectState.status()).toBe('ready');
+      expect(lastErrorBlock()).toStrictEqual({
+        type: 'error',
+        content: 'Failed to authenticate: OAuth session expired and could not be refreshed',
+      });
+      expect(invoked).not.toContain('close_chat_tab');
+    });
+
+    it('does not re-check the login for an error without a kind', async () => {
+      answerWith(AUTH_REQUIRED_STATUS);
+
+      store.handleStreamChunk({
+        chunk_type: 'Error',
+        data: { content: 'API Error: 500', turn_ended: true },
+      });
+      await new Promise((r) => setTimeout(r, 0));
+
+      expect(invoked).not.toContain('get_auth_status');
+      expect(store.authFailed()).toBe(false);
+      expect(lastErrorBlock()).toStrictEqual({ type: 'error', content: 'API Error: 500' });
     });
   });
 
@@ -7827,7 +8391,334 @@ describe('ChatSessionStore', () => {
     });
   });
 
-  describe('startNewConversation across a project switch', () => {
+  describe('a fresh start', () => {
+    function readyHandler(startChat: () => void) {
+      return async (cmd: string) => {
+        if (cmd === 'start_chat') return startChat();
+        if (cmd === 'list_projects')
+          return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
+        if (cmd === 'get_bundle_reconcile_state') return MOCK_BUNDLE_RECONCILE_DONE;
+        if (cmd === 'check_containers_running') return true;
+        return undefined;
+      };
+    }
+
+    function startFresh(): Promise<void> {
+      return (store as unknown as { startFreshSession(): Promise<void> }).startFreshSession();
+    }
+
+    function errorTexts(): string[] {
+      return store
+        .messagesFromState()
+        .flatMap((m) => m.blocks)
+        .flatMap((b) => (b.type === 'error' ? [b.content] : []));
+    }
+
+    function withOldMessage(): void {
+      store._setState({
+        messages: [{ role: 'user', blocks: [{ type: 'text', content: 'old' }], timestamp: 1 }],
+        currentBlocks: [],
+        sessionStats: null,
+      });
+    }
+
+    it('clears the conversation and awaits a started session', async () => {
+      const projectState = TestBed.inject(ProjectStateService);
+      await projectState.init();
+      mockTauri.invokeHandler = readyHandler(() => undefined);
+      withOldMessage();
+      const spy = vi.spyOn(mockTauri, 'invoke');
+
+      await startFresh();
+
+      expect(store.messages.length).toBe(0);
+      expect(spy.mock.calls.filter((c) => c[0] === 'start_chat').length).toBe(1);
+      expect(store.lastKnownSessionId).toBeNull();
+      expect(store.hasConversation()).toBe(false);
+      expect(errorTexts()).toEqual([]);
+    });
+
+    it('leaves a resume that superseded it owning the session id', async () => {
+      const projectState = TestBed.inject(ProjectStateService);
+      await projectState.init();
+      const pendingStart = createDeferred();
+      const pendingResume = createDeferred();
+      const calls: string[] = [];
+      mockTauri.invokeHandler = async (cmd: string) => {
+        calls.push(cmd);
+        switch (cmd) {
+          case 'start_chat':
+            await pendingStart.promise;
+            return undefined;
+          case 'resume_conversation':
+            await pendingResume.promise;
+            return undefined;
+          case 'get_conversation':
+            return { session_id: 'sess-resumed', messages: [] };
+          case 'list_projects':
+            return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
+          case 'get_bundle_reconcile_state':
+            return MOCK_BUNDLE_RECONCILE_DONE;
+          case 'check_containers_running':
+            return true;
+          default:
+            return undefined;
+        }
+      };
+      store.seedSessionId('sess-stale');
+
+      const starting = startFresh();
+      await vi.waitFor(() => {
+        expect(calls).toContain('start_chat');
+      });
+      const resuming = store.resumeConversation('sess-resumed');
+      pendingStart.resolve();
+
+      await starting;
+      expect(errorTexts()).toEqual([
+        `Could not start a new conversation: ${NEW_CONVERSATION_BUSY}`,
+      ]);
+      expect(store.lastKnownSessionId).toBe('sess-resumed');
+      expect(store.newConversationBlockedReason()).toBe(NEW_CONVERSATION_BUSY);
+
+      pendingResume.resolve();
+      await resuming;
+      expect(store.lastKnownSessionId).toBe('sess-resumed');
+    });
+
+    it('reads the resumed transcript only after the resume stopped the session writing it', async () => {
+      const projectState = TestBed.inject(ProjectStateService);
+      await projectState.init();
+      const pendingResume = createDeferred();
+      let resumed = false;
+      const hello = { role: 'assistant', content: 'Hello', timestamp: null, uuid: 'a-1' };
+      const goodbye = { role: 'assistant', content: 'Goodbye', timestamp: null, uuid: 'a-2' };
+      mockTauri.invokeHandler = async (cmd: string) => {
+        switch (cmd) {
+          case 'resume_conversation':
+            await pendingResume.promise;
+            resumed = true;
+            return undefined;
+          case 'get_conversation':
+            return {
+              session_id: 'sess-resumed',
+              messages: resumed ? [hello, goodbye] : [hello],
+            };
+          case 'list_projects':
+            return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
+          case 'get_bundle_reconcile_state':
+            return MOCK_BUNDLE_RECONCILE_DONE;
+          case 'check_containers_running':
+            return true;
+          default:
+            return undefined;
+        }
+      };
+
+      const resuming = store.resumeConversation('sess-resumed');
+      pendingResume.resolve();
+      await resuming;
+
+      const replies = store
+        .messagesFromState()
+        .filter((m) => m.role === 'assistant')
+        .map((m) => m.blocks.map((b) => ('content' in b ? b.content : '')).join(''));
+      expect(replies).toEqual(['Hello', 'Goodbye']);
+    });
+
+    it('shows the resumed transcript when a new-conversation start finishes during the resume', async () => {
+      const projectState = TestBed.inject(ProjectStateService);
+      await projectState.init();
+      const pendingStart = createDeferred();
+      const pendingResume = createDeferred();
+      const calls: string[] = [];
+      mockTauri.invokeHandler = async (cmd: string) => {
+        calls.push(cmd);
+        switch (cmd) {
+          case 'start_chat':
+            await pendingStart.promise;
+            return undefined;
+          case 'resume_conversation':
+            await pendingResume.promise;
+            return undefined;
+          case 'get_conversation':
+            return {
+              session_id: 'sess-resumed',
+              messages: [
+                { role: 'user', content: 'Say hello in one word.', timestamp: null },
+                { role: 'assistant', content: 'Hello', timestamp: null, uuid: 'a-1' },
+                { role: 'user', content: 'Say goodbye in one word.', timestamp: null },
+                { role: 'assistant', content: 'Goodbye', timestamp: null, uuid: 'a-2' },
+              ],
+            };
+          case 'list_projects':
+            return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
+          case 'get_bundle_reconcile_state':
+            return MOCK_BUNDLE_RECONCILE_DONE;
+          case 'check_containers_running':
+            return true;
+          default:
+            return undefined;
+        }
+      };
+
+      store.resetForNewConversation();
+      await store.init();
+      await vi.waitFor(() => {
+        expect(calls).toContain('start_chat');
+      });
+      const resuming = store.resumeConversation('sess-resumed');
+      await vi.waitFor(() => {
+        expect(calls).toContain('resume_conversation');
+      });
+      pendingStart.resolve();
+      await pendingStart.promise;
+      pendingResume.resolve();
+      await resuming;
+
+      const replies = store
+        .messagesFromState()
+        .filter((m) => m.role === 'assistant')
+        .map((m) => m.blocks.map((b) => ('content' in b ? b.content : '')).join(''));
+      expect(replies).toEqual(['Hello', 'Goodbye']);
+      expect(store.lastKnownSessionId).toBe('sess-resumed');
+    });
+
+    it('claims the bootstrap slot so a later init does not start a second session', async () => {
+      const projectState = TestBed.inject(ProjectStateService);
+      await projectState.init();
+      mockTauri.invokeHandler = readyHandler(() => undefined);
+      const spy = vi.spyOn(mockTauri, 'invoke');
+
+      await startFresh();
+      await store.init();
+      await new Promise((r) => setTimeout(r, 0));
+
+      expect(spy.mock.calls.filter((c) => c[0] === 'start_chat').length).toBe(1);
+    });
+
+    it('reports the failure and releases the slot when the session never starts', async () => {
+      const projectState = TestBed.inject(ProjectStateService);
+      await projectState.init();
+      let fail = true;
+      mockTauri.invokeHandler = readyHandler(() => {
+        if (fail) throw new Error('chat backend crashed');
+        return undefined;
+      });
+      store.seedSessionId('sess-old');
+      (
+        store as unknown as { _deferredEffort: { set(v: string | null): void } }
+      )._deferredEffort.set('low');
+
+      await startFresh();
+
+      expect(errorTexts()).toEqual([
+        `Could not start a new conversation: ${NEW_CONVERSATION_FAILED}`,
+      ]);
+      expect((store as unknown as { initialized: boolean }).initialized).toBe(false);
+      expect(store.lastKnownSessionId).toBe('sess-old');
+      expect(store.deferredEffort()).toBe('low');
+
+      fail = false;
+      projectState.status.set('ready');
+      const spy = vi.spyOn(mockTauri, 'invoke');
+      await startFresh();
+      expect(spy.mock.calls.filter((c) => c[0] === 'start_chat').length).toBe(1);
+    });
+
+    it('keeps the conversation and names the cause when the project is not ready', async () => {
+      const projectState = TestBed.inject(ProjectStateService);
+      await projectState.init();
+      mockTauri.invokeHandler = readyHandler(() => undefined);
+      withOldMessage();
+      projectState.status.set('starting');
+      const spy = vi.spyOn(mockTauri, 'invoke');
+
+      await startFresh();
+
+      expect(store.messages.length).toBe(2);
+      expect(errorTexts()).toEqual([
+        `Could not start a new conversation: ${NEW_CONVERSATION_BUSY}`,
+      ]);
+      expect(spy.mock.calls.filter((c) => c[0] === 'start_chat').length).toBe(0);
+    });
+
+    it('tells the user to open a project instead of asking them to wait', async () => {
+      const projectState = TestBed.inject(ProjectStateService);
+      await projectState.init();
+      projectState.activeProject.set(null);
+
+      await startFresh();
+
+      expect(errorTexts()).toEqual([
+        `Could not start a new conversation: ${NEW_CONVERSATION_NO_PROJECT}`,
+      ]);
+    });
+
+    it('refuses while a resume owns the session', async () => {
+      const projectState = TestBed.inject(ProjectStateService);
+      await projectState.init();
+      mockTauri.invokeHandler = readyHandler(() => undefined);
+      const resuming = store.resumeConversation('sess-1');
+
+      await startFresh();
+
+      expect(errorTexts()).toEqual([
+        `Could not start a new conversation: ${NEW_CONVERSATION_BUSY}`,
+      ]);
+      await resuming;
+    });
+
+    it('keeps the conversation when a reply is still streaming', async () => {
+      const projectState = TestBed.inject(ProjectStateService);
+      await projectState.init();
+      mockTauri.invokeHandler = readyHandler(() => undefined);
+      withOldMessage();
+      store.isStreaming = true;
+      const spy = vi.spyOn(mockTauri, 'invoke');
+
+      await startFresh();
+
+      expect(store.messages.length).toBe(2);
+      expect(errorTexts()).toEqual([
+        `Could not start a new conversation: ${NEW_CONVERSATION_STREAMING}`,
+      ]);
+      expect(spy.mock.calls.filter((c) => c[0] === 'start_chat').length).toBe(0);
+    });
+
+    it('keeps the conversation when a session start is already in flight', async () => {
+      const projectState = TestBed.inject(ProjectStateService);
+      await projectState.init();
+      mockTauri.invokeHandler = readyHandler(() => undefined);
+      withOldMessage();
+      const release = store.beginStartingSession();
+
+      await startFresh();
+
+      expect(store.messages.length).toBe(2);
+      expect(errorTexts()).toEqual([
+        `Could not start a new conversation: ${NEW_CONVERSATION_BUSY}`,
+      ]);
+      release();
+    });
+
+    it('points at Settings when the backend rejects the start as unauthenticated', async () => {
+      const projectState = TestBed.inject(ProjectStateService);
+      await projectState.init();
+      mockTauri.invokeHandler = readyHandler(() => {
+        throw new Error('not authenticated');
+      });
+
+      await startFresh();
+
+      expect(errorTexts()).toEqual([
+        `Could not start a new conversation: ${NEW_CONVERSATION_AUTH}`,
+      ]);
+      expect(projectState.status()).toBe('auth_required');
+    });
+  });
+
+  describe('a fresh start across a project switch', () => {
     let projectState: ProjectStateService;
     let calls: string[];
     let started: Deferred;
@@ -7857,25 +8748,6 @@ describe('ChatSessionStore', () => {
       };
     });
 
-    async function startAcrossSwitch(): Promise<{ starting: Promise<void> }> {
-      const starting = store.startNewConversation();
-      await vi.waitFor(() => expect(calls).toContain('start_chat'));
-      mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
-      mockTauri.dispatchEvent('project_switch_succeeded', { project: 'other' });
-      return { starting };
-    }
-
-    it('a new chat the backend refused before the switch landed leaves the project switched to alone', async () => {
-      const { starting } = await startAcrossSwitch();
-      started.reject(new Error(`${SESSION_KEPT_MARKER}: container images are still building`));
-
-      await expect(starting).rejects.toThrow(NEW_CONVERSATION_PROJECT_CHANGED);
-      expect(store.messagesFromState()).toEqual([]);
-      expect(store.lastKnownSessionId).toBeNull();
-      expect(store.sessionStatsFromState()).toBeNull();
-      expect(projectState.error).not.toContain('container images are still building');
-    });
-
     it('a fresh start after a restart that a switch overtakes leaves no error in the project switched to', async () => {
       const fresh = (
         store as unknown as { startFreshSession(): Promise<void> }
@@ -7890,21 +8762,32 @@ describe('ChatSessionStore', () => {
         'Could not start a new conversation'
       );
     });
-
-    it('a new chat that started after the switch began fails, so nothing is staged for the other project', async () => {
-      const { starting } = await startAcrossSwitch();
+    it('a fresh start that completed after the switch began leaves nothing staged for the other project', async () => {
+      const fresh = (
+        store as unknown as { startFreshSession(): Promise<void> }
+      ).startFreshSession();
+      await vi.waitFor(() => expect(calls).toContain('start_chat'));
+      mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
+      mockTauri.dispatchEvent('project_switch_succeeded', { project: 'other' });
       started.resolve();
+      await fresh;
 
-      await expect(starting).rejects.toThrow(NEW_CONVERSATION_PROJECT_CHANGED);
+      expect(store.messagesFromState()).toEqual([]);
+      expect(store.lastKnownSessionId).toBeNull();
     });
 
     it('a sign-in refusal of the old project never marks the project switched to', async () => {
-      const { starting } = await startAcrossSwitch();
+      const fresh = (
+        store as unknown as { startFreshSession(): Promise<void> }
+      ).startFreshSession();
+      await vi.waitFor(() => expect(calls).toContain('start_chat'));
+      mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
+      mockTauri.dispatchEvent('project_switch_succeeded', { project: 'other' });
       await new Promise((r) => setTimeout(r, 0));
       const statusOfTheOtherProject = projectState.status();
       started.reject(new Error('Claude is not authenticated. Please authenticate first.'));
+      await fresh;
 
-      await expect(starting).rejects.toThrow(NEW_CONVERSATION_PROJECT_CHANGED);
       expect(projectState.status()).toBe(statusOfTheOtherProject);
       expect(projectState.status()).not.toBe('auth_required');
     });
@@ -7974,6 +8857,25 @@ describe('ChatSessionStore', () => {
       expect(msg.meta?.usage).toBeUndefined();
     });
 
+    it('maps the response ids of a folded turn into ChatMessage.meta', () => {
+      const transcript: ConversationTranscript = {
+        session_id: 's1',
+        messages: [
+          {
+            role: 'assistant',
+            content: 'done',
+            timestamp: '2025-01-01T00:00:00Z',
+            blocks: [{ type: 'text', content: 'done' }],
+            uuid: 'msg_2',
+            response_ids: ['msg_1', 'msg_2'],
+          },
+        ],
+      };
+      const [msg] = toChatMessages(transcript);
+      expect(msg.uuid).toBe('msg_2');
+      expect(msg.meta?.response_ids).toEqual(['msg_1', 'msg_2']);
+    });
+
     it('leaves meta undefined when neither model nor usage present', () => {
       const transcript: ConversationTranscript = {
         session_id: '00000000-0000-0000-0000-000000000000',
@@ -7991,8 +8893,8 @@ describe('ChatSessionStore', () => {
     });
   });
 
-  describe('toChatMessages history tool-block normalization', () => {
-    function transcriptWith(blocks: unknown[]): ConversationTranscript {
+  describe('toChatMessages history tool blocks', () => {
+    function transcriptWith(blocks: HistoryMessageBlock[]): ConversationTranscript {
       return {
         session_id: '00000000-0000-0000-0000-000000000000',
         messages: [
@@ -8000,22 +8902,75 @@ describe('ChatSessionStore', () => {
             role: 'assistant',
             content: '',
             timestamp: '2025-01-01T00:00:00Z',
-            blocks: blocks as ConversationTranscript['messages'][number]['blocks'],
+            blocks,
           },
         ],
       };
     }
 
-    it('nests a flat history tool_use into the live-chat shape (done, empty result)', () => {
+    function toolUse(overrides: Partial<HistoryToolUse>): HistoryToolUse {
+      return {
+        type: 'tool_use',
+        tool_id: 'toolu_1',
+        tool_name: 'Bash',
+        input: '{"command":"ls"}',
+        result: null,
+        is_error: false,
+        activities: [],
+        ...overrides,
+      };
+    }
+
+    it('shows the result of an answered call with its id and input', () => {
       const [msg] = toChatMessages(
-        transcriptWith([{ type: 'tool_use', tool_name: 'Bash', input_json: '{"command":"ls"}' }])
+        transcriptWith([
+          toolUse({ tool_id: 'toolu_read', tool_name: 'Read', result: 'file contents' }),
+        ])
       );
       expect(msg.blocks).toEqual([
         {
           type: 'tool_use',
           tool: {
             type: 'tool_use',
-            tool_id: '',
+            tool_id: 'toolu_read',
+            tool_name: 'Read',
+            input_json: '{"command":"ls"}',
+            status: 'done',
+            result: 'file contents',
+            result_is_error: false,
+          },
+        },
+      ]);
+    });
+
+    it('marks a call whose result is an error as errored', () => {
+      const [msg] = toChatMessages(
+        transcriptWith([toolUse({ result: 'command not found', is_error: true })])
+      );
+      expect(msg.blocks).toEqual([
+        {
+          type: 'tool_use',
+          tool: {
+            type: 'tool_use',
+            tool_id: 'toolu_1',
+            tool_name: 'Bash',
+            input_json: '{"command":"ls"}',
+            status: 'error',
+            result: 'command not found',
+            result_is_error: true,
+          },
+        },
+      ]);
+    });
+
+    it('finishes a call without a result as done with an empty result', () => {
+      const [msg] = toChatMessages(transcriptWith([toolUse({ result: null })]));
+      expect(msg.blocks).toEqual([
+        {
+          type: 'tool_use',
+          tool: {
+            type: 'tool_use',
+            tool_id: 'toolu_1',
             tool_name: 'Bash',
             input_json: '{"command":"ls"}',
             status: 'done',
@@ -8026,85 +8981,31 @@ describe('ChatSessionStore', () => {
       ]);
     });
 
-    it('merges a tool_result into the preceding tool_use', () => {
-      const [msg] = toChatMessages(
-        transcriptWith([
-          { type: 'tool_use', tool_name: 'Read', input_json: '{"file_path":"/a.ts"}' },
-          { type: 'tool_result', content: 'file contents', is_error: false },
-        ])
-      );
-      expect(msg.blocks).toHaveLength(1);
-      const block = msg.blocks[0];
-      expect(block.type).toBe('tool_use');
-      if (block.type === 'tool_use') {
-        expect(block.tool.status).toBe('done');
-        if (block.tool.status === 'done') {
-          expect(block.tool.result).toBe('file contents');
-          expect(block.tool.result_is_error).toBe(false);
-        }
-      }
-    });
-
-    it('marks the merged tool errored when tool_result.is_error is true', () => {
-      const [msg] = toChatMessages(
-        transcriptWith([
-          { type: 'tool_use', tool_name: 'Bash', input_json: '{"command":"boom"}' },
-          { type: 'tool_result', content: 'command not found', is_error: true },
-        ])
-      );
-      const block = msg.blocks[0];
-      expect(block.type).toBe('tool_use');
-      if (block.type === 'tool_use') {
-        expect(block.tool.status).toBe('error');
-        if (block.tool.status === 'error') {
-          expect(block.tool.result).toBe('command not found');
-          expect(block.tool.result_is_error).toBe(true);
-        }
-      }
-    });
-
-    it('drops an orphan tool_result with no preceding tool_use', () => {
-      const [msg] = toChatMessages(
-        transcriptWith([
-          { type: 'tool_result', content: 'orphan', is_error: false },
-          { type: 'text', content: 'after' },
-        ])
-      );
-      expect(msg.blocks).toEqual([{ type: 'text', content: 'after' }]);
-    });
-
-    it('does not merge a tool_result into a non-tool block', () => {
+    it('maps the other history blocks into the live-chat view-model', () => {
       const [msg] = toChatMessages(
         transcriptWith([
           { type: 'text', content: 'prose' },
-          { type: 'tool_result', content: 'dangling', is_error: false },
+          { type: 'thinking', content: 'hmm' },
+          { type: 'error', content: 'boom' },
+          { type: 'control_chip', command: 'model', argument: 'claude-sonnet-5' },
         ])
       );
-      expect(msg.blocks).toEqual([{ type: 'text', content: 'prose' }]);
+      expect(msg.blocks).toEqual([
+        { type: 'text', content: 'prose' },
+        { type: 'thinking', content: 'hmm', collapsed: true },
+        { type: 'error', content: 'boom' },
+        { type: 'chip', command: 'model', argument: 'claude-sonnet-5' },
+      ]);
     });
 
-    it('passes an already-nested tool_use through unchanged', () => {
-      const nested = {
-        type: 'tool_use',
-        tool: {
-          type: 'tool_use',
-          tool_id: 't-live',
-          tool_name: 'Glob',
-          input_json: '{"pattern":"*.ts"}',
-          status: 'done',
-          result: 'a.ts',
-          result_is_error: false,
-        },
-      };
-      const [msg] = toChatMessages(transcriptWith([nested]));
-      expect(msg.blocks).toEqual([nested]);
+    it('keeps a history turn_origin block as the live-path origin row', () => {
+      const [msg] = toChatMessages(transcriptWith([{ type: 'turn_origin', origin: 'scheduled' }]));
+      expect(msg.blocks).toEqual([{ type: 'turn_origin', origin: 'scheduled' }]);
     });
 
-    it('normalizes a history control_chip block into the live-path chip view-model', () => {
-      const [msg] = toChatMessages(
-        transcriptWith([{ type: 'control_chip', command: 'model', argument: 'claude-sonnet-5' }])
-      );
-      expect(msg.blocks).toEqual([{ type: 'chip', command: 'model', argument: 'claude-sonnet-5' }]);
+    it('round-trips a turn_origin block through the state tree', () => {
+      const blocks = [{ type: 'turn_origin' as const, origin: 'task_notification' as const }];
+      expect(stateBlocksToMessageBlocks(messageBlocksToState(blocks))).toEqual(blocks);
     });
   });
 
@@ -9041,6 +9942,592 @@ describe('ChatSessionStore', () => {
 
         expect(callsAfterRestart().filter((c) => c === 'start_chat')).toHaveLength(1);
       });
+    });
+  });
+  describe('task plan', () => {
+    function taskTool(
+      tool_id: string,
+      tool_name: string,
+      input: Record<string, unknown>,
+      result: string | null
+    ): MessageBlock {
+      const base = {
+        type: 'tool_use' as const,
+        tool_id,
+        tool_name,
+        input_json: JSON.stringify(input),
+      };
+      return {
+        type: 'tool_use',
+        tool:
+          result === null
+            ? { ...base, status: 'running' }
+            : { ...base, status: 'done', result, result_is_error: false },
+      };
+    }
+
+    it('has no plan in a conversation without task tools', () => {
+      expect(store.taskPlan()).toBeNull();
+    });
+
+    it('folds committed and streaming task calls once each', () => {
+      store.isStreaming = true;
+      store._setState({
+        messages: [
+          { role: 'user', blocks: [{ type: 'text', content: 'plan it' }], timestamp: 1 },
+          {
+            role: 'assistant',
+            blocks: [
+              taskTool(
+                'c1',
+                'TaskCreate',
+                { subject: 'Read' },
+                'Task #1 created successfully: Read'
+              ),
+              taskTool('c2', 'TaskCreate', { subject: 'Fix' }, 'Task #2 created successfully: Fix'),
+            ],
+            timestamp: 2,
+            uuid: 'msg_a1',
+            uuid_status: 'Committed',
+          },
+        ],
+        currentBlocks: [taskTool('u1', 'TaskUpdate', { taskId: '1', status: 'in_progress' }, null)],
+      });
+
+      expect(store.taskPlan()).toEqual([
+        { id: '1', subject: 'Read', status: 'in_progress', activeForm: undefined },
+        { id: '2', subject: 'Fix', status: 'pending', activeForm: undefined },
+      ]);
+    });
+
+    it('follows a new streaming call without a new message', () => {
+      store.isStreaming = true;
+      store._setState({
+        currentBlocks: [taskTool('c1', 'TaskCreate', { subject: 'Read' }, null)],
+      });
+      expect(store.taskPlan()?.map((t) => t.subject)).toEqual(['Read']);
+
+      store._setState({
+        currentBlocks: [
+          taskTool('c1', 'TaskCreate', { subject: 'Read' }, 'Task #1 created successfully: Read'),
+          taskTool('c2', 'TaskCreate', { subject: 'Fix' }, null),
+        ],
+      });
+      expect(store.taskPlan()?.map((t) => t.subject)).toEqual(['Read', 'Fix']);
+    });
+
+    describe('after a conversation is resumed', () => {
+      function historyTask(
+        tool_id: string,
+        tool_name: string,
+        input: Record<string, unknown>,
+        result: string | null
+      ): HistoryToolUse {
+        return {
+          type: 'tool_use',
+          tool_id,
+          tool_name,
+          input: JSON.stringify(input),
+          result,
+          is_error: false,
+          activities: [],
+        };
+      }
+
+      async function resumeWith(blocks: HistoryMessageBlock[]): Promise<void> {
+        mockTauri.invokeHandler = async (cmd: string) => {
+          switch (cmd) {
+            case 'get_conversation':
+              return {
+                session_id: 'sess-plan',
+                messages: [
+                  { role: 'assistant', content: '', timestamp: null, uuid: 'a-1', blocks },
+                ],
+              } satisfies ConversationTranscript;
+            case 'list_projects':
+              return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
+            case 'get_bundle_reconcile_state':
+              return MOCK_BUNDLE_RECONCILE_DONE;
+            case 'check_containers_running':
+              return true;
+            default:
+              return undefined;
+          }
+        };
+        await TestBed.inject(ProjectStateService).init();
+        await store.resumeConversation('sess-plan');
+      }
+
+      it('takes task ids from the history results, so an update reaches the task it names', async () => {
+        await resumeWith([
+          historyTask(
+            'c1',
+            'TaskCreate',
+            { subject: 'Read' },
+            'Task #4 created successfully: Read'
+          ),
+          historyTask('c2', 'TaskCreate', { subject: 'Fix' }, 'Task #5 created successfully: Fix'),
+          historyTask('u1', 'TaskUpdate', { taskId: '5', status: 'completed' }, 'Updated task #5'),
+        ]);
+
+        expect(store.taskPlan()).toEqual([
+          { id: '4', subject: 'Read', status: 'pending', activeForm: undefined },
+          { id: '5', subject: 'Fix', status: 'completed', activeForm: undefined },
+        ]);
+      });
+
+      it('numbers a task by creation order when its history result is missing', async () => {
+        await resumeWith([
+          historyTask('c1', 'TaskCreate', { subject: 'Read' }, null),
+          historyTask('u1', 'TaskUpdate', { taskId: '1', status: 'completed' }, null),
+        ]);
+
+        expect(store.taskPlan()).toEqual([
+          { id: '1', subject: 'Read', status: 'completed', activeForm: undefined },
+        ]);
+      });
+    });
+  });
+  describe('isWorking', () => {
+    it('is false while a session start is in progress and nothing streams', () => {
+      (store as unknown as { startingSession: boolean }).startingSession = true;
+
+      expect(store.sessionStartInFlightFromState()).toBe(true);
+      expect(store.isStreaming).toBe(false);
+      expect(store.isWorking()).toBe(false);
+    });
+
+    it('is true while a response streams', () => {
+      store.isStreaming = true;
+
+      expect(store.isWorking()).toBe(true);
+    });
+
+    it('is true while a streaming response waits for an answer to a question', () => {
+      store.isStreaming = true;
+      store._setState({
+        currentBlocks: [
+          {
+            type: 'ask_user',
+            question: {
+              tool_id: 't1',
+              questions: [{ question: 'q?', header: '', options: [], multi_select: false }],
+              current_index: 0,
+              answers: [null],
+            },
+          },
+        ],
+      });
+
+      expect(store.isWorking()).toBe(true);
+    });
+
+    it('is true while a streaming response waits for a permission', () => {
+      store.isStreaming = true;
+      store._setState({
+        currentBlocks: [{ type: 'permission_prompt', command: 'rm -rf /tmp' }],
+      });
+
+      expect(store.isWorking()).toBe(true);
+    });
+  });
+
+  describe('subagents', () => {
+    function agentTool(
+      tool_id: string,
+      input: Record<string, unknown>,
+      result: string | null,
+      tool_name = 'Agent'
+    ): MessageBlock {
+      const base = {
+        type: 'tool_use' as const,
+        tool_id,
+        tool_name,
+        input_json: JSON.stringify(input),
+      };
+      return {
+        type: 'tool_use',
+        tool:
+          result === null
+            ? { ...base, status: 'running' }
+            : { ...base, status: 'done', result, result_is_error: false },
+      };
+    }
+
+    function activity(parent: string, tool_id: string, command: string): void {
+      store.handleStreamChunk({
+        chunk_type: 'SubagentActivity',
+        data: {
+          parent_tool_id: parent,
+          tool_id,
+          tool_name: 'Bash',
+          input_json: JSON.stringify({ command }),
+        },
+      });
+    }
+
+    function status(tool_id: string, state: TaskState, summary = ''): void {
+      store.handleStreamChunk({
+        chunk_type: 'TaskStatus',
+        data: { tool_id, status: state, summary },
+      });
+    }
+
+    function committed(blocks: MessageBlock[]): ChatMessage[] {
+      return [
+        { role: 'user', blocks: [{ type: 'text', content: 'go' }], timestamp: 1 },
+        { role: 'assistant', blocks, timestamp: 2, uuid: 'msg_a1', uuid_status: 'Committed' },
+      ];
+    }
+
+    it('has no agents and no panel without a subagent call', () => {
+      store._setState({ currentBlocks: [agentTool('b1', {}, null, 'Bash')] });
+      expect(store.agentsById().size).toBe(0);
+      expect(store.agentPanel()).toEqual([]);
+    });
+
+    it('shows a foreground agent running until its call is answered, whichever tool name it has', () => {
+      store.isStreaming = true;
+      store._setState({
+        currentBlocks: [
+          agentTool('a1', { description: 'Explore', subagent_type: 'Explore' }, null),
+          agentTool('a2', { description: 'Review' }, 'ok', 'Task'),
+        ],
+      });
+      expect(store.agentPanel().map((a) => [a.id, a.label, a.type, a.status])).toEqual([
+        ['a1', 'Explore', 'Explore', 'running'],
+        ['a2', 'Review', null, 'completed'],
+      ]);
+    });
+
+    it('counts the tool calls of each agent and names the last one in the format of a tool header', () => {
+      store.isStreaming = true;
+      store._setState({
+        currentBlocks: [agentTool('a1', { description: 'One' }, null)],
+      });
+      activity('a1', 's1', 'ls');
+      activity('a1', 's2', 'make test');
+      activity('a1', 's2', 'make test');
+
+      const agent = store.agentsById().get('a1');
+      expect(agent?.toolCount).toBe(2);
+      expect(agent?.lastActivity).toBe('Bash $ make test');
+    });
+
+    it('keeps a background agent running after its launch result, and ends it on its final status', () => {
+      store._setState({
+        messages: committed([
+          agentTool(
+            'a1',
+            { description: 'Watch', run_in_background: true },
+            'Async agent launched'
+          ),
+        ]),
+      });
+      status('a1', 'running');
+      expect(store.agentsById().get('a1')?.status).toBe('running');
+
+      status('a1', 'completed', 'all quiet');
+      expect(store.agentsById().get('a1')).toMatchObject({
+        status: 'completed',
+        result: 'all quiet',
+      });
+    });
+
+    it('is working while a background agent of an earlier turn runs and idle once it finishes', () => {
+      store._setState({
+        messages: committed([
+          agentTool(
+            'a1',
+            { description: 'Watch', run_in_background: true },
+            'Async agent launched'
+          ),
+        ]),
+      });
+      status('a1', 'running');
+      expect(store.isWorking()).toBe(true);
+
+      status('a1', 'completed');
+      expect(store.isWorking()).toBe(false);
+    });
+
+    it('keeps a running background agent of an earlier turn in the panel and nothing else', () => {
+      store._setState({
+        messages: committed([
+          agentTool(
+            'a1',
+            { description: 'Watch', run_in_background: true },
+            'Async agent launched'
+          ),
+          agentTool('a2', { description: 'Done one' }, 'ok'),
+        ]),
+      });
+      status('a1', 'running');
+      status('a2', 'completed');
+
+      expect(store.agentPanel().map((a) => a.id)).toEqual(['a1']);
+    });
+
+    it('lists a finished agent while its turn streams and drops it when the turn is committed', () => {
+      store.isStreaming = true;
+      store._setState({
+        currentBlocks: [agentTool('a1', { description: 'Quick' }, 'ok')],
+      });
+      status('a1', 'completed', 'quick done');
+      expect(store.agentPanel().map((a) => [a.id, a.status])).toEqual([['a1', 'completed']]);
+
+      store._setState({
+        messages: committed([agentTool('a1', { description: 'Quick' }, 'ok')]),
+        currentBlocks: [],
+      });
+      expect(store.agentPanel()).toEqual([]);
+      expect(store.agentsById().get('a1')?.status).toBe('completed');
+    });
+
+    it('shows parallel agents one by one with their own status', () => {
+      store.isStreaming = true;
+      store._setState({
+        currentBlocks: [
+          agentTool('a1', { description: 'One' }, null),
+          agentTool('a2', { description: 'Two' }, null),
+          agentTool('a3', { description: 'Three' }, null),
+        ],
+      });
+      status('a1', 'running');
+      status('a2', 'error', 'boom');
+      status('a3', 'stopped');
+
+      expect(store.agentPanel().map((a) => [a.id, a.status])).toEqual([
+        ['a1', 'running'],
+        ['a2', 'error'],
+        ['a3', 'stopped'],
+      ]);
+    });
+
+    it('leaves the blocks alone when a subagent chunk arrives', () => {
+      store._setState({ currentBlocks: [agentTool('a1', {}, null)] });
+      const before = store.currentBlocks;
+      activity('a1', 's1', 'ls');
+      status('a1', 'running');
+      expect(store.currentBlocks).toBe(before);
+    });
+
+    it('has no panel once the session ended', () => {
+      store._setState({
+        messages: committed([
+          agentTool(
+            'a1',
+            { description: 'Watch', run_in_background: true },
+            'Async agent launched'
+          ),
+        ]),
+      });
+      status('a1', 'running');
+      expect(store.agentPanel()).toHaveLength(1);
+
+      store.markSessionEnded();
+      expect(store.agentPanel()).toEqual([]);
+    });
+
+    it('forgets the agents of a conversation when a new one starts', () => {
+      store._setState({ messages: committed([agentTool('a1', { description: 'One' }, 'ok')]) });
+      activity('a1', 's1', 'ls');
+      expect(store.agentsById().get('a1')?.toolCount).toBe(1);
+
+      store.resetForNewConversation();
+      store._setState({ messages: committed([agentTool('a1', { description: 'One' }, 'ok')]) });
+      expect(store.agentsById().get('a1')?.toolCount).toBe(0);
+    });
+
+    it('takes the tool calls of a resumed agent from the transcript, with no status of its own', async () => {
+      mockTauri.invokeHandler = async (cmd: string) => {
+        switch (cmd) {
+          case 'get_conversation':
+            return {
+              session_id: 'sess-agent',
+              messages: [
+                {
+                  role: 'assistant',
+                  content: '',
+                  timestamp: null,
+                  uuid: 'a-1',
+                  blocks: [
+                    {
+                      type: 'tool_use',
+                      tool_id: 'a1',
+                      tool_name: 'Agent',
+                      input: '{"description":"Watch","run_in_background":true}',
+                      result: 'Async agent launched',
+                      is_error: false,
+                      activities: [
+                        { tool_id: 's1', tool_name: 'Bash', input_json: '{"command":"ls"}' },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            } satisfies ConversationTranscript;
+          case 'list_projects':
+            return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
+          case 'get_bundle_reconcile_state':
+            return MOCK_BUNDLE_RECONCILE_DONE;
+          case 'check_containers_running':
+            return true;
+          default:
+            return undefined;
+        }
+      };
+      await TestBed.inject(ProjectStateService).init();
+      await store.resumeConversation('sess-agent');
+
+      expect(store.agentsById().get('a1')).toMatchObject({
+        status: 'completed',
+        toolCount: 1,
+        lastActivity: 'Bash $ ls',
+      });
+      expect(store.agentPanel()).toEqual([]);
+    });
+  });
+
+  describe('workflows', () => {
+    const PHASES = [
+      { index: 1, title: 'Prepare' },
+      { index: 2, title: 'Finish' },
+    ];
+    const AGENT: WorkflowAgent = {
+      label: 'agent-a',
+      phase_index: 1,
+      state: 'running',
+      last_tool_name: 'Bash',
+      last_tool_summary: 'echo REC-WFA-ok',
+      tool_calls: 1,
+      duration_ms: 4065,
+    };
+
+    function workflowTool(tool_id: string, result: string | null = 'launched'): MessageBlock {
+      const base = {
+        type: 'tool_use' as const,
+        tool_id,
+        tool_name: 'Workflow',
+        input_json: JSON.stringify({ name: 'rec-wf2' }),
+      };
+      return {
+        type: 'tool_use',
+        tool:
+          result === null
+            ? { ...base, status: 'running' }
+            : { ...base, status: 'done', result, result_is_error: false },
+      };
+    }
+
+    function progress(tool_id: string, agents: WorkflowAgent[] = [AGENT]): void {
+      store.handleStreamChunk({
+        chunk_type: 'WorkflowProgress',
+        data: { tool_id, phases: PHASES, agents },
+      });
+    }
+
+    function status(tool_id: string, state: TaskState): void {
+      store.handleStreamChunk({
+        chunk_type: 'TaskStatus',
+        data: { tool_id, status: state, summary: '' },
+      });
+    }
+
+    function committed(blocks: MessageBlock[]): ChatMessage[] {
+      return [
+        { role: 'user', blocks: [{ type: 'text', content: 'go' }], timestamp: 1 },
+        { role: 'assistant', blocks, timestamp: 2, uuid: 'msg_a1', uuid_status: 'Committed' },
+      ];
+    }
+
+    it('has no workflow view without a workflow call', () => {
+      progress('w1');
+      expect(store.workflowsById().size).toBe(0);
+    });
+
+    it('updates the run from a WorkflowProgress chunk after the turn ended', () => {
+      store._setState({ messages: committed([workflowTool('w1')]) });
+      expect(store.isStreaming).toBe(false);
+
+      status('w1', 'running');
+      progress('w1');
+      expect(store.workflowsById().get('w1')).toMatchObject({
+        status: 'running',
+        phaseCounter: 'phase 1/2',
+      });
+
+      progress('w1', [{ ...AGENT, state: 'completed', tool_calls: 2 }]);
+      status('w1', 'completed');
+      const view = store.workflowsById().get('w1');
+      expect(view?.status).toBe('completed');
+      expect(view?.phaseCounter).toBe('phase 2/2');
+      expect(view?.phases[0].agents[0]).toMatchObject({ state: 'completed', toolCount: 2 });
+    });
+
+    it('replaces the whole previous snapshot', () => {
+      store._setState({ messages: committed([workflowTool('w1')]) });
+      progress('w1', [AGENT, { ...AGENT, label: 'agent-b' }]);
+      progress('w1', [AGENT]);
+      expect(
+        store
+          .workflowsById()
+          .get('w1')
+          ?.phases[0].agents.map((a) => a.label)
+      ).toEqual(['agent-a']);
+    });
+
+    it('keeps workflows out of the agent panel and agents out of the workflow views', () => {
+      store._setState({
+        messages: committed([
+          workflowTool('w1'),
+          {
+            type: 'tool_use',
+            tool: {
+              type: 'tool_use',
+              tool_id: 'a1',
+              tool_name: 'Agent',
+              input_json: JSON.stringify({ description: 'Explore', run_in_background: true }),
+              status: 'done',
+              result: 'Async agent launched',
+              result_is_error: false,
+            },
+          },
+        ]),
+      });
+      status('w1', 'running');
+      status('a1', 'running');
+      progress('w1');
+      expect(store.agentsById().has('w1')).toBe(false);
+      expect(store.agentPanel().map((a) => a.id)).toEqual(['a1']);
+      expect([...store.workflowsById().keys()]).toEqual(['w1']);
+    });
+
+    it('lets a status arrive before the call is known', () => {
+      status('w1', 'completed');
+      progress('w1');
+      store._setState({ messages: committed([workflowTool('w1')]) });
+      expect(store.workflowsById().get('w1')?.status).toBe('completed');
+    });
+
+    it('carries the runs through a tab switch snapshot and drops them on reset', () => {
+      const internals = store as unknown as {
+        captureConversationView(): { workflowRuns: ReadonlyMap<string, { agents: unknown[] }> };
+        restoreConversationView(view: unknown): void;
+      };
+      store._setState({ messages: committed([workflowTool('w1')]) });
+      status('w1', 'running');
+      progress('w1');
+
+      const view = internals.captureConversationView();
+      expect(view.workflowRuns.get('w1')?.agents).toHaveLength(1);
+
+      store.resetForNewConversation();
+      expect(store.workflowsById().size).toBe(0);
+
+      internals.restoreConversationView(view);
+      store._setState({ messages: committed([workflowTool('w1')]) });
+      expect(store.workflowsById().get('w1')?.status).toBe('running');
     });
   });
 });

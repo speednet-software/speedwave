@@ -10,6 +10,17 @@ import type { NormalizedToolInput, ToolUseBlock } from '../../models/chat';
 import { ToolNormalizerService } from '../../services/tool-normalizer.service';
 import { DiffViewComponent } from './diff-view.component';
 import { SpinIconComponent } from '../../shared/spin-icon.component';
+import { taskStatusColor, taskStatusGlyph } from '../task-plan/task-status';
+import {
+  agentStatusColor,
+  agentStatusGlyph,
+  agentStatusWord,
+  isStoppedResult,
+  toolCountLabel,
+  type AgentView,
+} from '../agents/agents';
+import type { WorkflowView } from '../agents/workflows';
+import { toolSummary } from './tool-summary';
 
 /** Semantic status → timeline border color class. */
 const STATUS_BORDER: Readonly<Record<ToolUseBlock['status'], string>> = Object.freeze({
@@ -51,12 +62,23 @@ const STATUS_INK: Readonly<Record<ToolUseBlock['status'], string>> = Object.free
         (click)="toggleCollapsed()"
       >
         <span [class]="statusInkClass()" class="inline-flex items-center gap-1.5">
-          @if (tool().status === 'running' && !isStopped()) {
+          @if (displayStatus() === 'running' && !isStopped()) {
             <app-spin-icon testId="tool-status" />
           } @else {
             <span data-testid="tool-status" aria-hidden="true">{{ statusGlyph() }}</span>
           }
-          <span data-testid="tool-name">{{ tool().tool_name }}</span>
+          @if (normalized().kind === 'agent') {
+            <span
+              data-testid="tool-name"
+              class="rounded border border-current px-1 text-[10px] uppercase tracking-widest"
+              >Agent</span
+            >
+          } @else {
+            <span data-testid="tool-name">{{ tool().tool_name }}</span>
+          }
+          @if (agentType()) {
+            <span data-testid="agent-type" class="text-[var(--ink-mute)]">{{ agentType() }}</span>
+          }
         </span>
         @if (headerSummary()) {
           <span data-testid="tool-summary" class="truncate text-[var(--ink-dim)]">
@@ -122,8 +144,8 @@ $ {{ asBash(normalized()).command }}</pre>
                      positional tracking is fine because the tool always
                      re-renders the full list on each invocation. -->
                 @for (todo of asTodoWrite(normalized()).todos; track $index) {
-                  <li [class]="todoColor(todo.status)">
-                    {{ todoGlyph(todo.status) }}
+                  <li [class]="taskStatusColor(todo.status)">
+                    {{ taskStatusGlyph(todo.status) }}
                     {{
                       todo.status === 'in_progress' && todo.activeForm
                         ? todo.activeForm
@@ -181,7 +203,127 @@ $ {{ asBash(normalized()).command }}</pre>
               <div data-testid="agent-description" class="mono text-[11.5px] text-[var(--ink-dim)]">
                 {{ asAgent(normalized()).description }}
               </div>
+              @if (agent(); as view) {
+                <div
+                  data-testid="agent-facts"
+                  class="mono mt-1 flex flex-wrap items-center gap-2 text-[11px] text-[var(--ink-mute)]"
+                >
+                  <span data-testid="agent-status">{{ statusWord(view.status) }}</span>
+                  <span data-testid="agent-tool-count">{{ toolCountLabel(view.toolCount) }}</span>
+                  @if (view.background) {
+                    <span data-testid="agent-background">background</span>
+                  }
+                </div>
+                @if (view.lastActivity) {
+                  <div
+                    data-testid="agent-last-activity"
+                    class="mono mt-1 truncate text-[11.5px] text-[var(--ink-dim)]"
+                  >
+                    {{ view.lastActivity }}
+                  </div>
+                }
+              }
             }
+            @case ('workflow') {
+              @if (workflow(); as run) {
+                <div data-testid="workflow-phases" class="mono mb-2 space-y-2 text-[11.5px]">
+                  @for (phase of run.phases; track phase.index) {
+                    <section data-testid="workflow-phase" [attr.data-phase]="phase.index">
+                      <div data-testid="workflow-phase-title" class="text-[var(--ink-dim)]">
+                        {{ phase.index }}. {{ phase.title }}
+                      </div>
+                      <ul class="mt-1 list-none space-y-1 pl-3">
+                        @for (agent of phase.agents; track $index) {
+                          <li data-testid="workflow-agent" [attr.data-status]="agent.state">
+                            <div
+                              class="flex items-baseline gap-2"
+                              [class]="agentColor(agent.state)"
+                            >
+                              <span aria-hidden="true">{{ agentGlyph(agent.state) }}</span>
+                              <span data-testid="workflow-agent-label" class="truncate">{{
+                                agent.label
+                              }}</span>
+                              <span
+                                data-testid="workflow-agent-meta"
+                                class="ml-auto shrink-0 text-[var(--ink-mute)]"
+                                >{{ statusWord(agent.state) }} ·
+                                {{ toolCountLabel(agent.toolCount) }} · {{ agent.duration }}</span
+                              >
+                            </div>
+                            @if (agent.lastTool) {
+                              <div
+                                data-testid="workflow-agent-tool"
+                                class="truncate pl-4 text-[var(--ink-mute)]"
+                              >
+                                {{ agent.lastTool }}
+                              </div>
+                            }
+                            @if (agent.result) {
+                              <div
+                                data-testid="workflow-agent-result"
+                                class="truncate pl-4 text-[var(--ink-dim)]"
+                              >
+                                {{ agent.result }}
+                              </div>
+                            }
+                          </li>
+                        }
+                      </ul>
+                    </section>
+                  }
+                </div>
+              }
+              @if (asWorkflow(normalized()).description) {
+                <div
+                  data-testid="workflow-description"
+                  class="mono text-[11.5px] text-[var(--ink-dim)]"
+                >
+                  {{ asWorkflow(normalized()).description }}
+                </div>
+              }
+              @if (asWorkflow(normalized()).args.length > 0) {
+                <ul class="mono mt-1 list-none space-y-0.5 text-[11.5px]">
+                  @for (arg of asWorkflow(normalized()).args; track arg.key) {
+                    <li data-testid="workflow-arg">
+                      <span class="text-[var(--ink-mute)]">{{ arg.key }}:</span>
+                      {{ ' ' }}<span class="text-[var(--teal)]">{{ arg.value }}</span>
+                    </li>
+                  }
+                </ul>
+              }
+              @if (asWorkflow(normalized()).scriptPath) {
+                <div data-testid="workflow-script-path" class="mono mt-1 text-[11.5px]">
+                  <span class="text-[var(--ink-mute)]">script:</span>
+                  <span class="text-[var(--teal)]">{{ asWorkflow(normalized()).scriptPath }}</span>
+                </div>
+              }
+              @if (asWorkflow(normalized()).resumeFromRunId) {
+                <div data-testid="workflow-resume" class="mono mt-1 text-[11.5px]">
+                  <span class="text-[var(--ink-mute)]">resume from:</span>
+                  <span class="text-[var(--teal)]">{{
+                    asWorkflow(normalized()).resumeFromRunId
+                  }}</span>
+                </div>
+              }
+              @if (asWorkflow(normalized()).script) {
+                <details data-testid="workflow-script" class="mt-2">
+                  <summary class="mono cursor-pointer text-[11px] text-[var(--ink-mute)]">
+                    script
+                  </summary>
+                  <pre
+                    class="mono mt-1 overflow-x-auto rounded border border-[var(--line)] bg-[var(--bg-1)] p-3 text-[11.5px] leading-[1.5] text-[var(--ink-dim)]"
+                    >{{ asWorkflow(normalized()).script }}</pre>
+                </details>
+              }
+            }
+            @case ('task_create') {
+              <div data-testid="task-description" class="mono text-[11.5px] text-[var(--ink-dim)]">
+                {{ asTaskCreate(normalized()).description }}
+              </div>
+            }
+            @case ('task_update') {}
+            @case ('task_list') {}
+            @case ('task_get') {}
             @default {
               <pre
                 data-testid="code-block"
@@ -218,6 +360,9 @@ $ {{ asBash(normalized()).command }}</pre>
 })
 export class ToolBlockComponent {
   readonly tool = input.required<ToolUseBlock>();
+  readonly agent = input<AgentView | null>(null);
+  readonly workflow = input<WorkflowView | null>(null);
+  readonly collapsedDefault = input(true);
 
   private readonly normalizer = inject(ToolNormalizerService);
   private readonly cdr = inject(ChangeDetectorRef);
@@ -250,7 +395,8 @@ export class ToolBlockComponent {
     if (override !== undefined) {
       return override;
     }
-    return true;
+    if (!this.collapsedDefault()) return false;
+    return this.workflow()?.status !== 'running';
   }
 
   /** Toggles this tool's collapsed state; the override survives status changes. */
@@ -260,26 +406,45 @@ export class ToolBlockComponent {
     this.cdr.markForCheck();
   }
 
+  private readonly taskState = computed(() => this.agent()?.status ?? this.workflow()?.status);
+
+  readonly displayStatus = computed<ToolUseBlock['status']>(() => {
+    const state = this.taskState();
+    if (state === undefined) return this.tool().status;
+    switch (state) {
+      case 'running':
+        return 'running';
+      case 'completed':
+        return 'done';
+      case 'error':
+      case 'stopped':
+        return 'error';
+    }
+  });
+
+  readonly agentType = computed<string>(() => {
+    const n = this.normalized();
+    return n.kind === 'agent' ? (n.subagent_type ?? '') : '';
+  });
+
   /** Tailwind border-color class for the timeline left rail, keyed by tool status. */
   readonly borderClass = computed<string>(() => {
     if (this.isStopped()) return 'border-[var(--ink-mute)]/50';
-    return STATUS_BORDER[this.tool().status];
+    return STATUS_BORDER[this.displayStatus()];
   });
 
   /** Tailwind text-color class for the status glyph + tool name in the header. */
   readonly statusInkClass = computed<string>(() => {
     if (this.isStopped()) return 'text-[var(--ink-mute)]';
-    return STATUS_INK[this.tool().status];
+    return STATUS_INK[this.displayStatus()];
   });
 
   /** A tool is "stopped" when its error result mentions a user cancel (opacity cue). */
   readonly isStopped = computed<boolean>(() => {
+    const state = this.taskState();
+    if (state !== undefined) return state === 'stopped';
     const t = this.tool();
-    if (t.status !== 'error') {
-      return false;
-    }
-    const marker = t.result.toLowerCase();
-    return marker.includes('stopped') || marker.includes('interrupted');
+    return t.status === 'error' && isStoppedResult(t.result);
   });
 
   /** Header glyph for non-running statuses; the running variant is an inline spin SVG in the template, so this computed never returns a placeholder for it. */
@@ -287,7 +452,7 @@ export class ToolBlockComponent {
     if (this.isStopped()) {
       return '⊘';
     }
-    switch (this.tool().status) {
+    switch (this.displayStatus()) {
       case 'running':
         return '';
       case 'done':
@@ -298,33 +463,18 @@ export class ToolBlockComponent {
   });
 
   /** Returns a one-line human summary shown inline after the tool name. */
-  readonly headerSummary = computed<string>(() => {
-    const n = this.normalized();
-    switch (n.kind) {
-      case 'bash':
-        return `$ ${n.command}`;
-      case 'read':
-      case 'write':
-      case 'edit':
-        return n.file_path;
-      case 'glob':
-      case 'grep':
-        return n.pattern;
-      case 'web_search':
-        return n.query;
-      case 'web_fetch':
-        return n.url;
-      case 'agent':
-        return n.description;
-      case 'todo_write':
-        return `${n.todos.length} ${n.todos.length === 1 ? 'task' : 'tasks'}`;
-      case 'generic':
-        return '';
-    }
-  });
+  readonly headerSummary = computed<string>(() => toolSummary(this.normalized()));
 
   /** Returns right-aligned metadata shown on the header (running, stopped). */
   readonly headerMeta = computed<string>(() => {
+    const view = this.agent();
+    if (view) {
+      return `${toolCountLabel(view.toolCount)} · ${agentStatusWord(view.status)}`;
+    }
+    const workflow = this.workflow();
+    if (workflow) {
+      return [workflow.phaseCounter, agentStatusWord(workflow.status)].filter(Boolean).join(' · ');
+    }
     if (this.tool().status === 'running') {
       return 'running';
     }
@@ -334,23 +484,26 @@ export class ToolBlockComponent {
     return '';
   });
 
-  /** True when the tool has finished AND emitted a non-empty result string. */
-  readonly hasResult = computed<boolean>(() => {
+  private readonly resultView = computed<{ text: string; isError: boolean } | null>(() => {
+    const view = this.agent();
+    if (view) {
+      return view.status === 'running' || !view.result
+        ? null
+        : { text: view.result, isError: view.status === 'error' };
+    }
     const t = this.tool();
-    return t.status !== 'running' && t.result.length > 0;
+    if (t.status === 'running' || t.result.length === 0) return null;
+    return { text: t.result, isError: t.status === 'error' && t.result_is_error === true };
   });
+
+  /** True when the tool has finished AND emitted a non-empty result string. */
+  readonly hasResult = computed<boolean>(() => this.resultView() !== null);
 
   /** True when the tool ended in error and the runtime flagged the result as an error payload. */
-  readonly resultIsError = computed<boolean>(() => {
-    const t = this.tool();
-    return t.status === 'error' && t.result_is_error === true;
-  });
+  readonly resultIsError = computed<boolean>(() => this.resultView()?.isError === true);
 
   /** Text shown in the result pane — blank while running so we don't echo a stale value. */
-  readonly resultText = computed<string>(() => {
-    const t = this.tool();
-    return t.status === 'running' ? '' : t.result;
-  });
+  readonly resultText = computed<string>(() => this.resultView()?.text ?? '');
 
   /** Tailwind classes for the result pane — swap border/bg/text on error without slash-class bindings. */
   readonly resultPaneClass = computed<string>(() =>
@@ -359,39 +512,12 @@ export class ToolBlockComponent {
       : 'border-[var(--line)] bg-[var(--bg-1)] text-[var(--ink-dim)]'
   );
 
-  /**
-   * Glyph for a TodoWrite item's status cell.
-   * @param status - The todo item's status string (e.g. "completed", "in_progress").
-   */
-  todoGlyph(status: string): string {
-    switch (status) {
-      case 'completed':
-        return '✓';
-      case 'in_progress':
-        return '▸';
-      case 'cancelled':
-        return '⊘';
-      default:
-        return '○';
-    }
-  }
-
-  /**
-   * Tailwind color class for a TodoWrite item keyed by status.
-   * @param status - The todo item's status string.
-   */
-  todoColor(status: string): string {
-    switch (status) {
-      case 'completed':
-        return 'text-[var(--green)]';
-      case 'in_progress':
-        return 'text-[var(--accent)]';
-      case 'cancelled':
-        return 'text-[var(--ink-mute)] line-through';
-      default:
-        return 'text-[var(--ink-mute)]';
-    }
-  }
+  protected readonly taskStatusGlyph = taskStatusGlyph;
+  protected readonly taskStatusColor = taskStatusColor;
+  protected readonly statusWord = agentStatusWord;
+  protected readonly agentGlyph = agentStatusGlyph;
+  protected readonly agentColor = agentStatusColor;
+  protected readonly toolCountLabel = toolCountLabel;
 
   /**
    * Narrows the normalized input to the bash variant for template usage.
@@ -466,11 +592,27 @@ export class ToolBlockComponent {
   }
 
   /**
+   * Narrows the normalized input to the workflow variant for template usage.
+   * @param n - Normalized input to narrow.
+   */
+  asWorkflow(n: NormalizedToolInput): Extract<NormalizedToolInput, { kind: 'workflow' }> {
+    return n as Extract<NormalizedToolInput, { kind: 'workflow' }>;
+  }
+
+  /**
    * Narrows the normalized input to the todo_write variant for template usage.
    * @param n - Normalized input to narrow.
    */
   asTodoWrite(n: NormalizedToolInput): Extract<NormalizedToolInput, { kind: 'todo_write' }> {
     return n as Extract<NormalizedToolInput, { kind: 'todo_write' }>;
+  }
+
+  /**
+   * Narrows the normalized input to the task_create variant for template usage.
+   * @param n - Normalized input to narrow.
+   */
+  asTaskCreate(n: NormalizedToolInput): Extract<NormalizedToolInput, { kind: 'task_create' }> {
+    return n as Extract<NormalizedToolInput, { kind: 'task_create' }>;
   }
 
   /**

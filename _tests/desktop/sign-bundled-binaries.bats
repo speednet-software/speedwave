@@ -43,6 +43,7 @@ populate_targets() {
     write_mach_o "$SRC_TAURI/mail-cli"
     write_mach_o "$SRC_TAURI/notes-cli"
     write_mach_o "$SRC_TAURI/audio-capture-cli"
+    write_mach_o "$SRC_TAURI/browser-host/speedwave-browser-host"
     write_mach_o "$SRC_TAURI/lima/bin/limactl"
     write_mach_o "$SRC_TAURI/nodejs/bin/node"
     mkdir -p "$SRC_TAURI/entitlements"

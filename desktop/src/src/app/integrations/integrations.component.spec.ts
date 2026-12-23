@@ -1,11 +1,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { provideRouter } from '@angular/router';
 import { IntegrationsComponent } from './integrations.component';
 import { TauriService } from '../services/tauri.service';
 import { ProjectStateService } from '../services/project-state.service';
 import { LoggerService } from '../services/logger.service';
-import { BetaService } from '../services/beta.service';
+import { FeatureFlagsService } from '../services/feature-flags.service';
+import { FakeFeatureFlagsService } from '../testing/fake-feature-flags.service';
 import { MockTauriService } from '../testing/mock-tauri.service';
 import { createDeferred } from '../testing/deferred';
 import type { IntegrationStatusEntry } from '../models/integration';
@@ -164,10 +165,10 @@ describe('IntegrationsComponent', () => {
   let mockTauri: MockTauriService;
   let projectState: ProjectStateService;
   let mockLogger: ReturnType<typeof makeMockLogger>;
-  const betaEnabled = signal(false);
+  let flags: FakeFeatureFlagsService;
 
   beforeEach(async () => {
-    betaEnabled.set(false);
+    flags = new FakeFeatureFlagsService();
     mockTauri = new MockTauriService();
     setupMockTauri(mockTauri);
     mockLogger = makeMockLogger();
@@ -181,7 +182,8 @@ describe('IntegrationsComponent', () => {
       providers: [
         { provide: TauriService, useValue: mockTauri },
         { provide: LoggerService, useValue: mockLogger },
-        { provide: BetaService, useValue: { enabled: betaEnabled.asReadonly() } },
+        { provide: FeatureFlagsService, useValue: flags },
+        provideRouter([]),
       ],
     }).compileComponents();
 
@@ -259,28 +261,20 @@ describe('IntegrationsComponent', () => {
     };
   }
 
-  it('shows slack when beta is off', async () => {
+  it('shows slack and sharepoint with every flag off', async () => {
     setupWithSlack();
-    betaEnabled.set(false);
     await component.ngOnInit();
     const serviceNames = component.services.map((s) => s.service);
     expect(serviceNames).toContain('slack');
     expect(serviceNames).toContain('sharepoint');
   });
 
-  it('shows slack when beta is on', async () => {
-    setupWithSlack();
-    betaEnabled.set(true);
-    await component.ngOnInit();
-    expect(component.services.map((s) => s.service)).toContain('slack');
-  });
+  describe('Office flag (ADR-058)', () => {
+    const flaggedServices = ['office'] as const;
+    const unflaggedServices = ['github', 'atlassian'] as const;
 
-  describe('beta gating (ADR-058)', () => {
-    const betaServices = ['office'] as const;
-    const nonBetaServices = ['github', 'atlassian'] as const;
-
-    function setupWithBetaServices(): void {
-      const extra = [...betaServices, ...nonBetaServices].map((svc) => ({
+    function setupWithFlaggedServices(): void {
+      const extra = [...flaggedServices, ...unflaggedServices].map((svc) => ({
         service: svc,
         enabled: false,
         configured: false,
@@ -314,46 +308,77 @@ describe('IntegrationsComponent', () => {
       };
     }
 
-    it.each(betaServices)('hides %s row when beta is off (default for new users)', async (svc) => {
-      setupWithBetaServices();
-      betaEnabled.set(false);
+    it.each(flaggedServices)('hides %s row while the office flag is off (default)', async (svc) => {
+      setupWithFlaggedServices();
+      flags.setFlag('office', false);
       await component.ngOnInit();
       expect(component.services.map((s) => s.service)).not.toContain(svc);
     });
 
-    it.each(betaServices)('shows %s row when beta is on', async (svc) => {
-      setupWithBetaServices();
-      betaEnabled.set(true);
+    it.each(flaggedServices)('shows %s row while the office flag is on', async (svc) => {
+      setupWithFlaggedServices();
+      flags.setFlag('office', true);
       await component.ngOnInit();
       expect(component.services.map((s) => s.service)).toContain(svc);
     });
 
-    it.each(nonBetaServices)('shows %s row even when beta is off', async (svc) => {
-      setupWithBetaServices();
-      betaEnabled.set(false);
+    it.each(unflaggedServices)('shows %s row while the office flag is off', async (svc) => {
+      setupWithFlaggedServices();
+      flags.setFlag('office', false);
       await component.ngOnInit();
       expect(component.services.map((s) => s.service)).toContain(svc);
     });
 
-    it('reveals all beta surfaces when beta toggles off → on mid-session', async () => {
-      setupWithBetaServices();
-      betaEnabled.set(false);
+    it('hides the Office row again when the office flag turns off mid-session', async () => {
+      setupWithFlaggedServices();
+      flags.setFlag('office', true);
+      await component.ngOnInit();
+      fixture.detectChanges();
+      expect(component.services.map((s) => s.service)).toContain('office');
+
+      flags.setFlag('office', false);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      fixture.detectChanges();
+
+      expect(component.services.map((s) => s.service)).not.toContain('office');
+    });
+
+    it('reveals the Office row when the office flag turns on mid-session', async () => {
+      setupWithFlaggedServices();
+      flags.setFlag('office', false);
       await component.ngOnInit();
       fixture.detectChanges();
       const namesOff = component.services.map((s) => s.service);
-      for (const svc of betaServices) {
+      for (const svc of flaggedServices) {
         expect(namesOff).not.toContain(svc);
       }
 
-      betaEnabled.set(true);
+      flags.setFlag('office', true);
       await new Promise((resolve) => setTimeout(resolve, 0));
       fixture.detectChanges();
 
       const namesOn = component.services.map((s) => s.service);
-      for (const svc of betaServices) {
+      for (const svc of flaggedServices) {
         expect(namesOn).toContain(svc);
       }
     });
+  });
+
+  it('renders no browser block with the browser flag on or off', async () => {
+    mockTauri.invokeHandler = async (cmd: string) => {
+      if (cmd === 'list_projects') return { projects: [], active_project: 'test' };
+      if (cmd === 'get_integrations') return { services: [], os: [] };
+      return undefined;
+    };
+    await component.ngOnInit();
+    const root = fixture.nativeElement as HTMLElement;
+    for (const on of [false, true]) {
+      flags.setFlag('browser', on);
+      fixture.detectChanges();
+      expect(root.querySelector('[data-testid="integrations-ide-bridge-slot"]')).not.toBeNull();
+      expect(root.querySelector('[data-testid="integrations-browser-slot"]')).toBeNull();
+      expect(root.querySelector('app-browser-integration')).toBeNull();
+    }
   });
 
   it('should set error when loadIntegrations fails', async () => {
@@ -745,6 +770,86 @@ describe('IntegrationsComponent', () => {
       const osSection = fixture.nativeElement.querySelector('[data-testid="integrations-os"]');
       expect(osSection).not.toBeNull();
       expect(component.osIntegrations.length).toBeGreaterThan(0);
+    });
+  });
+
+  describe('Access control', () => {
+    const accessCalls: Record<string, unknown>[] = [];
+
+    function respondWithAccess(): void {
+      const base = mockTauri.invokeHandler;
+      mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === 'get_integration_access') {
+          accessCalls.push(args ?? {});
+          return { mode: 'read_only', global_read_only: false, global_locked: false };
+        }
+        return base(cmd, args);
+      };
+    }
+
+    beforeEach(() => {
+      accessCalls.length = 0;
+      respondWithAccess();
+    });
+
+    async function render(): Promise<void> {
+      await component.ngOnInit();
+      fixture.changeDetectorRef.markForCheck();
+      fixture.detectChanges();
+      await fixture.whenStable();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      fixture.detectChanges();
+    }
+
+    it('shows the Access control in the panel of the expanded integration', async () => {
+      component.expandedService = 'gitlab';
+      await render();
+
+      const panel = fixture.nativeElement.querySelector(
+        '[data-testid="integrations-expanded-gitlab"] [data-testid="integration-access"]'
+      );
+      expect(panel).not.toBeNull();
+      expect(accessCalls).toContainEqual({ project: 'test-project', service: 'gitlab' });
+      expect(
+        fixture.nativeElement.querySelector('[data-testid="integration-access-always"]').checked
+      ).toBe(true);
+    });
+
+    it('shows no Access control while no integration is expanded', async () => {
+      await render();
+
+      const expanded = fixture.nativeElement.querySelector(
+        '[data-testid^="integrations-expanded-"]'
+      );
+      expect(expanded).toBeNull();
+    });
+
+    it('opens the Access switch under an enabled OS integration', async () => {
+      await render();
+
+      const row = fixture.nativeElement.querySelector(
+        '[data-testid="integrations-os-row-reminders"]'
+      );
+      expect(row.querySelector('[data-testid="integration-access"]')).not.toBeNull();
+      expect(accessCalls).toContainEqual({ project: 'test-project', service: 'reminders' });
+    });
+
+    it('shows no Access switch under a disabled OS integration', async () => {
+      const base = mockTauri.invokeHandler;
+      mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd !== 'get_integrations') return base(cmd, args);
+        const integrations = cloneMockIntegrations();
+        integrations.os = integrations.os.map((o) => ({ ...o, enabled: false }));
+        return integrations;
+      };
+      await render();
+
+      const row = fixture.nativeElement.querySelector(
+        '[data-testid="integrations-os-row-reminders"]'
+      );
+      expect(row.querySelector('[data-testid="integration-access"]')).toBeNull();
+      expect(row.querySelector('[data-testid="integrations-os-toggle-reminders"]')).not.toBeNull();
+      expect(accessCalls).not.toContainEqual({ project: 'test-project', service: 'reminders' });
     });
   });
 
@@ -1490,6 +1595,153 @@ describe('IntegrationsComponent', () => {
       await component.ngOnInit();
 
       expect(component.slackFeatures()).toEqual([]);
+    });
+  });
+
+  describe('Slack message footer', () => {
+    let footer: { enabled: boolean; locked_by_org: boolean };
+    let setError: string | null;
+    let slackConfigured = false;
+
+    function setup(configured: boolean): void {
+      slackConfigured = configured;
+      const base = mockTauri.invokeHandler;
+      mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
+        switch (cmd) {
+          case 'list_projects':
+            return {
+              projects: [{ name: 'test-project', dir: '/tmp/test' }],
+              active_project: 'test-project',
+            };
+          case 'get_integrations':
+            return {
+              services: [
+                {
+                  service: 'slack',
+                  enabled: true,
+                  configured,
+                  display_name: 'Slack',
+                  description: 'Team messaging',
+                  auth_fields: [],
+                  current_values: {},
+                  oauth_provider_label: 'Slack',
+                },
+              ],
+              os: [],
+            };
+          case 'get_slack_features':
+            return [];
+          case 'get_slack_message_footer':
+            return footer;
+          case 'set_slack_message_footer':
+            if (setError) throw new Error(setError);
+            footer = { ...footer, enabled: args?.['enabled'] as boolean };
+            return footer;
+          default:
+            return base(cmd, args);
+        }
+      };
+    }
+
+    async function render(): Promise<void> {
+      await component.ngOnInit();
+      component.toggleExpand('slack');
+      fixture.changeDetectorRef.markForCheck();
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+      // The footer loads its value after mounting, outside what whenStable waits for.
+      if (slackConfigured) {
+        await vi.waitFor(() => {
+          fixture.detectChanges();
+          expect(testId('slack-message-footer')).not.toBeNull();
+        });
+      }
+    }
+
+    function testId(id: string): HTMLElement | null {
+      return fixture.nativeElement.querySelector(`[data-testid="${id}"]`);
+    }
+
+    function checkbox(): HTMLInputElement {
+      return testId('slack-message-footer-checkbox') as HTMLInputElement;
+    }
+
+    beforeEach(() => {
+      footer = { enabled: true, locked_by_org: false };
+      setError = null;
+    });
+
+    it('shows the checkbox checked and editable by default', async () => {
+      setup(true);
+      await render();
+
+      expect(testId('slack-message-footer')?.textContent).toContain('Footer under agent messages');
+      expect(checkbox().checked).toBe(true);
+      expect(checkbox().disabled).toBe(false);
+      expect(testId('slack-message-footer-locked-note')).toBeNull();
+    });
+
+    it('shows the checkbox unchecked when the stored choice is off', async () => {
+      footer = { enabled: false, locked_by_org: false };
+      setup(true);
+      await render();
+
+      expect(checkbox().checked).toBe(false);
+    });
+
+    it('disables the checkbox and names the organization when the policy locks it', async () => {
+      footer = { enabled: false, locked_by_org: true };
+      setup(true);
+      await render();
+
+      expect(checkbox().checked).toBe(false);
+      expect(checkbox().disabled).toBe(true);
+      expect(testId('slack-message-footer-locked-note')?.textContent).toContain(
+        'Set by your organization'
+      );
+    });
+
+    it('is not shown while Slack is not signed in', async () => {
+      setup(false);
+      await render();
+
+      expect(testId('slack-message-footer')).toBeNull();
+    });
+
+    it('stores the new choice for the project when the box is unchecked', async () => {
+      setup(true);
+      await render();
+      const invokeSpy = vi.spyOn(mockTauri, 'invoke');
+
+      checkbox().click();
+
+      await vi.waitFor(() =>
+        expect(invokeSpy).toHaveBeenCalledWith('set_slack_message_footer', {
+          project: 'test-project',
+          enabled: false,
+        })
+      );
+      await vi.waitFor(() => {
+        fixture.detectChanges();
+        expect(checkbox().checked).toBe(false);
+      });
+    });
+
+    it('shows the refusal and reloads the stored value when saving fails', async () => {
+      setup(true);
+      setError = 'The Slack message footer is set by your organization and cannot be changed here.';
+      await render();
+
+      checkbox().click();
+
+      await vi.waitFor(() => {
+        fixture.detectChanges();
+        expect(testId('slack-message-footer-error')?.textContent).toContain(
+          'set by your organization'
+        );
+      });
+      expect(checkbox().checked).toBe(true);
     });
   });
 

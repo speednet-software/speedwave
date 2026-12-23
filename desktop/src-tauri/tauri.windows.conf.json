@@ -13,9 +13,9 @@
       "build-context/mcp-servers/": "build-context/mcp-servers/",
       "nodejs/node.exe": "nodejs/node.exe",
       "mcp-os/": "mcp-os/",
-      "oauth/": "oauth/",
       "pii-ner/": "pii-ner/",
       "cli/speedwave.exe": "cli/speedwave.exe",
+      "browser-host/speedwave-browser-host.exe": "browser-host/speedwave-browser-host.exe",
       "vulkan-1.dll": "vulkan-1.dll",
       "THIRD-PARTY-LICENSES/": "THIRD-PARTY-LICENSES/",
       "windows/sweep.ps1": "windows/sweep.ps1",
@@ -40,7 +40,8 @@
       "wix": {
         "fragmentPaths": [
           "windows/sweep.wxs",
-          "windows/firewall.wxs"
+          "windows/firewall.wxs",
+          "windows/browser-host.wxs"
         ]
       }
     }

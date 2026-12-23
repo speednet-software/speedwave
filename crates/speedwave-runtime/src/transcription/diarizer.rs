@@ -1,6 +1,3 @@
-//! Speaker diarization of the meeting channel (ADR-098): the `Diarizer` trait, the
-//! Nemotron-3 engine over the vendored whisper.cpp code, and attribution to segments.
-
 use std::cmp::Reverse;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::path::Path;
@@ -96,8 +93,6 @@ mod ffi {
         pub(super) fn whisper_diar_free_segments(segments: *mut Segments);
         pub(super) fn whisper_diar_free(ctx: *mut Context);
         pub(super) fn speedwave_diar_log_set(callback: Option<LogCallback>, user_data: *mut c_void);
-        #[cfg(test)]
-        pub(super) fn speedwave_diar_abi_sizes(context_params: *mut usize, params: *mut usize);
     }
 }
 
@@ -451,49 +446,61 @@ fn speaker_turn(t0: i64, t1: i64, speaker: c_int) -> Result<SpeakerTurn, Diarize
 }
 
 #[cfg(test)]
-pub(crate) struct MockDiarizer {
-    n_speakers: u32,
-}
+pub(super) mod test_support {
+    use super::*;
 
-#[cfg(test)]
-impl MockDiarizer {
-    pub(crate) fn new(n_speakers: u32) -> Self {
-        Self {
-            n_speakers: n_speakers.max(1),
+    pub(in crate::transcription) struct MockDiarizer {
+        pub(super) n_speakers: u32,
+    }
+
+    impl MockDiarizer {
+        pub(in crate::transcription) fn new(n_speakers: u32) -> Self {
+            Self {
+                n_speakers: n_speakers.max(1),
+            }
         }
     }
-}
 
-#[cfg(test)]
-impl Diarizer for MockDiarizer {
-    fn diarize(
-        &mut self,
-        pcm: &[f32],
-        _cancel: &DecodeCancel,
-    ) -> Result<Vec<SpeakerTurn>, DiarizeError> {
-        if pcm.is_empty() {
-            return Ok(Vec::new());
+    impl Diarizer for MockDiarizer {
+        fn diarize(
+            &mut self,
+            pcm: &[f32],
+            _cancel: &DecodeCancel,
+        ) -> Result<Vec<SpeakerTurn>, DiarizeError> {
+            if pcm.is_empty() {
+                return Ok(Vec::new());
+            }
+            let total_ms =
+                pcm.len() as u64 * 1000 / u64::from(crate::transcription::audio::SAMPLE_RATE_HZ);
+            let slice_ms = total_ms / u64::from(self.n_speakers);
+            Ok((0..self.n_speakers)
+                .map(|i| SpeakerTurn {
+                    start: Duration::from_millis(u64::from(i) * slice_ms),
+                    end: Duration::from_millis(if i + 1 == self.n_speakers {
+                        total_ms
+                    } else {
+                        u64::from(i + 1) * slice_ms
+                    }),
+                    speaker: i,
+                })
+                .collect())
         }
-        let total_ms = pcm.len() as u64 * 1000 / u64::from(super::audio::SAMPLE_RATE_HZ);
-        let slice_ms = total_ms / u64::from(self.n_speakers);
-        Ok((0..self.n_speakers)
-            .map(|i| SpeakerTurn {
-                start: Duration::from_millis(u64::from(i) * slice_ms),
-                end: Duration::from_millis(if i + 1 == self.n_speakers {
-                    total_ms
-                } else {
-                    u64::from(i + 1) * slice_ms
-                }),
-                speaker: i,
-            })
-            .collect())
     }
 }
 
 #[cfg(test)]
 #[expect(clippy::unwrap_used, reason = "test code")]
 mod tests {
+    use super::test_support::MockDiarizer;
     use super::*;
+
+    #[expect(
+        unsafe_code,
+        reason = "whisper diarization FFI boundary; every block has a SAFETY comment"
+    )]
+    unsafe extern "C" {
+        fn speedwave_diar_abi_sizes(context_params: *mut usize, params: *mut usize);
+    }
 
     fn seg(start_ms: u64, end_ms: u64, source: Option<TranscriptSource>) -> Segment {
         Segment {
@@ -705,7 +712,7 @@ mod tests {
     fn rust_struct_layouts_match_the_c_api() {
         let (mut context_params, mut params) = (0usize, 0usize);
         // SAFETY: both pointers are valid, writable `usize` locals.
-        unsafe { ffi::speedwave_diar_abi_sizes(&mut context_params, &mut params) };
+        unsafe { speedwave_diar_abi_sizes(&mut context_params, &mut params) };
         assert_eq!(context_params, std::mem::size_of::<ffi::ContextParams>());
         assert_eq!(params, std::mem::size_of::<ffi::Params>());
     }

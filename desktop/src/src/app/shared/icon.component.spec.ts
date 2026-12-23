@@ -20,6 +20,7 @@ const ICON_NAMES: readonly IconName[] = [
   'cube',
   'settings',
   'document',
+  'image',
   'microphone',
   'refresh',
   'trash',
@@ -28,7 +29,11 @@ const ICON_NAMES: readonly IconName[] = [
   'search',
   'more-horizontal',
   'pause',
+  'play',
+  'replay',
   'stop',
+  'lock',
+  'globe',
 ];
 
 const SHAPE_SELECTORS = ['path', 'line', 'polygon', 'polyline', 'circle'];

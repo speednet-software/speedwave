@@ -1,19 +1,14 @@
-//! Built-in default config values and the Anthropic model catalogue (SSOT).
-
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 /// Pinned Claude Code version installed inside the container.
-pub const CLAUDE_VERSION: &str = "2.1.295";
+pub const CLAUDE_VERSION: &str = "2.1.352";
 /// Path inside the container where entrypoint.sh generates the MCP config.
 pub const MCP_CONFIG_PATH: &str = "/home/speedwave/.claude/mcp-config.json";
 
-/// Official Anthropic marketplace the bundled plugins install from.
-pub const BUNDLED_PLUGIN_MARKETPLACE: &str = "claude-plugins-official";
+pub(crate) const BUNDLED_PLUGIN_MARKETPLACE: &str = "claude-plugins-official";
 
-/// Official Anthropic plugins installed and enabled by default at container start (`claude plugin
-/// install <name>@<marketplace>`, idempotent, unpinned); disable via `/plugin`. ADR-087 retired `superpowers`.
-pub const BUNDLED_PLUGINS: &[&str] = &[
+pub(crate) const BUNDLED_PLUGINS: &[&str] = &[
     "frontend-design",
     "feature-dev",
     "claude-md-management",
@@ -42,14 +37,9 @@ pub struct ModelPricing {
     pub output: f64,
 }
 
-/// A second price list that applies once a request's prompt tokens (input +
-/// cache read + cache write) exceed `threshold_tokens`. A request at exactly
-/// the threshold still bills at the model's base `pricing`.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 pub struct LongPromptPricing {
-    /// Prompt-token count above which this pricing applies.
     pub threshold_tokens: u64,
-    /// Rates for a prompt over `threshold_tokens`.
     pub pricing: ModelPricing,
 }
 
@@ -148,9 +138,7 @@ impl AnthropicModelInfo {
 /// Suffix Claude Code appends to a model id to select its 1M context window.
 pub const ONE_MILLION_SUFFIX: &str = "[1m]";
 
-/// A catalog id, or its `[1m]` form where the model has a 1M window: every id
-/// `anthropic_wire_model_id` can produce. Validation SSOT for the model pin.
-pub fn is_selectable_anthropic_model_id(id: &str) -> bool {
+pub(crate) fn is_selectable_anthropic_model_id(id: &str) -> bool {
     let base = id.strip_suffix(ONE_MILLION_SUFFIX);
     ANTHROPIC_MODELS.iter().any(|m| match base {
         Some(b) => m.id == b && m.one_million_context != OneMillionContext::Never,
@@ -210,9 +198,7 @@ pub const CLAUDE_CODE_MODEL_ALIASES: &[&str] = &[
     "opusplan",
 ];
 
-/// A settings.json `model` value `containers/entrypoint.sh`'s foreign-model guard keeps: a
-/// `claude-*` id, or a Claude Code alias with an optional `[1m]`.
-pub fn is_claude_code_model_setting(value: &str) -> bool {
+pub(crate) fn is_claude_code_model_setting(value: &str) -> bool {
     let claude_id = value.strip_prefix("claude-").is_some_and(|rest| {
         !rest.is_empty() && !rest.contains(['\n', '\r', '\u{2028}', '\u{2029}'])
     });
@@ -253,6 +239,12 @@ const FABLE_PRICING: ModelPricing = ModelPricing {
     cached_input: 1.0,
     cache_write: 12.5,
     output: 50.0,
+};
+const FABLE_5_2_PRICING: ModelPricing = ModelPricing {
+    input: 8.0,
+    cached_input: 0.20,
+    cache_write: 10.0,
+    output: 40.0,
 };
 const FABLE_5_1_PRICING: ModelPricing = ModelPricing {
     input: 10.0,
@@ -314,17 +306,17 @@ const HAIKU_PRICING: ModelPricing = ModelPricing {
 /// **Order matters** — frontend renders this list as-is.
 pub const ANTHROPIC_MODELS: &[AnthropicModelInfo] = &[
     AnthropicModelInfo {
-        id: "claude-fable-5-1",
-        family: "Fable 5.1",
+        id: "claude-fable-5-2",
+        family: "Fable 5.2",
         context_tokens: 1_000_000,
         latest: true,
         premium: true,
-        pricing: FABLE_5_1_PRICING,
-        pricing_1m: Some(FABLE_5_1_PRICING),
+        pricing: FABLE_5_2_PRICING,
+        pricing_1m: Some(FABLE_5_2_PRICING),
         long_prompt: None,
         one_million_context: OneMillionContext::Native,
         effort_levels: EFFORT_LEVELS,
-        default_effort: Some("high"),
+        default_effort: Some("medium"),
     },
     AnthropicModelInfo {
         id: "claude-opus-5-5",
@@ -408,6 +400,19 @@ pub const ANTHROPIC_MODELS: &[AnthropicModelInfo] = &[
         default_effort: Some("high"),
     },
     AnthropicModelInfo {
+        id: "claude-fable-5-1",
+        family: "Fable 5.1",
+        context_tokens: 1_000_000,
+        latest: false,
+        premium: true,
+        pricing: FABLE_5_1_PRICING,
+        pricing_1m: Some(FABLE_5_1_PRICING),
+        long_prompt: None,
+        one_million_context: OneMillionContext::Native,
+        effort_levels: EFFORT_LEVELS,
+        default_effort: Some("high"),
+    },
+    AnthropicModelInfo {
         id: "claude-fable-5",
         family: "Fable 5",
         context_tokens: 1_000_000,
@@ -485,13 +490,13 @@ pub const DEFAULT_FLAGS: &[&str] = &[
     "--ide",
 ];
 
-/// Base environment variables injected into every Claude container.
-pub fn base_env() -> HashMap<String, String> {
+pub(crate) fn base_env() -> HashMap<String, String> {
     let mut env = HashMap::new();
     env.insert("CLAUDE_CODE_ENABLE_TELEMETRY".into(), "0".into());
     env.insert("DISABLE_AUTOUPDATER".into(), "1".into());
     env.insert("IS_SANDBOX".into(), "1".into());
     env.insert("CLAUDE_CODE_NO_FLICKER".into(), "1".into());
+    env.insert("CLAUDE_CODE_RESTORE_CONFIG_FROM_BACKUP".into(), "1".into());
     env.insert("WAYLAND_DISPLAY".into(), "speedwave-clipboard".into());
     env.insert(
         "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT".into(),
@@ -504,18 +509,13 @@ pub fn base_env() -> HashMap<String, String> {
     env
 }
 
-/// Idle ceiling (ms) for Claude Code's remote-MCP tool abort. Must stay ≥ the longest
-/// worker timeout `STALE_CHUNK_TIMEOUT_MS` in `mcp-servers/shared/src/timeouts.ts`.
-pub const MCP_TOOL_IDLE_TIMEOUT_MS: u64 = 1_800_000;
+const MCP_TOOL_IDLE_TIMEOUT_MS: u64 = 1_800_000;
 
 pub(crate) const MCP_DESCRIPTION_LENGTH_ENV: &str = "CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH";
 
 pub(crate) const MCP_DESCRIPTION_MAX_LENGTH: usize = 8192;
 
-/// Alias pins `ANTHROPIC_DEFAULT_{OPUS,SONNET,HAIKU}_MODEL` from `ANTHROPIC_MODELS` (Fable resolves
-/// natively), always the bare id: a native model runs its 1M window on the bare id already, and a
-/// plan-dependent one is not pinned at all (pinning it would force a window off the account's plan).
-pub fn anthropic_default_models_env() -> HashMap<String, String> {
+pub(crate) fn anthropic_default_models_env() -> HashMap<String, String> {
     default_models_env_from(ANTHROPIC_MODELS)
 }
 
@@ -662,6 +662,16 @@ mod tests {
              the flag keeps the behaviour future-proof against any change to the user \
              mapping. Other layers (cap_drop ALL, read-only FS, no tokens, per-project \
              network) make this safe."
+        );
+    }
+
+    #[test]
+    fn base_env_restores_config_from_backup() {
+        let env = base_env();
+        assert_eq!(
+            env.get("CLAUDE_CODE_RESTORE_CONFIG_FROM_BACKUP")
+                .map(String::as_str),
+            Some("1")
         );
     }
 
@@ -898,20 +908,6 @@ mod tests {
     }
 
     #[test]
-    fn fable_5_1_is_the_latest_fable_entry() {
-        let fable = ANTHROPIC_MODELS
-            .iter()
-            .find(|m| m.id == "claude-fable-5-1")
-            .expect("claude-fable-5-1 must be in the catalog");
-        assert!(fable.latest, "Fable 5.1 must be in the Latest group");
-        assert!(fable.premium);
-        assert_eq!(fable.context_tokens, 1_000_000);
-        assert_eq!(fable.pricing.input, 10.0);
-        assert_eq!(fable.pricing.cache_write, 12.5);
-        assert_eq!(fable.pricing.output, 50.0);
-    }
-
-    #[test]
     fn sonnet_5_1m_variant_shares_base_pricing() {
         let sonnet = ANTHROPIC_MODELS
             .iter()
@@ -939,13 +935,14 @@ mod tests {
     #[test]
     fn one_million_context_table_matches_the_plan_decisions() {
         let expected = [
-            ("claude-fable-5-1", OneMillionContext::Native),
+            ("claude-fable-5-2", OneMillionContext::Native),
             ("claude-opus-5-5", OneMillionContext::Native),
             ("claude-sonnet-5-5", OneMillionContext::Native),
             ("claude-haiku-5-5", OneMillionContext::Native),
             ("claude-sonnet-5", OneMillionContext::Native),
             ("claude-haiku-4-5", OneMillionContext::Never),
             ("claude-opus-5", OneMillionContext::Native),
+            ("claude-fable-5-1", OneMillionContext::Native),
             ("claude-fable-5", OneMillionContext::Native),
             ("claude-opus-4-8", OneMillionContext::Native),
             ("claude-opus-4-7", OneMillionContext::Native),
@@ -1017,6 +1014,7 @@ mod tests {
             "claude-sonnet-5-5",
             "claude-sonnet-5",
             "claude-haiku-5-5",
+            "claude-fable-5-2",
             "claude-fable-5-1",
             "claude-fable-5",
         ] {
@@ -1457,12 +1455,12 @@ mod tests {
     fn has_1m_mirrors_pricing_1m_presence() {
         let fable = ANTHROPIC_MODELS
             .iter()
-            .find(|m| m.id == "claude-fable-5-1")
-            .expect("claude-fable-5-1 must be in the catalog");
+            .find(|m| m.id == "claude-fable-5-2")
+            .expect("claude-fable-5-2 must be in the catalog");
         assert_eq!(fable.context_tokens, 1_000_000);
         assert!(
             fable.has_1m(),
-            "claude-fable-5-1 must report has_1m() == true"
+            "claude-fable-5-2 must report has_1m() == true"
         );
 
         let haiku = ANTHROPIC_MODELS
@@ -1534,20 +1532,20 @@ mod tests {
         assert_eq!(resolve_model_alias("opus"), "claude-opus-5-5");
         assert_eq!(resolve_model_alias("sonnet"), "claude-sonnet-5-5");
         assert_eq!(resolve_model_alias("haiku"), "claude-haiku-5-5");
-        assert_eq!(resolve_model_alias("fable"), "claude-fable-5-1");
+        assert_eq!(resolve_model_alias("fable"), "claude-fable-5-2");
     }
 
     #[test]
     fn resolve_model_alias_preserves_the_1m_suffix() {
         assert_eq!(resolve_model_alias("opus[1m]"), "claude-opus-5-5[1m]");
         assert_eq!(resolve_model_alias("sonnet[1m]"), "claude-sonnet-5-5[1m]");
-        assert_eq!(resolve_model_alias("fable[1m]"), "claude-fable-5-1[1m]");
+        assert_eq!(resolve_model_alias("fable[1m]"), "claude-fable-5-2[1m]");
         assert_eq!(resolve_model_alias("haiku[1m]"), "claude-haiku-5-5[1m]");
     }
 
     #[test]
     fn resolve_model_alias_matches_the_documented_fable_rewrite_demo() {
-        assert_eq!(resolve_model_alias("fable[1m]"), "claude-fable-5-1[1m]");
+        assert_eq!(resolve_model_alias("fable[1m]"), "claude-fable-5-2[1m]");
     }
 
     #[test]
@@ -1670,6 +1668,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{id} missing from catalog"))
         };
         for id in [
+            "claude-fable-5-2",
             "claude-fable-5-1",
             "claude-fable-5",
             "claude-opus-5-5",
@@ -1701,14 +1700,15 @@ mod tests {
     }
 
     #[test]
-    fn anthropic_models_default_effort_is_high_except_opus_4_7_and_the_5_5_tier() {
+    fn anthropic_models_default_effort_is_high_except_opus_4_7_and_the_medium_tier() {
         for m in ANTHROPIC_MODELS {
             if m.effort_levels.is_empty() {
                 continue;
             }
             let expected = match m.id {
                 "claude-opus-4-7" => "xhigh",
-                "claude-opus-5-5" | "claude-sonnet-5-5" | "claude-haiku-5-5" => "medium",
+                "claude-fable-5-2" | "claude-opus-5-5" | "claude-sonnet-5-5"
+                | "claude-haiku-5-5" => "medium",
                 _ => "high",
             };
             assert_eq!(

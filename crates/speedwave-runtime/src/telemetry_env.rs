@@ -1,14 +1,10 @@
-//! SSOT for the telemetry-field ↔ `OTEL_*`/`CLAUDE_CODE_ENABLE_TELEMETRY` env-key
-//! mapping. Read by both `resolve_telemetry` and the env map (ADR-076).
-
 use crate::config::{OtlpProtocol, ResolvedTelemetry};
 use std::collections::HashMap;
 
-/// The master telemetry switch — mapped separately (never an OTEL_* key).
-pub const ENABLE_KEY: &str = "CLAUDE_CODE_ENABLE_TELEMETRY";
+pub(crate) const ENABLE_KEY: &str = "CLAUDE_CODE_ENABLE_TELEMETRY";
 
 /// A telemetry field that maps to an env var. Each variant's env key is defined
-/// once in [`env_key_for`]; `Enabled` is special (→ [`ENABLE_KEY`], not an OTEL key).
+/// once in `env_key_for`; `Enabled` is special (→ `ENABLE_KEY`, not an OTEL key).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TelemetryField {
     /// Master switch (`CLAUDE_CODE_ENABLE_TELEMETRY`).
@@ -35,6 +31,8 @@ pub enum TelemetryField {
     LogToolDetails,
     /// Privacy gate: log raw API request/response bodies.
     LogRawApiBodies,
+    /// Privacy gate: log MCP server, tool and skill names.
+    LogToolNames,
     /// Metrics export interval (ms).
     MetricExportInterval,
     /// Logs export interval (ms).
@@ -56,13 +54,13 @@ impl TelemetryField {
         Self::LogAssistantResponses,
         Self::LogToolDetails,
         Self::LogRawApiBodies,
+        Self::LogToolNames,
         Self::MetricExportInterval,
         Self::LogsExportInterval,
     ];
 }
 
-/// The `OTEL_*` env key for a field, or `None` for `Enabled` (uses `ENABLE_KEY`).
-pub fn env_key_for(field: TelemetryField) -> Option<&'static str> {
+pub(crate) fn env_key_for(field: TelemetryField) -> Option<&'static str> {
     use TelemetryField::*;
     Some(match field {
         Enabled => return None,
@@ -77,6 +75,7 @@ pub fn env_key_for(field: TelemetryField) -> Option<&'static str> {
         LogAssistantResponses => "OTEL_LOG_ASSISTANT_RESPONSES",
         LogToolDetails => "OTEL_LOG_TOOL_DETAILS",
         LogRawApiBodies => "OTEL_LOG_RAW_API_BODIES",
+        LogToolNames => "OTEL_LOG_TOOL_NAMES",
         MetricExportInterval => "OTEL_METRIC_EXPORT_INTERVAL",
         LogsExportInterval => "OTEL_LOGS_EXPORT_INTERVAL",
     })
@@ -90,9 +89,7 @@ fn protocol_wire(p: OtlpProtocol) -> &'static str {
     }
 }
 
-/// Full telemetry env for the resolved config. When disabled, only the master
-/// switch (`0`) is emitted — no endpoint, headers, or exporters.
-pub fn telemetry_env_map(t: &ResolvedTelemetry) -> HashMap<String, String> {
+pub(crate) fn telemetry_env_map(t: &ResolvedTelemetry) -> HashMap<String, String> {
     if !t.enabled {
         return HashMap::from([(ENABLE_KEY.to_string(), bool01(false))]);
     }
@@ -101,8 +98,6 @@ pub fn telemetry_env_map(t: &ResolvedTelemetry) -> HashMap<String, String> {
     m
 }
 
-/// Every field's env value, independent of the master switch — the source both
-/// `telemetry_env_map` (behavior) and `locked_env_map` (lock enforcement) read.
 fn full_field_env_map(t: &ResolvedTelemetry) -> HashMap<String, String> {
     use TelemetryField as F;
     let mut m = HashMap::new();
@@ -135,6 +130,7 @@ fn full_field_env_map(t: &ResolvedTelemetry) -> HashMap<String, String> {
     put!(F::LogAssistantResponses, bool01(t.log_assistant_responses));
     put!(F::LogToolDetails, bool01(t.log_tool_details));
     put!(F::LogRawApiBodies, bool01(t.log_raw_api_bodies));
+    put!(F::LogToolNames, bool01(t.log_tool_names));
     if let Some(v) = t.metric_export_interval_ms {
         put!(F::MetricExportInterval, v.to_string());
     }
@@ -144,10 +140,7 @@ fn full_field_env_map(t: &ResolvedTelemetry) -> HashMap<String, String> {
     m
 }
 
-/// The subset of the telemetry env whose keys MDM locked — the payload for the
-/// native managed-settings.json `env` block. Reads the full field map so a
-/// co-locked field (e.g. a privacy gate) survives even under the kill-switch.
-pub fn locked_env_map(t: &ResolvedTelemetry) -> HashMap<String, String> {
+pub(crate) fn locked_env_map(t: &ResolvedTelemetry) -> HashMap<String, String> {
     let mut m: HashMap<String, String> = full_field_env_map(t)
         .into_iter()
         .filter(|(k, _)| t.locked_keys.contains(k))
@@ -204,6 +197,7 @@ mod tests {
             log_assistant_responses: false,
             log_tool_details: false,
             log_raw_api_bodies: false,
+            log_tool_names: false,
             metric_export_interval_ms: Some(10000),
             logs_export_interval_ms: None,
             locked_keys: Default::default(),
@@ -232,6 +226,42 @@ mod tests {
         );
         assert_eq!(m.get("OTEL_METRIC_EXPORT_INTERVAL").unwrap(), "10000");
         assert!(!m.contains_key("OTEL_LOGS_EXPORT_INTERVAL"));
+    }
+
+    #[test]
+    fn log_tool_names_renders_one_when_on_and_zero_when_off() {
+        let mut t = enabled_sample();
+        t.log_tool_names = true;
+        assert_eq!(
+            telemetry_env_map(&t).get("OTEL_LOG_TOOL_NAMES").unwrap(),
+            "1"
+        );
+        t.log_tool_names = false;
+        assert_eq!(
+            telemetry_env_map(&t).get("OTEL_LOG_TOOL_NAMES").unwrap(),
+            "0"
+        );
+    }
+
+    #[test]
+    fn log_tool_names_is_in_the_locked_map_only_when_locked() {
+        let mut t = enabled_sample();
+        t.log_tool_names = true;
+        assert!(!locked_env_map(&t).contains_key("OTEL_LOG_TOOL_NAMES"));
+        t.locked_keys.insert("OTEL_LOG_TOOL_NAMES".into());
+        let m = locked_env_map(&t);
+        assert_eq!(m.len(), 1);
+        assert_eq!(m.get("OTEL_LOG_TOOL_NAMES").unwrap(), "1");
+    }
+
+    #[test]
+    fn a_locked_log_tool_names_set_to_off_is_emitted_as_zero() {
+        let mut t = enabled_sample();
+        t.log_tool_names = false;
+        t.locked_keys.insert("OTEL_LOG_TOOL_NAMES".into());
+        let m = locked_env_map(&t);
+        assert_eq!(m.len(), 1);
+        assert_eq!(m.get("OTEL_LOG_TOOL_NAMES").unwrap(), "0");
     }
 
     #[test]
@@ -291,6 +321,7 @@ mod tests {
             log_assistant_responses: true,
             log_tool_details: true,
             log_raw_api_bodies: true,
+            log_tool_names: true,
             metric_export_interval_ms: Some(1),
             logs_export_interval_ms: Some(1),
             locked_keys: Default::default(),

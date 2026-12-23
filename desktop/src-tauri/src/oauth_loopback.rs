@@ -1,15 +1,28 @@
+use speedwave_runtime::api::plugin::OAuthRedirectHost;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
-/// Why the callback wait ended without an authorization code. Cancellation is distinct so the UI
-/// shows a quiet `cancelled` terminal, not a red `error` (mirrors device-code's `Cancelled`).
+const EPHEMERAL_BIND_ATTEMPTS: usize = 8;
+
+pub(crate) struct CallbackListeners {
+    pub(crate) primary: TcpListener,
+    pub(crate) secondary: Option<TcpListener>,
+    host: OAuthRedirectHost,
+    port: u16,
+}
+
+impl CallbackListeners {
+    pub(crate) fn redirect_uri(&self) -> String {
+        format!("http://{}:{}/callback", self.host.as_str(), self.port)
+    }
+}
+
 #[derive(Debug)]
 pub(crate) enum CallbackFailure {
     Cancelled,
     TimedOut,
-    /// The provider redirected back with an `error` (or without a code); `provider_error` is the
-    /// provider's `error` code when it sent one.
     Denied {
         provider_error: Option<String>,
         message: String,
@@ -18,7 +31,6 @@ pub(crate) enum CallbackFailure {
 }
 
 impl CallbackFailure {
-    /// Display text of a failure that ends the flow.
     pub(crate) fn message(&self) -> &str {
         match self {
             CallbackFailure::Cancelled => "OAuth flow cancelled",
@@ -29,8 +41,60 @@ impl CallbackFailure {
     }
 }
 
-/// Builds the authorize redirect URL with PKCE + state. `scope_param` is the scopes query key:
-/// `"scope"` (RFC 6749) for plugins, `"user_scope"` for Slack (`scope` grants forbidden scopes).
+#[derive(Debug, PartialEq)]
+enum Ipv6BindFailure {
+    PortTaken,
+    Unavailable,
+}
+
+fn classify_ipv6_bind_error(e: &std::io::Error) -> Ipv6BindFailure {
+    match e.kind() {
+        std::io::ErrorKind::AddrInUse | std::io::ErrorKind::PermissionDenied => {
+            Ipv6BindFailure::PortTaken
+        }
+        _ => Ipv6BindFailure::Unavailable,
+    }
+}
+
+pub(crate) async fn bind_callback_listeners(
+    host: OAuthRedirectHost,
+    port: u16,
+) -> std::io::Result<CallbackListeners> {
+    let mut attempts = 0;
+    loop {
+        // SSOT-allow: browser-side OAuth redirect listener, not the container-reach bind (ADR-069).
+        let primary = TcpListener::bind(("127.0.0.1", port)).await?;
+        let bound = primary.local_addr()?.port();
+        let secondary = match host {
+            OAuthRedirectHost::Loopback => None,
+            OAuthRedirectHost::Localhost => match TcpListener::bind(("::1", bound)).await {
+                Ok(v6) => Some(v6),
+                Err(e) => match classify_ipv6_bind_error(&e) {
+                    Ipv6BindFailure::PortTaken => {
+                        attempts += 1;
+                        if port != 0 || attempts >= EPHEMERAL_BIND_ATTEMPTS {
+                            return Err(e);
+                        }
+                        continue;
+                    }
+                    Ipv6BindFailure::Unavailable => {
+                        log::warn!(
+                            "OAuth callback served on IPv4 only, IPv6 loopback unavailable: {e}"
+                        );
+                        None
+                    }
+                },
+            },
+        };
+        return Ok(CallbackListeners {
+            primary,
+            secondary,
+            host,
+            port: bound,
+        });
+    }
+}
+
 pub(crate) fn build_authorize_url(
     authorize_url: &str,
     client_id: &str,
@@ -55,8 +119,6 @@ pub(crate) fn build_authorize_url(
     Ok(url.to_string())
 }
 
-/// Accepts one loopback connection, parses the callback, verifies `state`, returns the `code`.
-/// Honors cancellation and a timeout; `secondary` covers dual-stack (`localhost` may resolve ::1).
 pub(crate) async fn wait_for_callback(
     listener: &tokio::net::TcpListener,
     secondary: Option<&tokio::net::TcpListener>,
@@ -117,7 +179,6 @@ pub(crate) async fn wait_for_callback(
     }
 }
 
-/// Accept from whichever listener gets a connection first.
 async fn accept_any(
     primary: &tokio::net::TcpListener,
     secondary: Option<&tokio::net::TcpListener>,
@@ -131,12 +192,8 @@ async fn accept_any(
     }
 }
 
-/// Max bytes read while looking for the request line — a long `code`/`state`
-/// plus headers can exceed one TCP segment, so read until CRLF, not once.
 pub(crate) const MAX_REQUEST_LINE_BYTES: usize = 16 * 1024;
 
-/// Reads the HTTP request line; returns the `/callback?…` query string, or `None` for non-callback
-/// paths. Reads until the first CRLF (bounded), so an oversized line is never silently truncated.
 pub(crate) async fn read_callback_request(
     stream: &mut tokio::net::TcpStream,
 ) -> Result<Option<String>, String> {
@@ -163,17 +220,13 @@ pub(crate) async fn read_callback_request(
     }
 }
 
-/// Outcome of parsing a `/callback` query against the expected CSRF state.
 #[derive(Debug, PartialEq)]
 pub(crate) enum CallbackOutcome {
-    /// State matched and an authorization code was present.
     Code(String),
-    /// State matched but the provider denied or omitted the code — terminal.
     Denied {
         provider_error: Option<String>,
         message: String,
     },
-    /// State absent or mismatched — a forged/stray request; keep waiting.
     StateMismatch,
 }
 
@@ -207,7 +260,6 @@ pub(crate) fn parse_callback_query(query: &str, expected_state: &str) -> Callbac
     }
 }
 
-/// Writes a minimal HTML response to the browser tab.
 pub(crate) async fn write_http_response(
     stream: &mut tokio::net::TcpStream,
     body: &str,
@@ -355,8 +407,6 @@ mod tests {
         }
     }
 
-    /// A forged mismatched-state request arriving BEFORE the legitimate redirect must not fail the
-    /// flow: `wait_for_callback` keeps listening and returns the real code.
     #[tokio::test]
     async fn wait_for_callback_ignores_forged_state_then_accepts_real_code() {
         use tokio::io::AsyncWriteExt;
@@ -385,6 +435,119 @@ mod tests {
             .expect("legitimate callback must win despite the forged one");
         assert_eq!(code, "real");
         client.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn redirect_uri_names_the_declared_host_and_bound_port() {
+        for (host, name) in [
+            (OAuthRedirectHost::Loopback, "127.0.0.1"),
+            (OAuthRedirectHost::Localhost, "localhost"),
+        ] {
+            let bound = bind_callback_listeners(host, 0).await.unwrap();
+            assert_eq!(
+                bound.redirect_uri(),
+                format!("http://{name}:{}/callback", bound.port)
+            );
+        }
+    }
+
+    #[test]
+    fn ipv6_bind_error_that_may_mean_another_owner_is_port_taken() {
+        for kind in [
+            std::io::ErrorKind::AddrInUse,
+            std::io::ErrorKind::PermissionDenied,
+        ] {
+            assert_eq!(
+                classify_ipv6_bind_error(&std::io::Error::from(kind)),
+                Ipv6BindFailure::PortTaken,
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn ipv6_bind_error_without_ipv6_loopback_is_unavailable() {
+        for kind in [
+            std::io::ErrorKind::AddrNotAvailable,
+            std::io::ErrorKind::Unsupported,
+            std::io::ErrorKind::Other,
+        ] {
+            assert_eq!(
+                classify_ipv6_bind_error(&std::io::Error::from(kind)),
+                Ipv6BindFailure::Unavailable,
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn loopback_host_binds_ipv4_only() {
+        let bound = bind_callback_listeners(OAuthRedirectHost::Loopback, 0)
+            .await
+            .unwrap();
+        assert!(bound.secondary.is_none());
+        assert_ne!(bound.port, 0);
+        assert_eq!(bound.primary.local_addr().unwrap().port(), bound.port);
+        assert!(bound.primary.local_addr().unwrap().ip().is_loopback());
+    }
+
+    #[tokio::test]
+    async fn localhost_host_serves_the_callback_on_both_loopbacks() {
+        let bound = bind_callback_listeners(OAuthRedirectHost::Localhost, 0)
+            .await
+            .unwrap();
+        let v6 = bound
+            .secondary
+            .as_ref()
+            .expect("a localhost redirect must also listen on ::1");
+        assert_eq!(v6.local_addr().unwrap().port(), bound.port);
+        assert!(v6.local_addr().unwrap().is_ipv6());
+
+        for addr in [
+            std::net::SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 1], bound.port)),
+            std::net::SocketAddr::from(([127, 0, 0, 1], bound.port)),
+        ] {
+            let cancel = CancellationToken::new();
+            let client = tokio::spawn(async move {
+                let mut c = tokio::net::TcpStream::connect(addr).await.unwrap();
+                c.write_all(b"GET /callback?code=c1&state=s1 HTTP/1.1\r\nHost: x\r\n\r\n")
+                    .await
+                    .unwrap();
+                let mut buf = [0u8; 64];
+                let _ = c.read(&mut buf).await;
+            });
+            let code = wait_for_callback(&bound.primary, bound.secondary.as_ref(), "s1", &cancel)
+                .await
+                .unwrap_or_else(|e| panic!("callback via {addr} failed: {}", e.message()));
+            assert_eq!(code, "c1");
+            client.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn localhost_fixed_port_fails_when_another_process_holds_ipv6() {
+        let squatter = TcpListener::bind(("::1", 0)).await.unwrap();
+        let port = squatter.local_addr().unwrap().port();
+        let err = match bind_callback_listeners(OAuthRedirectHost::Localhost, port).await {
+            Ok(_) => panic!("a taken ::1 port must not fall back to IPv4 only"),
+            Err(e) => e,
+        };
+        assert_eq!(err.kind(), std::io::ErrorKind::AddrInUse);
+        drop(squatter);
+        assert!(TcpListener::bind(("127.0.0.1", port)).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn fixed_port_taken_on_ipv4_fails_for_both_hosts() {
+        let squatter = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = squatter.local_addr().unwrap().port();
+        for host in [OAuthRedirectHost::Loopback, OAuthRedirectHost::Localhost] {
+            let err = match bind_callback_listeners(host, port).await {
+                Ok(_) => panic!("{} bind on a taken port must fail", host.as_str()),
+                Err(e) => e,
+            };
+            assert_eq!(err.kind(), std::io::ErrorKind::AddrInUse);
+        }
     }
 
     #[tokio::test]

@@ -32,8 +32,12 @@
     (closed)="onRestartCancel()"
   />
 }
-@if (projectState.status() === 'ready') {
-  <section class="relative flex h-full overflow-hidden bg-[var(--bg)]" data-testid="chat-view">
+@if (projectState.status() === 'ready' || chat.sessionAuthFailed()) {
+  <section
+    class="relative flex h-full overflow-hidden bg-[var(--bg)]"
+    data-testid="chat-view"
+    [attr.data-tab-id]="chat.activeTabId()"
+  >
     <app-conversations-sidebar
       [open]="ui.sidebarOpen()"
       [conversations]="conversations"
@@ -50,7 +54,6 @@
         [historyOpen]="showHistory"
         (toggleMemory)="toggleMemory()"
         (toggleHistory)="toggleHistory()"
-        (newConversation)="newConversation()"
       />
       <app-chat-tab-switcher />
 
@@ -77,16 +80,31 @@
         (findChanged)="chat.activeStore().find.set($event)"
         (findClosed)="onFindClosed()"
         (questionAnswered)="onQuestionAnswered($event)"
+        (stepsOpened)="openWorkSteps($event)"
       />
       <div class="shrink-0 border-t border-[var(--line)] bg-[var(--bg-2)] px-4 pb-3 pt-3 md:px-6">
         <div class="relative mx-auto max-w-3xl">
+          <app-task-plan-panel
+            [plan]="chat.activeStore().taskPlan()"
+            [streaming]="chat.isStreamingFromState()"
+            [expanded]="chat.activeStore().taskPlanExpanded()"
+            (expandedChange)="chat.activeStore().taskPlanExpanded.set($event)"
+          />
+          <app-agent-panel
+            [agents]="chat.activeStore().agentPanel()"
+            [expanded]="chat.activeStore().agentPanelExpanded()"
+            (expandedChange)="chat.activeStore().agentPanelExpanded.set($event)"
+          />
           @if (chat.activeStore().sessionEnded()) {
             <div
               class="mono mb-2 flex items-center gap-2 rounded ring-1 ring-amber-500/40 bg-amber-500/[0.06] px-3 py-2 text-[12px] text-amber-300"
               data-testid="session-ended-banner"
               role="status"
             >
-              <span>Session ended by a restart.</span>
+              <span
+                >Session ended by a restart. Your next message resumes this conversation and resends
+                its history (more tokens).</span
+              >
               @if (chat.activeStore().lastKnownSessionId; as endedSessionId) {
                 <button
                   type="button"
@@ -96,16 +114,16 @@
                 >
                   Resume
                 </button>
-              } @else {
-                <button
-                  type="button"
-                  class="mono ml-auto underline"
-                  data-testid="session-ended-new"
-                  (click)="newConversation()"
-                >
-                  Start new conversation
-                </button>
               }
+              <button
+                type="button"
+                class="mono underline"
+                [class.ml-auto]="!chat.activeStore().lastKnownSessionId"
+                data-testid="session-ended-new"
+                (click)="newConversation()"
+              >
+                Start new conversation
+              </button>
             </div>
           }
           @if (deferredEffortLabel()) {
@@ -131,6 +149,8 @@
             #composer
             [streaming]="chat.isStreamingFromState()"
             [sendBlocked]="chat.sessionStartInFlightFromState"
+            [holdsDraftOnSend]="holdsDraftOnSend"
+            [disabled]="chat.sessionAuthFailed()"
             [sessionAwaited]="chat.sessionAwaitedFromState()"
             [queuedText]="chat.pendingQueueFromState()?.text ?? ''"
             [model]="chat.sessionStatsFromState()?.model ?? ''"
@@ -141,12 +161,14 @@
             [contextLabel]="composerContextLabel()"
             [transcriptName]="chat.activeStore().stagedTranscript()?.name ?? ''"
             [draftText]="chat.activeStore().composerPromptDraft()"
+            [returnedText]="chat.activeStore().returnedStartSlot() ?? ''"
             [attachmentDraft]="chat.activeStore().composerAttachments"
             (submitted)="sendMessage($event)"
             (queueRequested)="onQueueRequested($event)"
             (queueCancelled)="onQueueCancelled()"
             (transcriptDetached)="chat.activeStore().unstageTranscript()"
             (draftApplied)="chat.activeStore().composerPromptDraft.set('')"
+            (returnedTextHandled)="chat.activeStore().settleReturnedStartSlot()"
             (stopRequested)="onStopClicked()"
             (modelSelected)="chat.applyModelSelection($event)"
             (effortSelected)="chat.applyEffortSelection($event)"
@@ -162,6 +184,14 @@
         </div>
       </div>
     </div>
+
+    <app-work-steps-drawer
+      [group]="workStepsGroup()"
+      [focusError]="workStepsFocusError()"
+      [agents]="chat.activeStore().agentsById()"
+      [workflows]="chat.activeStore().workflowsById()"
+      (closed)="closeWorkSteps()"
+    />
 
     <app-memory-panel
       [open]="ui.memoryOpen()"

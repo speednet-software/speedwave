@@ -1,8 +1,7 @@
 use crate::chat_registry::SharedChatSessions;
-use crate::reconcile;
 use crate::types::{check_project, ProjectEntry, ProjectList};
 use crate::{containers_cmd, integrations_cmd};
-use speedwave_runtime::config;
+use speedwave_runtime::api::config;
 
 #[tauri::command]
 pub(crate) fn list_projects() -> Result<ProjectList, String> {
@@ -44,7 +43,7 @@ pub(crate) async fn switch_project(
     app: tauri::AppHandle,
     chat_state: tauri::State<'_, SharedChatSessions>,
 ) -> Result<(), String> {
-    use containers_cmd::{spawn_background_teardown, switch_project_core, SwitchResult};
+    use containers_cmd::{switch_project_core, StartedBySwitch, SwitchResult};
 
     let Ok(_transition_guard) = PROJECT_TRANSITION_LOCK.try_lock() else {
         return Err(PROJECT_TRANSITION_BUSY_ERR.to_string());
@@ -65,67 +64,64 @@ pub(crate) async fn switch_project(
         serde_json::json!({ "project": name }),
     );
 
-    let prev_clone = previous.clone();
     let new_clone = name.clone();
-    use tauri::Manager;
-    let oauth_arc = app.state::<reconcile::SharedOauth>().inner().clone();
-    let oauth_for_teardown = oauth_arc.clone();
+    let started_by_switch = StartedBySwitch::default();
+    let started_in_task = started_by_switch.clone();
     let switch_task = tokio::task::spawn_blocking(move || {
         if let Err(e) = containers_cmd::ensure_images_ready() {
             return SwitchResult::failed(e, None);
         }
-        let rt = speedwave_runtime::runtime::detect_runtime();
-        switch_project_core(&prev_clone, &new_clone, &rt, &|proj, rt| {
-            check_project(proj)?;
-            if containers_cmd::project_llm_is_unconfigured(proj)? {
-                log::info!(
-                    "switch_project: '{proj}' has no LLM provider — skipping container start"
-                );
-                return Ok(());
-            }
-            if let Err(sanitized) = integrations_cmd::ensure_project_images_built(rt, proj) {
-                return Err(format!("Image build failed: {sanitized}"));
-            }
-            crate::ensure_oauth_running(&oauth_arc, proj);
-            use crate::types::IntoAnyhow;
-            rt.transaction(proj, |rt| -> anyhow::Result<()> {
-                containers_cmd::render_and_save_compose(proj).into_anyhow()?;
-                speedwave_runtime::runtime::compose_validate_with_retry(rt, proj)?;
-                rt.compose_up(proj)?;
-                Ok(())
-            })
-            .map_err(|e| e.to_string())
-        })
+        let rt = speedwave_runtime::api::runtime::detect_runtime();
+        switch_project_core(
+            &new_clone,
+            &rt,
+            &started_in_task,
+            &containers_cmd::sync_host_services,
+            &|proj, rt| {
+                check_project(proj)?;
+                if containers_cmd::project_llm_is_unconfigured(proj)? {
+                    log::info!(
+                        "switch_project: '{proj}' has no LLM provider — skipping container start"
+                    );
+                    return Ok(());
+                }
+                if let Err(sanitized) = integrations_cmd::ensure_project_images_built(rt, proj) {
+                    return Err(format!("Image build failed: {sanitized}"));
+                }
+                use crate::types::IntoAnyhow;
+                rt.transaction(proj, |rt| -> anyhow::Result<()> {
+                    containers_cmd::render_and_save_compose(proj).into_anyhow()?;
+                    speedwave_runtime::api::runtime::compose_validate_with_retry(rt, proj)?;
+                    rt.compose_up(proj)?;
+                    Ok(())
+                })
+                .map_err(|e| e.to_string())
+            },
+        )
     });
     let switch_result = containers_cmd::finish_switch_task(
         switch_task,
         &name,
+        &started_by_switch,
         containers_cmd::teardown_new_project,
     )
     .await;
 
-    let pending_teardown = match switch_result {
-        SwitchResult::Failed {
-            error,
-            cleanup_error,
-        } => {
-            let full_error =
-                rollback_and_emit_failed(&app, previous, &error, cleanup_error.as_deref());
-            return Err(full_error);
-        }
-        SwitchResult::Succeeded { teardown } => teardown,
-    };
+    if let SwitchResult::Failed {
+        error,
+        cleanup_error,
+    } = switch_result
+    {
+        let full_error = rollback_and_emit_failed(&app, previous, &error, cleanup_error.as_deref());
+        return Err(full_error);
+    }
 
     let registry = chat_state.inner().clone();
     if let Err(je) = tokio::task::spawn_blocking(move || clear_chat_sessions(&registry)).await {
         log::warn!("clearing the chat sessions after the project switch did not finish: {je}");
     }
 
-    if let Some(prev) = pending_teardown {
-        reconcile::teardown_oauth_for_project(&oauth_for_teardown, &prev);
-        spawn_background_teardown(prev);
-    }
-    crate::pii_ner_service::stop_unless_active_wants();
+    crate::browser::sync_with_active_project();
 
     let _ = app.emit(
         "project_switch_succeeded",
@@ -158,7 +154,7 @@ pub(crate) fn clear_chat_sessions(registry: &SharedChatSessions) {
 }
 
 fn parse_cloudstorage_tcc_error(error: &str) -> Option<(&str, &str)> {
-    let body = error.strip_prefix(speedwave_runtime::cloudstorage::CLOUDSTORAGE_TCC_PREFIX)?;
+    let body = error.strip_prefix(speedwave_runtime::api::cloudstorage::CLOUDSTORAGE_TCC_PREFIX)?;
     let pipe_idx = body.find('|')?;
     let (stable_id, rest) = body.split_at(pipe_idx);
     let dir = rest[1..]
@@ -172,7 +168,7 @@ pub(crate) fn compute_project_switch_failure_payload(
     previous: Option<&str>,
     full_error: &str,
 ) -> serde_json::Value {
-    use speedwave_runtime::cloudstorage::CloudStorageProvider;
+    use speedwave_runtime::api::cloudstorage::CloudStorageProvider;
 
     if let Some((stable_id, dir)) = parse_cloudstorage_tcc_error(full_error) {
         let provider = CloudStorageProvider::from_stable_id(stable_id);
@@ -204,7 +200,7 @@ pub(crate) fn rollback_and_emit_failed(
         Ok(())
     })
     .err();
-    crate::pii_ner_service::stop_unless_active_wants();
+    crate::browser::sync_with_active_project();
 
     let mut parts = vec![error.to_string()];
     if let Some(ce) = cleanup_error {
@@ -244,6 +240,7 @@ mod tests {
                     plugin_settings: None,
                     policy: None,
                     effort_pin: None,
+                    read_only: false,
                 },
                 ProjectUserEntry {
                     name: "beta".to_string(),
@@ -253,6 +250,7 @@ mod tests {
                     plugin_settings: None,
                     policy: None,
                     effort_pin: None,
+                    read_only: false,
                 },
             ],
             active_project: Some("alpha".to_string()),
@@ -300,26 +298,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn switch_eager_starts_host_workers_before_render() {
-        let source = include_str!("project_cmd.rs");
-        let switch_fn = source
-            .split("pub(crate) async fn switch_project(")
-            .nth(1)
-            .expect("switch_project must exist");
-        let body = switch_fn.split("\nmod tests").next().unwrap_or(switch_fn);
-        let oauth_pos = body
-            .find("ensure_oauth_running")
-            .expect("switch must eager-start oauth");
-        let render_pos = body
-            .find("render_and_save_compose")
-            .expect("switch must render compose");
-        assert!(
-            oauth_pos < render_pos,
-            "host workers must start before compose render"
-        );
-    }
-
     #[tokio::test]
     async fn concurrent_switch_is_rejected_while_lock_held() {
         let guard = PROJECT_TRANSITION_LOCK.lock().await;
@@ -354,26 +332,6 @@ mod tests {
                 "{signature} must tear the new project down when its switch task does not finish"
             );
         }
-    }
-
-    #[test]
-    fn switch_retires_previous_host_workers_only_after_success() {
-        let source = include_str!("project_cmd.rs");
-        let switch_fn = source
-            .split("pub(crate) async fn switch_project(")
-            .nth(1)
-            .expect("switch_project must exist");
-        let body = switch_fn.split("\nmod tests").next().unwrap_or(switch_fn);
-        let success_marker = body
-            .find("pending_teardown {")
-            .expect("success-path teardown block must exist");
-        let prev_oauth = body
-            .rfind("teardown_oauth_for_project")
-            .expect("oauth teardown must exist");
-        assert!(
-            prev_oauth > success_marker,
-            "previous-project worker teardown must live in the success path"
-        );
     }
 
     #[test]
@@ -528,6 +486,7 @@ mod tests {
                 plugin_settings: None,
                 policy: None,
                 effort_pin: None,
+                read_only: false,
             }],
             active_project: None,
             selected_ide: None,

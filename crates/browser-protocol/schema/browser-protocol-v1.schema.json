@@ -1,0 +1,2199 @@
+{
+  "$defs": {
+    "ActionArgs": {
+      "description": "Action.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Click.",
+          "properties": {
+            "click": {
+              "$ref": "#/$defs/ClickArgs"
+            }
+          },
+          "required": [
+            "click"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Typing.",
+          "properties": {
+            "type": {
+              "$ref": "#/$defs/TypeArgs"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Selection.",
+          "properties": {
+            "select": {
+              "$ref": "#/$defs/SelectArgs"
+            }
+          },
+          "required": [
+            "select"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Key press.",
+          "properties": {
+            "press_key": {
+              "$ref": "#/$defs/PressKeyArgs"
+            }
+          },
+          "required": [
+            "press_key"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Hover.",
+          "properties": {
+            "hover": {
+              "$ref": "#/$defs/HoverArgs"
+            }
+          },
+          "required": [
+            "hover"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Wait.",
+          "properties": {
+            "wait": {
+              "$ref": "#/$defs/WaitArgs"
+            }
+          },
+          "required": [
+            "wait"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Dialog answer.",
+          "properties": {
+            "dialog_respond": {
+              "$ref": "#/$defs/DialogRespondArgs"
+            }
+          },
+          "required": [
+            "dialog_respond"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Upload.",
+          "properties": {
+            "upload": {
+              "$ref": "#/$defs/UploadArgs"
+            }
+          },
+          "required": [
+            "upload"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Navigation.",
+          "properties": {
+            "navigate": {
+              "$ref": "#/$defs/NavigateArgs"
+            }
+          },
+          "required": [
+            "navigate"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Tab close.",
+          "properties": {
+            "close_tab": {
+              "$ref": "#/$defs/EmptyBody"
+            }
+          },
+          "required": [
+            "close_tab"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ActionEffect": {
+      "enum": [
+        "none",
+        "navigated",
+        "new_tab",
+        "dialog"
+      ],
+      "type": "string"
+    },
+    "ActionKind": {
+      "enum": [
+        "read",
+        "interact",
+        "navigate",
+        "input",
+        "submit",
+        "delete",
+        "upload"
+      ],
+      "type": "string"
+    },
+    "ActionOutput": {
+      "additionalProperties": false,
+      "description": "Action result.",
+      "properties": {
+        "dialog": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DialogKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Dialog kind."
+        },
+        "effect": {
+          "$ref": "#/$defs/ActionEffect",
+          "description": "Effect."
+        },
+        "length_after": {
+          "description": "Length after.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "length_before": {
+          "description": "Length before.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "origin": {
+          "$ref": "#/$defs/Origin",
+          "description": "Page origin."
+        },
+        "selected": {
+          "description": "Selected options.",
+          "items": {
+            "maxLength": 512,
+            "type": "string"
+          },
+          "maxItems": 100,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "tab": {
+          "$ref": "#/$defs/TabRef",
+          "description": "Tab."
+        },
+        "target": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KeyTarget"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Key target."
+        }
+      },
+      "required": [
+        "dialog",
+        "effect",
+        "length_after",
+        "length_before",
+        "origin",
+        "selected",
+        "tab",
+        "target"
+      ],
+      "type": "object"
+    },
+    "AuthHelloBody": {
+      "additionalProperties": false,
+      "description": "Body of `auth.hello`.",
+      "properties": {
+        "ext_nonce": {
+          "$ref": "#/$defs/Base64Url32",
+          "description": "Extension nonce."
+        },
+        "pairing_id": {
+          "$ref": "#/$defs/Base64Url16",
+          "description": "Pairing id."
+        }
+      },
+      "required": [
+        "ext_nonce",
+        "pairing_id"
+      ],
+      "type": "object"
+    },
+    "AxRole": {
+      "pattern": "^[A-Za-z]{1,64}$",
+      "type": "string"
+    },
+    "Base64Url16": {
+      "pattern": "^[A-Za-z0-9_-]{22}$",
+      "type": "string"
+    },
+    "Base64Url32": {
+      "pattern": "^[A-Za-z0-9_-]{43}$",
+      "type": "string"
+    },
+    "Base64Url65": {
+      "pattern": "^[A-Za-z0-9_-]{87}$",
+      "type": "string"
+    },
+    "BrowserBrand": {
+      "pattern": "^[A-Za-z0-9 ._-]{1,64}$",
+      "type": "string"
+    },
+    "BrowserInfo": {
+      "additionalProperties": false,
+      "description": "Browser.",
+      "properties": {
+        "brand": {
+          "$ref": "#/$defs/BrowserBrand",
+          "description": "Brand."
+        },
+        "major": {
+          "description": "Major version.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "brand",
+        "major"
+      ],
+      "type": "object"
+    },
+    "ByeBody": {
+      "additionalProperties": false,
+      "description": "Body of `bye`.",
+      "properties": {
+        "reason": {
+          "$ref": "#/$defs/ByeReason",
+          "description": "Reason."
+        }
+      },
+      "required": [
+        "reason"
+      ],
+      "type": "object"
+    },
+    "ByeReason": {
+      "enum": [
+        "update",
+        "policy",
+        "auth_failed",
+        "shutdown",
+        "revoked"
+      ],
+      "type": "string"
+    },
+    "Channel": {
+      "enum": [
+        "dev",
+        "beta",
+        "store"
+      ],
+      "type": "string"
+    },
+    "ClickArgs": {
+      "additionalProperties": false,
+      "description": "Arguments of `click`.",
+      "properties": {
+        "button": {
+          "$ref": "#/$defs/MouseButton",
+          "description": "Button."
+        },
+        "click_count": {
+          "description": "Number of clicks.",
+          "format": "uint8",
+          "maximum": 2,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "element": {
+          "$ref": "#/$defs/LinkRef",
+          "description": "Element."
+        }
+      },
+      "required": [
+        "button",
+        "click_count",
+        "element"
+      ],
+      "type": "object"
+    },
+    "ClosedTabOutput": {
+      "additionalProperties": false,
+      "description": "Result of `close_tab`.",
+      "properties": {
+        "tab": {
+          "$ref": "#/$defs/TabRef",
+          "description": "Tab closed."
+        }
+      },
+      "required": [
+        "tab"
+      ],
+      "type": "object"
+    },
+    "ConsentAnswer": {
+      "enum": [
+        "deny",
+        "once",
+        "task"
+      ],
+      "type": "string"
+    },
+    "ConsentAnswerBody": {
+      "additionalProperties": false,
+      "description": "Body of `consent.answer`.",
+      "properties": {
+        "action_digest": {
+          "$ref": "#/$defs/Base64Url32",
+          "description": "Action digest."
+        },
+        "answer": {
+          "$ref": "#/$defs/ConsentAnswer",
+          "description": "Answer."
+        },
+        "consent_id": {
+          "$ref": "#/$defs/ConsentId",
+          "description": "Consent id."
+        }
+      },
+      "required": [
+        "action_digest",
+        "answer",
+        "consent_id"
+      ],
+      "type": "object"
+    },
+    "ConsentId": {
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "type": "string"
+    },
+    "ConsentMode": {
+      "enum": [
+        "ask",
+        "relaxed"
+      ],
+      "type": "string"
+    },
+    "ConsentRequestBody": {
+      "additionalProperties": false,
+      "description": "Body of `consent.request`.",
+      "properties": {
+        "action_digest": {
+          "$ref": "#/$defs/Base64Url32",
+          "description": "Action digest."
+        },
+        "consent_id": {
+          "$ref": "#/$defs/ConsentId",
+          "description": "Consent id."
+        },
+        "prepare_id": {
+          "$ref": "#/$defs/PrepareId",
+          "description": "Prepared action id."
+        },
+        "task_allowed": {
+          "description": "Task answer offered.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "action_digest",
+        "consent_id",
+        "prepare_id",
+        "task_allowed"
+      ],
+      "type": "object"
+    },
+    "DesktopHelloBody": {
+      "additionalProperties": false,
+      "description": "Body of `desktop.hello`.",
+      "properties": {
+        "capabilities": {
+          "description": "Capabilities.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "desktop_nonce": {
+          "$ref": "#/$defs/Base64Url32",
+          "description": "Desktop nonce."
+        },
+        "desktop_version": {
+          "description": "Desktop version.",
+          "type": "string"
+        },
+        "instance": {
+          "$ref": "#/$defs/InstanceId",
+          "description": "Instance id."
+        },
+        "limits": {
+          "$ref": "#/$defs/Limits",
+          "description": "Frame limits."
+        },
+        "protocol_max": {
+          "description": "Highest protocol version.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "protocol_min": {
+          "description": "Lowest protocol version.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "capabilities",
+        "desktop_nonce",
+        "desktop_version",
+        "instance",
+        "limits",
+        "protocol_max",
+        "protocol_min"
+      ],
+      "type": "object"
+    },
+    "DialogKind": {
+      "enum": [
+        "alert",
+        "confirm",
+        "prompt",
+        "beforeunload"
+      ],
+      "type": "string"
+    },
+    "DialogRespondArgs": {
+      "additionalProperties": false,
+      "description": "Arguments of `dialog_respond`.",
+      "properties": {
+        "accept": {
+          "description": "Accept.",
+          "type": "boolean"
+        },
+        "prompt_text": {
+          "description": "Prompt text.",
+          "maxLength": 65536,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "accept",
+        "prompt_text"
+      ],
+      "type": "object"
+    },
+    "EmptyBody": {
+      "additionalProperties": false,
+      "description": "Body of `auth.ok`.",
+      "type": "object"
+    },
+    "ErrorBody": {
+      "additionalProperties": false,
+      "description": "Body of `error`.",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ErrorCode",
+          "description": "Error code."
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "type": "object"
+    },
+    "ErrorCode": {
+      "enum": [
+        "BAD_FRAME",
+        "UNKNOWN_TYPE",
+        "UNKNOWN_OP",
+        "UNSUPPORTED_VERSION",
+        "FRAME_TOO_LARGE",
+        "CHUNK_ERROR",
+        "DUPLICATE_ID",
+        "NOT_PAIRED",
+        "AUTH_FAILED",
+        "HALTED",
+        "NO_SESSION",
+        "SESSION_BUSY",
+        "DISABLED_BY_POLICY",
+        "INSTANCE_NOT_ALLOWED",
+        "UPDATE_DESKTOP",
+        "UPDATE_EXTENSION",
+        "TAB_NOT_IN_SESSION",
+        "OUT_OF_SCOPE",
+        "FRAME_OUT_OF_SCOPE",
+        "NAV_BLOCKED",
+        "ACTION_BLOCKED_BY_POLICY",
+        "USER_STEP",
+        "NOT_PREPARED",
+        "PREPARE_EXPIRED",
+        "TARGET_CHANGED",
+        "TARGET_OBSCURED",
+        "INPUT_UNCONFIRMED",
+        "STALE_REF",
+        "NOT_ACTIONABLE",
+        "USER_DENIED",
+        "CANCELLED",
+        "TIMEOUT",
+        "TAB_UNAVAILABLE",
+        "TAB_NOT_VISIBLE",
+        "DIALOG_OPEN",
+        "CAPTURE_FAILED",
+        "REDACTION_FAILED",
+        "INTERNAL",
+        "BROWSER_NOT_PAIRED",
+        "BROWSER_NOT_CONNECTED",
+        "PAIRING_REVOKED",
+        "ORIGIN_FORBIDDEN",
+        "INTEGRATION_DISABLED",
+        "DISABLED_BY_ORGANIZATION",
+        "READ_ONLY",
+        "ORIGIN_DENIED_FIXED",
+        "ORIGIN_NOT_ALLOWED",
+        "CONSENT_PENDING",
+        "CONSENT_DENIED",
+        "CONSENT_EXPIRED",
+        "HUMAN_TAKEOVER_REQUIRED",
+        "STOPPED_BY_USER",
+        "DEBUGGER_DETACHED",
+        "TARGET_NOT_FOUND",
+        "NAVIGATION_FAILED",
+        "PAIRING_NOT_STARTED",
+        "BAD_MAC",
+        "NO_PROJECT",
+        "SCREENSHOT_DISABLED",
+        "SCREENSHOT_BLOCKED_BY_PII_POLICY",
+        "INVALID_ARGUMENT",
+        "BLOCKED_BY_OTHER_EXTENSION",
+        "AUDIT_UNAVAILABLE",
+        "PROJECT_NOT_ACTIVE",
+        "URL_NOT_FROM_PAGE",
+        "BROWSE_DISABLED",
+        "TAB_NOT_OPENED_BY_AGENT",
+        "ACT_DISABLED",
+        "ACTION_FAILED"
+      ],
+      "type": "string"
+    },
+    "EventBody": {
+      "additionalProperties": false,
+      "description": "Body of `event`.",
+      "properties": {
+        "blocker": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ExtensionId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Extension that took the debugger."
+        },
+        "kind": {
+          "$ref": "#/$defs/EventKind",
+          "description": "Event kind."
+        },
+        "origin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Origin"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Origin."
+        },
+        "tab": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TabRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Tab."
+        },
+        "title": {
+          "description": "Page title.",
+          "maxLength": 512,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "blocker",
+        "kind",
+        "origin",
+        "tab",
+        "title"
+      ],
+      "type": "object"
+    },
+    "EventKind": {
+      "enum": [
+        "tab.offered",
+        "tab.added",
+        "tab.removed",
+        "nav.navigated",
+        "nav.blocked",
+        "scope.request",
+        "download.blocked",
+        "dialog.opened",
+        "stop",
+        "debugger.detached",
+        "rule.denied",
+        "human.takeover",
+        "policy.changed",
+        "update.pending",
+        "tab.paused",
+        "tab.resumed",
+        "resume",
+        "site.approved",
+        "site.denied",
+        "consent.pending",
+        "action.started"
+      ],
+      "type": "string"
+    },
+    "ExtHelloBody": {
+      "additionalProperties": false,
+      "description": "Body of `ext.hello`.",
+      "properties": {
+        "browser": {
+          "$ref": "#/$defs/BrowserInfo",
+          "description": "Browser."
+        },
+        "capabilities": {
+          "description": "Capabilities.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "channel": {
+          "$ref": "#/$defs/Channel",
+          "description": "Release channel."
+        },
+        "ext_install_id": {
+          "$ref": "#/$defs/InstallId",
+          "description": "Install id."
+        },
+        "ext_version": {
+          "description": "Extension version.",
+          "type": "string"
+        },
+        "halted": {
+          "description": "Halted.",
+          "type": "boolean"
+        },
+        "limits": {
+          "$ref": "#/$defs/Limits",
+          "description": "Frame limits."
+        },
+        "lost_sessions": {
+          "description": "Lost sessions.",
+          "items": {
+            "$ref": "#/$defs/SessionId"
+          },
+          "type": "array"
+        },
+        "pairing_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Base64Url16"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Pairing id."
+        },
+        "policy": {
+          "$ref": "#/$defs/ExtPolicy",
+          "description": "Enterprise policy state."
+        },
+        "protocol_max": {
+          "description": "Highest protocol version.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "protocol_min": {
+          "description": "Lowest protocol version.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "browser",
+        "capabilities",
+        "channel",
+        "ext_install_id",
+        "ext_version",
+        "halted",
+        "limits",
+        "lost_sessions",
+        "pairing_id",
+        "policy",
+        "protocol_max",
+        "protocol_min"
+      ],
+      "type": "object"
+    },
+    "ExtPolicy": {
+      "additionalProperties": false,
+      "description": "Enterprise policy state.",
+      "properties": {
+        "managed": {
+          "description": "Managed by an administrator.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "managed"
+      ],
+      "type": "object"
+    },
+    "ExtensionId": {
+      "pattern": "^[a-p]{32}$",
+      "type": "string"
+    },
+    "FrameId": {
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "type": "string"
+    },
+    "FrameType": {
+      "enum": [
+        "host.hello",
+        "desktop.hello",
+        "ext.hello",
+        "pair.request",
+        "pair.offer",
+        "pair.reveal",
+        "pair.done",
+        "pair.revoke",
+        "auth.hello",
+        "auth.challenge",
+        "auth.response",
+        "auth.ok",
+        "project.active",
+        "session.request",
+        "session.open",
+        "session.policy",
+        "session.pages",
+        "session.stop",
+        "session.close",
+        "op.call",
+        "op.result",
+        "op.prepare",
+        "op.prepared",
+        "op.commit",
+        "op.cancel",
+        "consent.request",
+        "consent.answer",
+        "site.request",
+        "event",
+        "error",
+        "bye"
+      ],
+      "type": "string"
+    },
+    "HistoryStep": {
+      "enum": [
+        "back",
+        "forward",
+        "reload"
+      ],
+      "type": "string"
+    },
+    "HostHelloBody": {
+      "additionalProperties": false,
+      "description": "Body of `host.hello`.",
+      "properties": {
+        "host_version": {
+          "description": "Host version.",
+          "type": "string"
+        },
+        "origin": {
+          "description": "Caller origin.",
+          "maxLength": 256,
+          "type": "string"
+        }
+      },
+      "required": [
+        "host_version",
+        "origin"
+      ],
+      "type": "object"
+    },
+    "HoverArgs": {
+      "additionalProperties": false,
+      "description": "Arguments of `hover`.",
+      "properties": {
+        "element": {
+          "$ref": "#/$defs/LinkRef",
+          "description": "Element."
+        }
+      },
+      "required": [
+        "element"
+      ],
+      "type": "object"
+    },
+    "InstallId": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+    },
+    "InstanceId": {
+      "pattern": "^[0-9a-f]{16}$",
+      "type": "string"
+    },
+    "JpegImage": {
+      "pattern": "^_9j_[A-Za-z0-9_-]*$",
+      "type": "string"
+    },
+    "Key": {
+      "enum": [
+        "ArrowUp",
+        "ArrowDown",
+        "ArrowLeft",
+        "ArrowRight",
+        "Escape",
+        "PageUp",
+        "PageDown",
+        "Home",
+        "End",
+        "Enter",
+        "Backspace",
+        "Delete"
+      ],
+      "type": "string"
+    },
+    "KeyTarget": {
+      "additionalProperties": false,
+      "description": "Key target.",
+      "properties": {
+        "name": {
+          "description": "Name.",
+          "maxLength": 512,
+          "type": "string"
+        },
+        "role": {
+          "$ref": "#/$defs/AxRole",
+          "description": "Role."
+        }
+      },
+      "required": [
+        "name",
+        "role"
+      ],
+      "type": "object"
+    },
+    "Level": {
+      "enum": [
+        "view",
+        "browse",
+        "act"
+      ],
+      "type": "string"
+    },
+    "Limits": {
+      "additionalProperties": false,
+      "description": "Frame limits.",
+      "properties": {
+        "max_frame_to_desktop": {
+          "description": "To Desktop, in bytes.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_frame_to_extension": {
+          "description": "To the extension, in bytes.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "max_frame_to_desktop",
+        "max_frame_to_extension"
+      ],
+      "type": "object"
+    },
+    "LinkRef": {
+      "pattern": "^e[1-9][0-9]{0,15}$",
+      "type": "string"
+    },
+    "ListTabsOutput": {
+      "additionalProperties": false,
+      "description": "Result of `list_tabs`.",
+      "properties": {
+        "tabs": {
+          "description": "Tabs.",
+          "items": {
+            "$ref": "#/$defs/TabInfo"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "tabs"
+      ],
+      "type": "object"
+    },
+    "MouseButton": {
+      "enum": [
+        "left",
+        "right"
+      ],
+      "type": "string"
+    },
+    "NavigateArgs": {
+      "additionalProperties": false,
+      "description": "Arguments of `navigate`.",
+      "properties": {
+        "history": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HistoryStep"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "History step."
+        },
+        "link": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LinkRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Link to follow."
+        },
+        "url": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PageUrl"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Address to open."
+        }
+      },
+      "required": [
+        "history",
+        "link",
+        "url"
+      ],
+      "type": "object"
+    },
+    "Op": {
+      "enum": [
+        "list_tabs",
+        "read_page",
+        "screenshot",
+        "navigate",
+        "open_tab",
+        "close_tab",
+        "scroll"
+      ],
+      "type": "string"
+    },
+    "OpCallBody": {
+      "additionalProperties": false,
+      "description": "Body of `op.call`.",
+      "properties": {
+        "cursor": {
+          "description": "Text offset of the page to read.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "direction": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScrollDirection"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Scroll direction."
+        },
+        "link": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LinkRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Link to follow."
+        },
+        "new_site": {
+          "description": "`url` is on a site the person approves first.",
+          "type": "boolean"
+        },
+        "op": {
+          "$ref": "#/$defs/Op",
+          "description": "Operation."
+        },
+        "tab": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TabRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Target tab."
+        },
+        "url": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PageUrl"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Address to open."
+        }
+      },
+      "required": [
+        "cursor",
+        "direction",
+        "link",
+        "op",
+        "tab",
+        "url"
+      ],
+      "type": "object"
+    },
+    "OpCancelBody": {
+      "additionalProperties": false,
+      "description": "Body of `op.cancel`.",
+      "properties": {
+        "prepare_id": {
+          "$ref": "#/$defs/PrepareId",
+          "description": "Prepared action id."
+        }
+      },
+      "required": [
+        "prepare_id"
+      ],
+      "type": "object"
+    },
+    "OpCommitBody": {
+      "additionalProperties": false,
+      "description": "Body of `op.commit`.",
+      "properties": {
+        "action_digest": {
+          "$ref": "#/$defs/Base64Url32",
+          "description": "Action digest."
+        },
+        "prepare_id": {
+          "$ref": "#/$defs/PrepareId",
+          "description": "Prepared action id."
+        }
+      },
+      "required": [
+        "action_digest",
+        "prepare_id"
+      ],
+      "type": "object"
+    },
+    "OpOutput": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ListTabsOutput",
+          "description": "Result of `list_tabs`."
+        },
+        {
+          "$ref": "#/$defs/ReadPageOutput",
+          "description": "Result of `read_page`."
+        },
+        {
+          "$ref": "#/$defs/ScreenshotOutput",
+          "description": "Result of `screenshot`."
+        },
+        {
+          "$ref": "#/$defs/TabOutput",
+          "description": "Result of `navigate`, `open_tab` and `scroll`."
+        },
+        {
+          "$ref": "#/$defs/ClosedTabOutput",
+          "description": "Result of `close_tab`."
+        },
+        {
+          "$ref": "#/$defs/ActionOutput",
+          "description": "Action result."
+        },
+        {
+          "$ref": "#/$defs/WaitOutput",
+          "description": "Wait result."
+        }
+      ],
+      "description": "Operation output."
+    },
+    "OpPrepareBody": {
+      "additionalProperties": false,
+      "description": "Body of `op.prepare`.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/ActionArgs",
+          "description": "Action."
+        },
+        "prepare_id": {
+          "$ref": "#/$defs/PrepareId",
+          "description": "Prepared action id."
+        },
+        "tab": {
+          "$ref": "#/$defs/TabRef",
+          "description": "Target tab."
+        },
+        "ttl_ms": {
+          "description": "Validity in milliseconds.",
+          "format": "uint32",
+          "maximum": 600000,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "action",
+        "prepare_id",
+        "tab",
+        "ttl_ms"
+      ],
+      "type": "object"
+    },
+    "OpPreparedBody": {
+      "additionalProperties": false,
+      "description": "Body of `op.prepared`.",
+      "properties": {
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorCode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Error code."
+        },
+        "prepare_id": {
+          "$ref": "#/$defs/PrepareId",
+          "description": "Prepared action id."
+        },
+        "report": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PreparedReport"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Classification report."
+        }
+      },
+      "required": [
+        "error",
+        "prepare_id",
+        "report"
+      ],
+      "type": "object"
+    },
+    "OpResultBody": {
+      "additionalProperties": false,
+      "description": "Body of `op.result`.",
+      "properties": {
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorCode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Error code."
+        },
+        "result": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OpOutput"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Output."
+        }
+      },
+      "required": [
+        "error",
+        "result"
+      ],
+      "type": "object"
+    },
+    "Origin": {
+      "maxLength": 300,
+      "pattern": "^[a-z][a-z0-9+.-]*://([a-z0-9._-]+|\\[[0-9a-f:]+\\])(:[0-9]{1,5})?$",
+      "type": "string"
+    },
+    "PagePattern": {
+      "maxLength": 512,
+      "pattern": "^(\\*\\.)?[a-z0-9.-]+(/[!-\"$->@-~]*)?$",
+      "type": "string"
+    },
+    "PageUrl": {
+      "maxLength": 2048,
+      "pattern": "^https?://[^\\x00-\\x20\\x7f]+$",
+      "type": "string"
+    },
+    "PairOfferBody": {
+      "additionalProperties": false,
+      "description": "Body of `pair.offer`.",
+      "properties": {
+        "desktop_pub": {
+          "$ref": "#/$defs/Base64Url65",
+          "description": "Desktop public key."
+        },
+        "pair_nonce": {
+          "$ref": "#/$defs/Base64Url32",
+          "description": "Pairing nonce."
+        },
+        "pairing_id": {
+          "$ref": "#/$defs/Base64Url16",
+          "description": "Pairing id."
+        }
+      },
+      "required": [
+        "desktop_pub",
+        "pair_nonce",
+        "pairing_id"
+      ],
+      "type": "object"
+    },
+    "PairRequestBody": {
+      "additionalProperties": false,
+      "description": "Body of `pair.request`.",
+      "properties": {
+        "commitment": {
+          "$ref": "#/$defs/Base64Url32",
+          "description": "Commitment."
+        }
+      },
+      "required": [
+        "commitment"
+      ],
+      "type": "object"
+    },
+    "PairRevealBody": {
+      "additionalProperties": false,
+      "description": "Body of `pair.reveal`.",
+      "properties": {
+        "ext_nonce": {
+          "$ref": "#/$defs/Base64Url32",
+          "description": "Extension pairing nonce."
+        },
+        "ext_pub": {
+          "$ref": "#/$defs/Base64Url65",
+          "description": "Extension public key."
+        },
+        "label": {
+          "description": "Profile label.",
+          "maxLength": 64,
+          "type": "string"
+        }
+      },
+      "required": [
+        "ext_nonce",
+        "ext_pub",
+        "label"
+      ],
+      "type": "object"
+    },
+    "PairRevokeBody": {
+      "additionalProperties": false,
+      "description": "Body of `pair.revoke`.",
+      "properties": {
+        "pairing_id": {
+          "$ref": "#/$defs/Base64Url16",
+          "description": "Pairing id."
+        }
+      },
+      "required": [
+        "pairing_id"
+      ],
+      "type": "object"
+    },
+    "PrepareId": {
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "type": "string"
+    },
+    "PreparedReport": {
+      "additionalProperties": false,
+      "description": "Classification report.",
+      "properties": {
+        "action_digest": {
+          "$ref": "#/$defs/Base64Url32",
+          "description": "Action digest."
+        },
+        "basis_digest": {
+          "$ref": "#/$defs/Base64Url32",
+          "description": "Basis digest."
+        },
+        "destination_origin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Origin"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Destination origin."
+        },
+        "frame_origin": {
+          "$ref": "#/$defs/Origin",
+          "description": "Frame origin."
+        },
+        "kind": {
+          "$ref": "#/$defs/ActionKind",
+          "description": "Action kind."
+        },
+        "top_origin": {
+          "$ref": "#/$defs/Origin",
+          "description": "Page origin."
+        },
+        "user_step": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UserStep"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "User step."
+        }
+      },
+      "required": [
+        "action_digest",
+        "basis_digest",
+        "destination_origin",
+        "frame_origin",
+        "kind",
+        "top_origin",
+        "user_step"
+      ],
+      "type": "object"
+    },
+    "PressKeyArgs": {
+      "additionalProperties": false,
+      "description": "Arguments of `press_key`.",
+      "properties": {
+        "element": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LinkRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Element."
+        },
+        "key": {
+          "$ref": "#/$defs/Key",
+          "description": "Key."
+        }
+      },
+      "required": [
+        "element",
+        "key"
+      ],
+      "type": "object"
+    },
+    "ProjectActiveBody": {
+      "additionalProperties": false,
+      "description": "Body of `project.active`.",
+      "properties": {
+        "project_label": {
+          "description": "Project label.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "project_label"
+      ],
+      "type": "object"
+    },
+    "ProofBody": {
+      "additionalProperties": false,
+      "description": "Body of `pair.done`, `auth.challenge` and `auth.response`.",
+      "properties": {
+        "proof": {
+          "$ref": "#/$defs/Base64Url32",
+          "description": "Proof."
+        }
+      },
+      "required": [
+        "proof"
+      ],
+      "type": "object"
+    },
+    "ReadPageOutput": {
+      "additionalProperties": false,
+      "description": "Result of `read_page`.",
+      "properties": {
+        "cursor": {
+          "description": "Text offset of the next page.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "frame_origins": {
+          "description": "Frame origins read.",
+          "items": {
+            "$ref": "#/$defs/Origin"
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
+        "origin": {
+          "$ref": "#/$defs/Origin",
+          "description": "Page origin."
+        },
+        "skipped_frames": {
+          "description": "Frames left out.",
+          "items": {
+            "$ref": "#/$defs/SkippedFrame"
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
+        "tab": {
+          "$ref": "#/$defs/TabRef",
+          "description": "Tab read."
+        },
+        "text": {
+          "description": "Page text.",
+          "maxLength": 48000,
+          "type": "string"
+        }
+      },
+      "required": [
+        "cursor",
+        "origin",
+        "skipped_frames",
+        "tab",
+        "text"
+      ],
+      "type": "object"
+    },
+    "ScreenshotOutput": {
+      "additionalProperties": false,
+      "description": "Result of `screenshot`.",
+      "properties": {
+        "height": {
+          "description": "Height in pixels.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "image": {
+          "$ref": "#/$defs/JpegImage",
+          "description": "Image."
+        },
+        "masked": {
+          "description": "Painted-over rectangles.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "origin": {
+          "$ref": "#/$defs/Origin",
+          "description": "Page origin."
+        },
+        "tab": {
+          "$ref": "#/$defs/TabRef",
+          "description": "Tab captured."
+        },
+        "width": {
+          "description": "Width in pixels.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "height",
+        "image",
+        "masked",
+        "origin",
+        "tab",
+        "width"
+      ],
+      "type": "object"
+    },
+    "ScrollDirection": {
+      "enum": [
+        "up",
+        "down"
+      ],
+      "type": "string"
+    },
+    "SelectArgs": {
+      "additionalProperties": false,
+      "description": "Arguments of `select`.",
+      "properties": {
+        "element": {
+          "$ref": "#/$defs/LinkRef",
+          "description": "Element."
+        },
+        "values": {
+          "description": "Option values.",
+          "items": {
+            "maxLength": 512,
+            "type": "string"
+          },
+          "maxItems": 100,
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "element",
+        "values"
+      ],
+      "type": "object"
+    },
+    "SessionCloseBody": {
+      "additionalProperties": false,
+      "description": "Body of `session.close`.",
+      "properties": {
+        "reason": {
+          "$ref": "#/$defs/SessionCloseReason",
+          "description": "Reason."
+        }
+      },
+      "required": [
+        "reason"
+      ],
+      "type": "object"
+    },
+    "SessionCloseReason": {
+      "enum": [
+        "closed",
+        "project_changed",
+        "integration_disabled",
+        "shutdown",
+        "ended",
+        "tabs_closed"
+      ],
+      "type": "string"
+    },
+    "SessionId": {
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "type": "string"
+    },
+    "SessionOpenBody": {
+      "additionalProperties": false,
+      "description": "Body of `session.open`.",
+      "properties": {
+        "consent": {
+          "$ref": "#/$defs/ConsentMode",
+          "description": "Consent mode, for display only."
+        },
+        "level": {
+          "$ref": "#/$defs/Level",
+          "description": "Access level."
+        },
+        "project_label": {
+          "description": "Project label.",
+          "type": "string"
+        },
+        "sites": {
+          "$ref": "#/$defs/SitesPolicy",
+          "description": "Sites policy."
+        }
+      },
+      "required": [
+        "consent",
+        "level",
+        "project_label",
+        "sites"
+      ],
+      "type": "object"
+    },
+    "SessionPagesBody": {
+      "additionalProperties": false,
+      "description": "Body of `session.pages`.",
+      "properties": {
+        "sensitive_pages": {
+          "description": "Sensitive pages.",
+          "items": {
+            "$ref": "#/$defs/PagePattern"
+          },
+          "maxItems": 200,
+          "type": "array"
+        },
+        "show_actions": {
+          "description": "Show-actions switch.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "sensitive_pages",
+        "show_actions"
+      ],
+      "type": "object"
+    },
+    "SessionPolicyBody": {
+      "additionalProperties": false,
+      "description": "Body of `session.policy`.",
+      "properties": {
+        "consent": {
+          "$ref": "#/$defs/ConsentMode",
+          "description": "Consent mode, for display only."
+        },
+        "level": {
+          "$ref": "#/$defs/Level",
+          "description": "Access level."
+        },
+        "sites": {
+          "$ref": "#/$defs/SitesPolicy",
+          "description": "Sites policy."
+        }
+      },
+      "required": [
+        "consent",
+        "level",
+        "sites"
+      ],
+      "type": "object"
+    },
+    "SessionRequestBody": {
+      "additionalProperties": false,
+      "description": "Body of `session.request`.",
+      "properties": {
+        "project_label": {
+          "description": "Project label.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "project_label"
+      ],
+      "type": "object"
+    },
+    "Site": {
+      "maxLength": 300,
+      "pattern": "^(https?://[a-z0-9-]+(\\.[a-z0-9-]+)*(:[1-9][0-9]{0,4})?|\\*\\.[a-z0-9-]+(\\.[a-z0-9-]+)+)$",
+      "type": "string"
+    },
+    "SiteRequestBody": {
+      "additionalProperties": false,
+      "description": "Body of `site.request`.",
+      "properties": {
+        "origin": {
+          "$ref": "#/$defs/Origin",
+          "description": "The site to ask the person about."
+        }
+      },
+      "required": [
+        "origin"
+      ],
+      "type": "object"
+    },
+    "SitesMode": {
+      "enum": [
+        "list",
+        "ask"
+      ],
+      "type": "string"
+    },
+    "SitesPolicy": {
+      "additionalProperties": false,
+      "description": "Sites policy of a session.",
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/SitesMode",
+          "description": "Mode."
+        },
+        "rules": {
+          "description": "Rules.",
+          "items": {
+            "$ref": "#/$defs/Site"
+          },
+          "maxItems": 100,
+          "type": "array"
+        }
+      },
+      "required": [
+        "mode",
+        "rules"
+      ],
+      "type": "object"
+    },
+    "SkipReason": {
+      "enum": [
+        "origin_not_allowed",
+        "ad",
+        "unavailable"
+      ],
+      "type": "string"
+    },
+    "SkippedFrame": {
+      "additionalProperties": false,
+      "description": "A frame `read_page` left out.",
+      "properties": {
+        "origin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Origin"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Frame origin."
+        },
+        "reason": {
+          "$ref": "#/$defs/SkipReason",
+          "description": "Reason."
+        }
+      },
+      "required": [
+        "origin",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "TabInfo": {
+      "additionalProperties": false,
+      "description": "A listed tab.",
+      "properties": {
+        "origin": {
+          "$ref": "#/$defs/Origin",
+          "description": "Page origin."
+        },
+        "tab": {
+          "$ref": "#/$defs/TabRef",
+          "description": "Tab reference."
+        },
+        "title": {
+          "description": "Page title.",
+          "maxLength": 512,
+          "type": "string"
+        }
+      },
+      "required": [
+        "origin",
+        "tab",
+        "title"
+      ],
+      "type": "object"
+    },
+    "TabOutput": {
+      "additionalProperties": false,
+      "description": "Result of `navigate`, `open_tab` and `scroll`.",
+      "properties": {
+        "origin": {
+          "$ref": "#/$defs/Origin",
+          "description": "Page origin."
+        },
+        "tab": {
+          "$ref": "#/$defs/TabRef",
+          "description": "Tab."
+        }
+      },
+      "required": [
+        "origin",
+        "tab"
+      ],
+      "type": "object"
+    },
+    "TabRef": {
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "type": "string"
+    },
+    "TypeArgs": {
+      "additionalProperties": false,
+      "description": "Arguments of `type`.",
+      "properties": {
+        "element": {
+          "$ref": "#/$defs/LinkRef",
+          "description": "Element."
+        },
+        "replace": {
+          "description": "Replace.",
+          "type": "boolean"
+        },
+        "text": {
+          "description": "Text.",
+          "maxLength": 65536,
+          "type": "string"
+        }
+      },
+      "required": [
+        "element",
+        "replace",
+        "text"
+      ],
+      "type": "object"
+    },
+    "UploadArgs": {
+      "additionalProperties": false,
+      "description": "Arguments of `upload`.",
+      "properties": {
+        "element": {
+          "$ref": "#/$defs/LinkRef",
+          "description": "Element."
+        },
+        "files": {
+          "description": "Files.",
+          "items": {
+            "$ref": "#/$defs/UploadFile"
+          },
+          "maxItems": 10,
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "element",
+        "files"
+      ],
+      "type": "object"
+    },
+    "UploadFile": {
+      "additionalProperties": false,
+      "description": "Upload file.",
+      "properties": {
+        "bytes": {
+          "description": "Size in bytes.",
+          "format": "uint64",
+          "maximum": 10485760,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "description": "Host path.",
+          "maxLength": 4096,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "bytes",
+        "path"
+      ],
+      "type": "object"
+    },
+    "UserStep": {
+      "enum": [
+        "password",
+        "one_time_code",
+        "payment",
+        "captcha",
+        "grant",
+        "show_password",
+        "credential_page",
+        "sensitive_page"
+      ],
+      "type": "string"
+    },
+    "WaitArgs": {
+      "additionalProperties": false,
+      "description": "Arguments of `wait`.",
+      "properties": {
+        "ms": {
+          "description": "Time in milliseconds.",
+          "format": "uint32",
+          "maximum": 60000,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "navigation": {
+          "description": "Navigation.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "text": {
+          "description": "Text.",
+          "maxLength": 512,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "ms",
+        "navigation",
+        "text"
+      ],
+      "type": "object"
+    },
+    "WaitOutput": {
+      "additionalProperties": false,
+      "description": "Wait result.",
+      "properties": {
+        "met": {
+          "description": "Condition met.",
+          "type": "boolean"
+        },
+        "tab": {
+          "$ref": "#/$defs/TabRef",
+          "description": "Tab."
+        }
+      },
+      "required": [
+        "met",
+        "tab"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "body": {
+      "type": "string"
+    },
+    "id": {
+      "$ref": "#/$defs/FrameId"
+    },
+    "mac": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Base64Url32"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "re": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/FrameId"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "seq": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "session": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SessionId"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "type": {
+      "$ref": "#/$defs/FrameType"
+    },
+    "v": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "body",
+    "id",
+    "mac",
+    "re",
+    "seq",
+    "session",
+    "type",
+    "v"
+  ],
+  "title": "Speedwave browser protocol v1 frame",
+  "type": "object",
+  "x-frame-bodies": {
+    "auth.challenge": {
+      "$ref": "#/$defs/ProofBody"
+    },
+    "auth.hello": {
+      "$ref": "#/$defs/AuthHelloBody"
+    },
+    "auth.ok": {
+      "$ref": "#/$defs/EmptyBody"
+    },
+    "auth.response": {
+      "$ref": "#/$defs/ProofBody"
+    },
+    "bye": {
+      "$ref": "#/$defs/ByeBody"
+    },
+    "consent.answer": {
+      "$ref": "#/$defs/ConsentAnswerBody"
+    },
+    "consent.request": {
+      "$ref": "#/$defs/ConsentRequestBody"
+    },
+    "desktop.hello": {
+      "$ref": "#/$defs/DesktopHelloBody"
+    },
+    "error": {
+      "$ref": "#/$defs/ErrorBody"
+    },
+    "event": {
+      "$ref": "#/$defs/EventBody"
+    },
+    "ext.hello": {
+      "$ref": "#/$defs/ExtHelloBody"
+    },
+    "host.hello": {
+      "$ref": "#/$defs/HostHelloBody"
+    },
+    "op.call": {
+      "$ref": "#/$defs/OpCallBody"
+    },
+    "op.cancel": {
+      "$ref": "#/$defs/OpCancelBody"
+    },
+    "op.commit": {
+      "$ref": "#/$defs/OpCommitBody"
+    },
+    "op.prepare": {
+      "$ref": "#/$defs/OpPrepareBody"
+    },
+    "op.prepared": {
+      "$ref": "#/$defs/OpPreparedBody"
+    },
+    "op.result": {
+      "$ref": "#/$defs/OpResultBody"
+    },
+    "pair.done": {
+      "$ref": "#/$defs/ProofBody"
+    },
+    "pair.offer": {
+      "$ref": "#/$defs/PairOfferBody"
+    },
+    "pair.request": {
+      "$ref": "#/$defs/PairRequestBody"
+    },
+    "pair.reveal": {
+      "$ref": "#/$defs/PairRevealBody"
+    },
+    "pair.revoke": {
+      "$ref": "#/$defs/PairRevokeBody"
+    },
+    "project.active": {
+      "$ref": "#/$defs/ProjectActiveBody"
+    },
+    "session.close": {
+      "$ref": "#/$defs/SessionCloseBody"
+    },
+    "session.open": {
+      "$ref": "#/$defs/SessionOpenBody"
+    },
+    "session.pages": {
+      "$ref": "#/$defs/SessionPagesBody"
+    },
+    "session.policy": {
+      "$ref": "#/$defs/SessionPolicyBody"
+    },
+    "session.request": {
+      "$ref": "#/$defs/SessionRequestBody"
+    },
+    "session.stop": {
+      "$ref": "#/$defs/EmptyBody"
+    },
+    "site.request": {
+      "$ref": "#/$defs/SiteRequestBody"
+    }
+  }
+}

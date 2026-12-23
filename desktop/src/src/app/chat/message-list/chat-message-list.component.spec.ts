@@ -631,12 +631,12 @@ describe('ChatMessageListComponent', () => {
       expect(emitted.at(-1)?.current).toBe(0);
     });
 
-    it('recounts when a thinking block is expanded or collapsed', async () => {
+    it('does not search inside a group of work steps, which lives in the drawer', () => {
       fixture.componentRef.setInput('messages', [
         {
           role: 'assistant',
           blocks: [
-            { type: 'thinking', content: 'the needle is here', collapsed: true },
+            { type: 'thinking', content: 'the needle is here', collapsed: false },
             { type: 'text', content: 'needle' },
           ],
           timestamp: 1,
@@ -645,45 +645,6 @@ describe('ChatMessageListComponent', () => {
       setFind({ query: 'needle' });
       settle();
       expect(component.findTotal()).toBe(1);
-
-      const details = container().querySelector('details') as HTMLDetailsElement;
-      details.open = true;
-      await settleAfterDom();
-      expect(component.findTotal()).toBe(2);
-
-      details.open = false;
-      await settleAfterDom();
-      expect(component.findTotal()).toBe(1);
-    });
-
-    it('searches an expanded tool result and not a collapsed one', async () => {
-      fixture.componentRef.setInput('messages', [
-        {
-          role: 'assistant',
-          blocks: [
-            {
-              type: 'tool_use',
-              tool: {
-                id: 't1',
-                tool_name: 'Read',
-                input_json: '{"file_path":"/src/needle.rs"}',
-                status: 'done',
-                result: 'needle needle',
-                result_is_error: false,
-              },
-            },
-          ],
-          timestamp: 1,
-        },
-      ]);
-      setFind({ query: 'needle' });
-      settle();
-      expect(component.findTotal()).toBe(0);
-
-      (container().querySelector('[aria-expanded="false"]') as HTMLElement).click();
-      fixture.detectChanges();
-      await settleAfterDom();
-      expect(component.findTotal()).toBe(2);
     });
 
     it('forwards the bar: typing, the toggles and close', () => {
