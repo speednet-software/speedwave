@@ -52,8 +52,14 @@ function view(overrides: Partial<BrowserSettingsView> = {}): BrowserSettingsView
     effective_level: base.level,
     read_only: null,
     pii_policy_active: false,
-    organization: { max_level: 'act', relaxed: true, trusted_sites: true, sensitive_pages: [] },
-    locks: { relaxed: false, trusted_sites: [] },
+    organization: {
+      max_level: 'act',
+      relaxed: true,
+      trusted_sites: true,
+      sensitive_pages: [],
+      work_from_screenshots: true,
+    },
+    locks: { relaxed: false, trusted_sites: [], work_from_screenshots: [] },
     act_available: true,
     shortened_sites: [],
     ...overrides,
@@ -211,8 +217,18 @@ describe('BrowserSettingsComponent', () => {
         sites: 'ask',
         screenshot: true,
         allowlist: [
-          { site: 'https://a.example.com', build_urls: true, trusted: false },
-          { site: 'https://b.example.com', build_urls: true, trusted: false },
+          {
+            site: 'https://a.example.com',
+            build_urls: true,
+            trusted: false,
+            work_from_screenshots: false,
+          },
+          {
+            site: 'https://b.example.com',
+            build_urls: true,
+            trusted: false,
+            work_from_screenshots: false,
+          },
         ],
       }),
     });
@@ -248,6 +264,7 @@ describe('BrowserSettingsComponent', () => {
             relaxed: true,
             trusted_sites: true,
             sensitive_pages: [],
+            work_from_screenshots: true,
           },
         },
         'View only',
@@ -358,7 +375,13 @@ describe('BrowserSettingsComponent', () => {
     current = view({
       settings: settings({ level: 'browse' }),
       effective_level: 'view',
-      organization: { max_level: 'view', relaxed: true, trusted_sites: true, sensitive_pages: [] },
+      organization: {
+        max_level: 'view',
+        relaxed: true,
+        trusted_sites: true,
+        sensitive_pages: [],
+        work_from_screenshots: true,
+      },
     });
     await render();
     expect((el('browser-level-browse') as HTMLInputElement).disabled).toBe(true);
@@ -380,6 +403,7 @@ describe('BrowserSettingsComponent', () => {
         relaxed: true,
         trusted_sites: true,
         sensitive_pages: [],
+        work_from_screenshots: true,
       },
     });
     await render();
@@ -454,8 +478,18 @@ describe('BrowserSettingsComponent', () => {
       settings: settings({
         level: 'act',
         allowlist: [
-          { site: 'https://a.example.com', build_urls: true, trusted: false },
-          { site: 'https://b.example.com', build_urls: true, trusted: false },
+          {
+            site: 'https://a.example.com',
+            build_urls: true,
+            trusted: false,
+            work_from_screenshots: false,
+          },
+          {
+            site: 'https://b.example.com',
+            build_urls: true,
+            trusted: false,
+            work_from_screenshots: false,
+          },
         ],
       }),
     });
@@ -482,7 +516,14 @@ describe('BrowserSettingsComponent', () => {
     current = view({
       settings: settings({
         level: 'browse',
-        allowlist: [{ site: 'https://a.example.com', build_urls: true, trusted: false }],
+        allowlist: [
+          {
+            site: 'https://a.example.com',
+            build_urls: true,
+            trusted: false,
+            work_from_screenshots: false,
+          },
+        ],
       }),
     });
     await render();
@@ -495,7 +536,14 @@ describe('BrowserSettingsComponent', () => {
     current = view({
       settings: settings({
         level: 'act',
-        allowlist: [{ site: 'https://gitlab.example.com', build_urls: true, trusted: false }],
+        allowlist: [
+          {
+            site: 'https://gitlab.example.com',
+            build_urls: true,
+            trusted: false,
+            work_from_screenshots: false,
+          },
+        ],
       }),
     });
     await render();
@@ -511,7 +559,14 @@ describe('BrowserSettingsComponent', () => {
     current = view({
       settings: settings({
         level: 'act',
-        allowlist: [{ site: 'https://gitlab.example.com', build_urls: true, trusted: false }],
+        allowlist: [
+          {
+            site: 'https://gitlab.example.com',
+            build_urls: true,
+            trusted: false,
+            work_from_screenshots: false,
+          },
+        ],
       }),
     });
     await render();
@@ -559,7 +614,14 @@ describe('BrowserSettingsComponent', () => {
     current = view({
       settings: settings({
         level: 'act',
-        allowlist: [{ site: 'https://gitlab.example.com', build_urls: true, trusted: false }],
+        allowlist: [
+          {
+            site: 'https://gitlab.example.com',
+            build_urls: true,
+            trusted: false,
+            work_from_screenshots: false,
+          },
+        ],
       }),
     });
     await render();
@@ -588,7 +650,14 @@ describe('BrowserSettingsComponent', () => {
     expect(saved().at(-1)).toEqual(
       settings({
         level: 'browse',
-        allowlist: [{ site: 'https://example.com', build_urls: true, trusted: false }],
+        allowlist: [
+          {
+            site: 'https://example.com',
+            build_urls: true,
+            trusted: false,
+            work_from_screenshots: false,
+          },
+        ],
       })
     );
     expect(el('browser-site-row-https://example.com')).not.toBeNull();
@@ -598,16 +667,38 @@ describe('BrowserSettingsComponent', () => {
     expect(saved().at(-1)).toEqual(
       settings({
         level: 'browse',
-        allowlist: [{ site: 'https://example.com', build_urls: false, trusted: false }],
+        allowlist: [
+          {
+            site: 'https://example.com',
+            build_urls: false,
+            trusted: false,
+            work_from_screenshots: false,
+          },
+        ],
       })
     );
   });
 
   it('removes a rule at once and puts it back with its flags on Undo', async () => {
     const rules = [
-      { site: 'https://a.example.com', build_urls: true, trusted: false },
-      { site: 'https://b.example.com', build_urls: false, trusted: true },
-      { site: 'https://c.example.com', build_urls: true, trusted: false },
+      {
+        site: 'https://a.example.com',
+        build_urls: true,
+        trusted: false,
+        work_from_screenshots: false,
+      },
+      {
+        site: 'https://b.example.com',
+        build_urls: false,
+        trusted: true,
+        work_from_screenshots: false,
+      },
+      {
+        site: 'https://c.example.com',
+        build_urls: true,
+        trusted: false,
+        work_from_screenshots: false,
+      },
     ];
     current = view({ settings: settings({ level: 'act', allowlist: rules }) });
     await render();
@@ -635,7 +726,14 @@ describe('BrowserSettingsComponent', () => {
       current = view({
         settings: settings({
           level: 'browse',
-          allowlist: [{ site: 'https://a.example.com', build_urls: true, trusted: false }],
+          allowlist: [
+            {
+              site: 'https://a.example.com',
+              build_urls: true,
+              trusted: false,
+              work_from_screenshots: false,
+            },
+          ],
         }),
       });
       await render();
@@ -659,6 +757,7 @@ describe('BrowserSettingsComponent', () => {
         site: `https://site${i}.example.com`,
         build_urls: true,
         trusted: false,
+        work_from_screenshots: false,
       }));
     current = view({ settings: settings({ level: 'browse', allowlist: sites(8) }) });
     await render();
@@ -687,6 +786,7 @@ describe('BrowserSettingsComponent', () => {
         site: `https://site${i}.example.com`,
         build_urls: true,
         trusted: false,
+        work_from_screenshots: false,
       }));
     current = view({ settings: settings({ level: 'browse', allowlist: sites(20) }) });
     await render();
@@ -710,6 +810,7 @@ describe('BrowserSettingsComponent', () => {
           site: `https://site${i}.example.com`,
           build_urls: true,
           trusted: false,
+          work_from_screenshots: false,
         })),
       }),
     });
@@ -728,7 +829,14 @@ describe('BrowserSettingsComponent', () => {
     current = view({
       settings: settings({
         level: 'browse',
-        allowlist: [{ site: 'https://a.example.com', build_urls: true, trusted: false }],
+        allowlist: [
+          {
+            site: 'https://a.example.com',
+            build_urls: true,
+            trusted: false,
+            work_from_screenshots: false,
+          },
+        ],
       }),
     });
     await render();
@@ -741,6 +849,7 @@ describe('BrowserSettingsComponent', () => {
           site: `https://site${i}.example.com`,
           build_urls: true,
           trusted: false,
+          work_from_screenshots: false,
         })),
       }),
     });
@@ -775,7 +884,12 @@ describe('BrowserSettingsComponent', () => {
     (el('browser-site-add') as HTMLButtonElement).click();
     await settle();
     expect(saved().at(-1)?.allowlist).toEqual([
-      { site: 'https://www.r-gol.com/buty?x=1#a', build_urls: true, trusted: false },
+      {
+        site: 'https://www.r-gol.com/buty?x=1#a',
+        build_urls: true,
+        trusted: false,
+        work_from_screenshots: false,
+      },
     ]);
     expect(el('browser-site-row-https://www.r-gol.com')).not.toBeNull();
     expect(el('browser-site-saved-as')?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
@@ -824,7 +938,14 @@ describe('BrowserSettingsComponent', () => {
     expect(saved().at(-1)).toEqual(
       settings({
         level: 'browse',
-        allowlist: [{ site: '*.example.com', build_urls: false, trusted: false }],
+        allowlist: [
+          {
+            site: '*.example.com',
+            build_urls: false,
+            trusted: false,
+            work_from_screenshots: false,
+          },
+        ],
       })
     );
     expect(el('browser-site-row-*.example.com')?.textContent).toContain('all subdomains');
@@ -835,11 +956,21 @@ describe('BrowserSettingsComponent', () => {
       settings: settings({
         level: 'act',
         allowlist: [
-          { site: '*.example.com', build_urls: false, trusted: false },
-          { site: 'https://jira.example.com', build_urls: false, trusted: false },
+          {
+            site: '*.example.com',
+            build_urls: false,
+            trusted: false,
+            work_from_screenshots: false,
+          },
+          {
+            site: 'https://jira.example.com',
+            build_urls: false,
+            trusted: false,
+            work_from_screenshots: false,
+          },
         ],
       }),
-      locks: { relaxed: false, trusted_sites: ['*.example.com'] },
+      locks: { relaxed: false, trusted_sites: ['*.example.com'], work_from_screenshots: [] },
     });
     await render();
     const wildcard = el('browser-site-build-urls-*.example.com') as HTMLInputElement;
@@ -866,6 +997,7 @@ describe('BrowserSettingsComponent', () => {
       site: 'https://jira.example.com',
       build_urls: false,
       trusted: true,
+      work_from_screenshots: false,
     });
   });
 
@@ -873,7 +1005,9 @@ describe('BrowserSettingsComponent', () => {
     current = view({
       settings: settings({
         level: 'browse',
-        allowlist: [{ site: '*.example.com', build_urls: true, trusted: false }],
+        allowlist: [
+          { site: '*.example.com', build_urls: true, trusted: false, work_from_screenshots: false },
+        ],
       }),
     });
     await render();
@@ -886,7 +1020,14 @@ describe('BrowserSettingsComponent', () => {
     expect(saved().at(-1)).toEqual(
       settings({
         level: 'browse',
-        allowlist: [{ site: '*.example.com', build_urls: false, trusted: false }],
+        allowlist: [
+          {
+            site: '*.example.com',
+            build_urls: false,
+            trusted: false,
+            work_from_screenshots: false,
+          },
+        ],
       })
     );
     expect((el('browser-site-build-urls-*.example.com') as HTMLInputElement).disabled).toBe(true);
@@ -1007,6 +1148,7 @@ describe('BrowserSettingsComponent', () => {
         relaxed: true,
         trusted_sites: true,
         sensitive_pages: [],
+        work_from_screenshots: true,
       },
       settings: settings({ level: 'act' }),
     });
@@ -1034,9 +1176,24 @@ describe('BrowserSettingsComponent', () => {
 
   it('counts the sites where the agent acts without asking in an amber pill', async () => {
     const allowlist = [
-      { site: 'https://a.example.com', build_urls: true, trusted: true },
-      { site: 'https://b.example.com', build_urls: true, trusted: true },
-      { site: 'https://c.example.com', build_urls: true, trusted: false },
+      {
+        site: 'https://a.example.com',
+        build_urls: true,
+        trusted: true,
+        work_from_screenshots: false,
+      },
+      {
+        site: 'https://b.example.com',
+        build_urls: true,
+        trusted: true,
+        work_from_screenshots: false,
+      },
+      {
+        site: 'https://c.example.com',
+        build_urls: true,
+        trusted: false,
+        work_from_screenshots: false,
+      },
     ];
     current = view({ settings: settings({ level: 'act', allowlist }) });
     await render();
@@ -1054,7 +1211,13 @@ describe('BrowserSettingsComponent', () => {
     expect(el('browser-summary-trusted')).toBeNull();
     fixture.destroy();
     current = view({
-      organization: { max_level: 'act', relaxed: true, trusted_sites: false, sensitive_pages: [] },
+      organization: {
+        max_level: 'act',
+        relaxed: true,
+        trusted_sites: false,
+        sensitive_pages: [],
+        work_from_screenshots: true,
+      },
       settings: settings({ level: 'act', allowlist }),
     });
     fixture = TestBed.createComponent(BrowserSettingsComponent);
@@ -1163,15 +1326,27 @@ describe('BrowserSettingsComponent', () => {
     current = view({
       settings: settings({
         level: 'act',
-        allowlist: [{ site: 'https://jira.example.com', build_urls: false, trusted: false }],
+        allowlist: [
+          {
+            site: 'https://jira.example.com',
+            build_urls: false,
+            trusted: false,
+            work_from_screenshots: false,
+          },
+        ],
       }),
       organization: {
         max_level: 'act',
         relaxed: false,
         trusted_sites: false,
         sensitive_pages: ['*.bank.example/admin/*'],
+        work_from_screenshots: true,
       },
-      locks: { relaxed: true, trusted_sites: ['https://jira.example.com'] },
+      locks: {
+        relaxed: true,
+        trusted_sites: ['https://jira.example.com'],
+        work_from_screenshots: [],
+      },
     });
     await render();
     expect((el('browser-consent-relaxed') as HTMLInputElement).disabled).toBe(true);

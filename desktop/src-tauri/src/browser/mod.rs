@@ -706,6 +706,7 @@ mod tests {
                     site: "https://example.com".into(),
                     build_urls: true,
                     trusted: false,
+                    work_from_screenshots: false,
                 }],
                 screenshot: true,
                 ..BrowserSettings::default()
@@ -717,6 +718,7 @@ mod tests {
             locks: SettingsLocks {
                 relaxed: true,
                 trusted_sites: vec!["*.example.org".into()],
+                work_from_screenshots: vec!["*.example.org".into()],
             },
             act_available: true,
             shortened_sites: vec![ShortenedSite {
@@ -895,6 +897,7 @@ mod tests {
                 site: "https://www.r-gol.com/buty?x=1#a".into(),
                 build_urls: true,
                 trusted: false,
+                work_from_screenshots: false,
             }],
             ..BrowserSettings::default()
         };
@@ -919,6 +922,7 @@ mod tests {
                 site: "example.com/path".into(),
                 build_urls: false,
                 trusted: false,
+                work_from_screenshots: false,
             }],
             ..BrowserSettings::default()
         };

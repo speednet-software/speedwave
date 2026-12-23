@@ -58,6 +58,7 @@ export interface BrowserSiteRule {
   site: string;
   build_urls: boolean;
   trusted: boolean;
+  work_from_screenshots: boolean;
 }
 
 /** Browser settings of a project. */
@@ -77,12 +78,14 @@ export interface BrowserOrganizationLimits {
   relaxed: boolean;
   trusted_sites: boolean;
   sensitive_pages: string[];
+  work_from_screenshots: boolean;
 }
 
 /** What the organization keeps the person from turning on. */
 export interface BrowserSettingsLocks {
   relaxed: boolean;
   trusted_sites: string[];
+  work_from_screenshots: string[];
 }
 
 /** An allowlist address stored as its origin. */

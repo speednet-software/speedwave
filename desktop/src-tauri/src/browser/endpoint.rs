@@ -602,6 +602,7 @@ mod tests {
                             width: 640,
                             height: 480,
                             masked: 2,
+                            frame_origins: Vec::new(),
                         })),
                         error: None,
                     });

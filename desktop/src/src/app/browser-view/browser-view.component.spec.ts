@@ -33,8 +33,14 @@ const SETTINGS: BrowserSettingsView = {
   effective_level: 'browse',
   read_only: null,
   pii_policy_active: false,
-  organization: { max_level: 'act', relaxed: true, trusted_sites: true, sensitive_pages: [] },
-  locks: { relaxed: false, trusted_sites: [] },
+  organization: {
+    max_level: 'act',
+    relaxed: true,
+    trusted_sites: true,
+    sensitive_pages: [],
+    work_from_screenshots: true,
+  },
+  locks: { relaxed: false, trusted_sites: [], work_from_screenshots: [] },
   act_available: false,
   shortened_sites: [],
 };

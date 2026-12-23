@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use speedwave_browser_journal::RevokedBy;
-use speedwave_browser_policy::announced_level;
+use speedwave_browser_policy::{announced_level, announced_screenshots};
 use speedwave_browser_protocol::{
     auth_transcript_hash, desktop_auth_proof, extension_auth_proof, negotiate, pair_done_proof,
     pair_transcript_hash, pairing_code, pairing_key, proofs_match, session_keys, verify_commitment,
@@ -12,7 +12,7 @@ use speedwave_browser_protocol::{
     ErrorCode, ExtHelloBody, Frame, FrameId, FrameReceiver, FrameSender, Level, Limits, Nonce,
     OpPreparedBody, OpResultBody, PairOfferBody, PairRequestBody, PairTranscript, PairingId,
     ProofBody, SessionCloseBody, SessionCloseReason, SessionId, SessionOpenBody, VersionRange,
-    MAX_FRAME_TO_DESKTOP, MAX_FRAME_TO_EXTENSION,
+    CAPABILITY_ACT_SCREENSHOTS, MAX_FRAME_TO_DESKTOP, MAX_FRAME_TO_EXTENSION,
 };
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
@@ -85,8 +85,15 @@ where
                 Body::PairRequest(request) => self.pair(&hellos, request).await?,
                 Body::AuthHello(auth) => {
                     let pairing = self.authenticate(&hellos, &frame, auth).await?;
-                    let level = announced_level(&hellos.ext.capabilities);
-                    return self.link(pairing, level, &hellos.ext.lost_sessions).await;
+                    let capabilities = &hellos.ext.capabilities;
+                    return self
+                        .link(
+                            pairing,
+                            announced_level(capabilities),
+                            announced_screenshots(capabilities),
+                            &hellos.ext.lost_sessions,
+                        )
+                        .await;
                 }
                 other => return Err(unexpected(&other)),
             }
@@ -115,7 +122,7 @@ where
                     protocol_min: local.min,
                     protocol_max: local.max,
                     desktop_version: env!("SPEEDWAVE_VERSION").to_string(),
-                    capabilities: Vec::new(),
+                    capabilities: vec![CAPABILITY_ACT_SCREENSHOTS.to_string()],
                     desktop_nonce,
                     instance,
                     limits: Limits {
@@ -307,11 +314,18 @@ where
         &mut self,
         pairing: PairingId,
         level: Level,
+        screenshots: bool,
         lost_sessions: &[SessionId],
     ) -> Result<(), End> {
         let (commands_tx, mut commands) = mpsc::unbounded_channel();
-        self.channel
-            .attach_link(pairing, self.id, commands_tx, level, lost_sessions);
+        self.channel.attach_link(
+            pairing,
+            self.id,
+            commands_tx,
+            level,
+            screenshots,
+            lost_sessions,
+        );
         let mut pending = PendingOps::default();
         let mut sweep = tokio::time::interval(OP_TIMEOUT);
         let result = loop {
