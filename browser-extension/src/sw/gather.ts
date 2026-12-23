@@ -477,6 +477,7 @@ async function describe(
       inputType,
       hitArea: new Set([node, ...[...view.descendants(i), ...view.labelArea(i)].map((j) => ids[j] ?? -1)]),
       frameId: stringAt(strings, field(doc, "frameId")),
+      frameTarget: frame,
       options: tag === "SELECT" ? facts.options(i) : [],
     },
     node: target,

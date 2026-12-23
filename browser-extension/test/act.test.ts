@@ -2483,6 +2483,49 @@ test("at a device pixel ratio of 2 a point over a frame of another process resol
   assert.equal((await commit(desktop, report))["error"], null);
 });
 
+function reattachingFrame(frame: CrossFrame): void {
+  let epoch = 0;
+  const snapshot = fake.sessionSnapshots.get(frame.session);
+  fake.frameTargets.set(7, []);
+  fake.cdp.set("Target.setAutoAttach", (call) => {
+    if (call.sessionId === undefined && call.params["autoAttach"] === true) {
+      fake.onEvent.fire({ tabId: 7 }, "Target.detachedFromTarget", { sessionId: `${frame.session}-${epoch}` });
+      epoch += 1;
+      const sessionId = `${frame.session}-${epoch}`;
+      fake.sessionSnapshots.set(sessionId, snapshot);
+      fake.onEvent.fire({ tabId: 7 }, "Target.attachedToTarget", {
+        sessionId,
+        targetInfo: { targetId: `T-${frame.session}`, type: "iframe", url: frame.url, title: "", attached: true },
+        waitingForDebugger: false,
+      });
+    }
+    return {};
+  });
+}
+
+test("typing and a chord in a frame of another process hold their target although every focus check attaches the frame again under a new session", async () => {
+  const desktop = await framedSheet();
+  reattachingFrame(SHEET_FRAME);
+  fake.cdp.set("Accessibility.getFullAXTree", (call) =>
+    call.sessionId?.startsWith("S1-") === true
+      ? { nodes: [{ backendDOMNodeId: 7, role: { value: "generic" }, properties: [{ name: "focused", value: { value: true } }] }] }
+      : { nodes: [] },
+  );
+  const typed = await prepare(desktop, { type_focus: { text: "a\tb\nc" } }, "p1");
+  assert.equal(typed.error, null);
+  assert.equal(typed.report?.frame_origin, FRAME_SITE);
+  const answer = await commit(desktop, typed);
+  assert.equal(answer["error"], null, JSON.stringify(answer));
+  const chord = await prepare(desktop, { press_chord: { key: "Tab", repeat: 2 } }, "p2");
+  assert.equal((await commit(desktop, chord))["error"], null);
+  assert.deepEqual(
+    inputs()
+      .filter((c) => c.params["type"] !== "keyUp")
+      .map((c) => String(c.params["key"])),
+    ["a", "Tab", "b", "Enter", "c", "Tab", "Tab"],
+  );
+});
+
 test("a point over a frame owner that the screenshot did not show is SCREENSHOT_OUTDATED and sends no input", async () => {
   const desktop = await screenPage();
   for (const owner of ["IFRAME", "FRAME", "OBJECT", "EMBED", "FENCEDFRAME"]) {

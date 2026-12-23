@@ -120,10 +120,10 @@ class FocusWatch {
     const { tab, frames, browse } = this.run;
     await frames.arm(tab.tabId, browse.deadline.left());
     const hit = soleFocus(await focusedNodes(tab.tabId, frames, () => browse.deadline.left()));
-    if (hit === null || (expected !== null && !sameNode(hit, expected.node, expected.session))) {
+    if (hit === null || (expected !== null && !focusOn(hit, expected))) {
       throw new Stop("TARGET_CHANGED");
     }
-    const known = this.known !== null && sameNode(this.known.hit, hit.node, hit.session) ? this.known : { hit, origin: await documentOrigin(hit, browse.deadline) };
+    const known = this.known !== null && sameFocus(this.known.hit, hit) ? this.known : { hit, origin: await documentOrigin(hit, browse.deadline) };
     this.known = known;
     return known.origin;
   }
@@ -469,7 +469,7 @@ function holdsOnlyFocus(hits: FocusHit[], target: ActionTarget | null): boolean 
     return hits.length === 0;
   }
   const [hit] = hits;
-  return hits.length === 1 && hit !== undefined && hit.node === target.node && hit.session.sessionId === target.session.sessionId;
+  return hits.length === 1 && hit !== undefined && focusOn(hit, target);
 }
 
 async function insertionCheck(
@@ -679,8 +679,12 @@ async function pressChord(run: Execution, input: Input, gathered: Gathered, args
   return screenDetail(gathered);
 }
 
-function sameNode(hit: FocusHit, node: number, session: CdpTarget): boolean {
-  return hit.node === node && hit.session.sessionId === session.sessionId;
+function focusOn(hit: FocusHit, target: ActionTarget): boolean {
+  return hit.node === target.node && hit.frame === target.frameTarget;
+}
+
+function sameFocus(a: FocusHit, b: FocusHit): boolean {
+  return a.node === b.node && a.frame === b.frame && a.frameUrl === b.frameUrl;
 }
 
 async function documentOrigin(hit: FocusHit, deadline: Deadline): Promise<string> {

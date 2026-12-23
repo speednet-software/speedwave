@@ -5,6 +5,7 @@ import { field, numberField, stringField } from "./unknown.ts";
 export interface FocusHit {
   session: CdpTarget;
   frame: string | null;
+  frameUrl: string | null;
   node: number;
 }
 
@@ -14,13 +15,13 @@ interface FocusLookup {
 }
 
 export async function focusedNodes(tabId: number, frames: FrameSessions, timeoutMs: () => number): Promise<FocusLookup> {
-  const sessions: { session: CdpTarget; frame: string | null }[] = [
-    { session: { tabId }, frame: null },
-    ...frames.list(tabId).map((child) => ({ session: { tabId, sessionId: child.sessionId }, frame: child.targetId })),
+  const sessions: { session: CdpTarget; frame: string | null; frameUrl: string | null }[] = [
+    { session: { tabId }, frame: null, frameUrl: null },
+    ...frames.list(tabId).map((child) => ({ session: { tabId, sessionId: child.sessionId }, frame: child.targetId, frameUrl: child.url })),
   ];
   const hits: FocusHit[] = [];
   let droppedFrame = false;
-  for (const { session, frame } of sessions) {
+  for (const { session, frame, frameUrl } of sessions) {
     const tree = await axTree(tabId, frames, session, timeoutMs());
     if (tree === null) {
       droppedFrame = true;
@@ -30,7 +31,7 @@ export async function focusedNodes(tabId: number, frames: FrameSessions, timeout
     for (const node of Array.isArray(nodes) ? nodes : []) {
       const id = numberField(node, "backendDOMNodeId");
       if (id !== null && stringField(field(node, "role"), "value") !== "RootWebArea" && isFocused(node)) {
-        hits.push({ session, frame, node: id });
+        hits.push({ session, frame, frameUrl, node: id });
       }
     }
   }

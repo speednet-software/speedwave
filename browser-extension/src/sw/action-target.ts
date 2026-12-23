@@ -15,6 +15,7 @@ export interface ActionTarget {
   inputType: string | null;
   hitArea: ReadonlySet<number>;
   frameId: string;
+  frameTarget: string | null;
   options: SelectOption[];
 }
 
