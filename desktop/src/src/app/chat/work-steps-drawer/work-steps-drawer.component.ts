@@ -28,7 +28,6 @@ import {
   workStepsLabel,
   type WorkStepBlock,
   type WorkStepsGroup,
-  type WorkStepsLabel,
 } from '../blocks/work-steps';
 
 /** Right overlay drawer listing the steps of one work-steps group. */
@@ -40,6 +39,7 @@ import {
     <ng-template #content>
       @let current = group();
       @if (current) {
+        @let header = workStepsLabel(current);
         <div
           class="flex h-full w-[28rem] max-w-full flex-col border-l border-[var(--line)] bg-[var(--bg-1)]"
           role="complementary"
@@ -50,10 +50,10 @@ import {
           <div class="flex h-11 items-center gap-2 border-b border-[var(--line)] px-3">
             <span class="mono text-[11px] text-[var(--ink-mute)]">work steps</span>
             <span class="pill" data-testid="work-steps-drawer-count">
-              <span>{{ header().text }}</span>
-              @if (header().errors) {
+              <span>{{ header.text }}</span>
+              @if (header.errors) {
                 <span>·</span>
-                <span class="text-red-400">{{ header().errors }}</span>
+                <span class="text-red-400">{{ header.errors }}</span>
               }
             </span>
             <button
@@ -102,10 +102,7 @@ export class WorkStepsDrawerComponent {
     return failed?.type === 'tool_use' ? failed.tool.tool_id : null;
   });
 
-  protected readonly header = computed<WorkStepsLabel>(() => {
-    const group = this.group();
-    return group === null ? { text: '', errors: '' } : workStepsLabel(group);
-  });
+  protected readonly workStepsLabel = workStepsLabel;
 
   private readonly content = viewChild.required<TemplateRef<unknown>>('content');
   private readonly overlay = inject(Overlay);
