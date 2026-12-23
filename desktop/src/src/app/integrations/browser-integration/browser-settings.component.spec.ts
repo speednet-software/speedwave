@@ -1579,6 +1579,21 @@ describe('BrowserSettingsComponent', () => {
     expect(el(`browser-screens-on-${EXCEL}`)).not.toBeNull();
   });
 
+  it('turns on the listed site for another address of its origin instead of adding it again', async () => {
+    current = view({ settings: ready() });
+    await render();
+    await click('browser-screens-setup');
+    await choose('other');
+    await type('browser-screens-other', 'HTTPS://SpeednetPL-my.sharepoint.com/sites/x?y=1');
+    expect(el('browser-screens-adds')).toBeNull();
+    await click('browser-screens-turn-on');
+    expect(saved().at(-1)?.allowlist).toEqual([
+      rule('https://speednetpl-my.sharepoint.com', { work_from_screenshots: true }),
+      rule('https://gitlab.example.com', { trusted: true }),
+      rule('*.atlassian.net'),
+    ]);
+  });
+
   it('keeps the choice open and shows the error when the site cannot work from screenshots', async () => {
     current = view({ settings: ready() });
     await render();

@@ -9,6 +9,7 @@ import {
   signal,
   untracked,
 } from '@angular/core';
+import { NgTemplateOutlet } from '@angular/common';
 import { Router } from '@angular/router';
 
 import { TauriService } from '../../services/tauri.service';
@@ -197,7 +198,7 @@ const NOT_COVERED: readonly string[] = [
 /** Browser settings of one project. */
 @Component({
   selector: 'app-browser-settings',
-  imports: [IconComponent, ToggleComponent, IntegrationAccessComponent],
+  imports: [NgTemplateOutlet, IconComponent, ToggleComponent, IntegrationAccessComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block' },
   template: `
@@ -835,22 +836,17 @@ const NOT_COVERED: readonly string[] = [
                     @if (!screensOpen()) {
                       <details class="browser-sc-more" data-testid="browser-screens-more">
                         <summary>How the screenshots work</summary>
-                        <dl class="browser-facts">
-                          @for (fact of screensFacts; track fact.term) {
-                            <dt>{{ fact.term }}</dt>
-                            <dd>{{ fact.text }}</dd>
-                          }
-                        </dl>
+                        <ng-container *ngTemplateOutlet="screensFactsList" />
                       </details>
                     }
                   }
                   @if (screensOpen()) {
-                    <dl class="browser-facts" data-testid="browser-screens-facts">
-                      @for (fact of screensFacts; track fact.term) {
-                        <dt>{{ fact.term }}</dt>
-                        <dd>{{ fact.text }}</dd>
-                      }
-                    </dl>
+                    <ng-container
+                      *ngTemplateOutlet="
+                        screensFactsList;
+                        context: { testId: 'browser-screens-facts' }
+                      "
+                    />
                     <div>
                       <div class="browser-sc-add">
                         @if (screensRequested(); as requested) {
@@ -1071,6 +1067,14 @@ const NOT_COVERED: readonly string[] = [
         {{ error() }}
       </p>
     }
+    <ng-template #screensFactsList let-testId="testId">
+      <dl class="browser-facts" [attr.data-testid]="testId">
+        @for (fact of screensFacts; track fact.term) {
+          <dt>{{ fact.term }}</dt>
+          <dd>{{ fact.text }}</dd>
+        }
+      </dl>
+    </ng-template>
   `,
 })
 export class BrowserSettingsComponent {
@@ -1466,9 +1470,7 @@ export class BrowserSettingsComponent {
 
   protected screensAdds(): boolean {
     const target = this.screensTarget();
-    return (
-      target !== '' && !(this.view()?.settings.allowlist ?? []).some((rule) => rule.site === target)
-    );
+    return target !== '' && this.listedSite(target) === null;
   }
 
   protected openScreens(): void {
@@ -1504,17 +1506,26 @@ export class BrowserSettingsComponent {
     const site = this.screensTarget();
     const current = this.view();
     if (!site || !current || this.screensMissing().length > 0) return;
-    const listed = current.settings.allowlist.some((rule) => rule.site === site);
-    const allowlist = listed
-      ? current.settings.allowlist.map((rule) =>
-          rule.site === site ? { ...rule, work_from_screenshots: true } : rule
-        )
-      : [
-          ...current.settings.allowlist,
-          { site, build_urls: false, trusted: false, work_from_screenshots: true },
-        ];
+    const listed = this.listedSite(site);
+    const allowlist =
+      listed !== null
+        ? current.settings.allowlist.map((rule) =>
+            rule.site === listed ? { ...rule, work_from_screenshots: true } : rule
+          )
+        : [
+            ...current.settings.allowlist,
+            { site, build_urls: false, trusted: false, work_from_screenshots: true },
+          ];
     const saved = await this.saveWith({ allowlist });
     if (saved) this.closeScreens();
+  }
+
+  private listedSite(site: string): string | null {
+    const origin = webOrigin(site);
+    const rule = (this.view()?.settings.allowlist ?? []).find(
+      (r) => r.site === site || r.site === origin
+    );
+    return rule?.site ?? null;
   }
 
   protected async turnScreensOff(site: string): Promise<void> {
@@ -1563,4 +1574,14 @@ export class BrowserSettingsComponent {
       this.error.set(errorText(e));
     }
   }
+}
+
+function webOrigin(text: string): string {
+  const url = URL.canParse(text) ? new URL(text) : null;
+  const web =
+    url !== null &&
+    (url.protocol === 'https:' || url.protocol === 'http:') &&
+    url.username === '' &&
+    url.password === '';
+  return web ? url.origin : text;
 }
