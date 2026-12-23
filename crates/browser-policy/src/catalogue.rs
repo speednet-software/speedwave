@@ -252,7 +252,10 @@ impl Tool {
                      canvas elements painted; images and SVG stay visible. On a site where the user turned \
                      on Work from screenshots in Speedwave Desktop, the canvas elements of that site's \
                      documents stay visible (form fields stay painted), and a tab of that site that is not \
-                     in front is captured in the background, without changing the user's active tab. \
+                     in front, or whose window is covered by another window, is captured in the background, \
+                     without changing the user's active tab; such an image can miss what the page draws \
+                     more than a second after it is shown, so when a value you expect is missing, ask the \
+                     user to bring the tab to the front and take a new screenshot. \
                      maskedAreas counts the painted areas. Returns tabRef, origin, width, height and \
                      maskedAreas, and the image as MCP image content. In code the call returns the \
                      content list (these fields as JSON text, then the image); return it to see the image. \
@@ -484,7 +487,10 @@ impl Tool {
                      ref out to type into the element that has the focus, such as a sheet cell you just \
                      clicked at a coordinate: \\n presses Enter and \\t presses Tab, so \"Jan\\tKowalski\\n\" \
                      fills two cells of a row and moves to the next row; other control characters and \
-                     replace are refused. Without ref, exactly one element of that site must have the \
+                     replace are refused. Where Enter goes after Tab depends on the app: Google Sheets \
+                     returns to the column where the row started, Excel Online stays in the column of the \
+                     last cell, so in Excel Online type one row per call and click the first cell of each \
+                     row first. Without ref, exactly one element of that site must have the \
                      focus, otherwise the call fails with NOT_ACTIONABLE: click the cell first. The user \
                      sees the whole text, and whether it replaces the value, before approving it. Returns \
                      tabRef, origin, length, the number of characters typed, and, with ref, lengthBefore \
@@ -1340,8 +1346,22 @@ mod tests {
             "region [x0, y0, x1, y1]",
             "captured in the background",
             "without changing the user's active tab",
+            "covered by another window",
+            "more than a second after",
             "form fields stay painted",
             "SCREENSHOT_BLOCKED_BY_BROWSER_POLICY",
+        ] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+    }
+
+    #[test]
+    fn typing_without_ref_tells_where_enter_goes_after_tab_in_each_sheet_app() {
+        let text = description(Tool::Type);
+        for part in [
+            "Google Sheets returns to the column where the row started",
+            "Excel Online stays in the column of the last cell",
+            "one row per call",
         ] {
             assert!(text.contains(part), "{part}: {text}");
         }
