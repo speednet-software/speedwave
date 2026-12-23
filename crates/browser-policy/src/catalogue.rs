@@ -1360,6 +1360,8 @@ mod tests {
         ] {
             assert!(skill.contains(part), "{part}");
         }
+        let repeat = format!("`repeat` (1 to {MAX_CHORD_REPEAT})");
+        assert!(skill.contains(&repeat), "{repeat}");
         for chord in Chord::ALL {
             assert!(
                 skill.contains(&format!("`{}`", chord.as_str())),
