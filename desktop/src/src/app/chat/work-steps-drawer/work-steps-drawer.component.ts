@@ -23,7 +23,13 @@ import { NO_AGENT_VIEWS, type AgentView } from '../agents/agents';
 import { NO_WORKFLOW_VIEWS, type WorkflowView } from '../agents/workflows';
 import { ThinkingBlockComponent } from '../blocks/thinking-block.component';
 import { ToolBlockComponent } from '../blocks/tool-block.component';
-import { isFailedStep, type WorkStepBlock, type WorkStepsGroup } from '../blocks/work-steps';
+import {
+  isFailedStep,
+  workStepsLabel,
+  type WorkStepBlock,
+  type WorkStepsGroup,
+  type WorkStepsLabel,
+} from '../blocks/work-steps';
 
 /** Right overlay drawer listing the steps of one work-steps group. */
 @Component({
@@ -43,7 +49,13 @@ import { isFailedStep, type WorkStepBlock, type WorkStepsGroup } from '../blocks
         >
           <div class="flex h-11 items-center gap-2 border-b border-[var(--line)] px-3">
             <span class="mono text-[11px] text-[var(--ink-mute)]">work steps</span>
-            <span class="pill" data-testid="work-steps-drawer-count">{{ current.stepCount }}</span>
+            <span class="pill" data-testid="work-steps-drawer-count">
+              <span>{{ header().text }}</span>
+              @if (header().errors) {
+                <span>·</span>
+                <span class="text-red-400">{{ header().errors }}</span>
+              }
+            </span>
             <button
               type="button"
               class="ml-auto text-[var(--ink-mute)] hover:text-[var(--ink)]"
@@ -88,6 +100,11 @@ export class WorkStepsDrawerComponent {
   protected readonly firstErrorId = computed<string | null>(() => {
     const failed = this.group()?.blocks.find(isFailedStep);
     return failed?.type === 'tool_use' ? failed.tool.tool_id : null;
+  });
+
+  protected readonly header = computed<WorkStepsLabel>(() => {
+    const group = this.group();
+    return group === null ? { text: '', errors: '' } : workStepsLabel(group);
   });
 
   private readonly content = viewChild.required<TemplateRef<unknown>>('content');

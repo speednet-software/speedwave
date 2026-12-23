@@ -3,61 +3,54 @@ import type { ChatMessage, MessageBlock } from '../../models/chat';
 /** A block that belongs in a work-steps group. */
 export type WorkStepBlock = Extract<MessageBlock, { type: 'thinking' | 'tool_use' }>;
 
-/** Consecutive thinking and tool_use blocks of one message, shown as one status pill. */
+/** All thinking and tool_use blocks of one message, shown as one status pill. */
 export interface WorkStepsGroup {
-  timestamp: number;
-  firstIndex: number;
-  toolId: string | null;
+  entryIndex: number | null;
   blocks: readonly WorkStepBlock[];
   stepCount: number;
   errorCount: number;
   running: boolean;
 }
 
-/** Identity of a group. */
-export type GroupTarget = Pick<WorkStepsGroup, 'timestamp' | 'firstIndex' | 'toolId'>;
+/** Identity of a group: the message it belongs to, `null` for the live turn. */
+export type GroupTarget = Pick<WorkStepsGroup, 'entryIndex'>;
 
-const LIVE_TIMESTAMP = 0;
+/** The text of a pill or drawer header, with the error count apart so it can be coloured. */
+export interface WorkStepsLabel {
+  text: string;
+  errors: string;
+}
 
-type Segment =
-  { kind: 'block'; block: MessageBlock; index: number } | { kind: 'steps'; group: WorkStepsGroup };
+interface ChatBlock {
+  block: MessageBlock;
+  index: number;
+}
+
+interface TurnParts {
+  chatBlocks: ChatBlock[];
+  group: WorkStepsGroup | null;
+}
 
 /**
- * Splits blocks into chat blocks and work-steps groups.
- * @param timestamp - Timestamp of the message.
+ * Splits a message into chat blocks and one work-steps group.
+ * @param entryIndex - Index of the message among the chat entries, `null` for the live turn.
  * @param blocks - The message's blocks.
  * @param streaming - Whether the message is still streaming.
  */
-export function segmentBlocks(
-  timestamp: number,
+export function splitTurn(
+  entryIndex: number | null,
   blocks: readonly MessageBlock[],
   streaming: boolean
-): Segment[] {
-  const segments: Segment[] = [];
-  let run: WorkStepBlock[] = [];
-  let runStart = 0;
-
-  const closeRun = (): void => {
-    if (run.length === 0) return;
-    segments.push({ kind: 'steps', group: buildGroup(timestamp, runStart, run) });
-    run = [];
-  };
+): TurnParts {
+  const chatBlocks: ChatBlock[] = [];
+  const steps: WorkStepBlock[] = [];
 
   blocks.forEach((block, index) => {
-    if (isWorkStep(block)) {
-      if (run.length === 0) runStart = index;
-      run.push(block);
-      return;
-    }
-    if (!isRenderedInChat(block)) return;
-    closeRun();
-    segments.push({ kind: 'block', block, index });
+    if (isWorkStep(block)) steps.push(block);
+    else if (isRenderedInChat(block)) chatBlocks.push({ block, index });
   });
-  closeRun();
 
-  const groups = segments.flatMap((s) => (s.kind === 'steps' ? [s.group] : []));
-  if (streaming && groups.length > 0) groups[groups.length - 1].running = true;
-  return segments;
+  return { chatBlocks, group: steps.length > 0 ? buildGroup(entryIndex, steps, streaming) : null };
 }
 
 /**
@@ -66,6 +59,19 @@ export function segmentBlocks(
  */
 export function isFailedStep(block: WorkStepBlock): boolean {
   return block.type === 'tool_use' && block.tool.status === 'error';
+}
+
+/**
+ * The label of a group: `working… · step N` during the turn, `N steps` after it, with the error count apart.
+ * @param group - The group.
+ */
+export function workStepsLabel(group: WorkStepsGroup): WorkStepsLabel {
+  const { stepCount, errorCount, running } = group;
+  const steps = `${stepCount} ${stepCount === 1 ? 'step' : 'steps'}`;
+  const errors = errorCount === 1 ? '1 error' : `${errorCount} errors`;
+  return running
+    ? { text: `working… · step ${stepCount}`, errors: '' }
+    : { text: steps, errors: errorCount === 0 ? '' : errors };
 }
 
 /**
@@ -81,15 +87,10 @@ export function findGroup(
   liveBlocks: readonly MessageBlock[],
   streaming: boolean
 ): WorkStepsGroup | null {
-  const messages: { timestamp: number; blocks: readonly MessageBlock[]; streaming: boolean }[] =
-    entries.map((e) => ({ timestamp: e.timestamp, blocks: e.blocks, streaming: false }));
-  if (streaming) messages.push({ timestamp: LIVE_TIMESTAMP, blocks: liveBlocks, streaming });
-  for (const m of messages) {
-    for (const segment of segmentBlocks(m.timestamp, m.blocks, m.streaming)) {
-      if (segment.kind === 'steps' && isTarget(segment.group, target)) return segment.group;
-    }
-  }
-  return null;
+  const { entryIndex } = target;
+  const blocks =
+    entryIndex === null ? liveBlocksOf(liveBlocks, streaming) : entries[entryIndex]?.blocks;
+  return blocks ? splitTurn(entryIndex, blocks, entryIndex === null).group : null;
 }
 
 /**
@@ -106,10 +107,15 @@ export function syncTarget(
   streaming: boolean
 ): GroupTarget | null {
   const settled = settleLive(target, entries, liveBlocks, streaming);
-  if (!settled) return null;
-  const group = findGroup(settled, entries, liveBlocks, streaming);
-  if (!group) return null;
-  return group.toolId === settled.toolId ? settled : { ...settled, toolId: group.toolId };
+  const found = settled !== null && findGroup(settled, entries, liveBlocks, streaming) !== null;
+  return found ? settled : null;
+}
+
+function liveBlocksOf(
+  liveBlocks: readonly MessageBlock[],
+  streaming: boolean
+): readonly MessageBlock[] | undefined {
+  return streaming ? liveBlocks : undefined;
 }
 
 function isWorkStep(block: MessageBlock): block is WorkStepBlock {
@@ -127,25 +133,17 @@ function isRenderedInChat(block: MessageBlock): boolean {
 }
 
 function buildGroup(
-  timestamp: number,
-  firstIndex: number,
-  blocks: readonly WorkStepBlock[]
+  entryIndex: number | null,
+  blocks: readonly WorkStepBlock[],
+  streaming: boolean
 ): WorkStepsGroup {
-  const firstTool = blocks.find((b) => b.type === 'tool_use');
   return {
-    timestamp,
-    firstIndex,
-    toolId: firstTool?.type === 'tool_use' ? firstTool.tool.tool_id : null,
+    entryIndex,
     blocks,
     stepCount: blocks.length,
     errorCount: blocks.filter(isFailedStep).length,
-    running: false,
+    running: streaming,
   };
-}
-
-function isTarget(group: WorkStepsGroup, target: GroupTarget): boolean {
-  if (target.toolId !== null) return group.toolId === target.toolId;
-  return group.timestamp === target.timestamp && group.firstIndex === target.firstIndex;
 }
 
 function settleLive(
@@ -154,8 +152,8 @@ function settleLive(
   liveBlocks: readonly MessageBlock[],
   streaming: boolean
 ): GroupTarget | null {
-  if (streaming || target.toolId !== null || target.timestamp !== LIVE_TIMESTAMP) return target;
+  if (streaming || target.entryIndex !== null) return target;
   if (liveBlocks.length > 0) return null;
-  const finished = entries.filter((e) => e.role === 'assistant').pop();
-  return finished ? { ...target, timestamp: finished.timestamp } : null;
+  const lastAssistant = entries.map((e) => e.role).lastIndexOf('assistant');
+  return lastAssistant >= 0 ? { entryIndex: lastAssistant } : null;
 }

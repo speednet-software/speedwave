@@ -547,11 +547,7 @@ export class ChatComponent implements OnInit, OnDestroy {
 
   protected openWorkSteps(group: WorkStepsGroup): void {
     this.workStepsFocusError.set(group.errorCount > 0);
-    this.workStepsTarget.set({
-      timestamp: group.timestamp,
-      firstIndex: group.firstIndex,
-      toolId: group.toolId,
-    });
+    this.workStepsTarget.set({ entryIndex: group.entryIndex });
   }
 
   protected closeWorkSteps(): void {
