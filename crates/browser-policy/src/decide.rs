@@ -1,10 +1,12 @@
+use std::sync::LazyLock;
+
 use serde_json::{json, Value};
 use speedwave_browser_protocol::{
     ActionArgs, ActionEffect, ActionOutput, Chord, ClickArgs, ClickPointArgs, DialogRespondArgs,
     EmptyBody, ErrorCode, HistoryStep, HoverArgs, Inconsistency, Key, Level, LinkRef, Modifier,
     MouseButton, NavigateArgs, Op, OpCallBody, OpOutput, PageUrl, PressChordArgs, PressKeyArgs,
     ReadPageOutput, ScrollDirection, SelectArgs, TabInfo, TabOutput, TabRef, TypeArgs,
-    TypeFocusArgs, UserStep, WaitArgs, MAX_UPLOAD_FILES,
+    TypeFocusArgs, UserStep, WaitArgs, MAX_CHORD_REPEAT, MAX_UPLOAD_FILES,
 };
 
 use speedwave_browser_protocol::SitesMode;
@@ -92,7 +94,9 @@ const POINT_BUTTON_HINT: &str =
 const MODIFIERS_HINT: &str = "Pass modifiers [\"shift\"] with a coordinate to hold Shift, or leave modifiers out. No other key can be held, and a click on a ref takes no modifiers.";
 const FOCUS_REPLACE_HINT: &str = "Without ref the text goes to the focused element and cannot replace its value: leave replace out, or pass the ref of the field.";
 const CHORD_REF_HINT: &str = "A chord goes to the focused element: leave ref out.";
-const REPEAT_HINT: &str = "Pass repeat from 1 to 100, only with a chord such as Tab or Ctrl+B.";
+static REPEAT_HINT: LazyLock<String> = LazyLock::new(|| {
+    format!("Pass repeat from 1 to {MAX_CHORD_REPEAT}, only with a chord such as Tab or Ctrl+B.")
+});
 const COMMANDS_HINT: &str = "Editing commands are not available: leave commands out.";
 const REGION_HINT: &str = "Pass region as [x0, y0, x1, y1], whole pixels of the last screenshot of the tab, with x1 greater than x0 and y1 greater than y0.";
 const SCREENSHOTS_OFF_HINT: &str = "A coordinate, typing without ref and key chords work only on a site where the user turned on Work from screenshots in Speedwave Desktop, at the Browse and act level with screenshots and Show what the agent does on. Use a ref from readPage, or ask the user to turn on Work from screenshots for the site in the project's browser settings in Speedwave Desktop.";
@@ -703,7 +707,7 @@ fn act_arguments(tool: Tool, args: &Value) -> Result<PlannedAction, Decision> {
         Tool::Wait => WAIT_HINT,
         Tool::DialogRespond => DIALOG_HINT,
         Tool::Select => VALUES_HINT,
-        Tool::PressKey => REPEAT_HINT,
+        Tool::PressKey => REPEAT_HINT.as_str(),
         Tool::Click => CLICK_COUNT_HINT,
         _ => TEXT_HINT,
     };
@@ -788,7 +792,7 @@ fn press_chord(args: &Value, chord: Chord) -> Result<ActionArgs, Decision> {
         Some(received) => received
             .as_u64()
             .and_then(|n| u8::try_from(n).ok())
-            .ok_or_else(|| invalid("repeat", received, None, REPEAT_HINT))?,
+            .ok_or_else(|| invalid("repeat", received, None, &REPEAT_HINT))?,
     };
     Ok(ActionArgs::PressChord(PressChordArgs {
         key: chord,
@@ -798,7 +802,7 @@ fn press_chord(args: &Value, chord: Chord) -> Result<ActionArgs, Decision> {
 
 fn press_key(args: &Value, received: &Value) -> Result<ActionArgs, Decision> {
     if let Some(repeat) = given(args, "repeat") {
-        return Err(invalid("repeat", repeat, None, REPEAT_HINT));
+        return Err(invalid("repeat", repeat, None, &REPEAT_HINT));
     }
     let key = received
         .as_str()

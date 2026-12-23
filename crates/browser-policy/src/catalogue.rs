@@ -596,7 +596,9 @@ impl Tool {
                             "type": "integer",
                             "minimum": 1,
                             "maximum": MAX_CHORD_REPEAT,
-                            "description": "Presses of a chord, 1 (the default) to 100; only with a chord.",
+                            "description": format!(
+                                "Presses of a chord, 1 (the default) to {MAX_CHORD_REPEAT}; only with a chord."
+                            ),
                         },
                     },
                     "required": ["tabRef", "key"],
