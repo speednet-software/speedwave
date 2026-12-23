@@ -475,6 +475,7 @@ export class ChatComponent implements OnInit, OnDestroy {
    */
   async resumeConversation(sessionId: string): Promise<void> {
     this.ui.closeSidebar();
+    this.closeWorkSteps();
     await this.chat.resumeConversation(sessionId);
     this.cdr.markForCheck();
   }

@@ -1781,6 +1781,16 @@ describe('ChatComponent', () => {
       expect(drawer()).toBeNull();
     });
 
+    it('closes the drawer when another conversation is resumed', async () => {
+      await openDrawer();
+      vi.spyOn(chatState, 'resumeConversation').mockImplementation(async () => {
+        chatState._setState({ messages: [{ ...finishedTurn, timestamp: 8 }] });
+      });
+      await component.resumeConversation('s1');
+      flush();
+      expect(drawer()).toBeNull();
+    });
+
     it('closes the drawer when the conversation is reset', async () => {
       await openDrawer();
       chatState._setState({ messages: [] });

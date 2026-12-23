@@ -3,7 +3,7 @@ import type { ChatMessage, MessageBlock } from '../../models/chat';
 /** A block that belongs in a work-steps group. */
 export type WorkStepBlock = Extract<MessageBlock, { type: 'thinking' | 'tool_use' }>;
 
-/** All thinking and tool_use blocks of one message, shown as one status pill. */
+/** The work steps of one message. */
 export interface WorkStepsGroup {
   entryIndex: number | null;
   blocks: readonly WorkStepBlock[];
@@ -12,10 +12,10 @@ export interface WorkStepsGroup {
   running: boolean;
 }
 
-/** Identity of a group: the message it belongs to, `null` for the live turn. */
+/** Identity of a group. */
 export type GroupTarget = Pick<WorkStepsGroup, 'entryIndex'>;
 
-/** The text of a pill or drawer header, with the error count apart so it can be coloured. */
+/** The label of a group. */
 export interface WorkStepsLabel {
   text: string;
   errors: string;
@@ -32,8 +32,8 @@ interface TurnParts {
 }
 
 /**
- * Splits a message into chat blocks and one work-steps group.
- * @param entryIndex - Index of the message among the chat entries, `null` for the live turn.
+ * Splits a message into chat blocks and a group.
+ * @param entryIndex - Index of the message, `null` for the live turn.
  * @param blocks - The message's blocks.
  * @param streaming - Whether the message is still streaming.
  */
@@ -62,16 +62,16 @@ export function isFailedStep(block: WorkStepBlock): boolean {
 }
 
 /**
- * The label of a group: `working… · step N` during the turn, `N steps` after it, with the error count apart.
+ * Builds the label of a group.
  * @param group - The group.
  */
 export function workStepsLabel(group: WorkStepsGroup): WorkStepsLabel {
   const { stepCount, errorCount, running } = group;
-  const steps = `${stepCount} ${stepCount === 1 ? 'step' : 'steps'}`;
-  const errors = errorCount === 1 ? '1 error' : `${errorCount} errors`;
-  return running
-    ? { text: `working… · step ${stepCount}`, errors: '' }
-    : { text: steps, errors: errorCount === 0 ? '' : errors };
+  const noun = stepCount === 1 ? 'step' : 'steps';
+  let label = { text: `${stepCount} ${noun}`, errors: '' };
+  if (running) label = { text: `working… · step ${stepCount}`, errors: '' };
+  else if (errorCount > 0) label.errors = `${errorCount} ${errorCount === 1 ? 'error' : 'errors'}`;
+  return label;
 }
 
 /**
@@ -88,9 +88,12 @@ export function findGroup(
   streaming: boolean
 ): WorkStepsGroup | null {
   const { entryIndex } = target;
-  const blocks =
-    entryIndex === null ? liveBlocksOf(liveBlocks, streaming) : entries[entryIndex]?.blocks;
-  return blocks ? splitTurn(entryIndex, blocks, entryIndex === null).group : null;
+  const isLive = entryIndex === null;
+  const messageStreaming = isLive && streaming;
+  const blocks = isLive ? liveBlocks : entries[entryIndex]?.blocks;
+  return blocks && (!isLive || streaming)
+    ? splitTurn(entryIndex, blocks, messageStreaming).group
+    : null;
 }
 
 /**
@@ -109,13 +112,6 @@ export function syncTarget(
   const settled = settleLive(target, entries, liveBlocks, streaming);
   const found = settled !== null && findGroup(settled, entries, liveBlocks, streaming) !== null;
   return found ? settled : null;
-}
-
-function liveBlocksOf(
-  liveBlocks: readonly MessageBlock[],
-  streaming: boolean
-): readonly MessageBlock[] | undefined {
-  return streaming ? liveBlocks : undefined;
 }
 
 function isWorkStep(block: MessageBlock): block is WorkStepBlock {
