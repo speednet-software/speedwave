@@ -41,9 +41,9 @@ type ScreensCondition = 'level' | 'screenshot';
 export type BrowserLink = 'unpaired' | 'offline' | 'connected';
 
 const SUMMARY_LEADS: Readonly<Record<BrowserLink, string>> = {
-  unpaired: 'After pairing, the agent can',
-  offline: 'When your browser connects, the agent can',
-  connected: 'In this project the agent can',
+  unpaired: 'Agent access after pairing:',
+  offline: 'Agent access when your browser connects:',
+  connected: 'Agent access in this project:',
 };
 
 const LEVEL_ORDER: readonly BrowserLevel[] = ['view', 'browse', 'act'];
@@ -64,7 +64,7 @@ const LEVELS: readonly {
     value: 'view',
     label: LEVEL_LABELS.view,
     description: 'Reads the tabs you add to the session. Does not open pages or send input.',
-    caps: ['reads added tabs', 'screenshots'],
+    caps: ['reads added tabs', 'screenshots, if turned on'],
   },
   {
     value: 'browse',
@@ -100,13 +100,13 @@ const CONSENT_MODES: readonly { value: BrowserConsentMode; label: string; descri
       value: 'careful',
       label: 'Careful · recommended',
       description:
-        'Asks before the first action on each site in a task, ordinary clicks included. Deleting always asks.',
+        'Asks before it acts on a site, ordinary clicks included. You allow one action, or the site for 15 minutes in every conversation of this project. Deleting asks every time, except on a site that works from screenshots: there Speedwave does not recognise a delete by a click at a point.',
     },
     {
       value: 'relaxed',
       label: 'Relaxed',
       description:
-        'Asks only before typing, submitting, deleting and uploading. Other clicks run without asking.',
+        'Asks only before typing, submitting, deleting and uploading, and before every action on a site that works from screenshots. Other clicks run without asking.',
     },
   ];
 
@@ -121,8 +121,7 @@ const SCROLL_THRESHOLD = 20;
 
 const UNDO_MS = 6000;
 
-const BUILD_URLS_WILDCARD_RULE =
-  'The agent can build page addresses only for an exact site address.';
+const BUILD_URLS_WILDCARD_RULE = 'The agent can open any page only on an exact site address.';
 
 const TRUSTED_WILDCARD_RULE = 'The agent can act without asking only on an exact site address.';
 
@@ -133,30 +132,24 @@ const OTHER_SITE = 'other';
 
 const SCREENS_FACTS: readonly { term: string; text: string }[] = [
   {
-    term: 'When to use it',
-    text: 'Only for apps drawn on a canvas: Excel Online, Google Sheets, graphic editors. Not to get around a page whose buttons and fields the agent can use.',
+    term: 'Why it is riskier',
+    text: 'Tokens and keys in the picture are not masked as they are in page text. Speedwave cannot tell what is under a click, so it cannot recognise deleting, sending or paying.',
   },
   {
     term: 'Why Browse and act alone is better',
-    text: 'The agent acts on named elements Speedwave can judge: deleting, sending, paying and password fields ask you or wait for you. Page text goes through the secret filter, PII tokenization and the untrusted-content markers. It works with a PII policy and on wildcard sites, a click by reference survives scrolling, zoom and redraws, and text costs fewer tokens than a screenshot before every click.',
+    text: 'The agent uses named buttons and fields, so Speedwave can ask you before it deletes or sends, and leave payments and passwords to you. It also works with a PII policy, which turns screenshots off.',
   },
   {
-    term: 'Why it is riskier',
-    text: 'The picture skips PII tokenization and the secret filter. A click at a point has no element Speedwave can judge. Form fields on this site are visible, except the ones below.',
+    term: 'What stays black',
+    text: 'Password, one-time code, card and address fields, fields with something shaped like a token or key, embedded plugins and parts from sites you have not allowed. Everything else is visible, confidential data too.',
   },
-  {
-    term: 'What it captures',
-    text: 'The page you see in one tab. Not other tabs, apps or your desktop.',
-  },
-  { term: 'When', text: 'When the agent asks for one. It does not record the tab.' },
-  {
-    term: 'What is hidden',
-    text: 'Password, one-time code, address and card fields, fields holding something shaped like a token or key, and parts from sites you have not allowed are black. Other form fields and the rest are visible, confidential data too.',
-  },
-  { term: 'Where it goes', text: 'To the AI model, as part of the conversation.' },
   {
     term: 'Before it clicks',
-    text: "You see the spot on a crop and allow the click, once or for the task. The agent can't tell what a button does.",
+    text: 'You see a close-up of the spot and allow it once or for 15 minutes on this site. Your approval is the only check.',
+  },
+  {
+    term: 'What is captured',
+    text: 'The visible part of one tab, each time the agent asks for a picture. Not other tabs, apps or your desktop, and not a recording.',
   },
 ];
 
@@ -180,27 +173,44 @@ const SCREENS_CONDITIONS: readonly {
   },
 ];
 
-const NOT_COVERED: readonly string[] = [
-  'A page can contain text written to mislead the agent.',
-  'What the agent reads becomes part of the conversation with the model. Other tools (web fetch, commands, other integrations) can send it elsewhere. No browser level blocks that.',
-  'Password fields and saved passwords are hidden from the agent, and text that looks like a token or key is masked. Other text on the page is not.',
-  "Speedwave's extension, not the browser, keeps the agent inside the Speedwave tab group.",
-  'A page can open new tabs or move to another site on its own. The agent stops reading a tab when it leaves the sites you allowed.',
-  'Another extension, such as a password manager, can pause the agent on a page.',
-  'With Browse and act, a page can lead the agent to click or type something you did not ask for. Your approval is the check; on Relaxed and on sites where the agent acts without asking, some actions run without it.',
-  'The agent recognises buttons that create tokens, keys or invitations by their labels. A button without such a label counts as an ordinary click.',
-  'A page can show a token or key in a format Speedwave does not recognise. The agent could use it outside the browser.',
-  'An approval for a site until the end of a task also covers other conversations of this project during that time.',
-  'With "Show what the agent does" off, the agent acts in tabs you are not looking at.',
-  'An Office Script the agent runs can change the whole workbook and send its data to the internet. On Relaxed and on sites where the agent acts without asking, it can run one without your approval.',
-  'On a site where the agent works from screenshots, text in the picture can mislead the agent like text on a page.',
-  'A screenshot also shows confidential data visible on the page. It goes to the model as a picture, without the masking of tokens and keys.',
-  'A site that works from screenshots can redraw its canvas between your approval and the click. Speedwave cannot detect that, so the click lands on what is drawn then.',
-  'After an approval until the end of the task, a point the agent misjudges on a site that works from screenshots clicks another cell without asking you.',
-  'In a project without a PII policy, a sheet with personal data or secrets reaches the model as a picture.',
-  'A password box that a site draws on its canvas is not hidden on the screenshot.',
-  'On a site where the agent works from screenshots, form fields are visible on the picture. A secret in a shape Speedwave does not recognise, such as a database password in a plain text field, reaches the model.',
-  'With "Show what the agent does" off, the agent also clicks and types on a site that works from screenshots in a tab you are not looking at, so you do not see the spot it clicks.',
+const NOT_COVERED: readonly { title: string; items: readonly string[] }[] = [
+  {
+    title: 'Pages can mislead the agent',
+    items: [
+      'A page, or text in a picture of it, can be written to mislead the agent.',
+      'With Browse and act, a page can lead the agent to click or type something you did not ask for. Your approval is the check; on Relaxed and on sites where the agent acts without asking, some actions run without it.',
+      'A page can open new tabs or move to another site on its own. The agent stops reading a tab when it leaves the sites you allowed.',
+      "Speedwave's extension, not the browser, keeps the agent inside the Speedwave tab group.",
+    ],
+  },
+  {
+    title: 'What reaches the AI model',
+    items: [
+      'What the agent reads becomes part of the conversation. Other tools (web fetch, commands, other integrations) can send it elsewhere. No browser level blocks that.',
+      'Password fields and saved passwords are hidden from the agent, and text that looks like a token or key is masked. Other text on the page is not.',
+      'A page can show a token or key in a format Speedwave does not recognise. The agent could use it outside the browser.',
+      'A picture of a tab shows confidential data visible on the page, and tokens and keys in it are not masked as they are in page text.',
+    ],
+  },
+  {
+    title: 'Approvals and actions',
+    items: [
+      '"Allow on this site for 15 minutes" covers every conversation of this project and stays valid when you pause and resume the agent.',
+      'The agent recognises buttons that create tokens, keys or invitations by their labels. A button without such a label counts as an ordinary click.',
+      'With "Show what the agent does" off, the agent acts in tabs you are not looking at, also while your screen is locked.',
+      'An Office Script the agent runs can change the whole workbook and send its data to the internet. On Relaxed and on sites where the agent acts without asking, it can run one without your approval.',
+      'Another extension, such as a password manager, can pause the agent on a page.',
+    ],
+  },
+  {
+    title: 'Sites that work from screenshots',
+    items: [
+      'Form fields and the canvas are visible in the picture. A secret in a shape Speedwave does not recognise, such as a database password in a plain text field, reaches the model.',
+      'A password box that a site draws on its canvas is not hidden.',
+      'The site can redraw its canvas between your approval and the click, so the click lands on what is drawn then.',
+      'While an approval lasts, a point the agent misjudges clicks another cell without asking you.',
+    ],
+  },
 ];
 
 /** Browser settings of one project. */
@@ -225,17 +235,21 @@ const NOT_COVERED: readonly string[] = [
           @if (summaryLevel() === 'act') {
             <span class="pill">asks: {{ consentShort(current.settings.consent) }}</span>
           }
-          <span class="pill">{{ current.settings.allowlist.length }} sites</span>
+          @if (summaryLevel() !== 'view') {
+            <span class="pill">{{ siteCount(current.settings.allowlist.length) }}</span>
+          }
           @if (summaryLevel() === 'act' && trustedCount() > 0) {
             <span class="pill amber" data-testid="browser-summary-trusted"
               >{{ trustedCount() }} without asking</span
             >
           }
-          <span class="pill">{{
-            current.settings.sites === 'ask' ? 'asks about new sites' : 'listed sites only'
-          }}</span>
+          @if (summaryLevel() !== 'view') {
+            <span class="pill">{{
+              current.settings.sites === 'ask' ? 'asks about new sites' : 'listed sites only'
+            }}</span>
+          }
           @if (current.settings.screenshot) {
-            <span class="pill">screenshots</span>
+            <span class="pill">screenshots on</span>
           }
           @if (screensOn()) {
             <span class="pill amber" data-testid="browser-summary-screens">
@@ -373,7 +387,10 @@ const NOT_COVERED: readonly string[] = [
                           It clicks, types, submits forms and uploads project files on the allowed
                           sites, signed in as you.
                         </li>
-                        <li>Before it acts, it asks you in the Speedwave panel in your browser.</li>
+                        <li>
+                          It asks you in the Speedwave panel in your browser, as often as you choose
+                          below.
+                        </li>
                         <li>
                           Signing in, one-time codes, payments, CAPTCHAs and granting access always
                           stay with you.
@@ -473,8 +490,8 @@ const NOT_COVERED: readonly string[] = [
                             Show what the agent does
                           </div>
                           <p class="mt-0.5 text-[11.5px] text-[var(--ink-mute)]">
-                            Brings the tab to the front and marks the element before each action.
-                            Off: the agent works in background tabs.
+                            Brings the tab to the front and marks the spot before each action. Off:
+                            the agent works in background tabs, also while your screen is locked.
                           </p>
                         </div>
                         <app-toggle
@@ -518,7 +535,7 @@ const NOT_COVERED: readonly string[] = [
                     class="mt-0.5 text-[11.5px] text-[var(--ink-mute)]"
                     data-testid="browser-sites-list-help"
                   >
-                    The agent works only on the sites below. Nothing new is asked.
+                    The agent works only on the sites below. It does not ask about others.
                   </p>
                 }
               </div>
@@ -542,10 +559,11 @@ const NOT_COVERED: readonly string[] = [
             </fieldset>
 
             <dl class="browser-legend" data-testid="browser-sites-legend">
-              <dt>Types addresses</dt>
+              <dt>Opens any page</dt>
               <dd>
-                The agent may type any address on this site, so text from the conversation can end
-                up in a URL. Off: it only follows links found on pages.
+                The agent can open addresses it writes itself on this site, so text from the
+                conversation can end up in one. Off: it opens the start page and follows links. On
+                for each exact site you add here.
               </dd>
               @if (trustedColumn()) {
                 <dt>Acts without asking</dt>
@@ -618,7 +636,11 @@ const NOT_COVERED: readonly string[] = [
                   class="rounded border border-[var(--line)] p-4 text-center text-[12px] text-[var(--ink-mute)]"
                   data-testid="browser-sites-empty"
                 >
-                  No sites yet.
+                  {{
+                    current.settings.sites === 'ask'
+                      ? 'No sites yet. The agent asks you about the first one it needs.'
+                      : 'No sites yet. The agent cannot open pages until you add one.'
+                  }}
                 </p>
               } @else {
                 <div
@@ -629,7 +651,7 @@ const NOT_COVERED: readonly string[] = [
                     <thead>
                       <tr>
                         <th>Site</th>
-                        <th class="c">Types addresses</th>
+                        <th class="c">Opens any page</th>
                         @if (trustedColumn()) {
                           <th class="c">Acts without asking</th>
                         }
@@ -672,20 +694,27 @@ const NOT_COVERED: readonly string[] = [
                                 @if (rule.work_from_screenshots) {
                                   <span
                                     class="browser-badge-screen"
-                                    title="The agent works from screenshots on this site"
+                                    [class.off]="!screensOn()"
+                                    [attr.title]="
+                                      screensOn()
+                                        ? 'The agent works from screenshots on this site'
+                                        : null
+                                    "
                                     [attr.data-testid]="'browser-site-screens-' + rule.site"
                                   >
                                     <app-icon name="screen" class="h-2.5 w-2.5" />
-                                    from screenshots
+                                    {{
+                                      screensOn() ? 'from screenshots' : 'from screenshots, off now'
+                                    }}
                                   </span>
                                 }
                               </div>
                             </td>
-                            <td class="c browser-toggle-cell" data-label="Types addresses">
+                            <td class="c browser-toggle-cell" data-label="Opens any page">
                               <span class="browser-cell">
                                 <app-toggle
                                   [testId]="'browser-site-build-urls-' + rule.site"
-                                  [ariaLabel]="'Types addresses on ' + rule.site"
+                                  [ariaLabel]="'Opens any page on ' + rule.site"
                                   [checked]="rule.build_urls"
                                   [disabled]="busy() || (wildcard && !rule.build_urls)"
                                   (changed)="onBuildUrls(rule, $event)"
@@ -749,9 +778,60 @@ const NOT_COVERED: readonly string[] = [
                 </div>
               }
             </div>
+          </section>
+        }
 
-            @let screensLockReason = screensLock();
-            @let flagged = screensSites();
+        <section
+          class="browser-section"
+          aria-labelledby="browser-protection-title"
+          data-testid="browser-protection"
+        >
+          <div class="mb-3.5 flex items-baseline gap-2">
+            <h3 id="browser-protection-title" class="text-[13px] font-semibold text-[var(--ink)]">
+              What the agent sees
+            </h3>
+            <p class="text-[12px] text-[var(--ink-mute)]">
+              Pictures of tabs, and pages it does not read.
+            </p>
+          </div>
+          <div class="flex items-start justify-between gap-4" data-testid="browser-screenshot-row">
+            <div>
+              <div class="text-[12.5px] text-[var(--ink)]">Screenshots of added tabs</div>
+              @if (current.pii_policy_active) {
+                <p
+                  class="mt-0.5 text-[11.5px] text-[var(--ink-mute)]"
+                  data-testid="browser-screenshot-pii"
+                >
+                  Screenshots are off while this project's PII policy is on. Change it in
+                  <a
+                    [href]="'/settings#' + securitySection"
+                    (click)="openSettings($event, securitySection)"
+                    class="text-inherit underline decoration-current/40 underline-offset-2 hover:decoration-current focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-current"
+                    data-testid="browser-screenshot-pii-link"
+                    >Security settings</a
+                  >.
+                </p>
+              } @else {
+                <p class="mt-0.5 text-[11.5px] text-[var(--ink-mute)]">
+                  Lets the agent take a picture of a tab, to see its layout. Form fields, apps drawn
+                  as one image, embedded plugins and parts from sites you have not allowed are
+                  black. The rest goes to the AI model, and tokens and keys in it are not masked as
+                  they are in page text.
+                </p>
+              }
+            </div>
+            <app-toggle
+              testId="browser-screenshot"
+              ariaLabel="Screenshots of added tabs"
+              [checked]="current.settings.screenshot"
+              [disabled]="busy() || current.pii_policy_active"
+              (changed)="onScreenshot($event)"
+            />
+          </div>
+
+          @let screensLockReason = screensLock();
+          @let flagged = screensSites();
+          @if (shownLevel() === 'act' || flagged.length > 0 || screensOpen()) {
             <div class="browser-sc" [class.on]="screensOn()" data-testid="browser-screens">
               <div class="browser-sc-head">
                 <app-icon name="screen" class="browser-sc-icon h-4 w-4" />
@@ -767,7 +847,7 @@ const NOT_COVERED: readonly string[] = [
                   } @else if (screensMissing().length === 0) {
                     <span class="pill amber">on for {{ siteCount(flagged.length) }}</span>
                   } @else {
-                    <span class="pill amber">not on yet</span>
+                    <span class="pill amber">not working yet</span>
                   }
                 </div>
                 <div>
@@ -779,7 +859,7 @@ const NOT_COVERED: readonly string[] = [
                         data-testid="browser-screens-cancel"
                         (click)="closeScreens()"
                       >
-                        Cancel
+                        Close
                       </button>
                     } @else {
                       <button
@@ -789,15 +869,16 @@ const NOT_COVERED: readonly string[] = [
                         [disabled]="busy()"
                         (click)="openScreens()"
                       >
-                        Set up
+                        {{ flagged.length > 0 ? 'Add a site' : 'Set up' }}
                       </button>
                     }
                   }
                 </div>
                 <p class="browser-sc-desc" data-testid="browser-screens-desc">
-                  For apps drawn on a canvas, like Excel Online, Google Sheets or a graphic editor.
-                  The agent looks at a picture of the tab and clicks in it. Riskier than Browse and
-                  act alone, which fits every other page.
+                  Only for apps drawn as one image, like Excel Online, Google Sheets or a graphic
+                  editor. On the sites you choose, the agent also sees that image and most form
+                  fields, and clicks and types in the picture. Riskier than Browse and act alone,
+                  which fits every other page.
                 </p>
               </div>
               @if (!screensLockReason && (flagged.length > 0 || screensOpen())) {
@@ -874,6 +955,9 @@ const NOT_COVERED: readonly string[] = [
                             data-testid="browser-screens-site"
                             (change)="onScreensPick($event)"
                           >
+                            <option value="" [selected]="screensPick() === ''">
+                              Choose a site
+                            </option>
                             @for (option of screensOptions(); track option.site) {
                               <option
                                 [value]="option.site"
@@ -924,60 +1008,15 @@ const NOT_COVERED: readonly string[] = [
                 </div>
               }
             </div>
-          </section>
-        }
-
-        <section
-          class="browser-section"
-          aria-labelledby="browser-protection-title"
-          data-testid="browser-protection"
-        >
-          <div class="mb-3.5 flex items-baseline gap-2">
-            <h3 id="browser-protection-title" class="text-[13px] font-semibold text-[var(--ink)]">
-              Protection
-            </h3>
-            <p class="text-[12px] text-[var(--ink-mute)]">
-              Pages the agent never reads, and screenshots.
-            </p>
-          </div>
-          <div class="flex items-start justify-between gap-4" data-testid="browser-screenshot-row">
-            <div>
-              <div class="text-[12.5px] text-[var(--ink)]">Screenshots of added tabs</div>
-              @if (current.pii_policy_active) {
-                <p
-                  class="mt-0.5 text-[11.5px] text-[var(--ink-mute)]"
-                  data-testid="browser-screenshot-pii"
-                >
-                  Screenshots are off while this project's PII policy is on. Change it in
-                  <a
-                    [href]="'/settings#' + securitySection"
-                    (click)="openSettings($event, securitySection)"
-                    class="text-inherit underline decoration-current/40 underline-offset-2 hover:decoration-current focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-current"
-                    data-testid="browser-screenshot-pii-link"
-                    >Security settings</a
-                  >.
-                </p>
-              } @else {
-                <p class="mt-0.5 text-[11.5px] text-[var(--ink-mute)]">
-                  The agent can capture an image of a tab you added. Images go to the model like
-                  page text.
-                </p>
-              }
-            </div>
-            <app-toggle
-              testId="browser-screenshot"
-              ariaLabel="Screenshots of added tabs"
-              [checked]="current.settings.screenshot"
-              [disabled]="busy() || current.pii_policy_active"
-              (changed)="onScreenshot($event)"
-            />
-          </div>
+          }
 
           <div class="mt-[18px]" data-testid="browser-sensitive-pages">
             <div class="text-[12.5px] text-[var(--ink)]">Sensitive pages</div>
             <p class="mt-0.5 text-[11.5px] text-[var(--ink-mute)]">
-              The agent does not read these pages and hands every action on them to you. Use
-              patterns such as <span class="mono">gitlab.example.com/-/user_settings/*</span>.
+              The agent does not read these pages or act on them. Anything there you do yourself.
+              Token and account settings pages of GitLab and GitHub are blocked already. Use
+              patterns such as
+              <span class="mono">hr.example.com/salaries/*</span>.
             </p>
             @if (
               current.organization.sensitive_pages.length +
@@ -1016,7 +1055,7 @@ const NOT_COVERED: readonly string[] = [
               <input
                 type="text"
                 class="browser-input flex-[1_1_260px]"
-                placeholder="gitlab.example.com/-/user_settings/*"
+                placeholder="hr.example.com/salaries/*"
                 aria-label="Sensitive page to add"
                 data-testid="browser-sensitive-input"
                 [value]="pageDraft()"
@@ -1048,16 +1087,16 @@ const NOT_COVERED: readonly string[] = [
                 class="browser-limits-chevron h-3 w-3 text-[var(--ink-mute)]"
               />
               What these settings do not protect against
-              <span class="pill" data-testid="browser-not-covered-count">{{
-                notCovered.length
-              }}</span>
             </summary>
             <div class="pb-3 pl-8 pr-3 text-[12px] text-[var(--ink-dim)]">
-              <ul class="mb-2.5 list-disc space-y-1 pl-4">
-                @for (item of notCovered; track item) {
-                  <li>{{ item }}</li>
-                }
-              </ul>
+              @for (group of notCovered; track group.title) {
+                <h4 class="mb-1 font-medium text-[var(--ink)]">{{ group.title }}</h4>
+                <ul class="mb-3 list-disc space-y-1 pl-4">
+                  @for (item of group.items; track item) {
+                    <li>{{ item }}</li>
+                  }
+                </ul>
+              }
               <p data-testid="browser-not-covered-closing">
                 To reduce the risk: add only the sites the project needs, use a separate browser
                 profile without your personal accounts, and keep other integrations read-only while
@@ -1483,8 +1522,7 @@ export class BrowserSettingsComponent {
   }
 
   protected openScreens(): void {
-    const first = this.screensOptions().find((option) => option.reason === '');
-    this.screensPick.set(first?.site ?? OTHER_SITE);
+    this.screensPick.set(this.screensOptions().length > 0 ? '' : OTHER_SITE);
     this.screensOther.set('');
     this.screensOpen.set(true);
   }

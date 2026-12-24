@@ -743,6 +743,10 @@
     margin-top: 3px;
     accent-color: var(--accent);
   }
+  .browser-opt-radio:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
   .browser-opt-title {
     color: var(--ink);
     font-size: 13px;
@@ -895,7 +899,7 @@
     padding: 0 8px;
     border: 1px solid var(--line-strong);
     border-radius: 4px;
-    background: var(--bg);
+    background-color: var(--bg);
     color: var(--ink);
     font-family: var(--font-mono);
     font-size: 12px;
@@ -1100,6 +1104,11 @@
     font-size: 10px;
     font-weight: 500;
     line-height: 1.6;
+  }
+  .browser-badge-screen.off {
+    border-color: var(--line-strong);
+    background: transparent;
+    color: var(--ink-dim);
   }
   .browser-sc {
     margin-top: 20px;

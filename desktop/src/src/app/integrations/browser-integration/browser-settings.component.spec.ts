@@ -15,51 +15,65 @@ import type {
   BrowserSiteRule,
 } from '../../models/browser';
 
-const NOT_COVERED = [
-  'A page can contain text written to mislead the agent.',
-  'What the agent reads becomes part of the conversation with the model. Other tools (web fetch, commands, other integrations) can send it elsewhere. No browser level blocks that.',
-  'Password fields and saved passwords are hidden from the agent, and text that looks like a token or key is masked. Other text on the page is not.',
-  "Speedwave's extension, not the browser, keeps the agent inside the Speedwave tab group.",
-  'A page can open new tabs or move to another site on its own. The agent stops reading a tab when it leaves the sites you allowed.',
-  'Another extension, such as a password manager, can pause the agent on a page.',
-  'With Browse and act, a page can lead the agent to click or type something you did not ask for. Your approval is the check; on Relaxed and on sites where the agent acts without asking, some actions run without it.',
-  'The agent recognises buttons that create tokens, keys or invitations by their labels. A button without such a label counts as an ordinary click.',
-  'A page can show a token or key in a format Speedwave does not recognise. The agent could use it outside the browser.',
-  'An approval for a site until the end of a task also covers other conversations of this project during that time.',
-  'With "Show what the agent does" off, the agent acts in tabs you are not looking at.',
-  'An Office Script the agent runs can change the whole workbook and send its data to the internet. On Relaxed and on sites where the agent acts without asking, it can run one without your approval.',
-  'On a site where the agent works from screenshots, text in the picture can mislead the agent like text on a page.',
-  'A screenshot also shows confidential data visible on the page. It goes to the model as a picture, without the masking of tokens and keys.',
-  'A site that works from screenshots can redraw its canvas between your approval and the click. Speedwave cannot detect that, so the click lands on what is drawn then.',
-  'After an approval until the end of the task, a point the agent misjudges on a site that works from screenshots clicks another cell without asking you.',
-  'In a project without a PII policy, a sheet with personal data or secrets reaches the model as a picture.',
-  'A password box that a site draws on its canvas is not hidden on the screenshot.',
-  'On a site where the agent works from screenshots, form fields are visible on the picture. A secret in a shape Speedwave does not recognise, such as a database password in a plain text field, reaches the model.',
-  'With "Show what the agent does" off, the agent also clicks and types on a site that works from screenshots in a tab you are not looking at, so you do not see the spot it clicks.',
+const NOT_COVERED: ReadonlyArray<[string, string[]]> = [
+  [
+    'Pages can mislead the agent',
+    [
+      'A page, or text in a picture of it, can be written to mislead the agent.',
+      'With Browse and act, a page can lead the agent to click or type something you did not ask for. Your approval is the check; on Relaxed and on sites where the agent acts without asking, some actions run without it.',
+      'A page can open new tabs or move to another site on its own. The agent stops reading a tab when it leaves the sites you allowed.',
+      "Speedwave's extension, not the browser, keeps the agent inside the Speedwave tab group.",
+    ],
+  ],
+  [
+    'What reaches the AI model',
+    [
+      'What the agent reads becomes part of the conversation. Other tools (web fetch, commands, other integrations) can send it elsewhere. No browser level blocks that.',
+      'Password fields and saved passwords are hidden from the agent, and text that looks like a token or key is masked. Other text on the page is not.',
+      'A page can show a token or key in a format Speedwave does not recognise. The agent could use it outside the browser.',
+      'A picture of a tab shows confidential data visible on the page, and tokens and keys in it are not masked as they are in page text.',
+    ],
+  ],
+  [
+    'Approvals and actions',
+    [
+      '"Allow on this site for 15 minutes" covers every conversation of this project and stays valid when you pause and resume the agent.',
+      'The agent recognises buttons that create tokens, keys or invitations by their labels. A button without such a label counts as an ordinary click.',
+      'With "Show what the agent does" off, the agent acts in tabs you are not looking at, also while your screen is locked.',
+      'An Office Script the agent runs can change the whole workbook and send its data to the internet. On Relaxed and on sites where the agent acts without asking, it can run one without your approval.',
+      'Another extension, such as a password manager, can pause the agent on a page.',
+    ],
+  ],
+  [
+    'Sites that work from screenshots',
+    [
+      'Form fields and the canvas are visible in the picture. A secret in a shape Speedwave does not recognise, such as a database password in a plain text field, reaches the model.',
+      'A password box that a site draws on its canvas is not hidden.',
+      'The site can redraw its canvas between your approval and the click, so the click lands on what is drawn then.',
+      'While an approval lasts, a point the agent misjudges clicks another cell without asking you.',
+    ],
+  ],
 ];
 const SCREEN_FACTS = [
   [
-    'When to use it',
-    'Only for apps drawn on a canvas: Excel Online, Google Sheets, graphic editors. Not to get around a page whose buttons and fields the agent can use.',
+    'Why it is riskier',
+    'Tokens and keys in the picture are not masked as they are in page text. Speedwave cannot tell what is under a click, so it cannot recognise deleting, sending or paying.',
   ],
   [
     'Why Browse and act alone is better',
-    'The agent acts on named elements Speedwave can judge: deleting, sending, paying and password fields ask you or wait for you. Page text goes through the secret filter, PII tokenization and the untrusted-content markers. It works with a PII policy and on wildcard sites, a click by reference survives scrolling, zoom and redraws, and text costs fewer tokens than a screenshot before every click.',
+    'The agent uses named buttons and fields, so Speedwave can ask you before it deletes or sends, and leave payments and passwords to you. It also works with a PII policy, which turns screenshots off.',
   ],
   [
-    'Why it is riskier',
-    'The picture skips PII tokenization and the secret filter. A click at a point has no element Speedwave can judge. Form fields on this site are visible, except the ones below.',
+    'What stays black',
+    'Password, one-time code, card and address fields, fields with something shaped like a token or key, embedded plugins and parts from sites you have not allowed. Everything else is visible, confidential data too.',
   ],
-  ['What it captures', 'The page you see in one tab. Not other tabs, apps or your desktop.'],
-  ['When', 'When the agent asks for one. It does not record the tab.'],
-  [
-    'What is hidden',
-    'Password, one-time code, address and card fields, fields holding something shaped like a token or key, and parts from sites you have not allowed are black. Other form fields and the rest are visible, confidential data too.',
-  ],
-  ['Where it goes', 'To the AI model, as part of the conversation.'],
   [
     'Before it clicks',
-    "You see the spot on a crop and allow the click, once or for the task. The agent can't tell what a button does.",
+    'You see a close-up of the spot and allow it once or for 15 minutes on this site. Your approval is the only check.',
+  ],
+  [
+    'What is captured',
+    'The visible part of one tab, each time the agent asks for a picture. Not other tabs, apps or your desktop, and not a recording.',
   ],
 ];
 const EXCEL = 'https://euc-excel.officeapps.live.com';
@@ -273,12 +287,12 @@ describe('BrowserSettingsComponent', () => {
       c.textContent?.trim()
     );
     expect(parts).toEqual([
-      'In this project the agent can',
+      'Agent access in this project:',
       'Browse and act',
       'asks: Relaxed',
       '2 sites',
       'asks about new sites',
-      'screenshots',
+      'screenshots on',
     ]);
     expect(el('browser-summary-reason')).toBeNull();
   });
@@ -314,8 +328,32 @@ describe('BrowserSettingsComponent', () => {
       await render();
       expect(el('browser-summary-level')?.textContent?.trim()).toBe(level);
       expect(el('browser-summary-reason')?.textContent?.trim()).toBe(reason);
-      expect(el('browser-summary')?.textContent).toContain('listed sites only');
     }
+  });
+
+  it('leaves the sites out of the summary at View only, where the agent opens no page', async () => {
+    current = view({
+      settings: settings({
+        level: 'view',
+        sites: 'list',
+        allowlist: [
+          {
+            site: 'https://a.example.com',
+            build_urls: true,
+            trusted: false,
+            work_from_screenshots: false,
+          },
+        ],
+      }),
+    });
+    await render();
+    const parts = Array.from(el('browser-summary')?.children ?? []).map((c) =>
+      c.textContent?.trim()
+    );
+    expect(parts).toEqual(['Agent access in this project:', 'View only']);
+    await check('browser-level-browse');
+    expect(el('browser-summary')?.textContent).toContain('1 site');
+    expect(el('browser-summary')?.textContent).toContain('listed sites only');
   });
 
   it('sums up Browse while the extension cannot act yet', async () => {
@@ -465,13 +503,16 @@ describe('BrowserSettingsComponent', () => {
     expect(field.tagName).toBe('DETAILS');
     expect(field.open).toBe(false);
     expect(field.querySelector('summary')?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
-      `What these settings do not protect against ${NOT_COVERED.length}`
+      'What these settings do not protect against'
     );
-    expect(el('browser-not-covered-count')?.textContent?.trim()).toBe(`${NOT_COVERED.length}`);
-    const items = Array.from(field.querySelectorAll('li')).map((li) =>
-      li.textContent?.replace(/\s+/g, ' ').trim()
-    );
-    expect(items).toEqual(NOT_COVERED);
+    expect(el('browser-not-covered-count')).toBeNull();
+    const groups = Array.from(field.querySelectorAll('h4')).map((heading) => [
+      heading.textContent?.trim(),
+      Array.from(heading.nextElementSibling?.querySelectorAll('li') ?? []).map((li) =>
+        li.textContent?.replace(/\s+/g, ' ').trim()
+      ),
+    ]);
+    expect(groups).toEqual(NOT_COVERED);
     expect(el('browser-not-covered-closing')?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
       NOT_COVERED_CLOSING
     );
@@ -499,7 +540,7 @@ describe('BrowserSettingsComponent', () => {
     expect(mode).toContain('Only listed sites');
     expect(mode).toContain('Ask about new sites');
     expect(el('browser-sites-list-help')?.textContent?.trim()).toBe(
-      'The agent works only on the sites below. Nothing new is asked.'
+      'The agent works only on the sites below. It does not ask about others.'
     );
     expect(el('browser-sites-ask-help')).toBeNull();
     await check('browser-sites-ask');
@@ -534,7 +575,7 @@ describe('BrowserSettingsComponent', () => {
     expect(legend.tagName).toBe('DL');
     const text = legend.textContent?.replace(/\s+/g, ' ') ?? '';
     expect(text).toContain(
-      'Types addresses The agent may type any address on this site, so text from the conversation can end up in a URL. Off: it only follows links found on pages.'
+      'Opens any page The agent can open addresses it writes itself on this site, so text from the conversation can end up in one. Off: it opens the start page and follows links. On for each exact site you add here.'
     );
     expect(text).toContain(
       'Acts without asking Typing, clicking and submitting on this site run without your approval. Deleting still asks. Text on the site can steer the agent.'
@@ -544,7 +585,7 @@ describe('BrowserSettingsComponent', () => {
       legend.compareDocumentPosition(el('browser-sites-table')!) & Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy();
     const row = el('browser-site-row-https://a.example.com')?.textContent ?? '';
-    expect(row).not.toContain('Types addresses');
+    expect(row).not.toContain('Opens any page');
     expect(row.trim()).toContain('a.example.com');
   });
 
@@ -585,7 +626,7 @@ describe('BrowserSettingsComponent', () => {
     await render();
     const labelOf = (id: string): string | null | undefined =>
       el(id)?.closest('td.browser-toggle-cell')?.getAttribute('data-label');
-    expect(labelOf('browser-site-build-urls-https://gitlab.example.com')).toBe('Types addresses');
+    expect(labelOf('browser-site-build-urls-https://gitlab.example.com')).toBe('Opens any page');
     expect(labelOf('browser-site-trusted-https://gitlab.example.com')).toBe('Acts without asking');
     expect(el('browser-sites-mode')?.classList).toContain('browser-sites-mode');
     expect(el('browser-sites-mode')?.classList).not.toContain('items-center');
@@ -663,7 +704,7 @@ describe('BrowserSettingsComponent', () => {
     await render();
     expect(
       el('browser-site-build-urls-https://gitlab.example.com')?.getAttribute('aria-label')
-    ).toBe('Types addresses on https://gitlab.example.com');
+    ).toBe('Opens any page on https://gitlab.example.com');
     expect(el('browser-site-trusted-https://gitlab.example.com')?.getAttribute('aria-label')).toBe(
       'Acts without asking on https://gitlab.example.com'
     );
@@ -900,8 +941,14 @@ describe('BrowserSettingsComponent', () => {
   it('says there are no sites yet', async () => {
     current = view({ settings: settings({ level: 'browse' }) });
     await render();
-    expect(el('browser-sites-empty')?.textContent?.trim()).toBe('No sites yet.');
+    expect(el('browser-sites-empty')?.textContent?.trim()).toBe(
+      'No sites yet. The agent cannot open pages until you add one.'
+    );
     expect(el('browser-sites-table')).toBeNull();
+    await check('browser-sites-ask');
+    expect(el('browser-sites-empty')?.textContent?.trim()).toBe(
+      'No sites yet. The agent asks you about the first one it needs.'
+    );
   });
 
   it('says which origin it saved for a pasted address and that the path is not saved', async () => {
@@ -1014,7 +1061,7 @@ describe('BrowserSettingsComponent', () => {
       'exact sites only',
     ]);
     expect(notes[0].getAttribute('title')).toBe(
-      'The agent can build page addresses only for an exact site address.'
+      'The agent can open any page only on an exact site address.'
     );
     expect(notes[1].getAttribute('title')).toBe(
       'The agent can act without asking only on an exact site address.'
@@ -1088,7 +1135,7 @@ describe('BrowserSettingsComponent', () => {
     const row = el('browser-screenshot-row')?.textContent?.replace(/\s+/g, ' ') ?? '';
     expect(row).toContain('Screenshots of added tabs');
     expect(row).toContain(
-      'The agent can capture an image of a tab you added. Images go to the model like page text.'
+      'Lets the agent take a picture of a tab, to see its layout. Form fields, apps drawn as one image, embedded plugins and parts from sites you have not allowed are black. The rest goes to the AI model, and tokens and keys in it are not masked as they are in page text.'
     );
     expect(el('browser-screenshot')?.getAttribute('aria-label')).toBe('Screenshots of added tabs');
     expect(el('browser-protection')?.contains(el('browser-screenshot-row'))).toBe(true);
@@ -1140,9 +1187,9 @@ describe('BrowserSettingsComponent', () => {
 
   it('starts the summary with pairing or connecting and shows the saved level', async () => {
     const cases = [
-      { link: 'unpaired', lead: 'After pairing, the agent can' },
-      { link: 'offline', lead: 'When your browser connects, the agent can' },
-      { link: 'connected', lead: 'In this project the agent can' },
+      { link: 'unpaired', lead: 'Agent access after pairing:' },
+      { link: 'offline', lead: 'Agent access when your browser connects:' },
+      { link: 'connected', lead: 'Agent access in this project:' },
     ] as const;
     for (const { link, lead } of cases) {
       current = view({
@@ -1286,12 +1333,12 @@ describe('BrowserSettingsComponent', () => {
     for (const part of [
       'Confirm to let the agent act as you',
       'It clicks, types, submits forms and uploads project files on the allowed sites, signed in as you.',
-      'Before it acts, it asks you in the Speedwave panel in your browser.',
+      'It asks you in the Speedwave panel in your browser, as often as you choose below.',
       'Signing in, one-time codes, payments, CAPTCHAs and granting access always stay with you.',
       'Ask before acting',
       'Careful · recommended',
       'Relaxed',
-      'Asks before the first action on each site in a task, ordinary clicks included. Deleting always asks.',
+      'Asks before it acts on a site, ordinary clicks included. You allow one action, or the site for 15 minutes in every conversation of this project. Deleting asks every time, except on a site that works from screenshots: there Speedwave does not recognise a delete by a click at a point.',
       'Turn on Browse and act',
       'Keep Browse',
     ]) {
@@ -1303,7 +1350,7 @@ describe('BrowserSettingsComponent', () => {
     expect(el('browser-level-browse-state')?.textContent?.trim()).toBe('on');
     await check('browser-act-consent-relaxed');
     expect(prompt?.textContent).toContain(
-      'Asks only before typing, submitting, deleting and uploading. Other clicks run without asking.'
+      'Asks only before typing, submitting, deleting and uploading, and before every action on a site that works from screenshots. Other clicks run without asking.'
     );
     (el('browser-act-turn-on') as HTMLButtonElement).click();
     await settle();
@@ -1349,7 +1396,7 @@ describe('BrowserSettingsComponent', () => {
       settings({ level: 'act', consent: 'relaxed', show_actions: false })
     );
     expect(el('browser-show-actions-row')?.textContent?.replace(/\s+/g, ' ')).toContain(
-      'Brings the tab to the front and marks the element before each action. Off: the agent works in background tabs.'
+      'Brings the tab to the front and marks the spot before each action. Off: the agent works in background tabs, also while your screen is locked.'
     );
     expect(el('browser-consent')?.closest('[data-testid="browser-level-act-card"]')).not.toBeNull();
   });
@@ -1402,22 +1449,21 @@ describe('BrowserSettingsComponent', () => {
   it('adds and removes sensitive pages', async () => {
     await render();
     expect(el('browser-sensitive-pages')?.textContent?.replace(/\s+/g, ' ')).toContain(
-      'The agent does not read these pages and hands every action on them to you. Use patterns such as gitlab.example.com/-/user_settings/*.'
+      'The agent does not read these pages or act on them. Anything there you do yourself. Token and account settings pages of GitLab and GitHub are blocked already. Use patterns such as hr.example.com/salaries/*.'
     );
     const input = el('browser-sensitive-input') as HTMLInputElement;
-    input.value = 'gitlab.example.com/-/user_settings/*';
+    expect(input.placeholder).toBe('hr.example.com/salaries/*');
+    input.value = 'hr.example.com/salaries/*';
     input.dispatchEvent(new Event('input'));
     await settle();
     (el('browser-sensitive-add') as HTMLButtonElement).click();
     await settle();
-    expect(saved().at(-1)?.sensitive_pages).toEqual(['gitlab.example.com/-/user_settings/*']);
+    expect(saved().at(-1)?.sensitive_pages).toEqual(['hr.example.com/salaries/*']);
     expect(input.value).toBe('');
     expect(el('browser-sensitive-add')?.textContent?.trim()).toBe('Add page');
     expect(el('browser-protection')?.contains(el('browser-sensitive-pages'))).toBe(true);
-    const remove = el(
-      'browser-sensitive-remove-gitlab.example.com/-/user_settings/*'
-    ) as HTMLButtonElement;
-    expect(remove.getAttribute('aria-label')).toBe('Remove gitlab.example.com/-/user_settings/*');
+    const remove = el('browser-sensitive-remove-hr.example.com/salaries/*') as HTMLButtonElement;
+    expect(remove.getAttribute('aria-label')).toBe('Remove hr.example.com/salaries/*');
     expect(remove.textContent?.trim()).toBe('');
     expect(remove.querySelector('svg')).not.toBeNull();
     remove.click();
@@ -1466,21 +1512,51 @@ describe('BrowserSettingsComponent', () => {
     await settle();
   }
 
-  it('shows Work from screenshots collapsed below the site table', async () => {
+  it('shows Work from screenshots collapsed under the screenshot switch, in What the agent sees', async () => {
     current = view({ settings: ready() });
     await render();
     const block = el('browser-screens') as HTMLElement;
-    expect(el('browser-sites')?.contains(block)).toBe(true);
+    expect(el('browser-sites')?.contains(block)).toBe(false);
+    expect(el('browser-protection')?.contains(block)).toBe(true);
     expect(
-      el('browser-sites-table')!.compareDocumentPosition(block) & Node.DOCUMENT_POSITION_FOLLOWING
+      (fixture.nativeElement as HTMLElement).querySelector('#browser-protection-title')?.textContent
+    ).toContain('What the agent sees');
+    expect(
+      el('browser-screenshot-row')!.compareDocumentPosition(block) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+    expect(
+      block.compareDocumentPosition(el('browser-sensitive-pages')!) &
+        Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy();
     expect(text('browser-screens-title')).toBe('Work from screenshots off');
     expect(text('browser-screens-desc')).toBe(
-      'For apps drawn on a canvas, like Excel Online, Google Sheets or a graphic editor. The agent looks at a picture of the tab and clicks in it. Riskier than Browse and act alone, which fits every other page.'
+      'Only for apps drawn as one image, like Excel Online, Google Sheets or a graphic editor. On the sites you choose, the agent also sees that image and most form fields, and clicks and types in the picture. Riskier than Browse and act alone, which fits every other page.'
     );
     expect(text('browser-screens-setup')).toBe('Set up');
     expect(el('browser-screens-facts')).toBeNull();
     expect(el('browser-screens-site')).toBeNull();
+  });
+
+  it('shows Work from screenshots below Browse and act only for a flagged site or a panel request', async () => {
+    current = view({ settings: ready({ level: 'browse' }) });
+    await render();
+    expect(el('browser-screens')).toBeNull();
+    tauri.dispatchEvent('browser_screenshots_request', { project: 'demo', origin: EXCEL });
+    await settle();
+    expect(el('browser-screens-requested')).not.toBeNull();
+    await click('browser-screens-cancel');
+    expect(el('browser-screens')).toBeNull();
+
+    fixture.destroy();
+    current = view({
+      settings: ready({ level: 'view', allowlist: [rule(EXCEL, { work_from_screenshots: true })] }),
+    });
+    fixture = TestBed.createComponent(BrowserSettingsComponent);
+    await render();
+    expect(el(`browser-screens-on-${EXCEL}`)).not.toBeNull();
+    expect(text('browser-screens-conditions')).toBe('Needs Browse and act Change level');
+    expect(text('browser-screens-setup')).toBe('Add a site');
   });
 
   it('lists the facts above the site choice after Set up', async () => {
@@ -1514,21 +1590,34 @@ describe('BrowserSettingsComponent', () => {
       (o) => [o.value, o.textContent?.trim(), o.disabled]
     );
     expect(options).toEqual([
+      ['', 'Choose a site', false],
       ['https://speednetpl-my.sharepoint.com', 'speednetpl-my.sharepoint.com', false],
       ['https://gitlab.example.com', 'gitlab.example.com (acts without asking)', true],
       ['*.atlassian.net', '*.atlassian.net (exact sites only)', true],
       ['other', 'Other site…', false],
     ]);
-    expect((el('browser-screens-site') as HTMLSelectElement).value).toBe(
-      'https://speednetpl-my.sharepoint.com'
-    );
+    expect((el('browser-screens-site') as HTMLSelectElement).value).toBe('');
+    expect(el('browser-screens-turn-on')?.hasAttribute('disabled')).toBe(true);
     expect(el('browser-screens-adds')).toBeNull();
+    await choose('https://speednetpl-my.sharepoint.com');
+    expect(el('browser-screens-turn-on')?.hasAttribute('disabled')).toBe(false);
+    await choose('');
+    expect(el('browser-screens-turn-on')?.hasAttribute('disabled')).toBe(true);
+  });
+
+  it('offers Other site at once when no listed site can be chosen', async () => {
+    current = view({ settings: ready({ allowlist: [] }) });
+    await render();
+    await click('browser-screens-setup');
+    expect((el('browser-screens-site') as HTMLSelectElement).value).toBe('other');
+    expect(el('browser-screens-other')).not.toBeNull();
   });
 
   it('turns a listed site on and shows it with Turn off, the marker and the summary pill', async () => {
     current = view({ settings: ready() });
     await render();
     await click('browser-screens-setup');
+    await choose('https://speednetpl-my.sharepoint.com');
     await click('browser-screens-turn-on');
     expect(saved().at(-1)?.allowlist).toEqual([
       rule('https://speednetpl-my.sharepoint.com', { work_from_screenshots: true }),
@@ -1536,6 +1625,7 @@ describe('BrowserSettingsComponent', () => {
       rule('*.atlassian.net'),
     ]);
     expect(el('browser-screens-facts')).toBeNull();
+    expect(text('browser-screens-setup')).toBe('Add a site');
     expect(text('browser-screens-title')).toBe('Work from screenshots on for 1 site');
     const site = el('browser-screens-on-https://speednetpl-my.sharepoint.com') as HTMLElement;
     expect(site.querySelector('.browser-site-addr')?.textContent?.trim()).toBe(
@@ -1547,9 +1637,10 @@ describe('BrowserSettingsComponent', () => {
     expect(more.open).toBe(false);
     expect(more.querySelector('summary')?.textContent?.trim()).toBe('How the screenshots work');
     expect(more.querySelectorAll('dt')).toHaveLength(SCREEN_FACTS.length);
-    expect(text('browser-site-screens-https://speednetpl-my.sharepoint.com')).toBe(
-      'from screenshots'
-    );
+    const badge = el('browser-site-screens-https://speednetpl-my.sharepoint.com') as HTMLElement;
+    expect(badge.textContent?.trim()).toBe('from screenshots');
+    expect(badge.classList).not.toContain('off');
+    expect(badge.getAttribute('title')).toBe('The agent works from screenshots on this site');
     expect(el('browser-site-screens-https://gitlab.example.com')).toBeNull();
     expect(text('browser-summary-screens')).toBe('works from screenshots on 1 site');
 
@@ -1624,7 +1715,8 @@ describe('BrowserSettingsComponent', () => {
       settings: ready({ level: 'browse', show_actions: false, screenshot: false }),
     });
     await render();
-    await click('browser-screens-setup');
+    tauri.dispatchEvent('browser_screenshots_request', { project: 'demo', origin: EXCEL });
+    await settle();
     const rows = Array.from(el('browser-screens-conditions')?.querySelectorAll('li') ?? []).map(
       (li) => li.textContent?.replace(/\s+/g, ' ').trim()
     );
@@ -1650,6 +1742,7 @@ describe('BrowserSettingsComponent', () => {
     await render();
     await click('browser-screens-setup');
     expect(el('browser-screens-conditions')).toBeNull();
+    await choose('https://speednetpl-my.sharepoint.com');
     expect(el('browser-screens-turn-on')?.hasAttribute('disabled')).toBe(false);
     await click('browser-screens-turn-on');
     expect(saved().at(-1)?.show_actions).toBe(false);
@@ -1668,7 +1761,7 @@ describe('BrowserSettingsComponent', () => {
       }),
     });
     await render();
-    expect(text('browser-screens-title')).toBe('Work from screenshots not on yet');
+    expect(text('browser-screens-title')).toBe('Work from screenshots not working yet');
     expect(el(`browser-screens-on-${EXCEL}`)).not.toBeNull();
     expect(text('browser-screens-conditions')).toBe('Needs "Screenshots of added tabs" Turn on');
     expect(el('browser-summary-screens')).toBeNull();
@@ -1698,6 +1791,10 @@ describe('BrowserSettingsComponent', () => {
     expect(el('browser-screens-setup')).toBeNull();
     expect(el(`browser-screens-on-${EXCEL}`)).toBeNull();
     expect(el('browser-summary-screens')).toBeNull();
+    const badge = el(`browser-site-screens-${EXCEL}`) as HTMLElement;
+    expect(badge.textContent?.trim()).toBe('from screenshots, off now');
+    expect(badge.classList).toContain('off');
+    expect(badge.hasAttribute('title')).toBe(false);
   });
 
   it('does not let a site that works from screenshots act without asking', async () => {
