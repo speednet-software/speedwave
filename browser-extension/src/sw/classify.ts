@@ -244,7 +244,7 @@ function namesAccount(target: TargetNode): boolean {
   return target.inputType?.toLowerCase() === "email" || autofillTokens(target).some((token) => ACCOUNT_AUTOFILL.has(token));
 }
 
-function autofillTokens(field: FieldFacts): string[] {
+export function autofillTokens(field: Pick<FieldFacts, "autocomplete">): string[] {
   return (field.autocomplete ?? "").toLowerCase().split(/\s+/);
 }
 
@@ -282,12 +282,9 @@ function isConsentPage(input: ClassifyInput, submits: boolean): boolean {
 }
 
 function formFieldStep(form: FormContext): { step: UserStep; field: string } | null {
-  let found: { step: UserStep; field: string } | null = null;
-  for (const field of form.fields) {
-    const own: UserStep | null = found === null ? fieldStep(field) : null;
-    found = own === null ? found : { step: own, field: field.name };
-  }
-  return found;
+  const field = form.fields.find((candidate) => fieldStep(candidate) !== null);
+  const step = field === undefined ? null : fieldStep(field);
+  return field === undefined || step === null ? null : { step, field: field.name };
 }
 
 export function fieldStep(field: FieldFacts): UserStep | null {

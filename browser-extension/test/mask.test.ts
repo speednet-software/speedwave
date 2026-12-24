@@ -121,6 +121,7 @@ function frames(...docs: Doc[]): unknown {
         nodeType: [9, ...doc.nodes.map(() => 1)],
         nodeName: [index("#document"), ...doc.nodes.map(([name]) => index(name))],
         backendNodeId: [0, ...doc.nodes.map(([, , id]) => id)],
+        attributes: [[], ...doc.nodes.map(() => [])],
       },
       layout: { nodeIndex: doc.nodes.map((_, i) => i + 1), bounds: doc.nodes.map(([, box]) => box) },
     })),
@@ -326,6 +327,32 @@ test("a field that was a password before show password stays painted only by its
   const flagged = new Set(["https://sheet.example"]);
   assert.deepEqual(maskRects(fieldPage("https://sheet.example/", shown, [":7"]), VIEW, IMAGE, flagged), [PAGE_INPUT]);
   assert.deepEqual(maskRects(fieldPage("https://sheet.example/", shown, ["T-S1:7"]), VIEW, IMAGE, flagged), []);
+});
+
+test("a field named by its label element is judged by that label, as the classifier sees it", () => {
+  const labelled: DomNode[] = [["LABEL", {}, "PIN code ", ["INPUT", { type: "text", $id: 7, $box: "10,10,20,10" }]]];
+  assert.deepEqual(maskRects(fieldPage("https://sheet.example/", labelled), VIEW, IMAGE, new Set(["https://sheet.example"])), [PAGE_INPUT]);
+});
+
+test("a snapshot whose node arrays do not line up keeps every field of a flagged document painted", () => {
+  const shown: DomNode[] = [["INPUT", { type: "text", "aria-label": "Name", $id: 7, $box: "10,10,20,10" }]];
+  const flagged = new Set(["https://sheet.example"]);
+  const broken = (change: (nodes: Record<string, unknown>) => void): Capture[] => {
+    const snapshot = domSnapshot({ url: "https://sheet.example/", body: shown }) as { documents: { nodes: Record<string, unknown> }[] };
+    const nodes = snapshot.documents[0]?.nodes;
+    assert.ok(nodes !== undefined);
+    change(nodes);
+    return [{ layers: [{ session: null, frame: null, snapshot }], owners: [], passwords: [] }];
+  };
+  for (const [name, change] of [
+    ["no attributes", (nodes: Record<string, unknown>) => delete nodes["attributes"]],
+    ["attributes of another length", (nodes: Record<string, unknown>) => (nodes["attributes"] = [[]])],
+    ["backend ids of another length", (nodes: Record<string, unknown>) => (nodes["backendNodeId"] = [1])],
+    ["values without their indexes", (nodes: Record<string, unknown>) => (nodes["inputValue"] = { index: [], value: [0] })],
+    ["a value outside the strings", (nodes: Record<string, unknown>) => (nodes["textValue"] = { index: [3], value: [9999] })],
+  ] as const) {
+    assert.deepEqual(maskRects(broken(change), VIEW, IMAGE, flagged), [PAGE_INPUT], name);
+  }
 });
 
 test("a field whose facts cannot be read stays painted on a site that works from screenshots", () => {

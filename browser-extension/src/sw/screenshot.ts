@@ -4,7 +4,7 @@ import { CdpFailure, CdpTimeout, sendCommand, SNAPSHOT_PARAMS, VISIBILITY_STATE,
 import { emulateFocus } from "./focus-emulation.ts";
 import { FrameScope } from "./frame-scope.ts";
 import { adFrames, adFramesIn, frameTrees, type FrameSessions } from "./frame-sessions.ts";
-import { canvasSites, maskRects, openFrames, shownOwners, type Capture, type FrameBox, type FrameOwner, type Rect } from "./mask.ts";
+import { canvasSites, maskRects, openFrames, shownOwners, shownPasswords, type Capture, type FrameBox, type FrameOwner, type Rect } from "./mask.ts";
 import { webOrigin } from "./origin.ts";
 import { failure, isJpeg, MAX_FRAME_ORIGINS, type ErrorCode, type OpResult, type ScreenPoint, type ScreenRegion, type ScreenshotResult } from "./protocol.ts";
 import { childCaptures } from "./read-page.ts";
@@ -71,6 +71,7 @@ interface ShotEnv {
 interface Shown {
   read: OpResult;
   canvasSites: readonly string[];
+  passwords: readonly string[];
 }
 
 interface Round {
@@ -109,7 +110,7 @@ export async function screenshot(request: ShotRequest, env: ShotEnv): Promise<Sh
   try {
     outcome = await shotResult(request, env);
   } catch (error) {
-    outcome = { read: failure(error instanceof CaptureError ? error.code : "INTERNAL"), canvasSites: [] };
+    outcome = { read: failure(error instanceof CaptureError ? error.code : "INTERNAL"), canvasSites: [], passwords: [] };
   }
   return outcome;
 }
@@ -153,7 +154,11 @@ async function shotResult(request: ShotRequest, env: ShotEnv): Promise<Shown> {
     masked: image.masked,
     ...(origins.length === 0 ? {} : { frame_origins: origins }),
   };
-  return { read: { result, error: null }, canvasSites: region === null ? hiddenCanvases(shot, request.revealed, env.allowsFrame) : [] };
+  return {
+    read: { result, error: null },
+    canvasSites: region === null ? hiddenCanvases(shot, request.revealed, env.allowsFrame) : [],
+    passwords: [...new Set(shot.rounds.flatMap((round) => shownPasswords(round.capture)))],
+  };
 }
 
 function checkRegion(frame: ScreenFrame | null, [x0, y0, x1, y1]: ScreenRegion): void {

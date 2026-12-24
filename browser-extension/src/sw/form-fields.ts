@@ -1,5 +1,5 @@
 import type { SelectOption } from "./action-target.ts";
-import { fieldStep, holdsText, type FormContext, type FormField } from "./classify.ts";
+import { autofillTokens, fieldStep, holdsText, type FormContext, type FormField } from "./classify.ts";
 import { DocView } from "./doc-view.ts";
 import { fieldKey } from "./elements.ts";
 import { resolveHref } from "./links.ts";
@@ -12,7 +12,7 @@ const NOT_FIELD_INPUTS = new Set(["hidden", "submit", "button", "reset", "image"
 export const SUBMIT_INPUTS = new Set(["submit", "image"]);
 const NAMING_ATTRIBUTES = ["id", "name", "class", "data-testid", "data-test-id", "data-qa"];
 const MAX_BUTTON_TEXT = 1_000;
-const PERSONAL_AUTOFILL = new Set([
+const ADDRESS_AUTOFILL = new Set([
   "street-address",
   "address-line1",
   "address-line2",
@@ -40,7 +40,7 @@ export class FieldReader {
     const nodes = field(doc, "nodes");
     this.view = view;
     this.ids = numbers(field(nodes, "backendNodeId"));
-    this.values = rare(doc, "inputValue");
+    this.values = new Map([...rare(doc, "inputValue"), ...rare(doc, "textValue")]);
     this.checked = new Set(numbers(field(field(nodes, "inputChecked"), "index")));
     this.selected = new Set(numbers(field(field(nodes, "optionSelected"), "index")));
     this.strings = strings;
@@ -91,9 +91,8 @@ export class FieldReader {
 
   alwaysPainted(index: number): boolean {
     const facts = this.facts(index);
-    const tokens = (facts.autocomplete ?? "").toLowerCase().split(/\s+/);
     const value = this.text(this.values.get(index));
-    return fieldStep(facts) !== null || tokens.some((token) => PERSONAL_AUTOFILL.has(token)) || redactSecrets(value) !== value;
+    return fieldStep(facts) !== null || autofillTokens(facts).some((token) => ADDRESS_AUTOFILL.has(token)) || redactSecrets(value) !== value;
   }
 
   private field(index: number): FormField {
@@ -133,7 +132,9 @@ export class FieldReader {
 }
 
 export function paintedFields(doc: unknown, strings: string[], frame: string | null, passwords: readonly string[]): (index: number) => boolean {
-  const reader = new FieldReader(doc, strings, new DocView(doc, strings, new Set()), passwords, frame);
+  checkShape(doc, strings);
+  const rendered = new Set(numbers(field(field(doc, "layout"), "nodeIndex")));
+  const reader = new FieldReader(doc, strings, new DocView(doc, strings, rendered), passwords, frame);
   return (index) => {
     try {
       return reader.alwaysPainted(index);
@@ -141,4 +142,30 @@ export function paintedFields(doc: unknown, strings: string[], frame: string | n
       return true;
     }
   };
+}
+
+export function passwordInputs(doc: unknown, strings: string[], frame: string | null): string[] {
+  const nodes = field(doc, "nodes");
+  const ids = numbers(field(nodes, "backendNodeId"));
+  const view = new DocView(doc, strings, new Set());
+  return ids.flatMap((id, index) => (view.nameOf(index) === "INPUT" && view.inputType(index) === "password" ? [fieldKey(frame, id)] : []));
+}
+
+function checkShape(doc: unknown, strings: string[]): void {
+  const nodes = field(doc, "nodes");
+  const names = field(nodes, "nodeName");
+  const count = Array.isArray(names) ? names.length : -1;
+  const sameLength = (key: string): boolean => {
+    const value = field(nodes, key);
+    return Array.isArray(value) && value.length === count;
+  };
+  const pairs = (key: string): boolean => {
+    const data = field(nodes, key);
+    const index = field(data, "index");
+    const values = field(data, "value");
+    return data === undefined || (Array.isArray(index) && Array.isArray(values) && index.length === values.length && numbers(values).every((at) => at >= 0 && at < strings.length));
+  };
+  if (count < 0 || !sameLength("backendNodeId") || !sameLength("attributes") || !pairs("inputValue") || !pairs("textValue")) {
+    throw new Error("unexpected DOMSnapshot shape");
+  }
 }

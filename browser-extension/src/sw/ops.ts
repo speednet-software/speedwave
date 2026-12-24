@@ -13,7 +13,7 @@ import { readPage } from "./read-page.ts";
 import { forgetFrame, heldFrame, measureView, onSite, placeOnView, type PlacedPoint, type ScreenFrame } from "./screen-frame.ts";
 import { screenshot } from "./screenshot.ts";
 import { offerScreenshots } from "./screenshot-offer.ts";
-import { confirmRead, currentRefusal, describeTab, recordRead, refusal, serialized, type SessionEnv } from "./session.ts";
+import { confirmRead, currentRefusal, describeTab, recordPasswords, recordRead, refusal, serialized, type SessionEnv } from "./session.ts";
 import { getSession } from "./state.ts";
 import { framesAllowedBy, screenshotSites } from "./verdict.ts";
 import { opDescription } from "../shared/descriptions.ts";
@@ -175,6 +175,7 @@ async function readTab(call: TabCall): Promise<OpResult> {
       : {
           ...(await readPage(tab, body.cursor, context.frames, framesAllowedBy(session), isProtected, context.timeoutMs, session.level === "act")),
           canvasSites: [],
+          passwords: [],
         };
   const read = page.read;
   if (read.error !== null) {
@@ -189,6 +190,9 @@ async function readTab(call: TabCall): Promise<OpResult> {
   }
   if (page.page !== null) {
     await recordRead(session.id, tab.ref, page.page);
+  }
+  if (page.passwords.length > 0) {
+    await recordPasswords(session.id, tab.ref, page.passwords);
   }
   await offerScreenshots(session, tab, page.canvasSites, env);
   return read;

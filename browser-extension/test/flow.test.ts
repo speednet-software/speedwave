@@ -1164,6 +1164,7 @@ function frameShot(url: string, frameId: string, nodes: ShotNode[], [scrollX, sc
           nodeType: [9, ...nodes.map(() => 1)],
           nodeName: [2, ...nodes.map((_, i) => i + 3)],
           backendNodeId: [0, ...nodes.map(([, , id]) => id)],
+          attributes: [[], ...nodes.map(() => [])],
         },
         layout: { nodeIndex: nodes.map((_, i) => i + 1), bounds: nodes.map(([, box]) => box) },
       },
@@ -3518,6 +3519,17 @@ for (const showActions of [true, false]) {
     assert.deepEqual(canvas.painted[0], []);
   });
 }
+
+test("a password field a screenshot saw stays painted on the next screenshot after the page turned it into a text field", async () => {
+  const desktop = await screenSession(["https://example.com"]);
+  const field = (type: string): unknown =>
+    domSnapshot({ url: "https://example.com/settings", frameId: "MAIN", body: [["INPUT", { type, name: "secret", $id: 9, $box: "10,10,30,5" }]] });
+  fake.cdp.set("DOMSnapshot.captureSnapshot", () => field("password"));
+  assert.equal(shotResult(await shoot(desktop))["masked"], 1);
+  fake.cdp.set("DOMSnapshot.captureSnapshot", () => field("text"));
+  assert.equal(shotResult(await shoot(desktop))["masked"], 1);
+  assert.deepEqual(session()?.tabs[0]?.passwordFields, [":9"]);
+});
 
 async function sendPages(desktop: FakeDesktop, sites: string[], showActions = true): Promise<void> {
   desktop.send("session.pages", { sensitive_pages: [], show_actions: showActions, work_from_screenshots: sites }, { session: "s1" });

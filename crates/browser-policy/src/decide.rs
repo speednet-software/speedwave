@@ -341,10 +341,10 @@ pub fn action_unconfirmed() -> Denial {
 
 /// The denial of a step the person takes.
 pub fn user_step_denial(step: UserStep) -> Denial {
-    step_denial(&step_reason(step))
+    step_denial(step_reason(step))
 }
 
-/// The denial of a step the person takes because of a field on the page.
+/// The denial of a field's user step.
 pub fn field_step_denial(step: UserStep, field: &str, nonce: &ContentNonce) -> Denial {
     let looks_like = match step {
         UserStep::Password => Some("a password"),
@@ -361,8 +361,8 @@ pub fn field_step_denial(step: UserStep, field: &str, nonce: &ContentNonce) -> D
     }
 }
 
-fn step_reason(step: UserStep) -> String {
-    let what = match step {
+fn step_reason(step: UserStep) -> &'static str {
+    match step {
         UserStep::Password | UserStep::OneTimeCode => "signing in",
         UserStep::Payment => "a payment",
         UserStep::Captcha => "a CAPTCHA",
@@ -370,8 +370,7 @@ fn step_reason(step: UserStep) -> String {
         UserStep::ShowPassword => "showing a password",
         UserStep::CredentialPage => "an action on a page with credentials",
         UserStep::SensitivePage => "an action on a page the project marks as sensitive",
-    };
-    what.to_owned()
+    }
 }
 
 fn step_denial(what: &str) -> Denial {

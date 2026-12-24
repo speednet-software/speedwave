@@ -1,4 +1,4 @@
-import { FIELD_TAGS, paintedFields } from "./form-fields.ts";
+import { FIELD_TAGS, paintedFields, passwordInputs } from "./form-fields.ts";
 import { asSnapshot, documentOrigins, frameOwnerIds, numbers, ownOrigin, stringAt } from "./snapshot.ts";
 import { field, numberField } from "./unknown.ts";
 
@@ -155,6 +155,17 @@ export function shownOwners(capture: Capture): NodeRef[] {
   return capture.layers.flatMap((layer) => {
     try {
       return frameOwnerIds(asSnapshot(layer.snapshot)).map((node) => ({ session: layer.session, node }));
+    } catch {
+      return [];
+    }
+  });
+}
+
+export function shownPasswords(capture: Capture): string[] {
+  return capture.layers.flatMap((layer) => {
+    try {
+      const { strings, documents } = asSnapshot(layer.snapshot);
+      return documents.flatMap((doc) => passwordInputs(doc, strings, layer.frame));
     } catch {
       return [];
     }

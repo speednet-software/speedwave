@@ -153,7 +153,7 @@ test("the DOM, accessibility, overlay and runtime domains are named only by the 
   const banned: [string, RegExp, readonly string[]][] = [
     ["pierce", /pierce/i, []],
     ["getDocument", /getDocument/, []],
-    ["textValue", /textValue/, []],
+    ["textValue", /textValue/, ["src/sw/form-fields.ts"]],
     ["inputValue", /inputValue/, ["src/sw/form-fields.ts"]],
     ["DOM domain", /\bDOM\.[A-Za-z]/, [...actModules, "src/sw/screenshot.ts"]],
     ["Accessibility domain", /\bAccessibility\./, actModules],
