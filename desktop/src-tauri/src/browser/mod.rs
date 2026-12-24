@@ -21,7 +21,7 @@ use speedwave_browser_policy::{
     ProjectFile, ProjectPolicy, ReadOnlyCause, ScreenshotAccess, SettingsLocks, ShortenedSite,
     UploadRefusal, CALL_TIME,
 };
-use speedwave_browser_protocol::{ErrorCode, Origin, PairingId};
+use speedwave_browser_protocol::{ErrorCode, Origin, PairingId, Site};
 use speedwave_runtime::api::access_policy::read_only_state;
 use speedwave_runtime::api::config::{
     self, ManagedPiiPolicyConfig, ProjectUserEntry, SpeedwaveUserConfig,
@@ -66,6 +66,7 @@ pub(crate) struct BrowserSettingsView {
     locks: SettingsLocks,
     act_available: bool,
     shortened_sites: Vec<ShortenedSite>,
+    screenshot_sites: Vec<Site>,
 }
 
 struct BrowserService {
@@ -409,8 +410,10 @@ fn settings_view(
         integrations.access_of("browser") == AccessMode::ReadOnly,
     );
     let organization = organization_limits(managed);
+    let policy = limited_policy(&settings, read_only, &organization);
     Ok(BrowserSettingsView {
-        effective_level: limited_policy(&settings, read_only, &organization).level(),
+        effective_level: policy.level(),
+        screenshot_sites: policy.screenshot_sites().to_vec(),
         locks: organization.locks(&settings),
         settings,
         read_only,
@@ -731,6 +734,7 @@ mod tests {
                 site: "https://example.com".into(),
                 path_dropped: true,
             }],
+            screenshot_sites: vec![Site::new("https://example.com").unwrap()],
         }
     }
 
@@ -990,6 +994,52 @@ mod tests {
             "the detector alone blocks screenshots"
         );
         assert!(!view.settings.screenshot);
+    }
+
+    #[test]
+    fn the_view_lists_the_sites_that_work_from_screenshots_only_while_the_mode_applies() {
+        let flagged = BrowserSettings {
+            level: BrowserLevel::Act,
+            screenshot: true,
+            allowlist: vec![speedwave_browser_policy::SiteRule {
+                site: "https://sheets.example.com".into(),
+                build_urls: true,
+                trusted: false,
+                work_from_screenshots: true,
+            }],
+            ..BrowserSettings::default()
+        };
+        let listed = |view: &BrowserSettingsView| -> Vec<String> {
+            view.screenshot_sites
+                .iter()
+                .map(|site| site.as_str().to_owned())
+                .collect()
+        };
+        let mut cfg = settings_config(false, &[]);
+        store_settings(&mut cfg, "proj", flagged.clone(), None).unwrap();
+        let on = settings_view(&cfg, "proj", None).unwrap();
+        assert_eq!(listed(&on), ["https://sheets.example.com"]);
+
+        let mdm = managed(r#"{"browser":{"work_from_screenshots":false}}"#);
+        let organization = settings_view(&cfg, "proj", Some(&mdm)).unwrap();
+        assert!(organization.settings.allowlist[0].work_from_screenshots);
+        assert!(listed(&organization).is_empty());
+
+        cfg.find_project_mut("proj").unwrap().read_only = true;
+        let read_only = settings_view(&cfg, "proj", None).unwrap();
+        assert!(listed(&read_only).is_empty());
+
+        let mut guarded = settings_config(false, &["strict"]);
+        store_settings(&mut guarded, "proj", flagged.clone(), None).unwrap();
+        assert!(listed(&settings_view(&guarded, "proj", None).unwrap()).is_empty());
+
+        let mut no_shots = settings_config(false, &[]);
+        let off = BrowserSettings {
+            screenshot: false,
+            ..flagged
+        };
+        store_settings(&mut no_shots, "proj", off, None).unwrap();
+        assert!(listed(&settings_view(&no_shots, "proj", None).unwrap()).is_empty());
     }
 
     #[test]

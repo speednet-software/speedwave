@@ -1766,6 +1766,35 @@ mod tests {
     }
 
     #[test]
+    fn every_text_that_names_the_task_consent_gives_its_length() {
+        let length = format!("for {} minutes", TASK_CONSENT.as_secs() / 60);
+        for (name, text) in [
+            (
+                "panel button",
+                include_str!("../../../browser-extension/src/panel/components.ts"),
+            ),
+            (
+                "panel answer",
+                include_str!("../../../browser-extension/src/panel/view.ts"),
+            ),
+            (
+                "Desktop settings",
+                include_str!(
+                    "../../../desktop/src/src/app/integrations/browser-integration/browser-settings.component.ts"
+                ),
+            ),
+            (
+                "browser skill",
+                include_str!(
+                    "../../../containers/claude-resources/skills/integrations/browser/SKILL.md"
+                ),
+            ),
+        ] {
+            assert!(text.contains(&length), "the {name} text must say {length}");
+        }
+    }
+
+    #[test]
     fn a_stop_keeps_the_task_consents_and_an_unused_once_consent_expires() {
         let mut case = Case::new(ConsentMode::Careful, &[]);
         let bound = open_request(&mut case, 1, "c1");

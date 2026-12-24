@@ -57,7 +57,7 @@ const NOT_COVERED: ReadonlyArray<[string, string[]]> = [
 const SCREEN_FACTS = [
   [
     'Why it is riskier',
-    'Tokens and keys in the picture are not masked as they are in page text. Speedwave cannot tell what is under a click, so it cannot recognise deleting, sending or paying.',
+    'Tokens and keys in the picture are not masked as they are in page text. Speedwave cannot tell what a button drawn in the picture does, so it does not recognise deleting, sending or paying there.',
   ],
   [
     'Why Browse and act alone is better',
@@ -94,9 +94,22 @@ function settings(overrides: Partial<BrowserSettings> = {}): BrowserSettings {
   };
 }
 
+function screenshotSites(current: BrowserSettingsView): string[] {
+  const works =
+    current.effective_level === 'act' &&
+    current.settings.screenshot &&
+    !current.pii_policy_active &&
+    current.read_only === null &&
+    current.organization.work_from_screenshots &&
+    current.organization.max_level === 'act';
+  return works
+    ? current.settings.allowlist.filter((r) => r.work_from_screenshots).map((r) => r.site)
+    : [];
+}
+
 function view(overrides: Partial<BrowserSettingsView> = {}): BrowserSettingsView {
   const base = overrides.settings ?? settings();
-  return {
+  const built: BrowserSettingsView = {
     settings: base,
     effective_level: base.level,
     read_only: null,
@@ -111,8 +124,10 @@ function view(overrides: Partial<BrowserSettingsView> = {}): BrowserSettingsView
     locks: { relaxed: false, trusted_sites: [], work_from_screenshots: [] },
     act_available: true,
     shortened_sites: [],
+    screenshot_sites: [],
     ...overrides,
   };
+  return { ...built, screenshot_sites: screenshotSites(built) };
 }
 
 describe('BrowserSettingsComponent', () => {
@@ -244,7 +259,7 @@ describe('BrowserSettingsComponent', () => {
       'integration-access',
       'browser-level',
       'browser-sites',
-      'browser-protection',
+      'browser-agent-sees',
       'browser-not-covered',
     ].map((id) => el(id) as HTMLElement);
     for (let i = 1; i < order.length; i++) {
@@ -575,7 +590,7 @@ describe('BrowserSettingsComponent', () => {
     expect(legend.tagName).toBe('DL');
     const text = legend.textContent?.replace(/\s+/g, ' ') ?? '';
     expect(text).toContain(
-      'Opens any page The agent can open addresses it writes itself on this site, so text from the conversation can end up in one. Off: it opens the start page and follows links. On for each exact site you add here.'
+      'Opens any page The agent can open addresses it writes itself on this site, so text from the conversation can end up in one. Off: it follows links, and on an exact site also opens the start page. On for each exact site you add here.'
     );
     expect(text).toContain(
       'Acts without asking Typing, clicking and submitting on this site run without your approval. Deleting still asks. Text on the site can steer the agent.'
@@ -1138,7 +1153,7 @@ describe('BrowserSettingsComponent', () => {
       'Lets the agent take a picture of a tab, to see its layout. Form fields, apps drawn as one image, embedded plugins and parts from sites you have not allowed are black. The rest goes to the AI model, and tokens and keys in it are not masked as they are in page text.'
     );
     expect(el('browser-screenshot')?.getAttribute('aria-label')).toBe('Screenshots of added tabs');
-    expect(el('browser-protection')?.contains(el('browser-screenshot-row'))).toBe(true);
+    expect(el('browser-agent-sees')?.contains(el('browser-screenshot-row'))).toBe(true);
     await check('browser-screenshot');
     expect(saved()).toEqual([settings({ screenshot: true })]);
   });
@@ -1338,7 +1353,7 @@ describe('BrowserSettingsComponent', () => {
       'Ask before acting',
       'Careful · recommended',
       'Relaxed',
-      'Asks before it acts on a site, ordinary clicks included. You allow one action, or the site for 15 minutes in every conversation of this project. Deleting asks every time, except on a site that works from screenshots: there Speedwave does not recognise a delete by a click at a point.',
+      'Asks before it acts on a site, ordinary clicks included. You allow one action, or the site for 15 minutes in every conversation of this project. Deleting asks every time, except on a site that works from screenshots, where a delete drawn in the picture is not recognised.',
       'Turn on Browse and act',
       'Keep Browse',
     ]) {
@@ -1461,7 +1476,7 @@ describe('BrowserSettingsComponent', () => {
     expect(saved().at(-1)?.sensitive_pages).toEqual(['hr.example.com/salaries/*']);
     expect(input.value).toBe('');
     expect(el('browser-sensitive-add')?.textContent?.trim()).toBe('Add page');
-    expect(el('browser-protection')?.contains(el('browser-sensitive-pages'))).toBe(true);
+    expect(el('browser-agent-sees')?.contains(el('browser-sensitive-pages'))).toBe(true);
     const remove = el('browser-sensitive-remove-hr.example.com/salaries/*') as HTMLButtonElement;
     expect(remove.getAttribute('aria-label')).toBe('Remove hr.example.com/salaries/*');
     expect(remove.textContent?.trim()).toBe('');
@@ -1517,9 +1532,9 @@ describe('BrowserSettingsComponent', () => {
     await render();
     const block = el('browser-screens') as HTMLElement;
     expect(el('browser-sites')?.contains(block)).toBe(false);
-    expect(el('browser-protection')?.contains(block)).toBe(true);
+    expect(el('browser-agent-sees')?.contains(block)).toBe(true);
     expect(
-      (fixture.nativeElement as HTMLElement).querySelector('#browser-protection-title')?.textContent
+      (fixture.nativeElement as HTMLElement).querySelector('#browser-agent-sees-title')?.textContent
     ).toContain('What the agent sees');
     expect(
       el('browser-screenshot-row')!.compareDocumentPosition(block) &
@@ -1765,6 +1780,18 @@ describe('BrowserSettingsComponent', () => {
     expect(el(`browser-screens-on-${EXCEL}`)).not.toBeNull();
     expect(text('browser-screens-conditions')).toBe('Needs "Screenshots of added tabs" Turn on');
     expect(el('browser-summary-screens')).toBeNull();
+    expect(text(`browser-site-screens-${EXCEL}`)).toBe('from screenshots, off now');
+  });
+
+  it('marks a flagged site as working only when the settings view lists it', async () => {
+    current = view({
+      settings: ready({ allowlist: [rule(EXCEL, { work_from_screenshots: true })] }),
+    });
+    current = { ...current, screenshot_sites: [] };
+    await render();
+    expect(text(`browser-site-screens-${EXCEL}`)).toBe('from screenshots, off now');
+    expect(el('browser-summary-screens')).toBeNull();
+    expect(el('browser-screens')?.classList).not.toContain('on');
   });
 
   it.each([

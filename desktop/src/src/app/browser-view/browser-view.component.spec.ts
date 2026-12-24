@@ -43,6 +43,7 @@ const SETTINGS: BrowserSettingsView = {
   locks: { relaxed: false, trusted_sites: [], work_from_screenshots: [] },
   act_available: false,
   shortened_sites: [],
+  screenshot_sites: [],
 };
 
 describe('BrowserViewComponent', () => {

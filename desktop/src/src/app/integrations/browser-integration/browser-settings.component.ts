@@ -100,7 +100,7 @@ const CONSENT_MODES: readonly { value: BrowserConsentMode; label: string; descri
       value: 'careful',
       label: 'Careful · recommended',
       description:
-        'Asks before it acts on a site, ordinary clicks included. You allow one action, or the site for 15 minutes in every conversation of this project. Deleting asks every time, except on a site that works from screenshots: there Speedwave does not recognise a delete by a click at a point.',
+        'Asks before it acts on a site, ordinary clicks included. You allow one action, or the site for 15 minutes in every conversation of this project. Deleting asks every time, except on a site that works from screenshots, where a delete drawn in the picture is not recognised.',
     },
     {
       value: 'relaxed',
@@ -133,7 +133,7 @@ const OTHER_SITE = 'other';
 const SCREENS_FACTS: readonly { term: string; text: string }[] = [
   {
     term: 'Why it is riskier',
-    text: 'Tokens and keys in the picture are not masked as they are in page text. Speedwave cannot tell what is under a click, so it cannot recognise deleting, sending or paying.',
+    text: 'Tokens and keys in the picture are not masked as they are in page text. Speedwave cannot tell what a button drawn in the picture does, so it does not recognise deleting, sending or paying there.',
   },
   {
     term: 'Why Browse and act alone is better',
@@ -235,7 +235,8 @@ const NOT_COVERED: readonly { title: string; items: readonly string[] }[] = [
           @if (summaryLevel() === 'act') {
             <span class="pill">asks: {{ consentShort(current.settings.consent) }}</span>
           }
-          @if (summaryLevel() !== 'view') {
+          @let opensPages = summaryLevel() !== 'view';
+          @if (opensPages) {
             <span class="pill">{{ siteCount(current.settings.allowlist.length) }}</span>
           }
           @if (summaryLevel() === 'act' && trustedCount() > 0) {
@@ -243,7 +244,7 @@ const NOT_COVERED: readonly { title: string; items: readonly string[] }[] = [
               >{{ trustedCount() }} without asking</span
             >
           }
-          @if (summaryLevel() !== 'view') {
+          @if (opensPages) {
             <span class="pill">{{
               current.settings.sites === 'ask' ? 'asks about new sites' : 'listed sites only'
             }}</span>
@@ -254,7 +255,7 @@ const NOT_COVERED: readonly { title: string; items: readonly string[] }[] = [
           @if (screensOn()) {
             <span class="pill amber" data-testid="browser-summary-screens">
               <app-icon name="screen" class="h-[11px] w-[11px]" />
-              works from screenshots on {{ siteCount(screensSites().length) }}
+              works from screenshots on {{ siteCount(current.screenshot_sites.length) }}
             </span>
           }
           @if (summaryReason(); as reason) {
@@ -562,8 +563,8 @@ const NOT_COVERED: readonly { title: string; items: readonly string[] }[] = [
               <dt>Opens any page</dt>
               <dd>
                 The agent can open addresses it writes itself on this site, so text from the
-                conversation can end up in one. Off: it opens the start page and follows links. On
-                for each exact site you add here.
+                conversation can end up in one. Off: it follows links, and on an exact site also
+                opens the start page. On for each exact site you add here.
               </dd>
               @if (trustedColumn()) {
                 <dt>Acts without asking</dt>
@@ -692,11 +693,12 @@ const NOT_COVERED: readonly { title: string; items: readonly string[] }[] = [
                                   <span class="pill">all subdomains</span>
                                 }
                                 @if (rule.work_from_screenshots) {
+                                  @let screensActive = current.screenshot_sites.includes(rule.site);
                                   <span
                                     class="browser-badge-screen"
-                                    [class.off]="!screensOn()"
+                                    [class.off]="!screensActive"
                                     [attr.title]="
-                                      screensOn()
+                                      screensActive
                                         ? 'The agent works from screenshots on this site'
                                         : null
                                     "
@@ -704,7 +706,9 @@ const NOT_COVERED: readonly { title: string; items: readonly string[] }[] = [
                                   >
                                     <app-icon name="screen" class="h-2.5 w-2.5" />
                                     {{
-                                      screensOn() ? 'from screenshots' : 'from screenshots, off now'
+                                      screensActive
+                                        ? 'from screenshots'
+                                        : 'from screenshots, off now'
                                     }}
                                   </span>
                                 }
@@ -783,11 +787,11 @@ const NOT_COVERED: readonly { title: string; items: readonly string[] }[] = [
 
         <section
           class="browser-section"
-          aria-labelledby="browser-protection-title"
-          data-testid="browser-protection"
+          aria-labelledby="browser-agent-sees-title"
+          data-testid="browser-agent-sees"
         >
           <div class="mb-3.5 flex items-baseline gap-2">
-            <h3 id="browser-protection-title" class="text-[13px] font-semibold text-[var(--ink)]">
+            <h3 id="browser-agent-sees-title" class="text-[13px] font-semibold text-[var(--ink)]">
               What the agent sees
             </h3>
             <p class="text-[12px] text-[var(--ink-mute)]">
@@ -1485,11 +1489,7 @@ export class BrowserSettingsComponent {
   }
 
   protected screensOn(): boolean {
-    return (
-      this.screensLock() === null &&
-      this.screensSites().length > 0 &&
-      this.screensMissing().length === 0
-    );
+    return (this.view()?.screenshot_sites.length ?? 0) > 0;
   }
 
   protected siteCount(count: number): string {

@@ -112,4 +112,5 @@ export interface BrowserSettingsView {
   locks: BrowserSettingsLocks;
   act_available: boolean;
   shortened_sites: BrowserShortenedSite[];
+  screenshot_sites: string[];
 }

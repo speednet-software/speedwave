@@ -226,6 +226,11 @@ impl ProjectPolicy {
         self.show_actions
     }
 
+    /// Sites that work from screenshots.
+    pub fn screenshot_sites(&self) -> &[Site] {
+        &self.screenshot_sites
+    }
+
     pub(crate) fn works_from_screenshots(&self) -> bool {
         !self.screenshot_sites.is_empty()
     }
@@ -860,6 +865,14 @@ mod tests {
             .limited(&OrganizationLimits::default());
         assert!(policy.works_from_screenshots());
         assert_eq!(sent_sites(&policy, true), [EXCEL]);
+        let listed: Vec<&str> = policy.screenshot_sites().iter().map(Site::as_str).collect();
+        assert_eq!(listed, [EXCEL]);
+        let capped =
+            ProjectPolicy::new(&screenshots_on(EXCEL), false).limited(&OrganizationLimits {
+                work_from_screenshots: false,
+                ..OrganizationLimits::default()
+            });
+        assert!(capped.screenshot_sites().is_empty());
     }
 
     #[test]
