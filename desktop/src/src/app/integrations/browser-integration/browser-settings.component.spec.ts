@@ -57,7 +57,7 @@ const NOT_COVERED: ReadonlyArray<[string, string[]]> = [
 const SCREEN_FACTS = [
   [
     'Why it is riskier',
-    'Tokens and keys in the picture are not masked as they are in page text. Speedwave cannot tell what a button drawn in the picture does, so it does not recognise deleting, sending or paying there.',
+    'Tokens and keys in the picture are not masked as they are in page text, and its text carries no mark that it comes from the page. Speedwave cannot tell what a button drawn in the picture does, so it does not recognise deleting, sending or paying there.',
   ],
   [
     'Why Browse and act alone is better',
@@ -1792,6 +1792,7 @@ describe('BrowserSettingsComponent', () => {
     expect(text(`browser-site-screens-${EXCEL}`)).toBe('from screenshots, off now');
     expect(el('browser-summary-screens')).toBeNull();
     expect(el('browser-screens')?.classList).not.toContain('on');
+    expect(text('browser-screens-title')).toBe('Work from screenshots not working yet');
   });
 
   it.each([

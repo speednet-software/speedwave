@@ -133,7 +133,7 @@ const OTHER_SITE = 'other';
 const SCREENS_FACTS: readonly { term: string; text: string }[] = [
   {
     term: 'Why it is riskier',
-    text: 'Tokens and keys in the picture are not masked as they are in page text. Speedwave cannot tell what a button drawn in the picture does, so it does not recognise deleting, sending or paying there.',
+    text: 'Tokens and keys in the picture are not masked as they are in page text, and its text carries no mark that it comes from the page. Speedwave cannot tell what a button drawn in the picture does, so it does not recognise deleting, sending or paying there.',
   },
   {
     term: 'Why Browse and act alone is better',
@@ -848,8 +848,10 @@ const NOT_COVERED: readonly { title: string; items: readonly string[] }[] = [
                     </span>
                   } @else if (flagged.length === 0) {
                     <span class="pill">off</span>
-                  } @else if (screensMissing().length === 0) {
-                    <span class="pill amber">on for {{ siteCount(flagged.length) }}</span>
+                  } @else if (screensOn()) {
+                    <span class="pill amber"
+                      >on for {{ siteCount(current.screenshot_sites.length) }}</span
+                    >
                   } @else {
                     <span class="pill amber">not working yet</span>
                   }

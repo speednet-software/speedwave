@@ -1767,7 +1767,7 @@ mod tests {
 
     #[test]
     fn every_text_that_names_the_task_consent_gives_its_length() {
-        let length = format!("for {} minutes", TASK_CONSENT.as_secs() / 60);
+        let minutes = TASK_CONSENT.as_secs() / 60;
         for (name, text) in [
             (
                 "panel button",
@@ -1790,7 +1790,24 @@ mod tests {
                 ),
             ),
         ] {
-            assert!(text.contains(&length), "the {name} text must say {length}");
+            let words: Vec<&str> = text
+                .lines()
+                .filter(|line| line.to_lowercase().contains("allow"))
+                .flat_map(str::split_whitespace)
+                .collect();
+            let named: Vec<&str> = words
+                .windows(2)
+                .filter(|pair| pair[1].starts_with("minute"))
+                .map(|pair| pair[0])
+                .collect();
+            assert!(!named.is_empty(), "the {name} text names no length");
+            for count in named {
+                assert_eq!(
+                    count.parse::<u64>().ok(),
+                    Some(minutes),
+                    "the {name} text says {count} minutes"
+                );
+            }
         }
     }
 
