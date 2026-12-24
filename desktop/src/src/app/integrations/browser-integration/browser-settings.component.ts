@@ -133,13 +133,25 @@ const OTHER_SITE = 'other';
 
 const SCREENS_FACTS: readonly { term: string; text: string }[] = [
   {
+    term: 'When to use it',
+    text: 'Only for apps drawn on a canvas: Excel Online, Google Sheets, graphic editors. Not to get around a page whose buttons and fields the agent can use.',
+  },
+  {
+    term: 'Why Browse and act alone is better',
+    text: 'The agent acts on named elements Speedwave can judge: deleting, sending, paying and password fields ask you or wait for you. Page text goes through the secret filter, PII tokenization and the untrusted-content markers. It works with a PII policy and on wildcard sites, a click by reference survives scrolling, zoom and redraws, and text costs fewer tokens than a screenshot before every click.',
+  },
+  {
+    term: 'Why it is riskier',
+    text: 'The picture skips PII tokenization and the secret filter. A click at a point has no element Speedwave can judge. Form fields on this site are visible, except the ones below.',
+  },
+  {
     term: 'What it captures',
     text: 'The page you see in one tab. Not other tabs, apps or your desktop.',
   },
   { term: 'When', text: 'When the agent asks for one. It does not record the tab.' },
   {
     term: 'What is hidden',
-    text: 'Form fields, passwords and parts from sites you have not allowed are black. The rest is visible, confidential data too.',
+    text: 'Password, one-time code, address and card fields, fields holding something shaped like a token or key, and parts from sites you have not allowed are black. Other form fields and the rest are visible, confidential data too.',
   },
   { term: 'Where it goes', text: 'To the AI model, as part of the conversation.' },
   {
@@ -187,6 +199,7 @@ const NOT_COVERED: readonly string[] = [
   'After an approval until the end of the task, a point the agent misjudges on a site that works from screenshots clicks another cell without asking you.',
   'In a project without a PII policy, a sheet with personal data or secrets reaches the model as a picture.',
   'A password box that a site draws on its canvas is not hidden on the screenshot.',
+  'On a site where the agent works from screenshots, form fields are visible on the picture. A secret in a shape Speedwave does not recognise, such as a database password in a plain text field, reaches the model.',
   'With "Show what the agent does" off, the agent also clicks and types on a site that works from screenshots in a tab you are not looking at, so you do not see the spot it clicks.',
 ];
 
@@ -782,8 +795,9 @@ const NOT_COVERED: readonly string[] = [
                   }
                 </div>
                 <p class="browser-sc-desc" data-testid="browser-screens-desc">
-                  For apps like Excel Online. The agent looks at a picture of the tab and clicks in
-                  it.
+                  For apps drawn on a canvas, like Excel Online, Google Sheets or a graphic editor.
+                  The agent looks at a picture of the tab and clicks in it. Riskier than Browse and
+                  act alone, which fits every other page.
                 </p>
               </div>
               @if (!screensLockReason && (flagged.length > 0 || screensOpen())) {
