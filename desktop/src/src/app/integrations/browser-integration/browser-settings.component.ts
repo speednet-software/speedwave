@@ -100,7 +100,7 @@ const CONSENT_MODES: readonly { value: BrowserConsentMode; label: string; descri
       value: 'careful',
       label: 'Careful · recommended',
       description:
-        'Asks before it acts on a site, ordinary clicks included. You allow one action, or the site for 15 minutes in every conversation of this project. Deleting asks every time, except on a site that works from screenshots, where a delete drawn in the picture is not recognised.',
+        'Asks before it acts on a site, ordinary clicks included. You allow one action, or the site for 15 minutes in every conversation of this project. Deleting with a delete button asks every time, except on a site that works from screenshots, where a delete drawn in the picture is not recognised. Clearing text with keys counts as typing.',
     },
     {
       value: 'relaxed',
@@ -570,7 +570,8 @@ const NOT_COVERED: readonly { title: string; items: readonly string[] }[] = [
                 <dt>Acts without asking</dt>
                 <dd>
                   Typing, clicking and submitting on this site run without your approval. Deleting
-                  still asks. Text on the site can steer the agent.
+                  with a delete button still asks; clearing text with keys counts as typing. Text on
+                  the site can steer the agent.
                 </dd>
               }
             </dl>

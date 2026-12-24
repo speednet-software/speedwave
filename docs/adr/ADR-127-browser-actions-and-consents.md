@@ -60,6 +60,7 @@ Accepted in the spec:
 Found on the branch:
 
 - A delete button that the classifier reports as `interact` (a label outside the dictionaries, no telling id or class) is not a delete for the consent rules, so "a delete always asks once" does not hold for it: it runs without asking in the relaxed mode, on a trusted site and under a task consent.
+- Backspace and Delete pressed with `pressKey` are typing for the consent rules (`browser-extension/src/sw/classify.ts`), so "a delete always asks once" does not cover clearing text with keys: on a trusted site and under a task consent it runs without asking. The Desktop texts and the browser skill say a delete button asks every time and that clearing text with keys counts as typing.
 - A project's PII keywords are replaced as plain substrings, so a keyword can change the marker name or the nonce and make a block look unclosed ([ADR-125](ADR-125-page-reading-and-data-protection.md), markers amendment point 1).
 - A result over Claude Code's 50 000-character limit is saved to a file with a preview that can end before the end marker (markers amendment point 5).
 - Look-alike letters of other scripts in the marker name are not neutralised; they do not carry the nonce and do not close the block (markers amendment point 3).

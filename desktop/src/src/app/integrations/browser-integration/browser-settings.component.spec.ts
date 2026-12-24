@@ -593,7 +593,7 @@ describe('BrowserSettingsComponent', () => {
       'Opens any page The agent can open addresses it writes itself on this site, so text from the conversation can end up in one. Off: it follows links, and on an exact site also opens the start page. On for each exact site you add here.'
     );
     expect(text).toContain(
-      'Acts without asking Typing, clicking and submitting on this site run without your approval. Deleting still asks. Text on the site can steer the agent.'
+      'Acts without asking Typing, clicking and submitting on this site run without your approval. Deleting with a delete button still asks; clearing text with keys counts as typing. Text on the site can steer the agent.'
     );
     expect(text).not.toMatch(FORBIDDEN_WORDS);
     expect(
@@ -1353,7 +1353,7 @@ describe('BrowserSettingsComponent', () => {
       'Ask before acting',
       'Careful · recommended',
       'Relaxed',
-      'Asks before it acts on a site, ordinary clicks included. You allow one action, or the site for 15 minutes in every conversation of this project. Deleting asks every time, except on a site that works from screenshots, where a delete drawn in the picture is not recognised.',
+      'Asks before it acts on a site, ordinary clicks included. You allow one action, or the site for 15 minutes in every conversation of this project. Deleting with a delete button asks every time, except on a site that works from screenshots, where a delete drawn in the picture is not recognised. Clearing text with keys counts as typing.',
       'Turn on Browse and act',
       'Keep Browse',
     ]) {
