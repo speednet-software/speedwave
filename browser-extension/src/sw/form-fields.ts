@@ -136,11 +136,13 @@ export function paintedFields(doc: unknown, strings: string[], frame: string | n
   const rendered = new Set(numbers(field(field(doc, "layout"), "nodeIndex")));
   const reader = new FieldReader(doc, strings, new DocView(doc, strings, rendered), passwords, frame);
   return (index) => {
+    let painted = true;
     try {
-      return reader.alwaysPainted(index);
+      painted = reader.alwaysPainted(index);
     } catch {
-      return true;
+      painted = true;
     }
+    return painted;
   };
 }
 

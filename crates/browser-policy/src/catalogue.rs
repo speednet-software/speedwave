@@ -435,7 +435,7 @@ impl Tool {
                      markers, as in readPage). A click with ref on a checkbox, radio button, switch or an \
                      element that opens and closes also returns control: its states before and after the \
                      click (checked, unchecked, mixed, expanded, collapsed); after is null when the element \
-                     is gone. {IMAGE_CONTENT_RULE} {act_terms} {DOWNLOAD_TERMS} {}",
+                     is gone, the click navigated or opened a tab, or its state could not be read. {IMAGE_CONTENT_RULE} {act_terms} {DOWNLOAD_TERMS} {}",
                     when_not_in_session()
                 ),
                 "keywords": ["browser", "chrome", "tab", "click", "button", "act"],
@@ -482,8 +482,8 @@ impl Tool {
                         "control": {
                             "type": "object",
                             "properties": {
-                                "before": control_states_schema(),
-                                "after": control_states_schema(),
+                                "before": control_states_schema(json!("array")),
+                                "after": control_states_schema(json!(["array", "null"])),
                             },
                             "required": ["before", "after"],
                         },
@@ -796,9 +796,9 @@ fn element_property() -> Value {
     })
 }
 
-fn control_states_schema() -> Value {
+fn control_states_schema(kind: Value) -> Value {
     json!({
-        "type": ["array", "null"],
+        "type": kind,
         "items": {
             "type": "string",
             "enum": ControlState::ALL.iter().map(|state| state.as_str()).collect::<Vec<_>>(),
@@ -1415,6 +1415,11 @@ mod tests {
             json!(["checked", "unchecked", "mixed", "expanded", "collapsed"])
         );
         assert_eq!(control["required"], json!(["before", "after"]));
+        assert_eq!(control["properties"]["before"]["type"], "array");
+        assert_eq!(
+            control["properties"]["after"]["type"],
+            json!(["array", "null"])
+        );
     }
 
     #[test]

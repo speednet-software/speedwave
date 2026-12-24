@@ -163,12 +163,14 @@ export function shownOwners(capture: Capture): NodeRef[] {
 
 export function shownPasswords(capture: Capture): string[] {
   return capture.layers.flatMap((layer) => {
+    let keys: string[] = [];
     try {
       const { strings, documents } = asSnapshot(layer.snapshot);
-      return documents.flatMap((doc) => passwordInputs(doc, strings, layer.frame));
+      keys = documents.flatMap((doc) => passwordInputs(doc, strings, layer.frame));
     } catch {
-      return [];
+      keys = [];
     }
+    return keys;
   });
 }
 
@@ -269,11 +271,13 @@ function layerDocs(layer: Layer, pixelRatio: number, passwords: readonly string[
 }
 
 function keptPainted(doc: unknown, strings: string[], frame: string | null, passwords: readonly string[]): (index: number) => boolean {
+  let kept: (index: number) => boolean = () => true;
   try {
-    return paintedFields(doc, strings, frame, passwords);
+    kept = paintedFields(doc, strings, frame, passwords);
   } catch {
-    return () => true;
+    kept = () => true;
   }
+  return kept;
 }
 
 function maskedNodes(doc: unknown, strings: string[], pixelRatio: number, kept: (index: number) => boolean): MaskedNode[] {
