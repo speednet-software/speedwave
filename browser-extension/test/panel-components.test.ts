@@ -83,7 +83,7 @@ test("the window shows the whole text to type in a scrolling frame for 1, 500 an
     assert.equal(node.one("project").title, project);
     assert.equal(node.one("project").textContent, project);
     assert.equal(node.one("request-label").textContent, "The agent asks to");
-    assert.deepEqual(buttons(node), ["Allow once", "Allow on this site until the task ends", "Deny"]);
+    assert.deepEqual(buttons(node), ["Allow once", "Allow on this site for 15 minutes", "Deny"]);
     assert.ok(node.one("decision").hasClass("decision"));
   }
 });
@@ -102,7 +102,7 @@ test("a long element name stays on one line with its full text in the tooltip, a
   assert.equal(node.all("typed-text").length, 0);
 });
 
-test("a delete shows the page and the row, and never offers allowing until the task ends", () => {
+test("a delete shows the page and the row, and never offers allowing for 15 minutes", () => {
   const node = card(
     request({ click: { element: "e1", button: "left", click_count: 1 } }, { kind: "delete", name: "Delete comment", row: TEXT_500, pageTitle: WORD_200 }, false),
     PROJECT_60,
@@ -325,7 +325,7 @@ test("a point click shows the crop on a canvas with the dot, asks to check it an
     ["Under the dot"],
   );
   assert.equal(node.tags("dd")[0]?.textContent, "Grid");
-  assert.deepEqual(buttons(node), ["Allow once", "Allow on this site until the task ends", "Deny"]);
+  assert.deepEqual(buttons(node), ["Allow once", "Allow on this site for 15 minutes", "Deny"]);
   for (const b of node.tags("button")) {
     b.click();
   }
@@ -362,7 +362,7 @@ test("a crop the panel cannot draw is replaced by the notice and the allow butto
     node.tags("button").map((b) => [b.textContent, b.disabled]),
     [
       ["Allow once", true],
-      ["Allow on this site until the task ends", true],
+      ["Allow on this site for 15 minutes", true],
       ["Deny", false],
     ],
   );

@@ -120,7 +120,7 @@ pub enum ActionName {
 pub enum DecisionSource {
     /// A consent for this action.
     Once,
-    /// A consent for the site until the task ends.
+    /// A consent for the site for 15 minutes.
     Task,
     /// A trusted site.
     Trusted,

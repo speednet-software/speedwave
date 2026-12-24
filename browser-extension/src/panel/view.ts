@@ -211,7 +211,7 @@ const OUTCOME_TONE: Partial<Record<HistoryOutcome, OutcomeTone>> = {
 const ANSWER_FLASH: Record<ConsentAnswer, string> = {
   deny: "Action denied.",
   once: "Action allowed once.",
-  task: "Allowed on this site until the task ends.",
+  task: "Allowed on this site for 15 minutes.",
 };
 
 const LEVEL_TEXT: Record<Level, string> = {

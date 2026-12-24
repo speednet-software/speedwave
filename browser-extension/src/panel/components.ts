@@ -136,7 +136,7 @@ export function actionCard(
     allows.push(button("Allow once", ready, "primary", () => onAnswer("once")));
   }
   if (allows.length > 0 && request.taskAllowed) {
-    allows.push(button("Allow on this site until the task ends", ready, "secondary", () => onAnswer("task")));
+    allows.push(button("Allow on this site for 15 minutes", ready, "secondary", () => onAnswer("task")));
   }
   const decision = el("div", undefined, "decision");
   decision.append(...allows, button("Deny", true, "secondary", () => onAnswer("deny")));
