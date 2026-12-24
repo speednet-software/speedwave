@@ -428,6 +428,17 @@ wire_enum!(
 );
 
 wire_enum!(
+    /// Form control state.
+    ControlState {
+        Checked => "checked",
+        Unchecked => "unchecked",
+        Mixed => "mixed",
+        Expanded => "expanded",
+        Collapsed => "collapsed",
+    }
+);
+
+wire_enum!(
     /// Dialog kind.
     DialogKind {
         Alert => "alert",

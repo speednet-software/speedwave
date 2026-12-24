@@ -718,7 +718,7 @@ function stageTwoBody<T extends FrameType>(type: T, body: Bodies[T]): Bodies[T] 
     shaped = { result: result === null ? null : stageTwoOutput(result), error: stageTwoError(error) };
   } else if (type === "op.prepared") {
     const prepared = body as Bodies["op.prepared"];
-    shaped = { ...prepared, error: stageTwoError(prepared.error) };
+    shaped = { ...prepared, report: stageTwoReport(prepared.report), error: stageTwoError(prepared.error) };
   } else if (type === "event" && (body as Bodies["event"]).kind === "screenshots.request") {
     shaped = null;
   }
@@ -732,7 +732,16 @@ function stageTwoOutput(output: OpOutput): OpOutput {
   }
   if ("effect" in shaped) {
     delete shaped.frame_origin;
+    delete shaped.control;
   }
+  return shaped;
+}
+
+function stageTwoReport(report: Bodies["op.prepared"]["report"]): Bodies["op.prepared"]["report"] {
+  if (report === null) {
+    return null;
+  }
+  const { step_field: _, ...shaped } = report;
   return shaped;
 }
 

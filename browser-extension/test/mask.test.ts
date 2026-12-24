@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { canvasSites, maskRects, ownerInPlace, type Capture, type FrameBox } from "../src/sw/mask.ts";
+import { domSnapshot, type DomNode } from "./support/dom.ts";
 
 type Box = [number, number, number, number];
 
@@ -32,7 +33,7 @@ const VIEW = { pageX: 0, pageY: 0, layoutX: 0, layoutY: 0, clientWidth: 400, cli
 const IMAGE = { width: 400, height: 300 };
 
 function tab(...snapshots: unknown[]): Capture[] {
-  return snapshots.map((snapshot) => ({ layers: [{ session: null, snapshot }], owners: [] }));
+  return snapshots.map((snapshot) => ({ layers: [{ session: null, frame: null, snapshot }], owners: [], passwords: [] }));
 }
 
 test("form fields and embedded frames of the main document are painted with a 4 px margin", () => {
@@ -93,7 +94,7 @@ test("fractional bounds round outwards", () => {
 test("a snapshot of an unexpected shape throws", () => {
   assert.throws(() => maskRects(tab({ documents: [] }), VIEW, IMAGE));
   assert.throws(() => maskRects(tab({ strings: [], documents: "x" }), VIEW, IMAGE));
-  assert.throws(() => maskRects([{ layers: [], owners: [] }], VIEW, IMAGE));
+  assert.throws(() => maskRects([{ layers: [], owners: [], passwords: [] }], VIEW, IMAGE));
 });
 
 interface Doc {
@@ -149,7 +150,7 @@ const CHILD: Doc = { frame: "F1", url: "https://sheet.example/", scroll: [0, 5],
 const OWNER = { frame: "F1", session: null, node: 50, box: box([100, 50, 200, 100]) };
 
 function withChild(child: unknown, owners: Capture["owners"]): Capture[] {
-  return [{ layers: [{ session: null, snapshot: PAGE }, { session: "S1", snapshot: child }], owners }];
+  return [{ layers: [{ session: null, frame: null, snapshot: PAGE }, { session: "S1", frame: "T-S1", snapshot: child }], owners, passwords: [] }];
 }
 
 test("a frame with a known place is not painted, its form fields are, moved by its content box and its scroll", () => {
@@ -159,7 +160,7 @@ test("a frame with a known place is not painted, its form fields are, moved by i
 test("a canvas is painted in the main document and in a frame with a known place, while the frame itself stays visible", () => {
   const page = frames({ frame: "MAIN", nodes: [["CANVAS", [10, 200, 50, 40], 2], ["IFRAME", [100, 50, 200, 100], 50]] });
   const child: Doc = { frame: "F1", url: "https://sheet.example/", scroll: [0, 0], nodes: [["CANVAS", [0, 0, 100, 60], 9], ["DIV", [0, 100, 196, 10], 10]] };
-  const captures: Capture[] = [{ layers: [{ session: null, snapshot: page }, { session: "S1", snapshot: frames(child) }], owners: [OWNER] }];
+  const captures: Capture[] = [{ layers: [{ session: null, frame: null, snapshot: page }, { session: "S1", frame: "T-S1", snapshot: frames(child) }], owners: [OWNER], passwords: [] }];
   assert.deepEqual(maskRects(captures, VIEW, IMAGE), [
     { x: 6, y: 196, width: 58, height: 48 },
     { x: 98, y: 48, width: 108, height: 68 },
@@ -179,7 +180,7 @@ for (const ratio of [1.25, 2, 2.5]) {
     const view = { ...VIEW, pixelRatio: ratio };
     const page = frames(inDevicePixels({ frame: "MAIN", nodes: [["INPUT", [10, 10, 20, 10], 1], ["IFRAME", [100, 50, 200, 100], 50]] }, ratio));
     const child = frames(inDevicePixels(CHILD, ratio));
-    const captures: Capture[] = [{ layers: [{ session: null, snapshot: page }, { session: "S1", snapshot: child }], owners: [OWNER] }];
+    const captures: Capture[] = [{ layers: [{ session: null, frame: null, snapshot: page }, { session: "S1", frame: "T-S1", snapshot: child }], owners: [OWNER], passwords: [] }];
     assert.deepEqual(maskRects(captures, view, IMAGE), [PAGE_INPUT, { x: 108, y: 63, width: 38, height: 18 }]);
     assert.deepEqual(maskRects(captures, view, { width: 400 * ratio, height: 300 * ratio }), [
       { x: Math.floor(6 * ratio), y: Math.floor(6 * ratio), width: Math.ceil(34 * ratio) - Math.floor(6 * ratio), height: Math.ceil(24 * ratio) - Math.floor(6 * ratio) },
@@ -216,15 +217,15 @@ test("a nested frame of another origin than its parent frame stays painted whole
 
 test("a same-process frame of the tab's snapshot opens through its owner like a frame session", () => {
   const page = frames({ frame: "MAIN", nodes: [["IFRAME", [100, 50, 200, 100], 50]] }, { ...CHILD, frame: "F1" });
-  assert.deepEqual(maskRects([{ layers: [{ session: null, snapshot: page }], owners: [OWNER] }], VIEW, IMAGE), [{ x: 108, y: 63, width: 38, height: 18 }]);
+  assert.deepEqual(maskRects([{ layers: [{ session: null, frame: null, snapshot: page }], owners: [OWNER], passwords: [] }], VIEW, IMAGE), [{ x: 108, y: 63, width: 38, height: 18 }]);
 });
 
 test("the owner's place comes from the layout viewport and the image from the visual one", () => {
   const page = frames({ frame: "MAIN", nodes: [["IFRAME", [100, 550, 200, 100], 50]] });
   const owner = { ...OWNER, box: box([100, 50, 200, 100]) };
   const view = { ...VIEW, pageY: 520, layoutY: 500 };
-  const layers = [{ session: null, snapshot: page }, { session: "S1", snapshot: frames({ ...CHILD, scroll: [0, 0] }) }];
-  assert.deepEqual(maskRects([{ layers, owners: [owner] }], view, IMAGE), [{ x: 108, y: 48, width: 38, height: 18 }]);
+  const layers = [{ session: null, frame: null, snapshot: page }, { session: "S1", frame: "T-S1", snapshot: frames({ ...CHILD, scroll: [0, 0] }) }];
+  assert.deepEqual(maskRects([{ layers, owners: [owner], passwords: [] }], view, IMAGE), [{ x: 108, y: 48, width: 38, height: 18 }]);
 });
 
 test("a frame whose place or fields cannot be established is painted whole", () => {
@@ -260,7 +261,7 @@ function withCanvases(owners: Capture["owners"]): Capture[] {
       ["EMBED", [60, 70, 20, 10], 12],
     ],
   };
-  return [{ layers: [{ session: null, snapshot: page }, { session: "S1", snapshot: frames(child) }], owners }];
+  return [{ layers: [{ session: null, frame: null, snapshot: page }, { session: "S1", frame: "T-S1", snapshot: frames(child) }], owners, passwords: [] }];
 }
 
 const PAGE_CANVAS = { x: 6, y: 196, width: 58, height: 48 };
@@ -270,8 +271,8 @@ const FRAME_FIELDS = [
   { x: 158, y: 118, width: 28, height: 18 },
 ];
 
-test("a canvas is left unpainted only in a document whose origin works from screenshots; its fields, objects and embeds stay painted", () => {
-  assert.deepEqual(maskRects(withCanvases([OWNER]), VIEW, IMAGE, SHEET), [PAGE_CANVAS, ...FRAME_FIELDS]);
+test("a canvas and a plain field are left unpainted only in a document whose origin works from screenshots; objects and embeds stay painted", () => {
+  assert.deepEqual(maskRects(withCanvases([OWNER]), VIEW, IMAGE, SHEET), [PAGE_CANVAS, ...FRAME_FIELDS.slice(1)]);
   assert.deepEqual(maskRects(withCanvases([OWNER]), VIEW, IMAGE, new Set(["https://example.com"])), [
     { x: 98, y: 48, width: 108, height: 68 },
     ...FRAME_FIELDS,
@@ -286,9 +287,51 @@ test("a frame of a site that works from screenshots stays painted whole when the
   assert.deepEqual(maskRects(withCanvases([]), VIEW, IMAGE, SHEET), [PAGE_CANVAS, WHOLE_FRAME]);
 });
 
-test("a password field in a document that works from screenshots stays painted", () => {
-  const page = frames({ url: "https://sheet.example/", frame: "MAIN", nodes: [["INPUT", [10, 10, 20, 10], 1], ["CANVAS", [0, 100, 100, 50], 2]] });
-  assert.deepEqual(maskRects([{ layers: [{ session: null, snapshot: page }], owners: [] }], VIEW, IMAGE, SHEET), [PAGE_INPUT]);
+function fieldPage(url: string, body: DomNode[], passwords: string[] = []): Capture[] {
+  return [{ layers: [{ session: null, frame: null, snapshot: domSnapshot({ url, body }) }], owners: [], passwords }];
+}
+
+const SETTINGS: DomNode[] = [
+  ["INPUT", { type: "text", "aria-label": "Merge request title template", $id: 31, $box: "10,10,100,10", $value: "Draft: %{title}" }],
+  ["INPUT", { type: "checkbox", "aria-label": "Delete source branch", $id: 32, $box: "10,30,10,10", $checked: true }],
+  ["SELECT", { "aria-label": "Merge method", $id: 33, $box: "10,50,100,10" }, ["OPTION", { $selected: true }, "Merge commit"]],
+  ["TEXTAREA", { "aria-label": "Description template", $id: 34, $box: "10,70,100,20", $value: "Closes #1" }],
+  ["INPUT", { type: "email", autocomplete: "email", "aria-label": "Notification email", $id: 35, $box: "10,100,100,10", $value: "anna@example.com" }],
+  ["INPUT", { type: "password", "aria-label": "Webhook secret", $id: 41, $box: "200,10,100,10" }],
+  ["INPUT", { type: "text", autocomplete: "current-password", $id: 42, $box: "200,30,100,10" }],
+  ["INPUT", { type: "text", autocomplete: "one-time-code", $id: 43, $box: "200,50,100,10" }],
+  ["INPUT", { type: "text", autocomplete: "billing cc-number", $id: 44, $box: "200,70,100,10" }],
+  ["INPUT", { type: "text", autocomplete: "shipping postal-code", $id: 45, $box: "200,90,100,10" }],
+  ["TEXTAREA", { "aria-label": "Address", autocomplete: "street-address", $id: 46, $box: "200,110,100,20" }],
+  ["SELECT", { "aria-label": "Country", autocomplete: "country", $id: 47, $box: "200,140,100,10" }, ["OPTION", {}, "Poland"]],
+  ["INPUT", { type: "text", "aria-label": "Deploy token", $id: 48, $box: "200,160,100,10", $value: "glpat-" + "abcdefghijklmnopqrstuvwxyz" }],
+  ["TEXTAREA", { "aria-label": "Notes", $id: 49, $box: "200,180,100,20", $value: "key eyJ" + "hbGciOiJIUzI1.eyJ" + "zdWIiOiIxMjM0.SflKxwRJSMeKKF2QT4fwpM" }],
+  ["INPUT", { type: "text", "aria-label": "PIN", $id: 50, $box: "200,210,100,10" }],
+  ["INPUT", { type: "text", "aria-label": "Shown password", $id: 51, $box: "200,230,100,10" }],
+];
+const KEPT_PAINTED = [10, 30, 50, 70, 90, 110, 140, 160, 180, 210, 230].map((top) => ({ x: 196, y: top - 4, height: [110, 180].includes(top) ? 28 : 18 }));
+
+test("on a site that works from screenshots a settings form shows its text fields, checkbox and select, and keeps password, code, address, card and secret-shaped fields painted", () => {
+  const rects = maskRects(fieldPage("https://gitlab.example.com/settings", SETTINGS, [":51"]), VIEW, IMAGE, new Set(["https://gitlab.example.com"]));
+  assert.deepEqual(
+    rects.map(({ x, y, height }) => ({ x, y, height })),
+    KEPT_PAINTED,
+  );
+  const unflagged = maskRects(fieldPage("https://gitlab.example.com/settings", SETTINGS, [":51"]), VIEW, IMAGE, new Set(["https://other.example"]));
+  assert.equal(unflagged.length, SETTINGS.length);
+});
+
+test("a field that was a password before show password stays painted only by its own frame's key", () => {
+  const shown: DomNode[] = [["INPUT", { type: "text", "aria-label": "Secret", $id: 7, $box: "10,10,20,10" }]];
+  const flagged = new Set(["https://sheet.example"]);
+  assert.deepEqual(maskRects(fieldPage("https://sheet.example/", shown, [":7"]), VIEW, IMAGE, flagged), [PAGE_INPUT]);
+  assert.deepEqual(maskRects(fieldPage("https://sheet.example/", shown, ["T-S1:7"]), VIEW, IMAGE, flagged), []);
+});
+
+test("a field whose facts cannot be read stays painted on a site that works from screenshots", () => {
+  const shown: DomNode[] = [["INPUT", { type: "text", "aria-label": "Name", $id: 7, $box: "10,10,20,10" }]];
+  const broken = fieldPage("https://sheet.example/", shown).map((capture) => ({ ...capture, passwords: null as unknown as string[] }));
+  assert.deepEqual(maskRects(broken, VIEW, IMAGE, new Set(["https://sheet.example"])), [PAGE_INPUT]);
 });
 
 test("a canvas in an about:blank or about:srcdoc frame of a page that works from screenshots stays painted", () => {
@@ -300,14 +343,14 @@ test("a canvas in an about:blank or about:srcdoc frame of a page that works from
     const main = page.documents[0];
     assert.ok(main !== undefined);
     main.nodes["contentDocumentIndex"] = { index: [2], value: [1] };
-    assert.deepEqual(maskRects([{ layers: [{ session: null, snapshot: page }], owners: [OWNER] }], VIEW, IMAGE, SHEET), [{ x: 98, y: 48, width: 108, height: 68 }], url);
+    assert.deepEqual(maskRects([{ layers: [{ session: null, frame: null, snapshot: page }], owners: [OWNER], passwords: [] }], VIEW, IMAGE, SHEET), [{ x: 98, y: 48, width: 108, height: 68 }], url);
   }
 });
 
 const ANY_SITE = (): boolean => true;
 
 function page(...nodes: [string, Box, number][]): Capture {
-  return { layers: [{ session: null, snapshot: frames({ frame: "MAIN", nodes }) }], owners: [] };
+  return { layers: [{ session: null, frame: null, snapshot: frames({ frame: "MAIN", nodes }) }], owners: [], passwords: [] };
 }
 
 test("a document whose painted canvases cover a quarter of the view or more is a site to offer working from screenshots", () => {
@@ -326,7 +369,7 @@ test("a document that already works from screenshots or a frame painted whole is
   assert.deepEqual(canvasSites(page(["CANVAS", [0, 0, 400, 300], 1]), VIEW, new Set(["https://example.com"]), ANY_SITE), []);
   const child = frames({ frame: "F1", url: "https://sheet.example/", scroll: [0, 0], nodes: [["CANVAS", [0, 0, 196, 96], 9]] });
   const big = { ...VIEW, clientWidth: 200, clientHeight: 150 };
-  const capture = (owners: Capture["owners"]): Capture => ({ layers: [{ session: null, snapshot: PAGE }, { session: "S1", snapshot: child }], owners });
+  const capture = (owners: Capture["owners"]): Capture => ({ layers: [{ session: null, frame: null, snapshot: PAGE }, { session: "S1", frame: "T-S1", snapshot: child }], owners });
   assert.deepEqual(canvasSites(capture([OWNER]), big, new Set(), ANY_SITE), ["https://sheet.example"]);
   assert.deepEqual(canvasSites(capture([]), big, new Set(), ANY_SITE), []);
 });
@@ -334,7 +377,7 @@ test("a document that already works from screenshots or a frame painted whole is
 test("a document on a site the session may not work on is no site to offer", () => {
   const child = frames({ frame: "F1", url: "https://sheet.example/", scroll: [0, 0], nodes: [["CANVAS", [0, 0, 196, 96], 9]] });
   const big = { ...VIEW, clientWidth: 200, clientHeight: 150 };
-  const capture: Capture = { layers: [{ session: null, snapshot: PAGE }, { session: "S1", snapshot: child }], owners: [OWNER] };
+  const capture: Capture = { layers: [{ session: null, frame: null, snapshot: PAGE }, { session: "S1", frame: "T-S1", snapshot: child }], owners: [OWNER] };
   assert.deepEqual(canvasSites(capture, big, new Set(), (origin) => origin !== "https://sheet.example"), []);
   assert.deepEqual(canvasSites(page(["CANVAS", [0, 0, 400, 300], 1]), VIEW, new Set(), (origin) => origin !== "https://example.com"), []);
 });

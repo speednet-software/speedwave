@@ -9,7 +9,7 @@ import type { ActionTarget, Gathered } from "./action-target.ts";
 import { focusedNodes, soleFocus, type FocusHit } from "./focus.ts";
 import type { FrameSessions } from "./frame-sessions.ts";
 import { callInWorld, WorldRefusal } from "./world.ts";
-import { selectedLabels } from "./gather.ts";
+import { controlStatesOf, selectedLabels } from "./gather.ts";
 import type { OpenDialog, PageWatch, Tracker } from "./page-watch.ts";
 import {
   AX_ROLE_PATTERN,
@@ -20,6 +20,7 @@ import {
   MAX_TARGET_NAME_CHARS,
   type ActionArgs,
   type ActionEffect,
+  type ControlState,
   type ErrorCode,
   type Chord,
   type Key,
@@ -59,6 +60,7 @@ interface Detail {
   length_before: number | null;
   length_after: number | null;
   frame_origin: string | null;
+  control: { target: ActionTarget; before: ControlState[] } | null;
 }
 
 interface ViewPoint {
@@ -139,7 +141,7 @@ const WAIT_POLL_MS = 250;
 const HIGHLIGHT = { r: 10, g: 102, b: 194, a: 0.25 };
 const OUTLINE = { r: 10, g: 102, b: 194, a: 0.9 };
 const MARKER_SIZE = 12;
-const NO_DETAIL: Detail = { selected: null, target: null, length_before: null, length_after: null, frame_origin: null };
+const NO_DETAIL: Detail = { selected: null, target: null, length_before: null, length_after: null, frame_origin: null, control: null };
 const FALLBACK_ROLE = "generic";
 
 export async function execute(run: Execution): Promise<OpResult> {
@@ -264,7 +266,8 @@ async function withEffects(
     if (refused !== null || live.origin === null) {
       return failure(input.failureCode(refused ?? "TAB_NOT_IN_SESSION"));
     }
-    return actionResult(run.tab.ref, live.origin, effect, first.detail, null);
+    const after = effect === "none" ? await stateAfter(first.detail, deadline) : null;
+    return actionResult(run.tab.ref, live.origin, effect, first.detail, null, after);
   } finally {
     tracker.stop();
   }
@@ -277,8 +280,12 @@ async function watchDialogs(run: Execution, target: ActionTarget | null): Promis
   }
 }
 
-function actionResult(tab: string, origin: string, effect: ActionEffect, detail: Detail, dialog: OpenDialog | null): OpResult {
-  const { selected, target, length_before, length_after, frame_origin } = detail;
+async function stateAfter(detail: Detail, deadline: Deadline): Promise<ControlState[] | null> {
+  return detail.control === null ? null : controlStatesOf(detail.control.target, deadline.left()).catch(() => null);
+}
+
+function actionResult(tab: string, origin: string, effect: ActionEffect, detail: Detail, dialog: OpenDialog | null, after: ControlState[] | null = null): OpResult {
+  const { selected, target, length_before, length_after, frame_origin, control } = detail;
   return {
     result: {
       tab,
@@ -290,6 +297,7 @@ function actionResult(tab: string, origin: string, effect: ActionEffect, detail:
       length_before,
       length_after,
       ...(frame_origin === null ? {} : { frame_origin }),
+      ...(control === null ? {} : { control: { before: control.before, after } }),
     },
     error: null,
   };
@@ -365,7 +373,7 @@ async function click(input: Input, target: ActionTarget, button: "left" | "right
     }
     await mouse("mouseReleased", clickCount);
   }
-  return NO_DETAIL;
+  return { ...NO_DETAIL, control: target.control.length === 0 ? null : { target, before: target.control } };
 }
 
 async function hover(target: ActionTarget, deadline: Deadline): Promise<Detail> {

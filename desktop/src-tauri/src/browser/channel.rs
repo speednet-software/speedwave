@@ -12,11 +12,11 @@ use speedwave_browser_journal::{
 };
 use speedwave_browser_policy::{
     act_output, action_pending, action_unconfirmed, closed_tab_output, decide, error_result,
-    failure, list_tabs_output, read_page_output, refusal_in, screenshot_result, success_result,
-    tab_output, upload_action, user_step_denial, Access, ActCall, ActionCheck, ActionVerdict,
-    Announced, Arrival, BrowserLevel, CallTime, ContentNonce, Decision, Denial, Navigation,
-    PlannedAction, ProjectConsents, ProjectFile, ProjectPolicy, Reach, ScreenshotAccess, Session,
-    Settlement, SiteWait, Tool, UploadRefusal,
+    failure, field_step_denial, list_tabs_output, read_page_output, refusal_in, screenshot_result,
+    success_result, tab_output, upload_action, user_step_denial, Access, ActCall, ActionCheck,
+    ActionVerdict, Announced, Arrival, BrowserLevel, CallTime, ContentNonce, Decision, Denial,
+    Navigation, PlannedAction, ProjectConsents, ProjectFile, ProjectPolicy, Reach,
+    ScreenshotAccess, Session, Settlement, SiteWait, Tool, UploadRefusal,
 };
 use speedwave_browser_protocol::{
     instance_id, ActionEffect, Body, ConsentAnswerBody, ConsentId, ConsentMode as WireConsent,
@@ -24,7 +24,8 @@ use speedwave_browser_protocol::{
     Op, OpCallBody, OpCancelBody, OpCommitBody, OpOutput, OpPrepareBody, OpPreparedBody,
     OpResultBody, Origin, PairRevokeBody, PairingId, PrepareId, PreparedReport, ProjectActiveBody,
     SessionCloseBody, SessionCloseReason, SessionId, SessionOpenBody, SessionPagesBody,
-    SessionPolicyBody, SiteRequestBody, SitesPolicy, TabRef, INSTANCE_PURPOSE, MAX_PREPARE_TTL_MS,
+    SessionPolicyBody, SiteRequestBody, SitesPolicy, TabRef, UserStep, INSTANCE_PURPOSE,
+    MAX_PREPARE_TTL_MS,
 };
 use tokio::sync::{mpsc, oneshot, Notify, OwnedSemaphorePermit, Semaphore};
 use zeroize::Zeroizing;
@@ -1508,7 +1509,7 @@ impl Channel {
                                     None,
                                     Some(DecisionSource::UserStep),
                                 ));
-                                Err(user_step_denial(step))
+                                Err(step_denial(step, report.step_field.as_deref()))
                             }
                             ActionVerdict::Refuse(code) => {
                                 cancel.extend(open.consents.invalidate_tab(&prepare.tab));
@@ -1906,6 +1907,13 @@ fn session_of<'a>(
         .iter_mut()
         .find(|(_, open)| open.session.project() == project && open.session.id() == session)
         .map(|(pairing, open)| (*pairing, open))
+}
+
+fn step_denial(step: UserStep, field: Option<&str>) -> Denial {
+    match field.map(|field| (field, content_nonce())) {
+        Some((field, Ok(nonce))) => field_step_denial(step, field, &nonce),
+        _ => user_step_denial(step),
+    }
 }
 
 fn content_nonce() -> Result<ContentNonce, ErrorCode> {
@@ -4216,6 +4224,7 @@ pub(super) mod tests {
     struct Script {
         kind: ActionKind,
         user_step: Option<UserStep>,
+        step_field: Option<String>,
         output: Option<OpOutput>,
         silent_prepare: bool,
         silent_commit: bool,
@@ -4227,6 +4236,7 @@ pub(super) mod tests {
         Script {
             kind,
             user_step: None,
+            step_field: None,
             output: None,
             silent_prepare: false,
             silent_commit: false,
@@ -4367,6 +4377,7 @@ pub(super) mod tests {
                             destination_origin: None,
                             basis_digest: basis,
                             action_digest: body.action_digest(&session, &basis),
+                            step_field: script.step_field.clone(),
                         }),
                         error: None,
                     });
@@ -4388,6 +4399,7 @@ pub(super) mod tests {
                             length_before: None,
                             length_after: None,
                             frame_origin: None,
+                            control: None,
                         })
                     });
                     let _ = reply.send(OpResultBody {
@@ -4963,6 +4975,34 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
+    async fn a_user_step_from_a_field_names_the_field() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = acting(
+            tmp.path(),
+            act_policy(ConsentMode::Careful, false, &[]),
+            Script {
+                user_step: Some(UserStep::Password),
+                step_field: Some("Current password".into()),
+                ..script(ActionKind::Input)
+            },
+        );
+        let result = a
+            .call("type", json!({"tabRef": "t1", "ref": "e40", "text": "x"}))
+            .await
+            .unwrap();
+        let message = text(&result);
+        assert!(
+            message.starts_with(
+                "Error: This step is the user's: the page has a field that looks like a password, named"
+            ),
+            "{message}"
+        );
+        assert!(message.contains("Current password"), "{message}");
+        assert!(!message.contains("signing in"), "{message}");
+        assert_eq!(a.seen(), ["op.prepare", "op.cancel"]);
+    }
+
+    #[tokio::test]
     async fn a_stop_from_desktop_ends_the_waiting_request_and_halts_the_extension() {
         let tmp = tempfile::tempdir().unwrap();
         let mut a = acting(
@@ -5134,6 +5174,7 @@ pub(super) mod tests {
                     length_before: None,
                     length_after: None,
                     frame_origin: None,
+                    control: None,
                 })),
                 ..script(ActionKind::Navigate)
             },

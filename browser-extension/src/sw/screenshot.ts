@@ -321,7 +321,7 @@ async function capture(tab: SessionTab, revealed: readonly string[], env: ShotEn
     if (origin === null) {
       return fail("CAPTURE_FAILED");
     }
-    return captureFrames(tabId, snapshot, origin, env);
+    return captureFrames(tab, snapshot, origin, env);
   };
   try {
     await frames.arm(tabId, timeoutMs);
@@ -365,12 +365,15 @@ function visualClip(metrics: Metrics): Rect & { scale: number } {
   };
 }
 
-async function captureFrames(tabId: number, snapshot: unknown, origin: string, env: ShotEnv): Promise<Round> {
+async function captureFrames(tab: SessionTab, snapshot: unknown, origin: string, env: ShotEnv): Promise<Round> {
   const { frames, timeoutMs } = env;
+  const { tabId } = tab;
   const children = await childCaptures(tabId, frames, timeoutMs);
   const layers = [
-    { session: null, parent: null, snapshot },
-    ...children.flatMap((c) => (c.target === null ? [] : [{ session: c.target.sessionId ?? null, parent: c.parent, snapshot: c.capture.snapshot }])),
+    { session: null, frame: null, parent: null, snapshot },
+    ...children.flatMap((c) =>
+      c.target === null ? [] : [{ session: c.target.sessionId ?? null, frame: c.capture.frame ?? null, parent: c.parent, snapshot: c.capture.snapshot }],
+    ),
   ];
   const targets = children.flatMap((c) => (c.target === null ? [] : [c.target]));
   const trees = await frameTrees([{ tabId }, ...targets], timeoutMs);
@@ -380,7 +383,7 @@ async function captureFrames(tabId: number, snapshot: unknown, origin: string, e
     ...children.flatMap((c) => (c.capture.url === null ? [] : [[c.capture.url]])),
   ];
   return {
-    capture: { layers, owners },
+    capture: { layers, owners, passwords: tab.passwordFields },
     urls,
     page: shotPage(snapshot, trees[0]) ?? fail("CAPTURE_FAILED"),
   };

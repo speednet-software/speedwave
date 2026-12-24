@@ -1,7 +1,7 @@
 use serde_json::{json, Value};
 use speedwave_browser_protocol::{
-    Chord, HistoryStep, Key, Level, Modifier, MouseButton, Op, ScrollDirection, SkipReason,
-    MAX_CHORD_REPEAT, MAX_PAGE_TEXT_CHARS, MAX_UPLOAD_BYTES, MAX_UPLOAD_FILES,
+    Chord, ControlState, HistoryStep, Key, Level, Modifier, MouseButton, Op, ScrollDirection,
+    SkipReason, MAX_CHORD_REPEAT, MAX_PAGE_TEXT_CHARS, MAX_UPLOAD_BYTES, MAX_UPLOAD_FILES,
 };
 
 use crate::teaching::ADD_TAB_HINT;
@@ -193,7 +193,11 @@ impl Tool {
                      to the element in the page, not a URL. Links inside frames look like [text](#f1e12) and \
                      cannot be followed. At the Browse and act level, buttons, fields and other elements the agent \
                      can act on carry references too, such as [Save changes](#e31) or field [Comment](#e40); pass \
-                     the part after # as ref to click, type, select, hover or upload. Strings shaped like secrets (access tokens, API \
+                     the part after # as ref to click, type, select, hover or upload. At that level a checkbox, \
+                     radio button or switch is followed by (checked), (unchecked) or (mixed), an element that \
+                     opens and closes by (expanded) or (collapsed), and a select lists its options with \
+                     selected: and the chosen labels; the text never shows what a text field holds. \
+                     Strings shaped like secrets (access tokens, API \
                      keys, private keys) are replaced with [ukryto sekret]. Frames from an origin the project \
                      does not allow or the user declined in Chrome, ad frames and frames that could not \
                      be read are left out and listed in skippedFrames with their origin and reason. Get tabRef from listTabs. {} \
@@ -250,8 +254,10 @@ impl Tool {
                      project's Speedwave session. Form fields, canvas elements and embedded frames are painted \
                      over, except a frame readPage reads, which stays visible with its form fields and \
                      canvas elements painted; images and SVG stay visible. On a site where the user turned \
-                     on Work from screenshots in Speedwave Desktop, the canvas elements of that site's \
-                     documents stay visible (form fields stay painted), and a tab of that site that is not \
+                     on Work from screenshots in Speedwave Desktop, the canvas elements and form fields of \
+                     that site's documents stay visible, except password, one-time code, address and \
+                     payment card fields and fields whose value looks like a secret, which stay painted; \
+                     the image does not go through the secret filter or PII tokenization. A tab of that site that is not \
                      in front, or whose window is covered by another window, is captured in the background, \
                      without changing the user's active tab; such an image can miss what the page draws \
                      more than a second after it is shown, so when a value you expect is missing, ask the \
@@ -426,7 +432,10 @@ impl Tool {
                      when the page opened a dialog (answer it with dialogRespond); a click at a coordinate \
                      returns as origin the origin of the document under the point, and target, the role \
                      and the name of the element under the point (the name between {MARKER_NAME} \
-                     markers, as in readPage). {IMAGE_CONTENT_RULE} {act_terms} {DOWNLOAD_TERMS} {}",
+                     markers, as in readPage). A click with ref on a checkbox, radio button, switch or an \
+                     element that opens and closes also returns control: its states before and after the \
+                     click (checked, unchecked, mixed, expanded, collapsed); after is null when the element \
+                     is gone. {IMAGE_CONTENT_RULE} {act_terms} {DOWNLOAD_TERMS} {}",
                     when_not_in_session()
                 ),
                 "keywords": ["browser", "chrome", "tab", "click", "button", "act"],
@@ -470,6 +479,14 @@ impl Tool {
                             "enum": ["none", "navigated", "new_tab", "dialog"],
                         },
                         "target": target_schema(),
+                        "control": {
+                            "type": "object",
+                            "properties": {
+                                "before": control_states_schema(),
+                                "after": control_states_schema(),
+                            },
+                            "required": ["before", "after"],
+                        },
                     },
                     "required": ["tabRef", "origin", "effect"],
                 },
@@ -776,6 +793,16 @@ fn element_property() -> Value {
     json!({
         "type": "string",
         "description": "The part after # of an element in readPage text, such as e31.",
+    })
+}
+
+fn control_states_schema() -> Value {
+    json!({
+        "type": ["array", "null"],
+        "items": {
+            "type": "string",
+            "enum": ControlState::ALL.iter().map(|state| state.as_str()).collect::<Vec<_>>(),
+        },
     })
 }
 
@@ -1356,11 +1383,38 @@ mod tests {
             "without changing the user's active tab",
             "covered by another window",
             "more than a second after",
-            "form fields stay painted",
+            "canvas elements and form fields of",
+            "password, one-time code, address and",
+            "value looks like a secret, which stay painted",
+            "secret filter or PII tokenization",
             "SCREENSHOT_BLOCKED_BY_BROWSER_POLICY",
         ] {
             assert!(text.contains(part), "{part}: {text}");
         }
+    }
+
+    #[test]
+    fn read_page_and_click_tell_the_state_of_controls() {
+        let read = description(Tool::ReadPage);
+        for part in [
+            "(checked), (unchecked) or (mixed)",
+            "(expanded) or (collapsed)",
+            "selected:",
+            "never shows what a text field holds",
+        ] {
+            assert!(read.contains(part), "{part}: {read}");
+        }
+        let click = description(Tool::Click);
+        assert!(
+            click.contains("returns control: its states before and after"),
+            "{click}"
+        );
+        let control = &Tool::Click.definition()["outputSchema"]["properties"]["control"];
+        assert_eq!(
+            control["properties"]["before"]["items"]["enum"],
+            json!(["checked", "unchecked", "mixed", "expanded", "collapsed"])
+        );
+        assert_eq!(control["required"], json!(["before", "after"]));
     }
 
     #[test]

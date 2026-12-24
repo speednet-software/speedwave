@@ -2,11 +2,11 @@ use std::sync::LazyLock;
 
 use serde_json::{json, Value};
 use speedwave_browser_protocol::{
-    ActionArgs, ActionEffect, ActionOutput, Chord, ClickArgs, ClickPointArgs, DialogRespondArgs,
-    EmptyBody, ErrorCode, HistoryStep, HoverArgs, Inconsistency, Key, Level, LinkRef, Modifier,
-    MouseButton, NavigateArgs, Op, OpCallBody, OpOutput, PageUrl, PressChordArgs, PressKeyArgs,
-    ReadPageOutput, ScrollDirection, SelectArgs, TabInfo, TabOutput, TabRef, TypeArgs,
-    TypeFocusArgs, UserStep, WaitArgs, MAX_CHORD_REPEAT, MAX_UPLOAD_FILES,
+    ActionArgs, ActionEffect, ActionOutput, Chord, ClickArgs, ClickPointArgs, ControlState,
+    DialogRespondArgs, EmptyBody, ErrorCode, HistoryStep, HoverArgs, Inconsistency, Key, Level,
+    LinkRef, Modifier, MouseButton, NavigateArgs, Op, OpCallBody, OpOutput, PageUrl,
+    PressChordArgs, PressKeyArgs, ReadPageOutput, ScrollDirection, SelectArgs, TabInfo, TabOutput,
+    TabRef, TypeArgs, TypeFocusArgs, UserStep, WaitArgs, MAX_CHORD_REPEAT, MAX_UPLOAD_FILES,
 };
 
 use speedwave_browser_protocol::SitesMode;
@@ -341,6 +341,27 @@ pub fn action_unconfirmed() -> Denial {
 
 /// The denial of a step the person takes.
 pub fn user_step_denial(step: UserStep) -> Denial {
+    step_denial(&step_reason(step))
+}
+
+/// The denial of a step the person takes because of a field on the page.
+pub fn field_step_denial(step: UserStep, field: &str, nonce: &ContentNonce) -> Denial {
+    let looks_like = match step {
+        UserStep::Password => Some("a password"),
+        UserStep::OneTimeCode => Some("a one-time code"),
+        UserStep::Payment => Some("a payment card field"),
+        _ => None,
+    };
+    match looks_like {
+        Some(what) => step_denial(&format!(
+            "the page has a field that looks like {what}, named {}",
+            wrap(field, nonce)
+        )),
+        None => user_step_denial(step),
+    }
+}
+
+fn step_reason(step: UserStep) -> String {
     let what = match step {
         UserStep::Password | UserStep::OneTimeCode => "signing in",
         UserStep::Payment => "a payment",
@@ -350,6 +371,10 @@ pub fn user_step_denial(step: UserStep) -> Denial {
         UserStep::CredentialPage => "an action on a page with credentials",
         UserStep::SensitivePage => "an action on a page the project marks as sensitive",
     };
+    what.to_owned()
+}
+
+fn step_denial(what: &str) -> Denial {
     let next_step = format!(
         "This step is the user's: {what}. Ask the user to do it in the tab, then read the page again and continue."
     );
@@ -951,6 +976,12 @@ pub fn act_output(
         if let Some(dialog) = out.dialog {
             value["dialog"] = json!(dialog.as_str());
         }
+        if let Some(control) = &out.control {
+            value["control"] = json!({
+                "before": states(&control.before),
+                "after": control.after.as_deref().map(states),
+            });
+        }
         value
     };
     let point = |out: &ActionOutput| {
@@ -1027,6 +1058,10 @@ pub fn act_output(
         }
         _ => None,
     }
+}
+
+fn states(states: &[ControlState]) -> Vec<&'static str> {
+    states.iter().map(|state| state.as_str()).collect()
 }
 
 /// `structuredContent` of `closeTab`.
@@ -1130,7 +1165,7 @@ mod tests {
     use std::sync::LazyLock;
 
     use speedwave_browser_protocol::{
-        AxRole, DialogKind, KeyTarget, Origin, SessionId, SkipReason, SkippedFrame,
+        AxRole, ControlChange, DialogKind, KeyTarget, Origin, SessionId, SkipReason, SkippedFrame,
         MAX_PAGE_TEXT_CHARS,
     };
 
@@ -2125,6 +2160,30 @@ mod tests {
     }
 
     #[test]
+    fn a_user_step_caused_by_a_field_names_the_field_as_page_text() {
+        let password =
+            field_step_denial(UserStep::Password, "Merge request title template", &NONCE);
+        assert_eq!(password.code, ErrorCode::UserStep);
+        assert!(password.message.starts_with(
+            "This step is the user's: the page has a field that looks like a password, named <untrusted-page-text-"
+        ));
+        assert!(password
+            .message
+            .contains("\nMerge request title template\n</untrusted-page-text-"));
+        assert!(!password.message.contains("signing in"));
+        let code = field_step_denial(UserStep::OneTimeCode, "Code", &NONCE);
+        assert!(code.message.contains("looks like a one-time code, named"));
+        let card = field_step_denial(UserStep::Payment, "Card number", &NONCE);
+        assert!(card
+            .message
+            .contains("looks like a payment card field, named"));
+        assert_eq!(
+            field_step_denial(UserStep::Captcha, "x", &NONCE),
+            user_step_denial(UserStep::Captcha)
+        );
+    }
+
+    #[test]
     fn a_refused_commit_says_what_happened_to_the_prepared_action() {
         let texts = [
             (
@@ -2191,6 +2250,7 @@ mod tests {
                 length_before: Some(8),
                 length_after: Some(22),
                 frame_origin: None,
+                control: None,
             })
         };
         let typing = ActionArgs::Type(TypeArgs {
@@ -2207,6 +2267,46 @@ mod tests {
                 &NONCE
             ),
             Some(json!({"tabRef": "t1", "origin": "https://example.com", "effect": "navigated"}))
+        );
+        let toggled = |after: Option<Vec<ControlState>>| {
+            OpOutput::Action(ActionOutput {
+                tab: tab.clone(),
+                origin: origin(),
+                effect: ActionEffect::None,
+                selected: None,
+                dialog: None,
+                target: None,
+                length_before: None,
+                length_after: None,
+                frame_origin: None,
+                control: Some(ControlChange {
+                    before: vec![ControlState::Unchecked],
+                    after,
+                }),
+            })
+        };
+        assert_eq!(
+            act_output(
+                &call(Tool::Click),
+                &typing,
+                &toggled(Some(vec![ControlState::Checked])),
+                &NONCE
+            ),
+            Some(json!({
+                "tabRef": "t1",
+                "origin": "https://example.com",
+                "effect": "none",
+                "control": {"before": ["unchecked"], "after": ["checked"]}
+            }))
+        );
+        assert_eq!(
+            act_output(&call(Tool::Click), &typing, &toggled(None), &NONCE),
+            Some(json!({
+                "tabRef": "t1",
+                "origin": "https://example.com",
+                "effect": "none",
+                "control": {"before": ["unchecked"], "after": null}
+            }))
         );
         assert_eq!(
             act_output(&call(Tool::Type), &typing, &none, &NONCE),
@@ -2229,6 +2329,7 @@ mod tests {
                 length_before: None,
                 length_after: None,
                 frame_origin: None,
+                control: None,
             })
         };
         let notes = KeyTarget {
@@ -2304,6 +2405,7 @@ mod tests {
             length_before: None,
             length_after: None,
             frame_origin: None,
+            control: None,
         });
         assert_eq!(
             act_output(&call(Tool::Hover), &typing, &other_tab, &NONCE),
@@ -2657,6 +2759,7 @@ mod tests {
             length_before: None,
             length_after: None,
             frame_origin: Some(excel),
+            control: None,
         });
         let call = |tool| ActCall {
             tool,

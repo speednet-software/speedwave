@@ -693,6 +693,7 @@ fn each_output_sample_reads_as_its_own_variant_only() {
             length_before: None,
             length_after: None,
             frame_origin: None,
+            control: None,
         })
         .unwrap(),
         serde_json::to_value(WaitOutput {
@@ -1035,6 +1036,7 @@ fn an_action_result_names_the_frame_of_its_point_only_when_it_has_one() {
         length_before: None,
         length_after: None,
         frame_origin,
+        control: None,
     };
     let text = serde_json::to_string(&action(None)).unwrap();
     assert!(!text.contains("frame_origin"), "{text}");

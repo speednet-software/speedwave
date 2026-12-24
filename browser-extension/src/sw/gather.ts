@@ -1,19 +1,20 @@
-import type { ActionTarget, Gathered, SelectOption } from "./action-target.ts";
+import type { ActionTarget, Gathered } from "./action-target.ts";
 import { basisDigest } from "./basis.ts";
-import { classify, isFieldStep, type FormContext, type FormField, type TargetNode } from "./classify.ts";
+import { classify, explain, isFieldStep, type FormContext, type TargetNode } from "./classify.ts";
 import { CDP_SERVER_ERROR, CdpFailure, cdpErrorCode, sendCommand, SNAPSHOT_PARAMS, type CdpTarget } from "./debugger.ts";
 import { DocView } from "./doc-view.ts";
 import { elementOf, fieldKey } from "./elements.ts";
+import { FIELD_TAGS, FieldReader, SUBMIT_INPUTS } from "./form-fields.ts";
 import { focusedNodes, soleFocus } from "./focus.ts";
 import type { FrameSessions } from "./frame-sessions.ts";
 import type { OpenDialog } from "./page-watch.ts";
 import { resolveHref, resolveLink } from "./links.ts";
 import { ownerInPlace, type FrameBox, type NodeRef } from "./mask.ts";
 import { webOrigin } from "./origin.ts";
-import { worksFromScreenshot, type ActionArgs, type ErrorCode, type ScreenPoint } from "./protocol.ts";
+import { worksFromScreenshot, type ActionArgs, type ControlState, type ErrorCode, type ScreenPoint } from "./protocol.ts";
 import { layoutMetrics, measureView, onSite, ownedFrame, placeOnView, showsOwner, type Metrics, type PlacedPoint, type ScreenFrame } from "./screen-frame.ts";
 import { actionFailure } from "./session.ts";
-import { asSnapshot, documentOrigins, findNode, numbers, ownOrigin, ownsFrame, rare, stringAt, type NodeAt, type Snapshot } from "./snapshot.ts";
+import { asSnapshot, documentOrigins, findNode, numbers, ownOrigin, ownsFrame, stringAt, type NodeAt, type Snapshot } from "./snapshot.ts";
 import { field, numberField, stringField } from "./unknown.ts";
 import { charCount } from "../shared/chars.ts";
 import type { SessionTab } from "../shared/types.ts";
@@ -68,12 +69,8 @@ class Refusal extends Error {
   }
 }
 
-const FIELD_TAGS = new Set(["INPUT", "TEXTAREA", "SELECT"]);
-const NOT_FIELD_INPUTS = new Set(["hidden", "submit", "button", "reset", "image"]);
-const SUBMIT_INPUTS = new Set(["submit", "image"]);
 const CONTEXT_TAGS = new Set(["TR", "LI", "FORM", "DIALOG", "FIELDSET", "ARTICLE", "SECTION"]);
 const CONTEXT_ROLES = new Set(["row", "listitem", "dialog", "alertdialog", "article"]);
-const NAMING_ATTRIBUTES = ["id", "name", "class", "data-testid", "data-test-id", "data-qa"];
 const MAX_TARGET_TEXT = 1_000;
 const MAX_NEARBY_TEXT = 1_000;
 const DOCUMENT_NODE = 9;
@@ -104,6 +101,12 @@ export async function selectedLabels(target: ActionTarget, timeoutMs: number): P
     .descendants(found.index)
     .filter((i) => view.nameOf(i) === "OPTION" && selected.has(i))
     .map((i) => view.optionLabel(i));
+}
+
+export async function controlStatesOf(target: ActionTarget, timeoutMs: number): Promise<ControlState[] | null> {
+  const snapshot = asSnapshot(await sendCommand(target.session, "DOMSnapshot.captureSnapshot", SNAPSHOT_PARAMS, timeoutMs));
+  const found = findNode(snapshot, target.node);
+  return found === null ? null : new DocView(snapshot.documents[found.doc], snapshot.strings, new Set()).controlStates(found.index);
 }
 
 async function collect(action: ActionArgs, context: GatherContext): Promise<Gathered> {
@@ -151,7 +154,7 @@ async function collect(action: ActionArgs, context: GatherContext): Promise<Gath
   const formOrigin = submits && located?.form?.actionUrl != null ? webOrigin(located.form.actionUrl) : null;
   const destinationOrigin = (destinationUrl === null ? null : webOrigin(destinationUrl)) ?? formOrigin;
   const frameOrigin = located?.frameOrigin ?? topOrigin;
-  const classification = classify({
+  const { classification, stepField } = explain({
     action,
     pageUrl,
     frameUrl: located?.frameUrl ?? pageUrl,
@@ -184,6 +187,7 @@ async function collect(action: ActionArgs, context: GatherContext): Promise<Gath
     destinationUrl,
     historyEntry,
     passwords,
+    stepField,
     name: located?.name ?? "",
     role: located?.node.role ?? "",
     row: located?.nearbyText ?? "",
@@ -339,6 +343,7 @@ async function pageAction(action: ActionArgs, context: GatherContext): Promise<G
     destinationUrl: null,
     historyEntry: null,
     passwords: [],
+    stepField: null,
     name: "",
     role: "",
     row: "",
@@ -442,7 +447,7 @@ async function describe(
   const nodes = field(doc, "nodes");
   const ids = numbers(field(nodes, "backendNodeId"));
   const view = new DocView(doc, strings, new Set(numbers(field(field(doc, "layout"), "nodeIndex"))));
-  const facts = new FieldReader(doc, strings, view, ids, context.tab, frame);
+  const facts = new FieldReader(doc, strings, view, context.tab.passwordFields, frame);
   const i = found.index;
   const tag = view.nameOf(i);
   const inputType = tag === "INPUT" ? (view.inputType(i) ?? "text") : null;
@@ -479,6 +484,7 @@ async function describe(
       frameId: stringAt(strings, field(doc, "frameId")),
       frameTarget: frame,
       options: tag === "SELECT" ? facts.options(i) : [],
+      control: view.controlStates(i),
     },
     node: target,
     form: formIndex === null ? null : facts.form(formIndex, base, frameUrl),
@@ -502,99 +508,6 @@ async function axFacts(session: CdpTarget, node: number, context: GatherContext)
   const own = Array.isArray(nodes) ? (nodes.find((n) => numberField(n, "backendDOMNodeId") === node) ?? nodes[0]) : undefined;
   const text = (key: string): string => stringField(field(own, key), "value") ?? "";
   return { role: text("role"), name: text("name"), description: text("description") };
-}
-
-class FieldReader {
-  private readonly view: DocView;
-  private readonly ids: number[];
-  private readonly values: Map<number, number>;
-  private readonly checked: Set<number>;
-  private readonly selected: Set<number>;
-  private readonly strings: string[];
-  private readonly tab: SessionTab;
-  private readonly frame: string | null;
-
-  constructor(doc: unknown, strings: string[], view: DocView, ids: number[], tab: SessionTab, frame: string | null) {
-    const nodes = field(doc, "nodes");
-    this.view = view;
-    this.ids = ids;
-    this.values = rare(doc, "inputValue");
-    this.checked = new Set(numbers(field(field(nodes, "inputChecked"), "index")));
-    this.selected = new Set(numbers(field(field(nodes, "optionSelected"), "index")));
-    this.strings = strings;
-    this.tab = tab;
-    this.frame = frame;
-  }
-
-  facts(index: number): Omit<FormField, "value" | "checked"> {
-    const tag = this.view.nameOf(index);
-    const inputType = tag === "INPUT" ? (this.view.inputType(index) ?? "text") : null;
-    const node = this.ids[index] ?? -1;
-    return {
-      backendNodeId: node,
-      name: FIELD_TAGS.has(tag) ? this.view.fieldLabel(index, tag) : "",
-      inputType,
-      autocomplete: this.view.attribute(index, "autocomplete"),
-      attributes: NAMING_ATTRIBUTES.map((name) => this.view.attribute(index, name) ?? "")
-        .filter((value) => value !== "")
-        .join(" "),
-      wasPassword: inputType === "password" || this.tab.passwordFields.includes(fieldKey(this.frame, node)),
-    };
-  }
-
-  form(index: number, base: string, documentUrl: string): FormContext {
-    const fields = this.view.descendants(index).filter((i) => this.isField(i));
-    const submit = this.view.descendants(index).find((i) => this.isSubmit(i));
-    return {
-      method: (this.view.attribute(index, "method") ?? "get").toLowerCase(),
-      actionUrl: resolveHref(this.view.attribute(index, "action") ?? "", base) ?? documentUrl,
-      search: this.view.attribute(index, "role")?.toLowerCase() === "search" || fields.some((i) => this.view.inputType(i) === "search"),
-      defaultButtonName:
-        submit === undefined
-          ? null
-          : this.view.visibleText(submit, MAX_TARGET_TEXT) || this.view.fallbackLabel(submit, this.view.nameOf(submit)),
-      fields: fields.map((i) => this.field(i)),
-    };
-  }
-
-  options(index: number): SelectOption[] {
-    return this.view
-      .descendants(index)
-      .filter((i) => this.view.nameOf(i) === "OPTION")
-      .map((i) => {
-        const label = this.view.optionLabel(i);
-        return { label, value: this.view.attribute(i, "value") ?? label, selected: this.selected.has(i) };
-      });
-  }
-
-  private field(index: number): FormField {
-    const tag = this.view.nameOf(index);
-    const type = this.view.inputType(index);
-    const value =
-      tag === "SELECT"
-        ? this.options(index)
-            .filter((o) => o.selected)
-            .map((o) => o.value)
-            .join("\n")
-        : this.text(this.values.get(index));
-    const checkable = tag === "INPUT" && (type === "checkbox" || type === "radio");
-    return { ...this.facts(index), value, checked: checkable ? this.checked.has(index) : null };
-  }
-
-  private text(stringIndex: number | undefined): string {
-    return stringIndex === undefined ? "" : stringAt(this.strings, stringIndex);
-  }
-
-  private isField(index: number): boolean {
-    const tag = this.view.nameOf(index);
-    return FIELD_TAGS.has(tag) && !(tag === "INPUT" && NOT_FIELD_INPUTS.has(this.view.inputType(index) ?? "text"));
-  }
-
-  private isSubmit(index: number): boolean {
-    const tag = this.view.nameOf(index);
-    const type = this.view.inputType(index);
-    return (tag === "BUTTON" && (type ?? "submit") === "submit") || (tag === "INPUT" && type !== null && SUBMIT_INPUTS.has(type));
-  }
 }
 
 async function destination(

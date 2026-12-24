@@ -2206,7 +2206,7 @@ test("a main-frame navigation of the tab clears its user step", async () => {
 
 const SCREEN_SITE = "https://example.com";
 const SCREEN_PAGE: DomNode[] = [
-  ["INPUT", { $id: 21, "aria-label": "Name", $box: "10,10,20,10" }],
+  ["INPUT", { $id: 21, "aria-label": "Street", autocomplete: "shipping street-address", $box: "10,10,20,10" }],
   ["CANVAS", { $id: 22, $box: "40,10,50,30" }],
   ["BUTTON", { $id: 23, $box: "0,40,30,10" }, "Save"],
 ];
@@ -3398,4 +3398,89 @@ test("the offers of a session go when it ends", async () => {
   await waitFor(() => actState().offers.length === 1);
   await controller.handlePanelRequest({ cmd: "end" });
   await waitFor(() => actState().offers.length === 0);
+});
+
+for (const capabilities of [["act.screenshots"], []]) {
+  test(`a click on a checkbox returns its state before and after the click, Desktop capabilities [${capabilities.join()}]`, async () => {
+    const desktop = await actSession({ capabilities });
+    const box = (checked: boolean): DomNode => ["INPUT", { type: "checkbox", "aria-label": "Squash commits", $id: 51, $checked: checked }];
+    page(box(false));
+    stage.ax = { 51: { role: "checkbox", name: "Squash commits" } };
+    assert.equal(await readPage(desktop), "field [Squash commits](#e1) (unchecked)");
+    stage.onRelease = () => {
+      page(box(true));
+      return {};
+    };
+    const done = resultOf(await commit(desktop, await prepare(desktop, { click: { element: "e1", button: "left", click_count: 1 } })));
+    if (capabilities.length > 0) {
+      assert.deepEqual(done["control"], { before: ["unchecked"], after: ["checked"] });
+    } else {
+      assert.ok(!("control" in done), JSON.stringify(done));
+    }
+  });
+}
+
+test("a click on a button that is no control, or on a control gone after the click, reports no state or a null state after", async () => {
+  const desktop = await actSession({ capabilities: ["act.screenshots"] });
+  page(["BUTTON", { $id: 52 }, "Save"], ["BUTTON", { "aria-expanded": "false", $id: 53 }, "Advanced"]);
+  stage.ax = { 52: { role: "button", name: "Save" }, 53: { role: "button", name: "Advanced" } };
+  assert.equal(await readPage(desktop), "[Save](#e1)[Advanced](#e2) (collapsed)");
+  const plain = resultOf(await commit(desktop, await prepare(desktop, { click: { element: "e1", button: "left", click_count: 1 } }, "p1")));
+  assert.ok(!("control" in plain));
+  stage.onRelease = () => {
+    page(["BUTTON", { $id: 52 }, "Save"]);
+    return {};
+  };
+  const gone = resultOf(await commit(desktop, await prepare(desktop, { click: { element: "e2", button: "left", click_count: 1 } }, "p2")));
+  assert.deepEqual(gone["control"], { before: ["collapsed"], after: null });
+});
+
+const SIGN_IN: DomNode[] = [
+  [
+    "FORM",
+    { action: "/login", method: "post" },
+    ["INPUT", { type: "text", "aria-label": "Username", $id: 61 }],
+    ["INPUT", { type: "password", "aria-label": "Password", $id: 62, $value: "hunter2-SECRET" }],
+  ],
+];
+
+for (const capabilities of [["act.screenshots"], []]) {
+  test(`typing into a sign-in form names the password field, never its value, in the prepared report, Desktop capabilities [${capabilities.join()}]`, async () => {
+    const desktop = await actSession({ capabilities });
+    page(...SIGN_IN);
+    stage.ax = { 61: { role: "textbox", name: "Username" }, 62: { role: "textbox", name: "Password" } };
+    await readPage(desktop);
+    const report = await prepare(desktop, { type: { element: "e1", text: "anna", replace: false } });
+    assert.equal(report.report?.user_step, "password");
+    assert.equal(report.report?.step_field, capabilities.length > 0 ? "Password" : undefined);
+    assert.ok(capabilities.length > 0 || !("step_field" in (report.report ?? {})));
+    assert.doesNotMatch(JSON.stringify(desktop.received), /hunter2/);
+  });
+}
+
+test("typing into a long settings form with a password field far away is plain input with no step field", async () => {
+  const desktop = await actSession({ capabilities: ["act.screenshots"] });
+  page([
+    "FORM",
+    { action: "/settings", method: "post" },
+    ["INPUT", { type: "text", "aria-label": "Merge request title template", $id: 71 }],
+    ["TEXTAREA", { "aria-label": "Merge request description template", $id: 72 }],
+    ["INPUT", { type: "text", "aria-label": "Squash commit message template", $id: 73 }],
+    ["INPUT", { type: "checkbox", "aria-label": "Delete source branch", $id: 74, $checked: true }],
+    ["INPUT", { type: "password", "aria-label": "Webhook secret token", $id: 75 }],
+  ]);
+  stage.ax = { 71: { role: "textbox", name: "Merge request title template" } };
+  await readPage(desktop);
+  const report = await prepare(desktop, { type: { element: "e1", text: "Draft: %{title}", replace: true } });
+  assert.deepEqual([report.report?.kind, report.report?.user_step, report.report?.step_field], ["input", null, undefined]);
+});
+
+test("the step field label passes the secret filter", async () => {
+  const desktop = await actSession({ capabilities: ["act.screenshots"] });
+  page(["INPUT", { type: "password", "aria-label": "Token glpat-" + "abcdefghijklmnopqrstuvwxyz", $id: 81 }]);
+  stage.ax = { 81: { role: "textbox", name: "Token glpat-" + "abcdefghijklmnopqrstuvwxyz" } };
+  await readPage(desktop);
+  const report = await prepare(desktop, { type: { element: "e1", text: "x", replace: false } });
+  assert.equal(report.report?.step_field, "Token [ukryto sekret]");
+  assert.doesNotMatch(JSON.stringify(desktop.received), /glpat/);
 });

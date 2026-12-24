@@ -594,6 +594,46 @@
     "direction": "extension_to_desktop",
     "expected_error": "BAD_FRAME",
     "frames": [
+      "{\"body\":\"{\\\"result\\\":{\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":\\\"https://example.com\\\",\\\"effect\\\":\\\"none\\\",\\\"selected\\\":null,\\\"dialog\\\":null,\\\"target\\\":null,\\\"length_before\\\":null,\\\"length_after\\\":null,\\\"control\\\":{\\\"before\\\":[\\\"unchecked\\\",\\\"expanded\\\",\\\"collapsed\\\"],\\\"after\\\":[\\\"checked\\\"]}},\\\"error\\\":null}\",\"id\":\"f1\",\"mac\":\"r9zqv2PUQw_M3tlBCGJO4tTjbLy77VyHUHzZrHkUKYs\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.result\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "control state over the limit",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"result\\\":{\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":\\\"https://example.com\\\",\\\"effect\\\":\\\"none\\\",\\\"selected\\\":null,\\\"dialog\\\":null,\\\"target\\\":null,\\\"length_before\\\":null,\\\"length_after\\\":null,\\\"control\\\":{\\\"before\\\":[\\\"unchecked\\\"],\\\"after\\\":[\\\"on\\\"]}},\\\"error\\\":null}\",\"id\":\"f1\",\"mac\":\"t8jZpThGkn5p-4Czw1FxF3LlMwSa9GmOwHXDqLJU1pY\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.result\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "unknown control state",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"result\\\":{\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":\\\"https://example.com\\\",\\\"effect\\\":\\\"none\\\",\\\"selected\\\":null,\\\"dialog\\\":null,\\\"target\\\":null,\\\"length_before\\\":null,\\\"length_after\\\":null,\\\"control\\\":null},\\\"error\\\":null}\",\"id\":\"f1\",\"mac\":\"gy8a04xtahtIoPFlBMqm0wAZe5vES1vPZNNkjMAMGv0\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.result\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "control of null on a click result",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
+      "{\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"report\\\":{\\\"kind\\\":\\\"input\\\",\\\"user_step\\\":\\\"password\\\",\\\"top_origin\\\":\\\"https://example.com\\\",\\\"frame_origin\\\":\\\"https://frame.example\\\",\\\"destination_origin\\\":null,\\\"basis_digest\\\":\\\"wcLDxMXGx8jJysvMzc7P0NHS09TV1tfY2drb3N3e3-A\\\",\\\"action_digest\\\":\\\"0LcQMkwYWBLE2muyqm1u7emoyc6tDRMfbuZGn-4RM9k\\\",\\\"step_field\\\":null},\\\"error\\\":null}\",\"id\":\"f1\",\"mac\":\"u3TS5w2ycu7045qk1HKpgc4QGi2lf1RdKg0CLSdXuhk\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.prepared\",\"v\":1}"
+    ],
+    "key": "k_e2d",
+    "name": "step field of null",
+    "pad_to_bytes": null
+  },
+  {
+    "direction": "extension_to_desktop",
+    "expected_error": "BAD_FRAME",
+    "frames": [
       "{\"body\":\"{\\\"result\\\":{\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":\\\"https://example.com\\\",\\\"effect\\\":\\\"none\\\",\\\"selected\\\":null,\\\"dialog\\\":null,\\\"target\\\":{\\\"role\\\":\\\"canvas\\\",\\\"name\\\":\\\"\\\"},\\\"length_before\\\":null,\\\"length_after\\\":null,\\\"frame_origin\\\":null},\\\"error\\\":null}\",\"id\":\"f1\",\"mac\":\"hbHcw8cBIdySOmonxFE-IY3hXLR_dImIUmQ6wVbrYvA\",\"re\":null,\"seq\":0,\"session\":\"s1\",\"type\":\"op.result\",\"v\":1}"
     ],
     "key": "k_e2d",

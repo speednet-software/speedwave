@@ -108,14 +108,14 @@ class TextWriter {
     this.buffers.push([]);
   }
 
-  closeLink(ref: () => string | null, fallback: () => string): void {
+  closeLink(ref: () => string | null, fallback: () => string, state = ""): void {
     const inner = dropBoundariesAtSpaces((this.buffers.pop() ?? []).join("")).replace(SPACES, " ");
     const label = trimLine(inner) || fallback();
     if (label === "") {
       return;
     }
     const target = ref();
-    const shown = target === null ? label : `[${label}](${target})`;
+    const shown = `${target === null ? label : `[${label}](${target})`}${state}`;
     this.top.push(inner.startsWith(" ") ? " " : "", shown, inner.endsWith(" ") ? " " : "");
   }
 
@@ -197,12 +197,19 @@ function documentText(doc: unknown, strings: string[], refs: DocRefs): string {
       writer.text("- ");
     }
     const element = refs.element;
+    const state = element === null ? "" : stateText(view, i);
     if (name === "A" && id !== undefined && view.attribute(i, "href") !== null && view.showsAnything(i)) {
       writer.openLink();
-      closers.unshift(() => writer.closeLink(() => refs.link(id), () => (element === null ? "" : view.linkName(i))));
+      closers.unshift(() =>
+        writer.closeLink(
+          () => refs.link(id),
+          () => (element === null ? "" : view.linkName(i)),
+          state,
+        ),
+      );
     } else if (element !== null && id !== undefined && rendered.has(i) && view.interactive(i, name)) {
       writer.openLink();
-      closers.unshift(() => writer.closeLink(() => element(id), () => view.fallbackLabel(i, name)));
+      closers.unshift(() => writer.closeLink(() => element(id), () => view.fallbackLabel(i, name), state));
     }
     closers.push(() => writer.boundary());
     open.push({ index: i, close: () => closers.forEach((close) => close()) });
@@ -219,8 +226,15 @@ function writeField(writer: TextWriter, view: DocView, index: number, name: stri
   const label = button ? view.fallbackLabel(index, name) : view.fieldLabel(index, name);
   const shown = ref === null ? label : `[${label}](${ref})`;
   writer.boundary();
-  writer.text(button ? ` ${shown} ` : ` field ${shown}${name === "SELECT" ? view.optionList(index) : ""} `);
+  writer.text(button ? ` ${shown} ` : ` field ${shown}${stateText(view, index)}${name === "SELECT" ? view.optionList(index) : ""} `);
   writer.boundary();
+}
+
+function stateText(view: DocView, index: number): string {
+  return view
+    .controlStates(index)
+    .map((state) => ` (${state})`)
+    .join("");
 }
 
 export function mainDocumentOrigin(snapshot: unknown): string | null {

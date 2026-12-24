@@ -199,6 +199,10 @@
       "additionalProperties": false,
       "description": "Action result.",
       "properties": {
+        "control": {
+          "$ref": "#/$defs/ControlChange",
+          "description": "Control state around a click."
+        },
         "dialog": {
           "anyOf": [
             {
@@ -553,6 +557,46 @@
         "task_allowed"
       ],
       "type": "object"
+    },
+    "ControlChange": {
+      "additionalProperties": false,
+      "description": "Control state around a click.",
+      "properties": {
+        "after": {
+          "description": "States after.",
+          "items": {
+            "$ref": "#/$defs/ControlState"
+          },
+          "maxItems": 2,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "before": {
+          "description": "States before.",
+          "items": {
+            "$ref": "#/$defs/ControlState"
+          },
+          "maxItems": 2,
+          "type": "array"
+        }
+      },
+      "required": [
+        "after",
+        "before"
+      ],
+      "type": "object"
+    },
+    "ControlState": {
+      "enum": [
+        "checked",
+        "unchecked",
+        "mixed",
+        "expanded",
+        "collapsed"
+      ],
+      "type": "string"
     },
     "DesktopHelloBody": {
       "additionalProperties": false,
@@ -1570,6 +1614,11 @@
         "kind": {
           "$ref": "#/$defs/ActionKind",
           "description": "Action kind."
+        },
+        "step_field": {
+          "description": "Label of the field that decided the user step.",
+          "maxLength": 512,
+          "type": "string"
         },
         "top_origin": {
           "$ref": "#/$defs/Origin",

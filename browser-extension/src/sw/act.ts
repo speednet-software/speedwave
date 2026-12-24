@@ -14,10 +14,11 @@ import { gather, type GatherContext } from "./gather.ts";
 import type { NavigationEnv } from "./navigation.ts";
 import type { PageWatch } from "./page-watch.ts";
 import { protectedPage } from "./pages.ts";
-import { failure, worksFromScreenshot, type ActionArgs, type Bodies, type ConsentAnswer, type ErrorCode, type OpResult, type UserStep } from "./protocol.ts";
+import { failure, MAX_TARGET_NAME_CHARS, worksFromScreenshot, type ActionArgs, type Bodies, type ConsentAnswer, type ErrorCode, type OpResult, type UserStep } from "./protocol.ts";
 import { forgetFrame, heldFrame, type ScreenFrame } from "./screen-frame.ts";
 import { pointCrop } from "./screenshot.ts";
 import { actionFailure, confirmRead, describeTab, event, notify, recordPasswords, refusal, serialized, type SessionEnv } from "./session.ts";
+import { redactSecrets } from "./secrets.ts";
 import { getSession } from "./state.ts";
 import { framesAllowedBy, screenshotSites } from "./verdict.ts";
 import { actionDescription } from "../shared/descriptions.ts";
@@ -111,6 +112,7 @@ export async function prepareAction(sessionId: string, body: Bodies["op.prepare"
       destination_origin: gathered.destinationOrigin,
       basis_digest: basis,
       action_digest: digest,
+      ...stepField(gathered),
     },
     error: null,
   };
@@ -418,4 +420,9 @@ async function commitPrepared(entry: Prepared, context: ActContext): Promise<OpR
     await showNow(entry.session, null);
     await closeDownloadWindow(context.navigation.now());
   }
+}
+
+function stepField(gathered: Gathered): { step_field?: string } {
+  const label = gathered.classification.userStep === null ? "" : [...redactSecrets(gathered.stepField ?? "")].slice(0, MAX_TARGET_NAME_CHARS).join("");
+  return label === "" ? {} : { step_field: label };
 }

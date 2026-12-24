@@ -266,6 +266,9 @@ export type HistoryStep = (typeof HISTORY_STEPS)[number];
 export const ACTION_EFFECTS = ["none", "navigated", "new_tab", "dialog"] as const;
 export type ActionEffect = (typeof ACTION_EFFECTS)[number];
 export const DIALOG_KINDS = ["alert", "confirm", "prompt", "beforeunload"] as const;
+export const CONTROL_STATES = ["checked", "unchecked", "mixed", "expanded", "collapsed"] as const;
+export type ControlState = (typeof CONTROL_STATES)[number];
+export const MAX_CONTROL_STATES = 2;
 export type DialogKind = (typeof DIALOG_KINDS)[number];
 export const MAX_PAGE_TEXT_CHARS = 48_000;
 export const MAX_SKIPPED_FRAMES = 64;
@@ -365,6 +368,12 @@ interface ActionResult {
   length_before: number | null;
   length_after: number | null;
   frame_origin?: string;
+  control?: ControlChange;
+}
+
+export interface ControlChange {
+  before: ControlState[];
+  after: ControlState[] | null;
 }
 
 interface WaitResult {
@@ -416,6 +425,7 @@ interface PreparedReport {
   destination_origin: string | null;
   basis_digest: string;
   action_digest: string;
+  step_field?: string;
 }
 
 export interface SitesPolicy {
@@ -744,7 +754,13 @@ const actionResult = obj(
     length_before: nullable(u32),
     length_after: nullable(u32),
   },
-  { frame_origin: origin },
+  {
+    frame_origin: origin,
+    control: obj({
+      before: arrayOf(oneOf(CONTROL_STATES), MAX_CONTROL_STATES),
+      after: nullable(arrayOf(oneOf(CONTROL_STATES), MAX_CONTROL_STATES)),
+    }),
+  },
 );
 const waitResult = obj({ tab: idString, met: bool });
 const closedTabResult = obj({ tab: idString });
@@ -955,15 +971,18 @@ const actionArgs: Check = (value, path) => {
 
 const digest = b64(32);
 
-const preparedReport = obj({
-  kind: oneOf(ACTION_KINDS),
-  user_step: nullable(oneOf(USER_STEPS)),
-  top_origin: origin,
-  frame_origin: origin,
-  destination_origin: nullable(origin),
-  basis_digest: digest,
-  action_digest: digest,
-});
+const preparedReport = obj(
+  {
+    kind: oneOf(ACTION_KINDS),
+    user_step: nullable(oneOf(USER_STEPS)),
+    top_origin: origin,
+    frame_origin: origin,
+    destination_origin: nullable(origin),
+    basis_digest: digest,
+    action_digest: digest,
+  },
+  { step_field: strMax(MAX_TARGET_NAME_CHARS) },
+);
 
 const opPrepared: Check = (value, path) => {
   obj({ prepare_id: idString, report: nullable(preparedReport), error: nullable(errorCode) })(value, path);

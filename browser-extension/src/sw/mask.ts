@@ -1,3 +1,4 @@
+import { FIELD_TAGS, paintedFields } from "./form-fields.ts";
 import { asSnapshot, documentOrigins, frameOwnerIds, numbers, ownOrigin, stringAt } from "./snapshot.ts";
 import { field, numberField } from "./unknown.ts";
 
@@ -42,6 +43,7 @@ export interface FrameBox {
 
 interface Layer {
   session: string | null;
+  frame: string | null;
   snapshot: unknown;
 }
 
@@ -53,6 +55,7 @@ export interface FrameOwner extends NodeRef {
 export interface Capture {
   layers: readonly Layer[];
   owners: readonly FrameOwner[];
+  passwords: readonly string[];
 }
 
 interface Edges {
@@ -71,6 +74,7 @@ interface MaskedNode {
   name: string;
   backendId: number;
   edges: Edges;
+  kept: boolean;
 }
 
 interface Doc {
@@ -174,9 +178,11 @@ function maskedEdges(capture: Capture, viewport: Viewport, revealed: ReadonlySet
   const { placed, open } = placeDocuments(capture, viewport);
   const edges: Edges[] = [];
   for (const [doc, { shift, nodes }] of placed) {
-    const canvasShown = doc.urlOrigin !== null && revealed.has(doc.urlOrigin);
+    const flagged = doc.urlOrigin !== null && revealed.has(doc.urlOrigin);
     for (const node of nodes) {
-      const shown = (node.name === "CANVAS" && canvasShown) || (FRAME_ELEMENTS.has(node.name) && open.has(`${doc.session ?? ""}:${node.backendId}`));
+      const shown =
+        (flagged && (node.name === "CANVAS" || (FIELD_TAGS.has(node.name) && !node.kept))) ||
+        (FRAME_ELEMENTS.has(node.name) && open.has(`${doc.session ?? ""}:${node.backendId}`));
       if (!shown) {
         edges.push(moved(node.edges, shift));
       }
@@ -192,7 +198,7 @@ function visibleArea(edges: Edges, viewport: Viewport): number {
 }
 
 function placeDocuments(capture: Capture, viewport: Viewport): { placed: Map<Doc, Placed>; open: Set<string> } {
-  const [main, ...docs] = documents(capture.layers, viewport.pixelRatio);
+  const [main, ...docs] = documents(capture, viewport.pixelRatio);
   if (main === undefined || main.session !== null || !main.root) {
     throw new Error("unexpected DOMSnapshot shape");
   }
@@ -217,13 +223,14 @@ function placeDocuments(capture: Capture, viewport: Viewport): { placed: Map<Doc
   return { placed, open };
 }
 
-function documents(layers: readonly Layer[], pixelRatio: number): Doc[] {
+function documents(capture: Capture, pixelRatio: number): Doc[] {
+  const { layers, passwords } = capture;
   const children = layers.filter((layer) => layer.session !== null);
   return [
-    ...layers.filter((layer) => layer.session === null).flatMap((layer) => layerDocs(layer, pixelRatio)),
+    ...layers.filter((layer) => layer.session === null).flatMap((layer) => layerDocs(layer, pixelRatio, passwords)),
     ...children.flatMap((layer) => {
       try {
-        return layerDocs(layer, pixelRatio);
+        return layerDocs(layer, pixelRatio, passwords);
       } catch {
         return [];
       }
@@ -231,7 +238,7 @@ function documents(layers: readonly Layer[], pixelRatio: number): Doc[] {
   ];
 }
 
-function layerDocs(layer: Layer, pixelRatio: number): Doc[] {
+function layerDocs(layer: Layer, pixelRatio: number, passwords: readonly string[]): Doc[] {
   const snapshot = asSnapshot(layer.snapshot);
   const { strings, documents } = snapshot;
   const origins = documentOrigins(snapshot);
@@ -245,12 +252,20 @@ function layerDocs(layer: Layer, pixelRatio: number): Doc[] {
       origin: origins[index] ?? null,
       urlOrigin: ownOrigin(snapshot, index),
       scroll: scrollX === null || scrollY === null ? null : { x: scrollX / pixelRatio, y: scrollY / pixelRatio },
-      read: () => maskedNodes(doc, strings, pixelRatio),
+      read: () => maskedNodes(doc, strings, pixelRatio, keptPainted(doc, strings, layer.frame, passwords)),
     };
   });
 }
 
-function maskedNodes(doc: unknown, strings: string[], pixelRatio: number): MaskedNode[] {
+function keptPainted(doc: unknown, strings: string[], frame: string | null, passwords: readonly string[]): (index: number) => boolean {
+  try {
+    return paintedFields(doc, strings, frame, passwords);
+  } catch {
+    return () => true;
+  }
+}
+
+function maskedNodes(doc: unknown, strings: string[], pixelRatio: number, kept: (index: number) => boolean): MaskedNode[] {
   const nodes = field(doc, "nodes");
   const nodeName = field(nodes, "nodeName");
   const backendIds = numbers(field(nodes, "backendNodeId"));
@@ -272,6 +287,7 @@ function maskedNodes(doc: unknown, strings: string[], pixelRatio: number): Maske
     byNode.set(node as number, {
       name,
       backendId: backendIds[node as number] ?? -1,
+      kept: FIELD_TAGS.has(name) && kept(node as number),
       edges: {
         left: Math.min(known?.left ?? x, x),
         top: Math.min(known?.top ?? y, y),

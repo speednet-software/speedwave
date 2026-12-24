@@ -27,6 +27,8 @@ import {
   BROWSER_BRAND_PATTERN,
   CHORDS,
   CONSENT_ANSWERS,
+  CONTROL_STATES,
+  MAX_CONTROL_STATES,
   DIALOG_KINDS,
   HISTORY_STEPS,
   KEYS,
@@ -223,6 +225,7 @@ test("closed lists and patterns match the protocol schema", () => {
   assert.deepEqual([...HISTORY_STEPS], defs["HistoryStep"]?.enum);
   assert.deepEqual([...ACTION_EFFECTS], defs["ActionEffect"]?.enum);
   assert.deepEqual([...DIALOG_KINDS], defs["DialogKind"]?.enum);
+  assert.deepEqual([...CONTROL_STATES], defs["ControlState"]?.enum);
   assert.equal(LINK_REF_PATTERN.source, new RegExp(defs["LinkRef"]?.pattern ?? "").source);
   assert.equal(JPEG_IMAGE_PATTERN.source, new RegExp(defs["JpegImage"]?.pattern ?? "").source);
   assert.equal(AX_ROLE_PATTERN.source, new RegExp(defs["AxRole"]?.pattern ?? "").source);
@@ -259,6 +262,9 @@ test("length limits match the protocol schema", () => {
   assert.equal(MAX_HOST_PATH_CHARS, defs["UploadFile"]?.properties?.["path"]?.maxLength);
   assert.equal(MAX_OPTIONS, defs["ActionOutput"]?.properties?.["selected"]?.maxItems);
   assert.equal(MAX_TARGET_NAME_CHARS, defs["KeyTarget"]?.properties?.["name"]?.maxLength);
+  assert.equal(MAX_TARGET_NAME_CHARS, defs["PreparedReport"]?.properties?.["step_field"]?.maxLength);
+  assert.equal(MAX_CONTROL_STATES, defs["ControlChange"]?.properties?.["before"]?.maxItems);
+  assert.equal(MAX_CONTROL_STATES, defs["ControlChange"]?.properties?.["after"]?.maxItems);
   assert.equal(MAX_CHORD_REPEAT, defs["PressChordArgs"]?.properties?.["repeat"]?.maximum);
   assert.equal(MAX_ACTION_TEXT_CHARS, defs["TypeFocusArgs"]?.properties?.["text"]?.maxLength);
   assert.equal(MAX_FRAME_ORIGINS, defs["ScreenshotOutput"]?.properties?.["frame_origins"]?.maxItems);

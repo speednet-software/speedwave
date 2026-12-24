@@ -769,6 +769,7 @@ mod tests {
             destination_origin: None,
             basis_digest: digest(n),
             action_digest: digest(0),
+            step_field: None,
         }
     }
 

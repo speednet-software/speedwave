@@ -3,9 +3,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::action::{ActionArgs, ScreenPoint};
 use crate::codes::{
-    ActionEffect, ActionKind, ByeReason, Channel, ConsentAnswer, ConsentMode, DialogKind,
-    ErrorCode, EventKind, FrameType, Level, Op, ScrollDirection, SessionCloseReason, SkipReason,
-    UserStep,
+    ActionEffect, ActionKind, ByeReason, Channel, ConsentAnswer, ConsentMode, ControlState,
+    DialogKind, ErrorCode, EventKind, FrameType, Level, Op, ScrollDirection, SessionCloseReason,
+    SkipReason, UserStep,
 };
 use crate::consts::{
     MAX_FRAME_ORIGINS, MAX_OPTIONS, MAX_OPTION_CHARS, MAX_PAGE_TEXT_CHARS, MAX_PREPARE_TTL_MS,
@@ -31,6 +31,7 @@ const MAX_LABEL_CHARS: usize = 64;
 const MAX_HOST_ORIGIN_CHARS: usize = 256;
 const MAX_TITLE_CHARS: usize = 512;
 const MAX_TARGET_NAME_CHARS: usize = 512;
+const MAX_CONTROL_STATES: usize = 2;
 
 /// Frame limits.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -432,6 +433,27 @@ pub struct ActionOutput {
     )]
     #[schemars(with = "Origin", extend("x-optional" = true))]
     pub frame_origin: Option<Origin>,
+    /// Control state around a click.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "ControlChange", extend("x-optional" = true))]
+    pub control: Option<ControlChange>,
+}
+
+/// Control state around a click.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ControlChange {
+    /// States before.
+    #[schemars(length(max = MAX_CONTROL_STATES))]
+    pub before: Vec<ControlState>,
+    /// States after.
+    #[serde(deserialize_with = "nullable")]
+    #[schemars(length(max = MAX_CONTROL_STATES))]
+    pub after: Option<Vec<ControlState>>,
 }
 
 /// Key target.
@@ -536,6 +558,18 @@ pub struct PreparedReport {
     pub basis_digest: Digest,
     /// Action digest.
     pub action_digest: Digest,
+    /// Label of the field that decided the user step.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(
+        with = "String",
+        length(max = MAX_TARGET_NAME_CHARS),
+        extend("x-optional" = true)
+    )]
+    pub step_field: Option<String>,
 }
 
 /// Body of `op.commit`.
@@ -728,16 +762,33 @@ impl Body {
                             action.selected.as_ref().is_none_or(|s| {
                                 s.len() <= MAX_OPTIONS
                                     && s.iter().all(|o| o.chars().count() <= MAX_OPTION_CHARS)
-                            })
+                            }) && action.control.as_ref().is_none_or(ControlChange::fits)
                         }
                         _ => true,
                     }
             }
             Self::OpPrepare(b) => b.is_consistent(),
-            Self::OpPrepared(b) => b.report.is_some() != b.error.is_some(),
+            Self::OpPrepared(b) => {
+                b.report.is_some() != b.error.is_some()
+                    && b.report.as_ref().is_none_or(|r| {
+                        r.step_field
+                            .as_ref()
+                            .is_none_or(|f| f.chars().count() <= MAX_TARGET_NAME_CHARS)
+                    })
+            }
             Self::Event(b) => b.is_consistent(),
             _ => true,
         }
+    }
+}
+
+impl ControlChange {
+    fn fits(&self) -> bool {
+        self.before.len() <= MAX_CONTROL_STATES
+            && self
+                .after
+                .as_ref()
+                .is_none_or(|after| after.len() <= MAX_CONTROL_STATES)
     }
 }
 

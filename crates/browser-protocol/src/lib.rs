@@ -19,18 +19,18 @@ pub use action::{
 };
 pub use body::{
     ActionOutput, AuthHelloBody, Body, BrowserInfo, ByeBody, ClosedTabOutput, ConsentAnswerBody,
-    ConsentRequestBody, DesktopHelloBody, Digest, EmptyBody, ErrorBody, EventBody, ExtHelloBody,
-    ExtPolicy, HostHelloBody, KeyTarget, Limits, ListTabsOutput, Nonce, OpCallBody, OpCancelBody,
-    OpCommitBody, OpOutput, OpPrepareBody, OpPreparedBody, OpResultBody, PairOfferBody,
-    PairRequestBody, PairRevealBody, PairRevokeBody, PairingId, PreparedReport, ProjectActiveBody,
-    ProofBody, PublicKey, ReadPageOutput, ScreenshotOutput, SessionCloseBody, SessionOpenBody,
-    SessionPagesBody, SessionPolicyBody, SessionRequestBody, SiteRequestBody, SkippedFrame,
-    TabInfo, TabOutput, WaitOutput,
+    ConsentRequestBody, ControlChange, DesktopHelloBody, Digest, EmptyBody, ErrorBody, EventBody,
+    ExtHelloBody, ExtPolicy, HostHelloBody, KeyTarget, Limits, ListTabsOutput, Nonce, OpCallBody,
+    OpCancelBody, OpCommitBody, OpOutput, OpPrepareBody, OpPreparedBody, OpResultBody,
+    PairOfferBody, PairRequestBody, PairRevealBody, PairRevokeBody, PairingId, PreparedReport,
+    ProjectActiveBody, ProofBody, PublicKey, ReadPageOutput, ScreenshotOutput, SessionCloseBody,
+    SessionOpenBody, SessionPagesBody, SessionPolicyBody, SessionRequestBody, SiteRequestBody,
+    SkippedFrame, TabInfo, TabOutput, WaitOutput,
 };
 pub use codes::{
-    ActionEffect, ActionKind, ByeReason, Channel, Chord, ConsentAnswer, ConsentMode, DialogKind,
-    Direction, ErrorCode, EventKind, FrameType, HistoryStep, Key, Level, Modifier, MouseButton, Op,
-    ScrollDirection, SessionCloseReason, SitesMode, SkipReason, UserStep,
+    ActionEffect, ActionKind, ByeReason, Channel, Chord, ConsentAnswer, ConsentMode, ControlState,
+    DialogKind, Direction, ErrorCode, EventKind, FrameType, HistoryStep, Key, Level, Modifier,
+    MouseButton, Op, ScrollDirection, SessionCloseReason, SitesMode, SkipReason, UserStep,
 };
 pub use consts::{
     ALLOWED_EXTENSION_IDS, BRIDGE_AUTH_HEADER, BRIDGE_LOCK_SUBDIR, BRIDGE_NAME, BROWSER_SUBDIR,

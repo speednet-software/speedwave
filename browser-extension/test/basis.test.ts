@@ -16,6 +16,8 @@ function field(id: number, value: string, extra: Partial<FormField> = {}): FormF
     wasPassword: false,
     value,
     checked: null,
+    visible: true,
+    textEntry: true,
     ...extra,
   };
 }

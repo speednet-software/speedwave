@@ -331,6 +331,12 @@
   },
   {
     "direction": "extension_to_desktop",
+    "frame": "{\"v\":1,\"type\":\"op.prepared\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"report\\\":{\\\"kind\\\":\\\"input\\\",\\\"user_step\\\":\\\"password\\\",\\\"top_origin\\\":\\\"https://example.com\\\",\\\"frame_origin\\\":\\\"https://frame.example\\\",\\\"destination_origin\\\":null,\\\"basis_digest\\\":\\\"wcLDxMXGx8jJysvMzc7P0NHS09TV1tfY2drb3N3e3-A\\\",\\\"action_digest\\\":\\\"0LcQMkwYWBLE2muyqm1u7emoyc6tDRMfbuZGn-4RM9k\\\",\\\"step_field\\\":\\\"Password\\\"},\\\"error\\\":null}\",\"mac\":\"JSOWy6Bbs5Ub8j4AwMFcN35wHNTgbogYDU_SrMnXnOE\"}",
+    "key": "k_e2d",
+    "name": "op.prepared user step with its field"
+  },
+  {
+    "direction": "extension_to_desktop",
     "frame": "{\"v\":1,\"type\":\"op.prepared\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"report\\\":null,\\\"error\\\":\\\"STALE_REF\\\"}\",\"mac\":\"udjn3XZxeYPHvgzkrSVs6Qlz19QEdTylPGjx-cF8rDo\"}",
     "key": "k_e2d",
     "name": "op.prepared error"
@@ -364,6 +370,12 @@
     "frame": "{\"v\":1,\"type\":\"op.result\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"result\\\":{\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":\\\"https://example.com\\\",\\\"effect\\\":\\\"navigated\\\",\\\"selected\\\":null,\\\"dialog\\\":null,\\\"target\\\":null,\\\"length_before\\\":null,\\\"length_after\\\":null},\\\"error\\\":null}\",\"mac\":\"ngN0lRzUi6ZqXd5XofXQNx960TXVOjdY_IO9x0t9Fdw\"}",
     "key": "k_e2d",
     "name": "op.result action"
+  },
+  {
+    "direction": "extension_to_desktop",
+    "frame": "{\"v\":1,\"type\":\"op.result\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"result\\\":{\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":\\\"https://example.com\\\",\\\"effect\\\":\\\"none\\\",\\\"selected\\\":null,\\\"dialog\\\":null,\\\"target\\\":null,\\\"length_before\\\":null,\\\"length_after\\\":null,\\\"control\\\":{\\\"before\\\":[\\\"unchecked\\\"],\\\"after\\\":[\\\"checked\\\"]}},\\\"error\\\":null}\",\"mac\":\"yYqRt2Z5TR455YV3kSkAo7FzmEwaXPaN6v8y4c_OjJE\"}",
+    "key": "k_e2d",
+    "name": "op.result click on a checkbox"
   },
   {
     "direction": "extension_to_desktop",

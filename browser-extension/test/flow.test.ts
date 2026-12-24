@@ -3512,10 +3512,10 @@ function shotResult(res: Record<string, unknown>): Record<string, unknown> {
 }
 
 for (const showActions of [true, false]) {
-  test(`a screenshot leaves the canvas of a page that works from screenshots unpainted and paints its form fields, show_actions ${showActions}`, async () => {
+  test(`a screenshot leaves the canvas and a plain form field of a page that works from screenshots unpainted, show_actions ${showActions}`, async () => {
     const desktop = await screenSession(["https://example.com"], { showActions });
-    assert.equal(shotResult(await shoot(desktop))["masked"], 1);
-    assert.deepEqual(canvas.painted[0], [SCREEN_PAGE_INPUT]);
+    assert.equal(shotResult(await shoot(desktop))["masked"], 0);
+    assert.deepEqual(canvas.painted[0], []);
   });
 }
 
@@ -3650,11 +3650,36 @@ test("a region of a screenshot on a 1x screen is enlarged although the whole scr
   assert.deepEqual(canvas.encoded.at(-1), { from: { x: 10, y: 10, width: 1, height: 1 }, to: { width: 1092, height: 1092 } });
 });
 
-test("a region of a page that works from screenshots leaves the canvas unpainted like the whole screenshot", async () => {
+test("a region of a page that works from screenshots leaves the canvas and a plain field unpainted like the whole screenshot", async () => {
   const desktop = await screenSession(["https://example.com"]);
   shotResult(await shoot(desktop));
-  assert.equal(shotResult(await shoot(desktop, [0, 0, 100, 50]))["masked"], 1);
-  assert.deepEqual(canvas.painted, [[SCREEN_PAGE_INPUT], [SCREEN_PAGE_INPUT]]);
+  assert.equal(shotResult(await shoot(desktop, [0, 0, 100, 50]))["masked"], 0);
+  assert.deepEqual(canvas.painted, [[], []]);
+});
+
+test("a screenshot of a settings form on a page that works from screenshots shows the checkbox and text field and paints the token and password fields", async () => {
+  const desktop = await screenSession(["https://example.com"]);
+  fake.cdp.set("DOMSnapshot.captureSnapshot", () =>
+    domSnapshot({
+      url: "https://example.com/settings",
+      frameId: "MAIN",
+      body: [
+        ["INPUT", { type: "text", "aria-label": "Merge request title template", $id: 1, $box: "10,10,30,5" }],
+        ["INPUT", { type: "checkbox", "aria-label": "Squash commits", $id: 2, $box: "10,20,5,5", $checked: true }],
+        ["INPUT", { type: "text", "aria-label": "Trigger token", $id: 3, $box: "50,10,30,5", $value: "glpat-" + "abcdefghijklmnopqrstuvwxyz" }],
+        ["INPUT", { type: "password", "aria-label": "Current password", $id: 4, $box: "50,30,30,5" }],
+      ],
+    }),
+  );
+  assert.equal(shotResult(await shoot(desktop))["masked"], 2);
+  assert.deepEqual(canvas.painted[0], [
+    { x: 46, y: 6, width: 38, height: 13 },
+    { x: 46, y: 26, width: 38, height: 13 },
+  ]);
+  assert.doesNotMatch(JSON.stringify(desktop.received), /glpat/);
+  await sendPages(desktop, []);
+  canvas.painted.length = 0;
+  assert.equal(shotResult(await shoot(desktop))["masked"], 4);
 });
 
 test("a region without a screenshot of the tab, or outside its image, is refused before Chrome is touched", async () => {
