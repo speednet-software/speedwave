@@ -2187,18 +2187,6 @@ fn unless_next_turn_started(
     event.filter(|e| !(next_turn_started && *e == SessionEvent::TurnFinished))
 }
 
-fn session_to_refresh_title_for(
-    result_session_id: Option<&str>,
-    ended_in_error: bool,
-    known_session_id: Option<&str>,
-) -> Option<String> {
-    match (result_session_id, ended_in_error) {
-        (Some(id), _) => Some(id.to_string()),
-        (None, true) => known_session_id.map(str::to_string),
-        (None, false) => None,
-    }
-}
-
 #[derive(Clone)]
 struct AwaitedResult {
     awaited: Arc<std::sync::atomic::AtomicBool>,
@@ -2894,17 +2882,7 @@ impl ChatSession {
                     }
                     emit_sanitized_chunk(&app_handle, &tab_id_for_reader, chunk, &display_policy);
                 }
-                let known_session_id = transcript_for_reader
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .clone();
-                if let Some(session_id) = session_to_refresh_title_for(
-                    result_session_id.as_deref(),
-                    ended_in_error,
-                    known_session_id.as_deref(),
-                ) {
-                    title_for_reader.refresh(&session_id);
-                }
+                title_for_reader.refresh_at_result(result_session_id.as_deref(), ended_in_error);
                 let mut next_turn_started = false;
                 if let Some(session_id) = result_session_id {
                     if drain_queued_message(
@@ -12521,7 +12499,7 @@ mod tests {
             .expect("the reader finds the result's session id");
         let after = &prod[result_pos..];
         let refresh_pos = after
-            .find("title_for_reader.refresh(")
+            .find("title_for_reader.refresh_at_result(")
             .expect("the reader re-reads the title after a result");
         let drain_pos = after
             .find("if drain_queued_message(")
@@ -12579,22 +12557,6 @@ mod tests {
             None
         );
         assert_eq!(turn_end_event(&[]), None);
-    }
-
-    #[test]
-    fn the_title_is_re_read_after_a_result_and_after_a_turn_that_ended_in_error() {
-        let known = Some("95c7b744-b1e4-40d0-a855-fb3b29a81631");
-        assert_eq!(
-            session_to_refresh_title_for(Some("result-session"), false, known).as_deref(),
-            Some("result-session")
-        );
-        assert_eq!(
-            session_to_refresh_title_for(None, true, known).as_deref(),
-            known,
-            "an is_error result reaches the reader as an Error chunk without a session id"
-        );
-        assert_eq!(session_to_refresh_title_for(None, true, None), None);
-        assert_eq!(session_to_refresh_title_for(None, false, known), None);
     }
 
     #[test]

@@ -63,9 +63,11 @@ impl TitleState {
     }
 
     pub(crate) fn refresh(&self, session_id: &str) -> bool {
-        self.refresh_with(session_id, |id| {
-            crate::history::read_session_title(&self.project, id)
-        })
+        self.refresh_with(
+            session_id,
+            |id| crate::history::read_session_title(&self.project, id),
+            self.emitter(),
+        )
     }
 
     pub(crate) fn request_for_message(
@@ -76,6 +78,19 @@ impl TitleState {
     ) {
         let handle = ControlHandle::new(control.clone(), stdin.clone());
         self.maybe_request(text, |description| handle.begin_generate_title(description));
+    }
+
+    pub(crate) fn refresh_at_result(
+        &self,
+        result_session_id: Option<&str>,
+        ended_in_error: bool,
+    ) -> bool {
+        self.refresh_at_result_with(
+            result_session_id,
+            ended_in_error,
+            |id| crate::history::read_session_title(&self.project, id),
+            self.emitter(),
+        )
     }
 
     fn maybe_request(
@@ -170,27 +185,54 @@ impl TitleState {
         );
     }
 
-    fn refresh_with(
+    fn refresh_at_result_with<E: std::fmt::Display>(
+        &self,
+        result_session_id: Option<&str>,
+        ended_in_error: bool,
+        read: impl FnOnce(&str) -> std::io::Result<Option<String>>,
+        emit: impl FnOnce(TitleChangedEvent) -> Result<(), E>,
+    ) -> bool {
+        let known_session_id = self
+            .transcript
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let Some(session_id) = session_to_refresh_title_for(
+            result_session_id,
+            ended_in_error,
+            known_session_id.as_deref(),
+        ) else {
+            return false;
+        };
+        self.refresh_with(&session_id, read, emit)
+    }
+
+    fn refresh_with<E: std::fmt::Display>(
         &self,
         session_id: &str,
         read: impl FnOnce(&str) -> std::io::Result<Option<String>>,
+        emit: impl FnOnce(TitleChangedEvent) -> Result<(), E>,
     ) -> bool {
         match read(session_id) {
-            Ok(title) => self.announce(session_id, title),
+            Ok(title) => self.announce_with(session_id, title, emit),
             Err(_) => false,
         }
     }
 
     fn announce(&self, session_id: &str, title: Option<String>) -> bool {
+        self.announce_with(session_id, title, self.emitter())
+    }
+
+    fn emitter(&self) -> impl FnOnce(TitleChangedEvent) -> tauri::Result<()> {
         let app = self
             .app
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        self.announce_with(session_id, title, |event| match &app {
+        move |event| match &app {
             Some(app) => app.emit(TITLE_CHANGED_EVENT, event),
             None => Ok(()),
-        })
+        }
     }
 
     fn announce_with<E: std::fmt::Display>(
@@ -227,6 +269,18 @@ impl TitleState {
 
     fn lock(&self) -> MutexGuard<'_, KnownTitle> {
         self.known.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+fn session_to_refresh_title_for(
+    result_session_id: Option<&str>,
+    ended_in_error: bool,
+    known_session_id: Option<&str>,
+) -> Option<String> {
+    match (result_session_id, ended_in_error) {
+        (Some(id), _) => Some(id.to_string()),
+        (None, true) => known_session_id.map(str::to_string),
+        (None, false) => None,
     }
 }
 
@@ -483,9 +537,9 @@ mod tests {
     fn a_read_failure_keeps_the_known_title_and_announces_nothing() {
         let state = state();
         state.announce_with(SESSION, Some("Auth fix".into()), ok);
-        assert!(!state.refresh_with(SESSION, |_| Err(std::io::Error::other("disk"))));
+        assert!(!state.refresh_with(SESSION, |_| Err(std::io::Error::other("disk")), ok));
         assert!(state.has_title());
-        assert!(state.refresh_with(SESSION, |_| Ok(None)));
+        assert!(state.refresh_with(SESSION, |_| Ok(None), ok));
         assert!(!state.has_title());
     }
 
@@ -546,6 +600,78 @@ mod tests {
             |_, _| panic!("nothing to announce"),
         );
         assert!(!found);
+    }
+
+    #[test]
+    fn a_result_re_reads_the_title_of_its_session_and_announces_it() {
+        let state = state();
+        let mut events = Vec::new();
+        let mut read_ids = Vec::new();
+        let announced = state.refresh_at_result_with(
+            Some(OTHER_SESSION),
+            false,
+            |id| {
+                read_ids.push(id.to_string());
+                Ok(Some("Auth fix".to_string()))
+            },
+            collect(&mut events),
+        );
+        assert!(announced);
+        assert_eq!(read_ids, vec![OTHER_SESSION.to_string()]);
+        assert_eq!(
+            events,
+            vec![TitleChangedEvent {
+                project: "proj".into(),
+                tab_id: "tab".into(),
+                session_id: OTHER_SESSION.into(),
+                title: Some("Auth fix".into()),
+            }]
+        );
+    }
+
+    #[test]
+    fn a_turn_that_ended_in_error_re_reads_the_title_of_the_known_session() {
+        let state = state();
+        let mut events = Vec::new();
+        let mut read_ids = Vec::new();
+        let announced = state.refresh_at_result_with(
+            None,
+            true,
+            |id| {
+                read_ids.push(id.to_string());
+                Ok(Some("Auth fix".to_string()))
+            },
+            collect(&mut events),
+        );
+        assert!(announced);
+        assert_eq!(read_ids, vec![SESSION.to_string()]);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].session_id, SESSION);
+        assert_eq!(events[0].title.as_deref(), Some("Auth fix"));
+    }
+
+    #[test]
+    fn a_line_without_a_result_or_an_error_reads_no_title() {
+        let state = state();
+        let announced = state.refresh_at_result_with(
+            None,
+            false,
+            |_| panic!("no read without a result"),
+            |_| -> Result<(), String> { panic!("nothing to emit") },
+        );
+        assert!(!announced);
+    }
+
+    #[test]
+    fn an_error_turn_before_the_session_reports_its_id_reads_no_title() {
+        let state = TitleState::new("proj", "tab", Arc::new(Mutex::new(None)));
+        let announced = state.refresh_at_result_with(
+            None,
+            true,
+            |_| panic!("no read without a session id"),
+            |_| -> Result<(), String> { panic!("nothing to emit") },
+        );
+        assert!(!announced);
     }
 
     #[test]
