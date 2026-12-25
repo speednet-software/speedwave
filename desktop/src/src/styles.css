@@ -438,6 +438,10 @@
   .spin-circle {
     animation: spin-circle 1.4s ease-in-out infinite both;
   }
+  .spin-steady .spin-circle {
+    animation: none;
+    stroke-dasharray: 30 70;
+  }
 
   /* Streaming caret block. */
   .caret {

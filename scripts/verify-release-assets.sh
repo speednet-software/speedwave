@@ -24,6 +24,7 @@ SIGNED_ASSETS=(
 UNSIGNED_ASSETS=(
   "latest.json"
   "Speedwave_${V}_macOS_Apple_Silicon.dmg"
+  "speedwave-browser-extension-v${V}.zip"
 )
 
 fail() {

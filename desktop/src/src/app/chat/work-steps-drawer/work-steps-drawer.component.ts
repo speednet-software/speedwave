@@ -23,7 +23,12 @@ import { NO_AGENT_VIEWS, type AgentView } from '../agents/agents';
 import { NO_WORKFLOW_VIEWS, type WorkflowView } from '../agents/workflows';
 import { ThinkingBlockComponent } from '../blocks/thinking-block.component';
 import { ToolBlockComponent } from '../blocks/tool-block.component';
-import { isFailedStep, type WorkStepBlock, type WorkStepsGroup } from '../blocks/work-steps';
+import {
+  isFailedStep,
+  workStepsLabel,
+  type WorkStepBlock,
+  type WorkStepsGroup,
+} from '../blocks/work-steps';
 
 /** Right overlay drawer listing the steps of one work-steps group. */
 @Component({
@@ -34,6 +39,7 @@ import { isFailedStep, type WorkStepBlock, type WorkStepsGroup } from '../blocks
     <ng-template #content>
       @let current = group();
       @if (current) {
+        @let header = workStepsLabel(current);
         <div
           class="flex h-full w-[28rem] max-w-full flex-col border-l border-[var(--line)] bg-[var(--bg-1)]"
           role="complementary"
@@ -43,7 +49,13 @@ import { isFailedStep, type WorkStepBlock, type WorkStepsGroup } from '../blocks
         >
           <div class="flex h-11 items-center gap-2 border-b border-[var(--line)] px-3">
             <span class="mono text-[11px] text-[var(--ink-mute)]">work steps</span>
-            <span class="pill" data-testid="work-steps-drawer-count">{{ current.stepCount }}</span>
+            <span class="pill" data-testid="work-steps-drawer-count">
+              <span>{{ header.text }}</span>
+              @if (header.errors) {
+                <span>·</span>
+                <span class="text-red-400">{{ header.errors }}</span>
+              }
+            </span>
             <button
               type="button"
               class="ml-auto text-[var(--ink-mute)] hover:text-[var(--ink)]"
@@ -89,6 +101,8 @@ export class WorkStepsDrawerComponent {
     const failed = this.group()?.blocks.find(isFailedStep);
     return failed?.type === 'tool_use' ? failed.tool.tool_id : null;
   });
+
+  protected readonly workStepsLabel = workStepsLabel;
 
   private readonly content = viewChild.required<TemplateRef<unknown>>('content');
   private readonly overlay = inject(Overlay);

@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { Component, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import type { MessageBlock } from '../../models/chat';
-import { segmentBlocks, type WorkStepsGroup } from '../blocks/work-steps';
+import { splitTurn, type WorkStepsGroup } from '../blocks/work-steps';
 import { WorkStepsDrawerComponent } from './work-steps-drawer.component';
 
 @Component({
@@ -44,9 +44,9 @@ const read = (id: string, status: 'done' | 'error' = 'done'): MessageBlock => ({
 });
 
 const groupOf = (blocks: MessageBlock[], streaming = false): WorkStepsGroup => {
-  const segment = segmentBlocks(1, blocks, streaming)[0];
-  if (segment.kind !== 'steps') throw new Error('expected a group');
-  return segment.group;
+  const { group } = splitTurn(0, blocks, streaming);
+  if (group === null) throw new Error('expected a group');
+  return group;
 };
 
 const q = (sel: string): HTMLElement | null => document.querySelector(sel);
@@ -89,6 +89,27 @@ describe('WorkStepsDrawerComponent', () => {
     expect(q('[data-testid="work-steps-drawer"]')).not.toBeNull();
     expect(document.querySelectorAll('app-thinking-block')).toHaveLength(1);
     expect(rows()).toHaveLength(2);
+  });
+
+  it('shows every step of a turn, without the text between them', () => {
+    show(groupOf([read('a'), { type: 'text', content: 'in between' }, read('b')]));
+    expect(rows()).toHaveLength(2);
+    expect(q('[data-testid="work-steps-drawer-body"]')?.textContent).not.toContain('in between');
+  });
+
+  it('titles the drawer "working… · step N" during the turn', () => {
+    show(groupOf([read('a'), read('b')], true));
+    expect(q('[data-testid="work-steps-drawer-count"]')?.textContent?.trim()).toBe(
+      'working… · step 2'
+    );
+  });
+
+  it('titles the drawer with the step and error counts after the turn', () => {
+    show(groupOf([read('a'), read('b', 'error')]));
+    const parts = Array.from(
+      document.querySelectorAll('[data-testid="work-steps-drawer-count"] > span')
+    ).map((span) => span.textContent?.trim());
+    expect(parts).toEqual(['2 steps', '·', '1 error']);
   });
 
   it('appends a new step to an open drawer and keeps a manually expanded row open', () => {

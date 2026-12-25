@@ -483,6 +483,7 @@ export class ChatComponent implements OnInit, OnDestroy {
    */
   async resumeConversation(sessionId: string): Promise<void> {
     this.ui.closeSidebar();
+    this.closeWorkSteps();
     await this.chat.resumeConversation(sessionId);
     this.cdr.markForCheck();
   }
@@ -554,12 +555,8 @@ export class ChatComponent implements OnInit, OnDestroy {
   }
 
   protected openWorkSteps(group: WorkStepsGroup): void {
-    this.workStepsFocusError.set(group.errorCount > 0);
-    this.workStepsTarget.set({
-      timestamp: group.timestamp,
-      firstIndex: group.firstIndex,
-      toolId: group.toolId,
-    });
+    this.workStepsFocusError.set(group.errorCount > 0 && !group.running);
+    this.workStepsTarget.set({ entryIndex: group.entryIndex });
   }
 
   protected closeWorkSteps(): void {
