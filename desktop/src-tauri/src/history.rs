@@ -286,6 +286,7 @@ fn parse_jsonl_entry(parsed: &serde_json::Value) -> Option<ConversationMessage> 
 }
 
 const MAX_SCAN_LINES: usize = 50;
+const MAX_HEAD_LINE_BYTES: usize = 1024 * 1024;
 const TAIL_READ_BYTES: u64 = 64 * 1024;
 const LABEL_MAX_CHARS: usize = 200;
 
@@ -938,17 +939,29 @@ struct SessionScan {
     tail_timestamp: Option<String>,
 }
 
+enum HeadLine {
+    Text(String),
+    TooLong,
+    End,
+}
+
 fn scan_head_and_tail(
     path: &Path,
     mut on_head_line: impl FnMut(&str),
 ) -> std::io::Result<SessionScan> {
     let file = fs::File::open(path)?;
+    let mut reader = BufReader::new(file);
     let mut titles = SessionTitles::default();
     let mut scanned_lines: usize = 0;
     let mut head_read_failed = false;
-    for line in BufReader::new(file).lines().take(MAX_SCAN_LINES) {
-        let line = match line {
-            Ok(l) => l,
+    while scanned_lines < MAX_SCAN_LINES {
+        match read_head_line(&mut reader) {
+            Ok(HeadLine::Text(line)) => {
+                titles.record(&line);
+                on_head_line(&line);
+            }
+            Ok(HeadLine::TooLong) => head_read_failed = true,
+            Ok(HeadLine::End) => break,
             Err(e) => {
                 log::debug!(
                     "stopped reading session file {} at line {}: {e}",
@@ -958,10 +971,8 @@ fn scan_head_and_tail(
                 head_read_failed = true;
                 break;
             }
-        };
+        }
         scanned_lines += 1;
-        titles.record(&line);
-        on_head_line(&line);
     }
     let head_saw_whole_file = !head_read_failed && scanned_lines < MAX_SCAN_LINES;
     let mut tail_timestamp = None;
@@ -982,6 +993,46 @@ fn scan_head_and_tail(
         head_saw_whole_file,
         tail_timestamp,
     })
+}
+
+fn read_head_line(reader: &mut impl BufRead) -> std::io::Result<HeadLine> {
+    use std::io::Read;
+    let mut buf = Vec::new();
+    let read = reader
+        .by_ref()
+        .take(MAX_HEAD_LINE_BYTES as u64 + 1)
+        .read_until(b'\n', &mut buf)?;
+    let terminated = buf.ends_with(b"\n");
+    let line = if read == 0 {
+        HeadLine::End
+    } else if !terminated && buf.len() > MAX_HEAD_LINE_BYTES {
+        discard_rest_of_line(reader)?;
+        HeadLine::TooLong
+    } else {
+        if terminated {
+            buf.pop();
+            if buf.ends_with(b"\r") {
+                buf.pop();
+            }
+        }
+        let text = String::from_utf8(buf)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        HeadLine::Text(text)
+    };
+    Ok(line)
+}
+
+fn discard_rest_of_line(reader: &mut impl BufRead) -> std::io::Result<()> {
+    loop {
+        let chunk = reader.fill_buf()?;
+        let newline = chunk.iter().position(|&b| b == b'\n');
+        let used = newline.map_or(chunk.len(), |at| at + 1);
+        reader.consume(used);
+        if newline.is_some() || used == 0 {
+            break;
+        }
+    }
+    Ok(())
 }
 
 fn is_turn_origin_message(msg: &ConversationMessage) -> bool {
@@ -6026,6 +6077,54 @@ mod tests {
                 .as_deref(),
             Some("Late")
         );
+    }
+
+    #[test]
+    fn an_over_long_head_line_is_skipped_and_the_lines_after_it_are_still_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = setup_sessions_dir(tmp.path(), "proj");
+        let over_long = format!(
+            r#"{{"type":"user","message":{{"role":"user","content":"{}"}}}}"#,
+            "x".repeat(MAX_HEAD_LINE_BYTES * 3)
+        );
+        let title = ai_title_line("After the long line");
+        write_session(
+            &dir,
+            TITLED_SESSION_ID,
+            &[FIRST_QUESTION, over_long.as_str(), title.as_str()],
+        );
+        let path = dir.join(format!("{TITLED_SESSION_ID}.jsonl"));
+        let mut longest = 0;
+        let scan = scan_head_and_tail(&path, |line| longest = longest.max(line.len())).unwrap();
+        assert!(longest <= MAX_HEAD_LINE_BYTES);
+        assert_eq!(scan.titles.label().as_deref(), Some("After the long line"));
+        assert!(!scan.head_saw_whole_file);
+    }
+
+    #[test]
+    fn the_head_line_reader_skips_an_over_long_line_without_losing_the_next_one() {
+        let mut input = "y".repeat(MAX_HEAD_LINE_BYTES * 2 + 7).into_bytes();
+        input.extend_from_slice(b"\nnext\r\nlast");
+        let mut reader = BufReader::with_capacity(512, std::io::Cursor::new(input));
+        assert!(matches!(
+            read_head_line(&mut reader).unwrap(),
+            HeadLine::TooLong
+        ));
+        assert!(matches!(read_head_line(&mut reader).unwrap(), HeadLine::Text(t) if t == "next"));
+        assert!(matches!(read_head_line(&mut reader).unwrap(), HeadLine::Text(t) if t == "last"));
+        assert!(matches!(
+            read_head_line(&mut reader).unwrap(),
+            HeadLine::End
+        ));
+    }
+
+    #[test]
+    fn a_head_line_of_exactly_the_cap_is_read_whole() {
+        let line = "z".repeat(MAX_HEAD_LINE_BYTES);
+        let mut input = line.clone().into_bytes();
+        input.push(b'\n');
+        let mut reader = BufReader::new(std::io::Cursor::new(input));
+        assert!(matches!(read_head_line(&mut reader).unwrap(), HeadLine::Text(t) if t == line));
     }
 
     #[test]
