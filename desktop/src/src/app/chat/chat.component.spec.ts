@@ -1781,6 +1781,16 @@ describe('ChatComponent', () => {
       expect(drawer()).toBeNull();
     });
 
+    it('closes the drawer when another conversation is resumed', async () => {
+      await openDrawer();
+      vi.spyOn(chatState, 'resumeConversation').mockImplementation(async () => {
+        chatState._setState({ messages: [{ ...finishedTurn, timestamp: 8 }] });
+      });
+      await component.resumeConversation('s1');
+      flush();
+      expect(drawer()).toBeNull();
+    });
+
     it('closes the drawer when the conversation is reset', async () => {
       await openDrawer();
       chatState._setState({ messages: [] });
@@ -1831,6 +1841,32 @@ describe('ChatComponent', () => {
       ).click();
       flush();
     }
+
+    it('does not expand a failed step when the pill of a running turn is clicked', async () => {
+      projectState.activeProject.set('test');
+      projectState.status.set('ready');
+      await component.ngOnInit();
+      const failed = {
+        type: 'tool_use' as const,
+        tool: {
+          type: 'tool_use' as const,
+          tool_id: 't9',
+          tool_name: 'Bash',
+          input_json: '{}',
+          status: 'error' as const,
+          result: 'boom',
+          result_is_error: true as const,
+        },
+      };
+      setLive([failed], true);
+      (
+        fixture.nativeElement.querySelector('[data-testid="work-steps-pill"]') as HTMLElement
+      ).click();
+      flush();
+
+      expect(drawer()).not.toBeNull();
+      expect(document.querySelectorAll('[data-testid="tool-result"]')).toHaveLength(0);
+    });
 
     it('keeps the drawer on a thinking-led group when its first tool call arrives and when the turn finishes', async () => {
       await openLiveThinkingGroup();
