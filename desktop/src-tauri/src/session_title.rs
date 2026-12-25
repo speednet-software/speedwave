@@ -3,7 +3,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 
-use crate::control_channel::{self, ControlError, PendingControl, GENERATE_TITLE_TIMEOUT};
+use crate::control_channel::{
+    self, ControlChannel, ControlError, ControlHandle, PendingControl, GENERATE_TITLE_TIMEOUT,
+};
 
 const TITLE_CHANGED_EVENT: &str = "chat_title_changed";
 const DESCRIPTION_MAX_CHARS: usize = 1000;
@@ -66,7 +68,17 @@ impl TitleState {
         })
     }
 
-    pub(crate) fn maybe_request(
+    pub(crate) fn request_for_message(
+        self: &Arc<Self>,
+        text: &str,
+        control: &ControlChannel,
+        stdin: &Arc<Mutex<std::process::ChildStdin>>,
+    ) {
+        let handle = ControlHandle::new(control.clone(), stdin.clone());
+        self.maybe_request(text, |description| handle.begin_generate_title(description));
+    }
+
+    fn maybe_request(
         self: &Arc<Self>,
         text: &str,
         request: impl FnOnce(&str) -> Result<PendingControl, ControlError>,

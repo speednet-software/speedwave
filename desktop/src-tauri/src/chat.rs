@@ -3107,10 +3107,8 @@ impl ChatSession {
             .iter()
             .map(|WireContentBlock::Text { text }| text.as_str())
             .collect();
-        let handle = ControlHandle::new(self.control.clone(), shared.clone());
-        self.title_state.maybe_request(&joined, |description| {
-            handle.begin_generate_title(description)
-        });
+        self.title_state
+            .request_for_message(&joined, &self.control, shared);
         Ok(())
     }
 
@@ -3371,10 +3369,7 @@ fn drain_queued_message(
     };
     let written = write_and_emit_drained_message(session_id, &drained.text, stdin, settled, emit);
     if written {
-        let handle = ControlHandle::new(control.clone(), stdin.clone());
-        title.maybe_request(&drained.text, |description| {
-            handle.begin_generate_title(description)
-        });
+        title.request_for_message(&drained.text, control, stdin);
     }
     written
 }
