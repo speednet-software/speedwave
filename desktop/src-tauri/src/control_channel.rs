@@ -614,11 +614,10 @@ pub(crate) mod test_support {
 
     pub(crate) const FIXTURE: &str =
         include_str!("../tests/fixtures/cc-control-responses.sanitized.json");
-}
 
-#[cfg(test)]
-pub(crate) const SESSION_TITLE_FIXTURE: &str =
-    include_str!("../tests/fixtures/cc-session-title.sanitized.json");
+    pub(crate) const SESSION_TITLE_FIXTURE: &str =
+        include_str!("../tests/fixtures/cc-session-title.sanitized.json");
+}
 
 #[cfg(test)]
 #[expect(
@@ -627,7 +626,7 @@ pub(crate) const SESSION_TITLE_FIXTURE: &str =
     reason = "test assertions may unwrap/expect freely"
 )]
 mod tests {
-    use super::test_support::FIXTURE;
+    use super::test_support::{FIXTURE, SESSION_TITLE_FIXTURE};
     use super::*;
 
     fn fixture() -> &'static serde_json::Value {

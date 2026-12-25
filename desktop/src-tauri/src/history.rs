@@ -5958,7 +5958,7 @@ mod tests {
     }
 
     fn session_title_capture() -> serde_json::Value {
-        serde_json::from_str(crate::control_channel::SESSION_TITLE_FIXTURE).unwrap()
+        serde_json::from_str(crate::control_channel::test_support::SESSION_TITLE_FIXTURE).unwrap()
     }
 
     fn capture_lines(value: &serde_json::Value) -> Vec<String> {
