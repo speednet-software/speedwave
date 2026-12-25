@@ -204,7 +204,7 @@ describe('ChatSessionStore', () => {
     });
   });
 
-  describe('unseen marks (SPEED-914)', () => {
+  describe('unseen marks', () => {
     function converse(): void {
       store.handleStreamChunk({ chunk_type: 'Text', data: { content: 'Hello' } });
       store.handleStreamChunk({ chunk_type: 'Result', data: { session_id: 'abc' } } as never);
@@ -256,7 +256,49 @@ describe('ChatSessionStore', () => {
     });
   });
 
-  describe('sessionEnded (SPEED-388 phase 2)', () => {
+  describe('session title', () => {
+    function startSession(sessionId: string): void {
+      store.handleStreamChunk({
+        chunk_type: 'SystemInit',
+        data: { model: 'claude-opus-5-5', session_id: sessionId },
+      } as never);
+    }
+
+    it('shows no title before the backend announces one', () => {
+      startSession('abc');
+      expect(store.title()).toBeNull();
+    });
+
+    it('shows the announced title only while the tab holds that session', () => {
+      store.applyTitle('abc', 'Auth login fix');
+      expect(store.title()).toBeNull();
+
+      startSession('abc');
+      expect(store.title()).toBe('Auth login fix');
+
+      startSession('def');
+      expect(store.title()).toBeNull();
+    });
+
+    it('replaces the title with the latest announcement, a cleared one included', () => {
+      startSession('abc');
+      store.applyTitle('abc', 'Auth login fix');
+      store.applyTitle('abc', 'Auth fix');
+      expect(store.title()).toBe('Auth fix');
+
+      store.applyTitle('abc', null);
+      expect(store.title()).toBeNull();
+    });
+
+    it('ignores a title announced for another session', () => {
+      startSession('abc');
+      store.applyTitle('abc', 'Auth fix');
+      store.applyTitle('other', 'Inna rozmowa');
+      expect(store.title()).toBeNull();
+    });
+  });
+
+  describe('sessionEnded', () => {
     it('defaults to false', () => {
       expect(store.sessionEnded()).toBe(false);
     });
@@ -414,7 +456,7 @@ describe('ChatSessionStore', () => {
       expect((store as unknown as { _resumeDecider: unknown })._resumeDecider).toBeNull();
     });
 
-    it('revokes a staged attachment preview URL and discards its unsent file (SPEED-785)', async () => {
+    it('revokes a staged attachment preview URL and discards its unsent file', async () => {
       const staged = makeStagedImage('a.png', { previewUrl: 'blob:store-dispose' });
       await store.composerAttachments.add(
         new File(['x'], 'a.png', { type: 'image/png' }),
@@ -1572,7 +1614,7 @@ describe('ChatSessionStore', () => {
     });
   });
 
-  describe('a card that knows its conversation resumes it instead of starting a new one (SPEED-1045)', () => {
+  describe('a card that knows its conversation resumes it instead of starting a new one', () => {
     const KNOWN = 'sess-known';
     const ready = async (
       extra: (cmd: string, calls: string[]) => Promise<unknown> | undefined = () => undefined
@@ -1830,7 +1872,7 @@ describe('ChatSessionStore', () => {
     });
   });
 
-  describe('a typed /model command (SPEED-388)', () => {
+  describe('a typed /model command', () => {
     it('sets the tab model and persists the project default via restore_model_pin', async () => {
       TestBed.inject(ProjectStateService).activeProject.set('test');
       mockTauri.invokeHandler = async () => undefined;
@@ -2717,7 +2759,7 @@ describe('ChatSessionStore', () => {
       }
     });
 
-    it('deferred reconcile keeps the visible preview cost instead of blanking it (#31)', async () => {
+    it('deferred reconcile keeps the visible preview cost instead of blanking it', async () => {
       vi.useFakeTimers();
       try {
         TestBed.inject(ProjectStateService).activeProject.set('proj');
@@ -3235,7 +3277,7 @@ describe('ChatSessionStore', () => {
       expect(store.pendingModelOverride()).toBeNull();
     });
 
-    it('a no-session Anthropic pick respawns this tab with the picked model without ever queuing (SPEED-544)', async () => {
+    it('a no-session Anthropic pick respawns this tab with the picked model without ever queuing', async () => {
       const projectState = TestBed.inject(ProjectStateService);
       await projectState.init();
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
@@ -3513,7 +3555,7 @@ describe('ChatSessionStore', () => {
       });
     });
 
-    describe('an effort pick on a live conversation (SPEED-707)', () => {
+    describe('an effort pick on a live conversation', () => {
       const LIVE = 'sess-live';
 
       function liveConversation(apply: () => Promise<unknown> = async () => undefined): void {
@@ -5049,7 +5091,7 @@ describe('ChatSessionStore', () => {
         expect(store.tabModel()).toBeNull();
       });
 
-      describe('a live model pick Claude Code does not accept (SPEED-709)', () => {
+      describe('a live model pick Claude Code does not accept', () => {
         const sonnetPick = {
           ...haikuPick,
           catalogId: 'claude-sonnet-5',
@@ -7289,7 +7331,7 @@ describe('ChatSessionStore', () => {
     });
   });
 
-  describe('a message queued during a session start (SPEED-919)', () => {
+  describe('a message queued during a session start', () => {
     type Call = { cmd: string; args: unknown };
     let calls: Call[];
     let pendingStart: Deferred<void>;

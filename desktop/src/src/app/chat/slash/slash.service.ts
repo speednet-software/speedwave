@@ -23,16 +23,15 @@ export function isBlankOrSlashOnly(text: string): boolean {
 }
 
 const CONTROL_COMMAND_RE = /^\/(model|effort) +(\S+)$/;
+const RENAME_COMMAND_RE = /^\/rename \s*\S/;
 
 /**
- * True when `text` is a `/model <id>` or `/effort <level>` control command.
- * Mirrors Rust SSOT `speedwave_runtime::slash::parse_control_command`, which
- * requires a literal space separator (`strip_prefix("/model ")`), not `\s+` —
- * a tab or other whitespace right after the command name does not match.
+ * True for a control command.
  * @param text - Raw composer text to test.
  */
 export function isControlShaped(text: string): boolean {
-  return CONTROL_COMMAND_RE.test(text.trim());
+  const trimmed = text.trim();
+  return CONTROL_COMMAND_RE.test(trimmed) || RENAME_COMMAND_RE.test(trimmed);
 }
 
 /** Indicates whether the discovery came from Claude Code or could not run. */
