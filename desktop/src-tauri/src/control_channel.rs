@@ -141,6 +141,18 @@ impl std::fmt::Display for ControlError {
     }
 }
 
+impl ControlError {
+    pub(crate) fn class(&self) -> &'static str {
+        match self {
+            Self::Write(_) => "Write",
+            Self::Timeout { .. } => "Timeout",
+            Self::SessionEnded => "SessionEnded",
+            Self::Rejected(_) => "Rejected",
+            Self::Malformed(_) => "Malformed",
+        }
+    }
+}
+
 impl std::error::Error for ControlError {}
 
 #[derive(Debug, Clone, PartialEq)]

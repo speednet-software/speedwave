@@ -83,7 +83,10 @@ impl TitleState {
         match request(&description) {
             Ok(pending) => self.spawn_waiter(pending, epoch),
             Err(e) => {
-                log::warn!("could not ask Claude Code for a session title: {e}");
+                log::warn!(
+                    "{}",
+                    failure_line("could not ask Claude Code for a session title", &e)
+                );
                 self.end_request(epoch);
             }
         }
@@ -107,7 +110,7 @@ impl TitleState {
                 Err(ControlError::SessionEnded) => {
                     log::debug!("the session ended before Claude Code answered the title request");
                 }
-                Err(e) => log::warn!("the session title request failed: {e}"),
+                Err(e) => log::warn!("{}", failure_line("the session title request failed", &e)),
             }
             state.end_request(epoch);
         });
@@ -213,6 +216,10 @@ impl TitleState {
     fn lock(&self) -> MutexGuard<'_, KnownTitle> {
         self.known.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+fn failure_line(what: &str, error: &ControlError) -> String {
+    format!("{what} ({})", error.class())
 }
 
 fn description_for(text: &str) -> Option<String> {
@@ -527,6 +534,30 @@ mod tests {
             |_, _| panic!("nothing to announce"),
         );
         assert!(!found);
+    }
+
+    #[test]
+    fn the_failure_lines_carry_the_error_class_and_no_error_text() {
+        let errors = [
+            ControlError::Write("SENTINEL-997-write".into()),
+            ControlError::Rejected("SENTINEL-997-rejected".into()),
+            ControlError::Malformed("SENTINEL-997-malformed".into()),
+            ControlError::Timeout {
+                subtype: "generate_session_title",
+                timeout: GENERATE_TITLE_TIMEOUT,
+            },
+            ControlError::SessionEnded,
+        ];
+        for error in &errors {
+            for what in [
+                "could not ask Claude Code for a session title",
+                "the session title request failed",
+            ] {
+                let line = failure_line(what, error);
+                assert!(!line.contains("SENTINEL-997"), "{line}");
+                assert!(line.contains(error.class()), "{line}");
+            }
+        }
     }
 
     #[test]
