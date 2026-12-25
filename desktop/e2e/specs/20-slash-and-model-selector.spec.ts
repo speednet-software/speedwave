@@ -48,16 +48,20 @@ const SONNET_MODEL = 'claude-sonnet-5-5';
 const ALL_EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const RENAMED_TITLE = 'E2E renamed tab';
 
-async function activeTabTitle(): Promise<string> {
+async function readActiveTab(
+  read: (tab: ChainablePromiseElement) => Promise<string>
+): Promise<string> {
   const tab = await $('[data-testid="chat-tab"][data-active="true"]');
   if (!(await tab.isExisting())) return '';
-  return (await (await tab.$('[data-testid="chat-tab-title"]')).getText()).trim();
+  return (await read(tab)).trim();
+}
+
+async function activeTabTitle(): Promise<string> {
+  return readActiveTab(async (tab) => (await tab.$('[data-testid="chat-tab-title"]')).getText());
 }
 
 async function activeTabFullTitle(): Promise<string> {
-  const tab = await $('[data-testid="chat-tab"][data-active="true"]');
-  if (!(await tab.isExisting())) return '';
-  return ((await tab.getAttribute('data-title')) ?? '').trim();
+  return readActiveTab(async (tab) => (await tab.getAttribute('data-title')) ?? '');
 }
 
 async function waitForActiveTabTitle(
