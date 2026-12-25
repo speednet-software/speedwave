@@ -22,6 +22,8 @@ import { mainFrameLoaded, mainFrameNavigated, requestPaused, type NavigationEnv 
 import { runOp } from "./ops.ts";
 import { PageWatch } from "./page-watch.ts";
 import { CONSENT_ANSWERS, isOrigin, type Channel, type ConsentAnswer, type ErrorCode } from "./protocol.ts";
+import { forgetFrames } from "./screen-frame.ts";
+import { answerOffer } from "./screenshot-offer.ts";
 import {
   abandonSession,
   addTab,
@@ -127,6 +129,8 @@ export function createController(deps: ControllerDeps): Controller {
     navigation,
     watch,
     env,
+    canvas: deps.canvas,
+    timeoutMs: deps.cdpTimeoutMs,
     answer: async (session, body) => {
       if (link === null || !link.isReady) {
         throw new Error("Not connected to Speedwave Desktop.");
@@ -194,6 +198,7 @@ export function createController(deps: ControllerDeps): Controller {
           await closeSession(id);
           frames.clear();
           forgetActions();
+          forgetFrames();
         },
         onOpCall: (session, body) => trackOp(() => runOp(session, body, env, context)),
         onOpPrepare: (session, body) => trackOp(() => prepareAction(session, body, act)),
@@ -206,6 +211,7 @@ export function createController(deps: ControllerDeps): Controller {
           await abandonSession();
           frames.clear();
           forgetActions();
+          forgetFrames();
           await scheduleReconnect(current);
         },
       },
@@ -272,6 +278,7 @@ export function createController(deps: ControllerDeps): Controller {
           await endSession(env);
           frames.clear();
           forgetActions();
+          forgetFrames();
           return { ok: true, detail: "ended" };
         case "consent":
           await decideConsent(request.origin, request.address, request.allow, env, navigation.now());
@@ -279,6 +286,9 @@ export function createController(deps: ControllerDeps): Controller {
         case "answer":
           await answerConsent(request.consentId, request.digest, request.answer, act);
           return { ok: true, detail: request.answer };
+        case "screenshots":
+          await answerOffer(request.origin, request.setUp, env);
+          return { ok: true, detail: request.setUp ? "sent" : "dismissed" };
       }
     },
     tabRemoved: async (tabId) => {
@@ -317,6 +327,10 @@ export function isPanelRequest(value: unknown): value is PanelRequest {
   if (cmd === "consent") {
     const { origin, address, allow } = value as { origin?: unknown; address?: unknown; allow?: unknown };
     return typeof origin === "string" && isOrigin(origin) && (address === null || typeof address === "string") && typeof allow === "boolean";
+  }
+  if (cmd === "screenshots") {
+    const { origin, setUp } = value as { origin?: unknown; setUp?: unknown };
+    return typeof origin === "string" && isOrigin(origin) && typeof setUp === "boolean";
   }
   if (cmd === "answer") {
     const { consentId, digest, answer } = value as { consentId?: unknown; digest?: unknown; answer?: unknown };

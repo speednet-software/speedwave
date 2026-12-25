@@ -248,6 +248,12 @@ p {
   white-space: nowrap;
 }
 
+.pill.amber {
+  border-color: var(--amber-line);
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+
 .dot {
   display: inline-block;
   width: 6px;
@@ -514,6 +520,46 @@ p {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   color: var(--ink);
+}
+
+.offer-text {
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: var(--ink-dim);
+}
+
+.offer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 6px;
+}
+
+.offer-note {
+  margin: 0;
+}
+
+.crop-holder {
+  margin: 0 0 6px;
+}
+
+.crop {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  background: var(--bg);
+}
+
+.crop-check,
+.crop-note {
+  margin: 0 0 8px;
+  font-size: 12px;
+}
+
+.crop-note {
+  color: var(--amber);
 }
 
 .context {

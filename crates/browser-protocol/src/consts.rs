@@ -42,6 +42,9 @@ pub const CAPABILITY_LEVEL_BROWSE: &str = "level.browse";
 /// Capability of an extension that supports the act level.
 pub const CAPABILITY_LEVEL_ACT: &str = "level.act";
 
+/// Capability of an extension that works from screenshots.
+pub const CAPABILITY_ACT_SCREENSHOTS: &str = "act.screenshots";
+
 /// Prepared action validity limit, in milliseconds.
 pub const MAX_PREPARE_TTL_MS: u32 = 600_000;
 
@@ -50,6 +53,9 @@ pub const MAX_UPLOAD_BYTES: u64 = 10 * 1024 * 1024;
 
 /// Files in one upload.
 pub const MAX_UPLOAD_FILES: usize = 10;
+
+/// Presses of one chord.
+pub const MAX_CHORD_REPEAT: u8 = 100;
 
 pub(crate) const MAX_ACTION_TEXT_CHARS: usize = 65_536;
 pub(crate) const MAX_OPTION_CHARS: usize = 512;

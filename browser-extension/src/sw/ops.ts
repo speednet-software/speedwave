@@ -3,16 +3,19 @@ import { addHistory } from "./act-panel.ts";
 import { closeTab, navigate, openTab, scroll, type BrowseContext } from "./browse.ts";
 import type { CanvasPort } from "./canvas.ts";
 import { BROWSE_OP_DEADLINE_MS, Deadline } from "./deadline.ts";
+import { CdpTimeout, sendCommand, SNAPSHOT_PARAMS } from "./debugger.ts";
 import { closeDownloadWindow, openDownloadWindow } from "./downloads.ts";
 import type { FrameSessions } from "./frame-sessions.ts";
 import type { NavigationEnv } from "./navigation.ts";
 import { failure, type Bodies, type ErrorCode, type Op, type OpResult, type TabInfo } from "./protocol.ts";
 import { protectedPage } from "./pages.ts";
 import { readPage } from "./read-page.ts";
+import { forgetFrame, heldFrame, measureView, onSite, placeOnView, type PlacedPoint, type ScreenFrame } from "./screen-frame.ts";
 import { screenshot } from "./screenshot.ts";
-import { confirmRead, currentRefusal, describeTab, recordRead, refusal, serialized, type SessionEnv } from "./session.ts";
+import { offerScreenshots } from "./screenshot-offer.ts";
+import { confirmRead, currentRefusal, describeTab, recordPasswords, recordRead, refusal, serialized, type SessionEnv } from "./session.ts";
 import { getSession } from "./state.ts";
-import { targetVerdict } from "./verdict.ts";
+import { framesAllowedBy, screenshotSites } from "./verdict.ts";
 import { opDescription } from "../shared/descriptions.ts";
 import type { SessionState, SessionTab } from "../shared/types.ts";
 
@@ -29,6 +32,7 @@ interface TabCall {
   body: Bodies["op.call"];
   env: SessionEnv;
   context: OpContext;
+  frame: ScreenFrame | null;
 }
 
 type TabOp = Exclude<Op, "list_tabs">;
@@ -51,7 +55,7 @@ const TAB_OPS: Record<TabOp, TabHandler> = {
   },
   open_tab: { browse: true, readsPage: () => true, run: ({ session, tab, body }, browse) => openTab(session.id, tab, body, browse) },
   close_tab: { browse: true, readsPage: () => false, run: ({ tab }) => closeTab(tab) },
-  scroll: { browse: true, readsPage: () => true, run: ({ session, tab, body }, browse) => scroll(session.id, tab, body, browse) },
+  scroll: { browse: true, readsPage: () => true, run: scrollAt },
 };
 
 export async function runOp(
@@ -86,7 +90,7 @@ async function sessionOp(session: SessionState, body: Bodies["op.call"], env: Se
   if (tab === undefined) {
     return failure("TAB_NOT_IN_SESSION");
   }
-  const call: TabCall = { session, tab, body, env, context };
+  const call: TabCall = { session, tab, body, env, context, frame: heldFrame(session.id, tab.ref) };
   return handler.browse ? runBrowseOp(call, handler.readsPage(body), handler.run) : handler.run(call);
 }
 
@@ -106,6 +110,7 @@ async function listTabs(session: SessionState, timeoutMs: number | undefined): P
 async function runBrowseOp(call: TabCall, readsPage: boolean, run: BrowseHandler): Promise<OpResult> {
   const { navigation } = call.context;
   invalidateTab(call.session.id, call.tab.ref);
+  forgetFrame(call.session.id, call.tab.ref);
   await openDownloadWindow(navigation.now());
   try {
     const deadline = new Deadline(BROWSE_OP_DEADLINE_MS);
@@ -117,6 +122,34 @@ async function runBrowseOp(call: TabCall, readsPage: boolean, run: BrowseHandler
   } finally {
     await closeDownloadWindow(navigation.now());
   }
+}
+
+async function scrollAt(call: TabCall, browse: BrowseContext): Promise<OpResult> {
+  const at = await wheelPoint(call, browse.deadline);
+  return typeof at === "string" ? failure(at) : scroll(call.session.id, call.tab, call.body, browse, at);
+}
+
+async function wheelPoint({ session, tab, body, frame }: TabCall, deadline: Deadline): Promise<PlacedPoint | ErrorCode | null> {
+  if (body.coordinate === undefined) {
+    return null;
+  }
+  const sites = screenshotSites(session);
+  if (sites.length === 0) {
+    return "ACTION_BLOCKED_BY_POLICY";
+  }
+  if (frame === null) {
+    return "SCREENSHOT_OUTDATED";
+  }
+  let placed: PlacedPoint | ErrorCode;
+  try {
+    const target = { tabId: tab.tabId };
+    const view = await measureView(target, await sendCommand(target, "DOMSnapshot.captureSnapshot", SNAPSHOT_PARAMS, deadline.left()), deadline.left());
+    placed = placeOnView(frame, view, body.coordinate) ?? "SCREENSHOT_OUTDATED";
+  } catch (error) {
+    placed = error instanceof CdpTimeout ? "TIMEOUT" : "TAB_UNAVAILABLE";
+  }
+  const shown = typeof placed === "string" || onSite(placed, sites);
+  return shown ? placed : "NOT_ACTIONABLE";
 }
 
 async function readTab(call: TabCall): Promise<OpResult> {
@@ -132,8 +165,18 @@ async function readTab(call: TabCall): Promise<OpResult> {
   const isProtected = (url: string): boolean => protectedPage(url, sensitivePages) !== null;
   const page =
     body.op === "screenshot"
-      ? { read: await screenshot(tab, context.canvas, context.frames, framesAllowedBy(session), isProtected, context.timeoutMs), page: null }
-      : await readPage(tab, body.cursor, context.frames, framesAllowedBy(session), isProtected, context.timeoutMs, session.level === "act");
+      ? {
+          ...(await screenshot(
+            { session: session.id, tab, region: body.region ?? null, revealed: screenshotSites(session) },
+            { canvas: context.canvas, frames: context.frames, allowsFrame: framesAllowedBy(session), isProtected, timeoutMs: context.timeoutMs },
+          )),
+          page: null,
+        }
+      : {
+          ...(await readPage(tab, body.cursor, context.frames, framesAllowedBy(session), isProtected, context.timeoutMs, session.level === "act")),
+          canvasSites: [],
+          passwords: [],
+        };
   const read = page.read;
   if (read.error !== null) {
     return failure((await currentRefusal(session.id, tab.ref)) ?? read.error);
@@ -148,6 +191,10 @@ async function readTab(call: TabCall): Promise<OpResult> {
   if (page.page !== null) {
     await recordRead(session.id, tab.ref, page.page);
   }
+  if (page.passwords.length > 0) {
+    await recordPasswords(session.id, tab.ref, page.passwords);
+  }
+  await offerScreenshots(session, tab, page.canvasSites, env);
   return read;
 }
 
@@ -160,8 +207,4 @@ async function confirmLive({ session, tab, env }: TabCall, timeoutMs: number | u
     return "TAB_UNAVAILABLE";
   }
   return confirmRead(session.id, tab.ref, live.origin, env, prompt);
-}
-
-function framesAllowedBy(session: SessionState): (origin: string) => boolean {
-  return (origin) => targetVerdict(session, origin, null).refusal === null;
 }

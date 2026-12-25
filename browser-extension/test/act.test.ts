@@ -3,17 +3,17 @@ import { inspect } from "node:util";
 import { afterEach, beforeEach, test } from "node:test";
 import { commitAction } from "../src/sw/act.ts";
 import { actionDigest } from "../src/sw/action-digest.ts";
-import { base64urlDecode } from "../src/sw/bytes.ts";
+import { base64urlDecode, base64urlEncode } from "../src/sw/bytes.ts";
 import { createController, type Controller, type ControllerDeps } from "../src/sw/controller.ts";
 import { generateEcdhKeyPair, randomBytes } from "../src/sw/crypto.ts";
-import { BROWSE_CDP_METHODS, CDP_METHODS, SELECT_CONTENTS, SELECT_OPTIONS, TEXT_FINGERPRINT, VIEW_CDP_METHODS } from "../src/sw/debugger.ts";
+import { BROWSE_CDP_METHODS, CDP_METHODS, SELECT_CONTENTS, SELECT_OPTIONS, TEXT_FINGERPRINT, VIEW_CDP_METHODS, VISIBILITY_STATE } from "../src/sw/debugger.ts";
 import { FrameSessions } from "../src/sw/frame-sessions.ts";
 import { PageWatch } from "../src/sw/page-watch.ts";
 import { serialized } from "../src/sw/session.ts";
-import type { Bodies } from "../src/sw/protocol.ts";
+import { MAX_FRAME_ORIGINS, type Bodies } from "../src/sw/protocol.ts";
 import type { ActState, LinkStatus, SessionState } from "../src/shared/types.ts";
 import { domSnapshot, type DomNode } from "./support/dom.ts";
-import { RecordingCanvas } from "./support/fake-canvas.ts";
+import { FAKE_JPEG, RecordingCanvas } from "./support/fake-canvas.ts";
 import { installFakeChrome, MemoryKeyStore, waitFor, type CdpCall, type FakeChrome } from "./support/fake-chrome.ts";
 import { FakeDesktop } from "./support/fake-desktop.ts";
 
@@ -24,6 +24,7 @@ const SITES = { mode: "list", rules: ["https://example.com", "*.example.org"] } 
 let fake: FakeChrome;
 let keyStore: MemoryKeyStore;
 let controller: Controller;
+let canvas: RecordingCanvas;
 let now = 1_000_000;
 
 interface Ax {
@@ -49,7 +50,7 @@ function testController(extra: Partial<ControllerDeps> = {}): Controller {
     keyStore,
     randomBytes,
     generateKeyPair: generateEcdhKeyPair,
-    canvas: new RecordingCanvas(),
+    canvas,
     now: () => now,
     ...extra,
   });
@@ -58,6 +59,7 @@ function testController(extra: Partial<ControllerDeps> = {}): Controller {
 beforeEach(() => {
   fake = installFakeChrome();
   keyStore = new MemoryKeyStore();
+  canvas = new RecordingCanvas();
   now = 1_000_000;
   controller = testController();
   fake.onRemoved.addListener((tabId) => void controller.tabRemoved(tabId));
@@ -92,12 +94,12 @@ function latestDesktop(options: Partial<ConstructorParameters<typeof FakeDesktop
   return desktop;
 }
 
-async function actSession(options: { showActions?: boolean; pages?: boolean } = {}): Promise<FakeDesktop> {
+async function actSession(options: { showActions?: boolean; pages?: boolean; screenSites?: string[]; capabilities?: string[] } = {}): Promise<FakeDesktop> {
   await controller.start();
   latestDesktop();
   await waitFor(() => status().state === "unpaired");
   await controller.handlePanelRequest({ cmd: "pair" });
-  const desktop = latestDesktop({ pairingWindowOpen: true });
+  const desktop = latestDesktop({ pairingWindowOpen: true, capabilities: options.capabilities ?? [] });
   await waitFor(() => status().state === "code");
   assert.ok(desktop.confirm(status().code ?? ""));
   await waitFor(() => status().state === "ready" && fake.session.data.has("active_project"));
@@ -107,7 +109,8 @@ async function actSession(options: { showActions?: boolean; pages?: boolean } = 
   desktop.openSession("s1", "speedwave", null, { level: "act", sites: SITES });
   await waitFor(() => desktop.events.length === 1);
   if (options.pages !== false) {
-    desktop.send("session.pages", { sensitive_pages: [], show_actions: options.showActions ?? true }, { session: "s1" });
+    const flags = options.screenSites === undefined ? {} : { work_from_screenshots: options.screenSites };
+    desktop.send("session.pages", { sensitive_pages: [], show_actions: options.showActions ?? true, ...flags }, { session: "s1" });
     await waitFor(() => session()?.sensitivePages !== null);
   }
   return desktop;
@@ -190,7 +193,10 @@ async function commit(desktop: FakeDesktop, report: Bodies["op.prepared"]): Prom
 
 function inputs(): CdpCall[] {
   return fake.cdpCalls.filter(
-    (c) => c.method.startsWith("Input.") || c.method === "DOM.setFileInputFiles" || c.method === "Runtime.callFunctionOn",
+    (c) =>
+      c.method.startsWith("Input.") ||
+      c.method === "DOM.setFileInputFiles" ||
+      (c.method === "Runtime.callFunctionOn" && c.params["functionDeclaration"] !== VISIBILITY_STATE),
   );
 }
 
@@ -207,7 +213,7 @@ const SAVE_PAGE: DomNode[] = [
   ["BUTTON", { $id: 32 }, "Cancel"],
 ];
 
-async function savePage(options: { showActions?: boolean } = {}): Promise<FakeDesktop> {
+async function savePage(options: { showActions?: boolean; capabilities?: string[] } = {}): Promise<FakeDesktop> {
   const desktop = await actSession(options);
   page(...SAVE_PAGE);
   stage.ax = { 31: { role: "button", name: "Save changes" }, 32: { role: "button", name: "Cancel" } };
@@ -269,6 +275,18 @@ test("a commit without a prepare, with another digest or after the prepare expir
   );
   assert.deepEqual(inputs(), []);
   assert.ok(!methods(from).some((m) => m.startsWith("Overlay.") || m === "Page.bringToFront"));
+});
+
+test("a committed action drops the coordinate frame of the tab's last screenshot", async () => {
+  const desktop = await savePage({ capabilities: ["act.screenshots"] });
+  const viewport = { pageX: 0, pageY: 0, clientWidth: 100, clientHeight: 50 };
+  fake.cdp.set("Page.getLayoutMetrics", () => ({ layoutViewport: viewport, cssLayoutViewport: viewport, cssVisualViewport: { ...viewport, scale: 1, zoom: 1 } }));
+  fake.cdp.set("Page.captureScreenshot", () => ({ data: Buffer.from("PNG").toString("base64") }));
+  const region = (): Promise<Record<string, unknown>> => result(desktop, desktop.call("s1", "screenshot", "t1", null, { region: [0, 0, 10, 10] }));
+  assert.equal((await result(desktop, desktop.call("s1", "screenshot", "t1")))["error"], null);
+  assert.equal((await region())["error"], null);
+  assert.equal((await commit(desktop, await prepare(desktop, CLICK_SAVE)))["error"], null);
+  assert.deepEqual(await region(), { result: null, error: "SCREENSHOT_OUTDATED" });
 });
 
 test("a click goes as press and release at the measured point, checked on the target before each, with the tab in front and the target outlined", async () => {
@@ -526,6 +544,19 @@ test("an act session refuses to prepare before its first session.pages frame, an
   await readPage(desktop);
   page(["BUTTON", { $id: 99 }, "Other"]);
   assert.equal((await prepare(desktop, CLICK_SAVE, "p3")).error, "STALE_REF");
+});
+
+test("a point, focus or chord action without a site that works from screenshots is ACTION_BLOCKED_BY_POLICY without touching the page", async () => {
+  const desktop = await actSession();
+  const from = fake.cdpCalls.length;
+  for (const [id, action] of [
+    ["p1", { click_point: { coordinate: [10, 10], click_count: 1, modifiers: [] } }],
+    ["p2", { type_focus: { text: "Jan" } }],
+    ["p3", { press_chord: { key: "Ctrl+B", repeat: 1 } }],
+  ] as const) {
+    assert.equal((await prepare(desktop, action, id)).error, "ACTION_BLOCKED_BY_POLICY");
+  }
+  assert.deepEqual(methods(from), []);
 });
 
 test("typing focuses the field, checks the focus and inserts the text; the agent never sees the field's value", async () => {
@@ -1450,6 +1481,57 @@ test("a click that opens a page dialog answers at once with the dialog, other ac
   assert.doesNotMatch(JSON.stringify(desktop.received), /Delete the row/);
 });
 
+test("with show_actions off a click that opens a page dialog answers at once, and dialogRespond answers it without focus emulation", async () => {
+  const desktop = await savePage({ showActions: false });
+  let dialogOpen = false;
+  const blocked: (() => void)[] = [];
+  fake.cdp.set("Emulation.setFocusEmulationEnabled", () => (dialogOpen ? new Promise((resolve) => blocked.push(() => resolve({}))) : {}));
+  let release: () => void = () => undefined;
+  stage.onRelease = () => {
+    dialogOpen = true;
+    setImmediate(() => fake.onEvent.fire({ tabId: 7 }, "Page.javascriptDialogOpening", { url: PAGE_URL, message: "Delete the row?", type: "confirm" }));
+    return new Promise((resolve) => {
+      release = () => resolve({});
+    });
+  };
+  const started = Date.now();
+  const clicked = await commit(desktop, await prepare(desktop, CLICK_SAVE));
+  assert.equal((clicked["result"] as Record<string, unknown>)["effect"], "dialog");
+  assert.ok(Date.now() - started < 2_000, `the click took ${Date.now() - started} ms`);
+  assert.equal((await prepare(desktop, { press_key: { key: "ArrowDown", element: null } }, "p1b")).error, "DIALOG_OPEN");
+  const answer = await prepare(desktop, { dialog_respond: { accept: true, prompt_text: null } }, "p2");
+  fake.cdp.set("Page.handleJavaScriptDialog", () => {
+    dialogOpen = false;
+    blocked.splice(0).forEach((resume) => resume());
+    release();
+    return {};
+  });
+  const from = fake.cdpCalls.length;
+  assert.equal((await commit(desktop, answer))["error"], null);
+  assert.deepEqual(
+    fake.cdpCalls.slice(from).filter((c) => c.method === "Emulation.setFocusEmulationEnabled" && c.params["enabled"] === true),
+    [],
+  );
+  assert.equal(blocked.length, 0);
+});
+
+test("a dialog that opens between prepare and commit refuses the commit with DIALOG_OPEN before any focus emulation", async () => {
+  const desktop = await savePage({ showActions: false });
+  stage.focused = 31;
+  fake.cdp.set("Emulation.setFocusEmulationEnabled", () => new Promise(() => undefined));
+  const report = await prepare(desktop, { press_key: { key: "ArrowDown", element: "e1" } });
+  assert.equal(report.error, null);
+  fake.onEvent.fire({ tabId: 7 }, "Page.javascriptDialogOpening", { url: PAGE_URL, message: "Leave?", type: "alert" });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const from = fake.cdpCalls.length;
+  assert.deepEqual(await commit(desktop, report), { result: null, error: "DIALOG_OPEN" });
+  assert.deepEqual(
+    fake.cdpCalls.slice(from).filter((c) => c.method === "Emulation.setFocusEmulationEnabled"),
+    [],
+  );
+  assert.deepEqual(inputs(), []);
+});
+
 test("wait for a time, for a text or for a navigation answers whether it came", async () => {
   const desktop = await savePage();
   assert.deepEqual(await commit(desktop, await prepare(desktop, { wait: { ms: 5, text: null, navigation: null } })), {
@@ -1778,7 +1860,7 @@ test("in ask mode a navigate to a new site raises the site approval at the prepa
 });
 
 function actState(): ActState {
-  return (fake.session.data.get("act") as ActState | undefined) ?? { requests: [], steps: [], now: null, history: [] };
+  return (fake.session.data.get("act") as ActState | undefined) ?? { requests: [], steps: [], now: null, history: [], offers: [] };
 }
 
 function askConsent(desktop: FakeDesktop, report: Bodies["op.prepared"], consentId = "k1", taskAllowed = true, digest?: string): void {
@@ -1824,6 +1906,7 @@ test("a consent request shows the extension's own prepared action in the panel, 
         row: "Comment",
         fields: [{ name: "Comment", length: 5 }],
       },
+      crop: null,
     },
   );
   assert.equal(fake.badge, "?");
@@ -2119,4 +2202,1285 @@ test("a main-frame navigation of the tab clears its user step", async () => {
   assert.equal(actState().steps.length, 1, "a frame's navigation keeps the step");
   fake.onEvent.fire({ tabId: 7 }, "Page.frameNavigated", { frame: { id: "main", url: "https://example.com/signed-in" } });
   await waitFor(() => actState().steps.length === 0);
+});
+
+const SCREEN_SITE = "https://example.com";
+const SCREEN_PAGE: DomNode[] = [
+  ["INPUT", { $id: 21, "aria-label": "Street", autocomplete: "shipping street-address", $box: "10,10,20,10" }],
+  ["CANVAS", { $id: 22, $box: "40,10,50,30" }],
+  ["BUTTON", { $id: 23, $box: "0,40,30,10" }, "Save"],
+];
+const GRID = 22;
+
+function viewMetrics(pageX = 0, pageY = 0, scale = 1, ratio = 1): unknown {
+  const viewport = { pageX, pageY, clientWidth: 100, clientHeight: 50 };
+  const device = { pageX: pageX * ratio, pageY: pageY * ratio, clientWidth: 100 * ratio, clientHeight: 50 * ratio };
+  return { layoutViewport: device, cssLayoutViewport: viewport, cssVisualViewport: { ...viewport, offsetX: 0, offsetY: 0, scale, zoom: 1 } };
+}
+
+async function screenPage(sites: string[] = [SCREEN_SITE], body: DomNode[] = SCREEN_PAGE, capabilities = ["act.screenshots"], showActions = true): Promise<FakeDesktop> {
+  const desktop = await actSession({ screenSites: sites, capabilities, showActions });
+  page(...body);
+  stage.ax = { 21: { role: "textbox", name: "Name" }, 22: { role: "generic", name: "Grid" }, 23: { role: "button", name: "Save" } };
+  fake.cdp.set("Page.getLayoutMetrics", () => viewMetrics());
+  fake.cdp.set("Page.captureScreenshot", () => ({ data: Buffer.from("PNG").toString("base64") }));
+  fake.cdp.set("Page.createIsolatedWorld", () => ({ executionContextId: 5 }));
+  fake.cdp.set("DOM.resolveNode", () => ({ object: { type: "object", objectId: "doc-1" } }));
+  fake.cdp.set("Runtime.callFunctionOn", () => ({ result: { type: "string", value: "visible" } }));
+  return desktop;
+}
+
+async function flagSites(desktop: FakeDesktop, sites: string[]): Promise<void> {
+  desktop.send("session.pages", { sensitive_pages: [], show_actions: true, work_from_screenshots: sites }, { session: "s1" });
+  await waitFor(() => session()?.screenshotSites.join() === sites.join());
+}
+
+async function screenshot(desktop: FakeDesktop): Promise<void> {
+  assert.equal((await result(desktop, desktop.call("s1", "screenshot", "t1")))["error"], null);
+}
+
+function clickAt(coordinate: [number, number], clickCount = 1, modifiers: string[] = []): Record<string, unknown> {
+  return { click_point: { coordinate, click_count: clickCount, modifiers } };
+}
+
+function hitAt(node: number): void {
+  stage.hit = () => node;
+}
+
+test("a point click without a screenshot of the tab, outside its image or after the view or the page changed is SCREENSHOT_OUTDATED and sends no input", async () => {
+  const desktop = await screenPage();
+  hitAt(GRID);
+  assert.equal((await prepare(desktop, clickAt([60, 20]), "p0")).error, "SCREENSHOT_OUTDATED");
+  await screenshot(desktop);
+  for (const [id, point] of [
+    ["p1", [100, 20]],
+    ["p2", [60, 50]],
+  ] as const) {
+    assert.equal((await prepare(desktop, clickAt([...point]), id)).error, "SCREENSHOT_OUTDATED", point.join());
+  }
+  fake.cdp.set("Page.getLayoutMetrics", () => viewMetrics(0, 30));
+  assert.equal((await prepare(desktop, clickAt([60, 20]), "p3")).error, "SCREENSHOT_OUTDATED");
+  fake.cdp.set("Page.getLayoutMetrics", () => viewMetrics());
+  fake.frameTrees.set("7", { frameTree: { frame: { id: "main", loaderId: "L2" } } });
+  assert.equal((await prepare(desktop, clickAt([60, 20]), "p4")).error, "SCREENSHOT_OUTDATED");
+  assert.deepEqual(inputs(), []);
+});
+
+test("a page zoomed in by pinch takes no screenshot and acts at no point", async () => {
+  const desktop = await screenPage();
+  hitAt(GRID);
+  fake.cdp.set("Page.getLayoutMetrics", () => viewMetrics(0, 0, 1.5));
+  assert.deepEqual(await result(desktop, desktop.call("s1", "screenshot", "t1")), { result: null, error: "SCREENSHOT_OUTDATED" });
+  fake.cdp.set("Page.getLayoutMetrics", () => viewMetrics());
+  await screenshot(desktop);
+  fake.cdp.set("Page.getLayoutMetrics", () => viewMetrics(0, 0, 1.5));
+  assert.equal((await prepare(desktop, clickAt([60, 20]), "p1")).error, "SCREENSHOT_OUTDATED");
+  assert.deepEqual(await result(desktop, desktop.call("s1", "scroll", "t1", null, { direction: "down", coordinate: [60, 20] })), {
+    result: null,
+    error: "SCREENSHOT_OUTDATED",
+  });
+  assert.deepEqual(inputs(), []);
+  assert.equal(fake.cdpCalls.filter((c) => c.method === "Input.dispatchMouseEvent").length, 0);
+});
+
+test("a point on a painted part of the screenshot or in a document of a site that does not work from screenshots is NOT_ACTIONABLE", async () => {
+  const desktop = await screenPage();
+  await screenshot(desktop);
+  hitAt(21);
+  assert.equal((await prepare(desktop, clickAt([15, 15]), "p1")).error, "NOT_ACTIONABLE");
+  hitAt(23);
+  assert.equal((await prepare(desktop, clickAt([10, 45]), "p2")).error, null);
+  await flagSites(desktop, ["https://docs.example.org"]);
+  await screenshot(desktop);
+  assert.equal((await prepare(desktop, clickAt([10, 45]), "p3")).error, "NOT_ACTIONABLE");
+  assert.deepEqual(inputs(), []);
+});
+
+test("a point click maps the image pixel to the viewport in proportion, finds the node there and presses it with shift and a double click", async () => {
+  const desktop = await screenPage();
+  canvas.width = 200;
+  canvas.height = 100;
+  fake.cdp.set("Page.getLayoutMetrics", () => viewMetrics(30, 1200));
+  await screenshot(desktop);
+  hitAt(GRID);
+  const report = await prepare(desktop, clickAt([120, 40], 2, ["shift"]));
+  assert.equal(report.error, null);
+  assert.deepEqual([report.report?.kind, report.report?.frame_origin, report.report?.user_step], ["interact", SCREEN_SITE, null]);
+  assert.deepEqual(fake.cdpCalls.find((c) => c.method === "DOM.getNodeForLocation")?.params, {
+    x: 90,
+    y: 1220,
+    includeUserAgentShadowDOM: false,
+    ignorePointerEventsNone: false,
+  });
+  const from = fake.cdpCalls.length;
+  assert.deepEqual(await commit(desktop, report), {
+    result: {
+      tab: "t1",
+      origin: SCREEN_SITE,
+      effect: "none",
+      selected: null,
+      dialog: null,
+      target: { role: "generic", name: "Grid" },
+      length_before: null,
+      length_after: null,
+      frame_origin: SCREEN_SITE,
+    },
+    error: null,
+  });
+  const press = { x: 60, y: 20, button: "left", modifiers: 8 };
+  assert.deepEqual(
+    inputs().map((c) => c.params),
+    [
+      { type: "mouseMoved", x: 60, y: 20, modifiers: 8 },
+      { type: "mousePressed", ...press, clickCount: 1 },
+      { type: "mouseReleased", ...press, clickCount: 1 },
+      { type: "mousePressed", ...press, clickCount: 2 },
+      { type: "mouseReleased", ...press, clickCount: 2 },
+    ],
+  );
+  assert.ok(inputs().every((c) => c.sessionId === undefined));
+  assert.deepEqual(
+    fake.cdpCalls.find((c) => c.method === "Overlay.highlightRect")?.params,
+    { x: 54, y: 14, width: 12, height: 12, color: { r: 10, g: 102, b: 194, a: 0.9 }, outlineColor: { r: 10, g: 102, b: 194, a: 0.9 } },
+  );
+  assert.ok(!methods(from).some((m) => ["DOM.scrollIntoViewIfNeeded", "DOM.getContentQuads", "Overlay.highlightNode"].includes(m)));
+});
+
+test("with show_actions off a point click, typing to the focus and a chord run in the background with focus emulation and leave the tab where it is", async () => {
+  const desktop = await screenPage([SCREEN_SITE], SCREEN_PAGE, ["act.screenshots"], false);
+  await screenshot(desktop);
+  hitAt(GRID);
+  stage.focused = GRID;
+  for (const [id, action] of [
+    ["p1", clickAt([60, 20])],
+    ["p2", { type_focus: { text: "Jan" } }],
+    ["p3", { press_chord: { key: "Ctrl+B", repeat: 1 } }],
+  ] as const) {
+    const report = await prepare(desktop, action, id);
+    assert.equal(report.error, null, id);
+    const from = fake.cdpCalls.length;
+    const answer = await commit(desktop, report);
+    assert.equal(answer["error"], null, `${id} ${JSON.stringify(answer)}`);
+    const calls = fake.cdpCalls.slice(from);
+    const emulation = calls.flatMap((c, at) => (c.method === "Emulation.setFocusEmulationEnabled" ? [{ at, params: c.params }] : []));
+    const sent = calls.flatMap((c, at) => (c.method.startsWith("Input.dispatch") ? [at] : []));
+    assert.deepEqual(emulation.at(0)?.params, { enabled: true }, id);
+    assert.deepEqual(emulation.at(-1)?.params, { enabled: false }, id);
+    assert.ok(sent.length > 0, id);
+    assert.ok((emulation.at(0)?.at ?? Infinity) < Math.min(...sent) && Math.max(...sent) < (emulation.at(-1)?.at ?? -1), id);
+    assert.ok(!calls.some((c) => c.method === "Page.bringToFront" || c.method.startsWith("Overlay.")), id);
+  }
+});
+
+test("a Desktop that does not announce working from screenshots gets CAPTURE_FAILED for an outdated point and an action result without the frame origin", async () => {
+  const desktop = await screenPage([SCREEN_SITE], SCREEN_PAGE, []);
+  hitAt(GRID);
+  assert.equal((await prepare(desktop, clickAt([60, 20]), "p0")).error, "CAPTURE_FAILED");
+  await screenshot(desktop);
+  const report = await prepare(desktop, clickAt([60, 20]), "p1");
+  assert.equal(report.error, null);
+  const done = await commit(desktop, report);
+  assert.equal(done["error"], null);
+  assert.ok(!("frame_origin" in (done["result"] as Record<string, unknown>)));
+  assert.equal(status().state, "ready");
+});
+
+test("a point click whose node, view or page changed between prepare and commit sends no input", async () => {
+  const desktop = await screenPage();
+  await screenshot(desktop);
+  hitAt(GRID);
+  const moved = await prepare(desktop, clickAt([60, 20]), "p1");
+  hitAt(23);
+  assert.deepEqual(await commit(desktop, moved), { result: null, error: "TARGET_CHANGED" });
+  await screenshot(desktop);
+  hitAt(GRID);
+  const scrolled = await prepare(desktop, clickAt([60, 20]), "p2");
+  fake.cdp.set("Page.getLayoutMetrics", () => viewMetrics(0, 30));
+  assert.deepEqual(await commit(desktop, scrolled), { result: null, error: "SCREENSHOT_OUTDATED" });
+  assert.deepEqual(inputs(), []);
+});
+
+test("a point action committed without a prepare, with another digest or after the prepare expired sends no input event", async () => {
+  const desktop = await screenPage();
+  await screenshot(desktop);
+  hitAt(GRID);
+  assert.deepEqual(await result(desktop, desktop.commit("s1", "never", Buffer.alloc(32).toString("base64url"))), {
+    result: null,
+    error: "NOT_PREPARED",
+  });
+  const report = await prepare(desktop, clickAt([60, 20]));
+  assert.deepEqual(await result(desktop, desktop.commit("s1", "p1", Buffer.alloc(32, 1).toString("base64url"))), {
+    result: null,
+    error: "NOT_PREPARED",
+  });
+  assert.deepEqual(await commit(desktop, report), { result: null, error: "NOT_PREPARED" });
+  const late = await prepare(desktop, clickAt([60, 20]), "p2", 1_000);
+  now += 1_001;
+  assert.deepEqual(await commit(desktop, late), { result: null, error: "PREPARE_EXPIRED" });
+  assert.deepEqual(inputs(), []);
+});
+
+test("a password field under the point or holding the focus is the person's step", async () => {
+  const desktop = await screenPage([SCREEN_SITE], [["INPUT", { $id: 21, type: "password", "aria-label": "Password", $box: "10,10,20,10" }]]);
+  await screenshot(desktop);
+  hitAt(21);
+  const under = await prepare(desktop, clickAt([15, 15]), "p1");
+  assert.equal(under.report?.user_step, "password", JSON.stringify(under));
+  stage.focused = 21;
+  assert.equal((await prepare(desktop, { type_focus: { text: "x" } }, "p2")).report?.user_step, "password");
+});
+
+test("outside a site that works from screenshots only a password, code or card field stays the person's step; a pay button is NOT_ACTIONABLE", async () => {
+  const desktop = await screenPage(
+    ["https://docs.example.org"],
+    [
+      ["INPUT", { $id: 21, type: "password", "aria-label": "Password", $box: "10,10,20,10" }],
+      ["BUTTON", { $id: 23, $box: "0,40,30,10" }, "Pay now"],
+    ],
+  );
+  stage.ax[23] = { role: "button", name: "Pay now" };
+  stage.focused = 21;
+  assert.equal((await prepare(desktop, { type_focus: { text: "x" } }, "p1")).report?.user_step, "password");
+  await screenshot(desktop);
+  hitAt(23);
+  assert.equal((await prepare(desktop, clickAt([10, 45]), "p2")).error, "NOT_ACTIONABLE");
+  stage.focused = 23;
+  assert.equal((await prepare(desktop, { press_chord: { key: "Shift+Enter", repeat: 1 } }, "p3")).error, "NOT_ACTIONABLE");
+  assert.deepEqual(inputs(), []);
+});
+
+interface CrossFrame {
+  session: string;
+  owner: number;
+  box: [number, number, number, number];
+  url: string;
+  body: DomNode[];
+}
+
+const quad = (l: number, t: number, w: number, h: number): number[] => [l, t, l + w, t, l + w, t + h, l, t + h];
+
+function crossFrames(frames: CrossFrame[]): void {
+  fake.frameTargets.set(
+    7,
+    frames.map((f) => ({ sessionId: f.session, targetId: `T-${f.session}`, type: "iframe", url: f.url, parent: null })),
+  );
+  for (const f of frames) {
+    const child = domSnapshot({ url: f.url, frameId: `T-${f.session}`, body: f.body }) as { documents: Record<string, unknown>[] };
+    Object.assign(child.documents[0] ?? {}, { scrollOffsetX: 0, scrollOffsetY: 0 });
+    fake.sessionSnapshots.set(f.session, child);
+  }
+  fake.cdp.set("DOM.getFrameOwner", (call) => {
+    const f = frames.find((c) => `T-${c.session}` === call.params["frameId"]);
+    return call.sessionId === undefined && f !== undefined ? { backendNodeId: f.owner } : {};
+  });
+  fake.cdp.set("DOM.getBoxModel", (call) => {
+    const [l, t, w, h] = frames.find((c) => c.owner === call.params["backendNodeId"])?.box ?? [0, 0, 0, 0];
+    return { model: { border: quad(l, t, w, h), content: quad(l + 2, t + 2, w - 4, h - 4), width: w, height: h } };
+  });
+}
+
+function hitIn(nodes: Record<string, number>): void {
+  stage.hit = null;
+  fake.cdp.set("DOM.getNodeForLocation", (call) => ({ backendNodeId: nodes[call.sessionId ?? "top"] ?? -1, frameId: "main" }));
+}
+
+const FRAME_SITE = "https://docs.example.org";
+const SHEET_FRAME: CrossFrame = { session: "S1", owner: 50, box: [40, 10, 50, 30], url: `${FRAME_SITE}/sheet`, body: [["CANVAS", { $id: 7, $box: "0,0,46,26" }]] };
+
+async function framedSheet(): Promise<FakeDesktop> {
+  const desktop = await screenPage([FRAME_SITE], [["IFRAME", { $id: 50, $box: "40,10,50,30" }]]);
+  crossFrames([SHEET_FRAME]);
+  stage.ax[7] = { role: "generic", name: "Sheet" };
+  return desktop;
+}
+
+function focusedAx(id: number, role = "generic"): Record<string, unknown> {
+  return { backendDOMNodeId: id, role: { value: role }, properties: [{ name: "focused", value: { value: true } }] };
+}
+
+function focusInSheetFrame(main: number[], frame: number[]): void {
+  fake.cdp.set("Accessibility.getFullAXTree", (call) => ({ nodes: (call.sessionId === "S1" ? frame : main).map((id) => focusedAx(id)) }));
+}
+
+test("typing without a ref takes the focus in a frame of another process when Chrome also marks the frame's owner as focused", async () => {
+  const desktop = await framedSheet();
+  focusInSheetFrame([50], [7]);
+  const report = await prepare(desktop, { type_focus: { text: "Jan" } });
+  assert.equal(report.error, null);
+  assert.equal(report.report?.frame_origin, FRAME_SITE);
+  assert.equal((await commit(desktop, report))["error"], null);
+  assert.deepEqual(
+    inputs().map((c) => `${String(c.params["type"])} ${String(c.params["key"])}`),
+    ["keyDown J", "keyUp J", "keyDown a", "keyUp a", "keyDown n", "keyUp n"],
+  );
+  assert.ok(fake.cdpCalls.some((c) => c.method === "DOM.getFrameOwner" && c.sessionId === undefined && c.params["frameId"] === "T-S1"));
+});
+
+test("a focused frame owner counts as a focus when its frame holds none, and another focused element is never skipped", async () => {
+  const desktop = await framedSheet();
+  focusInSheetFrame([50], []);
+  assert.equal((await prepare(desktop, { type_focus: { text: "Jan" } }, "p1")).error, "NOT_ACTIONABLE");
+  focusInSheetFrame([51], [7]);
+  assert.equal((await prepare(desktop, { type_focus: { text: "Jan" } }, "p2")).error, "NOT_ACTIONABLE");
+  focusInSheetFrame([50, 51], [7]);
+  assert.equal((await prepare(desktop, { type_focus: { text: "Jan" } }, "p3")).error, "NOT_ACTIONABLE");
+  assert.deepEqual(inputs(), []);
+});
+
+async function srcdocEditor(): Promise<FakeDesktop> {
+  const desktop = await actSession();
+  const snapshot = domSnapshot(
+    { url: PAGE_URL, body: [["IFRAME", { $id: 60 }]] },
+    { url: "about:srcdoc", frameId: "F-src", body: [["LABEL", { for: "c" }, "Comment"], ["TEXTAREA", { id: "c", $id: 62 }]] },
+  ) as { documents: { nodes: Record<string, unknown> }[] };
+  const top = snapshot.documents[0];
+  assert.ok(top !== undefined);
+  top.nodes["contentDocumentIndex"] = { index: [3], value: [1] };
+  fake.snapshots.set(7, snapshot);
+  fake.frameTrees.set("7", { frameTree: { frame: { id: "main", loaderId: "L" }, childFrames: [{ frame: { id: "F-src", url: "about:srcdoc" } }] } });
+  stage.ax = { 62: { role: "textbox", name: "Comment" } };
+  fake.cdp.set("DOM.getFrameOwner", (call) => (call.sessionId === undefined && call.params["frameId"] === "F-src" ? { backendNodeId: 60 } : {}));
+  return desktop;
+}
+
+function srcdocFocus(ownerMarked: boolean): void {
+  fake.cdp.set("Accessibility.getFullAXTree", (call) => {
+    const inFrame = call.params["frameId"] === "F-src";
+    const nodes = call.sessionId !== undefined || stage.focused !== 62 ? [] : inFrame ? [focusedAx(58, "RootWebArea"), focusedAx(62, "textbox")] : ownerMarked ? [focusedAx(60, "Iframe")] : [];
+    return { nodes };
+  });
+}
+
+for (const ownerMarked of [true, false]) {
+  test(`typing into a field of a same-process frame finds its focus in that frame's own accessibility tree, owner marked: ${String(ownerMarked)}`, async () => {
+    const desktop = await srcdocEditor();
+    srcdocFocus(ownerMarked);
+    assert.match(await readPage(desktop), /\(#e1\)/);
+    const report = await prepare(desktop, { type: { element: "e1", text: "x", replace: false } });
+    assert.equal(report.error, null);
+    assert.equal((await commit(desktop, report))["error"], null);
+    assert.deepEqual(
+      inputs().map((c) => c.method),
+      ["Input.insertText"],
+    );
+    assert.ok(fake.cdpCalls.some((c) => c.method === "Accessibility.getFullAXTree" && c.params["frameId"] === "F-src"));
+  });
+}
+
+test("a same-process frame whose accessibility tree cannot be read leaves the focus unknown, and frames of another process are not read twice", async () => {
+  const desktop = await srcdocEditor();
+  srcdocFocus(false);
+  await readPage(desktop);
+  fake.frameTrees.set("7", {
+    frameTree: { frame: { id: "main", loaderId: "L" }, childFrames: [{ frame: { id: "F-src", url: "about:srcdoc" } }, { frame: { id: "T-S1", url: "https://docs.example.org/x" } }] },
+  });
+  fake.frameTargets.set(7, [{ sessionId: "S1", targetId: "T-S1", type: "iframe", url: "https://docs.example.org/x", parent: null }]);
+  fake.sessionSnapshots.set("S1", domSnapshot({ url: "https://docs.example.org/x", frameId: "T-S1", body: [] }));
+  const report = await prepare(desktop, { press_key: { key: "ArrowDown", element: null } });
+  assert.equal(report.error, null);
+  assert.deepEqual(
+    fake.cdpCalls.filter((c) => c.method === "Accessibility.getFullAXTree" && c.params["frameId"] !== undefined).map((c) => [c.sessionId ?? null, c.params["frameId"]]),
+    [[null, "F-src"]],
+  );
+  const tree = fake.cdp.get("Accessibility.getFullAXTree");
+  fake.cdp.set("Accessibility.getFullAXTree", (call) => {
+    if (call.params["frameId"] !== undefined) {
+      throw new Error(JSON.stringify({ code: -32000, message: "Frame with the given frameId is not found." }));
+    }
+    return tree?.(call) ?? { nodes: [] };
+  });
+  assert.equal((await prepare(desktop, { press_key: { key: "ArrowDown", element: null } }, "p2")).error, "NOT_ACTIONABLE");
+  assert.deepEqual(inputs(), []);
+});
+
+test("a tab with more same-process frames than the frame limit leaves the focus unknown after reading the limit", async () => {
+  const desktop = await srcdocEditor();
+  srcdocFocus(false);
+  await readPage(desktop);
+  const childFrames = Array.from({ length: MAX_FRAME_ORIGINS + 1 }, (_, i) => ({ frame: { id: `F${i}`, url: "about:blank" } }));
+  fake.frameTrees.set("7", { frameTree: { frame: { id: "main", loaderId: "L" }, childFrames } });
+  assert.equal((await prepare(desktop, { press_key: { key: "ArrowDown", element: null } })).error, "NOT_ACTIONABLE");
+  assert.equal(fake.cdpCalls.filter((c) => c.method === "Accessibility.getFullAXTree" && c.params["frameId"] !== undefined).length, MAX_FRAME_ORIGINS);
+});
+
+test("a point over a frame of another process is resolved in the frame session through the owner's content box", async () => {
+  const desktop = await framedSheet();
+  fake.cdp.set("Page.getLayoutMetrics", (call) => viewMetrics(0, call.sessionId === undefined ? 0 : 100));
+  hitIn({ top: 50, S1: 7 });
+  await screenshot(desktop);
+  const report = await prepare(desktop, clickAt([50, 20]));
+  assert.equal(report.error, null);
+  assert.equal(report.report?.frame_origin, FRAME_SITE);
+  assert.deepEqual(
+    fake.cdpCalls.filter((c) => c.method === "DOM.getNodeForLocation").map((c) => [c.sessionId ?? null, c.params["x"], c.params["y"]]),
+    [
+      [null, 50, 20],
+      ["S1", 8, 108],
+    ],
+  );
+  assert.equal((await commit(desktop, report))["error"], null);
+  assert.deepEqual(
+    inputs().map((c) => [c.sessionId ?? null, c.params["type"], c.params["x"], c.params["y"]]),
+    [
+      [null, "mouseMoved", 50, 20],
+      [null, "mousePressed", 50, 20],
+      [null, "mouseReleased", 50, 20],
+    ],
+  );
+});
+
+test("at a device pixel ratio of 2 a point over a frame of another process resolves in the frame session as at a ratio of 1", async () => {
+  const desktop = await screenPage([FRAME_SITE], [["IFRAME", { $id: 50, $box: "80,20,100,60" }]]);
+  crossFrames([{ ...SHEET_FRAME, body: [["CANVAS", { $id: 7, $box: "0,0,92,52" }]] }]);
+  stage.ax[7] = { role: "generic", name: "Sheet" };
+  fake.cdp.set("Page.getLayoutMetrics", (call) => viewMetrics(0, call.sessionId === undefined ? 0 : 100, 1, 2));
+  hitIn({ top: 50, S1: 7 });
+  await screenshot(desktop);
+  const report = await prepare(desktop, clickAt([50, 20]));
+  assert.equal(report.error, null);
+  assert.equal(report.report?.frame_origin, FRAME_SITE);
+  assert.deepEqual(
+    fake.cdpCalls.filter((c) => c.method === "DOM.getNodeForLocation").map((c) => [c.sessionId ?? null, c.params["x"], c.params["y"]]),
+    [
+      [null, 50, 20],
+      ["S1", 8, 108],
+    ],
+  );
+  assert.equal((await commit(desktop, report))["error"], null);
+});
+
+function reattachingFrame(frame: CrossFrame): void {
+  let epoch = 0;
+  const snapshot = fake.sessionSnapshots.get(frame.session);
+  fake.frameTargets.set(7, []);
+  fake.cdp.set("Target.setAutoAttach", (call) => {
+    if (call.sessionId === undefined && call.params["autoAttach"] === true) {
+      fake.onEvent.fire({ tabId: 7 }, "Target.detachedFromTarget", { sessionId: `${frame.session}-${epoch}` });
+      epoch += 1;
+      const sessionId = `${frame.session}-${epoch}`;
+      fake.sessionSnapshots.set(sessionId, snapshot);
+      fake.onEvent.fire({ tabId: 7 }, "Target.attachedToTarget", {
+        sessionId,
+        targetInfo: { targetId: `T-${frame.session}`, type: "iframe", url: frame.url, title: "", attached: true },
+        waitingForDebugger: false,
+      });
+    }
+    return {};
+  });
+}
+
+test("typing and a chord in a frame of another process hold their target although every focus check attaches the frame again under a new session", async () => {
+  const desktop = await framedSheet();
+  reattachingFrame(SHEET_FRAME);
+  fake.cdp.set("Accessibility.getFullAXTree", (call) =>
+    call.sessionId?.startsWith("S1-") === true
+      ? { nodes: [{ backendDOMNodeId: 7, role: { value: "generic" }, properties: [{ name: "focused", value: { value: true } }] }] }
+      : { nodes: [] },
+  );
+  const typed = await prepare(desktop, { type_focus: { text: "a\tb\nc" } }, "p1");
+  assert.equal(typed.error, null);
+  assert.equal(typed.report?.frame_origin, FRAME_SITE);
+  const answer = await commit(desktop, typed);
+  assert.equal(answer["error"], null, JSON.stringify(answer));
+  const chord = await prepare(desktop, { press_chord: { key: "Tab", repeat: 2 } }, "p2");
+  assert.equal((await commit(desktop, chord))["error"], null);
+  assert.deepEqual(
+    inputs()
+      .filter((c) => c.params["type"] !== "keyUp")
+      .map((c) => String(c.params["key"])),
+    ["a", "Tab", "b", "Enter", "c", "Tab", "Tab"],
+  );
+});
+
+test("a point over a frame owner that the screenshot did not show is SCREENSHOT_OUTDATED and sends no input", async () => {
+  const desktop = await screenPage();
+  for (const owner of ["IFRAME", "FRAME", "OBJECT", "EMBED", "FENCEDFRAME"]) {
+    page(...SCREEN_PAGE);
+    await screenshot(desktop);
+    page(["CANVAS", { $id: GRID, $box: "40,10,50,30" }], [owner, { $id: 50, $box: "50,10,30,20" }]);
+    hitAt(50);
+    assert.equal((await prepare(desktop, clickAt([60, 20]), `p-${owner}`)).error, "SCREENSHOT_OUTDATED", owner);
+    assert.deepEqual(inputs(), [], owner);
+  }
+});
+
+test("a frame of another process laid after the screenshot over a frame it showed is SCREENSHOT_OUTDATED and sends no input", async () => {
+  const desktop = await framedSheet();
+  await screenshot(desktop);
+  page(["IFRAME", { $id: 50, $box: "40,10,50,30" }], ["IFRAME", { $id: 60, $box: "40,10,50,30" }]);
+  hitIn({ top: 60, S1: 7 });
+  assert.equal((await prepare(desktop, clickAt([50, 20]))).error, "SCREENSHOT_OUTDATED");
+  assert.deepEqual(
+    fake.cdpCalls.filter((c) => c.method === "DOM.getNodeForLocation").map((c) => c.sessionId ?? null),
+    [null],
+  );
+  assert.deepEqual(inputs(), []);
+});
+
+test("a point descends into the frame whose owner it hits, not into a larger frame of a flagged site under it", async () => {
+  const panel: CrossFrame = { session: "S2", owner: 51, box: [50, 12, 30, 20], url: `${SCREEN_SITE}/panel`, body: [["BUTTON", { $id: 8, $box: "0,0,26,16" }, "Pay"]] };
+  const corner: CrossFrame = { session: "S3", owner: 52, box: [55, 12, 12, 12], url: `${FRAME_SITE}/corner`, body: [["CANVAS", { $id: 9, $box: "0,0,8,8" }]] };
+  const desktop = await screenPage(
+    [FRAME_SITE],
+    [
+      ["IFRAME", { $id: 50, $box: "40,10,50,30" }],
+      ["IFRAME", { $id: 52, $box: "55,12,12,12" }],
+      ["IFRAME", { $id: 51, $box: "50,12,30,20" }],
+    ],
+  );
+  crossFrames([SHEET_FRAME, panel, corner]);
+  stage.ax[7] = { role: "generic", name: "Sheet" };
+  stage.ax[8] = { role: "button", name: "Pay" };
+  await screenshot(desktop);
+  hitIn({ top: 51, S1: 7, S2: 8, S3: 9 });
+  assert.equal((await prepare(desktop, clickAt([60, 20]))).error, "NOT_ACTIONABLE");
+  assert.deepEqual(
+    fake.cdpCalls.filter((c) => c.method === "DOM.getNodeForLocation").map((c) => c.sessionId ?? null),
+    [null, "S2"],
+  );
+  assert.deepEqual(inputs(), []);
+});
+
+test("a point on a frame owner the screenshot showed, outside the content of a frame it placed, is NOT_ACTIONABLE and sends no input", async () => {
+  const desktop = await framedSheet();
+  await screenshot(desktop);
+  hitIn({ top: 50, S1: 7 });
+  assert.equal((await prepare(desktop, clickAt([40, 20]), "p-border")).error, "NOT_ACTIONABLE");
+  for (const owner of ["IFRAME", "FRAME", "OBJECT", "EMBED", "FENCEDFRAME"]) {
+    page(...SCREEN_PAGE, [owner, { $id: 60, $box: "0,25,30,10" }]);
+    await screenshot(desktop);
+    hitIn({ top: 60 });
+    assert.equal((await prepare(desktop, clickAt([10, 30]), `p-${owner}`)).error, "NOT_ACTIONABLE", owner);
+  }
+  assert.deepEqual(inputs(), []);
+});
+
+test("a point over a frame whose owner moved in the page since the screenshot is SCREENSHOT_OUTDATED at the prepare and at the commit and sends no input", async () => {
+  const desktop = await framedSheet();
+  hitIn({ top: 50, S1: 7 });
+  await screenshot(desktop);
+  const shifted: CrossFrame = { ...SHEET_FRAME, box: [40, 14, 50, 30] };
+  crossFrames([shifted]);
+  assert.equal((await prepare(desktop, clickAt([50, 20]), "p1")).error, "SCREENSHOT_OUTDATED");
+  assert.deepEqual(
+    fake.cdpCalls.filter((c) => c.method === "DOM.getNodeForLocation").map((c) => c.sessionId ?? null),
+    [null],
+  );
+  crossFrames([SHEET_FRAME]);
+  const report = await prepare(desktop, clickAt([50, 20]), "p2");
+  assert.equal(report.error, null);
+  crossFrames([shifted]);
+  assert.deepEqual(await commit(desktop, report), { result: null, error: "SCREENSHOT_OUTDATED" });
+  crossFrames([SHEET_FRAME]);
+  await screenshot(desktop);
+  fake.cdpErrors.set("7:DOM.getBoxModel", { code: -32000, message: "Could not compute box model." });
+  assert.equal((await prepare(desktop, clickAt([50, 20]), "p3")).error, "SCREENSHOT_OUTDATED");
+  assert.deepEqual(inputs(), []);
+});
+
+test("a point descends through a frame of another process into a frame that frame holds, matching each owner in its own session", async () => {
+  const cell = `${FRAME_SITE}/cell`;
+  const desktop = await screenPage(
+    [FRAME_SITE],
+    [
+      ["IFRAME", { $id: 40, $box: "40,10,50,30" }],
+      ["EMBED", { $id: 50, $box: "0,0,20,8" }],
+    ],
+  );
+  fake.frameTargets.set(7, [
+    { sessionId: "S1", targetId: "T-S1", type: "iframe", url: SHEET_FRAME.url, parent: null },
+    { sessionId: "S2", targetId: "T-S2", type: "iframe", url: cell, parent: "S1" },
+  ]);
+  for (const [session, url, body] of [
+    ["S1", SHEET_FRAME.url, [["IFRAME", { $id: 50, $box: "4,4,30,16" }]]],
+    ["S2", cell, [["CANVAS", { $id: 9, $box: "0,0,26,12" }]]],
+  ] as const) {
+    const snapshot = domSnapshot({ url, frameId: `T-${session}`, body: [...body] as DomNode[] }) as { documents: Record<string, unknown>[] };
+    Object.assign(snapshot.documents[0] ?? {}, { scrollOffsetX: 0, scrollOffsetY: 0 });
+    fake.sessionSnapshots.set(session, snapshot);
+  }
+  const owners: Record<string, [string, number, [number, number, number, number]]> = {
+    "T-S1": ["top", 40, [40, 10, 50, 30]],
+    "T-S2": ["S1", 50, [4, 4, 30, 16]],
+  };
+  fake.cdp.set("DOM.getFrameOwner", (call) => {
+    const owner = owners[String(call.params["frameId"])];
+    return owner !== undefined && owner[0] === (call.sessionId ?? "top") ? { backendNodeId: owner[1] } : {};
+  });
+  fake.cdp.set("DOM.getBoxModel", (call) => {
+    const owner = Object.values(owners).find(([session, node]) => session === (call.sessionId ?? "top") && node === call.params["backendNodeId"]);
+    const [l, t, w, h] = owner?.[2] ?? [0, 0, 0, 0];
+    return { model: { border: quad(l, t, w, h), content: quad(l + 2, t + 2, w - 4, h - 4), width: w, height: h } };
+  });
+  stage.ax[9] = { role: "generic", name: "Cell" };
+  await screenshot(desktop);
+  hitIn({ top: 40, S1: 50, S2: 9 });
+  const report = await prepare(desktop, clickAt([50, 20]), "p1");
+  assert.equal(report.error, null);
+  assert.equal(report.report?.frame_origin, FRAME_SITE);
+  assert.deepEqual(
+    fake.cdpCalls.filter((c) => c.method === "DOM.getNodeForLocation").map((c) => [c.sessionId ?? null, c.params["x"], c.params["y"]]),
+    [
+      [null, 50, 20],
+      ["S1", 8, 8],
+      ["S2", 2, 2],
+    ],
+  );
+  const from = fake.cdpCalls.length;
+  hitIn({ top: 50, S1: 50, S2: 9 });
+  assert.equal((await prepare(desktop, clickAt([50, 20]), "p2")).error, "NOT_ACTIONABLE");
+  assert.deepEqual(
+    fake.cdpCalls.slice(from).filter((c) => c.method === "DOM.getNodeForLocation").map((c) => c.sessionId ?? null),
+    [null],
+  );
+  assert.deepEqual(inputs(), []);
+});
+
+test("a point on the owner of a frame of the same process does not descend into it and is NOT_ACTIONABLE", async () => {
+  const desktop = await screenPage([SCREEN_SITE], [["IFRAME", { $id: 60, $box: "40,10,50,30" }]]);
+  const snapshot = domSnapshot(
+    { url: PAGE_URL, body: [["IFRAME", { $id: 60, $box: "40,10,50,30" }]] },
+    { url: `${SCREEN_SITE}/inner`, frameId: "F2", body: [["CANVAS", { $id: 61, $box: "42,12,46,26" }]] },
+  ) as { documents: Record<string, unknown>[] };
+  Object.assign(snapshot.documents[1] ?? {}, { scrollOffsetX: 0, scrollOffsetY: 0 });
+  fake.snapshots.set(7, snapshot);
+  fake.cdp.set("DOM.getFrameOwner", (call) => (call.sessionId === undefined && call.params["frameId"] === "F2" ? { backendNodeId: 60 } : {}));
+  fake.cdp.set("DOM.getBoxModel", () => ({ model: { border: quad(40, 10, 50, 30), content: quad(42, 12, 46, 26), width: 50, height: 30 } }));
+  await screenshot(desktop);
+  hitIn({ top: 60 });
+  assert.equal((await prepare(desktop, clickAt([50, 20]))).error, "NOT_ACTIONABLE");
+  assert.deepEqual(
+    fake.cdpCalls.filter((c) => c.method === "DOM.getNodeForLocation").map((c) => c.sessionId ?? null),
+    [null],
+  );
+  assert.deepEqual(inputs(), []);
+});
+
+test("a point over a frame whose session is gone since the screenshot is SCREENSHOT_OUTDATED and sends no input", async () => {
+  const desktop = await framedSheet();
+  await screenshot(desktop);
+  fake.onEvent.fire({ tabId: 7 }, "Target.detachedFromTarget", { sessionId: "S1" });
+  hitIn({ top: 50, S1: 7 });
+  assert.equal((await prepare(desktop, clickAt([50, 20]))).error, "SCREENSHOT_OUTDATED");
+  assert.deepEqual(
+    fake.cdpCalls.filter((c) => c.method === "DOM.getNodeForLocation").map((c) => c.sessionId ?? null),
+    [null],
+  );
+  assert.deepEqual(inputs(), []);
+});
+
+function keyLog(): unknown[] {
+  return fake.cdpCalls
+    .filter((c) => ["Input.dispatchKeyEvent", "Accessibility.getFullAXTree", "Page.getFrameTree"].includes(c.method))
+    .map((c) => (c.method === "Input.dispatchKeyEvent" ? `${String(c.params["type"])} ${String(c.params["key"])}` : c.method));
+}
+
+test("typing without a ref needs exactly one focused node, in a document of a site that works from screenshots", async () => {
+  const desktop = await screenPage();
+  assert.equal((await prepare(desktop, { type_focus: { text: "Jan" } }, "p1")).error, "NOT_ACTIONABLE");
+  stage.focused = GRID;
+  assert.equal((await prepare(desktop, { type_focus: { text: "Jan" } }, "p2")).error, null);
+  await flagSites(desktop, ["https://docs.example.org"]);
+  assert.equal((await prepare(desktop, { type_focus: { text: "Jan" } }, "p3")).error, "NOT_ACTIONABLE");
+  assert.deepEqual(inputs(), []);
+});
+
+test("typing without a ref sends key events, a line break as Enter and a tab as Tab, and checks the focus at the start, after each Enter and Tab and at the end", async () => {
+  const desktop = await screenPage();
+  stage.focused = GRID;
+  const report = await prepare(desktop, { type_focus: { text: "ab\tc\nd" } });
+  const from = keyLog().length;
+  const answer = await commit(desktop, report);
+  assert.equal(answer["error"], null, JSON.stringify(answer));
+  assert.deepEqual((answer["result"] as Record<string, unknown>)["target"], { role: "generic", name: "Grid" });
+  const log = keyLog().slice(from);
+  const tree = "Page.getFrameTree";
+  const focus = "Accessibility.getFullAXTree";
+  assert.deepEqual(log, [
+    focus,
+    tree,
+    tree,
+    focus,
+    tree,
+    tree,
+    "keyDown a",
+    "keyUp a",
+    tree,
+    "keyDown b",
+    "keyUp b",
+    tree,
+    "rawKeyDown Tab",
+    "keyUp Tab",
+    focus,
+    tree,
+    tree,
+    "keyDown c",
+    "keyUp c",
+    tree,
+    "keyDown Enter",
+    "keyUp Enter",
+    focus,
+    tree,
+    tree,
+    "keyDown d",
+    "keyUp d",
+    focus,
+    tree,
+  ]);
+  const enter = inputs().find((c) => c.params["key"] === "Enter")?.params;
+  assert.deepEqual(enter, { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r", unmodifiedText: "\r" });
+});
+
+test("a focus that moves to another node during typing stops it at the next Enter or Tab", async () => {
+  const desktop = await screenPage();
+  stage.focused = GRID;
+  fake.cdp.set("Input.dispatchKeyEvent", (call) => {
+    if (call.params["type"] === "keyUp" && call.params["key"] === "Tab") {
+      stage.focused = 21;
+    }
+    return {};
+  });
+  const report = await prepare(desktop, { type_focus: { text: "ab\tcd" } });
+  assert.deepEqual(await commit(desktop, report), { result: null, error: "INPUT_UNCONFIRMED" });
+  assert.deepEqual(
+    inputs().map((c) => `${String(c.params["type"])} ${String(c.params["key"])}`),
+    ["keyDown a", "keyUp a", "keyDown b", "keyUp b", "rawKeyDown Tab", "keyUp Tab"],
+  );
+});
+
+test("typing stops before the next character when the tab shows another page", async () => {
+  const desktop = await screenPage();
+  stage.focused = GRID;
+  fake.cdp.set("Input.dispatchKeyEvent", (call) => {
+    if (call.params["type"] === "keyUp") {
+      fake.frameTrees.set("7", { frameTree: { frame: { id: "main", loaderId: "L2" } } });
+    }
+    return {};
+  });
+  const report = await prepare(desktop, { type_focus: { text: "abc" } });
+  assert.deepEqual(await commit(desktop, report), { result: null, error: "INPUT_UNCONFIRMED" });
+  assert.deepEqual(inputs().length, 2);
+});
+
+test("a chord goes to the focused node as one key with its modifiers as often as repeat says, Ctrl as Command on a Mac", async () => {
+  const desktop = await screenPage();
+  assert.equal((await prepare(desktop, { press_chord: { key: "Ctrl+B", repeat: 1 } }, "p0")).error, "NOT_ACTIONABLE");
+  stage.focused = GRID;
+  const report = await prepare(desktop, { press_chord: { key: "Ctrl+B", repeat: 3 } });
+  assert.equal((await commit(desktop, report))["error"], null);
+  const bold = { key: "b", code: "KeyB", windowsVirtualKeyCode: 66, modifiers: 2 };
+  assert.deepEqual(
+    inputs().map((c) => c.params),
+    [1, 2, 3].flatMap(() => [
+      { type: "rawKeyDown", ...bold },
+      { type: "keyUp", ...bold },
+    ]),
+  );
+  const before = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { value: { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)" }, configurable: true });
+  try {
+    const mac = await prepare(desktop, { press_chord: { key: "Ctrl+Shift+ArrowDown", repeat: 1 } }, "p2");
+    assert.equal((await commit(desktop, mac))["error"], null);
+  } finally {
+    if (before !== undefined) {
+      Object.defineProperty(globalThis, "navigator", before);
+    }
+  }
+  assert.deepEqual(inputs().at(-1)?.params, { type: "keyUp", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40, modifiers: 12 });
+});
+
+test("a repeated chord stops with no further key when the focus leaves the documents of sites that work from screenshots", async () => {
+  const frameSite = "https://docs.example.org";
+  const desktop = await screenPage([frameSite], [["IFRAME", { $id: 50, $box: "40,10,50,30" }], ...SCREEN_PAGE]);
+  fake.frameTargets.set(7, [{ sessionId: "S1", targetId: "T-S1", type: "iframe", url: `${frameSite}/sheet`, parent: null }]);
+  fake.sessionSnapshots.set("S1", domSnapshot({ url: `${frameSite}/sheet`, frameId: "T-S1", body: [["CANVAS", { $id: 7 }]] }));
+  stage.ax[7] = { role: "generic", name: "Sheet" };
+  let focus: { session: string | undefined; node: number } = { session: "S1", node: 7 };
+  fake.cdp.set("Accessibility.getFullAXTree", (call) =>
+    call.sessionId === focus.session
+      ? { nodes: [{ backendDOMNodeId: focus.node, role: { value: "generic" }, properties: [{ name: "focused", value: { value: true } }] }] }
+      : { nodes: [] },
+  );
+  let tabs = 0;
+  fake.cdp.set("Input.dispatchKeyEvent", (call) => {
+    if (call.params["type"] === "keyUp" && ++tabs === 2) {
+      focus = { session: undefined, node: 23 };
+    }
+    return {};
+  });
+  const report = await prepare(desktop, { press_chord: { key: "Tab", repeat: 5 } });
+  assert.equal(report.error, null);
+  assert.deepEqual(await commit(desktop, report), { result: null, error: "INPUT_UNCONFIRMED" });
+  assert.deepEqual(
+    inputs().map((c) => `${String(c.params["type"])} ${String(c.params["key"])}`),
+    ["rawKeyDown Tab", "keyUp Tab", "rawKeyDown Tab", "keyUp Tab"],
+  );
+});
+
+test("a chord series follows the focus to another node of a document of a site that works from screenshots and checks it at the end", async () => {
+  const desktop = await screenPage();
+  stage.focused = GRID;
+  fake.cdp.set("Input.dispatchKeyEvent", (call) => {
+    if (call.params["type"] === "keyUp") {
+      stage.focused = stage.focused === GRID ? 21 : GRID;
+    }
+    return {};
+  });
+  const report = await prepare(desktop, { press_chord: { key: "Tab", repeat: 2 } });
+  const from = keyLog().length;
+  assert.equal((await commit(desktop, report))["error"], null);
+  const focus = "Accessibility.getFullAXTree";
+  assert.deepEqual(
+    keyLog()
+      .slice(from)
+      .filter((entry) => entry !== "Page.getFrameTree"),
+    [focus, focus, "rawKeyDown Tab", "keyUp Tab", focus, "rawKeyDown Tab", "keyUp Tab", focus],
+  );
+});
+
+const OWNER = 50;
+const INNER = 60;
+
+function pageWithChildFrame(childUrl: string): void {
+  const snapshot = domSnapshot(
+    { url: PAGE_URL, body: [["IFRAME", { $id: OWNER, $box: "0,0,10,10" }], ...SCREEN_PAGE] },
+    { url: childUrl, frameId: "F1", body: [["DIV", { $id: INNER }]] },
+  ) as { documents: { nodes: Record<string, unknown> }[] };
+  const main = snapshot.documents[0];
+  assert.ok(main !== undefined);
+  main.nodes["contentDocumentIndex"] = { index: [3], value: [1] };
+  fake.snapshots.set(7, snapshot);
+}
+
+function moveFocusAfterFirstKey(node: number): void {
+  let sent = 0;
+  fake.cdp.set("Input.dispatchKeyEvent", (call) => {
+    if (call.params["type"] === "keyUp" && ++sent === 1) {
+      stage.focused = node;
+    }
+    return {};
+  });
+}
+
+for (const url of ["about:srcdoc", "about:blank"]) {
+  test(`a Tab that moves the focus into an ${url} child document stops the chord series, whatever origin the document inherits`, async () => {
+    const desktop = await screenPage();
+    pageWithChildFrame(url);
+    stage.focused = GRID;
+    moveFocusAfterFirstKey(INNER);
+    const report = await prepare(desktop, { press_chord: { key: "Tab", repeat: 3 } });
+    assert.equal(report.error, null);
+    assert.deepEqual(await commit(desktop, report), { result: null, error: "INPUT_UNCONFIRMED" });
+    assert.deepEqual(
+      inputs().map((c) => `${String(c.params["type"])} ${String(c.params["key"])}`),
+      ["rawKeyDown Tab", "keyUp Tab"],
+    );
+  });
+}
+
+test("typing without a ref into an about:srcdoc document is NOT_ACTIONABLE", async () => {
+  const desktop = await screenPage();
+  pageWithChildFrame("about:srcdoc");
+  stage.focused = INNER;
+  assert.equal((await prepare(desktop, { type_focus: { text: "Jan" } })).error, "NOT_ACTIONABLE");
+});
+
+test("a frame element holding the focus is no target: typing without a ref is NOT_ACTIONABLE and a chord series stops when the focus moves there", async () => {
+  const desktop = await screenPage();
+  pageWithChildFrame(`${SCREEN_SITE}/inner`);
+  stage.focused = OWNER;
+  assert.equal((await prepare(desktop, { type_focus: { text: "Jan" } }, "p0")).error, "NOT_ACTIONABLE");
+  stage.focused = GRID;
+  moveFocusAfterFirstKey(OWNER);
+  const report = await prepare(desktop, { press_chord: { key: "Tab", repeat: 3 } });
+  assert.equal(report.error, null);
+  assert.deepEqual(await commit(desktop, report), { result: null, error: "INPUT_UNCONFIRMED" });
+  assert.equal(inputs().length, 2);
+});
+
+test("a chord series attaches new frames before each read of the focus", async () => {
+  const desktop = await screenPage();
+  stage.focused = GRID;
+  const report = await prepare(desktop, { press_chord: { key: "Shift+ArrowDown", repeat: 2 } });
+  const from = fake.cdpCalls.length;
+  assert.equal((await commit(desktop, report))["error"], null);
+  const log = fake.cdpCalls
+    .slice(from)
+    .filter((c) => ["Target.setAutoAttach", "Accessibility.getFullAXTree", "Input.dispatchKeyEvent"].includes(c.method))
+    .map((c) => (c.method === "Target.setAutoAttach" ? `attach ${String(c.params["autoAttach"])}` : c.method))
+    .filter((entry, i, all) => entry !== all[i - 1] || entry === "Accessibility.getFullAXTree");
+  const series = log.slice(log.indexOf("Input.dispatchKeyEvent") - 3);
+  assert.deepEqual(series, [
+    "attach false",
+    "attach true",
+    "Accessibility.getFullAXTree",
+    "Input.dispatchKeyEvent",
+    "attach false",
+    "attach true",
+    "Accessibility.getFullAXTree",
+    "Input.dispatchKeyEvent",
+    "attach false",
+    "attach true",
+    "Accessibility.getFullAXTree",
+  ]);
+});
+
+test("a chord series whose focus stays on one node reads that node's document once", async () => {
+  const desktop = await screenPage();
+  stage.focused = GRID;
+  const report = await prepare(desktop, { press_chord: { key: "Shift+ArrowDown", repeat: 5 } });
+  const from = fake.cdpCalls.length;
+  assert.equal((await commit(desktop, report))["error"], null);
+  const calls = fake.cdpCalls.slice(from);
+  const firstKey = calls.findIndex((c) => c.method === "Input.dispatchKeyEvent");
+  const snapshots = calls.slice(firstKey).filter((c) => c.method === "DOMSnapshot.captureSnapshot");
+  assert.equal(snapshots.length, 0);
+});
+
+for (const [name, action] of [
+  ["a chord series", { press_chord: { key: "Shift+ArrowDown", repeat: 4 } }],
+  ["typing without a ref", { type_focus: { text: "abcd" } }],
+] as const) {
+  test(`${name} stops before the next key when the site's flag is removed while it runs`, async () => {
+    const desktop = await screenPage();
+    stage.focused = GRID;
+    let sent = 0;
+    fake.cdp.set("Input.dispatchKeyEvent", (call) => {
+      if (call.params["type"] === "keyUp" && ++sent === 1) {
+        fake.session.data.set("session", { ...session(), screenshotSites: [] });
+      }
+      return {};
+    });
+    const report = await prepare(desktop, action);
+    assert.equal(report.error, null);
+    assert.deepEqual(await commit(desktop, report), { result: null, error: "INPUT_UNCONFIRMED" });
+    assert.equal(inputs().length, 2);
+  });
+}
+
+test("scroll with a coordinate turns the wheel at that point of the last screenshot and drops it", async () => {
+  const desktop = await screenPage();
+  const wheel = (coordinate: [number, number]): Promise<Record<string, unknown>> =>
+    result(desktop, desktop.call("s1", "scroll", "t1", null, { direction: "down", coordinate }));
+  assert.deepEqual(await wheel([60, 20]), { result: null, error: "SCREENSHOT_OUTDATED" });
+  await screenshot(desktop);
+  assert.deepEqual(await wheel([15, 15]), { result: null, error: "NOT_ACTIONABLE" });
+  await screenshot(desktop);
+  assert.deepEqual(await wheel([60, 20]), { result: { tab: "t1", origin: SCREEN_SITE }, error: null });
+  assert.deepEqual(fake.cdpCalls.filter((c) => c.method === "Input.dispatchMouseEvent").map((c) => c.params), [
+    { type: "mouseWheel", x: 60, y: 20, deltaX: 0, deltaY: 40 },
+  ]);
+  assert.deepEqual(await wheel([60, 20]), { result: null, error: "SCREENSHOT_OUTDATED" });
+});
+
+test("scroll with a coordinate in a session without a site that works from screenshots is ACTION_BLOCKED_BY_POLICY", async () => {
+  const desktop = await savePage();
+  fake.cdp.set("Page.getLayoutMetrics", () => viewMetrics());
+  assert.deepEqual(await result(desktop, desktop.call("s1", "scroll", "t1", null, { direction: "down", coordinate: [10, 10] })), {
+    result: null,
+    error: "ACTION_BLOCKED_BY_POLICY",
+  });
+  assert.equal(fake.cdpCalls.filter((c) => c.method === "Input.dispatchMouseEvent").length, 0);
+});
+
+test("a point action's consent window offers the task answer Desktop allows, shows the point and the node under it, and its answer goes to Desktop", async () => {
+  const desktop = await screenPage();
+  await screenshot(desktop);
+  hitAt(GRID);
+  const report = await prepare(desktop, clickAt([60, 20]));
+  askConsent(desktop, report);
+  await waitFor(() => actState().requests.length === 1);
+  const [shown] = actState().requests;
+  assert.equal(shown?.taskAllowed, true);
+  assert.deepEqual(shown?.view.action, clickAt([60, 20]));
+  assert.equal(shown?.view.name, "Grid");
+  assert.equal(shown?.view.frameOrigin, SCREEN_SITE);
+  const digest = report.report?.action_digest ?? "";
+  assert.deepEqual(await controller.handlePanelRequest({ cmd: "answer", consentId: "k1", digest, answer: "once" }), { ok: true, detail: "once" });
+  await waitFor(() => desktop.answers.length === 1);
+  assert.deepEqual(desktop.answers, [{ session: "s1", consent_id: "k1", action_digest: digest, answer: "once" }]);
+  assert.equal((await commit(desktop, report))["error"], null);
+});
+
+function wideMetrics(pageY = 0): unknown {
+  const viewport = { pageX: 0, pageY, clientWidth: 400, clientHeight: 300 };
+  return { layoutViewport: viewport, cssLayoutViewport: viewport, cssVisualViewport: { ...viewport, offsetX: 0, offsetY: 0, scale: 1, zoom: 1 } };
+}
+
+async function wideScreenPage(): Promise<FakeDesktop> {
+  const desktop = await screenPage();
+  canvas.width = 800;
+  canvas.height = 600;
+  fake.cdp.set("Page.getLayoutMetrics", () => wideMetrics());
+  await screenshot(desktop);
+  hitAt(GRID);
+  return desktop;
+}
+
+function captures(): number {
+  return fake.cdpCalls.filter((c) => c.method === "Page.captureScreenshot").length;
+}
+
+test("a point action's consent window carries a fresh masked crop around the point, enlarged 2.5 times, with the dot where the click lands", async () => {
+  const desktop = await wideScreenPage();
+  const report = await prepare(desktop, clickAt([600, 40]));
+  const before = captures();
+  canvas.events.length = 0;
+  askConsent(desktop, report);
+  await waitFor(() => actState().requests.length === 1);
+  assert.equal(captures(), before + 1);
+  assert.deepEqual(actState().requests[0]?.crop, { image: base64urlEncode(FAKE_JPEG), width: 320, height: 200, dot: { x: 160, y: 50 } });
+  assert.deepEqual(canvas.encoded.at(-1), { from: { x: 472, y: 0, width: 256, height: 160 }, to: { width: 320, height: 200 } });
+  assert.deepEqual(canvas.events, ["decode", "paint", "encode"]);
+  assert.ok((canvas.painted.at(-1) ?? []).some((rect) => rect.x <= 20 && rect.y <= 20), "the input stays painted");
+});
+
+test("the crop of a point action on a tab behind another is taken under focus emulation without bringing the tab to the front", async () => {
+  const desktop = await wideScreenPage();
+  const report = await prepare(desktop, clickAt([600, 40]));
+  const tab = fake.tabs.get(7);
+  assert.ok(tab !== undefined);
+  tab.active = false;
+  fake.cdp.set("Emulation.setFocusEmulationEnabled", () => ({}));
+  const from = fake.cdpCalls.length;
+  askConsent(desktop, report);
+  await waitFor(() => actState().requests.length === 1);
+  assert.deepEqual(actState().requests[0]?.crop, { image: base64urlEncode(FAKE_JPEG), width: 320, height: 200, dot: { x: 160, y: 50 } });
+  const calls = fake.cdpCalls.slice(from).flatMap((c) => (c.method === "Emulation.setFocusEmulationEnabled" ? [`emulation ${String(c.params["enabled"])}`] : c.method === "Page.captureScreenshot" || c.method === "Page.bringToFront" ? [c.method] : []));
+  assert.deepEqual(calls, ["emulation true", "Page.captureScreenshot", "emulation false"]);
+  assert.equal(tab.active, false);
+});
+
+test("a crop near the edge of the view stays inside it and moves the dot instead", async () => {
+  const desktop = await wideScreenPage();
+  const report = await prepare(desktop, clickAt([790, 590]));
+  askConsent(desktop, report);
+  await waitFor(() => actState().requests.length === 1);
+  assert.deepEqual(actState().requests[0]?.crop, { image: base64urlEncode(FAKE_JPEG), width: 320, height: 200, dot: { x: 307.5, y: 187.5 } });
+  assert.deepEqual(canvas.encoded.at(-1)?.from, { x: 544, y: 440, width: 256, height: 160 });
+});
+
+test("a view that changed since the screenshot gives no crop and the window takes only Deny", async () => {
+  const desktop = await wideScreenPage();
+  const report = await prepare(desktop, clickAt([600, 40]));
+  fake.cdp.set("Page.getLayoutMetrics", () => wideMetrics(30));
+  const encoded = canvas.encoded.length;
+  askConsent(desktop, report);
+  await waitFor(() => actState().requests.length === 1);
+  assert.deepEqual(actState().requests[0]?.crop, { error: "SCREENSHOT_OUTDATED" });
+  assert.equal(canvas.encoded.length, encoded);
+  const digest = report.report?.action_digest ?? "";
+  for (const answer of ["once", "task"] as const) {
+    await assert.rejects(controller.handlePanelRequest({ cmd: "answer", consentId: "k1", digest, answer }), /cannot show the marked place/);
+  }
+  assert.deepEqual(desktop.answers, []);
+  assert.deepEqual(await controller.handlePanelRequest({ cmd: "answer", consentId: "k1", digest, answer: "deny" }), { ok: true, detail: "deny" });
+});
+
+test("typing to the focus and a chord ask without a crop and take no screenshot for the window", async () => {
+  const desktop = await screenPage();
+  stage.focused = GRID;
+  const before = captures();
+  const typed = await prepare(desktop, { type_focus: { text: "Jan\tKowalski" } }, "p1");
+  const chord = await prepare(desktop, { press_chord: { key: "Ctrl+B", repeat: 3 } }, "p2");
+  askConsent(desktop, typed, "k1");
+  askConsent(desktop, chord, "k2");
+  await waitFor(() => actState().requests.length === 2);
+  assert.deepEqual(
+    actState().requests.map((r) => r.crop),
+    [null, null],
+  );
+  assert.equal(captures(), before);
+});
+
+const SHEET_PAGE: DomNode[] = [["CANVAS", { $id: 22, $box: "0,0,100,30" }]];
+
+async function sheetPage(capabilities = ["act.screenshots"]): Promise<FakeDesktop> {
+  const desktop = await actSession({ capabilities });
+  page(...SHEET_PAGE);
+  fake.cdp.set("Page.getLayoutMetrics", () => viewMetrics());
+  fake.cdp.set("Page.captureScreenshot", () => ({ data: Buffer.from("PNG").toString("base64") }));
+  return desktop;
+}
+
+function screenshotRequests(desktop: FakeDesktop): unknown[] {
+  return desktop.events.filter((e) => e["kind"] === "screenshots.request");
+}
+
+test("a screenshot that paints a large canvas offers working from screenshots on its site, and nothing goes to Desktop before a click", async () => {
+  const desktop = await sheetPage();
+  await screenshot(desktop);
+  await waitFor(() => actState().offers.length === 1);
+  assert.deepEqual(actState().offers, [{ session: "s1", tab: "t1", origin: SCREEN_SITE, tabOrigin: SCREEN_SITE }]);
+  await settle();
+  assert.deepEqual(screenshotRequests(desktop), []);
+});
+
+test("Set up in Speedwave sends one screenshots.request with the extension's origin, and the site is not offered again in the session", async () => {
+  const desktop = await sheetPage();
+  await screenshot(desktop);
+  await waitFor(() => actState().offers.length === 1);
+  assert.deepEqual(await controller.handlePanelRequest({ cmd: "screenshots", origin: SCREEN_SITE, setUp: true }), { ok: true, detail: "sent" });
+  await waitFor(() => screenshotRequests(desktop).length === 1);
+  assert.deepEqual(screenshotRequests(desktop), [{ kind: "screenshots.request", tab: null, origin: SCREEN_SITE, title: null, blocker: null }]);
+  assert.deepEqual(actState().offers, []);
+  await assert.rejects(controller.handlePanelRequest({ cmd: "screenshots", origin: SCREEN_SITE, setUp: true }), /no longer waiting/);
+  await screenshot(desktop);
+  await settle();
+  assert.deepEqual(actState().offers, []);
+  assert.equal(screenshotRequests(desktop).length, 1);
+});
+
+test("Not now sends nothing and the site is not offered again in the session", async () => {
+  const desktop = await sheetPage();
+  await screenshot(desktop);
+  await waitFor(() => actState().offers.length === 1);
+  assert.deepEqual(await controller.handlePanelRequest({ cmd: "screenshots", origin: SCREEN_SITE, setUp: false }), { ok: true, detail: "dismissed" });
+  assert.deepEqual(actState().offers, []);
+  await screenshot(desktop);
+  await settle();
+  assert.deepEqual(actState().offers, []);
+  assert.deepEqual(screenshotRequests(desktop), []);
+});
+
+test("a site the panel did not offer cannot be sent, whatever origin the panel names", async () => {
+  const desktop = await sheetPage();
+  await assert.rejects(controller.handlePanelRequest({ cmd: "screenshots", origin: "https://evil.example", setUp: true }), /no longer waiting/);
+  await settle();
+  assert.deepEqual(screenshotRequests(desktop), []);
+});
+
+test("no offer for a Desktop that does not take screenshots.request, nor for a site that already works from screenshots", async () => {
+  const older = await sheetPage([]);
+  await screenshot(older);
+  await settle();
+  assert.deepEqual(actState().offers, []);
+  await flagSites(older, [SCREEN_SITE]);
+  await screenshot(older);
+  await settle();
+  assert.deepEqual(actState().offers, []);
+});
+
+test("the link drops a screenshots.request for a Desktop that does not take it and sends the events after it", async () => {
+  for (const capabilities of [[], ["act.screenshots"]]) {
+    const desktop = await sheetPage(capabilities);
+    const link = controller.link;
+    assert.ok(link !== null);
+    await link.sendEvent("s1", { kind: "screenshots.request", tab: null, origin: SCREEN_SITE, title: null, blocker: null });
+    await link.sendEvent("s1", { kind: "site.denied", tab: null, origin: SCREEN_SITE, title: null, blocker: null });
+    await waitFor(() => desktop.events.some((e) => e["kind"] === "site.denied"));
+    assert.equal(screenshotRequests(desktop).length, capabilities.length, capabilities.join());
+    await link.close();
+  }
+});
+
+test("View only offers nothing, Browse does, and an offer is not sent once the level is View only", async () => {
+  const desktop = await sheetPage();
+  desktop.policy("s1", { level: "view", sites: SITES });
+  await waitFor(() => session()?.level === "view");
+  await screenshot(desktop);
+  await settle();
+  assert.deepEqual(actState().offers, []);
+  desktop.policy("s1", { level: "browse", sites: SITES });
+  await waitFor(() => session()?.level === "browse");
+  await screenshot(desktop);
+  await waitFor(() => actState().offers.length === 1);
+  desktop.policy("s1", { level: "view", sites: SITES });
+  await waitFor(() => session()?.level === "view");
+  await assert.rejects(controller.handlePanelRequest({ cmd: "screenshots", origin: SCREEN_SITE, setUp: true }), /View only/);
+  await settle();
+  assert.deepEqual(screenshotRequests(desktop), []);
+});
+
+test("the offers of a session go when it ends", async () => {
+  const desktop = await sheetPage();
+  await screenshot(desktop);
+  await waitFor(() => actState().offers.length === 1);
+  await controller.handlePanelRequest({ cmd: "end" });
+  await waitFor(() => actState().offers.length === 0);
+});
+
+for (const capabilities of [["act.screenshots"], []]) {
+  test(`a click on a checkbox returns its state before and after the click, Desktop capabilities [${capabilities.join()}]`, async () => {
+    const desktop = await actSession({ capabilities });
+    const box = (checked: boolean): DomNode => ["INPUT", { type: "checkbox", "aria-label": "Squash commits", $id: 51, $checked: checked }];
+    page(box(false));
+    stage.ax = { 51: { role: "checkbox", name: "Squash commits" } };
+    assert.equal(await readPage(desktop), "field [Squash commits](#e1) (unchecked)");
+    stage.onRelease = () => {
+      page(box(true));
+      return {};
+    };
+    const done = resultOf(await commit(desktop, await prepare(desktop, { click: { element: "e1", button: "left", click_count: 1 } })));
+    if (capabilities.length > 0) {
+      assert.deepEqual(done["control"], { before: ["unchecked"], after: ["checked"] });
+    } else {
+      assert.ok(!("control" in done), JSON.stringify(done));
+    }
+  });
+}
+
+test("a click on a button that is no control, or on a control gone after the click, reports no state or a null state after", async () => {
+  const desktop = await actSession({ capabilities: ["act.screenshots"] });
+  page(["BUTTON", { $id: 52 }, "Save"], ["BUTTON", { "aria-expanded": "false", $id: 53 }, "Advanced"]);
+  stage.ax = { 52: { role: "button", name: "Save" }, 53: { role: "button", name: "Advanced" } };
+  assert.equal(await readPage(desktop), "[Save](#e1)[Advanced](#e2) (collapsed)");
+  const plain = resultOf(await commit(desktop, await prepare(desktop, { click: { element: "e1", button: "left", click_count: 1 } }, "p1")));
+  assert.ok(!("control" in plain));
+  stage.onRelease = () => {
+    page(["BUTTON", { $id: 52 }, "Save"]);
+    return {};
+  };
+  const gone = resultOf(await commit(desktop, await prepare(desktop, { click: { element: "e2", button: "left", click_count: 1 } }, "p2")));
+  assert.deepEqual(gone["control"], { before: ["collapsed"], after: null });
+});
+
+const SIGN_IN: DomNode[] = [
+  [
+    "FORM",
+    { action: "/login", method: "post" },
+    ["INPUT", { type: "text", "aria-label": "Username", $id: 61 }],
+    ["INPUT", { type: "password", "aria-label": "Password", $id: 62, $value: "hunter2-SECRET" }],
+  ],
+];
+
+for (const capabilities of [["act.screenshots"], []]) {
+  test(`typing into a sign-in form names the password field, never its value, in the prepared report, Desktop capabilities [${capabilities.join()}]`, async () => {
+    const desktop = await actSession({ capabilities });
+    page(...SIGN_IN);
+    stage.ax = { 61: { role: "textbox", name: "Username" }, 62: { role: "textbox", name: "Password" } };
+    await readPage(desktop);
+    const report = await prepare(desktop, { type: { element: "e1", text: "anna", replace: false } });
+    assert.equal(report.report?.user_step, "password");
+    assert.equal(report.report?.step_field, capabilities.length > 0 ? "Password" : undefined);
+    assert.ok(capabilities.length > 0 || !("step_field" in (report.report ?? {})));
+    assert.doesNotMatch(JSON.stringify(desktop.received), /hunter2/);
+  });
+}
+
+test("typing into a long settings form with a password field far away is plain input with no step field", async () => {
+  const desktop = await actSession({ capabilities: ["act.screenshots"] });
+  page([
+    "FORM",
+    { action: "/settings", method: "post" },
+    ["INPUT", { type: "text", "aria-label": "Merge request title template", $id: 71 }],
+    ["TEXTAREA", { "aria-label": "Merge request description template", $id: 72 }],
+    ["INPUT", { type: "text", "aria-label": "Squash commit message template", $id: 73 }],
+    ["INPUT", { type: "checkbox", "aria-label": "Delete source branch", $id: 74, $checked: true }],
+    ["INPUT", { type: "password", "aria-label": "Webhook secret token", $id: 75 }],
+  ]);
+  stage.ax = { 71: { role: "textbox", name: "Merge request title template" } };
+  await readPage(desktop);
+  const report = await prepare(desktop, { type: { element: "e1", text: "Draft: %{title}", replace: true } });
+  assert.deepEqual([report.report?.kind, report.report?.user_step, report.report?.step_field], ["input", null, undefined]);
+});
+
+test("the step field label passes the secret filter", async () => {
+  const desktop = await actSession({ capabilities: ["act.screenshots"] });
+  page(["INPUT", { type: "password", "aria-label": "Token glpat-" + "abcdefghijklmnopqrstuvwxyz", $id: 81 }]);
+  stage.ax = { 81: { role: "textbox", name: "Token glpat-" + "abcdefghijklmnopqrstuvwxyz" } };
+  await readPage(desktop);
+  const report = await prepare(desktop, { type: { element: "e1", text: "x", replace: false } });
+  assert.equal(report.report?.step_field, "Token [ukryto sekret]");
+  assert.doesNotMatch(JSON.stringify(desktop.received), /glpat/);
 });

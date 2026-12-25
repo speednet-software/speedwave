@@ -68,7 +68,7 @@ pub enum ActionVerdict {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConsentAsk {
     digest: Digest,
-    task_origin: Option<Origin>,
+    task_scope: Option<TaskScope>,
     full_address: bool,
     reads: BTreeSet<Origin>,
 }
@@ -99,7 +99,7 @@ pub enum AnswerRefused {
 #[derive(Debug, Clone, Default)]
 pub struct ProjectConsents {
     tabs: BTreeMap<TabRef, TabAction>,
-    task: BTreeMap<Origin, TaskGrant>,
+    task: BTreeMap<TaskScope, TaskGrant>,
     settled: VecDeque<(ConsentId, Settlement)>,
 }
 
@@ -125,6 +125,18 @@ struct TaskGrant {
     consent: ConsentId,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct TaskScope {
+    origin: Origin,
+    target: Target,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Target {
+    Element,
+    Screen,
+}
+
 enum Requirement {
     Free(Option<DecisionSource>),
     Consent(Need),
@@ -134,7 +146,7 @@ enum Requirement {
 }
 
 struct Need {
-    task_origin: Option<Origin>,
+    task_scope: Option<TaskScope>,
     full_address: bool,
     carries_data: bool,
     receivers: Vec<Origin>,
@@ -163,7 +175,7 @@ impl CallTime {
 impl ConsentAsk {
     /// Whether the task answer is offered.
     pub fn task_allowed(&self) -> bool {
-        self.task_origin.is_some()
+        self.task_scope.is_some()
     }
 
     /// Whether the request shows the whole address.
@@ -232,7 +244,7 @@ impl ProjectConsents {
         }
         ActionVerdict::Ask(ConsentAsk {
             digest,
-            task_origin: need.task_origin,
+            task_scope: need.task_scope,
             full_address: need.full_address,
             reads: check.session.reads().clone(),
         })
@@ -282,15 +294,15 @@ impl ProjectConsents {
             held.request = Some(request);
             return Err(AnswerRefused::OtherAction);
         }
-        let source = match (answer, request.ask.task_origin.clone()) {
+        let source = match (answer, request.ask.task_scope.clone()) {
             (ConsentAnswer::Deny, _) => DecisionSource::Denied,
             (ConsentAnswer::Once, _) => {
                 held.once = Some((request.deadline, request.id.clone()));
                 DecisionSource::Once
             }
-            (ConsentAnswer::Task, Some(origin)) => {
+            (ConsentAnswer::Task, Some(scope)) => {
                 self.task.insert(
-                    origin,
+                    scope,
                     TaskGrant {
                         until: now + TASK_CONSENT,
                         reads: request.ask.reads,
@@ -399,9 +411,9 @@ impl ProjectConsents {
 
     fn task_covers(&self, need: &Need, session: &Session) -> Option<ConsentId> {
         let grant = need
-            .task_origin
+            .task_scope
             .as_ref()
-            .and_then(|origin| self.task.get(origin))?;
+            .and_then(|scope| self.task.get(scope))?;
         let new_reads = session
             .reads()
             .iter()
@@ -437,6 +449,14 @@ fn requirement(check: &ActionCheck<'_>) -> Requirement {
     if tab_origin != Some(&report.top_origin) {
         return Requirement::Refuse(ErrorCode::TabNotInSession);
     }
+    let screen_blocked = check.prepare.action.works_from_screenshot()
+        && !check.policy.works_from_screenshots_on(&report.frame_origin);
+    let field_step = report
+        .user_step
+        .is_some_and(|step| step.is_field_step(report.kind));
+    if screen_blocked && !field_step {
+        return Requirement::Refuse(ErrorCode::ActionBlockedByPolicy);
+    }
     let mut receivers = vec![report.frame_origin.clone()];
     receivers.extend(report.destination_origin.clone());
     receivers.dedup();
@@ -452,7 +472,7 @@ fn requirement(check: &ActionCheck<'_>) -> Requirement {
     };
     let once = |full_address| {
         Requirement::Consent(Need {
-            task_origin: None,
+            task_scope: None,
             full_address,
             carries_data: true,
             receivers: Vec::new(),
@@ -471,9 +491,17 @@ fn requirement(check: &ActionCheck<'_>) -> Requirement {
     if let Some(origin) = built {
         receivers = vec![origin];
     }
+    let target = if check.prepare.action.works_from_screenshot() {
+        Target::Screen
+    } else {
+        Target::Element
+    };
     let need = Need {
-        task_origin: match receivers.as_slice() {
-            [only] => Some(only.clone()),
+        task_scope: match receivers.as_slice() {
+            [only] => Some(TaskScope {
+                origin: only.clone(),
+                target,
+            }),
             _ => None,
         },
         full_address: false,
@@ -483,10 +511,11 @@ fn requirement(check: &ActionCheck<'_>) -> Requirement {
     if carries_data && reads_elsewhere(check.session.reads(), &need.receivers) {
         return Requirement::Consent(need);
     }
-    let trusted = need
-        .receivers
-        .iter()
-        .all(|origin| check.policy.trusts(origin));
+    let trusted = !check.prepare.action.works_from_screenshot()
+        && need
+            .receivers
+            .iter()
+            .all(|origin| check.policy.trusts(origin));
     match category {
         Category::Free => Requirement::Free(None),
         Category::Always => Requirement::Consent(need),
@@ -528,15 +557,19 @@ fn url_origin(url: &PageUrl) -> Option<Origin> {
 
 fn effective_kind(reported: ActionKind, action: &ActionArgs) -> ActionKind {
     let floor = match action {
-        ActionArgs::Type(_) => ActionKind::Input,
+        ActionArgs::Type(_) | ActionArgs::TypeFocus(_) => ActionKind::Input,
         ActionArgs::Upload(_) => ActionKind::Upload,
-        ActionArgs::Select(_) | ActionArgs::DialogRespond(_) => ActionKind::Interact,
+        ActionArgs::Select(_) | ActionArgs::DialogRespond(_) | ActionArgs::PressChord(_) => {
+            ActionKind::Interact
+        }
         ActionArgs::PressKey(args) => match args.key {
             Key::Enter => ActionKind::Submit,
             Key::Backspace | Key::Delete => ActionKind::Input,
             _ => ActionKind::Interact,
         },
-        ActionArgs::Click(_) | ActionArgs::Navigate(_) => ActionKind::Navigate,
+        ActionArgs::Click(_) | ActionArgs::ClickPoint(_) | ActionArgs::Navigate(_) => {
+            ActionKind::Navigate
+        }
         ActionArgs::Hover(_) | ActionArgs::Wait(_) | ActionArgs::CloseTab(_) => ActionKind::Read,
     };
     if rank(floor) > rank(reported) {
@@ -577,6 +610,7 @@ fn action_category(check: &ActionCheck<'_>) -> Category {
             history: Some(_), ..
         }) => Category::Always,
         ActionArgs::CloseTab(_) if !opened_by_agent => Category::Always,
+        ref action if action.works_from_screenshot() => Category::Change,
         _ => Category::Free,
     }
 }
@@ -591,8 +625,9 @@ fn reads_elsewhere<'a>(reads: impl IntoIterator<Item = &'a Origin>, receivers: &
 mod tests {
     use super::*;
     use speedwave_browser_protocol::{
-        ClickArgs, EmptyBody, HistoryStep, LinkRef, MouseButton, PageUrl, PressKeyArgs, SessionId,
-        SitesMode, TabInfo, TypeArgs, UploadArgs, UploadFile, WaitArgs,
+        Chord, ClickArgs, ClickPointArgs, EmptyBody, HistoryStep, LinkRef, MouseButton, PageUrl,
+        PressChordArgs, PressKeyArgs, SessionId, SitesMode, TabInfo, TypeArgs, TypeFocusArgs,
+        UploadArgs, UploadFile, WaitArgs,
     };
 
     use crate::settings::{BrowserSettings, SiteRule};
@@ -632,9 +667,11 @@ mod tests {
                         site: (*site).into(),
                         build_urls: *site == JIRA,
                         trusted: trusted.contains(site),
+                        work_from_screenshots: *site == EXCEL,
                     })
                     .collect(),
                 consent,
+                screenshot: true,
                 ..BrowserSettings::default()
             },
             false,
@@ -732,6 +769,7 @@ mod tests {
             destination_origin: None,
             basis_digest: digest(n),
             action_digest: digest(0),
+            step_field: None,
         }
     }
 
@@ -914,6 +952,144 @@ mod tests {
         )));
     }
 
+    fn screen_actions() -> [ActionArgs; 3] {
+        [
+            ActionArgs::ClickPoint(ClickPointArgs {
+                coordinate: [812, 433],
+                click_count: 1,
+                modifiers: vec![],
+            }),
+            ActionArgs::TypeFocus(TypeFocusArgs {
+                text: "Jan\t1200\n".into(),
+            }),
+            ActionArgs::PressChord(PressChordArgs {
+                key: Chord::CtrlB,
+                repeat: 1,
+            }),
+        ]
+    }
+
+    #[test]
+    fn a_screen_action_asks_in_relaxed_mode_and_offers_the_task_answer() {
+        for consent in [ConsentMode::Careful, ConsentMode::Relaxed] {
+            let mut case = Case::new(consent, &[JIRA]);
+            assert_eq!(
+                commits(&case.decide("t1", &click(), &report(ActionKind::Interact, JIRA, 1))),
+                Some(Some(DecisionSource::Trusted))
+            );
+            for (n, action) in (2..).zip(screen_actions()) {
+                let ask =
+                    asked(case.decide("t4", &action, &report(ActionKind::Interact, EXCEL, n)));
+                assert!(ask.task_allowed(), "{consent:?} {action:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_screen_action_in_a_document_of_a_site_that_does_not_work_from_screenshots_is_refused() {
+        let mut case = Case::new(ConsentMode::Relaxed, &[JIRA]);
+        for (n, action) in (1..).zip(screen_actions()) {
+            for (tab_name, top, frame) in [("t1", JIRA, JIRA), ("t4", EXCEL, WIKI)] {
+                let in_frame = PreparedReport {
+                    frame_origin: origin(frame),
+                    ..report(ActionKind::Interact, top, n)
+                };
+                assert_eq!(
+                    case.decide(tab_name, &action, &in_frame),
+                    ActionVerdict::Refuse(ErrorCode::ActionBlockedByPolicy),
+                    "{action:?} {frame}"
+                );
+            }
+        }
+        let screen_page_in_frame = PreparedReport {
+            frame_origin: origin(EXCEL),
+            ..report(ActionKind::Interact, WIKI, 9)
+        };
+        assert!(is_question(&case.decide(
+            "t3",
+            &screen_actions()[0],
+            &screen_page_in_frame
+        )));
+    }
+
+    #[test]
+    fn a_screen_action_in_a_document_of_a_site_outside_the_list_is_refused_without_a_question() {
+        for consent in [ConsentMode::Careful, ConsentMode::Relaxed] {
+            let mut case = Case::new(consent, &[]);
+            case.policy = ProjectPolicy::new(
+                &BrowserSettings {
+                    level: BrowserLevel::Act,
+                    sites: SitesMode::Ask,
+                    allowlist: vec![SiteRule {
+                        site: EXCEL.into(),
+                        build_urls: false,
+                        trusted: false,
+                        work_from_screenshots: true,
+                    }],
+                    consent,
+                    screenshot: true,
+                    ..BrowserSettings::default()
+                },
+                false,
+            );
+            for (n, action) in (1..).zip(screen_actions()) {
+                let off_list = PreparedReport {
+                    frame_origin: origin("https://elsewhere.example.net"),
+                    ..report(ActionKind::Interact, EXCEL, n)
+                };
+                assert_eq!(
+                    case.decide("t4", &action, &off_list),
+                    ActionVerdict::Refuse(ErrorCode::ActionBlockedByPolicy),
+                    "{consent:?} {action:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_user_step_under_a_screen_action_stays_the_person_s_step_on_any_site() {
+        let mut case = Case::new(ConsentMode::Careful, &[]);
+        let step = PreparedReport {
+            user_step: Some(UserStep::Password),
+            ..report(ActionKind::Input, JIRA, 1)
+        };
+        assert_eq!(
+            case.decide("t1", &screen_actions()[1], &step),
+            ActionVerdict::UserStep(UserStep::Password)
+        );
+    }
+
+    #[test]
+    fn a_step_that_is_not_a_field_under_a_screen_action_outside_a_screen_site_is_refused() {
+        let mut case = Case::new(ConsentMode::Careful, &[]);
+        for (n, (kind, step)) in (1..).zip([
+            (ActionKind::Submit, UserStep::Payment),
+            (ActionKind::Submit, UserStep::Grant),
+            (ActionKind::Interact, UserStep::Captcha),
+            (ActionKind::Input, UserStep::Captcha),
+        ]) {
+            let report = PreparedReport {
+                user_step: Some(step),
+                ..report(kind, JIRA, n)
+            };
+            assert_eq!(
+                case.decide("t1", &screen_actions()[0], &report),
+                ActionVerdict::Refuse(ErrorCode::ActionBlockedByPolicy),
+                "{kind:?} {step:?}"
+            );
+        }
+        for (n, step) in (10..).zip([UserStep::OneTimeCode, UserStep::Payment]) {
+            let report = PreparedReport {
+                user_step: Some(step),
+                ..report(ActionKind::Input, JIRA, n)
+            };
+            assert_eq!(
+                case.decide("t1", &screen_actions()[1], &report),
+                ActionVerdict::UserStep(step)
+            );
+        }
+    }
+
     #[test]
     fn a_user_step_is_never_a_consent_request() {
         for (consent, trusted) in [
@@ -1079,6 +1255,7 @@ mod tests {
                     site: (*site).into(),
                     build_urls: false,
                     trusted: false,
+                    work_from_screenshots: false,
                 })
                 .collect(),
             consent: ConsentMode::Relaxed,
@@ -1138,6 +1315,7 @@ mod tests {
             site: HOME.into(),
             build_urls: false,
             trusted: false,
+            work_from_screenshots: false,
         });
         case.policy = ProjectPolicy::new(&settings, false);
         assert_eq!(
@@ -1588,6 +1766,52 @@ mod tests {
     }
 
     #[test]
+    fn every_text_that_names_the_task_consent_gives_its_length() {
+        let minutes = TASK_CONSENT.as_secs() / 60;
+        for (name, text) in [
+            (
+                "panel button",
+                include_str!("../../../browser-extension/src/panel/components.ts"),
+            ),
+            (
+                "panel answer",
+                include_str!("../../../browser-extension/src/panel/view.ts"),
+            ),
+            (
+                "Desktop settings",
+                include_str!(
+                    "../../../desktop/src/src/app/integrations/browser-integration/browser-settings.component.ts"
+                ),
+            ),
+            (
+                "browser skill",
+                include_str!(
+                    "../../../containers/claude-resources/skills/integrations/browser/SKILL.md"
+                ),
+            ),
+        ] {
+            let words: Vec<&str> = text
+                .lines()
+                .filter(|line| line.to_lowercase().contains("allow"))
+                .flat_map(str::split_whitespace)
+                .collect();
+            let named: Vec<&str> = words
+                .windows(2)
+                .filter(|pair| pair[1].starts_with("minute"))
+                .map(|pair| pair[0])
+                .collect();
+            assert!(!named.is_empty(), "the {name} text names no length");
+            for count in named {
+                assert_eq!(
+                    count.parse::<u64>().ok(),
+                    Some(minutes),
+                    "the {name} text says {count} minutes"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_stop_keeps_the_task_consents_and_an_unused_once_consent_expires() {
         let mut case = Case::new(ConsentMode::Careful, &[]);
         let bound = open_request(&mut case, 1, "c1");
@@ -1929,6 +2153,107 @@ mod tests {
             Some(Some(DecisionSource::Task)),
             "a click carries no data"
         );
+    }
+
+    #[test]
+    fn a_task_consent_for_an_element_action_does_not_cover_a_screen_action() {
+        let mut case = Case::new(ConsentMode::Careful, &[]);
+        assert_eq!(
+            case.ask_and_answer(
+                "t4",
+                &typing(),
+                &report(ActionKind::Input, EXCEL, 1),
+                ConsentAnswer::Task
+            ),
+            Ok(DecisionSource::Task)
+        );
+        for (n, action) in (2..).zip(screen_actions()) {
+            let ask = asked(case.decide("t4", &action, &report(ActionKind::Interact, EXCEL, n)));
+            assert!(ask.task_allowed(), "{action:?}");
+        }
+        assert_eq!(
+            commits(&case.decide("t4", &typing(), &report(ActionKind::Input, EXCEL, 9))),
+            Some(Some(DecisionSource::Task))
+        );
+    }
+
+    #[test]
+    fn a_task_consent_for_a_screen_action_covers_later_screen_actions_on_its_site_only() {
+        let mut case = Case::new(ConsentMode::Careful, &[]);
+        let [point, ..] = screen_actions();
+        assert_eq!(
+            case.ask_and_answer(
+                "t4",
+                &point,
+                &report(ActionKind::Interact, EXCEL, 1),
+                ConsentAnswer::Task
+            ),
+            Ok(DecisionSource::Task)
+        );
+        for (n, action) in (2..).zip(screen_actions()) {
+            assert_eq!(
+                commits(&case.decide("t4", &action, &report(ActionKind::Interact, EXCEL, n))),
+                Some(Some(DecisionSource::Task)),
+                "{action:?}"
+            );
+        }
+        assert!(is_question(&case.decide(
+            "t4",
+            &typing(),
+            &report(ActionKind::Input, EXCEL, 6)
+        )));
+        case.later(14);
+        assert!(
+            commits(&case.decide("t4", &point, &report(ActionKind::Interact, EXCEL, 7))).is_some()
+        );
+        case.later(1);
+        assert!(is_question(&case.decide(
+            "t4",
+            &point,
+            &report(ActionKind::Interact, EXCEL, 8)
+        )));
+    }
+
+    #[test]
+    fn a_task_consent_for_a_screen_action_ends_for_typing_after_a_read_elsewhere() {
+        let mut case = Case::new(ConsentMode::Careful, &[]);
+        let [point, type_focus, _] = screen_actions();
+        assert_eq!(
+            case.ask_and_answer(
+                "t4",
+                &point,
+                &report(ActionKind::Interact, EXCEL, 1),
+                ConsentAnswer::Task
+            ),
+            Ok(DecisionSource::Task)
+        );
+        case.read("t3", WIKI);
+        assert!(is_question(&case.decide(
+            "t4",
+            &type_focus,
+            &report(ActionKind::Input, EXCEL, 2)
+        )));
+        assert_eq!(
+            commits(&case.decide("t4", &point, &report(ActionKind::Interact, EXCEL, 3))),
+            Some(Some(DecisionSource::Task)),
+            "a point click carries no data"
+        );
+    }
+
+    #[test]
+    fn a_once_consent_runs_a_point_click_one_time() {
+        let mut case = Case::new(ConsentMode::Relaxed, &[]);
+        let [point, ..] = screen_actions();
+        let action = report(ActionKind::Interact, EXCEL, 1);
+        assert_eq!(
+            case.ask_and_answer("t4", &point, &action, ConsentAnswer::Once),
+            Ok(DecisionSource::Once)
+        );
+        assert_eq!(
+            commits(&case.decide("t4", &point, &action)),
+            Some(Some(DecisionSource::Once))
+        );
+        assert!(is_question(&case.decide("t4", &point, &action)));
     }
 
     #[test]

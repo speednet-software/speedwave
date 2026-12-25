@@ -10,9 +10,12 @@ import {
   sendCommand,
   TEXT_FINGERPRINT,
   VIEW_CDP_METHODS,
+  VISIBILITY_STATE,
   type CdpEvent,
   type CdpMethod,
 } from "../src/sw/debugger.ts";
+import { chordEvent } from "../src/sw/chords.ts";
+import { CHORDS } from "../src/sw/protocol.ts";
 import { installFakeChrome, type FakeChrome } from "./support/fake-chrome.ts";
 
 let fake: FakeChrome;
@@ -27,7 +30,7 @@ beforeEach(() => {
 });
 
 function storeSession(level: "view" | "browse" | "act"): void {
-  fake.session.data.set("session", { id: "s1", level, sites: { mode: "list", rules: [] }, tabs: [] });
+  fake.session.data.set("session", { id: "s1", level, sites: { mode: "list", rules: [] }, tabs: [], screenshotSites: [] });
 }
 
 test("a browse method is sent only for a session at the browse or act level, the releasing Fetch methods always", async () => {
@@ -214,13 +217,20 @@ test("act methods reach CDP only with the parameters the extension's tools use",
 test("each of the extension's world functions reaches CDP on a resolved node, a changed copy of one does not", async () => {
   storeSession("act");
   fake.cdp.set("Runtime.callFunctionOn", () => ({}));
-  for (const functionDeclaration of [SELECT_OPTIONS, TEXT_FINGERPRINT, SELECT_CONTENTS]) {
+  for (const functionDeclaration of [SELECT_OPTIONS, TEXT_FINGERPRINT, SELECT_CONTENTS, VISIBILITY_STATE]) {
     await sendCommand({ tabId: 7 }, "Runtime.callFunctionOn", { functionDeclaration, objectId: "o1", arguments: [] });
   }
   await assert.rejects(
     sendCommand({ tabId: 7 }, "Runtime.callFunctionOn", { functionDeclaration: SELECT_CONTENTS.replace("return;", "return 1;"), objectId: "o1" }),
   );
-  assert.equal(fake.cdpCalls.length, 3);
+  assert.equal(fake.cdpCalls.length, 4);
+});
+
+test("VISIBILITY_STATE gives the visibility of the document it runs on, or of an element's document", () => {
+  const run = new Function(`return ${VISIBILITY_STATE}`)() as (this: unknown) => unknown;
+  const hidden = { ownerDocument: null, visibilityState: "hidden" };
+  assert.equal(run.call(hidden), "hidden");
+  assert.equal(run.call({ ownerDocument: { visibilityState: "visible" } }), "visible");
 });
 
 test("SELECT_CONTENTS selects a native field's whole value or the contents of the editing host it runs on, throws on any other node, focuses nothing and returns nothing", () => {
@@ -319,4 +329,105 @@ test("key events carry no char type and no control character in their text, but 
   }
   assert.deepEqual(await sendCommand({ tabId: 7 }, "Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", text: "\r", unmodifiedText: "\r" }), {});
   assert.deepEqual(await sendCommand({ tabId: 7 }, "Input.dispatchKeyEvent", { type: "keyDown", key: "ż", text: "ż" }), {});
+});
+
+function storeScreenSession(sites: string[], showActions = true): void {
+  fake.session.data.set("session", { id: "s1", level: "act", sites: { mode: "list", rules: [] }, tabs: [], showActions, screenshotSites: sites });
+}
+
+const MAC_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36";
+
+async function onAgent<T>(userAgent: string, run: () => Promise<T>): Promise<T> {
+  const before = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { value: { userAgent }, configurable: true });
+  try {
+    return await run();
+  } finally {
+    if (before === undefined) {
+      Reflect.deleteProperty(globalThis, "navigator");
+    } else {
+      Object.defineProperty(globalThis, "navigator", before);
+    }
+  }
+}
+
+function chordKey(type: string, key: string, code: string, keyCode: number, modifiers: number): Record<string, unknown> {
+  return { type, key, code, windowsVirtualKeyCode: keyCode, modifiers };
+}
+
+test("in a session with a site that works from screenshots, key events take the chords of the list and Tab, and a click takes shift", async () => {
+  fake.cdp.set("Input.dispatchKeyEvent", () => ({}));
+  fake.cdp.set("Input.dispatchMouseEvent", () => ({}));
+  storeScreenSession(["https://excel.example.com"]);
+  for (const chord of CHORDS) {
+    const event = chordEvent(chord, false);
+    const down = event.text === undefined ? { type: "rawKeyDown", ...event } : { type: "keyDown", ...event, unmodifiedText: event.text };
+    assert.deepEqual(await sendCommand({ tabId: 7 }, "Input.dispatchKeyEvent", down), {}, chord);
+    assert.deepEqual(await sendCommand({ tabId: 7 }, "Input.dispatchKeyEvent", { type: "keyUp", ...event, text: undefined }), {}, chord);
+  }
+  assert.deepEqual(
+    await sendCommand({ tabId: 7 }, "Input.dispatchMouseEvent", { type: "mousePressed", x: 1, y: 1, button: "left", clickCount: 1, modifiers: 8 }),
+    {},
+  );
+  const refused: Record<string, unknown>[] = [
+    chordKey("rawKeyDown", "v", "KeyV", 86, 2),
+    chordKey("rawKeyDown", "c", "KeyC", 67, 2),
+    chordKey("rawKeyDown", "x", "KeyX", 88, 2),
+    chordKey("rawKeyDown", "s", "KeyS", 83, 2),
+    chordKey("rawKeyDown", "p", "KeyP", 80, 2),
+    chordKey("rawKeyDown", "w", "KeyW", 87, 2),
+    chordKey("rawKeyDown", "l", "KeyL", 76, 2),
+    chordKey("rawKeyDown", "=", "Equal", 187, 2),
+    chordKey("rawKeyDown", "-", "Minus", 189, 2),
+    chordKey("rawKeyDown", "0", "Digit0", 48, 2),
+    chordKey("rawKeyDown", "f", "KeyF", 70, 1),
+    chordKey("rawKeyDown", "b", "KeyB", 66, 3),
+    chordKey("rawKeyDown", "b", "KeyB", 66, 4),
+    chordKey("rawKeyDown", "Tab", "Tab", 9, 1),
+    { ...chordKey("rawKeyDown", "b", "KeyB", 66, 2), commands: ["bold"] },
+    { ...chordKey("rawKeyDown", "b", "KeyB", 66, 2), nativeVirtualKeyCode: 9 },
+    { ...chordKey("rawKeyDown", "b", "KeyB", 66, 2), text: "\u0002" },
+  ];
+  for (const params of refused) {
+    await assert.rejects(sendCommand({ tabId: 7 }, "Input.dispatchKeyEvent", params), undefined, JSON.stringify(params));
+  }
+  for (const params of [
+    { type: "mousePressed", x: 1, y: 1, button: "left", clickCount: 1, modifiers: 2 },
+    { type: "mouseWheel", x: 1, y: 1, deltaX: 0, deltaY: 10, modifiers: 8 },
+  ]) {
+    await assert.rejects(sendCommand({ tabId: 7 }, "Input.dispatchMouseEvent", params), undefined, JSON.stringify(params));
+  }
+});
+
+test("on a Mac a chord goes with Command for Ctrl, and Ctrl itself is refused", async () => {
+  fake.cdp.set("Input.dispatchKeyEvent", () => ({}));
+  storeScreenSession(["https://excel.example.com"]);
+  await onAgent(MAC_AGENT, async () => {
+    assert.deepEqual(await sendCommand({ tabId: 7 }, "Input.dispatchKeyEvent", chordKey("rawKeyDown", "b", "KeyB", 66, 4)), {});
+    await assert.rejects(sendCommand({ tabId: 7 }, "Input.dispatchKeyEvent", chordKey("rawKeyDown", "b", "KeyB", 66, 2)));
+  });
+});
+
+test("without a site that works from screenshots a chord, Tab and a shift click are refused", async () => {
+  fake.cdp.set("Input.dispatchKeyEvent", () => ({}));
+  fake.cdp.set("Input.dispatchMouseEvent", () => ({}));
+  storeScreenSession([]);
+  for (const params of [chordKey("rawKeyDown", "b", "KeyB", 66, 2), chordKey("rawKeyDown", "Tab", "Tab", 9, 0)]) {
+    await assert.rejects(sendCommand({ tabId: 7 }, "Input.dispatchKeyEvent", params), undefined, JSON.stringify(params));
+  }
+  await assert.rejects(
+    sendCommand({ tabId: 7 }, "Input.dispatchMouseEvent", { type: "mousePressed", x: 1, y: 1, button: "left", clickCount: 1, modifiers: 8 }),
+  );
+  assert.deepEqual(fake.cdpCalls, []);
+});
+
+test("with the actions not shown a site that works from screenshots still lets a chord, Tab and a shift click through", async () => {
+  fake.cdp.set("Input.dispatchKeyEvent", () => ({}));
+  fake.cdp.set("Input.dispatchMouseEvent", () => ({}));
+  storeScreenSession(["https://excel.example.com"], false);
+  for (const params of [chordKey("rawKeyDown", "b", "KeyB", 66, 2), chordKey("rawKeyDown", "Tab", "Tab", 9, 0)]) {
+    assert.deepEqual(await sendCommand({ tabId: 7 }, "Input.dispatchKeyEvent", params), {}, JSON.stringify(params));
+  }
+  const press = { type: "mousePressed", x: 1, y: 1, button: "left", clickCount: 1, modifiers: 8 };
+  assert.deepEqual(await sendCommand({ tabId: 7 }, "Input.dispatchMouseEvent", press), {});
 });

@@ -1,3 +1,4 @@
+import type { ControlState } from "./protocol.ts";
 import { attributeValue, numbers, rare } from "./snapshot.ts";
 import { field } from "./unknown.ts";
 
@@ -31,6 +32,15 @@ const INTERACTIVE_CONTENT = new Set(["A", "BUTTON", "INPUT", "SELECT", "TEXTAREA
 const MAX_LABEL_CHARS = 200;
 const MAX_LISTED_OPTIONS = 50;
 const MAX_OPTION_LABEL_CHARS = 100;
+const CHECKED_STATES = new Map<string, ControlState>([
+  ["true", "checked"],
+  ["false", "unchecked"],
+  ["mixed", "mixed"],
+]);
+const EXPANDED_STATES = new Map<string, ControlState>([
+  ["true", "expanded"],
+  ["false", "collapsed"],
+]);
 
 export class DocView {
   private readonly strings: string[];
@@ -41,6 +51,8 @@ export class DocView {
   private readonly parents: number[];
   private readonly attributes: unknown;
   private readonly shadowed: ReadonlySet<number>;
+  private readonly checked: ReadonlySet<number>;
+  private readonly selected: ReadonlySet<number>;
   private children: number[][] | null = null;
   private ids: Map<string, number> | null = null;
   private labels: Map<string, number> | null = null;
@@ -55,6 +67,8 @@ export class DocView {
     this.parents = numbers(field(nodes, "parentIndex"));
     this.attributes = field(nodes, "attributes");
     this.shadowed = new Set(rare(doc, "shadowRootType").keys());
+    this.checked = new Set(numbers(field(field(nodes, "inputChecked"), "index")));
+    this.selected = new Set(numbers(field(field(nodes, "optionSelected"), "index")));
   }
 
   attribute(index: number, name: string): string | null {
@@ -111,15 +125,39 @@ export class DocView {
   }
 
   optionList(index: number): string {
-    const options = this.descendants(index)
-      .filter((i) => this.nameOf(i) === "OPTION")
-      .map((i) => this.short(this.allText(i)).slice(0, MAX_OPTION_LABEL_CHARS))
-      .filter((label) => label !== "");
-    if (options.length === 0) {
+    const options = this.descendants(index).filter((i) => this.nameOf(i) === "OPTION");
+    const label = (i: number): string => this.short(this.allText(i)).slice(0, MAX_OPTION_LABEL_CHARS);
+    const labels = options.map(label).filter((text) => text !== "");
+    if (labels.length === 0) {
       return "";
     }
-    const listed = options.slice(0, MAX_LISTED_OPTIONS).join(" | ");
-    return ` (options: ${listed}${options.length > MAX_LISTED_OPTIONS ? " | ..." : ""})`;
+    const listed = labels.slice(0, MAX_LISTED_OPTIONS).join(" | ");
+    const chosen = options
+      .filter((i) => this.selected.has(i))
+      .map(label)
+      .filter((text) => text !== "")
+      .slice(0, MAX_LISTED_OPTIONS);
+    const selected = chosen.length === 0 ? "" : `; selected: ${chosen.join(" | ")}`;
+    return ` (options: ${listed}${labels.length > MAX_LISTED_OPTIONS ? " | ..." : ""}${selected})`;
+  }
+
+  controlStates(index: number): ControlState[] {
+    const name = this.nameOf(index);
+    const type = this.inputType(index);
+    const native = name === "INPUT" && (type === "checkbox" || type === "radio");
+    const checked = native
+      ? this.checked.has(index)
+        ? "checked"
+        : "unchecked"
+      : CHECKED_STATES.get(this.attribute(index, "aria-checked")?.trim().toLowerCase() ?? "");
+    const parent = this.parents[index] ?? -1;
+    const expanded =
+      name === "SUMMARY" && parent >= 0 && this.nameOf(parent) === "DETAILS"
+        ? this.attribute(parent, "open") === null
+          ? "collapsed"
+          : "expanded"
+        : EXPANDED_STATES.get(this.attribute(index, "aria-expanded")?.trim().toLowerCase() ?? "");
+    return [checked, expanded].filter((state) => state !== undefined);
   }
 
   labelArea(index: number): number[] {

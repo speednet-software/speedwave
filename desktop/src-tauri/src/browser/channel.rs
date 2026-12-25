@@ -12,11 +12,11 @@ use speedwave_browser_journal::{
 };
 use speedwave_browser_policy::{
     act_output, action_pending, action_unconfirmed, closed_tab_output, decide, error_result,
-    failure, list_tabs_output, read_page_output, refusal_in, screenshot_result, success_result,
-    tab_output, upload_action, user_step_denial, Access, ActCall, ActionCheck, ActionVerdict,
-    Arrival, BrowserLevel, CallTime, ContentNonce, Decision, Denial, Navigation, PlannedAction,
-    ProjectConsents, ProjectFile, ProjectPolicy, Reach, ScreenshotAccess, Session, Settlement,
-    SiteWait, Tool, UploadRefusal,
+    failure, field_step_denial, list_tabs_output, read_page_output, refusal_in, screenshot_result,
+    success_result, tab_output, upload_action, user_step_denial, Access, ActCall, ActionCheck,
+    ActionVerdict, Announced, Arrival, BrowserLevel, CallTime, ContentNonce, Decision, Denial,
+    Navigation, PlannedAction, ProjectConsents, ProjectFile, ProjectPolicy, Reach,
+    ScreenshotAccess, Session, Settlement, SiteWait, Tool, UploadRefusal,
 };
 use speedwave_browser_protocol::{
     instance_id, ActionEffect, Body, ConsentAnswerBody, ConsentId, ConsentMode as WireConsent,
@@ -24,7 +24,8 @@ use speedwave_browser_protocol::{
     Op, OpCallBody, OpCancelBody, OpCommitBody, OpOutput, OpPrepareBody, OpPreparedBody,
     OpResultBody, Origin, PairRevokeBody, PairingId, PrepareId, PreparedReport, ProjectActiveBody,
     SessionCloseBody, SessionCloseReason, SessionId, SessionOpenBody, SessionPagesBody,
-    SessionPolicyBody, SiteRequestBody, SitesPolicy, TabRef, INSTANCE_PURPOSE, MAX_PREPARE_TTL_MS,
+    SessionPolicyBody, SiteRequestBody, SitesPolicy, TabRef, UserStep, INSTANCE_PURPOSE,
+    MAX_PREPARE_TTL_MS,
 };
 use tokio::sync::{mpsc, oneshot, Notify, OwnedSemaphorePermit, Semaphore};
 use zeroize::Zeroizing;
@@ -37,6 +38,10 @@ use super::upload::{self, StagedUpload};
 const MAX_CONNECTIONS: usize = 8;
 pub(super) const OP_TIMEOUT: Duration = Duration::from_secs(30);
 const MIN_COMMIT_WAIT: Duration = Duration::from_secs(5);
+const ANNOUNCED_NOTHING: Announced = Announced {
+    level: Level::View,
+    screenshots: false,
+};
 
 pub(super) type InstallSecret =
     Arc<dyn Fn(&str, &[u8]) -> Result<Zeroizing<[u8; 32]>, String> + Send + Sync>;
@@ -48,6 +53,8 @@ pub(super) type PolicyOf = Arc<dyn Fn(&str) -> ProjectPolicy + Send + Sync>;
 pub(super) type ApproveSite = Arc<dyn Fn(&str, &Origin) -> bool + Send + Sync>;
 
 pub(super) type ConsentWaiting = Arc<dyn Fn(&str) + Send + Sync>;
+
+pub(super) type ScreenshotsRequested = Arc<dyn Fn(&str, &Origin) + Send + Sync>;
 
 pub(super) type StageUpload = Arc<
     dyn Fn(&str, &[ProjectFile]) -> Result<Vec<StagedUpload>, (UploadRefusal, String)>
@@ -87,7 +94,7 @@ pub(super) struct Caller {
 struct Link {
     conn: u64,
     tx: mpsc::UnboundedSender<LinkCommand>,
-    level: Level,
+    announced: Announced,
 }
 
 struct OpenSession {
@@ -182,6 +189,7 @@ pub(super) struct Hooks {
     pub(super) policy_of: PolicyOf,
     pub(super) approve_site: ApproveSite,
     pub(super) consent_waiting: ConsentWaiting,
+    pub(super) screenshots_requested: ScreenshotsRequested,
     pub(super) stage_upload: StageUpload,
     pub(super) call_time: CallTime,
 }
@@ -192,6 +200,7 @@ pub(super) struct Channel {
     policy_of: PolicyOf,
     approve_site: ApproveSite,
     consent_waiting: ConsentWaiting,
+    screenshots_requested: ScreenshotsRequested,
     stage_upload: StageUpload,
     call_time: CallTime,
     uploads: PathBuf,
@@ -217,6 +226,7 @@ impl Channel {
             policy_of: hooks.policy_of,
             approve_site: hooks.approve_site,
             consent_waiting: hooks.consent_waiting,
+            screenshots_requested: hooks.screenshots_requested,
             stage_upload: hooks.stage_upload,
             call_time: hooks.call_time,
             uploads: upload::uploads_root(&browser_dir),
@@ -308,8 +318,8 @@ impl Channel {
                 .filter(|(_, open)| open.session.project() == project)
             {
                 let link = links.get(pairing);
-                let announced = link.map_or(Level::View, |l| l.level);
-                let (level, sites) = policy.wire(announced);
+                let announced = link.map_or(ANNOUNCED_NOTHING, |l| l.announced);
+                let (level, sites) = policy.wire(announced.level);
                 let consent = policy.wire_consent();
                 let changed = level != open.level
                     || sites != open.policy.wire(Level::View).1
@@ -337,8 +347,8 @@ impl Channel {
                     });
                 }
                 send_cancels(link, &session, dropped);
-                if announced == Level::Act {
-                    let pages = policy.session_pages();
+                if announced.acts() {
+                    let pages = policy.session_pages(announced.screenshots);
                     if always || open.pages.as_ref() != Some(&pages) {
                         let _ = link.tx.send(LinkCommand::Send {
                             body: Body::SessionPages(pages.clone()),
@@ -480,12 +490,16 @@ impl Channel {
         pairing: PairingId,
         conn: u64,
         tx: mpsc::UnboundedSender<LinkCommand>,
-        level: Level,
+        announced: Announced,
         lost_sessions: &[SessionId],
     ) {
         let closed = {
             let mut state = self.lock();
-            let link = Link { conn, tx, level };
+            let link = Link {
+                conn,
+                tx,
+                announced,
+            };
             announce_project(&state, &link);
             if let Some(older) = state.links.insert(pairing, link) {
                 let _ = older.tx.send(LinkCommand::Close);
@@ -522,10 +536,13 @@ impl Channel {
                 return Err(ErrorCode::NoProject);
             }
             let mut closed = take_over(&mut state, pairing, &project)?;
-            let announced = state.links.get(pairing).map_or(Level::View, |l| l.level);
+            let announced = state
+                .links
+                .get(pairing)
+                .map_or(ANNOUNCED_NOTHING, |l| l.announced);
             let (id, open) = new_session(&project, (self.policy_of)(&project), announced)?;
             let level = open.level;
-            let sites = open.policy.wire(announced).1;
+            let sites = open.policy.wire(announced.level).1;
             let consent = open.policy.wire_consent();
             let pages = open.pages.clone();
             let replaced = state.sessions.insert(*pairing, open).map(|old| {
@@ -567,12 +584,15 @@ impl Channel {
                 };
             }
             let closed = take_over(&mut state, pairing, &project)?;
-            let announced = state.links.get(pairing).map_or(Level::View, |l| l.level);
+            let announced = state
+                .links
+                .get(pairing)
+                .map_or(ANNOUNCED_NOTHING, |l| l.announced);
             let (id, open) = new_session(&project, (self.policy_of)(&project), announced)?;
             let body = Body::SessionOpen(SessionOpenBody {
                 project_label: project.clone(),
                 level: open.level,
-                sites: open.policy.wire(announced).1,
+                sites: open.policy.wire(announced.level).1,
                 consent: open.policy.wire_consent(),
             });
             let pages = open.pages.clone();
@@ -636,7 +656,7 @@ impl Channel {
             self.site_approved(pairing, session, origin);
             return;
         }
-        let record = {
+        let (project, record, requested) = {
             let mut state = self.lock();
             let Some(open) = state
                 .sessions
@@ -650,6 +670,10 @@ impl Channel {
                 return;
             };
             let project = open.session.project().to_string();
+            let requested = match (event.kind, &event.origin) {
+                (EventKind::ScreenshotsRequest, Some(origin)) => Some(origin.clone()),
+                _ => None,
+            };
             let held = |open: &OpenSession, tab: &TabRef| open.session.tab(tab).is_some();
             let recorded = match (event.kind, event.tab, event.origin) {
                 (EventKind::TabAdded, Some(tab), Some(origin)) => {
@@ -701,10 +725,13 @@ impl Channel {
                 }
                 _ => None,
             };
-            recorded.map(|event| (project, event))
+            (project, recorded, requested)
         };
         self.answers.notify_waiters();
-        if let Some((project, event)) = record {
+        if let Some(origin) = requested {
+            (self.screenshots_requested)(&project, &origin);
+        }
+        if let Some(event) = record {
             self.journal_project(&project, event);
         }
     }
@@ -717,7 +744,7 @@ impl Channel {
             } = &mut *state;
             let open = sessions.get_mut(pairing).ok_or(ErrorCode::NoSession)?;
             let link = links.get(pairing).ok_or(ErrorCode::BrowserNotConnected)?;
-            if link.level != Level::Act {
+            if !link.announced.acts() {
                 return Err(ErrorCode::UpdateExtension);
             }
             let session = open.session.id().clone();
@@ -785,10 +812,7 @@ impl Channel {
     }
 
     pub(super) fn act_available(&self) -> bool {
-        self.lock()
-            .links
-            .values()
-            .any(|link| link.level == Level::Act)
+        self.lock().links.values().any(|link| link.announced.acts())
     }
 
     fn site_approved(&self, pairing: &PairingId, session: Option<&SessionId>, origin: &Origin) {
@@ -928,7 +952,8 @@ impl Channel {
                 open.session.expire_addresses(Instant::now());
             }
             let link = held.and_then(|pairing| state.links.get(&pairing));
-            let act_capable = link.is_some_and(|link| link.level == Level::Act);
+            let act_capable = link.is_some_and(|link| link.announced.acts());
+            let screenshots_capable = link.is_some_and(|link| link.announced.screenshots);
             let reach = match held.and_then(|pairing| state.sessions.get(&pairing)) {
                 Some(open) if link.is_some() => Reach::Session(&open.session),
                 Some(_) => Reach::NotConnected,
@@ -946,6 +971,7 @@ impl Channel {
                 screenshot: caller.screenshot,
                 policy: &policy,
                 act_capable,
+                screenshots_capable,
             };
             let decision = decide(tool, args, reach, access);
             let open = held.and_then(|pairing| state.sessions.get_mut(&pairing));
@@ -1043,6 +1069,7 @@ impl Channel {
             {
                 self.arrive(project, op, &shot.tab, &shot.origin)
                     .map_err(failed)?;
+                self.read_frames(project, &shot.frame_origins);
                 return Ok(CallDone {
                     result: screenshot_result(&shot).map_err(failed)?,
                     tab: Some(shot.tab),
@@ -1482,7 +1509,7 @@ impl Channel {
                                     None,
                                     Some(DecisionSource::UserStep),
                                 ));
-                                Err(user_step_denial(step))
+                                Err(step_denial(step, report.step_field.as_deref()))
                             }
                             ActionVerdict::Refuse(code) => {
                                 cancel.extend(open.consents.invalidate_tab(&prepare.tab));
@@ -1820,13 +1847,15 @@ fn take_over(
 fn new_session(
     project: &str,
     policy: ProjectPolicy,
-    announced: Level,
+    announced: Announced,
 ) -> Result<(SessionId, OpenSession), ErrorCode> {
     let id = SessionId::new(new_id('s')).map_err(|_| ErrorCode::Internal)?;
     let open = OpenSession {
         session: Session::new(id.clone(), project),
-        level: policy.wire(announced).0,
-        pages: (announced == Level::Act).then(|| policy.session_pages()),
+        level: policy.wire(announced.level).0,
+        pages: announced
+            .acts()
+            .then(|| policy.session_pages(announced.screenshots)),
         policy,
         stopped: false,
         consents: ProjectConsents::default(),
@@ -1880,6 +1909,13 @@ fn session_of<'a>(
         .map(|(pairing, open)| (*pairing, open))
 }
 
+fn step_denial(step: UserStep, field: Option<&str>) -> Denial {
+    match field.map(|field| (field, content_nonce())) {
+        Some((field, Ok(nonce))) => field_step_denial(step, field, &nonce),
+        _ => user_step_denial(step),
+    }
+}
+
 fn content_nonce() -> Result<ContentNonce, ErrorCode> {
     random_bytes().map(ContentNonce::new)
 }
@@ -1916,6 +1952,7 @@ pub(super) mod tests {
                 policy_of: Arc::new(|_: &str| ProjectPolicy::default()),
                 approve_site: Arc::new(|_: &str, _: &Origin| false),
                 consent_waiting: Arc::new(|_: &str| {}),
+                screenshots_requested: Arc::new(|_: &str, _: &Origin| {}),
                 stage_upload: no_uploads(),
                 call_time: CALL_TIME,
             },
@@ -1952,6 +1989,13 @@ pub(super) mod tests {
         PairingId::new([id; 16])
     }
 
+    pub(in crate::browser) fn without_screenshots(level: Level) -> Announced {
+        Announced {
+            level,
+            screenshots: false,
+        }
+    }
+
     pub(in crate::browser) fn caller(project: &str, screenshot: ScreenshotAccess) -> Caller {
         Caller {
             project: project.into(),
@@ -1965,7 +2009,13 @@ pub(super) mod tests {
 
     fn link(channel: &Channel, id: u8) -> mpsc::UnboundedReceiver<LinkCommand> {
         let (tx, mut rx) = mpsc::unbounded_channel();
-        channel.attach_link(pairing(id), u64::from(id), tx, Level::Browse, &[]);
+        channel.attach_link(
+            pairing(id),
+            u64::from(id),
+            tx,
+            without_screenshots(Level::Browse),
+            &[],
+        );
         assert_eq!(drain(&mut rx), ["project.active"]);
         rx
     }
@@ -2065,7 +2115,13 @@ pub(super) mod tests {
         let channel = channel(tmp.path());
         let attach = |id: u8| {
             let (tx, rx) = mpsc::unbounded_channel();
-            channel.attach_link(pairing(id), u64::from(id), tx, Level::Browse, &[]);
+            channel.attach_link(
+                pairing(id),
+                u64::from(id),
+                tx,
+                without_screenshots(Level::Browse),
+                &[],
+            );
             rx
         };
         let mut one = attach(1);
@@ -2377,7 +2433,13 @@ pub(super) mod tests {
         let _first = link(&channel, 1);
         let session = channel.request_session(&pairing(1), "demo").unwrap().id;
         let (tx, _second) = mpsc::unbounded_channel();
-        channel.attach_link(pairing(1), 9, tx, Level::Browse, &[session]);
+        channel.attach_link(
+            pairing(1),
+            9,
+            tx,
+            without_screenshots(Level::Browse),
+            &[session],
+        );
         assert!(sessions(&channel).is_empty());
         channel.detach_link(&pairing(1), 1);
         assert_eq!(
@@ -2866,6 +2928,7 @@ pub(super) mod tests {
             width: 4,
             height: 2,
             masked: 1,
+            frame_origins: Vec::new(),
         })
     }
 
@@ -2963,6 +3026,7 @@ pub(super) mod tests {
             width: 4,
             height: 2,
             masked: 0,
+            frame_origins: Vec::new(),
         });
         let answering = answer(rx, vec![moved]);
         let result = channel
@@ -3038,6 +3102,7 @@ pub(super) mod tests {
                         site: (*site).into(),
                         build_urls: false,
                         trusted: false,
+                        work_from_screenshots: false,
                     })
                     .collect(),
                 ..BrowserSettings::default()
@@ -3054,6 +3119,7 @@ pub(super) mod tests {
         channel: Arc<Channel>,
         policy: Shared<ProjectPolicy>,
         approvals: Shared<Vec<(String, String)>>,
+        requests: Shared<Vec<(String, String)>>,
         waits: Arc<std::sync::atomic::AtomicUsize>,
     }
 
@@ -3069,9 +3135,11 @@ pub(super) mod tests {
     ) -> Browsing {
         let policy = Arc::new(StdMutex::new(start));
         let approvals = Arc::new(StdMutex::new(Vec::new()));
+        let requests = Arc::new(StdMutex::new(Vec::new()));
         let waits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let read = Arc::clone(&policy);
         let seen = Arc::clone(&approvals);
+        let requested = Arc::clone(&requests);
         let counter = Arc::clone(&waits);
         let channel = channel_with(
             tmp,
@@ -3087,6 +3155,12 @@ pub(super) mod tests {
                 consent_waiting: Arc::new(move |_: &str| {
                     counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 }),
+                screenshots_requested: Arc::new(move |project: &str, origin: &Origin| {
+                    requested
+                        .lock()
+                        .unwrap()
+                        .push((project.to_string(), origin.as_str().to_string()));
+                }),
                 stage_upload: no_uploads(),
                 call_time,
             },
@@ -3095,6 +3169,7 @@ pub(super) mod tests {
             channel,
             policy,
             approvals,
+            requests,
             waits,
         }
     }
@@ -3104,7 +3179,7 @@ pub(super) mod tests {
         announced: Level,
     ) -> (mpsc::UnboundedReceiver<LinkCommand>, SessionId) {
         let (tx, mut rx) = mpsc::unbounded_channel();
-        channel.attach_link(pairing(1), 1, tx, announced, &[]);
+        channel.attach_link(pairing(1), 1, tx, without_screenshots(announced), &[]);
         assert_eq!(drain(&mut rx), ["project.active"]);
         let session = channel.request_session(&pairing(1), "demo").unwrap().id;
         channel.event(
@@ -3138,13 +3213,15 @@ pub(super) mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let b = browsing(tmp.path(), browse(&["*.example.com"]), false);
         let (tx, _rx) = mpsc::unbounded_channel();
-        b.channel.attach_link(pairing(1), 1, tx, Level::Browse, &[]);
+        b.channel
+            .attach_link(pairing(1), 1, tx, without_screenshots(Level::Browse), &[]);
         let grant = b.channel.request_session(&pairing(1), "demo").unwrap();
         assert_eq!(grant.level, Level::Browse);
         assert_eq!(rules(&grant.sites), ["*.example.com"]);
 
         let (tx, mut rx) = mpsc::unbounded_channel();
-        b.channel.attach_link(pairing(2), 2, tx, Level::View, &[]);
+        b.channel
+            .attach_link(pairing(2), 2, tx, without_screenshots(Level::View), &[]);
         b.channel
             .set_projects(Some("other".into()), projects(&["demo", "other"]));
         b.channel.open_session(&pairing(2)).unwrap();
@@ -3197,7 +3274,8 @@ pub(super) mod tests {
         );
         assert!(!b.channel.act_available());
         let (tx, _rx) = mpsc::unbounded_channel();
-        b.channel.attach_link(pairing(1), 1, tx, Level::Browse, &[]);
+        b.channel
+            .attach_link(pairing(1), 1, tx, without_screenshots(Level::Browse), &[]);
         assert!(!b.channel.act_available());
         let grant = b.channel.request_session(&pairing(1), "demo").unwrap();
         assert_eq!(grant.level, Level::Browse);
@@ -3216,7 +3294,8 @@ pub(super) mod tests {
             false,
         );
         let (tx, mut rx) = mpsc::unbounded_channel();
-        b.channel.attach_link(pairing(1), 1, tx, Level::Act, &[]);
+        b.channel
+            .attach_link(pairing(1), 1, tx, without_screenshots(Level::Act), &[]);
         let grant = b.channel.request_session(&pairing(1), "demo").unwrap();
         assert_eq!(grant.consent, WireConsent::Ask);
         let _ = policies(&mut rx);
@@ -3408,7 +3487,8 @@ pub(super) mod tests {
         assert_eq!(text(&mine), refusal(ErrorCode::TabNotOpenedByAgent));
 
         let (tx, rx) = mpsc::unbounded_channel();
-        b.channel.attach_link(pairing(1), 3, tx, Level::Browse, &[]);
+        b.channel
+            .attach_link(pairing(1), 3, tx, without_screenshots(Level::Browse), &[]);
         let (closed, sent) = answered(
             &b,
             rx,
@@ -3556,6 +3636,7 @@ pub(super) mod tests {
                 width: 4,
                 height: 2,
                 masked: 0,
+                frame_origins: Vec::new(),
             }),
         )
         .await;
@@ -3602,6 +3683,7 @@ pub(super) mod tests {
                 width: 4,
                 height: 2,
                 masked: 0,
+                frame_origins: Vec::new(),
             }),
         )
         .await;
@@ -3680,6 +3762,111 @@ pub(super) mod tests {
         assert_eq!(rules(&sent[0].sites), ["https://new.test"]);
         assert!(audit(tmp.path(), "demo")
             .contains("\"kind\":\"site.approved\",\"origin\":\"https://new.test\""));
+    }
+
+    #[test]
+    fn a_request_to_work_from_screenshots_changes_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let b = browsing(tmp.path(), screenshots_policy(), true);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        b.channel.attach_link(
+            pairing(1),
+            1,
+            tx,
+            Announced {
+                level: Level::Act,
+                screenshots: true,
+            },
+            &[],
+        );
+        let session = b.channel.request_session(&pairing(1), "demo").unwrap().id;
+        drain(&mut rx);
+        let sessions_before = sessions(&b.channel);
+        let journal_before = audit(tmp.path(), "demo");
+        b.channel.event(
+            &pairing(1),
+            Some(&session),
+            EventBody {
+                kind: EventKind::ScreenshotsRequest,
+                tab: None,
+                origin: Some(Origin::new("https://euc-excel.officeapps.live.com").unwrap()),
+                title: None,
+                blocker: None,
+            },
+        );
+        assert!(b.approvals.lock().unwrap().is_empty(), "no config write");
+        assert!(drain(&mut rx).is_empty(), "no policy or pages sent");
+        assert_eq!(sessions(&b.channel), sessions_before);
+        assert_eq!(audit(tmp.path(), "demo"), journal_before);
+    }
+
+    #[test]
+    fn a_request_to_work_from_screenshots_reaches_desktop_with_its_project_and_origin() {
+        let tmp = tempfile::tempdir().unwrap();
+        let b = browsing(tmp.path(), screenshots_policy(), true);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        b.channel.attach_link(
+            pairing(1),
+            1,
+            tx,
+            Announced {
+                level: Level::Act,
+                screenshots: true,
+            },
+            &[],
+        );
+        let session = b.channel.request_session(&pairing(1), "demo").unwrap().id;
+        drain(&mut rx);
+        b.channel.event(
+            &pairing(1),
+            Some(&session),
+            screenshots_request(Some("https://euc-excel.officeapps.live.com")),
+        );
+        assert_eq!(
+            *b.requests.lock().unwrap(),
+            [(
+                "demo".to_string(),
+                "https://euc-excel.officeapps.live.com".to_string()
+            )]
+        );
+    }
+
+    #[test]
+    fn a_request_to_work_from_screenshots_outside_the_open_session_or_without_an_origin_is_dropped()
+    {
+        let tmp = tempfile::tempdir().unwrap();
+        let b = browsing(tmp.path(), screenshots_policy(), true);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        b.channel.attach_link(
+            pairing(1),
+            1,
+            tx,
+            Announced {
+                level: Level::Act,
+                screenshots: true,
+            },
+            &[],
+        );
+        b.channel.event(
+            &pairing(1),
+            None,
+            screenshots_request(Some("https://euc-excel.officeapps.live.com")),
+        );
+        let session = b.channel.request_session(&pairing(1), "demo").unwrap().id;
+        drain(&mut rx);
+        b.channel
+            .event(&pairing(1), Some(&session), screenshots_request(None));
+        assert!(b.requests.lock().unwrap().is_empty());
+    }
+
+    fn screenshots_request(origin: Option<&str>) -> EventBody {
+        EventBody {
+            kind: EventKind::ScreenshotsRequest,
+            tab: None,
+            origin: origin.map(|o| Origin::new(o).unwrap()),
+            title: None,
+            blocker: None,
+        }
     }
 
     fn site_approval(origin: &str) -> EventBody {
@@ -4009,6 +4196,7 @@ pub(super) mod tests {
                     site: ACT_SITE.into(),
                     build_urls: false,
                     trusted,
+                    work_from_screenshots: false,
                 }],
                 consent,
                 sensitive_pages: pages
@@ -4036,20 +4224,24 @@ pub(super) mod tests {
     struct Script {
         kind: ActionKind,
         user_step: Option<UserStep>,
+        step_field: Option<String>,
         output: Option<OpOutput>,
         silent_prepare: bool,
         silent_commit: bool,
         reply_id: Option<PrepareId>,
+        call_output: Option<OpOutput>,
     }
 
     fn script(kind: ActionKind) -> Script {
         Script {
             kind,
             user_step: None,
+            step_field: None,
             output: None,
             silent_prepare: false,
             silent_commit: false,
             reply_id: None,
+            call_output: None,
         }
     }
 
@@ -4070,6 +4262,7 @@ pub(super) mod tests {
                 consent_waiting: Arc::new(move |_: &str| {
                     counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 }),
+                screenshots_requested: Arc::new(|_: &str, _: &Origin| {}),
                 stage_upload: Arc::new(move |_: &str, files: &[ProjectFile]| {
                     let mut seen = staging.lock().unwrap();
                     files
@@ -4101,7 +4294,7 @@ pub(super) mod tests {
             },
         );
         let (tx, mut rx) = mpsc::unbounded_channel();
-        channel.attach_link(pairing(1), 1, tx, Level::Act, &[]);
+        channel.attach_link(pairing(1), 1, tx, without_screenshots(Level::Act), &[]);
         assert_eq!(drain(&mut rx), ["project.active"]);
         let grant = channel.request_session(&pairing(1), "demo").unwrap();
         assert_eq!(grant.level, Level::Act);
@@ -4184,6 +4377,7 @@ pub(super) mod tests {
                             destination_origin: None,
                             basis_digest: basis,
                             action_digest: body.action_digest(&session, &basis),
+                            step_field: script.step_field.clone(),
                         }),
                         error: None,
                     });
@@ -4204,6 +4398,8 @@ pub(super) mod tests {
                             target: None,
                             length_before: None,
                             length_after: None,
+                            frame_origin: None,
+                            control: None,
                         })
                     });
                     let _ = reply.send(OpResultBody {
@@ -4223,7 +4419,12 @@ pub(super) mod tests {
                 }
                 LinkCommand::OpCall { reply, .. } => {
                     seen.lock().unwrap().push("op.call".into());
-                    drop(reply);
+                    if let Some(output) = script.call_output.clone() {
+                        let _ = reply.send(OpResultBody {
+                            result: Some(output),
+                            error: None,
+                        });
+                    }
                 }
                 LinkCommand::Close => break,
             }
@@ -4274,7 +4475,8 @@ pub(super) mod tests {
             false,
         );
         let (tx, mut rx) = mpsc::unbounded_channel();
-        b.channel.attach_link(pairing(1), 1, tx, Level::Act, &[]);
+        b.channel
+            .attach_link(pairing(1), 1, tx, without_screenshots(Level::Act), &[]);
         b.channel.open_session(&pairing(1)).unwrap();
         assert_eq!(
             drain(&mut rx),
@@ -4299,11 +4501,75 @@ pub(super) mod tests {
         assert_eq!(sent.len(), 1, "the changed list goes out once");
         assert!(sent[0].sensitive_pages.is_empty());
         let (tx, mut stage_one) = mpsc::unbounded_channel();
-        b.channel.attach_link(pairing(2), 2, tx, Level::Browse, &[]);
+        b.channel
+            .attach_link(pairing(2), 2, tx, without_screenshots(Level::Browse), &[]);
         b.channel
             .set_projects(Some("other".into()), projects(&["demo", "other"]));
         b.channel.open_session(&pairing(2)).unwrap();
         assert!(!drain(&mut stage_one).contains(&"session.pages".to_string()));
+    }
+
+    fn screenshots_policy() -> ProjectPolicy {
+        ProjectPolicy::new(
+            &BrowserSettings {
+                level: BrowserLevel::Act,
+                sites: SitesMode::List,
+                screenshot: true,
+                allowlist: vec![SiteRule {
+                    site: ACT_SITE.into(),
+                    build_urls: false,
+                    trusted: false,
+                    work_from_screenshots: true,
+                }],
+                ..BrowserSettings::default()
+            },
+            false,
+        )
+    }
+
+    #[tokio::test]
+    async fn only_an_extension_that_works_from_screenshots_gets_the_sites_that_do() {
+        let sites = |screenshots: bool| {
+            let tmp = tempfile::tempdir().unwrap();
+            let b = browsing(tmp.path(), screenshots_policy(), false);
+            let (tx, _rx) = mpsc::unbounded_channel();
+            b.channel.attach_link(
+                pairing(1),
+                1,
+                tx,
+                Announced {
+                    level: Level::Act,
+                    screenshots,
+                },
+                &[],
+            );
+            let grant = b.channel.request_session(&pairing(1), "demo").unwrap();
+            grant
+                .pages
+                .unwrap()
+                .work_from_screenshots
+                .iter()
+                .map(|o| o.as_str().to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(sites(true), [ACT_SITE]);
+        assert!(sites(false).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_screen_call_reaches_only_an_extension_that_works_from_screenshots() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = acting(
+            tmp.path(),
+            screenshots_policy(),
+            script(ActionKind::Interact),
+        );
+        let result = a
+            .call("click", json!({"tabRef": "t1", "coordinate": [812, 433]}))
+            .await
+            .unwrap();
+        assert_eq!(text(&result), refusal(ErrorCode::UpdateExtension));
+        assert!(a.seen().is_empty(), "{:?}", a.seen());
     }
 
     #[tokio::test]
@@ -4423,6 +4689,7 @@ pub(super) mod tests {
                         site: (*site).into(),
                         build_urls: false,
                         trusted: false,
+                        work_from_screenshots: false,
                     })
                     .collect(),
                 consent: ConsentMode::Relaxed,
@@ -4503,6 +4770,7 @@ pub(super) mod tests {
                     site: "https://other.example.com".into(),
                     build_urls: false,
                     trusted: false,
+                    work_from_screenshots: false,
                 }],
                 consent: ConsentMode::Relaxed,
                 ..BrowserSettings::default()
@@ -4629,6 +4897,43 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
+    async fn a_frame_seen_on_a_screenshot_makes_typing_on_a_trusted_site_ask() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut a = acting(
+            tmp.path(),
+            act_policy(ConsentMode::Careful, true, &[]),
+            Script {
+                call_output: Some(OpOutput::Screenshot(ScreenshotOutput {
+                    tab: TabRef::new("t1").unwrap(),
+                    origin: Origin::new(ACT_SITE).unwrap(),
+                    image: JpegImage::new("_9j_2w").unwrap(),
+                    width: 4,
+                    height: 2,
+                    masked: 0,
+                    frame_origins: vec![Origin::new("https://other.example").unwrap()],
+                })),
+                ..script(ActionKind::Input)
+            },
+        );
+        let shot = a
+            .channel
+            .call(
+                &caller("demo", ScreenshotAccess::Enabled),
+                "screenshot",
+                &json!({"tabRef": "t1"}),
+            )
+            .await;
+        assert!(shot.get("isError").is_none(), "{shot}");
+        let call = a.call("type", json!({"tabRef": "t1", "ref": "e40", "text": "x"}));
+        let request = tokio::time::timeout(Duration::from_secs(5), a.requests.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        a.answer(&request, ConsentAnswer::Deny);
+        assert_eq!(text(&call.await.unwrap()), refusal(ErrorCode::UserDenied));
+    }
+
+    #[tokio::test]
     async fn a_preparation_answered_under_another_id_is_cancelled_under_its_own() {
         let tmp = tempfile::tempdir().unwrap();
         let a = acting(
@@ -4667,6 +4972,34 @@ pub(super) mod tests {
         );
         assert_eq!(a.seen(), ["op.prepare", "op.cancel"]);
         assert!(audit(tmp.path(), "demo").contains("\"decision\":\"user_step\""));
+    }
+
+    #[tokio::test]
+    async fn a_user_step_from_a_field_names_the_field() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = acting(
+            tmp.path(),
+            act_policy(ConsentMode::Careful, false, &[]),
+            Script {
+                user_step: Some(UserStep::Password),
+                step_field: Some("Current password".into()),
+                ..script(ActionKind::Input)
+            },
+        );
+        let result = a
+            .call("type", json!({"tabRef": "t1", "ref": "e40", "text": "x"}))
+            .await
+            .unwrap();
+        let message = text(&result);
+        assert!(
+            message.starts_with(
+                "Error: This step is the user's: the page has a field that looks like a password, named"
+            ),
+            "{message}"
+        );
+        assert!(message.contains("Current password"), "{message}");
+        assert!(!message.contains("signing in"), "{message}");
+        assert_eq!(a.seen(), ["op.prepare", "op.cancel"]);
     }
 
     #[tokio::test]
@@ -4840,6 +5173,8 @@ pub(super) mod tests {
                     target: None,
                     length_before: None,
                     length_after: None,
+                    frame_origin: None,
+                    control: None,
                 })),
                 ..script(ActionKind::Navigate)
             },

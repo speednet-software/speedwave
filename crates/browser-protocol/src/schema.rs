@@ -53,9 +53,9 @@ mod tests {
     use super::*;
     use crate::codes::FrameType;
     use crate::consts::{
-        MAX_ACTION_TEXT_CHARS, MAX_HOST_PATH_CHARS, MAX_OPTIONS, MAX_OPTION_CHARS,
-        MAX_PAGE_PATTERN_CHARS, MAX_PREPARE_TTL_MS, MAX_SESSION_SENSITIVE_PAGES, MAX_UPLOAD_BYTES,
-        MAX_UPLOAD_FILES, MAX_WAIT_MS, MAX_WAIT_TEXT_CHARS,
+        MAX_ACTION_TEXT_CHARS, MAX_CHORD_REPEAT, MAX_HOST_PATH_CHARS, MAX_OPTIONS,
+        MAX_OPTION_CHARS, MAX_PAGE_PATTERN_CHARS, MAX_PREPARE_TTL_MS, MAX_SESSION_SENSITIVE_PAGES,
+        MAX_UPLOAD_BYTES, MAX_UPLOAD_FILES, MAX_WAIT_MS, MAX_WAIT_TEXT_CHARS,
     };
 
     #[test]
@@ -187,8 +187,27 @@ mod tests {
                 "dialog_respond",
                 "upload",
                 "navigate",
-                "close_tab"
+                "close_tab",
+                "click_point",
+                "type_focus",
+                "press_chord"
             ]
         );
+        let point = &defs["ClickPointArgs"]["properties"];
+        assert_eq!(point["modifiers"]["maxItems"], 1);
+        assert_eq!(
+            (
+                &point["coordinate"]["minItems"],
+                &point["coordinate"]["maxItems"]
+            ),
+            (&2.into(), &2.into())
+        );
+        assert_eq!(point["coordinate"]["items"]["maximum"], u16::MAX);
+        let repeat = &defs["PressChordArgs"]["properties"]["repeat"];
+        assert_eq!(
+            (&repeat["minimum"], &repeat["maximum"]),
+            (&1.into(), &MAX_CHORD_REPEAT.into())
+        );
+        assert_eq!(defs["TypeFocusArgs"]["properties"]["text"]["minLength"], 1);
     }
 }

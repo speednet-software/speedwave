@@ -1,19 +1,19 @@
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Serialize};
 
-use crate::action::ActionArgs;
+use crate::action::{ActionArgs, ScreenPoint};
 use crate::codes::{
-    ActionEffect, ActionKind, ByeReason, Channel, ConsentAnswer, ConsentMode, DialogKind,
-    ErrorCode, EventKind, FrameType, Level, Op, ScrollDirection, SessionCloseReason, SkipReason,
-    UserStep,
+    ActionEffect, ActionKind, ByeReason, Channel, ConsentAnswer, ConsentMode, ControlState,
+    DialogKind, ErrorCode, EventKind, FrameType, Level, Op, ScrollDirection, SessionCloseReason,
+    SkipReason, UserStep,
 };
 use crate::consts::{
     MAX_FRAME_ORIGINS, MAX_OPTIONS, MAX_OPTION_CHARS, MAX_PAGE_TEXT_CHARS, MAX_PREPARE_TTL_MS,
-    MAX_SESSION_SENSITIVE_PAGES, MAX_SKIPPED_FRAMES,
+    MAX_SESSION_SENSITIVE_PAGES, MAX_SITE_RULES, MAX_SKIPPED_FRAMES,
 };
 use crate::sites::SitesPolicy;
 use crate::wire::{
-    nullable, AxRole, BrowserBrand, Bytes, ConsentId, ExtensionId, InstallId, InstanceId,
+    nullable, present, AxRole, BrowserBrand, Bytes, ConsentId, ExtensionId, InstallId, InstanceId,
     JpegImage, LinkRef, Origin, PagePattern, PageUrl, PrepareId, SessionId, TabRef,
 };
 
@@ -25,11 +25,13 @@ pub type Nonce = Bytes<32>;
 pub type PublicKey = Bytes<65>;
 /// SHA-256 or HMAC value.
 pub type Digest = Bytes<32>;
+type ScreenRegion = [u16; 4];
 
 const MAX_LABEL_CHARS: usize = 64;
 const MAX_HOST_ORIGIN_CHARS: usize = 256;
 const MAX_TITLE_CHARS: usize = 512;
 const MAX_TARGET_NAME_CHARS: usize = 512;
+const MAX_CONTROL_STATES: usize = 2;
 
 /// Frame limits.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -237,6 +239,10 @@ pub struct SessionPagesBody {
     pub sensitive_pages: Vec<PagePattern>,
     /// Show-actions switch.
     pub show_actions: bool,
+    /// Sites where the agent works from screenshots.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = MAX_SITE_RULES), extend("x-optional" = true))]
+    pub work_from_screenshots: Vec<Origin>,
 }
 
 /// Body of `site.request`.
@@ -280,6 +286,22 @@ pub struct OpCallBody {
     #[serde(default, skip_serializing_if = "is_false")]
     #[schemars(extend("x-optional" = true))]
     pub new_site: bool,
+    /// Point of the last screenshot to scroll at.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "ScreenPoint", extend("x-optional" = true))]
+    pub coordinate: Option<ScreenPoint>,
+    /// Part of the last screenshot to enlarge.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "ScreenRegion", extend("x-optional" = true))]
+    pub region: Option<ScreenRegion>,
 }
 
 /// A listed tab.
@@ -353,6 +375,10 @@ pub struct ScreenshotOutput {
     pub height: u32,
     /// Painted-over rectangles.
     pub masked: u32,
+    /// Origins of the frames on the image.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = MAX_FRAME_ORIGINS), extend("x-optional" = true))]
+    pub frame_origins: Vec<Origin>,
 }
 
 /// Result of `navigate`, `open_tab` and `scroll`.
@@ -399,6 +425,35 @@ pub struct ActionOutput {
     /// Length after.
     #[serde(deserialize_with = "nullable")]
     pub length_after: Option<u32>,
+    /// Origin of the document at the point.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "Origin", extend("x-optional" = true))]
+    pub frame_origin: Option<Origin>,
+    /// Control state around a click.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "ControlChange", extend("x-optional" = true))]
+    pub control: Option<ControlChange>,
+}
+
+/// Control state around a click.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ControlChange {
+    /// States before.
+    #[schemars(length(max = MAX_CONTROL_STATES))]
+    pub before: Vec<ControlState>,
+    /// States after.
+    #[serde(deserialize_with = "nullable")]
+    #[schemars(length(max = MAX_CONTROL_STATES))]
+    pub after: Option<Vec<ControlState>>,
 }
 
 /// Key target.
@@ -503,6 +558,18 @@ pub struct PreparedReport {
     pub basis_digest: Digest,
     /// Action digest.
     pub action_digest: Digest,
+    /// Label of the field that decided the user step.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(
+        with = "String",
+        length(max = MAX_TARGET_NAME_CHARS),
+        extend("x-optional" = true)
+    )]
+    pub step_field: Option<String>,
 }
 
 /// Body of `op.commit`.
@@ -672,7 +739,10 @@ impl Body {
             Self::PairReveal(b) => b.label.chars().count() <= MAX_LABEL_CHARS,
             Self::SessionOpen(b) => b.sites.is_consistent(),
             Self::SessionPolicy(b) => b.sites.is_consistent(),
-            Self::SessionPages(b) => b.sensitive_pages.len() <= MAX_SESSION_SENSITIVE_PAGES,
+            Self::SessionPages(b) => {
+                b.sensitive_pages.len() <= MAX_SESSION_SENSITIVE_PAGES
+                    && b.work_from_screenshots.len() <= MAX_SITE_RULES
+            }
             Self::OpCall(b) => b.is_consistent(),
             Self::OpResult(b) => {
                 b.result.is_some() != b.error.is_some()
@@ -685,20 +755,40 @@ impl Body {
                                 && page.skipped_frames.len() <= MAX_SKIPPED_FRAMES
                                 && page.frame_origins.len() <= MAX_FRAME_ORIGINS
                         }
+                        Some(OpOutput::Screenshot(shot)) => {
+                            shot.frame_origins.len() <= MAX_FRAME_ORIGINS
+                        }
                         Some(OpOutput::Action(action)) => {
                             action.selected.as_ref().is_none_or(|s| {
                                 s.len() <= MAX_OPTIONS
                                     && s.iter().all(|o| o.chars().count() <= MAX_OPTION_CHARS)
-                            })
+                            }) && action.control.as_ref().is_none_or(ControlChange::fits)
                         }
                         _ => true,
                     }
             }
             Self::OpPrepare(b) => b.is_consistent(),
-            Self::OpPrepared(b) => b.report.is_some() != b.error.is_some(),
+            Self::OpPrepared(b) => {
+                b.report.is_some() != b.error.is_some()
+                    && b.report.as_ref().is_none_or(|r| {
+                        r.step_field
+                            .as_ref()
+                            .is_none_or(|f| f.chars().count() <= MAX_TARGET_NAME_CHARS)
+                    })
+            }
             Self::Event(b) => b.is_consistent(),
             _ => true,
         }
+    }
+}
+
+impl ControlChange {
+    fn fits(&self) -> bool {
+        self.before.len() <= MAX_CONTROL_STATES
+            && self
+                .after
+                .as_ref()
+                .is_none_or(|after| after.len() <= MAX_CONTROL_STATES)
     }
 }
 
@@ -713,6 +803,14 @@ impl OpCallBody {
         );
         if self.new_site && self.url.is_none() {
             return false;
+        }
+        if self.coordinate.is_some() && self.op != Op::Scroll {
+            return false;
+        }
+        if let Some([x0, y0, x1, y1]) = self.region {
+            if self.op != Op::Screenshot || x1 <= x0 || y1 <= y0 {
+                return false;
+            }
         }
         match self.op {
             Op::ListTabs => given == (false, false, false, false, false),
@@ -737,6 +835,9 @@ impl EventBody {
         let shape_ok = match self.kind {
             EventKind::SiteApproved | EventKind::SiteDenied => {
                 self.tab.is_none() && self.origin.is_some()
+            }
+            EventKind::ScreenshotsRequest => {
+                self.tab.is_none() && self.origin.is_some() && self.blocker.is_none()
             }
             EventKind::NavNavigated => self.tab.is_some() && self.origin.is_some(),
             EventKind::ConsentPending | EventKind::ActionStarted => {

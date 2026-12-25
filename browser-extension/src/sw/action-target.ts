@@ -1,5 +1,6 @@
 import type { Classification } from "./classify.ts";
 import type { CdpTarget } from "./debugger.ts";
+import type { ControlState } from "./protocol.ts";
 import type { FieldLength } from "../shared/types.ts";
 
 export interface SelectOption {
@@ -15,7 +16,9 @@ export interface ActionTarget {
   inputType: string | null;
   hitArea: ReadonlySet<number>;
   frameId: string;
+  frameTarget: string | null;
   options: SelectOption[];
+  control: ControlState[];
 }
 
 export interface Gathered {
@@ -28,8 +31,10 @@ export interface Gathered {
   destinationUrl: string | null;
   historyEntry: number | null;
   passwords: string[];
+  stepField: string | null;
   name: string;
   role: string;
   row: string;
   fields: FieldLength[];
+  point: { x: number; y: number } | null;
 }

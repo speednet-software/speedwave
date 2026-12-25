@@ -188,10 +188,10 @@
     ],
     "isError": true
   },
-  "pressKeyTab": {
+  "pressKeyShortcut": {
     "content": [
       {
-        "text": "Error: Invalid key (received: \"Tab\"). Pass one of ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Escape, PageUp, PageDown, Home, End, Enter, Backspace, Delete. Type letters and digits with the type tool; Tab and shortcuts are not available.",
+        "text": "Error: Invalid key (received: \"Ctrl+V\"). Pass one of ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Escape, PageUp, PageDown, Home, End, Enter, Backspace, Delete, or, on a site that works from screenshots, one of the chords the pressKey description lists, such as Tab or Ctrl+B. Type letters and digits with the type tool; copy, cut, paste and other shortcuts are not available.",
         "type": "text"
       }
     ],
@@ -228,6 +228,15 @@
     "content": [
       {
         "text": "Error: Screenshots are turned off for this project. Read the page with readPage, or ask the user to turn on screenshots in the project's browser settings in Speedwave.",
+        "type": "text"
+      }
+    ],
+    "isError": true
+  },
+  "screenshotsOff": {
+    "content": [
+      {
+        "text": "Error: A coordinate, typing without ref and key chords work only on a site where the user turned on Work from screenshots in Speedwave Desktop, at the Browse and act level with screenshots on. Use a ref from readPage, or ask the user to turn on Work from screenshots for the site in the project's browser settings in Speedwave Desktop.",
         "type": "text"
       }
     ],
@@ -299,7 +308,7 @@
   "targetChanged": {
     "content": [
       {
-        "text": "Error: The element changed after the preparation (it moved, was replaced or its label or form changed), so the action was stopped. Call readPage again and repeat the action with a ref from the new text.",
+        "text": "Error: The element changed after the preparation (it moved, was replaced or its label or form changed), so the action was stopped. Call readPage again and repeat the action with a ref from the new text. For a coordinate, typing without ref or a key chord, the element under the point or the focused element changed: take a new screenshot, click the cell again and repeat the action.",
         "type": "text"
       }
     ],

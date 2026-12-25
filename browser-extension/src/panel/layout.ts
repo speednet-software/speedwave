@@ -55,11 +55,14 @@ export function topBar(connection: string, connected: boolean, project: string |
   return node;
 }
 
-export function statusStrip(state: AgentState, pills: readonly string[]): HTMLElement {
+export function statusStrip(state: AgentState, pills: readonly string[], marked: string | null): HTMLElement {
   const node = el("div", undefined, "strip");
   const label = el("span", undefined, `state ${state}`);
   label.append(icon(STATE_ICON[state]), stateLabel(state));
   node.append(label, ...pills.map((p) => el("span", p, "pill")));
+  if (marked !== null) {
+    node.append(el("span", marked, "pill amber"));
+  }
   return node;
 }
 

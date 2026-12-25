@@ -23,6 +23,8 @@ export interface TargetNode extends FieldFacts {
 export interface FormField extends FieldFacts {
   value: string;
   checked: boolean | null;
+  visible: boolean;
+  textEntry: boolean;
 }
 
 export interface FormContext {
@@ -50,26 +52,58 @@ export interface Classification {
   userStep: UserStep | null;
 }
 
+export interface Explained {
+  classification: Classification;
+  stepField: string | null;
+}
+
+interface Judged extends Classification {
+  field: string | null;
+}
+
 const AMOUNT =
   /(?:\d[\d\s.,]*\s?(?:zł|pln|eur|usd|gbp|chf|€|\$|£)(?![\p{L}\p{N}]))|(?:(?:€|\$|£|pln|eur|usd|gbp)\s?\d)/iu;
 const CONSENT_PATH = /oauth|authori[sz]e|consent/i;
 const DESTRUCTIVE_ATTRIBUTE = /delete|remove|destroy|trash|discard/i;
 const CARD_DIGITS = /\d(?:[ -]?\d){12,18}/g;
 const TEXT_INPUT_TYPES = new Set(["text", "search", "email", "url", "tel", "number", "password"]);
+const FIELD_STEPS: ReadonlySet<UserStep> = new Set<UserStep>(["password", "one_time_code", "payment"]);
+const HEAVIER_THAN_INPUT: ReadonlySet<ActionKind> = new Set<ActionKind>(["submit", "delete"]);
+const MAX_SIGN_IN_TEXT_FIELDS = 2;
+const ACCOUNT_AUTOFILL = new Set(["username", "email"]);
 
 export function classify(input: ClassifyInput): Classification {
-  const judged = judge(input);
-  const step = pageStep(input);
-  return step === null ? judged : { kind: judged.kind, userStep: step };
+  return explain(input).classification;
 }
 
-function judge(input: ClassifyInput): Classification {
+export function explain(input: ClassifyInput): Explained {
+  const judged = judge(input);
+  const step = pageStep(input);
+  return step === null
+    ? { classification: { kind: judged.kind, userStep: judged.userStep }, stepField: judged.userStep === null ? null : judged.field }
+    : { classification: { kind: judged.kind, userStep: step }, stepField: null };
+}
+
+export function isFieldStep(classification: Classification): boolean {
+  return classification.kind === "input" && classification.userStep !== null && FIELD_STEPS.has(classification.userStep);
+}
+
+function judge(input: ClassifyInput): Judged {
   const { action } = input;
   if ("click" in action) {
     return activation(input, false);
   }
+  if ("click_point" in action) {
+    return pointing(input);
+  }
   if ("type" in action) {
     return typing(input, action.type.text);
+  }
+  if ("type_focus" in action) {
+    return typingLines(input, action.type_focus.text);
+  }
+  if ("press_chord" in action) {
+    return action.press_chord.key === "Shift+Enter" ? enter(input) : free("interact");
   }
   if ("select" in action) {
     return typing(input, "");
@@ -121,7 +155,7 @@ function pageStep(input: ClassifyInput): UserStep | null {
   return isCaptchaFrame(input.frameUrl) ? "captcha" : null;
 }
 
-function activation(input: ClassifyInput, byEnter: boolean): Classification {
+function activation(input: ClassifyInput, byEnter: boolean): Judged {
   const { target, form } = input;
   const labels =
     byEnter && form?.defaultButtonName != null
@@ -149,7 +183,7 @@ function activation(input: ClassifyInput, byEnter: boolean): Classification {
   }
   const formStep = submits && form !== null ? formFieldStep(form) : null;
   if (formStep !== null) {
-    return step("submit", formStep);
+    return step("submit", formStep.step, formStep.field);
   }
   if (says("delete") || (!byEnter && DESTRUCTIVE_ATTRIBUTE.test(target?.attributes ?? ""))) {
     return free("delete");
@@ -160,7 +194,7 @@ function activation(input: ClassifyInput, byEnter: boolean): Classification {
   return free(navigatesAway(input) ? "navigate" : "interact");
 }
 
-function enter(input: ClassifyInput): Classification {
+function enter(input: ClassifyInput): Judged {
   const { target, form } = input;
   if (target !== null && fieldStep(target) !== null) {
     return typing(input, "");
@@ -171,14 +205,15 @@ function enter(input: ClassifyInput): Classification {
   return target === null ? free("interact") : activation(input, false);
 }
 
-function typing(input: ClassifyInput, text: string): Classification {
+function typing(input: ClassifyInput, text: string): Judged {
   const { target, form } = input;
   const own = target === null ? null : fieldStep(target);
   if (own !== null) {
-    return step("input", own);
+    return step("input", own, target?.name ?? null);
   }
-  if (form?.fields.some((field) => fieldStep(field) === "password") === true) {
-    return step("input", "password");
+  const password = signInPassword(target, form);
+  if (password !== null) {
+    return step("input", "password", password.name);
   }
   if (holdsCardNumber(text)) {
     return step("input", "payment");
@@ -186,7 +221,41 @@ function typing(input: ClassifyInput, text: string): Classification {
   return free("input");
 }
 
-function dialogAccept(message: string): Classification {
+function pointing(input: ClassifyInput): Judged {
+  const own = input.target === null ? null : fieldStep(input.target);
+  return own === null ? activation(input, false) : step("input", own, input.target?.name ?? null);
+}
+
+function signInPassword(target: TargetNode | null, form: FormContext | null): FormField | null {
+  const password = form?.fields.find((field) => field.visible && isPasswordInput(field)) ?? null;
+  if (form === null || password === null) {
+    return null;
+  }
+  const textFields = form.fields.filter((field) => field.visible && field.textEntry && fieldStep(field) === null).length;
+  return textFields <= MAX_SIGN_IN_TEXT_FIELDS || (target !== null && namesAccount(target)) ? password : null;
+}
+
+function isPasswordInput(field: FieldFacts): boolean {
+  const tokens = autofillTokens(field);
+  return field.wasPassword || field.inputType?.toLowerCase() === "password" || tokens.includes("current-password") || tokens.includes("new-password");
+}
+
+function namesAccount(target: TargetNode): boolean {
+  return target.inputType?.toLowerCase() === "email" || autofillTokens(target).some((token) => ACCOUNT_AUTOFILL.has(token));
+}
+
+export function autofillTokens(field: Pick<FieldFacts, "autocomplete">): string[] {
+  return (field.autocomplete ?? "").toLowerCase().split(/\s+/);
+}
+
+function typingLines(input: ClassifyInput, text: string): Judged {
+  const typed = typing(input, text);
+  const entered = text.includes("\n") ? enter(input) : null;
+  const weightier = entered !== null && typed.userStep === null && (entered.userStep !== null || HEAVIER_THAN_INPUT.has(entered.kind));
+  return weightier ? entered : typed;
+}
+
+function dialogAccept(message: string): Judged {
   if (mentions(message, "pay")) {
     return step("submit", "payment");
   }
@@ -196,12 +265,12 @@ function dialogAccept(message: string): Classification {
   return free(mentions(message, "delete") ? "delete" : "submit");
 }
 
-function free(kind: ActionKind): Classification {
-  return { kind, userStep: null };
+function free(kind: ActionKind): Judged {
+  return { kind, userStep: null, field: null };
 }
 
-function step(kind: ActionKind, userStep: UserStep): Classification {
-  return { kind, userStep };
+function step(kind: ActionKind, userStep: UserStep, field: string | null = null): Judged {
+  return { kind, userStep, field };
 }
 
 function isConsentPage(input: ClassifyInput, submits: boolean): boolean {
@@ -212,18 +281,14 @@ function isConsentPage(input: ClassifyInput, submits: boolean): boolean {
   return urls.some((url) => CONSENT_PATH.test(pathOf(url)));
 }
 
-function formFieldStep(form: FormContext): UserStep | null {
-  for (const field of form.fields) {
-    const found = fieldStep(field);
-    if (found !== null) {
-      return found;
-    }
-  }
-  return null;
+function formFieldStep(form: FormContext): { step: UserStep; field: string } | null {
+  const field = form.fields.find((candidate) => fieldStep(candidate) !== null);
+  const step = field === undefined ? null : fieldStep(field);
+  return field === undefined || step === null ? null : { step, field: field.name };
 }
 
 export function fieldStep(field: FieldFacts): UserStep | null {
-  const tokens = (field.autocomplete ?? "").toLowerCase().split(/\s+/);
+  const tokens = autofillTokens(field);
   const words = `${field.name} ${field.attributes.replace(/(\p{Ll})(\p{Lu})/gu, "$1 $2")}`;
   if (
     field.wasPassword ||

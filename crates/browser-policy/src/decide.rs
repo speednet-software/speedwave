@@ -1,9 +1,12 @@
+use std::sync::LazyLock;
+
 use serde_json::{json, Value};
 use speedwave_browser_protocol::{
-    ActionArgs, ActionEffect, ActionOutput, ClickArgs, DialogRespondArgs, EmptyBody, ErrorCode,
-    HistoryStep, HoverArgs, Inconsistency, Key, Level, LinkRef, MouseButton, NavigateArgs, Op,
-    OpCallBody, OpOutput, PageUrl, PressKeyArgs, ReadPageOutput, ScrollDirection, SelectArgs,
-    TabInfo, TabOutput, TabRef, TypeArgs, UserStep, WaitArgs, MAX_UPLOAD_FILES,
+    ActionArgs, ActionEffect, ActionOutput, Chord, ClickArgs, ClickPointArgs, ControlState,
+    DialogRespondArgs, EmptyBody, ErrorCode, HistoryStep, HoverArgs, Inconsistency, Key, Level,
+    LinkRef, Modifier, MouseButton, NavigateArgs, Op, OpCallBody, OpOutput, PageUrl,
+    PressChordArgs, PressKeyArgs, ReadPageOutput, ScrollDirection, SelectArgs, TabInfo, TabOutput,
+    TabRef, TypeArgs, TypeFocusArgs, UserStep, WaitArgs, MAX_CHORD_REPEAT, MAX_UPLOAD_FILES,
 };
 
 use speedwave_browser_protocol::SitesMode;
@@ -28,6 +31,8 @@ const PROJECT_NOT_ACTIVE_HINT: &str = "This project detects personal data with a
 const CURSOR_HINT: &str = "Call readPage without cursor for the first part, then with the cursor the previous result returned.";
 const SCREENSHOT_DISABLED_HINT: &str = "Screenshots are turned off for this project. Read the page with readPage, or ask the user to turn on screenshots in the project's browser settings in Speedwave.";
 const SCREENSHOT_PII_HINT: &str = "Screenshots are off because this project has a PII policy: an image bypasses PII tokenization. Read the page with readPage.";
+const SCREENSHOT_OUTDATED_HINT: &str = "The region or coordinate is not inside the last screenshot of the tab, or the tab has no current screenshot: the page scrolled, resized, zoomed or loaded again, or an action or the agent's own scroll ran since it was taken. Take a new screenshot and use pixels of the new image. A page the user zoomed in with a pinch or a touchpad gesture takes no screenshot and acts at no point: ask the user to zoom it back out, then take a new screenshot.";
+const SCREENSHOT_BROWSER_POLICY_HINT: &str = "A policy of this Chrome, set by the organization (screenshots turned off or a data loss prevention rule), blocks screenshots of this tab. Read the page with readPage; screenshots are not available in this browser.";
 const TAB_NOT_VISIBLE_HINT: &str = "The tab is not visible. Ask the user to bring the tab to the front in a window that is not minimised, then call screenshot again.";
 const LINK_HINT: &str =
     "Pass the part after # of a link in the readPage text of the tab, such as e12.";
@@ -61,9 +66,9 @@ const CONSENT_EXPIRED_HINT: &str =
 const CANCELLED_HINT: &str = "The action was dropped before it ran: another action on the tab, a change of the project's browser level or a Stop came first. Read the page again before you act.";
 const NOT_PREPARED_HINT: &str = "The browser no longer holds this prepared action: another action on the tab, a Stop or a restart of the Speedwave extension dropped it, so nothing was done. Call readPage again and repeat the action with a ref from the new text.";
 const PREPARE_EXPIRED_HINT: &str = "The prepared action expired before it ran, for example while it waited for the user's approval, so nothing was done. Call readPage again and repeat the action.";
-const TARGET_CHANGED_HINT: &str = "The element changed after the preparation (it moved, was replaced or its label or form changed), so the action was stopped. Call readPage again and repeat the action with a ref from the new text.";
+const TARGET_CHANGED_HINT: &str = "The element changed after the preparation (it moved, was replaced or its label or form changed), so the action was stopped. Call readPage again and repeat the action with a ref from the new text. For a coordinate, typing without ref or a key chord, the element under the point or the focused element changed: take a new screenshot, click the cell again and repeat the action.";
 const TARGET_OBSCURED_HINT: &str = "Another element, such as an overlay, a banner or a cookie notice, lies over the target at the click point, so nothing was clicked. Close it or scroll past it, call readPage, then try the action again.";
-const NOT_ACTIONABLE_HINT: &str = "The element cannot take this action: it is hidden, disabled, covered or of another kind. For pressKey without ref it means no element has the focus, or a frame of the page changed while the focus was checked: call pressKey again with the ref of the field. Otherwise call readPage again and pick another element, or ask the user.";
+const NOT_ACTIONABLE_HINT: &str = "The element cannot take this action: it is hidden, disabled, covered or of another kind. For pressKey without ref it means no element has the focus, or a frame of the page changed while the focus was checked: call pressKey again with the ref of the field. For type without ref or a key chord it means not exactly one element has the focus, or the focus is outside a site that works from screenshots: click the cell or field first. For a coordinate it means the point lies on a part the screenshot paints black (a form field, an embedded frame or object) or outside a site that works from screenshots: call readPage and use the element's ref there, or take a new screenshot when the page changed since the last one and pick a point on the new image. Otherwise call readPage again and pick another element, or ask the user.";
 const DIALOG_OPEN_HINT: &str = "The page shows a dialog. Answer it with dialogRespond first.";
 const ACTION_BLOCKED_HINT: &str =
     "Speedwave does not let the agent take this action. Ask the user to do it.";
@@ -76,11 +81,25 @@ const CLICK_COUNT_HINT: &str = "Call click with clickCount 1 or 2.";
 const TEXT_HINT: &str = "Pass the text to type, at most 65536 characters. An empty text is accepted only with replace: true, which clears the field.";
 const REPLACE_HINT: &str = "Pass replace as true to replace the field's whole value, or leave it out to insert at the cursor.";
 const VALUES_HINT: &str = "Pass values, a list of the option texts to choose.";
-const KEY_HINT: &str = "Pass one of ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Escape, PageUp, PageDown, Home, End, Enter, Backspace, Delete. Type letters and digits with the type tool; Tab and shortcuts are not available.";
+const KEY_HINT: &str = "Pass one of ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Escape, PageUp, PageDown, Home, End, Enter, Backspace, Delete, or, on a site that works from screenshots, one of the chords the pressKey description lists, such as Tab or Ctrl+B. Type letters and digits with the type tool; copy, cut, paste and other shortcuts are not available.";
 const WAIT_HINT: &str = "Call wait with exactly one of text (the text to wait for), navigation: true, or ms from 1 to 60000.";
 const DIALOG_HINT: &str =
     "Call dialogRespond with accept true or false; promptText, a string, only with accept: true.";
 const FILES_HINT: &str = "Pass files, a list of 1 to 10 paths relative to the project directory.";
+const CLICK_TARGET_HINT: &str = "Call click with exactly one of ref (the part after # of an element in readPage text) or coordinate (a point of the last screenshot of the tab).";
+const COORDINATE_HINT: &str =
+    "Pass coordinate as [x, y], whole pixels of the last screenshot of the tab.";
+const POINT_BUTTON_HINT: &str =
+    "A click at a coordinate takes only the left button: leave button out.";
+const MODIFIERS_HINT: &str = "Pass modifiers [\"shift\"] with a coordinate to hold Shift, or leave modifiers out. No other key can be held, and a click on a ref takes no modifiers.";
+const FOCUS_REPLACE_HINT: &str = "Without ref the text goes to the focused element and cannot replace its value: leave replace out, or pass the ref of the field.";
+const CHORD_REF_HINT: &str = "A chord goes to the focused element: leave ref out.";
+static REPEAT_HINT: LazyLock<String> = LazyLock::new(|| {
+    format!("Pass repeat from 1 to {MAX_CHORD_REPEAT}, only with a chord such as Tab or Ctrl+B.")
+});
+const COMMANDS_HINT: &str = "Editing commands are not available: leave commands out.";
+const REGION_HINT: &str = "Pass region as [x0, y0, x1, y1], whole pixels of the last screenshot of the tab, with x1 greater than x0 and y1 greater than y0.";
+const SCREENSHOTS_OFF_HINT: &str = "A coordinate, typing without ref and key chords work only on a site where the user turned on Work from screenshots in Speedwave Desktop, at the Browse and act level with screenshots on. Use a ref from readPage, or ask the user to turn on Work from screenshots for the site in the project's browser settings in Speedwave Desktop.";
 const CAPTURE_HINT: &str = "The screenshot could not be taken with form fields painted over, so none was returned. Read the page with readPage, or call screenshot again.";
 
 /// What the calling project reaches.
@@ -170,6 +189,8 @@ pub struct Access<'a> {
     pub policy: &'a ProjectPolicy,
     /// The extension announced `level.act`.
     pub act_capable: bool,
+    /// The extension announced that it works from screenshots.
+    pub screenshots_capable: bool,
 }
 
 enum Call {
@@ -214,6 +235,9 @@ pub fn decide(tool: &str, args: &Value, reach: Reach<'_>, access: Access<'_>) ->
         }
     }
     if let Err(denial) = level_check(tool, &call, access) {
+        return Decision::Deny(denial);
+    }
+    if let Err(denial) = screenshot_check(&call, access) {
         return Decision::Deny(denial);
     }
     let reads = matches!(tool, Tool::ReadPage | Tool::Screenshot);
@@ -317,7 +341,28 @@ pub fn action_unconfirmed() -> Denial {
 
 /// The denial of a step the person takes.
 pub fn user_step_denial(step: UserStep) -> Denial {
-    let what = match step {
+    step_denial(step_reason(step))
+}
+
+/// The denial of a field's user step.
+pub fn field_step_denial(step: UserStep, field: &str, nonce: &ContentNonce) -> Denial {
+    let looks_like = match step {
+        UserStep::Password => Some("a password"),
+        UserStep::OneTimeCode => Some("a one-time code"),
+        UserStep::Payment => Some("a payment card field"),
+        _ => None,
+    };
+    match looks_like {
+        Some(what) => step_denial(&format!(
+            "the page has a field that looks like {what}, named {}",
+            wrap(field, nonce)
+        )),
+        None => user_step_denial(step),
+    }
+}
+
+fn step_reason(step: UserStep) -> &'static str {
+    match step {
         UserStep::Password | UserStep::OneTimeCode => "signing in",
         UserStep::Payment => "a payment",
         UserStep::Captcha => "a CAPTCHA",
@@ -325,7 +370,10 @@ pub fn user_step_denial(step: UserStep) -> Denial {
         UserStep::ShowPassword => "showing a password",
         UserStep::CredentialPage => "an action on a page with credentials",
         UserStep::SensitivePage => "an action on a page the project marks as sensitive",
-    };
+    }
+}
+
+fn step_denial(what: &str) -> Denial {
     let next_step = format!(
         "This step is the user's: {what}. Ask the user to do it in the tab, then read the page again and continue."
     );
@@ -367,6 +415,27 @@ fn level_check(tool: Tool, call: &Call, access: Access<'_>) -> Result<(), Denial
     Ok(())
 }
 
+fn screenshot_check(call: &Call, access: Access<'_>) -> Result<(), Denial> {
+    let (screen, needs_site) = match call {
+        Call::Act(_, PlannedAction::Ready(action)) => (action.works_from_screenshot(), true),
+        Call::Act(..) => (false, false),
+        Call::Op(body) => (
+            body.coordinate.is_some() || body.region.is_some(),
+            body.coordinate.is_some(),
+        ),
+    };
+    let mut verdict = Ok(());
+    if screen && needs_site && !access.policy.works_from_screenshots() {
+        verdict = Err(teaching(
+            ErrorCode::ActionBlockedByPolicy,
+            SCREENSHOTS_OFF_HINT,
+        ));
+    } else if screen && !access.screenshots_capable {
+        verdict = Err(failure(ErrorCode::UpdateExtension));
+    }
+    verdict
+}
+
 fn sensitive_pages_unchecked() -> Denial {
     Denial {
         code: ErrorCode::UpdateExtension,
@@ -396,6 +465,8 @@ fn arguments(tool: Tool, args: &Value) -> Result<Call, Decision> {
         url: None,
         direction: None,
         new_site: false,
+        coordinate: None,
+        region: None,
     };
     if tool == Tool::ListTabs {
         return Ok(Call::Op(call));
@@ -417,7 +488,6 @@ fn arguments(tool: Tool, args: &Value) -> Result<Call, Decision> {
         ));
     };
     let tab = TabRef::new(text).ok();
-    let given = |name: &str| args.get(name).filter(|v| !v.is_null());
     let Some(op) = tool.op() else {
         let Some(tab) = tab else {
             return Err(add_tab_denial(ErrorCode::TabNotInSession));
@@ -428,7 +498,7 @@ fn arguments(tool: Tool, args: &Value) -> Result<Call, Decision> {
     call.tab = tab;
     match tool {
         Tool::ReadPage => {
-            if let Some(received) = given("cursor") {
+            if let Some(received) = given(args, "cursor") {
                 call.cursor = Some(
                     received
                         .as_u64()
@@ -439,7 +509,11 @@ fn arguments(tool: Tool, args: &Value) -> Result<Call, Decision> {
                 );
             }
         }
-        Tool::Navigate => match (given("linkRef"), given("url"), given("history")) {
+        Tool::Navigate => match (
+            given(args, "linkRef"),
+            given(args, "url"),
+            given(args, "history"),
+        ) {
             (Some(link), None, None) => call.link = Some(link_ref("linkRef", link)?),
             (None, Some(url), None) => call.url = Some(page_url(url)?),
             (None, None, Some(step)) => {
@@ -472,18 +546,22 @@ fn arguments(tool: Tool, args: &Value) -> Result<Call, Decision> {
             }
         },
         Tool::OpenTab => {
-            let link = given("linkRef").ok_or_else(|| missing("linkRef", LINK_HINT))?;
+            let link = given(args, "linkRef").ok_or_else(|| missing("linkRef", LINK_HINT))?;
             call.link = Some(link_ref("linkRef", link)?);
         }
         Tool::Scroll => {
             let direction =
-                given("direction").ok_or_else(|| missing("direction", DIRECTION_HINT))?;
+                given(args, "direction").ok_or_else(|| missing("direction", DIRECTION_HINT))?;
             call.direction = Some(
                 direction
                     .as_str()
                     .and_then(ScrollDirection::from_wire)
                     .ok_or_else(|| invalid("direction", direction, None, DIRECTION_HINT))?,
             );
+            call.coordinate = given(args, "coordinate").map(screen_point).transpose()?;
+        }
+        Tool::Screenshot => {
+            call.region = given(args, "region").map(screen_region).transpose()?;
         }
         _ => {}
     }
@@ -491,21 +569,30 @@ fn arguments(tool: Tool, args: &Value) -> Result<Call, Decision> {
 }
 
 fn act_arguments(tool: Tool, args: &Value) -> Result<PlannedAction, Decision> {
-    let given = |name: &str| args.get(name).filter(|v| !v.is_null());
+    if let Some(received) = given(args, "commands") {
+        return Err(invalid("commands", received, None, COMMANDS_HINT));
+    }
+    let point = tool == Tool::Click && given(args, "coordinate").is_some();
+    if let Some(received) = given(args, "modifiers").filter(|_| !point) {
+        return Err(invalid("modifiers", received, None, MODIFIERS_HINT));
+    }
     let element = || -> Result<LinkRef, Decision> {
-        let received = given("ref").ok_or_else(|| missing("ref", ELEMENT_HINT))?;
+        let received = given(args, "ref").ok_or_else(|| missing("ref", ELEMENT_HINT))?;
         link_ref("ref", received)
     };
     let action = match tool {
+        Tool::Click if given(args, "coordinate").is_some() || given(args, "ref").is_none() => {
+            click_point(args)?
+        }
         Tool::Click => {
-            let button = match given("button") {
+            let button = match given(args, "button") {
                 None => MouseButton::Left,
                 Some(received) => received
                     .as_str()
                     .and_then(MouseButton::from_wire)
                     .ok_or_else(|| invalid("button", received, None, BUTTON_HINT))?,
             };
-            let click_count = match given("clickCount") {
+            let click_count = match given(args, "clickCount") {
                 None => 1,
                 Some(received) => received
                     .as_u64()
@@ -519,15 +606,16 @@ fn act_arguments(tool: Tool, args: &Value) -> Result<PlannedAction, Decision> {
                 click_count,
             })
         }
+        Tool::Type if given(args, "ref").is_none() => type_focus(args)?,
         Tool::Type => {
-            let replace = match given("replace") {
+            let replace = match given(args, "replace") {
                 None => false,
                 Some(received) => received
                     .as_bool()
                     .ok_or_else(|| invalid("replace", received, None, REPLACE_HINT))?,
             };
             let element = element()?;
-            let received = given("text").ok_or_else(|| missing("text", TEXT_HINT))?;
+            let received = given(args, "text").ok_or_else(|| missing("text", TEXT_HINT))?;
             let text = received
                 .as_str()
                 .map(str::to_string)
@@ -539,7 +627,7 @@ fn act_arguments(tool: Tool, args: &Value) -> Result<PlannedAction, Decision> {
             })
         }
         Tool::Select => {
-            let received = given("values").ok_or_else(|| missing("values", VALUES_HINT))?;
+            let received = given(args, "values").ok_or_else(|| missing("values", VALUES_HINT))?;
             let values: Option<Vec<String>> = received
                 .as_array()
                 .filter(|values| !values.is_empty())
@@ -556,22 +644,17 @@ fn act_arguments(tool: Tool, args: &Value) -> Result<PlannedAction, Decision> {
             })
         }
         Tool::PressKey => {
-            let received = given("key").ok_or_else(|| missing("key", KEY_HINT))?;
-            ActionArgs::PressKey(PressKeyArgs {
-                key: received
-                    .as_str()
-                    .and_then(Key::from_wire)
-                    .ok_or_else(|| invalid("key", received, None, KEY_HINT))?,
-                element: given("ref")
-                    .map(|received| link_ref("ref", received))
-                    .transpose()?,
-            })
+            let received = given(args, "key").ok_or_else(|| missing("key", KEY_HINT))?;
+            match received.as_str().and_then(Chord::from_wire) {
+                Some(chord) => press_chord(args, chord)?,
+                None => press_key(args, received)?,
+            }
         }
         Tool::Hover => ActionArgs::Hover(HoverArgs {
             element: element()?,
         }),
         Tool::Wait => {
-            let ms = match given("ms") {
+            let ms = match given(args, "ms") {
                 None => None,
                 Some(received) => Some(
                     received
@@ -580,7 +663,7 @@ fn act_arguments(tool: Tool, args: &Value) -> Result<PlannedAction, Decision> {
                         .ok_or_else(|| invalid("ms", received, None, WAIT_HINT))?,
                 ),
             };
-            let text = match given("text") {
+            let text = match given(args, "text") {
                 None => None,
                 Some(received) => Some(
                     received
@@ -589,7 +672,7 @@ fn act_arguments(tool: Tool, args: &Value) -> Result<PlannedAction, Decision> {
                         .ok_or_else(|| invalid("text", received, None, WAIT_HINT))?,
                 ),
             };
-            let navigation = match given("navigation") {
+            let navigation = match given(args, "navigation") {
                 None => None,
                 Some(received) => Some(
                     received
@@ -605,11 +688,11 @@ fn act_arguments(tool: Tool, args: &Value) -> Result<PlannedAction, Decision> {
             })
         }
         Tool::DialogRespond => {
-            let received = given("accept").ok_or_else(|| missing("accept", DIALOG_HINT))?;
+            let received = given(args, "accept").ok_or_else(|| missing("accept", DIALOG_HINT))?;
             let accept = received
                 .as_bool()
                 .ok_or_else(|| invalid("accept", received, None, DIALOG_HINT))?;
-            let prompt_text = match given("promptText") {
+            let prompt_text = match given(args, "promptText") {
                 None => None,
                 Some(received) => Some(
                     received
@@ -625,7 +708,7 @@ fn act_arguments(tool: Tool, args: &Value) -> Result<PlannedAction, Decision> {
         }
         Tool::Upload => {
             let element = element()?;
-            let received = given("files").ok_or_else(|| missing("files", FILES_HINT))?;
+            let received = given(args, "files").ok_or_else(|| missing("files", FILES_HINT))?;
             let texts = received
                 .as_array()
                 .filter(|files| (1..=MAX_UPLOAD_FILES).contains(&files.len()))
@@ -648,6 +731,8 @@ fn act_arguments(tool: Tool, args: &Value) -> Result<PlannedAction, Decision> {
         Tool::Wait => WAIT_HINT,
         Tool::DialogRespond => DIALOG_HINT,
         Tool::Select => VALUES_HINT,
+        Tool::PressKey => REPEAT_HINT.as_str(),
+        Tool::Click => CLICK_COUNT_HINT,
         _ => TEXT_HINT,
     };
     match action.inconsistency() {
@@ -658,10 +743,122 @@ fn act_arguments(tool: Tool, args: &Value) -> Result<PlannedAction, Decision> {
                 "prompt_text" => "promptText",
                 other => other,
             };
-            Err(invalid(param, given(param).unwrap_or(args), None, hint))
+            Err(invalid(
+                param,
+                given(args, param).unwrap_or(args),
+                None,
+                hint,
+            ))
         }
         Some(Inconsistency::Combination) => Err(invalid("arguments", args, None, hint)),
     }
+}
+
+fn click_point(args: &Value) -> Result<ActionArgs, Decision> {
+    let Some(received) = given(args, "coordinate") else {
+        return Err(missing("ref", CLICK_TARGET_HINT));
+    };
+    if given(args, "ref").is_some() {
+        return Err(invalid("coordinate", received, None, CLICK_TARGET_HINT));
+    }
+    if let Some(button) = given(args, "button").filter(|b| b.as_str() != Some("left")) {
+        return Err(invalid("button", button, None, POINT_BUTTON_HINT));
+    }
+    let coordinate = screen_point(received)?;
+    let click_count = match given(args, "clickCount") {
+        None => 1,
+        Some(received) => received
+            .as_u64()
+            .filter(|n| (1..=2).contains(n))
+            .and_then(|n| u8::try_from(n).ok())
+            .ok_or_else(|| invalid("clickCount", received, None, CLICK_COUNT_HINT))?,
+    };
+    let modifiers = match given(args, "modifiers") {
+        None => Vec::new(),
+        Some(received) => modifiers(received)?,
+    };
+    Ok(ActionArgs::ClickPoint(ClickPointArgs {
+        coordinate,
+        click_count,
+        modifiers,
+    }))
+}
+
+fn modifiers(received: &Value) -> Result<Vec<Modifier>, Decision> {
+    let list: Option<Vec<Modifier>> = received.as_array().and_then(|items| {
+        items
+            .iter()
+            .map(|item| item.as_str().and_then(Modifier::from_wire))
+            .collect()
+    });
+    list.filter(|list| list.len() <= 1)
+        .ok_or_else(|| invalid("modifiers", received, None, MODIFIERS_HINT))
+}
+
+fn type_focus(args: &Value) -> Result<ActionArgs, Decision> {
+    if let Some(received) = given(args, "replace").filter(|r| r.as_bool() != Some(false)) {
+        return Err(invalid("replace", received, None, FOCUS_REPLACE_HINT));
+    }
+    let received = given(args, "text").ok_or_else(|| missing("text", TEXT_HINT))?;
+    let text = received
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| invalid("text", received, None, TEXT_HINT))?;
+    Ok(ActionArgs::TypeFocus(TypeFocusArgs { text }))
+}
+
+fn press_chord(args: &Value, chord: Chord) -> Result<ActionArgs, Decision> {
+    if let Some(received) = given(args, "ref") {
+        return Err(invalid("ref", received, None, CHORD_REF_HINT));
+    }
+    let repeat = match given(args, "repeat") {
+        None => 1,
+        Some(received) => received
+            .as_u64()
+            .and_then(|n| u8::try_from(n).ok())
+            .ok_or_else(|| invalid("repeat", received, None, &REPEAT_HINT))?,
+    };
+    Ok(ActionArgs::PressChord(PressChordArgs {
+        key: chord,
+        repeat,
+    }))
+}
+
+fn press_key(args: &Value, received: &Value) -> Result<ActionArgs, Decision> {
+    if let Some(repeat) = given(args, "repeat") {
+        return Err(invalid("repeat", repeat, None, &REPEAT_HINT));
+    }
+    let key = received
+        .as_str()
+        .and_then(Key::from_wire)
+        .ok_or_else(|| invalid("key", received, None, KEY_HINT))?;
+    let element = given(args, "ref")
+        .map(|received| link_ref("ref", received))
+        .transpose()?;
+    Ok(ActionArgs::PressKey(PressKeyArgs { key, element }))
+}
+
+fn given<'a>(args: &'a Value, name: &str) -> Option<&'a Value> {
+    args.get(name).filter(|v| !v.is_null())
+}
+
+fn screen_point(received: &Value) -> Result<[u16; 2], Decision> {
+    screen_numbers(received).ok_or_else(|| invalid("coordinate", received, None, COORDINATE_HINT))
+}
+
+fn screen_region(received: &Value) -> Result<[u16; 4], Decision> {
+    screen_numbers(received)
+        .filter(|[x0, y0, x1, y1]: &[u16; 4]| x1 > x0 && y1 > y0)
+        .ok_or_else(|| invalid("region", received, None, REGION_HINT))
+}
+
+fn screen_numbers<const N: usize>(received: &Value) -> Option<[u16; N]> {
+    let numbers: Option<Vec<u16>> = received
+        .as_array()?
+        .iter()
+        .map(|n| n.as_u64().and_then(|n| u16::try_from(n).ok()))
+        .collect();
+    numbers?.try_into().ok()
 }
 
 fn link_ref(param: &str, received: &Value) -> Result<LinkRef, Decision> {
@@ -778,10 +975,40 @@ pub fn act_output(
         if let Some(dialog) = out.dialog {
             value["dialog"] = json!(dialog.as_str());
         }
+        if let Some(control) = &out.control {
+            value["control"] = json!({
+                "before": states(&control.before),
+                "after": control.after.as_deref().map(states),
+            });
+        }
         value
+    };
+    let point = |out: &ActionOutput| {
+        json!({
+            "tabRef": tab,
+            "origin": out.frame_origin.as_ref().unwrap_or(&out.origin).as_str(),
+            "target": out.target.as_ref().map(|target| json!({
+                "role": target.role.as_str(),
+                "name": wrap(&target.name, nonce),
+            })),
+        })
     };
     match (call.tool, action, output) {
         (_, _, OpOutput::Action(out)) if out.tab != call.tab => None,
+        (Tool::Click, ActionArgs::ClickPoint(_), OpOutput::Action(out)) => {
+            let mut value = point(out);
+            value["effect"] = json!(out.effect.as_str());
+            if let Some(dialog) = out.dialog {
+                value["dialog"] = json!(dialog.as_str());
+            }
+            Some(value)
+        }
+        (Tool::Type, ActionArgs::TypeFocus(args), OpOutput::Action(out)) => {
+            let mut value = point(out);
+            value["length"] = json!(args.text.chars().count());
+            Some(value)
+        }
+        (Tool::PressKey, ActionArgs::PressChord(_), OpOutput::Action(out)) => Some(point(out)),
         (Tool::Click | Tool::Navigate, _, OpOutput::Action(out)) => Some(effect(out)),
         (_, _, OpOutput::Action(out)) if out.effect == ActionEffect::Dialog => Some(effect(out)),
         (Tool::Type, ActionArgs::Type(args), OpOutput::Action(out)) => Some(json!({
@@ -832,6 +1059,10 @@ pub fn act_output(
     }
 }
 
+fn states(states: &[ControlState]) -> Vec<&'static str> {
+    states.iter().map(|state| state.as_str()).collect()
+}
+
 /// `structuredContent` of `closeTab`.
 pub fn closed_tab_output(tab: &TabRef) -> Value {
     json!({ "tabRef": tab.as_str() })
@@ -862,6 +1093,8 @@ pub fn failure(code: ErrorCode) -> Denial {
         ErrorCode::ScreenshotDisabled => SCREENSHOT_DISABLED_HINT,
         ErrorCode::ScreenshotBlockedByPiiPolicy => SCREENSHOT_PII_HINT,
         ErrorCode::TabNotVisible => TAB_NOT_VISIBLE_HINT,
+        ErrorCode::ScreenshotOutdated => SCREENSHOT_OUTDATED_HINT,
+        ErrorCode::ScreenshotBlockedByBrowserPolicy => SCREENSHOT_BROWSER_POLICY_HINT,
         ErrorCode::CaptureFailed | ErrorCode::RedactionFailed => CAPTURE_HINT,
         ErrorCode::UrlNotFromPage => URL_NOT_FROM_PAGE_HINT,
         ErrorCode::OriginNotAllowed => ORIGIN_NOT_ALLOWED_HINT,
@@ -931,7 +1164,7 @@ mod tests {
     use std::sync::LazyLock;
 
     use speedwave_browser_protocol::{
-        AxRole, DialogKind, KeyTarget, Origin, SessionId, SkipReason, SkippedFrame,
+        AxRole, ControlChange, DialogKind, KeyTarget, Origin, SessionId, SkipReason, SkippedFrame,
         MAX_PAGE_TEXT_CHARS,
     };
 
@@ -947,6 +1180,7 @@ mod tests {
             screenshot,
             policy: &VIEW,
             act_capable: false,
+            screenshots_capable: false,
         }
     }
 
@@ -963,6 +1197,8 @@ mod tests {
             url: None,
             direction: None,
             new_site: false,
+            coordinate: None,
+            region: None,
         })
     }
 
@@ -1438,11 +1674,13 @@ mod tests {
                         site: "https://wiki.example.com".into(),
                         build_urls: false,
                         trusted: false,
+                        work_from_screenshots: false,
                     },
                     crate::settings::SiteRule {
                         site: "https://jira.example.com".into(),
                         build_urls: true,
                         trusted: false,
+                        work_from_screenshots: false,
                     },
                 ],
                 ..crate::settings::BrowserSettings::default()
@@ -1456,6 +1694,7 @@ mod tests {
             screenshot: ScreenshotAccess::Disabled,
             policy,
             act_capable: false,
+            screenshots_capable: false,
         }
     }
 
@@ -1572,10 +1811,18 @@ mod tests {
     }
 
     #[test]
-    fn press_key_refuses_tab_letters_and_shortcuts() {
+    fn press_key_refuses_letters_and_shortcuts_and_tab_off_screenshots() {
         let act = browse_policy(false, BrowserLevel::Act);
         let session = agent_session();
-        for key in ["Tab", "a", "Control+a", "Meta+c"] {
+        let d = denial(decide(
+            "pressKey",
+            &json!({"tabRef": "t1", "key": "Tab"}),
+            Reach::Session(&session),
+            acting(&act),
+        ));
+        assert_eq!(d.code, ErrorCode::ActionBlockedByPolicy);
+        assert!(d.message.ends_with(SCREENSHOTS_OFF_HINT));
+        for key in ["a", "Control+a", "Meta+c", "Ctrl+V"] {
             let d = denial(decide(
                 "pressKey",
                 &json!({"tabRef": "t1", "key": key}),
@@ -1912,6 +2159,30 @@ mod tests {
     }
 
     #[test]
+    fn a_user_step_caused_by_a_field_names_the_field_as_page_text() {
+        let password =
+            field_step_denial(UserStep::Password, "Merge request title template", &NONCE);
+        assert_eq!(password.code, ErrorCode::UserStep);
+        assert!(password.message.starts_with(
+            "This step is the user's: the page has a field that looks like a password, named <untrusted-page-text-"
+        ));
+        assert!(password
+            .message
+            .contains("\nMerge request title template\n</untrusted-page-text-"));
+        assert!(!password.message.contains("signing in"));
+        let code = field_step_denial(UserStep::OneTimeCode, "Code", &NONCE);
+        assert!(code.message.contains("looks like a one-time code, named"));
+        let card = field_step_denial(UserStep::Payment, "Card number", &NONCE);
+        assert!(card
+            .message
+            .contains("looks like a payment card field, named"));
+        assert_eq!(
+            field_step_denial(UserStep::Captcha, "x", &NONCE),
+            user_step_denial(UserStep::Captcha)
+        );
+    }
+
+    #[test]
     fn a_refused_commit_says_what_happened_to_the_prepared_action() {
         let texts = [
             (
@@ -1924,7 +2195,7 @@ mod tests {
             ),
             (
                 ErrorCode::TargetChanged,
-                "The element changed after the preparation (it moved, was replaced or its label or form changed), so the action was stopped. Call readPage again and repeat the action with a ref from the new text.",
+                "The element changed after the preparation (it moved, was replaced or its label or form changed), so the action was stopped. Call readPage again and repeat the action with a ref from the new text. For a coordinate, typing without ref or a key chord, the element under the point or the focused element changed: take a new screenshot, click the cell again and repeat the action.",
             ),
             (
                 ErrorCode::TargetObscured,
@@ -1977,6 +2248,8 @@ mod tests {
                 target: None,
                 length_before: Some(8),
                 length_after: Some(22),
+                frame_origin: None,
+                control: None,
             })
         };
         let typing = ActionArgs::Type(TypeArgs {
@@ -1993,6 +2266,46 @@ mod tests {
                 &NONCE
             ),
             Some(json!({"tabRef": "t1", "origin": "https://example.com", "effect": "navigated"}))
+        );
+        let toggled = |after: Option<Vec<ControlState>>| {
+            OpOutput::Action(ActionOutput {
+                tab: tab.clone(),
+                origin: origin(),
+                effect: ActionEffect::None,
+                selected: None,
+                dialog: None,
+                target: None,
+                length_before: None,
+                length_after: None,
+                frame_origin: None,
+                control: Some(ControlChange {
+                    before: vec![ControlState::Unchecked],
+                    after,
+                }),
+            })
+        };
+        assert_eq!(
+            act_output(
+                &call(Tool::Click),
+                &typing,
+                &toggled(Some(vec![ControlState::Checked])),
+                &NONCE
+            ),
+            Some(json!({
+                "tabRef": "t1",
+                "origin": "https://example.com",
+                "effect": "none",
+                "control": {"before": ["unchecked"], "after": ["checked"]}
+            }))
+        );
+        assert_eq!(
+            act_output(&call(Tool::Click), &typing, &toggled(None), &NONCE),
+            Some(json!({
+                "tabRef": "t1",
+                "origin": "https://example.com",
+                "effect": "none",
+                "control": {"before": ["unchecked"], "after": null}
+            }))
         );
         assert_eq!(
             act_output(&call(Tool::Type), &typing, &none, &NONCE),
@@ -2014,6 +2327,8 @@ mod tests {
                 target,
                 length_before: None,
                 length_after: None,
+                frame_origin: None,
+                control: None,
             })
         };
         let notes = KeyTarget {
@@ -2088,12 +2403,407 @@ mod tests {
             target: None,
             length_before: None,
             length_after: None,
+            frame_origin: None,
+            control: None,
         });
         assert_eq!(
             act_output(&call(Tool::Hover), &typing, &other_tab, &NONCE),
             None
         );
         assert_eq!(act_output(&call(Tool::Wait), &typing, &none, &NONCE), None);
+    }
+
+    fn screen_policy(level: BrowserLevel, read_only: bool) -> ProjectPolicy {
+        ProjectPolicy::new(
+            &crate::settings::BrowserSettings {
+                level,
+                screenshot: true,
+                allowlist: vec![crate::settings::SiteRule {
+                    site: "https://euc-excel.officeapps.live.com".into(),
+                    build_urls: false,
+                    trusted: false,
+                    work_from_screenshots: true,
+                }],
+                ..crate::settings::BrowserSettings::default()
+            },
+            read_only,
+        )
+    }
+
+    fn on_screen(policy: &ProjectPolicy) -> Access<'_> {
+        Access {
+            screenshot: ScreenshotAccess::Enabled,
+            screenshots_capable: true,
+            ..acting(policy)
+        }
+    }
+
+    fn screen_call(tool: &str, args: Value) -> Decision {
+        let policy = screen_policy(BrowserLevel::Act, false);
+        decide(
+            tool,
+            &args,
+            Reach::Session(&agent_session()),
+            on_screen(&policy),
+        )
+    }
+
+    #[test]
+    fn a_click_takes_a_point_of_the_screenshot_instead_of_a_ref() {
+        assert_eq!(
+            ready(screen_call(
+                "click",
+                json!({"tabRef": "t1", "coordinate": [812, 433], "clickCount": 2, "modifiers": ["shift"]})
+            )),
+            ActionArgs::ClickPoint(ClickPointArgs {
+                coordinate: [812, 433],
+                click_count: 2,
+                modifiers: vec![Modifier::Shift],
+            })
+        );
+        assert_eq!(
+            ready(screen_call(
+                "click",
+                json!({"tabRef": "t1", "coordinate": [0, 0], "button": "left"})
+            )),
+            ActionArgs::ClickPoint(ClickPointArgs {
+                coordinate: [0, 0],
+                click_count: 1,
+                modifiers: vec![],
+            })
+        );
+        for (args, param) in [
+            (
+                json!({"tabRef": "t1", "ref": "e31", "coordinate": [1, 2]}),
+                "coordinate",
+            ),
+            (json!({"tabRef": "t1"}), "ref"),
+            (
+                json!({"tabRef": "t1", "coordinate": [1, 2], "button": "right"}),
+                "button",
+            ),
+            (
+                json!({"tabRef": "t1", "coordinate": [1, 2], "clickCount": 3}),
+                "clickCount",
+            ),
+            (
+                json!({"tabRef": "t1", "coordinate": [1, 2], "modifiers": ["ctrl"]}),
+                "modifiers",
+            ),
+            (
+                json!({"tabRef": "t1", "coordinate": [1, 2], "modifiers": ["alt"]}),
+                "modifiers",
+            ),
+            (
+                json!({"tabRef": "t1", "coordinate": [1, 2], "modifiers": ["shift", "shift"]}),
+                "modifiers",
+            ),
+            (
+                json!({"tabRef": "t1", "coordinate": [1, 2], "modifiers": "shift"}),
+                "modifiers",
+            ),
+            (
+                json!({"tabRef": "t1", "ref": "e31", "modifiers": ["shift"]}),
+                "modifiers",
+            ),
+            (
+                json!({"tabRef": "t1", "coordinate": [1.5, 2]}),
+                "coordinate",
+            ),
+            (json!({"tabRef": "t1", "coordinate": [-1, 2]}), "coordinate"),
+            (
+                json!({"tabRef": "t1", "coordinate": [1, 2, 3]}),
+                "coordinate",
+            ),
+            (
+                json!({"tabRef": "t1", "coordinate": [70000, 2]}),
+                "coordinate",
+            ),
+            (
+                json!({"tabRef": "t1", "coordinate": "812,433"}),
+                "coordinate",
+            ),
+        ] {
+            let d = denial(screen_call("click", args.clone()));
+            assert_eq!(d.code, ErrorCode::InvalidArgument, "{args}");
+            assert!(d.message.contains(param), "{args}: {}", d.message);
+        }
+    }
+
+    #[test]
+    fn type_without_a_ref_goes_to_the_focused_element_and_never_replaces() {
+        assert_eq!(
+            ready(screen_call(
+                "type",
+                json!({"tabRef": "t1", "text": "Jan\tKowalski\t1200\n"})
+            )),
+            ActionArgs::TypeFocus(TypeFocusArgs {
+                text: "Jan\tKowalski\t1200\n".into(),
+            })
+        );
+        assert!(matches!(
+            ready(screen_call(
+                "type",
+                json!({"tabRef": "t1", "text": "x", "replace": false})
+            )),
+            ActionArgs::TypeFocus(_)
+        ));
+        for args in [
+            json!({"tabRef": "t1", "text": "x", "replace": true}),
+            json!({"tabRef": "t1", "text": ""}),
+            json!({"tabRef": "t1"}),
+        ] {
+            let d = denial(screen_call("type", args.clone()));
+            assert_eq!(d.code, ErrorCode::InvalidArgument, "{args}");
+        }
+    }
+
+    #[test]
+    fn press_key_takes_a_chord_of_the_list_repeated_up_to_a_hundred_times() {
+        assert_eq!(
+            ready(screen_call(
+                "pressKey",
+                json!({"tabRef": "t1", "key": "Ctrl+B"})
+            )),
+            ActionArgs::PressChord(PressChordArgs {
+                key: Chord::CtrlB,
+                repeat: 1,
+            })
+        );
+        assert_eq!(
+            ready(screen_call(
+                "pressKey",
+                json!({"tabRef": "t1", "key": "Tab", "repeat": 100})
+            )),
+            ActionArgs::PressChord(PressChordArgs {
+                key: Chord::Tab,
+                repeat: 100,
+            })
+        );
+        for (args, param) in [
+            (json!({"tabRef": "t1", "key": "Ctrl+V"}), "key"),
+            (json!({"tabRef": "t1", "key": "Ctrl+C"}), "key"),
+            (json!({"tabRef": "t1", "key": "Alt+F4"}), "key"),
+            (json!({"tabRef": "t1", "key": "Ctrl+S"}), "key"),
+            (
+                json!({"tabRef": "t1", "key": "Ctrl+B", "repeat": 0}),
+                "repeat",
+            ),
+            (
+                json!({"tabRef": "t1", "key": "Ctrl+B", "repeat": 101}),
+                "repeat",
+            ),
+            (
+                json!({"tabRef": "t1", "key": "Ctrl+B", "repeat": "2"}),
+                "repeat",
+            ),
+            (
+                json!({"tabRef": "t1", "key": "Ctrl+B", "commands": ["bold"]}),
+                "commands",
+            ),
+            (
+                json!({"tabRef": "t1", "key": "Enter", "commands": ["insertNewline"]}),
+                "commands",
+            ),
+            (
+                json!({"tabRef": "t1", "key": "Ctrl+B", "ref": "e40"}),
+                "ref",
+            ),
+            (
+                json!({"tabRef": "t1", "key": "Enter", "repeat": 2}),
+                "repeat",
+            ),
+        ] {
+            let d = denial(screen_call("pressKey", args.clone()));
+            assert_eq!(d.code, ErrorCode::InvalidArgument, "{args}");
+            assert!(d.message.contains(param), "{args}: {}", d.message);
+        }
+    }
+
+    #[test]
+    fn scroll_takes_a_point_and_screenshot_a_region_of_the_last_screenshot() {
+        let scroll = body(screen_call(
+            "scroll",
+            json!({"tabRef": "t1", "direction": "down", "coordinate": [812, 433]}),
+        ));
+        assert_eq!(scroll.coordinate, Some([812, 433]));
+        let shot = body(screen_call(
+            "screenshot",
+            json!({"tabRef": "t1", "region": [700, 380, 920, 480]}),
+        ));
+        assert_eq!(shot.region, Some([700, 380, 920, 480]));
+        assert_eq!(
+            body(screen_call("screenshot", json!({"tabRef": "t1"}))).region,
+            None
+        );
+        for region in [
+            json!([920, 380, 700, 480]),
+            json!([700, 380, 700, 480]),
+            json!([700, 480, 920, 380]),
+            json!([700, 380, 920]),
+            json!([0, 0, 1.5, 1]),
+        ] {
+            let d = denial(screen_call(
+                "screenshot",
+                json!({"tabRef": "t1", "region": region}),
+            ));
+            assert_eq!(d.code, ErrorCode::InvalidArgument, "{region}");
+            assert!(d.message.contains("region"), "{region}");
+        }
+        let d = denial(screen_call(
+            "scroll",
+            json!({"tabRef": "t1", "direction": "down", "coordinate": [1]}),
+        ));
+        assert_eq!(d.code, ErrorCode::InvalidArgument);
+    }
+
+    fn screen_calls() -> [(&'static str, Value); 4] {
+        [
+            ("click", json!({"tabRef": "t1", "coordinate": [812, 433]})),
+            ("type", json!({"tabRef": "t1", "text": "Jan"})),
+            ("pressKey", json!({"tabRef": "t1", "key": "Ctrl+B"})),
+            (
+                "scroll",
+                json!({"tabRef": "t1", "direction": "down", "coordinate": [812, 433]}),
+            ),
+        ]
+    }
+
+    #[test]
+    fn a_screen_call_needs_a_site_that_works_from_screenshots_and_an_extension_that_announced_it() {
+        let session = agent_session();
+        let flagged = screen_policy(BrowserLevel::Act, false);
+        let unflagged = browse_policy(false, BrowserLevel::Act);
+        for (tool, args) in screen_calls() {
+            let d = denial(decide(
+                tool,
+                &args,
+                Reach::Session(&session),
+                Access {
+                    screenshots_capable: false,
+                    ..on_screen(&flagged)
+                },
+            ));
+            assert_eq!(d, failure(ErrorCode::UpdateExtension), "{tool}");
+            let d = denial(decide(
+                tool,
+                &args,
+                Reach::Session(&session),
+                on_screen(&unflagged),
+            ));
+            assert_eq!(d.code, ErrorCode::ActionBlockedByPolicy, "{tool}");
+            assert!(d.message.contains("Work from screenshots"), "{tool}");
+        }
+        let region = json!({"tabRef": "t1", "region": [0, 0, 10, 10]});
+        let d = denial(decide(
+            "screenshot",
+            &region,
+            Reach::Session(&session),
+            Access {
+                screenshots_capable: false,
+                ..on_screen(&unflagged)
+            },
+        ));
+        assert_eq!(d, failure(ErrorCode::UpdateExtension));
+        assert!(matches!(
+            decide(
+                "screenshot",
+                &region,
+                Reach::Session(&session),
+                on_screen(&unflagged)
+            ),
+            Decision::Allow(_)
+        ));
+    }
+
+    #[test]
+    fn read_only_blocks_the_screen_calls_like_every_other_action() {
+        let session = agent_session();
+        let read_only = screen_policy(BrowserLevel::Act, true);
+        for (tool, args) in screen_calls() {
+            let d = denial(decide(
+                tool,
+                &args,
+                Reach::Session(&session),
+                on_screen(&read_only),
+            ));
+            assert_eq!(d, failure(ErrorCode::ReadOnly), "{tool}");
+        }
+        let browse = screen_policy(BrowserLevel::Browse, false);
+        let (tool, args) = &screen_calls()[3];
+        let d = denial(decide(
+            tool,
+            args,
+            Reach::Session(&session),
+            on_screen(&browse),
+        ));
+        assert_eq!(d.code, ErrorCode::ActionBlockedByPolicy);
+    }
+
+    #[test]
+    fn the_output_of_a_screen_action_names_the_document_at_its_point() {
+        let tab = TabRef::new("t1").unwrap_or_else(|_| panic!("tab"));
+        let excel = Origin::new("https://euc-excel.officeapps.live.com")
+            .unwrap_or_else(|_| panic!("origin"));
+        let out = OpOutput::Action(ActionOutput {
+            tab: tab.clone(),
+            origin: origin(),
+            effect: ActionEffect::None,
+            selected: None,
+            dialog: None,
+            target: Some(KeyTarget {
+                role: AxRole::new("canvas").unwrap_or_else(|_| panic!("role")),
+                name: String::new(),
+            }),
+            length_before: None,
+            length_after: None,
+            frame_origin: Some(excel),
+            control: None,
+        });
+        let call = |tool| ActCall {
+            tool,
+            tab: tab.clone(),
+            action: PlannedAction::Ready(ActionArgs::CloseTab(EmptyBody {})),
+        };
+        let target = json!({"role": "canvas", "name": untrusted("")});
+        let point = ActionArgs::ClickPoint(ClickPointArgs {
+            coordinate: [812, 433],
+            click_count: 1,
+            modifiers: vec![],
+        });
+        assert_eq!(
+            act_output(&call(Tool::Click), &point, &out, &NONCE),
+            Some(json!({
+                "tabRef": "t1",
+                "origin": "https://euc-excel.officeapps.live.com",
+                "effect": "none",
+                "target": target,
+            }))
+        );
+        let typing = ActionArgs::TypeFocus(TypeFocusArgs {
+            text: "Łódź\t12".into(),
+        });
+        assert_eq!(
+            act_output(&call(Tool::Type), &typing, &out, &NONCE),
+            Some(json!({
+                "tabRef": "t1",
+                "origin": "https://euc-excel.officeapps.live.com",
+                "length": 7,
+                "target": target,
+            }))
+        );
+        let chord = ActionArgs::PressChord(PressChordArgs {
+            key: Chord::CtrlB,
+            repeat: 1,
+        });
+        assert_eq!(
+            act_output(&call(Tool::PressKey), &chord, &out, &NONCE),
+            Some(json!({
+                "tabRef": "t1",
+                "origin": "https://euc-excel.officeapps.live.com",
+                "target": target,
+            }))
+        );
     }
 
     fn agent_session() -> Session {
@@ -2172,6 +2882,7 @@ mod tests {
                 site: "https://wiki.example.com".into(),
                 build_urls: false,
                 trusted: false,
+                work_from_screenshots: false,
             }],
             ..crate::settings::BrowserSettings::default()
         }
@@ -2270,6 +2981,7 @@ mod tests {
             site: "https://new.example".into(),
             build_urls: false,
             trusted: false,
+            work_from_screenshots: false,
         });
         for level in [BrowserLevel::Browse, BrowserLevel::Act] {
             let policy = ProjectPolicy::new(
@@ -2574,6 +3286,28 @@ mod tests {
         ] {
             assert_eq!(failure(code).message, text, "{code:?}");
         }
+    }
+
+    #[test]
+    fn the_screenshot_codes_from_the_extension_teach_their_next_step() {
+        for (code, text) in [
+            (ErrorCode::ScreenshotOutdated, SCREENSHOT_OUTDATED_HINT),
+            (
+                ErrorCode::ScreenshotBlockedByBrowserPolicy,
+                SCREENSHOT_BROWSER_POLICY_HINT,
+            ),
+        ] {
+            assert_eq!(failure(code).message, text, "{code:?}");
+        }
+    }
+
+    #[test]
+    fn a_refused_point_teaches_a_new_screenshot_and_a_pinch_zoom_teaches_zooming_out() {
+        let outdated = failure(ErrorCode::ScreenshotOutdated).message;
+        assert!(outdated.contains("ask the user to zoom it back out, then take a new screenshot"));
+        let not_actionable = failure(ErrorCode::NotActionable).message;
+        assert!(not_actionable
+            .contains("call readPage and use the element's ref there, or take a new screenshot"));
     }
 
     #[test]

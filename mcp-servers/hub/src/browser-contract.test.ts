@@ -273,7 +273,7 @@ describe('browser act-level error results', () => {
     ],
     [
       'targetChanged',
-      'The element changed after the preparation (it moved, was replaced or its label or form changed), so the action was stopped. Call readPage again and repeat the action with a ref from the new text.',
+      'The element changed after the preparation (it moved, was replaced or its label or form changed), so the action was stopped. Call readPage again and repeat the action with a ref from the new text. For a coordinate, typing without ref or a key chord, the element under the point or the focused element changed: take a new screenshot, click the cell again and repeat the action.',
     ],
     [
       'targetObscured',
@@ -284,12 +284,21 @@ describe('browser act-level error results', () => {
   });
 
   it('names a key pressKey refuses and the keys it takes', () => {
-    expect(teachingText(errors.pressKeyTab)).toBe(
+    expect(teachingText(errors.pressKeyShortcut)).toBe(
       buildTeachingMessage({
         paramName: 'key',
-        received: 'Tab',
+        received: 'Ctrl+V',
         nextStep:
-          'Pass one of ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Escape, PageUp, PageDown, Home, End, Enter, Backspace, Delete. Type letters and digits with the type tool; Tab and shortcuts are not available.',
+          'Pass one of ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Escape, PageUp, PageDown, Home, End, Enter, Backspace, Delete, or, on a site that works from screenshots, one of the chords the pressKey description lists, such as Tab or Ctrl+B. Type letters and digits with the type tool; copy, cut, paste and other shortcuts are not available.',
+      })
+    );
+  });
+
+  it('teaches where a point of a screenshot works', () => {
+    expect(teachingText(errors.screenshotsOff)).toBe(
+      buildTeachingMessage({
+        nextStep:
+          "A coordinate, typing without ref and key chords work only on a site where the user turned on Work from screenshots in Speedwave Desktop, at the Browse and act level with screenshots on. Use a ref from readPage, or ask the user to turn on Work from screenshots for the site in the project's browser settings in Speedwave Desktop.",
       })
     );
   });

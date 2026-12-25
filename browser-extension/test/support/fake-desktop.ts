@@ -99,6 +99,8 @@ export interface OpArguments {
   url?: string;
   direction?: "up" | "down";
   newSite?: boolean;
+  region?: [number, number, number, number];
+  coordinate?: [number, number];
 }
 
 export interface FakeDesktopOptions {
@@ -116,6 +118,7 @@ export interface FakeDesktopOptions {
   badProof?: "pair.done" | "auth.challenge";
   holdAuthOk?: boolean;
   activeProject?: string | null;
+  capabilities?: string[];
 }
 
 interface PairingRecord {
@@ -229,7 +232,7 @@ export class FakeDesktop {
         protocol_min: this.options.protocolMin ?? 1,
         protocol_max: this.options.protocolMax ?? 1,
         desktop_version: "0.0.0-test",
-        capabilities: [],
+        capabilities: this.options.capabilities ?? [],
         desktop_nonce: (this.options.desktopNonce ?? randomBytes(32)).toString("base64url"),
         instance: this.options.instance ?? "0123456789abcdef",
         limits: { max_frame_to_extension: 524288, max_frame_to_desktop: 8388608 },
@@ -277,6 +280,8 @@ export class FakeDesktop {
       url: args.url ?? null,
       direction: args.direction ?? null,
       ...(args.newSite === true ? { new_site: true } : {}),
+      ...(args.region === undefined ? {} : { region: args.region }),
+      ...(args.coordinate === undefined ? {} : { coordinate: args.coordinate }),
     };
     return this.send("op.call", body, { session }).id;
   }

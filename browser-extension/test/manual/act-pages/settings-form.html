@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Settings form</title>
+    <link rel="stylesheet" href="style.css" />
+    <script src="log.js"></script>
+  </head>
+  <body>
+    <h1>Merge requests</h1>
+    <form onsubmit="event.preventDefault()">
+      <label>Merge request title template <input id="title" name="project[merge_request_title_template]" /></label><br />
+      <label>Merge request description template <textarea name="project[merge_request_description_template]"></textarea></label><br />
+      <label>Squash commit message template <input name="project[squash_commit_template]" value="%{title}" /></label><br />
+      <label><input type="checkbox" name="project[remove_source_branch_after_merge]" checked /> Delete source branch by default</label><br />
+      <label><input type="checkbox" name="project[only_allow_merge_if_pipeline_succeeds]" /> Pipelines must succeed</label><br />
+      <label><input type="radio" name="method" value="merge" checked /> Merge commit</label>
+      <label><input type="radio" name="method" value="ff" /> Fast-forward merge</label><br />
+      <label>Squash commits <select name="project[squash_option]"><option>Do not allow</option><option selected>Allow</option><option>Require</option></select></label><br />
+      <button id="auto" type="button" role="switch" aria-checked="false">Auto-merge</button>
+      <button id="advanced" type="button" aria-expanded="false">Advanced</button>
+      <div id="more" hidden>
+        <label>Pipeline trigger token <input id="trigger" name="project[trigger_token]" /></label><br />
+        <label>Webhook secret <input type="password" name="project[webhook_secret]" autocomplete="new-password" value="dummy-webhook" /></label><br />
+        <label>Database URL <input name="project[database_url]" value="postgres://app:not-a-real-pass@db.example:5432/app" /></label><br />
+        <label>Postal code <input name="project[postal_code]" autocomplete="postal-code" value="00-001" /></label>
+      </div>
+      <button data-name="save">Save changes</button>
+    </form>
+    <script>
+      document.getElementById("trigger").value = "glpat-" + "dummyDummyDummyDummy01";
+      document.getElementById("auto").addEventListener("click", (event) => {
+        const on = event.currentTarget.getAttribute("aria-checked") === "true";
+        event.currentTarget.setAttribute("aria-checked", String(!on));
+      });
+      document.getElementById("advanced").addEventListener("click", (event) => {
+        const open = event.currentTarget.getAttribute("aria-expanded") === "true";
+        event.currentTarget.setAttribute("aria-expanded", String(!open));
+        document.getElementById("more").hidden = open;
+      });
+    </script>
+  </body>
+</html>

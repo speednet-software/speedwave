@@ -262,7 +262,7 @@ fn rpc_error(id: Value, code: i64, message: &str) -> Value {
 #[expect(clippy::unwrap_used, reason = "test assertions may unwrap freely")]
 mod tests {
     use super::*;
-    use crate::browser::channel::tests::{caller, channel};
+    use crate::browser::channel::tests::{caller, channel, without_screenshots};
     use crate::browser::channel::LinkCommand;
     use axum::body::Body;
     use axum::http::Request;
@@ -481,7 +481,7 @@ mod tests {
             PairingId::new([1; 16]),
             1,
             tx,
-            speedwave_browser_protocol::Level::Browse,
+            without_screenshots(speedwave_browser_protocol::Level::Browse),
             &[],
         );
         rx
@@ -602,6 +602,7 @@ mod tests {
                             width: 640,
                             height: 480,
                             masked: 2,
+                            frame_origins: Vec::new(),
                         })),
                         error: None,
                     });

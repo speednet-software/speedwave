@@ -2,28 +2,35 @@ import { actionDigest } from "./action-digest.ts";
 import { addHistory, clearStep, closeRequests, forgetSteps, showNow, showRequest, showStep, shownRequest } from "./act-panel.ts";
 import { trackOp } from "./badge.ts";
 import { base64urlEncode } from "./bytes.ts";
+import type { CanvasPort } from "./canvas.ts";
 import { checkTarget } from "./consent.ts";
 import { BROWSE_OP_DEADLINE_MS, Deadline } from "./deadline.ts";
-import { sendCommand } from "./debugger.ts";
 import { closeDownloadWindow, openDownloadWindow } from "./downloads.ts";
 import { execute } from "./execute.ts";
+import { emulateFocus } from "./focus-emulation.ts";
 import type { FrameSessions } from "./frame-sessions.ts";
 import type { ActionTarget, Gathered } from "./action-target.ts";
 import { gather, type GatherContext } from "./gather.ts";
 import type { NavigationEnv } from "./navigation.ts";
 import type { PageWatch } from "./page-watch.ts";
-import { failure, type ActionArgs, type Bodies, type ConsentAnswer, type ErrorCode, type OpResult, type UserStep } from "./protocol.ts";
+import { protectedPage } from "./pages.ts";
+import { failure, MAX_TARGET_NAME_CHARS, worksFromScreenshot, type ActionArgs, type Bodies, type ConsentAnswer, type ErrorCode, type OpResult, type UserStep } from "./protocol.ts";
+import { forgetFrame, heldFrame, type ScreenFrame } from "./screen-frame.ts";
+import { pointCrop } from "./screenshot.ts";
 import { actionFailure, confirmRead, describeTab, event, notify, recordPasswords, refusal, serialized, type SessionEnv } from "./session.ts";
+import { redactSecrets } from "./secrets.ts";
 import { getSession } from "./state.ts";
-import { targetVerdict } from "./verdict.ts";
+import { framesAllowedBy, screenshotSites } from "./verdict.ts";
 import { actionDescription } from "../shared/descriptions.ts";
-import type { ActionRequest, ActionView, SessionState, SessionTab } from "../shared/types.ts";
+import type { ActionRequest, ActionView, PointCrop, SessionState, SessionTab } from "../shared/types.ts";
 
 export interface ActContext {
   frames: FrameSessions;
   navigation: NavigationEnv;
   watch: PageWatch;
   env: SessionEnv;
+  canvas: CanvasPort;
+  timeoutMs: number | undefined;
   answer(session: string, body: Bodies["consent.answer"]): Promise<void>;
 }
 
@@ -37,6 +44,8 @@ interface Prepared {
   target: ActionTarget | null;
   userStep: UserStep | null;
   view: ActionView;
+  frame: ScreenFrame | null;
+  point: { x: number; y: number } | null;
 }
 
 type Live = { session: SessionState; tab: SessionTab } | { error: ErrorCode };
@@ -50,12 +59,16 @@ const committing = new Map<string, Promise<unknown>>();
 export async function prepareAction(sessionId: string, body: Bodies["op.prepare"], context: ActContext): Promise<Bodies["op.prepared"]> {
   const refused = (error: ErrorCode): Bodies["op.prepared"] => ({ prepare_id: body.prepare_id, report: null, error });
   dropExpired(context.navigation.now());
+  if (worksFromScreenshot(body.action) && screenshotSites(await serialized(getSession)).length === 0) {
+    return refused("ACTION_BLOCKED_BY_POLICY");
+  }
   const deadline = new Deadline(BROWSE_OP_DEADLINE_MS);
   const live = await liveTab(sessionId, body.tab, context, deadline);
   if ("error" in live) {
     return refused(live.error);
   }
-  const gathered = await gatherFocus(body.action, gatherContext(live.session, live.tab, context, deadline));
+  const frame = heldFrame(sessionId, body.tab);
+  const gathered = await gatherFocus(body.action, gatherContext(live.session, live.tab, context, deadline, frame));
   if (typeof gathered === "string") {
     return refused(gathered);
   }
@@ -83,6 +96,8 @@ export async function prepareAction(sessionId: string, body: Bodies["op.prepare"
     target: gathered.target,
     userStep,
     view,
+    frame,
+    point: gathered.point,
   });
   if (userStep !== null) {
     await addHistory({ session: sessionId, text: actionDescription(view), outcome: "user_step", origin: view.topOrigin, at: context.navigation.now() });
@@ -97,6 +112,7 @@ export async function prepareAction(sessionId: string, body: Bodies["op.prepare"
       destination_origin: gathered.destinationOrigin,
       basis_digest: basis,
       action_digest: digest,
+      ...stepField(gathered),
     },
     error: null,
   };
@@ -111,6 +127,7 @@ export function commitAction(sessionId: string, body: Bodies["op.commit"], conte
     if (entry === undefined || entry.digest !== body.action_digest) {
       return failure("NOT_PREPARED");
     }
+    forgetFrame(entry.session, entry.tab);
     const result = context.navigation.now() > entry.expiresAt ? failure("PREPARE_EXPIRED") : await trackOp(() => commitPrepared(entry, context));
     await addHistory({
       session: entry.session,
@@ -154,16 +171,7 @@ export async function requestConsent(sessionId: string, body: Bodies["consent.re
   if (entry === undefined || entry.digest !== body.action_digest || entry.userStep !== null) {
     return;
   }
-  await showRequest({
-    consentId: body.consent_id,
-    session: sessionId,
-    prepareId: body.prepare_id,
-    tab: entry.tab,
-    digest: entry.digest,
-    taskAllowed: body.task_allowed && entry.view.kind !== "delete",
-    view: entry.view,
-  });
-  await notify(context.env, sessionId, event("consent.pending", entry.tab));
+  await showConsent(entry, body, await consentCrop(session, entry, context), context);
 }
 
 export async function tabNavigated(tabId: number): Promise<void> {
@@ -186,6 +194,9 @@ export async function answerConsent(consentId: string, digest: string, answer: C
   if (answer === "task" && !request.taskAllowed) {
     throw new Error("This action can only be allowed once.");
   }
+  if (answer !== "deny" && request.crop !== null && "error" in request.crop) {
+    throw new Error("The panel cannot show the marked place. Deny, and the agent can take a new screenshot.");
+  }
   await context.answer(request.session, { consent_id: consentId, action_digest: digest, answer });
   await closeRequests((r) => r.consentId !== consentId);
   if (answer === "deny") {
@@ -197,6 +208,45 @@ export async function answerConsent(consentId: string, digest: string, answer: C
       at: context.navigation.now(),
     });
   }
+}
+
+async function consentCrop(session: SessionState, entry: Prepared, context: ActContext): Promise<PointCrop | null> {
+  const action = entry.body.action;
+  if (!("click_point" in action)) {
+    return null;
+  }
+  const tab = session.tabs.find((t) => t.ref === entry.tab);
+  const crop =
+    tab === undefined || entry.frame === null
+      ? "SCREENSHOT_OUTDATED"
+      : await pointCrop(
+          { tab, frame: entry.frame, coordinate: action.click_point.coordinate, revealed: screenshotSites(session) },
+          {
+            canvas: context.canvas,
+            frames: context.frames,
+            allowsFrame: framesAllowedBy(session),
+            isProtected: (url) => protectedPage(url, session.sensitivePages ?? []) !== null,
+            timeoutMs: context.timeoutMs,
+          },
+        );
+  return typeof crop === "string" ? { error: crop } : { image: base64urlEncode(crop.jpeg), width: crop.width, height: crop.height, dot: crop.dot };
+}
+
+async function showConsent(entry: Prepared, body: Bodies["consent.request"], crop: PointCrop | null, context: ActContext): Promise<void> {
+  if (prepared.get(keyOf(entry.session, body.prepare_id)) !== entry || (await serialized(getSession))?.halted !== false) {
+    return;
+  }
+  await showRequest({
+    consentId: body.consent_id,
+    session: entry.session,
+    prepareId: body.prepare_id,
+    tab: entry.tab,
+    digest: entry.digest,
+    taskAllowed: body.task_allowed && entry.view.kind !== "delete",
+    view: entry.view,
+    crop,
+  });
+  await notify(context.env, entry.session, event("consent.pending", entry.tab));
 }
 
 function oneAtATime<T>(tab: string, run: () => Promise<T>): Promise<T> {
@@ -243,33 +293,38 @@ async function liveTab(sessionId: string, ref: string, context: ActContext, dead
   return current === null || now === undefined ? { error: "TAB_NOT_IN_SESSION" } : { session: current, tab: now };
 }
 
-function gatherContext(session: SessionState, tab: SessionTab, context: ActContext, deadline: Deadline): GatherContext {
+function gatherContext(session: SessionState, tab: SessionTab, context: ActContext, deadline: Deadline, frame: ScreenFrame | null): GatherContext {
   return {
     sessionId: session.id,
     tab,
     sensitivePages: session.sensitivePages ?? [],
     frames: context.frames,
-    allowsFrame: (origin) => targetVerdict(session, origin, null).refusal === null,
+    allowsFrame: framesAllowedBy(session),
     dialog: context.watch.dialog(tab.tabId),
     timeoutMs: () => deadline.left(),
+    screen: { frame, sites: screenshotSites(session) },
   };
 }
 
 async function gatherFocus(action: ActionArgs, context: GatherContext): Promise<Gathered | ErrorCode> {
-  if (!("press_key" in action) || action.press_key.element !== null) {
+  if (!looksUpFocus(action) || context.dialog !== null) {
     return gather(action, context);
   }
-  const tab = { tabId: context.tab.tabId };
+  let release: () => Promise<void>;
   try {
-    await sendCommand(tab, "Emulation.setFocusEmulationEnabled", { enabled: true }, context.timeoutMs());
+    release = await emulateFocus(context.tab.tabId, context.timeoutMs());
   } catch (error) {
     return actionFailure(context.sessionId, context.tab, error);
   }
   try {
     return await gather(action, context);
   } finally {
-    await sendCommand(tab, "Emulation.setFocusEmulationEnabled", { enabled: false }).catch(() => undefined);
+    await release();
   }
+}
+
+function looksUpFocus(action: ActionArgs): boolean {
+  return ("press_key" in action && action.press_key.element === null) || "type_focus" in action || "press_chord" in action;
 }
 
 function approvedDestination(action: Bodies["op.prepare"]["action"], gathered: Gathered): Promise<ErrorCode | null> {
@@ -333,7 +388,7 @@ async function commitPrepared(entry: Prepared, context: ActContext): Promise<OpR
     invalidateTab(entry.session, entry.tab);
   }
   const { session, tab } = live;
-  const gatherFrom = gatherContext(session, tab, context, deadline);
+  const gatherFrom = gatherContext(session, tab, context, deadline, entry.frame);
   const check = async (): Promise<Gathered | ErrorCode> => {
     const fresh = await gather(entry.body.action, { ...gatherFrom, dialog: context.watch.dialog(tab.tabId) });
     if (typeof fresh === "string") {
@@ -357,11 +412,17 @@ async function commitPrepared(entry: Prepared, context: ActContext): Promise<OpR
       browse: { env: context.env, navigation: context.navigation, deadline },
       allowsFrame: gatherFrom.allowsFrame,
       frames: context.frames,
-      highlighted: entry.target,
+      highlighted: worksFromScreenshot(entry.body.action) ? null : entry.target,
+      marker: entry.point,
       check,
     });
   } finally {
     await showNow(entry.session, null);
     await closeDownloadWindow(context.navigation.now());
   }
+}
+
+function stepField(gathered: Gathered): { step_field?: string } {
+  const label = gathered.classification.userStep === null ? "" : [...redactSecrets(gathered.stepField ?? "")].slice(0, MAX_TARGET_NAME_CHARS).join("");
+  return label === "" ? {} : { step_field: label };
 }

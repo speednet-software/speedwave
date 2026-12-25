@@ -20,6 +20,7 @@ import type { KeyStore } from "./keystore.ts";
 import { disconnectCause, type NativePort } from "./native.ts";
 import { FrameReader, FrameWriter } from "./frames.ts";
 import {
+  CAPABILITY_ACT_SCREENSHOTS,
   CAPABILITY_LEVEL_ACT,
   CAPABILITY_LEVEL_BROWSE,
   failure,
@@ -37,6 +38,7 @@ import {
   type Envelope,
   type ErrorCode,
   type FrameType,
+  type OpOutput,
   type OpResult,
   type SessionCloseReason,
 } from "./protocol.ts";
@@ -53,6 +55,10 @@ import type { LinkState } from "../shared/types.ts";
 
 export const NONCE_LENGTH = 32;
 export const DESKTOP_HELLO_TIMEOUT_MS = 35_000;
+const STAGE_TWO_ERRORS: Partial<Record<ErrorCode, ErrorCode>> = {
+  SCREENSHOT_OUTDATED: "CAPTURE_FAILED",
+  SCREENSHOT_BLOCKED_BY_BROWSER_POLICY: "CAPTURE_FAILED",
+};
 
 export interface Clock {
   setTimeout(run: () => void, ms: number): unknown;
@@ -164,6 +170,10 @@ export class Link {
 
   get reachedReady(): boolean {
     return this.wasReady;
+  }
+
+  get announcesScreenshots(): boolean {
+    return this.desktopHelloBody?.capabilities.includes(CAPABILITY_ACT_SCREENSHOTS) === true;
   }
 
   whenClosed(): Promise<void> {
@@ -405,7 +415,7 @@ export class Link {
       protocol_max: LOCAL_RANGE.max,
       ext_version: this.deps.extVersion,
       channel: this.deps.channel,
-      capabilities: [CAPABILITY_LEVEL_BROWSE, CAPABILITY_LEVEL_ACT],
+      capabilities: [CAPABILITY_LEVEL_BROWSE, CAPABILITY_LEVEL_ACT, CAPABILITY_ACT_SCREENSHOTS],
       ext_install_id: await getOrCreateInstallId(),
       pairing_id: pairingId,
       browser: this.deps.browser,
@@ -653,18 +663,22 @@ export class Link {
     type: T,
     body: Bodies[T],
     options: { re?: string | null; session?: string | null; v?: number } = {},
-  ): Promise<Envelope> {
+  ): Promise<Envelope | null> {
     const result = this.outbound.then(async () => {
       if (this.phase === "closed") {
         throw new LinkClosed();
       }
-      const envelope = await this.writer.write(type, body, {
-        id: `e${++this.nextId}`,
-        re: options.re ?? null,
-        session: options.session ?? null,
-        v: options.v ?? this.version ?? LOCAL_RANGE.max,
-      });
-      this.port.postMessage(envelope);
+      const shaped = this.announcesScreenshots ? body : stageTwoBody(type, body);
+      let envelope: Envelope | null = null;
+      if (shaped !== null) {
+        envelope = await this.writer.write(type, shaped, {
+          id: `e${++this.nextId}`,
+          re: options.re ?? null,
+          session: options.session ?? null,
+          v: options.v ?? this.version ?? LOCAL_RANGE.max,
+        });
+        this.port.postMessage(envelope);
+      }
       return envelope;
     });
     this.outbound = result.then(
@@ -695,6 +709,44 @@ export class Link {
     await setLinkStatus({ state: this.finalState ?? "disconnected", code: null, expiresAt: null, error: this.finalError ?? this.keptError });
     await this.deps.handlers.onClosed();
   }
+}
+
+function stageTwoBody<T extends FrameType>(type: T, body: Bodies[T]): Bodies[T] | null {
+  let shaped: unknown = body;
+  if (type === "op.result") {
+    const { result, error } = body as OpResult;
+    shaped = { result: result === null ? null : stageTwoOutput(result), error: stageTwoError(error) };
+  } else if (type === "op.prepared") {
+    const prepared = body as Bodies["op.prepared"];
+    shaped = { ...prepared, report: stageTwoReport(prepared.report), error: stageTwoError(prepared.error) };
+  } else if (type === "event" && (body as Bodies["event"]).kind === "screenshots.request") {
+    shaped = null;
+  }
+  return shaped as Bodies[T] | null;
+}
+
+function stageTwoOutput(output: OpOutput): OpOutput {
+  const shaped = { ...output };
+  if ("image" in shaped) {
+    delete shaped.frame_origins;
+  }
+  if ("effect" in shaped) {
+    delete shaped.frame_origin;
+    delete shaped.control;
+  }
+  return shaped;
+}
+
+function stageTwoReport(report: Bodies["op.prepared"]["report"]): Bodies["op.prepared"]["report"] {
+  if (report === null) {
+    return null;
+  }
+  const { step_field: _, ...shaped } = report;
+  return shaped;
+}
+
+function stageTwoError(error: ErrorCode | null): ErrorCode | null {
+  return error === null ? null : (STAGE_TWO_ERRORS[error] ?? error);
 }
 
 function base64urlDecodeStrict(text: string): Uint8Array {

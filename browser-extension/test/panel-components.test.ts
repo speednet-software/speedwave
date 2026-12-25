@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { beforeEach, test } from "node:test";
-import { actionCard, siteCard, stepCard, waitingSection } from "../src/panel/components.ts";
+import { actionCard, offerCard, siteCard, stepCard, waitingSection } from "../src/panel/components.ts";
 import type { ActionArgs, ConsentAnswer } from "../src/sw/protocol.ts";
-import type { ActionRequest, ActionView } from "../src/shared/types.ts";
+import type { ActionRequest, ActionView, PointCrop, ShownCrop } from "../src/shared/types.ts";
 import { FakeElement, installFakeDocument } from "./support/fake-dom.ts";
 
 const PROTOTYPE = readFileSync(new URL("../prototype/panel-states.html", import.meta.url), "utf8");
@@ -25,9 +25,11 @@ const PROJECT_60 = sample("project-60");
 
 beforeEach(() => {
   installFakeDocument();
+  painted.length = 0;
+  paints = true;
 });
 
-function request(action: ActionArgs, view: Partial<ActionView> = {}, taskAllowed = true): ActionRequest {
+function request(action: ActionArgs, view: Partial<ActionView> = {}, taskAllowed = true, crop: PointCrop | null = null): ActionRequest {
   return {
     consentId: "k1",
     session: "s1",
@@ -48,11 +50,20 @@ function request(action: ActionArgs, view: Partial<ActionView> = {}, taskAllowed
       fields: [],
       ...view,
     },
+    crop,
   };
 }
 
+const painted: { canvas: FakeElement; crop: ShownCrop }[] = [];
+let paints = true;
+
+const painter = (canvas: HTMLCanvasElement, crop: ShownCrop): Promise<boolean> => {
+  painted.push({ canvas: canvas as unknown as FakeElement, crop });
+  return Promise.resolve(paints);
+};
+
 function card(req: ActionRequest, project: string, answers: ConsentAnswer[] = [], place = { index: 1, total: 1 }): FakeElement {
-  return actionCard(req, project, place, true, (answer) => answers.push(answer)) as unknown as FakeElement;
+  return actionCard(req, project, place, true, (answer) => answers.push(answer), painter) as unknown as FakeElement;
 }
 
 function buttons(node: FakeElement): string[] {
@@ -72,7 +83,7 @@ test("the window shows the whole text to type in a scrolling frame for 1, 500 an
     assert.equal(node.one("project").title, project);
     assert.equal(node.one("project").textContent, project);
     assert.equal(node.one("request-label").textContent, "The agent asks to");
-    assert.deepEqual(buttons(node), ["Allow once", "Allow on this site until the task ends", "Deny"]);
+    assert.deepEqual(buttons(node), ["Allow once", "Allow on this site for 15 minutes", "Deny"]);
     assert.ok(node.one("decision").hasClass("decision"));
   }
 });
@@ -91,7 +102,7 @@ test("a long element name stays on one line with its full text in the tooltip, a
   assert.equal(node.all("typed-text").length, 0);
 });
 
-test("a delete shows the page and the row, and never offers allowing until the task ends", () => {
+test("a delete shows the page and the row, and never offers allowing for 15 minutes", () => {
   const node = card(
     request({ click: { element: "e1", button: "left", click_count: 1 } }, { kind: "delete", name: "Delete comment", row: TEXT_500, pageTitle: WORD_200 }, false),
     PROJECT_60,
@@ -292,4 +303,117 @@ test("the dock's sub-label hides below 340 px, and the new-step highlight lasts 
   assert.match(CSS, /@container \(max-width: 340px\) \{\s*\.dock-sub \{\s*display: none;/);
   assert.match(CSS, /\.act-list li\.fresh \{\s*animation: fresh 1\.5s/);
   assert.match(CSS, /@media \(prefers-reduced-motion: reduce\) \{[^@]*animation: none !important;/);
+});
+
+const CROP: ShownCrop = { image: "AAAA", width: 320, height: 200, dot: { x: 160, y: 50 } };
+const POINT: ActionArgs = { click_point: { coordinate: [600, 40], click_count: 1, modifiers: [] } };
+
+test("a point click shows the crop on a canvas with the dot, asks to check it and names the element under the dot", () => {
+  const answers: ConsentAnswer[] = [];
+  const node = card(request(POINT, { kind: "interact", name: "Grid" }, true, CROP), PROJECT_1, answers);
+  assert.equal(node.one("request-label").textContent, "The agent asks to");
+  assert.equal(node.one("verb").textContent, "Click the marked place");
+  const [canvas] = node.tags("canvas");
+  assert.ok(canvas?.hasClass("crop"));
+  assert.deepEqual([(canvas as unknown as { width: number }).width, (canvas as unknown as { height: number }).height], [320, 200]);
+  assert.equal(canvas?.getAttribute("role"), "img");
+  assert.equal(canvas?.getAttribute("aria-label"), "Screenshot crop with the click point on Grid");
+  assert.deepEqual(painted, [{ canvas, crop: CROP }]);
+  assert.equal(node.one("crop-check").textContent, "Is the dot in the right place?");
+  assert.deepEqual(
+    node.tags("dt").map((d) => d.textContent),
+    ["Under the dot"],
+  );
+  assert.equal(node.tags("dd")[0]?.textContent, "Grid");
+  assert.deepEqual(buttons(node), ["Allow once", "Allow on this site for 15 minutes", "Deny"]);
+  for (const b of node.tags("button")) {
+    b.click();
+  }
+  assert.deepEqual(answers, ["once", "task", "deny"]);
+});
+
+test("a point click on an unnamed element says so under the dot", () => {
+  const node = card(request(POINT, { kind: "interact", name: "" }, true, CROP), PROJECT_1);
+  assert.equal(node.tags("canvas")[0]?.getAttribute("aria-label"), "Screenshot crop with the click point");
+  assert.equal(node.tags("dd")[0]?.textContent, "Unnamed element");
+});
+
+test("without a crop the window says why and offers only Deny", () => {
+  for (const [crop, text] of [
+    [{ error: "SCREENSHOT_OUTDATED" }, "The page changed since the agent's screenshot. Deny, and the agent can take a new one."],
+    [{ error: "TAB_NOT_VISIBLE" }, "The marked place cannot be shown here. Deny, and the agent can try again."],
+  ] as const) {
+    const node = card(request(POINT, { kind: "interact", name: "Grid" }, true, crop), PROJECT_1);
+    assert.equal(node.tags("canvas").length, 0);
+    assert.equal(node.one("crop-note").textContent, text);
+    assert.deepEqual(buttons(node), ["Deny"]);
+  }
+  assert.deepEqual(painted, []);
+});
+
+test("a crop the panel cannot draw is replaced by the notice and the allow buttons turn off", async () => {
+  paints = false;
+  const node = card(request(POINT, { kind: "interact", name: "Grid" }, true, CROP), PROJECT_1);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(node.tags("canvas").length, 0);
+  assert.equal(node.one("crop-note").textContent, "The marked place cannot be shown here. Deny, and the agent can try again.");
+  assert.deepEqual(
+    node.tags("button").map((b) => [b.textContent, b.disabled]),
+    [
+      ["Allow once", true],
+      ["Allow on this site for 15 minutes", true],
+      ["Deny", false],
+    ],
+  );
+});
+
+test("typing to the focus shows the whole text and a chord how often it is pressed", () => {
+  const typed = card(request({ type_focus: { text: TEXT_500 } }, { kind: "input", name: "" }), PROJECT_1);
+  assert.equal(typed.one("typed-text").textContent, TEXT_500);
+  assert.equal(typed.one("verb").textContent, "type 500 characters in the focused field");
+  const chord = card(request({ press_chord: { key: "Tab", repeat: 12 } }, { kind: "interact", name: "" }), PROJECT_1);
+  assert.equal(chord.one("verb").textContent, "press Tab 12 times");
+  assert.equal(chord.tags("canvas").length, 0);
+});
+
+const EXCEL = "https://euc-excel.officeapps.live.com";
+const SHAREPOINT = "https://speednetpl-my.sharepoint.com";
+
+test("the offer to work from screenshots names the frame's site and the tab's site and answers only on a click", () => {
+  const answers: boolean[] = [];
+  const node = offerCard({ session: "s1", tab: "t1", origin: EXCEL, tabOrigin: SHAREPOINT }, true, (setUp) => answers.push(setUp)) as unknown as FakeElement;
+  assert.equal(node.one("request-label").textContent, "The agent needs");
+  assert.equal(node.one("request-action").textContent, "To work from screenshots here");
+  assert.equal(node.one("offer-text").textContent, "The agent cannot read this spreadsheet as text.");
+  assert.deepEqual(
+    node.tags("dt").map((d) => d.textContent),
+    ["Site", "In tab"],
+  );
+  assert.deepEqual(
+    node.tags("dd").map((d) => d.textContent),
+    [EXCEL, SHAREPOINT],
+  );
+  assert.deepEqual(buttons(node), ["Set up in Speedwave", "Not now"]);
+  assert.equal(node.one("offer-note").textContent, "Nothing changes until you turn it on there.");
+  assert.deepEqual(answers, []);
+  for (const b of node.tags("button")) {
+    b.click();
+  }
+  assert.deepEqual(answers, [true, false]);
+});
+
+test("the offer leaves out the tab's site when the canvas is in the tab's own document, and waits for the connection to set up", () => {
+  const node = offerCard({ session: "s1", tab: "t1", origin: EXCEL, tabOrigin: EXCEL }, false, () => undefined) as unknown as FakeElement;
+  assert.deepEqual(
+    node.tags("dt").map((d) => d.textContent),
+    ["Site"],
+  );
+  assert.deepEqual(
+    node.tags("button").map((b) => [b.textContent, b.disabled]),
+    [
+      ["Set up in Speedwave", true],
+      ["Not now", false],
+    ],
+  );
 });

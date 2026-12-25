@@ -292,7 +292,7 @@ test("at the act level links, buttons and fields get element references, fields 
     extract.text,
     [
       "# Issue X-1",
-      "[Next issue](#e1)Comment field [Comment](#e2) Summary field [Summary](#e3) field [Search issues](#e4) field [Password](#e5) field [Status](#e6) (options: Open | Code Review) [Save changes](#e7) [Send](#e8)",
+      "[Next issue](#e1)Comment field [Comment](#e2) Summary field [Summary](#e3) field [Search issues](#e4) field [Password](#e5) field [Status](#e6) (options: Open | Code Review; selected: Code Review) [Save changes](#e7) [Send](#e8)",
       "[Close](#e9)",
       "[Draft text](#e10)",
     ].join("\n"),
@@ -316,6 +316,46 @@ test("at the act level links, buttons and fields get element references, fields 
   assert.equal(book.next, 11);
   assert.deepEqual(extract.links, []);
   assert.deepEqual(extract.passwords, [":43"]);
+});
+
+test("at the act level controls carry their state, a select its selected options, and a text field never its value", () => {
+  const page = domSnapshot({
+    url: "https://gitlab.example.com/group/project/-/settings/merge_requests",
+    body: [
+      ["LABEL", {}, ["INPUT", { type: "checkbox", $id: 50, $checked: true }], "Delete source branch by default"],
+      ["LABEL", {}, ["INPUT", { type: "checkbox", $id: 51 }], "Squash commits"],
+      ["LABEL", {}, ["INPUT", { type: "radio", name: "m", $id: 52, $checked: true }], "Merge commit"],
+      ["BUTTON", { role: "switch", "aria-checked": "false", $id: 53 }, "Auto-merge"],
+      ["DIV", { role: "checkbox", "aria-checked": "mixed", "aria-label": "Select all", $id: 54 }],
+      ["BUTTON", { "aria-expanded": "true", $id: 55 }, "Advanced"],
+      ["A", { href: "/menu", "aria-expanded": "false", $id: 56 }, "More"],
+      ["DETAILS", {}, ["SUMMARY", { $id: 57 }, "Rules"], "Body"],
+      ["DETAILS", { open: "" }, ["SUMMARY", { $id: 58 }, "Open rules"], "Body"],
+      ["SELECT", { "aria-label": "Labels", multiple: "", $id: 59 }, ["OPTION", { $selected: true }, "bug"], ["OPTION", {}, "docs"], ["OPTION", { $selected: true }, "ui"]],
+      ["INPUT", { type: "text", "aria-label": "Merge request title template", "aria-expanded": "false", $id: 60, $value: "SECRET-TEMPLATE" }],
+      ["INPUT", { type: "text", "aria-label": "Token glpat-" + "abcdefghijklmnopqrstuvwxyz", $id: 61, $value: "glpat-" + "SECRETSECRETSECRETSECRET" }],
+    ],
+  });
+  const text = extractPage([tab(page)], new Set(), () => false, new ElementBook([], 1)).text;
+  for (const part of [
+    "field [Delete source branch by default](#e1) (checked)",
+    "field [Squash commits](#e2) (unchecked)",
+    "field [Merge commit](#e3) (checked)",
+    "[Auto-merge](#e4) (unchecked)",
+    "[Select all](#e5) (mixed)",
+    "[Advanced](#e6) (expanded)",
+    "[More](#e7) (collapsed)",
+    "[Rules](#e8) (collapsed)",
+    "[Open rules](#e9) (expanded)",
+    "field [Labels](#e10) (options: bug | docs | ui; selected: bug | ui)",
+    "field [Merge request title template](#e11) (collapsed)",
+    "field [Token [ukryto sekret]](#e12)",
+  ]) {
+    assert.ok(text.includes(part), `${part}\n${text}`);
+  }
+  assert.doesNotMatch(text, /SECRET|glpat/);
+  const browse = extractPage([tab(page)], new Set(), () => false).text;
+  assert.doesNotMatch(browse, /\((checked|unchecked|mixed|expanded|collapsed)\)|selected:/);
 });
 
 test("a later read keeps the reference of a node it saw before and numbers new nodes after the last one", () => {

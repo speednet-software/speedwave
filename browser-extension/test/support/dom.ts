@@ -31,6 +31,7 @@ export function domSnapshot(...documents: DomDocument[]): unknown {
     const backendNodeId: number[] = [];
     const attributes: number[][] = [];
     const inputValue = { index: [] as number[], value: [] as number[] };
+    const textValue = { index: [] as number[], value: [] as number[] };
     const rare: Record<string, { index: number[] }> = { inputChecked: { index: [] }, optionSelected: { index: [] } };
     const shadowRootType = { index: [] as number[], value: [] as number[] };
     const layout = { nodeIndex: [] as number[], bounds: [] as number[][] };
@@ -73,8 +74,9 @@ export function domSnapshot(...documents: DomDocument[]): unknown {
       }
       attributes[index] = pairs;
       if (typeof attrs["$value"] === "string") {
-        inputValue.index.push(index);
-        inputValue.value.push(string(attrs["$value"]));
+        const values = name === "TEXTAREA" ? textValue : inputValue;
+        values.index.push(index);
+        values.value.push(string(attrs["$value"]));
       }
       for (const key of RARE_BOOLEANS) {
         if (attrs[key] === true) {
@@ -105,6 +107,7 @@ export function domSnapshot(...documents: DomDocument[]): unknown {
         backendNodeId,
         attributes,
         inputValue,
+        textValue,
         ...rare,
         contentDocumentIndex: { index: [], value: [] },
         originURL: { index: [], value: [] },

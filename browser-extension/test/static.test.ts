@@ -138,23 +138,23 @@ test("sendCommand checks the allowlist, the level and the parameters before it c
   const body = source.slice(start, source.indexOf("\n}\n", start));
   const call = body.indexOf("chrome.debugger.sendCommand");
   assert.ok(call > 0);
-  for (const check of ["CDP_METHODS", "neededLevel(method, params)", "reaches(", "checkParams(method, params)"]) {
+  for (const check of ["CDP_METHODS", "neededLevel(method, params)", "reaches(", "checkParams(method, params, "]) {
     assert.ok(body.indexOf(check) > 0 && body.indexOf(check) < call, check);
   }
   assert.equal(source.match(/chrome\.debugger\.sendCommand/g)?.length, 1);
 });
 
-test("the DOM, accessibility, overlay and runtime domains are named only by the act modules and the screenshot's frame geometry, form values are read only to classify, and nothing pierces", () => {
-  const actModules = ["src/sw/debugger.ts", "src/sw/execute.ts", "src/sw/focus.ts", "src/sw/gather.ts"];
+test("the DOM, accessibility, overlay and runtime domains are named only by the act modules and the screenshot's frame geometry, form values are read only to classify and to keep secret-shaped fields painted, and nothing pierces", () => {
+  const actModules = ["src/sw/debugger.ts", "src/sw/execute.ts", "src/sw/focus.ts", "src/sw/gather.ts", "src/sw/world.ts"];
   const screenshot = files.find((f) => f.path === "src/sw/screenshot.ts")?.text ?? "";
   assert.deepEqual([...new Set(screenshot.match(/\bDOM\.[A-Za-z]+/g))], ["DOM.getFrameOwner", "DOM.getBoxModel"]);
   const geometryUsers = files.filter(({ text }) => /\bDOM\.(getFrameOwner|getBoxModel)\b/.test(text)).map((f) => f.path);
-  assert.deepEqual(geometryUsers.sort(), ["src/sw/debugger.ts", "src/sw/screenshot.ts"]);
+  assert.deepEqual(geometryUsers.sort(), ["src/sw/debugger.ts", "src/sw/focus.ts", "src/sw/gather.ts", "src/sw/screenshot.ts"]);
   const banned: [string, RegExp, readonly string[]][] = [
     ["pierce", /pierce/i, []],
     ["getDocument", /getDocument/, []],
-    ["textValue", /textValue/, []],
-    ["inputValue", /inputValue/, ["src/sw/gather.ts"]],
+    ["textValue", /textValue/, ["src/sw/form-fields.ts"]],
+    ["inputValue", /inputValue/, ["src/sw/form-fields.ts"]],
     ["DOM domain", /\bDOM\.[A-Za-z]/, [...actModules, "src/sw/screenshot.ts"]],
     ["Accessibility domain", /\bAccessibility\./, actModules],
     ["Overlay domain", /\bOverlay\./, actModules],
