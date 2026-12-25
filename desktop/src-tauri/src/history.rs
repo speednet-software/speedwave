@@ -781,7 +781,7 @@ fn fold_history_control_chips(messages: &mut Vec<ConversationMessage>) {
     let mut i = 0;
     while i < messages.len() {
         let chip = match messages[i].blocks.as_deref() {
-            Some([MessageBlock::Text { content }]) if messages[i].role == "user" => {
+            Some([MessageBlock::Text { content }]) if is_control_chip_user(&messages[i]) => {
                 speedwave_runtime::api::slash::parse_control_command(content)
                     .map(|(command, argument)| (command.to_string(), argument.to_string()))
             }
@@ -793,10 +793,7 @@ fn fold_history_control_chips(messages: &mut Vec<ConversationMessage>) {
         };
         messages[i].blocks = Some(vec![MessageBlock::ControlChip { command, argument }]);
 
-        let next_is_synthetic = messages.get(i + 1).is_some_and(|m| {
-            m.role == "assistant"
-                && m.model.as_deref() == Some(crate::session_model::SYNTHETIC_MODEL)
-        });
+        let next_is_synthetic = messages.get(i + 1).is_some_and(is_synthetic_chip_reply);
         if next_is_synthetic {
             messages.remove(i + 1);
         }
