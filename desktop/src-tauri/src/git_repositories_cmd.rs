@@ -1,9 +1,9 @@
 use crate::types::check_project;
 use serde::Serialize;
-use speedwave_runtime::api::config::{self, SpeedwaveUserConfig};
 use speedwave_runtime::api::git_allowlist::{
     enforced_entries, forge_host_in, normalise_entry, suggestions_in, GitForgeService,
 };
+use speedwave_runtime::api::settings::{self, ProjectSettings};
 use std::path::Path;
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -26,13 +26,7 @@ pub fn get_git_repositories(
 ) -> Result<GitRepositoriesView, String> {
     check_project(&project)?;
     let service = parse_service(&service)?;
-    let user_config = config::load_user_config().map_err(|e| e.to_string())?;
-    view_in(
-        speedwave_runtime::api::consts::data_dir(),
-        &user_config,
-        &project,
-        service,
-    )
+    view_of(&project, service)
 }
 
 #[tauri::command]
@@ -44,8 +38,8 @@ pub fn add_git_repository(
     check_project(&project)?;
     let service = parse_service(&service)?;
     log::info!("adding a git repository entry project={project} service={service:?}");
-    update_allowlist(&project, service, |data_dir, user_config| {
-        add_in(data_dir, user_config, &project, service, &entry)
+    update_allowlist(&project, service, |data_dir, stored| {
+        add_in(data_dir, stored, &project, service, &entry)
     })
 }
 
@@ -58,8 +52,8 @@ pub fn remove_git_repository(
     check_project(&project)?;
     let service = parse_service(&service)?;
     log::info!("removing a git repository entry project={project} service={service:?}");
-    update_allowlist(&project, service, |data_dir, user_config| {
-        remove_in(data_dir, user_config, &project, service, &entry)
+    update_allowlist(&project, service, |data_dir, stored| {
+        remove_in(data_dir, stored, &project, service, &entry)
     })
 }
 
@@ -74,29 +68,43 @@ fn update_allowlist<F>(
     change: F,
 ) -> Result<GitRepositoriesView, String>
 where
-    F: FnOnce(&Path, &mut SpeedwaveUserConfig) -> Result<(), String>,
+    F: FnOnce(&Path, &mut ProjectSettings) -> Result<(), String>,
 {
     let data_dir: &Path = speedwave_runtime::api::consts::data_dir();
-    config::with_config_lock(|| {
-        let mut user_config = config::load_user_config()?;
-        change(data_dir, &mut user_config).map_err(anyhow::Error::msg)?;
-        config::save_user_config(&user_config)?;
-        view_in(data_dir, &user_config, project, service).map_err(anyhow::Error::msg)
-    })
-    .map_err(|e| e.to_string())
+    let mut changed = Ok(());
+    settings::update(project, |stored| changed = change(data_dir, stored))
+        .map_err(|e| e.to_string())?;
+    changed?;
+    view_of(project, service)
+}
+
+fn view_of(project: &str, service: GitForgeService) -> Result<GitRepositoriesView, String> {
+    let machine = settings::load_machine().map_err(|e| e.to_string())?;
+    let dir = machine
+        .settings
+        .require_project(project)
+        .map_err(|e| e.to_string())?
+        .dir
+        .clone();
+    let loaded = settings::load(project).map_err(|e| e.to_string())?;
+    Ok(view_in(
+        speedwave_runtime::api::consts::data_dir(),
+        &loaded.settings,
+        &dir,
+        project,
+        service,
+    ))
 }
 
 fn view_in(
     data_dir: &Path,
-    user_config: &SpeedwaveUserConfig,
+    project_settings: &ProjectSettings,
+    dir: &str,
     project: &str,
     service: GitForgeService,
-) -> Result<GitRepositoriesView, String> {
-    let entry = user_config
-        .require_project(project)
-        .map_err(|e| e.to_string())?;
+) -> GitRepositoriesView {
     let host = forge_host_in(data_dir, project, service);
-    let stored = entry
+    let stored = project_settings
         .integrations
         .as_ref()
         .map(|integrations| integrations.repositories_of(service))
@@ -107,7 +115,7 @@ fn view_in(
         .unwrap_or_default();
     let suggestions = host
         .as_ref()
-        .map(|host| suggestions_in(Path::new(&entry.dir), host, &repositories))
+        .map(|host| suggestions_in(Path::new(dir), host, &repositories))
         .unwrap_or_default()
         .into_iter()
         .map(|s| GitRepositorySuggestionView {
@@ -115,16 +123,16 @@ fn view_in(
             source_dir: s.source_dir,
         })
         .collect();
-    Ok(GitRepositoriesView {
+    GitRepositoriesView {
         host: host.map(|host| host.authority),
         repositories,
         suggestions,
-    })
+    }
 }
 
 fn add_in(
     data_dir: &Path,
-    user_config: &mut SpeedwaveUserConfig,
+    stored: &mut ProjectSettings,
     project: &str,
     service: GitForgeService,
     entry: &str,
@@ -133,10 +141,7 @@ fn add_in(
         "The host of this integration is not usable, so no repository can be added.".to_string()
     })?;
     let normalised = normalise_entry(entry, &host).map_err(|e| e.to_string())?;
-    let project_entry = user_config
-        .find_project_mut(project)
-        .ok_or_else(|| format!("project '{project}' not found in config"))?;
-    let forge = project_entry
+    let forge = stored
         .integrations
         .get_or_insert_with(Default::default)
         .git_forge_mut(service);
@@ -149,16 +154,13 @@ fn add_in(
 
 fn remove_in(
     data_dir: &Path,
-    user_config: &mut SpeedwaveUserConfig,
+    stored: &mut ProjectSettings,
     project: &str,
     service: GitForgeService,
     entry: &str,
 ) -> Result<(), String> {
     let host = forge_host_in(data_dir, project, service);
-    let project_entry = user_config
-        .find_project_mut(project)
-        .ok_or_else(|| format!("project '{project}' not found in config"))?;
-    if let Some(integrations) = project_entry.integrations.as_mut() {
+    if let Some(integrations) = stored.integrations.as_mut() {
         if integrations.git_forge(service).is_some() {
             integrations
                 .git_forge_mut(service)
@@ -181,35 +183,19 @@ fn remove_in(
 )]
 mod tests {
     use super::*;
-    use speedwave_runtime::api::config::ProjectUserEntry;
     use speedwave_runtime::api::git_allowlist::GitEntryError;
 
     struct Fixture {
         data_dir: tempfile::TempDir,
         project_dir: tempfile::TempDir,
-        config: SpeedwaveUserConfig,
+        config: ProjectSettings,
     }
 
     fn fixture() -> Fixture {
-        let data_dir = tempfile::tempdir().unwrap();
-        let project_dir = tempfile::tempdir().unwrap();
-        let config = SpeedwaveUserConfig {
-            projects: vec![ProjectUserEntry {
-                name: "proj".to_string(),
-                dir: project_dir.path().to_string_lossy().to_string(),
-                claude: None,
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
-            ..Default::default()
-        };
         Fixture {
-            data_dir,
-            project_dir,
-            config,
+            data_dir: tempfile::tempdir().unwrap(),
+            project_dir: tempfile::tempdir().unwrap(),
+            config: ProjectSettings::default(),
         }
     }
 
@@ -234,7 +220,13 @@ mod tests {
     }
 
     fn view(f: &Fixture, service: GitForgeService) -> GitRepositoriesView {
-        view_in(f.data_dir.path(), &f.config, "proj", service).unwrap()
+        view_in(
+            f.data_dir.path(),
+            &f.config,
+            &f.project_dir.path().to_string_lossy(),
+            "proj",
+            service,
+        )
     }
 
     #[test]
@@ -291,20 +283,7 @@ mod tests {
         assert!(v.suggestions.is_empty());
         let err = add(&mut f, GitForgeService::Gitlab, "team/app").unwrap_err();
         assert!(err.contains("host"), "{err}");
-        assert!(f.config.projects[0].integrations.is_none());
-    }
-
-    #[test]
-    fn view_of_an_unknown_project_is_an_error() {
-        let f = fixture();
-        let err = view_in(
-            f.data_dir.path(),
-            &f.config,
-            "missing",
-            GitForgeService::Github,
-        )
-        .unwrap_err();
-        assert!(err.contains("missing"), "{err}");
+        assert!(f.config.integrations.is_none());
     }
 
     #[test]
@@ -356,21 +335,7 @@ mod tests {
                 "{entry:?}"
             );
         }
-        assert!(f.config.projects[0].integrations.is_none());
-    }
-
-    #[test]
-    fn add_to_an_unknown_project_is_an_error() {
-        let mut f = fixture();
-        let err = add_in(
-            f.data_dir.path(),
-            &mut f.config,
-            "missing",
-            GitForgeService::Github,
-            "a/b",
-        )
-        .unwrap_err();
-        assert!(err.contains("missing"), "{err}");
+        assert!(f.config.integrations.is_none());
     }
 
     #[test]
@@ -410,7 +375,7 @@ mod tests {
     fn remove_drops_a_hand_stored_entry_by_the_form_the_view_shows() {
         let mut f = fixture();
         add(&mut f, GitForgeService::Github, "team/app").unwrap();
-        f.config.projects[0]
+        f.config
             .integrations
             .as_mut()
             .unwrap()
@@ -453,8 +418,8 @@ mod tests {
             "a/b",
         )
         .unwrap();
-        assert!(f.config.projects[0].integrations.is_none());
-        f.config.projects[0].integrations = Some(Default::default());
+        assert!(f.config.integrations.is_none());
+        f.config.integrations = Some(Default::default());
         remove_in(
             f.data_dir.path(),
             &mut f.config,
@@ -463,7 +428,7 @@ mod tests {
             "a/b",
         )
         .unwrap();
-        let integrations = f.config.projects[0].integrations.as_ref().unwrap();
+        let integrations = f.config.integrations.as_ref().unwrap();
         assert!(integrations.gitlab.is_none());
     }
 
@@ -488,7 +453,7 @@ mod tests {
     fn view_leaves_out_stored_entries_the_renderer_would_drop() {
         let mut f = fixture();
         add(&mut f, GitForgeService::Github, "owner/repo").unwrap();
-        f.config.projects[0]
+        f.config
             .integrations
             .as_mut()
             .unwrap()

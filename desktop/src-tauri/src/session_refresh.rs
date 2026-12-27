@@ -161,17 +161,18 @@ fn reconcile<H>(
 }
 
 fn observe_projects() -> Option<Vec<(String, Containers)>> {
-    let cfg = match speedwave_runtime::api::config::load_user_config() {
-        Ok(cfg) => cfg,
+    let machine = match speedwave_runtime::api::settings::load_machine() {
+        Ok(loaded) => loaded.settings,
         Err(e) => {
-            log::warn!("token refresh sync skipped: user config unreadable: {e:#}");
+            log::warn!("token refresh sync skipped: machine settings unreadable: {e:#}");
             return None;
         }
     };
     let rt = speedwave_runtime::api::runtime::detect_runtime();
     let available = rt.is_available();
     Some(
-        cfg.projects
+        machine
+            .projects
             .iter()
             .map(|p| (p.name.clone(), containers_of(&rt, available, &p.name)))
             .collect(),

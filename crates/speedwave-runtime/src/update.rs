@@ -127,11 +127,11 @@ fn other_projects_running(runtime: &crate::runtime::LockedRuntime, target: &str)
         .iter()
         .filter(|p| p.name != target)
         .any(|p| {
-        runtime
-            .compose_ps(&p.name)
-            .map(|c| !c.is_empty())
-            .unwrap_or(false)
-    })
+            runtime
+                .compose_ps(&p.name)
+                .map(|c| !c.is_empty())
+                .unwrap_or(false)
+        })
 }
 
 /// Prunes superseded per-image tags (+ legacy single-id tags on migration).

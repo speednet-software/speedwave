@@ -62,6 +62,7 @@ mod secret_store_cmd;
 mod session_model;
 mod session_refresh;
 mod session_title;
+mod settings_edit;
 mod setup_wizard;
 mod slack_features;
 mod slack_message_footer;
@@ -83,7 +84,7 @@ mod workflow_progress;
 use types::check_project;
 
 use chat_registry::SharedChatSessions;
-use speedwave_runtime::api::config;
+use speedwave_runtime::api::settings;
 
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -184,8 +185,8 @@ fn init_and_start_ide_bridge_inner(app_handle: &tauri::AppHandle) -> Option<ide_
                 return None;
             }
             log::info!("IDE Bridge started");
-            if let Ok(cfg) = config::load_user_config() {
-                if let Some(sel) = cfg.selected_ide {
+            if let Ok(loaded) = settings::load_machine() {
+                if let Some(sel) = loaded.settings.selected_ide {
                     let _ = bridge.set_upstream(sel.ide_name, sel.port);
                 }
             }
@@ -700,24 +701,6 @@ fn main() {
                 let body = format_audit_failure_message(&failures);
                 log::error!("plugin audit failed:\n{}", body);
                 show_audit_failure_dialog_and_exit(app.handle(), "Plugin verification failed", body);
-            }
-
-            if let Err(e) = speedwave_runtime::api::config::check_telemetry_policy_at_boot() {
-                let body = format!(
-                    "Speedwave could not apply the organization telemetry policy.\n\n{e}\n\n\
-                     Contact your administrator to correct the managed configuration."
-                );
-                log::error!("telemetry policy check failed: {}", e);
-                show_audit_failure_dialog_and_exit(app.handle(), "Organization policy error", body);
-            }
-
-            if let Err(e) = speedwave_runtime::api::pii_policy::check_pii_policy_at_boot() {
-                let body = format!(
-                    "Speedwave could not apply the organization PII policy.\n\n{e}\n\n\
-                     Contact your administrator to correct the managed configuration."
-                );
-                log::error!("PII policy check failed: {}", e);
-                show_audit_failure_dialog_and_exit(app.handle(), "Organization policy error", body);
             }
 
             slack_message_footer::write_effective_files_at_start(

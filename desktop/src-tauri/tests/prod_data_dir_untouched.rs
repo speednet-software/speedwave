@@ -2,7 +2,7 @@
 //! Own-process integration test (a `tests/` binary, not a `#[cfg(test)]` unit
 //! test inside `containers_cmd.rs`): catches transitive data-dir leaks that
 //! the lexical `no_raw_data_dir_in_tests` scanner cannot. A call like
-//! `config::save_user_config()` reads the process-wide `data_dir()`
+//! `settings::update_machine()` reads the process-wide `data_dir()`
 //! `OnceLock`, which freezes to whatever `SPEEDWAVE_DATA_DIR` resolves to at
 //! first touch *in that process*. A source-text scanner sees no literal
 //! `~/.speedwave` and passes; a `#[cfg(test)]` unit test would share the
@@ -13,7 +13,7 @@
 //! makes "set `SPEEDWAVE_DATA_DIR`, write, inspect the real home directory
 //! afterward" a proof rather than a coincidence. This is exactly the class of
 //! bug that let `update_llm_config`'s pre-split tests write to a user's real
-//! `~/.speedwave/config.json`.
+//! `~/.speedwave/settings.json`.
 
 #![expect(
     clippy::expect_used,
@@ -23,7 +23,7 @@
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-use speedwave_runtime::api::{config, consts};
+use speedwave_runtime::api::{consts, settings};
 
 fn regex_valid_data_dir() -> (tempfile::TempDir, PathBuf) {
     let outer = tempfile::tempdir().expect("tempdir");
@@ -48,14 +48,13 @@ fn desktop_llm_save_smoke_does_not_touch_prod_data_dir() {
 
     std::env::set_var(consts::DATA_DIR_ENV, &tmp_data_dir);
 
-    let cfg = config::SpeedwaveUserConfig::default();
     // SSOT-allow: deliberate bare call — the point of this test is proving it respects SPEEDWAVE_DATA_DIR in a fresh process.
-    config::save_user_config(&cfg).expect("save_user_config");
+    settings::update_machine(|machine| machine.set_keep_awake(false)).expect("update_machine");
 
-    let saved_path = tmp_data_dir.join("config.json");
+    let saved_path = tmp_data_dir.join("settings.json");
     assert!(
         saved_path.is_file(),
-        "smoke did not write config.json at {saved_path:?}"
+        "smoke did not write settings.json at {saved_path:?}"
     );
 
     let after_exists = prod.exists();

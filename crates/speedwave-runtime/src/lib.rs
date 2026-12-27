@@ -331,10 +331,10 @@ pub mod api {
     /// Items of `pii_policy` that other crates use.
     pub mod pii_policy {
         pub use crate::pii_policy::{
-            builtin_templates, pii_ner_enabled_for_project,
-            pii_ner_enabled_for_project_in, pii_protection_active, policy_config_path_in,
-            resolve_pii_ner, resolve_pii_policy, rule_library, validate_user_policy_config,
-            KeywordV3, OwnRuleV3, ResolvedPiiPolicy, RuleFlags, RuleOutput,
+            builtin_templates, pii_ner_enabled_for_project, pii_ner_enabled_for_project_in,
+            pii_protection_active, policy_config_path_in, resolve_pii_ner, resolve_pii_policy,
+            rule_library, validate_user_policy_config, KeywordV3, OwnRuleV3, ResolvedPiiPolicy,
+            RuleFlags, RuleOutput,
         };
     }
     /// Items of `pinned_dir` that other crates use.

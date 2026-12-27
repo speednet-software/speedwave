@@ -2,7 +2,8 @@ use std::collections::VecDeque;
 use std::sync::{Mutex, OnceLock};
 
 use serde::Serialize;
-use speedwave_runtime::api::config::{self, NotificationPrefs};
+use speedwave_runtime::api::config::NotificationPrefs;
+use speedwave_runtime::api::settings;
 use tauri::{AppHandle, Emitter, Manager};
 
 #[cfg(target_os = "macos")]
@@ -141,8 +142,9 @@ pub(crate) fn notify_browser_consent(project: &str) {
 pub async fn get_notification_settings(app: AppHandle) -> Result<NotificationSettings, String> {
     let app_id = app.config().identifier.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let prefs = config::load_user_config()
+        let prefs = settings::load_machine()
             .map_err(|e| e.to_string())?
+            .settings
             .notification_prefs();
         Ok(NotificationSettings {
             prefs,
@@ -156,14 +158,11 @@ pub async fn get_notification_settings(app: AppHandle) -> Result<NotificationSet
 #[tauri::command]
 pub async fn set_notification_prefs(prefs: NotificationPrefs) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        config::with_config_lock(|| {
-            let mut cfg = config::load_user_config()?;
-            cfg.set_notification_prefs(prefs);
-            config::save_user_config(&cfg)
-        })
+        settings::update_machine(|machine| machine.set_notification_prefs(prefs))
     })
     .await
     .map_err(|e| e.to_string())?
+    .map(|_| ())
     .map_err(|e| e.to_string())
 }
 
@@ -217,16 +216,16 @@ fn dispatch_session_event<E: std::fmt::Display>(
 }
 
 fn deliver(app: &AppHandle, target: NotificationTarget, event: SessionEvent) {
-    let cfg = match config::load_user_config() {
-        Ok(cfg) => cfg,
+    let machine = match settings::load_machine() {
+        Ok(loaded) => loaded.settings,
         Err(e) => {
-            log::warn!("notification for {event:?} skipped: user config unreadable: {e:#}");
+            log::warn!("notification for {event:?} skipped: settings unreadable: {e:#}");
             return;
         }
     };
     let app_id = app.config().identifier.clone();
     match decide(
-        &cfg.notification_prefs(),
+        &machine.notification_prefs(),
         event,
         main_window_in_background(app),
         || platform::resolve_permission(&app_id),
@@ -249,14 +248,14 @@ fn deliver(app: &AppHandle, target: NotificationTarget, event: SessionEvent) {
 }
 
 fn deliver_plain(app: &AppHandle, title: &str, body: &str) {
-    let cfg = match config::load_user_config() {
-        Ok(cfg) => cfg,
+    let machine = match settings::load_machine() {
+        Ok(loaded) => loaded.settings,
         Err(e) => {
-            log::warn!("notification skipped: user config unreadable: {e:#}");
+            log::warn!("notification skipped: settings unreadable: {e:#}");
             return;
         }
     };
-    if !cfg.notification_prefs().enabled {
+    if !machine.notification_prefs().enabled {
         return;
     }
     let app_id = app.config().identifier.clone();

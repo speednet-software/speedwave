@@ -1,12 +1,14 @@
 use crate::chat_registry::SharedChatSessions;
 use crate::types::{check_project, ProjectEntry, ProjectList};
 use crate::{containers_cmd, integrations_cmd};
-use speedwave_runtime::api::config;
+use speedwave_runtime::api::settings::{self, MachineSettings};
 
 #[tauri::command]
 pub(crate) fn list_projects() -> Result<ProjectList, String> {
-    let user_config = config::load_user_config().map_err(|e| e.to_string())?;
-    let projects = user_config
+    let machine = settings::load_machine()
+        .map_err(|e| e.to_string())?
+        .settings;
+    let projects = machine
         .projects
         .iter()
         .map(|p| ProjectEntry {
@@ -16,18 +18,15 @@ pub(crate) fn list_projects() -> Result<ProjectList, String> {
         .collect();
     Ok(ProjectList {
         projects,
-        active_project: user_config.active_project,
+        active_project: machine.active_project,
     })
 }
 
-fn apply_switch_project(
-    user_config: &mut config::SpeedwaveUserConfig,
-    name: &str,
-) -> anyhow::Result<()> {
-    if user_config.find_project(name).is_none() {
-        anyhow::bail!("Project '{}' not found", name);
+fn apply_switch_project(machine: &mut MachineSettings, name: &str) -> Result<(), String> {
+    if machine.find_project(name).is_none() {
+        return Err(format!("Project '{}' not found", name));
     }
-    user_config.active_project = Some(name.to_string());
+    machine.active_project = Some(name.to_string());
     Ok(())
 }
 
@@ -49,14 +48,11 @@ pub(crate) async fn switch_project(
         return Err(PROJECT_TRANSITION_BUSY_ERR.to_string());
     };
 
-    let previous = config::with_config_lock(|| {
-        let mut user_config = config::load_user_config()?;
-        let prev = user_config.active_project.clone();
-        apply_switch_project(&mut user_config, &name)?;
-        config::save_user_config(&user_config)?;
+    let previous = crate::settings_edit::edit_machine(|machine| {
+        let prev = machine.active_project.clone();
+        apply_switch_project(machine, &name)?;
         Ok(prev)
-    })
-    .map_err(|e| e.to_string())?;
+    })?;
 
     use tauri::Emitter;
     let _ = app.emit(
@@ -193,10 +189,8 @@ pub(crate) fn rollback_and_emit_failed(
     error: &str,
     cleanup_error: Option<&str>,
 ) -> String {
-    let rollback_err = config::with_config_lock(|| {
-        let mut cfg = config::load_user_config()?;
-        cfg.active_project = previous.clone();
-        config::save_user_config(&cfg)?;
+    let rollback_err = crate::settings_edit::edit_machine(|machine| {
+        machine.active_project = previous.clone();
         Ok(())
     })
     .err();
@@ -227,36 +221,22 @@ pub(crate) fn rollback_and_emit_failed(
 )]
 mod tests {
     use super::*;
-    use config::{ProjectUserEntry, SpeedwaveUserConfig};
+    use settings::RegisteredProject;
 
-    fn make_config_with_projects() -> SpeedwaveUserConfig {
-        SpeedwaveUserConfig {
+    fn make_config_with_projects() -> MachineSettings {
+        MachineSettings {
             projects: vec![
-                ProjectUserEntry {
+                RegisteredProject {
                     name: "alpha".to_string(),
                     dir: "/tmp/alpha".to_string(),
-                    claude: None,
-                    integrations: None,
-                    plugin_settings: None,
-                    policy: None,
-                    effort_pin: None,
-                    read_only: false,
                 },
-                ProjectUserEntry {
+                RegisteredProject {
                     name: "beta".to_string(),
                     dir: "/tmp/beta".to_string(),
-                    claude: None,
-                    integrations: None,
-                    plugin_settings: None,
-                    policy: None,
-                    effort_pin: None,
-                    read_only: false,
                 },
             ],
             active_project: Some("alpha".to_string()),
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
+            ..Default::default()
         }
     }
 
@@ -477,21 +457,13 @@ mod tests {
 
     #[test]
     fn switch_project_from_none_active() {
-        let mut cfg = SpeedwaveUserConfig {
-            projects: vec![ProjectUserEntry {
+        let mut cfg = MachineSettings {
+            projects: vec![RegisteredProject {
                 name: "only".to_string(),
                 dir: "/tmp/only".to_string(),
-                claude: None,
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
             }],
             active_project: None,
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
+            ..Default::default()
         };
 
         let result = apply_switch_project(&mut cfg, "only");
@@ -501,7 +473,7 @@ mod tests {
 
     #[test]
     fn switch_project_empty_projects_list() {
-        let mut cfg = SpeedwaveUserConfig::default();
+        let mut cfg = MachineSettings::default();
         let result = apply_switch_project(&mut cfg, "anything");
         assert!(result.is_err());
     }

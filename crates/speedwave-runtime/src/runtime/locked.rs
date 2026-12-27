@@ -903,7 +903,10 @@ mod tests {
 
         let err = rt.stage_project_secrets("other").unwrap_err();
 
-        assert!(format!("{err:#}").contains("is not registered"), "got: {err:#}");
+        assert!(
+            format!("{err:#}").contains("is not registered"),
+            "got: {err:#}"
+        );
         assert!(handles.vm_exec_calls.lock().unwrap().is_empty());
     }
 

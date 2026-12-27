@@ -6,26 +6,13 @@ use speedwave_runtime::api::config;
 pub(crate) async fn get_health(project: String) -> Result<health::HealthReport, String> {
     tokio::task::spawn_blocking(move || {
         check_project(&project)?;
-        let user_config = match config::load_user_config() {
-            Ok(c) => c,
-            Err(e) => {
-                log::warn!("Health check: failed to load config, using defaults: {e}");
-                config::SpeedwaveUserConfig::default()
-            }
-        };
-        let project_dir = user_config
-            .find_project(&project)
-            .map(|p| std::path::PathBuf::from(&p.dir));
-        let any_os_enabled = if cfg!(target_os = "macos") {
-            project_dir
-                .map(|dir| {
-                    let resolved = config::resolve_integrations(&dir, &user_config, &project);
-                    resolved.any_os_enabled()
-                })
-                .unwrap_or(false)
-        } else {
-            false
-        };
+        let any_os_enabled = cfg!(target_os = "macos")
+            && config::resolve_integrations(&project)
+                .map(|resolved| resolved.any_os_enabled())
+                .unwrap_or_else(|e| {
+                    log::warn!("Health check: failed to resolve integrations, using defaults: {e}");
+                    false
+                });
         Ok(HealthMonitor::check_all(&project, any_os_enabled))
     })
     .await

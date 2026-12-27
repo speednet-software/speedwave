@@ -1218,7 +1218,9 @@ keywords: []
     #[test]
     fn pii_protection_is_active_with_the_detector_a_rule_or_an_unresolvable_policy() {
         assert!(!pii_protection_active(None));
-        assert!(!pii_protection_active(Some(&PiiPolicyUserConfig::default())));
+        assert!(!pii_protection_active(
+            Some(&PiiPolicyUserConfig::default())
+        ));
         let detector = PiiPolicyUserConfig {
             pii_ner_enabled: Some(true),
             ..Default::default()

@@ -128,7 +128,8 @@ impl Limits {
 }
 
 impl Effective<MachineSettings> {
-    pub(crate) fn managed_telemetry(&self) -> Result<Option<ManagedTelemetryConfig>, SettingsError> {
+    /// The telemetry fields the organization sets.
+    pub fn managed_telemetry(&self) -> Result<Option<ManagedTelemetryConfig>, SettingsError> {
         let invalid = |e: serde_json::Error| SettingsError::invalid(Path::new("telemetry"), e);
         let Some(telemetry) = &self.settings.telemetry else {
             return Ok(None);
@@ -158,7 +159,8 @@ impl Effective<ProjectSettings> {
         self.locks.is_locked("read_only")
     }
 
-    pub(crate) fn pii_policies_locked(&self) -> bool {
+    /// Whether the organization sets the list of PII policies.
+    pub fn pii_policies_locked(&self) -> bool {
         self.locks.is_locked("policy.policies")
     }
 

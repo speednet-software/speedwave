@@ -1984,14 +1984,10 @@ pub fn validate_retry_uuid(uuid: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn launch_effort_level(
-    user_config: &config::SpeedwaveUserConfig,
-    project_name: &str,
-) -> Option<String> {
-    user_config
-        .find_project(project_name)
-        .and_then(|p| p.effort_pin.clone())
-        .filter(|l| speedwave_runtime::api::defaults::EFFORT_LEVELS.contains(&l.as_str()))
+fn launch_effort_level(effort_pin: Option<&str>) -> Option<String> {
+    effort_pin
+        .filter(|l| speedwave_runtime::api::defaults::EFFORT_LEVELS.contains(l))
+        .map(str::to_string)
 }
 
 pub(crate) const MAX_MODEL_ID_LEN: usize = 128;
@@ -2246,13 +2242,15 @@ impl AwaitedResult {
 pub struct LaunchSettings {
     model_pin: Option<String>,
     model_picker: Option<serde_json::Value>,
+    effort_pin: Option<String>,
 }
 
 impl LaunchSettings {
-    fn read(data_dir: &std::path::Path, project: &str) -> Self {
+    fn read(data_dir: &std::path::Path, project: &str, effort_pin: Option<String>) -> Self {
         Self {
             model_pin: claude_settings::get_model_pin(data_dir, project),
             model_picker: claude_settings::get_model_picker(data_dir, project),
+            effort_pin,
         }
     }
 }
@@ -2341,7 +2339,7 @@ impl ChatSession {
 
     pub fn prepare_args(
         project_name: &str,
-        user_config: &config::SpeedwaveUserConfig,
+        resolved: &config::ResolvedClaudeConfig,
         instance_id: &str,
         resume_session_id: Option<&str>,
         resume_at_uuid: Option<&str>,
@@ -2355,12 +2353,8 @@ impl ChatSession {
             validate_retry_uuid(uuid)?;
         }
 
-        let project_dir = std::path::PathBuf::from(&user_config.require_project(project_name)?.dir);
-
-        let resolved = config::resolve_claude_config(&project_dir, user_config, project_name);
-
         let mut flags = resolved.flags.clone();
-        if let Some(level) = launch_effort_level(user_config, project_name) {
+        if let Some(level) = launch_effort_level(settings.effort_pin.as_deref()) {
             flags.push("--effort".to_string());
             flags.push(level);
         }
@@ -2425,12 +2419,12 @@ impl ChatSession {
         model_override: Option<&str>,
     ) -> anyhow::Result<()> {
         let rt = runtime::detect_runtime();
-        crate::pin_cmd::ensure_effort_pin_migrated_in(
-            speedwave_runtime::api::consts::data_dir(),
-            &self.project_name,
-        )
-        .map_err(|e| anyhow::anyhow!(e))?;
-        let user_config = config::load_user_config()?;
+        crate::pin_cmd::ensure_effort_pin_migrated(&self.project_name)
+            .map_err(|e| anyhow::anyhow!(e))?;
+        let effort_pin = speedwave_runtime::api::settings::load(&self.project_name)?
+            .settings
+            .effort_pin;
+        let resolved = config::resolve_claude_config(&self.project_name)?;
 
         self.reap_instance_with(&rt);
         speedwave_runtime::api::session::reap_unconfirmed(
@@ -2442,10 +2436,11 @@ impl ChatSession {
         let launch_settings = LaunchSettings::read(
             speedwave_runtime::api::consts::data_dir(),
             &self.project_name,
+            effort_pin,
         );
         let PreparedSpawn { args, container } = Self::prepare_args(
             &self.project_name,
-            &user_config,
+            &resolved,
             &instance_id,
             resume_session_id,
             resume_at_uuid,
@@ -2458,23 +2453,17 @@ impl ChatSession {
         #[cfg(feature = "e2e")]
         crate::e2e_support::record_spawn_args(&self.tab_id, &args);
 
-        let soft_impose_cfg = {
-            let project_dir =
-                std::path::PathBuf::from(&user_config.require_project(&self.project_name)?.dir);
-            let resolved =
-                config::resolve_claude_config(&project_dir, &user_config, &self.project_name);
-            match resolved.llm.active_provider() {
-                Some(entry) => SoftImposeConfig {
-                    kind: entry.kind,
-                    entry_id: entry.id.clone(),
-                    entry_model: entry.model.clone(),
-                },
-                None => SoftImposeConfig {
-                    kind: config::LlmProviderKind::AnthropicOauth,
-                    entry_id: config::ANTHROPIC_PROVIDER_ID.to_string(),
-                    entry_model: None,
-                },
-            }
+        let soft_impose_cfg = match resolved.llm.active_provider() {
+            Some(entry) => SoftImposeConfig {
+                kind: entry.kind,
+                entry_id: entry.id.clone(),
+                entry_model: entry.model.clone(),
+            },
+            None => SoftImposeConfig {
+                kind: config::LlmProviderKind::AnthropicOauth,
+                entry_id: config::ANTHROPIC_PROVIDER_ID.to_string(),
+                entry_model: None,
+            },
         };
 
         let provider_kind = soft_impose_cfg.kind;
@@ -10648,52 +10637,11 @@ mod tests {
     }
 
     #[test]
-    fn prepare_args_fails_when_project_not_in_config() {
-        let user_config = config::SpeedwaveUserConfig {
-            projects: vec![],
-            active_project: None,
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
-        };
-        let result = ChatSession::prepare_args(
-            "nonexistent",
-            &user_config,
-            "inst",
-            None,
-            None,
-            None,
-            &LaunchSettings::default(),
-        );
-        assert!(result.is_err());
-        let err_msg = result.unwrap_err().to_string();
-        assert!(
-            err_msg.contains("nonexistent"),
-            "error should mention project name, got: {err_msg}"
-        );
-    }
-
-    #[test]
     fn prepare_args_fails_with_invalid_resume_session_id() {
-        let user_config = config::SpeedwaveUserConfig {
-            projects: vec![config::ProjectUserEntry {
-                name: "test".to_string(),
-                dir: "/tmp/test".to_string(),
-                claude: None,
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
-            active_project: None,
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
-        };
+        let resolved = config::ResolvedClaudeConfig::default();
         let result = ChatSession::prepare_args(
             "test",
-            &user_config,
+            &resolved,
             "inst",
             Some("../../../etc/passwd"),
             None,
@@ -10705,25 +10653,10 @@ mod tests {
 
     #[test]
     fn prepare_args_fails_with_malformed_retry_uuid() {
-        let user_config = config::SpeedwaveUserConfig {
-            projects: vec![config::ProjectUserEntry {
-                name: "test".to_string(),
-                dir: "/tmp/test".to_string(),
-                claude: None,
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
-            active_project: None,
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
-        };
+        let resolved = config::ResolvedClaudeConfig::default();
         let result = ChatSession::prepare_args(
             "test",
-            &user_config,
+            &resolved,
             "inst",
             Some("550e8400-e29b-41d4-a716-446655440000"),
             Some("$(rm -rf /)"),
@@ -10735,25 +10668,10 @@ mod tests {
 
     #[test]
     fn prepare_args_succeeds_with_valid_project() {
-        let user_config = config::SpeedwaveUserConfig {
-            projects: vec![config::ProjectUserEntry {
-                name: "myproject".to_string(),
-                dir: "/home/user/myproject".to_string(),
-                claude: None,
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
-            active_project: None,
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
-        };
+        let resolved = config::ResolvedClaudeConfig::default();
         let result = ChatSession::prepare_args(
             "myproject",
-            &user_config,
+            &resolved,
             "inst",
             None,
             None,
@@ -10772,32 +10690,24 @@ mod tests {
         assert_eq!(args.iter().filter(|a| *a == "--model").count(), 1);
     }
 
+    fn with_effort(level: &str) -> LaunchSettings {
+        LaunchSettings {
+            effort_pin: Some(level.to_string()),
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn prepare_args_includes_effort_flag_when_a_pin_exists() {
-        let mut user_config = config::SpeedwaveUserConfig {
-            projects: vec![config::ProjectUserEntry {
-                name: "myproject".to_string(),
-                dir: "/home/user/myproject".to_string(),
-                claude: None,
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: Some("xhigh".to_string()),
-                read_only: false,
-            }],
-            active_project: None,
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
-        };
+        let resolved = config::ResolvedClaudeConfig::default();
         let args = ChatSession::prepare_args(
             "myproject",
-            &user_config,
+            &resolved,
             "inst",
             None,
             None,
             None,
-            &LaunchSettings::default(),
+            &with_effort("xhigh"),
         )
         .unwrap()
         .args;
@@ -10806,15 +10716,14 @@ mod tests {
         let pos = args.iter().position(|a| a == "--effort").unwrap();
         assert_eq!(args[pos + 1], "xhigh");
 
-        user_config.projects[0].effort_pin = Some("max".to_string());
         let args = ChatSession::prepare_args(
             "myproject",
-            &user_config,
+            &resolved,
             "inst",
             None,
             None,
             None,
-            &LaunchSettings::default(),
+            &with_effort("max"),
         )
         .unwrap()
         .args;
@@ -10827,25 +10736,10 @@ mod tests {
     #[test]
     fn a_resumed_spawn_carries_the_pin_and_never_an_unknown_level() {
         let session_id = "11111111-2222-3333-4444-555555555555";
-        let mut user_config = config::SpeedwaveUserConfig {
-            projects: vec![config::ProjectUserEntry {
-                name: "myproject".to_string(),
-                dir: "/home/user/myproject".to_string(),
-                claude: None,
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
-            active_project: None,
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
-        };
+        let resolved = config::ResolvedClaudeConfig::default();
         let spawn = ChatSession::prepare_args(
             "myproject",
-            &user_config,
+            &resolved,
             "inst",
             Some(session_id),
             None,
@@ -10855,30 +10749,28 @@ mod tests {
         .unwrap();
         assert!(!spawn.args.contains(&"--effort".to_string()));
 
-        user_config.projects[0].effort_pin = Some("low".to_string());
         let spawn = ChatSession::prepare_args(
             "myproject",
-            &user_config,
+            &resolved,
             "inst",
             Some(session_id),
             None,
             None,
-            &LaunchSettings::default(),
+            &with_effort("low"),
         )
         .unwrap();
         let pos = spawn.args.iter().position(|a| a == "--effort").unwrap();
         assert_eq!(spawn.args[pos + 1], "low");
         assert!(spawn.args.contains(&"--resume".to_string()));
 
-        user_config.projects[0].effort_pin = Some("turbo".to_string());
         let spawn = ChatSession::prepare_args(
             "myproject",
-            &user_config,
+            &resolved,
             "inst",
             Some(session_id),
             None,
             None,
-            &LaunchSettings::default(),
+            &with_effort("turbo"),
         )
         .unwrap();
         assert!(
@@ -10930,26 +10822,11 @@ mod tests {
 
     #[test]
     fn prepare_args_with_resume_includes_resume_flag() {
-        let user_config = config::SpeedwaveUserConfig {
-            projects: vec![config::ProjectUserEntry {
-                name: "proj".to_string(),
-                dir: "/tmp/proj".to_string(),
-                claude: None,
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
-            active_project: None,
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
-        };
+        let resolved = config::ResolvedClaudeConfig::default();
         let session_id = "550e8400-e29b-41d4-a716-446655440000";
         let result = ChatSession::prepare_args(
             "proj",
-            &user_config,
+            &resolved,
             "my-inst",
             Some(session_id),
             None,
@@ -10969,27 +10846,12 @@ mod tests {
 
     #[test]
     fn prepare_args_with_retry_uuid_includes_resume_session_at_flag() {
-        let user_config = config::SpeedwaveUserConfig {
-            projects: vec![config::ProjectUserEntry {
-                name: "proj".to_string(),
-                dir: "/tmp/proj".to_string(),
-                claude: None,
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
-            active_project: None,
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
-        };
+        let resolved = config::ResolvedClaudeConfig::default();
         let session_id = "550e8400-e29b-41d4-a716-446655440000";
         let uuid = "msg_retry_me";
         let result = ChatSession::prepare_args(
             "proj",
-            &user_config,
+            &resolved,
             "inst",
             Some(session_id),
             Some(uuid),
@@ -11009,31 +10871,12 @@ mod tests {
         }
     }
 
-    fn single_project_user_config() -> config::SpeedwaveUserConfig {
-        config::SpeedwaveUserConfig {
-            projects: vec![config::ProjectUserEntry {
-                name: "proj".to_string(),
-                dir: "/tmp/proj".to_string(),
-                claude: None,
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
-            active_project: None,
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
-        }
-    }
-
     #[test]
     fn prepare_args_launches_the_default_alias_without_a_pin_or_override() {
-        let user_config = single_project_user_config();
+        let resolved = config::ResolvedClaudeConfig::default();
         let args = ChatSession::prepare_args(
             "proj",
-            &user_config,
+            &resolved,
             "inst",
             None,
             None,
@@ -11050,10 +10893,10 @@ mod tests {
 
     #[test]
     fn prepare_args_launches_the_settings_pin_when_no_tab_override_exists() {
-        let user_config = single_project_user_config();
+        let resolved = config::ResolvedClaudeConfig::default();
         let args = ChatSession::prepare_args(
             "proj",
-            &user_config,
+            &resolved,
             "inst",
             None,
             None,
@@ -11070,10 +10913,10 @@ mod tests {
 
     #[test]
     fn prepare_args_tab_override_outranks_the_settings_pin() {
-        let user_config = single_project_user_config();
+        let resolved = config::ResolvedClaudeConfig::default();
         let args = ChatSession::prepare_args(
             "proj",
-            &user_config,
+            &resolved,
             "inst",
             None,
             None,
@@ -11089,10 +10932,10 @@ mod tests {
 
     #[test]
     fn prepare_args_tab_override_applies_on_a_resume_spawn() {
-        let user_config = single_project_user_config();
+        let resolved = config::ResolvedClaudeConfig::default();
         let args = ChatSession::prepare_args(
             "proj",
-            &user_config,
+            &resolved,
             "inst",
             Some("550e8400-e29b-41d4-a716-446655440000"),
             None,
@@ -11108,11 +10951,11 @@ mod tests {
 
     #[test]
     fn prepare_args_rejects_a_malformed_tab_override() {
-        let user_config = single_project_user_config();
+        let resolved = config::ResolvedClaudeConfig::default();
         for bad in ["gpt-4o", "local/qwen3", "claude x", "claude-$(rm)", ""] {
             let result = ChatSession::prepare_args(
                 "proj",
-                &user_config,
+                &resolved,
                 "inst",
                 None,
                 None,
@@ -11125,10 +10968,10 @@ mod tests {
 
     #[test]
     fn prepare_args_falls_back_to_the_default_alias_for_an_invalid_settings_pin() {
-        let user_config = single_project_user_config();
+        let resolved = config::ResolvedClaudeConfig::default();
         let args = ChatSession::prepare_args(
             "proj",
-            &user_config,
+            &resolved,
             "inst",
             None,
             None,
@@ -11147,31 +10990,27 @@ mod tests {
 
     #[test]
     fn prepare_args_ignores_a_tab_override_and_pin_for_a_routed_provider() {
-        let mut user_config = single_project_user_config();
-        user_config.projects[0].claude = Some(config::ClaudeOverrides {
-            env: None,
-            settings: None,
-            llm: Some(config::LlmConfig {
-                schema_version: Some(config::LLM_SCHEMA_VERSION),
-                providers: vec![config::LlmProviderEntry {
-                    id: "local".to_string(),
-                    kind: config::LlmProviderKind::Local,
-                    base_url: Some("http://host.docker.internal:11434".to_string()),
-                    model: Some("llama-3.1-70b".to_string()),
-                    has_api_key: false,
-                    context_tokens: None,
-                    has_custom_headers: false,
-                }],
-                active: Some(config::LlmActive {
-                    provider_id: "local".to_string(),
-                    model: None,
-                }),
-                ..Default::default()
+        let mut resolved = config::ResolvedClaudeConfig::default();
+        resolved.llm = config::LlmConfig {
+            schema_version: Some(config::LLM_SCHEMA_VERSION),
+            providers: vec![config::LlmProviderEntry {
+                id: "local".to_string(),
+                kind: config::LlmProviderKind::Local,
+                base_url: Some("http://host.docker.internal:11434".to_string()),
+                model: Some("llama-3.1-70b".to_string()),
+                has_api_key: false,
+                context_tokens: None,
+                has_custom_headers: false,
+            }],
+            active: Some(config::LlmActive {
+                provider_id: "local".to_string(),
+                model: None,
             }),
-        });
+            ..Default::default()
+        };
         let args = ChatSession::prepare_args(
             "proj",
-            &user_config,
+            &resolved,
             "inst",
             None,
             None,
@@ -11194,7 +11033,7 @@ mod tests {
     fn prepare_args_adds_the_picker_settings_to_an_anthropic_spawn_once() {
         let args = ChatSession::prepare_args(
             "proj",
-            &single_project_user_config(),
+            &config::ResolvedClaudeConfig::default(),
             "inst",
             None,
             None,
@@ -11220,7 +11059,7 @@ mod tests {
         let own = serde_json::json!({"options": [{"model": "claude-opus-4-8"}]});
         let args = ChatSession::prepare_args(
             "proj",
-            &single_project_user_config(),
+            &config::ResolvedClaudeConfig::default(),
             "inst",
             None,
             None,
@@ -11243,7 +11082,7 @@ mod tests {
     fn prepare_args_passes_no_settings_when_the_users_picker_replaces_the_built_in_rows() {
         let args = ChatSession::prepare_args(
             "proj",
-            &single_project_user_config(),
+            &config::ResolvedClaudeConfig::default(),
             "inst",
             None,
             None,

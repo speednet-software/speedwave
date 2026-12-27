@@ -2,6 +2,7 @@ use crate::types::check_project;
 use speedwave_runtime::api::config;
 use speedwave_runtime::api::consts;
 use speedwave_runtime::api::plugin;
+use speedwave_runtime::api::settings::{self, ProjectSettings};
 use std::collections::HashMap;
 use tauri::Emitter;
 
@@ -72,14 +73,7 @@ pub(crate) fn validate_credential_field(key: &str, value: &str) -> Result<(), St
 #[tauri::command]
 pub fn get_plugins(project: String) -> Result<PluginsResponse, String> {
     check_project(&project)?;
-    let user_config = config::load_user_config().map_err(|e| e.to_string())?;
-    let project_entry = user_config.projects.iter().find(|p| p.name == project);
-
-    let project_dir = project_entry
-        .map(|p| p.dir.as_str())
-        .ok_or_else(|| format!("project '{}' not found in config", project))?;
-    let integrations =
-        config::resolve_integrations(std::path::Path::new(project_dir), &user_config, &project);
+    let integrations = config::resolve_integrations(&project).map_err(|e| e.to_string())?;
 
     let ui_entries = plugin::list_for_ui();
 
@@ -290,18 +284,13 @@ pub async fn install_plugin(
     if should_auto_enable {
         let plugin_key = manifest.service_id.as_deref().unwrap_or(&manifest.slug);
         let plugin_key = plugin_key.to_string();
-        config::with_config_lock(|| {
-            let mut cfg = config::load_user_config()?;
-            if let Some(active) = cfg.active_project.clone() {
-                if let Some(entry) = cfg.projects.iter_mut().find(|p| p.name == active) {
-                    let integrations = entry.integrations.get_or_insert_with(Default::default);
-                    integrations.set_plugin_enabled(&plugin_key, true);
-                    config::save_user_config(&cfg)?;
-                }
-            }
-            Ok(())
-        })
-        .map_err(|e| e.to_string())?;
+        let active = settings::load_machine()
+            .map_err(|e| e.to_string())?
+            .settings
+            .active_project;
+        if let Some(active) = active {
+            set_plugin_enabled_in_config(&active, &plugin_key, true)?;
+        }
     }
 
     crate::bridges::plugin_bridge_manager::respawn_for(&manifest.slug, &app_handle);
@@ -335,40 +324,39 @@ pub fn remove_plugin(slug: String) -> Result<(), String> {
         if rt.is_available() { Some(&rt) } else { None };
     plugin::remove_plugin(&slug, rt_ref).map_err(|e| e.to_string())?;
 
-    let project_names: Vec<String> = {
-        let cfg = config::load_user_config().map_err(|e| e.to_string())?;
-        cfg.projects.iter().map(|p| p.name.clone()).collect()
-    };
+    let project_names: Vec<String> = settings::load_machine()
+        .map_err(|e| e.to_string())?
+        .settings
+        .projects
+        .iter()
+        .map(|p| p.name.clone())
+        .collect();
 
-    config::with_config_lock(|| {
-        let mut user_config = config::load_user_config()?;
-        let mut changed = false;
-        for project in &mut user_config.projects {
-            if let Some(ps) = project.plugin_settings.as_mut() {
-                if ps.remove(&slug).is_some() {
-                    changed = true;
-                }
-            }
-            if let Some(integrations) = project.integrations.as_mut() {
-                if let Some(plugins) = integrations.plugins.as_mut() {
-                    if plugins.remove(&service_id).is_some() {
-                        changed = true;
-                    }
-                }
-            }
-        }
-        if changed {
-            config::save_user_config(&user_config)?;
-        }
-        Ok(())
-    })
-    .map_err(|e| e.to_string())?;
+    for project_name in &project_names {
+        crate::settings_edit::edit_project(project_name, |stored| {
+            forget_plugin(stored, &slug, &service_id);
+            Ok(())
+        })?;
+    }
 
     for project_name in &project_names {
         remove_plugin_data_in(consts::data_dir(), project_name, &service_id)?;
     }
 
     Ok(())
+}
+
+fn forget_plugin(stored: &mut ProjectSettings, slug: &str, service_id: &str) {
+    if let Some(plugin_settings) = stored.plugin_settings.as_mut() {
+        plugin_settings.remove(slug);
+    }
+    if let Some(plugins) = stored
+        .integrations
+        .as_mut()
+        .and_then(|integrations| integrations.plugins.as_mut())
+    {
+        plugins.remove(service_id);
+    }
 }
 
 fn remove_plugin_data_in(
@@ -447,18 +435,11 @@ pub(crate) fn set_plugin_enabled_in_config(
     plugin_key: &str,
     enabled: bool,
 ) -> Result<(), String> {
-    config::with_config_lock(|| {
-        let mut user_config = config::load_user_config()?;
-        let entry = user_config
-            .projects
-            .iter_mut()
-            .find(|p| p.name == project)
-            .ok_or_else(|| anyhow::anyhow!("project '{}' not found", project))?;
-        let integrations = entry.integrations.get_or_insert_with(Default::default);
+    crate::settings_edit::edit_project(project, |stored| {
+        let integrations = stored.integrations.get_or_insert_with(Default::default);
         integrations.set_plugin_enabled(plugin_key, enabled);
-        config::save_user_config(&user_config)
+        Ok(())
     })
-    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -521,21 +502,11 @@ pub fn plugin_save_settings(
         validate_settings_against_schema(&slug, schema, &settings)?;
     }
 
-    config::with_config_lock(|| {
-        let mut user_config = config::load_user_config()?;
-
-        let entry = user_config
-            .projects
-            .iter_mut()
-            .find(|p| p.name == project)
-            .ok_or_else(|| anyhow::anyhow!("project '{}' not found", project))?;
-
-        let ps = entry.plugin_settings.get_or_insert_with(HashMap::new);
+    crate::settings_edit::edit_project(&project, |stored| {
+        let ps = stored.plugin_settings.get_or_insert_with(HashMap::new);
         ps.insert(slug.clone(), settings.clone());
-
-        config::save_user_config(&user_config)
-    })
-    .map_err(|e| e.to_string())?;
+        Ok(())
+    })?;
 
     let sid = manifest.service_id.as_deref().unwrap_or(&slug);
     plugin::write_settings_file(&project, sid, &settings).map_err(|e| e.to_string())?;
@@ -591,13 +562,12 @@ pub fn plugin_load_settings(project: String, slug: String) -> Result<serde_json:
 
     require_verified(&slug)?;
 
-    let user_config = config::load_user_config().map_err(|e| e.to_string())?;
+    let loaded = settings::load(&project).map_err(|e| e.to_string())?;
 
-    let value = user_config
-        .projects
-        .iter()
-        .find(|p| p.name == project)
-        .and_then(|entry| entry.plugin_settings.as_ref())
+    let value = loaded
+        .settings
+        .plugin_settings
+        .as_ref()
         .and_then(|ps| ps.get(&slug))
         .cloned()
         .unwrap_or_else(|| serde_json::json!({}));
@@ -619,16 +589,7 @@ pub fn delete_plugin_credentials(project: String, slug: String) -> Result<(), St
 
     delete_plugin_credentials_in(consts::data_dir(), &project, sid, manifest)?;
 
-    config::with_config_lock(|| {
-        let mut user_config = config::load_user_config()?;
-        if let Some(entry) = user_config.projects.iter_mut().find(|p| p.name == project) {
-            let integrations = entry.integrations.get_or_insert_with(Default::default);
-            integrations.set_plugin_enabled(sid, false);
-            config::save_user_config(&user_config)?;
-        }
-        Ok(())
-    })
-    .map_err(|e| e.to_string())?;
+    set_plugin_enabled_in_config(&project, sid, false)?;
     crate::integrations_cmd::restage_container_secrets(&project);
     Ok(())
 }
@@ -1196,264 +1157,69 @@ mod tests {
         );
     }
 
-    #[test]
-    fn plugin_save_and_load_settings_roundtrip() {
-        let tmp = tempfile::tempdir().unwrap();
-        let config_path = tmp.path().join("config.json");
-
-        let initial_config = config::SpeedwaveUserConfig {
-            projects: vec![config::ProjectUserEntry {
-                name: "test-project".into(),
-                dir: "/tmp/test".into(),
-                claude: None,
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
-            active_project: Some("test-project".into()),
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
-        };
-        let json = serde_json::to_string_pretty(&initial_config).unwrap();
-        std::fs::write(&config_path, &json).unwrap();
-
-        let content = std::fs::read_to_string(&config_path).unwrap();
-        let mut cfg: config::SpeedwaveUserConfig = serde_json::from_str(&content).unwrap();
-        let entry = cfg
-            .projects
-            .iter_mut()
-            .find(|p| p.name == "test-project")
-            .unwrap();
-        let ps = entry.plugin_settings.get_or_insert_with(HashMap::new);
-        let settings = serde_json::json!({"theme": "dark", "max_results": 50});
-        ps.insert("my-plugin".into(), settings.clone());
-        let json_out = serde_json::to_string_pretty(&cfg).unwrap();
-        std::fs::write(&config_path, &json_out).unwrap();
-
-        let content2 = std::fs::read_to_string(&config_path).unwrap();
-        let cfg2: config::SpeedwaveUserConfig = serde_json::from_str(&content2).unwrap();
-        let loaded = cfg2
-            .projects
-            .iter()
-            .find(|p| p.name == "test-project")
-            .and_then(|e| e.plugin_settings.as_ref())
-            .and_then(|ps| ps.get("my-plugin"))
-            .cloned()
-            .unwrap_or_else(|| serde_json::json!({}));
-
-        assert_eq!(loaded, settings);
-    }
-
-    #[test]
-    fn plugin_load_settings_default_empty() {
-        let cfg = config::SpeedwaveUserConfig {
-            projects: vec![config::ProjectUserEntry {
-                name: "test-project".into(),
-                dir: "/tmp/test".into(),
-                claude: None,
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
-            active_project: Some("test-project".into()),
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
-        };
-
-        let loaded = cfg
-            .projects
-            .iter()
-            .find(|p| p.name == "test-project")
-            .and_then(|e| e.plugin_settings.as_ref())
-            .and_then(|ps| ps.get("nonexistent-plugin"))
-            .cloned()
-            .unwrap_or_else(|| serde_json::json!({}));
-
-        assert_eq!(loaded, serde_json::json!({}));
-
-        let cfg2 = config::SpeedwaveUserConfig {
-            projects: vec![config::ProjectUserEntry {
-                name: "test-project".into(),
-                dir: "/tmp/test".into(),
-                claude: None,
-                integrations: None,
-                plugin_settings: Some(HashMap::new()),
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
-            active_project: Some("test-project".into()),
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
-        };
-
-        let loaded2 = cfg2
-            .projects
-            .iter()
-            .find(|p| p.name == "test-project")
-            .and_then(|e| e.plugin_settings.as_ref())
-            .and_then(|ps| ps.get("nonexistent-plugin"))
-            .cloned()
-            .unwrap_or_else(|| serde_json::json!({}));
-
-        assert_eq!(loaded2, serde_json::json!({}));
-
-        let loaded3 = cfg
-            .projects
-            .iter()
-            .find(|p| p.name == "unknown-project")
-            .and_then(|e| e.plugin_settings.as_ref())
-            .and_then(|ps| ps.get("my-plugin"))
-            .cloned()
-            .unwrap_or_else(|| serde_json::json!({}));
-
-        assert_eq!(loaded3, serde_json::json!({}));
-    }
-
-    #[test]
-    fn remove_plugin_cleans_settings_from_config() {
-        let mut cfg = config::SpeedwaveUserConfig {
-            projects: vec![
-                config::ProjectUserEntry {
-                    name: "proj-a".into(),
-                    dir: "/tmp/a".into(),
-                    claude: None,
-                    integrations: None,
-                    plugin_settings: Some(HashMap::from([
-                        ("my-plugin".into(), serde_json::json!({"key": "val"})),
-                        ("other-plugin".into(), serde_json::json!({"x": 1})),
-                    ])),
-                    policy: None,
-                    effort_pin: None,
-                    read_only: false,
-                },
-                config::ProjectUserEntry {
-                    name: "proj-b".into(),
-                    dir: "/tmp/b".into(),
-                    claude: None,
-                    integrations: None,
-                    plugin_settings: Some(HashMap::from([(
-                        "my-plugin".into(),
-                        serde_json::json!({"k": "v"}),
-                    )])),
-                    policy: None,
-                    effort_pin: None,
-                    read_only: false,
-                },
-            ],
-            active_project: None,
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
-        };
-
-        let slug = "my-plugin";
-        for project in &mut cfg.projects {
-            if let Some(ps) = project.plugin_settings.as_mut() {
-                ps.remove(slug);
-            }
-        }
-
-        let ps_a = cfg.projects[0].plugin_settings.as_ref().unwrap();
-        assert!(!ps_a.contains_key("my-plugin"));
-        assert!(ps_a.contains_key("other-plugin"));
-
-        let ps_b = cfg.projects[1].plugin_settings.as_ref().unwrap();
-        assert!(!ps_b.contains_key("my-plugin"));
-    }
-
-    #[test]
-    fn remove_plugin_cleans_integration_entries_from_config() {
-        let mut cfg = config::SpeedwaveUserConfig {
-            projects: vec![
-                config::ProjectUserEntry {
-                    name: "proj-a".into(),
-                    dir: "/tmp/a".into(),
-                    claude: None,
-                    integrations: Some(config::IntegrationsConfig {
-                        plugins: Some(HashMap::from([(
-                            "example-plugin".into(),
-                            config::IntegrationConfig {
-                                enabled: Some(true),
-                                ..Default::default()
-                            },
-                        )])),
-                        ..Default::default()
-                    }),
-                    plugin_settings: None,
-                    policy: None,
-                    effort_pin: None,
-                    read_only: false,
-                },
-                config::ProjectUserEntry {
-                    name: "proj-b".into(),
-                    dir: "/tmp/b".into(),
-                    claude: None,
-                    integrations: Some(config::IntegrationsConfig {
-                        plugins: Some(HashMap::from([
+    fn plugin_project(
+        slug_settings: &[(&str, serde_json::Value)],
+        plugins: &[(&str, bool)],
+    ) -> ProjectSettings {
+        ProjectSettings {
+            plugin_settings: Some(
+                slug_settings
+                    .iter()
+                    .map(|(slug, value)| ((*slug).to_string(), value.clone()))
+                    .collect(),
+            ),
+            integrations: Some(config::IntegrationsConfig {
+                plugins: Some(
+                    plugins
+                        .iter()
+                        .map(|(key, enabled)| {
                             (
-                                "example-plugin".into(),
+                                (*key).to_string(),
                                 config::IntegrationConfig {
-                                    enabled: Some(true),
+                                    enabled: Some(*enabled),
                                     ..Default::default()
                                 },
-                            ),
-                            (
-                                "other".into(),
-                                config::IntegrationConfig {
-                                    enabled: Some(false),
-                                    ..Default::default()
-                                },
-                            ),
-                        ])),
-                        ..Default::default()
-                    }),
-                    plugin_settings: None,
-                    policy: None,
-                    effort_pin: None,
-                    read_only: false,
-                },
-            ],
-            active_project: None,
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
-        };
-
-        let service_id = "example-plugin";
-        for project in &mut cfg.projects {
-            if let Some(integrations) = project.integrations.as_mut() {
-                if let Some(plugins) = integrations.plugins.as_mut() {
-                    plugins.remove(service_id);
-                }
-            }
+                            )
+                        })
+                        .collect(),
+                ),
+                ..Default::default()
+            }),
+            ..Default::default()
         }
+    }
 
-        let plugins_a = cfg.projects[0]
+    #[test]
+    fn forgetting_a_plugin_drops_its_settings_and_integration_entry_only() {
+        let mut project = plugin_project(
+            &[
+                ("my-plugin", serde_json::json!({"key": "val"})),
+                ("other-plugin", serde_json::json!({"x": 1})),
+            ],
+            &[("example-plugin", true), ("other", false)],
+        );
+        forget_plugin(&mut project, "my-plugin", "example-plugin");
+
+        let settings = project.plugin_settings.as_ref().unwrap();
+        assert!(!settings.contains_key("my-plugin"));
+        assert!(settings.contains_key("other-plugin"));
+        let plugins = project
             .integrations
             .as_ref()
             .unwrap()
             .plugins
             .as_ref()
             .unwrap();
-        assert!(!plugins_a.contains_key("example-plugin"));
+        assert!(!plugins.contains_key("example-plugin"));
+        assert!(plugins.contains_key("other"));
+    }
 
-        let plugins_b = cfg.projects[1]
-            .integrations
-            .as_ref()
-            .unwrap()
-            .plugins
-            .as_ref()
-            .unwrap();
-        assert!(!plugins_b.contains_key("example-plugin"));
-        assert!(plugins_b.contains_key("other"));
+    #[test]
+    fn forgetting_a_plugin_leaves_a_project_without_plugin_data_alone() {
+        let mut project = ProjectSettings::default();
+        forget_plugin(&mut project, "my-plugin", "example-plugin");
+        assert!(project.plugin_settings.is_none());
+        assert!(project.integrations.is_none());
     }
 
     #[test]
@@ -1748,46 +1514,6 @@ mod tests {
         let slug = "example-plugin";
         let plugin_key = service_id.as_deref().unwrap_or(slug);
         assert_eq!(plugin_key, "example-plugin");
-    }
-
-    #[test]
-    fn auto_enable_writes_plugin_enabled_to_active_project_config() {
-        let mut cfg = config::SpeedwaveUserConfig {
-            projects: vec![config::ProjectUserEntry {
-                name: "my-project".into(),
-                dir: "/tmp/test".into(),
-                claude: None,
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
-            active_project: Some("my-project".into()),
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
-        };
-        let plugin_key = "my-skills";
-        if let Some(active) = cfg.active_project.clone() {
-            if let Some(entry) = cfg.projects.iter_mut().find(|p| p.name == active) {
-                let integrations = entry.integrations.get_or_insert_with(Default::default);
-                integrations.set_plugin_enabled(plugin_key, true);
-            }
-        }
-        let enabled = cfg
-            .projects
-            .iter()
-            .find(|p| p.name == "my-project")
-            .and_then(|e| e.integrations.as_ref())
-            .and_then(|i| i.plugins.as_ref())
-            .and_then(|p| p.get(plugin_key))
-            .and_then(|e| e.enabled)
-            .unwrap_or(false);
-        assert!(
-            enabled,
-            "auto-enable should write plugin_key=true to active project config"
-        );
     }
 
     fn manifest_with_auth_fields(auth_fields: Vec<plugin::AuthFieldDef>) -> plugin::PluginManifest {

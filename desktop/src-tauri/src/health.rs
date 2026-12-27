@@ -207,10 +207,10 @@ impl HealthMonitor {
 
     pub fn check_ide_bridge() -> IdeBridgeHealth {
         let detected_ides = list_available_ides();
-        let selected = match speedwave_runtime::api::config::load_user_config() {
-            Ok(cfg) => cfg.selected_ide,
+        let selected = match speedwave_runtime::api::settings::load_machine() {
+            Ok(loaded) => loaded.settings.selected_ide,
             Err(e) => {
-                log::warn!("ide_bridge health: load_user_config failed: {e}");
+                log::warn!("ide_bridge health: loading the machine settings failed: {e}");
                 None
             }
         };

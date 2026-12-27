@@ -796,8 +796,13 @@ mod tests {
     #[test]
     fn an_edit_that_raises_the_browser_level_above_the_organization_limit_is_refused() {
         let f = fixture();
-        let error = update_with(&f.data_dir, &view_only(), "acme", browser_level(BrowserLevel::Act))
-            .unwrap_err();
+        let error = update_with(
+            &f.data_dir,
+            &view_only(),
+            "acme",
+            browser_level(BrowserLevel::Act),
+        )
+        .unwrap_err();
         assert_eq!(
             error,
             SettingsError::BrowserLimit(InvalidSettings::LevelAboveOrganization(

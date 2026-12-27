@@ -283,14 +283,9 @@ mod tests {
             is_plugin,
         )
         .unwrap();
-        let err = set_integration_access_in(
-            tmp.path(),
-            "proj",
-            "typo",
-            AccessMode::ReadOnly,
-            is_plugin,
-        )
-        .unwrap_err();
+        let err =
+            set_integration_access_in(tmp.path(), "proj", "typo", AccessMode::ReadOnly, is_plugin)
+                .unwrap_err();
         assert!(err.contains("typo"));
         assert_eq!(
             integration_access_state(&loaded(tmp.path()), "my-plugin").mode,
@@ -302,14 +297,11 @@ mod tests {
     fn set_integration_access_fails_for_an_unknown_project() {
         let tmp = tempfile::tempdir().unwrap();
         registered(tmp.path(), false);
-        let err = set_integration_access_in(
-            tmp.path(),
-            "other",
-            "slack",
-            AccessMode::ReadOnly,
-            |_| false,
-        )
-        .unwrap_err();
+        let err =
+            set_integration_access_in(tmp.path(), "other", "slack", AccessMode::ReadOnly, |_| {
+                false
+            })
+            .unwrap_err();
         assert!(err.contains("other"));
     }
 

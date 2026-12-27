@@ -23,10 +23,7 @@ pub fn restrict_settings(settings: &mut ProjectSettings, limits: &Limits) {
 }
 
 /// Refuses a non-Anthropic provider id under the policy.
-pub fn ensure_provider_allowed(
-    limits: &Limits,
-    provider_id: &str,
-) -> Result<(), String> {
+pub fn ensure_provider_allowed(limits: &Limits, provider_id: &str) -> Result<(), String> {
     if limits.restricts_llm_to_anthropic() && provider_id != ANTHROPIC_PROVIDER_ID {
         return Err(MANAGED_LLM_ERROR.to_string());
     }
@@ -217,10 +214,7 @@ mod tests {
             );
             assert_eq!(ensure_provider_allowed(&Limits::default(), id), Ok(()));
         }
-        assert_eq!(
-            ensure_provider_allowed(&policy(), "anthropic"),
-            Ok(())
-        );
+        assert_eq!(ensure_provider_allowed(&policy(), "anthropic"), Ok(()));
     }
 
     #[test]
@@ -267,15 +261,7 @@ mod tests {
     fn an_update_of_local_credentials_or_a_disabled_proxy_is_refused_under_the_policy() {
         for (credentials, proxy_off) in [(true, false), (false, true)] {
             assert_eq!(
-                ensure_llm_update_allowed(
-                    &policy(),
-                    None,
-                    None,
-                    None,
-                    &[],
-                    credentials,
-                    proxy_off
-                ),
+                ensure_llm_update_allowed(&policy(), None, None, None, &[], credentials, proxy_off),
                 Err(REFUSAL.to_string())
             );
         }

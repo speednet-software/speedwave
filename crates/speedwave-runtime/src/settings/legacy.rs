@@ -49,9 +49,7 @@ pub(super) fn read(data_dir: &Path) -> Result<Option<LegacyConfig>, SettingsErro
     }
 }
 
-pub(super) fn split(
-    legacy: &LegacyConfig,
-) -> (MachineSettings, Vec<(String, ProjectSettings)>) {
+pub(super) fn split(legacy: &LegacyConfig) -> (MachineSettings, Vec<(String, ProjectSettings)>) {
     let machine = MachineSettings {
         projects: legacy
             .projects

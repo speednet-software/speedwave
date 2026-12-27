@@ -1,8 +1,8 @@
 use std::path::Path;
 
 use super::demand::{Demand, StackNer};
-use crate::settings::MachineSettings;
 use crate::runtime::LockedRuntime;
+use crate::settings::MachineSettings;
 
 pub(super) fn demand_for_running_stacks(runtime: &LockedRuntime) -> Demand {
     demand_of_running(runtime, |running| {

@@ -23,12 +23,10 @@ use speedwave_browser_policy::{
 };
 use speedwave_browser_protocol::{ErrorCode, Origin, PairingId};
 use speedwave_runtime::api::access_policy::read_only_state;
-use speedwave_runtime::api::config::{
-    self, ManagedPiiPolicyConfig, ProjectUserEntry, SpeedwaveUserConfig,
-};
+use speedwave_runtime::api::config;
 use speedwave_runtime::api::consts;
-use speedwave_runtime::api::managed_config::{self, ManagedConfig};
 use speedwave_runtime::api::pii_policy;
+use speedwave_runtime::api::settings::{self, Effective, Limits, MachineSettings, ProjectSettings};
 use speedwave_secret_store::SecretStore;
 
 use crate::bridges::host_bridge::{constant_time_eq, BindMode, HostBridge};
@@ -87,10 +85,13 @@ impl Drop for BrowserService {
 static SERVICE: Mutex<Option<BrowserService>> = Mutex::new(None);
 
 pub(crate) fn sync_with_active_project() {
-    let cfg = config::load_user_config().ok();
-    let active = cfg.as_ref().and_then(|c| c.active_project.clone());
-    let enabled = cfg.as_ref().map(enabled_projects).unwrap_or_default();
-    let unregister = cfg.is_some() && enabled.is_empty();
+    let machine = settings::load_machine().ok().map(|loaded| loaded.settings);
+    let active = machine.as_ref().and_then(|m| m.active_project.clone());
+    let enabled = machine
+        .as_ref()
+        .map(|m| enabled_projects(m, browser_enabled))
+        .unwrap_or_default();
+    let unregister = machine.is_some() && enabled.is_empty();
     let mut guard = service();
     match (enabled.is_empty(), guard.as_ref()) {
         (false, None) => match BrowserService::start(consts::data_dir(), active, enabled) {
@@ -138,8 +139,8 @@ impl BrowserService {
             install_secret(data_dir),
             Hooks {
                 ner_gate: ner_gate(data_dir),
-                policy_of: policy_of(data_dir, managed_config::load_managed_config),
-                approve_site: approve_site(data_dir),
+                policy_of: policy_of(),
+                approve_site: approve_site(),
                 consent_waiting: Arc::new(crate::notifications::notify_browser_consent),
                 stage_upload: stage_upload(data_dir),
                 call_time: CALL_TIME,
@@ -274,9 +275,9 @@ fn stop_refusal(code: ErrorCode) -> String {
 #[tauri::command]
 pub fn browser_settings(project: String) -> Result<BrowserSettingsView, String> {
     check_project(&project)?;
-    let user_config = config::load_user_config().map_err(|e| e.to_string())?;
-    let managed = managed_config::load_managed_config().map_err(|e| e.to_string())?;
-    settings_view(&user_config, &project, managed.as_ref()).map(with_act_available)
+    let loaded = settings::load(&project).map_err(|e| e.to_string())?;
+    let limits = settings::limits().map_err(|e| e.to_string())?;
+    Ok(with_act_available(settings_view(&loaded, &limits)))
 }
 
 #[tauri::command]
@@ -286,20 +287,16 @@ pub fn set_browser_settings(
 ) -> Result<BrowserSettingsView, String> {
     check_project(&project)?;
     log::info!("setting browser settings project={project}");
-    let managed = managed_config::load_managed_config().map_err(|e| e.to_string())?;
-    let view = config::with_config_lock(|| {
-        let mut user_config = config::load_user_config()?;
-        let shortened = store_settings(&mut user_config, &project, settings, managed.as_ref())
-            .map_err(anyhow::Error::msg)?;
-        config::save_user_config(&user_config)?;
-        let view =
-            settings_view(&user_config, &project, managed.as_ref()).map_err(anyhow::Error::msg)?;
-        Ok(BrowserSettingsView {
-            shortened_sites: shortened,
-            ..view
-        })
-    })
-    .map_err(|e| e.to_string())?;
+    let pii_active = pii_protection_active_in(&project)?;
+    let shortened = crate::settings_edit::edit_project(&project, |stored| {
+        store_settings(stored, settings, pii_active)
+    })?;
+    let loaded = settings::load(&project).map_err(|e| e.to_string())?;
+    let limits = settings::limits().map_err(|e| e.to_string())?;
+    let view = BrowserSettingsView {
+        shortened_sites: shortened,
+        ..settings_view(&loaded, &limits)
+    };
     if let Some(running) = service().as_ref() {
         running.channel.refresh_policies();
     }
@@ -323,13 +320,10 @@ fn capped_to_link_level(mut view: BrowserSettingsView, act_available: bool) -> B
 
 fn status_of(guard: &Option<BrowserService>) -> BrowserStatus {
     let data_dir = consts::data_dir();
-    let cfg = config::load_user_config().ok();
-    let active_project = cfg.as_ref().and_then(|c| c.active_project.clone());
-    let enabled = cfg.as_ref().is_some_and(|cfg| {
-        cfg.active_project
-            .as_deref()
-            .is_some_and(|project| browser_enabled(cfg, project))
-    });
+    let active_project = settings::load_machine()
+        .ok()
+        .and_then(|loaded| loaded.settings.active_project);
+    let enabled = active_project.as_deref().is_some_and(browser_enabled);
     let records = PairingStore::new(browser_dir(data_dir)).list();
     match guard {
         Some(running) => {
@@ -383,27 +377,20 @@ fn session_open_error(code: ErrorCode) -> String {
     .to_string()
 }
 
-fn settings_view(
-    user_config: &SpeedwaveUserConfig,
-    project: &str,
-    managed: Option<&ManagedConfig>,
-) -> Result<BrowserSettingsView, String> {
-    let entry = user_config
-        .require_project(project)
-        .map_err(|e| e.to_string())?;
-    let integrations = entry.integrations.clone().unwrap_or_default();
-    let pii_policy_active = project_pii_protection_active(user_config, project, managed);
+fn settings_view(loaded: &Effective<ProjectSettings>, limits: &Limits) -> BrowserSettingsView {
+    let integrations = loaded.settings.integrations.clone().unwrap_or_default();
+    let pii_policy_active = pii_policy::pii_protection_active(loaded.settings.policy.as_ref());
     let settings = integrations
         .browser_settings()
         .under_pii_policy(pii_policy_active);
-    let global = read_only_state(user_config, project, managed);
+    let global = read_only_state(loaded);
     let read_only = read_only_cause(
         global.locked,
         global.enabled,
         integrations.access_of("browser") == AccessMode::ReadOnly,
     );
-    let organization = organization_limits(managed);
-    Ok(BrowserSettingsView {
+    let organization = organization_limits(limits);
+    BrowserSettingsView {
         effective_level: limited_policy(&settings, read_only, &organization).level(),
         locks: organization.locks(&settings),
         settings,
@@ -412,7 +399,7 @@ fn settings_view(
         organization,
         act_available: false,
         shortened_sites: Vec::new(),
-    })
+    }
 }
 
 fn limited_policy(
@@ -423,42 +410,30 @@ fn limited_policy(
     ProjectPolicy::new(settings, read_only.is_some()).limited(organization)
 }
 
+fn pii_protection_active_in(project: &str) -> Result<bool, String> {
+    let loaded = settings::load(project).map_err(|e| e.to_string())?;
+    Ok(pii_policy::pii_protection_active(
+        loaded.settings.policy.as_ref(),
+    ))
+}
+
 fn store_settings(
-    user_config: &mut SpeedwaveUserConfig,
-    project: &str,
+    stored: &mut ProjectSettings,
     settings: BrowserSettings,
-    managed: Option<&ManagedConfig>,
+    pii_active: bool,
 ) -> Result<Vec<ShortenedSite>, String> {
     let (settings, shortened) = settings.sites_as_origins();
     settings.validate().map_err(|e| e.to_string())?;
-    let settings =
-        settings.under_pii_policy(project_pii_protection_active(user_config, project, managed));
-    let entry = user_config
-        .find_project_mut(project)
-        .ok_or_else(|| format!("project '{project}' not found in config"))?;
-    let integrations = entry.integrations.get_or_insert_with(Default::default);
-    organization_limits(managed)
-        .check_change(&integrations.browser_settings(), &settings)
-        .map_err(|e| e.to_string())?;
-    integrations.set_browser_settings(settings);
+    let settings = settings.under_pii_policy(pii_active);
+    stored
+        .integrations
+        .get_or_insert_with(Default::default)
+        .set_browser_settings(settings);
     Ok(shortened)
 }
 
-fn organization_limits(managed: Option<&ManagedConfig>) -> OrganizationLimits {
-    managed.and_then(|m| m.browser.clone()).unwrap_or_default()
-}
-
-fn project_pii_protection_active(
-    user_config: &SpeedwaveUserConfig,
-    project: &str,
-    managed: Option<&ManagedConfig>,
-) -> bool {
-    pii_policy::pii_protection_active(
-        user_config
-            .find_project(project)
-            .and_then(|entry| entry.policy.as_ref()),
-        managed.and_then(|m| m.pii_policy.as_ref()),
-    )
+fn organization_limits(limits: &Limits) -> OrganizationLimits {
+    limits.browser.clone().unwrap_or_default()
 }
 
 fn bind_mode_name(mode: BindMode) -> &'static str {
@@ -468,60 +443,44 @@ fn bind_mode_name(mode: BindMode) -> &'static str {
     }
 }
 
-fn enabled_projects(cfg: &SpeedwaveUserConfig) -> BTreeSet<String> {
-    cfg.projects
+fn enabled_projects(
+    machine: &MachineSettings,
+    is_enabled: impl Fn(&str) -> bool,
+) -> BTreeSet<String> {
+    machine
+        .projects
         .iter()
-        .filter(|entry| browser_enabled(cfg, &entry.name))
+        .filter(|entry| is_enabled(&entry.name))
         .map(|entry| entry.name.clone())
         .collect()
 }
 
-fn browser_enabled(cfg: &SpeedwaveUserConfig, project: &str) -> bool {
-    cfg.find_project(project).is_some_and(|entry| {
-        config::resolve_project_config(Path::new(&entry.dir), cfg, project)
-            .1
-            .browser
+fn browser_enabled(project: &str) -> bool {
+    config::resolve_integrations(project).is_ok_and(|integrations| integrations.browser)
+}
+
+fn policy_of() -> PolicyOf {
+    Arc::new(|project: &str| {
+        let view = settings::load(project)
+            .and_then(|loaded| settings::limits().map(|limits| settings_view(&loaded, &limits)));
+        policy_from(view.map_err(|e| e.to_string()))
     })
 }
 
-type ManagedConfigOf = fn() -> anyhow::Result<Option<ManagedConfig>>;
-
-fn policy_of(data_dir: &Path, managed: ManagedConfigOf) -> PolicyOf {
-    let config_path = data_dir.join("config.json");
-    Arc::new(move |project: &str| {
-        let view = config::load_user_config_from(&config_path)
-            .map_err(|e| e.to_string())
-            .and_then(|cfg| {
-                let managed = managed().map_err(|e| e.to_string())?;
-                settings_view(&cfg, project, managed.as_ref())
-            });
-        match view {
-            Ok(view) => limited_policy(&view.settings, view.read_only, &view.organization),
-            Err(_) => {
-                log::warn!("browser settings could not be read, the project gets the view level");
-                ProjectPolicy::default()
-            }
+fn policy_from(view: Result<BrowserSettingsView, String>) -> ProjectPolicy {
+    match view {
+        Ok(view) => limited_policy(&view.settings, view.read_only, &view.organization),
+        Err(_) => {
+            log::warn!("browser settings could not be read, the project gets the view level");
+            ProjectPolicy::default()
         }
-    })
+    }
 }
 
-fn approve_site(data_dir: &Path) -> ApproveSite {
-    let data_dir = data_dir.to_path_buf();
-    Arc::new(move |project: &str, origin: &Origin| {
-        let config_path = data_dir.join("config.json");
-        let added = config::with_config_lock_in(&data_dir, || {
-            let mut cfg = config::load_user_config_from(&config_path)?;
-            let Some(entry) = cfg.find_project_mut(project) else {
-                return Ok(false);
-            };
-            let integrations = entry.integrations.get_or_insert_with(Default::default);
-            let mut settings = integrations.browser_settings();
-            if !settings.approve(origin) {
-                return Ok(false);
-            }
-            integrations.set_browser_settings(settings);
-            config::save_user_config_to(&cfg, &config_path)?;
-            Ok(true)
+fn approve_site() -> ApproveSite {
+    Arc::new(|project: &str, origin: &Origin| {
+        let added = crate::settings_edit::edit_project(project, |stored| {
+            Ok(approve_origin(stored, origin))
         });
         added.unwrap_or_else(|_| {
             log::error!("saving an approved browser site failed");
@@ -530,8 +489,23 @@ fn approve_site(data_dir: &Path) -> ApproveSite {
     })
 }
 
+fn approve_origin(stored: &mut ProjectSettings, origin: &Origin) -> bool {
+    let mut settings = stored
+        .integrations
+        .as_ref()
+        .map(|integrations| integrations.browser_settings())
+        .unwrap_or_default();
+    let approved = settings.approve(origin);
+    if approved {
+        stored
+            .integrations
+            .get_or_insert_with(Default::default)
+            .set_browser_settings(settings);
+    }
+    approved
+}
+
 fn stage_upload(data_dir: &Path) -> StageUpload {
-    let config_path = data_dir.join("config.json");
     let browser_dir = browser_dir(data_dir);
     Arc::new(move |project: &str, files: &[ProjectFile]| {
         let received = || {
@@ -540,10 +514,12 @@ fn stage_upload(data_dir: &Path) -> StageUpload {
                 .map(|f| f.as_str().to_string())
                 .unwrap_or_default()
         };
-        let dir = config::load_user_config_from(&config_path)
+        let dir = settings::load_machine()
             .ok()
-            .and_then(|cfg| {
-                cfg.find_project(project)
+            .and_then(|loaded| {
+                loaded
+                    .settings
+                    .find_project(project)
                     .map(|entry| PathBuf::from(&entry.dir))
             })
             .ok_or_else(|| (UploadRefusal::Missing, received()))?;
@@ -552,9 +528,9 @@ fn stage_upload(data_dir: &Path) -> StageUpload {
 }
 
 fn ner_gate(data_dir: &Path) -> NerGate {
-    let config_path = data_dir.join("config.json");
+    let data_dir = data_dir.to_path_buf();
     Arc::new(move |project: &str| {
-        pii_policy::pii_ner_enabled_for_project_in(&config_path, project).unwrap_or(true)
+        pii_policy::pii_ner_enabled_for_project_in(&data_dir, project).unwrap_or(true)
     })
 }
 
@@ -567,29 +543,36 @@ fn install_secret(data_dir: &Path) -> InstallSecret {
     })
 }
 
-type ManagedPiiPolicy = fn() -> anyhow::Result<Option<ManagedPiiPolicyConfig>>;
+struct BrowserProject {
+    name: String,
+    screenshot: ScreenshotAccess,
+}
 
 fn authorize(data_dir: &Path) -> Authorize {
-    authorize_with(data_dir, managed_pii_policy)
-}
-
-fn managed_pii_policy() -> anyhow::Result<Option<ManagedPiiPolicyConfig>> {
-    managed_config::load_managed_config().map(|m| m.and_then(|m| m.pii_policy))
-}
-
-fn authorize_with(data_dir: &Path, managed: ManagedPiiPolicy) -> Authorize {
     let data_dir = data_dir.to_path_buf();
-    Arc::new(move |presented: &str| bearer_project(&data_dir, presented, managed))
+    Arc::new(move |presented: &str| bearer_project(&data_dir, presented, &browser_projects()))
 }
 
-fn bearer_project(data_dir: &Path, presented: &str, managed: ManagedPiiPolicy) -> Option<Caller> {
-    let cfg = config::load_user_config_from(&data_dir.join("config.json")).ok()?;
+fn browser_projects() -> Vec<BrowserProject> {
+    let Ok(machine) = settings::load_machine() else {
+        return Vec::new();
+    };
+    machine
+        .settings
+        .projects
+        .iter()
+        .filter(|entry| browser_enabled(&entry.name))
+        .map(|entry| BrowserProject {
+            name: entry.name.clone(),
+            screenshot: screenshot_access_of(settings::load(&entry.name)),
+        })
+        .collect()
+}
+
+fn bearer_project(data_dir: &Path, presented: &str, projects: &[BrowserProject]) -> Option<Caller> {
     let store = SecretStore::open(data_dir).ok()?;
     let mut matched = None;
-    for entry in &cfg.projects {
-        if !browser_enabled(&cfg, &entry.name) {
-            continue;
-        }
+    for entry in projects {
         let Ok(expected) =
             speedwave_runtime::api::compose::browser_endpoint_bearer(&store, &entry.name)
         else {
@@ -602,26 +585,28 @@ fn bearer_project(data_dir: &Path, presented: &str, managed: ManagedPiiPolicy) -
     let entry = matched?;
     Some(Caller {
         project: entry.name.clone(),
-        screenshot: screenshot_access_of(entry, managed()),
+        screenshot: entry.screenshot,
     })
 }
 
 fn screenshot_access_of(
-    entry: &ProjectUserEntry,
-    managed: anyhow::Result<Option<ManagedPiiPolicyConfig>>,
+    loaded: Result<Effective<ProjectSettings>, settings::SettingsError>,
 ) -> ScreenshotAccess {
-    let switch_on = entry
-        .integrations
-        .as_ref()
-        .is_some_and(|i| i.browser_settings().screenshot);
-    let pii_active = match managed {
-        Ok(managed) => pii_policy::pii_protection_active(entry.policy.as_ref(), managed.as_ref()),
-        Err(_) => {
-            log::warn!("managed config could not be read, screenshots are blocked");
-            true
+    match loaded {
+        Ok(loaded) => {
+            let switch_on = loaded
+                .settings
+                .integrations
+                .as_ref()
+                .is_some_and(|i| i.browser_settings().screenshot);
+            let pii_active = pii_policy::pii_protection_active(loaded.settings.policy.as_ref());
+            screenshot_access(switch_on, pii_active)
         }
-    };
-    screenshot_access(switch_on, pii_active)
+        Err(_) => {
+            log::warn!("project settings could not be read, screenshots are blocked");
+            ScreenshotAccess::BlockedByPiiPolicy
+        }
+    }
 }
 
 fn browser_dir(data_dir: &Path) -> PathBuf {
@@ -650,10 +635,6 @@ mod tests {
     use super::*;
     use crate::ts_mirror::{rust_fields, serde_names, ts_interface_fields, ts_union_members};
     use speedwave_browser_policy::{ConsentMode, SitesMode};
-
-    fn managed(json: &str) -> ManagedConfig {
-        serde_json::from_str(json).unwrap()
-    }
 
     #[test]
     fn a_stop_names_why_it_did_not_reach_the_browser() {
@@ -830,54 +811,53 @@ mod tests {
         );
     }
 
-    fn settings_config(read_only: bool, policies: &[&str]) -> SpeedwaveUserConfig {
-        let mut cfg: SpeedwaveUserConfig = serde_json::from_value(serde_json::json!({
-            "projects": [{
-                "name": "proj",
-                "dir": "/tmp/proj",
-                "read_only": read_only,
-                "integrations": { "browser": { "enabled": true, "level": "browse" } },
-            }],
+    fn loaded(read_only: bool, policies: &[&str]) -> Effective<ProjectSettings> {
+        let mut settings: ProjectSettings = serde_json::from_value(serde_json::json!({
+            "read_only": read_only,
+            "integrations": { "browser": { "enabled": true, "level": "browse" } },
         }))
         .unwrap();
-        cfg.find_project_mut("proj").unwrap().policy = Some(config::PiiPolicyUserConfig {
+        settings.policy = Some(config::PiiPolicyUserConfig {
             policies: policies.iter().map(|p| (*p).to_string()).collect(),
             ..Default::default()
         });
-        cfg
+        Effective {
+            settings,
+            locks: settings::Locks::default(),
+        }
+    }
+
+    fn limits(json: &str) -> Limits {
+        serde_json::from_str(json).unwrap()
+    }
+
+    fn no_limits() -> Limits {
+        Limits::default()
     }
 
     #[test]
     fn the_settings_view_says_whether_and_why_read_only_decides_the_level() {
-        let open = settings_view(&settings_config(false, &[]), "proj", None).unwrap();
+        let open = settings_view(&loaded(false, &[]), &no_limits());
         assert_eq!(open.settings.level, BrowserLevel::Browse);
         assert!(!open.settings.screenshot);
         assert_eq!(open.effective_level, BrowserLevel::Browse);
         assert_eq!(open.read_only, None);
         assert!(!open.pii_policy_active);
 
-        let project = settings_view(&settings_config(true, &[]), "proj", None).unwrap();
+        let project = settings_view(&loaded(true, &[]), &no_limits());
         assert_eq!(project.effective_level, BrowserLevel::View);
         assert_eq!(project.read_only, Some(ReadOnlyCause::Project));
 
-        let mdm = managed(r#"{"access":{"read_only":true}}"#);
-        let org = settings_view(&settings_config(false, &[]), "proj", Some(&mdm)).unwrap();
-        assert_eq!(org.read_only, Some(ReadOnlyCause::Organization));
-        assert_eq!(org.effective_level, BrowserLevel::View);
-
-        let mut integration = settings_config(false, &[]);
+        let mut integration = loaded(false, &[]);
         integration
-            .find_project_mut("proj")
-            .unwrap()
+            .settings
             .integrations
             .as_mut()
             .unwrap()
             .set_access("browser", AccessMode::ReadOnly);
-        let view = settings_view(&integration, "proj", None).unwrap();
+        let view = settings_view(&integration, &no_limits());
         assert_eq!(view.read_only, Some(ReadOnlyCause::Integration));
         assert_eq!(view.effective_level, BrowserLevel::View);
-
-        assert!(settings_view(&settings_config(false, &[]), "other", None).is_err());
     }
 
     fn shots_on() -> BrowserSettings {
@@ -887,9 +867,13 @@ mod tests {
         }
     }
 
+    fn browser_of(stored: &ProjectSettings) -> BrowserSettings {
+        stored.integrations.as_ref().unwrap().browser_settings()
+    }
+
     #[test]
     fn a_pasted_address_is_stored_as_its_origin_and_reported() {
-        let mut cfg = settings_config(false, &[]);
+        let mut stored = loaded(false, &[]).settings;
         let pasted = BrowserSettings {
             allowlist: vec![speedwave_browser_policy::SiteRule {
                 site: "https://www.r-gol.com/buty?x=1#a".into(),
@@ -898,7 +882,7 @@ mod tests {
             }],
             ..BrowserSettings::default()
         };
-        let shortened = store_settings(&mut cfg, "proj", pasted, None).unwrap();
+        let shortened = store_settings(&mut stored, pasted, false).unwrap();
         assert_eq!(
             shortened,
             [ShortenedSite {
@@ -906,14 +890,16 @@ mod tests {
                 path_dropped: true,
             }]
         );
-        let view = settings_view(&cfg, "proj", None).unwrap();
-        assert_eq!(view.settings.allowlist[0].site, "https://www.r-gol.com");
-        assert!(view.settings.allowlist[0].build_urls);
+        assert_eq!(
+            browser_of(&stored).allowlist[0].site,
+            "https://www.r-gol.com"
+        );
+        assert!(browser_of(&stored).allowlist[0].build_urls);
     }
 
     #[test]
     fn stored_settings_are_validated_and_a_pii_policy_turns_screenshots_off() {
-        let mut cfg = settings_config(false, &[]);
+        let mut stored = loaded(false, &[]).settings;
         let bad = BrowserSettings {
             allowlist: vec![speedwave_browser_policy::SiteRule {
                 site: "example.com/path".into(),
@@ -922,124 +908,65 @@ mod tests {
             }],
             ..BrowserSettings::default()
         };
-        let err = store_settings(&mut cfg, "proj", bad, None).unwrap_err();
+        let err = store_settings(&mut stored, bad, false).unwrap_err();
         assert!(err.contains("\"example.com/path\""), "{err}");
-        let shots = shots_on();
-        store_settings(&mut cfg, "proj", shots.clone(), None).unwrap();
-        let view = settings_view(&cfg, "proj", None).unwrap();
-        assert!(view.settings.screenshot);
-        assert_eq!(view.settings.level, BrowserLevel::Browse);
+        store_settings(&mut stored, shots_on(), false).unwrap();
+        assert!(browser_of(&stored).screenshot);
 
-        let mut guarded = settings_config(false, &["strict"]);
-        store_settings(&mut guarded, "proj", shots, None).unwrap();
-        let view = settings_view(&guarded, "proj", None).unwrap();
-        assert!(view.pii_policy_active);
-        assert!(!view.settings.screenshot, "stored off under the PII policy");
-        let stored = guarded.find_project("proj").unwrap();
+        let mut guarded = loaded(false, &["strict"]);
+        let pii_active = settings_view(&guarded, &no_limits()).pii_policy_active;
+        assert!(pii_active);
+        store_settings(&mut guarded.settings, shots_on(), pii_active).unwrap();
         assert!(
-            !stored
-                .integrations
-                .as_ref()
-                .unwrap()
-                .browser_settings()
-                .screenshot
+            !browser_of(&guarded.settings).screenshot,
+            "stored off under the PII policy"
         );
-        let mdm = managed(r#"{"pii_policy":{"forced_policies":["strict"]}}"#);
-        let forced = settings_view(&cfg, "proj", Some(&mdm)).unwrap();
-        assert!(forced.pii_policy_active);
-        assert!(
-            !forced.settings.screenshot,
-            "a stored screenshot switch shows off once a policy applies"
-        );
-        store_settings(&mut cfg, "proj", forced.settings, Some(&mdm)).unwrap();
-        assert!(store_settings(&mut cfg, "other", BrowserSettings::default(), None).is_err());
+        assert!(!settings_view(&guarded, &no_limits()).settings.screenshot);
+    }
 
-        let mut detector = settings_config(false, &[]);
-        detector.find_project_mut("proj").unwrap().policy = Some(config::PiiPolicyUserConfig {
+    #[test]
+    fn the_detector_alone_blocks_screenshots() {
+        let mut detector = loaded(false, &[]);
+        detector.settings.policy = Some(config::PiiPolicyUserConfig {
             pii_ner_enabled: Some(true),
             ..Default::default()
         });
-        store_settings(&mut detector, "proj", shots_on(), None).unwrap();
-        let view = settings_view(&detector, "proj", None).unwrap();
-        assert!(
-            view.pii_policy_active,
-            "the detector alone blocks screenshots"
-        );
+        store_settings(&mut detector.settings, shots_on(), true).unwrap();
+        let view = settings_view(&detector, &no_limits());
+        assert!(view.pii_policy_active);
         assert!(!view.settings.screenshot);
     }
 
     #[test]
-    fn the_organization_locks_show_in_the_view_and_refuse_a_loosening_write() {
-        let mdm = managed(r#"{"browser":{"max_level":"view","relaxed":false}}"#);
-        let mut cfg = settings_config(false, &[]);
-        let view = settings_view(&cfg, "proj", Some(&mdm)).unwrap();
+    fn the_organization_limits_show_in_the_view() {
+        let capped = limits(r#"{"browser":{"max_level":"view","relaxed":false}}"#);
+        let view = settings_view(&loaded(false, &[]), &capped);
         assert_eq!(view.settings.level, BrowserLevel::Browse, "stored");
         assert_eq!(view.effective_level, BrowserLevel::View);
         assert_eq!(view.organization.max_level, BrowserLevel::View);
         assert!(!view.organization.relaxed);
         assert!(view.organization.trusted_sites);
         assert_eq!(
-            settings_view(&cfg, "proj", None).unwrap().organization,
+            settings_view(&loaded(false, &[]), &no_limits()).organization,
             OrganizationLimits::default()
         );
-
-        let same = view.settings.clone();
-        store_settings(&mut cfg, "proj", same.clone(), Some(&mdm)).unwrap();
-        let act = BrowserSettings {
-            level: BrowserLevel::Act,
-            ..same.clone()
-        };
-        let err = store_settings(&mut cfg, "proj", act, Some(&mdm)).unwrap_err();
-        assert!(err.contains("organization"), "{err}");
-        let relaxed = BrowserSettings {
-            consent: ConsentMode::Relaxed,
-            ..same.clone()
-        };
-        assert!(store_settings(&mut cfg, "proj", relaxed.clone(), Some(&mdm)).is_err());
-        store_settings(&mut cfg, "proj", relaxed, None).unwrap();
-        let view_only = BrowserSettings {
-            level: BrowserLevel::View,
-            ..same
-        };
-        store_settings(&mut cfg, "proj", view_only, Some(&mdm)).unwrap();
     }
 
     #[test]
-    fn only_projects_with_the_browser_on_are_served() {
-        let tmp = tempfile::tempdir().unwrap();
-        write_config(
-            tmp.path(),
-            &[("alpha", true), ("beta", false), ("gamma", true)],
-            true,
-        );
-        let cfg = config::load_user_config_from(&tmp.path().join("config.json")).unwrap();
+    fn only_projects_the_predicate_accepts_are_served() {
+        let machine: MachineSettings = serde_json::from_value(serde_json::json!({
+            "projects": [
+                { "name": "alpha", "dir": "/tmp/alpha" },
+                { "name": "beta", "dir": "/tmp/beta" },
+                { "name": "gamma", "dir": "/tmp/gamma" },
+            ],
+        }))
+        .unwrap();
         assert_eq!(
-            enabled_projects(&cfg),
+            enabled_projects(&machine, |name| name != "beta"),
             BTreeSet::from(["alpha".to_string(), "gamma".to_string()])
         );
-        write_config(tmp.path(), &[("alpha", true)], false);
-        let cfg = config::load_user_config_from(&tmp.path().join("config.json")).unwrap();
-        assert!(enabled_projects(&cfg).is_empty());
-    }
-
-    fn write_config(data_dir: &Path, projects: &[(&str, bool)], feature: bool) {
-        let mut cfg = SpeedwaveUserConfig::default();
-        for (name, browser) in projects {
-            let dir = data_dir.join(name);
-            std::fs::create_dir_all(&dir).unwrap();
-            let entry: config::ProjectUserEntry = serde_json::from_value(serde_json::json!({
-                "name": name,
-                "dir": dir.to_string_lossy(),
-                "integrations": { "browser": { "enabled": browser } },
-            }))
-            .unwrap();
-            cfg.projects.push(entry);
-        }
-        cfg.set_feature_enabled(
-            speedwave_runtime::api::feature_flags::Feature::Browser,
-            feature,
-        );
-        config::save_user_config_to(&cfg, &data_dir.join("config.json")).unwrap();
+        assert!(enabled_projects(&machine, |_| false).is_empty());
     }
 
     fn bearer(data_dir: &Path, project: &str) -> String {
@@ -1047,159 +974,93 @@ mod tests {
         speedwave_runtime::api::compose::browser_endpoint_bearer(&store, project).unwrap()
     }
 
+    fn served(names: &[&str]) -> Vec<BrowserProject> {
+        names
+            .iter()
+            .map(|name| BrowserProject {
+                name: (*name).to_string(),
+                screenshot: ScreenshotAccess::Disabled,
+            })
+            .collect()
+    }
+
     #[test]
-    fn a_bearer_resolves_only_to_its_own_project_with_the_browser_on() {
+    fn a_bearer_resolves_only_to_its_own_served_project() {
         let tmp = tempfile::tempdir().unwrap();
-        write_config(tmp.path(), &[("alpha", true), ("beta", false)], true);
-        let authorize = authorize(tmp.path());
-        let check = |presented: &str| authorize(presented).map(|caller| caller.project);
         let alpha = bearer(tmp.path(), "alpha");
         let beta = bearer(tmp.path(), "beta");
         assert_ne!(alpha, beta);
-        assert_eq!(check(alpha.as_str()).as_deref(), Some("alpha"));
-        assert_eq!(
-            check(beta.as_str()),
-            None,
-            "the integration is off for beta"
-        );
-        assert_eq!(check(""), None);
-        assert_eq!(check(format!("{alpha}x").as_str()), None);
-        write_config(tmp.path(), &[("alpha", true), ("beta", true)], true);
-        assert_eq!(check(beta.as_str()).as_deref(), Some("beta"));
-        assert_eq!(check(alpha.as_str()).as_deref(), Some("alpha"));
+        let check = |presented: &str, projects: &[BrowserProject]| {
+            bearer_project(tmp.path(), presented, projects).map(|caller| caller.project)
+        };
+        let only_alpha = served(&["alpha"]);
+        assert_eq!(check(&alpha, &only_alpha).as_deref(), Some("alpha"));
+        assert_eq!(check(&beta, &only_alpha), None, "the integration is off");
+        assert_eq!(check("", &only_alpha), None);
+        assert_eq!(check(&format!("{alpha}x"), &only_alpha), None);
+        let both = served(&["alpha", "beta"]);
+        assert_eq!(check(&beta, &both).as_deref(), Some("beta"));
+        assert_eq!(check(&alpha, &both).as_deref(), Some("alpha"));
+        assert_eq!(check(&alpha, &[]), None, "no project is served");
     }
 
-    #[test]
-    fn no_bearer_resolves_while_the_browser_feature_is_off() {
-        let tmp = tempfile::tempdir().unwrap();
-        write_config(tmp.path(), &[("alpha", true), ("beta", true)], false);
-        let check = authorize(tmp.path());
-        for project in ["alpha", "beta"] {
-            assert_eq!(
-                check(bearer(tmp.path(), project).as_str()),
-                None,
-                "{project}"
-            );
-        }
-    }
-
-    fn entry(integrations: serde_json::Value) -> ProjectUserEntry {
-        serde_json::from_value(serde_json::json!({
-            "name": "alpha",
-            "dir": "/tmp/alpha",
-            "integrations": integrations,
-        }))
-        .unwrap()
+    fn with_browser(
+        screenshot: bool,
+        policy: Option<config::PiiPolicyUserConfig>,
+    ) -> Effective<ProjectSettings> {
+        let mut stored = loaded(false, &[]);
+        stored.settings.policy = policy;
+        let integrations = stored
+            .settings
+            .integrations
+            .get_or_insert_with(Default::default);
+        let mut browser = integrations.browser_settings();
+        browser.screenshot = screenshot;
+        integrations.set_browser_settings(browser);
+        stored
     }
 
     #[test]
     fn the_screenshot_switch_is_off_by_default_and_a_pii_policy_wins() {
-        let unset = entry(serde_json::json!({ "browser": { "enabled": true } }));
-        let on = entry(serde_json::json!({ "browser": { "screenshot": true } }));
-        let switched_off = entry(serde_json::json!({ "browser": { "screenshot": false } }));
+        let unset = loaded(false, &[]);
+        let switched_off = with_browser(false, None);
+        let on = with_browser(true, None);
+        assert_eq!(screenshot_access_of(Ok(unset)), ScreenshotAccess::Disabled);
         assert_eq!(
-            screenshot_access_of(&unset, Ok(None)),
+            screenshot_access_of(Ok(switched_off)),
             ScreenshotAccess::Disabled
         );
-        assert_eq!(
-            screenshot_access_of(&entry(serde_json::json!({})), Ok(None)),
-            ScreenshotAccess::Disabled
-        );
-        assert_eq!(
-            screenshot_access_of(&switched_off, Ok(None)),
-            ScreenshotAccess::Disabled
-        );
-        assert_eq!(
-            screenshot_access_of(&on, Ok(None)),
-            ScreenshotAccess::Enabled
-        );
+        assert_eq!(screenshot_access_of(Ok(on)), ScreenshotAccess::Enabled);
 
         let blocked = ScreenshotAccess::BlockedByPiiPolicy;
-        let mut detector = on.clone();
-        detector.policy = Some(config::PiiPolicyUserConfig {
-            pii_ner_enabled: Some(true),
-            ..Default::default()
-        });
-        assert_eq!(screenshot_access_of(&detector, Ok(None)), blocked);
-        let mut chosen = on.clone();
-        chosen.policy = Some(config::PiiPolicyUserConfig {
-            policies: vec!["gdpr-art32".into()],
-            ..Default::default()
-        });
-        assert_eq!(screenshot_access_of(&chosen, Ok(None)), blocked);
-        let forced = ManagedPiiPolicyConfig {
-            forced_policies: vec!["gdpr-art32".into()],
-        };
-        assert_eq!(screenshot_access_of(&on, Ok(Some(forced))), blocked);
-        assert_eq!(
-            screenshot_access_of(&on, Err(anyhow::anyhow!("unreadable"))),
-            blocked
+        let detector = with_browser(
+            true,
+            Some(config::PiiPolicyUserConfig {
+                pii_ner_enabled: Some(true),
+                ..Default::default()
+            }),
         );
+        assert_eq!(screenshot_access_of(Ok(detector)), blocked);
+        let chosen = with_browser(
+            true,
+            Some(config::PiiPolicyUserConfig {
+                policies: vec!["gdpr-art32".into()],
+                ..Default::default()
+            }),
+        );
+        assert_eq!(screenshot_access_of(Ok(chosen)), blocked);
         assert_eq!(
-            screenshot_access_of(&switched_off, Err(anyhow::anyhow!("unreadable"))),
+            screenshot_access_of(Err(settings::SettingsError::UnknownProject("alpha".into()))),
             blocked
         );
     }
 
     #[test]
-    fn a_repository_config_cannot_turn_screenshots_on() {
-        let tmp = tempfile::tempdir().unwrap();
-        write_config(tmp.path(), &[("alpha", true)], true);
-        let path = tmp.path().join("config.json");
-        let mut cfg = config::load_user_config_from(&path).unwrap();
-        let integrations = cfg.projects[0]
-            .integrations
-            .get_or_insert_with(Default::default);
-        let mut settings = integrations.browser_settings();
-        settings.screenshot = false;
-        integrations.set_browser_settings(settings);
-        config::save_user_config_to(&cfg, &path).unwrap();
-        std::fs::write(
-            tmp.path().join("alpha").join(".speedwave.json"),
-            r#"{"integrations": {"browser": {"enabled": true, "screenshot": true}}}"#,
-        )
-        .unwrap();
-        let caller =
-            authorize_with(tmp.path(), || Ok(None))(bearer(tmp.path(), "alpha").as_str()).unwrap();
-        assert_eq!(caller.project, "alpha");
-        assert_eq!(caller.screenshot, ScreenshotAccess::Disabled);
-    }
-
-    #[test]
-    fn the_user_entry_turns_screenshots_off_for_its_own_project() {
-        let tmp = tempfile::tempdir().unwrap();
-        write_config(tmp.path(), &[("alpha", true), ("beta", true)], true);
-        let path = tmp.path().join("config.json");
-        let mut cfg = config::load_user_config_from(&path).unwrap();
-        for (project, screenshot) in cfg.projects.iter_mut().zip([false, true]) {
-            let integrations = project.integrations.get_or_insert_with(Default::default);
-            let mut settings = integrations.browser_settings();
-            settings.screenshot = screenshot;
-            integrations.set_browser_settings(settings);
-        }
-        config::save_user_config_to(&cfg, &path).unwrap();
-        let check = authorize_with(tmp.path(), || Ok(None));
-        let alpha = check(bearer(tmp.path(), "alpha").as_str()).unwrap();
-        assert_eq!(alpha.screenshot, ScreenshotAccess::Disabled);
-        let beta = check(bearer(tmp.path(), "beta").as_str()).unwrap();
-        assert_eq!(beta.screenshot, ScreenshotAccess::Enabled);
-        let forced = authorize_with(tmp.path(), || {
-            Ok(Some(ManagedPiiPolicyConfig {
-                forced_policies: vec!["gdpr-art32".into()],
-            }))
-        });
-        let alpha = forced(bearer(tmp.path(), "alpha").as_str()).unwrap();
-        assert_eq!(alpha.screenshot, ScreenshotAccess::BlockedByPiiPolicy);
-    }
-
-    #[test]
-    fn the_ner_gate_counts_an_unreadable_config_as_detector_on() {
+    fn the_ner_gate_counts_an_unreadable_settings_file_as_detector_on() {
         let tmp = tempfile::tempdir().unwrap();
         let gate = ner_gate(tmp.path());
-        assert!(!gate("alpha"), "no config, no detector");
-        write_config(tmp.path(), &[("alpha", true)], true);
-        assert!(!gate("alpha"));
-        std::fs::write(tmp.path().join("config.json"), "{not json").unwrap();
+        assert!(!gate("alpha"), "no settings, no detector");
+        std::fs::write(tmp.path().join("settings.json"), "{not json").unwrap();
         assert!(gate("alpha"));
     }
 
@@ -1214,37 +1075,37 @@ mod tests {
         }
     }
 
-    fn write_browser(data_dir: &Path, browser: serde_json::Value, read_only: bool) {
-        let dir = data_dir.join("alpha");
-        std::fs::create_dir_all(&dir).unwrap();
-        let cfg: SpeedwaveUserConfig = serde_json::from_value(serde_json::json!({
-            "projects": [{
-                "name": "alpha",
-                "dir": dir.to_string_lossy(),
-                "read_only": read_only,
-                "integrations": { "browser": browser },
-            }],
-        }))
-        .unwrap();
-        config::save_user_config_to(&cfg, &data_dir.join("config.json")).unwrap();
-    }
-
     fn origin(text: &str) -> Origin {
         Origin::new(text).unwrap()
     }
 
+    fn browser_loaded(browser: serde_json::Value, read_only: bool) -> Effective<ProjectSettings> {
+        Effective {
+            settings: serde_json::from_value(serde_json::json!({
+                "read_only": read_only,
+                "integrations": { "browser": browser },
+            }))
+            .unwrap(),
+            locks: settings::Locks::default(),
+        }
+    }
+
+    fn policy_for(loaded: &Effective<ProjectSettings>, limits: &Limits) -> ProjectPolicy {
+        policy_from(Ok(settings_view(loaded, limits)))
+    }
+
     #[test]
-    fn the_policy_comes_from_the_user_entry_and_read_only_makes_it_view() {
-        let tmp = tempfile::tempdir().unwrap();
-        let read = policy_of(tmp.path(), || Ok(None));
-        assert_eq!(read("alpha"), ProjectPolicy::default(), "no config");
+    fn the_policy_comes_from_the_settings_and_read_only_makes_it_view() {
+        assert_eq!(
+            policy_from(Err("unreadable".into())),
+            ProjectPolicy::default()
+        );
         let browser = serde_json::json!({
             "enabled": true,
             "level": "browse",
             "allowlist": [{ "site": "*.example.com" }, { "site": "*.co.uk" }],
         });
-        write_browser(tmp.path(), browser.clone(), false);
-        let policy = read("alpha");
+        let policy = policy_for(&browser_loaded(browser.clone(), false), &no_limits());
         assert_eq!(policy.level(), BrowserLevel::Browse);
         assert!(policy.keeps(&origin("https://docs.example.com")));
         assert_eq!(
@@ -1256,29 +1117,13 @@ mod tests {
             1,
             "an invalid rule is dropped"
         );
-        assert_eq!(read("beta"), ProjectPolicy::default(), "an unknown project");
-
-        write_browser(tmp.path(), browser.clone(), true);
-        let read_only = read("alpha");
+        let read_only = policy_for(&browser_loaded(browser, true), &no_limits());
         assert_eq!(read_only.level(), BrowserLevel::View);
-        assert!(read_only.read_only());
-
-        write_browser(tmp.path(), browser, false);
-        let mdm = policy_of(tmp.path(), || {
-            Ok(Some(managed(r#"{"access":{"read_only":true}}"#)))
-        });
-        assert_eq!(mdm("alpha").level(), BrowserLevel::View);
-        let unreadable = policy_of(tmp.path(), || Err(anyhow::anyhow!("bad managed config")));
-        assert_eq!(unreadable("alpha"), ProjectPolicy::default());
-        std::fs::write(tmp.path().join("config.json"), "{not json").unwrap();
-        assert_eq!(read("alpha"), ProjectPolicy::default());
     }
 
     #[test]
     fn the_organization_caps_the_policy_and_leaves_the_stored_settings() {
-        let tmp = tempfile::tempdir().unwrap();
-        write_browser(
-            tmp.path(),
+        let stored = browser_loaded(
             serde_json::json!({
                 "enabled": true,
                 "level": "act",
@@ -1287,33 +1132,25 @@ mod tests {
             }),
             false,
         );
-        let open = policy_of(tmp.path(), || Ok(None))("alpha");
+        let open = policy_for(&stored, &no_limits());
         assert_eq!(open.level(), BrowserLevel::Act);
-        let capped = policy_of(tmp.path(), || {
-            Ok(Some(managed(
+        let capped = policy_for(
+            &stored,
+            &limits(
                 r#"{"browser":{"max_level":"browse","relaxed":false,"trusted_sites":false,"sensitive_pages":["*.bank.example/admin/*"]}}"#,
-            )))
-        })("alpha");
+            ),
+        );
         assert_eq!(capped.level(), BrowserLevel::Browse);
         assert_eq!(capped.consent(), ConsentMode::Careful);
         assert!(!capped.trusts(&origin("https://jira.example.com")));
         assert_eq!(capped.sensitive_pages().len(), 1);
-        let cfg = config::load_user_config_from(&tmp.path().join("config.json")).unwrap();
-        let stored = cfg
-            .find_project("alpha")
-            .and_then(|e| e.integrations.as_ref())
-            .unwrap()
-            .browser_settings();
-        assert_eq!(stored.level, BrowserLevel::Act);
-        assert_eq!(stored.consent, ConsentMode::Relaxed);
+        assert_eq!(browser_of(&stored.settings).level, BrowserLevel::Act);
+        assert_eq!(browser_of(&stored.settings).consent, ConsentMode::Relaxed);
     }
 
-    fn stored_sites(data_dir: &Path) -> Vec<String> {
-        let cfg = config::load_user_config_from(&data_dir.join("config.json")).unwrap();
-        cfg.find_project("alpha")
-            .and_then(|e| e.integrations.as_ref())
-            .map(|i| i.browser_settings().allowlist)
-            .unwrap_or_default()
+    fn sites_of(stored: &ProjectSettings) -> Vec<String> {
+        browser_of(stored)
+            .allowlist
             .into_iter()
             .map(|rule| rule.site)
             .collect()
@@ -1321,28 +1158,25 @@ mod tests {
 
     #[test]
     fn an_approval_in_ask_mode_is_stored_as_a_rule_and_in_list_mode_is_not() {
-        let tmp = tempfile::tempdir().unwrap();
-        let approve = approve_site(tmp.path());
-        assert!(!approve("alpha", &origin("https://new.test")), "no config");
-        write_browser(
-            tmp.path(),
+        let mut stored = browser_loaded(
             serde_json::json!({ "enabled": true, "level": "browse", "sites": "ask" }),
             false,
-        );
-        assert!(approve("alpha", &origin("https://new.test")));
-        assert!(!approve("alpha", &origin("https://new.test")));
-        assert!(!approve("alpha", &origin("https://accounts.google.com")));
-        assert!(!approve("beta", &origin("https://other.test")));
-        assert_eq!(stored_sites(tmp.path()), ["https://new.test"]);
-        let policy = policy_of(tmp.path(), || Ok(None))("alpha");
-        assert!(policy.keeps(&origin("https://new.test")));
+        )
+        .settings;
+        assert!(approve_origin(&mut stored, &origin("https://new.test")));
+        assert!(!approve_origin(&mut stored, &origin("https://new.test")));
+        assert!(!approve_origin(
+            &mut stored,
+            &origin("https://accounts.google.com")
+        ));
+        assert_eq!(sites_of(&stored), ["https://new.test"]);
 
-        write_browser(
-            tmp.path(),
+        let mut listed = browser_loaded(
             serde_json::json!({ "enabled": true, "level": "browse", "sites": "list" }),
             false,
-        );
-        assert!(!approve("alpha", &origin("https://new.test")));
-        assert!(stored_sites(tmp.path()).is_empty());
+        )
+        .settings;
+        assert!(!approve_origin(&mut listed, &origin("https://new.test")));
+        assert!(sites_of(&listed).is_empty());
     }
 }
