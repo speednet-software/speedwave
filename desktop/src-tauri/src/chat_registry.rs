@@ -21,6 +21,7 @@ pub(crate) struct TabEntry {
     pub(crate) start_serialize: Arc<Mutex<()>>,
     pub(crate) project: String,
     pub(crate) transcript: Arc<Mutex<Option<String>>>,
+    instance: Arc<Mutex<Option<String>>>,
     seq: u64,
 }
 
@@ -51,12 +52,10 @@ impl ChatSessions {
                 }
                 _ => {
                     let transcript = Arc::new(Mutex::new(None));
+                    let session = ChatSession::new(project, tab_id, transcript.clone());
                     let entry = TabEntry {
-                        session: Arc::new(Mutex::new(ChatSession::new(
-                            project,
-                            tab_id,
-                            transcript.clone(),
-                        ))),
+                        instance: session.instance_handle(),
+                        session: Arc::new(Mutex::new(session)),
                         start_serialize: Arc::new(Mutex::new(())),
                         project: project.to_string(),
                         transcript,
@@ -104,6 +103,23 @@ impl ChatSessions {
             .filter(|e| e.project == project)
             .max_by_key(|e| e.seq)
             .cloned()
+    }
+
+    pub(crate) fn instance_ids_of_project(
+        &self,
+        project: &str,
+    ) -> std::collections::BTreeSet<String> {
+        self.lock_tabs()
+            .values()
+            .filter(|entry| entry.project == project)
+            .filter_map(|entry| {
+                entry
+                    .instance
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone()
+            })
+            .collect()
     }
 
     pub(crate) fn any_for_project(&self, project: &str) -> Option<Arc<Mutex<ChatSession>>> {
@@ -226,6 +242,26 @@ mod tests {
             "registry_at_cap plants exactly the cap"
         );
         reg
+    }
+
+    #[test]
+    fn the_instance_ids_of_a_project_are_those_its_tabs_started() {
+        let reg = ChatSessions::default();
+        let acme_a = reg.prepare(TAB_A, "acme").unwrap();
+        let acme_b = reg.prepare(TAB_B, "acme").unwrap();
+        reg.prepare(TAB_C, "acme").unwrap();
+        let globex = reg.prepare(TAB_D, "globex").unwrap();
+        *acme_a.instance.lock().unwrap() = Some("inst-a".to_string());
+        *acme_b.instance.lock().unwrap() = Some("inst-b".to_string());
+        *globex.instance.lock().unwrap() = Some("inst-g".to_string());
+
+        let ids = reg.instance_ids_of_project("acme");
+
+        assert_eq!(
+            ids.into_iter().collect::<Vec<_>>(),
+            vec!["inst-a".to_string(), "inst-b".to_string()]
+        );
+        assert!(reg.instance_ids_of_project("nobody").is_empty());
     }
 
     #[test]

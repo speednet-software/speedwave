@@ -34,13 +34,6 @@ fn compute_ide_state_diff(prev: &IdeScanState, current: &IdeScanState) -> Vec<St
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
-pub struct ContainerHealth {
-    pub name: String,
-    pub status: String,
-    pub healthy: bool,
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct VmHealth {
     pub running: bool,
     pub vm_type: String,
@@ -65,27 +58,6 @@ pub struct IdeBridgeHealth {
     pub ws_url: Option<String>,
     pub detected_ides: Vec<DetectedIde>,
     pub selected_ide: Option<DetectedIde>,
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone)]
-pub struct HealthReport {
-    pub containers: Vec<ContainerHealth>,
-    pub vm: VmHealth,
-    pub mcp_os: McpOsHealth,
-    pub ide_bridge: IdeBridgeHealth,
-    pub overall_healthy: bool,
-}
-
-impl HealthReport {
-    fn compute_overall_healthy(
-        vm: &VmHealth,
-        mcp_os: &McpOsHealth,
-        containers: &[ContainerHealth],
-        any_os_enabled: bool,
-    ) -> bool {
-        let mcp_os_ok = !any_os_enabled || mcp_os.running;
-        vm.running && mcp_os_ok && containers.iter().all(|c| c.healthy)
-    }
 }
 
 pub(crate) const IDE_POLL_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(50);
@@ -132,47 +104,6 @@ pub(crate) fn is_mcp_os_alive() -> bool {
 }
 
 pub struct HealthMonitor;
-
-impl HealthMonitor {
-    pub fn check_containers(project: &str) -> anyhow::Result<Vec<ContainerHealth>> {
-        let rt = runtime::detect_runtime();
-        let ps = rt.compose_ps(project)?;
-        Ok(parse_container_entries(&ps, project))
-    }
-}
-
-fn parse_container_entries(entries: &[serde_json::Value], project: &str) -> Vec<ContainerHealth> {
-    entries
-        .iter()
-        .map(|entry| {
-            let raw_name = entry
-                .get("Name")
-                .or_else(|| entry.get("name"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("unknown");
-            let name =
-                speedwave_runtime::api::consts::strip_compose_container_prefix(raw_name, project)
-                    .to_string();
-
-            let status = entry
-                .get("Status")
-                .or_else(|| entry.get("State"))
-                .or_else(|| entry.get("status"))
-                .or_else(|| entry.get("state"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("unknown")
-                .to_string();
-
-            let healthy = status.contains("Up") || status.contains("running");
-
-            ContainerHealth {
-                name,
-                status,
-                healthy,
-            }
-        })
-        .collect()
-}
 
 impl HealthMonitor {
     pub fn check_vm() -> VmHealth {
@@ -388,31 +319,12 @@ fn list_ides_in_dir(lock_dir: &std::path::Path) -> Vec<DetectedIde> {
     result
 }
 
-impl HealthMonitor {
-    pub fn check_all(project: &str, any_os_enabled: bool) -> HealthReport {
-        let containers = Self::check_containers(project).unwrap_or_default();
-        let vm = Self::check_vm();
-        let mcp_os = Self::check_mcp_os();
-        let ide_bridge = Self::check_ide_bridge();
-        let overall =
-            HealthReport::compute_overall_healthy(&vm, &mcp_os, &containers, any_os_enabled);
-        HealthReport {
-            containers,
-            vm,
-            mcp_os,
-            ide_bridge,
-            overall_healthy: overall,
-        }
-    }
-}
-
 #[cfg(test)]
 #[expect(clippy::unwrap_used, reason = "test code asserts via unwrap")]
 mod tests {
     use super::{
-        compute_ide_state_diff, parse_container_entries, ContainerHealth, DetectedIde,
-        HealthMonitor, HealthReport, IdeBridgeHealth, IdeScanState, McpOsHealth, VmHealth,
-        LAST_IDE_STATE,
+        compute_ide_state_diff, DetectedIde, HealthMonitor, IdeBridgeHealth, IdeScanState,
+        McpOsHealth, VmHealth, LAST_IDE_STATE,
     };
     use std::collections::BTreeSet;
     use std::sync::PoisonError;
@@ -466,213 +378,6 @@ mod tests {
         assert_eq!(vm.vm_type, "Lima");
         #[cfg(target_os = "windows")]
         assert_eq!(vm.vm_type, "WSL2");
-    }
-
-    #[test]
-    fn overall_healthy_false_when_vm_down() {
-        let containers = vec![ContainerHealth {
-            name: "claude".into(),
-            status: "running".into(),
-            healthy: true,
-        }];
-        let vm = VmHealth {
-            running: false,
-            vm_type: "test".into(),
-        };
-        let mcp_os = McpOsHealth { running: true };
-        let ide_bridge = IdeBridgeHealth {
-            running: false,
-            port: None,
-            ws_url: None,
-            detected_ides: vec![],
-            selected_ide: None,
-        };
-        let overall = HealthReport::compute_overall_healthy(&vm, &mcp_os, &containers, true);
-        let report = HealthReport {
-            containers,
-            vm,
-            mcp_os,
-            ide_bridge,
-            overall_healthy: overall,
-        };
-        assert!(
-            !report.overall_healthy,
-            "VM down should make overall unhealthy"
-        );
-    }
-
-    #[test]
-    fn overall_healthy_false_when_mcp_os_down() {
-        let containers = vec![ContainerHealth {
-            name: "claude".into(),
-            status: "running".into(),
-            healthy: true,
-        }];
-        let vm = VmHealth {
-            running: true,
-            vm_type: "test".into(),
-        };
-        let mcp_os = McpOsHealth { running: false };
-        let ide_bridge = IdeBridgeHealth {
-            running: false,
-            port: None,
-            ws_url: None,
-            detected_ides: vec![],
-            selected_ide: None,
-        };
-        let overall = HealthReport::compute_overall_healthy(&vm, &mcp_os, &containers, true);
-        let report = HealthReport {
-            containers,
-            vm,
-            mcp_os,
-            ide_bridge,
-            overall_healthy: overall,
-        };
-        assert!(
-            !report.overall_healthy,
-            "mcp-os down should make overall unhealthy"
-        );
-    }
-
-    #[test]
-    fn overall_healthy_false_when_container_unhealthy() {
-        let containers = vec![ContainerHealth {
-            name: "claude".into(),
-            status: "exited".into(),
-            healthy: false,
-        }];
-        let vm = VmHealth {
-            running: true,
-            vm_type: "test".into(),
-        };
-        let mcp_os = McpOsHealth { running: true };
-        let ide_bridge = IdeBridgeHealth {
-            running: false,
-            port: None,
-            ws_url: None,
-            detected_ides: vec![],
-            selected_ide: None,
-        };
-        let overall = HealthReport::compute_overall_healthy(&vm, &mcp_os, &containers, true);
-        let report = HealthReport {
-            containers,
-            vm,
-            mcp_os,
-            ide_bridge,
-            overall_healthy: overall,
-        };
-        assert!(
-            !report.overall_healthy,
-            "Unhealthy container should make overall unhealthy"
-        );
-    }
-
-    #[test]
-    fn overall_healthy_true_when_all_good() {
-        let containers = vec![ContainerHealth {
-            name: "claude".into(),
-            status: "running".into(),
-            healthy: true,
-        }];
-        let vm = VmHealth {
-            running: true,
-            vm_type: "test".into(),
-        };
-        let mcp_os = McpOsHealth { running: true };
-        let ide_bridge = IdeBridgeHealth {
-            running: false,
-            port: None,
-            ws_url: None,
-            detected_ides: vec![],
-            selected_ide: None,
-        };
-        let overall = HealthReport::compute_overall_healthy(&vm, &mcp_os, &containers, true);
-        let report = HealthReport {
-            containers,
-            vm,
-            mcp_os,
-            ide_bridge,
-            overall_healthy: overall,
-        };
-        assert!(
-            report.overall_healthy,
-            "All healthy should be overall healthy"
-        );
-    }
-
-    #[test]
-    fn container_health_serializes() {
-        let ch = ContainerHealth {
-            name: "test".into(),
-            status: "Up".into(),
-            healthy: true,
-        };
-        let json = serde_json::to_string(&ch).unwrap();
-        assert!(json.contains("\"healthy\":true"));
-    }
-
-    #[test]
-    fn parse_nerdctl_state_field() {
-        let entries: Vec<serde_json::Value> = serde_json::from_str(
-            r#"[{"Name":"mcp_hub","State":"running"},{"Name":"claude","State":"exited"}]"#,
-        )
-        .unwrap();
-        let result = parse_container_entries(&entries, "myproj");
-        assert_eq!(result.len(), 2);
-        assert_eq!(result[0].name, "mcp_hub");
-        assert_eq!(result[0].status, "running");
-        assert!(result[0].healthy);
-        assert_eq!(result[1].name, "claude");
-        assert_eq!(result[1].status, "exited");
-        assert!(!result[1].healthy);
-    }
-
-    #[test]
-    fn parse_docker_status_field() {
-        let entries: Vec<serde_json::Value> =
-            serde_json::from_str(r#"[{"Name":"hub","Status":"Up 5 minutes"}]"#).unwrap();
-        let result = parse_container_entries(&entries, "p");
-        assert_eq!(result.len(), 1);
-        assert_eq!(result[0].status, "Up 5 minutes");
-        assert!(result[0].healthy);
-    }
-
-    #[test]
-    fn parse_missing_fields_returns_unknown() {
-        let entries: Vec<serde_json::Value> = serde_json::from_str(r#"[{"ID":"abc"}]"#).unwrap();
-        let result = parse_container_entries(&entries, "p");
-        assert_eq!(result.len(), 1);
-        assert_eq!(result[0].name, "unknown");
-        assert_eq!(result[0].status, "unknown");
-        assert!(!result[0].healthy);
-    }
-
-    #[test]
-    fn parse_empty_entries() {
-        let result = parse_container_entries(&[], "p");
-        assert!(result.is_empty());
-    }
-
-    #[test]
-    fn parse_strips_runtime_project_prefix() {
-        let prefix = speedwave_runtime::api::consts::compose_prefix();
-        let json = format!(
-            r#"[{{"Name":"{prefix}_my_proj_mcp_hub","State":"running"}},
-                {{"Name":"{prefix}_my_proj_mcp_office","State":"running"}}]"#
-        );
-        let entries: Vec<serde_json::Value> = serde_json::from_str(&json).unwrap();
-        let result = parse_container_entries(&entries, "my_proj");
-        assert_eq!(result[0].name, "mcp_hub", "underscores in project survive");
-        assert_eq!(result[1].name, "mcp_office");
-    }
-
-    #[test]
-    fn parse_leaves_unrelated_container_unchanged() {
-        let entries: Vec<serde_json::Value> =
-            serde_json::from_str(r#"[{"Name":"other_unrelated_thing","State":"running"}]"#)
-                .unwrap();
-        let result = parse_container_entries(&entries, "p");
-        assert_eq!(result[0].name, "other_unrelated_thing");
     }
 
     #[test]
@@ -738,39 +443,6 @@ mod tests {
         assert!(json.contains("\"running\":true"));
         assert!(json.contains("9999"));
         assert!(json.contains("ws_url"));
-    }
-
-    #[test]
-    fn overall_healthy_does_not_require_ide_bridge() {
-        let containers = vec![ContainerHealth {
-            name: "claude".into(),
-            status: "running".into(),
-            healthy: true,
-        }];
-        let vm = VmHealth {
-            running: true,
-            vm_type: "test".into(),
-        };
-        let mcp_os = McpOsHealth { running: true };
-        let ide_bridge = IdeBridgeHealth {
-            running: false,
-            port: None,
-            ws_url: None,
-            detected_ides: vec![],
-            selected_ide: None,
-        };
-        let overall = HealthReport::compute_overall_healthy(&vm, &mcp_os, &containers, true);
-        let report = HealthReport {
-            containers,
-            vm,
-            mcp_os,
-            ide_bridge,
-            overall_healthy: overall,
-        };
-        assert!(
-            report.overall_healthy,
-            "IDE Bridge down must not affect overall_healthy"
-        );
     }
 
     #[test]
@@ -895,16 +567,6 @@ mod tests {
             result.is_empty(),
             "Lock file without resolvable port should be filtered out"
         );
-    }
-
-    #[test]
-    fn parse_lowercase_name_and_state() {
-        let entries: Vec<serde_json::Value> =
-            serde_json::from_str(r#"[{"name":"hub","state":"running"}]"#).unwrap();
-        let result = parse_container_entries(&entries, "p");
-        assert_eq!(result[0].name, "hub");
-        assert_eq!(result[0].status, "running");
-        assert!(result[0].healthy);
     }
 
     #[test]
@@ -1145,44 +807,6 @@ mod tests {
         assert!(
             result.is_empty(),
             "filename-derived port with non-listening socket must be filtered out"
-        );
-    }
-
-    #[test]
-    fn overall_healthy_skips_mcp_os_when_no_os_enabled() {
-        let containers = vec![ContainerHealth {
-            name: "claude".into(),
-            status: "running".into(),
-            healthy: true,
-        }];
-        let vm = VmHealth {
-            running: true,
-            vm_type: "test".into(),
-        };
-        let mcp_os = McpOsHealth { running: false };
-        let overall = HealthReport::compute_overall_healthy(&vm, &mcp_os, &containers, false);
-        assert!(
-            overall,
-            "mcp-os down must not affect overall_healthy when no OS integrations are enabled"
-        );
-    }
-
-    #[test]
-    fn overall_healthy_requires_mcp_os_when_os_enabled() {
-        let containers = vec![ContainerHealth {
-            name: "claude".into(),
-            status: "running".into(),
-            healthy: true,
-        }];
-        let vm = VmHealth {
-            running: true,
-            vm_type: "test".into(),
-        };
-        let mcp_os = McpOsHealth { running: false };
-        let overall = HealthReport::compute_overall_healthy(&vm, &mcp_os, &containers, true);
-        assert!(
-            !overall,
-            "mcp-os down must make overall unhealthy when OS integrations are enabled"
         );
     }
 
