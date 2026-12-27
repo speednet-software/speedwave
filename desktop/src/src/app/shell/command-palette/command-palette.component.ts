@@ -186,7 +186,7 @@ export class CommandPaletteComponent implements OnInit, OnDestroy {
         ? [this.navItem('browser', 'go to browser', '⌘6', 'teal', '/browser')]
         : []),
       this.navItem('settings', 'go to settings', '⌘,', 'amber', '/settings'),
-      this.navItem('logs', 'go to logs & health', '⌘L', 'green', '/logs'),
+      this.navItem('logs', 'go to system', '⌘L', 'green', '/logs'),
     ];
     const actions: readonly PaletteItem[] = [
       {

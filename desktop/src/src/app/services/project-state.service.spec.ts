@@ -3,6 +3,7 @@ import { computed } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import {
   ProjectStateService,
+  projectServicesRunning,
   unhealthySummary,
   authStatusToProjectStatus,
   type AuthStatusResponse,
@@ -12,19 +13,8 @@ import { LoggerService } from './logger.service';
 import { MockTauriService, MOCK_BUNDLE_RECONCILE_DONE } from '../testing/mock-tauri.service';
 import { createDeferred } from '../testing/deferred';
 import { HealthStoreService } from './health-store.service';
-import type { HealthReport } from '../models/health';
+import { makeProject, makeService, makeSystemHealth } from '../testing/health-report';
 import { makeMockLogger } from '../testing/mock-logger';
-
-function makeHealth(overrides: Partial<HealthReport>): HealthReport {
-  return {
-    containers: [{ name: 'claude', status: 'running', healthy: true }],
-    vm: { running: true, vm_type: 'lima' },
-    mcp_os: { running: true },
-    ide_bridge: { running: true, port: null, ws_url: null, detected_ides: [], selected_ide: null },
-    overall_healthy: true,
-    ...overrides,
-  };
-}
 
 describe('ProjectStateService', () => {
   let service: ProjectStateService;
@@ -295,7 +285,7 @@ describe('ProjectStateService', () => {
       expect(service.error).toContain('No active project');
     });
 
-    it('holds the overlay until get_health reports overall_healthy', async () => {
+    it('holds the overlay until every service of the project runs', async () => {
       let healthCalls = 0;
       mockTauri.invokeHandler = async (cmd: string) => {
         switch (cmd) {
@@ -315,9 +305,20 @@ describe('ProjectStateService', () => {
               needs_anthropic_auth: true,
               provider_configured: true,
             };
-          case 'get_health':
+          case 'get_system_health':
             healthCalls += 1;
-            return healthCalls < 3 ? makeHealth({ overall_healthy: false }) : makeHealth({});
+            return healthCalls < 3
+              ? makeSystemHealth({
+                  projects: [
+                    makeProject('test', {
+                      services: [
+                        makeService('claude'),
+                        makeService('mcp-hub', { state: 'exited' }),
+                      ],
+                    }),
+                  ],
+                })
+              : makeSystemHealth();
           default:
             return undefined;
         }
@@ -348,11 +349,8 @@ describe('ProjectStateService', () => {
               needs_anthropic_auth: true,
               provider_configured: true,
             };
-          case 'get_health':
-            return makeHealth({
-              overall_healthy: false,
-              vm: { running: false, vm_type: 'lima' },
-            });
+          case 'get_system_health':
+            return makeSystemHealth({ vm: { running: false, vm_type: 'Lima' } });
           default:
             return undefined;
         }
@@ -366,14 +364,14 @@ describe('ProjectStateService', () => {
       expect(service.error).toContain('VM not running');
     });
 
-    it('passes the health gate when get_health returns no report', async () => {
+    it('passes the health gate when get_system_health returns no report', async () => {
       await service.init();
 
       expect(service.status()).toBe('ready');
     });
 
     it('seeds the shared health store with the gate snapshot', async () => {
-      const healthy = makeHealth({});
+      const healthy = makeSystemHealth();
       mockTauri.invokeHandler = async (cmd: string) => {
         switch (cmd) {
           case 'list_projects':
@@ -392,7 +390,7 @@ describe('ProjectStateService', () => {
               needs_anthropic_auth: true,
               provider_configured: true,
             };
-          case 'get_health':
+          case 'get_system_health':
             return healthy;
           default:
             return undefined;
@@ -404,7 +402,7 @@ describe('ProjectStateService', () => {
       expect(TestBed.inject(HealthStoreService).health()).toEqual(healthy);
     });
 
-    it('keeps polling through transient get_health failures', async () => {
+    it('keeps polling through transient get_system_health failures', async () => {
       let healthCalls = 0;
       mockTauri.invokeHandler = async (cmd: string) => {
         switch (cmd) {
@@ -424,10 +422,10 @@ describe('ProjectStateService', () => {
               needs_anthropic_auth: true,
               provider_configured: true,
             };
-          case 'get_health':
+          case 'get_system_health':
             healthCalls += 1;
             if (healthCalls === 1) throw new Error('probe boom');
-            return makeHealth({});
+            return makeSystemHealth();
           default:
             return undefined;
         }
@@ -2490,32 +2488,67 @@ describe('ProjectStateService', () => {
     });
   });
 
-  describe('unhealthySummary', () => {
-    it('reports unavailable status for a null report', () => {
-      expect(unhealthySummary(null)).toContain('health status unavailable');
+  describe('projectServicesRunning', () => {
+    it('is true when every service of the project runs', () => {
+      expect(projectServicesRunning(makeSystemHealth(), 'test')).toBe(true);
     });
 
-    it('lists every failing subsystem', () => {
+    it('is false while one service has no container', () => {
+      const report = makeSystemHealth({
+        projects: [
+          makeProject('test', {
+            services: [makeService('claude'), makeService('mcp-hub', { state: 'not_created' })],
+          }),
+        ],
+      });
+
+      expect(projectServicesRunning(report, 'test')).toBe(false);
+    });
+
+    it('is false for a project the report does not list', () => {
+      expect(projectServicesRunning(makeSystemHealth(), 'other')).toBe(false);
+    });
+
+    it('is false while the VM is stopped', () => {
+      const report = makeSystemHealth({ vm: { running: false, vm_type: 'Lima' } });
+
+      expect(projectServicesRunning(report, 'test')).toBe(false);
+    });
+  });
+
+  describe('unhealthySummary', () => {
+    it('reports unavailable status for a null report', () => {
+      expect(unhealthySummary(null, 'test')).toContain('health status unavailable');
+    });
+
+    it('lists the failing subsystems', () => {
       const msg = unhealthySummary(
-        makeHealth({
-          overall_healthy: false,
-          vm: { running: false, vm_type: 'lima' },
-          mcp_os: { running: false },
-          containers: [
-            { name: 'claude', status: 'exited', healthy: false },
-            { name: 'mcp-hub', status: 'running', healthy: true },
+        makeSystemHealth({
+          vm: { running: false, vm_type: 'Lima' },
+          read_error: 'engine down',
+          projects: [
+            makeProject('test', {
+              services: [makeService('claude', { state: 'exited' }), makeService('mcp-hub')],
+            }),
           ],
-        })
+        }),
+        'test'
       );
 
       expect(msg).toContain('VM not running');
-      expect(msg).toContain('mcp-os worker stopped');
-      expect(msg).toContain('unhealthy containers: claude');
+      expect(msg).toContain('stacks unreadable: engine down');
+      expect(msg).toContain('services not running: claude');
       expect(msg).not.toContain('mcp-hub');
     });
 
-    it('falls back to unknown reason when subsystems look fine', () => {
-      expect(unhealthySummary(makeHealth({ overall_healthy: false }))).toContain('unknown reason');
+    it('names a project without containers', () => {
+      expect(unhealthySummary(makeSystemHealth({ projects: [] }), 'test')).toContain(
+        'project has no containers'
+      );
+    });
+
+    it('falls back to unknown reason when nothing looks wrong', () => {
+      expect(unhealthySummary(makeSystemHealth(), 'test')).toContain('unknown reason');
     });
   });
 

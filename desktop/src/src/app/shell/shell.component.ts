@@ -275,7 +275,7 @@ export class ShellComponent implements OnInit, OnDestroy {
       iconName: 'settings',
       shortcut: '⌘,',
     },
-    { id: 'logs', label: 'Logs & Health', route: '/logs', iconName: 'document', shortcut: '⌘L' },
+    { id: 'logs', label: 'System', route: '/logs', iconName: 'document', shortcut: '⌘L' },
   ];
 
   private readonly currentUrlSignal = signal<string>(this.router.url);

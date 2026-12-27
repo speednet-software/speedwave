@@ -1,15 +1,22 @@
 import { Injectable, OnDestroy, inject } from '@angular/core';
 import { TauriService } from './tauri.service';
-import { getHealth } from './tauri-commands.generated';
+import {
+  getSystemHealth,
+  restartProject,
+  restartService,
+  startProject,
+  stopProject,
+  stopService,
+} from './tauri-commands.generated';
 import { ProjectStateService } from './project-state.service';
 import { LoggerService } from './logger.service';
 import { HealthStoreService } from './health-store.service';
-import type { HealthReport } from '../models/health';
+import type { SystemHealthReport } from '../models/health';
 
 /** How often the polling loop refreshes the health snapshot. */
 export const HEALTH_REFRESH_INTERVAL_MS = 5000;
 
-/** Polls `get_health` and exposes the latest `HealthReport` as a signal. */
+/** Polls `get_system_health`, exposes the latest report as a signal and runs the stack operations. */
 @Injectable({ providedIn: 'root' })
 export class SystemHealthService implements OnDestroy {
   private readonly tauri = inject(TauriService);
@@ -37,13 +44,11 @@ export class SystemHealthService implements OnDestroy {
     return initial;
   }
 
-  /** Force a fetch outside the regular cadence (e.g. after a manual action). */
+  /** Force a fetch outside the regular cadence (e.g. after an operation or a retry). */
   async refresh(): Promise<void> {
-    const project = this.projectState.activeProject();
-    if (!project) return;
     try {
-      const report = await getHealth<HealthReport>(this.tauri, { project });
-      if (!report || typeof report !== 'object' || !('vm' in report) || !('ide_bridge' in report)) {
+      const report = await getSystemHealth<SystemHealthReport>(this.tauri, {});
+      if (!report || typeof report !== 'object' || !('vm' in report) || !('host' in report)) {
         return;
       }
       const serialised = JSON.stringify(report);
@@ -52,9 +57,51 @@ export class SystemHealthService implements OnDestroy {
       this.health.set(report);
     } catch (err) {
       if (this.tauri.isRunningInTauri()) {
-        this.log.debug(`[SystemHealth] get_health failed: ${String(err)}`);
+        this.log.debug(`[SystemHealth] get_system_health failed: ${String(err)}`);
       }
     }
+  }
+
+  /**
+   * Recreates one service from the current settings.
+   * @param project - Project name.
+   * @param service - Compose service name.
+   */
+  async restartService(project: string, service: string): Promise<void> {
+    await this.run(() => restartService<void>(this.tauri, { project, service }));
+  }
+
+  /**
+   * Stops one service and keeps its container.
+   * @param project - Project name.
+   * @param service - Compose service name.
+   */
+  async stopService(project: string, service: string): Promise<void> {
+    await this.run(() => stopService<void>(this.tauri, { project, service }));
+  }
+
+  /**
+   * Starts the stack of a project.
+   * @param project - Project name.
+   */
+  async startProject(project: string): Promise<void> {
+    await this.run(() => startProject<void>(this.tauri, { project }));
+  }
+
+  /**
+   * Stops every container of a project and keeps them.
+   * @param project - Project name.
+   */
+  async stopProject(project: string): Promise<void> {
+    await this.run(() => stopProject<void>(this.tauri, { project }));
+  }
+
+  /**
+   * Recreates every service of a project from the current settings.
+   * @param project - Project name.
+   */
+  async restartProject(project: string): Promise<void> {
+    await this.run(() => restartProject<void>(this.tauri, { project }));
   }
 
   /** Cancels the polling timer and the project-settled subscription. */
@@ -68,5 +115,13 @@ export class SystemHealthService implements OnDestroy {
       this.unsubProjectSettled = null;
     }
     this.started = false;
+  }
+
+  private async run(operation: () => Promise<void>): Promise<void> {
+    try {
+      await operation();
+    } finally {
+      await this.refresh();
+    }
   }
 }

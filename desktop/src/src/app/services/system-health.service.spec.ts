@@ -5,24 +5,9 @@ import { TauriService } from './tauri.service';
 import { ProjectStateService } from './project-state.service';
 import { LoggerService } from './logger.service';
 import { MockTauriService } from '../testing/mock-tauri.service';
-import type { HealthReport } from '../models/health';
+import type { SystemHealthReport } from '../models/health';
 import { makeMockLogger } from '../testing/mock-logger';
-
-function makeReport(overallHealthy = true): HealthReport {
-  return {
-    containers: [{ name: 'claude', status: 'running', healthy: true }],
-    vm: { running: true, vm_type: 'lima' },
-    mcp_os: { running: true },
-    ide_bridge: {
-      running: true,
-      port: 4000,
-      ws_url: null,
-      detected_ides: [],
-      selected_ide: null,
-    },
-    overall_healthy: overallHealthy,
-  };
-}
+import { makeProject, makeService, makeSystemHealth } from '../testing/health-report';
 
 describe('SystemHealthService', () => {
   let service: SystemHealthService;
@@ -35,7 +20,7 @@ describe('SystemHealthService', () => {
     mockTauri = new MockTauriService();
     mockLogger = makeMockLogger();
     mockTauri.invokeHandler = async (cmd: string) => {
-      if (cmd === 'get_health') return makeReport();
+      if (cmd === 'get_system_health') return makeSystemHealth();
       return undefined;
     };
 
@@ -70,10 +55,10 @@ describe('SystemHealthService', () => {
 
     it('the initial fetch resolves and populates the signal', async () => {
       await service.ensurePolling();
-      expect(service.health()).toEqual(makeReport());
+      expect(service.health()).toEqual(makeSystemHealth());
     });
 
-    it('the second call resolves without invoking get_health again', async () => {
+    it('the second call resolves without invoking get_system_health again', async () => {
       await service.ensurePolling();
       const spy = vi.spyOn(mockTauri, 'invoke');
       await service.ensurePolling();
@@ -95,18 +80,20 @@ describe('SystemHealthService', () => {
       const first = service.health();
 
       mockTauri.invokeHandler = async (cmd: string) =>
-        cmd === 'get_health' ? makeReport(false) : undefined;
+        cmd === 'get_system_health' ? makeSystemHealth({ read_error: 'engine down' }) : undefined;
       await service.refresh();
 
       expect(service.health()).not.toBe(first);
-      expect(service.health()?.overall_healthy).toBe(false);
+      expect(service.health()?.read_error).toBe('engine down');
     });
   });
 
   describe('report shape guard', () => {
-    it('ignores a malformed report missing the vm/ide_bridge keys', async () => {
+    it('ignores a malformed report missing the vm/host keys', async () => {
       mockTauri.invokeHandler = async (cmd: string) =>
-        cmd === 'get_health' ? ({ garbage: true } as unknown as HealthReport) : undefined;
+        cmd === 'get_system_health'
+          ? ({ garbage: true } as unknown as SystemHealthReport)
+          : undefined;
 
       await service.refresh();
 
@@ -115,46 +102,36 @@ describe('SystemHealthService', () => {
 
     it('ignores a null report', async () => {
       mockTauri.invokeHandler = async (cmd: string) =>
-        cmd === 'get_health' ? (null as unknown as HealthReport) : undefined;
+        cmd === 'get_system_health' ? (null as unknown as SystemHealthReport) : undefined;
 
       await service.refresh();
 
-      expect(service.health()).toBeNull();
-    });
-
-    it('does nothing when no project is active', async () => {
-      projectState.activeProject.set(null);
-      const spy = vi.spyOn(mockTauri, 'invoke');
-
-      await service.refresh();
-
-      expect(spy).not.toHaveBeenCalled();
       expect(service.health()).toBeNull();
     });
   });
 
   describe('error handling', () => {
-    it('keeps the previous snapshot and logs (debug) when get_health throws inside Tauri', async () => {
+    it('keeps the previous snapshot and logs (debug) when get_system_health throws inside Tauri', async () => {
       mockTauri.runningInTauri = true;
       await service.ensurePolling();
       const prev = service.health();
 
       mockTauri.invokeHandler = async (cmd: string) => {
-        if (cmd === 'get_health') throw new Error('vm down');
+        if (cmd === 'get_system_health') throw new Error('vm down');
         return undefined;
       };
       await service.refresh();
 
       expect(service.health()).toBe(prev);
       expect(mockLogger.debug).toHaveBeenCalledWith(
-        expect.stringContaining('get_health failed: Error: vm down')
+        expect.stringContaining('get_system_health failed: Error: vm down')
       );
     });
 
-    it('stays silent (no log) when get_health throws outside Tauri', async () => {
+    it('stays silent (no log) when get_system_health throws outside Tauri', async () => {
       mockTauri.runningInTauri = false;
       mockTauri.invokeHandler = async (cmd: string) => {
-        if (cmd === 'get_health') throw new Error('not in tauri');
+        if (cmd === 'get_system_health') throw new Error('not in tauri');
         return undefined;
       };
 
@@ -164,15 +141,69 @@ describe('SystemHealthService', () => {
     });
   });
 
+  describe('stack operations', () => {
+    function recordCommands(): { name: string; args: unknown }[] {
+      const calls: { name: string; args: unknown }[] = [];
+      mockTauri.invokeHandler = async (cmd: string, args?: unknown) => {
+        if (cmd === 'get_system_health') return makeSystemHealth();
+        calls.push({ name: cmd, args });
+        return undefined;
+      };
+      return calls;
+    }
+
+    it('sends each operation to its command with the project and service', async () => {
+      const calls = recordCommands();
+
+      await service.restartService('test', 'claude');
+      await service.stopService('test', 'mcp-hub');
+      await service.startProject('test');
+      await service.stopProject('test');
+      await service.restartProject('test');
+
+      expect(calls).toEqual([
+        { name: 'restart_service', args: { project: 'test', service: 'claude' } },
+        { name: 'stop_service', args: { project: 'test', service: 'mcp-hub' } },
+        { name: 'start_project', args: { project: 'test' } },
+        { name: 'stop_project', args: { project: 'test' } },
+        { name: 'restart_project', args: { project: 'test' } },
+      ]);
+    });
+
+    it('refreshes the report after an operation', async () => {
+      mockTauri.invokeHandler = async (cmd: string) =>
+        cmd === 'get_system_health'
+          ? makeSystemHealth({
+              projects: [makeProject('test', { services: [makeService('claude')] })],
+            })
+          : undefined;
+
+      await service.restartService('test', 'claude');
+
+      expect(service.health()?.projects[0].services).toHaveLength(1);
+    });
+
+    it('refreshes the report and rethrows when an operation fails', async () => {
+      mockTauri.invokeHandler = async (cmd: string) => {
+        if (cmd === 'stop_project') throw new Error('unknown project: test');
+        return cmd === 'get_system_health' ? makeSystemHealth() : undefined;
+      };
+
+      await expect(service.stopProject('test')).rejects.toThrow('unknown project: test');
+
+      expect(service.health()).toEqual(makeSystemHealth());
+    });
+  });
+
   describe('polling cadence', () => {
     it('refreshes on the interval', async () => {
       const spy = vi.spyOn(mockTauri, 'invoke');
       await service.ensurePolling();
-      const afterInitial = spy.mock.calls.filter((c) => c[0] === 'get_health').length;
+      const afterInitial = spy.mock.calls.filter((c) => c[0] === 'get_system_health').length;
 
       await vi.advanceTimersByTimeAsync(HEALTH_REFRESH_INTERVAL_MS);
 
-      const afterTick = spy.mock.calls.filter((c) => c[0] === 'get_health').length;
+      const afterTick = spy.mock.calls.filter((c) => c[0] === 'get_system_health').length;
       expect(afterTick).toBe(afterInitial + 1);
     });
   });

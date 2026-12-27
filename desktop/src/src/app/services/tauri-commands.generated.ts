@@ -118,7 +118,12 @@ export type CommandName =
   | 'switch_project'
   | 'add_project'
   | 'remove_project'
-  | 'get_health'
+  | 'get_system_health'
+  | 'restart_service'
+  | 'stop_service'
+  | 'start_project'
+  | 'stop_project'
+  | 'restart_project'
   | 'get_all_logs'
   | 'list_available_ides'
   | 'select_ide'
@@ -838,8 +843,31 @@ export function removeProject<T = unknown>(tauri: TauriInvoker, ...rest: Command
   return tauri.invoke<T>('remove_project', ...rest);
 }
 
-export function getHealth<T = unknown>(tauri: TauriInvoker, ...rest: CommandRest): Promise<T> {
-  return tauri.invoke<T>('get_health', ...rest);
+export function getSystemHealth<T = unknown>(
+  tauri: TauriInvoker,
+  ...rest: CommandRest
+): Promise<T> {
+  return tauri.invoke<T>('get_system_health', ...rest);
+}
+
+export function restartService<T = unknown>(tauri: TauriInvoker, ...rest: CommandRest): Promise<T> {
+  return tauri.invoke<T>('restart_service', ...rest);
+}
+
+export function stopService<T = unknown>(tauri: TauriInvoker, ...rest: CommandRest): Promise<T> {
+  return tauri.invoke<T>('stop_service', ...rest);
+}
+
+export function startProject<T = unknown>(tauri: TauriInvoker, ...rest: CommandRest): Promise<T> {
+  return tauri.invoke<T>('start_project', ...rest);
+}
+
+export function stopProject<T = unknown>(tauri: TauriInvoker, ...rest: CommandRest): Promise<T> {
+  return tauri.invoke<T>('stop_project', ...rest);
+}
+
+export function restartProject<T = unknown>(tauri: TauriInvoker, ...rest: CommandRest): Promise<T> {
+  return tauri.invoke<T>('restart_project', ...rest);
 }
 
 export function getAllLogs<T = unknown>(tauri: TauriInvoker, ...rest: CommandRest): Promise<T> {
