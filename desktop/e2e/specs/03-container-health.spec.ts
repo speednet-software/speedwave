@@ -1,6 +1,6 @@
 /**
  * Container Health E2E tests. Verifies VM and containers (claude, mcp_hub)
- * are running and healthy via get_system_health. Does not assert the host workers.
+ * are running and healthy via get_health. Does not assert mcp_os/ide_bridge.
  */
 
 import { execFileSync } from 'node:child_process';
