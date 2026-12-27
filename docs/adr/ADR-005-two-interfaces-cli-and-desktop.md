@@ -1,6 +1,6 @@
 # ADR-005: Two Interfaces — CLI and Desktop
 
-> **Status:** Accepted
+> **Status:** Superseded in part by [ADR-129](ADR-129-settings-files-and-the-merge-with-the-managed-config.md): the active project is recorded in `settings.json`
 > **Context:** Speedwave needs to serve both terminal-first developers and chat-first users without duplicating any container-orchestration logic.
 
 ## Decision

@@ -1,6 +1,6 @@
 # ADR-076: MDM-enforceable OTLP Telemetry
 
-**Status:** Accepted (amended by [ADR-121](ADR-121-llm-egress-mdm-key-and-unknown-key-handling.md): unknown keys at the top level of the file are ignored with a warning; amended on 2026-12-18 by the `browser` key, see "The `browser` key")
+**Status:** Superseded in part by [ADR-129](ADR-129-settings-files-and-the-merge-with-the-managed-config.md): the syntax of the managed config file and the per-block lock rules. Accepted otherwise (amended by [ADR-121](ADR-121-llm-egress-mdm-key-and-unknown-key-handling.md): unknown keys at the top level of the file are ignored with a warning; amended on 2026-12-18 by the `browser` key, see "The `browser` key")
 
 **Date:** 2026-07-04
 

@@ -40,7 +40,7 @@ The file has three parts, all optional:
 
 ### Locks
 
-A field present in `machine` or `projects` overrides the user's value and is locked: the user cannot change it, and an edit through the app or the CLI is refused with the name of the field. To leave a field to the user, omit it. A list set here, such as `policy.policies`, replaces the user's list as a whole and is locked as one field. In a map such as `claude.env`, only the keys the file sets are locked.
+A field present in `machine` or `projects` overrides the user's value and is locked: the user cannot change it, and an edit through the app or the CLI is refused with the name of the field. To leave a field to the user, omit it. A list set here, such as `policy.policies`, replaces the user's list as a whole and is locked as one field. In a map such as `claude.env`, only the keys the file sets are locked. A forced PII policy list therefore replaces the user's whole list: policies the user selected are no longer applied, where the earlier syntax added the forced ids to the user's.
 
 `projects.read_only` can only force the mode on: `false` is an error.
 
@@ -48,11 +48,11 @@ A field present in `machine` or `projects` overrides the user's value and is loc
 
 A key at the top level that is not `machine`, `projects` or `limits` is ignored, and the log names it. This includes the keys of the earlier syntax (`telemetry`, `pii_policy`, `access`, `slack`, `browser`, `llm_egress` at the top level): a file in that syntax stops applying after the update, with no migration. Redeploy it in the syntax below.
 
-Inside `machine.telemetry` and `projects.policy` an unknown field is an error, so a misspelled field cannot leave a locked field open to the user. Elsewhere in `machine` and `projects` an unknown field is ignored.
+An unknown field inside `machine` or `projects`, at any depth, is an error that names the key and the file, so a misspelled field cannot leave a locked field open to the user. The keys of a map the user names (`claude.env`, `plugin_settings`, `integrations.plugins`) are not checked.
 
 ### Errors
 
-A `managed-config.json` that is not valid JSON, has a value of the wrong type or breaks a rule above is a hard error that names the file and the position. A running stack stays as it is. Validate the file against the schema before deploying it.
+A `managed-config.json` that is not valid JSON, has a value of the wrong type or breaks a rule above is a hard error that names the file and the position. A running stack stays as it is. An invalid telemetry or PII policy of the organization stops the CLI and Desktop at start with the text "Organization policy error". Validate the file against the schema before deploying it.
 
 A project `settings.json` or the machine `settings.json` that is not valid is an error that names the file and the position (line and column). The project does not start and the file is not replaced by defaults.
 

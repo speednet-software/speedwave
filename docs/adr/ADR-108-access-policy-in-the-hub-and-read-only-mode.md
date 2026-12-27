@@ -1,6 +1,6 @@
 # ADR-108: Access policy in the hub and the read-only mode
 
-> **Status:** Accepted
+> **Status:** Superseded in part by [ADR-129](ADR-129-settings-files-and-the-merge-with-the-managed-config.md): the `access` block of the managed config, replaced by `projects.read_only` and the per-service `access` of `projects.integrations`
 > **Date:** 2026-11-06
 > **Context:** SPEED-598 (SPEED-309, SPEED-58, SPEED-67). A user had no way to take away the agent's right to change state in external services, other than disabling an integration and losing its reads. This ADR records the access policy module in the hub, the global read-only mode that is its first rule, and the contract that carries the rules from the host to the hub. The per-integration mode (SPEED-58) and the git push block (SPEED-67) are implemented.
 

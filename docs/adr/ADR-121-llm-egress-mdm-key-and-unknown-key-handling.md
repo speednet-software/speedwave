@@ -1,6 +1,6 @@
 # ADR-121: The `llm_egress` MDM key, the per-instance developer policy file and unknown keys in the managed config
 
-> **Status:** Accepted
+> **Status:** Superseded in part by [ADR-129](ADR-129-settings-files-and-the-merge-with-the-managed-config.md): the `llm_egress` key moves under `limits` and an unknown field inside `machine` or `projects` is an error
 > **Date:** 2026-12-14
 > **Context:** RM-87219. An organization runs a gateway (the Auditor) that every Claude request has to pass. On `dev` the Anthropic route of the project proxy has the fixed address `https://api.anthropic.com` (`crates/speedwave-runtime/src/compose/proxy.rs`), and `ManagedConfig` has no field that changes it. The file the Auditor generates today also carries a block the runtime does not know (`llm_egress` with `claude_env`), which `deny_unknown_fields` on `ManagedConfig` rejects, so Speedwave does not start.
 
