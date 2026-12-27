@@ -113,7 +113,6 @@
     "desktop/src/src/app/settings/llm-usage/llm-usage.component.ts": ["exports"],
     "desktop/src/src/app/shared/mermaid-renderer.service.ts": ["exports"],
     "desktop/src/src/app/shared/tooltip.directive.ts": ["exports"],
-    "desktop/src/src/app/system-view/system-view.component.ts": ["exports"],
     // debt: mcp-servers/atlassian exports and types that no production code imports
     "mcp-servers/atlassian/src/adf.ts": ["exports"],
     "mcp-servers/atlassian/src/auth.ts": ["exports"],
