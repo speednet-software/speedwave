@@ -59,6 +59,17 @@ impl DetectorHost {
         self.ensure_in(consts::data_dir(), demand, production_loader)
     }
 
+    /// Reads the detector's state without starting or stopping anything.
+    pub fn status(&self) -> super::status::DetectorStatus {
+        let held_here = self
+            .slot()
+            .as_ref()
+            .map(|service| (service.port(), service.state.run()));
+        super::status::detector_status_in(consts::data_dir(), held_here, &|pid, port| {
+            crate::host_mcp_process::is_pid_alive(pid) && accepts_connections(port)
+        })
+    }
+
     /// Stops the detector and removes its lock.
     pub fn stop(&self) {
         self.stop_with(LockDisposition::Remove);

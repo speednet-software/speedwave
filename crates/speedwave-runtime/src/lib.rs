@@ -57,6 +57,7 @@ mod secrets_tmpfs;
 mod session;
 mod signing;
 mod slash;
+mod stacks;
 mod stream;
 mod telemetry_env;
 mod transcript_prompts;
@@ -331,7 +332,8 @@ pub mod api {
     /// Items of `pii_ner_service` that other crates use.
     pub mod pii_ner_service {
         pub use crate::pii_ner_service::{
-            demand_for_attach, demand_for_start, project_wants_ner, Demand, DetectorHost, Guardian,
+            demand_for_attach, demand_for_start, project_wants_ner, Demand, DetectorHolder,
+            DetectorHost, DetectorRun, DetectorStatus, Guardian,
         };
     }
     /// Items of `pii_policy` that other crates use.
@@ -425,6 +427,12 @@ pub mod api {
         pub use crate::slash::{
             discover_slash_commands, invalidate_cache, is_bare_slash, parse_control_command,
             ProjectHandle, SessionSlash, SlashCommand, SlashDiscovery, SlashKind,
+        };
+    }
+    /// Items of `stacks` that other crates use.
+    pub mod stacks {
+        pub use crate::stacks::{
+            running_projects, RestartNeeded, ServiceReport, StackError, StackProject, Stacks,
         };
     }
     /// Items of `stream` that other crates use.

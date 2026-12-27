@@ -59,6 +59,12 @@ pub struct MockHandles {
     pub reservation_sweep_calls: Arc<Mutex<Vec<Vec<String>>>>,
     /// Order in which the compose up variants and the reservation sweep ran.
     pub start_order: Arc<Mutex<Vec<&'static str>>>,
+    /// Recorded `compose_stop` project args.
+    pub stop_calls: Arc<Mutex<Vec<String>>>,
+    /// Recorded `stop_container` container args.
+    pub stop_container_calls: Arc<Mutex<Vec<String>>>,
+    /// Recorded `inspect_containers` id lists.
+    pub inspect_calls: Arc<Mutex<Vec<Vec<String>>>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -149,7 +155,15 @@ impl MockHandles {
     pub fn reservation_sweeps(&self) -> Vec<Vec<String>> {
         self.reservation_sweep_calls.lock().unwrap().clone()
     }
-    /// `sweep`, `up`, `recreate` and `up_service` in the order they ran.
+    /// Projects passed to `compose_stop`.
+    pub fn stopped_projects(&self) -> Vec<String> {
+        self.stop_calls.lock().unwrap().clone()
+    }
+    /// Containers passed to `stop_container`.
+    pub fn stopped_containers(&self) -> Vec<String> {
+        self.stop_container_calls.lock().unwrap().clone()
+    }
+    /// `sweep`, `up`, `recreate`, `up_service` and `stop` in the order they ran.
     pub fn start_events(&self) -> Vec<&'static str> {
         self.start_order.lock().unwrap().clone()
     }
@@ -166,6 +180,11 @@ pub struct MockRuntimeBuilder {
     fail_on_recreate: HashSet<String>,
     ps_responses: HashMap<String, Vec<Value>>,
     ps_error: Option<String>,
+    engine_ps_output: String,
+    engine_ps_error: Option<String>,
+    inspect_output: String,
+    inspect_error: Option<String>,
+    stop_error: Option<String>,
     logs_response: String,
     logs_error: Option<String>,
     container_logs_response: String,
@@ -247,6 +266,11 @@ impl MockRuntimeBuilder {
             fail_on_recreate: HashSet::new(),
             ps_responses: HashMap::new(),
             ps_error: None,
+            engine_ps_output: String::new(),
+            engine_ps_error: None,
+            inspect_output: String::new(),
+            inspect_error: None,
+            stop_error: None,
             logs_response: String::new(),
             logs_error: None,
             container_logs_response: String::new(),
@@ -353,6 +377,59 @@ impl MockRuntimeBuilder {
     /// Makes every `compose_ps` call fail with `msg`.
     pub fn with_ps_error(mut self, msg: &str) -> Self {
         self.ps_error = Some(msg.to_string());
+        self
+    }
+    /// Sets the raw output of the all-projects container listing.
+    pub fn with_engine_ps_output(mut self, output: &str) -> Self {
+        self.engine_ps_output = output.to_string();
+        self
+    }
+    /// Adds a container of `service` in `project` with the engine's status text (`Up`,
+    /// `Exited (137) 1 minute ago`) to the all-projects listing.
+    pub fn with_stack_container(self, project: &str, service: &str, status: &str) -> Self {
+        self.with_listed_container(project, service, status, "false")
+    }
+    /// Adds a container that the stop operation stopped to the all-projects listing.
+    pub fn with_explicitly_stopped_container(self, project: &str, service: &str) -> Self {
+        self.with_listed_container(project, service, "Exited (0) 1 second ago", "true")
+    }
+    fn with_listed_container(
+        mut self,
+        project: &str,
+        service: &str,
+        status: &str,
+        stopped: &str,
+    ) -> Self {
+        let row = crate::stacks::ps_row_json(
+            &format!("{project}-{service}"),
+            project,
+            service,
+            stopped,
+            status,
+            "2026-12-27T10:00:00Z",
+        );
+        self.engine_ps_output.push_str(&row);
+        self.engine_ps_output.push('\n');
+        self
+    }
+    /// Makes the all-projects container listing fail with `msg`.
+    pub fn with_engine_ps_error(mut self, msg: &str) -> Self {
+        self.engine_ps_error = Some(msg.to_string());
+        self
+    }
+    /// Sets the raw output of `inspect_containers`.
+    pub fn with_inspect_output(mut self, output: &str) -> Self {
+        self.inspect_output = output.to_string();
+        self
+    }
+    /// Makes `inspect_containers` fail with `msg`.
+    pub fn with_inspect_error(mut self, msg: &str) -> Self {
+        self.inspect_error = Some(msg.to_string());
+        self
+    }
+    /// Makes `compose_stop` and `stop_container` fail with `msg`.
+    pub fn with_stop_error(mut self, msg: &str) -> Self {
+        self.stop_error = Some(msg.to_string());
         self
     }
     /// Sets the exact `image_exists` result for `tag`.
@@ -548,6 +625,11 @@ impl MockRuntimeBuilder {
             fail_on_recreate: self.fail_on_recreate,
             ps_responses: self.ps_responses,
             ps_error: self.ps_error,
+            engine_ps_output: self.engine_ps_output,
+            engine_ps_error: self.engine_ps_error,
+            inspect_output: self.inspect_output,
+            inspect_error: self.inspect_error,
+            stop_error: self.stop_error,
             logs_response: self.logs_response,
             logs_error: self.logs_error,
             container_logs_response: self.container_logs_response,
@@ -604,6 +686,11 @@ struct MockRuntime {
     fail_on_recreate: HashSet<String>,
     ps_responses: HashMap<String, Vec<Value>>,
     ps_error: Option<String>,
+    engine_ps_output: String,
+    engine_ps_error: Option<String>,
+    inspect_output: String,
+    inspect_error: Option<String>,
+    stop_error: Option<String>,
     logs_response: String,
     logs_error: Option<String>,
     container_logs_response: String,
@@ -678,6 +765,55 @@ impl ContainerRuntime for MockRuntime {
             anyhow::bail!("{err}");
         }
         Ok(self.ps_responses.get(project).cloned().unwrap_or_default())
+    }
+
+    fn engine_ps_all(&self, _label_filter: &str, _format: &str) -> anyhow::Result<String> {
+        if let Some(err) = &self.engine_ps_error {
+            anyhow::bail!("{err}");
+        }
+        Ok(self.engine_ps_output.clone())
+    }
+
+    fn inspect_containers(&self, ids: &[String]) -> anyhow::Result<String> {
+        self.handles
+            .inspect_calls
+            .lock()
+            .unwrap()
+            .push(ids.to_vec());
+        if let Some(err) = &self.inspect_error {
+            anyhow::bail!("{err}");
+        }
+        Ok(self.inspect_output.clone())
+    }
+
+    fn compose_stop(&self, project: &str) -> anyhow::Result<()> {
+        self.handles.start_order.lock().unwrap().push("stop");
+        self.handles
+            .stop_calls
+            .lock()
+            .unwrap()
+            .push(project.to_string());
+        if let Some(err) = &self.stop_error {
+            anyhow::bail!("{err}");
+        }
+        Ok(())
+    }
+
+    fn stop_container(&self, container: &str) -> anyhow::Result<()> {
+        self.handles
+            .start_order
+            .lock()
+            .unwrap()
+            .push("stop_container");
+        self.handles
+            .stop_container_calls
+            .lock()
+            .unwrap()
+            .push(container.to_string());
+        if let Some(err) = &self.stop_error {
+            anyhow::bail!("{err}");
+        }
+        Ok(())
     }
 
     fn container_exec(&self, container: &str, cmd: &[&str]) -> Command {
@@ -892,7 +1028,7 @@ impl ContainerRuntime for MockRuntime {
     }
 
     fn compose_up_service(&self, project: &str, service: &str) -> anyhow::Result<()> {
-        super::validate_builtin_service_name(service)?;
+        super::validate_service_name(service)?;
         self.handles.start_order.lock().unwrap().push("up_service");
         self.handles
             .up_service_calls

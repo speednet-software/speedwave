@@ -129,14 +129,17 @@ pub fn is_oom_exit(status: &ExitStatus) -> bool {
 /// User-facing message for exit 137 / SIGKILL, shared between CLI and Desktop.
 pub const OOM_MESSAGE: &str = "\
     The Claude session was killed (exit code 137 / SIGKILL).\n\n\
-    The most common cause is the container running out of memory, but a \
-    host-side process restart can also produce this code.\n\n\
+    Exit code 137 means the process received SIGKILL. Possible causes:\n  \
+    - the container was stopped from System Health\n  \
+    - a host process was restarted\n  \
+    - the container ran out of memory\n\n\
     Suggestions:\n  \
-    - Close memory-intensive applications and retry\n  \
-    - Start a shorter conversation to reduce context size\n  \
-    - On macOS: check Activity Monitor for Lima VM memory pressure\n  \
+    - Check System Health in Desktop for a stopped container\n  \
     - Check the Desktop log for a 'killing a LIVE worker' line just before the \
-    crash — that points to a worker restart, not memory\n\n\
+    crash, which points to a worker restart\n  \
+    - If memory is the cause: close memory-intensive applications, start a \
+    shorter conversation, and on macOS check Activity Monitor for Lima VM \
+    memory pressure\n\n\
     If this persists, please report at \
     https://github.com/speednet-software/speedwave/issues";
 
@@ -413,17 +416,21 @@ mod tests {
     fn oom_message_contains_key_info() {
         assert!(OOM_MESSAGE.contains("137"), "must mention exit code 137");
         assert!(OOM_MESSAGE.contains("memory"), "must mention memory");
+        assert!(
+            OOM_MESSAGE.contains("System Health"),
+            "must name a stop from System Health"
+        );
     }
 
     #[test]
-    fn oom_message_does_not_assert_oom_as_certain() {
+    fn oom_message_does_not_point_at_one_cause() {
+        assert!(
+            !OOM_MESSAGE.contains("most common cause"),
+            "must not rank memory above the other causes"
+        );
         assert!(
             !OOM_MESSAGE.contains("killed due to insufficient memory"),
             "must not assert OOM as the certain cause"
-        );
-        assert!(
-            OOM_MESSAGE.contains("most common cause") || OOM_MESSAGE.contains("can also"),
-            "must use non-definitive wording"
         );
         assert!(
             OOM_MESSAGE.contains(crate::host_mcp_process::process::KILL_STALE_LOG_MARKER),

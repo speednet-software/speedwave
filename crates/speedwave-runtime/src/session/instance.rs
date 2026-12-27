@@ -62,6 +62,31 @@ pub fn kill_by_instance_command(id: &str) -> Vec<String> {
     ]
 }
 
+pub(crate) fn list_instances_command() -> Vec<String> {
+    vec![
+        "sh".to_string(),
+        "-c".to_string(),
+        crate::runtime::wrap_base64_sh(&list_instances_script()),
+    ]
+}
+
+pub(crate) fn parse_instance_ids(output: &str) -> std::collections::BTreeSet<String> {
+    output
+        .lines()
+        .map(str::trim)
+        .filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+        .map(str::to_string)
+        .collect()
+}
+
+fn list_instances_script() -> String {
+    format!(
+        "for d in /proc/[0-9]*; do \
+tr '\\0' '\\n' < \"$d/environ\" 2>/dev/null | sed -n 's/^{SESSION_INSTANCE_ENV}=//p'; \
+done | sort -u"
+    )
+}
+
 static UNCONFIRMED: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
 
 /// Runs [`kill_by_instance_command`] for `id` in `container` within `REAP_DEADLINE`; an
@@ -384,6 +409,57 @@ mod tests {
         survivor.wait().expect("reap the marked process");
 
         assert!(!status.success(), "a survivor must fail the reap");
+    }
+
+    #[cfg(unix)]
+    fn list_instances_over(proc_root: &std::path::Path) -> String {
+        let root = proc_root.to_str().expect("a UTF-8 temp path");
+        let script = list_instances_script().replace("/proc", root);
+        let output = std::process::Command::new("sh")
+            .args(["-c", &script])
+            .output()
+            .expect("sh must be available to run the scan script");
+        String::from_utf8(output.stdout).expect("UTF-8 scan output")
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_scan_lists_each_instance_id_once_and_nothing_else_from_the_environment() {
+        let proc_root = tempfile::tempdir().expect("a fake /proc");
+        plant_proc_entry(proc_root.path(), 11, "aaa-111");
+        plant_proc_entry(proc_root.path(), 12, "aaa-111");
+        plant_proc_entry(proc_root.path(), 13, "bbb-222");
+        let dir = proc_root.path().join("14");
+        std::fs::create_dir(&dir).expect("an unmarked entry");
+        std::fs::write(dir.join("environ"), "SECRET_TOKEN=hunter2\0HOME=/home/x\0")
+            .expect("the fake environ");
+
+        let output = list_instances_over(proc_root.path());
+
+        assert_eq!(output, "aaa-111\nbbb-222\n");
+        assert!(!output.contains("hunter2"));
+        assert_eq!(
+            parse_instance_ids(&output).into_iter().collect::<Vec<_>>(),
+            vec!["aaa-111".to_string(), "bbb-222".to_string()]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_scan_of_a_container_without_marked_processes_is_empty() {
+        let proc_root = tempfile::tempdir().expect("a fake /proc");
+
+        assert!(parse_instance_ids(&list_instances_over(proc_root.path())).is_empty());
+    }
+
+    #[test]
+    fn the_scan_output_keeps_only_id_shaped_lines() {
+        let ids = parse_instance_ids("abc-123\n\nHOME=/home/x\n  def-456  \nspace in it\n");
+
+        assert_eq!(
+            ids.into_iter().collect::<Vec<_>>(),
+            vec!["abc-123".to_string(), "def-456".to_string()]
+        );
     }
 
     #[test]

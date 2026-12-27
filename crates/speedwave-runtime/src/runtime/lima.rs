@@ -69,17 +69,18 @@ impl LimaRuntime {
     }
 
     fn network_command(&self, args: &[&str]) -> anyhow::Result<String> {
+        if network_command_is_retryable(args) {
+            retry_on_eof("nerdctl network", || self.nerdctl_bounded(args))
+        } else {
+            self.nerdctl_bounded(args)
+        }
+    }
+
+    fn nerdctl_bounded(&self, args: &[&str]) -> anyhow::Result<String> {
         let mut argv = vec!["shell", consts::lima_vm_name(), "--", "sudo", "nerdctl"];
         argv.extend_from_slice(args);
-        let run = || {
-            self.runner
-                .run_bounded("limactl", &argv, consts::CONTAINER_EXEC_PROBE_TIMEOUT)
-        };
-        if network_command_is_retryable(args) {
-            retry_on_eof("nerdctl network", run)
-        } else {
-            run()
-        }
+        self.runner
+            .run_bounded("limactl", &argv, consts::CONTAINER_EXEC_PROBE_TIMEOUT)
     }
 
     fn require_running(&self) -> anyhow::Result<()> {
@@ -389,6 +390,54 @@ impl ContainerRuntime for LimaRuntime {
         Ok(super::parse_compose_ps_json(&output))
     }
 
+    fn engine_ps_all(&self, label_filter: &str, format: &str) -> anyhow::Result<String> {
+        self.require_running()?;
+        self.nerdctl_bounded(&[
+            "ps",
+            "-a",
+            "--no-trunc",
+            "--filter",
+            label_filter,
+            "--format",
+            format,
+        ])
+    }
+
+    fn inspect_containers(&self, ids: &[String]) -> anyhow::Result<String> {
+        self.require_running()?;
+        let mut args = vec!["inspect"];
+        args.extend(ids.iter().map(String::as_str));
+        self.nerdctl_bounded(&args)
+    }
+
+    fn compose_stop(&self, project: &str) -> anyhow::Result<()> {
+        self.require_running()?;
+        let compose_file = self.compose_file_path(project)?;
+        self.runner.run(
+            "limactl",
+            &[
+                "shell",
+                consts::lima_vm_name(),
+                "--",
+                "sudo",
+                "nerdctl",
+                "compose",
+                "-f",
+                &compose_file,
+                "-p",
+                project,
+                "stop",
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn stop_container(&self, container: &str) -> anyhow::Result<()> {
+        self.require_running()?;
+        self.nerdctl_bounded(&["stop", container])?;
+        Ok(())
+    }
+
     fn container_exec(&self, container: &str, cmd: &[&str]) -> Command {
         let vm = consts::lima_vm_name();
         let path_env = format!("PATH={}", consts::CONTAINER_PATH);
@@ -621,7 +670,7 @@ impl ContainerRuntime for LimaRuntime {
     }
 
     fn compose_up_service(&self, project: &str, service: &str) -> anyhow::Result<()> {
-        super::validate_builtin_service_name(service)?;
+        super::validate_service_name(service)?;
         self.require_running()?;
         let compose_file = self.compose_file_path(project)?;
         self.up_with_heal(project, &compose_file, super::UpMode::Service(service))
@@ -1591,6 +1640,74 @@ mod tests {
     }
 
     #[test]
+    fn engine_ps_all_lists_every_container_that_carries_the_filter_label() {
+        let (recorded, runner) = make_recording_runner();
+        let rt = LimaRuntime::with_runner(runner);
+
+        rt.engine_ps_all("label=com.docker.compose.project", "{{json .ID}}")
+            .unwrap();
+
+        let commands = recorded.lock().unwrap();
+        assert_eq!(commands.len(), 1);
+        assert!(
+            commands[0].ends_with(
+                "sudo nerdctl ps -a --no-trunc --filter label=com.docker.compose.project --format {{json .ID}}"
+            ),
+            "got: {}",
+            commands[0]
+        );
+    }
+
+    #[test]
+    fn inspect_containers_inspects_all_ids_in_one_call() {
+        let (recorded, runner) = make_recording_runner();
+        let rt = LimaRuntime::with_runner(runner);
+
+        rt.inspect_containers(&["a1".to_string(), "b2".to_string()])
+            .unwrap();
+
+        let commands = recorded.lock().unwrap();
+        assert_eq!(commands.len(), 1);
+        assert!(
+            commands[0].ends_with("sudo nerdctl inspect a1 b2"),
+            "{}",
+            commands[0]
+        );
+    }
+
+    #[test]
+    fn compose_stop_stops_the_project_and_removes_nothing() {
+        let (recorded, runner) = make_recording_runner();
+        let rt = LimaRuntime::with_runner(runner);
+
+        rt.compose_stop("testproject").unwrap();
+
+        let commands = recorded.lock().unwrap();
+        assert_eq!(commands.len(), 1);
+        assert!(
+            commands[0].ends_with("-p testproject stop"),
+            "got: {}",
+            commands[0]
+        );
+        assert!(!commands[0].contains("down"), "{}", commands[0]);
+    }
+
+    #[test]
+    fn stop_container_stops_the_named_container() {
+        let (recorded, runner) = make_recording_runner();
+        let rt = LimaRuntime::with_runner(runner);
+
+        rt.stop_container("speedwave_acme_proxy").unwrap();
+
+        let commands = recorded.lock().unwrap();
+        assert!(
+            commands[0].ends_with("sudo nerdctl stop speedwave_acme_proxy"),
+            "{}",
+            commands[0]
+        );
+    }
+
+    #[test]
     fn test_compose_up_issues_timer_cleanup() {
         let (recorded, runner) = make_recording_runner();
         let rt = LimaRuntime::with_runner(runner);
@@ -2257,13 +2374,14 @@ mod tests {
     }
 
     #[test]
-    fn test_compose_up_service_rejects_unknown_service() {
+    fn test_compose_up_service_rejects_a_malformed_service_name() {
         let (recorded, runner) = make_recording_runner();
         let rt = LimaRuntime::with_runner(runner);
         assert!(rt
             .compose_up_service("testproject", "evil; rm -rf")
             .is_err());
-        assert!(rt.compose_up_service("testproject", "mcp-unknown").is_err());
+        assert!(rt.compose_up_service("testproject", "Mcp Unknown").is_err());
+        assert!(rt.compose_up_service("testproject", "").is_err());
         assert!(
             recorded.lock().unwrap().is_empty(),
             "no engine command may run for a rejected service"

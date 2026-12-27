@@ -133,6 +133,15 @@ impl LockedRuntime {
 
     /// Recreates one built-in service alone.
     pub fn compose_up_service(&self, project: &str, service: &str) -> anyhow::Result<()> {
+        super::validate_builtin_service_name(service)?;
+        self.compose_up_any_service(project, service)
+    }
+
+    pub(crate) fn compose_up_any_service(
+        &self,
+        project: &str,
+        service: &str,
+    ) -> anyhow::Result<()> {
         with_acquired(project, || {
             self.refuse_during_engine_teardown()?;
             let rotation = if service == crate::consts::CLAUDE_COMPOSE_SERVICE {
@@ -174,6 +183,22 @@ impl LockedRuntime {
     /// Validates the project's compose file (under the per-project lock).
     pub fn compose_validate(&self, project: &str) -> anyhow::Result<()> {
         with_acquired(project, || self.inner.compose_validate(project))
+    }
+
+    pub(crate) fn engine_containers(&self) -> anyhow::Result<crate::stacks::EngineContainers> {
+        crate::stacks::list_containers(self.inner.as_ref())
+    }
+
+    pub(crate) fn inspect_containers(&self, ids: &[String]) -> anyhow::Result<String> {
+        self.inner.inspect_containers(ids)
+    }
+
+    pub(crate) fn compose_stop(&self, project: &str) -> anyhow::Result<()> {
+        with_acquired(project, || self.inner.compose_stop(project))
+    }
+
+    pub(crate) fn stop_container(&self, project: &str, container: &str) -> anyhow::Result<()> {
+        with_acquired(project, || self.inner.stop_container(container))
     }
 
     /// Lists the project's running containers.
@@ -386,12 +411,8 @@ impl LockedRuntime {
     }
 
     fn claude_container_running(&self, project: &str) -> bool {
-        match self.inner.compose_ps(project) {
-            Ok(rows) => rows.iter().any(|row| {
-                row.get("Service").and_then(|v| v.as_str())
-                    == Some(crate::consts::CLAUDE_COMPOSE_SERVICE)
-                    && row.get("State").and_then(|v| v.as_str()) == Some("running")
-            }),
+        match self.engine_containers() {
+            Ok(containers) => containers.claude_runs(project),
             Err(e) => {
                 log::warn!(
                     "could not list the containers of project '{project}', keeping the caller token: {e}"
@@ -752,10 +773,7 @@ mod tests {
             "acme",
             MockRuntimeBuilder::new()
                 .with_vm_exec_as_root_stdout(STAGED_TOKEN)
-                .with_ps_response(
-                    "acme",
-                    vec![serde_json::json!({"Service": "claude", "State": "running"})],
-                ),
+                .with_stack_container("acme", "claude", "Up"),
         );
 
         rt.compose_up_service("acme", crate::consts::CLAUDE_COMPOSE_SERVICE)
@@ -774,10 +792,7 @@ mod tests {
             "acme",
             MockRuntimeBuilder::new()
                 .with_vm_exec_as_root_stdout(STAGED_TOKEN)
-                .with_ps_response(
-                    "acme",
-                    vec![serde_json::json!({"Service": "claude", "State": "running"})],
-                ),
+                .with_stack_container("acme", "claude", "Up"),
         );
 
         rt.compose_up("acme").unwrap();
@@ -791,24 +806,24 @@ mod tests {
 
     #[test]
     fn a_start_with_the_claude_container_stopped_draws_a_new_token() {
-        for rows in [
-            vec![],
-            vec![serde_json::json!({"Service": "claude", "State": "exited"})],
-            vec![serde_json::json!({"Service": "proxy", "State": "running"})],
-        ] {
-            let (rt, handles, _data_dir) = staged_runtime(
-                "acme",
-                MockRuntimeBuilder::new()
-                    .with_vm_exec_as_root_stdout(STAGED_TOKEN)
-                    .with_ps_response("acme", rows.clone()),
+        let listings: [&[(&str, &str)]; 3] = [
+            &[],
+            &[("claude", "Exited (0) 1 minute ago")],
+            &[("proxy", "Up")],
+        ];
+        for listing in listings {
+            let builder = listing.iter().fold(
+                MockRuntimeBuilder::new().with_vm_exec_as_root_stdout(STAGED_TOKEN),
+                |builder, (service, status)| builder.with_stack_container("acme", service, status),
             );
+            let (rt, handles, _data_dir) = staged_runtime("acme", builder);
 
             rt.compose_up("acme").unwrap();
 
             let frames = sync_frames(&handles);
             assert!(
                 is_fresh_token(&staged_value(&frames[0], "claude/secrets", "caller-token")),
-                "{rows:?}"
+                "{listing:?}"
             );
         }
     }
@@ -819,7 +834,7 @@ mod tests {
             "acme",
             MockRuntimeBuilder::new()
                 .with_vm_exec_as_root_stdout(STAGED_TOKEN)
-                .with_ps_error("engine unreachable"),
+                .with_engine_ps_error("engine unreachable"),
         );
 
         rt.compose_up("acme").unwrap();

@@ -52,6 +52,10 @@ pub(crate) trait ContainerRuntime: Send + Sync {
     fn compose_up(&self, project: &str) -> anyhow::Result<()>;
     fn compose_down(&self, project: &str) -> anyhow::Result<()>;
     fn compose_ps(&self, project: &str) -> anyhow::Result<Vec<Value>>;
+    fn engine_ps_all(&self, label_filter: &str, format: &str) -> anyhow::Result<String>;
+    fn inspect_containers(&self, ids: &[String]) -> anyhow::Result<String>;
+    fn compose_stop(&self, project: &str) -> anyhow::Result<()>;
+    fn stop_container(&self, container: &str) -> anyhow::Result<()>;
     fn container_exec(&self, container: &str, cmd: &[&str]) -> Command;
     fn container_exec_piped(&self, container: &str, cmd: &[&str]) -> anyhow::Result<Command>;
     fn is_available(&self) -> bool;
@@ -490,6 +494,16 @@ pub(crate) fn validate_builtin_service_name(service: &str) -> anyhow::Result<()>
     } else {
         anyhow::bail!("'{service}' is not a built-in compose service")
     }
+}
+
+pub(crate) fn validate_service_name(service: &str) -> anyhow::Result<()> {
+    let mut chars = service.chars();
+    let valid = chars
+        .next()
+        .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_');
+    anyhow::ensure!(valid, "'{service}' is not a valid compose service name");
+    Ok(())
 }
 
 fn project_has_compose_file_in(data_dir: &std::path::Path, project: &str) -> bool {
@@ -1753,6 +1767,18 @@ mod tests {
         }
         fn compose_ps(&self, _: &str) -> anyhow::Result<Vec<serde_json::Value>> {
             Ok(vec![])
+        }
+        fn engine_ps_all(&self, _: &str, _: &str) -> anyhow::Result<String> {
+            Ok(String::new())
+        }
+        fn inspect_containers(&self, _: &[String]) -> anyhow::Result<String> {
+            Ok(String::new())
+        }
+        fn compose_stop(&self, _: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn stop_container(&self, _: &str) -> anyhow::Result<()> {
+            Ok(())
         }
         fn container_exec(&self, _: &str, _: &[&str]) -> std::process::Command {
             std::process::Command::new("true")
