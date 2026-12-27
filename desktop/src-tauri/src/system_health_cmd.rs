@@ -1,6 +1,6 @@
 use speedwave_runtime::api::config;
 use speedwave_runtime::api::runtime::{self, LockedRuntime};
-use speedwave_runtime::api::stacks::Stacks;
+use speedwave_runtime::api::stacks::{StackProject, Stacks};
 use tauri::State;
 
 use crate::chat_registry::SharedChatSessions;
@@ -95,12 +95,16 @@ pub(crate) async fn restart_project(project: String) -> Result<(), String> {
 }
 
 fn read_stacks() -> StackRead {
-    let rt = runtime::detect_runtime();
-    let cfg = config::load_user_config().unwrap_or_else(|e| {
-        log::warn!("System health: failed to load config, using defaults: {e}");
-        config::SpeedwaveUserConfig::default()
-    });
-    match Stacks::new(&rt, &cfg).read() {
+    stack_read(config::load_user_config(), |cfg| {
+        Stacks::new(&runtime::detect_runtime(), cfg).read()
+    })
+}
+
+fn stack_read(
+    config: anyhow::Result<config::SpeedwaveUserConfig>,
+    read: impl FnOnce(&config::SpeedwaveUserConfig) -> anyhow::Result<Vec<StackProject>>,
+) -> StackRead {
+    match config.and_then(|cfg| read(&cfg)) {
         Ok(projects) => StackRead::Read(projects),
         Err(e) => StackRead::Failed(speedwave_runtime::api::log_sanitizer::sanitize(&format!(
             "{e:#}"
@@ -146,4 +150,56 @@ async fn run_blocking(
     tokio::task::spawn_blocking(work)
         .await
         .map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn failed(read: StackRead) -> String {
+        match read {
+            StackRead::Failed(message) => message,
+            _ => panic!("expected a failed read"),
+        }
+    }
+
+    #[test]
+    fn a_config_that_cannot_be_loaded_fails_the_read_instead_of_using_defaults() {
+        let read = stack_read(
+            Err(anyhow::anyhow!("config.json is not valid JSON")),
+            |_| panic!("the stacks must not be read without a config"),
+        );
+
+        assert!(failed(read).contains("config.json is not valid JSON"));
+    }
+
+    #[test]
+    fn a_failed_stack_read_is_reported_with_its_message() {
+        let read = stack_read(Ok(config::SpeedwaveUserConfig::default()), |_| {
+            Err(anyhow::anyhow!("engine did not answer"))
+        });
+
+        assert!(failed(read).contains("engine did not answer"));
+    }
+
+    #[test]
+    fn the_failure_text_is_sanitized() {
+        let read = stack_read(
+            Err(anyhow::anyhow!(
+                "token=ghp_abcdefghijklmnopqrstuvwxyz0123456789 rejected"
+            )),
+            |_| Ok(Vec::new()),
+        );
+
+        assert!(!failed(read).contains("ghp_abcdefghijklmnopqrstuvwxyz0123456789"));
+    }
+
+    #[test]
+    fn a_read_stack_list_passes_through() {
+        let read = stack_read(Ok(config::SpeedwaveUserConfig::default()), |_| {
+            Ok(Vec::new())
+        });
+
+        assert!(matches!(read, StackRead::Read(projects) if projects.is_empty()));
+    }
 }

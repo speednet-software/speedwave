@@ -158,6 +158,77 @@ pub(crate) fn merge_log_sources(sources: LogSources, project: &str) -> String {
     ))
 }
 
+const COMPOSE_LOGS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+static COMPOSE_LOGS_IN_FLIGHT: std::sync::Mutex<std::collections::BTreeSet<String>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+async fn fetch_compose_logs_bounded(projects: Vec<String>, tail: u32) -> String {
+    compose_logs_of(projects, tail, COMPOSE_LOGS_TIMEOUT, read_compose_logs).await
+}
+
+async fn compose_logs_of(
+    projects: Vec<String>,
+    tail: u32,
+    timeout: std::time::Duration,
+    read: fn(&str, u32) -> String,
+) -> String {
+    let mut combined = String::new();
+    for (index, project) in projects.iter().enumerate() {
+        let raw = project_compose_logs(project, tail, timeout, read).await;
+        combined.push_str(&if index == 0 {
+            raw
+        } else {
+            qualify_compose_sources(&raw, project)
+        });
+        combined.push('\n');
+    }
+    combined
+}
+
+async fn project_compose_logs(
+    project: &str,
+    tail: u32,
+    timeout: std::time::Duration,
+    read: fn(&str, u32) -> String,
+) -> String {
+    let Some(guard) = InFlightGuard::claim(project) else {
+        return compose_busy_marker();
+    };
+    let name = project.to_string();
+    let handle = tokio::task::spawn_blocking(move || {
+        let _guard = guard;
+        read(&name, tail)
+    });
+    match tokio::time::timeout(timeout, handle).await {
+        Ok(Ok(logs)) => logs,
+        Ok(Err(e)) => {
+            log::warn!("compose logs task of '{project}' failed: {e}");
+            String::new()
+        }
+        Err(_) => {
+            log::warn!("compose logs of '{project}' timed out, container engine busy");
+            compose_busy_marker()
+        }
+    }
+}
+
+fn read_compose_logs(project: &str, tail: u32) -> String {
+    let rt = speedwave_runtime::api::runtime::detect_runtime();
+    if rt.is_available() {
+        rt.compose_logs(project, tail).unwrap_or_default()
+    } else {
+        String::new()
+    }
+}
+
+fn compose_busy_marker() -> String {
+    format!(
+        "compose | {} WARN  container logs unavailable while the container engine is busy — retrying on the next refresh\n",
+        speedwave_runtime::api::log_ts::log_timestamp(),
+    )
+}
+
 fn qualify_compose_sources(raw: &str, project: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for line in raw.split('\n').filter(|line| !line.is_empty()) {
@@ -178,70 +249,24 @@ fn qualify_compose_sources(raw: &str, project: &str) -> String {
     out
 }
 
-fn log_projects(project: &str, also: Option<Vec<String>>) -> Result<Vec<String>, String> {
-    let mut projects = vec![project.to_string()];
-    for other in also.unwrap_or_default() {
-        check_project(&other)?;
-        if !projects.contains(&other) {
-            projects.push(other);
-        }
+struct InFlightGuard(String);
+
+impl InFlightGuard {
+    fn claim(project: &str) -> Option<Self> {
+        let claimed = COMPOSE_LOGS_IN_FLIGHT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(project.to_string());
+        claimed.then(|| Self(project.to_string()))
     }
-    Ok(projects)
 }
 
-const COMPOSE_LOGS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
-
-static COMPOSE_LOGS_IN_FLIGHT: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
-fn compose_busy_marker() -> String {
-    format!(
-        "compose | {} WARN  container logs unavailable while the container engine is busy — retrying on the next refresh\n",
-        speedwave_runtime::api::log_ts::log_timestamp(),
-    )
-}
-
-async fn fetch_compose_logs_bounded(projects: Vec<String>, tail: u32) -> String {
-    use std::sync::atomic::Ordering;
-    if COMPOSE_LOGS_IN_FLIGHT
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .is_err()
-    {
-        return compose_busy_marker();
-    }
-    struct InFlightGuard;
-    impl Drop for InFlightGuard {
-        fn drop(&mut self) {
-            COMPOSE_LOGS_IN_FLIGHT.store(false, std::sync::atomic::Ordering::SeqCst);
-        }
-    }
-    let handle = tokio::task::spawn_blocking(move || {
-        let _guard = InFlightGuard;
-        let rt = speedwave_runtime::api::runtime::detect_runtime();
-        let mut combined = String::new();
-        if rt.is_available() {
-            for (index, project) in projects.iter().enumerate() {
-                let raw = rt.compose_logs(project, tail).unwrap_or_default();
-                combined.push_str(&if index == 0 {
-                    raw
-                } else {
-                    qualify_compose_sources(&raw, project)
-                });
-                combined.push('\n');
-            }
-        }
-        combined
-    });
-    match tokio::time::timeout(COMPOSE_LOGS_TIMEOUT, handle).await {
-        Ok(Ok(s)) => s,
-        Ok(Err(e)) => {
-            log::warn!("compose logs task failed: {e}");
-            String::new()
-        }
-        Err(_) => {
-            log::warn!("compose logs timed out — container engine busy");
-            compose_busy_marker()
-        }
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        COMPOSE_LOGS_IN_FLIGHT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.0);
     }
 }
 
@@ -288,6 +313,17 @@ pub(crate) async fn get_all_logs(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+fn log_projects(project: &str, also: Option<Vec<String>>) -> Result<Vec<String>, String> {
+    let mut projects = vec![project.to_string()];
+    for other in also.unwrap_or_default() {
+        check_project(&other)?;
+        if !projects.contains(&other) {
+            projects.push(other);
+        }
+    }
+    Ok(projects)
 }
 
 #[cfg(test)]
@@ -879,16 +915,88 @@ mod tests {
         assert!(marker.ends_with('\n'), "got: {marker}");
     }
 
-    #[test]
-    fn fetch_compose_logs_skips_when_another_fetch_is_in_flight() {
-        use std::sync::atomic::Ordering;
-        let rt = tokio::runtime::Builder::new_current_thread()
+    fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
+        tokio::runtime::Builder::new_current_thread()
             .enable_time()
             .build()
-            .unwrap();
-        COMPOSE_LOGS_IN_FLIGHT.store(true, Ordering::SeqCst);
-        let out = rt.block_on(fetch_compose_logs_bounded(vec!["p".to_string()], 10));
-        COMPOSE_LOGS_IN_FLIGHT.store(false, Ordering::SeqCst);
+            .unwrap()
+            .block_on(future)
+    }
+
+    fn mock_compose_logs(project: &str, _tail: u32) -> String {
+        let prefix = speedwave_runtime::api::consts::compose_prefix();
+        match project {
+            "slow-p" => {
+                std::thread::sleep(std::time::Duration::from_millis(400));
+                format!("{prefix}_slow-p_claude | slow line\n")
+            }
+            other => format!("{prefix}_{other}_claude | line of {other}\n"),
+        }
+    }
+
+    #[test]
+    fn a_project_whose_fetch_is_in_flight_gets_the_busy_marker() {
+        let _held = InFlightGuard::claim("busy-p").unwrap();
+
+        let out = block_on(compose_logs_of(
+            vec!["busy-p".to_string()],
+            10,
+            std::time::Duration::from_secs(1),
+            mock_compose_logs,
+        ));
+
         assert!(out.contains("container logs unavailable"), "got: {out}");
+    }
+
+    #[test]
+    fn a_busy_project_does_not_drop_the_lines_of_the_others() {
+        let _held = InFlightGuard::claim("busy2-p").unwrap();
+
+        let out = block_on(compose_logs_of(
+            vec![
+                "first-p".to_string(),
+                "busy2-p".to_string(),
+                "third-p".to_string(),
+            ],
+            10,
+            std::time::Duration::from_secs(1),
+            mock_compose_logs,
+        ));
+
+        assert!(out.contains("line of first-p"), "got: {out}");
+        assert!(
+            out.contains("third-p.claude | line of third-p"),
+            "got: {out}"
+        );
+        assert!(out.contains("container logs unavailable"), "got: {out}");
+    }
+
+    #[test]
+    fn a_project_that_times_out_is_skipped_for_that_poll_only() {
+        let out = block_on(compose_logs_of(
+            vec!["slow-p".to_string(), "fast-p".to_string()],
+            10,
+            std::time::Duration::from_millis(50),
+            mock_compose_logs,
+        ));
+
+        assert!(!out.contains("slow line"), "got: {out}");
+        assert!(out.contains("container logs unavailable"), "got: {out}");
+        assert!(out.contains("fast-p.claude | line of fast-p"), "got: {out}");
+    }
+
+    #[test]
+    fn a_project_that_timed_out_is_busy_until_its_read_ends() {
+        block_on(async {
+            let timeout = std::time::Duration::from_millis(50);
+            let first = project_compose_logs("slow-p", 10, timeout, mock_compose_logs).await;
+            let second = project_compose_logs("slow-p", 10, timeout, mock_compose_logs).await;
+
+            assert!(first.contains("container logs unavailable"), "got: {first}");
+            assert!(
+                second.contains("container logs unavailable"),
+                "got: {second}"
+            );
+        });
     }
 }
