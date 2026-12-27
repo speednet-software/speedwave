@@ -110,7 +110,10 @@ export class SystemHealthService implements OnDestroy {
    * Reads the report; calls made during a read share one follow-up read.
    */
   refresh(): Promise<void> {
-    return this.current === null ? this.start() : (this.followUp ??= this.afterCurrent());
+    return (
+      this.followUp ??
+      (this.current === null ? this.start() : (this.followUp = this.afterCurrent()))
+    );
   }
 
   private afterCurrent(): Promise<void> {

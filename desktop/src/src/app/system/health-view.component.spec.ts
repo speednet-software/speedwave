@@ -79,17 +79,51 @@ describe('HealthViewComponent', () => {
 
   describe('summary', () => {
     it('says everything runs and counts running projects and containers', async () => {
-      await show(
-        makeSystemHealth({
-          projects: [
-            projectWith('a'),
-            projectWith('b', { services: [makeServiceIn('claude', 'stopped')] }),
-          ],
-        })
-      );
+      await show(makeSystemHealth({ projects: [projectWith('a'), projectWith('b')] }));
 
       expect(text('health-summary-text')).toBe('All services running');
-      expect(text('health-summary-meta')).toBe('1 project running in the VM · 2 containers up');
+      expect(text('health-summary-meta')).toBe('2 projects running in the VM · 4 containers up');
+    });
+
+    it.each([
+      [
+        'an expected service without a container in a running project',
+        [
+          projectWith('a', {
+            services: [makeService('claude'), makeServiceIn('mcp-hub', 'not_created')],
+          }),
+        ],
+        '1 service not running',
+      ],
+      [
+        'a stopped service in a running project',
+        [
+          projectWith('a', {
+            services: [makeService('claude'), makeServiceIn('mcp-hub', 'stopped')],
+          }),
+        ],
+        '1 service not running',
+      ],
+      [
+        'a second project that was never started',
+        [
+          projectWith('a'),
+          projectWith('b', {
+            services: [
+              makeServiceIn('claude', 'not_created'),
+              makeServiceIn('mcp-hub', 'not_created'),
+            ],
+          }),
+        ],
+        '2 services not running',
+      ],
+    ])('is neutral, not "all running", with %s', async (_case, projects, expected) => {
+      await show(makeSystemHealth({ projects }));
+
+      expect(text('health-summary-text')).toBe(expected);
+      expect(el('health-summary')?.querySelector('.dot')?.getAttribute('style')).toContain(
+        'var(--ink-mute)'
+      );
     });
 
     it('is neutral while the VM runs without containers', async () => {
@@ -140,6 +174,9 @@ describe('HealthViewComponent', () => {
 
       expect(text('health-summary-text')).toBe(
         '1 service ended unexpectedly, 1 waiting for restart'
+      );
+      expect(el('health-summary')?.querySelector('.dot')?.getAttribute('style')).toContain(
+        'var(--red)'
       );
     });
   });
@@ -482,6 +519,7 @@ describe('HealthViewComponent', () => {
     it('shows the VM as stopped and a message in place of projects', async () => {
       await show(makeSystemHealth({ vm: { running: false, vm_type: 'Lima' }, projects: [] }));
 
+      expect(text('health-summary-text')).toBe('The VM is stopped');
       expect(text('health-vm')).toContain('stopped');
       expect(text('health-vm-stopped')).toContain('The VM is not running');
       expect(el('health-read-error')).toBeNull();

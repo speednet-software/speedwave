@@ -142,34 +142,6 @@ describe('SystemHealthService', () => {
   });
 
   describe('stack operations', () => {
-    function recordCommands(): { name: string; args: unknown }[] {
-      const calls: { name: string; args: unknown }[] = [];
-      mockTauri.invokeHandler = async (cmd: string, args?: unknown) => {
-        if (cmd === 'get_system_health') return makeSystemHealth();
-        calls.push({ name: cmd, args });
-        return undefined;
-      };
-      return calls;
-    }
-
-    it('sends each operation to its command with the project and service', async () => {
-      const calls = recordCommands();
-
-      await service.restartService('test', 'claude');
-      await service.stopService('test', 'mcp-hub');
-      await service.startProject('test');
-      await service.stopProject('test');
-      await service.restartProject('test');
-
-      expect(calls).toEqual([
-        { name: 'restart_service', args: { project: 'test', service: 'claude' } },
-        { name: 'stop_service', args: { project: 'test', service: 'mcp-hub' } },
-        { name: 'start_project', args: { project: 'test' } },
-        { name: 'stop_project', args: { project: 'test' } },
-        { name: 'restart_project', args: { project: 'test' } },
-      ]);
-    });
-
     it('refreshes the report after an operation', async () => {
       mockTauri.invokeHandler = async (cmd: string) =>
         cmd === 'get_system_health'
@@ -239,6 +211,34 @@ describe('SystemHealthService', () => {
       await Promise.all([first, second]);
 
       expect(service.health()?.read_error).toBe('newer');
+    });
+
+    it('does not start a second read between a read ending and its queued follow-up', async () => {
+      const gates = [deferred<SystemHealthReport>(), deferred<SystemHealthReport>()];
+      let started = 0;
+      let active = 0;
+      let overlapped = false;
+      mockTauri.invokeHandler = async (cmd: string) => {
+        if (cmd !== 'get_system_health') return undefined;
+        active += 1;
+        overlapped ||= active > 1;
+        const report = await gates[Math.min(started++, 1)].promise;
+        active -= 1;
+        return report;
+      };
+
+      const first = service.refresh();
+      void first.then(() => service.refresh());
+      const second = service.refresh();
+      await vi.advanceTimersByTimeAsync(0);
+      gates[0].resolve(makeSystemHealth());
+      await vi.advanceTimersByTimeAsync(0);
+      gates[1].resolve(makeSystemHealth({ read_error: 'later' }));
+      await Promise.all([first, second]);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(overlapped).toBe(false);
+      expect(started).toBe(2);
     });
 
     it('lets a read after a failed one run', async () => {

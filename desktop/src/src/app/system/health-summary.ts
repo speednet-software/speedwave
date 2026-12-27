@@ -37,6 +37,9 @@ export function attentionCount(report: SystemHealthReport | null): number {
  */
 export function healthSummary(report: SystemHealthReport): HealthSummary {
   const { exited, restartNeeded, runningContainers } = healthTotals(report.projects);
+  const idle = report.projects
+    .flatMap((p) => p.services)
+    .filter((s) => s.state === 'stopped' || s.state === 'not_created').length;
   const waiting = [
     exited > 0 ? `${counted(exited, 'service', 'services')} ended unexpectedly` : '',
     restartNeeded > 0 ? `${restartNeeded} waiting for restart` : '',
@@ -50,6 +53,7 @@ export function healthSummary(report: SystemHealthReport): HealthSummary {
       { text: 'No project has containers in the VM', tone: 'neutral' },
     ],
     [runningContainers === 0, { text: 'No service is running', tone: 'neutral' }],
+    [idle > 0, { text: `${counted(idle, 'service', 'services')} not running`, tone: 'neutral' }],
   ];
   return cases.find(([applies]) => applies)?.[1] ?? { text: 'All services running', tone: 'ok' };
 }

@@ -641,6 +641,7 @@ describe('LogsViewComponent — live tail and report sources', () => {
         makeProject('other', {
           services: [makeService('claude'), makeService('mcp-gitlab', { state: 'not_created' })],
         }),
+        makeProject('absent', { services: [makeService('claude', { state: 'not_created' })] }),
       ],
     });
 
