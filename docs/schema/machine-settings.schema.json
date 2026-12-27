@@ -57,7 +57,7 @@
           "type": "string"
         },
         "name": {
-          "description": "Project name (validated for filesystem and container safety).",
+          "description": "Project name.",
           "type": "string"
         }
       },

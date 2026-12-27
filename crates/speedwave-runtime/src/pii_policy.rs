@@ -766,9 +766,7 @@ struct PolicyMember<'a> {
     keywords: &'a [KeywordV3],
 }
 
-/// Resolves the selected policies into a policy.json v3 document; `policies_locked` marks the
-/// selection as set by the organization. Fail-closed: any ambiguity or unresolvable id is an
-/// `Err`, never a silent degrade.
+/// Resolves the selected policies into a policy.json v3 document.
 pub fn resolve_pii_policy(
     user: Option<&crate::config::PiiPolicyUserConfig>,
     policies_locked: bool,
@@ -948,6 +946,55 @@ fn empty_policy() -> ResolvedPiiPolicy {
         source: ResolvedPiiPolicySource::default(),
         rules: Vec::new(),
         keywords: Vec::new(),
+    }
+}
+
+/// The ids in `forced` that `submitted` leaves out.
+pub fn rejected_forced_policies(submitted: &[String], forced: &[String]) -> Vec<String> {
+    forced
+        .iter()
+        .filter(|forced| !submitted.iter().any(|s| s == *forced))
+        .cloned()
+        .collect()
+}
+
+/// The policy to store for `submitted`, keeping the stored ids when the organization sets them.
+pub fn policy_to_store(
+    mut submitted: crate::config::PiiPolicyUserConfig,
+    stored: Option<&crate::config::PiiPolicyUserConfig>,
+    policies_locked: bool,
+) -> crate::config::PiiPolicyUserConfig {
+    if policies_locked {
+        submitted.policies = stored.map(|p| p.policies.clone()).unwrap_or_default();
+    }
+    submitted
+}
+
+/// Fails when the PII policy of the active project cannot be applied.
+pub fn check_pii_policy_at_boot() -> Result<(), String> {
+    check_pii_policy_in(crate::consts::data_dir())
+}
+
+fn check_pii_policy_in(data_dir: &Path) -> Result<(), String> {
+    crate::settings::limits_in(data_dir).map_err(|e| e.to_string())?;
+    let active = crate::settings::load_machine_in(data_dir)
+        .ok()
+        .and_then(|machine| machine.settings.active_project)
+        .and_then(|project| crate::settings::load_in(data_dir, &project).ok());
+    match active {
+        Some(loaded) => {
+            let locked = loaded.pii_policies_locked();
+            resolve_pii_policy(loaded.settings.policy.as_ref(), locked)
+                .map(|_| ())
+                .map_err(|e| {
+                    if locked {
+                        e
+                    } else {
+                        format!("invalid local PII policy configuration (no organization policy involved): {e}")
+                    }
+                })
+        }
+        None => Ok(()),
     }
 }
 
@@ -1275,6 +1322,96 @@ keywords: []
             Vec::new(),
         ));
         assert!(!pii_protection_active(Some(&all_off)));
+    }
+
+    fn data_dir_with_active_project(policies: &[&str]) -> tempfile::TempDir {
+        let tmp = tempfile::tempdir().unwrap();
+        crate::settings::update_machine_in(tmp.path(), |machine| {
+            machine.projects.push(crate::settings::RegisteredProject {
+                name: "proj".to_string(),
+                dir: "/tmp/proj".to_string(),
+            });
+            machine.active_project = Some("proj".to_string());
+        })
+        .unwrap();
+        crate::settings::update_in(tmp.path(), "proj", |settings| {
+            settings.policy = Some(PiiPolicyUserConfig {
+                policies: policies.iter().map(|id| id.to_string()).collect(),
+                ..Default::default()
+            });
+        })
+        .unwrap();
+        tmp
+    }
+
+    #[test]
+    fn the_boot_check_fails_for_an_invalid_policy_of_the_active_project() {
+        let tmp = data_dir_with_active_project(&["no-such-policy"]);
+        let error = check_pii_policy_in(tmp.path()).unwrap_err();
+        assert!(error.contains("no-such-policy"), "{error}");
+        assert!(error.contains("no organization policy involved"), "{error}");
+    }
+
+    #[test]
+    fn the_boot_check_passes_for_a_valid_policy_and_for_a_fresh_data_dir() {
+        let tmp = data_dir_with_active_project(&["gdpr-art32"]);
+        assert!(check_pii_policy_in(tmp.path()).is_ok());
+        let fresh = tempfile::tempdir().unwrap();
+        assert!(check_pii_policy_in(fresh.path()).is_ok());
+    }
+
+    fn ids(ids: &[&str]) -> Vec<String> {
+        ids.iter().map(|id| (*id).to_string()).collect()
+    }
+
+    #[test]
+    fn a_forced_policy_resent_as_enabled_is_not_rejected() {
+        let submitted = ids(&["gdpr-art32", "my-own"]);
+        assert!(rejected_forced_policies(&submitted, &ids(&["gdpr-art32"])).is_empty());
+    }
+
+    #[test]
+    fn dropping_a_forced_policy_is_rejected_by_name() {
+        let submitted = ids(&["my-own"]);
+        assert_eq!(
+            rejected_forced_policies(&submitted, &ids(&["gdpr-art32", "eu-ai-act-art5"])),
+            ids(&["gdpr-art32", "eu-ai-act-art5"])
+        );
+    }
+
+    #[test]
+    fn no_forced_policies_rejects_nothing() {
+        assert!(rejected_forced_policies(&[], &[]).is_empty());
+    }
+
+    #[test]
+    fn a_policy_save_stores_the_submitted_policies() {
+        let submitted = PiiPolicyUserConfig {
+            policies: ids(&["strict"]),
+            ..Default::default()
+        };
+
+        let stored = policy_to_store(submitted, None, false);
+
+        assert_eq!(stored.policies, ids(&["strict"]));
+    }
+
+    #[test]
+    fn a_policy_save_under_an_organization_lock_keeps_the_stored_policies() {
+        let submitted = PiiPolicyUserConfig {
+            policies: ids(&["strict"]),
+            pii_ner_enabled: Some(true),
+            ..Default::default()
+        };
+        let stored = PiiPolicyUserConfig {
+            policies: ids(&["gdpr-art32"]),
+            ..Default::default()
+        };
+
+        let kept = policy_to_store(submitted, Some(&stored), true);
+
+        assert_eq!(kept.policies, ids(&["gdpr-art32"]));
+        assert_eq!(kept.pii_ner_enabled, Some(true));
     }
 
     #[test]

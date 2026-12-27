@@ -40,6 +40,13 @@ pub(crate) fn policy_source(data_dir: &Path) -> anyhow::Result<Option<PolicySour
     ))
 }
 
+pub(crate) fn policy_file_label(data_dir: &Path) -> String {
+    policy_source(data_dir).ok().flatten().map_or_else(
+        || crate::consts::managed_config_file_name(None),
+        |source| source.path.display().to_string(),
+    )
+}
+
 fn policy_source_in(
     dir: Option<&Path>,
     data_dir: &Path,

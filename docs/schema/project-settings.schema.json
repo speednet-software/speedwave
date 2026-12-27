@@ -795,7 +795,7 @@
         }
       ],
       "default": null,
-      "description": "PII policy selection (`None` = compiled-in default)."
+      "description": "PII policy selection."
     },
     "read_only": {
       "description": "Project-wide read-only mode.",

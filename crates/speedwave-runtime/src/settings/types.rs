@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
 use schemars::JsonSchema;
@@ -8,15 +8,19 @@ use speedwave_browser_policy::OrganizationLimits;
 use super::error::SettingsError;
 use super::merge;
 use crate::config::{
-    ClaudeOverrides, IntegrationsConfig, ManagedTelemetryConfig, PiiPolicyUserConfig, SelectedIde,
-    TelemetryConfig, UiPrefsConfig,
+    ClaudeOverrides, IntegrationsConfig, ManagedTelemetryConfig, NotificationPrefs,
+    NotificationPrefsConfig, PiiPolicyUserConfig, SelectedIde, TelemetryConfig, UiPrefsConfig,
 };
+use crate::feature_flags::Feature;
 use crate::llm_egress::LlmEgress;
+use crate::transcript_prompts::{
+    validated as validated_transcript_prompts, TranscriptPrompt, TranscriptPromptsError,
+};
 
 /// A project registered on this machine.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 pub struct RegisteredProject {
-    /// Project name (validated for filesystem and container safety).
+    /// Project name.
     pub name: String,
     /// Absolute project directory on the host.
     pub dir: String,
@@ -48,7 +52,7 @@ pub struct ProjectSettings {
     /// Per-plugin settings values keyed by slug.
     #[serde(default)]
     pub plugin_settings: Option<HashMap<String, serde_json::Value>>,
-    /// PII policy selection (`None` = compiled-in default).
+    /// PII policy selection.
     #[serde(default)]
     pub policy: Option<PiiPolicyUserConfig>,
     /// Persistent effort pin, one of the Claude Code effort levels.
@@ -84,8 +88,7 @@ impl Locks {
         Self(paths)
     }
 
-    /// Whether the organization sets `field`, a dotted path such as `telemetry.endpoint`, or a
-    /// field inside it or around it.
+    /// Whether the organization sets `field`.
     pub fn is_locked(&self, field: &str) -> bool {
         merge::first_overlap(field, &self.0).is_some()
     }
@@ -96,7 +99,7 @@ impl Locks {
 pub struct Limits {
     /// Limits of the browser integration.
     pub browser: Option<OrganizationLimits>,
-    /// Gateway for the Anthropic route.
+    #[schemars(description = "Gateway for the Anthropic route.")]
     pub(crate) llm_egress: Option<LlmEgress>,
 }
 
@@ -109,20 +112,81 @@ impl MachineSettings {
     /// Looks up a registered project by name, or fails when it is not registered.
     pub fn require_project(&self, name: &str) -> anyhow::Result<&RegisteredProject> {
         self.find_project(name)
-            .ok_or_else(|| anyhow::anyhow!("project '{name}' not found in config"))
+            .ok_or_else(|| anyhow::anyhow!("project '{name}' is not registered"))
     }
 
-    /// The registered project Desktop has open, if it is still registered.
-    pub fn active_project_entry(&self) -> Option<&RegisteredProject> {
-        self.active_project
-            .as_deref()
-            .and_then(|name| self.find_project(name))
+    /// `true` when the user turned the feature on; a missing flag is off (top-level only).
+    pub fn feature_enabled(&self, feature: Feature) -> bool {
+        self.ui
+            .as_ref()
+            .and_then(|u| u.features.as_ref())
+            .is_some_and(|f| f.enabled(feature))
+    }
+
+    /// Stores the feature flag explicitly.
+    pub fn set_feature_enabled(&mut self, feature: Feature, enabled: bool) {
+        self.ui
+            .get_or_insert_with(Default::default)
+            .features
+            .get_or_insert_with(Default::default)
+            .set(feature, enabled);
+    }
+
+    /// Every registered feature with its state, keyed by config key (top-level only).
+    pub fn feature_flags(&self) -> BTreeMap<&'static str, bool> {
+        Feature::ALL
+            .into_iter()
+            .map(|f| (f.key(), self.feature_enabled(f)))
+            .collect()
+    }
+
+    /// Notification switches, every unset one resolved to on (top-level only).
+    pub fn notification_prefs(&self) -> NotificationPrefs {
+        self.ui
+            .as_ref()
+            .and_then(|u| u.notifications.as_ref())
+            .map(NotificationPrefs::from)
+            .unwrap_or_else(|| NotificationPrefs::from(&NotificationPrefsConfig::default()))
+    }
+
+    /// Stores every notification switch explicitly.
+    pub fn set_notification_prefs(&mut self, prefs: NotificationPrefs) {
+        self.ui.get_or_insert_with(Default::default).notifications = Some(prefs.into());
+    }
+
+    /// `true` unless the user turned off keeping the computer awake (top-level only).
+    pub fn keep_awake_enabled(&self) -> bool {
+        self.ui.as_ref().and_then(|u| u.keep_awake).unwrap_or(true)
+    }
+
+    /// Stores the keep-awake switch explicitly.
+    pub fn set_keep_awake(&mut self, enabled: bool) {
+        self.ui.get_or_insert_with(Default::default).keep_awake = Some(enabled);
+    }
+
+    /// The saved transcript prompts.
+    pub fn transcript_prompts(&self) -> Vec<TranscriptPrompt> {
+        self.ui
+            .as_ref()
+            .and_then(|u| u.transcript_prompts.clone())
+            .unwrap_or_default()
+    }
+
+    /// Replaces the transcript prompts.
+    pub fn set_transcript_prompts(
+        &mut self,
+        prompts: Vec<TranscriptPrompt>,
+    ) -> Result<(), TranscriptPromptsError> {
+        let prompts = validated_transcript_prompts(prompts)?;
+        self.ui
+            .get_or_insert_with(Default::default)
+            .transcript_prompts = Some(prompts);
+        Ok(())
     }
 }
 
 impl Limits {
-    /// Whether the organization limits the LLM providers to Anthropic.
-    pub fn restricts_llm_to_anthropic(&self) -> bool {
+    pub(crate) fn restricts_llm_to_anthropic(&self) -> bool {
         self.llm_egress.is_some()
     }
 }
@@ -166,5 +230,57 @@ impl Effective<ProjectSettings> {
 
     pub(crate) fn slack_message_footer_locked(&self) -> bool {
         self.locks.is_locked("integrations.slack_message_footer")
+    }
+}
+
+#[cfg(test)]
+#[expect(
+    clippy::unwrap_used,
+    reason = "test code: panics on setup failure are acceptable"
+)]
+mod tests {
+    use super::*;
+
+    fn registered(name: &str, dir: &str) -> RegisteredProject {
+        RegisteredProject {
+            name: name.to_string(),
+            dir: dir.to_string(),
+        }
+    }
+
+    fn machine_with_projects() -> MachineSettings {
+        MachineSettings {
+            projects: vec![
+                registered("alpha", "/tmp/alpha"),
+                registered("beta", "/tmp/beta"),
+            ],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_registered_project_is_found_by_name() {
+        let machine = machine_with_projects();
+        assert_eq!(machine.find_project("alpha").unwrap().dir, "/tmp/alpha");
+    }
+
+    #[test]
+    fn an_unregistered_or_empty_name_finds_nothing() {
+        let machine = machine_with_projects();
+        assert!(machine.find_project("missing").is_none());
+        assert!(machine.find_project("").is_none());
+    }
+
+    #[test]
+    fn requiring_a_registered_project_returns_it() {
+        let machine = machine_with_projects();
+        assert_eq!(machine.require_project("beta").unwrap().dir, "/tmp/beta");
+    }
+
+    #[test]
+    fn requiring_an_unregistered_project_fails_with_its_name() {
+        let machine = machine_with_projects();
+        let error = machine.require_project("missing").unwrap_err().to_string();
+        assert_eq!(error, "project 'missing' is not registered");
     }
 }

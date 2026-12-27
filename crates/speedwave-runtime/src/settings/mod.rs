@@ -25,10 +25,7 @@ use legacy::LegacyConfig;
 use managed::Managed;
 use merge::Merged;
 
-/// Edits the user's settings file of `project` under the project's file lock. An edit that
-/// changes a field the organization sets fails with [`SettingsError::Locked`], and an edit that
-/// goes beyond a limit of the organization fails with [`SettingsError::BrowserLimit`]; both write
-/// nothing.
+/// Edits the user's settings file of `project`.
 pub fn update(
     project: &str,
     edit: impl FnOnce(&mut ProjectSettings),
@@ -36,36 +33,41 @@ pub fn update(
     update_in(crate::consts::data_dir(), project, edit)
 }
 
-/// Edits the user's machine settings file under its file lock. An edit that changes a field the
-/// organization sets fails with [`SettingsError::Locked`] and writes nothing.
+/// Edits the user's machine settings file.
 pub fn update_machine(edit: impl FnOnce(&mut MachineSettings)) -> Result<Saved, SettingsError> {
     update_machine_in(crate::consts::data_dir(), edit)
 }
 
-/// Settings of `project` after the merge of the defaults, the repository file, the user's file
-/// and the organization's managed config.
+/// Settings of `project` after the merge of all layers.
 pub fn load(project: &str) -> Result<Effective<ProjectSettings>, SettingsError> {
     load_in(crate::consts::data_dir(), project)
 }
 
-/// Machine settings after the merge of the defaults, the user's file and the organization's
-/// managed config.
+/// The user's settings file of `project`, unmerged.
+pub fn load_user(project: &str) -> Result<ProjectSettings, SettingsError> {
+    load_user_in(crate::consts::data_dir(), project)
+}
+
+/// Machine settings after the merge of all layers.
 pub fn load_machine() -> Result<Effective<MachineSettings>, SettingsError> {
     load_machine_in(crate::consts::data_dir())
 }
 
-/// The constraints of the organization's managed config.
+/// The limits of the organization.
 pub fn limits() -> Result<Limits, SettingsError> {
     limits_in(crate::consts::data_dir())
 }
 
-/// Writes the settings files from the legacy `config.json` of `data_dir` unless the machine
-/// settings file already exists. Returns the number of projects written, or `None` when there
-/// was nothing to do.
+/// Whether the machine settings file exists in `data_dir`.
+pub fn machine_file_exists(data_dir: &Path) -> bool {
+    io::exists(&io::machine_path(data_dir))
+}
+
+/// Writes the settings files from the legacy `config.json`.
 pub fn import_legacy_config(data_dir: &Path) -> Result<Option<usize>, SettingsError> {
     let machine_path = io::machine_path(data_dir);
     io::locked(&machine_path, || {
-        let pending = if io::exists(&machine_path) {
+        let pending = if machine_file_exists(data_dir) {
             None
         } else {
             legacy::read(data_dir)?
@@ -75,18 +77,6 @@ pub fn import_legacy_config(data_dir: &Path) -> Result<Option<usize>, SettingsEr
             None => Ok(None),
         }
     })
-}
-
-fn write_imported(data_dir: &Path, legacy: &LegacyConfig) -> Result<usize, SettingsError> {
-    let (machine, projects) = legacy::split(legacy);
-    for (name, settings) in &projects {
-        let path = io::project_path(data_dir, name)?;
-        io::write(&path, &to_layer(settings, &path)?)?;
-        io::protect_project_dir(&path)?;
-    }
-    let machine_path = io::machine_path(data_dir);
-    io::write(&machine_path, &to_layer(&machine, &machine_path)?)?;
-    Ok(projects.len())
 }
 
 pub(crate) fn update_in(
@@ -101,6 +91,7 @@ pub(crate) fn update_machine_in(
     data_dir: &Path,
     edit: impl FnOnce(&mut MachineSettings),
 ) -> Result<Saved, SettingsError> {
+    import_legacy_config(data_dir)?;
     update_machine_with(data_dir, &managed::load(data_dir)?, edit)
 }
 
@@ -111,6 +102,13 @@ pub(crate) fn load_in(
     load_with(data_dir, &managed::load(data_dir)?, project)
 }
 
+pub(crate) fn load_with_repo_model_in(
+    data_dir: &Path,
+    project: &str,
+) -> Result<(Effective<ProjectSettings>, Option<String>), SettingsError> {
+    load_layers(data_dir, &managed::load(data_dir)?, project)
+}
+
 pub(crate) fn load_machine_in(
     data_dir: &Path,
 ) -> Result<Effective<MachineSettings>, SettingsError> {
@@ -119,6 +117,29 @@ pub(crate) fn load_machine_in(
 
 pub(crate) fn limits_in(data_dir: &Path) -> Result<Limits, SettingsError> {
     Ok(managed::load(data_dir)?.limits)
+}
+
+fn write_imported(data_dir: &Path, legacy: &LegacyConfig) -> Result<usize, SettingsError> {
+    let (machine, projects) = legacy::split(legacy);
+    let planned = projects
+        .iter()
+        .map(|(name, settings)| {
+            let path = io::project_path(data_dir, name)?;
+            to_layer(settings, &path).map(|layer| (path, layer))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    for (path, layer) in &planned {
+        io::write(path, layer)?;
+        io::protect_project_dir(path)?;
+    }
+    let machine_path = io::machine_path(data_dir);
+    io::write(&machine_path, &to_layer(&machine, &machine_path)?)?;
+    Ok(planned.len())
+}
+
+fn load_user_in(data_dir: &Path, project: &str) -> Result<ProjectSettings, SettingsError> {
+    registered_dir(data_dir, project)?;
+    io::read(&io::project_path(data_dir, project)?)
 }
 
 fn update_with(
@@ -211,16 +232,30 @@ fn load_with(
     managed: &Managed,
     project: &str,
 ) -> Result<Effective<ProjectSettings>, SettingsError> {
+    load_layers(data_dir, managed, project).map(|(effective, _)| effective)
+}
+
+fn load_layers(
+    data_dir: &Path,
+    managed: &Managed,
+    project: &str,
+) -> Result<(Effective<ProjectSettings>, Option<String>), SettingsError> {
     let dir = registered_dir(data_dir, project)?;
     let path = io::project_path(data_dir, project)?;
     let user: ProjectSettings = io::read(&path)?;
     let defaults = to_layer(&ProjectSettings::default(), &path)?;
     let user = to_layer(&user, &path)?;
     let repo = repo::layer(Path::new(&dir));
+    let repo_model = repo
+        .as_ref()
+        .and_then(|layer| layer.pointer("/claude/llm/model"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
     let mut lower = vec![&defaults];
     lower.extend(repo.as_ref());
     lower.push(&user);
     effective(merge::merge(&lower, managed.projects.as_ref()), &path)
+        .map(|effective| (effective, repo_model))
 }
 
 fn load_machine_with(
@@ -634,6 +669,7 @@ mod tests {
         write_legacy(&data_dir, &legacy_config(tmp.path()));
         let imported = import_legacy_config(&data_dir).unwrap();
         assert_eq!(imported, Some(2));
+        assert!(machine_file_exists(&data_dir));
 
         let machine = load_machine_with(&data_dir, &Managed::default())
             .unwrap()
@@ -691,7 +727,7 @@ mod tests {
     fn without_a_legacy_config_there_is_nothing_to_import() {
         let tmp = tempfile::tempdir().unwrap();
         assert_eq!(import_legacy_config(tmp.path()).unwrap(), None);
-        assert!(!io::exists(&io::machine_path(tmp.path())));
+        assert!(!machine_file_exists(tmp.path()));
     }
 
     #[test]
@@ -760,6 +796,100 @@ mod tests {
         write_legacy(&data_dir, &legacy);
         assert!(import_legacy_config(&data_dir).is_err());
         assert!(!io::exists(&io::machine_path(&data_dir)));
+    }
+
+    #[test]
+    fn the_user_layer_alone_leaves_out_the_repository_and_the_organization() {
+        let f = fixture();
+        update_with(&f.data_dir, &Managed::default(), "acme", |s| {
+            set_env(s, "MINE", "1");
+        })
+        .unwrap();
+        std::fs::write(
+            f.project_dir.join(".speedwave.json"),
+            r#"{"claude": {"llm": {"model": "repo-model"}}}"#,
+        )
+        .unwrap();
+
+        let user = load_user_in(&f.data_dir, "acme").unwrap();
+
+        assert_eq!(env_of(&user).len(), 1);
+        assert!(user.claude.unwrap().llm.is_none());
+        let merged = load_with(&f.data_dir, &Managed::default(), "acme").unwrap();
+        assert_eq!(
+            merged
+                .settings
+                .claude
+                .unwrap()
+                .llm
+                .unwrap()
+                .model
+                .as_deref(),
+            Some("repo-model")
+        );
+        assert!(matches!(
+            load_user_in(&f.data_dir, "ghost").unwrap_err(),
+            SettingsError::UnknownProject(_)
+        ));
+    }
+
+    #[test]
+    fn a_machine_write_is_refused_while_the_legacy_config_cannot_be_imported() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let legacy = data_dir.join("config.json");
+        std::fs::write(&legacy, "{\n  \"projects\": 5\n}").unwrap();
+
+        let refused = update_machine_in(&data_dir, |machine| {
+            machine.active_project = Some("acme".into());
+        });
+
+        match refused.unwrap_err() {
+            SettingsError::Corrupt { file, .. } => assert_eq!(file, legacy.display().to_string()),
+            other => panic!("expected Corrupt, got {other:?}"),
+        }
+        assert!(!io::exists(&io::machine_path(&data_dir)));
+        assert_eq!(
+            std::fs::read_to_string(&legacy).unwrap(),
+            "{\n  \"projects\": 5\n}"
+        );
+        assert!(import_legacy_config(&data_dir).is_err());
+        assert!(legacy.exists());
+    }
+
+    #[test]
+    fn a_machine_write_imports_a_pending_legacy_config_first() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        write_legacy(&data_dir, &legacy_config(tmp.path()));
+
+        update_machine_in(&data_dir, |machine| {
+            machine.active_project = Some("acme".into());
+        })
+        .unwrap();
+
+        let machine = load_machine_with(&data_dir, &Managed::default())
+            .unwrap()
+            .settings;
+        assert_eq!(machine.projects.len(), 2);
+        assert_eq!(machine.active_project.as_deref(), Some("acme"));
+        assert!(io::exists(&io::project_path(&data_dir, "acme").unwrap()));
+    }
+
+    #[test]
+    fn a_legacy_project_with_an_unsafe_name_leaves_no_file_behind_and_refuses_machine_writes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let mut legacy = legacy_config(tmp.path());
+        legacy["projects"][1]["name"] = json!("../escape");
+        write_legacy(&data_dir, &legacy);
+
+        assert!(update_machine_in(&data_dir, |_| {}).is_err());
+
+        assert!(!io::exists(&io::project_path(&data_dir, "acme").unwrap()));
+        assert!(!io::exists(&io::machine_path(&data_dir)));
+        assert!(data_dir.join("config.json").exists());
     }
 
     #[test]

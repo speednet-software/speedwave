@@ -1,5 +1,7 @@
 use std::path::Path;
 
+use speedwave_runtime::api::settings::machine_file_exists;
+
 use crate::Migration;
 
 pub(super) const MIGRATION: Migration = Migration {
@@ -9,7 +11,6 @@ pub(super) const MIGRATION: Migration = Migration {
 
 const ADDED_IN: &str = "v0.23.0";
 const SETTINGS_ADDED_IN: &str = "v0.24.0";
-const MACHINE_SETTINGS: &str = "settings.json";
 
 const PLACEHOLDERS: &[&str] = &["{project}", "{service}", "{plugin}"];
 
@@ -17,7 +18,7 @@ struct LegacyPath {
     pattern: &'static str,
     reason: &'static str,
     added_in: &'static str,
-    replaced_by: Option<&'static str>,
+    replaced_by: Option<fn(&Path) -> bool>,
 }
 
 const LEGACY_PATHS: &[LegacyPath] = &[
@@ -128,13 +129,13 @@ const LEGACY_PATHS: &[LegacyPath] = &[
         pattern: "config.json",
         reason: "user config of the single-file layout, now split into settings files",
         added_in: SETTINGS_ADDED_IN,
-        replaced_by: Some(MACHINE_SETTINGS),
+        replaced_by: Some(machine_file_exists),
     },
     LegacyPath {
         pattern: "config.lock",
         reason: "lock file of the single-file user config",
         added_in: SETTINGS_ADDED_IN,
-        replaced_by: Some(MACHINE_SETTINGS),
+        replaced_by: Some(machine_file_exists),
     },
 ];
 
@@ -175,7 +176,7 @@ fn remove_paths(
     for legacy in paths.iter().filter(|legacy| {
         legacy
             .replaced_by
-            .is_none_or(|file| data_dir.join(file).exists())
+            .is_none_or(|replacement_exists| replacement_exists(data_dir))
     }) {
         let Some(segments) = parse_pattern(legacy.pattern) else {
             let text = format!("legacy path pattern {} is not valid", legacy.pattern);

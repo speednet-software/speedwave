@@ -468,7 +468,6 @@
       "type": "object"
     },
     "LlmEgress": {
-      "description": "Gateway of the organization for the Anthropic route.",
       "properties": {
         "anthropic_base_url": {
           "type": "string"
@@ -569,6 +568,7 @@
       ]
     },
     "ManagedMachine": {
+      "additionalProperties": false,
       "description": "The fields of the machine settings file that an organization can set.",
       "properties": {
         "telemetry": {
@@ -1028,7 +1028,7 @@
             }
           ],
           "default": null,
-          "description": "PII policy selection (`None` = compiled-in default)."
+          "description": "PII policy selection."
         },
         "read_only": {
           "description": "Project-wide read-only mode.",
@@ -1172,7 +1172,7 @@
           "type": "null"
         }
       ],
-      "description": "Fields of the machine settings file. A field set here overrides the user's value and the\nuser cannot change it."
+      "description": "Fields of the machine settings file. A field set here overrides the user's value and the user cannot change it."
     },
     "projects": {
       "anyOf": [
@@ -1183,7 +1183,7 @@
           "type": "null"
         }
       ],
-      "description": "Fields of the project settings file, applied to every project. A field set here overrides\nthe user's value in every project and the user cannot change it. A list set here replaces\nthe user's list as a whole."
+      "description": "Fields of the project settings file, applied to every project. A field set here overrides the user's value in every project and the user cannot change it. A list set here replaces the user's list as a whole."
     }
   },
   "title": "Speedwave managed-config.json",

@@ -135,7 +135,7 @@ fn project_dir(machine: &MachineSettings, name: &str) -> anyhow::Result<PathBuf>
                 .map(|p| p.name.as_str())
                 .collect::<Vec<_>>()
                 .join(", ");
-            anyhow::anyhow!("project '{name}' not found in config. Available projects: {available}")
+            anyhow::anyhow!("project '{name}' is not registered. Available projects: {available}")
         })
 }
 
@@ -262,7 +262,7 @@ mod tests {
         let action = CliAction::Run(Some("typo".to_string()));
         let err = resolve_action_project(&action, &cfg).unwrap_err();
         assert!(
-            err.to_string().contains("not found in config"),
+            err.to_string().contains("is not registered"),
             "expected not-found error, got: {err}"
         );
     }
@@ -430,7 +430,7 @@ mod tests {
         );
 
         assert!(
-            message.contains("project 'typo' not found in config"),
+            message.contains("project 'typo' is not registered"),
             "{message}"
         );
         assert!(!data.path().join("logs").exists());
@@ -444,7 +444,7 @@ mod tests {
         let message = prepare_error(&CliAction::Logout(None), data.path(), machine);
 
         assert!(
-            message.contains("project 'ghost' not found in config. Available projects: alpha"),
+            message.contains("project 'ghost' is not registered. Available projects: alpha"),
             "{message}"
         );
         assert!(!data.path().join("logs").exists());
@@ -494,7 +494,7 @@ mod tests {
         let message = prepare_error(&action, data.path(), machine);
 
         assert!(
-            message.contains("project 'typo' not found in config"),
+            message.contains("project 'typo' is not registered"),
             "{message}"
         );
         assert!(!data.path().join("logs").exists());

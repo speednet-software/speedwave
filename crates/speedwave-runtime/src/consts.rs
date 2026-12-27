@@ -2324,7 +2324,7 @@ mod tests {
                 home
             ),
             None,
-            "the pre-SPEED-533 filename no longer names this instance"
+            "the earlier filename no longer names this instance"
         );
         assert_eq!(
             data_dir_from_cli_exe(true, std::path::Path::new("/tmp/speedwave.exe"), home),

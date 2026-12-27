@@ -1,9 +1,7 @@
 use crate::defaults;
 use crate::git_allowlist::GitForgeService;
 use crate::settings::{Limits, MachineSettings, ProjectSettings};
-use crate::transcript_prompts::{
-    validated as validated_transcript_prompts, TranscriptPrompt, TranscriptPromptsError,
-};
+use crate::transcript_prompts::TranscriptPrompt;
 use serde::{Deserialize, Serialize};
 use speedwave_access_policy::AccessMode;
 use speedwave_browser_policy::BrowserSettings;
@@ -841,13 +839,13 @@ pub struct SelectedIde {
 #[schemars(!from)]
 pub struct UiPrefsConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
-    features: Option<crate::feature_flags::FeatureFlagsConfig>,
+    pub(crate) features: Option<crate::feature_flags::FeatureFlagsConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    notifications: Option<NotificationPrefsConfig>,
+    pub(crate) notifications: Option<NotificationPrefsConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    keep_awake: Option<bool>,
+    pub(crate) keep_awake: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    transcript_prompts: Option<Vec<TranscriptPrompt>>,
+    pub(crate) transcript_prompts: Option<Vec<TranscriptPrompt>>,
 }
 
 #[derive(Deserialize)]
@@ -1396,6 +1394,7 @@ fn redact_url_userinfo(raw: &str) -> String {
 struct InvalidOtlpEndpoint {
     endpoint: String,
     reason: String,
+    mdm_locked: bool,
 }
 
 impl std::fmt::Display for InvalidOtlpEndpoint {
@@ -1409,6 +1408,11 @@ impl std::fmt::Display for InvalidOtlpEndpoint {
 }
 
 impl std::error::Error for InvalidOtlpEndpoint {}
+
+enum TelemetryFault {
+    Organization(anyhow::Error),
+    Local(anyhow::Error),
+}
 
 /// Merges the user and MDM telemetry layers per-field (MDM wins + locks), then
 /// gates: `enabled=false` suppresses output, `enabled=true` w/o endpoint fails closed.
@@ -1564,6 +1568,7 @@ pub fn resolve_telemetry(
             anyhow::Error::new(InvalidOtlpEndpoint {
                 endpoint: redact_url_userinfo(ep),
                 reason,
+                mdm_locked: managed.is_some_and(|m| m.endpoint.is_some()),
             })
         })?,
         None => anyhow::bail!("telemetry enabled but no OTLP endpoint configured"),
@@ -1598,77 +1603,6 @@ pub fn resolve_telemetry(
         any_locked,
         kill_switch,
     })
-}
-
-impl crate::settings::MachineSettings {
-    /// `true` when the user turned the feature on; a missing flag is off (top-level only).
-    pub fn feature_enabled(&self, feature: crate::feature_flags::Feature) -> bool {
-        self.ui
-            .as_ref()
-            .and_then(|u| u.features.as_ref())
-            .is_some_and(|f| f.enabled(feature))
-    }
-
-    /// Stores the feature flag explicitly.
-    pub fn set_feature_enabled(&mut self, feature: crate::feature_flags::Feature, enabled: bool) {
-        self.ui
-            .get_or_insert_with(Default::default)
-            .features
-            .get_or_insert_with(Default::default)
-            .set(feature, enabled);
-    }
-
-    /// Every registered feature with its state, keyed by config key (top-level only).
-    pub fn feature_flags(&self) -> std::collections::BTreeMap<&'static str, bool> {
-        crate::feature_flags::Feature::ALL
-            .into_iter()
-            .map(|f| (f.key(), self.feature_enabled(f)))
-            .collect()
-    }
-
-    /// Notification switches, every unset one resolved to on (top-level only).
-    pub fn notification_prefs(&self) -> NotificationPrefs {
-        self.ui
-            .as_ref()
-            .and_then(|u| u.notifications.as_ref())
-            .map(NotificationPrefs::from)
-            .unwrap_or_else(|| NotificationPrefs::from(&NotificationPrefsConfig::default()))
-    }
-
-    /// Stores every notification switch explicitly.
-    pub fn set_notification_prefs(&mut self, prefs: NotificationPrefs) {
-        self.ui.get_or_insert_with(Default::default).notifications = Some(prefs.into());
-    }
-
-    /// `true` unless the user turned off keeping the computer awake (top-level only).
-    pub fn keep_awake_enabled(&self) -> bool {
-        self.ui.as_ref().and_then(|u| u.keep_awake).unwrap_or(true)
-    }
-
-    /// Stores the keep-awake switch explicitly.
-    pub fn set_keep_awake(&mut self, enabled: bool) {
-        self.ui.get_or_insert_with(Default::default).keep_awake = Some(enabled);
-    }
-
-    /// The saved transcript prompts.
-    pub fn transcript_prompts(&self) -> Vec<TranscriptPrompt> {
-        self.ui
-            .as_ref()
-            .and_then(|u| u.transcript_prompts.clone())
-            .unwrap_or_default()
-    }
-
-    /// Replaces the transcript prompts.
-    pub fn set_transcript_prompts(
-        &mut self,
-        prompts: Vec<TranscriptPrompt>,
-    ) -> Result<(), TranscriptPromptsError> {
-        let prompts = validated_transcript_prompts(prompts)?;
-        self.ui
-            .get_or_insert_with(Default::default)
-            .transcript_prompts = Some(prompts);
-        Ok(())
-    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -1728,6 +1662,18 @@ impl Default for ResolvedClaudeConfig {
     }
 }
 
+/// Fails when the organization's telemetry policy cannot be applied.
+pub fn check_telemetry_policy_at_boot() -> anyhow::Result<()> {
+    crate::settings::limits()?;
+    match crate::settings::load_machine() {
+        Ok(machine) => check_telemetry_policy(
+            machine.settings.telemetry.as_ref(),
+            machine.managed_telemetry()?.as_ref(),
+        ),
+        Err(_) => Ok(()),
+    }
+}
+
 /// Resolves a project's settings into the Claude and integration config the renderer reads.
 pub fn resolve_project_config(
     project: &str,
@@ -1740,9 +1686,10 @@ pub(crate) fn resolve_project_config_in(
     project: &str,
 ) -> anyhow::Result<(ResolvedClaudeConfig, ResolvedIntegrationsConfig)> {
     let machine = crate::settings::load_machine_in(data_dir)?;
-    let settings = crate::settings::load_in(data_dir, project)?;
+    let (settings, repo_model) = crate::settings::load_with_repo_model_in(data_dir, project)?;
     let limits = crate::settings::limits_in(data_dir)?;
-    Ok(resolve_from(ResolveInputs {
+    let policy_file = crate::managed_config::policy_file_label(data_dir);
+    resolve_from(ResolveInputs {
         data_dir,
         project,
         telemetry_policy: machine.managed_telemetry()?,
@@ -1750,8 +1697,10 @@ pub(crate) fn resolve_project_config_in(
         read_only_locked: settings.read_only_locked(),
         pii_policies_locked: settings.pii_policies_locked(),
         settings: &settings.settings,
+        repo_model,
         limits: &limits,
-    }))
+        policy_file: &policy_file,
+    })
 }
 
 pub(crate) struct ResolvedProject {
@@ -1785,10 +1734,14 @@ struct ResolveInputs<'a> {
     telemetry_policy: Option<ManagedTelemetryConfig>,
     read_only_locked: bool,
     pii_policies_locked: bool,
+    repo_model: Option<String>,
     limits: &'a Limits,
+    policy_file: &'a str,
 }
 
-fn resolve_from(inputs: ResolveInputs) -> (ResolvedClaudeConfig, ResolvedIntegrationsConfig) {
+fn resolve_from(
+    inputs: ResolveInputs,
+) -> anyhow::Result<(ResolvedClaudeConfig, ResolvedIntegrationsConfig)> {
     let ResolveInputs {
         data_dir,
         project,
@@ -1797,8 +1750,19 @@ fn resolve_from(inputs: ResolveInputs) -> (ResolvedClaudeConfig, ResolvedIntegra
         telemetry_policy,
         read_only_locked,
         pii_policies_locked,
+        repo_model,
         limits,
+        policy_file,
     } = inputs;
+
+    if let Some(TelemetryFault::Organization(error)) =
+        telemetry_fault(machine.telemetry.as_ref(), telemetry_policy.as_ref())
+    {
+        anyhow::bail!(
+            "{policy_file}: the organization telemetry policy cannot be applied: {error:#}. \
+             Contact your administrator to correct the managed configuration."
+        );
+    }
 
     let mut env = defaults::base_env();
     let mut integrations = ResolvedIntegrationsConfig::default();
@@ -1849,9 +1813,8 @@ fn resolve_from(inputs: ResolveInputs) -> (ResolvedClaudeConfig, ResolvedIntegra
         .as_ref()
         .and_then(|c| c.llm.clone())
         .unwrap_or_default();
-    let model_suggestion = llm.model.clone();
     migrate_llm(&mut llm, AnthropicEvidence::detect_in(data_dir, project));
-    apply_repo_model_suggestion(&mut llm, model_suggestion);
+    apply_repo_model_suggestion(&mut llm, repo_model);
 
     llm.sync_has_api_key_from_disk_in(data_dir, project);
     if limits.restricts_llm_to_anthropic() {
@@ -1911,7 +1874,48 @@ fn resolve_from(inputs: ResolveInputs) -> (ResolvedClaudeConfig, ResolvedIntegra
         access,
         llm_egress: limits.llm_egress.clone(),
     };
-    (claude, integrations)
+    Ok((claude, integrations))
+}
+
+fn check_telemetry_policy(
+    user: Option<&TelemetryConfig>,
+    managed: Option<&ManagedTelemetryConfig>,
+) -> anyhow::Result<()> {
+    match telemetry_fault(user, managed) {
+        None => Ok(()),
+        Some(TelemetryFault::Organization(error)) => Err(error),
+        Some(TelemetryFault::Local(error)) => Err(anyhow::anyhow!(
+            "invalid local telemetry configuration (no organization policy involved): {error}"
+        )),
+    }
+}
+
+fn telemetry_fault(
+    user: Option<&TelemetryConfig>,
+    managed: Option<&ManagedTelemetryConfig>,
+) -> Option<TelemetryFault> {
+    resolve_telemetry(user, managed)
+        .err()
+        .and_then(|error| classify_telemetry_fault(user, managed, error))
+}
+
+fn classify_telemetry_fault(
+    user: Option<&TelemetryConfig>,
+    managed: Option<&ManagedTelemetryConfig>,
+    error: anyhow::Error,
+) -> Option<TelemetryFault> {
+    let endpoint = error.downcast_ref::<InvalidOtlpEndpoint>();
+    let organization_endpoint = endpoint.is_some_and(|ep| ep.mdm_locked);
+    let degrades =
+        endpoint.is_some_and(|ep| !ep.mdm_locked) && managed.and_then(|m| m.enabled) != Some(true);
+    if degrades {
+        None
+    } else if organization_endpoint || (managed.is_some() && resolve_telemetry(user, None).is_ok())
+    {
+        Some(TelemetryFault::Organization(error))
+    } else {
+        Some(TelemetryFault::Local(error))
+    }
 }
 
 fn apply_repo_model_suggestion(llm: &mut LlmConfig, suggestion: Option<String>) {
@@ -2043,14 +2047,15 @@ mod tests {
     use super::*;
 
     use crate::feature_flags::Feature;
-    use crate::settings::RegisteredProject;
+    use crate::transcript_prompts::TranscriptPromptsError;
 
-    fn resolve_for_test(
-        data_dir: &Path,
-        machine: &MachineSettings,
-        settings: &ProjectSettings,
-    ) -> (ResolvedClaudeConfig, ResolvedIntegrationsConfig) {
-        resolve_from(ResolveInputs {
+    fn resolve_inputs<'a>(
+        data_dir: &'a Path,
+        machine: &'a MachineSettings,
+        settings: &'a ProjectSettings,
+        limits: &'a Limits,
+    ) -> ResolveInputs<'a> {
+        ResolveInputs {
             data_dir,
             project: "test-project",
             machine,
@@ -2058,8 +2063,24 @@ mod tests {
             telemetry_policy: None,
             read_only_locked: false,
             pii_policies_locked: false,
-            limits: &Limits::default(),
-        })
+            repo_model: None,
+            limits,
+            policy_file: "managed-config.json",
+        }
+    }
+
+    fn resolve_for_test(
+        data_dir: &Path,
+        machine: &MachineSettings,
+        settings: &ProjectSettings,
+    ) -> (ResolvedClaudeConfig, ResolvedIntegrationsConfig) {
+        resolve_from(resolve_inputs(
+            data_dir,
+            machine,
+            settings,
+            &Limits::default(),
+        ))
+        .unwrap()
     }
 
     fn resolve_claude_for_test(
@@ -2087,15 +2108,12 @@ mod tests {
         limits: &Limits,
     ) -> ResolvedClaudeConfig {
         resolve_from(ResolveInputs {
-            data_dir,
-            project: "test-project",
-            machine: &MachineSettings::default(),
-            settings,
             telemetry_policy,
             read_only_locked,
             pii_policies_locked,
-            limits,
+            ..resolve_inputs(data_dir, &MachineSettings::default(), settings, limits)
         })
+        .unwrap()
         .0
     }
 
@@ -3283,6 +3301,199 @@ mod tests {
         assert!(err.downcast_ref::<InvalidOtlpEndpoint>().is_some());
     }
 
+    fn bad_endpoint() -> String {
+        "http://198.18.0.10:4318".into()
+    }
+
+    #[test]
+    fn an_invalid_organization_telemetry_policy_stops_the_resolution_and_names_the_file() {
+        let managed = ManagedTelemetryConfig {
+            enabled: Some(true),
+            endpoint: Some(bad_endpoint()),
+            ..Default::default()
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let error = resolve_from(ResolveInputs {
+            telemetry_policy: Some(managed),
+            policy_file: "/Library/Speedwave/managed-config.json",
+            ..resolve_inputs(
+                tmp.path(),
+                &MachineSettings::default(),
+                &ProjectSettings::default(),
+                &Limits::default(),
+            )
+        })
+        .map(|_| ())
+        .unwrap_err();
+        let text = format!("{error:#}");
+        assert!(
+            text.contains("/Library/Speedwave/managed-config.json"),
+            "{text}"
+        );
+        assert!(text.contains("198.18.0.10"), "{text}");
+        assert!(text.contains("Contact your administrator"), "{text}");
+    }
+
+    #[test]
+    fn a_user_telemetry_endpoint_fault_degrades_to_disabled_telemetry_without_an_error() {
+        let machine = MachineSettings {
+            telemetry: Some(TelemetryConfig {
+                enabled: Some(true),
+                endpoint: Some(bad_endpoint()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let (claude, _) = resolve_from(resolve_inputs(
+            tmp.path(),
+            &machine,
+            &ProjectSettings::default(),
+            &Limits::default(),
+        ))
+        .unwrap();
+        assert!(!claude.telemetry.any_locked);
+        assert_eq!(
+            claude
+                .env
+                .get(crate::telemetry_env::ENABLE_KEY)
+                .map(String::as_str),
+            Some("0")
+        );
+    }
+
+    #[test]
+    fn a_valid_organization_telemetry_policy_keeps_the_telemetry_locked() {
+        let managed = ManagedTelemetryConfig {
+            enabled: Some(true),
+            endpoint: Some("https://corp.example.com:4318".into()),
+            ..Default::default()
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let (claude, _) = resolve_from(ResolveInputs {
+            telemetry_policy: Some(managed),
+            ..resolve_inputs(
+                tmp.path(),
+                &MachineSettings::default(),
+                &ProjectSettings::default(),
+                &Limits::default(),
+            )
+        })
+        .unwrap();
+        assert!(claude.telemetry.any_locked);
+    }
+
+    #[test]
+    fn the_boot_check_degrades_a_user_layer_invalid_endpoint() {
+        for endpoint in ["http://198.18.0.10:4318", "https://169.254.169.254/"] {
+            let user = TelemetryConfig {
+                enabled: Some(true),
+                endpoint: Some(endpoint.into()),
+                export_metrics: Some(true),
+                ..Default::default()
+            };
+            assert!(resolve_telemetry(Some(&user), None).is_err());
+            assert!(
+                check_telemetry_policy(Some(&user), None).is_ok(),
+                "{endpoint}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_boot_check_degrades_a_user_endpoint_when_the_organization_locks_an_unrelated_field() {
+        let user = TelemetryConfig {
+            enabled: Some(true),
+            endpoint: Some("http://198.19.0.1:4318".into()),
+            ..Default::default()
+        };
+        let managed = ManagedTelemetryConfig {
+            log_user_prompts: Some(false),
+            ..Default::default()
+        };
+        assert!(check_telemetry_policy(Some(&user), Some(&managed)).is_ok());
+    }
+
+    #[test]
+    fn the_boot_check_fails_for_an_invalid_organization_endpoint() {
+        let managed = ManagedTelemetryConfig {
+            enabled: Some(true),
+            endpoint: Some(bad_endpoint()),
+            ..Default::default()
+        };
+        assert!(check_telemetry_policy(None, Some(&managed)).is_err());
+        let user_on = TelemetryConfig {
+            enabled: Some(true),
+            ..Default::default()
+        };
+        let endpoint_only = ManagedTelemetryConfig {
+            endpoint: Some(bad_endpoint()),
+            ..Default::default()
+        };
+        assert!(check_telemetry_policy(Some(&user_on), Some(&endpoint_only)).is_err());
+    }
+
+    #[test]
+    fn the_boot_check_fails_when_the_organization_forces_telemetry_on() {
+        let managed = ManagedTelemetryConfig {
+            enabled: Some(true),
+            ..Default::default()
+        };
+        let user = TelemetryConfig {
+            enabled: Some(true),
+            endpoint: Some(bad_endpoint()),
+            ..Default::default()
+        };
+        assert!(check_telemetry_policy(Some(&user), Some(&managed)).is_err());
+        assert!(check_telemetry_policy(None, Some(&managed)).is_err());
+    }
+
+    #[test]
+    fn the_boot_check_names_a_local_fault_as_not_organization_policy() {
+        let user = TelemetryConfig {
+            enabled: Some(true),
+            ..Default::default()
+        };
+        let error = check_telemetry_policy(Some(&user), None).unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("no organization policy involved"));
+    }
+
+    #[test]
+    fn the_boot_check_passes_for_valid_and_disabled_configs() {
+        assert!(check_telemetry_policy(None, None).is_ok());
+        let valid = TelemetryConfig {
+            enabled: Some(true),
+            endpoint: Some("https://collector.example.com:4318".into()),
+            export_metrics: Some(true),
+            ..Default::default()
+        };
+        assert!(check_telemetry_policy(Some(&valid), None).is_ok());
+        let off_with_bad_endpoint = TelemetryConfig {
+            enabled: Some(false),
+            endpoint: Some(bad_endpoint()),
+            ..Default::default()
+        };
+        assert!(check_telemetry_policy(Some(&off_with_bad_endpoint), None).is_ok());
+    }
+
+    #[test]
+    fn the_boot_check_accepts_a_valid_organization_endpoint_over_an_invalid_user_one() {
+        let user = TelemetryConfig {
+            enabled: Some(true),
+            endpoint: Some(bad_endpoint()),
+            ..Default::default()
+        };
+        let managed = ManagedTelemetryConfig {
+            enabled: Some(true),
+            endpoint: Some("https://corp.example.com:4318".into()),
+            export_metrics: Some(true),
+            ..Default::default()
+        };
+        assert!(check_telemetry_policy(Some(&user), Some(&managed)).is_ok());
+    }
+
     #[test]
     fn endpoint_error_never_carries_embedded_credentials() {
         let user = TelemetryConfig {
@@ -3526,23 +3737,19 @@ mod tests {
                 "https://user-picked-host.example.com",
             ),
         ]);
-        let managed = ManagedTelemetryConfig {
-            enabled: Some(true),
+        let machine = MachineSettings {
+            telemetry: Some(TelemetryConfig {
+                enabled: Some(true),
+                endpoint: Some(bad_endpoint()),
+                ..Default::default()
+            }),
             ..Default::default()
         };
-        assert!(resolve_telemetry(None, Some(&managed)).is_err());
-        let resolved = resolve_managed_for_test(
-            tmp.path(),
-            &settings,
-            Some(managed),
-            false,
-            false,
-            &Limits::default(),
-        );
+        let resolved = resolve_claude_for_test(tmp.path(), &machine, &settings);
         assert_eq!(
             resolved.env.get("CLAUDE_CODE_ENABLE_TELEMETRY"),
             Some(&"0".to_string()),
-            "an unresolvable policy must force the master switch off, not pass the user's raw value"
+            "an unresolvable user telemetry config must force the master switch off, not pass the user's raw value"
         );
         assert!(
             !resolved.env.contains_key("OTEL_EXPORTER_OTLP_ENDPOINT"),
@@ -4046,6 +4253,44 @@ mod tests {
             AnthropicEvidence::detect_in(dir.path(), "p"),
             AnthropicEvidence::ApiKey,
             "api key beats oauth"
+        );
+    }
+
+    #[test]
+    fn a_legacy_model_of_the_user_does_not_replace_the_repository_model_suggestion() {
+        let local = LlmProviderEntry {
+            id: "local".into(),
+            kind: LlmProviderKind::Local,
+            base_url: Some("http://host.docker.internal:1234".into()),
+            model: None,
+            has_api_key: false,
+            context_tokens: None,
+            has_custom_headers: false,
+        };
+        let settings = settings_with_llm(LlmConfig {
+            schema_version: Some(LLM_SCHEMA_VERSION),
+            providers: vec![local],
+            active: Some(LlmActive {
+                provider_id: "local".into(),
+                model: None,
+            }),
+            model: Some("legacy-user-model".into()),
+            ..Default::default()
+        });
+        let tmp = tempfile::tempdir().unwrap();
+        let (claude, _) = resolve_from(ResolveInputs {
+            repo_model: Some("qwen2.5-coder".into()),
+            ..resolve_inputs(
+                tmp.path(),
+                &MachineSettings::default(),
+                &settings,
+                &Limits::default(),
+            )
+        })
+        .unwrap();
+        assert_eq!(
+            claude.llm.effective_active_model().as_deref(),
+            Some("qwen2.5-coder")
         );
     }
 
@@ -5806,91 +6051,6 @@ mod tests {
         assert_eq!(
             resolved.enabled_plugin_service_ids(),
             vec!["example-plugin"]
-        );
-    }
-
-    fn registered(name: &str, dir: &str) -> RegisteredProject {
-        RegisteredProject {
-            name: name.to_string(),
-            dir: dir.to_string(),
-        }
-    }
-
-    fn make_config_with_projects() -> MachineSettings {
-        MachineSettings {
-            projects: vec![
-                registered("alpha", "/tmp/alpha"),
-                registered("beta", "/tmp/beta"),
-            ],
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn test_find_project_found() {
-        let config = make_config_with_projects();
-        let project = config.find_project("alpha");
-        assert!(project.is_some());
-        assert_eq!(project.unwrap().dir, "/tmp/alpha");
-    }
-
-    #[test]
-    fn test_find_project_not_found() {
-        let config = make_config_with_projects();
-        assert!(config.find_project("missing").is_none());
-    }
-
-    #[test]
-    fn test_find_project_empty_name() {
-        let config = make_config_with_projects();
-        assert!(config.find_project("").is_none());
-    }
-
-    #[test]
-    fn test_require_project_found() {
-        let config = make_config_with_projects();
-        let project = config.require_project("beta").unwrap();
-        assert_eq!(project.dir, "/tmp/beta");
-    }
-
-    #[test]
-    fn test_require_project_not_found_returns_error() {
-        let config = make_config_with_projects();
-        let result = config.require_project("missing");
-        assert!(result.is_err());
-        let err = result.unwrap_err().to_string();
-        assert!(
-            err.contains("missing"),
-            "error should contain project name, got: {err}"
-        );
-    }
-
-    #[test]
-    fn test_active_project_entry_returns_matching_project() {
-        let config = MachineSettings {
-            active_project: Some("beta".to_string()),
-            ..make_config_with_projects()
-        };
-        let entry = config.active_project_entry();
-        assert!(entry.is_some());
-        assert_eq!(entry.unwrap().name, "beta");
-    }
-
-    #[test]
-    fn test_active_project_entry_returns_none_when_no_active() {
-        let config = make_config_with_projects();
-        assert!(config.active_project_entry().is_none());
-    }
-
-    #[test]
-    fn test_active_project_entry_returns_none_when_dangling() {
-        let config = MachineSettings {
-            active_project: Some("deleted-project".to_string()),
-            ..make_config_with_projects()
-        };
-        assert!(
-            config.active_project_entry().is_none(),
-            "should return None when active_project references a non-existent project"
         );
     }
 

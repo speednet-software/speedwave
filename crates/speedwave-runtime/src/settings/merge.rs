@@ -32,18 +32,6 @@ pub(super) fn first_overlap<'a>(path: &str, locked: &'a BTreeSet<String>) -> Opt
         .find(|candidate| overlaps(path, candidate))
 }
 
-fn overlay(base: &mut Value, top: &Value) {
-    match (base, top) {
-        (_, Value::Null) => {}
-        (Value::Object(base), Value::Object(top)) => {
-            for (key, value) in top.iter().filter(|(_, value)| !value.is_null()) {
-                overlay(base.entry(key).or_insert(Value::Null), value);
-            }
-        }
-        (base, top) => *base = without_nulls(top),
-    }
-}
-
 pub(super) fn without_nulls(value: &Value) -> Value {
     match value {
         Value::Object(map) => Value::Object(
@@ -53,6 +41,18 @@ pub(super) fn without_nulls(value: &Value) -> Value {
                 .collect(),
         ),
         other => other.clone(),
+    }
+}
+
+fn overlay(base: &mut Value, top: &Value) {
+    match (base, top) {
+        (_, Value::Null) => {}
+        (Value::Object(base), Value::Object(top)) => {
+            for (key, value) in top.iter().filter(|(_, value)| !value.is_null()) {
+                overlay(base.entry(key).or_insert(Value::Null), value);
+            }
+        }
+        (base, top) => *base = without_nulls(top),
     }
 }
 

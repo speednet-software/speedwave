@@ -19,6 +19,7 @@ const RESERVED_HEADER_NAMES: [&str; 12] = [
 ];
 
 #[derive(Deserialize, JsonSchema)]
+#[schemars(rename = "LlmEgress")]
 struct RawLlmEgress {
     anthropic_base_url: String,
     #[serde(default)]
@@ -29,7 +30,6 @@ struct RawLlmEgress {
     ignored: BTreeMap<String, IgnoredAny>,
 }
 
-/// Gateway of the organization for the Anthropic route.
 #[derive(Clone, JsonSchema)]
 #[schemars(with = "RawLlmEgress")]
 pub(crate) struct LlmEgress {

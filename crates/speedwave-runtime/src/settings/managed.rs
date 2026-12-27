@@ -8,33 +8,38 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
 use super::error::SettingsError;
+use super::schema::project_settings_schema;
 use super::types::{Limits, ProjectSettings};
 use crate::config::{ManagedTelemetryConfig, UiPrefsConfig};
 
 const KNOWN_KEYS: [&str; 3] = ["machine", "projects", "limits"];
 const READ_ONLY_FIELD: &str = "read_only";
 
-/// The file `managed-config.json`: values the organization forces and limits it sets.
 #[derive(Deserialize, JsonSchema)]
-#[schemars(title = "Speedwave managed-config.json")]
+#[schemars(
+    title = "Speedwave managed-config.json",
+    description = "The file `managed-config.json`: values the organization forces and limits it sets."
+)]
 pub(super) struct ManagedFile {
-    /// Fields of the machine settings file. A field set here overrides the user's value and the
-    /// user cannot change it.
+    #[schemars(
+        description = "Fields of the machine settings file. A field set here overrides the user's value and the user cannot change it."
+    )]
     machine: Option<ManagedMachine>,
-    /// Fields of the project settings file, applied to every project. A field set here overrides
-    /// the user's value in every project and the user cannot change it. A list set here replaces
-    /// the user's list as a whole.
+    #[schemars(
+        description = "Fields of the project settings file, applied to every project. A field set here overrides the user's value in every project and the user cannot change it. A list set here replaces the user's list as a whole."
+    )]
     projects: Option<Layer<ProjectSettings>>,
-    /// Constraints that are not values of a settings field.
+    #[schemars(description = "Constraints that are not values of a settings field.")]
     limits: Option<Limits>,
 }
 
-/// The fields of the machine settings file that an organization can set.
 #[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(description = "The fields of the machine settings file that an organization can set.")]
 struct ManagedMachine {
-    /// OTLP telemetry.
+    #[schemars(description = "OTLP telemetry.")]
     telemetry: Option<ManagedTelemetryConfig>,
-    /// UI preferences.
+    #[schemars(description = "UI preferences.")]
     ui: Option<UiPrefsConfig>,
 }
 
@@ -80,8 +85,12 @@ impl<T: JsonSchema> JsonSchema for Layer<T> {
 }
 
 pub(super) fn load(data_dir: &Path) -> Result<Managed, SettingsError> {
-    let source = crate::managed_config::policy_source(data_dir)
-        .map_err(|e| SettingsError::invalid(Path::new("managed-config.json"), format!("{e:#}")))?;
+    let source = crate::managed_config::policy_source(data_dir).map_err(|e| {
+        SettingsError::invalid(
+            Path::new(&crate::managed_config::policy_file_label(data_dir)),
+            format!("{e:#}"),
+        )
+    })?;
     match source {
         Some(source) => read(&source.path, source.allows_http),
         None => Ok(Managed::default()),
@@ -121,6 +130,7 @@ fn parse(
         .map(|machine| serde_json::to_value(machine).map_err(|e| SettingsError::invalid(file, e)))
         .transpose()?;
     let projects = typed.projects.map(|layer| layer.value);
+    check_known_fields(projects.as_ref(), file)?;
     check_read_only_forces_on(projects.as_ref(), file)?;
     let limits = typed.limits.unwrap_or_default();
     if let Some(egress) = &limits.llm_egress {
@@ -139,6 +149,72 @@ fn parse(
         },
         warnings,
     ))
+}
+
+fn check_known_fields(projects: Option<&Value>, file: &Path) -> Result<(), SettingsError> {
+    let schema = project_settings_schema();
+    let unknown = projects.and_then(|layer| unknown_field(layer, &schema, &schema, "projects"));
+    match unknown {
+        Some(path) => Err(SettingsError::invalid(
+            file,
+            format!("unknown field {path}"),
+        )),
+        None => Ok(()),
+    }
+}
+
+fn unknown_field(value: &Value, node: &Value, root: &Value, path: &str) -> Option<String> {
+    let branches = schema_branches(node, root);
+    match value {
+        Value::Object(map) => map.iter().find_map(|(key, child)| {
+            let child_path = format!("{path}.{key}");
+            let known: Vec<&Value> = branches
+                .iter()
+                .filter_map(|branch| branch.pointer(&format!("/properties/{}", escape(key))))
+                .chain(
+                    branches
+                        .iter()
+                        .filter_map(|branch| branch.get("additionalProperties")),
+                )
+                .collect();
+            let describes_fields = branches.iter().any(|b| b.get("properties").is_some());
+            if known.is_empty() && describes_fields {
+                Some(child_path)
+            } else {
+                known
+                    .iter()
+                    .find_map(|schema| unknown_field(child, schema, root, &child_path))
+            }
+        }),
+        Value::Array(items) => branches
+            .iter()
+            .filter_map(|branch| branch.get("items"))
+            .find_map(|schema| {
+                items
+                    .iter()
+                    .find_map(|item| unknown_field(item, schema, root, path))
+            }),
+        _ => None,
+    }
+}
+
+fn schema_branches<'a>(node: &'a Value, root: &'a Value) -> Vec<&'a Value> {
+    let target = node
+        .get("$ref")
+        .and_then(Value::as_str)
+        .and_then(|reference| reference.strip_prefix('#'))
+        .and_then(|pointer| root.pointer(pointer))
+        .unwrap_or(node);
+    let nested = ["anyOf", "oneOf", "allOf"]
+        .into_iter()
+        .filter_map(|keyword| target.get(keyword).and_then(Value::as_array))
+        .flatten()
+        .flat_map(|branch| schema_branches(branch, root));
+    std::iter::once(target).chain(nested).collect()
+}
+
+fn escape(key: &str) -> String {
+    key.replace('~', "~0").replace('/', "~1")
 }
 
 fn check_read_only_forces_on(projects: Option<&Value>, file: &Path) -> Result<(), SettingsError> {
@@ -215,12 +291,10 @@ mod tests {
     }
 
     #[test]
-    fn the_machine_part_cannot_carry_the_project_registry_the_active_project_or_the_ide() {
-        let (managed, _) = parsed(
-            r#"{"machine": {"projects": [{"name": "x", "dir": "/x"}], "active_project": "x",
-                "selected_ide": {"ide_name": "i", "port": 1}, "telemetry": {"enabled": true}}}"#,
-        )
-        .unwrap();
+    fn the_machine_part_holds_the_telemetry_and_the_ui_only() {
+        let (managed, _) =
+            parsed(r#"{"machine": {"telemetry": {"enabled": true}, "ui": {"keep_awake": false}}}"#)
+                .unwrap();
         let machine = managed.machine.unwrap();
         let keys: Vec<&String> = machine.as_object().unwrap().keys().collect();
         assert_eq!(keys, vec!["telemetry", "ui"]);
@@ -263,6 +337,45 @@ mod tests {
     #[test]
     fn a_misspelled_telemetry_field_is_an_error_instead_of_an_unlocked_field() {
         assert!(parsed(r#"{"machine": {"telemetry": {"endpont": "https://corp:4318"}}}"#).is_err());
+    }
+
+    #[test]
+    fn a_misspelled_field_inside_a_part_is_an_error_that_names_the_key_and_the_file() {
+        for (text, key) in [
+            (r#"{"projects": {"readonly": true}}"#, "readonly"),
+            (
+                r#"{"projects": {"integrations": {"slack_mesage_footer": true}}}"#,
+                "slack_mesage_footer",
+            ),
+            (
+                r#"{"projects": {"claude": {"llm": {"providers": [{"id": "x", "kind": "local", "idd": "x"}]}}}}"#,
+                "idd",
+            ),
+            (r#"{"machine": {"telemetri": {}}}"#, "telemetri"),
+            (r#"{"machine": {"projects": []}}"#, "projects"),
+            (r#"{"machine": {"active_project": "x"}}"#, "active_project"),
+        ] {
+            let message = parsed(text).unwrap_err().to_string();
+            assert!(message.contains(key), "{text}: {message}");
+            assert!(message.contains("managed-config.json"), "{text}: {message}");
+        }
+    }
+
+    #[test]
+    fn keys_the_user_chooses_are_not_typos() {
+        let text = r#"{"projects": {"plugin_settings": {"any-plugin": {"free": 1}},
+            "claude": {"env": {"ANY_NAME": "x"}},
+            "integrations": {"plugins": {"any-plugin": {"enabled": true}}}}}"#;
+        assert!(parsed(text).is_ok());
+    }
+
+    #[test]
+    fn every_valid_field_of_a_part_is_accepted() {
+        let text = r#"{"machine": {"ui": {"keep_awake": false}, "telemetry": {"enabled": false}},
+            "projects": {"read_only": true, "effort_pin": "high",
+              "integrations": {"slack_message_footer": false},
+              "policy": {"policies": ["gdpr-art32"]}}}"#;
+        assert!(parsed(text).is_ok());
     }
 
     #[test]
