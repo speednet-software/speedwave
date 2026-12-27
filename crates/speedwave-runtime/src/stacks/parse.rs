@@ -7,18 +7,8 @@ const SERVICE_LABEL: &str = "com.docker.compose.service";
 const EXPLICITLY_STOPPED_LABEL: &str = "containerd.io/restart.explicitly-stopped";
 const NEVER_HAPPENED: &str = "0001-01-01T00:00:00Z";
 
-pub(super) fn ps_format() -> String {
-    format!(
-        "{{\"id\":{{{{json .ID}}}},\"name\":{{{{json .Names}}}},\
-\"project\":{{{{json (.Label \"{PROJECT_LABEL}\")}}}},\
-\"service\":{{{{json (.Label \"{SERVICE_LABEL}\")}}}},\
-\"stopped\":{{{{json (.Label \"{EXPLICITLY_STOPPED_LABEL}\")}}}},\
-\"status\":{{{{json .Status}}}},\"created\":{{{{json .CreatedAt}}}}}}"
-    )
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct EngineContainer {
+pub(super) struct EngineContainer {
     pub(super) id: String,
     pub(super) name: String,
     pub(super) project: String,
@@ -31,9 +21,75 @@ pub(crate) struct EngineContainer {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct EngineContainers(pub(super) Vec<EngineContainer>);
 
+#[derive(Deserialize)]
+struct PsRow {
+    id: String,
+    name: String,
+    project: String,
+    service: String,
+    stopped: String,
+    status: String,
+    created: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(super) struct Timing {
+    pub(super) started_at: Option<String>,
+    pub(super) finished_at: Option<String>,
+    pub(super) exit_code: Option<i64>,
+}
+
+#[derive(Deserialize)]
+struct InspectEntry {
+    #[serde(rename = "Id")]
+    id: String,
+    #[serde(rename = "State")]
+    state: InspectState,
+}
+
+#[derive(Deserialize)]
+struct InspectState {
+    #[serde(rename = "ExitCode")]
+    exit_code: Option<i64>,
+    #[serde(rename = "StartedAt")]
+    started_at: Option<String>,
+    #[serde(rename = "FinishedAt")]
+    finished_at: Option<String>,
+}
+
 pub(super) struct ConfiguredStack {
     pub(super) name: String,
     pub(super) expected_services: Vec<String>,
+}
+
+pub(super) fn ps_format() -> String {
+    format!(
+        "{{\"id\":{{{{json .ID}}}},\"name\":{{{{json .Names}}}},\
+\"project\":{{{{json (.Label \"{PROJECT_LABEL}\")}}}},\
+\"service\":{{{{json (.Label \"{SERVICE_LABEL}\")}}}},\
+\"stopped\":{{{{json (.Label \"{EXPLICITLY_STOPPED_LABEL}\")}}}},\
+\"status\":{{{{json .Status}}}},\"created\":{{{{json .CreatedAt}}}}}}"
+    )
+}
+
+pub(super) fn parse_inspect(output: &str) -> anyhow::Result<HashMap<String, Timing>> {
+    let entries: Vec<InspectEntry> = serde_json::from_str(output.trim())
+        .map_err(|e| anyhow::anyhow!("unreadable container inspect output: {e}"))?;
+    Ok(entries
+        .into_iter()
+        .map(|entry| {
+            let timing = Timing {
+                started_at: happened(entry.state.started_at),
+                finished_at: happened(entry.state.finished_at),
+                exit_code: entry.state.exit_code,
+            };
+            (entry.id, timing)
+        })
+        .collect())
+}
+
+fn happened(time: Option<String>) -> Option<String> {
+    time.filter(|t| !t.is_empty() && t != NEVER_HAPPENED)
 }
 
 pub(super) fn reconcile(
@@ -179,17 +235,6 @@ impl EngineContainer {
     }
 }
 
-#[derive(Deserialize)]
-struct PsRow {
-    id: String,
-    name: String,
-    project: String,
-    service: String,
-    stopped: String,
-    status: String,
-    created: String,
-}
-
 impl PsRow {
     fn into_container(self) -> Option<EngineContainer> {
         if self.service.is_empty() || self.project.is_empty() {
@@ -230,75 +275,10 @@ fn exit_code_of(status: &str) -> Option<i64> {
     inner.trim().parse().ok()
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub(super) struct Timing {
-    pub(super) started_at: Option<String>,
-    pub(super) finished_at: Option<String>,
-    pub(super) exit_code: Option<i64>,
-}
-
-#[derive(Deserialize)]
-struct InspectEntry {
-    #[serde(rename = "Id")]
-    id: String,
-    #[serde(rename = "State")]
-    state: InspectState,
-}
-
-#[derive(Deserialize)]
-struct InspectState {
-    #[serde(rename = "ExitCode")]
-    exit_code: Option<i64>,
-    #[serde(rename = "StartedAt")]
-    started_at: Option<String>,
-    #[serde(rename = "FinishedAt")]
-    finished_at: Option<String>,
-}
-
-pub(super) fn parse_inspect(output: &str) -> anyhow::Result<HashMap<String, Timing>> {
-    let entries: Vec<InspectEntry> = serde_json::from_str(output.trim())
-        .map_err(|e| anyhow::anyhow!("unreadable container inspect output: {e}"))?;
-    Ok(entries
-        .into_iter()
-        .map(|entry| {
-            let timing = Timing {
-                started_at: happened(entry.state.started_at),
-                finished_at: happened(entry.state.finished_at),
-                exit_code: entry.state.exit_code,
-            };
-            (entry.id, timing)
-        })
-        .collect())
-}
-
-fn happened(time: Option<String>) -> Option<String> {
-    time.filter(|t| !t.is_empty() && t != NEVER_HAPPENED)
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) fn ps_row_json(
-    id: &str,
-    project: &str,
-    service: &str,
-    stopped: &str,
-    status: &str,
-    created: &str,
-) -> String {
-    serde_json::json!({
-        "id": id,
-        "name": format!("speedwave_{project}_{service}"),
-        "project": project,
-        "service": service,
-        "stopped": stopped,
-        "status": status,
-        "created": created,
-    })
-    .to_string()
-}
-
 #[cfg(test)]
 #[expect(clippy::unwrap_used, reason = "test code")]
 mod tests {
+    use super::super::test_support::ps_row_json;
     use super::*;
 
     fn parse(lines: &[String]) -> EngineContainers {

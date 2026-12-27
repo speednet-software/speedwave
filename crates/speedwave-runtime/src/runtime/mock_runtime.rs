@@ -59,12 +59,9 @@ pub struct MockHandles {
     pub reservation_sweep_calls: Arc<Mutex<Vec<Vec<String>>>>,
     /// Order in which the compose up variants and the reservation sweep ran.
     pub start_order: Arc<Mutex<Vec<&'static str>>>,
-    /// Projects passed to `compose_stop`.
-    pub stop_calls: Arc<Mutex<Vec<String>>>,
-    /// Containers passed to `stop_container`.
-    pub stop_container_calls: Arc<Mutex<Vec<String>>>,
-    /// Id lists passed to `inspect_containers`.
-    pub inspect_calls: Arc<Mutex<Vec<Vec<String>>>>,
+    pub(crate) stop_calls: Arc<Mutex<Vec<String>>>,
+    stop_container_calls: Arc<Mutex<Vec<String>>>,
+    pub(crate) inspect_calls: Arc<Mutex<Vec<Vec<String>>>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -155,16 +152,16 @@ impl MockHandles {
     pub fn reservation_sweeps(&self) -> Vec<Vec<String>> {
         self.reservation_sweep_calls.lock().unwrap().clone()
     }
-    /// Projects passed to `compose_stop`.
-    pub fn stopped_projects(&self) -> Vec<String> {
+    #[cfg(test)]
+    pub(crate) fn stopped_projects(&self) -> Vec<String> {
         self.stop_calls.lock().unwrap().clone()
     }
-    /// Containers passed to `stop_container`.
-    pub fn stopped_containers(&self) -> Vec<String> {
+    #[cfg(test)]
+    pub(crate) fn stopped_containers(&self) -> Vec<String> {
         self.stop_container_calls.lock().unwrap().clone()
     }
-    /// Start steps in run order.
-    pub fn start_events(&self) -> Vec<&'static str> {
+    #[cfg(test)]
+    pub(crate) fn start_events(&self) -> Vec<&'static str> {
         self.start_order.lock().unwrap().clone()
     }
 }
@@ -379,31 +376,13 @@ impl MockRuntimeBuilder {
         self.ps_error = Some(msg.to_string());
         self
     }
-    /// Sets the all-projects listing.
-    pub fn with_engine_ps_output(mut self, output: &str) -> Self {
-        self.engine_ps_output = output.to_string();
-        self
-    }
     /// Adds a project container.
-    pub fn with_stack_container(self, project: &str, service: &str, status: &str) -> Self {
-        self.with_listed_container(project, service, status, "false")
-    }
-    /// Adds a container stopped on purpose.
-    pub fn with_explicitly_stopped_container(self, project: &str, service: &str) -> Self {
-        self.with_listed_container(project, service, "Exited (0) 1 second ago", "true")
-    }
-    fn with_listed_container(
-        mut self,
-        project: &str,
-        service: &str,
-        status: &str,
-        stopped: &str,
-    ) -> Self {
-        let row = crate::stacks::ps_row_json(
+    pub fn with_stack_container(mut self, project: &str, service: &str, status: &str) -> Self {
+        let row = crate::stacks::test_support::ps_row_json(
             &format!("{project}-{service}"),
             project,
             service,
-            stopped,
+            "false",
             status,
             "2026-12-27T10:00:00Z",
         );
@@ -416,18 +395,13 @@ impl MockRuntimeBuilder {
         self.engine_ps_error = Some(msg.to_string());
         self
     }
-    /// Sets the inspect output.
-    pub fn with_inspect_output(mut self, output: &str) -> Self {
-        self.inspect_output = output.to_string();
-        self
-    }
-    /// Fails inspect.
-    pub fn with_inspect_error(mut self, msg: &str) -> Self {
+    #[cfg(test)]
+    pub(crate) fn with_inspect_error(mut self, msg: &str) -> Self {
         self.inspect_error = Some(msg.to_string());
         self
     }
-    /// Fails the stop calls.
-    pub fn with_stop_error(mut self, msg: &str) -> Self {
+    #[cfg(test)]
+    pub(crate) fn with_stop_error(mut self, msg: &str) -> Self {
         self.stop_error = Some(msg.to_string());
         self
     }
