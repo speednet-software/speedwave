@@ -77,10 +77,9 @@ impl LimaRuntime {
     }
 
     fn nerdctl_bounded(&self, args: &[&str]) -> anyhow::Result<String> {
-        let mut argv = vec!["shell", consts::lima_vm_name(), "--", "sudo", "nerdctl"];
+        let mut argv = vec!["nerdctl"];
         argv.extend_from_slice(args);
-        self.runner
-            .run_bounded("limactl", &argv, consts::CONTAINER_EXEC_PROBE_TIMEOUT)
+        self.run_root_sh(&super::shell_quote_argv(&argv))
     }
 
     fn require_running(&self) -> anyhow::Result<()> {
@@ -1639,22 +1638,30 @@ mod tests {
         (recorded, Box::new(runner))
     }
 
+    #[cfg(unix)]
     #[test]
-    fn engine_ps_all_lists_every_container_that_carries_the_filter_label() {
+    fn engine_ps_all_hands_the_template_to_nerdctl_unchanged_through_a_real_shell() {
         let (recorded, runner) = make_recording_runner();
         let rt = LimaRuntime::with_runner(runner);
+        let template = r#"{"id":{{json .ID}},"label":{{json (.Label "a b")}}}"#;
 
-        rt.engine_ps_all("label=com.docker.compose.project", "{{json .ID}}")
+        rt.engine_ps_all("label=com.docker.compose.project", template)
             .unwrap();
 
         let commands = recorded.lock().unwrap();
         assert_eq!(commands.len(), 1);
-        assert!(
-            commands[0].ends_with(
-                "sudo nerdctl ps -a --no-trunc --filter label=com.docker.compose.project --format {{json .ID}}"
-            ),
-            "got: {}",
-            commands[0]
+        let script = commands[0].split_once("sudo sh -c ").unwrap().1;
+        assert_eq!(
+            crate::runtime::test_support::args_seen_by_fake_nerdctl(script),
+            vec![
+                "ps",
+                "-a",
+                "--no-trunc",
+                "--filter",
+                "label=com.docker.compose.project",
+                "--format",
+                template,
+            ]
         );
     }
 
@@ -1669,7 +1676,7 @@ mod tests {
         let commands = recorded.lock().unwrap();
         assert_eq!(commands.len(), 1);
         assert!(
-            commands[0].ends_with("sudo nerdctl inspect a1 b2"),
+            commands[0].ends_with("sudo sh -c nerdctl inspect a1 b2"),
             "{}",
             commands[0]
         );
@@ -1701,7 +1708,7 @@ mod tests {
 
         let commands = recorded.lock().unwrap();
         assert!(
-            commands[0].ends_with("sudo nerdctl stop speedwave_acme_proxy"),
+            commands[0].ends_with("sudo sh -c nerdctl stop speedwave_acme_proxy"),
             "{}",
             commands[0]
         );
@@ -2576,7 +2583,7 @@ mod tests {
             .with_response(&vm_status_key(), "Running")
             .with_response(
                 &format!(
-                    "limactl shell {} -- sudo nerdctl network rm n",
+                    "limactl shell {} -- sudo sh -c nerdctl network rm n",
                     consts::lima_vm_name()
                 ),
                 "n",
@@ -3958,13 +3965,13 @@ mod tests {
         assert_eq!(
             keys,
             vec![
-                format!("limactl shell {vm} -- sudo nerdctl network inspect --mode=native {name}"),
+                format!("limactl shell {vm} -- sudo sh -c nerdctl network inspect '--mode=native' {name}"),
                 format!(
-                    "limactl shell {vm} -- sudo nerdctl network create --internal \
-                     --label com.docker.compose.project=acme \
-                     --label com.docker.compose.network={name} {name}"
+                    "limactl shell {vm} -- sudo sh -c nerdctl network create --internal \
+                     --label 'com.docker.compose.project=acme' \
+                     --label 'com.docker.compose.network={name}' {name}"
                 ),
-                format!("limactl shell {vm} -- sudo nerdctl network inspect --mode=native {name}"),
+                format!("limactl shell {vm} -- sudo sh -c nerdctl network inspect '--mode=native' {name}"),
             ]
         );
         assert!(calls
@@ -3991,7 +3998,7 @@ mod tests {
         assert!(!rt.network_exists(name).unwrap());
         let calls = calls.lock().unwrap();
         let inspect = format!(
-            "limactl shell {} -- sudo nerdctl network inspect --mode=native {name}",
+            "limactl shell {} -- sudo sh -c nerdctl network inspect '--mode=native' {name}",
             consts::lima_vm_name()
         );
         assert_eq!(
@@ -4051,7 +4058,7 @@ mod tests {
         assert_eq!(
             calls.lock().unwrap()[0].0,
             format!(
-                "limactl shell {} -- sudo nerdctl network rm {name}",
+                "limactl shell {} -- sudo sh -c nerdctl network rm {name}",
                 consts::lima_vm_name()
             )
         );

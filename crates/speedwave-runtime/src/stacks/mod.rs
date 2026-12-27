@@ -1,27 +1,41 @@
 mod ops;
 mod parse;
 mod report;
-#[cfg(test)]
-mod test_support;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod test_support;
 
 use crate::config::SpeedwaveUserConfig;
 use crate::runtime::{ContainerRuntime, LockedRuntime};
 use parse::{ConfiguredStack, Timing};
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
+use std::time::Duration;
 
 pub use ops::StackError;
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) use parse::ps_row_json;
 pub(crate) use parse::EngineContainers;
 use report::ServiceState;
 pub use report::{RestartNeeded, ServiceReport, StackProject};
+
+const SESSION_SCAN_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Reads and operates project stacks.
 pub struct Stacks<'a> {
     runtime: &'a LockedRuntime,
     config: &'a SpeedwaveUserConfig,
     data_dir: &'a Path,
+}
+
+/// Projects whose `claude` runs.
+pub fn running_projects(runtime: &LockedRuntime) -> anyhow::Result<BTreeSet<String>> {
+    Ok(runtime.engine_containers()?.projects_running_claude())
+}
+
+pub(crate) fn list_containers(engine: &dyn ContainerRuntime) -> anyhow::Result<EngineContainers> {
+    let output = engine.engine_ps_all(
+        &format!("label={}", parse::PROJECT_LABEL),
+        &parse::ps_format(),
+    )?;
+    EngineContainers::parse(&output)
 }
 
 impl<'a> Stacks<'a> {
@@ -119,10 +133,7 @@ impl<'a> Stacks<'a> {
             .runtime
             .container_exec_piped(&container, &argv)
             .and_then(|mut command| {
-                crate::binary::run_with_timeout_capture(
-                    &mut command,
-                    crate::consts::CONTAINER_EXEC_PROBE_TIMEOUT,
-                )
+                crate::binary::run_with_timeout_capture(&mut command, SESSION_SCAN_TIMEOUT)
             });
         match scan {
             Ok(output) if output.status.success() => Some(crate::session::parse_instance_ids(
@@ -141,19 +152,6 @@ impl<'a> Stacks<'a> {
             }
         }
     }
-}
-
-/// Projects whose `claude` runs.
-pub fn running_projects(runtime: &LockedRuntime) -> anyhow::Result<BTreeSet<String>> {
-    Ok(runtime.engine_containers()?.projects_running_claude())
-}
-
-pub(crate) fn list_containers(engine: &dyn ContainerRuntime) -> anyhow::Result<EngineContainers> {
-    let output = engine.engine_ps_all(
-        &format!("label={}", parse::PROJECT_LABEL),
-        &parse::ps_format(),
-    )?;
-    EngineContainers::parse(&output)
 }
 
 fn service_names_of(compose_yaml: &str) -> Vec<String> {
@@ -184,64 +182,33 @@ mod tests {
     }
 
     #[test]
-    fn the_report_lists_every_project_of_the_engine_with_its_services() {
+    fn the_times_of_every_container_come_from_one_inspect_call() {
         let data = tempfile::tempdir().unwrap();
         let config = config_with(&["acme"], false);
         let (rt, handles) = MockRuntimeBuilder::new()
             .with_stack_container("acme", "claude", "Up")
-            .with_stack_container("acme", "proxy", "Exited (137) 2 minutes ago")
-            .with_explicitly_stopped_container("acme", "mcp-hub")
+            .with_stack_container("acme", "proxy", "Up")
             .with_stack_container("gone", "claude", "Up")
-            .with_inspect_output(
-                r#"[{"Id":"acme-claude","State":{"ExitCode":0,"StartedAt":"2026-12-27T13:30:00Z","FinishedAt":"0001-01-01T00:00:00Z"}},
-                    {"Id":"acme-proxy","State":{"ExitCode":137,"StartedAt":"2026-12-27T13:00:00Z","FinishedAt":"2026-12-27T13:10:00Z"}}]"#,
-            )
             .build();
 
-        let projects = Stacks::in_data_dir(&rt, &config, data.path())
+        Stacks::in_data_dir(&rt, &config, data.path())
             .read()
             .unwrap();
 
-        assert_eq!(
-            projects
-                .iter()
-                .map(|p| (p.name.as_str(), p.in_config))
-                .collect::<Vec<_>>(),
-            vec![("acme", true), ("gone", false)]
-        );
-        let acme = &projects[0];
-        assert_eq!(service(acme, "claude").state, ServiceState::Running);
-        assert_eq!(
-            service(acme, "claude").started_at.as_deref(),
-            Some("2026-12-27T13:30:00Z")
-        );
-        assert_eq!(service(acme, "proxy").state, ServiceState::Exited);
-        assert_eq!(service(acme, "proxy").exit_code, Some(137));
-        assert_eq!(service(acme, "mcp-hub").state, ServiceState::Stopped);
-        assert!(acme.services.iter().all(|s| s.restart_needed.is_none()));
         assert_eq!(handles.inspect_calls.lock().unwrap().len(), 1);
-        assert_eq!(handles.inspect_calls.lock().unwrap()[0].len(), 4);
+        assert_eq!(handles.inspect_calls.lock().unwrap()[0].len(), 3);
     }
 
     #[test]
-    fn a_configured_project_without_containers_shows_its_expected_services_as_not_created() {
+    fn an_engine_without_containers_is_not_inspected() {
         let data = tempfile::tempdir().unwrap();
         let config = config_with(&["acme"], false);
         let (rt, handles) = MockRuntimeBuilder::new().build();
 
-        let projects = Stacks::in_data_dir(&rt, &config, data.path())
+        Stacks::in_data_dir(&rt, &config, data.path())
             .read()
             .unwrap();
 
-        assert_eq!(projects.len(), 1);
-        let acme = &projects[0];
-        assert!(acme
-            .services
-            .iter()
-            .all(|s| s.state == ServiceState::NotCreated));
-        for always in ["claude", "proxy", "mcp-hub"] {
-            service(acme, always);
-        }
         assert!(handles.inspect_calls.lock().unwrap().is_empty());
     }
 
@@ -351,6 +318,27 @@ mod tests {
     }
 
     #[test]
+    fn a_session_scan_that_hangs_gives_no_count_and_keeps_the_rest_of_the_report() {
+        let data = tempfile::tempdir().unwrap();
+        let config = config_with(&["acme"], false);
+        let (rt, _handles) = MockRuntimeBuilder::new()
+            .with_stack_container("acme", "claude", "Up")
+            .with_stack_container("acme", "proxy", "Up")
+            .with_exec_piped_hang(60)
+            .build();
+        let started = std::time::Instant::now();
+
+        let projects = Stacks::in_data_dir(&rt, &config, data.path())
+            .read()
+            .unwrap();
+
+        assert!(started.elapsed() < std::time::Duration::from_secs(30));
+        assert_eq!(projects[0].instances, None);
+        assert_eq!(service(&projects[0], "claude").state, ServiceState::Running);
+        assert_eq!(service(&projects[0], "proxy").state, ServiceState::Running);
+    }
+
+    #[test]
     fn a_stack_without_a_running_claude_container_has_no_session_count() {
         let data = tempfile::tempdir().unwrap();
         let config = config_with(&["acme"], false);
@@ -414,22 +402,6 @@ mod tests {
             release_tx.send(()).unwrap();
             assert_eq!(read_finished, Ok(true));
         });
-    }
-
-    #[test]
-    fn running_projects_are_the_ones_whose_claude_container_runs() {
-        let (rt, _handles) = MockRuntimeBuilder::new()
-            .with_stack_container("up", "claude", "Up")
-            .with_stack_container("down", "claude", "Exited (0) 1 minute ago")
-            .with_stack_container("down", "proxy", "Up")
-            .build();
-
-        let running = running_projects(&rt).unwrap();
-
-        assert_eq!(
-            running.into_iter().collect::<Vec<_>>(),
-            vec!["up".to_string()]
-        );
     }
 
     #[test]

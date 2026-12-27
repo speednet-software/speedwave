@@ -22,8 +22,11 @@ impl Stacks<'_> {
         prepare: impl FnOnce() -> anyhow::Result<()>,
     ) -> Result<(), StackError> {
         self.require_configured(project)?;
-        self.require_service(project, service)?;
-        self.prepared_up(project, prepare, |rt| {
+        let render_then_check = || {
+            prepare()?;
+            Ok(self.require_service(project, service)?)
+        };
+        self.prepared_up(project, render_then_check, |rt| {
             rt.compose_up_any_service(project, service)
         })
     }
@@ -144,7 +147,8 @@ impl std::error::Error for StackError {}
 
 impl From<anyhow::Error> for StackError {
     fn from(e: anyhow::Error) -> Self {
-        Self(Failure::Other(e))
+        e.downcast::<Self>()
+            .unwrap_or_else(|e| Self(Failure::Other(e)))
     }
 }
 
@@ -270,6 +274,42 @@ mod tests {
         assert_eq!(service.to_string(), "unknown service: ghost");
         assert_eq!(stop.to_string(), "unknown service: ghost");
         assert!(handles.up_service_calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_plugin_service_is_known_once_prepare_has_rendered_the_compose() {
+        let data = tempfile::tempdir().unwrap();
+        let config = config_with(&["acme"], false);
+        let (rt, handles) = running_acme().build();
+        let stacks = Stacks::in_data_dir(&rt, &config, data.path());
+
+        stacks
+            .restart_service("acme", "mcp-weather", || {
+                write_compose(data.path(), "acme", &["claude", "mcp-weather"]);
+                Ok(())
+            })
+            .unwrap();
+
+        assert_eq!(
+            *handles.up_service_calls.lock().unwrap(),
+            vec![("acme".to_string(), "mcp-weather".to_string())]
+        );
+    }
+
+    #[test]
+    fn a_service_missing_from_the_rendered_compose_is_refused_before_any_engine_action() {
+        let data = tempfile::tempdir().unwrap();
+        let config = config_with(&["acme"], false);
+        let (rt, handles) = running_acme().build();
+        let stacks = Stacks::in_data_dir(&rt, &config, data.path());
+
+        let err = stacks
+            .restart_service("acme", "mcp-weather", || Ok(()))
+            .unwrap_err();
+
+        assert_eq!(err.to_string(), "unknown service: mcp-weather");
+        assert!(handles.up_service_calls.lock().unwrap().is_empty());
+        assert!(handles.validate_calls.lock().unwrap().is_empty());
     }
 
     #[test]

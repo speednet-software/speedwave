@@ -1592,6 +1592,20 @@ pub(crate) mod test_support {
         .expect("utf8 script")
     }
 
+    #[cfg(unix)]
+    pub(crate) fn args_seen_by_fake_nerdctl(remote_cmd: &str) -> Vec<String> {
+        let fake = "nerdctl() { for a in \"$@\"; do printf '%s\\n' \"$a\"; done; }\n";
+        let output = crate::binary::system_command("sh")
+            .args(["-c", &format!("{fake}{remote_cmd}")])
+            .output()
+            .unwrap();
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
     pub(crate) fn assert_quoting_roundtrips(
         remote_cmd: &str,
         expected_argv: &[&str],
@@ -3468,6 +3482,25 @@ services:
             vec!["abcdef".to_string(), "normal".to_string()],
             "round-trip after null strip should yield cleaned argv"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_engine_listing_template_reaches_nerdctl_unchanged_through_a_real_shell() {
+        let template = r#"{"id":{{json .ID}},"label":{{json (.Label "a b")}},"x":"it's"}"#;
+        let argv = [
+            "nerdctl",
+            "ps",
+            "-a",
+            "--filter",
+            "label=com.docker.compose.project",
+            "--format",
+            template,
+        ];
+
+        let seen = test_support::args_seen_by_fake_nerdctl(&shell_quote_argv(&argv));
+
+        assert_eq!(seen, argv[1..].to_vec());
     }
 
     #[test]
