@@ -259,9 +259,7 @@ pub async fn get_auth_status(project: String) -> Result<AuthStatusResponse, Stri
             speedwave_runtime::api::consts::data_dir().as_path(),
             &project,
         );
-        let mut project_settings = settings::load(&project)
-            .map(|loaded| loaded.settings)
-            .unwrap_or_default();
+        let mut project_settings = settings::load_user(&project).unwrap_or_default();
         crate::llm_cmd::restrict_to_llm_policy(&mut project_settings)?;
         let needs_anthropic_auth = setup_wizard::project_needs_anthropic_auth(&project_settings);
         let verdict = if needs_anthropic_auth {
@@ -332,7 +330,7 @@ pub(crate) fn resolve_login_dirs(
 ) -> Result<(std::path::PathBuf, std::path::PathBuf), String> {
     let machine = settings::load_machine().map_err(|e| format!("Failed to load settings: {e}"))?;
     if machine.settings.find_project(project).is_none() {
-        return Err(format!("project '{project}' not found in config"));
+        return Err(format!("project '{project}' is not registered"));
     }
     let home = dirs::home_dir().ok_or_else(|| "cannot determine home directory".to_string())?;
     let data_dir = speedwave_runtime::api::consts::data_dir().clone();

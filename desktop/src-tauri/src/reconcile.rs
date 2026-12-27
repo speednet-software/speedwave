@@ -347,9 +347,7 @@ pub(crate) fn restore_projects(
     restore_batch(
         projects,
         |p| {
-            let mut project_settings = settings::load(p)
-                .map(|loaded| loaded.settings)
-                .unwrap_or_default();
+            let mut project_settings = settings::load_user(p).unwrap_or_default();
             speedwave_runtime::api::llm_policy::restrict_settings(&mut project_settings, &limits);
             restore_skip_reason(&machine, &project_settings, data_dir, p)
         },

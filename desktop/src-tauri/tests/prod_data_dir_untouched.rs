@@ -1,19 +1,4 @@
-//! Desktop-crate mirror of `crates/speedwave-runtime/tests/prod_data_dir_untouched.rs`.
-//! Own-process integration test (a `tests/` binary, not a `#[cfg(test)]` unit
-//! test inside `containers_cmd.rs`): catches transitive data-dir leaks that
-//! the lexical `no_raw_data_dir_in_tests` scanner cannot. A call like
-//! `settings::update_machine()` reads the process-wide `data_dir()`
-//! `OnceLock`, which freezes to whatever `SPEEDWAVE_DATA_DIR` resolves to at
-//! first touch *in that process*. A source-text scanner sees no literal
-//! `~/.speedwave` and passes; a `#[cfg(test)]` unit test would share the
-//! `speedwave-desktop` test binary's single process with every other unit
-//! test, so some earlier, unrelated test may have already frozen the
-//! OnceLock before this one runs, making any isolation assertion meaningless.
-//! Only a dedicated `tests/` binary — its own process, unfrozen `OnceLock` —
-//! makes "set `SPEEDWAVE_DATA_DIR`, write, inspect the real home directory
-//! afterward" a proof rather than a coincidence. This is exactly the class of
-//! bug that let `update_llm_config`'s pre-split tests write to a user's real
-//! `~/.speedwave/settings.json`.
+//! Saving settings in a fresh process leaves the real data directory untouched.
 
 #![expect(
     clippy::expect_used,

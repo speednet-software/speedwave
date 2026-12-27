@@ -325,9 +325,8 @@ fn probe_claude_sign_in(rt: &runtime::LockedRuntime, project: &str) -> anyhow::R
 }
 
 pub fn check_claude_auth(project: &str) -> anyhow::Result<bool> {
-    let mut project_settings = speedwave_runtime::api::settings::load(project)
-        .map(|loaded| loaded.settings)
-        .unwrap_or_else(|e| {
+    let mut project_settings =
+        speedwave_runtime::api::settings::load_user(project).unwrap_or_else(|e| {
             log::warn!("failed to load the project settings, defaulting to anthropic path: {e}");
             speedwave_runtime::api::settings::ProjectSettings::default()
         });

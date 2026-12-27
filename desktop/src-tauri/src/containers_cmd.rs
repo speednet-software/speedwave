@@ -1062,15 +1062,16 @@ fn telemetry_update_applied(
     managed: Option<&config::ManagedTelemetryConfig>,
 ) -> Result<(), String> {
     let rejected = apply_telemetry_update_with(telemetry, update, resolved);
-    if !rejected.is_empty() {
-        return Err(format!(
+    if rejected.is_empty() {
+        config::resolve_telemetry(Some(telemetry), managed)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    } else {
+        Err(format!(
             "cannot change organization-managed telemetry field(s): {}",
             rejected.join(", ")
-        ));
+        ))
     }
-    config::resolve_telemetry(Some(telemetry), managed)
-        .map(|_| ())
-        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1276,14 +1277,6 @@ fn build_pii_policy_user_config(
     Ok(cfg)
 }
 
-fn rejected_forced_policies(submitted: &[String], forced: &[String]) -> Vec<String> {
-    forced
-        .iter()
-        .filter(|forced| !submitted.iter().any(|s| s == *forced))
-        .cloned()
-        .collect()
-}
-
 #[tauri::command]
 pub fn update_security_policy(
     update: SecurityPolicyUpdate,
@@ -1298,32 +1291,23 @@ pub fn update_security_policy(
         Some(policy) if policies_locked => &policy.policies,
         _ => &[],
     };
-    let rejected = rejected_forced_policies(&submitted.policies, forced);
-    if !rejected.is_empty() {
-        return Err(format!(
+    let rejected =
+        speedwave_runtime::api::pii_policy::rejected_forced_policies(&submitted.policies, forced);
+    if rejected.is_empty() {
+        crate::settings_edit::edit_project(&active, |stored| {
+            stored.policy = Some(speedwave_runtime::api::pii_policy::policy_to_store(
+                submitted,
+                stored.policy.as_ref(),
+                policies_locked,
+            ));
+            Ok(())
+        })
+    } else {
+        Err(format!(
             "cannot disable organization-managed security policy: {}",
             rejected.join(", ")
-        ));
+        ))
     }
-    crate::settings_edit::edit_project(&active, |stored| {
-        stored.policy = Some(policy_to_store(
-            submitted,
-            stored.policy.as_ref(),
-            policies_locked,
-        ));
-        Ok(())
-    })
-}
-
-fn policy_to_store(
-    mut submitted: config::PiiPolicyUserConfig,
-    stored: Option<&config::PiiPolicyUserConfig>,
-    policies_locked: bool,
-) -> config::PiiPolicyUserConfig {
-    if policies_locked {
-        submitted.policies = stored.map(|p| p.policies.clone()).unwrap_or_default();
-    }
-    submitted
 }
 
 fn active_project_name() -> Result<String, String> {
@@ -2651,36 +2635,6 @@ mod tests {
             "{other}"
         );
         assert!(ensure_proxy_restart_for_active_project(None, "alpha").is_err());
-    }
-
-    fn strict_policy_update() -> SecurityPolicyUpdate {
-        SecurityPolicyUpdate {
-            policies: vec!["strict".to_string()],
-            custom_policies: Vec::new(),
-            pii_ner_enabled: false,
-        }
-    }
-
-    #[test]
-    fn a_policy_save_stores_the_submitted_policies() {
-        let submitted = build_pii_policy_user_config(&strict_policy_update()).unwrap();
-
-        let stored = policy_to_store(submitted, None, false);
-
-        assert_eq!(stored.policies, vec!["strict".to_string()]);
-    }
-
-    #[test]
-    fn a_policy_save_under_an_organization_lock_keeps_the_stored_policies() {
-        let submitted = build_pii_policy_user_config(&strict_policy_update()).unwrap();
-        let stored = config::PiiPolicyUserConfig {
-            policies: vec!["gdpr-art32".to_string()],
-            ..Default::default()
-        };
-
-        let kept = policy_to_store(submitted, Some(&stored), true);
-
-        assert_eq!(kept.policies, vec!["gdpr-art32".to_string()]);
     }
 
     #[tokio::test]
@@ -5423,34 +5377,6 @@ mod tests {
             custom_policies,
             pii_ner_enabled: false,
         }
-    }
-
-    fn forced(ids: &[&str]) -> Vec<String> {
-        ids.iter().map(|id| (*id).to_string()).collect()
-    }
-
-    #[test]
-    fn forced_policy_resent_as_enabled_is_not_rejected() {
-        let submitted = vec!["gdpr-art32".to_string(), "my-own".to_string()];
-        assert!(
-            rejected_forced_policies(&submitted, &forced(&["gdpr-art32"])).is_empty(),
-            "a forced id the user kept enabled must save, not error"
-        );
-    }
-
-    #[test]
-    fn dropping_a_forced_policy_is_rejected_by_name() {
-        let submitted = vec!["my-own".to_string()];
-        assert_eq!(
-            rejected_forced_policies(&submitted, &forced(&["gdpr-art32", "eu-ai-act-art5"])),
-            vec!["gdpr-art32".to_string(), "eu-ai-act-art5".to_string()],
-            "every dropped forced id must be named in the rejection"
-        );
-    }
-
-    #[test]
-    fn no_forced_policies_rejects_nothing() {
-        assert!(rejected_forced_policies(&[], &[]).is_empty());
     }
 
     fn custom_policy_input(

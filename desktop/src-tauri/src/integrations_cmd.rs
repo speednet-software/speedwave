@@ -576,10 +576,11 @@ pub fn set_integration_enabled(
             ..Default::default()
         };
 
-        if !integrations.set_service(&service, cfg) {
-            return Err(format!("unknown service: {}", service));
+        if integrations.set_service(&service, cfg) {
+            Ok(())
+        } else {
+            Err(format!("unknown service: {service}"))
         }
-        Ok(())
     })?;
     if service == BROWSER_SERVICE {
         crate::browser::sync_with_active_project();
@@ -786,10 +787,11 @@ pub fn set_os_integration_enabled(
             ..Default::default()
         };
 
-        if !os.set_service(&service, cfg) {
-            return Err(format!("unknown OS service: {}", service));
+        if os.set_service(&service, cfg) {
+            Ok(())
+        } else {
+            Err(format!("unknown OS service: {service}"))
         }
-        Ok(())
     });
 
     match &result {
@@ -1313,21 +1315,25 @@ fn rollback_integration_to_disabled(project: &str, service: &str) {
             enabled: Some(false),
             ..Default::default()
         };
-        if !integrations.set_service(service, cfg) {
-            let is_installed_plugin = speedwave_runtime::api::plugin::list_installed_plugins()
-                .unwrap_or_default()
-                .iter()
-                .any(|m| m.service_id.as_deref() == Some(service) || m.slug == service);
-            if !is_installed_plugin {
-                return Err(format!("unknown service: {service}"));
-            }
+        if integrations.set_service(service, cfg) {
+            Ok(())
+        } else if is_installed_plugin_service(service) {
             integrations.set_plugin_enabled(service, false);
+            Ok(())
+        } else {
+            Err(format!("unknown service: {service}"))
         }
-        Ok(())
     });
     if let Err(e) = result {
         log::warn!("rollback of '{service}' to disabled failed: {e}");
     }
+}
+
+fn is_installed_plugin_service(service: &str) -> bool {
+    speedwave_runtime::api::plugin::list_installed_plugins()
+        .unwrap_or_default()
+        .iter()
+        .any(|m| m.service_id.as_deref() == Some(service) || m.slug == service)
 }
 
 #[tauri::command]
