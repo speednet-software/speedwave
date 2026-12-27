@@ -59,7 +59,7 @@ pub struct MockHandles {
     pub reservation_sweep_calls: Arc<Mutex<Vec<Vec<String>>>>,
     /// Order in which the compose up variants and the reservation sweep ran.
     pub start_order: Arc<Mutex<Vec<&'static str>>>,
-    pub(crate) stop_calls: Arc<Mutex<Vec<String>>>,
+    stop_calls: Arc<Mutex<Vec<String>>>,
     stop_container_calls: Arc<Mutex<Vec<String>>>,
     pub(crate) inspect_calls: Arc<Mutex<Vec<Vec<String>>>>,
 }
@@ -179,7 +179,6 @@ pub struct MockRuntimeBuilder {
     ps_error: Option<String>,
     engine_ps_output: String,
     engine_ps_error: Option<String>,
-    inspect_output: String,
     inspect_error: Option<String>,
     stop_error: Option<String>,
     logs_response: String,
@@ -265,7 +264,6 @@ impl MockRuntimeBuilder {
             ps_error: None,
             engine_ps_output: String::new(),
             engine_ps_error: None,
-            inspect_output: String::new(),
             inspect_error: None,
             stop_error: None,
             logs_response: String::new(),
@@ -600,7 +598,6 @@ impl MockRuntimeBuilder {
             ps_error: self.ps_error,
             engine_ps_output: self.engine_ps_output,
             engine_ps_error: self.engine_ps_error,
-            inspect_output: self.inspect_output,
             inspect_error: self.inspect_error,
             stop_error: self.stop_error,
             logs_response: self.logs_response,
@@ -661,7 +658,6 @@ struct MockRuntime {
     ps_error: Option<String>,
     engine_ps_output: String,
     engine_ps_error: Option<String>,
-    inspect_output: String,
     inspect_error: Option<String>,
     stop_error: Option<String>,
     logs_response: String,
@@ -756,7 +752,7 @@ impl ContainerRuntime for MockRuntime {
         if let Some(err) = &self.inspect_error {
             anyhow::bail!("{err}");
         }
-        Ok(self.inspect_output.clone())
+        Ok(String::new())
     }
 
     fn compose_stop(&self, project: &str) -> anyhow::Result<()> {
