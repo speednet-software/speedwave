@@ -9,7 +9,7 @@ use crate::compose::secret_slots::{
     builtin_worker_has_tokens, enabled_builtin_workers, enabled_plugin_workers, proxy_git_mount,
     worker_tokens_mount,
 };
-use crate::config::ProjectSettings;
+use crate::config::ResolvedProject;
 use crate::consts;
 use crate::runtime::LockedRuntime;
 use crate::secrets_tmpfs::layout::Slot;
@@ -164,7 +164,7 @@ fn service_token_slots_in(
     project: &str,
     service: &str,
 ) -> anyhow::Result<ServiceTokenSlots> {
-    let settings = crate::config::load_project_settings(data_dir, project)?;
+    let settings = crate::config::resolve_project_in(data_dir, project)?;
     let worker = worker_tokens_slot_of(&settings, service)?;
     let mut git = Vec::new();
     for kind in crate::compose::enabled_git_forge_kinds_in(
@@ -182,7 +182,7 @@ fn service_token_slots_in(
 }
 
 fn worker_tokens_slot_of(
-    settings: &ProjectSettings,
+    settings: &ResolvedProject,
     service: &str,
 ) -> anyhow::Result<Option<Slot>> {
     let builtin = enabled_builtin_workers(&settings.integrations)
@@ -214,9 +214,7 @@ mod tests {
     use base64::Engine;
 
     use super::*;
-    use crate::config::{
-        IntegrationConfig, IntegrationsConfig, ProjectUserEntry, SpeedwaveUserConfig,
-    };
+    use crate::config::{IntegrationConfig, IntegrationsConfig};
     use crate::runtime::mock_runtime::{MockHandles, MockRuntimeBuilder};
 
     fn enabled() -> Option<IntegrationConfig> {
@@ -228,24 +226,22 @@ mod tests {
 
     fn data_dir_with(integrations: IntegrationsConfig) -> tempfile::TempDir {
         let data_dir = tempfile::tempdir().unwrap();
-        let config = SpeedwaveUserConfig {
-            projects: vec![ProjectUserEntry {
+        let project_dir = data_dir
+            .path()
+            .join("project")
+            .to_string_lossy()
+            .into_owned();
+        crate::settings::update_machine_in(data_dir.path(), |machine| {
+            machine.projects.push(crate::settings::RegisteredProject {
                 name: "proj".to_string(),
-                dir: data_dir
-                    .path()
-                    .join("project")
-                    .to_string_lossy()
-                    .into_owned(),
-                claude: None,
-                integrations: Some(integrations),
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
-            ..Default::default()
-        };
-        crate::config::save_user_config_to(&config, &data_dir.path().join("config.json")).unwrap();
+                dir: project_dir,
+            });
+        })
+        .unwrap();
+        crate::settings::update_in(data_dir.path(), "proj", |settings| {
+            settings.integrations = Some(integrations);
+        })
+        .unwrap();
         data_dir
     }
 

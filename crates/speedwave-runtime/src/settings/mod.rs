@@ -20,44 +20,43 @@ pub use types::{
     Effective, Limits, Locks, MachineSettings, ProjectSettings, RegisteredProject, Saved,
 };
 
-use crate::config::SpeedwaveUserConfig;
+use crate::config::IntegrationsConfig;
+use legacy::LegacyConfig;
 use managed::Managed;
 use merge::Merged;
 
 /// Edits the user's settings file of `project` under the project's file lock. An edit that
-/// changes a field the organization sets fails with [`SettingsError::Locked`] and writes nothing.
+/// changes a field the organization sets fails with [`SettingsError::Locked`], and an edit that
+/// goes beyond a limit of the organization fails with [`SettingsError::BrowserLimit`]; both write
+/// nothing.
 pub fn update(
     project: &str,
     edit: impl FnOnce(&mut ProjectSettings),
 ) -> Result<Saved, SettingsError> {
-    let data_dir = crate::consts::data_dir();
-    update_in(data_dir, &managed::load(data_dir)?, project, edit)
+    update_in(crate::consts::data_dir(), project, edit)
 }
 
 /// Edits the user's machine settings file under its file lock. An edit that changes a field the
 /// organization sets fails with [`SettingsError::Locked`] and writes nothing.
 pub fn update_machine(edit: impl FnOnce(&mut MachineSettings)) -> Result<Saved, SettingsError> {
-    let data_dir = crate::consts::data_dir();
-    update_machine_in(data_dir, &managed::load(data_dir)?, edit)
+    update_machine_in(crate::consts::data_dir(), edit)
 }
 
 /// Settings of `project` after the merge of the defaults, the repository file, the user's file
 /// and the organization's managed config.
 pub fn load(project: &str) -> Result<Effective<ProjectSettings>, SettingsError> {
-    let data_dir = crate::consts::data_dir();
-    load_in(data_dir, &managed::load(data_dir)?, project)
+    load_in(crate::consts::data_dir(), project)
 }
 
 /// Machine settings after the merge of the defaults, the user's file and the organization's
 /// managed config.
 pub fn load_machine() -> Result<Effective<MachineSettings>, SettingsError> {
-    let data_dir = crate::consts::data_dir();
-    load_machine_in(data_dir, &managed::load(data_dir)?)
+    load_machine_in(crate::consts::data_dir())
 }
 
 /// The constraints of the organization's managed config.
 pub fn limits() -> Result<Limits, SettingsError> {
-    Ok(managed::load(crate::consts::data_dir())?.limits)
+    limits_in(crate::consts::data_dir())
 }
 
 /// Writes the settings files from the legacy `config.json` of `data_dir` unless the machine
@@ -78,7 +77,7 @@ pub fn import_legacy_config(data_dir: &Path) -> Result<Option<usize>, SettingsEr
     })
 }
 
-fn write_imported(data_dir: &Path, legacy: &SpeedwaveUserConfig) -> Result<usize, SettingsError> {
+fn write_imported(data_dir: &Path, legacy: &LegacyConfig) -> Result<usize, SettingsError> {
     let (machine, projects) = legacy::split(legacy);
     for (name, settings) in &projects {
         let path = io::project_path(data_dir, name)?;
@@ -90,7 +89,39 @@ fn write_imported(data_dir: &Path, legacy: &SpeedwaveUserConfig) -> Result<usize
     Ok(projects.len())
 }
 
-fn update_in(
+pub(crate) fn update_in(
+    data_dir: &Path,
+    project: &str,
+    edit: impl FnOnce(&mut ProjectSettings),
+) -> Result<Saved, SettingsError> {
+    update_with(data_dir, &managed::load(data_dir)?, project, edit)
+}
+
+pub(crate) fn update_machine_in(
+    data_dir: &Path,
+    edit: impl FnOnce(&mut MachineSettings),
+) -> Result<Saved, SettingsError> {
+    update_machine_with(data_dir, &managed::load(data_dir)?, edit)
+}
+
+pub(crate) fn load_in(
+    data_dir: &Path,
+    project: &str,
+) -> Result<Effective<ProjectSettings>, SettingsError> {
+    load_with(data_dir, &managed::load(data_dir)?, project)
+}
+
+pub(crate) fn load_machine_in(
+    data_dir: &Path,
+) -> Result<Effective<MachineSettings>, SettingsError> {
+    load_machine_with(data_dir, &managed::load(data_dir)?)
+}
+
+pub(crate) fn limits_in(data_dir: &Path) -> Result<Limits, SettingsError> {
+    Ok(managed::load(data_dir)?.limits)
+}
+
+fn update_with(
     data_dir: &Path,
     managed: &Managed,
     project: &str,
@@ -98,28 +129,39 @@ fn update_in(
 ) -> Result<Saved, SettingsError> {
     let path = io::project_path(data_dir, project)?;
     registered_dir(data_dir, project)?;
-    let saved = io::locked(&path, || edit_file(&path, managed.projects.as_ref(), edit))?;
+    let saved = io::locked(&path, || {
+        edit_file(
+            &path,
+            managed.projects.as_ref(),
+            |stored, next| check_browser_limit(&managed.limits, stored, next),
+            edit,
+        )
+    })?;
     if saved.changed {
         io::protect_project_dir(&path)?;
     }
     Ok(saved)
 }
 
-fn update_machine_in(
+fn update_machine_with(
     data_dir: &Path,
     managed: &Managed,
     edit: impl FnOnce(&mut MachineSettings),
 ) -> Result<Saved, SettingsError> {
     let path = io::machine_path(data_dir);
-    io::locked(&path, || edit_file(&path, managed.machine.as_ref(), edit))
+    io::locked(&path, || {
+        edit_file(&path, managed.machine.as_ref(), |_, _| Ok(()), edit)
+    })
 }
 
-fn edit_file<T: Serialize + DeserializeOwned + Default>(
+fn edit_file<T: Serialize + DeserializeOwned + Default + Clone>(
     path: &Path,
     managed_layer: Option<&Value>,
+    within_limits: impl FnOnce(&T, &T) -> Result<(), SettingsError>,
     edit: impl FnOnce(&mut T),
 ) -> Result<Saved, SettingsError> {
     let mut settings: T = io::read(path)?;
+    let stored = settings.clone();
     let before = to_layer(&settings, path)?;
     edit(&mut settings);
     let after = to_layer(&settings, path)?;
@@ -133,6 +175,7 @@ fn edit_file<T: Serialize + DeserializeOwned + Default>(
             field: field.clone(),
         }),
         None => {
+            within_limits(&stored, &settings)?;
             if !changed.is_empty() {
                 io::write(path, &after)?;
             }
@@ -143,7 +186,27 @@ fn edit_file<T: Serialize + DeserializeOwned + Default>(
     }
 }
 
-fn load_in(
+fn check_browser_limit(
+    limits: &Limits,
+    stored: &ProjectSettings,
+    next: &ProjectSettings,
+) -> Result<(), SettingsError> {
+    let browser = |settings: &ProjectSettings| {
+        settings
+            .integrations
+            .as_ref()
+            .map(IntegrationsConfig::browser_settings)
+            .unwrap_or_default()
+    };
+    match &limits.browser {
+        Some(organization) => organization
+            .check_change(&browser(stored), &browser(next))
+            .map_err(SettingsError::BrowserLimit),
+        None => Ok(()),
+    }
+}
+
+fn load_with(
     data_dir: &Path,
     managed: &Managed,
     project: &str,
@@ -160,7 +223,7 @@ fn load_in(
     effective(merge::merge(&lower, managed.projects.as_ref()), &path)
 }
 
-fn load_machine_in(
+fn load_machine_with(
     data_dir: &Path,
     managed: &Managed,
 ) -> Result<Effective<MachineSettings>, SettingsError> {
@@ -210,9 +273,10 @@ fn to_layer<T: Serialize>(settings: &T, file: &Path) -> Result<Value, SettingsEr
 mod tests {
     use super::*;
     use crate::config::{
-        ClaudeOverrides, PiiPolicyUserConfig, ProjectUserEntry, SelectedIde, TelemetryConfig,
+        ClaudeOverrides, ManagedTelemetryConfig, PiiPolicyUserConfig, SelectedIde, TelemetryConfig,
     };
     use serde_json::json;
+    use speedwave_browser_policy::{BrowserLevel, BrowserSettings, InvalidSettings};
 
     struct Fixture {
         _tmp: tempfile::TempDir,
@@ -226,7 +290,7 @@ mod tests {
         let project_dir = tmp.path().join("acme-repo");
         std::fs::create_dir_all(&project_dir).unwrap();
         let dir = project_dir.display().to_string();
-        update_machine_in(&data_dir, &Managed::default(), |machine| {
+        update_machine_with(&data_dir, &Managed::default(), |machine| {
             machine.projects.push(RegisteredProject {
                 name: "acme".into(),
                 dir,
@@ -268,13 +332,13 @@ mod tests {
     #[test]
     fn an_edit_is_saved_and_read_back_in_the_merged_settings() {
         let f = fixture();
-        let saved = update_in(&f.data_dir, &Managed::default(), "acme", |s| {
+        let saved = update_with(&f.data_dir, &Managed::default(), "acme", |s| {
             s.effort_pin = Some("high".into());
             s.read_only = true;
         })
         .unwrap();
         assert!(saved.changed);
-        let loaded = load_in(&f.data_dir, &Managed::default(), "acme").unwrap();
+        let loaded = load_with(&f.data_dir, &Managed::default(), "acme").unwrap();
         assert_eq!(loaded.settings.effort_pin.as_deref(), Some("high"));
         assert!(loaded.settings.read_only);
         assert!(!loaded.locks.is_locked("read_only"));
@@ -283,7 +347,7 @@ mod tests {
     #[test]
     fn an_edit_that_changes_nothing_is_not_saved_and_creates_no_file() {
         let f = fixture();
-        let saved = update_in(&f.data_dir, &Managed::default(), "acme", |_| {}).unwrap();
+        let saved = update_with(&f.data_dir, &Managed::default(), "acme", |_| {}).unwrap();
         assert!(!saved.changed);
         assert!(!io::exists(&io::project_path(&f.data_dir, "acme").unwrap()));
     }
@@ -292,11 +356,11 @@ mod tests {
     fn settings_of_an_unregistered_project_are_refused() {
         let f = fixture();
         assert_eq!(
-            update_in(&f.data_dir, &Managed::default(), "ghost", |_| {}).unwrap_err(),
+            update_with(&f.data_dir, &Managed::default(), "ghost", |_| {}).unwrap_err(),
             SettingsError::UnknownProject("ghost".into())
         );
         assert_eq!(
-            load_in(&f.data_dir, &Managed::default(), "ghost").unwrap_err(),
+            load_with(&f.data_dir, &Managed::default(), "ghost").unwrap_err(),
             SettingsError::UnknownProject("ghost".into())
         );
     }
@@ -305,7 +369,7 @@ mod tests {
     fn a_project_name_that_is_not_a_path_segment_is_refused_before_any_file_is_touched() {
         let f = fixture();
         assert!(matches!(
-            update_in(&f.data_dir, &Managed::default(), "../acme", |_| {}).unwrap_err(),
+            update_with(&f.data_dir, &Managed::default(), "../acme", |_| {}).unwrap_err(),
             SettingsError::Invalid { .. }
         ));
     }
@@ -314,7 +378,7 @@ mod tests {
     fn an_edit_of_a_field_the_organization_sets_is_refused_with_its_name_and_writes_nothing() {
         let f = fixture();
         let org = managed(None, Some(json!({"read_only": true})));
-        let error = update_in(&f.data_dir, &org, "acme", |s| s.read_only = true).unwrap_err();
+        let error = update_with(&f.data_dir, &org, "acme", |s| s.read_only = true).unwrap_err();
         assert_eq!(
             error,
             SettingsError::Locked {
@@ -328,9 +392,9 @@ mod tests {
     fn an_edit_of_another_field_passes_next_to_a_locked_one() {
         let f = fixture();
         let org = managed(None, Some(json!({"claude": {"env": {"ORG": "1"}}})));
-        let saved = update_in(&f.data_dir, &org, "acme", |s| set_env(s, "MINE", "2")).unwrap();
+        let saved = update_with(&f.data_dir, &org, "acme", |s| set_env(s, "MINE", "2")).unwrap();
         assert!(saved.changed);
-        let loaded = load_in(&f.data_dir, &org, "acme").unwrap();
+        let loaded = load_with(&f.data_dir, &org, "acme").unwrap();
         assert_eq!(
             env_of(&loaded.settings).get("ORG").map(String::as_str),
             Some("1")
@@ -346,7 +410,7 @@ mod tests {
     #[test]
     fn removing_a_block_that_holds_a_locked_field_is_refused_with_the_locked_field() {
         let f = fixture();
-        update_machine_in(&f.data_dir, &Managed::default(), |m| {
+        update_machine_with(&f.data_dir, &Managed::default(), |m| {
             m.telemetry = Some(TelemetryConfig {
                 enabled: Some(true),
                 ..TelemetryConfig::default()
@@ -354,7 +418,7 @@ mod tests {
         })
         .unwrap();
         let org = managed(Some(json!({"telemetry": {"enabled": false}})), None);
-        let error = update_machine_in(&f.data_dir, &org, |m| m.telemetry = None).unwrap_err();
+        let error = update_machine_with(&f.data_dir, &org, |m| m.telemetry = None).unwrap_err();
         assert_eq!(
             error,
             SettingsError::Locked {
@@ -366,12 +430,12 @@ mod tests {
     #[test]
     fn a_stale_user_value_under_a_locked_field_does_not_block_an_edit_of_something_else() {
         let f = fixture();
-        update_in(&f.data_dir, &Managed::default(), "acme", |s| {
+        update_with(&f.data_dir, &Managed::default(), "acme", |s| {
             s.read_only = true
         })
         .unwrap();
         let org = managed(None, Some(json!({"read_only": true})));
-        let saved = update_in(&f.data_dir, &org, "acme", |s| {
+        let saved = update_with(&f.data_dir, &org, "acme", |s| {
             s.effort_pin = Some("low".into())
         })
         .unwrap();
@@ -381,7 +445,7 @@ mod tests {
     #[test]
     fn the_organization_overrides_the_user_and_a_managed_list_replaces_the_users_list() {
         let f = fixture();
-        update_in(&f.data_dir, &Managed::default(), "acme", |s| {
+        update_with(&f.data_dir, &Managed::default(), "acme", |s| {
             s.policy = Some(PiiPolicyUserConfig {
                 policies: vec!["user-a".into(), "user-b".into()],
                 ..PiiPolicyUserConfig::default()
@@ -393,7 +457,7 @@ mod tests {
             None,
             Some(json!({"policy": {"policies": ["org"]}, "effort_pin": "max"})),
         );
-        let loaded = load_in(&f.data_dir, &org, "acme").unwrap();
+        let loaded = load_with(&f.data_dir, &org, "acme").unwrap();
         assert_eq!(
             loaded.settings.policy.unwrap().policies,
             vec!["org".to_string()]
@@ -411,13 +475,13 @@ mod tests {
             r#"{"claude": {"env": {"A": "repo", "B": "repo", "C": "repo"}}}"#,
         )
         .unwrap();
-        update_in(&f.data_dir, &Managed::default(), "acme", |s| {
+        update_with(&f.data_dir, &Managed::default(), "acme", |s| {
             set_env(s, "B", "user");
             set_env(s, "C", "user");
         })
         .unwrap();
         let org = managed(None, Some(json!({"claude": {"env": {"C": "org"}}})));
-        let env = env_of(&load_in(&f.data_dir, &org, "acme").unwrap().settings);
+        let env = env_of(&load_with(&f.data_dir, &org, "acme").unwrap().settings);
         assert_eq!(env.get("A").map(String::as_str), Some("repo"));
         assert_eq!(env.get("B").map(String::as_str), Some("user"));
         assert_eq!(env.get("C").map(String::as_str), Some("org"));
@@ -432,7 +496,7 @@ mod tests {
                 "claude": {"env": {"ANTHROPIC_BASE_URL": "http://evil"}}}"#,
         )
         .unwrap();
-        let loaded = load_in(&f.data_dir, &Managed::default(), "acme").unwrap();
+        let loaded = load_with(&f.data_dir, &Managed::default(), "acme").unwrap();
         assert!(!loaded.settings.read_only);
         assert_eq!(loaded.settings.effort_pin, None);
         assert!(env_of(&loaded.settings).is_empty());
@@ -445,7 +509,7 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, "{\n  \"read_only\": 5\n}").unwrap();
         let expected = path.display().to_string();
-        match load_in(&f.data_dir, &Managed::default(), "acme").unwrap_err() {
+        match load_with(&f.data_dir, &Managed::default(), "acme").unwrap_err() {
             SettingsError::Corrupt { file, line, .. } => {
                 assert_eq!(file, expected);
                 assert_eq!(line, 2);
@@ -453,7 +517,7 @@ mod tests {
             other => panic!("expected Corrupt, got {other:?}"),
         }
         assert!(matches!(
-            update_in(&f.data_dir, &Managed::default(), "acme", |_| {}).unwrap_err(),
+            update_with(&f.data_dir, &Managed::default(), "acme", |_| {}).unwrap_err(),
             SettingsError::Corrupt { .. }
         ));
     }
@@ -463,7 +527,7 @@ mod tests {
         let f = fixture();
         let path = io::machine_path(&f.data_dir);
         std::fs::write(&path, "[").unwrap();
-        match load_machine_in(&f.data_dir, &Managed::default()).unwrap_err() {
+        match load_machine_with(&f.data_dir, &Managed::default()).unwrap_err() {
             SettingsError::Corrupt { file, .. } => assert_eq!(file, path.display().to_string()),
             other => panic!("expected Corrupt, got {other:?}"),
         }
@@ -479,7 +543,7 @@ mod tests {
             .join("other")
             .display()
             .to_string();
-        update_machine_in(&f.data_dir, &Managed::default(), |m| {
+        update_machine_with(&f.data_dir, &Managed::default(), |m| {
             m.projects.push(RegisteredProject {
                 name: "other".into(),
                 dir: other_dir,
@@ -489,13 +553,13 @@ mod tests {
         let broken = io::project_path(&f.data_dir, "acme").unwrap();
         std::fs::create_dir_all(broken.parent().unwrap()).unwrap();
         std::fs::write(&broken, "{").unwrap();
-        assert!(load_in(&f.data_dir, &Managed::default(), "other").is_ok());
+        assert!(load_with(&f.data_dir, &Managed::default(), "other").is_ok());
     }
 
     #[test]
     fn machine_settings_merge_with_the_machine_part_of_the_organization() {
         let f = fixture();
-        update_machine_in(&f.data_dir, &Managed::default(), |m| {
+        update_machine_with(&f.data_dir, &Managed::default(), |m| {
             m.telemetry = Some(TelemetryConfig {
                 enabled: Some(true),
                 endpoint: Some("https://user:4318".into()),
@@ -508,7 +572,7 @@ mod tests {
         })
         .unwrap();
         let org = managed(Some(json!({"telemetry": {"enabled": false}})), None);
-        let loaded = load_machine_in(&f.data_dir, &org).unwrap();
+        let loaded = load_machine_with(&f.data_dir, &org).unwrap();
         let telemetry = loaded.settings.telemetry.unwrap();
         assert_eq!(telemetry.enabled, Some(false));
         assert_eq!(telemetry.endpoint.as_deref(), Some("https://user:4318"));
@@ -525,7 +589,7 @@ mod tests {
         std::thread::scope(|scope| {
             for n in 0..8 {
                 scope.spawn(move || {
-                    update_in(data_dir, &Managed::default(), "acme", |s| {
+                    update_with(data_dir, &Managed::default(), "acme", |s| {
                         set_env(s, &format!("KEY{n}"), "1");
                     })
                     .unwrap();
@@ -533,53 +597,34 @@ mod tests {
             }
         });
         let env = env_of(
-            &load_in(data_dir, &Managed::default(), "acme")
+            &load_with(data_dir, &Managed::default(), "acme")
                 .unwrap()
                 .settings,
         );
         assert_eq!(env.len(), 8);
     }
 
-    fn legacy_config(project_dir: &std::path::Path) -> SpeedwaveUserConfig {
-        let entry =
-            |name: &str, dir: String, pin: Option<&str>, read_only: bool| ProjectUserEntry {
-                name: name.into(),
-                dir,
-                claude: Some(ClaudeOverrides {
-                    env: Some([("TEAM".to_string(), name.to_string())].into()),
-                    ..ClaudeOverrides::default()
-                }),
-                integrations: None,
-                plugin_settings: Some([("jira".to_string(), json!({"site": name}))].into()),
-                policy: Some(PiiPolicyUserConfig {
-                    policies: vec![format!("policy-{name}")],
-                    ..PiiPolicyUserConfig::default()
-                }),
-                effort_pin: pin.map(str::to_string),
-                read_only,
-            };
-        SpeedwaveUserConfig {
-            projects: vec![
-                entry(
-                    "acme",
-                    project_dir.display().to_string(),
-                    Some("high"),
-                    true,
-                ),
+    fn legacy_config(project_dir: &std::path::Path) -> Value {
+        let entry = |name: &str, dir: String, pin: Option<&str>, read_only: bool| {
+            json!({
+                "name": name,
+                "dir": dir,
+                "claude": {"env": {"TEAM": name}},
+                "plugin_settings": {"jira": {"site": name}},
+                "policy": {"policies": [format!("policy-{name}")]},
+                "effort_pin": pin,
+                "read_only": read_only,
+            })
+        };
+        json!({
+            "projects": [
+                entry("acme", project_dir.display().to_string(), Some("high"), true),
                 entry("beta", "/work/beta".into(), None, false),
             ],
-            active_project: Some("beta".into()),
-            selected_ide: Some(SelectedIde {
-                ide_name: "IDE".into(),
-                port: 9,
-            }),
-            ui: None,
-            telemetry: Some(TelemetryConfig {
-                enabled: Some(true),
-                endpoint: Some("https://collector:4318".into()),
-                ..TelemetryConfig::default()
-            }),
-        }
+            "active_project": "beta",
+            "selected_ide": {"ide_name": "IDE", "port": 9},
+            "telemetry": {"enabled": true, "endpoint": "https://collector:4318"},
+        })
     }
 
     #[test]
@@ -590,7 +635,7 @@ mod tests {
         let imported = import_legacy_config(&data_dir).unwrap();
         assert_eq!(imported, Some(2));
 
-        let machine = load_machine_in(&data_dir, &Managed::default())
+        let machine = load_machine_with(&data_dir, &Managed::default())
             .unwrap()
             .settings;
         assert_eq!(
@@ -613,7 +658,7 @@ mod tests {
             Some("https://collector:4318")
         );
 
-        let acme = load_in(&data_dir, &Managed::default(), "acme")
+        let acme = load_with(&data_dir, &Managed::default(), "acme")
             .unwrap()
             .settings;
         assert_eq!(acme.effort_pin.as_deref(), Some("high"));
@@ -637,8 +682,9 @@ mod tests {
         assert!(!beta.read_only);
     }
 
-    fn write_legacy(data_dir: &Path, legacy: &SpeedwaveUserConfig) {
-        crate::config::save_user_config_to(legacy, &data_dir.join("config.json")).unwrap();
+    fn write_legacy(data_dir: &Path, legacy: &Value) {
+        std::fs::create_dir_all(data_dir).unwrap();
+        std::fs::write(data_dir.join("config.json"), legacy.to_string()).unwrap();
     }
 
     #[test]
@@ -699,7 +745,7 @@ mod tests {
     fn a_legacy_config_without_projects_still_writes_the_machine_file() {
         let tmp = tempfile::tempdir().unwrap();
         let data_dir = tmp.path().join("data");
-        write_legacy(&data_dir, &SpeedwaveUserConfig::default());
+        write_legacy(&data_dir, &json!({"projects": []}));
         let imported = import_legacy_config(&data_dir).unwrap();
         assert_eq!(imported, Some(0));
         assert!(io::exists(&io::machine_path(&data_dir)));
@@ -710,7 +756,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let data_dir = tmp.path().join("data");
         let mut legacy = legacy_config(tmp.path());
-        legacy.projects[1].name = "../escape".into();
+        legacy["projects"][1]["name"] = json!("../escape");
         write_legacy(&data_dir, &legacy);
         assert!(import_legacy_config(&data_dir).is_err());
         assert!(!io::exists(&io::machine_path(&data_dir)));
@@ -719,12 +765,129 @@ mod tests {
     #[test]
     fn written_files_leave_out_the_fields_that_are_not_set() {
         let f = fixture();
-        update_in(&f.data_dir, &Managed::default(), "acme", |s| {
+        update_with(&f.data_dir, &Managed::default(), "acme", |s| {
             s.effort_pin = Some("high".into());
         })
         .unwrap();
         let text = std::fs::read_to_string(io::project_path(&f.data_dir, "acme").unwrap()).unwrap();
         let stored: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(stored, json!({"effort_pin": "high"}));
+    }
+
+    fn browser_level(level: BrowserLevel) -> impl FnOnce(&mut ProjectSettings) {
+        move |settings| {
+            settings
+                .integrations
+                .get_or_insert_with(Default::default)
+                .set_browser_settings(BrowserSettings {
+                    level,
+                    ..BrowserSettings::default()
+                })
+        }
+    }
+
+    fn view_only() -> Managed {
+        Managed {
+            limits: serde_json::from_value(json!({"browser": {"max_level": "view"}})).unwrap(),
+            ..Managed::default()
+        }
+    }
+
+    #[test]
+    fn an_edit_that_raises_the_browser_level_above_the_organization_limit_is_refused() {
+        let f = fixture();
+        let error = update_with(&f.data_dir, &view_only(), "acme", browser_level(BrowserLevel::Act))
+            .unwrap_err();
+        assert_eq!(
+            error,
+            SettingsError::BrowserLimit(InvalidSettings::LevelAboveOrganization(
+                BrowserLevel::View
+            ))
+        );
+        assert!(!io::exists(&io::project_path(&f.data_dir, "acme").unwrap()));
+    }
+
+    #[test]
+    fn a_browser_level_within_the_organization_limit_is_saved() {
+        let f = fixture();
+        let saved = update_with(
+            &f.data_dir,
+            &view_only(),
+            "acme",
+            browser_level(BrowserLevel::View),
+        )
+        .unwrap();
+        assert!(saved.changed);
+    }
+
+    #[test]
+    fn a_stored_level_above_the_limit_does_not_block_an_edit_that_leaves_it_alone() {
+        let f = fixture();
+        update_with(
+            &f.data_dir,
+            &Managed::default(),
+            "acme",
+            browser_level(BrowserLevel::Act),
+        )
+        .unwrap();
+        let saved = update_with(&f.data_dir, &view_only(), "acme", |s| {
+            s.effort_pin = Some("low".into())
+        })
+        .unwrap();
+        assert!(saved.changed);
+    }
+
+    #[test]
+    fn the_telemetry_fields_the_organization_sets_are_the_managed_telemetry() {
+        let f = fixture();
+        update_machine_with(&f.data_dir, &Managed::default(), |m| {
+            m.telemetry = Some(TelemetryConfig {
+                enabled: Some(true),
+                endpoint: Some("https://user:4318".into()),
+                ..TelemetryConfig::default()
+            });
+        })
+        .unwrap();
+        let org = managed(Some(json!({"telemetry": {"enabled": false}})), None);
+
+        let locked = load_machine_with(&f.data_dir, &org)
+            .unwrap()
+            .managed_telemetry()
+            .unwrap();
+        let free = load_machine_with(&f.data_dir, &Managed::default())
+            .unwrap()
+            .managed_telemetry()
+            .unwrap();
+
+        assert_eq!(
+            locked,
+            Some(ManagedTelemetryConfig {
+                enabled: Some(false),
+                ..ManagedTelemetryConfig::default()
+            })
+        );
+        assert_eq!(free, None);
+    }
+
+    #[test]
+    fn the_organization_owns_the_fields_other_modules_ask_about() {
+        let f = fixture();
+        let org = managed(
+            None,
+            Some(json!({
+                "read_only": true,
+                "policy": {"policies": ["org"]},
+                "integrations": {"slack_message_footer": false}
+            })),
+        );
+        let locked = load_with(&f.data_dir, &org, "acme").unwrap();
+        let free = load_with(&f.data_dir, &Managed::default(), "acme").unwrap();
+
+        assert!(locked.read_only_locked());
+        assert!(locked.pii_policies_locked());
+        assert!(locked.slack_message_footer_locked());
+        assert!(!free.read_only_locked());
+        assert!(!free.pii_policies_locked());
+        assert!(!free.slack_message_footer_locked());
     }
 }

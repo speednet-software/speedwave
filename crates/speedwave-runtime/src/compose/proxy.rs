@@ -136,10 +136,6 @@ pub(super) fn project_proxy_config_in(
     resolved_config: &ResolvedClaudeConfig,
     integrations: &ResolvedIntegrationsConfig,
 ) -> anyhow::Result<ProjectProxyConfig> {
-    let llm_egress = resolved_config
-        .llm_egress
-        .as_ref()
-        .map_err(|e| anyhow::anyhow!("LLM egress policy cannot be applied: {e}"))?;
     let git_forges = git_forges_in(
         data_dir,
         project,
@@ -153,7 +149,7 @@ pub(super) fn project_proxy_config_in(
         &resolved_config.llm,
         resolved_config.pii_ner_enabled,
         &git_forges,
-        llm_egress.as_ref(),
+        resolved_config.llm_egress.as_ref(),
     )?;
     Ok(ProjectProxyConfig { git_forges, config })
 }

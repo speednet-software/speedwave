@@ -48,8 +48,11 @@ const PATTERNS: &[&str] = &[
     "is_plugin_configured(",
     "is_service_configured(",
     "compose_file_path(",
-    "save_user_config(",
-    "load_user_config(",
+    "settings::update(",
+    "settings::update_machine(",
+    "settings::load(",
+    "settings::load_machine(",
+    "settings::limits(",
     "save_tokens(",
     "token_dir(",
 ];

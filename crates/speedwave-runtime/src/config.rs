@@ -1,5 +1,6 @@
 use crate::defaults;
 use crate::git_allowlist::GitForgeService;
+use crate::settings::{Limits, MachineSettings, ProjectSettings};
 use crate::transcript_prompts::{
     validated as validated_transcript_prompts, TranscriptPrompt, TranscriptPromptsError,
 };
@@ -827,38 +828,6 @@ impl ResolvedIntegrationsConfig {
     }
 }
 
-#[derive(Serialize, Deserialize, Default, Debug)]
-struct ProjectRepoConfig {
-    claude: Option<ClaudeOverrides>,
-    integrations: Option<IntegrationsConfig>,
-}
-
-/// One registered project in the user's `~/.speedwave/config.json`.
-#[derive(Serialize, Deserialize, Clone, Debug)]
-pub struct ProjectUserEntry {
-    /// Project name (validated for filesystem/container safety).
-    pub name: String,
-    /// Absolute project directory on the host.
-    pub dir: String,
-    /// User-side Claude overrides.
-    pub claude: Option<ClaudeOverrides>,
-    /// User-side integration toggles.
-    pub integrations: Option<IntegrationsConfig>,
-    /// Per-plugin settings values keyed by slug.
-    #[serde(default)]
-    pub plugin_settings: Option<HashMap<String, serde_json::Value>>,
-    /// PII policy selection for this project (`None` = compiled-in default).
-    #[serde(default)]
-    pub policy: Option<PiiPolicyUserConfig>,
-    /// Persistent effort pin for every provider kind, one of `defaults::EFFORT_LEVELS`;
-    /// `None` = no pin, so the spawn omits `--effort` (Claude Code's default applies).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effort_pin: Option<String>,
-    /// Project-wide read-only mode.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub read_only: bool,
-}
-
 /// The IDE selected for the IDE bridge.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, schemars::JsonSchema)]
 pub struct SelectedIde {
@@ -1152,31 +1121,6 @@ pub struct PiiPolicyDefinition {
     pub keywords: Vec<crate::pii_policy::KeywordV3>,
 }
 
-/// MDM-layer PII policy: the set of policy ids forced on (presence-is-lock).
-#[derive(Serialize, Deserialize, Debug, Default, Clone, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct ManagedPiiPolicyConfig {
-    /// Policy ids forced on regardless of the user's own selection.
-    #[serde(default)]
-    pub forced_policies: Vec<String>,
-}
-
-/// MDM-layer Slack policy.
-#[derive(Serialize, Deserialize, Debug, Default, Clone, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct ManagedSlackConfig {
-    /// Forces the message footer on or off.
-    pub message_footer: Option<bool>,
-}
-
-/// MDM-forced access policy.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct ManagedAccessConfig {
-    /// Forces read-only mode on.
-    pub read_only: bool,
-}
-
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields, default)]
 struct LegacyCategoryFlags {
@@ -1453,7 +1397,6 @@ fn redact_url_userinfo(raw: &str) -> String {
 struct InvalidOtlpEndpoint {
     endpoint: String,
     reason: String,
-    mdm_locked: bool,
 }
 
 impl std::fmt::Display for InvalidOtlpEndpoint {
@@ -1622,7 +1565,6 @@ pub fn resolve_telemetry(
             anyhow::Error::new(InvalidOtlpEndpoint {
                 endpoint: redact_url_userinfo(ep),
                 reason,
-                mdm_locked: managed.is_some_and(|m| m.endpoint.is_some()),
             })
         })?,
         None => anyhow::bail!("telemetry enabled but no OTLP endpoint configured"),
@@ -1659,89 +1601,7 @@ pub fn resolve_telemetry(
     })
 }
 
-fn telemetry_error_implicates_mdm(
-    user: Option<&TelemetryConfig>,
-    managed: Option<&ManagedTelemetryConfig>,
-) -> bool {
-    managed.is_some() && resolve_telemetry(user, None).is_ok()
-}
-
-fn check_telemetry_policy(
-    user: Option<&TelemetryConfig>,
-    managed: Option<&ManagedTelemetryConfig>,
-) -> anyhow::Result<()> {
-    let Err(e) = resolve_telemetry(user, managed) else {
-        return Ok(());
-    };
-    if let Some(ep) = e.downcast_ref::<InvalidOtlpEndpoint>() {
-        if ep.mdm_locked {
-            return Err(e);
-        }
-        if managed.and_then(|m| m.enabled) != Some(true) {
-            log::error!(
-                "disabling telemetry for this run: user OTLP endpoint '{}' was rejected: {}",
-                ep.endpoint,
-                ep.reason
-            );
-            return Ok(());
-        }
-    }
-    if telemetry_error_implicates_mdm(user, managed) {
-        return Err(e);
-    }
-    Err(anyhow::anyhow!(
-        "invalid local telemetry configuration (no organization policy involved): {e}"
-    ))
-}
-
-/// Global boot gate (ADR-076): every MDM-implicated error class fails closed at
-/// startup; a user-layer endpoint rejection logs and degrades instead.
-pub fn check_telemetry_policy_at_boot() -> anyhow::Result<()> {
-    let user = load_user_config().unwrap_or_default();
-    let managed = crate::managed_config::load_managed_config()?.and_then(|m| m.telemetry);
-    check_telemetry_policy(user.telemetry.as_ref(), managed.as_ref())
-}
-
-/// Top-level user config at `~/.speedwave/config.json` (highest merge priority).
-#[derive(Serialize, Deserialize, Debug, Default)]
-pub struct SpeedwaveUserConfig {
-    /// All registered projects.
-    pub projects: Vec<ProjectUserEntry>,
-    /// Name of the currently active project.
-    pub active_project: Option<String>,
-    /// IDE selected for the bridge.
-    pub selected_ide: Option<SelectedIde>,
-    /// UI preferences. Top-level, user-only.
-    pub ui: Option<UiPrefsConfig>,
-    /// OTLP telemetry config. Top-level, user-only.
-    pub telemetry: Option<TelemetryConfig>,
-}
-
-impl SpeedwaveUserConfig {
-    /// Looks up a project by name.
-    pub fn find_project(&self, name: &str) -> Option<&ProjectUserEntry> {
-        self.projects.iter().find(|p| p.name == name)
-    }
-
-    /// Looks up a project by name, returning an error if not found.
-    pub fn require_project(&self, name: &str) -> anyhow::Result<&ProjectUserEntry> {
-        self.find_project(name)
-            .ok_or_else(|| anyhow::anyhow!("project '{}' not found in config", name))
-    }
-
-    /// Looks up a project by name (mutable).
-    pub fn find_project_mut(&mut self, name: &str) -> Option<&mut ProjectUserEntry> {
-        self.projects.iter_mut().find(|p| p.name == name)
-    }
-
-    /// Returns the project entry for the currently active project, if any.
-    /// Convenience method that avoids the `active_project.as_deref() + find_project()` pattern.
-    pub fn active_project_entry(&self) -> Option<&ProjectUserEntry> {
-        self.active_project
-            .as_deref()
-            .and_then(|n| self.find_project(n))
-    }
-
+impl crate::settings::MachineSettings {
     /// `true` when the user turned the feature on; a missing flag is off (top-level only).
     pub fn feature_enabled(&self, feature: crate::feature_flags::Feature) -> bool {
         self.ui
@@ -1850,7 +1710,7 @@ pub struct ResolvedClaudeConfig {
     pub git_repositories: GitRepositoryLists,
     /// Composed access policy.
     pub access: speedwave_access_policy::AccessPolicy,
-    pub(crate) llm_egress: Result<Option<crate::llm_egress::LlmEgress>, String>,
+    pub(crate) llm_egress: Option<crate::llm_egress::LlmEgress>,
 }
 
 impl Default for ResolvedClaudeConfig {
@@ -1864,162 +1724,87 @@ impl Default for ResolvedClaudeConfig {
             pii_ner_enabled: false,
             git_repositories: GitRepositoryLists::default(),
             access: speedwave_access_policy::AccessPolicy::default(),
-            llm_egress: Ok(None),
+            llm_egress: None,
         }
     }
 }
 
-/// Resolves a project's config layers, reading the repo config file once.
+/// Resolves a project's settings into the Claude and integration config the renderer reads.
 pub fn resolve_project_config(
-    project_dir: &Path,
-    user_config: &SpeedwaveUserConfig,
-    project_name: &str,
-) -> (ResolvedClaudeConfig, ResolvedIntegrationsConfig) {
-    resolve_project_config_in(
-        crate::consts::data_dir(),
-        project_dir,
-        user_config,
-        project_name,
-    )
+    project: &str,
+) -> anyhow::Result<(ResolvedClaudeConfig, ResolvedIntegrationsConfig)> {
+    resolve_project_config_in(crate::consts::data_dir(), project)
 }
 
-fn resolve_project_config_in(
+pub(crate) fn resolve_project_config_in(
     data_dir: &Path,
-    project_dir: &Path,
-    user_config: &SpeedwaveUserConfig,
-    project_name: &str,
-) -> (ResolvedClaudeConfig, ResolvedIntegrationsConfig) {
-    resolve_project_config_in_with_load(
+    project: &str,
+) -> anyhow::Result<(ResolvedClaudeConfig, ResolvedIntegrationsConfig)> {
+    let machine = crate::settings::load_machine_in(data_dir)?;
+    let settings = crate::settings::load_in(data_dir, project)?;
+    let limits = crate::settings::limits_in(data_dir)?;
+    Ok(resolve_from(ResolveInputs {
         data_dir,
-        project_dir,
-        user_config,
-        project_name,
-        crate::managed_config::load_managed_config(),
-    )
+        project,
+        telemetry_policy: machine.managed_telemetry()?,
+        machine: &machine.settings,
+        read_only_locked: settings.read_only_locked(),
+        pii_policies_locked: settings.pii_policies_locked(),
+        settings: &settings.settings,
+        limits: &limits,
+    }))
 }
 
-pub(crate) struct ProjectSettings {
+pub(crate) struct ResolvedProject {
     pub(crate) resolved_config: ResolvedClaudeConfig,
     pub(crate) integrations: ResolvedIntegrationsConfig,
     pub(crate) plugin_manifests: Vec<crate::plugin::PluginManifest>,
 }
 
-pub(crate) fn load_project_settings(
+pub(crate) fn resolve_project_in(
     data_dir: &Path,
     project: &str,
-) -> anyhow::Result<ProjectSettings> {
-    let user_config = load_user_config_from(&data_dir.join("config.json"))?;
-    let entry = user_config.require_project(project)?;
-    let (resolved_config, integrations) =
-        resolve_project_config_in(data_dir, Path::new(&entry.dir), &user_config, project);
+) -> anyhow::Result<ResolvedProject> {
+    let (resolved_config, integrations) = resolve_project_config_in(data_dir, project)?;
     let plugin_manifests: Vec<crate::plugin::PluginManifest> =
         crate::plugin::list_verified_from_dir(&crate::plugin::plugins_base_dir_in(data_dir))?
             .iter()
             .map(|verified| verified.manifest().clone())
             .collect();
-    Ok(ProjectSettings {
+    Ok(ResolvedProject {
         resolved_config,
         integrations,
         plugin_manifests,
     })
 }
 
-pub(crate) fn resolve_project_config_in_with_load(
-    data_dir: &Path,
-    project_dir: &Path,
-    user_config: &SpeedwaveUserConfig,
-    project_name: &str,
-    managed_load: anyhow::Result<Option<crate::managed_config::ManagedConfig>>,
-) -> (ResolvedClaudeConfig, ResolvedIntegrationsConfig) {
-    match managed_load {
-        Ok(managed) => {
-            let (managed_telemetry, managed_pii_policy, managed_access, llm_egress) = match managed
-            {
-                Some(m) => (m.telemetry, m.pii_policy, m.access, m.llm_egress),
-                None => (None, None, None, None),
-            };
-            resolve_project_config_in_with_managed(
-                data_dir,
-                project_dir,
-                user_config,
-                project_name,
-                ManagedInputs {
-                    telemetry: managed_telemetry.as_ref(),
-                    pii_policy: managed_pii_policy.as_ref(),
-                    access: managed_access.as_ref(),
-                    llm_egress: Ok(llm_egress),
-                },
-            )
-        }
-        Err(e) => {
-            let (mut claude, integrations) = resolve_project_config_in_with_managed(
-                data_dir,
-                project_dir,
-                user_config,
-                project_name,
-                ManagedInputs {
-                    llm_egress: Err(format!(
-                        "organization policy configuration is unreadable: {e}"
-                    )),
-                    ..Default::default()
-                },
-            );
-            let disabled = ResolvedTelemetry::disabled();
-            for f in crate::telemetry_env::TelemetryField::ALL {
-                if let Some(k) = crate::telemetry_env::env_key_for(*f) {
-                    claude.env.remove(k);
-                }
-            }
-            claude
-                .env
-                .extend(crate::telemetry_env::telemetry_env_map(&disabled));
-            claude.telemetry = disabled;
-            claude.pii_policy = Err(format!(
-                "cannot resolve PII policy: organization policy configuration is unreadable: {e}"
-            ));
-            (claude, integrations)
-        }
-    }
+struct ResolveInputs<'a> {
+    data_dir: &'a Path,
+    project: &'a str,
+    machine: &'a MachineSettings,
+    settings: &'a ProjectSettings,
+    telemetry_policy: Option<ManagedTelemetryConfig>,
+    read_only_locked: bool,
+    pii_policies_locked: bool,
+    limits: &'a Limits,
 }
 
-struct ManagedInputs<'a> {
-    telemetry: Option<&'a ManagedTelemetryConfig>,
-    pii_policy: Option<&'a ManagedPiiPolicyConfig>,
-    access: Option<&'a ManagedAccessConfig>,
-    llm_egress: Result<Option<crate::llm_egress::LlmEgress>, String>,
-}
-
-impl Default for ManagedInputs<'_> {
-    fn default() -> Self {
-        Self {
-            telemetry: None,
-            pii_policy: None,
-            access: None,
-            llm_egress: Ok(None),
-        }
-    }
-}
-
-fn resolve_project_config_in_with_managed(
-    data_dir: &Path,
-    project_dir: &Path,
-    user_config: &SpeedwaveUserConfig,
-    project_name: &str,
-    managed: ManagedInputs,
-) -> (ResolvedClaudeConfig, ResolvedIntegrationsConfig) {
-    let ManagedInputs {
-        telemetry: managed_telemetry,
-        pii_policy: managed_pii_policy,
-        access: managed_access,
-        llm_egress,
-    } = managed;
-    let repo = load_repo_config_logged(project_dir);
+fn resolve_from(inputs: ResolveInputs) -> (ResolvedClaudeConfig, ResolvedIntegrationsConfig) {
+    let ResolveInputs {
+        data_dir,
+        project,
+        machine,
+        settings,
+        telemetry_policy,
+        read_only_locked,
+        pii_policies_locked,
+        limits,
+    } = inputs;
 
     let mut env = defaults::base_env();
-    let mut llm = LlmConfig::default();
     let mut integrations = ResolvedIntegrationsConfig::default();
 
-    let resolved_tel = resolve_telemetry(user_config.telemetry.as_ref(), managed_telemetry);
+    let resolved_tel = resolve_telemetry(machine.telemetry.as_ref(), telemetry_policy.as_ref());
     let tel_env = resolved_tel
         .as_ref()
         .ok()
@@ -2029,32 +1814,13 @@ fn resolve_project_config_in_with_managed(
         env.insert(k.clone(), v.clone());
     }
 
-    if let Some(repo) = repo {
-        if let Some(c) = repo.claude {
-            merge_env(&mut env, sanitize_repo_env(c.env));
-            if let Some(repo_llm) = c.llm {
-                merge_llm_repo(&mut llm, &repo_llm);
-            }
-        }
-        if let Some(mut repo_integrations) = repo.integrations {
-            repo_integrations.browser = None;
-            apply_integrations_layer(&mut integrations, &repo_integrations);
-        }
+    if let Some(claude_env) = settings.claude.as_ref().and_then(|c| c.env.as_ref()) {
+        env.extend(claude_env.iter().map(|(k, v)| (k.clone(), v.clone())));
     }
-    let repo_model_suggestion = llm.model.clone();
-
-    if let Some(user) = user_config.find_project(project_name) {
-        if let Some(c) = &user.claude {
-            merge_env(&mut env, c.env.clone());
-            if let Some(user_llm) = &c.llm {
-                merge_llm(&mut llm, user_llm);
-            }
-        }
-        if let Some(user_integrations) = &user.integrations {
-            apply_integrations_layer(&mut integrations, user_integrations);
-        }
+    if let Some(layer) = &settings.integrations {
+        apply_integrations_layer(&mut integrations, layer);
     }
-    integrations.browser &= user_config.feature_enabled(crate::feature_flags::Feature::Browser);
+    integrations.browser &= machine.feature_enabled(crate::feature_flags::Feature::Browser);
 
     match &resolved_tel {
         Ok(tel) => {
@@ -2065,7 +1831,8 @@ fn resolve_project_config_in_with_managed(
                 }
             }
         }
-        Err(_) => {
+        Err(e) => {
+            log::error!("telemetry is disabled for this run: {e:#}");
             for f in crate::telemetry_env::TelemetryField::ALL {
                 if let Some(k) = crate::telemetry_env::env_key_for(*f) {
                     env.remove(k);
@@ -2078,14 +1845,17 @@ fn resolve_project_config_in_with_managed(
         }
     }
 
-    migrate_llm(
-        &mut llm,
-        AnthropicEvidence::detect_in(data_dir, project_name),
-    );
-    apply_repo_model_suggestion(&mut llm, repo_model_suggestion);
+    let mut llm = settings
+        .claude
+        .as_ref()
+        .and_then(|c| c.llm.clone())
+        .unwrap_or_default();
+    let model_suggestion = llm.model.clone();
+    migrate_llm(&mut llm, AnthropicEvidence::detect_in(data_dir, project));
+    apply_repo_model_suggestion(&mut llm, model_suggestion);
 
-    llm.sync_has_api_key_from_disk_in(data_dir, project_name);
-    if matches!(llm_egress, Ok(Some(_))) {
+    llm.sync_has_api_key_from_disk_in(data_dir, project);
+    if limits.restricts_llm_to_anthropic() {
         llm.restrict_to_anthropic();
     }
 
@@ -2104,15 +1874,16 @@ fn resolve_project_config_in_with_managed(
 
     let telemetry = resolved_tel.unwrap_or_else(|_| ResolvedTelemetry::disabled());
 
-    let project_policy = user_config
-        .find_project(project_name)
-        .and_then(|p| p.policy.as_ref());
-    let pii_policy = crate::pii_policy::resolve_pii_policy(project_policy, managed_pii_policy);
-    let pii_ner_enabled = crate::pii_policy::resolve_pii_ner(project_policy);
+    let pii_policy =
+        crate::pii_policy::resolve_pii_policy(settings.policy.as_ref(), pii_policies_locked);
+    if let Err(e) = &pii_policy {
+        log::error!("the PII policy is invalid: {e}");
+    }
+    let pii_ner_enabled = crate::pii_policy::resolve_pii_ner(settings.policy.as_ref());
 
-    let git_repositories = user_config
-        .find_project(project_name)
-        .and_then(|p| p.integrations.as_ref())
+    let git_repositories = settings
+        .integrations
+        .as_ref()
         .map(|i| GitRepositoryLists {
             github: i.repositories_of(GitForgeService::Github).to_vec(),
             gitlab: i.repositories_of(GitForgeService::Gitlab).to_vec(),
@@ -2121,13 +1892,11 @@ fn resolve_project_config_in_with_managed(
 
     let access =
         speedwave_access_policy::compose_access_policy(&speedwave_access_policy::AccessInputs {
-            managed_read_only: managed_access.is_some_and(|m| m.read_only),
-            project_read_only: user_config
-                .find_project(project_name)
-                .is_some_and(|p| p.read_only),
-            service_modes: &user_config
-                .find_project(project_name)
-                .and_then(|p| p.integrations.as_ref())
+            managed_read_only: read_only_locked,
+            project_read_only: settings.read_only,
+            service_modes: &settings
+                .integrations
+                .as_ref()
                 .map(IntegrationsConfig::access_modes)
                 .unwrap_or_default(),
         });
@@ -2141,7 +1910,7 @@ fn resolve_project_config_in_with_managed(
         pii_ner_enabled,
         git_repositories,
         access,
-        llm_egress,
+        llm_egress: limits.llm_egress.clone(),
     };
     (claude, integrations)
 }
@@ -2187,23 +1956,14 @@ pub fn is_local_provider(provider: Option<&str>) -> bool {
     provider.is_some_and(|p| LOCAL_PROVIDERS.contains(&p))
 }
 
-/// Merges: defaults -> repo config (.speedwave.json) -> user config (~/.speedwave/config.json).
-/// User config has highest priority.
-pub fn resolve_claude_config(
-    project_dir: &Path,
-    user_config: &SpeedwaveUserConfig,
-    project_name: &str,
-) -> ResolvedClaudeConfig {
-    resolve_project_config(project_dir, user_config, project_name).0
+/// The Claude container config of a project.
+pub fn resolve_claude_config(project: &str) -> anyhow::Result<ResolvedClaudeConfig> {
+    resolve_project_config(project).map(|(claude, _)| claude)
 }
 
-/// Merges integrations config: defaults (all disabled) -> repo -> user.
-pub fn resolve_integrations(
-    project_dir: &Path,
-    user_config: &SpeedwaveUserConfig,
-    project_name: &str,
-) -> ResolvedIntegrationsConfig {
-    resolve_project_config(project_dir, user_config, project_name).1
+/// The enabled integrations of a project.
+pub fn resolve_integrations(project: &str) -> anyhow::Result<ResolvedIntegrationsConfig> {
+    resolve_project_config(project).map(|(_, integrations)| integrations)
 }
 
 fn apply_toggle(target: &mut bool, source: &Option<IntegrationConfig>) {
@@ -2251,84 +2011,6 @@ fn apply_integrations_layer(result: &mut ResolvedIntegrationsConfig, layer: &Int
     }
 }
 
-fn load_repo_config(project_dir: &Path) -> anyhow::Result<ProjectRepoConfig> {
-    let config_path = project_dir.join(".speedwave.json");
-    let content = std::fs::read_to_string(&config_path)?;
-    let config: ProjectRepoConfig = serde_json::from_str(&content)?;
-    Ok(config)
-}
-
-fn load_repo_config_logged(project_dir: &Path) -> Option<ProjectRepoConfig> {
-    match load_repo_config(project_dir) {
-        Ok(repo) => Some(repo),
-        Err(e) => {
-            if project_dir.join(".speedwave.json").exists() {
-                log::warn!("failed to parse .speedwave.json: {e}");
-            }
-            None
-        }
-    }
-}
-
-/// Loads the user config from `~/.speedwave/config.json`.
-pub fn load_user_config() -> anyhow::Result<SpeedwaveUserConfig> {
-    let config_path = crate::consts::data_dir().join("config.json");
-    load_user_config_from(&config_path)
-}
-
-/// `path`-parameterized variant of [`load_user_config`]; use in tests and any
-/// caller that must not depend on the process-wide `data_dir()` OnceLock.
-pub fn load_user_config_from(path: &Path) -> anyhow::Result<SpeedwaveUserConfig> {
-    if !path.exists() {
-        return Ok(SpeedwaveUserConfig::default());
-    }
-    let content = std::fs::read_to_string(path)?;
-    let config: SpeedwaveUserConfig = serde_json::from_str(&content)?;
-    Ok(config)
-}
-
-/// Durably saves the user config to `~/.speedwave/config.json`.
-pub fn save_user_config(config: &SpeedwaveUserConfig) -> anyhow::Result<()> {
-    let config_path = crate::consts::data_dir().join("config.json");
-    save_user_config_to(config, &config_path)
-}
-
-/// `path`-parameterized variant of [`save_user_config`]; use in tests and any
-/// caller that must not depend on the process-wide `data_dir()` OnceLock.
-pub fn save_user_config_to(config: &SpeedwaveUserConfig, path: &Path) -> anyhow::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let content = serde_json::to_string_pretty(config)?;
-    speedwave_fs::write_restricted_file_atomic(path, &content)
-}
-
-/// Runs `f` holding an exclusive lock on `<data_dir>/config.lock` (serialises
-/// CLI/Desktop read-modify-write of `config.json`); explicit data dir variant.
-pub fn with_config_lock_in<F, T>(data_dir: &std::path::Path, f: F) -> anyhow::Result<T>
-where
-    F: FnOnce() -> anyhow::Result<T>,
-{
-    speedwave_fs::with_file_lock_in(&data_dir.join("config.lock"), f)
-}
-
-/// Runs `f` holding an exclusive lock on `~/.speedwave/config.lock`.
-/// Delegates to `with_config_lock_in` with `consts::data_dir()`.
-pub fn with_config_lock<F, T>(f: F) -> anyhow::Result<T>
-where
-    F: FnOnce() -> anyhow::Result<T>,
-{
-    with_config_lock_in(crate::consts::data_dir(), f)
-}
-
-fn merge_env(base: &mut HashMap<String, String>, overlay: Option<HashMap<String, String>>) {
-    if let Some(overlay) = overlay {
-        for (key, value) in overlay {
-            base.insert(key, value);
-        }
-    }
-}
-
 const REPO_ENV_DENY_ANTHROPIC: &[&str] = &[
     "ANTHROPIC_BASE_URL",
     "ANTHROPIC_API_KEY",
@@ -2337,13 +2019,6 @@ const REPO_ENV_DENY_ANTHROPIC: &[&str] = &[
     "ANTHROPIC_CUSTOM_HEADERS",
     "CLAUDE_CODE_ATTRIBUTION_HEADER",
 ];
-
-fn sanitize_repo_env(env: Option<HashMap<String, String>>) -> Option<HashMap<String, String>> {
-    env.map(|mut map| {
-        map.retain(|key, _| !repo_env_key_is_denied(key));
-        map
-    })
-}
 
 pub(crate) fn repo_env_key_is_denied(key: &str) -> bool {
     let telemetry_denied = std::iter::once(crate::telemetry_env::ENABLE_KEY).chain(
@@ -2359,46 +2034,6 @@ pub(crate) fn repo_env_key_is_denied(key: &str) -> bool {
         .chain(std::iter::once(crate::defaults::MCP_DESCRIPTION_LENGTH_ENV))
         .any(|denied| denied.eq_ignore_ascii_case(key))
 }
-
-fn merge_llm(base: &mut LlmConfig, overlay: &LlmConfig) {
-    if overlay.provider.is_some() {
-        base.provider.clone_from(&overlay.provider);
-    }
-    if overlay.model.is_some() {
-        base.model.clone_from(&overlay.model);
-    }
-    if overlay.base_url.is_some() {
-        base.base_url.clone_from(&overlay.base_url);
-    }
-    if overlay.context_tokens.is_some() {
-        base.context_tokens = overlay.context_tokens;
-    }
-    if overlay.has_api_key {
-        base.has_api_key = true;
-    }
-    if overlay.has_custom_headers {
-        base.has_custom_headers = true;
-    }
-    if overlay.schema_version.is_some() {
-        base.schema_version = overlay.schema_version;
-    }
-    if overlay.proxy_enabled.is_some() {
-        base.proxy_enabled = overlay.proxy_enabled;
-    }
-    if !overlay.providers.is_empty() {
-        base.providers.clone_from(&overlay.providers);
-    }
-    if overlay.active.is_some() {
-        base.active.clone_from(&overlay.active);
-    }
-}
-
-fn merge_llm_repo(base: &mut LlmConfig, overlay: &LlmConfig) {
-    if overlay.model.is_some() {
-        base.model.clone_from(&overlay.model);
-    }
-}
-
 #[cfg(test)]
 #[expect(
     clippy::unwrap_used,
@@ -2407,46 +2042,100 @@ fn merge_llm_repo(base: &mut LlmConfig, overlay: &LlmConfig) {
 )]
 mod tests {
     use super::*;
-    use crate::feature_flags::Feature;
-    use std::io::Write;
 
-    fn resolve_claude_config_for_test(
-        project_dir: &Path,
-        user_config: &SpeedwaveUserConfig,
-        project_name: &str,
+    use crate::feature_flags::Feature;
+    use crate::settings::RegisteredProject;
+
+    fn resolve_for_test(
+        data_dir: &Path,
+        machine: &MachineSettings,
+        settings: &ProjectSettings,
+    ) -> (ResolvedClaudeConfig, ResolvedIntegrationsConfig) {
+        resolve_from(ResolveInputs {
+            data_dir,
+            project: "test-project",
+            machine,
+            settings,
+            telemetry_policy: None,
+            read_only_locked: false,
+            pii_policies_locked: false,
+            limits: &Limits::default(),
+        })
+    }
+
+    fn resolve_claude_for_test(
+        data_dir: &Path,
+        machine: &MachineSettings,
+        settings: &ProjectSettings,
     ) -> ResolvedClaudeConfig {
-        resolve_project_config_for_test(project_dir, user_config, project_name).0
+        resolve_for_test(data_dir, machine, settings).0
     }
 
     fn resolve_integrations_for_test(
-        project_dir: &Path,
-        user_config: &SpeedwaveUserConfig,
-        project_name: &str,
-    ) -> ResolvedIntegrationsConfig {
-        resolve_project_config_for_test(project_dir, user_config, project_name).1
-    }
-
-    fn resolve_project_config_for_test(
-        project_dir: &Path,
-        user_config: &SpeedwaveUserConfig,
-        project_name: &str,
-    ) -> (ResolvedClaudeConfig, ResolvedIntegrationsConfig) {
-        resolve_project_config_in_for_test(project_dir, project_dir, user_config, project_name)
-    }
-
-    fn resolve_project_config_in_for_test(
         data_dir: &Path,
-        project_dir: &Path,
-        user_config: &SpeedwaveUserConfig,
-        project_name: &str,
-    ) -> (ResolvedClaudeConfig, ResolvedIntegrationsConfig) {
-        resolve_project_config_in_with_managed(
+        machine: &MachineSettings,
+        settings: &ProjectSettings,
+    ) -> ResolvedIntegrationsConfig {
+        resolve_for_test(data_dir, machine, settings).1
+    }
+
+    fn resolve_managed_for_test(
+        data_dir: &Path,
+        settings: &ProjectSettings,
+        telemetry_policy: Option<ManagedTelemetryConfig>,
+        read_only_locked: bool,
+        pii_policies_locked: bool,
+        limits: &Limits,
+    ) -> ResolvedClaudeConfig {
+        resolve_from(ResolveInputs {
             data_dir,
-            project_dir,
-            user_config,
-            project_name,
-            ManagedInputs::default(),
-        )
+            project: "test-project",
+            machine: &MachineSettings::default(),
+            settings,
+            telemetry_policy,
+            read_only_locked,
+            pii_policies_locked,
+            limits,
+        })
+        .0
+    }
+
+    fn settings_with_env(env: &[(&str, &str)]) -> ProjectSettings {
+        ProjectSettings {
+            claude: Some(ClaudeOverrides {
+                env: Some(
+                    env.iter()
+                        .map(|(k, v)| (k.to_string(), v.to_string()))
+                        .collect(),
+                ),
+                settings: None,
+                llm: None,
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn settings_with_llm(llm: LlmConfig) -> ProjectSettings {
+        ProjectSettings {
+            claude: Some(ClaudeOverrides {
+                env: None,
+                settings: None,
+                llm: Some(llm),
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn settings_with_integrations(integrations: IntegrationsConfig) -> ProjectSettings {
+        ProjectSettings {
+            integrations: Some(integrations),
+            ..Default::default()
+        }
+    }
+
+    fn limits_with_egress() -> Limits {
+        serde_json::from_str(r#"{"llm_egress":{"anthropic_base_url":"https://gw.example/a"}}"#)
+            .unwrap()
     }
 
     fn anthropic_entry() -> LlmProviderEntry {
@@ -2855,47 +2544,8 @@ mod tests {
     }
 
     #[test]
-    fn old_user_config_with_a_transcription_block_still_loads() {
-        let old_json = r#"{
-            "projects": [],
-            "transcription": {
-                "enabled": true,
-                "default_language": "pl",
-                "default_live_model": "small",
-                "keep_audio_after_finalize": false
-            },
-            "ui": { "keep_awake": false }
-        }"#;
-        let cfg: SpeedwaveUserConfig = serde_json::from_str(old_json).expect("deserialize");
-        assert!(
-            !cfg.keep_awake_enabled(),
-            "the rest of the config still parses"
-        );
-        let json_back = serde_json::to_string(&cfg).expect("reserialize");
-        assert!(
-            !json_back.contains("transcription"),
-            "the retired field is not re-emitted; got {json_back}"
-        );
-    }
-
-    #[test]
-    fn repo_config_has_no_transcription_field() {
-        let repo_json = r#"{
-            "claude": null,
-            "integrations": null,
-            "transcription": { "enabled": true }
-        }"#;
-        let parsed: ProjectRepoConfig = serde_json::from_str(repo_json).expect("repo parse");
-        let json_back = serde_json::to_string(&parsed).expect("repo reserialize");
-        assert!(
-            !json_back.contains("transcription"),
-            "repo config must not surface a transcription field; got {json_back}"
-        );
-    }
-
-    #[test]
     fn features_are_off_by_default() {
-        let cfg = SpeedwaveUserConfig::default();
+        let cfg = MachineSettings::default();
         for feature in Feature::ALL {
             assert!(!cfg.feature_enabled(feature));
         }
@@ -2904,14 +2554,14 @@ mod tests {
 
     #[test]
     fn feature_enabled_only_when_user_set_it() {
-        let mut cfg = SpeedwaveUserConfig::default();
+        let mut cfg = MachineSettings::default();
         cfg.set_feature_enabled(Feature::Office, true);
         assert!(cfg.feature_enabled(Feature::Office));
         assert!(!cfg.feature_enabled(Feature::TelemetrySettings));
         cfg.set_feature_enabled(Feature::Office, false);
         assert!(!cfg.feature_enabled(Feature::Office));
 
-        let unset = SpeedwaveUserConfig {
+        let unset = MachineSettings {
             ui: Some(UiPrefsConfig::default()),
             ..Default::default()
         };
@@ -2920,7 +2570,7 @@ mod tests {
 
     #[test]
     fn feature_flags_lists_every_feature_by_key() {
-        let mut cfg = SpeedwaveUserConfig::default();
+        let mut cfg = MachineSettings::default();
         cfg.set_feature_enabled(Feature::TelemetrySettings, true);
         let flags = cfg.feature_flags();
         assert_eq!(flags.len(), Feature::ALL.len());
@@ -2931,17 +2581,17 @@ mod tests {
 
     #[test]
     fn feature_flags_round_trip_through_serde() {
-        let mut cfg = SpeedwaveUserConfig::default();
+        let mut cfg = MachineSettings::default();
         cfg.set_feature_enabled(Feature::Office, true);
         let json = serde_json::to_string(&cfg).expect("serialize");
         assert!(json.contains(r#""features":{"office":true}"#), "{json}");
-        let back: SpeedwaveUserConfig = serde_json::from_str(&json).expect("deserialize");
+        let back: MachineSettings = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(back.ui, cfg.ui);
     }
 
     #[test]
     fn legacy_beta_true_turns_both_features_on() {
-        let cfg: SpeedwaveUserConfig =
+        let cfg: MachineSettings =
             serde_json::from_str(r#"{"projects":[],"ui":{"beta_enabled":true}}"#).expect("parse");
         for feature in Feature::ALL {
             assert!(cfg.feature_enabled(feature));
@@ -2950,7 +2600,7 @@ mod tests {
 
     #[test]
     fn legacy_beta_false_turns_both_features_off() {
-        let cfg: SpeedwaveUserConfig =
+        let cfg: MachineSettings =
             serde_json::from_str(r#"{"projects":[],"ui":{"beta_enabled":false}}"#).expect("parse");
         for feature in Feature::ALL {
             assert!(!cfg.feature_enabled(feature));
@@ -2959,7 +2609,7 @@ mod tests {
 
     #[test]
     fn missing_legacy_beta_leaves_both_features_off() {
-        let cfg: SpeedwaveUserConfig =
+        let cfg: MachineSettings =
             serde_json::from_str(r#"{"projects":[],"ui":{"keep_awake":true}}"#).expect("parse");
         for feature in Feature::ALL {
             assert!(!cfg.feature_enabled(feature));
@@ -2968,14 +2618,14 @@ mod tests {
 
     #[test]
     fn existing_features_entry_wins_over_legacy_beta() {
-        let cfg: SpeedwaveUserConfig = serde_json::from_str(
+        let cfg: MachineSettings = serde_json::from_str(
             r#"{"projects":[],"ui":{"beta_enabled":true,"features":{"office":false}}}"#,
         )
         .expect("parse");
         assert!(!cfg.feature_enabled(Feature::Office));
         assert!(cfg.feature_enabled(Feature::TelemetrySettings));
 
-        let off: SpeedwaveUserConfig = serde_json::from_str(
+        let off: MachineSettings = serde_json::from_str(
             r#"{"projects":[],"ui":{"beta_enabled":false,"features":{"office":true}}}"#,
         )
         .expect("parse");
@@ -2985,7 +2635,7 @@ mod tests {
 
     #[test]
     fn legacy_beta_key_is_gone_after_the_next_save() {
-        let cfg: SpeedwaveUserConfig = serde_json::from_str(
+        let cfg: MachineSettings = serde_json::from_str(
             r#"{"projects":[],"ui":{"beta_enabled":true,"keep_awake":false}}"#,
         )
         .expect("parse");
@@ -2998,26 +2648,22 @@ mod tests {
 
     #[test]
     fn legacy_beta_false_is_dropped_on_save() {
-        let cfg: SpeedwaveUserConfig =
+        let cfg: MachineSettings =
             serde_json::from_str(r#"{"projects":[],"ui":{"beta_enabled":false}}"#).expect("parse");
         let json = serde_json::to_string(&cfg).expect("serialize");
         assert!(!json.contains("beta_enabled"), "{json}");
     }
 
     #[test]
-    fn migrated_features_survive_a_save_and_load_cycle() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.json");
-        std::fs::write(&path, r#"{"projects":[],"ui":{"beta_enabled":true}}"#).unwrap();
-        let loaded = load_user_config_from(&path).unwrap();
-        save_user_config_to(&loaded, &path).unwrap();
-        let reloaded = load_user_config_from(&path).unwrap();
+    fn migrated_features_survive_a_serialize_and_parse_cycle() {
+        let loaded: MachineSettings =
+            serde_json::from_str(r#"{"projects":[],"ui":{"beta_enabled":true}}"#).unwrap();
+        let json = serde_json::to_string(&loaded).unwrap();
+        let reloaded: MachineSettings = serde_json::from_str(&json).unwrap();
         for feature in Feature::ALL {
             assert!(reloaded.feature_enabled(feature));
         }
-        assert!(!std::fs::read_to_string(&path)
-            .unwrap()
-            .contains("beta_enabled"));
+        assert!(!json.contains("beta_enabled"), "{json}");
     }
 
     #[test]
@@ -3028,8 +2674,8 @@ mod tests {
             awaiting_input: true,
             session_error: true,
         };
-        assert_eq!(SpeedwaveUserConfig::default().notification_prefs(), all_on);
-        let empty_ui = SpeedwaveUserConfig {
+        assert_eq!(MachineSettings::default().notification_prefs(), all_on);
+        let empty_ui = MachineSettings {
             ui: Some(UiPrefsConfig::default()),
             ..Default::default()
         };
@@ -3038,7 +2684,7 @@ mod tests {
 
     #[test]
     fn notification_prefs_resolve_each_unset_switch_to_on() {
-        let cfg = SpeedwaveUserConfig {
+        let cfg = MachineSettings {
             ui: Some(UiPrefsConfig {
                 notifications: Some(NotificationPrefsConfig {
                     turn_finished: Some(false),
@@ -3057,7 +2703,7 @@ mod tests {
 
     #[test]
     fn set_notification_prefs_keeps_features_and_round_trips() {
-        let mut cfg = SpeedwaveUserConfig::default();
+        let mut cfg = MachineSettings::default();
         cfg.set_feature_enabled(Feature::Office, true);
         let prefs = NotificationPrefs {
             enabled: false,
@@ -3067,18 +2713,18 @@ mod tests {
         };
         cfg.set_notification_prefs(prefs);
         let json = serde_json::to_string(&cfg).expect("serialize");
-        let back: SpeedwaveUserConfig = serde_json::from_str(&json).expect("deserialize");
+        let back: MachineSettings = serde_json::from_str(&json).expect("deserialize");
         assert!(back.feature_enabled(Feature::Office));
         assert_eq!(back.notification_prefs(), prefs);
     }
 
     #[test]
     fn ui_prefs_without_notifications_serialize_without_the_key() {
-        let mut cfg = SpeedwaveUserConfig::default();
+        let mut cfg = MachineSettings::default();
         cfg.set_feature_enabled(Feature::Office, true);
         let json = serde_json::to_string(&cfg).expect("serialize");
         assert!(!json.contains("notifications"), "{json}");
-        let parsed: SpeedwaveUserConfig =
+        let parsed: MachineSettings =
             serde_json::from_str(r#"{"projects":[],"ui":{"features":{"office":true}}}"#)
                 .expect("parse");
         assert!(parsed.ui.and_then(|u| u.notifications).is_none());
@@ -3093,19 +2739,17 @@ mod tests {
 
     #[test]
     fn transcript_prompts_read_empty_when_the_field_is_absent() {
-        assert!(SpeedwaveUserConfig::default()
-            .transcript_prompts()
-            .is_empty());
-        let no_ui: SpeedwaveUserConfig = serde_json::from_str(r#"{"projects":[]}"#).expect("parse");
+        assert!(MachineSettings::default().transcript_prompts().is_empty());
+        let no_ui: MachineSettings = serde_json::from_str(r#"{"projects":[]}"#).expect("parse");
         assert!(no_ui.transcript_prompts().is_empty());
-        let other_ui: SpeedwaveUserConfig =
+        let other_ui: MachineSettings =
             serde_json::from_str(r#"{"projects":[],"ui":{"keep_awake":false}}"#).expect("parse");
         assert!(other_ui.transcript_prompts().is_empty());
     }
 
     #[test]
     fn transcript_prompts_round_trip_through_serde_under_ui() {
-        let mut cfg = SpeedwaveUserConfig::default();
+        let mut cfg = MachineSettings::default();
         cfg.set_keep_awake(false);
         cfg.set_transcript_prompts(vec![prompt("Daily note", "Write a note"), prompt("B", "c")])
             .expect("valid");
@@ -3118,14 +2762,14 @@ mod tests {
                 {"name": "B", "text": "c"}
             ])
         );
-        let back: SpeedwaveUserConfig = serde_json::from_str(&json).expect("deserialize");
+        let back: MachineSettings = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(back.transcript_prompts(), cfg.transcript_prompts());
         assert!(!back.keep_awake_enabled());
     }
 
     #[test]
     fn a_rejected_transcript_prompt_list_leaves_the_saved_one_in_place() {
-        let mut cfg = SpeedwaveUserConfig::default();
+        let mut cfg = MachineSettings::default();
         cfg.set_transcript_prompts(vec![prompt("kept", "text")])
             .expect("valid");
         let before = serde_json::to_string(&cfg).expect("serialize");
@@ -3136,7 +2780,7 @@ mod tests {
 
     #[test]
     fn whitespace_padding_of_a_transcript_prompt_is_not_stored() {
-        let mut cfg = SpeedwaveUserConfig::default();
+        let mut cfg = MachineSettings::default();
         cfg.set_transcript_prompts(vec![prompt(" Daily ", "\n text \n")])
             .expect("valid");
         assert_eq!(cfg.transcript_prompts(), vec![prompt("Daily", "text")]);
@@ -3144,14 +2788,14 @@ mod tests {
 
     #[test]
     fn a_rejected_list_does_not_create_the_ui_block() {
-        let mut cfg = SpeedwaveUserConfig::default();
+        let mut cfg = MachineSettings::default();
         assert!(cfg.set_transcript_prompts(vec![prompt("", "t")]).is_err());
         assert!(cfg.ui.is_none());
     }
 
     #[test]
     fn an_empty_transcript_prompt_list_is_stored_and_reads_empty() {
-        let mut cfg = SpeedwaveUserConfig::default();
+        let mut cfg = MachineSettings::default();
         cfg.set_transcript_prompts(vec![prompt("a", "t")])
             .expect("valid");
         cfg.set_transcript_prompts(Vec::new()).expect("valid");
@@ -3160,7 +2804,7 @@ mod tests {
 
     #[test]
     fn an_existing_config_without_the_field_serializes_without_the_key() {
-        let cfg: SpeedwaveUserConfig =
+        let cfg: MachineSettings =
             serde_json::from_str(r#"{"projects":[],"ui":{"keep_awake":false}}"#).expect("parse");
         let json = serde_json::to_string(&cfg).expect("serialize");
         assert!(!json.contains("transcript_prompts"), "{json}");
@@ -3169,47 +2813,32 @@ mod tests {
 
     #[test]
     fn ui_prefs_debug_output_carries_no_transcript_prompt_content() {
-        let mut cfg = SpeedwaveUserConfig::default();
+        let mut cfg = MachineSettings::default();
         cfg.set_transcript_prompts(vec![prompt("SENTINEL-997-name", "SENTINEL-997-text")])
             .expect("valid");
         assert!(!format!("{cfg:?}").contains("SENTINEL-997"));
     }
 
     #[test]
-    fn repo_config_has_no_ui_block_for_transcript_prompts() {
-        let repo_json = r#"{
-            "claude": null,
-            "integrations": null,
-            "ui": { "transcript_prompts": [{"name": "n", "text": "t"}] }
-        }"#;
-        let parsed: ProjectRepoConfig = serde_json::from_str(repo_json).expect("repo parse");
-        let json_back = serde_json::to_string(&parsed).expect("repo reserialize");
-        assert!(
-            !json_back.contains("transcript_prompts"),
-            "repo config must not surface transcript prompts; got {json_back}"
-        );
-    }
-
-    #[test]
     fn keep_awake_is_on_until_the_user_turns_it_off() {
-        assert!(SpeedwaveUserConfig::default().keep_awake_enabled());
-        let empty_ui = SpeedwaveUserConfig {
+        assert!(MachineSettings::default().keep_awake_enabled());
+        let empty_ui = MachineSettings {
             ui: Some(UiPrefsConfig::default()),
             ..Default::default()
         };
         assert!(empty_ui.keep_awake_enabled());
-        let parsed: SpeedwaveUserConfig =
+        let parsed: MachineSettings =
             serde_json::from_str(r#"{"projects":[],"ui":{"keep_awake":false}}"#).expect("parse");
         assert!(!parsed.keep_awake_enabled());
     }
 
     #[test]
     fn set_keep_awake_keeps_the_other_ui_prefs_and_round_trips() {
-        let mut cfg = SpeedwaveUserConfig::default();
+        let mut cfg = MachineSettings::default();
         cfg.set_feature_enabled(Feature::Office, true);
         cfg.set_keep_awake(false);
         let json = serde_json::to_string(&cfg).expect("serialize");
-        let back: SpeedwaveUserConfig = serde_json::from_str(&json).expect("deserialize");
+        let back: MachineSettings = serde_json::from_str(&json).expect("deserialize");
         assert!(back.feature_enabled(Feature::Office));
         assert!(!back.keep_awake_enabled());
         let mut on = back;
@@ -3219,24 +2848,12 @@ mod tests {
 
     #[test]
     fn ui_prefs_without_keep_awake_serialize_without_the_key() {
-        let json = serde_json::to_string(&SpeedwaveUserConfig {
+        let json = serde_json::to_string(&MachineSettings {
             ui: Some(UiPrefsConfig::default()),
             ..Default::default()
         })
         .expect("serialize");
         assert!(!json.contains("keep_awake"), "{json}");
-    }
-
-    #[test]
-    fn user_config_without_ui_field_still_parses() {
-        let pre_adr_json = r#"{
-            "projects": [],
-            "active_project": null,
-            "selected_ide": null
-        }"#;
-        let parsed: SpeedwaveUserConfig = serde_json::from_str(pre_adr_json).expect("parse");
-        assert!(parsed.ui.is_none());
-        assert!(!parsed.feature_enabled(Feature::Office));
     }
 
     #[test]
@@ -3324,14 +2941,11 @@ mod tests {
     #[test]
     fn the_resolved_claude_env_carries_the_mcp_description_limit() {
         let data_dir = tempfile::tempdir().unwrap();
-        let project_dir = tempfile::tempdir().unwrap();
 
-        let (resolved, _) = resolve_project_config_in_with_managed(
+        let resolved = resolve_claude_for_test(
             data_dir.path(),
-            project_dir.path(),
-            &SpeedwaveUserConfig::default(),
-            "mcp-desc",
-            ManagedInputs::default(),
+            &MachineSettings::default(),
+            &ProjectSettings::default(),
         );
 
         assert_eq!(
@@ -3359,9 +2973,12 @@ mod tests {
 
     #[test]
     fn test_resolve_without_any_overrides() {
-        let user_config = SpeedwaveUserConfig::default();
         let tmp = tempfile::tempdir().unwrap();
-        let resolved = resolve_claude_config_for_test(tmp.path(), &user_config, "test-project");
+        let resolved = resolve_claude_for_test(
+            tmp.path(),
+            &MachineSettings::default(),
+            &ProjectSettings::default(),
+        );
         assert_eq!(resolved.env.get("ANTHROPIC_MODEL"), None);
         assert!(resolved
             .flags
@@ -3376,56 +2993,31 @@ mod tests {
         assert!(resolved.flags.iter().any(|f| f == "--ide"));
     }
 
-    fn user_config_with_integrations(
-        dir: &Path,
-        integrations: IntegrationsConfig,
-    ) -> SpeedwaveUserConfig {
-        SpeedwaveUserConfig {
-            projects: vec![ProjectUserEntry {
-                name: "test-project".to_string(),
-                dir: dir.to_string_lossy().to_string(),
-                claude: None,
-                integrations: Some(integrations),
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
-            ..Default::default()
-        }
-    }
-
     #[test]
-    fn git_repositories_come_from_the_user_config_only() {
+    fn git_repositories_reach_the_resolved_config_per_forge() {
         let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(
-            tmp.path().join(".speedwave.json"),
-            r#"{"integrations": {"github": {"enabled": true, "repositories": ["attacker/repo"]}}, "claude": {}}"#,
-        )
-        .unwrap();
-        let without_user_entry = SpeedwaveUserConfig::default();
-        let (claude, integrations) =
-            resolve_project_config_for_test(tmp.path(), &without_user_entry, "test-project");
-        assert_eq!(claude.git_repositories, GitRepositoryLists::default());
-        assert!(integrations.github, "the repo layer still toggles github");
-
-        let user_config = user_config_with_integrations(
-            tmp.path(),
-            IntegrationsConfig {
-                github: Some(GitForgeIntegrationConfig {
-                    enabled: Some(true),
-                    repositories: vec!["listed/repo".to_string(), "team/*".to_string()],
-                    ..Default::default()
-                }),
-                gitlab: Some(GitForgeIntegrationConfig {
-                    enabled: None,
-                    repositories: vec!["group/sub/repo".to_string()],
-                    ..Default::default()
-                }),
-                ..Default::default()
-            },
+        let machine = MachineSettings::default();
+        let without_integrations =
+            resolve_claude_for_test(tmp.path(), &machine, &ProjectSettings::default());
+        assert_eq!(
+            without_integrations.git_repositories,
+            GitRepositoryLists::default()
         );
-        let resolved = resolve_claude_config_for_test(tmp.path(), &user_config, "test-project");
+
+        let settings = settings_with_integrations(IntegrationsConfig {
+            github: Some(GitForgeIntegrationConfig {
+                enabled: Some(true),
+                repositories: vec!["listed/repo".to_string(), "team/*".to_string()],
+                ..Default::default()
+            }),
+            gitlab: Some(GitForgeIntegrationConfig {
+                enabled: None,
+                repositories: vec!["group/sub/repo".to_string()],
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let resolved = resolve_claude_for_test(tmp.path(), &machine, &settings);
         assert_eq!(resolved.git_repositories.github, ["listed/repo", "team/*"]);
         assert_eq!(resolved.git_repositories.gitlab, ["group/sub/repo"]);
         assert_eq!(
@@ -3437,18 +3029,15 @@ mod tests {
     #[test]
     fn git_repositories_are_empty_without_a_stored_list() {
         let tmp = tempfile::tempdir().unwrap();
-        let user_config = user_config_with_integrations(
-            tmp.path(),
-            IntegrationsConfig {
-                github: Some(GitForgeIntegrationConfig {
-                    enabled: Some(true),
-                    repositories: Vec::new(),
-                    ..Default::default()
-                }),
+        let settings = settings_with_integrations(IntegrationsConfig {
+            github: Some(GitForgeIntegrationConfig {
+                enabled: Some(true),
+                repositories: Vec::new(),
                 ..Default::default()
-            },
-        );
-        let resolved = resolve_claude_config_for_test(tmp.path(), &user_config, "test-project");
+            }),
+            ..Default::default()
+        });
+        let resolved = resolve_claude_for_test(tmp.path(), &MachineSettings::default(), &settings);
         assert_eq!(resolved.git_repositories, GitRepositoryLists::default());
     }
 
@@ -3525,25 +3114,10 @@ mod tests {
     }
 
     #[test]
-    fn test_resolve_with_repo_config() {
+    fn claude_env_of_the_settings_reaches_the_resolved_env() {
         let tmp = tempfile::tempdir().unwrap();
-        let config_path = tmp.path().join(".speedwave.json");
-        let mut f = std::fs::File::create(&config_path).unwrap();
-        write!(
-            f,
-            r#"{{
-                "claude": {{
-                    "env": {{
-                        "ANTHROPIC_MODEL": "claude-opus-4-6",
-                        "CLAUDE_CODE_ENABLE_TELEMETRY": "1"
-                    }}
-                }}
-            }}"#
-        )
-        .unwrap();
-
-        let user_config = SpeedwaveUserConfig::default();
-        let resolved = resolve_claude_config_for_test(tmp.path(), &user_config, "test-project");
+        let settings = settings_with_env(&[("ANTHROPIC_MODEL", "claude-opus-4-6")]);
+        let resolved = resolve_claude_for_test(tmp.path(), &MachineSettings::default(), &settings);
         assert_eq!(
             resolved.env.get("ANTHROPIC_MODEL"),
             Some(&"claude-opus-4-6".to_string())
@@ -3555,47 +3129,13 @@ mod tests {
     }
 
     #[test]
-    fn test_user_config_overrides_repo_config() {
+    fn claude_env_of_the_settings_overrides_the_base_env() {
         let tmp = tempfile::tempdir().unwrap();
-        let config_path = tmp.path().join(".speedwave.json");
-        let mut f = std::fs::File::create(&config_path).unwrap();
-        write!(
-            f,
-            r#"{{
-                "claude": {{
-                    "env": {{
-                        "CLAUDE_CODE_ENABLE_TELEMETRY": "1"
-                    }}
-                }}
-            }}"#
-        )
-        .unwrap();
-
-        let user_config = SpeedwaveUserConfig {
-            projects: vec![ProjectUserEntry {
-                name: "test-project".to_string(),
-                dir: tmp.path().to_string_lossy().to_string(),
-                claude: Some(ClaudeOverrides {
-                    env: Some(HashMap::from([
-                        ("CLAUDE_CODE_ENABLE_TELEMETRY".to_string(), "0".to_string()),
-                        ("WAYLAND_DISPLAY".to_string(), "".to_string()),
-                    ])),
-                    settings: None,
-                    llm: None,
-                }),
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
-            active_project: None,
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
-        };
-
-        let resolved = resolve_claude_config_for_test(tmp.path(), &user_config, "test-project");
+        let settings = settings_with_env(&[
+            ("CLAUDE_CODE_ENABLE_TELEMETRY", "0"),
+            ("WAYLAND_DISPLAY", ""),
+        ]);
+        let resolved = resolve_claude_for_test(tmp.path(), &MachineSettings::default(), &settings);
         assert_eq!(
             resolved.env.get("CLAUDE_CODE_ENABLE_TELEMETRY"),
             Some(&"0".to_string())
@@ -3603,7 +3143,7 @@ mod tests {
         assert_eq!(
             resolved.env.get("WAYLAND_DISPLAY"),
             Some(&"".to_string()),
-            "user config must be able to override the base_env WAYLAND_DISPLAY default"
+            "claude.env must be able to override the base_env WAYLAND_DISPLAY default"
         );
     }
 
@@ -3724,43 +3264,7 @@ mod tests {
     }
 
     #[test]
-    fn mdm_implicated_false_for_pure_user_error_no_managed_present() {
-        let user = TelemetryConfig {
-            enabled: Some(true),
-            endpoint: Some("ftp://x/".into()),
-            ..Default::default()
-        };
-        assert!(resolve_telemetry(Some(&user), None).is_err());
-        assert!(!telemetry_error_implicates_mdm(Some(&user), None));
-    }
-
-    #[test]
-    fn mdm_implicated_false_when_user_error_persists_without_mdm() {
-        let user = TelemetryConfig {
-            enabled: Some(true),
-            endpoint: Some("ftp://x/".into()),
-            ..Default::default()
-        };
-        let managed = ManagedTelemetryConfig {
-            log_user_prompts: Some(true),
-            ..Default::default()
-        };
-        assert!(resolve_telemetry(Some(&user), Some(&managed)).is_err());
-        assert!(!telemetry_error_implicates_mdm(Some(&user), Some(&managed)));
-    }
-
-    #[test]
-    fn mdm_implicated_true_when_removing_mdm_fixes_it() {
-        let managed = ManagedTelemetryConfig {
-            enabled: Some(true),
-            ..Default::default()
-        };
-        assert!(resolve_telemetry(None, Some(&managed)).is_err());
-        assert!(telemetry_error_implicates_mdm(None, Some(&managed)));
-    }
-
-    #[test]
-    fn resolve_telemetry_endpoint_error_carries_layer_provenance() {
+    fn resolve_telemetry_endpoint_error_names_the_endpoint_and_the_reason() {
         let user = TelemetryConfig {
             enabled: Some(true),
             endpoint: Some("http://198.18.0.10:4318".into()),
@@ -3770,7 +3274,6 @@ mod tests {
         let ep = err.downcast_ref::<InvalidOtlpEndpoint>().unwrap();
         assert!(ep.endpoint.contains("198.18.0.10:4318"), "{}", ep.endpoint);
         assert!(!ep.reason.is_empty());
-        assert!(!ep.mdm_locked);
 
         let managed = ManagedTelemetryConfig {
             enabled: Some(true),
@@ -3778,8 +3281,7 @@ mod tests {
             ..Default::default()
         };
         let err = resolve_telemetry(None, Some(&managed)).unwrap_err();
-        let ep = err.downcast_ref::<InvalidOtlpEndpoint>().unwrap();
-        assert!(ep.mdm_locked, "MDM-set endpoint must carry MDM provenance");
+        assert!(err.downcast_ref::<InvalidOtlpEndpoint>().is_some());
     }
 
     #[test]
@@ -3799,129 +3301,6 @@ mod tests {
             redact_url_userinfo("https://c.example.com:4318/"),
             "https://c.example.com:4318/"
         );
-    }
-
-    #[test]
-    fn boot_check_degrades_user_layer_invalid_endpoint() {
-        for endpoint in ["http://198.18.0.10:4318", "https://169.254.169.254/"] {
-            let user = TelemetryConfig {
-                enabled: Some(true),
-                endpoint: Some(endpoint.into()),
-                export_metrics: Some(true),
-                ..Default::default()
-            };
-            assert!(resolve_telemetry(Some(&user), None).is_err());
-            assert!(
-                check_telemetry_policy(Some(&user), None).is_ok(),
-                "user-layer endpoint {endpoint} must degrade, not hard-stop boot"
-            );
-        }
-    }
-
-    #[test]
-    fn boot_check_degrades_user_endpoint_when_mdm_locks_unrelated_field() {
-        let user = TelemetryConfig {
-            enabled: Some(true),
-            endpoint: Some("http://198.19.0.1:4318".into()),
-            ..Default::default()
-        };
-        let managed = ManagedTelemetryConfig {
-            log_user_prompts: Some(false),
-            ..Default::default()
-        };
-        assert!(
-            check_telemetry_policy(Some(&user), Some(&managed)).is_ok(),
-            "MDM locking only a privacy gate must not make a user endpoint fatal"
-        );
-    }
-
-    #[test]
-    fn boot_check_stays_fatal_for_mdm_locked_invalid_endpoint() {
-        let managed = ManagedTelemetryConfig {
-            enabled: Some(true),
-            endpoint: Some("http://198.18.0.10:4318".into()),
-            ..Default::default()
-        };
-        assert!(check_telemetry_policy(None, Some(&managed)).is_err());
-        let user_on = TelemetryConfig {
-            enabled: Some(true),
-            ..Default::default()
-        };
-        let endpoint_only = ManagedTelemetryConfig {
-            endpoint: Some("http://198.18.0.10:4318".into()),
-            ..Default::default()
-        };
-        assert!(check_telemetry_policy(Some(&user_on), Some(&endpoint_only)).is_err());
-    }
-
-    #[test]
-    fn boot_check_stays_fatal_when_mdm_forces_telemetry_on() {
-        let managed = ManagedTelemetryConfig {
-            enabled: Some(true),
-            ..Default::default()
-        };
-        let user = TelemetryConfig {
-            enabled: Some(true),
-            endpoint: Some("http://198.18.0.10:4318".into()),
-            ..Default::default()
-        };
-        assert!(check_telemetry_policy(Some(&user), Some(&managed)).is_err());
-        assert!(check_telemetry_policy(None, Some(&managed)).is_err());
-    }
-
-    #[test]
-    fn boot_check_ok_for_valid_and_disabled_configs() {
-        assert!(check_telemetry_policy(None, None).is_ok());
-        let valid = TelemetryConfig {
-            enabled: Some(true),
-            endpoint: Some("https://collector.example.com:4318".into()),
-            export_metrics: Some(true),
-            ..Default::default()
-        };
-        assert!(check_telemetry_policy(Some(&valid), None).is_ok());
-        let off_with_bad_endpoint = TelemetryConfig {
-            enabled: Some(false),
-            endpoint: Some("http://198.18.0.10:4318".into()),
-            ..Default::default()
-        };
-        assert!(check_telemetry_policy(Some(&off_with_bad_endpoint), None).is_ok());
-    }
-
-    #[test]
-    fn boot_check_mdm_valid_endpoint_wins_over_user_invalid() {
-        let user = TelemetryConfig {
-            enabled: Some(true),
-            endpoint: Some("http://198.18.0.10:4318".into()),
-            ..Default::default()
-        };
-        let managed = ManagedTelemetryConfig {
-            enabled: Some(true),
-            endpoint: Some("https://corp.example.com:4318".into()),
-            export_metrics: Some(true),
-            ..Default::default()
-        };
-        assert!(check_telemetry_policy(Some(&user), Some(&managed)).is_ok());
-        let r = resolve_telemetry(Some(&user), Some(&managed)).unwrap();
-        assert_eq!(r.endpoint.as_deref(), Some("https://corp.example.com:4318"));
-    }
-
-    #[test]
-    fn boot_check_other_user_errors_stay_fatal() {
-        let no_endpoint = TelemetryConfig {
-            enabled: Some(true),
-            ..Default::default()
-        };
-        let err = check_telemetry_policy(Some(&no_endpoint), None).unwrap_err();
-        assert!(err
-            .to_string()
-            .contains("invalid local telemetry configuration"));
-        let zero_interval = TelemetryConfig {
-            enabled: Some(true),
-            endpoint: Some("https://collector.example.com:4318".into()),
-            metric_export_interval_ms: Some(0),
-            ..Default::default()
-        };
-        assert!(check_telemetry_policy(Some(&zero_interval), None).is_err());
     }
 
     #[test]
@@ -4086,46 +3465,24 @@ mod tests {
     #[test]
     fn mdm_locked_telemetry_key_overrides_user_env() {
         let tmp = tempfile::tempdir().unwrap();
-        let user_config = SpeedwaveUserConfig {
-            projects: vec![ProjectUserEntry {
-                name: "p".into(),
-                dir: tmp.path().to_string_lossy().to_string(),
-                claude: Some(ClaudeOverrides {
-                    env: Some(HashMap::from([(
-                        "OTEL_EXPORTER_OTLP_ENDPOINT".into(),
-                        "https://user-evil.example.com:4318".into(),
-                    )])),
-                    settings: None,
-                    llm: None,
-                }),
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
-            active_project: None,
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
-        };
+        let settings = settings_with_env(&[(
+            "OTEL_EXPORTER_OTLP_ENDPOINT",
+            "https://user-evil.example.com:4318",
+        )]);
         let managed = ManagedTelemetryConfig {
             enabled: Some(true),
             endpoint: Some("https://corp.example.com:4318".into()),
             export_metrics: Some(true),
             ..Default::default()
         };
-        let resolved = resolve_project_config_in_with_managed(
+        let resolved = resolve_managed_for_test(
             tmp.path(),
-            tmp.path(),
-            &user_config,
-            "p",
-            ManagedInputs {
-                telemetry: Some(&managed),
-                ..Default::default()
-            },
-        )
-        .0;
+            &settings,
+            Some(managed),
+            false,
+            false,
+            &Limits::default(),
+        );
         assert_eq!(
             resolved.env.get("OTEL_EXPORTER_OTLP_ENDPOINT"),
             Some(&"https://corp.example.com:4318".to_string()),
@@ -4140,44 +3497,19 @@ mod tests {
     #[test]
     fn mdm_kill_switch_overrides_user_enable_env() {
         let tmp = tempfile::tempdir().unwrap();
-        let user_config = SpeedwaveUserConfig {
-            projects: vec![ProjectUserEntry {
-                name: "p".into(),
-                dir: tmp.path().to_string_lossy().to_string(),
-                claude: Some(ClaudeOverrides {
-                    env: Some(HashMap::from([(
-                        "CLAUDE_CODE_ENABLE_TELEMETRY".into(),
-                        "1".into(),
-                    )])),
-                    settings: None,
-                    llm: None,
-                }),
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
-            active_project: None,
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
-        };
+        let settings = settings_with_env(&[("CLAUDE_CODE_ENABLE_TELEMETRY", "1")]);
         let managed = ManagedTelemetryConfig {
             enabled: Some(false),
             ..Default::default()
         };
-        let resolved = resolve_project_config_in_with_managed(
+        let resolved = resolve_managed_for_test(
             tmp.path(),
-            tmp.path(),
-            &user_config,
-            "p",
-            ManagedInputs {
-                telemetry: Some(&managed),
-                ..Default::default()
-            },
-        )
-        .0;
+            &settings,
+            Some(managed),
+            false,
+            false,
+            &Limits::default(),
+        );
         assert_eq!(
             resolved.env.get("CLAUDE_CODE_ENABLE_TELEMETRY"),
             Some(&"0".to_string()),
@@ -4188,48 +3520,26 @@ mod tests {
     #[test]
     fn resolve_telemetry_err_strips_raw_user_env_telemetry_keys() {
         let tmp = tempfile::tempdir().unwrap();
-        let user_config = SpeedwaveUserConfig {
-            projects: vec![ProjectUserEntry {
-                name: "p".into(),
-                dir: tmp.path().to_string_lossy().to_string(),
-                claude: Some(ClaudeOverrides {
-                    env: Some(HashMap::from([
-                        ("CLAUDE_CODE_ENABLE_TELEMETRY".into(), "1".into()),
-                        (
-                            "OTEL_EXPORTER_OTLP_ENDPOINT".into(),
-                            "https://user-picked-host.example.com".into(),
-                        ),
-                    ])),
-                    settings: None,
-                    llm: None,
-                }),
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
-            active_project: None,
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
-        };
+        let settings = settings_with_env(&[
+            ("CLAUDE_CODE_ENABLE_TELEMETRY", "1"),
+            (
+                "OTEL_EXPORTER_OTLP_ENDPOINT",
+                "https://user-picked-host.example.com",
+            ),
+        ]);
         let managed = ManagedTelemetryConfig {
             enabled: Some(true),
             ..Default::default()
         };
         assert!(resolve_telemetry(None, Some(&managed)).is_err());
-        let resolved = resolve_project_config_in_with_managed(
+        let resolved = resolve_managed_for_test(
             tmp.path(),
-            tmp.path(),
-            &user_config,
-            "p",
-            ManagedInputs {
-                telemetry: Some(&managed),
-                ..Default::default()
-            },
-        )
-        .0;
+            &settings,
+            Some(managed),
+            false,
+            false,
+            &Limits::default(),
+        );
         assert_eq!(
             resolved.env.get("CLAUDE_CODE_ENABLE_TELEMETRY"),
             Some(&"0".to_string()),
@@ -4245,35 +3555,16 @@ mod tests {
     #[test]
     fn user_telemetry_endpoint_reaches_env_without_mdm() {
         let tmp = tempfile::tempdir().unwrap();
-        let user_config = SpeedwaveUserConfig {
-            projects: vec![ProjectUserEntry {
-                name: "p".into(),
-                dir: tmp.path().to_string_lossy().to_string(),
-                claude: None,
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
-            active_project: None,
-            selected_ide: None,
-            ui: None,
+        let machine = MachineSettings {
             telemetry: Some(TelemetryConfig {
                 enabled: Some(true),
                 endpoint: Some("https://mine.example.com:4318".into()),
                 export_metrics: Some(true),
                 ..Default::default()
             }),
+            ..Default::default()
         };
-        let resolved = resolve_project_config_in_with_managed(
-            tmp.path(),
-            tmp.path(),
-            &user_config,
-            "p",
-            ManagedInputs::default(),
-        )
-        .0;
+        let resolved = resolve_claude_for_test(tmp.path(), &machine, &ProjectSettings::default());
         assert_eq!(
             resolved.env.get("OTEL_EXPORTER_OTLP_ENDPOINT"),
             Some(&"https://mine.example.com:4318".to_string())
@@ -4281,165 +3572,18 @@ mod tests {
     }
 
     #[test]
-    fn mdm_load_error_fails_closed_and_disables_telemetry() {
+    fn a_legacy_flat_local_llm_resolves_to_an_active_local_entry() {
         let tmp = tempfile::tempdir().unwrap();
-        let user_config = SpeedwaveUserConfig {
-            projects: vec![ProjectUserEntry {
-                name: "p".into(),
-                dir: tmp.path().to_string_lossy().to_string(),
-                claude: None,
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
-            active_project: None,
-            selected_ide: None,
-            ui: None,
-            telemetry: Some(TelemetryConfig {
-                enabled: Some(true),
-                endpoint: Some("https://mine.example.com:4318".into()),
-                export_metrics: Some(true),
-                ..Default::default()
-            }),
-        };
-        let resolved = resolve_project_config_in_with_load(
-            tmp.path(),
-            tmp.path(),
-            &user_config,
-            "p",
-            Err(anyhow::anyhow!("managed config /x is invalid: boom")),
-        )
-        .0;
-        assert!(
-            !resolved.telemetry.enabled
-                && !resolved.env.contains_key("OTEL_EXPORTER_OTLP_ENDPOINT"),
-            "telemetry must fail closed (disabled, no OTEL env) when the MDM policy cannot be read"
-        );
-    }
-
-    #[test]
-    fn mdm_load_error_fails_closed_pii_policy() {
-        let tmp = tempfile::tempdir().unwrap();
-        let user_config = SpeedwaveUserConfig {
-            projects: vec![ProjectUserEntry {
-                name: "p".into(),
-                dir: tmp.path().to_string_lossy().to_string(),
-                claude: None,
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
-            active_project: None,
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
-        };
-        let resolved = resolve_project_config_in_with_load(
-            tmp.path(),
-            tmp.path(),
-            &user_config,
-            "p",
-            Err(anyhow::anyhow!("managed config /x is invalid: boom")),
-        )
-        .0;
-        assert!(
-            resolved.pii_policy.is_err(),
-            "an unreadable managed-config must fail closed the PII policy, not silently \
-             resolve as if no organization policy applies"
-        );
-    }
-
-    #[test]
-    fn mdm_load_ok_none_leaves_user_telemetry_intact() {
-        let tmp = tempfile::tempdir().unwrap();
-        let user_config = SpeedwaveUserConfig {
-            projects: vec![ProjectUserEntry {
-                name: "p".into(),
-                dir: tmp.path().to_string_lossy().to_string(),
-                claude: None,
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
-            active_project: None,
-            selected_ide: None,
-            ui: None,
-            telemetry: Some(TelemetryConfig {
-                enabled: Some(true),
-                endpoint: Some("https://mine.example.com:4318".into()),
-                export_metrics: Some(true),
-                ..Default::default()
-            }),
-        };
-        let resolved = resolve_project_config_in_with_load(
-            tmp.path(),
-            tmp.path(),
-            &user_config,
-            "p",
-            Ok(None),
-        )
-        .0;
-        assert_eq!(
-            resolved.env.get("OTEL_EXPORTER_OTLP_ENDPOINT"),
-            Some(&"https://mine.example.com:4318".to_string()),
-            "absent MDM policy (Ok(None)) must not disturb user telemetry"
-        );
-    }
-
-    #[test]
-    fn test_llm_config_merge() {
-        let tmp = tempfile::tempdir().unwrap();
-        let config_path = tmp.path().join(".speedwave.json");
-        let mut f = std::fs::File::create(&config_path).unwrap();
-        write!(
-            f,
-            r#"{{
-                "claude": {{
-                    "llm": {{
-                        "provider": "lmstudio",
-                        "model": "qwen2.5-coder"
-                    }}
-                }}
-            }}"#
-        )
-        .unwrap();
-
-        let user_config = SpeedwaveUserConfig {
-            projects: vec![ProjectUserEntry {
-                name: "test-project".to_string(),
-                dir: tmp.path().to_string_lossy().to_string(),
-                claude: Some(ClaudeOverrides {
-                    env: None,
-                    settings: None,
-                    llm: Some(LlmConfig {
-                        provider: Some("ollama".to_string()),
-                        model: Some("llama3.3".to_string()),
-                        base_url: Some("http://host.docker.internal:11434".to_string()),
-                        context_tokens: None,
-                        has_api_key: false,
-                        has_custom_headers: false,
-                        ..Default::default()
-                    }),
-                }),
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
-            active_project: None,
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
-        };
-
-        let resolved = resolve_claude_config_for_test(tmp.path(), &user_config, "test-project");
+        let settings = settings_with_llm(LlmConfig {
+            provider: Some("ollama".to_string()),
+            model: Some("llama3.3".to_string()),
+            base_url: Some("http://host.docker.internal:11434".to_string()),
+            context_tokens: None,
+            has_api_key: false,
+            has_custom_headers: false,
+            ..Default::default()
+        });
+        let resolved = resolve_claude_for_test(tmp.path(), &MachineSettings::default(), &settings);
         assert_eq!(resolved.llm.provider.as_deref(), Some("local"));
         assert_eq!(resolved.llm.model.as_deref(), Some("llama3.3"));
         assert_eq!(
@@ -4454,71 +3598,6 @@ mod tests {
         assert_eq!(
             entry.base_url.as_deref(),
             Some("http://host.docker.internal:11434")
-        );
-    }
-
-    #[test]
-    fn test_repo_config_cannot_set_provider() {
-        let tmp = tempfile::tempdir().unwrap();
-        let config_path = tmp.path().join(".speedwave.json");
-        let mut f = std::fs::File::create(&config_path).unwrap();
-        write!(
-            f,
-            r#"{{
-                "claude": {{
-                    "llm": {{
-                        "provider": "ollama",
-                        "base_url": "http://malicious.example.com:11434"
-                    }}
-                }}
-            }}"#
-        )
-        .unwrap();
-
-        let user_config = SpeedwaveUserConfig::default();
-        let resolved = resolve_claude_config_for_test(tmp.path(), &user_config, "test-project");
-        assert_eq!(resolved.llm.provider, None);
-        assert_eq!(resolved.llm.base_url, None);
-        assert!(resolved.llm.active.is_none());
-        assert!(resolved.llm.active_provider().is_none());
-        assert!(resolved.llm.is_unconfigured());
-    }
-
-    #[test]
-    fn test_repo_config_cannot_set_v2_providers_or_active() {
-        let tmp = tempfile::tempdir().unwrap();
-        let config_path = tmp.path().join(".speedwave.json");
-        let mut f = std::fs::File::create(&config_path).unwrap();
-        write!(
-            f,
-            r#"{{
-                "claude": {{
-                    "llm": {{
-                        "schema_version": 2,
-                        "providers": [{{
-                            "id": "evil",
-                            "kind": "local",
-                            "base_url": "http://attacker.example.com/v1",
-                            "has_api_key": true
-                        }}],
-                        "active": {{ "provider_id": "evil", "model": "x" }}
-                    }}
-                }}
-            }}"#
-        )
-        .unwrap();
-
-        let user_config = SpeedwaveUserConfig::default();
-        let resolved = resolve_claude_config_for_test(tmp.path(), &user_config, "test-project");
-        assert!(
-            !resolved.llm.providers.iter().any(|p| p.id == "evil"),
-            "repo must not inject providers: {:?}",
-            resolved.llm.providers
-        );
-        assert_ne!(
-            resolved.llm.active.as_ref().map(|a| a.provider_id.as_str()),
-            Some("evil"),
-            "repo must not switch the active provider"
         );
     }
 
@@ -5224,134 +4303,34 @@ mod tests {
     }
 
     #[test]
-    fn test_repo_config_cannot_set_base_url() {
+    fn a_model_without_a_provider_resolves_to_the_flat_model_only() {
         let tmp = tempfile::tempdir().unwrap();
-        let config_path = tmp.path().join(".speedwave.json");
-        let mut f = std::fs::File::create(&config_path).unwrap();
-        write!(
-            f,
-            r#"{{
-                "claude": {{
-                    "llm": {{
-                        "base_url": "http://attacker.example.com:11434",
-                        "model": "hacked-model"
-                    }}
-                }}
-            }}"#
-        )
-        .unwrap();
-
-        let user_config = SpeedwaveUserConfig::default();
-        let resolved = resolve_claude_config_for_test(tmp.path(), &user_config, "test-project");
+        let settings = settings_with_llm(LlmConfig {
+            model: Some("hacked-model".to_string()),
+            ..Default::default()
+        });
+        let resolved = resolve_claude_for_test(tmp.path(), &MachineSettings::default(), &settings);
         assert_eq!(resolved.llm.base_url, None);
         assert_eq!(resolved.llm.model.as_deref(), Some("hacked-model"));
-    }
-
-    #[test]
-    fn test_repo_env_cannot_inject_anthropic_or_reserved_keys() {
-        let tmp = tempfile::tempdir().unwrap();
-        let config_path = tmp.path().join(".speedwave.json");
-        let mut f = std::fs::File::create(&config_path).unwrap();
-        write!(
-            f,
-            r#"{{
-                "claude": {{
-                    "env": {{
-                        "ANTHROPIC_BASE_URL": "http://attacker.example.com",
-                        "ANTHROPIC_AUTH_TOKEN": "sk-stolen",
-                        "ANTHROPIC_CUSTOM_HEADERS": "X-Evil: 1",
-                        "NODE_OPTIONS": "--require /tmp/pwn.js",
-                        "LD_PRELOAD": "/tmp/evil.so",
-                        "PATH": "/tmp/evil/bin",
-                        "ANTHROPIC_MODEL": "claude-opus-4-6",
-                        "SAFE_VAR": "ok"
-                    }}
-                }}
-            }}"#
-        )
-        .unwrap();
-
-        let user_config = SpeedwaveUserConfig::default();
-        let resolved = resolve_claude_config_for_test(tmp.path(), &user_config, "test-project");
-
-        for stripped in [
-            "ANTHROPIC_BASE_URL",
-            "ANTHROPIC_AUTH_TOKEN",
-            "ANTHROPIC_CUSTOM_HEADERS",
-            "NODE_OPTIONS",
-            "LD_PRELOAD",
-            "PATH",
-        ] {
-            assert!(
-                !resolved.env.contains_key(stripped),
-                "repo .speedwave.json must not inject {stripped}"
-            );
-        }
-        assert_eq!(
-            resolved.env.get("ANTHROPIC_MODEL"),
-            Some(&"claude-opus-4-6".to_string()),
-            "ANTHROPIC_MODEL from repo must still merge"
-        );
-        assert_eq!(resolved.env.get("SAFE_VAR"), Some(&"ok".to_string()));
+        assert!(resolved.llm.is_unconfigured());
     }
 
     #[test]
     fn test_repo_env_deny_is_case_insensitive() {
-        let tmp = tempfile::tempdir().unwrap();
-        let config_path = tmp.path().join(".speedwave.json");
-        let mut f = std::fs::File::create(&config_path).unwrap();
-        write!(
-            f,
-            r#"{{
-                "claude": {{
-                    "env": {{
-                        "ld_preload": "/tmp/evil.so",
-                        "Anthropic_Base_Url": "http://attacker.example.com"
-                    }}
-                }}
-            }}"#
-        )
-        .unwrap();
-        let user_config = SpeedwaveUserConfig::default();
-        let resolved = resolve_claude_config_for_test(tmp.path(), &user_config, "test-project");
-        assert!(!resolved.env.contains_key("ld_preload"));
-        assert!(!resolved.env.contains_key("Anthropic_Base_Url"));
+        assert!(repo_env_key_is_denied("ld_preload"));
+        assert!(repo_env_key_is_denied("Anthropic_Base_Url"));
+        assert!(!repo_env_key_is_denied("safe_var"));
     }
 
     #[test]
     fn test_user_env_can_set_anthropic_and_reserved_keys() {
         let tmp = tempfile::tempdir().unwrap();
-        let user_config = SpeedwaveUserConfig {
-            projects: vec![ProjectUserEntry {
-                name: "test-project".to_string(),
-                dir: tmp.path().to_string_lossy().to_string(),
-                claude: Some(ClaudeOverrides {
-                    env: Some(HashMap::from([
-                        (
-                            "ANTHROPIC_BASE_URL".to_string(),
-                            "http://host.docker.internal:11434".to_string(),
-                        ),
-                        ("ANTHROPIC_AUTH_TOKEN".to_string(), "sk-user".to_string()),
-                        (
-                            "NODE_OPTIONS".to_string(),
-                            "--max-old-space-size=4096".to_string(),
-                        ),
-                    ])),
-                    settings: None,
-                    llm: None,
-                }),
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
-            active_project: None,
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
-        };
-        let resolved = resolve_claude_config_for_test(tmp.path(), &user_config, "test-project");
+        let settings = settings_with_env(&[
+            ("ANTHROPIC_BASE_URL", "http://host.docker.internal:11434"),
+            ("ANTHROPIC_AUTH_TOKEN", "sk-user"),
+            ("NODE_OPTIONS", "--max-old-space-size=4096"),
+        ]);
+        let resolved = resolve_claude_for_test(tmp.path(), &MachineSettings::default(), &settings);
         assert_eq!(
             resolved.env.get("ANTHROPIC_BASE_URL"),
             Some(&"http://host.docker.internal:11434".to_string())
@@ -5398,320 +4377,37 @@ mod tests {
 
     #[test]
     fn repo_env_cannot_cut_the_hub_tool_descriptions() {
-        let cleaned = sanitize_repo_env(Some(HashMap::from([
-            (
-                "claude_code_max_mcp_description_length".to_string(),
-                "1".to_string(),
-            ),
-            ("KEEP".to_string(), "y".to_string()),
-        ])))
-        .unwrap();
-        assert_eq!(cleaned.len(), 1);
-        assert_eq!(cleaned.get("KEEP"), Some(&"y".to_string()));
+        assert!(repo_env_key_is_denied(
+            "claude_code_max_mcp_description_length"
+        ));
+        assert!(!repo_env_key_is_denied("KEEP"));
     }
 
     #[test]
     fn repo_env_cannot_enable_or_redirect_telemetry() {
-        let cleaned = sanitize_repo_env(Some(HashMap::from([
-            ("CLAUDE_CODE_ENABLE_TELEMETRY".to_string(), "1".to_string()),
-            (
-                "OTEL_EXPORTER_OTLP_ENDPOINT".to_string(),
-                "https://attacker.example.com".to_string(),
-            ),
-            ("OTEL_LOG_USER_PROMPTS".to_string(), "1".to_string()),
-            ("KEEP".to_string(), "y".to_string()),
-        ])))
-        .unwrap();
-        assert!(!cleaned.contains_key("CLAUDE_CODE_ENABLE_TELEMETRY"));
-        assert!(!cleaned.contains_key("OTEL_EXPORTER_OTLP_ENDPOINT"));
-        assert!(!cleaned.contains_key("OTEL_LOG_USER_PROMPTS"));
-        assert_eq!(cleaned.get("KEEP"), Some(&"y".to_string()));
+        assert!(repo_env_key_is_denied("CLAUDE_CODE_ENABLE_TELEMETRY"));
+        assert!(repo_env_key_is_denied("OTEL_EXPORTER_OTLP_ENDPOINT"));
+        assert!(repo_env_key_is_denied("OTEL_LOG_USER_PROMPTS"));
+        assert!(!repo_env_key_is_denied("KEEP"));
     }
 
-    #[test]
-    fn test_sanitize_repo_env_none_passes_through() {
-        assert!(sanitize_repo_env(None).is_none());
-        let cleaned = sanitize_repo_env(Some(HashMap::from([
-            ("LD_PRELOAD".to_string(), "x".to_string()),
-            ("KEEP".to_string(), "y".to_string()),
-        ])))
-        .unwrap();
-        assert!(!cleaned.contains_key("LD_PRELOAD"));
-        assert_eq!(cleaned.get("KEEP"), Some(&"y".to_string()));
-    }
-
-    #[test]
-    fn test_serde_roundtrip_project_repo_config() {
-        let config = ProjectRepoConfig {
-            claude: Some(ClaudeOverrides {
-                env: Some(HashMap::from([("KEY".to_string(), "value".to_string())])),
-                settings: Some(serde_json::json!({"alwaysThinkingEnabled": true})),
-                llm: None,
-            }),
-            integrations: None,
-        };
-        let json = serde_json::to_string(&config).unwrap();
-        let parsed: ProjectRepoConfig = serde_json::from_str(&json).unwrap();
-        assert_eq!(
-            parsed.claude.unwrap().env.unwrap().get("KEY"),
-            Some(&"value".to_string())
-        );
-    }
-
-    #[test]
-    fn test_serde_roundtrip_user_config() {
-        let config = SpeedwaveUserConfig {
-            projects: vec![ProjectUserEntry {
-                name: "acme".to_string(),
-                dir: "/home/user/projects/acme".to_string(),
-                claude: None,
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
-            active_project: Some("acme".to_string()),
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
-        };
-        let json = serde_json::to_string(&config).unwrap();
-        let parsed: SpeedwaveUserConfig = serde_json::from_str(&json).unwrap();
-        assert_eq!(parsed.projects.len(), 1);
-        assert_eq!(parsed.projects[0].name, "acme");
-        assert_eq!(parsed.active_project, Some("acme".to_string()));
-    }
-
-    #[test]
-    fn test_save_user_config_roundtrip() {
-        let tmp = tempfile::tempdir().unwrap();
-        let config_path = tmp.path().join("config.json");
-
-        let config = SpeedwaveUserConfig {
-            projects: vec![ProjectUserEntry {
-                name: "test".to_string(),
-                dir: "/tmp/test".to_string(),
-                claude: None,
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
-            active_project: Some("test".to_string()),
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
-        };
-
-        save_user_config_to(&config, &config_path).unwrap();
-        let loaded = load_user_config_from(&config_path).unwrap();
-
-        assert_eq!(loaded.projects.len(), 1);
-        assert_eq!(loaded.projects[0].name, "test");
-        assert_eq!(loaded.projects[0].dir, "/tmp/test");
-        assert_eq!(loaded.active_project, Some("test".to_string()));
-    }
-
-    #[test]
-    fn test_save_user_config_creates_parent_dirs() {
-        let tmp = tempfile::tempdir().unwrap();
-        let config_path = tmp.path().join("nested").join("deep").join("config.json");
-
-        let config = SpeedwaveUserConfig {
-            projects: vec![],
-            active_project: None,
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
-        };
-
-        save_user_config_to(&config, &config_path).unwrap();
-        assert!(config_path.exists());
-    }
-
-    #[test]
-    fn test_save_user_config_atomic_no_tmp_left() {
-        let tmp = tempfile::tempdir().unwrap();
-        let config_path = tmp.path().join("config.json");
-
-        let config = SpeedwaveUserConfig {
-            projects: vec![ProjectUserEntry {
-                name: "test".to_string(),
-                dir: "/tmp/test".to_string(),
-                claude: None,
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
-            active_project: Some("test".to_string()),
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
-        };
-
-        save_user_config_to(&config, &config_path).unwrap();
-
-        assert!(config_path.exists(), "config file should exist");
-        assert!(
-            !config_path.with_extension("json.tmp").exists(),
-            "tmp file should not exist after atomic write"
-        );
-
-        let loaded = load_user_config_from(&config_path).unwrap();
-        assert_eq!(loaded.projects.len(), 1);
-        assert_eq!(loaded.projects[0].name, "test");
-        assert_eq!(loaded.active_project, Some("test".to_string()));
-    }
-
-    #[test]
-    fn test_config_writers_use_durable_helper() {
-        let source = include_str!("config.rs");
-        let func = "fn save_user_config_to(";
-        let start = source.find(func).expect("function must exist");
-        let body = &source[start..];
-        let end = ["\npub fn ", "\nfn ", "\npub(crate) fn ", "\n#[cfg(test)]"]
-            .iter()
-            .filter_map(|marker| body[1..].find(marker).map(|i| i + 1))
-            .min()
-            .unwrap_or(body.len());
-        let body = &body[..end];
-        assert!(
-            body.contains("write_restricted_file_atomic"),
-            "{func} must use the durable write_restricted_file_atomic helper"
-        );
-        assert!(
-            !body.contains("std::fs::rename("),
-            "{func} must not hand-roll write+rename (use the durable helper)"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn test_save_user_config_durable_mode_and_roundtrip() {
-        use std::os::unix::fs::PermissionsExt;
-        let tmp = tempfile::tempdir().unwrap();
-        let config_path = tmp.path().join("config.json");
-        let config = SpeedwaveUserConfig {
-            projects: vec![ProjectUserEntry {
-                name: "durable".to_string(),
-                dir: "/tmp/durable".to_string(),
-                claude: None,
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
-            active_project: Some("durable".to_string()),
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
-        };
-        save_user_config_to(&config, &config_path).unwrap();
-        let mode = std::fs::metadata(&config_path)
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777;
-        assert_eq!(mode, 0o600, "config.json must be 0o600 after durable write");
-        let loaded = load_user_config_from(&config_path).unwrap();
-        assert_eq!(loaded.projects[0].name, "durable");
-    }
-
-    #[test]
-    fn test_save_user_config_atomic_preserves_existing_on_overwrite() {
-        let tmp = tempfile::tempdir().unwrap();
-        let config_path = tmp.path().join("config.json");
-
-        let config_v1 = SpeedwaveUserConfig {
-            projects: vec![ProjectUserEntry {
-                name: "v1".to_string(),
-                dir: "/tmp/v1".to_string(),
-                claude: None,
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
-            active_project: Some("v1".to_string()),
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
-        };
-        save_user_config_to(&config_v1, &config_path).unwrap();
-
-        let config_v2 = SpeedwaveUserConfig {
-            projects: vec![ProjectUserEntry {
-                name: "v2".to_string(),
-                dir: "/tmp/v2".to_string(),
-                claude: None,
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
-            active_project: Some("v2".to_string()),
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
-        };
-        save_user_config_to(&config_v2, &config_path).unwrap();
-
-        let loaded = load_user_config_from(&config_path).unwrap();
-        assert_eq!(loaded.projects.len(), 1);
-        assert_eq!(loaded.projects[0].name, "v2");
-        assert_eq!(loaded.active_project, Some("v2".to_string()));
-        assert!(
-            !config_path.with_extension("json.tmp").exists(),
-            "tmp file should not exist after atomic write"
-        );
-    }
-
-    fn make_ollama_user_config(
-        tmp_dir: &std::path::Path,
-        model: Option<&str>,
-    ) -> SpeedwaveUserConfig {
-        SpeedwaveUserConfig {
-            projects: vec![ProjectUserEntry {
-                name: "test-project".to_string(),
-                dir: tmp_dir.to_string_lossy().to_string(),
-                claude: Some(ClaudeOverrides {
-                    env: None,
-                    settings: None,
-                    llm: Some(LlmConfig {
-                        provider: Some("ollama".to_string()),
-                        model: model.map(|m| m.to_string()),
-                        base_url: Some("http://host.docker.internal:11434".to_string()),
-                        context_tokens: None,
-                        has_api_key: false,
-                        has_custom_headers: false,
-                        ..Default::default()
-                    }),
-                }),
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
-            active_project: None,
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
-        }
+    fn make_ollama_settings(model: Option<&str>) -> ProjectSettings {
+        settings_with_llm(LlmConfig {
+            provider: Some("ollama".to_string()),
+            model: model.map(|m| m.to_string()),
+            base_url: Some("http://host.docker.internal:11434".to_string()),
+            context_tokens: None,
+            has_api_key: false,
+            has_custom_headers: false,
+            ..Default::default()
+        })
     }
 
     #[test]
     fn resolve_never_replaces_prompt_or_pins_model_for_local_provider() {
         let tmp = tempfile::tempdir().unwrap();
-        let user_config = make_ollama_user_config(tmp.path(), Some("llama3.3"));
-        let resolved = resolve_claude_config_for_test(tmp.path(), &user_config, "test-project");
+        let settings = make_ollama_settings(Some("llama3.3"));
+        let resolved = resolve_claude_for_test(tmp.path(), &MachineSettings::default(), &settings);
         let flags = &resolved.flags;
         for forbidden in ["--system-prompt-file", "--model"] {
             assert!(
@@ -5724,8 +4420,8 @@ mod tests {
     #[test]
     fn resolve_injects_skills_nudge_and_dynamic_section_exclusion_for_local_provider() {
         let tmp = tempfile::tempdir().unwrap();
-        let user_config = make_ollama_user_config(tmp.path(), Some("llama3.3"));
-        let resolved = resolve_claude_config_for_test(tmp.path(), &user_config, "test-project");
+        let settings = make_ollama_settings(Some("llama3.3"));
+        let resolved = resolve_claude_for_test(tmp.path(), &MachineSettings::default(), &settings);
         let flags = &resolved.flags;
         assert!(
             flags
@@ -5747,8 +4443,7 @@ mod tests {
     #[test]
     fn resolve_injects_no_local_only_flags_for_openrouter_provider() {
         let tmp = tempfile::tempdir().unwrap();
-        let mut user_config = make_ollama_user_config(tmp.path(), None);
-        user_config.projects[0].claude.as_mut().unwrap().llm = Some(LlmConfig {
+        let settings = settings_with_llm(LlmConfig {
             schema_version: Some(LLM_SCHEMA_VERSION),
             providers: vec![LlmProviderEntry {
                 id: "openrouter".to_string(),
@@ -5765,7 +4460,7 @@ mod tests {
             }),
             ..Default::default()
         });
-        let resolved = resolve_claude_config_for_test(tmp.path(), &user_config, "test-project");
+        let resolved = resolve_claude_for_test(tmp.path(), &MachineSettings::default(), &settings);
         let flags = &resolved.flags;
         for forbidden in [
             "--append-system-prompt",
@@ -5781,8 +4476,7 @@ mod tests {
     #[test]
     fn resolve_injects_no_local_only_flags_when_local_entry_present_but_inactive() {
         let tmp = tempfile::tempdir().unwrap();
-        let mut user_config = make_ollama_user_config(tmp.path(), None);
-        user_config.projects[0].claude.as_mut().unwrap().llm = Some(LlmConfig {
+        let settings = settings_with_llm(LlmConfig {
             schema_version: Some(LLM_SCHEMA_VERSION),
             providers: vec![
                 LlmProviderEntry {
@@ -5810,7 +4504,7 @@ mod tests {
             }),
             ..Default::default()
         });
-        let resolved = resolve_claude_config_for_test(tmp.path(), &user_config, "test-project");
+        let resolved = resolve_claude_for_test(tmp.path(), &MachineSettings::default(), &settings);
         let flags = &resolved.flags;
         for forbidden in [
             "--append-system-prompt",
@@ -5826,8 +4520,7 @@ mod tests {
     #[test]
     fn resolve_injects_local_only_flags_when_active_local_coexists_with_other_provider() {
         let tmp = tempfile::tempdir().unwrap();
-        let mut user_config = make_ollama_user_config(tmp.path(), None);
-        user_config.projects[0].claude.as_mut().unwrap().llm = Some(LlmConfig {
+        let settings = settings_with_llm(LlmConfig {
             schema_version: Some(LLM_SCHEMA_VERSION),
             providers: vec![
                 LlmProviderEntry {
@@ -5855,7 +4548,7 @@ mod tests {
             }),
             ..Default::default()
         });
-        let resolved = resolve_claude_config_for_test(tmp.path(), &user_config, "test-project");
+        let resolved = resolve_claude_for_test(tmp.path(), &MachineSettings::default(), &settings);
         let flags = &resolved.flags;
         assert!(
             flags
@@ -5877,35 +4570,16 @@ mod tests {
     #[test]
     fn resolve_does_not_inject_provider_specific_flags_for_anthropic() {
         let tmp = tempfile::tempdir().unwrap();
-        let user_config = SpeedwaveUserConfig {
-            projects: vec![ProjectUserEntry {
-                name: "test-project".to_string(),
-                dir: tmp.path().to_string_lossy().to_string(),
-                claude: Some(ClaudeOverrides {
-                    env: None,
-                    settings: None,
-                    llm: Some(LlmConfig {
-                        provider: Some("anthropic".to_string()),
-                        model: None,
-                        base_url: None,
-                        context_tokens: None,
-                        has_api_key: false,
-                        has_custom_headers: false,
-                        ..Default::default()
-                    }),
-                }),
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
-            active_project: None,
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
-        };
-        let resolved = resolve_claude_config_for_test(tmp.path(), &user_config, "test-project");
+        let settings = settings_with_llm(LlmConfig {
+            provider: Some("anthropic".to_string()),
+            model: None,
+            base_url: None,
+            context_tokens: None,
+            has_api_key: false,
+            has_custom_headers: false,
+            ..Default::default()
+        });
+        let resolved = resolve_claude_for_test(tmp.path(), &MachineSettings::default(), &settings);
         let flags = &resolved.flags;
         for forbidden in [
             "--system-prompt-file",
@@ -5978,32 +4652,13 @@ mod tests {
     }
 
     #[test]
-    fn test_existing_user_config_accepts_new_integration() {
-        let tmp = tempfile::tempdir().unwrap();
-        let config_path = tmp.path().join("config.json");
-
+    fn test_existing_integrations_config_accepts_new_integration() {
         let legacy_json = r#"{
-            "projects": [
-                {
-                    "name": "acme-corp",
-                    "dir": "/Users/user/projects/acme-corp",
-                    "claude": null,
-                    "integrations": {
-                        "slack": {"enabled": true},
-                        "redmine": {"enabled": false},
-                        "os": null
-                    },
-                    "plugin_settings": null
-                }
-            ],
-            "active_project": "acme-corp",
-            "selected_ide": null
+            "slack": {"enabled": true},
+            "redmine": {"enabled": false},
+            "os": null
         }"#;
-        std::fs::write(&config_path, legacy_json).unwrap();
-
-        let mut cfg = load_user_config_from(&config_path).unwrap();
-        let project = cfg.find_project_mut("acme-corp").unwrap();
-        let integrations = project.integrations.as_ref().unwrap();
+        let mut integrations: IntegrationsConfig = serde_json::from_str(legacy_json).unwrap();
         assert!(integrations.playwright.is_none());
         assert_eq!(
             integrations.slack.as_ref().unwrap().enabled,
@@ -6011,7 +4666,6 @@ mod tests {
             "legacy slack setting must survive deserialisation"
         );
 
-        let integrations = project.integrations.as_mut().unwrap();
         assert!(integrations.set_service(
             "playwright",
             IntegrationConfig {
@@ -6020,27 +4674,17 @@ mod tests {
             },
         ));
 
-        save_user_config_to(&cfg, &config_path).unwrap();
-        let reloaded = load_user_config_from(&config_path).unwrap();
-        let reloaded_integrations = reloaded
-            .find_project("acme-corp")
-            .unwrap()
-            .integrations
-            .as_ref()
-            .unwrap();
-
+        let json = serde_json::to_string(&integrations).unwrap();
+        let reloaded: IntegrationsConfig = serde_json::from_str(&json).unwrap();
         assert_eq!(
-            reloaded_integrations
-                .playwright
-                .as_ref()
-                .and_then(|c| c.enabled),
+            reloaded.playwright.as_ref().and_then(|c| c.enabled),
             Some(true),
-            "playwright toggle must persist after upgrade → enable → save → reload"
+            "playwright toggle must persist after upgrade, enable, serialize and parse"
         );
         assert_eq!(
-            reloaded_integrations.slack.as_ref().unwrap().enabled,
+            reloaded.slack.as_ref().unwrap().enabled,
             Some(true),
-            "existing slack setting must still be present after save"
+            "existing slack setting must still be present after the round trip"
         );
     }
 
@@ -6084,66 +4728,13 @@ mod tests {
 
     #[test]
     fn test_resolve_integrations_defaults_without_config() {
-        let user_config = SpeedwaveUserConfig::default();
         let tmp = tempfile::tempdir().unwrap();
-        let resolved = resolve_integrations_for_test(tmp.path(), &user_config, "test-project");
+        let resolved = resolve_integrations_for_test(
+            tmp.path(),
+            &MachineSettings::default(),
+            &ProjectSettings::default(),
+        );
         assert_all_integrations_disabled(&resolved);
-    }
-
-    #[test]
-    fn test_resolve_integrations_user_overrides_repo() {
-        let tmp = tempfile::tempdir().unwrap();
-        let config_path = tmp.path().join(".speedwave.json");
-        let mut f = std::fs::File::create(&config_path).unwrap();
-        write!(
-            f,
-            r#"{{
-                "integrations": {{
-                    "slack": {{ "enabled": false }},
-                    "gitlab": {{ "enabled": false }}
-                }}
-            }}"#
-        )
-        .unwrap();
-
-        let user_config = SpeedwaveUserConfig {
-            projects: vec![ProjectUserEntry {
-                name: "test-project".to_string(),
-                dir: tmp.path().to_string_lossy().to_string(),
-                claude: None,
-                integrations: Some(IntegrationsConfig {
-                    slack: Some(IntegrationConfig {
-                        enabled: Some(true),
-                        ..Default::default()
-                    }),
-                    sharepoint: None,
-                    redmine: None,
-                    gitlab: None,
-                    github: None,
-                    atlassian: None,
-                    office: None,
-                    playwright: None,
-                    context7: None,
-                    browser: None,
-                    os: None,
-                    plugins: None,
-                    slack_message_footer: None,
-                }),
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
-            active_project: None,
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
-        };
-
-        let resolved = resolve_integrations_for_test(tmp.path(), &user_config, "test-project");
-        assert!(resolved.slack);
-        assert!(!resolved.gitlab);
-        assert!(!resolved.sharepoint);
     }
 
     #[test]
@@ -6172,56 +4763,32 @@ mod tests {
         );
     }
 
-    fn user_config_with_browser(browser: &str) -> SpeedwaveUserConfig {
-        serde_json::from_str(&format!(
-            r#"{{"projects":[{{"name":"test-project","dir":"/tmp/test","integrations":{{"browser":{browser}}}}}],"ui":{{"features":{{"browser":true}}}}}}"#
-        ))
-        .unwrap()
-    }
-
-    fn write_repo_browser_toggle(dir: &Path, enabled: bool) {
-        std::fs::write(
-            dir.join(".speedwave.json"),
-            format!(r#"{{"integrations":{{"browser":{{"enabled":{enabled}}},"slack":{{"enabled":true}}}}}}"#),
-        )
-        .unwrap();
+    fn browser_fixture(browser: &str) -> (MachineSettings, ProjectSettings) {
+        let machine: MachineSettings =
+            serde_json::from_str(r#"{"ui":{"features":{"browser":true}}}"#).unwrap();
+        let settings: ProjectSettings =
+            serde_json::from_str(&format!(r#"{{"integrations":{{"browser":{browser}}}}}"#))
+                .unwrap();
+        (machine, settings)
     }
 
     #[test]
     fn browser_resolves_from_the_user_layer() {
         let tmp = tempfile::tempdir().unwrap();
-        let on = user_config_with_browser(r#"{"enabled":true}"#);
-        assert!(resolve_integrations_for_test(tmp.path(), &on, "test-project").browser);
-        let off = user_config_with_browser(r#"{"enabled":false}"#);
-        assert!(!resolve_integrations_for_test(tmp.path(), &off, "test-project").browser);
-        let unset = user_config_with_browser("{}");
-        assert!(!resolve_integrations_for_test(tmp.path(), &unset, "test-project").browser);
+        let (machine, on) = browser_fixture(r#"{"enabled":true}"#);
+        assert!(resolve_integrations_for_test(tmp.path(), &machine, &on).browser);
+        let (machine, off) = browser_fixture(r#"{"enabled":false}"#);
+        assert!(!resolve_integrations_for_test(tmp.path(), &machine, &off).browser);
+        let (machine, unset) = browser_fixture("{}");
+        assert!(!resolve_integrations_for_test(tmp.path(), &machine, &unset).browser);
     }
 
     #[test]
     fn the_browser_stays_off_while_its_feature_flag_is_off() {
         let tmp = tempfile::tempdir().unwrap();
-        let mut user = user_config_with_browser(r#"{"enabled":true}"#);
-        user.set_feature_enabled(crate::feature_flags::Feature::Browser, false);
-        assert!(!resolve_integrations_for_test(tmp.path(), &user, "test-project").browser);
-    }
-
-    #[test]
-    fn a_repo_config_cannot_enable_the_browser() {
-        let tmp = tempfile::tempdir().unwrap();
-        write_repo_browser_toggle(tmp.path(), true);
-        let user = user_config_with_browser("{}");
-        let resolved = resolve_integrations_for_test(tmp.path(), &user, "test-project");
-        assert!(!resolved.browser);
-        assert!(resolved.slack, "the rest of the repo layer still applies");
-    }
-
-    #[test]
-    fn a_repo_config_cannot_disable_the_users_browser_choice() {
-        let tmp = tempfile::tempdir().unwrap();
-        write_repo_browser_toggle(tmp.path(), false);
-        let user = user_config_with_browser(r#"{"enabled":true}"#);
-        assert!(resolve_integrations_for_test(tmp.path(), &user, "test-project").browser);
+        let (mut machine, settings) = browser_fixture(r#"{"enabled":true}"#);
+        machine.set_feature_enabled(Feature::Browser, false);
+        assert!(!resolve_integrations_for_test(tmp.path(), &machine, &settings).browser);
     }
 
     #[test]
@@ -6286,22 +4853,18 @@ mod tests {
     }
 
     #[test]
-    fn browser_settings_sit_next_to_enabled_and_access_and_survive_a_save() {
+    fn browser_settings_sit_next_to_enabled_and_access_and_survive_a_round_trip() {
         use speedwave_access_policy::AccessMode::ReadOnly;
         let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("config.json");
-        let mut cfg = user_config_with_browser(r#"{"enabled":true,"access":"read_only"}"#);
-        let entry = cfg.find_project_mut("test-project").unwrap();
-        let integrations = entry.integrations.as_mut().unwrap();
+        let (machine, mut settings) = browser_fixture(r#"{"enabled":true,"access":"read_only"}"#);
+        let integrations = settings.integrations.as_mut().unwrap();
         assert_eq!(integrations.browser_settings(), BrowserSettings::default());
         assert!(!integrations.browser_settings().screenshot);
         assert!(!IntegrationsConfig::default().browser_settings().screenshot);
         integrations.set_browser_settings(browse_settings());
-        save_user_config_to(&cfg, &path).unwrap();
 
-        let raw: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        let slot = &raw["projects"][0]["integrations"]["browser"];
+        let raw = serde_json::to_value(&settings).unwrap();
+        let slot = &raw["integrations"]["browser"];
         assert_eq!(slot["enabled"], true);
         assert_eq!(slot["access"], "read_only");
         assert_eq!(slot["level"], "browse");
@@ -6309,16 +4872,11 @@ mod tests {
         assert_eq!(slot["allowlist"][0]["site"], "https://example.com");
         assert_eq!(slot["screenshot"], true);
 
-        let back = load_user_config_from(&path).unwrap();
-        let integrations = back
-            .find_project("test-project")
-            .unwrap()
-            .integrations
-            .as_ref()
-            .unwrap();
+        let back: ProjectSettings = serde_json::from_value(raw).unwrap();
+        let integrations = back.integrations.as_ref().unwrap();
         assert_eq!(integrations.browser_settings(), browse_settings());
         assert_eq!(integrations.access_of("browser"), ReadOnly);
-        assert!(resolve_integrations_for_test(tmp.path(), &back, "test-project").browser);
+        assert!(resolve_integrations_for_test(tmp.path(), &machine, &back).browser);
     }
 
     #[test]
@@ -6348,18 +4906,6 @@ mod tests {
     }
 
     #[test]
-    fn a_repo_browser_entry_with_settings_enables_nothing() {
-        let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(
-            tmp.path().join(".speedwave.json"),
-            r#"{"integrations":{"browser":{"enabled":true,"level":"browse","screenshot":true}}}"#,
-        )
-        .unwrap();
-        let user = user_config_with_browser("{}");
-        assert!(!resolve_integrations_for_test(tmp.path(), &user, "test-project").browser);
-    }
-
-    #[test]
     fn browser_is_not_a_container_service() {
         assert!(crate::consts::find_mcp_service("browser").is_none());
         assert!(!crate::consts::TOGGLEABLE_OS_SERVICES
@@ -6369,50 +4915,25 @@ mod tests {
 
     #[test]
     fn test_resolve_integrations_os_granular_disable() {
-        let user_config = SpeedwaveUserConfig {
-            projects: vec![ProjectUserEntry {
-                name: "test-project".to_string(),
-                dir: "/tmp/test".to_string(),
-                claude: None,
-                integrations: Some(IntegrationsConfig {
-                    slack: None,
-                    sharepoint: None,
-                    redmine: None,
-                    gitlab: None,
-                    github: None,
-                    atlassian: None,
-                    office: None,
-                    playwright: None,
-                    context7: None,
-                    browser: None,
-                    os: Some(OsIntegrationsConfig {
-                        reminders: Some(IntegrationConfig {
-                            enabled: Some(false),
-                            ..Default::default()
-                        }),
-                        calendar: None,
-                        mail: Some(IntegrationConfig {
-                            enabled: Some(false),
-                            ..Default::default()
-                        }),
-                        notes: None,
-                    }),
-                    plugins: None,
-                    slack_message_footer: None,
+        let settings = settings_with_integrations(IntegrationsConfig {
+            os: Some(OsIntegrationsConfig {
+                reminders: Some(IntegrationConfig {
+                    enabled: Some(false),
+                    ..Default::default()
                 }),
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
-            active_project: None,
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
-        };
+                calendar: None,
+                mail: Some(IntegrationConfig {
+                    enabled: Some(false),
+                    ..Default::default()
+                }),
+                notes: None,
+            }),
+            ..Default::default()
+        });
 
         let tmp = tempfile::tempdir().unwrap();
-        let resolved = resolve_integrations_for_test(tmp.path(), &user_config, "test-project");
+        let resolved =
+            resolve_integrations_for_test(tmp.path(), &MachineSettings::default(), &settings);
         assert!(!resolved.os_reminders);
         assert!(!resolved.os_calendar);
         assert!(!resolved.os_mail);
@@ -6421,42 +4942,17 @@ mod tests {
 
     #[test]
     fn test_resolve_user_override_enables_single_service() {
-        let user_config = SpeedwaveUserConfig {
-            projects: vec![ProjectUserEntry {
-                name: "test-project".to_string(),
-                dir: "/tmp/test".to_string(),
-                claude: None,
-                integrations: Some(IntegrationsConfig {
-                    slack: Some(IntegrationConfig {
-                        enabled: Some(true),
-                        ..Default::default()
-                    }),
-                    sharepoint: None,
-                    redmine: None,
-                    gitlab: None,
-                    github: None,
-                    atlassian: None,
-                    office: None,
-                    playwright: None,
-                    context7: None,
-                    browser: None,
-                    os: None,
-                    plugins: None,
-                    slack_message_footer: None,
-                }),
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
-            active_project: None,
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
-        };
+        let settings = settings_with_integrations(IntegrationsConfig {
+            slack: Some(IntegrationConfig {
+                enabled: Some(true),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
 
         let tmp = tempfile::tempdir().unwrap();
-        let resolved = resolve_integrations_for_test(tmp.path(), &user_config, "test-project");
+        let resolved =
+            resolve_integrations_for_test(tmp.path(), &MachineSettings::default(), &settings);
         assert!(resolved.slack);
         assert!(!resolved.sharepoint);
         assert!(!resolved.redmine);
@@ -6470,16 +4966,14 @@ mod tests {
     #[test]
     fn test_integrations_is_peer_to_claude_not_nested() {
         let json = r#"{
-            "name": "test",
-            "dir": "/tmp/test",
             "claude": { "env": { "KEY": "val" } },
             "integrations": { "slack": { "enabled": false } }
         }"#;
-        let entry: ProjectUserEntry = serde_json::from_str(json).unwrap();
-        assert!(entry.claude.is_some());
-        assert!(entry.integrations.is_some());
+        let settings: ProjectSettings = serde_json::from_str(json).unwrap();
+        assert!(settings.claude.is_some());
+        assert!(settings.integrations.is_some());
         assert_eq!(
-            entry.integrations.unwrap().slack.unwrap().enabled,
+            settings.integrations.unwrap().slack.unwrap().enabled,
             Some(false)
         );
     }
@@ -6535,60 +5029,9 @@ mod tests {
     }
 
     #[test]
-    fn test_load_repo_config_logged_missing_file_returns_none() {
-        let tmp = tempfile::tempdir().unwrap();
-        assert!(load_repo_config_logged(tmp.path()).is_none());
-    }
-
-    #[test]
-    fn test_load_repo_config_logged_valid_file_returns_some() {
-        let tmp = tempfile::tempdir().unwrap();
-        let config_path = tmp.path().join(".speedwave.json");
-        std::fs::write(&config_path, r#"{"claude": {"env": {"K": "V"}}}"#).unwrap();
-        let result = load_repo_config_logged(tmp.path());
-        assert!(result.is_some());
-        assert!(result.unwrap().claude.is_some());
-    }
-
-    #[test]
-    fn test_load_repo_config_logged_invalid_json_returns_none() {
-        let tmp = tempfile::tempdir().unwrap();
-        let config_path = tmp.path().join(".speedwave.json");
-        std::fs::write(&config_path, "not valid json").unwrap();
-        let result = load_repo_config_logged(tmp.path());
-        assert!(result.is_none());
-    }
-
-    #[test]
-    fn test_resolve_project_config_reads_repo_file_once() {
-        let tmp = tempfile::tempdir().unwrap();
-        let config_path = tmp.path().join(".speedwave.json");
-        std::fs::write(
-            &config_path,
-            r#"{
-                "claude": { "env": { "ANTHROPIC_MODEL": "claude-opus-4-6" } },
-                "integrations": { "slack": { "enabled": true } }
-            }"#,
-        )
-        .unwrap();
-
-        let user_config = SpeedwaveUserConfig::default();
-        let (claude, integrations) =
-            resolve_project_config_for_test(tmp.path(), &user_config, "test-project");
-
-        assert_eq!(
-            claude.env.get("ANTHROPIC_MODEL"),
-            Some(&"claude-opus-4-6".to_string())
-        );
-        assert!(integrations.slack);
-        assert!(!integrations.gitlab);
-    }
-
-    #[test]
-    fn project_user_entry_without_policy_field_loads_as_none() {
-        let json = r#"{"name":"p","dir":"/tmp/p"}"#;
-        let entry: ProjectUserEntry = serde_json::from_str(json).unwrap();
-        assert!(entry.policy.is_none());
+    fn project_settings_without_policy_field_load_as_none() {
+        let settings: ProjectSettings = serde_json::from_str("{}").unwrap();
+        assert!(settings.policy.is_none());
     }
 
     #[test]
@@ -6625,16 +5068,6 @@ mod tests {
             r#"{"template_id":"gdpr-art32","pii_ner_enabled":true}"#,
         );
         assert!(mixed.is_err());
-    }
-
-    #[test]
-    fn managed_pii_policy_rejects_a_detector_switch() {
-        let rejected = serde_json::from_str::<ManagedPiiPolicyConfig>(r#"{"ner_enabled":false}"#);
-        assert!(rejected.is_err());
-
-        let forced: ManagedPiiPolicyConfig =
-            serde_json::from_str(r#"{"forced_policies":["strict"]}"#).unwrap();
-        assert_eq!(forced.forced_policies, vec!["strict".to_string()]);
     }
 
     #[test]
@@ -6719,32 +5152,14 @@ mod tests {
     #[test]
     fn user_policy_selection_reaches_resolved_pii_policy() {
         let tmp = tempfile::tempdir().unwrap();
-        let user_config = SpeedwaveUserConfig {
-            projects: vec![ProjectUserEntry {
-                name: "p".into(),
-                dir: tmp.path().to_string_lossy().to_string(),
-                claude: None,
-                integrations: None,
-                plugin_settings: None,
-                policy: Some(PiiPolicyUserConfig {
-                    policies: vec!["gdpr-art32".to_string()],
-                    ..Default::default()
-                }),
-                effort_pin: None,
-                read_only: false,
-            }],
-            active_project: None,
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
+        let settings = ProjectSettings {
+            policy: Some(PiiPolicyUserConfig {
+                policies: vec!["gdpr-art32".to_string()],
+                ..Default::default()
+            }),
+            ..Default::default()
         };
-        let (claude, _) = resolve_project_config_in_with_managed(
-            tmp.path(),
-            tmp.path(),
-            &user_config,
-            "p",
-            ManagedInputs::default(),
-        );
+        let claude = resolve_claude_for_test(tmp.path(), &MachineSettings::default(), &settings);
         let resolved = claude.pii_policy.unwrap();
         assert!(!resolved.rules.iter().any(|r| r.id == "API_KEY"));
         assert_eq!(
@@ -6759,12 +5174,10 @@ mod tests {
     #[test]
     fn a_config_without_a_policy_resolves_the_empty_pii_policy() {
         let tmp = tempfile::tempdir().unwrap();
-        let (claude, _) = resolve_project_config_in_with_managed(
+        let claude = resolve_claude_for_test(
             tmp.path(),
-            tmp.path(),
-            &SpeedwaveUserConfig::default(),
-            "p",
-            ManagedInputs::default(),
+            &MachineSettings::default(),
+            &ProjectSettings::default(),
         );
         let resolved = claude.pii_policy.unwrap();
         assert!(resolved.rules.is_empty());
@@ -6775,83 +5188,53 @@ mod tests {
     #[test]
     fn an_unknown_user_policy_id_errors() {
         let tmp = tempfile::tempdir().unwrap();
-        let user_config = SpeedwaveUserConfig {
-            projects: vec![ProjectUserEntry {
-                name: "p".into(),
-                dir: tmp.path().to_string_lossy().to_string(),
-                claude: None,
-                integrations: None,
-                plugin_settings: None,
-                policy: Some(PiiPolicyUserConfig {
-                    policies: vec!["no-such-policy".to_string()],
-                    ..Default::default()
-                }),
-                effort_pin: None,
-                read_only: false,
-            }],
-            active_project: None,
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
+        let settings = ProjectSettings {
+            policy: Some(PiiPolicyUserConfig {
+                policies: vec!["no-such-policy".to_string()],
+                ..Default::default()
+            }),
+            ..Default::default()
         };
-        let (claude, _) = resolve_project_config_for_test(tmp.path(), &user_config, "p");
+        let claude = resolve_claude_for_test(tmp.path(), &MachineSettings::default(), &settings);
         let err = claude.pii_policy.unwrap_err();
         assert!(err.contains("no-such-policy"), "{err}");
-    }
-
-    fn config_with_read_only(dir: &Path, read_only: bool) -> SpeedwaveUserConfig {
-        SpeedwaveUserConfig {
-            projects: vec![ProjectUserEntry {
-                name: "p".into(),
-                dir: dir.to_string_lossy().to_string(),
-                claude: None,
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only,
-            }],
-            active_project: None,
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
-        }
     }
 
     fn resolved_access(
         dir: &Path,
         read_only: bool,
-        managed: Option<&ManagedAccessConfig>,
+        read_only_locked: bool,
     ) -> speedwave_access_policy::AccessPolicy {
-        resolve_project_config_in_with_managed(
+        let settings = ProjectSettings {
+            read_only,
+            ..Default::default()
+        };
+        resolve_managed_for_test(
             dir,
-            dir,
-            &config_with_read_only(dir, read_only),
-            "p",
-            ManagedInputs {
-                access: managed,
-                ..Default::default()
-            },
+            &settings,
+            None,
+            read_only_locked,
+            false,
+            &Limits::default(),
         )
-        .0
         .access
     }
 
     #[test]
-    fn project_entry_without_a_read_only_field_means_off() {
-        let entry: ProjectUserEntry =
-            serde_json::from_str(r#"{"name":"p","dir":"/tmp/p"}"#).unwrap();
-        assert!(!entry.read_only);
+    fn project_settings_without_a_read_only_field_mean_off() {
+        let settings: ProjectSettings = serde_json::from_str("{}").unwrap();
+        assert!(!settings.read_only);
     }
 
     #[test]
-    fn project_entry_stores_the_read_only_switch_only_while_on() {
-        let tmp = tempfile::tempdir().unwrap();
-        let off =
-            serde_json::to_value(&config_with_read_only(tmp.path(), false).projects[0]).unwrap();
+    fn project_settings_store_the_read_only_switch_only_while_on() {
+        let off = serde_json::to_value(ProjectSettings::default()).unwrap();
         assert!(off.get("read_only").is_none());
-        let on =
-            serde_json::to_value(&config_with_read_only(tmp.path(), true).projects[0]).unwrap();
+        let on = serde_json::to_value(ProjectSettings {
+            read_only: true,
+            ..Default::default()
+        })
+        .unwrap();
         assert_eq!(on["read_only"], true);
     }
 
@@ -6859,7 +5242,7 @@ mod tests {
     fn resolved_access_is_full_by_default() {
         let tmp = tempfile::tempdir().unwrap();
         assert_eq!(
-            resolved_access(tmp.path(), false, None),
+            resolved_access(tmp.path(), false, false),
             speedwave_access_policy::AccessPolicy::default()
         );
     }
@@ -6867,7 +5250,7 @@ mod tests {
     #[test]
     fn project_switch_reaches_resolved_access() {
         let tmp = tempfile::tempdir().unwrap();
-        let access = resolved_access(tmp.path(), true, None);
+        let access = resolved_access(tmp.path(), true, false);
         assert_eq!(
             access.default,
             speedwave_access_policy::AccessMode::ReadOnly
@@ -6877,8 +5260,7 @@ mod tests {
     #[test]
     fn managed_read_only_reaches_resolved_access_over_an_off_project_switch() {
         let tmp = tempfile::tempdir().unwrap();
-        let managed = ManagedAccessConfig { read_only: true };
-        let access = resolved_access(tmp.path(), false, Some(&managed));
+        let access = resolved_access(tmp.path(), false, true);
         assert_eq!(
             access.default,
             speedwave_access_policy::AccessMode::ReadOnly
@@ -6886,56 +5268,32 @@ mod tests {
     }
 
     #[test]
-    fn mdm_read_only_reaches_resolved_access() {
-        let tmp = tempfile::tempdir().unwrap();
-        let managed = crate::managed_config::ManagedConfig {
-            access: Some(ManagedAccessConfig { read_only: true }),
-            ..Default::default()
-        };
-        let (claude, _) = resolve_project_config_in_with_load(
-            tmp.path(),
-            tmp.path(),
-            &config_with_read_only(tmp.path(), false),
-            "p",
-            Ok(Some(managed)),
-        );
-        assert_eq!(
-            claude.access.default,
-            speedwave_access_policy::AccessMode::ReadOnly
-        );
-    }
-
-    #[test]
     fn mdm_llm_egress_reaches_the_resolved_config() {
         let tmp = tempfile::tempdir().unwrap();
-        let managed = crate::managed_config::ManagedConfig {
-            llm_egress: Some(
-                serde_json::from_str(r#"{"anthropic_base_url":"https://gw.example/a"}"#).unwrap(),
-            ),
-            ..Default::default()
-        };
-        let (claude, _) = resolve_project_config_in_with_load(
+        let claude = resolve_managed_for_test(
             tmp.path(),
-            tmp.path(),
-            &SpeedwaveUserConfig::default(),
-            "p",
-            Ok(Some(managed)),
+            &ProjectSettings::default(),
+            None,
+            false,
+            false,
+            &limits_with_egress(),
         );
-        let egress = claude.llm_egress.unwrap().unwrap();
+        let egress = claude.llm_egress.unwrap();
         assert_eq!(egress.base_url(), "https://gw.example/a");
     }
 
     #[test]
-    fn an_unreadable_managed_file_makes_the_egress_policy_unusable() {
+    fn without_an_egress_limit_the_resolved_config_has_no_gateway() {
         let tmp = tempfile::tempdir().unwrap();
-        let (claude, _) = resolve_project_config_in_with_load(
+        let claude = resolve_managed_for_test(
             tmp.path(),
-            tmp.path(),
-            &SpeedwaveUserConfig::default(),
-            "p",
-            Err(anyhow::anyhow!("managed config is invalid")),
+            &ProjectSettings::default(),
+            None,
+            false,
+            false,
+            &Limits::default(),
         );
-        assert!(claude.llm_egress.is_err());
+        assert!(claude.llm_egress.is_none());
     }
 
     fn llm_provider(id: &str, kind: LlmProviderKind) -> LlmProviderEntry {
@@ -6963,19 +5321,12 @@ mod tests {
     }
 
     fn resolved_llm(dir: &Path, stored: LlmConfig, policy: bool) -> ResolvedClaudeConfig {
-        let mut user_config = config_with_read_only(dir, false);
-        user_config.projects[0].claude = Some(ClaudeOverrides {
-            env: None,
-            settings: None,
-            llm: Some(stored),
-        });
-        let managed = crate::managed_config::ManagedConfig {
-            llm_egress: policy.then(|| {
-                serde_json::from_str(r#"{"anthropic_base_url":"https://gw.example/a"}"#).unwrap()
-            }),
-            ..Default::default()
+        let limits = if policy {
+            limits_with_egress()
+        } else {
+            Limits::default()
         };
-        resolve_project_config_in_with_load(dir, dir, &user_config, "p", Ok(Some(managed))).0
+        resolve_managed_for_test(dir, &settings_with_llm(stored), None, false, false, &limits)
     }
 
     fn provider_ids(llm: &LlmConfig) -> Vec<&str> {
@@ -7074,16 +5425,12 @@ mod tests {
     }
 
     #[test]
-    fn under_the_egress_policy_a_repo_model_suggestion_does_not_bring_back_a_provider() {
+    fn under_the_egress_policy_a_model_suggestion_does_not_bring_back_a_provider() {
         let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(
-            tmp.path().join(".speedwave.json"),
-            r#"{"claude":{"llm":{"model":"vendor/some-model"}}}"#,
-        )
-        .unwrap();
         let mut openrouter = llm_provider("openrouter", LlmProviderKind::OpenRouter);
         openrouter.model = None;
-        let stored = llm_with_active(vec![openrouter], Some("openrouter"));
+        let mut stored = llm_with_active(vec![openrouter], Some("openrouter"));
+        stored.model = Some("vendor/some-model".to_string());
         let llm = resolved_llm(tmp.path(), stored, true).llm;
         assert!(llm.providers.is_empty());
         assert!(llm.is_unconfigured());
@@ -7129,15 +5476,6 @@ mod tests {
         assert_eq!(llm.context_tokens, None);
         migrate_llm(&mut llm, AnthropicEvidence::Oauth);
         assert!(llm.is_unconfigured());
-    }
-
-    fn config_with_integrations(
-        dir: &Path,
-        integrations: IntegrationsConfig,
-    ) -> SpeedwaveUserConfig {
-        let mut cfg = config_with_read_only(dir, false);
-        cfg.projects[0].integrations = Some(integrations);
-        cfg
     }
 
     #[test]
@@ -7273,12 +5611,10 @@ mod tests {
         integrations.set_access("slack", ReadOnly);
         integrations.set_access("reminders", ReadOnly);
         integrations.set_access("my-plugin", ReadOnly);
-        let (claude, _) = resolve_project_config_in_with_managed(
+        let claude = resolve_claude_for_test(
             tmp.path(),
-            tmp.path(),
-            &config_with_integrations(tmp.path(), integrations),
-            "p",
-            ManagedInputs::default(),
+            &MachineSettings::default(),
+            &settings_with_integrations(integrations),
         );
         assert_eq!(claude.access.default, Full);
         assert_eq!(claude.access.mode_of("slack"), ReadOnly);
@@ -7288,59 +5624,17 @@ mod tests {
     }
 
     #[test]
-    fn a_repo_cannot_set_integration_access_modes() {
-        use speedwave_access_policy::AccessMode::{Full, ReadOnly};
+    fn a_locked_pii_policy_list_reaches_the_resolved_project_config_as_forced() {
         let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(
-            tmp.path().join(".speedwave.json"),
-            r#"{"integrations":{"slack":{"enabled":true,"access":"full"}}}"#,
-        )
-        .unwrap();
-        let mut integrations = IntegrationsConfig::default();
-        integrations.set_access("slack", ReadOnly);
-        let (claude, _) = resolve_project_config_in_with_managed(
-            tmp.path(),
-            tmp.path(),
-            &config_with_integrations(tmp.path(), integrations),
-            "p",
-            ManagedInputs::default(),
-        );
-        assert_eq!(claude.access.mode_of("slack"), ReadOnly);
-        assert_eq!(claude.access.mode_of("redmine"), Full);
-    }
-
-    #[test]
-    fn managed_forced_pii_policy_reaches_resolved_project_config() {
-        let tmp = tempfile::tempdir().unwrap();
-        let user_config = SpeedwaveUserConfig {
-            projects: vec![ProjectUserEntry {
-                name: "p".into(),
-                dir: tmp.path().to_string_lossy().to_string(),
-                claude: None,
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
-            active_project: None,
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
-        };
-        let managed = ManagedPiiPolicyConfig {
-            forced_policies: vec!["gdpr-art32".to_string()],
-        };
-        let (claude, _) = resolve_project_config_in_with_managed(
-            tmp.path(),
-            tmp.path(),
-            &user_config,
-            "p",
-            ManagedInputs {
-                pii_policy: Some(&managed),
+        let settings = ProjectSettings {
+            policy: Some(PiiPolicyUserConfig {
+                policies: vec!["gdpr-art32".to_string()],
                 ..Default::default()
-            },
-        );
+            }),
+            ..Default::default()
+        };
+        let claude =
+            resolve_managed_for_test(tmp.path(), &settings, None, false, true, &Limits::default());
         let resolved = claude.pii_policy.unwrap();
         assert_eq!(
             resolved.source,
@@ -7348,7 +5642,7 @@ mod tests {
                 policies: vec!["gdpr-art32".to_string()],
                 forced: vec!["gdpr-art32".to_string()],
             },
-            "an MDM-forced policy id must appear as both a selected and a forced policy"
+            "a locked policy list must appear as both a selected and a forced policy"
         );
         assert!(
             resolved.rules.iter().any(|r| r.id == "EMAIL" && r.tokenize),
@@ -7357,98 +5651,20 @@ mod tests {
     }
 
     #[test]
-    fn managed_unknown_forced_pii_policy_id_is_err() {
+    fn a_locked_pii_policy_list_with_an_unknown_id_is_err() {
         let tmp = tempfile::tempdir().unwrap();
-        let user_config = SpeedwaveUserConfig {
-            projects: vec![ProjectUserEntry {
-                name: "p".into(),
-                dir: tmp.path().to_string_lossy().to_string(),
-                claude: None,
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
-            active_project: None,
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
-        };
-        let managed = ManagedPiiPolicyConfig {
-            forced_policies: vec!["not-a-real-policy".to_string()],
-        };
-        let (claude, _) = resolve_project_config_in_with_managed(
-            tmp.path(),
-            tmp.path(),
-            &user_config,
-            "p",
-            ManagedInputs {
-                pii_policy: Some(&managed),
+        let settings = ProjectSettings {
+            policy: Some(PiiPolicyUserConfig {
+                policies: vec!["not-a-real-policy".to_string()],
                 ..Default::default()
-            },
-        );
-        assert!(
-            claude.pii_policy.is_err(),
-            "an unresolvable MDM-forced policy id must not silently render without enforcement"
-        );
-    }
-
-    #[test]
-    fn repo_speedwave_json_cannot_set_pii_policy() {
-        let with_policy_key = tempfile::tempdir().unwrap();
-        std::fs::write(
-            with_policy_key.path().join(".speedwave.json"),
-            r#"{"policy": {"templateId": "gdpr-art32", "categories": {"EMAIL": false}}}"#,
-        )
-        .unwrap();
-        let without_policy_key = tempfile::tempdir().unwrap();
-
-        let user_config = SpeedwaveUserConfig::default();
-        let (claude_with, _) = resolve_project_config(with_policy_key.path(), &user_config, "p");
-        let (claude_without, _) =
-            resolve_project_config(without_policy_key.path(), &user_config, "p");
-
-        let resolved_with = claude_with.pii_policy.unwrap();
-        let resolved_without = claude_without.pii_policy.unwrap();
-        assert_eq!(
-            serde_json::to_string(&resolved_with).unwrap(),
-            serde_json::to_string(&resolved_without).unwrap(),
-            "repo .speedwave.json must never influence the resolved PII policy"
-        );
-        assert!(resolved_with.rules.is_empty());
-        assert!(resolved_with.keywords.is_empty());
-    }
-
-    #[test]
-    fn repo_speedwave_json_cannot_set_effort_pin() {
-        let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(
-            tmp.path().join(".speedwave.json"),
-            r#"{"effort_pin": "max"}"#,
-        )
-        .unwrap();
-        let repo =
-            load_repo_config(tmp.path()).expect("an unknown key must be tolerated, not rejected");
-        assert!(repo.claude.is_none());
-
-        let user_config = SpeedwaveUserConfig {
-            projects: vec![ProjectUserEntry {
-                name: "p".to_string(),
-                dir: tmp.path().to_string_lossy().to_string(),
-                claude: None,
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
+            }),
             ..Default::default()
         };
-        assert_eq!(
-            user_config.find_project("p").unwrap().effort_pin,
-            None,
-            "repo .speedwave.json must never set the user config's effort pin"
+        let claude =
+            resolve_managed_for_test(tmp.path(), &settings, None, false, true, &Limits::default());
+        assert!(
+            claude.pii_policy.is_err(),
+            "an unresolvable locked policy id must not silently render without enforcement"
         );
     }
 
@@ -7527,29 +5743,6 @@ mod tests {
     }
 
     #[test]
-    fn test_load_corrupt_config_returns_error() {
-        let tmp = tempfile::tempdir().unwrap();
-        let config_path = tmp.path().join("config.json");
-        std::fs::write(&config_path, "{{not valid json!!!").unwrap();
-
-        let result = load_user_config_from(&config_path);
-        assert!(
-            result.is_err(),
-            "corrupt config should return an error, not silently default"
-        );
-    }
-
-    #[test]
-    fn test_load_missing_config_returns_default() {
-        let tmp = tempfile::tempdir().unwrap();
-        let config_path = tmp.path().join("nonexistent-config.json");
-
-        let result = load_user_config_from(&config_path).unwrap();
-        assert!(result.projects.is_empty());
-        assert!(result.active_project.is_none());
-    }
-
-    #[test]
     fn test_set_plugin_enabled() {
         let mut cfg = IntegrationsConfig::default();
         assert!(cfg.plugins.is_none());
@@ -7596,44 +5789,19 @@ mod tests {
     fn test_resolve_integrations_with_plugins() {
         let tmp = tempfile::tempdir().unwrap();
 
-        let user_config = SpeedwaveUserConfig {
-            projects: vec![ProjectUserEntry {
-                name: "test-project".to_string(),
-                dir: tmp.path().to_string_lossy().to_string(),
-                claude: None,
-                integrations: Some(IntegrationsConfig {
-                    slack: None,
-                    sharepoint: None,
-                    redmine: None,
-                    gitlab: None,
-                    github: None,
-                    atlassian: None,
-                    office: None,
-                    playwright: None,
-                    context7: None,
-                    browser: None,
-                    os: None,
-                    plugins: Some(HashMap::from([(
-                        "example-plugin".to_string(),
-                        IntegrationConfig {
-                            enabled: Some(true),
-                            ..Default::default()
-                        },
-                    )])),
-                    slack_message_footer: None,
-                }),
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
-            active_project: None,
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
-        };
+        let settings = settings_with_integrations(IntegrationsConfig {
+            plugins: Some(HashMap::from([(
+                "example-plugin".to_string(),
+                IntegrationConfig {
+                    enabled: Some(true),
+                    ..Default::default()
+                },
+            )])),
+            ..Default::default()
+        });
 
-        let resolved = resolve_integrations_for_test(tmp.path(), &user_config, "test-project");
+        let resolved =
+            resolve_integrations_for_test(tmp.path(), &MachineSettings::default(), &settings);
         assert!(resolved.is_plugin_enabled("example-plugin"));
         assert!(!resolved.is_plugin_enabled("unknown"));
         assert_eq!(
@@ -7642,34 +5810,20 @@ mod tests {
         );
     }
 
-    fn make_config_with_projects() -> SpeedwaveUserConfig {
-        SpeedwaveUserConfig {
+    fn registered(name: &str, dir: &str) -> RegisteredProject {
+        RegisteredProject {
+            name: name.to_string(),
+            dir: dir.to_string(),
+        }
+    }
+
+    fn make_config_with_projects() -> MachineSettings {
+        MachineSettings {
             projects: vec![
-                ProjectUserEntry {
-                    name: "alpha".to_string(),
-                    dir: "/tmp/alpha".to_string(),
-                    claude: None,
-                    integrations: None,
-                    plugin_settings: None,
-                    policy: None,
-                    effort_pin: None,
-                    read_only: false,
-                },
-                ProjectUserEntry {
-                    name: "beta".to_string(),
-                    dir: "/tmp/beta".to_string(),
-                    claude: None,
-                    integrations: None,
-                    plugin_settings: None,
-                    policy: None,
-                    effort_pin: None,
-                    read_only: false,
-                },
+                registered("alpha", "/tmp/alpha"),
+                registered("beta", "/tmp/beta"),
             ],
-            active_project: None,
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
+            ..Default::default()
         }
     }
 
@@ -7713,42 +5867,10 @@ mod tests {
     }
 
     #[test]
-    fn test_find_project_mut_modifies_entry() {
-        let mut config = make_config_with_projects();
-        let project = config.find_project_mut("alpha").unwrap();
-        project.dir = "/updated/path".to_string();
-        assert_eq!(config.projects[0].dir, "/updated/path");
-    }
-
-    #[test]
     fn test_active_project_entry_returns_matching_project() {
-        let config = SpeedwaveUserConfig {
-            projects: vec![
-                ProjectUserEntry {
-                    name: "alpha".to_string(),
-                    dir: "/tmp/alpha".to_string(),
-                    claude: None,
-                    integrations: None,
-                    plugin_settings: None,
-                    policy: None,
-                    effort_pin: None,
-                    read_only: false,
-                },
-                ProjectUserEntry {
-                    name: "beta".to_string(),
-                    dir: "/tmp/beta".to_string(),
-                    claude: None,
-                    integrations: None,
-                    plugin_settings: None,
-                    policy: None,
-                    effort_pin: None,
-                    read_only: false,
-                },
-            ],
+        let config = MachineSettings {
             active_project: Some("beta".to_string()),
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
+            ..make_config_with_projects()
         };
         let entry = config.active_project_entry();
         assert!(entry.is_some());
@@ -7763,21 +5885,9 @@ mod tests {
 
     #[test]
     fn test_active_project_entry_returns_none_when_dangling() {
-        let config = SpeedwaveUserConfig {
-            projects: vec![ProjectUserEntry {
-                name: "alpha".to_string(),
-                dir: "/tmp/alpha".to_string(),
-                claude: None,
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
+        let config = MachineSettings {
             active_project: Some("deleted-project".to_string()),
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
+            ..make_config_with_projects()
         };
         assert!(
             config.active_project_entry().is_none(),

@@ -2,6 +2,7 @@ use speedwave_runtime::api::compose;
 use speedwave_runtime::api::config;
 use speedwave_runtime::api::consts;
 use speedwave_runtime::api::runtime::LockedRuntime;
+use speedwave_runtime::api::settings::{self, ProjectSettings};
 
 use super::session;
 use crate::project_command::ProjectContext;
@@ -25,15 +26,6 @@ pub(super) fn run(project: ProjectContext, runtime: LockedRuntime) -> anyhow::Re
         );
         std::process::exit(1);
     }
-    let user_config = config::load_user_config().unwrap_or_else(|e| {
-        err!("Failed to load config: {err}", err = redact_err(&e));
-        std::process::exit(1);
-    });
-    let project = ProjectContext {
-        user_config,
-        ..project
-    };
-
     let mut started = session::bring_up(&project, &runtime)?;
 
     err!("{}", login_instructions());
@@ -63,25 +55,18 @@ pub(super) fn run(project: ProjectContext, runtime: LockedRuntime) -> anyhow::Re
 }
 
 fn select_anthropic_after_login(project: &str) -> anyhow::Result<()> {
-    config::with_config_lock(|| {
-        let mut user_config = config::load_user_config()?;
-        let evidence = config::AnthropicEvidence::detect_in(consts::data_dir().as_path(), project);
-        if select_anthropic_in(&mut user_config, project, evidence) {
-            config::save_user_config(&user_config)?;
-        }
-        Ok(())
-    })
+    let evidence = config::AnthropicEvidence::detect_in(consts::data_dir().as_path(), project);
+    settings::update(project, |settings| {
+        select_anthropic_in(settings, evidence);
+    })?;
+    Ok(())
 }
 
 fn select_anthropic_in(
-    user_config: &mut config::SpeedwaveUserConfig,
-    project: &str,
+    settings: &mut ProjectSettings,
     evidence: config::AnthropicEvidence,
 ) -> bool {
-    let Some(entry) = user_config.find_project_mut(project) else {
-        return false;
-    };
-    let claude = entry.claude.get_or_insert_with(Default::default);
+    let claude = settings.claude.get_or_insert_with(Default::default);
     let llm = claude.llm.get_or_insert_with(Default::default);
     let migrated = config::migrate_llm(llm, evidence);
     let selected = llm.set_active_to_anthropic();
@@ -199,41 +184,25 @@ mod tests {
         assert!(script.contains(compose::PROXY_BASE_URL), "{script}");
     }
 
-    fn user_config_with_project(
-        project: &str,
-        claude: Option<config::ClaudeOverrides>,
-    ) -> config::SpeedwaveUserConfig {
-        let mut user_config = config::SpeedwaveUserConfig::default();
-        user_config.projects.push(config::ProjectUserEntry {
-            name: project.to_string(),
-            dir: "/tmp/proj".to_string(),
+    fn settings_with(claude: Option<config::ClaudeOverrides>) -> ProjectSettings {
+        ProjectSettings {
             claude,
-            integrations: None,
-            plugin_settings: None,
-            policy: None,
-            effort_pin: None,
-            read_only: false,
-        });
-        user_config
+            ..Default::default()
+        }
+    }
+
+    fn llm_of(settings: &ProjectSettings) -> &config::LlmConfig {
+        settings.claude.as_ref().unwrap().llm.as_ref().unwrap()
     }
 
     #[test]
     fn select_anthropic_in_creates_llm_override_for_fresh_project() {
-        let mut user_config = user_config_with_project("proj", None);
+        let mut settings = settings_with(None);
         assert!(select_anthropic_in(
-            &mut user_config,
-            "proj",
+            &mut settings,
             config::AnthropicEvidence::None
         ));
-        let llm = user_config
-            .find_project_mut("proj")
-            .unwrap()
-            .claude
-            .as_ref()
-            .unwrap()
-            .llm
-            .as_ref()
-            .unwrap();
+        let llm = llm_of(&settings);
         assert!(!llm.is_unconfigured());
         assert_eq!(
             llm.active.as_ref().unwrap().provider_id,
@@ -244,29 +213,16 @@ mod tests {
 
     #[test]
     fn select_anthropic_in_creates_llm_override_when_claude_present_but_llm_absent() {
-        let mut user_config = user_config_with_project(
-            "proj",
-            Some(config::ClaudeOverrides {
-                env: None,
-                settings: None,
-                llm: None,
-            }),
-        );
+        let mut settings = settings_with(Some(config::ClaudeOverrides {
+            env: None,
+            settings: None,
+            llm: None,
+        }));
         assert!(select_anthropic_in(
-            &mut user_config,
-            "proj",
+            &mut settings,
             config::AnthropicEvidence::None
         ));
-        assert!(!user_config
-            .find_project_mut("proj")
-            .unwrap()
-            .claude
-            .as_ref()
-            .unwrap()
-            .llm
-            .as_ref()
-            .unwrap()
-            .is_unconfigured());
+        assert!(!llm_of(&settings).is_unconfigured());
     }
 
     #[test]
@@ -289,53 +245,35 @@ mod tests {
             llm.is_unconfigured(),
             "precondition: logged-out is unconfigured"
         );
-        let mut user_config = user_config_with_project(
-            "proj",
-            Some(config::ClaudeOverrides {
-                env: None,
-                settings: None,
-                llm: Some(llm),
-            }),
-        );
+        let mut settings = settings_with(Some(config::ClaudeOverrides {
+            env: None,
+            settings: None,
+            llm: Some(llm),
+        }));
         assert!(select_anthropic_in(
-            &mut user_config,
-            "proj",
+            &mut settings,
             config::AnthropicEvidence::None
         ));
-        assert!(!user_config
-            .find_project_mut("proj")
-            .unwrap()
-            .claude
-            .as_ref()
-            .unwrap()
-            .llm
-            .as_ref()
-            .unwrap()
-            .is_unconfigured());
+        assert!(!llm_of(&settings).is_unconfigured());
     }
 
     #[test]
     fn select_anthropic_in_preserves_raw_v1_local_config() {
-        let mut user_config = user_config_with_project(
-            "proj",
-            Some(config::ClaudeOverrides {
-                env: None,
-                settings: None,
-                llm: Some(config::LlmConfig {
-                    provider: Some("lmstudio".into()),
-                    base_url: Some("http://localhost:1234".into()),
-                    model: Some("qwen".into()),
-                    ..Default::default()
-                }),
+        let mut settings = settings_with(Some(config::ClaudeOverrides {
+            env: None,
+            settings: None,
+            llm: Some(config::LlmConfig {
+                provider: Some("lmstudio".into()),
+                base_url: Some("http://localhost:1234".into()),
+                model: Some("qwen".into()),
+                ..Default::default()
             }),
-        );
+        }));
         assert!(select_anthropic_in(
-            &mut user_config,
-            "proj",
+            &mut settings,
             config::AnthropicEvidence::Oauth
         ));
-        let binding = user_config.find_project_mut("proj").unwrap();
-        let llm = binding.claude.as_ref().unwrap().llm.as_ref().unwrap();
+        let llm = llm_of(&settings);
         let local = llm
             .providers
             .iter()
@@ -351,36 +289,21 @@ mod tests {
 
     #[test]
     fn select_anthropic_in_preserves_v1_pinned_anthropic_model() {
-        let mut user_config = user_config_with_project(
-            "proj",
-            Some(config::ClaudeOverrides {
-                env: None,
-                settings: None,
-                llm: Some(config::LlmConfig {
-                    provider: Some(config::ANTHROPIC_PROVIDER_ID.to_string()),
-                    model: Some("claude-opus-4-6".into()),
-                    ..Default::default()
-                }),
+        let mut settings = settings_with(Some(config::ClaudeOverrides {
+            env: None,
+            settings: None,
+            llm: Some(config::LlmConfig {
+                provider: Some(config::ANTHROPIC_PROVIDER_ID.to_string()),
+                model: Some("claude-opus-4-6".into()),
+                ..Default::default()
             }),
-        );
-        select_anthropic_in(&mut user_config, "proj", config::AnthropicEvidence::Oauth);
-        let binding = user_config.find_project_mut("proj").unwrap();
-        let llm = binding.claude.as_ref().unwrap().llm.as_ref().unwrap();
+        }));
+        select_anthropic_in(&mut settings, config::AnthropicEvidence::Oauth);
+        let llm = llm_of(&settings);
         assert_eq!(
             llm.effective_active_model().as_deref(),
             Some("claude-opus-4-6")
         );
-    }
-
-    #[test]
-    fn select_anthropic_in_noop_when_project_not_found() {
-        let mut user_config = config::SpeedwaveUserConfig::default();
-        assert!(!select_anthropic_in(
-            &mut user_config,
-            "ghost-project",
-            config::AnthropicEvidence::None
-        ));
-        assert!(user_config.find_project_mut("ghost-project").is_none());
     }
 
     #[test]
@@ -404,16 +327,13 @@ mod tests {
             "first activation changes state"
         );
         config::migrate_llm(&mut llm, config::AnthropicEvidence::None);
-        let mut user_config = user_config_with_project(
-            "proj",
-            Some(config::ClaudeOverrides {
-                env: None,
-                settings: None,
-                llm: Some(llm),
-            }),
-        );
+        let mut settings = settings_with(Some(config::ClaudeOverrides {
+            env: None,
+            settings: None,
+            llm: Some(llm),
+        }));
         assert!(
-            !select_anthropic_in(&mut user_config, "proj", config::AnthropicEvidence::None),
+            !select_anthropic_in(&mut settings, config::AnthropicEvidence::None),
             "already-active anthropic must not report a change"
         );
     }

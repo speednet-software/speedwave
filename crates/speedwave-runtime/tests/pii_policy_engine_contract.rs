@@ -31,7 +31,7 @@ fn every_builtin_template_resolves_to_a_policy_the_engine_accepts() {
             ..Default::default()
         };
         let resolved =
-            resolve_pii_policy(Some(&user), None).expect("builtin template id always resolves");
+            resolve_pii_policy(Some(&user), false).expect("builtin template id always resolves");
         let json = serde_json::to_string(&resolved).expect("resolved policy serializes");
 
         let compiled = compile_policy_v3(&json).unwrap_or_else(|e| {
@@ -86,7 +86,7 @@ fn custom_selection_with_extra_rule_and_keyword_still_compiles() {
         pii_ner_enabled: None,
     };
     let resolved =
-        resolve_pii_policy(Some(&user), None).expect("gdpr-art32 + custom always resolves");
+        resolve_pii_policy(Some(&user), false).expect("gdpr-art32 + custom always resolves");
     let json = serde_json::to_string(&resolved).expect("resolved policy serializes");
     let compiled = compile_policy_v3(&json).expect("engine accepts a custom selection");
     assert!(compiled.rules().iter().any(|r| r.category == "EMPLOYEE_ID"));
@@ -97,7 +97,7 @@ fn custom_selection_with_extra_rule_and_keyword_still_compiles() {
 
 #[test]
 fn a_hand_corrupted_policy_json_is_rejected_by_the_engine() {
-    let resolved = resolve_pii_policy(None, None).expect("empty policy always resolves");
+    let resolved = resolve_pii_policy(None, false).expect("empty policy always resolves");
     let mut value = serde_json::to_value(&resolved).expect("resolved policy serializes");
     value["bogusTopLevelField"] = serde_json::json!(true);
     let json = serde_json::to_string(&value).expect("value serializes");

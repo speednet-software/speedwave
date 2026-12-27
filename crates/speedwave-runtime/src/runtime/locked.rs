@@ -546,24 +546,18 @@ mod tests {
         tempfile::TempDir,
     ) {
         let data_dir = tempfile::tempdir().unwrap();
-        let config = crate::config::SpeedwaveUserConfig {
-            projects: vec![crate::config::ProjectUserEntry {
+        let project_dir = data_dir
+            .path()
+            .join("project")
+            .to_string_lossy()
+            .into_owned();
+        crate::settings::update_machine_in(data_dir.path(), |machine| {
+            machine.projects.push(crate::settings::RegisteredProject {
                 name: project.to_string(),
-                dir: data_dir
-                    .path()
-                    .join("project")
-                    .to_string_lossy()
-                    .into_owned(),
-                claude: None,
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
-            ..Default::default()
-        };
-        crate::config::save_user_config_to(&config, &data_dir.path().join("config.json")).unwrap();
+                dir: project_dir,
+            });
+        })
+        .unwrap();
         speedwave_secret_store::SecretStore::open(data_dir.path())
             .unwrap()
             .write(
@@ -909,7 +903,7 @@ mod tests {
 
         let err = rt.stage_project_secrets("other").unwrap_err();
 
-        assert!(format!("{err:#}").contains("not found"), "got: {err:#}");
+        assert!(format!("{err:#}").contains("is not registered"), "got: {err:#}");
         assert!(handles.vm_exec_calls.lock().unwrap().is_empty());
     }
 

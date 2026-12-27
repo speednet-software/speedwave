@@ -118,10 +118,15 @@ fn load_snapshot(project: &str) -> anyhow::Result<UpdateSnapshot> {
 }
 
 fn other_projects_running(runtime: &crate::runtime::LockedRuntime, target: &str) -> bool {
-    let Ok(cfg) = crate::config::load_user_config() else {
+    let Ok(machine) = crate::settings::load_machine() else {
         return false;
     };
-    cfg.projects.iter().filter(|p| p.name != target).any(|p| {
+    machine
+        .settings
+        .projects
+        .iter()
+        .filter(|p| p.name != target)
+        .any(|p| {
         runtime
             .compose_ps(&p.name)
             .map(|c| !c.is_empty())
@@ -251,12 +256,12 @@ pub fn update_containers(
 ) -> anyhow::Result<ContainerUpdateResult> {
     validate_project_name(project)?;
 
-    let user_config = config::load_user_config()?;
-    let project_dir = user_config.require_project(project)?.dir.clone();
-
-    let project_path = std::path::PathBuf::from(&project_dir);
-    let (resolved, integrations) =
-        config::resolve_project_config(&project_path, &user_config, project);
+    let project_dir = crate::settings::load_machine()?
+        .settings
+        .require_project(project)?
+        .dir
+        .clone();
+    let (resolved, integrations) = config::resolve_project_config(project)?;
 
     let host_bridges = compose::host_bridges_from_disk();
     let compose_yml = compose::render_compose(
@@ -401,12 +406,12 @@ pub fn rollback_containers(
 
     crate::fs_security::ensure_data_dir_permissions()?;
 
-    let user_config = config::load_user_config()?;
-    let project_dir = user_config.require_project(project)?.dir.clone();
-    let (resolved, _integrations) = {
-        let project_path = std::path::PathBuf::from(&project_dir);
-        config::resolve_project_config(&project_path, &user_config, project)
-    };
+    let project_dir = crate::settings::load_machine()?
+        .settings
+        .require_project(project)?
+        .dir
+        .clone();
+    let (resolved, _integrations) = config::resolve_project_config(project)?;
     let expected_paths = compose::SecurityExpectedPaths::compute(&project_dir)?
         .with_telemetry_locked(resolved.telemetry.any_locked);
     let snapshot_violations = SecurityCheck::run(
@@ -419,7 +424,7 @@ pub fn rollback_containers(
     let fresh = if snapshot_violations.is_empty() {
         None
     } else {
-        render_fresh_compose_for_rollback(runtime, &user_config, project, &project_dir)
+        render_fresh_compose_for_rollback(runtime, project, &project_dir)
     };
     let fresh_check = fresh.as_ref().map(|(yml, manifests)| {
         let v = SecurityCheck::run(yml, project, manifests, &expected_paths);
@@ -456,13 +461,12 @@ pub fn rollback_containers(
 
 fn render_fresh_compose_for_rollback(
     runtime: &crate::runtime::LockedRuntime,
-    user_config: &config::SpeedwaveUserConfig,
     project: &str,
     project_dir: &str,
 ) -> Option<(String, Vec<crate::plugin::PluginManifest>)> {
-    let project_path = std::path::PathBuf::from(project_dir);
-    let (resolved, integrations) =
-        config::resolve_project_config(&project_path, user_config, project);
+    let (resolved, integrations) = config::resolve_project_config(project)
+        .map_err(|e| log::warn!("rollback forward-fix: settings unreadable: {e:#}"))
+        .ok()?;
     let host_bridges = compose::host_bridges_from_disk();
     let compose_yml = compose::render_compose(
         project,

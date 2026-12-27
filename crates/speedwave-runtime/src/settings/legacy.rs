@@ -1,12 +1,44 @@
+use std::collections::HashMap;
 use std::path::Path;
+
+use serde::Deserialize;
 
 use super::error::SettingsError;
 use super::types::{MachineSettings, ProjectSettings, RegisteredProject};
-use crate::config::SpeedwaveUserConfig;
+use crate::config::{
+    ClaudeOverrides, IntegrationsConfig, PiiPolicyUserConfig, SelectedIde, TelemetryConfig,
+    UiPrefsConfig,
+};
 
 const LEGACY_FILE: &str = "config.json";
 
-pub(super) fn read(data_dir: &Path) -> Result<Option<SpeedwaveUserConfig>, SettingsError> {
+#[derive(Deserialize, Default)]
+pub(super) struct LegacyConfig {
+    #[serde(default)]
+    projects: Vec<LegacyProject>,
+    active_project: Option<String>,
+    selected_ide: Option<SelectedIde>,
+    ui: Option<UiPrefsConfig>,
+    telemetry: Option<TelemetryConfig>,
+}
+
+#[derive(Deserialize)]
+struct LegacyProject {
+    name: String,
+    dir: String,
+    claude: Option<ClaudeOverrides>,
+    integrations: Option<IntegrationsConfig>,
+    #[serde(default)]
+    plugin_settings: Option<HashMap<String, serde_json::Value>>,
+    #[serde(default)]
+    policy: Option<PiiPolicyUserConfig>,
+    #[serde(default)]
+    effort_pin: Option<String>,
+    #[serde(default)]
+    read_only: bool,
+}
+
+pub(super) fn read(data_dir: &Path) -> Result<Option<LegacyConfig>, SettingsError> {
     let path = data_dir.join(LEGACY_FILE);
     match std::fs::read_to_string(&path) {
         Ok(text) => serde_json::from_str(&text)
@@ -18,7 +50,7 @@ pub(super) fn read(data_dir: &Path) -> Result<Option<SpeedwaveUserConfig>, Setti
 }
 
 pub(super) fn split(
-    legacy: &SpeedwaveUserConfig,
+    legacy: &LegacyConfig,
 ) -> (MachineSettings, Vec<(String, ProjectSettings)>) {
     let machine = MachineSettings {
         projects: legacy

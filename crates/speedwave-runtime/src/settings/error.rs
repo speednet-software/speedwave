@@ -27,6 +27,9 @@ pub enum SettingsError {
         /// What is wrong.
         reason: String,
     },
+    /// The edit goes beyond a browser limit of the organization.
+    #[error("{0}")]
+    BrowserLimit(speedwave_browser_policy::InvalidSettings),
     /// The project is not in the project registry.
     #[error("project '{0}' is not registered")]
     UnknownProject(String),

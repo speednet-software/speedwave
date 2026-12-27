@@ -30,8 +30,7 @@ pub(super) fn gather(
         std::process::exit(1);
     }
 
-    let (resolved, integrations) =
-        config::resolve_project_config(&project.dir, &project.user_config, &project.name);
+    let (resolved, integrations) = config::resolve_project_config(&project.name)?;
 
     let host_bridges = compose::host_bridges_from_disk();
 

@@ -1,6 +1,6 @@
-use speedwave_runtime::api::config;
 use speedwave_runtime::api::plugin;
 use speedwave_runtime::api::runtime::LockedRuntime;
+use speedwave_runtime::api::settings;
 
 pub(super) fn install(path: &str, runtime: Option<&LockedRuntime>) -> anyhow::Result<()> {
     let outcome = plugin::install_plugin(std::path::Path::new(path), runtime, &mut |_| {})?;
@@ -120,15 +120,11 @@ fn display_name(entry: &plugin::PluginListEntry, service_id: &str) -> String {
 }
 
 fn set_enabled(service_id: &str, project: &str, enabled: bool) -> anyhow::Result<()> {
-    config::with_config_lock(|| {
-        let mut user_config = config::load_user_config()?;
-        let cfg_entry = user_config
-            .projects
-            .iter_mut()
-            .find(|p| p.name == project)
-            .ok_or_else(|| anyhow::anyhow!("project '{}' not found in config", project))?;
-        let integrations = cfg_entry.integrations.get_or_insert_with(Default::default);
-        integrations.set_plugin_enabled(service_id, enabled);
-        config::save_user_config(&user_config)
-    })
+    settings::update(project, |settings| {
+        settings
+            .integrations
+            .get_or_insert_with(Default::default)
+            .set_plugin_enabled(service_id, enabled);
+    })?;
+    Ok(())
 }

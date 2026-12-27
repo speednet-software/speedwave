@@ -155,17 +155,14 @@ pub mod api {
     /// Items of `config` that other crates use.
     pub mod config {
         pub use crate::config::{
-            check_telemetry_policy_at_boot, is_foreign_anthropic_model, is_local_provider,
-            load_user_config, load_user_config_from, migrate_llm, resolve_claude_config,
-            resolve_integrations, resolve_project_config, resolve_telemetry, save_user_config,
-            save_user_config_to, sync_llm_legacy_fields, with_config_lock, with_config_lock_in,
-            AnthropicEvidence, ClaudeOverrides, IntegrationConfig, IntegrationsConfig, LlmActive,
-            LlmConfig, LlmProviderEntry, LlmProviderKind, ManagedAccessConfig,
-            ManagedPiiPolicyConfig, ManagedSlackConfig, ManagedTelemetryConfig, NotificationPrefs,
-            OsIntegrationsConfig, OtlpProtocol, PiiPolicyDefinition, PiiPolicyUserConfig,
-            ProjectUserEntry, ResolvedClaudeConfig, ResolvedIntegrationsConfig, ResolvedTelemetry,
-            SelectedIde, SpeedwaveUserConfig, TelemetryConfig, ANTHROPIC_PROVIDER_ID,
-            LLM_SCHEMA_VERSION, LOCAL_PROVIDERS,
+            is_foreign_anthropic_model, is_local_provider, migrate_llm, resolve_claude_config,
+            resolve_integrations, resolve_project_config, resolve_telemetry,
+            sync_llm_legacy_fields, AnthropicEvidence, ClaudeOverrides, IntegrationConfig,
+            IntegrationsConfig, LlmActive, LlmConfig, LlmProviderEntry, LlmProviderKind,
+            ManagedTelemetryConfig, NotificationPrefs, OsIntegrationsConfig, OtlpProtocol,
+            PiiPolicyDefinition, PiiPolicyUserConfig, ResolvedClaudeConfig,
+            ResolvedIntegrationsConfig, ResolvedTelemetry, SelectedIde, TelemetryConfig,
+            ANTHROPIC_PROVIDER_ID, LLM_SCHEMA_VERSION, LOCAL_PROVIDERS,
         };
     }
     /// Items of `consts` that other crates use.
@@ -266,7 +263,7 @@ pub mod api {
     pub mod llm_policy {
         pub use crate::llm_policy::{
             ensure_llm_update_allowed, ensure_provider_allowed, keep_stored_non_anthropic,
-            restrict_llm, restrict_user_config,
+            restrict_llm, restrict_settings,
         };
     }
     /// Items of `log_file` that other crates use.
@@ -284,10 +281,6 @@ pub mod api {
     /// Items of `message_footer` that other crates use.
     pub mod message_footer {
         pub use crate::message_footer::{message_footer_state, set_message_footer};
-    }
-    /// Items of `managed_config` that other crates use.
-    pub mod managed_config {
-        pub use crate::managed_config::{load_managed_config, ManagedConfig};
     }
     /// Items of `mcp_os_process` that other crates use.
     pub mod mcp_os_process {
@@ -338,7 +331,7 @@ pub mod api {
     /// Items of `pii_policy` that other crates use.
     pub mod pii_policy {
         pub use crate::pii_policy::{
-            builtin_templates, check_pii_policy_at_boot, pii_ner_enabled_for_project,
+            builtin_templates, pii_ner_enabled_for_project,
             pii_ner_enabled_for_project_in, pii_protection_active, policy_config_path_in,
             resolve_pii_ner, resolve_pii_policy, rule_library, validate_user_policy_config,
             KeywordV3, OwnRuleV3, ResolvedPiiPolicy, RuleFlags, RuleOutput,
@@ -423,7 +416,6 @@ pub mod api {
     }
     /// Items of `settings` that other crates use.
     pub mod settings {
-        pub use crate::llm_egress::LlmEgress;
         pub use crate::settings::{
             import_legacy_config, limits, load, load_machine, machine_settings_schema,
             managed_config_schema, project_settings_schema, update, update_machine, Effective,

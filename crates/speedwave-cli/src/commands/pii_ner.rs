@@ -25,7 +25,7 @@ impl SessionDetector {
     fn ensure_with(project: &ProjectContext, demand: impl FnOnce() -> Demand) -> Self {
         let host = Arc::new(DetectorHost::without_firewall_rule());
         let mut guardian = None;
-        if project_wants_ner(&project.user_config, &project.name) {
+        if project_wants_ner(&project.name) {
             if let Err(e) = host.ensure(demand) {
                 err!(
                     "Warning: the PII NER detector could not start: {}",

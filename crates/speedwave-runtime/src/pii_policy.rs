@@ -240,29 +240,26 @@ pub fn resolve_pii_ner(user: Option<&crate::config::PiiPolicyUserConfig>) -> boo
 }
 
 /// Whether the hub filters this project's tool results for PII.
-pub fn pii_protection_active(
-    user: Option<&crate::config::PiiPolicyUserConfig>,
-    managed: Option<&crate::config::ManagedPiiPolicyConfig>,
-) -> bool {
+pub fn pii_protection_active(user: Option<&crate::config::PiiPolicyUserConfig>) -> bool {
     resolve_pii_ner(user)
-        || resolve_pii_policy(user, managed)
+        || resolve_pii_policy(user, false)
             .map_or(true, |p| !p.rules.is_empty() || !p.keywords.is_empty())
 }
 
-/// Resolved detector switch for one project, read from the user config.
+/// Resolved detector switch for one project, read from the project's settings.
 pub fn pii_ner_enabled_for_project(project: &str) -> bool {
-    let config_path = crate::consts::data_dir().join("config.json");
-    pii_ner_enabled_for_project_in(&config_path, project).unwrap_or(false)
+    pii_ner_enabled_for_project_in(crate::consts::data_dir(), project).unwrap_or(false)
 }
 
-/// Detector switch of one project, or the config read error.
-pub fn pii_ner_enabled_for_project_in(config_path: &Path, project: &str) -> anyhow::Result<bool> {
-    let user_config = crate::config::load_user_config_from(config_path)?;
-    Ok(resolve_pii_ner(
-        user_config
-            .find_project(project)
-            .and_then(|p| p.policy.as_ref()),
-    ))
+/// Detector switch of one project, or the settings read error.
+pub fn pii_ner_enabled_for_project_in(data_dir: &Path, project: &str) -> anyhow::Result<bool> {
+    crate::settings::load_in(data_dir, project)
+        .map(|loaded| resolve_pii_ner(loaded.settings.policy.as_ref()))
+        .or_else(|e| match e {
+            crate::settings::SettingsError::UnknownProject(_) => Ok(false),
+            other => Err(other),
+        })
+        .map_err(Into::into)
 }
 
 fn validate_value_pattern(pattern: &str) -> Result<(), String> {
@@ -769,11 +766,12 @@ struct PolicyMember<'a> {
     keywords: &'a [KeywordV3],
 }
 
-/// Resolves `user.policies ∪ managed.forced_policies` into a policy.json v3 document.
-/// Fail-closed: any ambiguity or unresolvable id is an `Err`, never a silent degrade.
+/// Resolves the selected policies into a policy.json v3 document; `policies_locked` marks the
+/// selection as set by the organization. Fail-closed: any ambiguity or unresolvable id is an
+/// `Err`, never a silent degrade.
 pub fn resolve_pii_policy(
     user: Option<&crate::config::PiiPolicyUserConfig>,
-    managed: Option<&crate::config::ManagedPiiPolicyConfig>,
+    policies_locked: bool,
 ) -> Result<ResolvedPiiPolicy, String> {
     let templates = builtin_templates().map_err(|e| e.to_string())?;
     let library = rule_library().map_err(|e| e.to_string())?;
@@ -787,15 +785,11 @@ pub fn resolve_pii_policy(
             effective.push(id.clone());
         }
     }
-    let mut forced: Vec<String> = Vec::new();
-    for id in managed.map(|m| m.forced_policies.as_slice()).unwrap_or(&[]) {
-        if !effective.contains(id) {
-            effective.push(id.clone());
-        }
-        if !forced.contains(id) {
-            forced.push(id.clone());
-        }
-    }
+    let forced = if policies_locked {
+        effective.clone()
+    } else {
+        Vec::new()
+    };
 
     if effective.is_empty() {
         return Ok(empty_policy());
@@ -957,35 +951,6 @@ fn empty_policy() -> ResolvedPiiPolicy {
     }
 }
 
-fn pii_policy_error_implicates_mdm(
-    user: Option<&crate::config::PiiPolicyUserConfig>,
-    managed: Option<&crate::config::ManagedPiiPolicyConfig>,
-) -> bool {
-    managed.is_some() && resolve_pii_policy(user, None).is_ok()
-}
-
-/// Global boot gate for the active project's PII policy (mirrors
-/// `check_telemetry_policy_at_boot`): any config error hard-stops at startup.
-pub fn check_pii_policy_at_boot() -> Result<(), String> {
-    let user_config = crate::config::load_user_config().unwrap_or_default();
-    let policy = user_config
-        .active_project_entry()
-        .and_then(|p| p.policy.as_ref());
-    let managed = crate::managed_config::load_managed_config()
-        .map_err(|e| e.to_string())?
-        .and_then(|m| m.pii_policy);
-
-    if let Err(e) = resolve_pii_policy(policy, managed.as_ref()) {
-        if pii_policy_error_implicates_mdm(policy, managed.as_ref()) {
-            return Err(e);
-        }
-        return Err(format!(
-            "invalid local PII policy configuration (no organization policy involved): {e}"
-        ));
-    }
-    Ok(())
-}
-
 pub(crate) fn policy_config_dir_in(data_dir: &Path, project: &str) -> PathBuf {
     data_dir.join("policies").join(project)
 }
@@ -1035,7 +1000,7 @@ pub(crate) fn policy_state_digest_in(data_dir: &Path, project: &str) -> String {
 )]
 mod tests {
     use super::*;
-    use crate::config::{ManagedPiiPolicyConfig, PiiPolicyUserConfig};
+    use crate::config::PiiPolicyUserConfig;
 
     fn flags(tokenize: bool, log: bool) -> RuleFlags {
         RuleFlags { tokenize, log }
@@ -1159,7 +1124,7 @@ mod tests {
                 policies: vec!["strict".to_string()],
                 ..Default::default()
             }),
-            None,
+            false,
         )
         .unwrap();
         assert_eq!(strict_resolved.rules, default.rules);
@@ -1252,31 +1217,24 @@ keywords: []
 
     #[test]
     fn pii_protection_is_active_with_the_detector_a_rule_or_an_unresolvable_policy() {
-        assert!(!pii_protection_active(None, None));
-        assert!(!pii_protection_active(
-            Some(&PiiPolicyUserConfig::default()),
-            Some(&ManagedPiiPolicyConfig::default())
-        ));
+        assert!(!pii_protection_active(None));
+        assert!(!pii_protection_active(Some(&PiiPolicyUserConfig::default())));
         let detector = PiiPolicyUserConfig {
             pii_ner_enabled: Some(true),
             ..Default::default()
         };
-        assert!(pii_protection_active(Some(&detector), None));
+        assert!(pii_protection_active(Some(&detector)));
         let chosen = PiiPolicyUserConfig {
             policies: vec!["gdpr-art32".to_string()],
             ..Default::default()
         };
-        assert!(pii_protection_active(Some(&chosen), None));
-        let forced = ManagedPiiPolicyConfig {
-            forced_policies: vec!["gdpr-art32".to_string()],
-        };
-        assert!(pii_protection_active(None, Some(&forced)));
+        assert!(pii_protection_active(Some(&chosen)));
         let unknown = PiiPolicyUserConfig {
             policies: vec!["no-such-policy".to_string()],
             ..Default::default()
         };
-        assert!(resolve_pii_policy(Some(&unknown), None).is_err());
-        assert!(pii_protection_active(Some(&unknown), None));
+        assert!(resolve_pii_policy(Some(&unknown), false).is_err());
+        assert!(pii_protection_active(Some(&unknown)));
     }
 
     #[test]
@@ -1292,14 +1250,14 @@ keywords: []
             Vec::new(),
             vec![keyword("Acme Corp", "Client", true)],
         ));
-        assert!(pii_protection_active(Some(&keywords), None));
+        assert!(pii_protection_active(Some(&keywords)));
         let logging_rule = only(custom_policy(
             "acme",
             HashMap::new(),
             vec![own_rule("EMPLOYEE_ID", r"\d{3}", false, true)],
             Vec::new(),
         ));
-        assert!(pii_protection_active(Some(&logging_rule), None));
+        assert!(pii_protection_active(Some(&logging_rule)));
         let library_id = rule_library().unwrap()[0].id.clone();
         let logging_category = only(custom_policy(
             "acme",
@@ -1307,19 +1265,19 @@ keywords: []
             Vec::new(),
             Vec::new(),
         ));
-        assert!(pii_protection_active(Some(&logging_category), None));
+        assert!(pii_protection_active(Some(&logging_category)));
         let all_off = only(custom_policy(
             "acme",
             HashMap::new(),
             vec![own_rule("EMPLOYEE_ID", r"\d{3}", false, false)],
             Vec::new(),
         ));
-        assert!(!pii_protection_active(Some(&all_off), None));
+        assert!(!pii_protection_active(Some(&all_off)));
     }
 
     #[test]
-    fn resolve_with_no_user_and_no_managed_is_the_empty_policy() {
-        let resolved = resolve_pii_policy(None, None).unwrap();
+    fn resolve_with_no_user_is_the_empty_policy() {
+        let resolved = resolve_pii_policy(None, false).unwrap();
         assert_eq!(resolved.version, 3);
         assert!(resolved.rules.is_empty());
         assert!(resolved.keywords.is_empty());
@@ -1334,7 +1292,7 @@ keywords: []
 
     #[test]
     fn the_empty_policy_compiles_to_engine_noop() {
-        let resolved = resolve_pii_policy(None, None).unwrap();
+        let resolved = resolve_pii_policy(None, false).unwrap();
         let compiled =
             speedwave_pii_engine::compile_policy_v3(&serde_json::to_string(&resolved).unwrap())
                 .expect("empty policy must be a valid v3 document for the engine");
@@ -1348,18 +1306,18 @@ keywords: []
             pii_ner_enabled: Some(true),
             ..Default::default()
         };
-        let resolved =
-            resolve_pii_policy(Some(&user), Some(&ManagedPiiPolicyConfig::default())).unwrap();
+        let resolved = resolve_pii_policy(Some(&user), false).unwrap();
         assert!(resolved.rules.is_empty());
         assert!(resolved.keywords.is_empty());
     }
 
     #[test]
-    fn forced_policy_without_user_policies_enables_its_rules() {
-        let managed = ManagedPiiPolicyConfig {
-            forced_policies: vec!["gdpr-art32".to_string()],
+    fn a_policy_list_locked_by_the_organization_is_reported_as_forced() {
+        let user = PiiPolicyUserConfig {
+            policies: vec!["gdpr-art32".to_string()],
+            ..Default::default()
         };
-        let resolved = resolve_pii_policy(None, Some(&managed)).unwrap();
+        let resolved = resolve_pii_policy(Some(&user), true).unwrap();
         assert!(resolved.rules.iter().any(|r| r.id == "NIP" && r.tokenize));
         assert_eq!(
             resolved.source,
@@ -1397,19 +1355,28 @@ keywords: []
     }
 
     #[test]
-    fn the_checked_detector_switch_reports_an_unreadable_config() {
+    fn the_checked_detector_switch_reports_unreadable_settings() {
         let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("config.json");
-        assert!(!pii_ner_enabled_for_project_in(&path, "proj").unwrap());
-        std::fs::write(
-            &path,
-            r#"{"projects":[{"name":"proj","dir":"/tmp/proj","policy":{"pii_ner_enabled":true}}]}"#,
-        )
+        let dir = tmp.path();
+        assert!(!pii_ner_enabled_for_project_in(dir, "proj").unwrap());
+        crate::settings::update_machine_in(dir, |machine| {
+            machine.projects.push(crate::settings::RegisteredProject {
+                name: "proj".to_string(),
+                dir: "/tmp/proj".to_string(),
+            });
+        })
         .unwrap();
-        assert!(pii_ner_enabled_for_project_in(&path, "proj").unwrap());
-        assert!(!pii_ner_enabled_for_project_in(&path, "other").unwrap());
-        std::fs::write(&path, "{not json").unwrap();
-        assert!(pii_ner_enabled_for_project_in(&path, "proj").is_err());
+        crate::settings::update_in(dir, "proj", |settings| {
+            settings.policy = Some(PiiPolicyUserConfig {
+                pii_ner_enabled: Some(true),
+                ..Default::default()
+            });
+        })
+        .unwrap();
+        assert!(pii_ner_enabled_for_project_in(dir, "proj").unwrap());
+        assert!(!pii_ner_enabled_for_project_in(dir, "other").unwrap());
+        std::fs::write(dir.join("projects/proj/settings.json"), "{not json").unwrap();
+        assert!(pii_ner_enabled_for_project_in(dir, "proj").is_err());
     }
 
     #[test]
@@ -1418,7 +1385,7 @@ keywords: []
             policies: vec!["gdpr-art32".to_string()],
             ..Default::default()
         };
-        let resolved = resolve_pii_policy(Some(&user), None).unwrap();
+        let resolved = resolve_pii_policy(Some(&user), false).unwrap();
         assert!(!resolved.rules.iter().any(|r| r.id == "API_KEY"));
         assert_eq!(
             resolved.source,
@@ -1435,17 +1402,8 @@ keywords: []
             policies: vec!["totally-bogus-template".to_string()],
             ..Default::default()
         };
-        let err = resolve_pii_policy(Some(&user), None).unwrap_err();
+        let err = resolve_pii_policy(Some(&user), false).unwrap_err();
         assert!(err.contains("totally-bogus-template"));
-    }
-
-    #[test]
-    fn resolve_with_unknown_managed_forced_id_errs_naming_it() {
-        let managed = ManagedPiiPolicyConfig {
-            forced_policies: vec!["not-a-real-policy".to_string()],
-        };
-        let err = resolve_pii_policy(None, Some(&managed)).unwrap_err();
-        assert!(err.contains("not-a-real-policy"));
     }
 
     #[test]
@@ -1460,7 +1418,7 @@ keywords: []
             )],
             pii_ner_enabled: None,
         };
-        assert!(resolve_pii_policy(Some(&user), None).is_err());
+        assert!(resolve_pii_policy(Some(&user), false).is_err());
     }
 
     #[test]
@@ -1471,26 +1429,7 @@ keywords: []
             custom_policies: vec![def.clone(), def],
             pii_ner_enabled: None,
         };
-        assert!(resolve_pii_policy(Some(&user), None).is_err());
-    }
-
-    #[test]
-    fn resolve_effective_set_is_user_policies_then_unseen_forced_ids() {
-        let user = PiiPolicyUserConfig {
-            policies: vec!["gdpr-art32".to_string()],
-            ..Default::default()
-        };
-        let managed = ManagedPiiPolicyConfig {
-            forced_policies: vec!["gdpr-art32".to_string(), "eu-ai-act-art5".to_string()],
-        };
-        let resolved = resolve_pii_policy(Some(&user), Some(&managed)).unwrap();
-        assert_eq!(
-            resolved.source,
-            ResolvedPiiPolicySource {
-                policies: vec!["gdpr-art32".to_string(), "eu-ai-act-art5".to_string()],
-                forced: vec!["gdpr-art32".to_string(), "eu-ai-act-art5".to_string()],
-            }
-        );
+        assert!(resolve_pii_policy(Some(&user), false).is_err());
     }
 
     #[test]
@@ -1499,7 +1438,7 @@ keywords: []
             policies: vec!["gdpr-art32".to_string(), "eu-ai-act-art5".to_string()],
             ..Default::default()
         };
-        let resolved = resolve_pii_policy(Some(&user), None).unwrap();
+        let resolved = resolve_pii_policy(Some(&user), false).unwrap();
         assert!(
             resolved.rules.iter().any(|r| r.id == "NIP"),
             "on in gdpr-art32"
@@ -1531,7 +1470,7 @@ keywords: []
             ],
             pii_ner_enabled: None,
         };
-        let resolved = resolve_pii_policy(Some(&user), None).unwrap();
+        let resolved = resolve_pii_policy(Some(&user), false).unwrap();
         let rule = resolved
             .rules
             .iter()
@@ -1561,7 +1500,7 @@ keywords: []
             ],
             pii_ner_enabled: None,
         };
-        let err = resolve_pii_policy(Some(&user), None).unwrap_err();
+        let err = resolve_pii_policy(Some(&user), false).unwrap_err();
         assert!(err.contains("EMPLOYEE_ID"));
     }
 
@@ -1577,7 +1516,7 @@ keywords: []
             )],
             pii_ner_enabled: None,
         };
-        let err = resolve_pii_policy(Some(&user), None).unwrap_err();
+        let err = resolve_pii_policy(Some(&user), false).unwrap_err();
         assert!(err.contains("EMAIL"));
     }
 
@@ -1593,7 +1532,7 @@ keywords: []
             )],
             pii_ner_enabled: None,
         };
-        assert!(resolve_pii_policy(Some(&user), None).is_err());
+        assert!(resolve_pii_policy(Some(&user), false).is_err());
     }
 
     #[test]
@@ -1605,7 +1544,7 @@ keywords: []
             custom_policies: vec![custom_policy("a", categories, Vec::new(), Vec::new())],
             pii_ner_enabled: None,
         };
-        let err = resolve_pii_policy(Some(&user), None).unwrap_err();
+        let err = resolve_pii_policy(Some(&user), false).unwrap_err();
         assert!(err.contains("NOT_A_RULE"));
     }
 
@@ -1629,7 +1568,7 @@ keywords: []
             ],
             pii_ner_enabled: None,
         };
-        let resolved = resolve_pii_policy(Some(&user), None).unwrap();
+        let resolved = resolve_pii_policy(Some(&user), false).unwrap();
         assert_eq!(resolved.keywords.len(), 2);
         assert!(resolved
             .keywords
@@ -1661,7 +1600,7 @@ keywords: []
             ],
             pii_ner_enabled: None,
         };
-        let resolved = resolve_pii_policy(Some(&user), None).unwrap();
+        let resolved = resolve_pii_policy(Some(&user), false).unwrap();
         assert_eq!(resolved.keywords.len(), 1);
     }
 
@@ -1685,7 +1624,7 @@ keywords: []
             ],
             pii_ner_enabled: None,
         };
-        let err = resolve_pii_policy(Some(&user), None).unwrap_err();
+        let err = resolve_pii_policy(Some(&user), false).unwrap_err();
         assert!(err.contains("Coca-Cola"));
     }
 
@@ -1709,7 +1648,7 @@ keywords: []
             ],
             pii_ner_enabled: None,
         };
-        let err = resolve_pii_policy(Some(&user), None).unwrap_err();
+        let err = resolve_pii_policy(Some(&user), false).unwrap_err();
         assert!(err.contains("Brandex"));
     }
 
@@ -1733,7 +1672,7 @@ keywords: []
             ],
             pii_ner_enabled: None,
         };
-        let err = resolve_pii_policy(Some(&user), None).unwrap_err();
+        let err = resolve_pii_policy(Some(&user), false).unwrap_err();
         assert!(err.contains("Brandex"));
     }
 
@@ -1749,7 +1688,7 @@ keywords: []
             )],
             pii_ner_enabled: None,
         };
-        let err = resolve_pii_policy(Some(&user), None).unwrap_err();
+        let err = resolve_pii_policy(Some(&user), false).unwrap_err();
         assert!(err.contains("match"));
     }
 
@@ -1765,7 +1704,7 @@ keywords: []
             )],
             pii_ner_enabled: None,
         };
-        let err = resolve_pii_policy(Some(&user), None).unwrap_err();
+        let err = resolve_pii_policy(Some(&user), false).unwrap_err();
         assert!(err.contains("alias"));
     }
 
@@ -1781,7 +1720,7 @@ keywords: []
             )],
             pii_ner_enabled: None,
         };
-        let err = resolve_pii_policy(Some(&user), None).unwrap_err();
+        let err = resolve_pii_policy(Some(&user), false).unwrap_err();
         assert!(err.contains("differ"));
     }
 
@@ -1795,7 +1734,7 @@ keywords: []
             custom_policies: vec![custom_policy("a", HashMap::new(), Vec::new(), keywords)],
             pii_ner_enabled: None,
         };
-        let err = resolve_pii_policy(Some(&user), None).unwrap_err();
+        let err = resolve_pii_policy(Some(&user), false).unwrap_err();
         assert!(err.contains("too many keywords"));
     }
 
@@ -1811,7 +1750,7 @@ keywords: []
             )],
             pii_ner_enabled: None,
         };
-        let resolved = resolve_pii_policy(Some(&user), None).unwrap();
+        let resolved = resolve_pii_policy(Some(&user), false).unwrap();
         let json = serde_json::to_value(&resolved).unwrap();
         assert_eq!(json["version"], 3);
         assert!(json["rules"].is_array());
@@ -1842,7 +1781,7 @@ keywords: []
             )],
             pii_ner_enabled: None,
         };
-        let resolved = resolve_pii_policy(Some(&user), None).unwrap();
+        let resolved = resolve_pii_policy(Some(&user), false).unwrap();
 
         let value = serde_json::to_value(&resolved).unwrap();
         assert_eq!(value["version"], 3);
@@ -1866,7 +1805,7 @@ keywords: []
         );
         assert_eq!(value["source"]["forced"], serde_json::json!([]));
 
-        let default_value = serde_json::to_value(resolve_pii_policy(None, None).unwrap()).unwrap();
+        let default_value = serde_json::to_value(resolve_pii_policy(None, false).unwrap()).unwrap();
         assert_eq!(default_value["source"]["policies"], serde_json::json!([]));
 
         let round_tripped: ResolvedPiiPolicy = serde_json::from_value(value).unwrap();
@@ -2152,7 +2091,7 @@ keywords: []
             )],
             pii_ner_enabled: None,
         };
-        let policy = resolve_pii_policy(Some(&user), None).unwrap();
+        let policy = resolve_pii_policy(Some(&user), false).unwrap();
         write_policy_config_in(tmp.path(), "proj", &policy).unwrap();
 
         let path = policy_config_path_in(tmp.path(), "proj");

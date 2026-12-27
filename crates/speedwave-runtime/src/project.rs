@@ -1,3 +1,4 @@
+use crate::settings::{self, MachineSettings, RegisteredProject};
 use crate::{compose, config, runtime, validation};
 use std::path::Path;
 
@@ -12,6 +13,7 @@ fn cleanup_project_dirs_in(project: &str, data_dir: &Path) {
         "snapshots",
         "usage",
         crate::consts::OAUTH_SUBDIR,
+        "projects",
     ] {
         let dir = data_dir.join(sub).join(project);
         if let Err(e) = std::fs::remove_dir_all(&dir) {
@@ -71,12 +73,7 @@ fn save_compose_in(project: &str, yaml: &str, data_dir: &Path) -> anyhow::Result
 
 /// then commit side-effects; a late write failure rolls back created dirs.
 pub fn add_project(name: &str, dir: &str) -> anyhow::Result<()> {
-    config::with_config_lock(|| add_project_inner(name, dir))
-}
-
-fn add_project_inner(name: &str, dir: &str) -> anyhow::Result<()> {
-    let data_dir = crate::consts::data_dir();
-    add_project_with_data_dir(name, dir, data_dir)
+    add_project_with_data_dir(name, dir, crate::consts::data_dir())
 }
 
 fn add_project_with_data_dir(name: &str, dir: &str, data_dir: &Path) -> anyhow::Result<()> {
@@ -138,14 +135,38 @@ fn add_project_with_validated_dir(
     canonical_str: String,
     data_dir: &Path,
 ) -> anyhow::Result<()> {
-    let config_path = data_dir.join("config.json");
-    let mut user_config = config::load_user_config_from(&config_path)?;
+    check_unregistered(
+        &settings::load_machine_in(data_dir)?.settings,
+        name,
+        &canonical,
+        &canonical_str,
+    )?;
 
-    if user_config.find_project(name).is_some() {
+    cleanup_project_dirs_in(name, data_dir);
+
+    let previous_active = register_project(name, &canonical, &canonical_str, data_dir)?;
+    let committed = render_new_project(name, &canonical_str, data_dir)
+        .and_then(|yaml| commit_new_project(name, yaml.as_deref(), data_dir));
+    if committed.is_err() {
+        if let Err(e) = unregister_project(name, previous_active, data_dir) {
+            log::warn!("add_project: failed to roll back the registration of '{name}': {e}");
+        }
+        cleanup_project_dirs_in(name, data_dir);
+    }
+    committed
+}
+
+fn check_unregistered(
+    machine: &MachineSettings,
+    name: &str,
+    canonical: &Path,
+    canonical_str: &str,
+) -> anyhow::Result<()> {
+    if machine.find_project(name).is_some() {
         anyhow::bail!("Project '{}' already exists", name);
     }
 
-    if let Some(existing) = user_config.projects.iter().find(|p| {
+    if let Some(existing) = machine.projects.iter().find(|p| {
         if p.dir == canonical_str {
             return true;
         }
@@ -161,61 +182,76 @@ fn add_project_with_validated_dir(
             existing.name
         );
     }
+    Ok(())
+}
 
-    cleanup_project_dirs_in(name, data_dir);
+fn register_project(
+    name: &str,
+    canonical: &Path,
+    canonical_str: &str,
+    data_dir: &Path,
+) -> anyhow::Result<Option<String>> {
+    let mut registered = Ok(None);
+    settings::update_machine_in(data_dir, |machine| {
+        registered = check_unregistered(machine, name, canonical, canonical_str).map(|()| {
+            machine.projects.push(RegisteredProject {
+                name: name.to_string(),
+                dir: canonical_str.to_string(),
+            });
+            machine.active_project.replace(name.to_string())
+        });
+    })?;
+    registered
+}
 
-    let entry = config::ProjectUserEntry {
-        name: name.to_string(),
-        dir: canonical_str.clone(),
-        claude: None,
-        integrations: None,
-        plugin_settings: None,
-        policy: None,
-        effort_pin: None,
-        read_only: false,
-    };
+fn unregister_project(
+    name: &str,
+    previous_active: Option<String>,
+    data_dir: &Path,
+) -> Result<(), settings::SettingsError> {
+    settings::update_machine_in(data_dir, |machine| {
+        machine.projects.retain(|p| p.name != name);
+        if machine.active_project.as_deref() == Some(name) {
+            machine.active_project = previous_active;
+        }
+    })
+    .map(|_| ())
+}
 
-    user_config.projects.push(entry);
-    user_config.active_project = Some(name.to_string());
-
-    let (resolved, integrations) = config::resolve_project_config(&canonical, &user_config, name);
-    let yaml = if resolved.llm.is_unconfigured() {
-        None
+fn render_new_project(
+    name: &str,
+    canonical_str: &str,
+    data_dir: &Path,
+) -> anyhow::Result<Option<String>> {
+    let (resolved, integrations) = config::resolve_project_config_in(data_dir, name)?;
+    if resolved.llm.is_unconfigured() {
+        Ok(None)
     } else {
         let rt = runtime::detect_runtime();
         let rt_ref: Option<&runtime::LockedRuntime> =
             if rt.is_available() { Some(&rt) } else { None };
         let host_bridges = compose::host_bridges_from_disk();
-        Some(compose::render_compose(
+        compose::render_compose(
             name,
-            &canonical_str,
+            canonical_str,
             &resolved,
             &integrations,
             rt_ref,
             &host_bridges,
-        )?)
-    };
-
-    commit_new_project(name, &user_config, &config_path, yaml.as_deref(), data_dir)
+        )
+        .map(Some)
+    }
 }
 
 fn commit_new_project(
     name: &str,
-    user_config: &config::SpeedwaveUserConfig,
-    config_path: &Path,
     compose_yaml: Option<&str>,
     data_dir: &Path,
 ) -> anyhow::Result<()> {
-    let committed = init_project_dirs_in(name, data_dir)
-        .and_then(|()| match compose_yaml {
-            Some(yaml) => save_compose_in(name, yaml, data_dir),
-            None => Ok(()),
-        })
-        .and_then(|()| config::save_user_config_to(user_config, config_path));
-    if committed.is_err() {
-        cleanup_project_dirs_in(name, data_dir);
-    }
-    committed
+    init_project_dirs_in(name, data_dir).and_then(|()| match compose_yaml {
+        Some(yaml) => save_compose_in(name, yaml, data_dir),
+        None => Ok(()),
+    })
 }
 
 /// Sentinel prefix on the error message when the caller tried to remove the active project.
@@ -224,7 +260,7 @@ pub const REMOVE_ACTIVE_PROJECT_ERR_PREFIX: &str = "active_project_removal: ";
 
 /// Unregisters a project and cleans its Speedwave-managed dirs. Source tree on disk is not touched.
 pub fn remove_project(name: &str) -> anyhow::Result<()> {
-    config::with_config_lock(|| remove_project_with_data_dir(name, crate::consts::data_dir()))
+    remove_project_with_data_dir(name, crate::consts::data_dir())
 }
 
 /// Pre-flight shared with the Desktop teardown that precedes a removal: rejects the
@@ -235,22 +271,19 @@ pub fn check_removable(name: &str) -> anyhow::Result<()> {
 
 fn check_removable_in(name: &str, data_dir: &Path) -> anyhow::Result<()> {
     validation::validate_project_name(name)?;
-    let user_config = config::load_user_config_from(&data_dir.join("config.json"))?;
-    removable_position(&user_config, name).map(|_| ())
+    let machine = settings::load_machine_in(data_dir)?;
+    removable_position(&machine.settings, name).map(|_| ())
 }
 
-fn removable_position(
-    user_config: &config::SpeedwaveUserConfig,
-    name: &str,
-) -> anyhow::Result<usize> {
-    if user_config.active_project.as_deref() == Some(name) {
+fn removable_position(machine: &MachineSettings, name: &str) -> anyhow::Result<usize> {
+    if machine.active_project.as_deref() == Some(name) {
         anyhow::bail!(
             "{}Cannot remove the active project '{}'. Switch to a different project first.",
             REMOVE_ACTIVE_PROJECT_ERR_PREFIX,
             name
         );
     }
-    user_config
+    machine
         .projects
         .iter()
         .position(|p| p.name == name)
@@ -260,14 +293,15 @@ fn removable_position(
 fn remove_project_with_data_dir(name: &str, data_dir: &Path) -> anyhow::Result<()> {
     validation::validate_project_name(name)?;
 
-    let config_path = data_dir.join("config.json");
-    let mut user_config = config::load_user_config_from(&config_path)?;
-    let pos = removable_position(&user_config, name)?;
-
-    user_config.projects.remove(pos);
+    let mut removed = Ok(());
+    settings::update_machine_in(data_dir, |machine| {
+        removed = removable_position(machine, name).map(|pos| {
+            machine.projects.remove(pos);
+        });
+    })?;
+    removed?;
 
     cleanup_project_dirs_in(name, data_dir);
-    config::save_user_config_to(&user_config, &config_path)?;
     Ok(())
 }
 
@@ -279,37 +313,7 @@ fn remove_project_with_data_dir(name: &str, data_dir: &Path) -> anyhow::Result<(
 )]
 mod tests {
     use super::*;
-    use crate::config::{save_user_config_to, SpeedwaveUserConfig};
-
-    #[test]
-    fn add_project_reconstructs_host_bridges() {
-        let source = include_str!("project.rs");
-        let fn_start = source
-            .find("fn add_project_with_validated_dir(")
-            .expect("add_project_with_validated_dir must exist in project.rs");
-        let fn_body = &source[fn_start..];
-        let build_pos = fn_body.find("host_bridges_from_disk()");
-        let render_pos = fn_body
-            .find("render_compose(")
-            .expect("render_compose call must exist in add_project_with_validated_dir");
-        assert!(
-            build_pos.is_some_and(|b| b < render_pos),
-            "add_project_with_validated_dir must build host_bridges_from_disk() before render_compose"
-        );
-        let empty_default = format!("HostBridgesInfo::{}()", "default");
-        assert!(
-            !fn_body[..render_pos].contains(&empty_default),
-            "add_project_with_validated_dir must not pass an empty HostBridgesInfo to render_compose"
-        );
-        let call = &fn_body[render_pos..];
-        let call_end = call
-            .find(';')
-            .expect("render_compose statement must end with ;");
-        assert!(
-            call[..call_end].contains("&host_bridges"),
-            "render_compose must receive &host_bridges, not an inline default"
-        );
-    }
+    use crate::settings::{load_machine_in, update_machine_in};
 
     #[test]
     fn rejects_invalid_project_name() {
@@ -390,9 +394,9 @@ mod tests {
 
         add_project_with_data_dir("myproject", &dir, &data_dir).unwrap();
 
-        let cfg = config::load_user_config_from(&data_dir.join("config.json")).unwrap();
-        assert!(cfg.find_project("myproject").is_some());
-        assert_eq!(cfg.active_project.as_deref(), Some("myproject"));
+        let machine = registry(&data_dir);
+        assert!(machine.find_project("myproject").is_some());
+        assert_eq!(machine.active_project.as_deref(), Some("myproject"));
         assert!(
             !data_dir
                 .join("compose")
@@ -404,46 +408,48 @@ mod tests {
         assert!(data_dir.join("compose").join("myproject").is_dir());
     }
 
-    fn config_with(active: &str, names: &[&str]) -> SpeedwaveUserConfig {
-        SpeedwaveUserConfig {
-            projects: names
+    fn register(data_dir: &Path, active: Option<&str>, projects: &[(&str, &str)]) {
+        std::fs::create_dir_all(data_dir).unwrap();
+        update_machine_in(data_dir, |machine| {
+            machine.projects = projects
                 .iter()
-                .map(|name| config::ProjectUserEntry {
+                .map(|(name, dir)| RegisteredProject {
                     name: name.to_string(),
-                    dir: format!("/work/{name}"),
-                    claude: None,
-                    integrations: None,
-                    plugin_settings: None,
-                    policy: None,
-                    effort_pin: None,
-                    read_only: false,
+                    dir: dir.to_string(),
                 })
-                .collect(),
-            active_project: Some(active.to_string()),
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
-        }
+                .collect();
+            machine.active_project = active.map(str::to_string);
+        })
+        .unwrap();
+    }
+
+    fn registry(data_dir: &Path) -> MachineSettings {
+        load_machine_in(data_dir).unwrap().settings
     }
 
     #[test]
-    fn a_committed_project_has_its_config_and_compose_file() {
+    fn a_committed_project_has_its_registry_entry_and_compose_file() {
         let tmp = tempfile::tempdir().unwrap();
         let data_dir = tmp.path().join("data");
-        let config_path = data_dir.join("config.json");
-        save_user_config_to(&config_with("existing", &["existing"]), &config_path).unwrap();
+        register(
+            &data_dir,
+            Some("existing"),
+            &[("existing", "/work/existing")],
+        );
 
-        commit_new_project(
+        let previous_active = register_project(
             "newproj",
-            &config_with("newproj", &["existing", "newproj"]),
-            &config_path,
-            Some("services: {}\n"),
+            Path::new("/work/newproj"),
+            "/work/newproj",
             &data_dir,
         )
         .unwrap();
+        commit_new_project("newproj", Some("services: {}\n"), &data_dir).unwrap();
 
-        let on_disk = config::load_user_config_from(&config_path).unwrap();
-        assert_eq!(on_disk.active_project.as_deref(), Some("newproj"));
+        assert_eq!(previous_active.as_deref(), Some("existing"));
+        let machine = registry(&data_dir);
+        assert_eq!(machine.active_project.as_deref(), Some("newproj"));
+        assert!(machine.find_project("newproj").is_some());
         assert_eq!(
             std::fs::read_to_string(data_dir.join("compose").join("newproj").join("compose.yml"))
                 .unwrap(),
@@ -452,50 +458,39 @@ mod tests {
     }
 
     #[test]
-    fn a_compose_write_failure_leaves_the_saved_config_and_no_project_dirs() {
+    fn a_failing_add_rolls_back_the_registry_entry_and_the_project_dirs() {
         let tmp = tempfile::tempdir().unwrap();
         let data_dir = tmp.path().join("data");
-        let config_path = data_dir.join("config.json");
-        save_user_config_to(&config_with("existing", &["existing"]), &config_path).unwrap();
-        std::fs::create_dir_all(data_dir.join("compose").join("newproj").join("compose.yml"))
-            .unwrap();
+        let existing = tmp.path().join("existing");
+        let fresh = tmp.path().join("fresh");
+        std::fs::create_dir_all(&existing).unwrap();
+        std::fs::create_dir_all(&fresh).unwrap();
+        let existing_dir = std::fs::canonicalize(&existing).unwrap();
+        let canonical = std::fs::canonicalize(&fresh).unwrap();
+        register(
+            &data_dir,
+            Some("existing"),
+            &[("existing", &existing_dir.to_string_lossy())],
+        );
+        std::fs::write(data_dir.join("compose"), b"not a directory").unwrap();
 
-        commit_new_project(
+        add_project_with_validated_dir(
             "newproj",
-            &config_with("newproj", &["existing", "newproj"]),
-            &config_path,
-            Some("services: {}\n"),
+            canonical.clone(),
+            canonical.to_string_lossy().to_string(),
             &data_dir,
         )
         .unwrap_err();
 
-        let on_disk = config::load_user_config_from(&config_path).unwrap();
+        let machine = registry(&data_dir);
+        assert!(machine.find_project("newproj").is_none());
+        assert_eq!(machine.projects.len(), 1);
         assert_eq!(
-            on_disk.active_project.as_deref(),
+            machine.active_project.as_deref(),
             Some("existing"),
             "a failed add must not leave the new project active"
         );
-        assert!(on_disk.find_project("newproj").is_none());
-        assert!(!data_dir.join("compose").join("newproj").exists());
-    }
-
-    #[test]
-    fn a_config_write_failure_removes_the_new_project_files() {
-        let tmp = tempfile::tempdir().unwrap();
-        let data_dir = tmp.path().join("data");
-        let config_path = data_dir.join("config.json");
-        std::fs::create_dir_all(&config_path).unwrap();
-
-        commit_new_project(
-            "newproj",
-            &config_with("newproj", &["newproj"]),
-            &config_path,
-            Some("services: {}\n"),
-            &data_dir,
-        )
-        .unwrap_err();
-
-        assert!(!data_dir.join("compose").join("newproj").exists());
+        assert!(!data_dir.join("projects").join("newproj").exists());
         assert!(!data_dir.join("context").join("newproj").exists());
     }
 
@@ -583,23 +578,11 @@ mod tests {
 
         let data_dir = tmp.path().join("data");
         std::fs::create_dir_all(&data_dir).unwrap();
-        let config = SpeedwaveUserConfig {
-            projects: vec![config::ProjectUserEntry {
-                name: "existing".to_string(),
-                dir: canonical_dir.to_string_lossy().to_string(),
-                claude: None,
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
-            active_project: Some("existing".to_string()),
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
-        };
-        save_user_config_to(&config, &data_dir.join("config.json")).unwrap();
+        register(
+            &data_dir,
+            Some("existing"),
+            &[("existing", &canonical_dir.to_string_lossy())],
+        );
 
         let other_dir = tmp.path().join("other-dir");
         std::fs::create_dir_all(&other_dir).unwrap();
@@ -663,23 +646,11 @@ mod tests {
 
         let data_dir = tmp.path().join("data");
         std::fs::create_dir_all(&data_dir).unwrap();
-        let config = SpeedwaveUserConfig {
-            projects: vec![config::ProjectUserEntry {
-                name: "existing".to_string(),
-                dir: canonical_dir.to_string_lossy().to_string(),
-                claude: None,
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
-            active_project: Some("existing".to_string()),
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
-        };
-        save_user_config_to(&config, &data_dir.join("config.json")).unwrap();
+        register(
+            &data_dir,
+            Some("existing"),
+            &[("existing", &canonical_dir.to_string_lossy())],
+        );
 
         let usage_file = data_dir
             .join("usage")
@@ -732,23 +703,11 @@ mod tests {
 
         let data_dir = tmp.path().join("data");
         std::fs::create_dir_all(&data_dir).unwrap();
-        let config = SpeedwaveUserConfig {
-            projects: vec![config::ProjectUserEntry {
-                name: "first".to_string(),
-                dir: canonical_dir.to_string_lossy().to_string(),
-                claude: None,
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
-            active_project: None,
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
-        };
-        save_user_config_to(&config, &data_dir.join("config.json")).unwrap();
+        register(
+            &data_dir,
+            None,
+            &[("first", &canonical_dir.to_string_lossy())],
+        );
 
         let result =
             add_project_with_data_dir("second", &canonical_dir.to_string_lossy(), &data_dir);
@@ -769,23 +728,11 @@ mod tests {
 
         let data_dir = tmp.path().join("data");
         std::fs::create_dir_all(&data_dir).unwrap();
-        let config = SpeedwaveUserConfig {
-            projects: vec![config::ProjectUserEntry {
-                name: "unc-project".to_string(),
-                dir: r"\\wsl.localhost\Speedwave\home\user\repo".to_string(),
-                claude: None,
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
-            active_project: None,
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
-        };
-        save_user_config_to(&config, &data_dir.join("config.json")).unwrap();
+        register(
+            &data_dir,
+            None,
+            &[("unc-project", r"\\wsl.localhost\Speedwave\home\user\repo")],
+        );
 
         let result =
             add_project_with_data_dir("fresh", &canonical_new.to_string_lossy(), &data_dir);
@@ -827,23 +774,11 @@ mod tests {
         let canonical_new = std::fs::canonicalize(&new_dir).unwrap();
         let data_dir = tmp.path().join("data");
         std::fs::create_dir_all(&data_dir).unwrap();
-        let config = SpeedwaveUserConfig {
-            projects: vec![config::ProjectUserEntry {
-                name: "unc-project".to_string(),
-                dir: "//wsl.localhost/Speedwave/home/user/repo".to_string(),
-                claude: None,
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
-            active_project: None,
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
-        };
-        save_user_config_to(&config, &data_dir.join("config.json")).unwrap();
+        register(
+            &data_dir,
+            None,
+            &[("unc-project", "//wsl.localhost/Speedwave/home/user/repo")],
+        );
         let result =
             add_project_with_data_dir("fresh", &canonical_new.to_string_lossy(), &data_dir);
         assert!(result.is_ok(), "{result:?}");
@@ -896,37 +831,6 @@ mod tests {
                 dir.display()
             );
         }
-    }
-
-    #[test]
-    fn with_config_lock_serializes_access() {
-        use std::sync::{Arc, Barrier};
-
-        let barrier = Arc::new(Barrier::new(2));
-        let counter = Arc::new(std::sync::Mutex::new(0u32));
-
-        let handles: Vec<_> = (0..2)
-            .map(|_| {
-                let b = Arc::clone(&barrier);
-                let c = Arc::clone(&counter);
-                std::thread::spawn(move || {
-                    b.wait();
-                    config::with_config_lock(|| {
-                        let mut val = c.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
-                        *val += 1;
-                        Ok(())
-                    })
-                    .unwrap();
-                })
-            })
-            .collect();
-
-        for h in handles {
-            h.join().unwrap();
-        }
-
-        let final_val = *counter.lock().unwrap();
-        assert_eq!(final_val, 2, "both threads should have incremented");
     }
 
     #[cfg(target_os = "windows")]
@@ -1079,12 +983,12 @@ mod tests {
             panic!("registration must succeed: {}", e);
         }
 
-        let cfg = config::load_user_config_from(&data_dir.join("config.json")).unwrap();
-        let entry = cfg
+        let machine = registry(&data_dir);
+        let entry = machine
             .find_project("luke-helm")
             .expect("project must be registered");
         assert_eq!(entry.dir, unc_canonical_str);
-        assert_eq!(cfg.active_project.as_deref(), Some("luke-helm"));
+        assert_eq!(machine.active_project.as_deref(), Some("luke-helm"));
 
         let compose_path = data_dir
             .join("compose")
@@ -1147,11 +1051,14 @@ mod tests {
         store.write(&alpha_secret, "x").unwrap();
         store.write(&beta_secret, "x").unwrap();
 
+        settings::update_in(&data_dir, "alpha", |s| s.read_only = true).unwrap();
+        assert!(data_dir.join("projects").join("alpha").is_dir());
+
         remove_project_with_data_dir("alpha", &data_dir).unwrap();
 
-        let cfg = config::load_user_config_from(&data_dir.join("config.json")).unwrap();
-        assert!(cfg.find_project("alpha").is_none());
-        assert_eq!(cfg.active_project.as_deref(), Some("beta"));
+        let machine = registry(&data_dir);
+        assert!(machine.find_project("alpha").is_none());
+        assert_eq!(machine.active_project.as_deref(), Some("beta"));
         for sub in &[
             "tokens",
             "compose",
@@ -1161,6 +1068,7 @@ mod tests {
             "proxy",
             "snapshots",
             crate::consts::OAUTH_SUBDIR,
+            "projects",
         ] {
             assert!(
                 !data_dir.join(sub).join("alpha").exists(),
@@ -1232,9 +1140,9 @@ mod tests {
         let result = remove_project_with_data_dir("only", &data_dir);
         let err = result.unwrap_err().to_string();
         assert!(err.starts_with(REMOVE_ACTIVE_PROJECT_ERR_PREFIX));
-        let cfg = config::load_user_config_from(&data_dir.join("config.json")).unwrap();
-        assert!(cfg.find_project("only").is_some());
-        assert_eq!(cfg.active_project.as_deref(), Some("only"));
+        let machine = registry(&data_dir);
+        assert!(machine.find_project("only").is_some());
+        assert_eq!(machine.active_project.as_deref(), Some("only"));
     }
 
     #[test]
@@ -1254,10 +1162,10 @@ mod tests {
             )
             .unwrap();
         }
-        let config_path = data_dir.join("config.json");
-        let mut cfg = config::load_user_config_from(&config_path).unwrap();
-        cfg.active_project = Some("first".to_string());
-        save_user_config_to(&cfg, &config_path).unwrap();
+        update_machine_in(&data_dir, |machine| {
+            machine.active_project = Some("first".to_string());
+        })
+        .unwrap();
 
         let active = check_removable_in("first", &data_dir)
             .unwrap_err()
@@ -1272,8 +1180,7 @@ mod tests {
             .to_string();
         assert!(unknown.contains("not found"), "{unknown}");
         assert!(check_removable_in("../escape", &data_dir).is_err());
-        let after = config::load_user_config_from(&config_path).unwrap();
-        assert_eq!(after.projects.len(), 2);
+        assert_eq!(registry(&data_dir).projects.len(), 2);
     }
 
     #[test]
@@ -1308,8 +1215,7 @@ mod tests {
             err.contains("not found"),
             "expected 'not found', got: {err}"
         );
-        let cfg = config::load_user_config_from(&data_dir.join("config.json")).unwrap();
-        assert!(cfg.find_project("real").is_some());
+        assert!(registry(&data_dir).find_project("real").is_some());
     }
 
     #[test]
@@ -1338,43 +1244,19 @@ mod tests {
             &data_dir,
         )
         .unwrap();
-        let cfg = config::load_user_config_from(&data_dir.join("config.json")).unwrap();
-        assert_eq!(cfg.active_project.as_deref(), Some("second"));
+        let machine = registry(&data_dir);
+        assert_eq!(machine.active_project.as_deref(), Some("second"));
 
         remove_project_with_data_dir("first", &data_dir).unwrap();
-        let cfg = config::load_user_config_from(&data_dir.join("config.json")).unwrap();
-        assert!(cfg.find_project("first").is_none());
-        assert_eq!(cfg.active_project.as_deref(), Some("second"));
+        let machine = registry(&data_dir);
+        assert!(machine.find_project("first").is_none());
+        assert_eq!(machine.active_project.as_deref(), Some("second"));
         assert!(data_dir.join("compose").join("second").exists());
-    }
-
-    #[test]
-    fn remove_project_cleans_dirs_before_saving_config() {
-        let source = include_str!("project.rs");
-        let fn_start = source
-            .find("fn remove_project_with_data_dir(")
-            .expect("remove_project_with_data_dir must exist in project.rs");
-        let fn_body = &source[fn_start..];
-        let fn_end = fn_body
-            .find("\n}\n")
-            .expect("remove_project_with_data_dir must have a closing brace");
-        let fn_body = &fn_body[..fn_end];
-
-        let cleanup_pos = fn_body
-            .find("cleanup_project_dirs_in(")
-            .expect("cleanup_project_dirs_in call must exist in remove_project_with_data_dir");
-        let save_pos = fn_body
-            .find("save_user_config_to(")
-            .expect("save_user_config_to call must exist in remove_project_with_data_dir");
-        assert!(
-            cleanup_pos < save_pos,
-            "cleanup_project_dirs_in must run BEFORE save_user_config_to in remove_project_with_data_dir"
-        );
     }
 
     #[cfg(unix)]
     #[test]
-    fn remove_project_config_save_failure_still_cleans_dirs_and_keeps_entry() {
+    fn remove_project_registry_write_failure_keeps_entry_and_dirs() {
         use std::os::unix::fs::PermissionsExt;
 
         let tmp = tempfile::tempdir().unwrap();
@@ -1418,19 +1300,13 @@ mod tests {
 
         assert!(
             result.is_err(),
-            "should fail because config write is blocked"
+            "should fail because the registry write is blocked"
         );
-
         assert!(
-            !tokens_dir.exists(),
-            "cleanup must have run before the failed save (crash window converges to benign state)"
+            tokens_dir.exists(),
+            "dirs must stay while the project is still registered"
         );
-
-        let cfg = config::load_user_config_from(&data_dir.join("config.json")).unwrap();
-        assert!(
-            cfg.find_project("victim").is_some(),
-            "config entry must still be present since save never completed"
-        );
+        assert!(registry(&data_dir).find_project("victim").is_some());
     }
 
     #[test]

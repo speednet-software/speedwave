@@ -4582,12 +4582,12 @@ services:
         plant_secrets(data_dir.path());
         let integrations = all_enabled_integrations();
         let config = ResolvedClaudeConfig {
-            llm_egress: Ok(Some(
+            llm_egress: Some(
                 serde_json::from_str(&format!(
                     r#"{{"anthropic_base_url":"https://gw.example/anthropic","headers":{{"X-Gateway-Token":"{HEADER_VALUE}"}},"project_header":"X-Project"}}"#
                 ))
                 .unwrap(),
-            )),
+            ),
             ..api_key_config()
         };
 
@@ -4612,28 +4612,6 @@ services:
             .unwrap()
             .vm_dir(SECRETS_PROJECT);
         assert_eq!(slots_with_value, [proxy_slot]);
-    }
-
-    #[test]
-    #[serial_test::serial(host_addressing)]
-    fn staging_refuses_a_project_whose_egress_policy_is_unusable() {
-        let data_dir = tempfile::tempdir().unwrap();
-        plant_secrets(data_dir.path());
-        let config = ResolvedClaudeConfig {
-            llm_egress: Err("organization policy configuration is unreadable".to_string()),
-            ..api_key_config()
-        };
-
-        let result = secret_payload::collect_project_payload_in(
-            data_dir.path(),
-            SECRETS_PROJECT,
-            &config,
-            &all_enabled_integrations(),
-            &[],
-            TEST_CALLER_TOKEN,
-        );
-
-        assert!(result.is_err());
     }
 
     #[test]

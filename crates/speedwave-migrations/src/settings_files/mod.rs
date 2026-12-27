@@ -26,59 +26,30 @@ fn migrate(data_dir: &Path, messages: &mut Vec<String>) -> Result<(), String> {
 )]
 mod tests {
     use super::*;
-    use speedwave_runtime::api::config::{
-        save_user_config_to, ClaudeOverrides, IntegrationConfig, IntegrationsConfig,
-        PiiPolicyUserConfig, ProjectUserEntry, SelectedIde, SpeedwaveUserConfig, TelemetryConfig,
-    };
+    use serde_json::json;
 
-    fn todays_config(project_dir: &Path) -> SpeedwaveUserConfig {
-        SpeedwaveUserConfig {
-            projects: vec![
-                ProjectUserEntry {
-                    name: "acme".into(),
-                    dir: project_dir.display().to_string(),
-                    claude: Some(ClaudeOverrides {
-                        env: Some([("TEAM".to_string(), "acme".to_string())].into()),
-                        ..ClaudeOverrides::default()
-                    }),
-                    integrations: Some(IntegrationsConfig {
-                        slack: Some(IntegrationConfig {
-                            enabled: Some(true),
-                            ..IntegrationConfig::default()
-                        }),
-                        ..IntegrationsConfig::default()
-                    }),
-                    plugin_settings: None,
-                    policy: Some(PiiPolicyUserConfig {
-                        policies: vec!["gdpr".into()],
-                        ..PiiPolicyUserConfig::default()
-                    }),
-                    effort_pin: Some("high".into()),
-                    read_only: true,
+    fn todays_config(project_dir: &Path) -> serde_json::Value {
+        json!({
+            "projects": [
+                {
+                    "name": "acme",
+                    "dir": project_dir.display().to_string(),
+                    "claude": {"env": {"TEAM": "acme"}},
+                    "integrations": {"slack": {"enabled": true}},
+                    "policy": {"policies": ["gdpr"]},
+                    "effort_pin": "high",
+                    "read_only": true,
                 },
-                ProjectUserEntry {
-                    name: "beta".into(),
-                    dir: "/work/beta".into(),
-                    claude: None,
-                    integrations: None,
-                    plugin_settings: None,
-                    policy: None,
-                    effort_pin: None,
-                    read_only: false,
-                },
+                {"name": "beta", "dir": "/work/beta"},
             ],
-            active_project: Some("acme".into()),
-            selected_ide: Some(SelectedIde {
-                ide_name: "IDE".into(),
-                port: 9,
-            }),
-            ui: None,
-            telemetry: Some(TelemetryConfig {
-                enabled: Some(true),
-                endpoint: Some("https://collector.example:4318".into()),
-                ..TelemetryConfig::default()
-            }),
-        }
+            "active_project": "acme",
+            "selected_ide": {"ide_name": "IDE", "port": 9},
+            "telemetry": {"enabled": true, "endpoint": "https://collector.example:4318"},
+        })
+    }
+
+    fn write_config(data_dir: &Path, config: &serde_json::Value) {
+        std::fs::write(data_dir.join("config.json"), config.to_string()).unwrap();
     }
 
     fn run(data_dir: &Path) -> (Result<(), String>, Vec<String>) {
@@ -98,7 +69,7 @@ mod tests {
     #[test]
     fn todays_config_moves_into_settings_files_and_the_message_counts_the_projects() {
         let tmp = tempfile::tempdir().unwrap();
-        save_user_config_to(&todays_config(tmp.path()), &tmp.path().join("config.json")).unwrap();
+        write_config(tmp.path(), &todays_config(tmp.path()));
 
         let (result, messages) = run(tmp.path());
 
@@ -112,7 +83,7 @@ mod tests {
     #[test]
     fn a_second_run_moves_nothing() {
         let tmp = tempfile::tempdir().unwrap();
-        save_user_config_to(&todays_config(tmp.path()), &tmp.path().join("config.json")).unwrap();
+        write_config(tmp.path(), &todays_config(tmp.path()));
         assert_eq!(run(tmp.path()).0, Ok(()));
 
         let (result, messages) = run(tmp.path());

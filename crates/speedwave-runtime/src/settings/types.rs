@@ -1,13 +1,15 @@
 use std::collections::{BTreeSet, HashMap};
+use std::path::Path;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use speedwave_browser_policy::OrganizationLimits;
 
+use super::error::SettingsError;
 use super::merge;
 use crate::config::{
-    ClaudeOverrides, IntegrationsConfig, PiiPolicyUserConfig, SelectedIde, TelemetryConfig,
-    UiPrefsConfig,
+    ClaudeOverrides, IntegrationsConfig, ManagedTelemetryConfig, PiiPolicyUserConfig, SelectedIde,
+    TelemetryConfig, UiPrefsConfig,
 };
 use crate::llm_egress::LlmEgress;
 
@@ -95,5 +97,72 @@ pub struct Limits {
     /// Limits of the browser integration.
     pub browser: Option<OrganizationLimits>,
     /// Gateway for the Anthropic route.
-    pub llm_egress: Option<LlmEgress>,
+    pub(crate) llm_egress: Option<LlmEgress>,
+}
+
+impl MachineSettings {
+    /// Looks up a registered project by name.
+    pub fn find_project(&self, name: &str) -> Option<&RegisteredProject> {
+        self.projects.iter().find(|project| project.name == name)
+    }
+
+    /// Looks up a registered project by name, or fails when it is not registered.
+    pub fn require_project(&self, name: &str) -> anyhow::Result<&RegisteredProject> {
+        self.find_project(name)
+            .ok_or_else(|| anyhow::anyhow!("project '{name}' not found in config"))
+    }
+
+    /// The registered project Desktop has open, if it is still registered.
+    pub fn active_project_entry(&self) -> Option<&RegisteredProject> {
+        self.active_project
+            .as_deref()
+            .and_then(|name| self.find_project(name))
+    }
+}
+
+impl Limits {
+    /// Whether the organization limits the LLM providers to Anthropic.
+    pub fn restricts_llm_to_anthropic(&self) -> bool {
+        self.llm_egress.is_some()
+    }
+}
+
+impl Effective<MachineSettings> {
+    pub(crate) fn managed_telemetry(&self) -> Result<Option<ManagedTelemetryConfig>, SettingsError> {
+        let invalid = |e: serde_json::Error| SettingsError::invalid(Path::new("telemetry"), e);
+        let Some(telemetry) = &self.settings.telemetry else {
+            return Ok(None);
+        };
+        let merged = serde_json::to_value(telemetry).map_err(invalid)?;
+        let locked: serde_json::Map<String, serde_json::Value> = merged
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(key, value)| {
+                !value.is_null() && self.locks.is_locked(&format!("telemetry.{key}"))
+            })
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        if locked.is_empty() {
+            Ok(None)
+        } else {
+            serde_json::from_value(serde_json::Value::Object(locked))
+                .map(Some)
+                .map_err(invalid)
+        }
+    }
+}
+
+impl Effective<ProjectSettings> {
+    pub(crate) fn read_only_locked(&self) -> bool {
+        self.locks.is_locked("read_only")
+    }
+
+    pub(crate) fn pii_policies_locked(&self) -> bool {
+        self.locks.is_locked("policy.policies")
+    }
+
+    pub(crate) fn slack_message_footer_locked(&self) -> bool {
+        self.locks.is_locked("integrations.slack_message_footer")
+    }
 }

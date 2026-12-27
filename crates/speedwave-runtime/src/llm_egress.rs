@@ -32,7 +32,7 @@ struct RawLlmEgress {
 /// Gateway of the organization for the Anthropic route.
 #[derive(Clone, JsonSchema)]
 #[schemars(with = "RawLlmEgress")]
-pub struct LlmEgress {
+pub(crate) struct LlmEgress {
     base_url: String,
     headers: BTreeMap<String, String>,
     project_header: Option<String>,

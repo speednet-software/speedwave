@@ -80,7 +80,10 @@ impl ReconnectWarnings {
 }
 
 pub(super) fn run(project: ProjectContext, runtime: LockedRuntime) -> anyhow::Result<()> {
-    let mut started = match attach_to_running_stack(&project, &runtime) {
+    let attached = attach_to_running_stack(&project, &runtime, || {
+        config::resolve_project_config(&project.name).map(|(resolved, _)| resolved.flags)
+    })?;
+    let mut started = match attached {
         Some(started) => started,
         None => bring_up(&project, &runtime)?,
     };
@@ -129,19 +132,21 @@ pub(super) fn run(project: ProjectContext, runtime: LockedRuntime) -> anyhow::Re
     std::process::exit(code)
 }
 
-fn attach_to_running_stack(project: &ProjectContext, runtime: &LockedRuntime) -> Option<Started> {
+fn attach_to_running_stack(
+    project: &ProjectContext,
+    runtime: &LockedRuntime,
+    flags: impl FnOnce() -> anyhow::Result<Vec<String>>,
+) -> anyhow::Result<Option<Started>> {
     let mut attached = None;
     if project_stack_runs(runtime, &project.name) {
-        let (resolved, _integrations) =
-            config::resolve_project_config(&project.dir, &project.user_config, &project.name);
         attached = Some(Started {
             container_name: project_claude_container_name(&project.name),
-            flags: resolved.flags,
+            flags: flags()?,
             _paste_watcher: PasteWatcher::spawn(project.dir.clone()),
             detector: SessionDetector::ensure_for_attach(project, runtime),
         });
     }
-    attached
+    Ok(attached)
 }
 
 pub(super) fn bring_up(
@@ -330,7 +335,6 @@ mod tests {
         ProjectContext {
             name: name.to_string(),
             dir: dir.to_path_buf(),
-            user_config: config::SpeedwaveUserConfig::default(),
         }
     }
 
@@ -340,7 +344,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (runtime, handles) = MockRuntimeBuilder::new().build();
         let started =
-            attach_to_running_stack(&project_context("proj", dir.path()), &runtime).unwrap();
+            attach_to_running_stack(&project_context("proj", dir.path()), &runtime, || {
+                Ok(Vec::new())
+            })
+            .unwrap()
+            .unwrap();
         assert_eq!(
             started.container_name,
             project_claude_container_name("proj")
@@ -358,7 +366,12 @@ mod tests {
         let (runtime, handles) = MockRuntimeBuilder::new()
             .push_exec_piped_failure("Error: No such container")
             .build();
-        assert!(attach_to_running_stack(&project_context("proj", dir.path()), &runtime).is_none());
+        let started =
+            attach_to_running_stack(&project_context("proj", dir.path()), &runtime, || {
+                Ok(Vec::new())
+            })
+            .unwrap();
+        assert!(started.is_none());
         assert!(handles.up_projects().is_empty());
     }
 
