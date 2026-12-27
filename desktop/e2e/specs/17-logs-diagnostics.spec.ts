@@ -2,7 +2,7 @@
  * Logs & Diagnostics E2E test.
  *
  * Covers the /logs view end to end: navigation via the command palette
- * (palette nav item coverage), the health status bar (get_health surface),
+ * (palette nav item coverage), the health status bar (get_system_health surface),
  * log line rendering with level filtering, and the diagnostics ZIP export
  * (get_all_logs aggregation → log_sanitizer → export_diagnostics → success
  * modal with a copyable path).
