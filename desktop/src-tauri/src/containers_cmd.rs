@@ -638,45 +638,6 @@ pub async fn check_containers_running(project: String) -> Result<bool, String> {
 }
 
 #[tauri::command]
-pub async fn recreate_project_containers(project: String) -> Result<(), String> {
-    tokio::task::spawn_blocking(move || {
-        ensure_images_ready()?;
-        check_project(&project)?;
-        if let Ok(cfg) = speedwave_runtime::api::config::load_user_config() {
-            if let Some(p) = cfg.find_project(&project) {
-                speedwave_runtime::api::cloudstorage::check_project_readable_or_err(
-                    std::path::Path::new(&p.dir),
-                )?;
-            }
-        }
-        log::info!("recreating containers for project={project}");
-        let rt = speedwave_runtime::api::runtime::detect_runtime();
-        rt.ensure_ready().map_err(|e| e.to_string())?;
-
-        if let Err(sanitized) = crate::integrations_cmd::ensure_project_images_built(&rt, &project)
-        {
-            log::error!("image build failed: {sanitized}");
-            return Err(format!("Image build failed: {sanitized}"));
-        }
-
-        use crate::types::IntoAnyhow;
-        rt.transaction(&project, |rt| -> anyhow::Result<()> {
-            let _ = rt.compose_down(&project);
-            render_and_save_compose(&project).into_anyhow()?;
-            speedwave_runtime::api::runtime::compose_validate_with_retry(rt, &project)?;
-            rt.compose_up_recreate(&project)?;
-            Ok(())
-        })
-        .map_err(|e| e.to_string())?;
-
-        log::info!("finished recreating containers for project={project}");
-        Ok(())
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
 pub async fn factory_reset(
     app: tauri::AppHandle,
     ide_bridge: tauri::State<'_, SharedIdeBridge>,

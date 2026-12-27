@@ -162,7 +162,6 @@ export type CommandName =
   | 'save_redmine_mappings'
   | 'delete_integration_credentials'
   | 'restart_integration_containers'
-  | 'recreate_project_containers'
   | 'start_sharepoint_oauth'
   | 'cancel_sharepoint_oauth'
   | 'start_github_oauth'
@@ -1113,13 +1112,6 @@ export function restartIntegrationContainers<T = unknown>(
   ...rest: CommandRest
 ): Promise<T> {
   return tauri.invoke<T>('restart_integration_containers', ...rest);
-}
-
-export function recreateProjectContainers<T = unknown>(
-  tauri: TauriInvoker,
-  ...rest: CommandRest
-): Promise<T> {
-  return tauri.invoke<T>('recreate_project_containers', ...rest);
 }
 
 export function startSharepointOauth<T = unknown>(

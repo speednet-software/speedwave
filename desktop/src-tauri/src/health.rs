@@ -324,7 +324,7 @@ fn list_ides_in_dir(lock_dir: &std::path::Path) -> Vec<DetectedIde> {
 mod tests {
     use super::{
         compute_ide_state_diff, DetectedIde, HealthMonitor, IdeBridgeHealth, IdeScanState,
-        McpOsHealth, VmHealth, LAST_IDE_STATE,
+        LAST_IDE_STATE,
     };
     use std::collections::BTreeSet;
     use std::sync::PoisonError;

@@ -1105,7 +1105,6 @@ fn main() {
             integrations_cmd::save_redmine_mappings,
             integrations_cmd::delete_integration_credentials,
             integrations_cmd::restart_integration_containers,
-            containers_cmd::recreate_project_containers,
             oauth_cmd::start_sharepoint_oauth,
             oauth_cmd::cancel_sharepoint_oauth,
             github_oauth_cmd::start_github_oauth,
