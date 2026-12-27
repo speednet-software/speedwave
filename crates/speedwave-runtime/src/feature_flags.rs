@@ -34,7 +34,7 @@ impl Feature {
     }
 }
 
-#[derive(Serialize, Deserialize, Debug, Default, Clone, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, Default, Clone, PartialEq, schemars::JsonSchema)]
 #[serde(transparent)]
 pub(crate) struct FeatureFlagsConfig(BTreeMap<String, bool>);
 

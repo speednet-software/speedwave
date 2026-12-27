@@ -1,0 +1,807 @@
+{
+  "$defs": {
+    "BrowserIntegrationConfig": {
+      "description": "Browser integration entry.",
+      "properties": {
+        "access": {
+          "enum": [
+            "full",
+            "read_only"
+          ],
+          "type": "string"
+        },
+        "allowlist": {
+          "default": [],
+          "description": "Allowlist.",
+          "items": {
+            "$ref": "#/$defs/SiteRule"
+          },
+          "type": "array"
+        },
+        "consent": {
+          "$ref": "#/$defs/ConsentMode",
+          "default": "careful",
+          "description": "Consent mode."
+        },
+        "enabled": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "level": {
+          "$ref": "#/$defs/BrowserLevel",
+          "default": "browse",
+          "description": "Level."
+        },
+        "screenshot": {
+          "default": false,
+          "description": "Screenshots allowed.",
+          "type": "boolean"
+        },
+        "sensitive_pages": {
+          "default": [],
+          "description": "Sensitive page patterns.",
+          "items": {
+            "$ref": "#/$defs/SensitivePage"
+          },
+          "type": "array"
+        },
+        "show_actions": {
+          "default": true,
+          "description": "Show what the agent does.",
+          "type": "boolean"
+        },
+        "sites": {
+          "$ref": "#/$defs/SitesMode",
+          "default": "ask",
+          "description": "Sites mode."
+        }
+      },
+      "type": "object"
+    },
+    "BrowserLevel": {
+      "description": "What the agent may do in the browser.",
+      "oneOf": [
+        {
+          "const": "view",
+          "description": "Read the added tabs.",
+          "type": "string"
+        },
+        {
+          "const": "browse",
+          "description": "Also load pages on allowed sites.",
+          "type": "string"
+        },
+        {
+          "const": "act",
+          "description": "Browse and act.",
+          "type": "string"
+        }
+      ]
+    },
+    "ClaudeOverrides": {
+      "description": "Claude container overrides: extra env, settings.json patch, LLM config.",
+      "properties": {
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Extra environment variables for the Claude container.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "llm": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LlmConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "LLM provider/model configuration."
+        },
+        "settings": {
+          "description": "Patch merged into `~/.claude/settings.json`."
+        }
+      },
+      "type": "object"
+    },
+    "ConsentMode": {
+      "description": "Which actions ask for consent.",
+      "oneOf": [
+        {
+          "const": "careful",
+          "description": "Careful.",
+          "type": "string"
+        },
+        {
+          "const": "relaxed",
+          "description": "Relaxed.",
+          "type": "string"
+        }
+      ]
+    },
+    "GitForgeIntegrationConfig": {
+      "properties": {
+        "access": {
+          "enum": [
+            "full",
+            "read_only"
+          ],
+          "type": "string"
+        },
+        "enabled": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "repositories": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "IntegrationConfig": {
+      "description": "Per-service enable toggle.",
+      "properties": {
+        "access": {
+          "description": "Access mode of the integration.",
+          "enum": [
+            "full",
+            "read_only"
+          ],
+          "type": "string"
+        },
+        "enabled": {
+          "description": "Whether the integration is enabled (`None` = inherit default).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "IntegrationsConfig": {
+      "description": "Per-project integration toggles (built-in MCP services, OS, plugins).",
+      "properties": {
+        "atlassian": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IntegrationConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Atlassian integration toggle."
+        },
+        "browser": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BrowserIntegrationConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Browser integration."
+        },
+        "context7": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IntegrationConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Context7 integration toggle."
+        },
+        "github": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GitForgeIntegrationConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "GitHub integration toggle and repository allowlist."
+        },
+        "gitlab": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GitForgeIntegrationConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "GitLab integration toggle and repository allowlist."
+        },
+        "office": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IntegrationConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Office documents integration toggle."
+        },
+        "os": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OsIntegrationsConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "macOS native integration toggles."
+        },
+        "playwright": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IntegrationConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Playwright integration toggle."
+        },
+        "plugins": {
+          "additionalProperties": {
+            "$ref": "#/$defs/IntegrationConfig"
+          },
+          "default": null,
+          "description": "Plugin toggles keyed by slug / service_id.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "redmine": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IntegrationConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Redmine integration toggle."
+        },
+        "sharepoint": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IntegrationConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "SharePoint integration toggle."
+        },
+        "slack": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IntegrationConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Slack integration toggle."
+        },
+        "slack_message_footer": {
+          "description": "User choice for the Slack message footer.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "KeywordV3": {
+      "additionalProperties": false,
+      "description": "One literal keyword substitution (mirrors `pii-engine`'s `KeywordV3`):\nan exact string and the alias substituted for it, bidirectionally, in the proxy.",
+      "properties": {
+        "alias": {
+          "description": "The alias substituted for `match`; must match `^[A-Za-z][A-Za-z0-9]*$`.",
+          "type": "string"
+        },
+        "caseSensitive": {
+          "default": true,
+          "description": "Whether matching is case-sensitive; defaults to `true`.",
+          "type": "boolean"
+        },
+        "match": {
+          "description": "The literal text to mask; matched case-sensitively unless `case_sensitive` is `false`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "match",
+        "alias"
+      ],
+      "type": "object"
+    },
+    "LlmActive": {
+      "description": "The provider+model a project's sessions start with (ADR-073).",
+      "properties": {
+        "model": {
+          "description": "Pointer to the active provider's model. Routing derives via\n[`LlmConfig::effective_active_model`], not read raw from here.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provider_id": {
+          "description": "`LlmProviderEntry::id` of the selected provider.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider_id"
+      ],
+      "type": "object"
+    },
+    "LlmConfig": {
+      "description": "LLM provider selection and model settings (ADR-073 migration). v1 = legacy\nflat fields; v2 = `providers` + `active`; v3 = + foreign-model quarantine.",
+      "properties": {
+        "active": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LlmActive"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Active provider+model selection (v2)."
+        },
+        "base_url": {
+          "description": "Base URL for a local Anthropic-Messages server (user-only).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "context_tokens": {
+          "description": "Context window of the active model, in tokens; persisted per provider.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "has_api_key": {
+          "default": false,
+          "description": "True when an API key file exists at `tokens/<project>/local-llm/api_key`.\nThe key value never lives in config.json — only the presence flag.",
+          "type": "boolean"
+        },
+        "has_custom_headers": {
+          "default": false,
+          "description": "True when custom headers file exists at `tokens/<project>/local-llm/custom_headers`.",
+          "type": "boolean"
+        },
+        "model": {
+          "description": "Model id, or `None` for the account-tier default.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provider": {
+          "description": "Provider id (`anthropic` | `local`; legacy aliases accepted on read).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "providers": {
+          "description": "Configured providers (v2). Entries with invalid slugs are dropped on\nresolve with a warning — the id reaches file paths and env names.",
+          "items": {
+            "$ref": "#/$defs/LlmProviderEntry"
+          },
+          "type": "array"
+        },
+        "proxy_enabled": {
+          "description": "Kill-switch (ADR-073): `false` routes Claude Code direct at the provider\n(pre-proxy). Default `true`. User-only — `merge_llm_repo` ignores it.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "schema_version": {
+          "description": "LLM schema version; `None` = legacy v1 (see [`LLM_SCHEMA_VERSION`]).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "LlmProviderEntry": {
+      "description": "One configured LLM provider (ADR-073). Key VALUES never live here —\nthey sit in `tokens/<project>/llm/<id>_api_key`; only presence flags do.",
+      "properties": {
+        "base_url": {
+          "description": "Base URL for the `Local` kind (user-only).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "context_tokens": {
+          "description": "Context window of this provider's selected model, when known.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "has_api_key": {
+          "default": false,
+          "description": "True when `tokens/<project>/llm/<id>_api_key` exists. Re-derived from\ndisk at resolve (the SSOT), never the persisted echo (`sync_has_api_key_from_disk_in`).",
+          "type": "boolean"
+        },
+        "has_custom_headers": {
+          "default": false,
+          "description": "True when the legacy `local-llm/custom_headers` file applies (Local\nentries migrated from v1 only).",
+          "type": "boolean"
+        },
+        "id": {
+          "description": "Stable user-scoped plugin-grade slug (`^[a-z][a-z0-9-]{0,63}$`);\nbecomes the token file name segment + proxy `SPW_KEY_<ID>` env name.",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/LlmProviderKind",
+          "description": "Backend class."
+        },
+        "model": {
+          "description": "Model this provider routes (per-provider SSOT). Routing derives from\nhere via [`LlmConfig::effective_active_model`]; `active.model` is a pointer.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "LlmProviderKind": {
+      "description": "What class of backend a configured provider entry is (ADR-073).",
+      "oneOf": [
+        {
+          "const": "anthropic_oauth",
+          "description": "Anthropic via the user's Claude subscription (OAuth managed by Claude\nCode, ADR-052). Inference passes through the proxy's `/anthropic` route.",
+          "type": "string"
+        },
+        {
+          "const": "anthropic_api_key",
+          "description": "Anthropic via a raw API key (key in the llm token namespace).",
+          "type": "string"
+        },
+        {
+          "const": "local",
+          "description": "Local or remote Anthropic-Messages server at a custom URL (Ollama, LM\nStudio, llama.cpp, vLLM, …), key optional.",
+          "type": "string"
+        },
+        {
+          "const": "open_router",
+          "description": "OpenRouter (key required).",
+          "type": "string"
+        }
+      ]
+    },
+    "OsIntegrationsConfig": {
+      "description": "Toggles for the macOS native integrations (Reminders, Calendar, Mail, Notes).",
+      "properties": {
+        "calendar": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IntegrationConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Calendar integration toggle."
+        },
+        "mail": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IntegrationConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Mail integration toggle."
+        },
+        "notes": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IntegrationConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Notes integration toggle."
+        },
+        "reminders": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IntegrationConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Reminders integration toggle."
+        }
+      },
+      "type": "object"
+    },
+    "OwnRuleV3": {
+      "additionalProperties": false,
+      "description": "An additive detection rule defined by a template or user policy: full schema\n(id/patterns/validator) plus its own `{tokenize, log}` pair, distinct from a\nlibrary rule (which carries no flags — the library defines detection, not policy).",
+      "properties": {
+        "caseSensitive": {
+          "default": true,
+          "description": "Whether patterns are matched case-sensitively; defaults to `true`.",
+          "type": "boolean"
+        },
+        "displayName": {
+          "description": "Human-readable name shown in UI and audit.",
+          "type": "string"
+        },
+        "id": {
+          "description": "Rule id, `^[A-Z][A-Z0-9_]{0,63}$`; must not collide with a library rule id.",
+          "type": "string"
+        },
+        "log": {
+          "description": "Whether hits in this rule are logged (observation mode).",
+          "type": "boolean"
+        },
+        "patterns": {
+          "description": "Regex patterns; a hit on any one counts as a hit on the rule.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "tokenize": {
+          "description": "Whether hits in this rule are tokenized (sealed) before leaving the engine.",
+          "type": "boolean"
+        },
+        "validator": {
+          "default": null,
+          "description": "Named checksum validator (`pesel`/`nip`/`iban`/`luhn`), run on a match before it counts as a hit.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "displayName",
+        "patterns",
+        "tokenize",
+        "log"
+      ],
+      "type": "object"
+    },
+    "PiiPolicyDefinition": {
+      "additionalProperties": false,
+      "description": "A user-defined policy: same shape as a builtin template, defined in config.",
+      "properties": {
+        "categories": {
+          "additionalProperties": {
+            "$ref": "#/$defs/RuleFlags"
+          },
+          "default": {},
+          "description": "Per-library-rule-id `{tokenize, log}` overrides; a rule id absent here is disabled.",
+          "type": "object"
+        },
+        "id": {
+          "description": "Policy id, same charset rules as template ids; must not collide with a builtin id.",
+          "type": "string"
+        },
+        "keywords": {
+          "default": [],
+          "description": "Literal keyword substitutions.",
+          "items": {
+            "$ref": "#/$defs/KeywordV3"
+          },
+          "type": "array"
+        },
+        "name": {
+          "description": "Human-readable name shown in UI.",
+          "type": "string"
+        },
+        "rules": {
+          "default": [],
+          "description": "Additive custom detection rules, each with its own flag pair.",
+          "items": {
+            "$ref": "#/$defs/OwnRuleV3"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "type": "object"
+    },
+    "PiiPolicyUserConfig": {
+      "description": "User-layer PII policy selection: the set of enabled policies plus user-defined\ndefinitions. Deserialization migrates the v1 shape; see `PiiPolicyUserConfigShape`.",
+      "properties": {
+        "custom_policies": {
+          "description": "User-defined policy definitions (selectable via `policies`).",
+          "items": {
+            "$ref": "#/$defs/PiiPolicyDefinition"
+          },
+          "type": "array"
+        },
+        "pii_ner_enabled": {
+          "description": "Neural detector opt-in for this project; absent means off.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "policies": {
+          "description": "Enabled policy ids: builtin template ids and/or ids from `custom_policies`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "policies",
+        "custom_policies"
+      ],
+      "type": "object"
+    },
+    "RuleFlags": {
+      "additionalProperties": false,
+      "description": "Per-rule-id enablement in a v3 `categories` map (template or user policy),\nmirroring the engine's `CategoryFlags` as an independent serde type since\nwriter and reader schemas are validated separately.",
+      "properties": {
+        "log": {
+          "description": "Whether hits in this rule are logged (observation mode).",
+          "type": "boolean"
+        },
+        "tokenize": {
+          "description": "Whether hits in this rule are tokenized (sealed) before leaving the engine.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "tokenize",
+        "log"
+      ],
+      "type": "object"
+    },
+    "SensitivePage": {
+      "description": "A sensitive page pattern.",
+      "type": "string"
+    },
+    "SiteRule": {
+      "additionalProperties": false,
+      "description": "One allowlist rule.",
+      "properties": {
+        "build_urls": {
+          "default": false,
+          "description": "The agent may build page addresses.",
+          "type": "boolean"
+        },
+        "site": {
+          "description": "Origin or wildcard.",
+          "type": "string"
+        },
+        "trusted": {
+          "default": false,
+          "description": "Trusted.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "site"
+      ],
+      "type": "object"
+    },
+    "SitesMode": {
+      "enum": [
+        "list",
+        "ask"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Settings of one project: `~/.speedwave/projects/<project>/settings.json`.",
+  "properties": {
+    "claude": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ClaudeOverrides"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Claude container overrides."
+    },
+    "effort_pin": {
+      "description": "Persistent effort pin, one of the Claude Code effort levels.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "integrations": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/IntegrationsConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Integration toggles."
+    },
+    "plugin_settings": {
+      "additionalProperties": true,
+      "default": null,
+      "description": "Per-plugin settings values keyed by slug.",
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "policy": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PiiPolicyUserConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "PII policy selection (`None` = compiled-in default)."
+    },
+    "read_only": {
+      "description": "Project-wide read-only mode.",
+      "type": "boolean"
+    }
+  },
+  "title": "ProjectSettings",
+  "type": "object"
+}

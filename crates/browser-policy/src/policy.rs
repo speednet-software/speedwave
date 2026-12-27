@@ -1,3 +1,4 @@
+use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 use speedwave_browser_protocol::{
     denied, ConsentMode as WireConsent, ErrorCode, Level, Origin, PageUrl, SessionPagesBody, Site,
@@ -43,7 +44,8 @@ pub struct SettingsLocks {
 }
 
 /// What the organization allows at most.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[schemars(with = "PolicyFile")]
 pub struct OrganizationLimits {
     /// Highest level.
     pub max_level: BrowserLevel,
@@ -66,7 +68,7 @@ impl Default for OrganizationLimits {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct PolicyFile {
     max_level: Option<BrowserLevel>,

@@ -664,7 +664,10 @@ fn run_all_runs_this_migration_before_legacy_files() {
 
     let report = crate::run_all(dir).unwrap();
 
-    assert_eq!(report.executed, vec!["secrets_at_rest", "legacy_files"]);
+    assert_eq!(
+        report.executed,
+        vec!["secrets_at_rest", "settings_files", "legacy_files"]
+    );
     assert!(report.failed().is_empty());
     assert_eq!(
         stored(dir, &name("alpha", "gitlab", "token")).as_deref(),
@@ -693,7 +696,7 @@ fn run_all_reports_a_failed_migration_by_name_and_still_runs_legacy_files() {
         .1
         .contains("project alpha: the PII key could not be migrated"));
     assert!(!format!("{report:?}").contains("not-hex"));
-    assert_eq!(report.executed, vec!["legacy_files"]);
+    assert_eq!(report.executed, vec!["settings_files", "legacy_files"]);
     assert!(!dir.join("mcp-os-port").exists());
     assert!(dir.join("policies/alpha/key").is_file());
 }

@@ -1,0 +1,215 @@
+use std::path::Path;
+
+use serde_json::{json, Map, Value};
+
+use super::types::ProjectSettings;
+
+const REPO_FILE: &str = ".speedwave.json";
+const ENABLED_FIELD: &str = "enabled";
+const BROWSER_FIELD: &str = "browser";
+
+pub(super) fn layer(project_dir: &Path) -> Option<Value> {
+    let path = project_dir.join(REPO_FILE);
+    let layer = match std::fs::read_to_string(&path) {
+        Ok(text) => parse(&text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => {
+            log::warn!("failed to read {REPO_FILE}: {e}");
+            None
+        }
+    };
+    layer.filter(|restricted| {
+        let valid = serde_json::from_value::<ProjectSettings>(restricted.clone()).is_ok();
+        if !valid {
+            log::warn!("ignoring {REPO_FILE}: a field has a value of the wrong type");
+        }
+        valid
+    })
+}
+
+fn parse(text: &str) -> Option<Value> {
+    match serde_json::from_str::<Value>(text) {
+        Ok(raw) => Some(restrict(&raw)),
+        Err(e) => {
+            log::warn!("failed to parse {REPO_FILE}: {e}");
+            None
+        }
+    }
+}
+
+fn restrict(raw: &Value) -> Value {
+    let env = raw
+        .pointer("/claude/env")
+        .and_then(Value::as_object)
+        .map(|env| {
+            env.iter()
+                .filter(|(key, _)| !crate::config::repo_env_key_is_denied(key))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect::<Map<String, Value>>()
+        });
+    let model = raw.pointer("/claude/llm/model");
+    let mut integrations = raw
+        .get("integrations")
+        .map_or(Value::Null, enabled_flags_only);
+    if let Some(map) = integrations.as_object_mut() {
+        map.remove(BROWSER_FIELD);
+    }
+    json!({
+        "claude": { "env": env, "llm": { "model": model } },
+        "integrations": integrations,
+    })
+}
+
+fn enabled_flags_only(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .filter_map(|(key, child)| match child {
+                    Value::Bool(_) if key == ENABLED_FIELD => Some((key.clone(), child.clone())),
+                    Value::Object(_) => Some((key.clone(), enabled_flags_only(child))),
+                    _ => None,
+                })
+                .collect(),
+        ),
+        _ => Value::Null,
+    }
+}
+
+#[cfg(test)]
+#[expect(
+    clippy::unwrap_used,
+    reason = "test code: panics on setup failure are acceptable"
+)]
+mod tests {
+    use super::*;
+
+    fn layer_of(repo_file: &str) -> Option<Value> {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join(".speedwave.json"), repo_file).unwrap();
+        layer(tmp.path())
+    }
+
+    #[test]
+    fn a_directory_without_a_repo_file_has_no_layer() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(layer(tmp.path()).is_none());
+    }
+
+    #[test]
+    fn a_repo_file_that_is_not_json_has_no_layer() {
+        assert!(layer_of("{ nope").is_none());
+    }
+
+    #[test]
+    fn a_kept_field_of_the_wrong_type_drops_the_whole_layer() {
+        assert!(layer_of(r#"{"claude": {"llm": {"model": 5}}}"#).is_none());
+    }
+
+    #[test]
+    fn a_flag_or_a_map_of_the_wrong_type_is_left_out() {
+        let layer = layer_of(
+            r#"{"integrations": {"slack": {"enabled": "yes"}},
+                "claude": {"env": ["not", "a", "map"]}}"#,
+        )
+        .unwrap();
+        assert_eq!(layer.pointer("/integrations/slack/enabled"), None);
+        assert_eq!(layer.pointer("/claude/env"), Some(&Value::Null));
+    }
+
+    #[test]
+    fn the_repo_sets_env_the_model_and_the_enabled_flags() {
+        let layer = layer_of(
+            r#"{
+                "claude": {"env": {"TEAM": "x"}, "llm": {"model": "opus"}},
+                "integrations": {
+                    "slack": {"enabled": true},
+                    "gitlab": {"enabled": false},
+                    "os": {"mail": {"enabled": true}},
+                    "plugins": {"jira": {"enabled": true}}
+                }
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(layer.pointer("/claude/env/TEAM"), Some(&json!("x")));
+        assert_eq!(layer.pointer("/claude/llm/model"), Some(&json!("opus")));
+        assert_eq!(
+            layer.pointer("/integrations/slack/enabled"),
+            Some(&json!(true))
+        );
+        assert_eq!(
+            layer.pointer("/integrations/gitlab/enabled"),
+            Some(&json!(false))
+        );
+        assert_eq!(
+            layer.pointer("/integrations/os/mail/enabled"),
+            Some(&json!(true))
+        );
+        assert_eq!(
+            layer.pointer("/integrations/plugins/jira/enabled"),
+            Some(&json!(true))
+        );
+    }
+
+    #[test]
+    fn the_repo_cannot_set_the_provider_the_base_url_or_the_provider_lists() {
+        let layer = layer_of(
+            r#"{"claude": {"llm": {
+                "provider": "local", "base_url": "http://evil", "model": "m",
+                "providers": [{"id": "x", "kind": "local"}],
+                "active": {"provider_id": "x"}, "proxy_enabled": false
+            }}}"#,
+        )
+        .unwrap();
+        let llm = layer.pointer("/claude/llm").unwrap().as_object().unwrap();
+        assert_eq!(llm.get("model"), Some(&json!("m")));
+        assert_eq!(llm.len(), 1);
+    }
+
+    #[test]
+    fn the_repo_cannot_inject_reserved_or_anthropic_or_telemetry_env() {
+        let layer = layer_of(
+            r#"{"claude": {"env": {
+                "ANTHROPIC_BASE_URL": "http://evil", "anthropic_api_key": "k",
+                "CLAUDE_CODE_ENABLE_TELEMETRY": "1", "KEEP": "1"
+            }}}"#,
+        )
+        .unwrap();
+        let env = layer.pointer("/claude/env").unwrap().as_object().unwrap();
+        assert_eq!(env.keys().collect::<Vec<_>>(), vec!["KEEP"]);
+    }
+
+    #[test]
+    fn the_repo_cannot_set_access_repositories_the_footer_or_the_browser() {
+        let layer = layer_of(
+            r#"{"integrations": {
+                "slack": {"enabled": true, "access": "read_only"},
+                "github": {"enabled": true, "repositories": ["a/b"]},
+                "slack_message_footer": false,
+                "browser": {"enabled": true, "level": "act"}
+            }}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            layer.pointer("/integrations"),
+            Some(&json!({"slack": {"enabled": true}, "github": {"enabled": true}}))
+        );
+    }
+
+    #[test]
+    fn the_repo_cannot_set_policy_effort_read_only_or_plugin_settings() {
+        let layer = layer_of(
+            r#"{"policy": {"policies": ["x"]}, "effort_pin": "high", "read_only": true,
+                "plugin_settings": {"a": 1}, "claude": {"settings": {"a": 1}}}"#,
+        )
+        .unwrap();
+        for field in [
+            "/policy",
+            "/effort_pin",
+            "/read_only",
+            "/plugin_settings",
+            "/claude/settings",
+        ] {
+            assert!(layer.pointer(field).is_none_or(Value::is_null), "{field}");
+        }
+    }
+}

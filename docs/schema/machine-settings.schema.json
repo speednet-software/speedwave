@@ -1,0 +1,322 @@
+{
+  "$defs": {
+    "NotificationPrefsConfig": {
+      "properties": {
+        "awaiting_input": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "enabled": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "session_error": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "turn_finished": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "OtlpProtocol": {
+      "description": "OTLP transport protocol for the telemetry exporter.",
+      "oneOf": [
+        {
+          "const": "grpc",
+          "description": "gRPC (default), typically on port 4317.",
+          "type": "string"
+        },
+        {
+          "const": "http/protobuf",
+          "description": "HTTP with protobuf payloads, typically on port 4318.",
+          "type": "string"
+        },
+        {
+          "const": "http/json",
+          "description": "HTTP with JSON payloads.",
+          "type": "string"
+        }
+      ]
+    },
+    "RegisteredProject": {
+      "description": "A project registered on this machine.",
+      "properties": {
+        "dir": {
+          "description": "Absolute project directory on the host.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Project name (validated for filesystem and container safety).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "dir"
+      ],
+      "type": "object"
+    },
+    "SelectedIde": {
+      "description": "The IDE selected for the IDE bridge.",
+      "properties": {
+        "ide_name": {
+          "description": "Display name of the IDE.",
+          "type": "string"
+        },
+        "port": {
+          "description": "IDE bridge lock port.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "ide_name",
+        "port"
+      ],
+      "type": "object"
+    },
+    "TelemetryConfig": {
+      "description": "User-layer OTLP telemetry config. Top-level user-only, like `ui`. Field\nsemantics mirror [`TelemetryField`](crate::telemetry_env::TelemetryField).",
+      "properties": {
+        "enabled": {
+          "description": "Master switch: emit telemetry at all.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "endpoint": {
+          "description": "OTLP collector endpoint URL.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "export_logs": {
+          "description": "Export the logs/events signal.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "export_metrics": {
+          "description": "Export the metrics signal.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "headers": {
+          "description": "Collector auth headers (`Key=Value,…`; secret).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "include_account_uuid": {
+          "description": "Include the account UUID attribute in metrics.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "log_assistant_responses": {
+          "description": "Privacy gate: include assistant response content.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "log_raw_api_bodies": {
+          "description": "Privacy gate: include raw API request/response bodies.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "log_tool_details": {
+          "description": "Privacy gate: include tool command/parameter details.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "log_tool_names": {
+          "description": "Privacy gate: include MCP server, tool and skill names.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "log_user_prompts": {
+          "description": "Privacy gate: include user prompt content.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "logs_export_interval_ms": {
+          "description": "Logs export interval in milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "metric_export_interval_ms": {
+          "description": "Metrics export interval in milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "protocol": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OtlpProtocol"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "OTLP transport protocol."
+        },
+        "resource_attributes": {
+          "description": "Custom resource attributes (`key=value,…`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "TranscriptPrompt": {
+      "description": "A named chat prompt.",
+      "properties": {
+        "name": {
+          "description": "The prompt's name.",
+          "type": "string"
+        },
+        "text": {
+          "description": "The prompt's text.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "text"
+      ],
+      "type": "object"
+    },
+    "UiPrefsConfig": {
+      "properties": {
+        "features": {
+          "additionalProperties": {
+            "type": "boolean"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "keep_awake": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "notifications": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NotificationPrefsConfig"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "transcript_prompts": {
+          "items": {
+            "$ref": "#/$defs/TranscriptPrompt"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Settings of the machine: `~/.speedwave/settings.json`.",
+  "properties": {
+    "active_project": {
+      "description": "Name of the project Desktop has open.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "projects": {
+      "default": [],
+      "description": "All registered projects.",
+      "items": {
+        "$ref": "#/$defs/RegisteredProject"
+      },
+      "type": "array"
+    },
+    "selected_ide": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SelectedIde"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "IDE selected for the bridge."
+    },
+    "telemetry": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TelemetryConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "OTLP telemetry."
+    },
+    "ui": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/UiPrefsConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "UI preferences."
+    }
+  },
+  "title": "MachineSettings",
+  "type": "object"
+}

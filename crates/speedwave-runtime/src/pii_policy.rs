@@ -16,7 +16,7 @@ fn default_true() -> bool {
 /// Per-rule-id enablement in a v3 `categories` map (template or user policy),
 /// mirroring the engine's `CategoryFlags` as an independent serde type since
 /// writer and reader schemas are validated separately.
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RuleFlags {
     /// Whether hits in this rule are tokenized (sealed) before leaving the engine.
@@ -34,7 +34,7 @@ fn or_rule_flags(a: RuleFlags, b: RuleFlags) -> RuleFlags {
 
 /// One literal keyword substitution (mirrors `pii-engine`'s `KeywordV3`):
 /// an exact string and the alias substituted for it, bidirectionally, in the proxy.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct KeywordV3 {
     /// The literal text to mask; matched case-sensitively unless `case_sensitive` is `false`.
@@ -49,7 +49,7 @@ pub struct KeywordV3 {
 /// An additive detection rule defined by a template or user policy: full schema
 /// (id/patterns/validator) plus its own `{tokenize, log}` pair, distinct from a
 /// library rule (which carries no flags — the library defines detection, not policy).
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OwnRuleV3 {
     /// Rule id, `^[A-Z][A-Z0-9_]{0,63}$`; must not collide with a library rule id.

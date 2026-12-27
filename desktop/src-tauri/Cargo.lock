@@ -8226,6 +8226,7 @@ version = "0.0.0"
 dependencies = [
  "base64 0.23.1",
  "psl",
+ "schemars 1.2.3",
  "serde",
  "serde_json",
  "speedwave-browser-journal",
@@ -8399,6 +8400,7 @@ dependencies = [
  "regex",
  "reqwest 0.12.28",
  "rustix",
+ "schemars 1.2.3",
  "semver",
  "serde",
  "serde_json",

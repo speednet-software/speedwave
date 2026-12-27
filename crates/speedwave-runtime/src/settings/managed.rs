@@ -1,0 +1,317 @@
+use std::borrow::Cow;
+use std::marker::PhantomData;
+use std::path::Path;
+
+use schemars::{JsonSchema, Schema, SchemaGenerator};
+use serde::de::{DeserializeOwned, Error as _};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::{Map, Value};
+
+use super::error::SettingsError;
+use super::types::{Limits, ProjectSettings};
+use crate::config::{ManagedTelemetryConfig, UiPrefsConfig};
+
+const KNOWN_KEYS: [&str; 3] = ["machine", "projects", "limits"];
+const READ_ONLY_FIELD: &str = "read_only";
+
+/// The file `managed-config.json`: values the organization forces and limits it sets.
+#[derive(Deserialize, JsonSchema)]
+#[schemars(title = "Speedwave managed-config.json")]
+pub(super) struct ManagedFile {
+    /// Fields of the machine settings file. A field set here overrides the user's value and the
+    /// user cannot change it.
+    machine: Option<ManagedMachine>,
+    /// Fields of the project settings file, applied to every project. A field set here overrides
+    /// the user's value in every project and the user cannot change it. A list set here replaces
+    /// the user's list as a whole.
+    projects: Option<Layer<ProjectSettings>>,
+    /// Constraints that are not values of a settings field.
+    limits: Option<Limits>,
+}
+
+/// The fields of the machine settings file that an organization can set.
+#[derive(Serialize, Deserialize, JsonSchema)]
+struct ManagedMachine {
+    /// OTLP telemetry.
+    telemetry: Option<ManagedTelemetryConfig>,
+    /// UI preferences.
+    ui: Option<UiPrefsConfig>,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct Managed {
+    pub(super) machine: Option<Value>,
+    pub(super) projects: Option<Value>,
+    pub(super) limits: Limits,
+}
+
+struct Layer<T> {
+    value: Value,
+    shape: PhantomData<fn() -> T>,
+}
+
+impl<'de, T: DeserializeOwned> Deserialize<'de> for Layer<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        T::deserialize(&value).map_err(D::Error::custom)?;
+        Ok(Self {
+            value,
+            shape: PhantomData,
+        })
+    }
+}
+
+impl<T: JsonSchema> JsonSchema for Layer<T> {
+    fn inline_schema() -> bool {
+        T::inline_schema()
+    }
+
+    fn schema_name() -> Cow<'static, str> {
+        T::schema_name()
+    }
+
+    fn schema_id() -> Cow<'static, str> {
+        T::schema_id()
+    }
+
+    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        T::json_schema(generator)
+    }
+}
+
+pub(super) fn load(data_dir: &Path) -> Result<Managed, SettingsError> {
+    let source = crate::managed_config::policy_source(data_dir)
+        .map_err(|e| SettingsError::invalid(Path::new("managed-config.json"), format!("{e:#}")))?;
+    match source {
+        Some(source) => read(&source.path, source.allows_http),
+        None => Ok(Managed::default()),
+    }
+}
+
+fn read(path: &Path, allows_http: bool) -> Result<Managed, SettingsError> {
+    let managed = if path.exists() {
+        let text = std::fs::read_to_string(path).map_err(|e| SettingsError::io(path, e))?;
+        let (managed, warnings) = parse(&text, path, allows_http)?;
+        for warning in &warnings {
+            log::warn!("{warning}");
+        }
+        managed
+    } else {
+        Managed::default()
+    };
+    Ok(managed)
+}
+
+fn parse(
+    text: &str,
+    file: &Path,
+    allows_http: bool,
+) -> Result<(Managed, Vec<String>), SettingsError> {
+    let typed: ManagedFile =
+        serde_json::from_str(text).map_err(|e| SettingsError::corrupt(file, &e))?;
+    let raw: Map<String, Value> =
+        serde_json::from_str(text).map_err(|e| SettingsError::corrupt(file, &e))?;
+    let mut warnings: Vec<String> = raw
+        .keys()
+        .filter(|key| !KNOWN_KEYS.contains(&key.as_str()))
+        .map(|key| format!("ignoring unknown key {key:?} in the managed config"))
+        .collect();
+    let machine = typed
+        .machine
+        .map(|machine| serde_json::to_value(machine).map_err(|e| SettingsError::invalid(file, e)))
+        .transpose()?;
+    let projects = typed.projects.map(|layer| layer.value);
+    check_read_only_forces_on(projects.as_ref(), file)?;
+    let limits = typed.limits.unwrap_or_default();
+    if let Some(egress) = &limits.llm_egress {
+        egress
+            .require_https_unless(allows_http)
+            .map_err(|e| SettingsError::invalid(file, e))?;
+        warnings.extend(egress.ignored_fields().iter().map(|field| {
+            format!("ignoring unknown field {field:?} in llm_egress of the managed config")
+        }));
+    }
+    Ok((
+        Managed {
+            machine,
+            projects,
+            limits,
+        },
+        warnings,
+    ))
+}
+
+fn check_read_only_forces_on(projects: Option<&Value>, file: &Path) -> Result<(), SettingsError> {
+    let forced_off = projects
+        .and_then(|layer| layer.get(READ_ONLY_FIELD))
+        .is_some_and(|value| value == &Value::Bool(false));
+    if forced_off {
+        Err(SettingsError::invalid(
+            file,
+            "projects.read_only can only force the mode on, omit it to leave it to the user",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[expect(
+    clippy::unwrap_used,
+    reason = "test code: panics on setup failure are acceptable"
+)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn parsed(text: &str) -> Result<(Managed, Vec<String>), SettingsError> {
+        parse(text, Path::new("managed-config.json"), false)
+    }
+
+    #[test]
+    fn the_new_syntax_gives_the_machine_part_the_every_project_part_and_the_limits() {
+        let (managed, warnings) = parsed(
+            r#"{
+                "machine": {"telemetry": {"enabled": false}},
+                "projects": {"read_only": true, "integrations": {"slack_message_footer": false}},
+                "limits": {"browser": {"max_level": "browse"}}
+            }"#,
+        )
+        .unwrap();
+        let machine = managed.machine.unwrap();
+        assert_eq!(machine.pointer("/telemetry/enabled"), Some(&json!(false)));
+        assert_eq!(machine.pointer("/telemetry/endpoint"), Some(&Value::Null));
+        assert_eq!(
+            managed.projects,
+            Some(json!({"read_only": true, "integrations": {"slack_message_footer": false}}))
+        );
+        assert!(managed.limits.browser.is_some());
+        assert!(managed.limits.llm_egress.is_none());
+        assert!(warnings.is_empty());
+    }
+
+    #[test]
+    fn the_old_syntax_is_skipped_and_each_key_is_named_in_a_warning() {
+        let (managed, warnings) = parsed(
+            r#"{"telemetry": {"enabled": false}, "access": {"read_only": true},
+                "llm_egress": {"anthropic_base_url": "https://gw.example"}}"#,
+        )
+        .unwrap();
+        assert!(managed.machine.is_none());
+        assert!(managed.projects.is_none());
+        assert!(managed.limits.llm_egress.is_none());
+        assert_eq!(warnings.len(), 3);
+        assert!(warnings.iter().any(|w| w.contains("\"telemetry\"")));
+        assert!(warnings.iter().any(|w| w.contains("\"access\"")));
+        assert!(warnings.iter().any(|w| w.contains("\"llm_egress\"")));
+    }
+
+    #[test]
+    fn an_unknown_top_level_key_next_to_known_ones_is_only_a_warning() {
+        let (managed, warnings) = parsed(r#"{"machine": {}, "future": 1}"#).unwrap();
+        assert!(managed.machine.is_some());
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("\"future\""));
+    }
+
+    #[test]
+    fn the_machine_part_cannot_carry_the_project_registry_the_active_project_or_the_ide() {
+        let (managed, _) = parsed(
+            r#"{"machine": {"projects": [{"name": "x", "dir": "/x"}], "active_project": "x",
+                "selected_ide": {"ide_name": "i", "port": 1}, "telemetry": {"enabled": true}}}"#,
+        )
+        .unwrap();
+        let machine = managed.machine.unwrap();
+        let keys: Vec<&String> = machine.as_object().unwrap().keys().collect();
+        assert_eq!(keys, vec!["telemetry", "ui"]);
+    }
+
+    #[test]
+    fn an_empty_object_forces_and_limits_nothing() {
+        let (managed, warnings) = parsed("{}").unwrap();
+        assert!(managed.machine.is_none() && managed.projects.is_none());
+        assert!(managed.limits.browser.is_none() && managed.limits.llm_egress.is_none());
+        assert!(warnings.is_empty());
+    }
+
+    #[test]
+    fn malformed_json_is_an_error_that_names_the_file_and_the_position() {
+        let error = parsed("{\n  \"machine\": {\n").unwrap_err();
+        match error {
+            SettingsError::Corrupt {
+                file, line, column, ..
+            } => {
+                assert_eq!(file, "managed-config.json");
+                assert_eq!((line, column), (3, 0));
+            }
+            other => panic!("expected Corrupt, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_wrong_type_inside_a_part_is_an_error_with_a_position() {
+        let error = parsed("{\n  \"projects\": {\"read_only\": \"yes\"}\n}").unwrap_err();
+        match error {
+            SettingsError::Corrupt { file, line, .. } => {
+                assert_eq!(file, "managed-config.json");
+                assert!(line >= 1);
+            }
+            other => panic!("expected Corrupt, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_misspelled_telemetry_field_is_an_error_instead_of_an_unlocked_field() {
+        assert!(parsed(r#"{"machine": {"telemetry": {"endpont": "https://corp:4318"}}}"#).is_err());
+    }
+
+    #[test]
+    fn read_only_false_is_an_error_because_the_file_cannot_force_the_mode_off() {
+        let error = parsed(r#"{"projects": {"read_only": false}}"#).unwrap_err();
+        assert!(matches!(error, SettingsError::Invalid { .. }));
+    }
+
+    #[test]
+    fn browser_limits_that_loosen_are_an_error() {
+        assert!(parsed(r#"{"limits": {"browser": {"relaxed": true}}}"#).is_err());
+    }
+
+    #[test]
+    fn an_egress_gateway_over_http_is_refused_unless_the_build_allows_it() {
+        let text = r#"{"limits": {"llm_egress": {"anthropic_base_url": "http://gw.example"}}}"#;
+        assert!(matches!(
+            parsed(text).unwrap_err(),
+            SettingsError::Invalid { .. }
+        ));
+        let (managed, _) = parse(text, Path::new("managed-config.json"), true).unwrap();
+        assert!(managed.limits.llm_egress.is_some());
+    }
+
+    #[test]
+    fn an_unknown_field_of_the_egress_gateway_is_a_warning() {
+        let (_, warnings) = parsed(
+            r#"{"limits": {"llm_egress": {"anthropic_base_url": "https://gw.example", "extra": 1}}}"#,
+        )
+        .unwrap();
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("\"extra\""));
+    }
+
+    #[test]
+    fn an_absent_file_forces_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let managed = read(&tmp.path().join("managed-config.json"), false).unwrap();
+        assert!(managed.machine.is_none() && managed.projects.is_none());
+    }
+
+    #[test]
+    fn an_unparsable_file_on_disk_is_a_hard_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("managed-config.json");
+        std::fs::write(&path, "{ not json").unwrap();
+        assert!(matches!(
+            read(&path, false).unwrap_err(),
+            SettingsError::Corrupt { .. }
+        ));
+    }
+}

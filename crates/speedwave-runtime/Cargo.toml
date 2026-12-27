@@ -11,6 +11,7 @@ homepage.workspace = true
 
 [dependencies]
 serde = { workspace = true }
+schemars = "1"
 serde_json = { workspace = true }
 serde_yaml_ng = { workspace = true }
 anyhow = { workspace = true }

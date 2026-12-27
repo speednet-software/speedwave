@@ -34,6 +34,19 @@ impl BuildFlavour {
     }
 }
 
+pub(crate) struct PolicySource {
+    pub(crate) path: PathBuf,
+    pub(crate) allows_http: bool,
+}
+
+pub(crate) fn policy_source(data_dir: &Path) -> anyhow::Result<Option<PolicySource>> {
+    let flavour = BuildFlavour::current();
+    Ok(managed_config_dir()?.map(|dir| PolicySource {
+        path: dir.join(flavour.policy_file_name(data_dir)),
+        allows_http: flavour.allows_http(),
+    }))
+}
+
 /// Root policy object read from the system-level managed-config file.
 #[derive(serde::Deserialize, Debug, Default)]
 pub struct ManagedConfig {

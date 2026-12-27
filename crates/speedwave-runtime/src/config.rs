@@ -19,7 +19,7 @@ pub const LLM_SCHEMA_VERSION: u32 = 3;
 pub const ANTHROPIC_PROVIDER_ID: &str = "anthropic";
 
 /// What class of backend a configured provider entry is (ADR-073).
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum LlmProviderKind {
     /// Anthropic via the user's Claude subscription (OAuth managed by Claude
@@ -60,7 +60,7 @@ pub fn is_foreign_anthropic_model(model: &str) -> bool {
 
 /// One configured LLM provider (ADR-073). Key VALUES never live here —
 /// they sit in `tokens/<project>/llm/<id>_api_key`; only presence flags do.
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, schemars::JsonSchema)]
 pub struct LlmProviderEntry {
     /// Stable user-scoped plugin-grade slug (`^[a-z][a-z0-9-]{0,63}$`);
     /// becomes the token file name segment + proxy `SPW_KEY_<ID>` env name.
@@ -88,7 +88,7 @@ pub struct LlmProviderEntry {
 }
 
 /// The provider+model a project's sessions start with (ADR-073).
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, schemars::JsonSchema)]
 pub struct LlmActive {
     /// `LlmProviderEntry::id` of the selected provider.
     pub provider_id: String,
@@ -100,7 +100,7 @@ pub struct LlmActive {
 
 /// LLM provider selection and model settings (ADR-073 migration). v1 = legacy
 /// flat fields; v2 = `providers` + `active`; v3 = + foreign-model quarantine.
-#[derive(Serialize, Deserialize, Default, Clone, Debug)]
+#[derive(Serialize, Deserialize, Default, Clone, Debug, schemars::JsonSchema)]
 pub struct LlmConfig {
     /// Provider id (`anthropic` | `local`; legacy aliases accepted on read).
     pub provider: Option<String>,
@@ -442,7 +442,7 @@ pub fn sync_llm_legacy_fields(llm: &mut LlmConfig) {
 }
 
 /// Claude container overrides: extra env, settings.json patch, LLM config.
-#[derive(Serialize, Deserialize, Default, Clone, Debug)]
+#[derive(Serialize, Deserialize, Default, Clone, Debug, schemars::JsonSchema)]
 pub struct ClaudeOverrides {
     /// Extra environment variables for the Claude container.
     pub env: Option<HashMap<String, String>>,
@@ -453,36 +453,39 @@ pub struct ClaudeOverrides {
 }
 
 /// Per-service enable toggle.
-#[derive(Serialize, Deserialize, Default, Clone, Debug)]
+#[derive(Serialize, Deserialize, Default, Clone, Debug, schemars::JsonSchema)]
 pub struct IntegrationConfig {
     /// Whether the integration is enabled (`None` = inherit default).
     pub enabled: Option<bool>,
     /// Access mode of the integration.
     #[serde(default, skip_serializing_if = "AccessMode::is_full")]
+    #[schemars(schema_with = "crate::settings::access_mode_schema")]
     pub access: AccessMode,
 }
 
 /// Browser integration entry.
-#[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq, schemars::JsonSchema)]
 pub struct BrowserIntegrationConfig {
     enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "AccessMode::is_full")]
+    #[schemars(schema_with = "crate::settings::access_mode_schema")]
     access: AccessMode,
     #[serde(flatten)]
     settings: BrowserSettings,
 }
 
-#[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq, schemars::JsonSchema)]
 pub struct GitForgeIntegrationConfig {
     pub(crate) enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "AccessMode::is_full")]
+    #[schemars(schema_with = "crate::settings::access_mode_schema")]
     pub(crate) access: AccessMode,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub repositories: Vec<String>,
 }
 
 /// Toggles for the macOS native integrations (Reminders, Calendar, Mail, Notes).
-#[derive(Serialize, Deserialize, Default, Clone, Debug)]
+#[derive(Serialize, Deserialize, Default, Clone, Debug, schemars::JsonSchema)]
 pub struct OsIntegrationsConfig {
     /// Reminders integration toggle.
     pub reminders: Option<IntegrationConfig>,
@@ -539,7 +542,7 @@ impl OsIntegrationsConfig {
 }
 
 /// Per-project integration toggles (built-in MCP services, OS, plugins).
-#[derive(Serialize, Deserialize, Default, Clone, Debug)]
+#[derive(Serialize, Deserialize, Default, Clone, Debug, schemars::JsonSchema)]
 pub struct IntegrationsConfig {
     /// Slack integration toggle.
     pub slack: Option<IntegrationConfig>,
@@ -857,7 +860,7 @@ pub struct ProjectUserEntry {
 }
 
 /// The IDE selected for the IDE bridge.
-#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, schemars::JsonSchema)]
 pub struct SelectedIde {
     /// Display name of the IDE.
     pub ide_name: String,
@@ -865,8 +868,9 @@ pub struct SelectedIde {
     pub port: u16,
 }
 
-#[derive(Serialize, Deserialize, Debug, Default, Clone, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, Default, Clone, PartialEq, schemars::JsonSchema)]
 #[serde(from = "UiPrefsWire")]
+#[schemars(!from)]
 pub struct UiPrefsConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     features: Option<crate::feature_flags::FeatureFlagsConfig>,
@@ -903,7 +907,7 @@ impl From<UiPrefsWire> for UiPrefsConfig {
     }
 }
 
-#[derive(Serialize, Deserialize, Debug, Default, Clone, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, Default, Clone, PartialEq, schemars::JsonSchema)]
 pub struct NotificationPrefsConfig {
     enabled: Option<bool>,
     turn_finished: Option<bool>,
@@ -947,7 +951,9 @@ impl From<NotificationPrefs> for NotificationPrefsConfig {
 }
 
 /// OTLP transport protocol for the telemetry exporter.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(
+    Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default, schemars::JsonSchema,
+)]
 pub enum OtlpProtocol {
     /// gRPC (default), typically on port 4317.
     #[default]
@@ -963,7 +969,7 @@ pub enum OtlpProtocol {
 
 /// User-layer OTLP telemetry config. Top-level user-only, like `ui`. Field
 /// semantics mirror [`TelemetryField`](crate::telemetry_env::TelemetryField).
-#[derive(Serialize, Deserialize, Default, Clone, PartialEq)]
+#[derive(Serialize, Deserialize, Default, Clone, PartialEq, schemars::JsonSchema)]
 pub struct TelemetryConfig {
     /// Master switch: emit telemetry at all.
     pub enabled: Option<bool>,
@@ -1038,7 +1044,7 @@ impl std::fmt::Debug for TelemetryConfig {
 
 /// MDM-layer telemetry policy. Presence IS the lock; unknown keys are rejected
 /// (fail-closed) so a misspelled admin key never silently unlocks (ADR-076).
-#[derive(Serialize, Deserialize, Default, Clone, PartialEq)]
+#[derive(Serialize, Deserialize, Default, Clone, PartialEq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ManagedTelemetryConfig {
     /// Force the master switch (kill-switch when `false`).
@@ -1114,8 +1120,9 @@ impl std::fmt::Debug for ManagedTelemetryConfig {
 
 /// User-layer PII policy selection: the set of enabled policies plus user-defined
 /// definitions. Deserialization migrates the v1 shape; see `PiiPolicyUserConfigShape`.
-#[derive(Serialize, Deserialize, Debug, Default, Clone, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, Default, Clone, PartialEq, schemars::JsonSchema)]
 #[serde(try_from = "PiiPolicyUserConfigShape")]
+#[schemars(!try_from)]
 pub struct PiiPolicyUserConfig {
     /// Enabled policy ids: builtin template ids and/or ids from `custom_policies`.
     pub policies: Vec<String>,
@@ -1127,7 +1134,7 @@ pub struct PiiPolicyUserConfig {
 }
 
 /// A user-defined policy: same shape as a builtin template, defined in config.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PiiPolicyDefinition {
     /// Policy id, same charset rules as template ids; must not collide with a builtin id.
@@ -2338,7 +2345,7 @@ fn sanitize_repo_env(env: Option<HashMap<String, String>>) -> Option<HashMap<Str
     })
 }
 
-fn repo_env_key_is_denied(key: &str) -> bool {
+pub(crate) fn repo_env_key_is_denied(key: &str) -> bool {
     let telemetry_denied = std::iter::once(crate::telemetry_env::ENABLE_KEY).chain(
         crate::telemetry_env::TelemetryField::ALL
             .iter()

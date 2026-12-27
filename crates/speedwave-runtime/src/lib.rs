@@ -55,6 +55,7 @@ mod runtime;
 mod secret_store;
 mod secrets_tmpfs;
 mod session;
+mod settings;
 mod signing;
 mod slash;
 mod stream;
@@ -418,6 +419,16 @@ pub mod api {
             any_cli_session_active, instance_env_argv, kill_by_instance_command, new_instance_id,
             reap_instance, reap_unconfirmed, CliSessionGuard, QueuedMessageService,
             SESSION_INSTANCE_ENV,
+        };
+    }
+    /// Items of `settings` that other crates use.
+    pub mod settings {
+        pub use crate::llm_egress::LlmEgress;
+        pub use crate::settings::{
+            import_legacy_config, limits, load, load_machine, machine_settings_schema,
+            managed_config_schema, project_settings_schema, update, update_machine, Effective,
+            Limits, Locks, MachineSettings, ProjectSettings, RegisteredProject, Saved,
+            SettingsError,
         };
     }
     /// Items of `slash` that other crates use.
