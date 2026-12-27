@@ -158,6 +158,37 @@ pub(crate) fn merge_log_sources(sources: LogSources, project: &str) -> String {
     ))
 }
 
+fn qualify_compose_sources(raw: &str, project: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for line in raw.split('\n').filter(|line| !line.is_empty()) {
+        match line.split_once(" | ") {
+            Some((container, rest)) if has_source_prefix(line) => {
+                let service = speedwave_runtime::api::consts::strip_compose_container_prefix(
+                    container.trim_end(),
+                    project,
+                );
+                out.push_str(&format!("{project}.{service} | {rest}\n"));
+            }
+            _ => {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+    }
+    out
+}
+
+fn log_projects(project: &str, also: Option<Vec<String>>) -> Result<Vec<String>, String> {
+    let mut projects = vec![project.to_string()];
+    for other in also.unwrap_or_default() {
+        check_project(&other)?;
+        if !projects.contains(&other) {
+            projects.push(other);
+        }
+    }
+    Ok(projects)
+}
+
 const COMPOSE_LOGS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 static COMPOSE_LOGS_IN_FLIGHT: std::sync::atomic::AtomicBool =
@@ -170,7 +201,7 @@ fn compose_busy_marker() -> String {
     )
 }
 
-async fn fetch_compose_logs_bounded(project: String, tail: u32) -> String {
+async fn fetch_compose_logs_bounded(projects: Vec<String>, tail: u32) -> String {
     use std::sync::atomic::Ordering;
     if COMPOSE_LOGS_IN_FLIGHT
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -187,11 +218,19 @@ async fn fetch_compose_logs_bounded(project: String, tail: u32) -> String {
     let handle = tokio::task::spawn_blocking(move || {
         let _guard = InFlightGuard;
         let rt = speedwave_runtime::api::runtime::detect_runtime();
+        let mut combined = String::new();
         if rt.is_available() {
-            rt.compose_logs(&project, tail).unwrap_or_default()
-        } else {
-            String::new()
+            for (index, project) in projects.iter().enumerate() {
+                let raw = rt.compose_logs(project, tail).unwrap_or_default();
+                combined.push_str(&if index == 0 {
+                    raw
+                } else {
+                    qualify_compose_sources(&raw, project)
+                });
+                combined.push('\n');
+            }
         }
+        combined
     });
     match tokio::time::timeout(COMPOSE_LOGS_TIMEOUT, handle).await {
         Ok(Ok(s)) => s,
@@ -207,12 +246,17 @@ async fn fetch_compose_logs_bounded(project: String, tail: u32) -> String {
 }
 
 #[tauri::command]
-pub(crate) async fn get_all_logs(project: String, tail: Option<u32>) -> Result<String, String> {
+pub(crate) async fn get_all_logs(
+    project: String,
+    tail: Option<u32>,
+    also_projects: Option<Vec<String>>,
+) -> Result<String, String> {
     check_project(&project)?;
+    let compose_projects = log_projects(&project, also_projects)?;
     let tail_u32 = tail.unwrap_or(200).min(10_000);
     let tail_us = tail_u32 as usize;
 
-    let compose = fetch_compose_logs_bounded(project.clone(), tail_u32).await;
+    let compose = fetch_compose_logs_bounded(compose_projects, tail_u32).await;
 
     tokio::task::spawn_blocking(move || -> Result<String, String> {
         let desktop = match desktop_log_dir() {
@@ -795,6 +839,39 @@ mod tests {
     }
 
     #[test]
+    fn qualify_compose_sources_names_the_project_before_the_service() {
+        let prefix = speedwave_runtime::api::consts::compose_prefix();
+        let raw = format!("{prefix}_acme_mcp-hub | [14:34:02] INFO  hello\ncontinued line\n");
+
+        let out = qualify_compose_sources(&raw, "acme");
+
+        assert_eq!(
+            out,
+            "acme.mcp-hub | [14:34:02] INFO  hello\ncontinued line\n"
+        );
+    }
+
+    #[test]
+    fn log_projects_lists_the_primary_first_without_duplicates() {
+        let projects = log_projects(
+            "acme",
+            Some(vec![
+                "globex".to_string(),
+                "acme".to_string(),
+                "globex".to_string(),
+            ]),
+        )
+        .unwrap();
+
+        assert_eq!(projects, vec!["acme", "globex"]);
+    }
+
+    #[test]
+    fn log_projects_refuses_an_invalid_project_name() {
+        assert!(log_projects("acme", Some(vec!["../x".to_string()])).is_err());
+    }
+
+    #[test]
     fn compose_busy_marker_has_parseable_shape() {
         let marker = compose_busy_marker();
         assert!(marker.starts_with("compose | 2"), "got: {marker}");
@@ -810,7 +887,7 @@ mod tests {
             .build()
             .unwrap();
         COMPOSE_LOGS_IN_FLIGHT.store(true, Ordering::SeqCst);
-        let out = rt.block_on(fetch_compose_logs_bounded("p".to_string(), 10));
+        let out = rt.block_on(fetch_compose_logs_bounded(vec!["p".to_string()], 10));
         COMPOSE_LOGS_IN_FLIGHT.store(false, Ordering::SeqCst);
         assert!(out.contains("container logs unavailable"), "got: {out}");
     }
