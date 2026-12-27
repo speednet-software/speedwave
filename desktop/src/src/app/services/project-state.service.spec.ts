@@ -3,7 +3,6 @@ import { computed } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import {
   ProjectStateService,
-  projectServicesRunning,
   unhealthySummary,
   authStatusToProjectStatus,
   type AuthStatusResponse,
@@ -13,6 +12,7 @@ import { LoggerService } from './logger.service';
 import { MockTauriService, MOCK_BUNDLE_RECONCILE_DONE } from '../testing/mock-tauri.service';
 import { createDeferred } from '../testing/deferred';
 import { HealthStoreService } from './health-store.service';
+import type { SystemHealthReport } from '../models/health';
 import { makeProject, makeService, makeSystemHealth } from '../testing/health-report';
 import { makeMockLogger } from '../testing/mock-logger';
 
@@ -2488,31 +2488,67 @@ describe('ProjectStateService', () => {
     });
   });
 
-  describe('projectServicesRunning', () => {
-    it('is true when every service of the project runs', () => {
-      expect(projectServicesRunning(makeSystemHealth(), 'test')).toBe(true);
+  describe('health gate acceptance', () => {
+    const gateWith = async (report: SystemHealthReport): Promise<void> => {
+      mockTauri.invokeHandler = async (cmd: string) => {
+        switch (cmd) {
+          case 'list_projects':
+            return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
+          case 'get_bundle_reconcile_state':
+            return MOCK_BUNDLE_RECONCILE_DONE;
+          case 'check_containers_running':
+            return true;
+          case 'get_auth_status':
+            return {
+              api_key_configured: false,
+              oauth_authenticated: true,
+              needs_anthropic_auth: true,
+              provider_configured: true,
+            };
+          case 'get_system_health':
+            return report;
+          default:
+            return undefined;
+        }
+      };
+      service.healthGatePollMs = 1;
+      service.healthGateTimeoutMs = 5;
+      await service.init();
+    };
+
+    it('passes when every service of the project runs', async () => {
+      await gateWith(makeSystemHealth());
+
+      expect(service.status()).toBe('ready');
     });
 
-    it('is false while one service has no container', () => {
-      const report = makeSystemHealth({
-        projects: [
-          makeProject('test', {
-            services: [makeService('claude'), makeService('mcp-hub', { state: 'not_created' })],
-          }),
-        ],
-      });
+    it('waits while a service has no container', async () => {
+      await gateWith(
+        makeSystemHealth({
+          projects: [
+            makeProject('test', {
+              services: [makeService('claude'), makeService('mcp-hub', { state: 'not_created' })],
+            }),
+          ],
+        })
+      );
 
-      expect(projectServicesRunning(report, 'test')).toBe(false);
+      expect(service.status()).toBe('error');
+      expect(service.error).toContain('mcp-hub');
     });
 
-    it('is false for a project the report does not list', () => {
-      expect(projectServicesRunning(makeSystemHealth(), 'other')).toBe(false);
+    it('waits for a project the report does not list', async () => {
+      await gateWith(makeSystemHealth({ projects: [makeProject('other')] }));
+
+      expect(service.status()).toBe('error');
+      expect(service.error).toContain('project has no containers');
     });
 
-    it('is false while the VM is stopped', () => {
-      const report = makeSystemHealth({ vm: { running: false, vm_type: 'Lima' } });
+    it('does not accept a report whose read failed', async () => {
+      await gateWith(makeSystemHealth({ read_error: 'engine not answering' }));
 
-      expect(projectServicesRunning(report, 'test')).toBe(false);
+      expect(service.status()).toBe('error');
+      expect(service.error).toContain('stacks unreadable: engine not answering');
     });
   });
 

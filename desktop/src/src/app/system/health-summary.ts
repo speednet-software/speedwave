@@ -6,12 +6,20 @@ import type {
   SystemHealthReport,
 } from '../models/health';
 
-/**
- * Whether a service needs the person's attention: it ended on its own or waits for a restart.
- * @param service - Service of a project stack.
- */
-export function needsAttention(service: ServiceHealth): boolean {
-  return service.state === 'exited' || service.restart_needed !== null;
+const CLAUDE_SERVICE = 'claude';
+
+interface HealthTotals {
+  exited: number;
+  restartNeeded: number;
+  runningProjects: number;
+  runningContainers: number;
+}
+
+type SummaryTone = 'ok' | 'attention' | 'failed' | 'neutral';
+
+interface HealthSummary {
+  text: string;
+  tone: SummaryTone;
 }
 
 /**
@@ -23,16 +31,31 @@ export function attentionCount(report: SystemHealthReport | null): number {
   return report.projects.reduce((n, p) => n + p.services.filter(needsAttention).length, 0);
 }
 
-/** Counts that head the Health tab. */
-export interface HealthTotals {
-  exited: number;
-  restartNeeded: number;
-  runningProjects: number;
-  runningContainers: number;
+/**
+ * The sentence that heads the Health tab with the tone of its dot.
+ * @param report - Latest system health report.
+ */
+export function healthSummary(report: SystemHealthReport): HealthSummary {
+  const { exited, restartNeeded, runningContainers } = healthTotals(report.projects);
+  const waiting = [
+    exited > 0 ? `${counted(exited, 'service', 'services')} ended unexpectedly` : '',
+    restartNeeded > 0 ? `${restartNeeded} waiting for restart` : '',
+  ].filter((part) => part !== '');
+  const cases: [boolean, HealthSummary][] = [
+    [waiting.length > 0, { text: waiting.join(', '), tone: exited > 0 ? 'failed' : 'attention' }],
+    [report.read_error !== null, { text: 'The containers could not be read', tone: 'attention' }],
+    [!report.vm.running, { text: 'The VM is stopped', tone: 'neutral' }],
+    [
+      report.projects.length === 0,
+      { text: 'No project has containers in the VM', tone: 'neutral' },
+    ],
+    [runningContainers === 0, { text: 'No service is running', tone: 'neutral' }],
+  ];
+  return cases.find(([applies]) => applies)?.[1] ?? { text: 'All services running', tone: 'ok' };
 }
 
 /**
- * Totals over all project stacks.
+ * Counts that head the Health tab.
  * @param projects - Project stacks of the report.
  */
 export function healthTotals(projects: readonly ProjectHealth[]): HealthTotals {
@@ -46,29 +69,26 @@ export function healthTotals(projects: readonly ProjectHealth[]): HealthTotals {
 }
 
 /**
- * Whether any service of the project runs.
- * @param project - Project stack.
+ * What stopping or restarting would end, for the confirmation dialog; empty when nothing would end.
+ * @param project - Project stack whose `claude` container the operation touches.
  */
-export function projectRuns(project: ProjectHealth): boolean {
-  return project.services.some((s) => s.state === 'running');
-}
-
-/**
- * Number of sessions that run in the project's `claude` container.
- * @param sessions - Session counts of a project, or null when unknown.
- */
-export function sessionTotal(sessions: SessionCounts | null): number {
-  return sessions ? sessions.chat + sessions.cli : 0;
-}
-
-/**
- * Plural phrase, e.g. "2 chat tabs" or "1 CLI session".
- * @param count - How many.
- * @param singular - Noun for one.
- * @param plural - Noun for several.
- */
-function counted(count: number, singular: string, plural: string): string {
-  return `${count} ${count === 1 ? singular : plural}`;
+export function confirmationBody(project: ProjectHealth): string {
+  const { sessions } = project;
+  const ending = [
+    sessions && sessions.chat > 0
+      ? counted(sessions.chat, 'chat tab in Desktop', 'chat tabs in Desktop')
+      : '',
+    sessions && sessions.cli > 0 ? counted(sessions.cli, 'CLI session', 'CLI sessions') : '',
+  ].filter((part) => part !== '');
+  const unknown = sessions === null && projectRuns(project);
+  const bodies: [boolean, string][] = [
+    [ending.length > 0, `This ends ${ending.join(' and ')}. The conversations stay in history.`],
+    [
+      unknown,
+      'The number of sessions in this project is unknown, so sessions may end. The conversations stay in history.',
+    ],
+  ];
+  return bodies.find(([applies]) => applies)?.[1] ?? '';
 }
 
 /**
@@ -77,38 +97,11 @@ function counted(count: number, singular: string, plural: string): string {
  */
 export function sessionsPhrase(sessions: SessionCounts | null): string {
   if (!sessions) return '';
-  const parts: string[] = [];
-  if (sessions.chat > 0)
-    parts.push(counted(sessions.chat, 'Desktop chat tab', 'Desktop chat tabs'));
-  if (sessions.cli > 0) parts.push(counted(sessions.cli, 'CLI session', 'CLI sessions'));
+  const parts = [
+    sessions.chat > 0 ? counted(sessions.chat, 'Desktop chat tab', 'Desktop chat tabs') : '',
+    sessions.cli > 0 ? counted(sessions.cli, 'CLI session', 'CLI sessions') : '',
+  ].filter((part) => part !== '');
   return parts.length > 0 ? parts.join(', ') : 'no sessions';
-}
-
-/**
- * The sessions an operation would end, for the confirmation dialog.
- * @param sessions - Session counts of a project, or null when unknown.
- */
-export function endingSessionsPhrase(sessions: SessionCounts | null): string {
-  if (!sessions) return '';
-  const parts: string[] = [];
-  if (sessions.chat > 0)
-    parts.push(counted(sessions.chat, 'chat tab in Desktop', 'chat tabs in Desktop'));
-  if (sessions.cli > 0) parts.push(counted(sessions.cli, 'CLI session', 'CLI sessions'));
-  return parts.join(' and ');
-}
-
-/**
- * Short duration such as `3h 12m`, `52m`, `1d 4h` or `under 1m`.
- * @param ms - Duration in milliseconds.
- */
-export function formatDuration(ms: number): string {
-  const minutes = Math.floor(Math.max(ms, 0) / 60_000);
-  if (minutes < 1) return 'under 1m';
-  const days = Math.floor(minutes / 1440);
-  const hours = Math.floor((minutes % 1440) / 60);
-  if (days > 0) return `${days}d ${hours}h`;
-  if (hours > 0) return `${hours}h ${minutes % 60}m`;
-  return `${minutes}m`;
 }
 
 /**
@@ -122,20 +115,20 @@ export function elapsedSince(iso: string | null, now: number): string {
 }
 
 /**
- * Label of the PII NER detector's state with its holder, e.g. `ready · port 51734 · held by CLI session (PID 4812)`.
+ * Port and holder of the PII NER detector, e.g. `port 51734 · held by CLI session (PID 4812)`.
  * @param pii - Detector health from the host section.
  */
 export function piiNerDetail(pii: PiiNerHealth): string {
-  const parts: string[] = [];
-  if (pii.port !== null) parts.push(`port ${pii.port}`);
-  if (pii.holder?.kind === 'desktop') parts.push('held by Desktop');
-  if (pii.holder?.kind === 'cli') parts.push(`held by CLI session (PID ${pii.holder.pid})`);
-  return parts.join(' · ');
+  const parts = [
+    pii.port !== null ? `port ${pii.port}` : '',
+    pii.holder?.kind === 'desktop' ? 'held by Desktop' : '',
+    pii.holder?.kind === 'cli' ? `held by CLI session (PID ${pii.holder.pid})` : '',
+  ];
+  return parts.filter((part) => part !== '').join(' · ');
 }
 
 /**
- * Names of the compose log sources of every project in the report. The active project's services keep
- * their plain name; another project's are prefixed with `<project>.`, as the log command prefixes them.
+ * Compose log sources of every project; another project's are prefixed with `<project>.`.
  * @param report - Latest system health report, or null.
  * @param activeProject - Name of the active project.
  */
@@ -152,7 +145,7 @@ export function composeLogSources(
 }
 
 /**
- * Names of the projects whose logs the log command reads besides the active one.
+ * Names of the projects with containers whose logs the log command reads besides the active one.
  * @param report - Latest system health report, or null.
  * @param activeProject - Name of the active project.
  */
@@ -161,5 +154,39 @@ export function otherLogProjects(
   activeProject: string | null
 ): string[] {
   if (!report) return [];
-  return report.projects.map((p) => p.name).filter((name) => name !== activeProject);
+  return report.projects
+    .filter((p) => p.name !== activeProject && p.services.some((s) => s.state !== 'not_created'))
+    .map((p) => p.name);
+}
+
+/**
+ * Whether a service needs the person's attention: it ended on its own or waits for a restart.
+ * @param service - Service of a project stack.
+ */
+export function needsAttention(service: ServiceHealth): boolean {
+  return service.state === 'exited' || service.restart_needed !== null;
+}
+
+/**
+ * Whether the project runs: its `claude` service is running.
+ * @param project - Project stack.
+ */
+export function projectRuns(project: ProjectHealth): boolean {
+  return project.services.some((s) => s.name === CLAUDE_SERVICE && s.state === 'running');
+}
+
+function counted(count: number, singular: string, plural: string): string {
+  return `${count} ${count === 1 ? singular : plural}`;
+}
+
+function formatDuration(ms: number): string {
+  const minutes = Math.floor(Math.max(ms, 0) / 60_000);
+  const days = Math.floor(minutes / 1440);
+  const hours = Math.floor((minutes % 1440) / 60);
+  const forms: [boolean, string][] = [
+    [minutes < 1, 'under 1m'],
+    [days > 0, `${days}d ${hours}h`],
+    [hours > 0, `${hours}h ${minutes % 60}m`],
+  ];
+  return forms.find(([applies]) => applies)?.[1] ?? `${minutes}m`;
 }

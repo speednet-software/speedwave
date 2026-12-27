@@ -92,6 +92,38 @@ describe('HealthViewComponent', () => {
       expect(text('health-summary-meta')).toBe('1 project running in the VM · 2 containers up');
     });
 
+    it('is neutral while the VM runs without containers', async () => {
+      await show(makeSystemHealth({ projects: [] }));
+
+      expect(text('health-summary-text')).toBe('No project has containers in the VM');
+      expect(el('health-summary')?.querySelector('.dot')?.getAttribute('style')).toContain(
+        'var(--ink-mute)'
+      );
+    });
+
+    it('is neutral when every project is stopped or not created', async () => {
+      await show(
+        makeSystemHealth({
+          projects: [
+            projectWith('a', { services: [makeServiceIn('claude', 'stopped')] }),
+            projectWith('b', { services: [makeServiceIn('claude', 'not_created')] }),
+          ],
+        })
+      );
+
+      expect(text('health-summary-text')).toBe('No service is running');
+      expect(text('health-summary-text')).not.toContain('All services');
+    });
+
+    it('is not green when the read failed and the last read is empty', async () => {
+      await show(makeSystemHealth({ read_error: 'timed out', projects: [] }));
+
+      expect(text('health-summary-text')).toBe('The containers could not be read');
+      expect(el('health-summary')?.querySelector('.dot')?.getAttribute('style')).toContain(
+        'var(--amber)'
+      );
+    });
+
     it('names services that ended unexpectedly and services waiting for a restart', async () => {
       await show(
         makeSystemHealth({
@@ -207,7 +239,10 @@ describe('HealthViewComponent', () => {
         makeSystemHealth({
           projects: [
             projectWith('a', { sessions: { chat: 0, cli: 0 } }),
-            projectWith('unknown', { sessions: null }),
+            projectWith('idle', {
+              sessions: null,
+              services: [makeServiceIn('claude', 'stopped'), makeService('mcp-hub')],
+            }),
           ],
         })
       );
@@ -242,10 +277,13 @@ describe('HealthViewComponent', () => {
       expect(overlay('health-confirm')).toBeNull();
     });
 
-    it('treats an unknown session count as no sessions', async () => {
-      await click('health-stop-project-unknown');
+    it('restarts the claude service of a project whose claude container does not run at once', async () => {
+      await click('health-restart-idle-claude');
 
-      expect(commands).toEqual([{ name: 'stop_project', args: { project: 'unknown' } }]);
+      expect(commands).toEqual([
+        { name: 'restart_service', args: { project: 'idle', service: 'claude' } },
+      ]);
+      expect(overlay('health-confirm')).toBeNull();
     });
   });
 
@@ -306,6 +344,38 @@ describe('HealthViewComponent', () => {
     });
   });
 
+  describe('operations with an unknown session count', () => {
+    beforeEach(async () => {
+      await show(makeSystemHealth({ projects: [projectWith('a', { sessions: null })] }));
+    });
+
+    it.each(['health-stop-project-a', 'health-restart-project-a'])(
+      '%s asks first and says the count is unknown',
+      async (id) => {
+        await click(id);
+
+        expect(commands).toEqual([]);
+        expect(overlay('modal-body')?.textContent).toContain('unknown');
+      }
+    );
+
+    it.each(['health-restart-a-claude', 'health-stop-a-claude'])('%s asks first', async (id) => {
+      await click(id);
+
+      expect(commands).toEqual([]);
+      expect(overlay('health-confirm')).not.toBeNull();
+    });
+
+    it('runs after the confirmation', async () => {
+      await click('health-stop-project-a');
+
+      (overlay('health-confirm-ok') as HTMLButtonElement).click();
+      await fixture.whenStable();
+
+      expect(commands).toEqual([{ name: 'stop_project', args: { project: 'a' } }]);
+    });
+  });
+
   describe('failed operation', () => {
     it('shows the error and lets it be dismissed', async () => {
       mockTauri.invokeHandler = async (cmd: string) => {
@@ -335,10 +405,36 @@ describe('HealthViewComponent', () => {
 
       expect(el('health-start-project-a')).not.toBeNull();
       expect(el('health-stop-project-a')).toBeNull();
-      expect(el('health-restart-project-a')).not.toBeNull();
+      expect(el('health-restart-project-a')).toBeNull();
 
       await click('health-start-project-a');
       expect(commands).toEqual([{ name: 'start_project', args: { project: 'a' } }]);
+    });
+  });
+
+  describe('running project', () => {
+    it('offers Restart project and Stop project and no Start project', async () => {
+      await show();
+
+      expect(el('health-restart-project-test')).not.toBeNull();
+      expect(el('health-stop-project-test')).not.toBeNull();
+      expect(el('health-start-project-test')).toBeNull();
+    });
+
+    it('does not count a project as running when only another service runs', async () => {
+      await show(
+        makeSystemHealth({
+          projects: [
+            projectWith('a', {
+              services: [makeServiceIn('claude', 'exited'), makeService('proxy')],
+            }),
+          ],
+        })
+      );
+
+      expect(el('health-start-project-a')).not.toBeNull();
+      expect(el('health-stop-project-a')).toBeNull();
+      expect(text('health-summary-meta')).toContain('0 projects running');
     });
   });
 

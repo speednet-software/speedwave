@@ -3,8 +3,9 @@ import {
   attentionCount,
   composeLogSources,
   elapsedSince,
-  endingSessionsPhrase,
-  formatDuration,
+  confirmationBody,
+  healthSummary,
+  projectRuns,
   needsAttention,
   otherLogProjects,
   piiNerDetail,
@@ -45,7 +46,9 @@ describe('health-summary', () => {
     });
   });
 
-  describe('formatDuration', () => {
+  describe('elapsedSince durations', () => {
+    const NOW = Date.parse('2026-12-27T13:00:00Z');
+
     it.each([
       [0, 'under 1m'],
       [59_000, 'under 1m'],
@@ -53,8 +56,8 @@ describe('health-summary', () => {
       [(3 * 60 + 12) * 60_000, '3h 12m'],
       [(28 * 60 + 5) * 60_000, '1d 4h'],
       [-5_000, 'under 1m'],
-    ])('%d ms is %s', (ms, expected) => {
-      expect(formatDuration(ms)).toBe(expected);
+    ])('%d ms ago is %s', (ms, expected) => {
+      expect(elapsedSince(new Date(NOW - ms).toISOString(), NOW)).toBe(expected);
     });
   });
 
@@ -81,13 +84,101 @@ describe('health-summary', () => {
       expect(sessionsPhrase({ chat: 0, cli: 0 })).toBe('no sessions');
       expect(sessionsPhrase(null)).toBe('');
     });
+  });
 
-    it('lists what an operation ends', () => {
-      expect(endingSessionsPhrase({ chat: 2, cli: 1 })).toBe(
-        '2 chat tabs in Desktop and 1 CLI session'
+  describe('confirmationBody', () => {
+    const project = (overrides: Parameters<typeof makeProject>[1]) => makeProject('a', overrides);
+
+    it('lists the chat tabs and CLI sessions that would end', () => {
+      expect(confirmationBody(project({ sessions: { chat: 2, cli: 1 } }))).toBe(
+        'This ends 2 chat tabs in Desktop and 1 CLI session. The conversations stay in history.'
       );
-      expect(endingSessionsPhrase({ chat: 0, cli: 2 })).toBe('2 CLI sessions');
-      expect(endingSessionsPhrase(null)).toBe('');
+      expect(confirmationBody(project({ sessions: { chat: 0, cli: 2 } }))).toContain(
+        'This ends 2 CLI sessions.'
+      );
+    });
+
+    it('is empty when no session runs', () => {
+      expect(confirmationBody(project({ sessions: { chat: 0, cli: 0 } }))).toBe('');
+    });
+
+    it('says the count is unknown when claude runs and the count is missing', () => {
+      expect(confirmationBody(project({ sessions: null }))).toContain('unknown');
+    });
+
+    it('is empty when the count is missing because claude does not run', () => {
+      const stopped = project({
+        sessions: null,
+        services: [makeService('claude', { state: 'stopped' })],
+      });
+
+      expect(confirmationBody(stopped)).toBe('');
+    });
+  });
+
+  describe('projectRuns', () => {
+    it('follows the claude service, not the other services', () => {
+      const claudeDown = makeProject('a', {
+        services: [makeService('claude', { state: 'exited' }), makeService('proxy')],
+      });
+
+      expect(projectRuns(claudeDown)).toBe(false);
+      expect(projectRuns(makeProject('a'))).toBe(true);
+    });
+  });
+
+  describe('healthSummary', () => {
+    const summary = (overrides: Parameters<typeof makeSystemHealth>[0]) =>
+      healthSummary(makeSystemHealth(overrides));
+
+    it('is green when every project runs', () => {
+      expect(summary({})).toEqual({ text: 'All services running', tone: 'ok' });
+    });
+
+    it('is red when a service ended and amber when one waits for a restart', () => {
+      const exited = makeProject('a', { services: [makeService('claude', { state: 'exited' })] });
+      const waiting = makeProject('a', {
+        services: [makeService('claude', { restart_needed: { reason: 'r' } })],
+      });
+
+      expect(summary({ projects: [exited] })).toEqual({
+        text: '1 service ended unexpectedly',
+        tone: 'failed',
+      });
+      expect(summary({ projects: [waiting] })).toEqual({
+        text: '1 waiting for restart',
+        tone: 'attention',
+      });
+    });
+
+    it('is neutral while the VM runs without containers', () => {
+      expect(summary({ projects: [] }).tone).toBe('neutral');
+    });
+
+    it('is neutral when every project is stopped or not created', () => {
+      const stopped = makeProject('a', { services: [makeService('claude', { state: 'stopped' })] });
+      const absent = makeProject('b', {
+        services: [makeService('claude', { state: 'not_created' })],
+      });
+
+      expect(summary({ projects: [stopped, absent] })).toEqual({
+        text: 'No service is running',
+        tone: 'neutral',
+      });
+    });
+
+    it('is not green when the read failed, even with an empty last read', () => {
+      expect(summary({ read_error: 'timed out', projects: [] })).toEqual({
+        text: 'The containers could not be read',
+        tone: 'attention',
+      });
+      expect(summary({ read_error: 'timed out' }).tone).toBe('attention');
+    });
+
+    it('says the VM is stopped', () => {
+      expect(summary({ vm: { running: false, vm_type: 'Lima' }, projects: [] }).text).toBe(
+        'The VM is stopped'
+      );
     });
   });
 
@@ -120,8 +211,13 @@ describe('health-summary', () => {
       expect(composeLogSources(report, 'a')).toEqual(['claude', 'b.claude']);
     });
 
-    it('lists the projects other than the active one', () => {
-      expect(otherLogProjects(report, 'a')).toEqual(['b']);
+    it('lists the projects other than the active one that have containers', () => {
+      const absent = makeProject('c', {
+        services: [makeService('claude', { state: 'not_created' })],
+      });
+      const withAbsent = makeSystemHealth({ projects: [...report.projects, absent] });
+
+      expect(otherLogProjects(withAbsent, 'a')).toEqual(['b']);
       expect(otherLogProjects(report, null)).toEqual(['a', 'b']);
     });
 

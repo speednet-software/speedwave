@@ -132,10 +132,7 @@ export function sortLogLinesByTime(lines: LogLine[]): LogLine[] {
     .map((k) => k.line);
 }
 
-/**
- * Logs tab of the System screen: a filter toolbar above the merged log stream of the app and of the
- * containers of every project in the VM.
- */
+/** Logs tab of the System screen. */
 @Component({
   selector: 'app-logs-view',
   imports: [TooltipDirective],
@@ -517,7 +514,6 @@ export class LogsViewComponent implements OnInit, OnDestroy {
     if (target) this.setSource(target.value);
   }
 
-  /** Fall back to `all` if the active source filter is neither in the latest log set nor a service of the report. */
   private reconcileSourceFilter(): void {
     const active = this.filters().source;
     if (active === 'all') return;

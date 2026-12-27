@@ -32,21 +32,6 @@ export const HEALTH_GATE_POLL_MS = 1500;
 export const HEALTH_GATE_TIMEOUT_MS = 120_000;
 
 /**
- * Whether every expected service of a project runs in the report.
- * @param report - Latest system health report.
- * @param project - Project name.
- */
-export function projectServicesRunning(report: SystemHealthReport, project: string): boolean {
-  const stack = report.projects.find((p) => p.name === project);
-  return (
-    report.vm.running &&
-    stack !== undefined &&
-    stack.services.length > 0 &&
-    stack.services.every((s) => s.state === 'running')
-  );
-}
-
-/**
  * Human-readable reason for a failed health gate.
  * @param report - Last health snapshot, or null if none arrived.
  * @param project - Project name the gate waited for.
@@ -425,7 +410,6 @@ export class ProjectStateService {
   healthGatePollMs = HEALTH_GATE_POLL_MS;
   healthGateTimeoutMs = HEALTH_GATE_TIMEOUT_MS;
 
-  /** Polls `get_system_health` until every service of the active project runs; throws on timeout. */
   private async waitForSystemHealthy(): Promise<void> {
     const deadline = Date.now() + this.healthGateTimeoutMs;
     const project = this.activeProject() ?? '';
@@ -816,4 +800,15 @@ export class ProjectStateService {
   private notifySettled(): void {
     for (const cb of this.settledListeners) cb();
   }
+}
+
+function projectServicesRunning(report: SystemHealthReport, project: string): boolean {
+  const stack = report.projects.find((p) => p.name === project);
+  return (
+    report.vm.running &&
+    report.read_error === null &&
+    stack !== undefined &&
+    stack.services.length > 0 &&
+    stack.services.every((s) => s.state === 'running')
+  );
 }

@@ -10,25 +10,30 @@ import { HealthViewComponent } from './health-view.component';
 import { LogsViewComponent } from '../logs-view/logs-view.component';
 import { attentionCount } from './health-summary';
 
-/** The two tabs of the System screen. */
-export type SystemTab = 'health' | 'logs';
+type SystemTab = 'health' | 'logs';
 
 const TABS: readonly { id: SystemTab; label: string }[] = [
   { id: 'health', label: 'Health' },
   { id: 'logs', label: 'Logs' },
 ];
 
-/** Time window of a diagnostics export. */
-export type ExportWindow = '2h' | '24h' | '7d' | '30d';
+type ExportWindow = '2h' | '24h' | '7d' | '30d';
 
-export const EXPORT_WINDOWS: readonly { value: ExportWindow; label: string }[] = [
+const EXPORT_WINDOWS: readonly { value: ExportWindow; label: string }[] = [
   { value: '2h', label: '2 h' },
   { value: '24h', label: '24 h' },
   { value: '7d', label: '7 days' },
   { value: '30d', label: '30 days' },
 ];
 
-export const DEFAULT_EXPORT_WINDOW: ExportWindow = '7d';
+const DEFAULT_EXPORT_WINDOW: ExportWindow = '7d';
+
+const KEY_TARGETS = new Map<string, (index: number, count: number) => number>([
+  ['ArrowRight', (index, count) => (index + 1) % count],
+  ['ArrowLeft', (index, count) => (index - 1 + count) % count],
+  ['Home', () => 0],
+  ['End', (_index, count) => count - 1],
+]);
 
 /** System screen: Health and Logs tabs under one header that also exports the diagnostics. */
 @Component({
@@ -171,64 +176,28 @@ export class SystemComponent {
 
   protected readonly tabs = TABS;
   protected readonly exportWindows = EXPORT_WINDOWS;
-
-  /** The tab on show; Health first. */
   readonly tab = signal<SystemTab>('health');
-  /** Services that ended unexpectedly or wait for a restart, shown beside the Health tab. */
   readonly attention = computed(() => attentionCount(this.systemHealth.health()));
-  /** Time window of the next diagnostics export. */
   readonly exportWindow = signal<ExportWindow>(DEFAULT_EXPORT_WINDOW);
-  /** True while a diagnostics export is in flight. */
   readonly diagnosticsExporting = signal(false);
-  /** Path to the most recently exported diagnostics ZIP (empty when none). */
   readonly diagnosticsPath = signal('');
-  /** Visibility of the post-export confirmation dialog. */
   readonly exportDialogOpen = signal(false);
-  /** Whether the path was just copied; flips the primary button label. */
   readonly diagnosticsCopied = signal(false);
-  /** Message of the last failed export or copy; empty when none failed. */
   readonly error = signal('');
-  /** Label for the dialog's primary button. */
   readonly copyButtonLabel = computed(() => (this.diagnosticsCopied() ? 'copied ✓' : 'copy path'));
-
-  /**
-   * Shows a tab.
-   * @param id - Tab to show.
-   */
   protected select(id: SystemTab): void {
     this.tab.set(id);
   }
-
-  /**
-   * Arrow, Home and End keys move between the tabs and focus the one that opens.
-   * @param event - Keydown event from the tab list.
-   */
   protected onTabKeydown(event: KeyboardEvent): void {
     const ids = TABS.map((t) => t.id);
-    const next = this.tabAfterKey(event.key, ids.indexOf(this.tab()), ids.length);
-    if (next === null) return;
+    const next = KEY_TARGETS.get(event.key)?.(ids.indexOf(this.tab()), ids.length);
+    if (next === undefined) return;
     event.preventDefault();
     this.select(ids[next]);
     const list = (event.currentTarget as HTMLElement | null)?.parentElement;
     list?.querySelector<HTMLElement>(`#system-tab-${ids[next]}`)?.focus();
   }
 
-  private tabAfterKey(key: string, index: number, count: number): number | null {
-    switch (key) {
-      case 'ArrowRight':
-        return (index + 1) % count;
-      case 'ArrowLeft':
-        return (index - 1 + count) % count;
-      case 'Home':
-        return 0;
-      case 'End':
-        return count - 1;
-      default:
-        return null;
-    }
-  }
-
-  /** Exports the diagnostics ZIP; on success shows its path, on failure the error bar. */
   protected async exportDiagnostics(): Promise<void> {
     const project = this.projectState.activeProject();
     if (!project) return;
@@ -258,8 +227,6 @@ export class SystemComponent {
     const chosen = EXPORT_WINDOWS.find((w) => w.value === value);
     if (chosen) this.exportWindow.set(chosen.value);
   }
-
-  /** Copies the diagnostics path to the clipboard; on rejection shows the error bar. */
   protected async copyDiagnosticsPath(): Promise<void> {
     const path = this.diagnosticsPath();
     if (!path) return;
@@ -271,8 +238,6 @@ export class SystemComponent {
       this.exportDialogOpen.set(false);
     }
   }
-
-  /** Closes the confirmation dialog and resets its transient copy state. */
   protected closeExportDialog(): void {
     this.exportDialogOpen.set(false);
     this.diagnosticsCopied.set(false);

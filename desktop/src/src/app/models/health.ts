@@ -77,7 +77,6 @@ export interface SessionCounts {
 export interface ProjectHealth {
   name: string;
   in_config: boolean;
-  /** `null` when the `claude` container is not running or the count failed. */
   sessions: SessionCounts | null;
   services: ServiceHealth[];
 }
@@ -93,7 +92,6 @@ export interface HostHealth {
 export interface SystemHealthReport {
   vm: VmHealth;
   host: HostHealth;
-  /** Text of a failed read of the stacks; `projects` then holds the last successful read. */
   read_error: string | null;
   projects: ProjectHealth[];
 }

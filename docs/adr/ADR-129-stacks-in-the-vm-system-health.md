@@ -15,5 +15,6 @@
 7. **The report carries the host side too.** `get_system_health` replaces `get_health` and returns the VM, the PII NER detector (state, port, holder from `pii-ner.lock.json`, never the token), mcp-os, the IDE bridge, the read error and the projects. When the read fails, the projects are those of the last successful read.
 8. **No new leaf crate.** The types are read by `speedwave-runtime` and by Desktop through `api::stacks`; the CLI, the proxy and the hub never read them, so a crate would add registration in about ten places for no second consumer. The pure parts (`stacks/report.rs`, `stacks/parse.rs`) have no IO.
 9. **The exit 137 message stops naming memory first.** `resources.rs::OOM_MESSAGE` lists a stop from System Health, a host process restart and running out of memory without ranking them.
+10. **A compose log line of another project names its project.** `get_all_logs` takes `also_projects`; the compose lines of those projects read `<project>.<service> | ...` and the active project's keep the plain service name. Each project is read with its own timeout and in-flight guard, so a project that is slow or failing drops only its own lines for that poll (a busy marker stands in for it).
 
 Not decided here: a `restart:` policy, health checks, `up --wait` and OOM labels stay out.

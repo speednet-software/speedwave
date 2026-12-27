@@ -11,30 +11,70 @@ import { RouterLink } from '@angular/router';
 import { SystemHealthService } from '../services/system-health.service';
 import { IconComponent } from '../shared/icon.component';
 import { ModalOverlayComponent } from '../shell/modal-overlay/modal-overlay.component';
-import type { ProjectHealth, ServiceHealth } from '../models/health';
+import type { PiiNerState, ProjectHealth, ServiceHealth, ServiceState } from '../models/health';
 import {
+  confirmationBody,
   elapsedSince,
-  endingSessionsPhrase,
+  healthSummary,
   healthTotals,
   needsAttention,
   piiNerDetail,
   projectRuns,
-  sessionTotal,
   sessionsPhrase,
 } from './health-summary';
 
-/** How often the displayed durations are recomputed. */
-export const DURATION_TICK_MS = 30_000;
+const DURATION_TICK_MS = 30_000;
 
-/** Which services the Health tab lists. */
-export type HealthFilter = 'all' | 'attention';
+const TONE_COLOURS = {
+  ok: 'var(--green)',
+  attention: 'var(--amber)',
+  failed: 'var(--red)',
+  neutral: 'var(--ink-mute)',
+};
 
-/** An operation on a project or a service that asks first when sessions would end. */
+const SERVICE_COLOURS: Record<ServiceState, string> = {
+  running: 'var(--green)',
+  exited: 'var(--red)',
+  not_created: 'var(--amber)',
+  stopped: 'var(--ink-mute)',
+};
+
+const PII_COLOURS: Record<PiiNerState, string> = {
+  ready: 'var(--green)',
+  running: 'var(--green)',
+  failed: 'var(--red)',
+  loading: 'var(--amber)',
+  stopped: 'var(--ink-mute)',
+};
+
+const STATE_LABELS: Record<ServiceState, string> = {
+  running: 'running',
+  exited: 'exited',
+  stopped: 'stopped',
+  not_created: 'not created',
+};
+
+const START_LABELS: Record<ServiceState, string> = {
+  running: 'Restart',
+  exited: 'Restart',
+  stopped: 'Start',
+  not_created: 'Create',
+};
+
+type HealthFilter = 'all' | 'attention';
+
 interface PendingOperation {
   title: string;
   confirmLabel: string;
   body: string;
   run: () => Promise<void>;
+}
+
+interface OperationSpec {
+  title?: string;
+  confirmLabel?: string;
+  key: string;
+  sessions: ProjectHealth | null;
 }
 
 /** Health tab of the System screen: host workers and every project stack in the VM, with restart and stop. */
@@ -95,7 +135,7 @@ interface PendingOperation {
         <div class="flex flex-wrap items-center gap-x-4 gap-y-2" data-testid="health-summary">
           <span class="flex items-center gap-2 text-[14px] font-semibold text-[var(--ink)]">
             <span class="dot" [style.background]="summaryColour()" aria-hidden="true"></span>
-            <span data-testid="health-summary-text">{{ summaryText() }}</span>
+            <span data-testid="health-summary-text">{{ summary().text }}</span>
           </span>
           <span class="text-[12px] text-[var(--ink-dim)]" data-testid="health-summary-meta">
             {{ metaText() }}
@@ -278,7 +318,7 @@ interface PendingOperation {
                   }
                 </span>
                 <div class="ml-auto flex gap-1.5">
-                  @if (p.in_config) {
+                  @if (p.in_config && runs(p)) {
                     <button
                       type="button"
                       class="mono rounded border border-[var(--line-strong)] bg-[var(--bg-2)] px-2.5 py-1 text-[11px] text-[var(--ink)] hover:bg-[var(--bg-3)] disabled:opacity-50"
@@ -299,7 +339,8 @@ interface PendingOperation {
                     >
                       Start project
                     </button>
-                  } @else {
+                  }
+                  @if (!p.in_config || runs(p)) {
                     <button
                       type="button"
                       class="mono rounded border border-[var(--line-strong)] bg-transparent px-2.5 py-1 text-[11px] text-[var(--ink-dim)] hover:bg-[var(--bg-3)] hover:text-[var(--ink)] disabled:opacity-50"
@@ -412,13 +453,9 @@ interface PendingOperation {
 export class HealthViewComponent implements OnInit, OnDestroy {
   private readonly systemHealth = inject(SystemHealthService);
 
-  /** Latest system health report; `null` until the first fetch lands. */
   readonly report = this.systemHealth.health;
-  /** Which services are listed. */
   readonly filter = signal<HealthFilter>('all');
-  /** Text of the last failed operation; empty when none failed. */
   readonly actionError = signal('');
-  /** Operation waiting for the person's confirmation. */
   readonly pending = signal<PendingOperation | null>(null);
 
   private readonly collapsed = signal<ReadonlySet<string>>(new Set());
@@ -426,74 +463,52 @@ export class HealthViewComponent implements OnInit, OnDestroy {
   private readonly now = signal(Date.now());
   private tick: ReturnType<typeof setInterval> | null = null;
 
-  private readonly totals = computed(() => healthTotals(this.report()?.projects ?? []));
-
-  /** Headline sentence about the whole. */
-  readonly summaryText = computed(() => {
-    const { exited, restartNeeded } = this.totals();
-    const parts: string[] = [];
-    if (exited > 0)
-      parts.push(`${exited} ${exited === 1 ? 'service' : 'services'} ended unexpectedly`);
-    if (restartNeeded > 0) parts.push(`${restartNeeded} waiting for restart`);
-    return parts.length > 0 ? parts.join(', ') : 'All services running';
+  readonly summary = computed(() => {
+    const report = this.report();
+    return report ? healthSummary(report) : { text: '', tone: 'neutral' as const };
   });
 
-  /** Colour of the headline dot. */
-  readonly summaryColour = computed(() => {
-    const { exited, restartNeeded } = this.totals();
-    if (exited > 0) return 'var(--red)';
-    return restartNeeded > 0 ? 'var(--amber)' : 'var(--green)';
-  });
+  readonly summaryColour = computed(() => TONE_COLOURS[this.summary().tone]);
 
-  /** Count of running projects and containers. */
   readonly metaText = computed(() => {
-    const { runningProjects, runningContainers } = this.totals();
+    const { runningProjects, runningContainers } = healthTotals(this.report()?.projects ?? []);
     const projects = `${runningProjects} ${runningProjects === 1 ? 'project' : 'projects'}`;
     return `${projects} running in the VM · ${runningContainers} containers up`;
   });
 
-  /** Projects the filter leaves in the list. */
   readonly visibleProjects = computed<ProjectHealth[]>(() => {
     const projects = this.report()?.projects ?? [];
-    if (this.filter() === 'all') return projects;
-    return projects.filter((p) => p.services.some(needsAttention));
+    return this.filter() === 'all'
+      ? projects
+      : projects.filter((p) => p.services.some(needsAttention));
   });
 
-  /** PII NER detector dot colour. */
   readonly piiColour = computed(() => {
     const state = this.report()?.host.pii_ner.state;
-    if (state === 'ready' || state === 'running') return 'var(--green)';
-    if (state === 'failed') return 'var(--red)';
-    return state === 'loading' ? 'var(--amber)' : 'var(--ink-mute)';
+    return state ? PII_COLOURS[state] : TONE_COLOURS.neutral;
   });
 
-  /** Port and holder line of the PII NER detector. */
   readonly piiDetail = computed(() => {
     const pii = this.report()?.host.pii_ner;
     return pii ? piiNerDetail(pii) : '';
   });
 
-  /** True when an IDE is selected and still detected. */
   readonly bridgeConnected = computed(() => !!this.report()?.host.ide_bridge.selected_ide);
 
-  /** IDE name and port when connected, else a count or `no IDE detected`. */
   readonly bridgeDetail = computed(() => {
     const bridge = this.report()?.host.ide_bridge;
-    if (!bridge) return '';
-    const selected = bridge.selected_ide;
-    if (selected) return `${selected.ide_name} :${selected.port ?? '-'}`;
-    return bridge.detected_ides.length === 0
-      ? 'no IDE detected'
-      : `${bridge.detected_ides.length} detected`;
+    const selected = bridge?.selected_ide;
+    const detected = bridge?.detected_ides.length ?? 0;
+    const unselected = detected === 0 ? 'no IDE detected' : `${detected} detected`;
+    return selected ? `${selected.ide_name} :${selected.port ?? '-'}` : unselected;
   });
 
-  /** Whether to link to the IDE Bridge settings: an IDE is detected but none selected. */
   readonly bridgeShowConnectLink = computed(() => {
     const bridge = this.report()?.host.ide_bridge;
     return !!bridge && !bridge.selected_ide && bridge.detected_ides.length > 0;
   });
 
-  /** Starts the clock that keeps uptimes fresh and the poller that feeds the report. */
+  /** Starts polling and the duration clock. */
   ngOnInit(): void {
     void this.systemHealth.ensurePolling();
     this.tick = setInterval(() => this.now.set(Date.now()), DURATION_TICK_MS);
@@ -507,18 +522,10 @@ export class HealthViewComponent implements OnInit, OnDestroy {
     }
   }
 
-  /**
-   * Whether a project section is folded.
-   * @param name - Project name.
-   */
   protected isCollapsed(name: string): boolean {
     return this.collapsed().has(name);
   }
 
-  /**
-   * Folds or unfolds a project section.
-   * @param name - Project name.
-   */
   protected toggle(name: string): void {
     this.collapsed.update((set) => {
       const next = new Set(set);
@@ -527,119 +534,56 @@ export class HealthViewComponent implements OnInit, OnDestroy {
     });
   }
 
-  /**
-   * Whether an operation on the project or one of its services is running.
-   * @param project - Project name.
-   * @param service - Service name, or omitted for the project as a whole.
-   */
   protected isBusy(project: string, service = ''): boolean {
     return this.busy().has(`${project}/`) || this.busy().has(`${project}/${service}`);
   }
 
-  /**
-   * Whether any service of the project runs.
-   * @param project - Project stack.
-   */
   protected runs(project: ProjectHealth): boolean {
     return projectRuns(project);
   }
 
-  /**
-   * Services of a project the filter leaves in the list.
-   * @param project - Project stack.
-   */
   protected visibleServices(project: ProjectHealth): ServiceHealth[] {
     return this.filter() === 'all' ? project.services : project.services.filter(needsAttention);
   }
 
-  /**
-   * Who uses the project, for its header.
-   * @param project - Project stack.
-   */
   protected whoText(project: ProjectHealth): string {
     return sessionsPhrase(project.sessions);
   }
 
-  /**
-   * Dot colour of a project header: red when a service ended, amber when one waits for a restart.
-   * @param project - Project stack.
-   */
   protected projectColour(project: ProjectHealth): string {
-    if (project.services.some((s) => s.state === 'exited')) return 'var(--red)';
-    if (project.services.some((s) => s.restart_needed !== null || s.state === 'not_created')) {
-      return 'var(--amber)';
-    }
-    return projectRuns(project) ? 'var(--green)' : 'var(--ink-mute)';
+    const services = project.services;
+    const colours: [boolean, string][] = [
+      [services.some((s) => s.state === 'exited'), 'var(--red)'],
+      [
+        services.some((s) => s.restart_needed !== null || s.state === 'not_created'),
+        'var(--amber)',
+      ],
+      [projectRuns(project), 'var(--green)'],
+    ];
+    return colours.find(([applies]) => applies)?.[1] ?? 'var(--ink-mute)';
   }
 
-  /**
-   * Dot colour of a service row.
-   * @param service - Service of a project stack.
-   */
   protected serviceColour(service: ServiceHealth): string {
-    switch (service.state) {
-      case 'running':
-        return 'var(--green)';
-      case 'exited':
-        return 'var(--red)';
-      case 'not_created':
-        return 'var(--amber)';
-      default:
-        return 'var(--ink-mute)';
-    }
+    return SERVICE_COLOURS[service.state];
   }
 
-  /**
-   * State word of a service row; an exit code is shown as reported, never explained.
-   * @param service - Service of a project stack.
-   */
   protected stateLabel(service: ServiceHealth): string {
-    switch (service.state) {
-      case 'exited':
-        return service.exit_code === null ? 'exited' : `exited (code ${service.exit_code})`;
-      case 'not_created':
-        return 'not created';
-      default:
-        return service.state;
-    }
+    const coded = service.state === 'exited' && service.exit_code !== null;
+    return coded ? `exited (code ${service.exit_code})` : STATE_LABELS[service.state];
   }
 
-  /**
-   * Time detail of a service row: uptime when running, time since exit or stop otherwise.
-   * @param service - Service of a project stack.
-   */
   protected stateDetail(service: ServiceHealth): string {
-    const now = this.now();
-    if (service.state === 'running') {
-      const up = elapsedSince(service.started_at, now);
-      return up ? `up ${up}` : '';
-    }
-    if (service.state === 'exited' || service.state === 'stopped') {
-      const ago = elapsedSince(service.finished_at, now);
-      return ago ? `${ago} ago` : '';
-    }
-    return '';
+    const running = service.state === 'running';
+    const at = running ? service.started_at : service.finished_at;
+    const elapsed = service.state === 'not_created' ? '' : elapsedSince(at, this.now());
+    const detail = running ? `up ${elapsed}` : `${elapsed} ago`;
+    return elapsed ? detail : '';
   }
 
-  /**
-   * Label of the main button of a service row.
-   * @param service - Service of a project stack.
-   */
-  protected startLabel(service: ServiceHealth): string {
-    if (service.state === 'not_created') return 'Create';
-    return service.state === 'stopped' ? 'Start' : 'Restart';
-  }
-
-  /** Reads the report again after a failed read. */
   protected retry(): void {
     void this.systemHealth.refresh();
   }
 
-  /**
-   * Recreates one service, asking first when it is `claude` and sessions run in it.
-   * @param project - Project stack.
-   * @param service - Service to restart.
-   */
   protected restartService(project: ProjectHealth, service: ServiceHealth): void {
     const label = this.startLabel(service);
     this.perform(
@@ -653,11 +597,6 @@ export class HealthViewComponent implements OnInit, OnDestroy {
     );
   }
 
-  /**
-   * Stops one service, asking first when it is `claude` and sessions run in it.
-   * @param project - Project stack.
-   * @param service - Service to stop.
-   */
   protected stopService(project: ProjectHealth, service: ServiceHealth): void {
     this.perform(
       {
@@ -670,20 +609,12 @@ export class HealthViewComponent implements OnInit, OnDestroy {
     );
   }
 
-  /**
-   * Starts a stopped project at once.
-   * @param project - Project stack.
-   */
   protected startProject(project: ProjectHealth): void {
     this.perform({ key: `${project.name}/`, sessions: null }, () =>
       this.systemHealth.startProject(project.name)
     );
   }
 
-  /**
-   * Stops a project, asking first when sessions run in it.
-   * @param project - Project stack.
-   */
   protected stopProject(project: ProjectHealth): void {
     this.perform(
       {
@@ -696,10 +627,6 @@ export class HealthViewComponent implements OnInit, OnDestroy {
     );
   }
 
-  /**
-   * Recreates every service of a project, asking first when sessions run in it.
-   * @param project - Project stack.
-   */
   protected restartProject(project: ProjectHealth): void {
     this.perform(
       {
@@ -712,34 +639,33 @@ export class HealthViewComponent implements OnInit, OnDestroy {
     );
   }
 
-  /** Runs the operation the dialog asked about. */
+  protected startLabel(service: ServiceHealth): string {
+    return START_LABELS[service.state];
+  }
+
   protected confirm(): void {
     const operation = this.pending();
     this.pending.set(null);
     if (operation) void operation.run();
   }
 
-  /** Drops the operation the dialog asked about. */
   protected cancel(): void {
     this.pending.set(null);
   }
 
-  private perform(
-    spec: { title?: string; confirmLabel?: string; key: string; sessions: ProjectHealth | null },
-    operation: () => Promise<void>
-  ): void {
+  private perform(spec: OperationSpec, operation: () => Promise<void>): void {
     const run = () => this.execute(spec.key, operation);
-    const ending = spec.sessions ? endingSessionsPhrase(spec.sessions.sessions) : '';
-    if (spec.sessions && sessionTotal(spec.sessions.sessions) > 0) {
+    const body = spec.sessions ? confirmationBody(spec.sessions) : '';
+    if (body) {
       this.pending.set({
         title: spec.title ?? '',
         confirmLabel: spec.confirmLabel ?? '',
-        body: `This ends ${ending}. The conversations stay in history.`,
+        body,
         run,
       });
-      return;
+    } else {
+      void run();
     }
-    void run();
   }
 
   private async execute(key: string, operation: () => Promise<void>): Promise<void> {

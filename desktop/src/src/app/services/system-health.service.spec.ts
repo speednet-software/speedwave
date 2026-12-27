@@ -195,6 +195,85 @@ describe('SystemHealthService', () => {
     });
   });
 
+  describe('overlapping reads', () => {
+    const deferred = <T>() => {
+      let resolve!: (value: T) => void;
+      const promise = new Promise<T>((r) => (resolve = r));
+      return { promise, resolve };
+    };
+
+    it('runs one read at a time and collapses requests made meanwhile into one follow-up', async () => {
+      const gates = [deferred<SystemHealthReport>(), deferred<SystemHealthReport>()];
+      let started = 0;
+      mockTauri.invokeHandler = async (cmd: string) =>
+        cmd === 'get_system_health' ? gates[started++].promise : undefined;
+
+      const first = service.refresh();
+      const second = service.refresh();
+      const third = service.refresh();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(started).toBe(1);
+
+      gates[0].resolve(makeSystemHealth());
+      await first;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(started).toBe(2);
+
+      gates[1].resolve(makeSystemHealth({ read_error: 'later' }));
+      await Promise.all([second, third]);
+      expect(started).toBe(2);
+    });
+
+    it('never lets an older response replace a newer one', async () => {
+      const older = deferred<SystemHealthReport>();
+      const newer = makeSystemHealth({ read_error: 'newer' });
+      let started = 0;
+      mockTauri.invokeHandler = async (cmd: string) => {
+        started += 1;
+        return cmd === 'get_system_health' && started === 1 ? older.promise : newer;
+      };
+
+      const first = service.refresh();
+      const second = service.refresh();
+      older.resolve(makeSystemHealth({ read_error: 'older' }));
+      await Promise.all([first, second]);
+
+      expect(service.health()?.read_error).toBe('newer');
+    });
+
+    it('lets a read after a failed one run', async () => {
+      let started = 0;
+      mockTauri.invokeHandler = async (cmd: string) => {
+        started += 1;
+        if (cmd === 'get_system_health' && started === 1) throw new Error('boom');
+        return makeSystemHealth();
+      };
+
+      await service.refresh();
+      await service.refresh();
+
+      expect(started).toBe(2);
+      expect(service.health()).toEqual(makeSystemHealth());
+    });
+
+    it('does not start a read per tick while one is still running', async () => {
+      const gate = deferred<SystemHealthReport>();
+      let started = 0;
+      mockTauri.invokeHandler = async (cmd: string) => {
+        started += 1;
+        return cmd === 'get_system_health' ? gate.promise : undefined;
+      };
+
+      void service.ensurePolling();
+      await vi.advanceTimersByTimeAsync(HEALTH_REFRESH_INTERVAL_MS * 3);
+      expect(started).toBe(1);
+
+      gate.resolve(makeSystemHealth());
+      await vi.advanceTimersByTimeAsync(0);
+      expect(started).toBe(2);
+    });
+  });
+
   describe('polling cadence', () => {
     it('refreshes on the interval', async () => {
       const spy = vi.spyOn(mockTauri, 'invoke');

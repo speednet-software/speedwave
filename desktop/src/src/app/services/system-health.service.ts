@@ -13,7 +13,6 @@ import { LoggerService } from './logger.service';
 import { HealthStoreService } from './health-store.service';
 import type { SystemHealthReport } from '../models/health';
 
-/** How often the polling loop refreshes the health snapshot. */
 export const HEALTH_REFRESH_INTERVAL_MS = 5000;
 
 /** Polls `get_system_health`, exposes the latest report as a signal and runs the stack operations. */
@@ -24,42 +23,24 @@ export class SystemHealthService implements OnDestroy {
   private readonly log = inject(LoggerService);
   private readonly store = inject(HealthStoreService);
 
-  /** Latest health report (SSOT in HealthStoreService); `null` until the first fetch lands. */
   readonly health = this.store.health;
 
   private timer: ReturnType<typeof setInterval> | null = null;
   private unsubProjectSettled: (() => void) | null = null;
   private lastSerialised = '';
   private started = false;
+  private current: Promise<void> | null = null;
+  private followUp: Promise<void> | null = null;
 
   /** Starts the polling loop on first call; returns the initial fetch promise. */
   ensurePolling(): Promise<void> {
     if (this.started) return Promise.resolve();
     this.started = true;
-    const initial = this.refresh();
     this.timer = setInterval(() => void this.refresh(), HEALTH_REFRESH_INTERVAL_MS);
     this.unsubProjectSettled = this.projectState.onProjectSettled(() => {
       void this.refresh();
     });
-    return initial;
-  }
-
-  /** Force a fetch outside the regular cadence (e.g. after an operation or a retry). */
-  async refresh(): Promise<void> {
-    try {
-      const report = await getSystemHealth<SystemHealthReport>(this.tauri, {});
-      if (!report || typeof report !== 'object' || !('vm' in report) || !('host' in report)) {
-        return;
-      }
-      const serialised = JSON.stringify(report);
-      if (serialised === this.lastSerialised) return;
-      this.lastSerialised = serialised;
-      this.health.set(report);
-    } catch (err) {
-      if (this.tauri.isRunningInTauri()) {
-        this.log.debug(`[SystemHealth] get_system_health failed: ${String(err)}`);
-      }
-    }
+    return this.refresh();
   }
 
   /**
@@ -124,4 +105,48 @@ export class SystemHealthService implements OnDestroy {
       await this.refresh();
     }
   }
+
+  /**
+   * Reads the report; calls made during a read share one follow-up read.
+   */
+  refresh(): Promise<void> {
+    return this.current === null ? this.start() : (this.followUp ??= this.afterCurrent());
+  }
+
+  private afterCurrent(): Promise<void> {
+    return (this.current ?? Promise.resolve()).then(() => this.start());
+  }
+
+  private start(): Promise<void> {
+    this.followUp = null;
+    const read: Promise<void> = this.readOnce().finally(() => {
+      if (this.current === read) this.current = null;
+    });
+    this.current = read;
+    return read;
+  }
+
+  private async readOnce(): Promise<void> {
+    try {
+      const report = await getSystemHealth<SystemHealthReport>(this.tauri, {});
+      this.apply(report);
+    } catch (err) {
+      if (this.tauri.isRunningInTauri()) {
+        this.log.debug(`[SystemHealth] get_system_health failed: ${String(err)}`);
+      }
+    }
+  }
+
+  private apply(report: SystemHealthReport | undefined): void {
+    if (!isReport(report)) return;
+    const serialised = JSON.stringify(report);
+    if (serialised !== this.lastSerialised) {
+      this.lastSerialised = serialised;
+      this.health.set(report);
+    }
+  }
+}
+
+function isReport(report: SystemHealthReport | undefined): report is SystemHealthReport {
+  return !!report && typeof report === 'object' && 'vm' in report && 'host' in report;
 }
