@@ -113,7 +113,6 @@ pub struct LlmConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_tokens: Option<u32>,
     /// True when an API key file exists at `tokens/<project>/local-llm/api_key`.
-    /// The key value never lives in config.json — only the presence flag.
     #[serde(default)]
     pub has_api_key: bool,
     /// True when custom headers file exists at `tokens/<project>/local-llm/custom_headers`.

@@ -84,8 +84,8 @@ if [ -d "$DATA" ]; then
   echo "resources-dir marker:"
   cat "$DATA/resources-dir" 2>/dev/null || echo "(not found)"
   echo ""
-  echo "config.json:"
-  cat "$DATA/config.json" 2>/dev/null || echo "(not found)"
+  echo "settings.json:"
+  cat "$DATA/settings.json" 2>/dev/null || echo "(not found)"
 else
   echo "$DATA: NOT FOUND  <-- setup wizard never completed?"
 fi

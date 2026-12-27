@@ -419,7 +419,7 @@
         },
         "has_api_key": {
           "default": false,
-          "description": "True when an API key file exists at `tokens/<project>/local-llm/api_key`.\nThe key value never lives in config.json — only the presence flag.",
+          "description": "True when an API key file exists at `tokens/<project>/local-llm/api_key`.",
           "type": "boolean"
         },
         "has_custom_headers": {

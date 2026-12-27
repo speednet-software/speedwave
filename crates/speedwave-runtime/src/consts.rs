@@ -1013,8 +1013,7 @@ pub(crate) const PLUGIN_DEFAULT_MEM: &str = "128m";
 pub(crate) const PLUGIN_DEFAULT_CPU: &str = "2.0";
 pub(crate) const PLUGIN_DEFAULT_TMPFS: &str = "512m";
 
-/// Byte cap for a plugin's `settings_schema` and per-plugin settings payload
-/// (both inline in `user_config.json`). 64 KiB bounds the shared config file.
+/// Byte cap for a plugin's `settings_schema` and per-plugin settings payload.
 pub const PLUGIN_SETTINGS_MAX_BYTES: usize = 64 * 1024;
 
 /// Byte cap for a manifest's `instructions` field (long-form Markdown shown on

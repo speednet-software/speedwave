@@ -1,3 +1,5 @@
+//! The generated JSON Schemas in `docs/schema/` match the Rust types.
+
 #![expect(
     clippy::unwrap_used,
     reason = "test code: panics on setup failure are acceptable"

@@ -104,7 +104,6 @@ export function authStatusToProjectStatus(auth: AuthStatusResponse): AuthReadine
 export class ProjectStateService {
   readonly activeProject = signal<string | null>(null);
   targetProject: string | null = null;
-  /** All configured projects from `~/.speedwave/config.json`. */
   projects: ProjectEntry[] = [];
   readonly status = signal<ProjectStatus>('loading');
   error = '';
