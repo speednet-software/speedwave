@@ -496,7 +496,7 @@ pub(crate) fn validate_builtin_service_name(service: &str) -> anyhow::Result<()>
     }
 }
 
-pub(crate) fn validate_service_name(service: &str) -> anyhow::Result<()> {
+fn validate_service_name(service: &str) -> anyhow::Result<()> {
     let mut chars = service.chars();
     let valid = chars
         .next()

@@ -17,7 +17,7 @@ pub(crate) use parse::EngineContainers;
 use report::ServiceState;
 pub use report::{RestartNeeded, ServiceReport, StackProject};
 
-/// Reads and operates the compose stacks of every project in the VM.
+/// Reads and operates project stacks.
 pub struct Stacks<'a> {
     runtime: &'a LockedRuntime,
     config: &'a SpeedwaveUserConfig,
@@ -25,12 +25,12 @@ pub struct Stacks<'a> {
 }
 
 impl<'a> Stacks<'a> {
-    /// Binds the runtime and the user config the expected services come from.
+    /// Binds the runtime and config.
     pub fn new(runtime: &'a LockedRuntime, config: &'a SpeedwaveUserConfig) -> Self {
         Self::in_data_dir(runtime, config, crate::consts::data_dir())
     }
 
-    pub(crate) fn in_data_dir(
+    fn in_data_dir(
         runtime: &'a LockedRuntime,
         config: &'a SpeedwaveUserConfig,
         data_dir: &'a Path,
@@ -42,7 +42,7 @@ impl<'a> Stacks<'a> {
         }
     }
 
-    /// Reads every project's services from one engine listing; the project lock is not taken.
+    /// Reads every project stack.
     pub fn read(&self) -> anyhow::Result<Vec<StackProject>> {
         let containers = self.runtime.engine_containers()?;
         let timings = self.timings(&containers);
@@ -143,7 +143,7 @@ impl<'a> Stacks<'a> {
     }
 }
 
-/// Projects whose `claude` container runs.
+/// Projects whose `claude` runs.
 pub fn running_projects(runtime: &LockedRuntime) -> anyhow::Result<BTreeSet<String>> {
     Ok(runtime.engine_containers()?.projects_running_claude())
 }

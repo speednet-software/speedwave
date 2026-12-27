@@ -1,7 +1,8 @@
 use super::{parse, Stacks};
+use crate::runtime::LockedRuntime;
 use std::collections::HashMap;
 
-/// Why a stack operation did not run or did not finish.
+/// A stack operation failure.
 #[derive(Debug)]
 pub struct StackError(Failure);
 
@@ -12,36 +13,8 @@ enum Failure {
     Other(anyhow::Error),
 }
 
-impl std::fmt::Display for StackError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match &self.0 {
-            Failure::UnknownProject(name) => write!(f, "unknown project: {name}"),
-            Failure::UnknownService(name) => write!(f, "unknown service: {name}"),
-            Failure::Other(e) => write!(f, "{e:#}"),
-        }
-    }
-}
-
-impl std::error::Error for StackError {}
-
-impl From<anyhow::Error> for StackError {
-    fn from(e: anyhow::Error) -> Self {
-        Self(Failure::Other(e))
-    }
-}
-
-impl StackError {
-    fn unknown_project(name: &str) -> Self {
-        Self(Failure::UnknownProject(name.to_string()))
-    }
-
-    fn unknown_service(name: &str) -> Self {
-        Self(Failure::UnknownService(name.to_string()))
-    }
-}
-
 impl Stacks<'_> {
-    /// Recreates one service from the settings of the moment, creating it when it has no container.
+    /// Recreates one service.
     pub fn restart_service(
         &self,
         project: &str,
@@ -50,15 +23,12 @@ impl Stacks<'_> {
     ) -> Result<(), StackError> {
         self.require_configured(project)?;
         self.require_service(project, service)?;
-        self.runtime.transaction(project, |rt| {
-            prepare()?;
-            crate::runtime::compose_validate_with_retry(rt, project)?;
+        self.prepared_up(project, prepare, |rt| {
             rt.compose_up_any_service(project, service)
-        })?;
-        Ok(())
+        })
     }
 
-    /// Stops one service's container and keeps it.
+    /// Stops one service.
     pub fn stop_service(&self, project: &str, service: &str) -> Result<(), StackError> {
         self.require_service(project, service)?;
         let containers = self.runtime.engine_containers()?;
@@ -70,37 +40,27 @@ impl Stacks<'_> {
         Ok(())
     }
 
-    /// Starts the project's stack from the settings of the moment.
+    /// Starts a project stack.
     pub fn start_stack(
         &self,
         project: &str,
         prepare: impl FnOnce() -> anyhow::Result<()>,
     ) -> Result<(), StackError> {
         self.require_configured(project)?;
-        self.runtime.transaction(project, |rt| {
-            prepare()?;
-            crate::runtime::compose_validate_with_retry(rt, project)?;
-            rt.compose_up(project)
-        })?;
-        Ok(())
+        self.prepared_up(project, prepare, |rt| rt.compose_up(project))
     }
 
-    /// Recreates every service of the project from the settings of the moment.
+    /// Recreates a project stack.
     pub fn restart_stack(
         &self,
         project: &str,
         prepare: impl FnOnce() -> anyhow::Result<()>,
     ) -> Result<(), StackError> {
         self.require_configured(project)?;
-        self.runtime.transaction(project, |rt| {
-            prepare()?;
-            crate::runtime::compose_validate_with_retry(rt, project)?;
-            rt.compose_up_recreate(project)
-        })?;
-        Ok(())
+        self.prepared_up(project, prepare, |rt| rt.compose_up_recreate(project))
     }
 
-    /// Stops every container of the project and keeps them.
+    /// Stops a project stack.
     pub fn stop_stack(&self, project: &str) -> Result<(), StackError> {
         self.require_known(project)?;
         let containers = self.runtime.engine_containers()?;
@@ -118,7 +78,21 @@ impl Stacks<'_> {
         Ok(())
     }
 
-    /// Fails with the unknown-project error when the config does not list the project.
+    fn prepared_up(
+        &self,
+        project: &str,
+        prepare: impl FnOnce() -> anyhow::Result<()>,
+        up: impl FnOnce(&LockedRuntime) -> anyhow::Result<()>,
+    ) -> Result<(), StackError> {
+        self.runtime.transaction(project, |rt| {
+            prepare()?;
+            crate::runtime::compose_validate_with_retry(rt, project)?;
+            up(rt)
+        })?;
+        Ok(())
+    }
+
+    /// Fails unless the config lists the project.
     pub fn require_configured(&self, project: &str) -> Result<(), StackError> {
         self.config
             .find_project(project)
@@ -153,6 +127,34 @@ impl Stacks<'_> {
         } else {
             Err(StackError::unknown_service(service))
         }
+    }
+}
+
+impl std::fmt::Display for StackError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.0 {
+            Failure::UnknownProject(name) => write!(f, "unknown project: {name}"),
+            Failure::UnknownService(name) => write!(f, "unknown service: {name}"),
+            Failure::Other(e) => write!(f, "{e:#}"),
+        }
+    }
+}
+
+impl std::error::Error for StackError {}
+
+impl From<anyhow::Error> for StackError {
+    fn from(e: anyhow::Error) -> Self {
+        Self(Failure::Other(e))
+    }
+}
+
+impl StackError {
+    fn unknown_project(name: &str) -> Self {
+        Self(Failure::UnknownProject(name.to_string()))
+    }
+
+    fn unknown_service(name: &str) -> Self {
+        Self(Failure::UnknownService(name.to_string()))
     }
 }
 

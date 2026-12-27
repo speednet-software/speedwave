@@ -59,11 +59,11 @@ pub struct MockHandles {
     pub reservation_sweep_calls: Arc<Mutex<Vec<Vec<String>>>>,
     /// Order in which the compose up variants and the reservation sweep ran.
     pub start_order: Arc<Mutex<Vec<&'static str>>>,
-    /// Recorded `compose_stop` project args.
+    /// Projects passed to `compose_stop`.
     pub stop_calls: Arc<Mutex<Vec<String>>>,
-    /// Recorded `stop_container` container args.
+    /// Containers passed to `stop_container`.
     pub stop_container_calls: Arc<Mutex<Vec<String>>>,
-    /// Recorded `inspect_containers` id lists.
+    /// Id lists passed to `inspect_containers`.
     pub inspect_calls: Arc<Mutex<Vec<Vec<String>>>>,
 }
 
@@ -163,7 +163,7 @@ impl MockHandles {
     pub fn stopped_containers(&self) -> Vec<String> {
         self.stop_container_calls.lock().unwrap().clone()
     }
-    /// `sweep`, `up`, `recreate`, `up_service` and `stop` in the order they ran.
+    /// Start steps in run order.
     pub fn start_events(&self) -> Vec<&'static str> {
         self.start_order.lock().unwrap().clone()
     }
@@ -379,17 +379,16 @@ impl MockRuntimeBuilder {
         self.ps_error = Some(msg.to_string());
         self
     }
-    /// Sets the raw output of the all-projects container listing.
+    /// Sets the all-projects listing.
     pub fn with_engine_ps_output(mut self, output: &str) -> Self {
         self.engine_ps_output = output.to_string();
         self
     }
-    /// Adds a container of `service` in `project` with the engine's status text (`Up`,
-    /// `Exited (137) 1 minute ago`) to the all-projects listing.
+    /// Adds a project container.
     pub fn with_stack_container(self, project: &str, service: &str, status: &str) -> Self {
         self.with_listed_container(project, service, status, "false")
     }
-    /// Adds a container that the stop operation stopped to the all-projects listing.
+    /// Adds a container stopped on purpose.
     pub fn with_explicitly_stopped_container(self, project: &str, service: &str) -> Self {
         self.with_listed_container(project, service, "Exited (0) 1 second ago", "true")
     }
@@ -412,22 +411,22 @@ impl MockRuntimeBuilder {
         self.engine_ps_output.push('\n');
         self
     }
-    /// Makes the all-projects container listing fail with `msg`.
+    /// Fails the all-projects listing.
     pub fn with_engine_ps_error(mut self, msg: &str) -> Self {
         self.engine_ps_error = Some(msg.to_string());
         self
     }
-    /// Sets the raw output of `inspect_containers`.
+    /// Sets the inspect output.
     pub fn with_inspect_output(mut self, output: &str) -> Self {
         self.inspect_output = output.to_string();
         self
     }
-    /// Makes `inspect_containers` fail with `msg`.
+    /// Fails inspect.
     pub fn with_inspect_error(mut self, msg: &str) -> Self {
         self.inspect_error = Some(msg.to_string());
         self
     }
-    /// Makes `compose_stop` and `stop_container` fail with `msg`.
+    /// Fails the stop calls.
     pub fn with_stop_error(mut self, msg: &str) -> Self {
         self.stop_error = Some(msg.to_string());
         self

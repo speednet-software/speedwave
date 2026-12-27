@@ -1,4 +1,4 @@
-use super::report::{ServiceReport, ServiceState, StackProject};
+use super::report::{runs_as_claude, ServiceReport, ServiceState, StackProject};
 use serde::Deserialize;
 use std::collections::{BTreeSet, HashMap};
 
@@ -31,8 +31,102 @@ pub(crate) struct EngineContainer {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct EngineContainers(pub(super) Vec<EngineContainer>);
 
+pub(super) struct ConfiguredStack {
+    pub(super) name: String,
+    pub(super) expected_services: Vec<String>,
+}
+
+pub(super) fn reconcile(
+    containers: &EngineContainers,
+    configured: &[ConfiguredStack],
+    timings: &HashMap<String, Timing>,
+) -> Vec<StackProject> {
+    let mut projects: Vec<StackProject> = configured
+        .iter()
+        .map(|stack| {
+            project_of(
+                containers,
+                &stack.name,
+                true,
+                &stack.expected_services,
+                timings,
+            )
+        })
+        .collect();
+    let unconfigured: BTreeSet<&str> = containers
+        .0
+        .iter()
+        .map(|c| c.project.as_str())
+        .filter(|name| !configured.iter().any(|stack| stack.name == *name))
+        .collect();
+    projects.extend(
+        unconfigured
+            .into_iter()
+            .map(|name| project_of(containers, name, false, &[], timings)),
+    );
+    projects
+}
+
+fn project_of(
+    containers: &EngineContainers,
+    name: &str,
+    in_config: bool,
+    expected: &[String],
+    timings: &HashMap<String, Timing>,
+) -> StackProject {
+    let extra: BTreeSet<&str> = containers
+        .of_project(name)
+        .map(|c| c.service.as_str())
+        .filter(|service| !expected.iter().any(|e| e == service))
+        .collect();
+    let services = expected
+        .iter()
+        .map(String::as_str)
+        .chain(extra)
+        .map(|service| service_of(containers, name, service, timings))
+        .collect();
+    StackProject {
+        name: name.to_string(),
+        in_config,
+        instances: None,
+        services,
+    }
+}
+
+fn service_of(
+    containers: &EngineContainers,
+    project: &str,
+    service: &str,
+    timings: &HashMap<String, Timing>,
+) -> ServiceReport {
+    let Some(container) = containers.of_service(project, service) else {
+        return ServiceReport {
+            name: service.to_string(),
+            state: ServiceState::NotCreated,
+            exit_code: None,
+            started_at: None,
+            finished_at: None,
+            restart_needed: None,
+        };
+    };
+    let timing = timings.get(&container.id).cloned().unwrap_or_default();
+    let running = container.state == ServiceState::Running;
+    let exit_code = match container.state {
+        ServiceState::Exited => timing.exit_code.or(container.exit_code),
+        _ => None,
+    };
+    ServiceReport {
+        name: service.to_string(),
+        state: container.state,
+        exit_code,
+        started_at: timing.started_at,
+        finished_at: if running { None } else { timing.finished_at },
+        restart_needed: None,
+    }
+}
+
 impl EngineContainers {
-    pub(crate) fn parse(output: &str) -> anyhow::Result<Self> {
+    pub(super) fn parse(output: &str) -> anyhow::Result<Self> {
         let mut containers = Vec::new();
         for line in output.lines().map(str::trim).filter(|l| !l.is_empty()) {
             let row: PsRow = serde_json::from_str(line)
@@ -46,16 +140,13 @@ impl EngineContainers {
 
     pub(crate) fn claude_runs(&self, project: &str) -> bool {
         self.of_service(project, crate::consts::CLAUDE_COMPOSE_SERVICE)
-            .is_some_and(|c| c.state == ServiceState::Running)
+            .is_some_and(EngineContainer::runs_as_claude)
     }
 
-    pub(crate) fn projects_running_claude(&self) -> BTreeSet<String> {
+    pub(super) fn projects_running_claude(&self) -> BTreeSet<String> {
         self.0
             .iter()
-            .filter(|c| {
-                c.service == crate::consts::CLAUDE_COMPOSE_SERVICE
-                    && c.state == ServiceState::Running
-            })
+            .filter(|c| c.runs_as_claude())
             .map(|c| c.project.clone())
             .collect()
     }
@@ -79,6 +170,12 @@ impl EngineContainers {
 
     pub(super) fn ids(&self) -> Vec<String> {
         self.0.iter().map(|c| c.id.clone()).collect()
+    }
+}
+
+impl EngineContainer {
+    fn runs_as_claude(&self) -> bool {
+        runs_as_claude(&self.service, self.state)
     }
 }
 
@@ -197,100 +294,6 @@ pub(crate) fn ps_row_json(
         "created": created,
     })
     .to_string()
-}
-
-pub(super) struct ConfiguredStack {
-    pub(super) name: String,
-    pub(super) expected_services: Vec<String>,
-}
-
-pub(super) fn reconcile(
-    containers: &EngineContainers,
-    configured: &[ConfiguredStack],
-    timings: &HashMap<String, Timing>,
-) -> Vec<StackProject> {
-    let mut projects: Vec<StackProject> = configured
-        .iter()
-        .map(|stack| {
-            project_of(
-                containers,
-                &stack.name,
-                true,
-                &stack.expected_services,
-                timings,
-            )
-        })
-        .collect();
-    let unconfigured: BTreeSet<&str> = containers
-        .0
-        .iter()
-        .map(|c| c.project.as_str())
-        .filter(|name| !configured.iter().any(|stack| stack.name == *name))
-        .collect();
-    projects.extend(
-        unconfigured
-            .into_iter()
-            .map(|name| project_of(containers, name, false, &[], timings)),
-    );
-    projects
-}
-
-fn project_of(
-    containers: &EngineContainers,
-    name: &str,
-    in_config: bool,
-    expected: &[String],
-    timings: &HashMap<String, Timing>,
-) -> StackProject {
-    let extra: BTreeSet<&str> = containers
-        .of_project(name)
-        .map(|c| c.service.as_str())
-        .filter(|service| !expected.iter().any(|e| e == service))
-        .collect();
-    let services = expected
-        .iter()
-        .map(String::as_str)
-        .chain(extra)
-        .map(|service| service_of(containers, name, service, timings))
-        .collect();
-    StackProject {
-        name: name.to_string(),
-        in_config,
-        instances: None,
-        services,
-    }
-}
-
-fn service_of(
-    containers: &EngineContainers,
-    project: &str,
-    service: &str,
-    timings: &HashMap<String, Timing>,
-) -> ServiceReport {
-    let Some(container) = containers.of_service(project, service) else {
-        return ServiceReport {
-            name: service.to_string(),
-            state: ServiceState::NotCreated,
-            exit_code: None,
-            started_at: None,
-            finished_at: None,
-            restart_needed: None,
-        };
-    };
-    let timing = timings.get(&container.id).cloned().unwrap_or_default();
-    let running = container.state == ServiceState::Running;
-    let exit_code = match container.state {
-        ServiceState::Exited => timing.exit_code.or(container.exit_code),
-        _ => None,
-    };
-    ServiceReport {
-        name: service.to_string(),
-        state: container.state,
-        exit_code,
-        started_at: timing.started_at,
-        finished_at: if running { None } else { timing.finished_at },
-        restart_needed: None,
-    }
 }
 
 #[cfg(test)]

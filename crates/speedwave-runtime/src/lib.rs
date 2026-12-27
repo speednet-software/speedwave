@@ -429,7 +429,7 @@ pub mod api {
             ProjectHandle, SessionSlash, SlashCommand, SlashDiscovery, SlashKind,
         };
     }
-    /// Items of `stacks` that other crates use.
+    /// Stack reads and operations.
     pub mod stacks {
         pub use crate::stacks::{
             running_projects, RestartNeeded, ServiceReport, StackError, StackProject, Stacks,

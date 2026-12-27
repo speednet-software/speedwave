@@ -3,38 +3,38 @@ use std::path::Path;
 use crate::consts;
 use crate::host_mcp_process::lock::{self, LockService};
 
-/// How far the detector has come.
+/// Detector run state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DetectorRun {
-    /// No process serves it.
+    /// Not served.
     Stopped,
-    /// Another process serves it; its model state is not visible here.
+    /// Served by another process.
     Running,
-    /// This process serves it and the model is loading.
+    /// Model loading.
     Loading,
-    /// This process serves it and the model answers.
+    /// Model answers.
     Ready,
-    /// This process serves it and the model failed to load.
+    /// Model failed.
     Failed,
 }
 
-/// The process that holds the detector.
+/// Process that holds the detector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DetectorHolder {
-    /// The process that asked.
+    /// The asking process.
     ThisProcess,
-    /// Another process, by PID.
+    /// Another process.
     Process(u32),
 }
 
-/// The detector as one process sees it.
+/// Detector as one process sees it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DetectorStatus {
-    /// Model state when this process holds the detector, else whether the holder answers.
+    /// Run state.
     pub run: DetectorRun,
-    /// Port of the detector, when a lock or this process names one.
+    /// Port, if known.
     pub port: Option<u16>,
-    /// Holder named by the lock, or this process.
+    /// Holder, if known.
     pub holder: Option<DetectorHolder>,
 }
 

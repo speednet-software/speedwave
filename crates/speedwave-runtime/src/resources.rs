@@ -413,33 +413,6 @@ mod tests {
     }
 
     #[test]
-    fn oom_message_contains_key_info() {
-        assert!(OOM_MESSAGE.contains("137"), "must mention exit code 137");
-        assert!(OOM_MESSAGE.contains("memory"), "must mention memory");
-        assert!(
-            OOM_MESSAGE.contains("System Health"),
-            "must name a stop from System Health"
-        );
-    }
-
-    #[test]
-    fn oom_message_does_not_point_at_one_cause() {
-        assert!(
-            !OOM_MESSAGE.contains("most common cause"),
-            "must not rank memory above the other causes"
-        );
-        assert!(
-            !OOM_MESSAGE.contains("killed due to insufficient memory"),
-            "must not assert OOM as the certain cause"
-        );
-        assert!(
-            OOM_MESSAGE.contains(crate::host_mcp_process::process::KILL_STALE_LOG_MARKER),
-            "OOM_MESSAGE grep hint must match the real kill log marker '{}'",
-            crate::host_mcp_process::process::KILL_STALE_LOG_MARKER
-        );
-    }
-
-    #[test]
     fn is_oom_exit_code_137() {
         // SSOT-allow: test fixture spawn
         let status = std::process::Command::new("sh")

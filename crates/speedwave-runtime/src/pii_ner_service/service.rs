@@ -59,7 +59,7 @@ impl DetectorHost {
         self.ensure_in(consts::data_dir(), demand, production_loader)
     }
 
-    /// Reads the detector's state without starting or stopping anything.
+    /// Reads the detector state.
     pub fn status(&self) -> super::status::DetectorStatus {
         let held_here = self
             .slot()
