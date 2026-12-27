@@ -11,21 +11,21 @@ pub(crate) type LastProjects = Arc<Mutex<Vec<ProjectHealth>>>;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct SessionCounts {
-    pub(crate) chat: usize,
-    pub(crate) cli: usize,
+    chat: usize,
+    cli: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct ProjectHealth {
-    pub(crate) name: String,
-    pub(crate) in_config: bool,
-    pub(crate) sessions: Option<SessionCounts>,
-    pub(crate) services: Vec<ServiceReport>,
+    name: String,
+    in_config: bool,
+    sessions: Option<SessionCounts>,
+    services: Vec<ServiceReport>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum PiiNerState {
+enum PiiNerState {
     Stopped,
     Running,
     Loading,
@@ -35,16 +35,16 @@ pub(crate) enum PiiNerState {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub(crate) enum PiiNerHolder {
+enum PiiNerHolder {
     Desktop,
     Cli { pid: u32 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub(crate) struct PiiNerHealth {
-    pub(crate) state: PiiNerState,
-    pub(crate) port: Option<u16>,
-    pub(crate) holder: Option<PiiNerHolder>,
+    state: PiiNerState,
+    port: Option<u16>,
+    holder: Option<PiiNerHolder>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -56,10 +56,10 @@ pub(crate) struct HostHealth {
 
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct SystemHealthReport {
-    pub(crate) vm: VmHealth,
-    pub(crate) host: HostHealth,
-    pub(crate) read_error: Option<String>,
-    pub(crate) projects: Vec<ProjectHealth>,
+    vm: VmHealth,
+    host: HostHealth,
+    read_error: Option<String>,
+    projects: Vec<ProjectHealth>,
 }
 
 pub(crate) enum StackRead {

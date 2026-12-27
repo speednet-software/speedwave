@@ -8,6 +8,8 @@ use crate::health::HealthMonitor;
 use crate::system_health::{self, HostHealth, LastProjects, StackRead, SystemHealthReport};
 use crate::types::{check_project, IntoAnyhow};
 
+const CLAUDE_SERVICE: &str = "claude";
+
 #[tauri::command]
 pub(crate) async fn get_system_health(
     chats: State<'_, SharedChatSessions>,
@@ -45,7 +47,11 @@ pub(crate) async fn restart_service(project: String, service: String) -> Result<
         let (rt, cfg) = prepared_for_start(&project)?;
         Stacks::new(&rt, &cfg)
             .restart_service(&project, &service, || render(&project))
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        if service == CLAUDE_SERVICE {
+            exec_healthy(&rt, &project)?;
+        }
+        Ok(())
     })
     .await
 }
@@ -67,7 +73,8 @@ pub(crate) async fn start_project(project: String) -> Result<(), String> {
         let (rt, cfg) = prepared_for_start(&project)?;
         Stacks::new(&rt, &cfg)
             .start_stack(&project, || render(&project))
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        exec_healthy(&rt, &project)
     })
     .await
 }
@@ -89,7 +96,8 @@ pub(crate) async fn restart_project(project: String) -> Result<(), String> {
         let (rt, cfg) = prepared_for_start(&project)?;
         Stacks::new(&rt, &cfg)
             .restart_stack(&project, || render(&project))
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        exec_healthy(&rt, &project)
     })
     .await
 }
@@ -135,9 +143,32 @@ fn prepared_for_start(
     Stacks::new(&rt, &cfg)
         .require_configured(project)
         .map_err(|e| e.to_string())?;
+    require_llm_provider(&cfg, project)?;
     rt.ensure_ready().map_err(|e| e.to_string())?;
     crate::integrations_cmd::ensure_project_images_built(&rt, project)?;
     Ok((rt, cfg))
+}
+
+fn require_llm_provider(cfg: &config::SpeedwaveUserConfig, project: &str) -> Result<(), String> {
+    llm_provider_required(
+        project,
+        crate::containers_cmd::project_llm_is_unconfigured_in(cfg, project)?,
+    )
+}
+
+fn llm_provider_required(project: &str, unconfigured: bool) -> Result<(), String> {
+    if unconfigured {
+        Err(format!(
+            "Project {project} has no LLM provider. Choose one in Settings, then start it."
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+fn exec_healthy(rt: &LockedRuntime, project: &str) -> Result<(), String> {
+    runtime::ensure_exec_healthy(rt, project, &crate::chat::claude_container_name(project))
+        .map_err(|e| e.to_string())
 }
 
 fn load_config() -> Result<config::SpeedwaveUserConfig, String> {
@@ -192,6 +223,14 @@ mod tests {
         );
 
         assert!(!failed(read).contains("ghp_abcdefghijklmnopqrstuvwxyz0123456789"));
+    }
+
+    #[test]
+    fn a_project_without_an_llm_provider_is_not_started() {
+        let refusal = llm_provider_required("acme", true);
+
+        assert!(matches!(&refusal, Err(m) if m.contains("acme has no LLM provider")));
+        assert!(llm_provider_required("acme", false).is_ok());
     }
 
     #[test]
