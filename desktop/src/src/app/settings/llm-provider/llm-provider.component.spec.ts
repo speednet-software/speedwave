@@ -1,9 +1,10 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { LlmProviderComponent } from './llm-provider.component';
 import { OauthCompletionWatcher } from './oauth-completion-watcher';
 import { TauriService } from '../../services/tauri.service';
 import { ProjectStateService, type AuthStatusResponse } from '../../services/project-state.service';
+import { PendingChangesService } from '../../services/pending-changes.service';
 import { AnthropicModelsService } from '../../services/anthropic-models.service';
 import { ChatStateService } from '../../services/chat-state.service';
 import { LoggerService } from '../../services/logger.service';
@@ -111,6 +112,7 @@ describe('LlmProviderComponent', () => {
   let fixture: ComponentFixture<LlmProviderComponent>;
   let mockTauri: MockTauriService;
   let mockLogger: ReturnType<typeof makeMockLogger>;
+  let refreshSpy: MockInstance<PendingChangesService['refresh']>;
 
   beforeEach(async () => {
     mockTauri = new MockTauriService();
@@ -126,6 +128,7 @@ describe('LlmProviderComponent', () => {
     }).compileComponents();
 
     TestBed.inject(AnthropicModelsService).resetForTesting();
+    refreshSpy = vi.spyOn(TestBed.inject(PendingChangesService), 'refresh').mockResolvedValue();
 
     fixture = TestBed.createComponent(LlmProviderComponent);
     component = fixture.componentInstance;
@@ -286,7 +289,7 @@ describe('LlmProviderComponent', () => {
     expect(calls).toBe(1);
   });
 
-  it('onOAuthDone awaits an in-flight save and then runs its own forced save (SPEED-637)', async () => {
+  it('onOAuthDone awaits an in-flight save and then runs its own forced save', async () => {
     fixture.componentRef.setInput('activeProject', 'proj');
     component.model.set('claude-opus-4-8');
 
@@ -357,22 +360,18 @@ describe('LlmProviderComponent', () => {
     expect(spy).toHaveBeenCalledWith('ollama');
   });
 
-  it('requests container restart on successful save', async () => {
-    const projectState = TestBed.inject(ProjectStateService);
-    projectState.needsRestart = false;
-    projectState.status.set('ready');
+  it('refreshes the pending changes of the saved project on successful save', async () => {
+    fixture.componentRef.setInput('activeProject', 'proj');
     component.provider.set('ollama');
     component.model.set('llama3.3');
     component.baseUrl.set('http://localhost:11434');
 
     await component.saveConfig();
 
-    expect(projectState.needsRestart).toBe(true);
+    expect(refreshSpy).toHaveBeenCalledWith('proj');
   });
 
-  it('does not request restart when save fails', async () => {
-    const projectState = TestBed.inject(ProjectStateService);
-    projectState.needsRestart = false;
+  it('does not refresh the pending changes when save fails', async () => {
     mockTauri.invokeHandler = async (cmd: string) => {
       if (cmd === 'update_llm_config') {
         throw new Error('save failed');
@@ -382,22 +381,7 @@ describe('LlmProviderComponent', () => {
 
     await component.saveConfig();
 
-    expect(projectState.needsRestart).toBe(false);
-  });
-
-  it('starts containers (not just restart) when the project had no provider', async () => {
-    const projectState = TestBed.inject(ProjectStateService);
-    projectState.status.set('no_provider');
-    projectState.needsRestart = false;
-    const ensureSpy = vi.spyOn(projectState, 'ensureContainersRunning').mockResolvedValue();
-    component.provider.set('ollama');
-    component.model.set('llama3.3');
-    component.baseUrl.set('http://localhost:11434');
-
-    await component.saveConfig();
-
-    expect(ensureSpy).toHaveBeenCalled();
-    expect(projectState.needsRestart).toBe(false);
+    expect(refreshSpy).not.toHaveBeenCalled();
   });
 
   it('sends null for empty optional fields', async () => {
@@ -422,31 +406,15 @@ describe('LlmProviderComponent', () => {
     expect(update['apiKeyEnv']).toBeUndefined();
   });
 
-  it('leaves the running stack alone when the app has left the project the form saved', async () => {
+  it('refreshes the pending changes of the project the form saved, not the active one', async () => {
     fixture.componentRef.setInput('activeProject', 'proj-from-input');
-    const projectState = TestBed.inject(ProjectStateService);
-    projectState.activeProject.set('other-project');
-    projectState.status.set('ready');
-    const restart = vi.spyOn(projectState, 'requestRestart');
-    const calls: string[] = [];
-    mockTauri.invokeHandler = async (cmd: string) => {
-      calls.push(cmd);
-      return undefined;
-    };
+    TestBed.inject(ProjectStateService).activeProject.set('other-project');
 
     component.provider.set('anthropic');
     component.model.set('');
-    component['loadedActiveKey'] = component['computeActiveKey'](
-      'anthropic',
-      null,
-      component['buildProviderSet'](false)
-    );
-
     await component.saveConfig();
 
-    expect(calls).toContain('update_llm_config');
-    expect(calls).not.toContain('restart_llm_proxy');
-    expect(restart).not.toHaveBeenCalled();
+    expect(refreshSpy).toHaveBeenCalledWith('proj-from-input');
   });
 
   it('writes provider keys before the config and aborts the config on key failure', async () => {
@@ -1062,11 +1030,9 @@ describe('LlmProviderComponent', () => {
     expect(calls).toContain('update_llm_config');
   });
 
-  it('onOAuthDone_saves_and_forces_full_restart_even_when_already_on_anthropic_card', async () => {
+  it('onOAuthDone_saves_and_refreshes_the_pending_changes_even_when_already_on_anthropic_card', async () => {
     const projectState = TestBed.inject(ProjectStateService);
-    projectState.needsRestart = false;
     projectState.status.set('ready');
-    const restartSpy = vi.spyOn(projectState, 'requestRestart');
     const calls: string[] = [];
     const prev = mockTauri.invokeHandler;
     mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
@@ -1090,9 +1056,7 @@ describe('LlmProviderComponent', () => {
 
     expect(component.selectedTarget()).toBe('anthropic');
     expect(calls).toContain('update_llm_config');
-    expect(restartSpy).toHaveBeenCalled();
-    expect(projectState.needsRestart).toBe(true);
-    expect(calls).not.toContain('restart_llm_proxy');
+    expect(refreshSpy).toHaveBeenCalledWith('proj');
   });
 
   it('external-terminal login (watcher detects oauth false→true) auto-saves Anthropic', async () => {
@@ -2154,7 +2118,7 @@ describe('LlmProviderComponent', () => {
     expect(component.expandedExtraId).toBe('openrouter');
   });
 
-  describe('OpenRouter picked before the initial loads land (SPEED-861)', () => {
+  describe('OpenRouter picked before the initial loads land', () => {
     const SELECT = '[data-testid="settings-llm-extra-select-openrouter"]';
     const KEY = '[data-testid="settings-llm-extra-key-openrouter"]';
     const REFRESH = '[data-testid="settings-llm-extra-refresh-openrouter"]';
@@ -2919,107 +2883,6 @@ describe('LlmProviderComponent', () => {
     expect(row?.model).toBe('z-ai/glm-5.2');
   });
 
-  it('save hot-reloads the proxy when the active selection is unchanged', async () => {
-    const calls: string[] = [];
-    mockTauri.invokeHandler = async (cmd: string) => {
-      calls.push(cmd);
-      if (cmd === 'get_auth_status')
-        return { api_key_configured: false, provider_configured: true };
-      if (cmd === 'discover_llm_models') {
-        return { models: [{ id: 'llama3.3' }] };
-      }
-      return undefined;
-    };
-    const projectState = TestBed.inject(ProjectStateService);
-    projectState.status.set('ready');
-    const restartSpy = vi.spyOn(projectState, 'requestRestart');
-    fixture.componentRef.setInput('activeProject', 'proj');
-    TestBed.inject(ProjectStateService).activeProject.set('proj');
-
-    component.provider.set('anthropic');
-    component.selectedTarget.set('anthropic');
-    component['loadedActiveKey'] = component['computeActiveKey'](
-      'anthropic',
-      null,
-      component['buildProviderSet'](false)
-    );
-    await component.saveConfig();
-
-    expect(calls).toContain('restart_llm_proxy');
-    expect(restartSpy).not.toHaveBeenCalled();
-
-    calls.length = 0;
-    component.provider.set('local');
-    component.selectedTarget.set('local');
-    component.baseUrl.set('http://localhost:11434');
-    component['loadedLocalEntry'] = {
-      id: 'local',
-      kind: 'local',
-      base_url: 'http://localhost:11434',
-      model: 'llama3.3',
-      has_api_key: false,
-      context_tokens: null,
-      has_custom_headers: false,
-    };
-    await component.saveConfig();
-    expect(calls).not.toContain('restart_llm_proxy');
-    expect(restartSpy).toHaveBeenCalled();
-  });
-
-  it('base-url-only save on a DOWN stack requests a restart, not a hot-reload', async () => {
-    const calls: string[] = [];
-    mockTauri.invokeHandler = async (cmd: string) => {
-      calls.push(cmd);
-      if (cmd === 'get_auth_status')
-        return { api_key_configured: false, provider_configured: true };
-      return undefined;
-    };
-    const projectState = TestBed.inject(ProjectStateService);
-    projectState.status.set('no_provider');
-    const restartSpy = vi.spyOn(projectState, 'requestRestart');
-    fixture.componentRef.setInput('activeProject', 'proj');
-    TestBed.inject(ProjectStateService).activeProject.set('proj');
-
-    component.provider.set('anthropic');
-    component.selectedTarget.set('anthropic');
-    component['loadedActiveKey'] = component['computeActiveKey'](
-      'anthropic',
-      null,
-      component['buildProviderSet'](false)
-    );
-    await component.saveConfig();
-
-    expect(calls).not.toContain('restart_llm_proxy');
-    expect(restartSpy).toHaveBeenCalled();
-  });
-
-  it('computeActiveKey distinguishes kind and custom-headers (R6)', () => {
-    const base = [
-      { id: 'local', kind: 'local' as const, model: 'qwen3', has_custom_headers: false },
-    ];
-    const withHeaders = [
-      { id: 'local', kind: 'local' as const, model: 'qwen3', has_custom_headers: true },
-    ];
-    const k1 = component['computeActiveKey']('local', 'qwen3', base);
-    const k2 = component['computeActiveKey']('local', 'qwen3', withHeaders);
-    expect(k1).not.toBe(k2);
-    expect(component['computeActiveKey']('local', 'qwen3', base)).toBe(k1);
-    const oauth = [{ id: 'anthropic', kind: 'anthropic_oauth' as const }];
-    const apikey = [{ id: 'anthropic', kind: 'anthropic_api_key' as const }];
-    expect(component['computeActiveKey']('anthropic', null, oauth)).not.toBe(
-      component['computeActiveKey']('anthropic', null, apikey)
-    );
-    const url1 = [
-      { id: 'local', kind: 'local' as const, model: 'qwen3', base_url: 'http://a:9000' },
-    ];
-    const url2 = [
-      { id: 'local', kind: 'local' as const, model: 'qwen3', base_url: 'http://b:9000' },
-    ];
-    expect(component['computeActiveKey']('local', 'qwen3', url1)).toBe(
-      component['computeActiveKey']('local', 'qwen3', url2)
-    );
-  });
-
   function setupLocalLoadedConfig(mockTauri: MockTauriService): void {
     mockTauri.invokeHandler = async (cmd: string) => {
       switch (cmd) {
@@ -3306,53 +3169,42 @@ describe('LlmProviderComponent', () => {
     expect(calls.some(([c]) => c === 'delete_api_key')).toBe(true);
   });
 
-  it.each([
-    [true, [['proj']]],
-    [false, []],
-  ])(
-    'asks for one restart per anthropic key save and delete when the backend reports %s',
-    async (needsRestart, expectedRequests) => {
-      const calls: string[] = [];
-      mockTauri.invokeHandler = async (cmd: string) => {
-        calls.push(cmd);
-        if (cmd === 'save_api_key' || cmd === 'delete_api_key') {
-          return { needs_restart: needsRestart, restage_error: null };
-        }
-        if (cmd === 'get_auth_status') {
-          return {
-            api_key_configured: true,
-            oauth_authenticated: false,
-            provider_configured: true,
-          };
-        }
-        return undefined;
-      };
-      const projectState = TestBed.inject(ProjectStateService);
-      const requestSpy = vi.spyOn(projectState, 'requestRestartFor');
-      fixture.componentRef.setInput('activeProject', 'proj');
+  it('refreshes the pending changes once per anthropic key save and delete', async () => {
+    const calls: string[] = [];
+    mockTauri.invokeHandler = async (cmd: string) => {
+      calls.push(cmd);
+      if (cmd === 'save_api_key' || cmd === 'delete_api_key') return { restage_error: null };
+      if (cmd === 'get_auth_status') {
+        return {
+          api_key_configured: true,
+          oauth_authenticated: false,
+          provider_configured: true,
+        };
+      }
+      return undefined;
+    };
+    fixture.componentRef.setInput('activeProject', 'proj');
 
-      component.anthropicApiKeyInput.set('sk-ant-test');
-      calls.length = 0;
-      await component.saveAnthropicApiKey();
-      expect(requestSpy.mock.calls).toEqual(expectedRequests);
-      expect(calls.includes('get_llm_config')).toBe(needsRestart);
+    component.anthropicApiKeyInput.set('sk-ant-test');
+    await component.saveAnthropicApiKey();
+    expect(refreshSpy.mock.calls).toEqual([['proj']]);
+    expect(calls).toContain('get_llm_config');
 
-      requestSpy.mockClear();
-      calls.length = 0;
-      await component.deleteAnthropicApiKey();
-      expect(requestSpy.mock.calls).toEqual(expectedRequests);
-      expect(calls.includes('get_llm_config')).toBe(needsRestart);
-    }
-  );
+    refreshSpy.mockClear();
+    calls.length = 0;
+    await component.deleteAnthropicApiKey();
+    expect(refreshSpy.mock.calls).toEqual([['proj']]);
+    expect(calls).toContain('get_llm_config');
+  });
 
-  it('keeps a saved anthropic key, shows the restage error and asks for the restart when the containers could not be updated', async () => {
+  it('keeps a saved anthropic key, shows the restage error and refreshes the pending changes when the containers could not be updated', async () => {
     const restageError =
       'The change is saved on this computer, but the running containers could not be updated.';
     const calls: string[] = [];
     mockTauri.invokeHandler = async (cmd: string) => {
       calls.push(cmd);
       if (cmd === 'save_api_key' || cmd === 'delete_api_key') {
-        return { needs_restart: true, restage_error: restageError };
+        return { restage_error: restageError };
       }
       if (cmd === 'get_auth_status') {
         return { api_key_configured: true, oauth_authenticated: false, provider_configured: true };
@@ -3361,26 +3213,25 @@ describe('LlmProviderComponent', () => {
     };
     const errors: string[] = [];
     component.errorOccurred.subscribe((m: string) => errors.push(m));
-    const requestSpy = vi.spyOn(TestBed.inject(ProjectStateService), 'requestRestartFor');
     fixture.componentRef.setInput('activeProject', 'proj');
     component.anthropicApiKeyInput.set('sk-ant-test');
 
     await component.saveAnthropicApiKey();
 
     expect(errors).toContain(restageError);
-    expect(requestSpy.mock.calls).toEqual([['proj']]);
+    expect(refreshSpy.mock.calls).toEqual([['proj']]);
     expect(calls).toContain('get_auth_status');
     expect(component.anthropicApiKeySaved()).toBe(true);
 
     errors.length = 0;
-    requestSpy.mockClear();
+    refreshSpy.mockClear();
     await component.deleteAnthropicApiKey();
 
     expect(errors).toContain(restageError);
-    expect(requestSpy.mock.calls).toEqual([['proj']]);
+    expect(refreshSpy.mock.calls).toEqual([['proj']]);
   });
 
-  it('saves the rest of the form and asks for a full restart when a provider key could not be restaged', async () => {
+  it('saves the rest of the form and refreshes the pending changes when a provider key could not be restaged', async () => {
     const restageError =
       'The change is saved on this computer, but the running containers could not be updated.';
     const calls: string[] = [];
@@ -3394,7 +3245,6 @@ describe('LlmProviderComponent', () => {
     };
     const errors: string[] = [];
     component.errorOccurred.subscribe((m: string) => errors.push(m));
-    const requestSpy = vi.spyOn(TestBed.inject(ProjectStateService), 'requestRestartFor');
     fixture.componentRef.setInput('activeProject', 'proj');
     component.provider.set('anthropic');
     component.selectedTarget.set('anthropic');
@@ -3405,14 +3255,14 @@ describe('LlmProviderComponent', () => {
 
     expect(calls.indexOf('set_llm_provider_key')).toBeLessThan(calls.indexOf('update_llm_config'));
     expect(calls).toContain('update_llm_config');
-    expect(requestSpy.mock.calls).toEqual([['proj']]);
+    expect(refreshSpy.mock.calls).toEqual([['proj']]);
     expect(errors).toContain(restageError);
     expect(component.saved()).toBe(true);
   });
 
-  it('asks for the restart after the saved key settles a project without a provider', async () => {
+  it('refreshes the pending changes after the saved key settles a project without a provider', async () => {
     mockTauri.invokeHandler = async (cmd: string) => {
-      if (cmd === 'save_api_key') return { needs_restart: true, restage_error: null };
+      if (cmd === 'save_api_key') return { restage_error: null };
       if (cmd === 'get_auth_status') {
         return {
           api_key_configured: true,
@@ -3432,7 +3282,7 @@ describe('LlmProviderComponent', () => {
     await component.saveAnthropicApiKey();
 
     expect(projectState.status()).toBe('ready');
-    expect(projectState.needsRestart).toBe(true);
+    expect(refreshSpy).toHaveBeenCalledWith('proj');
   });
 
   it('refreshes auth status when the oauth terminal completes', async () => {
@@ -3720,7 +3570,7 @@ describe('LlmProviderComponent', () => {
     expect(applySpy).toHaveBeenCalledWith(status);
   });
 
-  it('registers in the dirty registry and unregisters on destroy (SPEED-637)', async () => {
+  it('registers in the dirty registry and unregisters on destroy', async () => {
     const registry = TestBed.inject(SettingsDirtyService);
     component.ngOnInit();
     await fixture.whenStable();
@@ -3732,7 +3582,7 @@ describe('LlmProviderComponent', () => {
     expect(registry.dirtySectionNames()).toEqual([]);
   });
 
-  describe('SPEED-555: test-connection gates Save', () => {
+  describe('test-connection gates Save', () => {
     it('shows the same "test connection" label on the local card and the OpenRouter row', () => {
       component.provider.set('local');
       component.selectedTarget.set('local');
@@ -3754,12 +3604,9 @@ describe('LlmProviderComponent', () => {
     ])(
       'save blocks on a local probe failure (%s) and writes nothing',
       async (reason, message, status, expectedText) => {
-        const projectState = TestBed.inject(ProjectStateService);
-        const restartSpy = vi.spyOn(projectState, 'requestRestart');
-        const restartForSpy = vi.spyOn(projectState, 'requestRestartFor');
         const writes: string[] = [];
         mockTauri.invokeHandler = async (cmd: string) => {
-          if (cmd === 'update_llm_config' || cmd === 'restart_llm_proxy') writes.push(cmd);
+          if (cmd === 'update_llm_config') writes.push(cmd);
           if (cmd === 'discover_llm_models') throw new Error(message);
           return undefined;
         };
@@ -3772,8 +3619,7 @@ describe('LlmProviderComponent', () => {
         fixture.detectChanges();
 
         expect(writes).toEqual([]);
-        expect(restartSpy).not.toHaveBeenCalled();
-        expect(restartForSpy).not.toHaveBeenCalled();
+        expect(refreshSpy).not.toHaveBeenCalled();
         expect(component.discoveryState()).toMatchObject(
           status ? { kind: 'failed', reason, status } : { kind: 'failed', reason }
         );
@@ -3788,12 +3634,9 @@ describe('LlmProviderComponent', () => {
     );
 
     it('save blocks when the server lists models but does not answer POST /v1/messages', async () => {
-      const projectState = TestBed.inject(ProjectStateService);
-      const restartSpy = vi.spyOn(projectState, 'requestRestart');
-      const restartForSpy = vi.spyOn(projectState, 'requestRestartFor');
       const writes: string[] = [];
       mockTauri.invokeHandler = async (cmd: string) => {
-        if (cmd === 'update_llm_config' || cmd === 'restart_llm_proxy') writes.push(cmd);
+        if (cmd === 'update_llm_config') writes.push(cmd);
         if (cmd === 'discover_llm_models') {
           return { models: [{ id: 'llama3.3' }], messages_endpoint_ok: false };
         }
@@ -3808,8 +3651,7 @@ describe('LlmProviderComponent', () => {
       fixture.detectChanges();
 
       expect(writes).toEqual([]);
-      expect(restartSpy).not.toHaveBeenCalled();
-      expect(restartForSpy).not.toHaveBeenCalled();
+      expect(refreshSpy).not.toHaveBeenCalled();
       expect(component.discoveryState()).toMatchObject({
         kind: 'failed',
         reason: 'messages-endpoint',
@@ -4300,9 +4142,6 @@ describe('LlmProviderComponent', () => {
     ])(
       'save with a changed OpenRouter key blocks on a failing probe (%s) and writes nothing',
       async (_reason, message, expectedText) => {
-        const projectState = TestBed.inject(ProjectStateService);
-        const restartSpy = vi.spyOn(projectState, 'requestRestart');
-        const restartForSpy = vi.spyOn(projectState, 'requestRestartFor');
         const writes: string[] = [];
         mockTauri.invokeHandler = async (cmd: string) => {
           if (cmd === 'update_llm_config' || cmd === 'set_llm_provider_key') writes.push(cmd);
@@ -4318,8 +4157,7 @@ describe('LlmProviderComponent', () => {
         fixture.detectChanges();
 
         expect(writes).toEqual([]);
-        expect(restartSpy).not.toHaveBeenCalled();
-        expect(restartForSpy).not.toHaveBeenCalled();
+        expect(refreshSpy).not.toHaveBeenCalled();
         expect(component.saving()).toBe(false);
         const err = fixture.nativeElement.querySelector(
           "[data-testid='settings-llm-extra-discovery-error-openrouter']"

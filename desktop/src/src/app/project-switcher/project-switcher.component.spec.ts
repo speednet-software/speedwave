@@ -72,6 +72,15 @@ describe('ProjectSwitcherComponent', () => {
       expect(dropdown).not.toBeNull();
     });
 
+    it('opens the dropdown directly under the anchor it was opened from', () => {
+      ui.toggleProjectSwitcher(96);
+      fixture.detectChanges();
+      const dropdown: HTMLElement = fixture.nativeElement.querySelector(
+        '[data-testid="project-switcher-dropdown"]'
+      );
+      expect(dropdown.style.top).toBe('100px');
+    });
+
     it('hides the dropdown again when closed via UiStateService', () => {
       ui.toggleProjectSwitcher();
       fixture.detectChanges();

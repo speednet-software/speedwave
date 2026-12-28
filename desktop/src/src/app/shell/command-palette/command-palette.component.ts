@@ -213,17 +213,6 @@ export class CommandPaletteComponent implements OnInit, OnDestroy {
         },
       },
       {
-        id: 'action-restart-containers',
-        section: 'actions',
-        glyph: '↻',
-        glyphColor: 'amber',
-        label: 'restart containers',
-        action: () => {
-          this.projectState.requestRestart();
-          this.ui.closePalette();
-        },
-      },
-      {
         id: 'action-check-updates',
         section: 'actions',
         glyph: '↑',

@@ -70,6 +70,12 @@ impl<'a> ApplyInput<'a> {
         }
     }
 
+    /// Refuses the apply when the plan is no longer this one; `None` applies whatever is pending.
+    pub fn expecting(mut self, plan: Option<plan::PlanId>) -> Self {
+        self.expected = plan;
+        self
+    }
+
     /// Uses these live host bridges instead of the ones found on disk.
     pub fn with_bridges(mut self, bridges: &'a HostBridgesInfo) -> Self {
         self.bridges = Some(bridges);
@@ -104,10 +110,10 @@ pub struct Applied {
 #[derive(Debug, thiserror::Error)]
 pub enum ApplyError {
     /// The settings changed since the plan the caller saw.
-    #[error("ustawienia zmieniły się od czasu planu")]
+    #[error("the settings changed since the plan")]
     PlanChanged,
     /// The plan differs after the image build, because of its outcome.
-    #[error("plan zmienił się po budowaniu obrazów (wynik budowania wtyczek)")]
+    #[error("the plugin image build changed the plan")]
     PlanChangedByBuild,
     /// The settings could not be read.
     #[error(transparent)]
@@ -119,13 +125,13 @@ pub enum ApplyError {
     #[error("{}", security_message(.0))]
     Security(Vec<SecurityViolation>),
     /// An image could not be built, nothing was started.
-    #[error("budowanie obrazów nie powiodło się: {}", crate::build::user_facing_engine_error(.0))]
+    #[error("the image build failed: {}", crate::build::user_facing_engine_error(.0))]
     Build(anyhow::Error),
     /// A step before the start failed, nothing was started.
     #[error("{0:#}")]
     Prepare(anyhow::Error),
     /// The start failed after some services may have started.
-    #[error("start usług {failed:?} nie powiódł się: {source:#}")]
+    #[error("services {failed:?} failed to start: {source:#}")]
     Up {
         /// Services now running on the new settings.
         applied: Vec<String>,
@@ -166,8 +172,7 @@ pub fn apply(
     project: &str,
     expected: Option<plan::PlanId>,
 ) -> Result<Applied, ApplyError> {
-    let mut input = ApplyInput::new(Intent::Converge);
-    input.expected = expected;
+    let input = ApplyInput::new(Intent::Converge).expecting(expected);
     apply_with(rt, project, &input)
 }
 
@@ -484,7 +489,9 @@ fn provided_targets(intent: &Intent, services: &[String]) -> Result<Vec<String>,
 }
 
 fn not_in_project(name: &str) -> ApplyError {
-    ApplyError::Prepare(anyhow::anyhow!("usługa '{name}' nie należy do projektu"))
+    ApplyError::Prepare(anyhow::anyhow!(
+        "service '{name}' does not belong to the project"
+    ))
 }
 
 fn compose_services(compose_yaml: &str) -> Result<Vec<String>, ApplyError> {
@@ -1002,7 +1009,7 @@ mod tests {
             result,
             Applied {
                 applied: Vec::new(),
-                note: Some("zadziała przy następnym starcie".to_string()),
+                note: Some("applies at the next start".to_string()),
                 images_built: 0,
             }
         );
@@ -1100,7 +1107,7 @@ mod tests {
         assert_eq!(pending("mcp-redmine"), None);
         assert_eq!(
             pending("mcp-slack").unwrap().reason,
-            "ostatni start nie powiódł się"
+            "the last start failed"
         );
         assert!(state.failures.contains("mcp-slack"));
         let stored = std::fs::read_to_string(
@@ -1378,7 +1385,7 @@ mod tests {
 
         assert!(reasons
             .iter()
-            .all(|reason| reason.as_deref() == Some("brak wpisu w applied.json")));
+            .all(|reason| reason.as_deref() == Some("no entry in applied.json")));
         assert!(!result.applied.is_empty());
         assert_eq!(
             fixture.state().unwrap().services.len(),
@@ -1477,6 +1484,19 @@ mod tests {
             std::fs::read_to_string(fixture.compose_file()).unwrap(),
             before
         );
+    }
+
+    #[test]
+    fn an_input_expecting_another_plan_is_refused() {
+        let fixture = settled_stack("apply-expecting", &["redmine"]);
+        let (rt, handles) = fixture.runtime();
+        let stale: plan::PlanId = serde_json::from_str("\"stale\"").unwrap();
+        let input = ApplyInput::new(Intent::Converge).expecting(Some(stale));
+
+        let error = fixture.run_input(&rt, &input, true).unwrap_err();
+
+        assert!(matches!(error, ApplyError::PlanChanged), "{error}");
+        assert!(started(&handles).is_empty());
     }
 
     fn install_plugin(fixture: &Fixture) {

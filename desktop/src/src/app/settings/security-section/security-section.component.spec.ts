@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { SecuritySectionComponent } from './security-section.component';
 import { TauriService } from '../../services/tauri.service';
+import { PendingChangesService } from '../../services/pending-changes.service';
 import { ProjectStateService } from '../../services/project-state.service';
 import { SettingsDirtyService } from '../settings-dirty.service';
 import { MockTauriService } from '../../testing/mock-tauri.service';
@@ -544,19 +545,18 @@ describe('SecuritySectionComponent', () => {
       expect(projectOf('update_security_policy')).toEqual(['proj']);
     });
 
-    it('requests a container restart on success', async () => {
+    it('refreshes the pending changes on success', async () => {
       await create();
       component.ngOnInit();
       await fixture.whenStable();
       component.toggleBuiltin('gdpr-art32', checkboxEvent(true));
-      const projectState = TestBed.inject(ProjectStateService);
-      const spy = vi.spyOn(projectState, 'requestRestart');
+      const spy = vi.spyOn(TestBed.inject(PendingChangesService), 'refresh').mockResolvedValue();
       await component.save();
       expect(spy).toHaveBeenCalledOnce();
       expect(component.saved()).toBe(true);
     });
 
-    it('surfaces a save error and does not request a restart', async () => {
+    it('surfaces a save error and does not refresh the pending changes', async () => {
       mockTauri.invokeHandler = async (cmd: string) => {
         if (cmd === 'list_pii_rules') return categoryList();
         if (cmd === 'list_security_policy_templates') return baseTemplates();
@@ -568,8 +568,7 @@ describe('SecuritySectionComponent', () => {
       component.ngOnInit();
       await fixture.whenStable();
       component.toggleBuiltin('gdpr-art32', checkboxEvent(true));
-      const projectState = TestBed.inject(ProjectStateService);
-      const spy = vi.spyOn(projectState, 'requestRestart');
+      const spy = vi.spyOn(TestBed.inject(PendingChangesService), 'refresh').mockResolvedValue();
       await component.save();
       expect(spy).not.toHaveBeenCalled();
       expect(component.saveError()).toBe('save failed');
@@ -648,7 +647,7 @@ describe('SecuritySectionComponent', () => {
     expect(emitted).toContain('boom');
   });
 
-  it('registers in the dirty registry and unregisters on destroy (SPEED-637)', async () => {
+  it('registers in the dirty registry and unregisters on destroy', async () => {
     await create();
     const registry = TestBed.inject(SettingsDirtyService);
     component.ngOnInit();

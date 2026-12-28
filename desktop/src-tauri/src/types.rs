@@ -70,7 +70,6 @@ pub(crate) enum OauthSignIn {
 
 #[derive(Debug, PartialEq, Serialize)]
 pub(crate) struct ApiKeyChange {
-    pub(crate) needs_restart: bool,
     pub(crate) restage_error: Option<String>,
 }
 

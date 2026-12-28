@@ -1,6 +1,6 @@
 # ADR-108: Access policy in the hub and the read-only mode
 
-> **Status:** Superseded in part by [ADR-129](ADR-129-settings-files-and-the-merge-with-the-managed-config.md): the `access` block of the managed config, replaced by `projects.read_only` and the per-service `access` of `projects.integrations`
+> **Status:** Superseded in part by [ADR-129](ADR-129-settings-files-and-the-merge-with-the-managed-config.md): the `access` block of the managed config, replaced by `projects.read_only` and the per-service `access` of `projects.integrations`; and by [ADR-130](ADR-130-settings-plan-and-apply.md): the restart request after a save (`requestRestartFor`), replaced by the pending-changes bar
 > **Date:** 2026-11-06
 > **Context:** A user had no way to take away the agent's right to change state in external services, other than disabling an integration and losing its reads. This ADR records the access policy module in the hub, the global read-only mode that is its first rule, and the contract that carries the rules from the host to the hub. The per-integration mode and the git push block are implemented.
 

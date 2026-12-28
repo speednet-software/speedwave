@@ -46,6 +46,7 @@ mod oauth_login_cmd;
 mod paste_cmd;
 #[cfg(target_os = "windows")]
 mod path_util;
+mod pending_changes_cmd;
 mod pii_display;
 mod pii_ner_service;
 mod pin_cmd;
@@ -972,7 +973,6 @@ fn main() {
             containers_cmd::set_llm_provider_key,
             containers_cmd::set_provider_model,
             containers_cmd::clear_active_llm_provider,
-            containers_cmd::restart_llm_proxy,
             secret_store_cmd::get_secret_store_status,
             secret_store_cmd::reset_secret_store,
             access_cmd::get_access_settings,
@@ -1096,7 +1096,8 @@ fn main() {
             integrations_cmd::save_integration_credentials,
             integrations_cmd::save_redmine_mappings,
             integrations_cmd::delete_integration_credentials,
-            integrations_cmd::restart_integration_containers,
+            pending_changes_cmd::get_pending_changes,
+            pending_changes_cmd::apply_pending_changes,
             containers_cmd::recreate_project_containers,
             oauth_cmd::start_sharepoint_oauth,
             oauth_cmd::cancel_sharepoint_oauth,

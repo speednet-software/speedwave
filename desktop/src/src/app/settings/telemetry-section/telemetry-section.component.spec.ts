@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { TelemetrySectionComponent } from './telemetry-section.component';
 import { TauriService } from '../../services/tauri.service';
-import { ProjectStateService } from '../../services/project-state.service';
+import { PendingChangesService } from '../../services/pending-changes.service';
 import { SettingsDirtyService } from '../settings-dirty.service';
 import { MockTauriService } from '../../testing/mock-tauri.service';
 import type { TelemetryConfigResponse } from '../../models/telemetry';
@@ -408,16 +408,15 @@ describe('TelemetrySectionComponent', () => {
     expect('metric_export_interval_ms' in update).toBe(false);
   });
 
-  it('save() requests a container restart on success (OTEL env is baked at create time)', async () => {
+  it('save() refreshes the pending changes on success', async () => {
     await create();
     await component.ngOnInit();
-    const projectState = TestBed.inject(ProjectStateService);
-    const spy = vi.spyOn(projectState, 'requestRestart');
+    const spy = vi.spyOn(TestBed.inject(PendingChangesService), 'refresh').mockResolvedValue();
     await component.save();
     expect(spy).toHaveBeenCalledOnce();
   });
 
-  it('save() does NOT request a restart when the write fails', async () => {
+  it('save() does not refresh the pending changes when the write fails', async () => {
     mockTauri.invokeHandler = async (cmd: string) => {
       if (cmd === 'get_telemetry_config') return baseResponse();
       if (cmd === 'update_telemetry_config') throw new Error('save failed');
@@ -425,8 +424,7 @@ describe('TelemetrySectionComponent', () => {
     };
     await create();
     await component.ngOnInit();
-    const projectState = TestBed.inject(ProjectStateService);
-    const spy = vi.spyOn(projectState, 'requestRestart');
+    const spy = vi.spyOn(TestBed.inject(PendingChangesService), 'refresh').mockResolvedValue();
     await component.save();
     expect(spy).not.toHaveBeenCalled();
     expect(component.saveError()).toBe('save failed');
@@ -480,8 +478,7 @@ describe('TelemetrySectionComponent', () => {
     };
     await create();
     await component.ngOnInit();
-    const projectState = TestBed.inject(ProjectStateService);
-    const spy = vi.spyOn(projectState, 'requestRestart');
+    const spy = vi.spyOn(TestBed.inject(PendingChangesService), 'refresh').mockResolvedValue();
     allowRead = false;
     await component.save();
     expect(spy).not.toHaveBeenCalled();
@@ -505,7 +502,7 @@ describe('TelemetrySectionComponent', () => {
     expect(fixture.nativeElement.querySelector('[data-testid="telemetry-error"]')).toBeNull();
   });
 
-  describe('dirty tracking (SPEED-637)', () => {
+  describe('dirty tracking', () => {
     async function createLoaded(): Promise<void> {
       await create();
       await component.ngOnInit();
@@ -571,7 +568,7 @@ describe('TelemetrySectionComponent', () => {
       expect(calls).toBe(1);
     });
 
-    it('a successful save with a reload that throws leaves the section dirty (SPEED-637)', async () => {
+    it('a successful save with a reload that throws leaves the section dirty', async () => {
       let getCalls = 0;
       mockTauri.invokeHandler = async (cmd: string) => {
         if (cmd === 'get_telemetry_config') {
@@ -598,7 +595,7 @@ describe('TelemetrySectionComponent', () => {
       expect(save()?.disabled).toBe(false);
     });
 
-    it('registers in the dirty registry and unregisters on destroy (SPEED-637)', async () => {
+    it('registers in the dirty registry and unregisters on destroy', async () => {
       await create();
       const registry = TestBed.inject(SettingsDirtyService);
       await component.ngOnInit();

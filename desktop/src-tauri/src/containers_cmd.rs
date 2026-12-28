@@ -187,16 +187,41 @@ pub(crate) fn apply_to_stack(
     intent: settings::Intent,
     stop: settings::Stop,
 ) -> Result<(), settings::ApplyError> {
-    prepare_for_apply(project).map_err(|e| settings::ApplyError::Prepare(anyhow::Error::msg(e)))?;
-    let bridges = crate::reconcile::current_bridges_info();
-    settings::apply_with(
+    prepare_for_apply(project).map_err(prepare_error)?;
+    apply_prepared(
         rt,
         project,
-        &settings::ApplyInput::new(intent)
-            .stopping(stop)
-            .with_bridges(&bridges),
+        settings::ApplyInput::new(intent).stopping(stop),
     )
     .map(|_| ())
+}
+
+pub(crate) fn apply_converging(
+    rt: &speedwave_runtime::api::runtime::LockedRuntime,
+    project: &str,
+    expected: Option<settings::PlanId>,
+) -> Result<settings::Applied, settings::ApplyError> {
+    prepare_running_stack(project);
+    apply_prepared(
+        rt,
+        project,
+        settings::ApplyInput::new(settings::Intent::Converge).expecting(expected),
+    )
+}
+
+fn apply_prepared(
+    rt: &speedwave_runtime::api::runtime::LockedRuntime,
+    project: &str,
+    input: settings::ApplyInput<'_>,
+) -> Result<settings::Applied, settings::ApplyError> {
+    let bridges = crate::reconcile::current_bridges_info();
+    let applied = settings::apply_with(rt, project, &input.with_bridges(&bridges))?;
+    crate::pending_changes_cmd::clear_last_apply_error(project);
+    Ok(applied)
+}
+
+pub(crate) fn prepare_error(message: String) -> settings::ApplyError {
+    settings::ApplyError::Prepare(anyhow::Error::msg(message))
 }
 
 pub(crate) fn ensure_exec_healthy(
@@ -211,8 +236,16 @@ pub(crate) fn ensure_exec_healthy(
 
 fn prepare_for_apply(project: &str) -> Result<(), String> {
     crate::secret_store_cmd::ensure_ready_for_start()?;
+    prepare_running_stack(project);
+    ensure_project_dir_readable(project)
+}
+
+fn prepare_running_stack(project: &str) {
     crate::pii_ner_service::ensure_for_start(project);
     crate::browser::sync_with_active_project();
+}
+
+pub(crate) fn ensure_project_dir_readable(project: &str) -> Result<(), String> {
     let project_dir = registered_project_dir(project)?;
     speedwave_runtime::api::cloudstorage::check_project_readable_or_err(std::path::Path::new(
         &project_dir,
@@ -1956,37 +1989,6 @@ pub fn clear_active_llm_provider(project: Option<String>) -> Result<(), String> 
     })
 }
 
-fn ensure_proxy_restart_for_active_project(
-    active: Option<&str>,
-    project: &str,
-) -> Result<(), String> {
-    match active {
-        Some(active) if active == project => Ok(()),
-        Some(active) => Err(format!(
-            "the active project is now '{active}', not '{project}'; its proxy was not restarted"
-        )),
-        None => Err("No active project".to_string()),
-    }
-}
-
-#[tauri::command]
-pub async fn restart_llm_proxy(project: String) -> Result<(), String> {
-    check_project(&project)?;
-    let active = settings::load_machine()
-        .map_err(|e| e.to_string())?
-        .settings
-        .active_project;
-    ensure_proxy_restart_for_active_project(active.as_deref(), &project)?;
-    let rt = speedwave_runtime::api::runtime::detect_runtime();
-    apply_to_stack(
-        &rt,
-        &project,
-        settings::Intent::Service("proxy".to_string()),
-        settings::Stop::Never,
-    )
-    .map_err(|e| e.to_string())
-}
-
 #[derive(Debug, Clone)]
 enum CredentialAction {
     Keep,
@@ -2586,20 +2588,6 @@ mod tests {
 
         assert!(with.enabled_policies.contains(&"strict".to_string()));
         assert!(!without.enabled_policies.contains(&"strict".to_string()));
-    }
-
-    #[test]
-    fn a_proxy_restart_is_only_for_the_active_project() {
-        assert_eq!(
-            ensure_proxy_restart_for_active_project(Some("alpha"), "alpha"),
-            Ok(())
-        );
-        let other = ensure_proxy_restart_for_active_project(Some("beta"), "alpha").unwrap_err();
-        assert!(
-            other.contains("'beta'") && other.contains("'alpha'"),
-            "{other}"
-        );
-        assert!(ensure_proxy_restart_for_active_project(None, "alpha").is_err());
     }
 
     #[tokio::test]

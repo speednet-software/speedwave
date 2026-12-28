@@ -7,7 +7,7 @@ use super::error::SettingsError;
 use crate::compose::Fingerprints;
 
 const FORMAT_VERSION: u32 = 1;
-pub(super) const MISSING_ENTRY: &str = "brak wpisu w applied.json";
+pub(super) const MISSING_ENTRY: &str = "no entry in applied.json";
 
 #[derive(Serialize, Deserialize)]
 struct AppliedFile {
@@ -143,7 +143,7 @@ mod tests {
     fn a_written_file_reads_back_the_same() {
         let dir = tempfile::tempdir().unwrap();
         let value = AppliedState {
-            services: prints(&[("claude", &[("polityka PII", "aaaa")]), ("proxy", &[])]),
+            services: prints(&[("claude", &[("PII policy", "aaaa")]), ("proxy", &[])]),
             failures: BTreeSet::from(["proxy".to_string()]),
         };
 
@@ -158,10 +158,7 @@ mod tests {
         write(
             dir.path(),
             "p",
-            &state(prints(&[(
-                "claude",
-                &[("polityka PII", "0123456789abcdef")],
-            )])),
+            &state(prints(&[("claude", &[("PII policy", "0123456789abcdef")])])),
         )
         .unwrap();
 
@@ -169,10 +166,7 @@ mod tests {
         let json: serde_json::Value = serde_json::from_str(&text).unwrap();
 
         assert_eq!(json["version"], 1);
-        assert_eq!(
-            json["services"]["claude"]["polityka PII"],
-            "0123456789abcdef"
-        );
+        assert_eq!(json["services"]["claude"]["PII policy"], "0123456789abcdef");
         assert_eq!(json.as_object().unwrap().len(), 2);
     }
 

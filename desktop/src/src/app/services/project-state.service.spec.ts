@@ -13,6 +13,7 @@ import { MockTauriService, MOCK_BUNDLE_RECONCILE_DONE } from '../testing/mock-ta
 import { createDeferred } from '../testing/deferred';
 import { HealthStoreService } from './health-store.service';
 import type { HealthReport } from '../models/health';
+import type { ApplyOutcome } from '../models/pending-changes';
 import { makeMockLogger } from '../testing/mock-logger';
 
 function makeHealth(overrides: Partial<HealthReport>): HealthReport {
@@ -25,6 +26,9 @@ function makeHealth(overrides: Partial<HealthReport>): HealthReport {
     ...overrides,
   };
 }
+
+const APPLIED: ApplyOutcome = { status: 'applied', applied: ['claude'], note: null };
+const STALE: ApplyOutcome = { status: 'stale', applied: [], note: null };
 
 describe('ProjectStateService', () => {
   let service: ProjectStateService;
@@ -53,6 +57,8 @@ describe('ProjectStateService', () => {
             needs_anthropic_auth: true,
             provider_configured: true,
           };
+        case 'apply_pending_changes':
+          return APPLIED;
         default:
           return undefined;
       }
@@ -513,123 +519,6 @@ describe('ProjectStateService', () => {
 
       expect(service.status()).toBe('error');
       expect(service.error).toContain('network timeout');
-    });
-  });
-
-  describe('requestRestart', () => {
-    it('flags a restart when the project is already running', () => {
-      service.status.set('ready');
-      const ensureSpy = vi.spyOn(service, 'ensureContainersRunning').mockResolvedValue();
-
-      service.requestRestart();
-
-      expect(service.needsRestart).toBe(true);
-      expect(ensureSpy).not.toHaveBeenCalled();
-    });
-
-    it('starts containers instead of flagging when the project has no provider', () => {
-      service.status.set('no_provider');
-      service.needsRestart = false;
-      const ensureSpy = vi.spyOn(service, 'ensureContainersRunning').mockResolvedValue();
-
-      service.requestRestart();
-
-      expect(ensureSpy).toHaveBeenCalled();
-      expect(service.needsRestart).toBe(false);
-    });
-
-    it('defers a restart requested mid-switch, keeping needsRestart false for now', () => {
-      service.status.set('switching');
-      service.needsRestart = false;
-      const ensureSpy = vi.spyOn(service, 'ensureContainersRunning').mockResolvedValue();
-
-      service.requestRestart();
-
-      expect(service.needsRestart).toBe(false);
-      expect(ensureSpy).not.toHaveBeenCalled();
-    });
-
-    it('surfaces a restart requested during switching once the switch settles to ready', async () => {
-      await service.init();
-      mockTauri.invokeHandler = async (cmd: string) => {
-        if (cmd === 'get_auth_status') {
-          return {
-            api_key_configured: false,
-            oauth_authenticated: false,
-            needs_anthropic_auth: false,
-            provider_configured: true,
-          };
-        }
-        return undefined;
-      };
-      mockTauri.dispatchEvent('project_switch_started', { project: 'e2e-test' });
-      expect(service.status()).toBe('switching');
-
-      service.requestRestart();
-      expect(service.needsRestart).toBe(false);
-
-      mockTauri.dispatchEvent('project_switch_succeeded', { project: 'e2e-test' });
-      await new Promise((r) => setTimeout(r, 0));
-
-      expect(service.status()).toBe('ready');
-      expect(service.needsRestart).toBe(true);
-    });
-
-    it('clears a deferred restart intent when the switch settles on no_provider', async () => {
-      await service.init();
-      mockTauri.dispatchEvent('project_switch_started', { project: 'bare' });
-      service.requestRestart();
-      expect(service.needsRestart).toBe(false);
-
-      mockTauri.invokeHandler = async (cmd: string) => {
-        if (cmd === 'get_auth_status') {
-          return {
-            api_key_configured: false,
-            oauth_authenticated: false,
-            needs_anthropic_auth: false,
-            provider_configured: false,
-          };
-        }
-        return undefined;
-      };
-      mockTauri.dispatchEvent('project_switch_succeeded', { project: 'bare' });
-      await new Promise((r) => setTimeout(r, 0));
-
-      expect(service.status()).toBe('no_provider');
-      expect(service.needsRestart).toBe(false);
-
-      service.applyAuthStatus({
-        api_key_configured: true,
-        oauth_authenticated: false,
-        needs_anthropic_auth: true,
-        provider_configured: true,
-      });
-      expect(service.status()).toBe('ready');
-      expect(service.needsRestart).toBe(false);
-    });
-
-    it('drops a deferred restart intent when a new switch starts', async () => {
-      await service.init();
-      service.status.set('switching');
-      service.requestRestart();
-
-      mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
-      mockTauri.invokeHandler = async (cmd: string) => {
-        if (cmd === 'get_auth_status') {
-          return {
-            api_key_configured: false,
-            oauth_authenticated: false,
-            needs_anthropic_auth: false,
-            provider_configured: true,
-          };
-        }
-        return undefined;
-      };
-      mockTauri.dispatchEvent('project_switch_succeeded', { project: 'other' });
-      await new Promise((r) => setTimeout(r, 0));
-
-      expect(service.status()).toBe('ready');
-      expect(service.needsRestart).toBe(false);
     });
   });
 
@@ -1786,225 +1675,43 @@ describe('ProjectStateService', () => {
     });
   });
 
-  describe('requestRestartFor', () => {
-    beforeEach(async () => {
-      await service.init();
-    });
-
-    it('flags the restart at once while the app is settled on the project', () => {
-      service.status.set('ready');
-
-      service.requestRestartFor('test');
-
-      expect(service.needsRestart).toBe(true);
-    });
-
-    it('drops a request for a project the app is not on', () => {
-      service.status.set('ready');
-
-      service.requestRestartFor('other');
-
-      expect(service.needsRestart).toBe(false);
-    });
-
-    it('surfaces a restart owed by a save that lands during a switch once the switch fails back', async () => {
-      mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
-      service.requestRestartFor('test');
-      expect(service.needsRestart).toBe(false);
-
-      mockTauri.dispatchEvent('project_switch_failed', { project: 'test', error: 'failed' });
-      await service.retry();
-
-      expect(service.status()).toBe('ready');
-      expect(service.needsRestart).toBe(true);
-    });
-
-    it('forgets a restart owed to the project a switch left, also when a later switch fails back to it', async () => {
-      mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
-      service.requestRestartFor('test');
-      mockTauri.dispatchEvent('project_switch_succeeded', { project: 'other' });
-      await new Promise((r) => setTimeout(r, 0));
-      expect(service.status()).toBe('ready');
-      expect(service.needsRestart).toBe(false);
-
-      mockTauri.dispatchEvent('project_switch_started', { project: 'test' });
-      mockTauri.dispatchEvent('project_switch_succeeded', { project: 'test' });
-      await new Promise((r) => setTimeout(r, 0));
-      mockTauri.dispatchEvent('project_switch_started', { project: 'third' });
-      mockTauri.dispatchEvent('project_switch_failed', { project: 'test', error: 'failed' });
-      await service.dismissError();
-
-      expect(service.status()).toBe('ready');
-      expect(service.needsRestart).toBe(false);
-    });
-
-    it('keeps a restart requested before a switch that fails back', async () => {
-      service.status.set('ready');
-      service.requestRestart();
-      expect(service.needsRestart).toBe(true);
-
-      mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
-      expect(service.needsRestart).toBe(false);
-      mockTauri.dispatchEvent('project_switch_failed', { project: 'test', error: 'failed' });
-      await service.retry();
-
-      expect(service.needsRestart).toBe(true);
-    });
-
-    it('surfaces a restart owed across a failed switch when its error is dismissed', async () => {
-      mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
-      service.requestRestartFor('test');
-      mockTauri.dispatchEvent('project_switch_failed', { project: 'test', error: 'failed' });
-      expect(service.status()).toBe('error');
-
-      await service.dismissError();
-
-      expect(service.status()).toBe('ready');
-      expect(service.needsRestart).toBe(true);
-    });
-
-    it('surfaces a restart owed across a failed switch when the dismiss cannot check the containers', async () => {
-      mockTauri.invokeHandler = async (cmd: string) => {
-        if (cmd === 'check_containers_running') throw new Error('timeout');
-        return undefined;
-      };
-      mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
-      service.requestRestartFor('test');
-      mockTauri.dispatchEvent('project_switch_failed', { project: 'test', error: 'failed' });
-
-      await service.dismissError();
-
-      expect(service.status()).toBe('ready');
-      expect(service.needsRestart).toBe(true);
-    });
-
-    it('holds a restart owed across a failed switch while a dismiss finds the containers down', async () => {
-      let running = false;
-      mockTauri.invokeHandler = async (cmd: string) =>
-        cmd === 'check_containers_running' ? running : undefined;
-      mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
-      service.requestRestartFor('test');
-      mockTauri.dispatchEvent('project_switch_failed', { project: 'test', error: 'failed' });
-
-      await service.dismissError();
-      expect(service.status()).toBe('error');
-      expect(service.needsRestart).toBe(false);
-
-      running = true;
-      await service.dismissError();
-      expect(service.status()).toBe('ready');
-      expect(service.needsRestart).toBe(true);
-    });
-
-    it('surfaces a restart owed across a failed switch when a sign-in check finds the project signed out', () => {
-      mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
-      service.requestRestartFor('test');
-      mockTauri.dispatchEvent('project_switch_failed', { project: 'test', error: 'failed' });
-
-      service.applyAuthStatus({
-        api_key_configured: false,
-        oauth_authenticated: false,
-        needs_anthropic_auth: true,
-        provider_configured: true,
-      });
-
-      expect(service.status()).toBe('auth_required');
-      expect(service.needsRestart).toBe(true);
-    });
-
-    it('drops a restart owed across a failed switch once a logout leaves the project without a provider', () => {
-      mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
-      service.requestRestartFor('test');
-      mockTauri.dispatchEvent('project_switch_failed', { project: 'test', error: 'failed' });
-
-      service.forceUnconfigured();
-      service.applyAuthStatus({
-        api_key_configured: false,
-        oauth_authenticated: true,
-        needs_anthropic_auth: true,
-        provider_configured: true,
-      });
-
-      expect(service.status()).toBe('ready');
-      expect(service.needsRestart).toBe(false);
-    });
-  });
-
   describe('restart state', () => {
     beforeEach(async () => {
       await service.init();
     });
 
-    it('requestRestart sets needsRestart and notifies', () => {
-      const cb = vi.fn();
-      service.onChange(cb);
-
-      service.requestRestart();
-
-      expect(service.needsRestart).toBe(true);
-      expect(cb).toHaveBeenCalledTimes(1);
-    });
-
-    it('multiple requestRestart calls are idempotent', () => {
-      service.requestRestart();
-      service.requestRestart();
-      service.requestRestart();
-
-      expect(service.needsRestart).toBe(true);
-    });
-
     it('reports a restart in flight to a computed reader', async () => {
       const readsRestarting = computed(() => service.restarting);
-      const invoked = createDeferred<void>();
+      const invoked = createDeferred<ApplyOutcome>();
       const base = mockTauri.invokeHandler;
       mockTauri.invokeHandler = async (cmd, args) =>
-        cmd === 'restart_integration_containers' ? invoked.promise : base(cmd, args);
+        cmd === 'apply_pending_changes' ? invoked.promise : base(cmd, args);
       expect(readsRestarting()).toBe(false);
 
-      const restart = service.restartContainers('test');
+      const restart = service.applyChanges('test', null, true);
       await vi.waitFor(() => {
         expect(readsRestarting()).toBe(true);
       });
-      invoked.resolve();
+      invoked.resolve(APPLIED);
       await restart;
 
       expect(readsRestarting()).toBe(false);
     });
 
-    it('restartContainers invokes Tauri command and clears needsRestart', async () => {
-      service.requestRestart();
+    it('applyChanges invokes apply_pending_changes with the expected plan id', async () => {
       const spy = vi.spyOn(mockTauri, 'invoke');
 
-      await service.restartContainers('test');
+      await service.applyChanges('test', 'plan-1', true);
 
-      expect(spy).toHaveBeenCalledWith('restart_integration_containers', {
+      expect(spy).toHaveBeenCalledWith('apply_pending_changes', {
         project: 'test',
-        justEnabled: null,
+        expected: 'plan-1',
       });
-      expect(service.needsRestart).toBe(false);
       expect(service.restarting).toBe(false);
       expect(service.restartError).toBe('');
     });
 
-    it('keeps a restart requested while the restart runs for after it succeeds', async () => {
-      service.requestRestart();
-      const invoked = createDeferred<void>();
-      const base = mockTauri.invokeHandler;
-      mockTauri.invokeHandler = async (cmd, args) =>
-        cmd === 'restart_integration_containers' ? invoked.promise : base(cmd, args);
-
-      const restart = service.restartContainers('test');
-      await vi.waitFor(() => {
-        expect(service.restarting).toBe(true);
-      });
-      service.requestRestart();
-      invoked.resolve();
-
-      await expect(restart).resolves.toBe('restarted');
-      expect(service.needsRestart).toBe(true);
-    });
-
-    it('restartContainers fires onRestartBegin before the Tauri invoke, and ready before restart-complete', async () => {
+    it('applyChanges fires onRestartBegin before the Tauri invoke, and ready before restart-complete', async () => {
       const order: string[] = [];
       service.onRestartBegin(async () => {
         order.push('begin');
@@ -2016,30 +1723,30 @@ describe('ProjectStateService', () => {
         order.push('complete');
       });
       vi.spyOn(mockTauri, 'invoke').mockImplementation(async (cmd: string) => {
-        if (cmd === 'restart_integration_containers') order.push('invoke');
-        return undefined as unknown as never;
+        if (cmd === 'apply_pending_changes') order.push('invoke');
+        return APPLIED as never;
       });
 
-      await service.restartContainers('test');
+      await service.applyChanges('test', null, true);
 
       expect(order.indexOf('begin')).toBeLessThan(order.indexOf('invoke'));
       expect(order.indexOf('ready')).toBeLessThan(order.indexOf('complete'));
     });
 
-    it('restartContainers runs the restart-failed listeners only when the restart fails', async () => {
+    it('applyChanges runs the restart-failed listeners only when the restart fails', async () => {
       const failed = vi.fn();
       const complete = vi.fn();
       service.onRestartFailed(failed);
       service.onRestartComplete(complete);
 
-      await expect(service.restartContainers('test')).resolves.toBe('restarted');
+      await expect(service.applyChanges('test', null, true)).resolves.toBe('applied');
       expect(failed).not.toHaveBeenCalled();
 
       mockTauri.invokeHandler = async (cmd: string) => {
-        if (cmd === 'restart_integration_containers') throw new Error('compose failed');
+        if (cmd === 'apply_pending_changes') throw new Error('compose failed');
         return undefined;
       };
-      await expect(service.restartContainers('test')).resolves.toBe('failed');
+      await expect(service.applyChanges('test', null, true)).resolves.toBe('failed');
 
       expect(failed).toHaveBeenCalledTimes(1);
       expect(complete).toHaveBeenCalledTimes(1);
@@ -2050,16 +1757,16 @@ describe('ProjectStateService', () => {
       const unsubscribe = service.onRestartFailed(failed);
       unsubscribe();
       mockTauri.invokeHandler = async (cmd: string) => {
-        if (cmd === 'restart_integration_containers') throw new Error('compose failed');
+        if (cmd === 'apply_pending_changes') throw new Error('compose failed');
         return undefined;
       };
 
-      await expect(service.restartContainers('test')).resolves.toBe('failed');
+      await expect(service.applyChanges('test', null, true)).resolves.toBe('failed');
 
       expect(failed).not.toHaveBeenCalled();
     });
 
-    it('restartContainers clears a stale auth_required after switching to a no-auth provider', async () => {
+    it('applyChanges clears a stale auth_required after switching to a no-auth provider', async () => {
       service.status.set('auth_required');
       mockTauri.invokeHandler = async (cmd: string) => {
         if (cmd === 'get_auth_status')
@@ -2069,90 +1776,106 @@ describe('ProjectStateService', () => {
             needs_anthropic_auth: false,
             provider_configured: true,
           };
-        return undefined;
+        return cmd === 'apply_pending_changes' ? APPLIED : undefined;
       };
 
-      await service.restartContainers('test');
+      await service.applyChanges('test', null, true);
 
       expect(service.status()).toBe('ready');
     });
 
-    it('restartContainers logs (not console) when invalidate_slash_cache fails but still succeeds', async () => {
-      service.requestRestart();
+    it('applyChanges logs (not console) when invalidate_slash_cache fails but still succeeds', async () => {
       mockTauri.invokeHandler = async (cmd: string) => {
         if (cmd === 'invalidate_slash_cache') throw new Error('cache gone');
-        return undefined;
+        return cmd === 'apply_pending_changes' ? APPLIED : undefined;
       };
 
-      await service.restartContainers('test');
+      await service.applyChanges('test', null, true);
 
-      expect(service.needsRestart).toBe(false);
       expect(service.restartError).toBe('');
       expect(mockLogger.warn).toHaveBeenCalledWith(
         expect.stringContaining('invalidate_slash_cache failed: cache gone')
       );
     });
 
-    it('restartContainers fires notifyChange at each state transition', async () => {
-      service.requestRestart();
-      const states: Array<{ restarting: boolean; needsRestart: boolean }> = [];
+    it('applyChanges fires notifyChange at each state transition', async () => {
+      const states: Array<{ restarting: boolean }> = [];
       service.onChange(() => {
-        states.push({ restarting: service.restarting, needsRestart: service.needsRestart });
+        states.push({ restarting: service.restarting });
       });
 
-      const pendingRestart = createDeferred();
+      const pendingRestart = createDeferred<ApplyOutcome>();
       mockTauri.invokeHandler = (cmd: string) => {
-        if (cmd === 'restart_integration_containers') return pendingRestart.promise;
+        if (cmd === 'apply_pending_changes') return pendingRestart.promise;
         return Promise.resolve(undefined);
       };
 
-      const promise = service.restartContainers('test');
+      const promise = service.applyChanges('test', null, true);
       await new Promise((r) => setTimeout(r, 0));
       await new Promise((r) => setTimeout(r, 0));
 
       expect(states).toHaveLength(1);
-      expect(states[0]).toEqual({ restarting: true, needsRestart: true });
+      expect(states[0]).toEqual({ restarting: true });
 
-      pendingRestart.resolve();
+      pendingRestart.resolve(APPLIED);
       await promise;
 
       expect(states).toHaveLength(2);
-      expect(states[1]).toEqual({ restarting: false, needsRestart: false });
+      expect(states[1]).toEqual({ restarting: false });
     });
 
-    it('restartContainers sets restartError on failure', async () => {
-      service.requestRestart();
+    it('applyChanges reports a stale plan and runs the failed listeners, not the complete ones', async () => {
+      const failed = vi.fn();
+      const complete = vi.fn();
+      const ready = vi.fn();
+      service.onRestartFailed(failed);
+      service.onRestartComplete(complete);
+      service.onProjectReady(ready);
+      mockTauri.invokeHandler = async (cmd: string) =>
+        cmd === 'apply_pending_changes' ? STALE : undefined;
+      const spy = vi.spyOn(mockTauri, 'invoke');
+
+      await expect(service.applyChanges('test', 'old-plan', true)).resolves.toBe('stale');
+
+      expect(failed).toHaveBeenCalledTimes(1);
+      expect(complete).not.toHaveBeenCalled();
+      expect(ready).not.toHaveBeenCalled();
+      expect(spy).not.toHaveBeenCalledWith('invalidate_slash_cache', expect.anything());
+      expect(service.restartError).toBe('');
+      expect(service.restarting).toBe(false);
+    });
+
+    it('applyChanges sets restartError on failure', async () => {
       mockTauri.invokeHandler = async (cmd: string) => {
-        if (cmd === 'restart_integration_containers') throw new Error('compose failed');
+        if (cmd === 'apply_pending_changes') throw new Error('compose failed');
         return undefined;
       };
 
-      const outcome = await service.restartContainers('test');
+      const outcome = await service.applyChanges('test', null, true);
 
       expect(outcome).toBe('failed');
       expect(service.restartError).toBe('compose failed');
       expect(service.restarting).toBe(false);
-      expect(service.needsRestart).toBe(true);
     });
 
     it('restartInFlight exists only while a restart runs and settles after its complete listeners', async () => {
       const order: string[] = [];
       service.onRestartComplete(() => order.push('complete'));
-      const pendingRestart = createDeferred();
+      const pendingRestart = createDeferred<ApplyOutcome>();
       mockTauri.invokeHandler = (cmd: string) => {
-        if (cmd === 'restart_integration_containers') return pendingRestart.promise;
+        if (cmd === 'apply_pending_changes') return pendingRestart.promise;
         return Promise.resolve(undefined);
       };
       expect(service.restartInFlight).toBeNull();
 
-      const promise = service.restartContainers('test');
+      const promise = service.applyChanges('test', null, true);
       const inFlight = service.restartInFlight;
       expect(inFlight).not.toBeNull();
       void inFlight?.then(() => order.push('settled'));
       await new Promise((r) => setTimeout(r, 0));
       expect(order).toEqual([]);
 
-      pendingRestart.resolve();
+      pendingRestart.resolve(APPLIED);
       await promise;
       await inFlight;
 
@@ -2162,11 +1885,11 @@ describe('ProjectStateService', () => {
 
     it('restartInFlight settles when the restart fails', async () => {
       mockTauri.invokeHandler = async (cmd: string) => {
-        if (cmd === 'restart_integration_containers') throw new Error('compose failed');
+        if (cmd === 'apply_pending_changes') throw new Error('compose failed');
         return undefined;
       };
 
-      const promise = service.restartContainers('test');
+      const promise = service.applyChanges('test', null, true);
       const inFlight = service.restartInFlight;
 
       await expect(promise).resolves.toBe('failed');
@@ -2174,116 +1897,216 @@ describe('ProjectStateService', () => {
       expect(service.restartInFlight).toBeNull();
     });
 
-    it('a restart ending after a project switch let a newer one start leaves the newer handle', async () => {
-      const first = createDeferred();
-      const second = createDeferred();
-      const pending = [first, second];
-      mockTauri.invokeHandler = (cmd: string) => {
-        const next = cmd === 'restart_integration_containers' ? pending.shift() : undefined;
-        return next ? next.promise : Promise.resolve(undefined);
-      };
+    it('an apply that outlasts a project switch blocks another apply until it ends', async () => {
+      const first = createDeferred<ApplyOutcome>();
+      mockTauri.invokeHandler = (cmd: string) =>
+        cmd === 'apply_pending_changes' ? first.promise : Promise.resolve(undefined);
 
-      const older = service.restartContainers('test');
+      const older = service.applyChanges('test', null, true);
+      const olderHandle = service.restartInFlight;
       await new Promise((r) => setTimeout(r, 0));
       mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
       mockTauri.dispatchEvent('project_switch_failed', { project: 'test', error: 'switch failed' });
-      const newer = service.restartContainers('test');
-      const newerHandle = service.restartInFlight;
-      await new Promise((r) => setTimeout(r, 0));
-      first.resolve();
+
+      await expect(service.applyChanges('test', null, true)).resolves.toBe('skipped');
+      expect(service.restarting).toBe(true);
+      expect(service.restartInFlight).toBe(olderHandle);
+
+      first.resolve(APPLIED);
       await older;
 
-      expect(newerHandle).not.toBeNull();
-      expect(service.restartInFlight).toBe(newerHandle);
-
-      second.resolve();
-      await newer;
-
+      expect(service.restarting).toBe(false);
       expect(service.restartInFlight).toBeNull();
+    });
+
+    it('an apply that ends on another project touches no shared state and runs no hook', async () => {
+      const first = createDeferred<ApplyOutcome>();
+      mockTauri.invokeHandler = (cmd: string) =>
+        cmd === 'apply_pending_changes' ? first.promise : Promise.resolve(undefined);
+      const hooks = {
+        ready: vi.fn(),
+        settled: vi.fn(),
+        complete: vi.fn(),
+        failed: vi.fn(),
+        abandoned: vi.fn(),
+      };
+      service.onProjectReady(hooks.ready);
+      service.onProjectSettled(hooks.settled);
+      service.onRestartComplete(hooks.complete);
+      service.onRestartFailed(hooks.failed);
+      service.onRestartAbandoned(hooks.abandoned);
+
+      const older = service.applyChanges('test', null, true);
+      await new Promise((r) => setTimeout(r, 0));
+      mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
+      mockTauri.dispatchEvent('project_switch_succeeded', { project: 'other' });
+      await new Promise((r) => setTimeout(r, 0));
+      hooks.ready.mockClear();
+      hooks.settled.mockClear();
+      first.resolve(APPLIED);
+
+      await expect(older).resolves.toBe('applied');
+
+      expect(service.restarting).toBe(false);
+      expect(service.restartError).toBe('');
+      expect(hooks.ready).not.toHaveBeenCalled();
+      expect(hooks.settled).not.toHaveBeenCalled();
+      expect(hooks.complete).not.toHaveBeenCalled();
+      expect(hooks.failed).not.toHaveBeenCalled();
+      expect(hooks.abandoned).not.toHaveBeenCalled();
+    });
+
+    it('a failed apply of a project the app left does not set the error of the new one', async () => {
+      const first = createDeferred<ApplyOutcome>();
+      mockTauri.invokeHandler = (cmd: string) =>
+        cmd === 'apply_pending_changes' ? first.promise : Promise.resolve(undefined);
+
+      const older = service.applyChanges('test', null, true);
+      await new Promise((r) => setTimeout(r, 0));
+      mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
+      mockTauri.dispatchEvent('project_switch_succeeded', { project: 'other' });
+      first.reject(new Error('compose failed'));
+
+      await expect(older).resolves.toBe('failed');
+
+      expect(service.restartError).toBe('');
+    });
+
+    it('the restart-begin listeners run only for a plan that recreates claude', async () => {
+      const begin = vi.fn().mockResolvedValue(undefined);
+      service.onRestartBegin(begin);
+
+      await service.applyChanges('test', null, false);
+      expect(begin).not.toHaveBeenCalled();
+
+      await service.applyChanges('test', null, true);
+      expect(begin).toHaveBeenCalledTimes(1);
+    });
+
+    it('the restart-complete listeners run only when claude was recreated', async () => {
+      const complete = vi.fn();
+      service.onRestartComplete(complete);
+      mockTauri.invokeHandler = async (cmd: string) =>
+        cmd === 'apply_pending_changes'
+          ? { status: 'applied', applied: ['proxy'], note: null }
+          : undefined;
+
+      await service.applyChanges('test', null, false);
+      expect(complete).not.toHaveBeenCalled();
+
+      mockTauri.invokeHandler = async (cmd: string) =>
+        cmd === 'apply_pending_changes' ? APPLIED : undefined;
+      await service.applyChanges('test', null, true);
+      expect(complete).toHaveBeenCalledTimes(1);
+    });
+
+    it('a turn interrupted for a stale plan or an apply that left claude alone is handed back', async () => {
+      const abandoned = vi.fn();
+      service.onRestartAbandoned(abandoned);
+
+      mockTauri.invokeHandler = async (cmd: string) =>
+        cmd === 'apply_pending_changes' ? STALE : undefined;
+      await service.applyChanges('test', 'old', true);
+      expect(abandoned).toHaveBeenCalledTimes(1);
+
+      mockTauri.invokeHandler = async (cmd: string) =>
+        cmd === 'apply_pending_changes'
+          ? { status: 'applied', applied: ['proxy'], note: null }
+          : undefined;
+      await service.applyChanges('test', null, true);
+      expect(abandoned).toHaveBeenCalledTimes(2);
+
+      await service.applyChanges('test', null, false);
+      expect(abandoned).toHaveBeenCalledTimes(2);
+    });
+
+    it('a failed apply does not hand the turn back', async () => {
+      const abandoned = vi.fn();
+      service.onRestartAbandoned(abandoned);
+      mockTauri.invokeHandler = async (cmd: string) => {
+        if (cmd === 'apply_pending_changes') throw new Error('compose failed');
+        return undefined;
+      };
+
+      await service.applyChanges('test', null, true);
+
+      expect(abandoned).not.toHaveBeenCalled();
     });
 
     it('restartInFlight stays null for a restart that never started', async () => {
       service.restarting = true;
 
-      await expect(service.restartContainers('test')).resolves.toBe('skipped');
+      await expect(service.applyChanges('test', null, true)).resolves.toBe('skipped');
 
       expect(service.restartInFlight).toBeNull();
     });
 
-    it('restartContainers separates a restart it ran from one it never started', async () => {
-      service.requestRestart();
-
-      await expect(service.restartContainers('test')).resolves.toBe('restarted');
+    it('applyChanges separates a restart it ran from one it never started', async () => {
+      await expect(service.applyChanges('test', null, true)).resolves.toBe('applied');
 
       service.restarting = true;
-      await expect(service.restartContainers('test')).resolves.toBe('skipped');
+      await expect(service.applyChanges('test', null, true)).resolves.toBe('skipped');
 
       service.restarting = false;
       service.activeProject.set(null);
-      await expect(service.restartContainers(null)).resolves.toBe('skipped');
+      await expect(service.applyChanges(null, null, true)).resolves.toBe('skipped');
     });
 
-    it('restartContainers recovers after previous failure', async () => {
-      service.requestRestart();
+    it('applyChanges recovers after previous failure', async () => {
       let shouldFail = true;
       mockTauri.invokeHandler = async (cmd: string) => {
-        if (cmd === 'restart_integration_containers') {
+        if (cmd === 'apply_pending_changes') {
           if (shouldFail) throw new Error('first attempt failed');
-          return undefined;
+          return APPLIED;
         }
         return undefined;
       };
 
-      await service.restartContainers('test');
+      await service.applyChanges('test', null, true);
       expect(service.restartError).toBe('first attempt failed');
 
       shouldFail = false;
-      await service.restartContainers('test');
+      await service.applyChanges('test', null, true);
       expect(service.restartError).toBe('');
-      expect(service.needsRestart).toBe(false);
     });
 
-    it('restartContainers is no-op when already restarting', async () => {
-      service.requestRestart();
+    it('applyChanges is no-op when already restarting', async () => {
       service.restarting = true;
       const spy = vi.spyOn(mockTauri, 'invoke');
       const callsBefore = spy.mock.calls.length;
 
-      await service.restartContainers('test');
+      await service.applyChanges('test', null, true);
 
       expect(spy.mock.calls.length).toBe(callsBefore);
     });
 
-    it('restartContainers is no-op when no active project', async () => {
+    it('applyChanges is no-op when no active project', async () => {
       service.activeProject.set(null);
-      service.requestRestart();
       const spy = vi.spyOn(mockTauri, 'invoke');
       const callsBefore = spy.mock.calls.length;
 
-      await service.restartContainers(null);
+      await service.applyChanges(null, null, true);
 
       expect(spy.mock.calls.length).toBe(callsBefore);
     });
 
-    it('restartContainers invalidates the slash cache and fires onProjectReady + onProjectSettled on success', async () => {
-      service.requestRestart();
+    it('applyChanges invalidates the slash cache and fires onProjectReady + onProjectSettled on success', async () => {
       const spy = vi.spyOn(mockTauri, 'invoke');
       const readyCallback = vi.fn();
       const settledCallback = vi.fn();
       service.onProjectReady(readyCallback);
       service.onProjectSettled(settledCallback);
 
-      await service.restartContainers('test');
+      await service.applyChanges('test', null, true);
 
       expect(spy).toHaveBeenCalledWith('invalidate_slash_cache', { projectId: 'test' });
       expect(readyCallback).toHaveBeenCalled();
       expect(settledCallback).toHaveBeenCalled();
     });
 
-    it('restartContainers does not invalidate slash cache or fire ready/settled when restart fails', async () => {
-      service.requestRestart();
+    it('applyChanges does not invalidate slash cache or fire ready/settled when restart fails', async () => {
       mockTauri.invokeHandler = (cmd: string) => {
-        if (cmd === 'restart_integration_containers') {
+        if (cmd === 'apply_pending_changes') {
           return Promise.reject(new Error('boom'));
         }
         return Promise.resolve(undefined);
@@ -2294,7 +2117,7 @@ describe('ProjectStateService', () => {
       service.onProjectReady(readyCallback);
       service.onProjectSettled(settledCallback);
 
-      await service.restartContainers('test');
+      await service.applyChanges('test', null, true);
 
       expect(service.restartError).toBe('boom');
       expect(spy).not.toHaveBeenCalledWith('invalidate_slash_cache', expect.anything());
@@ -2302,35 +2125,33 @@ describe('ProjectStateService', () => {
       expect(settledCallback).not.toHaveBeenCalled();
     });
 
-    it('restartContainers still fires onProjectReady when invalidate_slash_cache itself fails', async () => {
-      service.requestRestart();
+    it('applyChanges still fires onProjectReady when invalidate_slash_cache itself fails', async () => {
       mockTauri.invokeHandler = (cmd: string) => {
         if (cmd === 'invalidate_slash_cache') {
           return Promise.reject(new Error('cache error'));
         }
-        return Promise.resolve(undefined);
+        return Promise.resolve(cmd === 'apply_pending_changes' ? APPLIED : undefined);
       };
       const readyCallback = vi.fn();
       const settledCallback = vi.fn();
       service.onProjectReady(readyCallback);
       service.onProjectSettled(settledCallback);
 
-      await service.restartContainers('test');
+      await service.applyChanges('test', null, true);
 
       expect(service.restartError).toBe('');
-      expect(service.needsRestart).toBe(false);
       expect(readyCallback).toHaveBeenCalled();
       expect(settledCallback).toHaveBeenCalled();
     });
 
-    it('restartContainers refuses a project the app is not settled on', async () => {
+    it('applyChanges refuses a project the app is not settled on', async () => {
       const spy = vi.spyOn(mockTauri, 'invoke');
 
-      await expect(service.restartContainers('other')).resolves.toBe('skipped');
+      await expect(service.applyChanges('other', null, true)).resolves.toBe('skipped');
       mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
-      await expect(service.restartContainers('test')).resolves.toBe('skipped');
+      await expect(service.applyChanges('test', null, true)).resolves.toBe('skipped');
 
-      expect(spy).not.toHaveBeenCalledWith('restart_integration_containers', expect.anything());
+      expect(spy).not.toHaveBeenCalledWith('apply_pending_changes', expect.anything());
       expect(service.restartInFlight).toBeNull();
     });
 
@@ -2346,12 +2167,12 @@ describe('ProjectStateService', () => {
       const complete = vi.fn();
       service.onRestartComplete(complete);
 
-      const restart = service.restartContainers('test');
+      const restart = service.applyChanges('test', null, true);
       mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
       begin.resolve();
 
       await expect(restart).resolves.toBe('skipped');
-      expect(spy).not.toHaveBeenCalledWith('restart_integration_containers', expect.anything());
+      expect(spy).not.toHaveBeenCalledWith('apply_pending_changes', expect.anything());
       expect(complete).not.toHaveBeenCalled();
       expect(service.restarting).toBe(false);
       expect(service.restartInFlight).toBeNull();
@@ -2361,102 +2182,23 @@ describe('ProjectStateService', () => {
       const begin = beginHeldOpen();
       const spy = vi.spyOn(mockTauri, 'invoke');
 
-      const restart = service.restartContainers('test');
+      const restart = service.applyChanges('test', null, true);
       mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
       mockTauri.dispatchEvent('project_switch_failed', { project: 'test', error: 'switch failed' });
       expect(service.isSettledOn('test')).toBe(true);
       begin.resolve();
 
       await expect(restart).resolves.toBe('skipped');
-      expect(spy).not.toHaveBeenCalledWith('restart_integration_containers', expect.anything());
+      expect(spy).not.toHaveBeenCalledWith('apply_pending_changes', expect.anything());
     });
 
-    it('the integration toggle of a restart a switch overtook reaches no later restart', async () => {
-      const begin = beginHeldOpen();
-      service.pendingJustEnabled = 'playwright';
-      const spy = vi.spyOn(mockTauri, 'invoke');
-
-      const restart = service.restartContainers('test');
-      mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
-      mockTauri.dispatchEvent('project_switch_succeeded', { project: 'other' });
-      begin.resolve();
-      await expect(restart).resolves.toBe('skipped');
-      expect(service.pendingJustEnabled).toBeNull();
-      await vi.waitFor(() => expect(service.isSettledOn('other')).toBe(true));
-
-      await expect(service.restartContainers('other')).resolves.toBe('restarted');
-
-      expect(spy).toHaveBeenCalledWith('restart_integration_containers', {
-        project: 'other',
-        justEnabled: null,
-      });
-    });
-
-    it('dismissRestart does not affect restarting flag', () => {
-      service.needsRestart = true;
-      service.restarting = true;
-
-      service.dismissRestart();
-
-      expect(service.restarting).toBe(true);
-      expect(service.needsRestart).toBe(false);
-    });
-
-    it('dismissRestart clears needsRestart and restartError', () => {
-      service.needsRestart = true;
-      service.restartError = 'some error';
-      const cb = vi.fn();
-      service.onChange(cb);
-
-      service.dismissRestart();
-
-      expect(service.needsRestart).toBe(false);
-      expect(service.restartError).toBe('');
-      expect(cb).toHaveBeenCalledTimes(1);
-    });
-
-    it('restartContainers forwards pendingJustEnabled and clears it after', async () => {
-      service.requestRestart();
-      service.pendingJustEnabled = 'playwright';
-      const spy = vi.spyOn(mockTauri, 'invoke');
-
-      await service.restartContainers('test');
-
-      expect(spy).toHaveBeenCalledWith('restart_integration_containers', {
-        project: 'test',
-        justEnabled: 'playwright',
-      });
-      expect(service.pendingJustEnabled).toBeNull();
-    });
-
-    it('restart failure triggers integration status refresh + clears pendingJustEnabled', async () => {
-      service.requestRestart();
-      service.pendingJustEnabled = 'playwright';
-      const refresher = vi.fn();
-      service.registerIntegrationStatusRefresher(refresher);
-
-      mockTauri.invokeHandler = async (cmd: string) => {
-        if (cmd === 'restart_integration_containers') {
-          throw new Error('Image build failed: disk full');
-        }
-        return undefined;
-      };
-
-      await service.restartContainers('test');
-
-      expect(refresher).toHaveBeenCalledTimes(1);
-      expect(service.pendingJustEnabled).toBeNull();
-    });
-
-    it('project switch clears restart state', () => {
-      service.needsRestart = true;
+    it('a project switch clears the restart error and leaves the running apply alone', () => {
       service.restarting = true;
       service.restartError = 'error';
 
       mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
 
-      expect(service.needsRestart).toBe(false);
-      expect(service.restarting).toBe(false);
+      expect(service.restarting).toBe(true);
       expect(service.restartError).toBe('');
     });
 
@@ -2467,11 +2209,11 @@ describe('ProjectStateService', () => {
         order.push('begin');
       });
       mockTauri.invokeHandler = async (cmd: string) => {
-        if (cmd === 'restart_integration_containers') order.push('restart');
+        if (cmd === 'apply_pending_changes') order.push('restart');
         return undefined;
       };
       service.activeProject.set('p');
-      await service.restartContainers('p');
+      await service.applyChanges('p', null, true);
       expect(order).toEqual(['begin', 'restart']);
     });
 
@@ -2481,11 +2223,11 @@ describe('ProjectStateService', () => {
         throw new Error('hook failed');
       });
       mockTauri.invokeHandler = async (cmd: string) => {
-        if (cmd === 'restart_integration_containers') order.push('restart');
+        if (cmd === 'apply_pending_changes') order.push('restart');
         return undefined;
       };
       service.activeProject.set('p');
-      await service.restartContainers('p');
+      await service.applyChanges('p', null, true);
       expect(order).toEqual(['restart']);
     });
   });

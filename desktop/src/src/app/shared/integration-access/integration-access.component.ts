@@ -16,7 +16,7 @@ import {
   getIntegrationAccess,
   setIntegrationAccessMode,
 } from '../../services/tauri-commands.generated';
-import { ProjectStateService } from '../../services/project-state.service';
+import { PendingChangesService } from '../../services/pending-changes.service';
 import { AccessMode, IntegrationAccessView, READ_ONLY_SECTION_ID } from '../../models/access';
 import { BROWSER_SERVICE, PLAYWRIGHT_SERVICE, isGitForge } from '../../models/integration';
 import { errorText } from '../error-text';
@@ -108,7 +108,7 @@ export class IntegrationAccessComponent {
   );
 
   private readonly tauri = inject(TauriService);
-  private readonly projectState = inject(ProjectStateService);
+  private readonly pendingChanges = inject(PendingChangesService);
   private readonly router = inject(Router);
 
   /** Reloads the view when the project or integration changes. */
@@ -145,7 +145,7 @@ export class IntegrationAccessComponent {
         mode,
       });
       if (this.project() === project && this.service() === service) this.view.set(next);
-      this.projectState.requestRestartFor(project);
+      void this.pendingChanges.refresh(project);
       this.saved.emit();
     } catch (e: unknown) {
       this.error.set(errorText(e));

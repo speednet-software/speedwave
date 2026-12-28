@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted
+Accepted; superseded in part by [ADR-130](ADR-130-settings-plan-and-apply.md): a failed build no longer rolls the toggle back
 
 ## Context
 

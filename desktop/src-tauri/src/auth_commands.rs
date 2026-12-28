@@ -90,17 +90,19 @@ fn save_api_key_then(
     data_dir: &std::path::Path,
     project: &str,
     api_key: &str,
-    record: impl FnOnce(&str, bool) -> anyhow::Result<bool>,
+    record: impl FnOnce(&str, bool) -> anyhow::Result<()>,
     restage: impl FnOnce(&str) -> Result<(), String>,
 ) -> Result<ApiKeyChange, String> {
     log::info!("saving API key for project {project}");
-    let needs_restart = auth::save_api_key_in(data_dir, project, api_key)
+    auth::save_api_key_in(data_dir, project, api_key)
         .and_then(|()| record(project, true))
         .map_err(|e| {
             log::error!("failed to save API key: {e}");
             e.to_string()
         })?;
-    Ok(api_key_change(needs_restart, restage(project)))
+    Ok(ApiKeyChange {
+        restage_error: restage(project).err(),
+    })
 }
 
 #[tauri::command]
@@ -121,32 +123,27 @@ pub async fn delete_api_key(project: String) -> Result<ApiKeyChange, String> {
 fn delete_api_key_then(
     data_dir: &std::path::Path,
     project: &str,
-    record: impl FnOnce(&str, bool) -> anyhow::Result<bool>,
+    record: impl FnOnce(&str, bool) -> anyhow::Result<()>,
     restage: impl FnOnce(&str) -> Result<(), String>,
 ) -> Result<ApiKeyChange, String> {
     log::info!("deleting API key for project {project}");
-    let needs_restart = auth::delete_api_key_in(data_dir, project)
+    auth::delete_api_key_in(data_dir, project)
         .and_then(|()| record(project, false))
         .map_err(|e| {
             log::error!("failed to delete API key: {e}");
             e.to_string()
         })?;
-    Ok(api_key_change(needs_restart, restage(project)))
+    Ok(ApiKeyChange {
+        restage_error: restage(project).err(),
+    })
 }
 
-fn api_key_change(needs_restart: bool, restage: Result<(), String>) -> ApiKeyChange {
-    let restage_error = restage.err();
-    ApiKeyChange {
-        needs_restart: needs_restart || restage_error.is_some(),
-        restage_error,
-    }
-}
-
-fn record_anthropic_key(project: &str, key_present: bool) -> anyhow::Result<bool> {
+fn record_anthropic_key(project: &str, key_present: bool) -> anyhow::Result<()> {
     invalidate_sign_in_verdict(project);
     let data_dir = speedwave_runtime::api::consts::data_dir();
     crate::settings_edit::edit_project(project, |stored| {
-        Ok(apply_anthropic_key(stored, data_dir, project, key_present))
+        apply_anthropic_key(stored, data_dir, project, key_present);
+        Ok(())
     })
     .map_err(anyhow::Error::msg)
 }
@@ -156,7 +153,7 @@ fn apply_anthropic_key(
     data_dir: &std::path::Path,
     project: &str,
     key_present: bool,
-) -> bool {
+) {
     use speedwave_runtime::api::config::{self, AnthropicEvidence, LlmProviderKind};
     let llm = stored
         .claude
@@ -186,8 +183,6 @@ fn apply_anthropic_key(
         provider.has_api_key = key_present;
     }
     config::sync_llm_legacy_fields(llm);
-    llm.active_provider()
-        .is_some_and(|p| p.id == config::ANTHROPIC_PROVIDER_ID)
 }
 
 #[tauri::command]
@@ -1205,8 +1200,8 @@ mod tests {
         llm.providers.iter().find(|p| p.id == "anthropic").unwrap()
     }
 
-    fn recorded(_project: &str, _key_present: bool) -> anyhow::Result<bool> {
-        Ok(true)
+    fn recorded(_project: &str, _key_present: bool) -> anyhow::Result<()> {
+        Ok(())
     }
 
     #[test]
@@ -1225,7 +1220,6 @@ mod tests {
         assert_eq!(
             result,
             Ok(ApiKeyChange {
-                needs_restart: true,
                 restage_error: None
             })
         );
@@ -1233,7 +1227,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_restage_after_saving_a_key_keeps_the_key_and_asks_for_a_restart() {
+    fn a_failed_restage_after_saving_a_key_keeps_the_key() {
         let project = "save-restage-fail".to_string();
         let tmp = tempfile::tempdir().unwrap();
 
@@ -1244,7 +1238,6 @@ mod tests {
         assert_eq!(
             result,
             Ok(ApiKeyChange {
-                needs_restart: true,
                 restage_error: Some("engine did not answer".to_string())
             })
         );
@@ -1277,24 +1270,6 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_restage_asks_for_a_restart_even_when_the_key_change_did_not() {
-        assert_eq!(
-            api_key_change(false, Err("engine did not answer".to_string())),
-            ApiKeyChange {
-                needs_restart: true,
-                restage_error: Some("engine did not answer".to_string())
-            }
-        );
-        assert_eq!(
-            api_key_change(false, Ok(())),
-            ApiKeyChange {
-                needs_restart: false,
-                restage_error: None
-            }
-        );
-    }
-
-    #[test]
     fn deleting_a_key_restages_the_project_after_the_key_is_removed() {
         let project = "delete-restage".to_string();
         let tmp = tempfile::tempdir().unwrap();
@@ -1313,7 +1288,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_restage_after_deleting_a_key_keeps_the_deletion_and_asks_for_a_restart() {
+    fn a_failed_restage_after_deleting_a_key_keeps_the_deletion() {
         let project = "delete-restage-fail".to_string();
         let tmp = tempfile::tempdir().unwrap();
         auth::save_api_key_in(tmp.path(), &project, "sk-ant-test").unwrap();
@@ -1325,7 +1300,6 @@ mod tests {
         assert_eq!(
             result,
             Ok(ApiKeyChange {
-                needs_restart: true,
                 restage_error: Some("engine did not answer".to_string())
             })
         );
@@ -1344,10 +1318,9 @@ mod tests {
         }));
 
         let tmp = tempfile::tempdir().unwrap();
-        let needs_restart = apply_anthropic_key(&mut stored, tmp.path(), "proj", true);
+        apply_anthropic_key(&mut stored, tmp.path(), "proj", true);
 
         let llm = stored_llm(&stored);
-        assert!(needs_restart);
         assert_eq!(
             anthropic_entry(&llm).kind,
             speedwave_runtime::api::config::LlmProviderKind::AnthropicApiKey
@@ -1361,10 +1334,9 @@ mod tests {
         let mut stored = settings_with_llm(serde_json::Value::Null);
 
         let tmp = tempfile::tempdir().unwrap();
-        let needs_restart = apply_anthropic_key(&mut stored, tmp.path(), "proj", true);
+        apply_anthropic_key(&mut stored, tmp.path(), "proj", true);
 
         let llm = stored_llm(&stored);
-        assert!(needs_restart);
         assert_eq!(
             llm.active_provider().unwrap().kind,
             speedwave_runtime::api::config::LlmProviderKind::AnthropicApiKey
@@ -1372,7 +1344,7 @@ mod tests {
     }
 
     #[test]
-    fn saving_a_key_keeps_another_active_provider_and_needs_no_restart() {
+    fn saving_a_key_keeps_another_active_provider() {
         let mut stored = settings_with_llm(serde_json::json!({
             "provider": "anthropic",
             "model": null,
@@ -1386,10 +1358,9 @@ mod tests {
         }));
 
         let tmp = tempfile::tempdir().unwrap();
-        let needs_restart = apply_anthropic_key(&mut stored, tmp.path(), "proj", true);
+        apply_anthropic_key(&mut stored, tmp.path(), "proj", true);
 
         let llm = stored_llm(&stored);
-        assert!(!needs_restart);
         assert_eq!(llm.active_provider().unwrap().id, "openrouter");
         assert_eq!(
             anthropic_entry(&llm).kind,
@@ -1398,7 +1369,7 @@ mod tests {
     }
 
     #[test]
-    fn deleting_the_key_restores_the_oauth_entry_and_needs_a_restart_while_active() {
+    fn deleting_the_key_restores_the_oauth_entry() {
         let mut stored = settings_with_llm(serde_json::json!({
             "provider": "anthropic",
             "model": null,
@@ -1409,10 +1380,9 @@ mod tests {
         }));
 
         let tmp = tempfile::tempdir().unwrap();
-        let needs_restart = apply_anthropic_key(&mut stored, tmp.path(), "proj", false);
+        apply_anthropic_key(&mut stored, tmp.path(), "proj", false);
 
         let llm = stored_llm(&stored);
-        assert!(needs_restart);
         assert_eq!(
             anthropic_entry(&llm).kind,
             speedwave_runtime::api::config::LlmProviderKind::AnthropicOauth

@@ -20,6 +20,7 @@ import {
   setPluginEnabled,
 } from '../services/tauri-commands.generated';
 import { ProjectStateService } from '../services/project-state.service';
+import { PendingChangesService } from '../services/pending-changes.service';
 import {
   PluginInstallProgress,
   PluginManifestSummary,
@@ -311,6 +312,7 @@ export class PluginsComponent implements OnInit, OnDestroy {
   private router = inject(Router);
   private tauri = inject(TauriService);
   private projectState = inject(ProjectStateService);
+  private pendingChanges = inject(PendingChangesService);
   private unsubProjectReady: (() => void) | null = null;
 
   /** Loads the active project and plugins on init. */
@@ -478,7 +480,7 @@ export class PluginsComponent implements OnInit, OnDestroy {
         zipPath,
       });
       this.success = msg;
-      this.projectState.requestRestart();
+      void this.pendingChanges.refresh();
       await this.loadPlugins();
     } catch (e: unknown) {
       this.error = e instanceof Error ? e.message : String(e);
@@ -557,7 +559,7 @@ export class PluginsComponent implements OnInit, OnDestroy {
         serviceId: sid,
         enabled: next,
       });
-      this.projectState.requestRestart();
+      void this.pendingChanges.refresh();
     } catch (e: unknown) {
       plugin.enabled = previous;
       this.error = e instanceof Error ? e.message : String(e);
@@ -582,7 +584,7 @@ export class PluginsComponent implements OnInit, OnDestroy {
         enabled,
       });
       plugin.enabled = enabled;
-      this.projectState.requestRestart();
+      void this.pendingChanges.refresh();
     } catch (e: unknown) {
       this.error = e instanceof Error ? e.message : String(e);
       (event.target as HTMLInputElement).checked = !enabled;
@@ -622,7 +624,7 @@ export class PluginsComponent implements OnInit, OnDestroy {
         updated.enabled = true;
       }
 
-      this.projectState.requestRestart();
+      void this.pendingChanges.refresh();
     } catch (e: unknown) {
       this.error = e instanceof Error ? e.message : String(e);
     }
@@ -641,7 +643,7 @@ export class PluginsComponent implements OnInit, OnDestroy {
         project: this.activeProject,
         slug: plugin.slug,
       });
-      this.projectState.requestRestart();
+      void this.pendingChanges.refresh();
       await this.loadPlugins();
     } catch (e: unknown) {
       this.error = e instanceof Error ? e.message : String(e);
@@ -659,7 +661,7 @@ export class PluginsComponent implements OnInit, OnDestroy {
     try {
       await removePlugin(this.tauri, { slug: plugin.slug });
       this.success = `Plugin '${plugin.name}' removed`;
-      this.projectState.requestRestart();
+      void this.pendingChanges.refresh();
       await this.loadPlugins();
     } catch (e: unknown) {
       this.error = e instanceof Error ? e.message : String(e);

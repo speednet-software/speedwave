@@ -23,6 +23,7 @@ import {
   startPluginOauth,
 } from '../../services/tauri-commands.generated';
 import { ProjectStateService } from '../../services/project-state.service';
+import { PendingChangesService } from '../../services/pending-changes.service';
 import { LoggerService } from '../../services/logger.service';
 import {
   PluginStatusEntry,
@@ -494,6 +495,7 @@ export class PluginDetailComponent implements OnInit, OnDestroy {
   private cdr = inject(ChangeDetectorRef);
   private tauri = inject(TauriService);
   private projectState = inject(ProjectStateService);
+  private pendingChanges = inject(PendingChangesService);
   private log = inject(LoggerService);
   protected activeProject: string | null = null;
   private unsubProjectReady: (() => void) | null = null;
@@ -626,7 +628,7 @@ export class PluginDetailComponent implements OnInit, OnDestroy {
     this.cdr.markForCheck();
     try {
       await removePlugin(this.tauri, { slug: this.plugin.slug });
-      this.projectState.requestRestart();
+      void this.pendingChanges.refresh();
       this.router.navigate(['/plugins']);
     } catch (e: unknown) {
       this.error = e instanceof Error ? e.message : String(e);
@@ -650,7 +652,7 @@ export class PluginDetailComponent implements OnInit, OnDestroy {
         serviceId: sid,
         enabled: next,
       });
-      this.projectState.requestRestart();
+      void this.pendingChanges.refresh();
     } catch (e: unknown) {
       this.plugin.enabled = previous;
       this.error = e instanceof Error ? e.message : String(e);
@@ -690,7 +692,7 @@ export class PluginDetailComponent implements OnInit, OnDestroy {
       return false;
     }
     this.success = successMsg;
-    this.projectState.requestRestart();
+    void this.pendingChanges.refresh();
     await this.loadPlugin(slug);
     if (this.error) {
       this.log.warn(`plugin reload after mutation failed: ${this.error}`);
@@ -821,7 +823,7 @@ export class PluginDetailComponent implements OnInit, OnDestroy {
       this.activeOAuthRequestId = null;
       this.oauthRedirectUri = null;
       await this.loadPlugin(slug);
-      this.projectState.requestRestart();
+      void this.pendingChanges.refresh();
     }
     if (['error', 'expired', 'cancelled'].includes(payload.status)) {
       this.activeOAuthRequestId = null;

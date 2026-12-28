@@ -11,7 +11,7 @@ import {
 } from '@angular/core';
 
 import { TauriService } from '../../services/tauri.service';
-import { ProjectStateService } from '../../services/project-state.service';
+import { PendingChangesService } from '../../services/pending-changes.service';
 import {
   browserPairingConfirm,
   browserPairingRevoke,
@@ -319,7 +319,7 @@ export class BrowserIntegrationComponent {
   });
 
   private readonly tauri = inject(TauriService);
-  private readonly projectState = inject(ProjectStateService);
+  private readonly pendingChanges = inject(PendingChangesService);
 
   constructor() {
     effect(() => {
@@ -340,7 +340,7 @@ export class BrowserIntegrationComponent {
     const enabled = !this.enabled();
     await this.run(async () => {
       await setIntegrationEnabled(this.tauri, { project, service: BROWSER_SERVICE, enabled });
-      this.projectState.requestRestartFor(project);
+      void this.pendingChanges.refresh(project);
       await this.refresh();
     });
     if (event?.target instanceof HTMLInputElement) event.target.checked = this.enabled();
