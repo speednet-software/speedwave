@@ -103,6 +103,20 @@ impl Stacks<'_> {
             .ok_or_else(|| StackError::unknown_project(project))
     }
 
+    /// Fails unless the project is configured and `service` is one of its expected services.
+    pub fn require_expected_service(&self, project: &str, service: &str) -> Result<(), StackError> {
+        let stack = self
+            .configured()
+            .into_iter()
+            .find(|stack| stack.name == project)
+            .ok_or_else(|| StackError::unknown_project(project))?;
+        if stack.expected_services.iter().any(|s| s == service) {
+            Ok(())
+        } else {
+            Err(StackError::unknown_service(service))
+        }
+    }
+
     fn require_known(&self, project: &str) -> Result<(), StackError> {
         let known = self.config.find_project(project).is_some()
             || self
@@ -274,6 +288,25 @@ mod tests {
         assert_eq!(service.to_string(), "unknown service: ghost");
         assert_eq!(stop.to_string(), "unknown service: ghost");
         assert!(handles.up_service_calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_expected_services_of_a_configured_project_are_told_from_the_config_alone() {
+        let data = tempfile::tempdir().unwrap();
+        let config = config_with(&["acme"], false);
+        let (rt, _) = MockRuntimeBuilder::new().build();
+        let stacks = Stacks::in_data_dir(&rt, &config, data.path());
+
+        let ghost = stacks
+            .require_expected_service("acme", "ghost")
+            .unwrap_err();
+        let project = stacks
+            .require_expected_service("nope", "proxy")
+            .unwrap_err();
+
+        assert!(stacks.require_expected_service("acme", "proxy").is_ok());
+        assert_eq!(ghost.to_string(), "unknown service: ghost");
+        assert_eq!(project.to_string(), "unknown project: nope");
     }
 
     #[test]

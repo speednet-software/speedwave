@@ -5,6 +5,7 @@ use tauri::State;
 
 use crate::chat_registry::SharedChatSessions;
 use crate::health::HealthMonitor;
+use crate::reconcile::{SharedIdeBridge, SharedMcpOs};
 use crate::system_health::{self, HostHealth, LastProjects, StackRead, SystemHealthReport};
 use crate::types::{check_project, IntoAnyhow};
 
@@ -44,10 +45,11 @@ pub(crate) async fn get_system_health(
 #[tauri::command]
 pub(crate) async fn restart_service(project: String, service: String) -> Result<(), String> {
     run_blocking(move || {
+        require_expected_service(&project, &service)?;
         let (rt, cfg) = prepared_for_start(&project)?;
         Stacks::new(&rt, &cfg)
             .restart_service(&project, &service, || render(&project))
-            .map_err(|e| e.to_string())?;
+            .map_err(engine_error)?;
         if service == CLAUDE_SERVICE {
             exec_healthy(&rt, &project)?;
         }
@@ -62,18 +64,24 @@ pub(crate) async fn stop_service(project: String, service: String) -> Result<(),
         let (rt, cfg) = running_engine(&project)?;
         Stacks::new(&rt, &cfg)
             .stop_service(&project, &service)
-            .map_err(|e| e.to_string())
+            .map_err(engine_error)
     })
     .await
 }
 
 #[tauri::command]
-pub(crate) async fn start_project(project: String) -> Result<(), String> {
+pub(crate) async fn start_project(
+    project: String,
+    app: tauri::AppHandle,
+    mcp_os: State<'_, SharedMcpOs>,
+    ide_bridge: State<'_, SharedIdeBridge>,
+) -> Result<(), String> {
+    start_host_services(&app, &mcp_os, &ide_bridge);
     run_blocking(move || {
         let (rt, cfg) = prepared_for_start(&project)?;
         Stacks::new(&rt, &cfg)
             .start_stack(&project, || render(&project))
-            .map_err(|e| e.to_string())?;
+            .map_err(engine_error)?;
         exec_healthy(&rt, &project)
     })
     .await
@@ -85,21 +93,33 @@ pub(crate) async fn stop_project(project: String) -> Result<(), String> {
         let (rt, cfg) = running_engine(&project)?;
         Stacks::new(&rt, &cfg)
             .stop_stack(&project)
-            .map_err(|e| e.to_string())
+            .map_err(engine_error)
     })
     .await
 }
 
 #[tauri::command]
-pub(crate) async fn restart_project(project: String) -> Result<(), String> {
+pub(crate) async fn restart_project(
+    project: String,
+    app: tauri::AppHandle,
+    mcp_os: State<'_, SharedMcpOs>,
+    ide_bridge: State<'_, SharedIdeBridge>,
+) -> Result<(), String> {
+    start_host_services(&app, &mcp_os, &ide_bridge);
     run_blocking(move || {
         let (rt, cfg) = prepared_for_start(&project)?;
         Stacks::new(&rt, &cfg)
             .restart_stack(&project, || render(&project))
-            .map_err(|e| e.to_string())?;
+            .map_err(engine_error)?;
         exec_healthy(&rt, &project)
     })
     .await
+}
+
+fn start_host_services(app: &tauri::AppHandle, mcp_os: &SharedMcpOs, ide_bridge: &SharedIdeBridge) {
+    crate::ensure_mcp_os_running(mcp_os, app);
+    crate::ensure_ide_bridge_running(ide_bridge, app);
+    crate::session_refresh::start_sync(app.clone());
 }
 
 fn read_stacks() -> StackRead {
@@ -133,6 +153,14 @@ fn running_engine(project: &str) -> Result<(LockedRuntime, config::SpeedwaveUser
     Ok((rt, load_config()?))
 }
 
+fn require_expected_service(project: &str, service: &str) -> Result<(), String> {
+    check_project(project)?;
+    let cfg = load_config()?;
+    Stacks::new(&runtime::detect_runtime(), &cfg)
+        .require_expected_service(project, service)
+        .map_err(engine_error)
+}
+
 fn prepared_for_start(
     project: &str,
 ) -> Result<(LockedRuntime, config::SpeedwaveUserConfig), String> {
@@ -142,9 +170,9 @@ fn prepared_for_start(
     let rt = runtime::detect_runtime();
     Stacks::new(&rt, &cfg)
         .require_configured(project)
-        .map_err(|e| e.to_string())?;
+        .map_err(engine_error)?;
     require_llm_provider(&cfg, project)?;
-    rt.ensure_ready().map_err(|e| e.to_string())?;
+    rt.ensure_ready().map_err(engine_error)?;
     crate::integrations_cmd::ensure_project_images_built(&rt, project)?;
     Ok((rt, cfg))
 }
@@ -168,7 +196,11 @@ fn llm_provider_required(project: &str, unconfigured: bool) -> Result<(), String
 
 fn exec_healthy(rt: &LockedRuntime, project: &str) -> Result<(), String> {
     runtime::ensure_exec_healthy(rt, project, &crate::chat::claude_container_name(project))
-        .map_err(|e| e.to_string())
+        .map_err(engine_error)
+}
+
+fn engine_error(e: impl Into<anyhow::Error>) -> String {
+    speedwave_runtime::api::build::user_facing_engine_error(&e.into())
 }
 
 fn load_config() -> Result<config::SpeedwaveUserConfig, String> {
@@ -231,6 +263,16 @@ mod tests {
 
         assert!(matches!(&refusal, Err(m) if m.contains("acme has no LLM provider")));
         assert!(llm_provider_required("acme", false).is_ok());
+    }
+
+    #[test]
+    fn an_engine_failure_reaches_the_user_without_its_secrets() {
+        let message = engine_error(anyhow::anyhow!(
+            "token=ghp_abcdefghijklmnopqrstuvwxyz0123456789 rejected"
+        ));
+
+        assert!(message.contains("rejected"));
+        assert!(!message.contains("ghp_abcdefghijklmnopqrstuvwxyz0123456789"));
     }
 
     #[test]
