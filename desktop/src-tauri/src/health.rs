@@ -74,6 +74,8 @@ pub struct HealthReport {
     pub mcp_os: McpOsHealth,
     pub ide_bridge: IdeBridgeHealth,
     pub overall_healthy: bool,
+    #[serde(default)]
+    pub mdm_applied: Vec<String>,
 }
 
 impl HealthReport {
@@ -402,6 +404,7 @@ impl HealthMonitor {
             mcp_os,
             ide_bridge,
             overall_healthy: overall,
+            mdm_applied: Vec::new(),
         }
     }
 }
@@ -494,6 +497,7 @@ mod tests {
             mcp_os,
             ide_bridge,
             overall_healthy: overall,
+            mdm_applied: Vec::new(),
         };
         assert!(
             !report.overall_healthy,
@@ -527,6 +531,7 @@ mod tests {
             mcp_os,
             ide_bridge,
             overall_healthy: overall,
+            mdm_applied: Vec::new(),
         };
         assert!(
             !report.overall_healthy,
@@ -560,6 +565,7 @@ mod tests {
             mcp_os,
             ide_bridge,
             overall_healthy: overall,
+            mdm_applied: Vec::new(),
         };
         assert!(
             !report.overall_healthy,
@@ -593,6 +599,7 @@ mod tests {
             mcp_os,
             ide_bridge,
             overall_healthy: overall,
+            mdm_applied: Vec::new(),
         };
         assert!(
             report.overall_healthy,
@@ -766,6 +773,7 @@ mod tests {
             mcp_os,
             ide_bridge,
             overall_healthy: overall,
+            mdm_applied: Vec::new(),
         };
         assert!(
             report.overall_healthy,

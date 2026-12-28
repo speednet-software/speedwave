@@ -50,4 +50,5 @@ export interface HealthReport {
   mcp_os: McpOsHealth;
   ide_bridge: IdeBridgeHealth;
   overall_healthy: boolean;
+  mdm_applied?: string[];
 }
