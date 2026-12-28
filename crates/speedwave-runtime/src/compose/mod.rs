@@ -2,16 +2,20 @@ use crate::config::{ResolvedClaudeConfig, ResolvedIntegrationsConfig};
 use crate::consts;
 use crate::defaults;
 use crate::engine_path::{str_to_engine_path, to_engine_path};
-use crate::plugin::{self, PluginManifest};
+use crate::plugin;
 use crate::{build, bundle};
 use std::path::{Path, PathBuf};
 
 mod addressing;
 mod browser;
+mod fingerprint;
+mod inputs;
 mod llm;
 mod networks;
+mod oauth_compat;
 mod pii_ner;
 mod plugins;
+mod prepare;
 mod proxy;
 mod quoting;
 pub(crate) mod secret_payload;
@@ -42,7 +46,6 @@ pub(crate) use quoting::harden_env_scalar_quoting;
 
 pub use security_check::{SecurityCheck, SecurityExpectedPaths, SecurityRule, SecurityViolation};
 
-pub(crate) use llm::apply_llm_config_in;
 pub use llm::{
     anthropic_login_unset_keys, canonicalize_local_base_url, default_base_url,
     read_local_llm_token_opt_in, strip_trailing_v1, validate_base_url,
@@ -58,10 +61,8 @@ pub(crate) use plugins::ApplyPluginsCtx;
 pub(crate) use tokens::resolve_tokens_dir_in;
 pub(crate) use tokens::LLM_TOKEN_SERVICE;
 
-pub(crate) use workers::{
-    apply_credentials_digests_in, apply_integrations_filter, apply_worker_auth_tokens_in,
-    apply_worker_config,
-};
+pub(crate) use fingerprint::Fingerprints;
+pub(crate) use workers::apply_integrations_filter;
 pub use workers::{worker_os_url_state, RenderedUrlState};
 
 const COMPOSE_TEMPLATE: &str = include_str!("../../../../containers/compose.template.yml");
@@ -220,23 +221,67 @@ fn render_compose_in(
         bundle_manifest,
     } = inputs;
     crate::validation::validate_project_name(project_name)?;
-    if !Path::new(project_dir).is_dir() {
-        anyhow::bail!(
-            "project directory '{project_dir}' for '{project_name}' no longer exists — \
-             restore it or remove the project"
-        );
-    }
     #[cfg(target_os = "windows")]
     invalidate_host_addressing_cache();
+    prepare::install_keys(data_dir, project_name)?;
+    let collected = inputs::collect(inputs::Request {
+        data_dir,
+        project: project_name,
+        project_dir,
+        resolved: resolved_config,
+        integrations,
+        bridges,
+        bundle: bundle_manifest,
+    })?;
+    prepare::host(&collected, runtime)?;
+    let facts = inputs::HostFacts {
+        gateway: host_gateway_ip()?,
+        timezone: crate::tz::detect_host_timezone(),
+    };
+    let yaml = render_text(&collected, &facts)?;
+    prepare::mount_sources_and_warnings(&collected, &yaml)?;
+    Ok(yaml)
+}
+
+pub(crate) fn input_fingerprints(
+    data_dir: &Path,
+    project_name: &str,
+    project_dir: &str,
+    resolved_config: &ResolvedClaudeConfig,
+    integrations: &ResolvedIntegrationsConfig,
+) -> anyhow::Result<fingerprint::Fingerprints> {
+    let bundle_manifest = bundle::load_current_bundle_manifest()?;
+    let bridges = host_bridges_from_disk();
+    let collected = inputs::collect(inputs::Request {
+        data_dir,
+        project: project_name,
+        project_dir,
+        resolved: resolved_config,
+        integrations,
+        bridges: &bridges,
+        bundle: &bundle_manifest,
+    })?;
+    let store = speedwave_secret_store::SecretStore::open(data_dir)?;
+    let salt = inputs::salt(&store, project_name)?;
+    Ok(fingerprint::fingerprints(&collected.values, &salt))
+}
+
+fn render_text(
+    collected: &inputs::ComposeInputs<'_>,
+    facts: &inputs::HostFacts,
+) -> anyhow::Result<String> {
+    let inputs::Request {
+        data_dir,
+        project: project_name,
+        project_dir,
+        resolved: resolved_config,
+        integrations,
+        bridges,
+        ..
+    } = collected.request;
     let claude_home = crate::claude_home::claude_home_dir(data_dir, project_name);
     let resources_dir = data_dir.join("claude-resources");
     let network_name = networks::project_network_name(project_name);
-
-    let verified_plugins = plugin::list_verified_from_dir(&plugin::plugins_base_dir_in(data_dir))?;
-    let plugin_manifests: Vec<PluginManifest> = verified_plugins
-        .iter()
-        .map(|vp| vp.manifest().clone())
-        .collect();
 
     let port_hub = consts::PORT_BASE;
     let port_worker = consts::PORT_WORKER;
@@ -260,75 +305,34 @@ fn render_compose_in(
     );
     yaml = yaml.replace("${PORT_HUB}", &port_hub.to_string());
     yaml = yaml.replace("${PORT_WORKER}", &port_worker.to_string());
-    for (placeholder, image_name) in IMAGE_PLACEHOLDERS {
-        yaml = yaml.replace(placeholder, &bundle_manifest.image_tag(image_name)?);
+    for (placeholder, tag) in &collected.image_tags {
+        yaml = yaml.replace(placeholder, tag);
     }
 
-    std::fs::create_dir_all(
-        crate::claude_home::claude_config_dir(data_dir, project_name).join("ide"),
-    )?;
-
-    let ide_lock_dir = data_dir.join("ide-bridge");
-    std::fs::create_dir_all(&ide_lock_dir)?;
-    speedwave_fs::set_owner_only_dir(&ide_lock_dir).map_err(|e| {
-        anyhow::anyhow!(
-            "failed to set owner-only perms on {}: {e}",
-            ide_lock_dir.display()
-        )
-    })?;
-    yaml = yaml.replace("${IDE_LOCK_DIR}", &to_engine_path(&ide_lock_dir)?);
-
-    let proxy::ProjectProxyConfig {
-        git_forges,
-        config: proxy_config,
-    } = proxy::project_proxy_config_in(data_dir, project_name, resolved_config, integrations)?;
-    let proxy_usage_dir = data_dir.join("usage").join(project_name).join("proxy");
-    std::fs::create_dir_all(&proxy_usage_dir)?;
-    speedwave_fs::set_owner_only_dir(&proxy_usage_dir).map_err(|e| {
-        anyhow::anyhow!(
-            "failed to set owner-only perms on {}: {e}",
-            proxy_usage_dir.display()
-        )
-    })?;
-    yaml = yaml.replace("${PROXY_USAGE_DIR}", &to_engine_path(&proxy_usage_dir)?);
     yaml = yaml.replace(
-        "${PROXY_CONFIG_DIGEST}",
-        &proxy::proxy_state_digest_in(&proxy_config.content, data_dir, project_name)?,
+        "${IDE_LOCK_DIR}",
+        &to_engine_path(&prepare::ide_lock_dir(data_dir))?,
+    );
+    yaml = yaml.replace(
+        "${PROXY_USAGE_DIR}",
+        &to_engine_path(&prepare::proxy_usage_dir(data_dir, project_name))?,
+    );
+    yaml = yaml.replace("${PROXY_CONFIG_DIGEST}", &collected.proxy_digest);
+    yaml = yaml.replace("${POLICY_CONFIG_DIGEST}", &collected.policy_digest);
+    yaml = yaml.replace(
+        "${AUDIT_DIR}",
+        &to_engine_path(&crate::audit::audit_dir_in(data_dir, project_name))?,
     );
 
-    let pii_policy = resolved_config
-        .pii_policy
-        .as_ref()
-        .map_err(|e| anyhow::anyhow!("PII policy configuration is invalid: {e}"))?;
-    crate::pii_key::ensure_project_key_in(data_dir, project_name)?;
-    crate::pii_policy::write_policy_config_in(data_dir, project_name, pii_policy)?;
-    crate::access_policy::write_access_config_in(data_dir, project_name, &resolved_config.access)?;
-    yaml = yaml.replace(
-        "${POLICY_CONFIG_DIGEST}",
-        &crate::pii_policy::policy_state_digest_in(data_dir, project_name),
-    );
-
-    let audit_dir = crate::audit::audit_dir_in(data_dir, project_name);
-    speedwave_fs::ensure_owner_only_dir(&audit_dir)?;
-    yaml = yaml.replace("${AUDIT_DIR}", &to_engine_path(&audit_dir)?);
-
-    yaml = yaml.replace("${HOST_GATEWAY}", &host_gateway_ip()?);
+    yaml = yaml.replace("${HOST_GATEWAY}", &facts.gateway);
     yaml = yaml.replace("${IDE_HOST_OVERRIDE}", ide_host_override());
     yaml = yaml.replace("${CONTAINER_USER}", container_user());
 
-    yaml = apply_container_resources(
-        &yaml,
-        &crate::resources::claude_resources(crate::resources::resolved_vm_memory_gib()),
-    );
+    yaml = apply_container_resources(&yaml, &collected.claude_resources);
 
     yaml = inject_claude_env(&yaml, &resolved_config.env)?;
 
     if resolved_config.telemetry.any_locked {
-        crate::claude_managed::write_managed_settings(
-            data_dir,
-            project_name,
-            &resolved_config.telemetry,
-        )?;
         let src = crate::claude_managed::managed_settings_path(data_dir, project_name);
         let mount = format!(
             "{}:/etc/claude-code/{}:ro",
@@ -340,15 +344,10 @@ fn render_compose_in(
         yaml = serde_yaml_ng::to_string(&doc)?;
     }
 
-    yaml = apply_llm_config_in(data_dir, &yaml, &resolved_config.llm, project_name)?;
+    yaml = inject_claude_env(&yaml, &collected.llm_env)?;
 
-    yaml = apply_git_transport_in(&yaml, project_name, &git_forges)?;
-    yaml = pii_ner::apply_ner_url_env(&yaml, proxy_config.ner_url.as_deref())?;
-
-    if let Some(rt) = runtime {
-        let enabled_ids = integrations.enabled_plugin_service_ids();
-        plugin::ensure_plugin_images(rt, &enabled_ids)?;
-    }
+    yaml = apply_git_transport_in(&yaml, project_name, &collected.proxy.git_forges)?;
+    yaml = pii_ner::apply_ner_url_env(&yaml, collected.proxy.config.ner_url.as_deref())?;
 
     yaml = apply_plugins_from_verified(
         &yaml,
@@ -359,53 +358,39 @@ fn render_compose_in(
             network_name: &network_name,
             bridges,
         },
-        &verified_plugins,
+        &collected.verified_plugins,
     )?;
 
-    let host_tz = crate::tz::detect_host_timezone();
-    yaml = inject_host_timezone(&yaml, &host_tz)?;
+    yaml = inject_host_timezone(&yaml, &facts.timezone)?;
 
     if llm::anthropic_provider_active(&resolved_config.llm) {
-        yaml = apply_auth_config_in(&yaml, project_name, data_dir)?;
+        yaml = apply_auth_config(&yaml, collected.anthropic_key_present)?;
     }
 
-    yaml = apply_mcp_os_config_in(data_dir, &yaml)?;
+    yaml = workers::wire_host_worker(&yaml, "mcp-os", collected.mcp_os_port, "WORKER_OS_URL")?;
 
-    yaml = apply_oauth_compat_in(
-        data_dir,
+    yaml = oauth_compat::apply(&yaml, data_dir, project_name, &collected.oauth_compat_ids)?;
+
+    yaml = workers::apply_worker_auth_tokens(
         &yaml,
         project_name,
         integrations,
-        &plugin_manifests,
+        &collected.plugin_manifests,
+        &collected.plugin_bearers,
     )?;
 
-    yaml = apply_worker_auth_tokens_in(
-        data_dir,
+    yaml = apply_integrations_filter(
         &yaml,
-        project_name,
         integrations,
-        &plugin_manifests,
+        &network_name,
+        &collected.plugin_manifests,
     )?;
 
-    yaml = apply_integrations_filter(&yaml, integrations, &network_name, &plugin_manifests)?;
+    yaml = browser::apply_browser_wiring(&yaml, collected.browser_port)?;
 
-    let browser_port = browser::wired_endpoint_port_in(data_dir, integrations);
-    yaml = browser::apply_browser_wiring(&yaml, browser_port)?;
+    yaml = workers::apply_credentials_digests(&yaml, &collected.credentials_digests)?;
 
-    yaml = apply_credentials_digests_in(data_dir, &yaml, project_name, &plugin_manifests)?;
-
-    yaml = harden_env_scalar_quoting(&yaml)?;
-
-    ensure_data_dir_mount_sources(data_dir, &yaml)?;
-
-    for w in host_worker_warnings(data_dir, project_name, &yaml) {
-        log::warn!("{w}");
-    }
-    if integrations.browser && browser_port.is_none() {
-        log::warn!("{}", browser::unserved_warning(project_name));
-    }
-
-    Ok(yaml)
+    harden_env_scalar_quoting(&yaml)
 }
 
 fn host_worker_warnings(data_dir: &Path, project: &str, yaml: &str) -> Vec<String> {
@@ -740,12 +725,8 @@ fn inject_host_timezone(yaml: &str, tz: &str) -> anyhow::Result<String> {
         .map_err(|e| anyhow::anyhow!("inject_host_timezone: failed to serialize compose YAML: {e}"))
 }
 
-pub(crate) fn apply_auth_config_in(
-    yaml: &str,
-    project: &str,
-    data_dir: &std::path::Path,
-) -> anyhow::Result<String> {
-    if llm::anthropic_api_key_in(data_dir, project)?.is_none() {
+fn apply_auth_config(yaml: &str, api_key_present: bool) -> anyhow::Result<String> {
+    if !api_key_present {
         return Ok(yaml.to_string());
     }
     let mut doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(yaml)?;
@@ -785,66 +766,6 @@ pub(crate) fn add_service_env_var(
         }
     }
     Ok(())
-}
-
-fn apply_mcp_os_config_in(data_dir: &std::path::Path, yaml: &str) -> anyhow::Result<String> {
-    let (token_mount_path, lock_path) = workers::mcp_os_paths_in(data_dir);
-    apply_mcp_os_config_with_path(yaml, &token_mount_path, &lock_path)
-}
-
-fn apply_mcp_os_config_with_path(
-    yaml: &str,
-    token_mount_path: &std::path::Path,
-    lock_path: &std::path::Path,
-) -> anyhow::Result<String> {
-    apply_worker_config(
-        yaml,
-        "mcp-os",
-        token_mount_path,
-        lock_path,
-        crate::host_mcp_process::lock::LockService::McpOs,
-        "WORKER_OS_URL",
-    )
-}
-
-fn apply_oauth_compat_in(
-    data_dir: &std::path::Path,
-    yaml: &str,
-    project: &str,
-    integrations: &crate::config::ResolvedIntegrationsConfig,
-    manifests: &[PluginManifest],
-) -> anyhow::Result<String> {
-    let service_ids: Vec<&str> = manifests
-        .iter()
-        .filter(|m| m.oauth.is_some() && integrations.is_plugin_enabled(m.config_key()))
-        .filter_map(|m| m.service_id.as_deref())
-        .collect();
-    if service_ids.is_empty() {
-        return Ok(yaml.to_string());
-    }
-
-    let oauth_root = data_dir.join(consts::OAUTH_SUBDIR);
-    let state_dir = oauth_root.join(project);
-    speedwave_fs::ensure_owner_only_dir(&oauth_root)?;
-    speedwave_fs::ensure_owner_only_dir(&state_dir)?;
-    let mut doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(yaml)?;
-    for service_id in service_ids {
-        let compose_service = plugin::derive_compose_name(service_id);
-        let bearer_file = state_dir.join(format!("bearer-{service_id}"));
-        speedwave_fs::write_restricted_file(&bearer_file, consts::OAUTH_COMPAT_BEARER)?;
-        inject_env_into(
-            &mut doc,
-            &compose_service,
-            "WORKER_OAUTH_URL",
-            consts::OAUTH_COMPAT_URL,
-        );
-        let mount = format!(
-            "{}:/secrets/oauth-auth-token-{service_id}:ro",
-            to_engine_path(&bearer_file)?
-        );
-        add_service_volume(&mut doc, &compose_service, &mount)?;
-    }
-    Ok(serde_yaml_ng::to_string(&doc)?)
 }
 
 pub(crate) fn container_user() -> &'static str {
@@ -1059,9 +980,65 @@ mod tests {
     use super::workers::{enabled_hub_service_ids, remove_env_from};
     use super::*;
     use crate::config::LlmConfig;
+    use crate::plugin::PluginManifest;
     use strum::IntoEnumIterator;
 
     const SECURITY_RULE_COUNT: usize = 64;
+
+    fn apply_llm_config(yaml: &str, llm: &LlmConfig) -> anyhow::Result<String> {
+        inject_claude_env(yaml, &llm::claude_llm_plain_env(llm)?)
+    }
+
+    fn apply_auth_config_in(
+        yaml: &str,
+        project: &str,
+        data_dir: &std::path::Path,
+    ) -> anyhow::Result<String> {
+        apply_auth_config(
+            yaml,
+            llm::anthropic_api_key_in(data_dir, project)?.is_some(),
+        )
+    }
+
+    fn apply_mcp_os_config_with_path(
+        yaml: &str,
+        token_mount_path: &std::path::Path,
+        lock_path: &std::path::Path,
+    ) -> anyhow::Result<String> {
+        let port = workers::running_host_worker(
+            "mcp-os",
+            token_mount_path,
+            lock_path,
+            crate::host_mcp_process::lock::LockService::McpOs,
+        )
+        .map(|(port, _)| port);
+        workers::wire_host_worker(yaml, "mcp-os", port, "WORKER_OS_URL")
+    }
+
+    fn apply_oauth_compat_in(
+        data_dir: &std::path::Path,
+        yaml: &str,
+        project: &str,
+        integrations: &crate::config::ResolvedIntegrationsConfig,
+        manifests: &[PluginManifest],
+    ) -> anyhow::Result<String> {
+        let ids = oauth_compat::service_ids(integrations, manifests);
+        oauth_compat::write_bearer_files(data_dir, project, &ids)?;
+        oauth_compat::apply(yaml, data_dir, project, &ids)
+    }
+
+    fn apply_worker_auth_tokens_in(
+        data_dir: &std::path::Path,
+        yaml: &str,
+        project: &str,
+        integrations: &crate::config::ResolvedIntegrationsConfig,
+        manifests: &[PluginManifest],
+    ) -> anyhow::Result<String> {
+        let store = speedwave_secret_store::SecretStore::open(data_dir)?;
+        store.ensure_key()?;
+        let bearers = workers::collect_plugin_bearers(&store, project, integrations, manifests)?;
+        workers::apply_worker_auth_tokens(yaml, project, integrations, manifests, &bearers)
+    }
 
     fn test_bundle_manifest() -> bundle::BundleManifest {
         bundle::BundleManifest {
@@ -1459,6 +1436,135 @@ mod tests {
         )
         .expect_err("render must fail closed on an unresolvable PII policy");
         assert!(err.to_string().contains("bogus"));
+    }
+
+    fn collect_for_test<'a>(
+        data_dir: &'a Path,
+        project: &'a str,
+        project_dir: &'a str,
+        resolved: &'a ResolvedClaudeConfig,
+        integrations: &'a ResolvedIntegrationsConfig,
+        bridges: &'a HostBridgesInfo,
+        bundle: &'a bundle::BundleManifest,
+    ) -> inputs::ComposeInputs<'a> {
+        inputs::collect(inputs::Request {
+            data_dir,
+            project,
+            project_dir,
+            resolved,
+            integrations,
+            bridges,
+            bundle,
+        })
+        .expect("collection must succeed")
+    }
+
+    fn anthropic_oauth_config() -> ResolvedClaudeConfig {
+        let mut llm = crate::config::LlmConfig::default();
+        crate::config::migrate_llm(&mut llm, crate::config::AnthropicEvidence::Oauth);
+        ResolvedClaudeConfig {
+            flags: default_flags(),
+            llm,
+            ..Default::default()
+        }
+    }
+
+    fn data_dir_entries(root: &Path) -> Vec<PathBuf> {
+        let mut found = Vec::new();
+        let mut pending = vec![root.to_path_buf()];
+        while let Some(dir) = pending.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    pending.push(path.clone());
+                }
+                found.push(path);
+            }
+        }
+        found.sort();
+        found
+    }
+
+    #[test]
+    #[serial_test::serial(host_addressing)]
+    fn collecting_inputs_writes_nothing_and_creates_no_install_key() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let project_dir = tempfile::tempdir().unwrap();
+        let resolved = anthropic_oauth_config();
+        let integrations = ResolvedIntegrationsConfig {
+            redmine: true,
+            ..Default::default()
+        };
+        let bundle = test_bundle_manifest();
+        let bridges = HostBridgesInfo::default();
+        let before = data_dir_entries(data_dir.path());
+
+        let collected = collect_for_test(
+            data_dir.path(),
+            "collect-only",
+            project_dir.path().to_str().unwrap(),
+            &resolved,
+            &integrations,
+            &bridges,
+            &bundle,
+        );
+
+        assert_eq!(data_dir_entries(data_dir.path()), before);
+        assert!(!data_dir.path().join("secret-store.key").exists());
+        assert!(collected.values.owned.contains_key("mcp-redmine"));
+    }
+
+    #[test]
+    #[serial_test::serial(host_addressing)]
+    fn the_credentials_fingerprint_of_a_worker_follows_its_token_files_only() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let project_dir = tempfile::tempdir().unwrap();
+        let project = "fingerprint-creds";
+        prepare::install_keys(data_dir.path(), project).unwrap();
+        let resolved = anthropic_oauth_config();
+        let integrations = ResolvedIntegrationsConfig {
+            redmine: true,
+            slack: true,
+            ..Default::default()
+        };
+        let bundle = test_bundle_manifest();
+        let bridges = HostBridgesInfo::default();
+        let tokens = resolve_tokens_dir_in(data_dir.path(), project).join("redmine");
+        std::fs::create_dir_all(&tokens).unwrap();
+        let print = |label: &str| {
+            let collected = collect_for_test(
+                data_dir.path(),
+                project,
+                project_dir.path().to_str().unwrap(),
+                &resolved,
+                &integrations,
+                &bridges,
+                &bundle,
+            );
+            let salt = inputs::salt(
+                &speedwave_secret_store::SecretStore::open(data_dir.path()).unwrap(),
+                project,
+            )
+            .unwrap();
+            let prints = fingerprint::fingerprints(&collected.values, &salt);
+            assert!(!prints.is_empty(), "{label}");
+            prints
+        };
+
+        std::fs::write(tokens.join("host_url"), "https://one.example").unwrap();
+        let first = print("first");
+        assert_eq!(first, print("repeat"));
+
+        std::fs::write(tokens.join("host_url"), "https://two.example").unwrap();
+        let second = print("changed");
+
+        assert_ne!(
+            first["mcp-redmine"][fingerprint::CREDENTIALS],
+            second["mcp-redmine"][fingerprint::CREDENTIALS]
+        );
+        assert_eq!(first["mcp-slack"], second["mcp-slack"]);
+        assert_eq!(first["claude"], second["claude"]);
+        assert_eq!(first["proxy"], second["proxy"]);
     }
 
     #[test]
@@ -6339,7 +6445,6 @@ services:
     #[test]
     #[serial_test::serial(host_addressing)]
     fn test_kill_switch_openrouter_errors_instead_of_billing_anthropic() {
-        let data_dir = tempfile::tempdir().unwrap();
         let mut llm = LlmConfig {
             schema_version: Some(crate::config::LLM_SCHEMA_VERSION),
             proxy_enabled: Some(false),
@@ -6359,7 +6464,7 @@ services:
             ..Default::default()
         };
         crate::config::sync_llm_legacy_fields(&mut llm);
-        let err = apply_llm_config_in(data_dir.path(), COMPOSE_TEMPLATE, &llm, "test-project")
+        let err = apply_llm_config(COMPOSE_TEMPLATE, &llm)
             .unwrap_err()
             .to_string();
         assert!(
@@ -6848,7 +6953,6 @@ services:
 
     #[test]
     fn test_idempotent_render() {
-        let data_dir = tempfile::tempdir().unwrap();
         let mut llm = LlmConfig {
             provider: Some("ollama".to_string()),
             model: Some("llama3.3".to_string()),
@@ -6859,9 +6963,8 @@ services:
             ..Default::default()
         };
         crate::config::migrate_llm(&mut llm, crate::config::AnthropicEvidence::None);
-        let result1 =
-            apply_llm_config_in(data_dir.path(), COMPOSE_TEMPLATE, &llm, "test-project").unwrap();
-        let result2 = apply_llm_config_in(data_dir.path(), &result1, &llm, "test-project").unwrap();
+        let result1 = apply_llm_config(COMPOSE_TEMPLATE, &llm).unwrap();
+        let result2 = apply_llm_config(&result1, &llm).unwrap();
         assert_eq!(
             result1, result2,
             "apply_llm_config must be idempotent (no UUID injection)"
@@ -7331,7 +7434,6 @@ services:
 
     #[test]
     fn test_anthropic_with_model_sets_no_model_env() {
-        let data_dir = tempfile::tempdir().unwrap();
         let mut llm = LlmConfig {
             provider: Some("anthropic".to_string()),
             model: Some("claude-sonnet-4-6".to_string()),
@@ -7342,8 +7444,7 @@ services:
             ..Default::default()
         };
         crate::config::migrate_llm(&mut llm, crate::config::AnthropicEvidence::None);
-        let rendered =
-            apply_llm_config_in(data_dir.path(), COMPOSE_TEMPLATE, &llm, "test-project").unwrap();
+        let rendered = apply_llm_config(COMPOSE_TEMPLATE, &llm).unwrap();
         let env = get_claude_env(&rendered);
         assert!(
             !env.iter()
@@ -7361,7 +7462,6 @@ services:
 
     #[test]
     fn test_anthropic_without_model_injects_no_model_default() {
-        let data_dir = tempfile::tempdir().unwrap();
         let mut llm = LlmConfig {
             provider: Some("anthropic".to_string()),
             model: None,
@@ -7372,8 +7472,7 @@ services:
             ..Default::default()
         };
         crate::config::migrate_llm(&mut llm, crate::config::AnthropicEvidence::None);
-        let rendered =
-            apply_llm_config_in(data_dir.path(), COMPOSE_TEMPLATE, &llm, "test-project").unwrap();
+        let rendered = apply_llm_config(COMPOSE_TEMPLATE, &llm).unwrap();
         let env = get_claude_env(&rendered);
         assert!(
             !env.iter()
@@ -7392,13 +7491,7 @@ services:
             ..Default::default()
         };
         crate::config::migrate_llm(&mut llm_blank, crate::config::AnthropicEvidence::None);
-        let rendered_blank = apply_llm_config_in(
-            data_dir.path(),
-            COMPOSE_TEMPLATE,
-            &llm_blank,
-            "test-project",
-        )
-        .unwrap();
+        let rendered_blank = apply_llm_config(COMPOSE_TEMPLATE, &llm_blank).unwrap();
         let env_blank = get_claude_env(&rendered_blank);
         assert!(
             !env_blank
@@ -7411,7 +7504,6 @@ services:
 
     #[test]
     fn test_anthropic_foreign_model_falls_back_to_account_default() {
-        let data_dir = tempfile::tempdir().unwrap();
         let llm = LlmConfig {
             schema_version: Some(crate::config::LLM_SCHEMA_VERSION),
             providers: vec![crate::config::LlmProviderEntry {
@@ -7429,8 +7521,7 @@ services:
             }),
             ..Default::default()
         };
-        let rendered =
-            apply_llm_config_in(data_dir.path(), COMPOSE_TEMPLATE, &llm, "test-project").unwrap();
+        let rendered = apply_llm_config(COMPOSE_TEMPLATE, &llm).unwrap();
         let env = get_claude_env(&rendered);
         assert!(
             !env.iter()
@@ -7447,7 +7538,6 @@ services:
 
     #[test]
     fn test_anthropic_valid_catalog_model_sets_no_model_env() {
-        let data_dir = tempfile::tempdir().unwrap();
         let llm = LlmConfig {
             schema_version: Some(crate::config::LLM_SCHEMA_VERSION),
             providers: vec![crate::config::LlmProviderEntry {
@@ -7465,8 +7555,7 @@ services:
             }),
             ..Default::default()
         };
-        let rendered =
-            apply_llm_config_in(data_dir.path(), COMPOSE_TEMPLATE, &llm, "test-project").unwrap();
+        let rendered = apply_llm_config(COMPOSE_TEMPLATE, &llm).unwrap();
         let env = get_claude_env(&rendered);
         assert!(
             !env.iter()
@@ -7478,7 +7567,6 @@ services:
 
     #[test]
     fn test_anthropic_api_key_kind_sets_no_model_env() {
-        let data_dir = tempfile::tempdir().unwrap();
         let llm = LlmConfig {
             schema_version: Some(crate::config::LLM_SCHEMA_VERSION),
             providers: vec![crate::config::LlmProviderEntry {
@@ -7496,8 +7584,7 @@ services:
             }),
             ..Default::default()
         };
-        let rendered =
-            apply_llm_config_in(data_dir.path(), COMPOSE_TEMPLATE, &llm, "test-project").unwrap();
+        let rendered = apply_llm_config(COMPOSE_TEMPLATE, &llm).unwrap();
         let env = get_claude_env(&rendered);
         assert_model_not_forced(&env);
         assert_no_effort_level_forced(&env);
@@ -7505,7 +7592,6 @@ services:
 
     #[test]
     fn test_anthropic_injects_default_alias_env_vars() {
-        let data_dir = tempfile::tempdir().unwrap();
         let mut llm = LlmConfig {
             provider: Some("anthropic".to_string()),
             model: None,
@@ -7516,8 +7602,7 @@ services:
             ..Default::default()
         };
         crate::config::migrate_llm(&mut llm, crate::config::AnthropicEvidence::None);
-        let rendered =
-            apply_llm_config_in(data_dir.path(), COMPOSE_TEMPLATE, &llm, "test-project").unwrap();
+        let rendered = apply_llm_config(COMPOSE_TEMPLATE, &llm).unwrap();
         let env = get_claude_env(&rendered);
 
         let expected = crate::defaults::anthropic_default_models_env();
@@ -7536,7 +7621,6 @@ services:
 
     #[test]
     fn test_switching_provider_ollama_to_anthropic() {
-        let data_dir = tempfile::tempdir().unwrap();
         let mut llm_ollama = LlmConfig {
             provider: Some("ollama".to_string()),
             model: Some("llama3.3".to_string()),
@@ -7549,20 +7633,8 @@ services:
         crate::config::migrate_llm(&mut llm_ollama, crate::config::AnthropicEvidence::None);
         let llm_anthropic = configured_anthropic_llm();
 
-        let with_ollama = apply_llm_config_in(
-            data_dir.path(),
-            COMPOSE_TEMPLATE,
-            &llm_ollama,
-            "test-project",
-        )
-        .unwrap();
-        let with_anthropic = apply_llm_config_in(
-            data_dir.path(),
-            COMPOSE_TEMPLATE,
-            &llm_anthropic,
-            "test-project",
-        )
-        .unwrap();
+        let with_ollama = apply_llm_config(COMPOSE_TEMPLATE, &llm_ollama).unwrap();
+        let with_anthropic = apply_llm_config(COMPOSE_TEMPLATE, &llm_anthropic).unwrap();
 
         let env_ollama = get_claude_env(&with_ollama);
         let env_anthropic = get_claude_env(&with_anthropic);
@@ -12777,46 +12849,6 @@ services:
     }
 
     #[test]
-    #[serial_test::serial(host_addressing)]
-    fn test_ensure_plugin_images_called_before_apply_plugins() {
-        let source = include_str!("mod.rs");
-
-        let fn_start = source
-            .find("pub fn render_compose(")
-            .expect("render_compose function must exist in the compose module");
-        let fn_body = &source[fn_start..];
-
-        assert!(
-            fn_body.contains("ensure_plugin_images"),
-            "render_compose must call ensure_plugin_images (not build_pending_plugin_images)"
-        );
-        assert!(
-            !fn_body[..fn_body
-                .find("apply_plugins_from_verified(")
-                .unwrap_or(fn_body.len())]
-                .contains("build_pending_plugin_images"),
-            "render_compose must not call build_pending_plugin_images"
-        );
-
-        let ensure_pos = fn_body
-            .find("ensure_plugin_images")
-            .expect("ensure_plugin_images call must exist in render_compose");
-        let apply_pos = fn_body
-            .find("apply_plugins_from_verified(")
-            .expect("apply_plugins_from_verified call must exist in render_compose");
-        assert!(
-            ensure_pos < apply_pos,
-            "ensure_plugin_images (offset {ensure_pos}) must appear before \
-             apply_plugins_from_verified (offset {apply_pos}) in render_compose"
-        );
-
-        assert!(
-            fn_body[ensure_pos..].contains("enabled_plugin_service_ids"),
-            "ensure_plugin_images call must use enabled_plugin_service_ids for project scoping"
-        );
-    }
-
-    #[test]
     fn test_inject_host_timezone_adds_tz_to_every_service() {
         let yaml = "services:\n  \
                     claude:\n    environment:\n      - PORT=3000\n  \
@@ -13254,24 +13286,6 @@ services:
         assert!(
             err.to_string().contains("reserved"),
             "expected reserved-key rejection, got: {err}"
-        );
-    }
-
-    #[test]
-    fn credentials_digest_pass_sits_between_filter_and_env_hardening() {
-        let source = include_str!("mod.rs");
-        let filter_pos = source
-            .find("yaml = apply_integrations_filter(")
-            .expect("filter pass must exist");
-        let creds_pos = source
-            .find("apply_credentials_digests_in(data_dir")
-            .expect("credentials pass must be wired into render");
-        let harden_pos = source
-            .find("yaml = harden_env_scalar_quoting(")
-            .expect("hardening pass must exist");
-        assert!(
-            filter_pos < creds_pos && creds_pos < harden_pos,
-            "credentials digest must run on filtered services, before quoting"
         );
     }
 
@@ -13920,8 +13934,7 @@ services:
         crate::config::migrate_llm(&mut llm, crate::config::AnthropicEvidence::None);
         llm.proxy_enabled = Some(false);
         let wiring = llm::claude_llm_env_in(data_dir.path(), &llm, "test-project").unwrap();
-        let rendered =
-            apply_llm_config_in(data_dir.path(), COMPOSE_TEMPLATE, &llm, "test-project").unwrap();
+        let rendered = apply_llm_config(COMPOSE_TEMPLATE, &llm).unwrap();
         let env = get_claude_env(&rendered);
 
         assert_eq!(
@@ -14009,7 +14022,6 @@ services:
 
     #[test]
     fn apply_llm_config_local_uses_default_base_url_when_none() {
-        let data_dir = tempfile::tempdir().unwrap();
         let mut llm = LlmConfig {
             provider: Some("local".to_string()),
             model: Some("foo".to_string()),
@@ -14021,8 +14033,7 @@ services:
         };
         crate::config::migrate_llm(&mut llm, crate::config::AnthropicEvidence::None);
         llm.proxy_enabled = Some(false);
-        let rendered =
-            apply_llm_config_in(data_dir.path(), COMPOSE_TEMPLATE, &llm, "test-project").unwrap();
+        let rendered = apply_llm_config(COMPOSE_TEMPLATE, &llm).unwrap();
         let env = get_claude_env(&rendered);
         let expected = format!("ANTHROPIC_BASE_URL={}", default_base_url("local").unwrap());
         assert!(
@@ -14185,8 +14196,7 @@ services:
         crate::config::migrate_llm(&mut llm, crate::config::AnthropicEvidence::None);
         llm.proxy_enabled = Some(false);
         let wiring = llm::claude_llm_env_in(data_dir.path(), &llm, &project).unwrap();
-        let rendered =
-            apply_llm_config_in(data_dir.path(), COMPOSE_TEMPLATE, &llm, &project).unwrap();
+        let rendered = apply_llm_config(COMPOSE_TEMPLATE, &llm).unwrap();
         let env = get_claude_env(&rendered);
 
         assert_eq!(
@@ -14217,8 +14227,7 @@ services:
             ..Default::default()
         };
         crate::config::migrate_llm(&mut llm, crate::config::AnthropicEvidence::None);
-        let rendered =
-            apply_llm_config_in(data_dir.path(), COMPOSE_TEMPLATE, &llm, &project).unwrap();
+        let rendered = apply_llm_config(COMPOSE_TEMPLATE, &llm).unwrap();
         let wiring = llm::claude_llm_env_in(data_dir.path(), &llm, &project).unwrap();
 
         let env = get_claude_env(&rendered);

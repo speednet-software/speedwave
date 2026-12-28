@@ -78,6 +78,30 @@ impl WorkerCredentials {
         if has_unreadable_secret(secrets, &self.service) {
             return Ok(None);
         }
+        self.files_with(project, tokens_dir, |field| {
+            Ok(secret_value(secrets, &self.service, field).map(|value| value.as_bytes().to_vec()))
+        })
+        .map(Some)
+    }
+
+    pub(super) fn sealed_files(
+        &self,
+        project: &str,
+        tokens_dir: &Path,
+        store: &SecretStore,
+    ) -> anyhow::Result<Vec<SecretFile>> {
+        self.files_with(project, tokens_dir, |field| {
+            let name = SecretName::integration(project, &self.service, field)?;
+            Ok(store.sealed_bytes(&name)?)
+        })
+    }
+
+    fn files_with(
+        &self,
+        project: &str,
+        tokens_dir: &Path,
+        delivered_value: impl Fn(&str) -> anyhow::Result<Option<Vec<u8>>>,
+    ) -> anyhow::Result<Vec<SecretFile>> {
         let mut excluded = vec![consts::OAUTH_REFRESH_STATUS_FILE];
         excluded.extend(
             self.delivered
@@ -94,12 +118,12 @@ impl WorkerCredentials {
                 );
                 continue;
             }
-            if let Some(value) = secret_value(secrets, &self.service, field) {
-                files.push(SecretFile::new(field.clone(), value.as_bytes()));
+            if let Some(value) = delivered_value(field)? {
+                files.push(SecretFile::new(field.clone(), value));
             }
         }
         files.sort_by(|a, b| a.name.cmp(&b.name));
-        Ok(Some(files))
+        Ok(files)
     }
 }
 

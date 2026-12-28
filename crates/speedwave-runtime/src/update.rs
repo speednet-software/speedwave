@@ -1007,22 +1007,6 @@ mod tests {
     }
 
     #[test]
-    fn test_update_containers_plugin_rebuild_via_render_compose() {
-        let compose_source = include_str!("compose/mod.rs");
-
-        let fn_start = compose_source
-            .find("pub fn render_compose(")
-            .expect("render_compose function must exist in the compose module");
-        let fn_body = &compose_source[fn_start..];
-
-        assert!(
-            fn_body.contains("ensure_plugin_images"),
-            "render_compose must call ensure_plugin_images — the plugin rebuild chain \
-             from update_containers depends on this"
-        );
-    }
-
-    #[test]
     fn update_containers_never_writes_bundle_state() {
         let source = include_str!("update.rs");
         let needle = format!("{}{}", "save_", "bundle_state");

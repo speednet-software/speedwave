@@ -6,18 +6,21 @@ pub(crate) fn access_config_path_in(data_dir: &Path, project: &str) -> PathBuf {
     crate::pii_policy::policy_config_dir_in(data_dir, project).join("access.json")
 }
 
+pub(crate) fn access_config_content(access: &AccessPolicy) -> anyhow::Result<String> {
+    speedwave_access_policy::to_access_file(access)
+        .map_err(|e| anyhow::anyhow!("invalid access policy: {e}"))
+}
+
 pub(crate) fn write_access_config_in(
     data_dir: &Path,
     project: &str,
-    access: &AccessPolicy,
+    content: &str,
 ) -> anyhow::Result<()> {
     let path = access_config_path_in(data_dir, project);
-    let content = speedwave_access_policy::to_access_file(access)
-        .map_err(|e| anyhow::anyhow!("invalid access policy: {e}"))?;
     speedwave_fs::ensure_owner_only_dir(&crate::pii_policy::policy_config_dir_in(
         data_dir, project,
     ))?;
-    speedwave_fs::write_restricted_file_atomic_if_changed(&path, &content)?;
+    speedwave_fs::write_restricted_file_atomic_if_changed(&path, content)?;
     Ok(())
 }
 
@@ -132,7 +135,12 @@ mod tests {
     #[test]
     fn access_file_carries_the_composed_policy() {
         let tmp = tempfile::tempdir().unwrap();
-        write_access_config_in(tmp.path(), "proj", &read_only_policy()).unwrap();
+        write_access_config_in(
+            tmp.path(),
+            "proj",
+            &access_config_content(&read_only_policy()).unwrap(),
+        )
+        .unwrap();
         let json = std::fs::read_to_string(access_config_path_in(tmp.path(), "proj")).unwrap();
         assert_eq!(
             json,
@@ -151,7 +159,12 @@ mod tests {
     #[test]
     fn an_access_file_is_written_while_every_service_is_full() {
         let tmp = tempfile::tempdir().unwrap();
-        write_access_config_in(tmp.path(), "proj", &AccessPolicy::default()).unwrap();
+        write_access_config_in(
+            tmp.path(),
+            "proj",
+            &access_config_content(&AccessPolicy::default()).unwrap(),
+        )
+        .unwrap();
         let json = std::fs::read_to_string(access_config_path_in(tmp.path(), "proj")).unwrap();
         assert_eq!(
             json,
@@ -162,8 +175,18 @@ mod tests {
     #[test]
     fn a_read_only_access_file_is_replaced_when_every_service_is_full_again() {
         let tmp = tempfile::tempdir().unwrap();
-        write_access_config_in(tmp.path(), "proj", &read_only_policy()).unwrap();
-        write_access_config_in(tmp.path(), "proj", &AccessPolicy::default()).unwrap();
+        write_access_config_in(
+            tmp.path(),
+            "proj",
+            &access_config_content(&read_only_policy()).unwrap(),
+        )
+        .unwrap();
+        write_access_config_in(
+            tmp.path(),
+            "proj",
+            &access_config_content(&AccessPolicy::default()).unwrap(),
+        )
+        .unwrap();
         let json = std::fs::read_to_string(access_config_path_in(tmp.path(), "proj")).unwrap();
         assert_eq!(
             json,
@@ -176,7 +199,12 @@ mod tests {
     fn access_file_is_owner_only() {
         use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
-        write_access_config_in(tmp.path(), "proj", &read_only_policy()).unwrap();
+        write_access_config_in(
+            tmp.path(),
+            "proj",
+            &access_config_content(&read_only_policy()).unwrap(),
+        )
+        .unwrap();
         let mode = std::fs::metadata(access_config_path_in(tmp.path(), "proj"))
             .unwrap()
             .permissions()

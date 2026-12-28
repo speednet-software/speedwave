@@ -1019,35 +1019,30 @@ pub fn policy_config_path_in(data_dir: &Path, project: &str) -> PathBuf {
     policy_config_dir_in(data_dir, project).join("policy.json")
 }
 
+pub(crate) fn policy_config_content(policy: &ResolvedPiiPolicy) -> anyhow::Result<String> {
+    Ok(serde_json::to_string_pretty(policy)?)
+}
+
 pub(crate) fn write_policy_config_in(
     data_dir: &Path,
     project: &str,
-    policy: &ResolvedPiiPolicy,
+    content: &str,
 ) -> anyhow::Result<()> {
     let dir = policy_config_dir_in(data_dir, project);
     speedwave_fs::ensure_owner_only_dir(&dir)?;
-    let content = serde_json::to_string_pretty(policy)?;
     speedwave_fs::write_restricted_file_atomic_if_changed(
         &policy_config_path_in(data_dir, project),
-        &content,
+        content,
     )?;
     Ok(())
 }
 
-pub(crate) fn policy_state_digest_in(data_dir: &Path, project: &str) -> String {
+pub(crate) fn policy_state_digest(policy_content: &str, access_content: &str) -> String {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
-    hasher.update(std::fs::read(policy_config_path_in(data_dir, project)).unwrap_or_default());
-    match std::fs::read(crate::access_policy::access_config_path_in(
-        data_dir, project,
-    )) {
-        Ok(access) => {
-            hasher.update(b"\0access.json\0");
-            hasher.update(access);
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(_) => hasher.update(b"\0access.json unreadable\0"),
-    }
+    hasher.update(policy_content.as_bytes());
+    hasher.update(b"\0access.json\0");
+    hasher.update(access_content.as_bytes());
     speedwave_crypto::hex_encode(&hasher.finalize())
 }
 
@@ -2280,7 +2275,8 @@ keywords: []
             pii_ner_enabled: None,
         };
         let policy = resolve_pii_policy(Some(&user), false).unwrap();
-        write_policy_config_in(tmp.path(), "proj", &policy).unwrap();
+        write_policy_config_in(tmp.path(), "proj", &policy_config_content(&policy).unwrap())
+            .unwrap();
 
         let path = policy_config_path_in(tmp.path(), "proj");
         let v: serde_json::Value =
@@ -2314,7 +2310,12 @@ keywords: []
     #[test]
     fn write_policy_config_is_owner_only() {
         let tmp = tempfile::tempdir().unwrap();
-        write_policy_config_in(tmp.path(), "proj", &ResolvedPiiPolicy::default()).unwrap();
+        write_policy_config_in(
+            tmp.path(),
+            "proj",
+            &policy_config_content(&ResolvedPiiPolicy::default()).unwrap(),
+        )
+        .unwrap();
         let path = policy_config_path_in(tmp.path(), "proj");
         assert!(path.is_file());
         #[cfg(unix)]
@@ -2333,56 +2334,69 @@ keywords: []
 
     #[test]
     fn policy_state_digest_changes_with_content_and_is_stable_otherwise() {
-        let tmp = tempfile::tempdir().unwrap();
-        write_policy_config_in(tmp.path(), "proj", &ResolvedPiiPolicy::default()).unwrap();
-        let d1 = policy_state_digest_in(tmp.path(), "proj");
+        let access = "{}";
+        let d1 = policy_state_digest(
+            &policy_config_content(&ResolvedPiiPolicy::default()).unwrap(),
+            access,
+        );
         assert_eq!(d1.len(), 64);
         assert!(d1.chars().all(|c| c.is_ascii_hexdigit()));
-        assert_eq!(d1, policy_state_digest_in(tmp.path(), "proj"));
+        assert_eq!(
+            d1,
+            policy_state_digest(
+                &policy_config_content(&ResolvedPiiPolicy::default()).unwrap(),
+                access
+            )
+        );
 
         let mut other = ResolvedPiiPolicy::default();
         other.rules.retain(|r| r.id != "EMAIL");
-        write_policy_config_in(tmp.path(), "proj", &other).unwrap();
-        let d2 = policy_state_digest_in(tmp.path(), "proj");
+        let d2 = policy_state_digest(&policy_config_content(&other).unwrap(), access);
         assert_ne!(d1, d2, "changed policy content must change the digest");
     }
 
     #[test]
-    fn policy_state_digest_handles_missing_file() {
-        let tmp = tempfile::tempdir().unwrap();
-        let d = policy_state_digest_in(tmp.path(), "proj");
-        assert_eq!(d.len(), 64);
-        assert_eq!(d, policy_state_digest_in(tmp.path(), "proj"));
-    }
-
-    #[test]
     fn policy_state_digest_covers_access_json() {
-        let tmp = tempfile::tempdir().unwrap();
-        write_policy_config_in(tmp.path(), "proj", &ResolvedPiiPolicy::default()).unwrap();
-        crate::access_policy::write_access_config_in(tmp.path(), "proj", &Default::default())
+        let policy = policy_config_content(&ResolvedPiiPolicy::default()).unwrap();
+        let full = crate::access_policy::access_config_content(&Default::default()).unwrap();
+        let read_only =
+            crate::access_policy::access_config_content(&speedwave_access_policy::AccessPolicy {
+                default: speedwave_access_policy::AccessMode::ReadOnly,
+                services: Default::default(),
+            })
             .unwrap();
-        let full = policy_state_digest_in(tmp.path(), "proj");
-        let access = speedwave_access_policy::AccessPolicy {
-            default: speedwave_access_policy::AccessMode::ReadOnly,
-            services: Default::default(),
-        };
-        crate::access_policy::write_access_config_in(tmp.path(), "proj", &access).unwrap();
-        assert_ne!(full, policy_state_digest_in(tmp.path(), "proj"));
-        crate::access_policy::write_access_config_in(tmp.path(), "proj", &Default::default())
-            .unwrap();
-        assert_eq!(full, policy_state_digest_in(tmp.path(), "proj"));
+        assert_ne!(
+            policy_state_digest(&policy, &full),
+            policy_state_digest(&policy, &read_only)
+        );
+        assert_eq!(
+            policy_state_digest(&policy, &full),
+            policy_state_digest(&policy, &full)
+        );
     }
 
     #[test]
-    fn policy_state_digest_tells_an_unreadable_access_json_from_a_missing_one() {
+    fn policy_state_digest_matches_the_hash_of_the_written_files() {
+        use sha2::{Digest, Sha256};
         let tmp = tempfile::tempdir().unwrap();
-        write_policy_config_in(tmp.path(), "proj", &ResolvedPiiPolicy::default()).unwrap();
-        let missing = policy_state_digest_in(tmp.path(), "proj");
-        std::fs::create_dir_all(crate::access_policy::access_config_path_in(
-            tmp.path(),
-            "proj",
-        ))
-        .unwrap();
-        assert_ne!(missing, policy_state_digest_in(tmp.path(), "proj"));
+        let policy = policy_config_content(&ResolvedPiiPolicy::default()).unwrap();
+        let access = crate::access_policy::access_config_content(&Default::default()).unwrap();
+        write_policy_config_in(tmp.path(), "proj", &policy).unwrap();
+        crate::access_policy::write_access_config_in(tmp.path(), "proj", &access).unwrap();
+
+        let mut hasher = Sha256::new();
+        hasher.update(std::fs::read(policy_config_path_in(tmp.path(), "proj")).unwrap());
+        hasher.update(b"\0access.json\0");
+        hasher.update(
+            std::fs::read(crate::access_policy::access_config_path_in(
+                tmp.path(),
+                "proj",
+            ))
+            .unwrap(),
+        );
+        assert_eq!(
+            speedwave_crypto::hex_encode(&hasher.finalize()),
+            policy_state_digest(&policy, &access)
+        );
     }
 }
