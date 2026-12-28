@@ -23,12 +23,22 @@ jobs:
 
   test-rust-2:
     needs: test-rust-1
-    if: ${{ !cancelled() && contains(fromJSON('["cancelled", "abandoned"]'), needs.test-rust-1.result) }}
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && contains(fromJSON('["cancelled", "abandoned"]'), needs.test-rust-1.result) }}
     uses: ./.github/workflows/lane-test-rust.yml
 
   test-rust-3:
     needs: test-rust-2
-    if: ${{ !cancelled() && contains(fromJSON('["cancelled", "abandoned"]'), needs.test-rust-2.result) }}
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && contains(fromJSON('["cancelled", "abandoned"]'), needs.test-rust-2.result) }}
+    uses: ./.github/workflows/lane-test-rust.yml
+
+  test-rust-4:
+    needs: test-rust-3
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && contains(fromJSON('["cancelled", "abandoned"]'), needs.test-rust-3.result) }}
+    uses: ./.github/workflows/lane-test-rust.yml
+
+  test-rust-5:
+    needs: test-rust-4
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && contains(fromJSON('["cancelled", "abandoned"]'), needs.test-rust-4.result) }}
     uses: ./.github/workflows/lane-test-rust.yml
 
   test-linux:
@@ -39,12 +49,22 @@ jobs:
 
   test-macos-2:
     needs: test-macos-1
-    if: ${{ !cancelled() && contains(fromJSON('["cancelled", "abandoned"]'), needs.test-macos-1.result) }}
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && contains(fromJSON('["cancelled", "abandoned"]'), needs.test-macos-1.result) }}
     uses: ./.github/workflows/lane-test-macos.yml
 
   test-macos-3:
     needs: test-macos-2
-    if: ${{ !cancelled() && contains(fromJSON('["cancelled", "abandoned"]'), needs.test-macos-2.result) }}
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && contains(fromJSON('["cancelled", "abandoned"]'), needs.test-macos-2.result) }}
+    uses: ./.github/workflows/lane-test-macos.yml
+
+  test-macos-4:
+    needs: test-macos-3
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && contains(fromJSON('["cancelled", "abandoned"]'), needs.test-macos-3.result) }}
+    uses: ./.github/workflows/lane-test-macos.yml
+
+  test-macos-5:
+    needs: test-macos-4
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && contains(fromJSON('["cancelled", "abandoned"]'), needs.test-macos-4.result) }}
     uses: ./.github/workflows/lane-test-macos.yml
 
   test-windows:
@@ -68,14 +88,28 @@ jobs:
 
   build-macos-2:
     needs: build-macos-1
-    if: ${{ !cancelled() && contains(fromJSON('["cancelled", "abandoned"]'), needs.build-macos-1.result) }}
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && contains(fromJSON('["cancelled", "abandoned"]'), needs.build-macos-1.result) }}
     uses: ./.github/workflows/lane-build.yml
     with:
       platform: macos-latest
 
   build-macos-3:
     needs: build-macos-2
-    if: ${{ !cancelled() && contains(fromJSON('["cancelled", "abandoned"]'), needs.build-macos-2.result) }}
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && contains(fromJSON('["cancelled", "abandoned"]'), needs.build-macos-2.result) }}
+    uses: ./.github/workflows/lane-build.yml
+    with:
+      platform: macos-latest
+
+  build-macos-4:
+    needs: build-macos-3
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && contains(fromJSON('["cancelled", "abandoned"]'), needs.build-macos-3.result) }}
+    uses: ./.github/workflows/lane-build.yml
+    with:
+      platform: macos-latest
+
+  build-macos-5:
+    needs: build-macos-4
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && contains(fromJSON('["cancelled", "abandoned"]'), needs.build-macos-4.result) }}
     uses: ./.github/workflows/lane-build.yml
     with:
       platform: macos-latest
@@ -96,10 +130,14 @@ jobs:
       - test-rust-1
       - test-rust-2
       - test-rust-3
+      - test-rust-4
+      - test-rust-5
       - test-linux
       - test-macos-1
       - test-macos-2
       - test-macos-3
+      - test-macos-4
+      - test-macos-5
       - test-windows
       - ci-config
       - audit
@@ -107,6 +145,8 @@ jobs:
       - build-macos-1
       - build-macos-2
       - build-macos-3
+      - build-macos-4
+      - build-macos-5
       - architecture
       - security
       - browser-extension
