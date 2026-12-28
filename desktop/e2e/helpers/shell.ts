@@ -56,6 +56,15 @@ async function activeProjectName(): Promise<string> {
 }
 
 export async function applyPendingChangesAndWait(timeoutMs = RESTART_WAIT_MS): Promise<void> {
+  if ((await applyOnce(timeoutMs)) === 'stale') {
+    await waitForRefreshedBar();
+    if ((await readBarUi()).present && (await applyOnce(timeoutMs)) === 'stale') {
+      throw new Error('apply failed: the plan changed again after it was refreshed');
+    }
+  }
+}
+
+async function applyOnce(timeoutMs: number): Promise<'done' | 'stale'> {
   const btn = await $('[data-testid="pending-changes-apply"]');
   await btn.waitForExist({
     timeout: 60_000,
@@ -68,12 +77,12 @@ export async function applyPendingChangesAndWait(timeoutMs = RESTART_WAIT_MS): P
     async () => {
       const now = await readBarUi();
       sawApplying ||= now.applying;
-      if (!now.present) return { failure: null };
+      if (!now.present) return { failure: null, stale: false };
       if (now.applying) return false;
-      if (sawApplying && now.stale) return { failure: 'the plan changed after it was shown' };
-      if (now.errorText === null) return sawApplying ? { failure: null } : false;
+      if (sawApplying && now.stale) return { failure: null, stale: true };
+      if (now.errorText === null) return sawApplying ? { failure: null, stale: false } : false;
       if (!sawApplying && now.errorText === before.errorText) return false;
-      return { failure: now.errorText };
+      return { failure: now.errorText, stale: false };
     },
     {
       timeout: timeoutMs,
@@ -83,6 +92,23 @@ export async function applyPendingChangesAndWait(timeoutMs = RESTART_WAIT_MS): P
   if (outcome.failure !== null) {
     throw new Error(`apply failed: ${outcome.failure || '(no error text)'}`);
   }
+  return outcome.stale ? 'stale' : 'done';
+}
+
+async function waitForRefreshedBar(): Promise<void> {
+  await browser.waitUntil(
+    async () => {
+      const now = await readBarUi();
+      return (
+        !now.present ||
+        (!now.applying && (await $('[data-testid="pending-changes-apply"]').isEnabled()))
+      );
+    },
+    {
+      timeout: 30_000,
+      timeoutMsg: 'the bar neither disappeared nor became ready after a stale apply',
+    }
+  );
 }
 
 export async function servicesWaitingForRestart(): Promise<string[]> {
