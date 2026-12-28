@@ -442,7 +442,7 @@ pub fn sync_llm_legacy_fields(llm: &mut LlmConfig) {
 /// Claude container overrides: extra env, settings.json patch, LLM config.
 #[derive(Serialize, Deserialize, Default, Clone, Debug, schemars::JsonSchema)]
 pub struct ClaudeOverrides {
-    /// Extra environment variables for the Claude container.
+    /// Extra environment variables for the Claude container (may hold secrets).
     pub env: Option<HashMap<String, String>>,
     /// Patch merged into `~/.claude/settings.json`.
     pub settings: Option<serde_json::Value>,

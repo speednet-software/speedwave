@@ -87,7 +87,7 @@
           "additionalProperties": {
             "type": "string"
           },
-          "description": "Extra environment variables for the Claude container.",
+          "description": "Extra environment variables for the Claude container (may hold secrets).",
           "type": [
             "object",
             "null"

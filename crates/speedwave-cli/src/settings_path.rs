@@ -126,10 +126,12 @@ fn hidden_below(value: Value, schema: &Value, path: &str) -> Value {
 fn carries_credential(schema: &Value, path: &str) -> bool {
     !path.is_empty()
         && split(path).is_ok_and(|segments| {
-            reaches(schema, schema, &segments, &|node| {
-                node.get("description")
-                    .and_then(Value::as_str)
-                    .is_some_and(|text| text.to_lowercase().contains("secret"))
+            (1..=segments.len()).any(|depth| {
+                reaches(schema, schema, &segments[..depth], &|node| {
+                    node.get("description")
+                        .and_then(Value::as_str)
+                        .is_some_and(|text| text.to_lowercase().contains("secret"))
+                })
             })
         })
 }
@@ -386,6 +388,28 @@ mod tests {
         assert!(!carries_credential(&schema, "active_project"));
         assert!(!carries_credential(&schema, "unknown.path"));
         assert!(!carries_credential(&schema, ""));
+    }
+
+    #[test]
+    fn claude_env_and_everything_below_it_carries_a_credential() {
+        let schema = project_settings_schema();
+        assert!(carries_credential(&schema, "claude.env"));
+        assert!(carries_credential(&schema, "claude.env.ANY_KEY"));
+        assert!(!carries_credential(&schema, "claude"));
+        assert!(!carries_credential(&schema, "claude.llm"));
+        assert!(!carries_credential(&schema, "claude.settings.permissions"));
+        let error = ensure_argument_allowed(&schema, "claude.env.ANY_KEY").unwrap_err();
+        assert_eq!(crate::exit_code::exit_code(&error), 2);
+    }
+
+    #[test]
+    fn get_hides_the_whole_claude_env_map_of_a_project() {
+        let schema = project_settings_schema();
+        let tree = json!({"claude": {"env": {"TOKEN": "abc", "OTHER": "x"}, "llm": {"model": "m"}}, "effort_pin": "high"});
+        assert_eq!(
+            hide_credentials(tree, &schema),
+            json!({"claude": {"env": "(hidden)", "llm": {"model": "m"}}, "effort_pin": "high"})
+        );
     }
 
     #[test]
