@@ -309,7 +309,7 @@ fn start(
     let targets = targets(&input.intent, &rendered.fingerprints, &state)?;
     let influence = organization_influence(env, project, &rendered.fingerprints);
     let saved = SavedCompose::save(env.data_dir, project, &rendered.yaml)?;
-    let swept = swept_by_plain_up(&rendered, &state, &saved);
+    let swept = pending(&rendered.fingerprints, &state, |_| true);
     let stopped = stop_stack(rt, project, input.stop)?;
     validate_rendered(rt, project, saved, stopped)?;
     let outcome = bring_up(rt, project, &input.intent, &targets, &swept);
@@ -448,20 +448,6 @@ impl SavedCompose {
         Ok(Self { path, previous })
     }
 
-    fn redefined(&self, yaml: &str) -> BTreeSet<String> {
-        let before = self.previous.as_deref().map(service_definitions);
-        service_definitions(yaml)
-            .into_iter()
-            .filter(|(name, definition)| {
-                before
-                    .as_ref()
-                    .and_then(|before| before.get(name))
-                    .is_none_or(|previous| previous != definition)
-            })
-            .map(|(name, _)| name)
-            .collect()
-    }
-
     fn restore(self) {
         let restored = match self.previous {
             Some(text) => speedwave_fs::write_restricted_file_atomic(&self.path, &text),
@@ -471,30 +457,6 @@ impl SavedCompose {
             log::warn!("could not restore the previous compose file: {error:#}");
         }
     }
-}
-
-fn service_definitions(yaml: &str) -> BTreeMap<String, serde_yaml_ng::Value> {
-    serde_yaml_ng::from_str::<serde_yaml_ng::Value>(yaml)
-        .ok()
-        .and_then(|doc| doc.get("services").and_then(|s| s.as_mapping()).cloned())
-        .map(|services| {
-            services
-                .into_iter()
-                .filter_map(|(name, definition)| Some((name.as_str()?.to_string(), definition)))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-fn swept_by_plain_up(
-    rendered: &compose::Rendered,
-    state: &AppliedState,
-    saved: &SavedCompose,
-) -> Vec<String> {
-    let redefined = saved.redefined(&rendered.yaml);
-    pending(&rendered.fingerprints, state, |service| {
-        redefined.contains(service)
-    })
 }
 
 fn validate_rendered(
@@ -1699,6 +1661,80 @@ mod tests {
             result.applied,
             vec!["claude", "mcp-hub", "mcp-redmine", "mcp-slack"]
         );
+        assert!(fixture
+            .computed()
+            .services
+            .iter()
+            .all(|plan| plan.restart_needed.is_none()));
+    }
+
+    #[test]
+    fn a_plain_up_records_every_pending_service_also_one_whose_definition_an_earlier_single_up_saved(
+    ) {
+        let fixture = Fixture::new("apply-earlier-save", &["redmine"]);
+        let (rt, handles) = fixture.runtime();
+        fixture.run(&rt, &Intent::Converge, None, true).unwrap();
+        fixture.enable(&["redmine", "slack"]);
+        fixture.write_credential("redmine", "host_url", "https://one.example");
+        fixture
+            .run(
+                &rt,
+                &Intent::Selected(vec!["mcp-hub".to_string()]),
+                None,
+                true,
+            )
+            .unwrap();
+        assert_eq!(handles.up_projects().len(), 1);
+
+        let result = fixture
+            .run(
+                &rt,
+                &Intent::Selected(vec!["claude".to_string()]),
+                None,
+                true,
+            )
+            .unwrap();
+
+        assert_eq!(handles.up_projects().len(), 2);
+        assert!(result.applied.contains(&"mcp-redmine".to_string()));
+        assert!(fixture
+            .computed()
+            .services
+            .iter()
+            .all(|plan| plan.restart_needed.is_none()));
+    }
+
+    #[test]
+    fn the_legacy_network_fallback_records_every_pending_service() {
+        let fixture = Fixture::new("apply-legacy-all", &["redmine", "office"]);
+        let elsewhere = tempfile::tempdir().unwrap();
+        let (setup, _) = MockRuntimeBuilder::new()
+            .with_data_dir(elsewhere.path())
+            .with_image_exists_default(true)
+            .build();
+        fixture.run(&setup, &Intent::Converge, None, true).unwrap();
+        let legacy = compose::legacy_compose_network_name(
+            "apply-legacy-all",
+            &compose::egress_less_network_names("apply-legacy-all")[0],
+        );
+        fixture.enable(&["redmine", "office", "slack"]);
+        fixture.write_credential("redmine", "host_url", "https://one.example");
+        let (rt, _) = MockRuntimeBuilder::new()
+            .with_data_dir(fixture.data.path())
+            .with_image_exists_default(true)
+            .with_existing_network(&legacy)
+            .build();
+
+        let result = fixture
+            .run(
+                &rt,
+                &Intent::Selected(vec!["mcp-redmine".to_string()]),
+                None,
+                true,
+            )
+            .unwrap();
+
+        assert!(result.applied.contains(&"mcp-slack".to_string()));
         assert!(fixture
             .computed()
             .services
