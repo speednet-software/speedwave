@@ -17,6 +17,7 @@ macro_rules! err {
 }
 
 mod cli_action;
+mod cli_args;
 mod cli_logger;
 mod command_needs;
 mod commands;
@@ -25,7 +26,7 @@ mod project_command;
 mod release_signature;
 mod terminal_restore;
 
-use cli_action::{parse_action, CliAction};
+use cli_action::CliAction;
 use command_needs::command_needs;
 use project_command::prepare;
 
@@ -43,6 +44,8 @@ struct UpdateCheckCache {
 }
 
 fn main() -> anyhow::Result<()> {
+    let action = cli_args::parse_from(std::env::args_os()).unwrap_or_else(|e| e.exit());
+
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let sanitized = speedwave_runtime::api::log_sanitizer::sanitize(&format!("{info}"));
@@ -69,23 +72,6 @@ fn main() -> anyhow::Result<()> {
                 std::env::set_var(consts::BUNDLE_RESOURCES_ENV, resources_dir);
             }
         }
-    }
-
-    let args: Vec<String> = std::env::args().collect();
-
-    let action = parse_action(&args).unwrap_or_else(|msg| {
-        err!("{}", msg);
-        std::process::exit(1);
-    });
-
-    if action == CliAction::Help {
-        print_help();
-        std::process::exit(0);
-    }
-
-    if action == CliAction::Version {
-        out!("speedwave {}", env!("SPEEDWAVE_VERSION"));
-        std::process::exit(0);
     }
 
     if action == CliAction::SelfUpdate {
@@ -145,37 +131,6 @@ fn main() -> anyhow::Result<()> {
             .map_err(Into::into)
     })?;
     commands::run(&action, prepared)
-}
-
-fn print_help() {
-    out!(
-        "\
-speedwave — run Claude Code in a hardened container per project
-
-USAGE:
-    speedwave         [--project <p>] Start Claude Code for the active project (or <p>)
-    speedwave check                   Run security + OS prerequisite checks
-    speedwave init [name]             Register the current directory as a project
-    speedwave login   [--project <p>] Run Anthropic OAuth login (sign-in starts automatically)
-    speedwave logout  [--project <p>] Delete Claude Code credentials for the project
-    speedwave update  [--project <p>] Rebuild container images for the active project (or <p>)
-    speedwave self-update             Download the latest speedwave CLI binary
-
-    speedwave plugin install <zip>    Install a plugin from a signed ZIP
-    speedwave plugin list             List installed plugins
-    speedwave plugin remove <slug>    Uninstall a plugin
-    speedwave plugin enable  <id> --project <project>   Enable a plugin per-project
-    speedwave plugin disable <id> --project <project>   Disable a plugin per-project
-
-    speedwave --help | -h | help       Show this help and exit
-    speedwave --version | -V           Show the version and exit
-
-The active project is the one selected in Speedwave Desktop; `--project <p>`
-overrides it. The working directory does not select the project.
-
-Most commands require Speedwave Desktop to be running.
-Full documentation: https://speedwave.dev/docs",
-    );
 }
 
 fn maybe_print_update_hint() {
@@ -462,42 +417,6 @@ mod tests {
     #[cfg(windows)]
     const FIXTURE_SIGNATURE: &str =
         include_str!("../test-fixtures/release-signature/archive-windows.tar.gz.sig");
-
-    #[test]
-    fn print_help_lists_login_and_logout() {
-        let source = include_str!("main.rs");
-        let help_start = source
-            .find("fn print_help() {")
-            .expect("print_help must exist");
-        let help_end = source[help_start..]
-            .find("\n}")
-            .expect("print_help must end with `}`");
-        let body = &source[help_start..help_start + help_end];
-        assert!(
-            body.contains("speedwave login"),
-            "print_help must document `login` subcommand"
-        );
-        assert!(
-            body.contains("speedwave logout"),
-            "print_help must document `logout` subcommand"
-        );
-    }
-
-    #[test]
-    fn print_help_lists_version_flag() {
-        let source = include_str!("main.rs");
-        let help_start = source
-            .find("fn print_help() {")
-            .expect("print_help must exist");
-        let help_end = source[help_start..]
-            .find("\n}")
-            .expect("print_help must end with `}`");
-        let body = &source[help_start..help_start + help_end];
-        assert!(
-            body.contains("speedwave --version | -V"),
-            "print_help must document `--version | -V` flag"
-        );
-    }
 
     #[test]
     fn run_self_update_checks_resources_version_before_rebuild() {

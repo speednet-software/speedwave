@@ -43,11 +43,7 @@ pub(crate) fn command_needs(action: &CliAction) -> CommandNeeds {
             session_lock: false,
             plugin_audit: false,
         },
-        CliAction::PluginList
-        | CliAction::Init(_)
-        | CliAction::Help
-        | CliAction::Version
-        | CliAction::SelfUpdate => CommandNeeds {
+        CliAction::PluginList | CliAction::Init(_) | CliAction::SelfUpdate => CommandNeeds {
             project: false,
             runtime: RuntimeNeed::None,
             session_lock: false,
@@ -168,10 +164,8 @@ mod tests {
     }
 
     #[test]
-    fn help_version_and_self_update_need_nothing() {
+    fn self_update_needs_nothing() {
         let expected = needs(false, RuntimeNeed::None, false, false);
-        assert_eq!(command_needs(&CliAction::Help), expected);
-        assert_eq!(command_needs(&CliAction::Version), expected);
         assert_eq!(command_needs(&CliAction::SelfUpdate), expected);
     }
 

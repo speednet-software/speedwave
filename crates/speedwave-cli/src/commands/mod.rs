@@ -35,6 +35,6 @@ pub(crate) fn run(action: &CliAction, mut prepared: Prepared) -> anyhow::Result<
         CliAction::PluginDisable { service_id, .. } => {
             plugin::disable(service_id, &prepared.take_project()?.name)
         }
-        CliAction::Help | CliAction::Version | CliAction::SelfUpdate => Ok(()),
+        CliAction::SelfUpdate => Ok(()),
     }
 }

@@ -98,17 +98,9 @@ fn secret_store_start_error(data_dir: &Path) -> Option<String> {
 }
 
 fn resolve_action_project(action: &CliAction, machine: &MachineSettings) -> anyhow::Result<String> {
-    match action {
-        CliAction::Run(Some(name))
-        | CliAction::Login(Some(name))
-        | CliAction::Logout(Some(name))
-        | CliAction::Update(Some(name))
-        | CliAction::PluginEnable { project: name, .. }
-        | CliAction::PluginDisable { project: name, .. } => {
-            machine.require_project(name)?;
-            Ok(name.clone())
-        }
-        _ => resolve_project_fallback(machine),
+    match action.explicit_project() {
+        Some(name) => machine.require_project(name).map(|_| name.to_string()),
+        None => resolve_project_fallback(machine),
     }
 }
 
