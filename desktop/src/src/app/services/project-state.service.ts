@@ -5,7 +5,7 @@ import {
   checkContainersRunning,
   getAuthStatus,
   getBundleReconcileState,
-  getHealth,
+  getSystemHealth,
   applyPendingChanges,
   invalidateSlashCache,
   listProjects,
@@ -24,7 +24,7 @@ import type {
 } from '../models/update';
 import { CLOUDSTORAGE_TCC_PREFIX, cloudstorageProviderDisplayName } from './cloudstorage-prefix';
 import { HealthStoreService } from './health-store.service';
-import type { HealthReport } from '../models/health';
+import type { SystemHealthReport } from '../models/health';
 import type { ApplyOutcome } from '../models/pending-changes';
 
 /** Poll cadence for the post-start health gate. */
@@ -35,14 +35,17 @@ export const HEALTH_GATE_TIMEOUT_MS = 120_000;
 /**
  * Human-readable reason for a failed health gate.
  * @param report - Last health snapshot, or null if none arrived.
+ * @param project - Project name the gate waited for.
  */
-export function unhealthySummary(report: HealthReport | null): string {
+export function unhealthySummary(report: SystemHealthReport | null, project: string): string {
   if (!report) return 'System did not become healthy: health status unavailable.';
   const reasons: string[] = [];
   if (!report.vm.running) reasons.push('VM not running');
-  if (!report.mcp_os.running) reasons.push('mcp-os worker stopped');
-  const unhealthy = report.containers.filter((c) => !c.healthy).map((c) => c.name);
-  if (unhealthy.length > 0) reasons.push(`unhealthy containers: ${unhealthy.join(', ')}`);
+  if (report.read_error) reasons.push(`stacks unreadable: ${report.read_error}`);
+  const stack = report.projects.find((p) => p.name === project);
+  if (!stack) reasons.push('project has no containers');
+  const down = (stack?.services ?? []).filter((s) => s.state !== 'running').map((s) => s.name);
+  if (down.length > 0) reasons.push(`services not running: ${down.join(', ')}`);
   return `System did not become healthy: ${reasons.join('; ') || 'unknown reason'}.`;
 }
 
@@ -414,22 +417,20 @@ export class ProjectStateService {
   healthGatePollMs = HEALTH_GATE_POLL_MS;
   healthGateTimeoutMs = HEALTH_GATE_TIMEOUT_MS;
 
-  /** Polls `get_health` until `overall_healthy`; throws on timeout. */
   private async waitForSystemHealthy(): Promise<void> {
     const deadline = Date.now() + this.healthGateTimeoutMs;
-    let last: HealthReport | null = null;
+    const project = this.activeProject() ?? '';
+    let last: SystemHealthReport | null = null;
     for (;;) {
       try {
-        const report = await getHealth<HealthReport | undefined>(this.tauri, {
-          project: this.activeProject(),
-        });
+        const report = await getSystemHealth<SystemHealthReport | undefined>(this.tauri, {});
         if (!report) return;
         this.healthStore.health.set(report);
-        if (report.overall_healthy) return;
+        if (projectServicesRunning(report, project)) return;
         last = report;
       } catch {}
       if (Date.now() >= deadline) {
-        throw new Error(unhealthySummary(last));
+        throw new Error(unhealthySummary(last, project));
       }
       await new Promise((resolve) => setTimeout(resolve, this.healthGatePollMs));
     }
@@ -751,4 +752,15 @@ export class ProjectStateService {
   private notifySettled(): void {
     for (const cb of this.settledListeners) cb();
   }
+}
+
+function projectServicesRunning(report: SystemHealthReport, project: string): boolean {
+  const stack = report.projects.find((p) => p.name === project);
+  return (
+    report.vm.running &&
+    report.read_error === null &&
+    stack !== undefined &&
+    stack.services.length > 0 &&
+    stack.services.every((s) => s.state === 'running')
+  );
 }

@@ -52,6 +52,10 @@ pub(crate) trait ContainerRuntime: Send + Sync {
     fn compose_up(&self, project: &str) -> anyhow::Result<()>;
     fn compose_down(&self, project: &str) -> anyhow::Result<()>;
     fn compose_ps(&self, project: &str) -> anyhow::Result<Vec<Value>>;
+    fn engine_ps_all(&self, label_filter: &str, format: &str) -> anyhow::Result<String>;
+    fn inspect_containers(&self, ids: &[String]) -> anyhow::Result<String>;
+    fn compose_stop(&self, project: &str) -> anyhow::Result<()>;
+    fn stop_container(&self, container: &str) -> anyhow::Result<()>;
     fn container_exec(&self, container: &str, cmd: &[&str]) -> Command;
     fn container_exec_piped(&self, container: &str, cmd: &[&str]) -> anyhow::Result<Command>;
     fn is_available(&self) -> bool;
@@ -490,6 +494,16 @@ pub(crate) fn validate_builtin_service_name(service: &str) -> anyhow::Result<()>
     } else {
         anyhow::bail!("'{service}' is not a built-in compose service")
     }
+}
+
+fn validate_service_name(service: &str) -> anyhow::Result<()> {
+    let mut chars = service.chars();
+    let valid = chars
+        .next()
+        .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_');
+    anyhow::ensure!(valid, "'{service}' is not a valid compose service name");
+    Ok(())
 }
 
 fn project_has_compose_file_in(data_dir: &std::path::Path, project: &str) -> bool {
@@ -1592,6 +1606,20 @@ pub(crate) mod test_support {
         .expect("utf8 script")
     }
 
+    #[cfg(unix)]
+    pub(crate) fn args_seen_by_fake_nerdctl(remote_cmd: &str) -> Vec<String> {
+        let fake = "nerdctl() { for a in \"$@\"; do printf '%s\\n' \"$a\"; done; }\n";
+        let output = crate::binary::system_command("sh")
+            .args(["-c", &format!("{fake}{remote_cmd}")])
+            .output()
+            .unwrap();
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
     pub(crate) fn assert_quoting_roundtrips(
         remote_cmd: &str,
         expected_argv: &[&str],
@@ -1767,6 +1795,18 @@ mod tests {
         }
         fn compose_ps(&self, _: &str) -> anyhow::Result<Vec<serde_json::Value>> {
             Ok(vec![])
+        }
+        fn engine_ps_all(&self, _: &str, _: &str) -> anyhow::Result<String> {
+            Ok(String::new())
+        }
+        fn inspect_containers(&self, _: &[String]) -> anyhow::Result<String> {
+            Ok(String::new())
+        }
+        fn compose_stop(&self, _: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn stop_container(&self, _: &str) -> anyhow::Result<()> {
+            Ok(())
         }
         fn container_exec(&self, _: &str, _: &[&str]) -> std::process::Command {
             std::process::Command::new("true")
@@ -3460,6 +3500,25 @@ services:
             vec!["abcdef".to_string(), "normal".to_string()],
             "round-trip after null strip should yield cleaned argv"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_engine_listing_template_reaches_nerdctl_unchanged_through_a_real_shell() {
+        let template = r#"{"id":{{json .ID}},"label":{{json (.Label "a b")}},"x":"it's"}"#;
+        let argv = [
+            "nerdctl",
+            "ps",
+            "-a",
+            "--filter",
+            "label=com.docker.compose.project",
+            "--format",
+            template,
+        ];
+
+        let seen = test_support::args_seen_by_fake_nerdctl(&shell_quote_argv(&argv));
+
+        assert_eq!(seen, argv[1..].to_vec());
     }
 
     #[test]

@@ -134,6 +134,7 @@ This directory contains all Architecture Decision Records (ADRs) for Speedwave. 
 | [ADR-129](ADR-129-settings-files-and-the-merge-with-the-managed-config.md)| Settings files and the merge with the managed config: machine file, file per project, locks, `limits`                       | Proposed                                                                           |
 | [ADR-130](ADR-130-settings-plan-and-apply.md)| Settings plan and apply: input fingerprints, `applied.json`, one entry that renders, validates and starts a project's compose file | Proposed |
 | [ADR-131](ADR-131-cli-is-a-full-client-without-desktop.md)| The CLI is a full client without Desktop: clap, `settings`, `secret`, `apply`, exit codes | Proposed |
+| [ADR-132](ADR-132-stacks-in-the-vm-system-health.md)                   | Stacks in the VM and System Health: one module reads every project's containers, four service states                        | Proposed                                                                           |
 
 ## Creating a New ADR
 

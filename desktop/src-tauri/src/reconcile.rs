@@ -218,33 +218,13 @@ pub(crate) fn list_running_projects(
     rt: &speedwave_runtime::api::runtime::LockedRuntime,
     projects: &[RegisteredProject],
 ) -> Result<Vec<String>, String> {
-    list_running_projects_with(rt, projects, |p| {
-        speedwave_runtime::api::runtime::project_has_compose_file(p)
-    })
-}
-
-fn list_running_projects_with(
-    rt: &speedwave_runtime::api::runtime::LockedRuntime,
-    projects: &[RegisteredProject],
-    has_compose_file: impl Fn(&str) -> bool,
-) -> Result<Vec<String>, String> {
-    let mut running = Vec::new();
-    for project in projects {
-        if !has_compose_file(&project.name) {
-            log::debug!(
-                "no compose.yml for '{}' — treating as not running",
-                project.name
-            );
-            continue;
-        }
-        let containers = rt
-            .compose_ps(&project.name)
-            .map_err(|e| format!("compose_ps failed for '{}': {}", project.name, e))?;
-        if !containers.is_empty() {
-            running.push(project.name.clone());
-        }
-    }
-    Ok(running)
+    let running = speedwave_runtime::api::stacks::running_projects(rt)
+        .map_err(|e| format!("reading the stacks in the VM failed: {e:#}"))?;
+    Ok(projects
+        .iter()
+        .filter(|project| running.contains(&project.name))
+        .map(|project| project.name.clone())
+        .collect())
 }
 
 fn restore_one_project(
@@ -1489,7 +1469,7 @@ mod tests {
     }
 
     mod list_running_projects_tests {
-        use super::list_running_projects_with;
+        use super::list_running_projects;
         use speedwave_runtime::api::runtime::mock_runtime::MockRuntimeBuilder;
         use speedwave_runtime::api::settings::RegisteredProject;
 
@@ -1504,81 +1484,51 @@ mod tests {
         }
 
         #[test]
-        fn skips_project_without_compose_file_instead_of_failing() {
-            let (rt, handles) = MockRuntimeBuilder::new()
-                .with_ps_error("limactl failed: open compose.yml: no such file or directory")
-                .build();
+        fn a_project_without_containers_is_not_running() {
+            let (rt, _handles) = MockRuntimeBuilder::new().build();
             let cfg = config_with(&["orphaned"]);
 
-            let running = list_running_projects_with(&rt, &cfg, |_| false)
-                .expect("project without compose.yml must be skipped, not fatal");
+            let running = list_running_projects(&rt, &cfg).expect("must succeed");
 
             assert!(running.is_empty());
-            assert!(
-                handles.ps_projects().is_empty(),
-                "compose_ps must not be called for a project without compose.yml"
-            );
         }
 
         #[test]
-        fn lists_only_projects_with_containers_and_probes_only_rendered_ones() {
-            let (rt, handles) = MockRuntimeBuilder::new()
-                .with_ps_response("active", vec![serde_json::json!({"Name": "claude"})])
+        fn lists_only_config_projects_whose_claude_container_runs() {
+            let (rt, _handles) = MockRuntimeBuilder::new()
+                .with_stack_container("active", "claude", "Up 2 minutes")
+                .with_stack_container("idle", "claude", "Exited (0) 1 minute ago")
+                .with_stack_container("outside", "claude", "Up 2 minutes")
                 .build();
-            let cfg = config_with(&["orphaned", "active", "idle"]);
+            let cfg = config_with(&["idle", "active"]);
 
-            let running =
-                list_running_projects_with(&rt, &cfg, |p| p != "orphaned").expect("must succeed");
+            let running = list_running_projects(&rt, &cfg).expect("must succeed");
 
             assert_eq!(running, vec!["active"]);
-            assert_eq!(
-                handles.ps_projects(),
-                vec!["active", "idle"],
-                "only projects with a rendered compose.yml may be probed"
-            );
         }
 
         #[test]
-        fn propagates_compose_ps_error_for_rendered_project() {
+        fn a_read_error_is_an_error_not_an_empty_list() {
             let (rt, _handles) = MockRuntimeBuilder::new()
-                .with_ps_error("engine down")
+                .with_engine_ps_error("engine down")
                 .build();
             let cfg = config_with(&["active"]);
 
-            let err = list_running_projects_with(&rt, &cfg, |_| true)
-                .expect_err("real compose_ps failures must propagate");
+            let err = list_running_projects(&rt, &cfg).expect_err("a failed read must propagate");
 
-            assert!(err.contains("compose_ps failed for 'active'"));
-            assert!(err.contains("engine down"));
+            assert!(err.contains("engine down"), "{err}");
         }
 
         #[test]
         fn empty_config_yields_empty_list() {
-            let (rt, handles) = MockRuntimeBuilder::new().build();
+            let (rt, _handles) = MockRuntimeBuilder::new()
+                .with_stack_container("active", "claude", "Up 2 minutes")
+                .build();
             let cfg = config_with(&[]);
-            let running = list_running_projects_with(&rt, &cfg, |_| true).expect("must succeed");
-            assert!(running.is_empty());
-            assert!(handles.ps_projects().is_empty());
-        }
 
-        #[test]
-        fn wrapper_wires_runtime_compose_file_probe() {
-            let source = include_str!("reconcile.rs");
-            let fn_start = source
-                .find("pub(crate) fn list_running_projects(")
-                .expect("list_running_projects must exist");
-            let core_start = source
-                .find("fn list_running_projects_with(")
-                .expect("list_running_projects_with must exist");
-            let wrapper = &source[fn_start..core_start];
-            assert!(
-                wrapper.contains("speedwave_runtime::api::runtime::project_has_compose_file"),
-                "wrapper must pass the runtime project_has_compose_file probe"
-            );
-            assert!(
-                !wrapper.contains("!speedwave_runtime::api::runtime::project_has_compose_file"),
-                "the probe must keep positive polarity — a negation resurrects the fatal-update bug"
-            );
+            assert!(list_running_projects(&rt, &cfg)
+                .expect("must succeed")
+                .is_empty());
         }
     }
 

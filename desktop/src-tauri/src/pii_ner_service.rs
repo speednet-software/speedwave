@@ -1,7 +1,8 @@
 use std::sync::{Arc, Mutex, OnceLock};
 
 use speedwave_runtime::api::pii_ner_service::{
-    demand_for_attach, demand_for_start, project_wants_ner, Demand, DetectorHost, Guardian,
+    demand_for_attach, demand_for_start, project_wants_ner, Demand, DetectorHost, DetectorStatus,
+    Guardian,
 };
 
 static DETECTOR: OnceLock<Arc<DetectorHost>> = OnceLock::new();
@@ -38,6 +39,13 @@ fn ensure_with(
                 log::error!("PII NER detector not available for '{project}': {e:#}");
             }
         }
+    }
+}
+
+pub(crate) fn status() -> DetectorStatus {
+    match DETECTOR.get() {
+        Some(host) => host.status(),
+        None => DetectorHost::without_firewall_rule().status(),
     }
 }
 

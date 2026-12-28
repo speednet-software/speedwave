@@ -470,6 +470,7 @@ fn run_discovery_with_timeout(
 ) -> anyhow::Result<RawDiscovery> {
     let instance_id = crate::session::new_instance_id();
     let mut env_argv = crate::session::instance_env_argv(&instance_id);
+    env_argv.push(format!("{}=1", crate::session::DISCOVERY_MARKER_ENV));
     env_argv.push(format!(
         "ANTHROPIC_BASE_URL={}",
         consts::CLAUDE_OFFLINE_BASE_URL
@@ -1574,6 +1575,18 @@ mod tests {
         let calls = handles.exec_calls.lock().unwrap();
         assert_eq!(calls[0].argv[0], consts::SPEEDWAVE_EXEC_WRAPPER);
         assert!(calls[0].argv[1].starts_with("SPW_SESSION_INSTANCE_ID="));
+    }
+
+    #[test]
+    fn run_discovery_marks_itself_so_the_session_scan_skips_it() {
+        let (runtime, handles) = MockRuntimeBuilder::new()
+            .with_exec_piped_script("noise\n")
+            .build();
+        let _ = run_discovery(&runtime, "test-container");
+        let calls = handles.exec_calls.lock().unwrap();
+        assert!(calls[0]
+            .argv
+            .contains(&format!("{}=1", crate::session::DISCOVERY_MARKER_ENV)));
     }
 
     #[test]

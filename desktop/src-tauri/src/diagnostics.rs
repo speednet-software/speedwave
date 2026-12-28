@@ -387,7 +387,7 @@ mod tests {
     #[test]
     fn export_windows_match_ts_mirror() {
         use speedwave_runtime::api::export_window::ExportWindow;
-        let ts = include_str!("../../src/src/app/logs-view/logs-view.component.ts");
+        let ts = include_str!("../../src/src/app/system/system.component.ts");
         let windows = [
             ExportWindow::Hours2,
             ExportWindow::Hours24,
@@ -400,8 +400,8 @@ mod tests {
             .collect::<Vec<_>>()
             .join(" | ");
         assert!(
-            ts.contains(&format!("export type ExportWindow = {union};")),
-            "ExportWindow union in logs-view.component.ts must list {union}"
+            ts.contains(&format!("type ExportWindow = {union};")),
+            "ExportWindow union in system.component.ts must list {union}"
         );
         for w in windows {
             assert!(
