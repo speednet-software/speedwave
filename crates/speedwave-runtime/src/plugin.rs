@@ -660,6 +660,7 @@ fn write_plugin_credentials_in(
         }
     }
 
+    let seed = merged_with_stored_seed(data_dir, project, service_id, seed)?;
     if !secrets.is_empty() {
         let store = SecretStore::open(data_dir)?;
         for (name, value) in secrets {
@@ -679,6 +680,22 @@ fn write_plugin_credentials_in(
         write_oauth_seed_in(data_dir, project, service_id, &seed)?;
     }
     Ok(())
+}
+
+fn merged_with_stored_seed(
+    data_dir: &Path,
+    project: &str,
+    service_id: &str,
+    seed: BTreeMap<String, String>,
+) -> anyhow::Result<BTreeMap<String, String>> {
+    if seed.is_empty() {
+        return Ok(seed);
+    }
+    let mut merged: BTreeMap<String, String> = read_plain_seed(data_dir, project, service_id)?
+        .into_iter()
+        .collect();
+    merged.extend(seed);
+    Ok(merged)
 }
 
 /// Whether one credential field of a plugin has a value: a secret is checked by the existence of its
@@ -9390,6 +9407,92 @@ mod save_credentials_tests {
         let seed: HashMap<String, String> =
             serde_json::from_str(&std::fs::read_to_string(seed_path).unwrap()).unwrap();
         assert_eq!(seed, credentials(&[("client_id", "new-cid")]));
+    }
+
+    fn seed_of(data_dir: &Path) -> HashMap<String, String> {
+        let path = oauth_seed_file_in(data_dir, "proj", "test-plugin");
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    fn two_seed_fields_manifest() -> PluginManifest {
+        manifest_with_auth_fields(vec![
+            plain_field("client_id", true, None),
+            plain_field("tenant_id", true, None),
+            auth_field("client_secret", true, None),
+        ])
+    }
+
+    #[test]
+    fn saving_one_seed_field_keeps_the_other_seed_fields() {
+        let tmp = tempfile::tempdir().unwrap();
+        let manifest = two_seed_fields_manifest();
+
+        save_plugin_credentials_in(
+            tmp.path(),
+            "proj",
+            &manifest,
+            &credentials(&[("client_id", "cid-1")]),
+        )
+        .unwrap();
+        save_plugin_credentials_in(
+            tmp.path(),
+            "proj",
+            &manifest,
+            &credentials(&[("tenant_id", "tid-1")]),
+        )
+        .unwrap();
+
+        assert_eq!(
+            seed_of(tmp.path()),
+            credentials(&[("client_id", "cid-1"), ("tenant_id", "tid-1")])
+        );
+    }
+
+    #[test]
+    fn replacing_one_seed_field_keeps_the_other() {
+        let tmp = tempfile::tempdir().unwrap();
+        let manifest = two_seed_fields_manifest();
+        save_plugin_credentials_in(
+            tmp.path(),
+            "proj",
+            &manifest,
+            &credentials(&[("client_id", "cid-1"), ("tenant_id", "tid-1")]),
+        )
+        .unwrap();
+
+        save_plugin_credentials_in(
+            tmp.path(),
+            "proj",
+            &manifest,
+            &credentials(&[("client_id", "cid-2")]),
+        )
+        .unwrap();
+
+        assert_eq!(
+            seed_of(tmp.path()),
+            credentials(&[("client_id", "cid-2"), ("tenant_id", "tid-1")])
+        );
+    }
+
+    #[test]
+    fn a_corrupt_seed_fails_the_save_before_anything_is_written() {
+        let tmp = tempfile::tempdir().unwrap();
+        let manifest = two_seed_fields_manifest();
+        let seed_path = oauth_seed_file_in(tmp.path(), "proj", "test-plugin");
+        std::fs::create_dir_all(seed_path.parent().unwrap()).unwrap();
+        std::fs::write(&seed_path, "{not json").unwrap();
+        let before = fs_snapshot(tmp.path());
+
+        let err = save_plugin_credentials_in(
+            tmp.path(),
+            "proj",
+            &manifest,
+            &credentials(&[("client_id", "cid-1"), ("client_secret", SENTINEL)]),
+        )
+        .unwrap_err();
+
+        assert!(err.to_string().contains("corrupt"), "{err}");
+        assert_eq!(fs_snapshot(tmp.path()), before);
     }
 
     #[test]
