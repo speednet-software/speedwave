@@ -43,8 +43,6 @@ mod notifications;
 mod oauth_cmd;
 mod oauth_flow;
 mod oauth_login_cmd;
-mod oauth_loopback;
-mod oauth_providers;
 mod paste_cmd;
 #[cfg(target_os = "windows")]
 mod path_util;

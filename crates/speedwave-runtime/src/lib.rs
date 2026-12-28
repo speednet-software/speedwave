@@ -303,9 +303,9 @@ pub mod api {
     pub mod oauth_login {
         pub use crate::oauth_login::{
             disable_disconnected_service, disconnect_plugin, disconnect_service,
-            feature_statuses_in, features_in, granted_scopes_in, refusal_message,
-            remove_credential_file_guarded, requested_scopes, save_credential_file,
-            save_secret_credential, write_features_file_in, SlackFeatureStatus,
+            feature_statuses_in, remove_credential_file_guarded, BusyPort, DeviceCode, GithubLogin,
+            LoginEnd, LoginProgress, LoginRun, PluginLogin, SharepointLogin, SlackFeatureStatus,
+            SlackLogin, MICROSOFT_PROVIDER_ID, SLACK_PROVIDER_ID,
         };
     }
     /// Items of `oauth_persist` that other crates use.

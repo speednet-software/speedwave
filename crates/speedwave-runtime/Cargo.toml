@@ -37,7 +37,8 @@ base64 = "0.23"
 rand = "0.10.2"
 semver = "1"
 url = "2"
-tokio = { version = "1", default-features = false, features = ["sync", "rt", "net", "time"] }
+tokio = { version = "1", default-features = false, features = ["sync", "rt", "net", "time", "macros", "io-util"] }
+tokio-util = "0.7"
 axum = "0.8"
 parking_lot = "0.12"
 dashmap = "6"

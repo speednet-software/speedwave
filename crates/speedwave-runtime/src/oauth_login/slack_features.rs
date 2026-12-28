@@ -14,8 +14,7 @@ pub struct SlackFeatureStatus {
     pub enabled: bool,
 }
 
-/// Scopes a Slack sign-in asks for: the base set, the granted features and the one being enabled.
-pub fn requested_scopes(granted: &[String], enabling: Option<&SlackFeature>) -> Vec<String> {
+pub(super) fn requested_scopes(granted: &[String], enabling: Option<&SlackFeature>) -> Vec<String> {
     let mut scopes: Vec<String> = consts::SLACK_OAUTH_BASE_SCOPES
         .iter()
         .map(|s| s.to_string())
@@ -29,8 +28,7 @@ pub fn requested_scopes(granted: &[String], enabling: Option<&SlackFeature>) -> 
     scopes
 }
 
-/// Scopes of the stored Slack grant, lowercased; `None` without a usable state file.
-pub fn granted_scopes_in(data_dir: &Path, project: &str) -> Option<Vec<String>> {
+pub(super) fn granted_scopes_in(data_dir: &Path, project: &str) -> Option<Vec<String>> {
     let path = crate::plugin::oauth_state_file_in(data_dir, project, "slack");
     let raw = std::fs::read_to_string(path).ok()?;
     let json: serde_json::Value = serde_json::from_str(&raw).ok()?;
@@ -43,16 +41,14 @@ pub fn granted_scopes_in(data_dir: &Path, project: &str) -> Option<Vec<String>> 
     )
 }
 
-/// Features whose scopes are all in `scopes`.
-pub fn features_in(scopes: &[String]) -> Vec<&'static SlackFeature> {
+pub(super) fn features_in(scopes: &[String]) -> Vec<&'static SlackFeature> {
     consts::SLACK_FEATURES
         .iter()
         .filter(|feature| is_enabled(feature, scopes))
         .collect()
 }
 
-/// Message for a Slack refusal of the listed features.
-pub fn refusal_message(features: &[&SlackFeature]) -> String {
+pub(super) fn refusal_message(features: &[&SlackFeature]) -> String {
     let names: Vec<String> = features.iter().map(|f| f.label.to_lowercase()).collect();
     format!(
         "Slack did not allow enabling {}. The rest of the Slack integration keeps working.",
@@ -60,8 +56,7 @@ pub fn refusal_message(features: &[&SlackFeature]) -> String {
     )
 }
 
-/// Writes the file that tells the Slack worker which features are enabled.
-pub fn write_features_file_in(svc_dir: &Path, granted: &[String]) -> Result<(), String> {
+pub(super) fn write_features_file_in(svc_dir: &Path, granted: &[String]) -> Result<(), String> {
     let lowercased: Vec<String> = granted.iter().map(|s| s.to_lowercase()).collect();
     let body = serde_json::json!({ "enabled": enabled_feature_ids(&lowercased) }).to_string();
     save_credential_file(svc_dir, consts::SLACK_FEATURES_FILE, &body)

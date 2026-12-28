@@ -1095,8 +1095,8 @@ fn fresh_oauth_skeleton(provider: &str) -> serde_json::Value {
 
 fn provider_id_for_service(service: &str) -> Option<&'static str> {
     match service {
-        "sharepoint" => Some(crate::oauth_providers::MICROSOFT_PROVIDER_ID),
-        "slack" => Some(crate::oauth_providers::SLACK_PROVIDER_ID),
+        "sharepoint" => Some(speedwave_runtime::api::oauth_login::MICROSOFT_PROVIDER_ID),
+        "slack" => Some(speedwave_runtime::api::oauth_login::SLACK_PROVIDER_ID),
         _ => None,
     }
 }

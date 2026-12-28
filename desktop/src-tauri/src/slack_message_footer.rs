@@ -110,18 +110,6 @@ mod tests {
         std::fs::read_to_string(dir.join(consts::SLACK_MESSAGE_FOOTER_FILE)).unwrap()
     }
 
-    fn the_file_says_enabled_by_default() {
-        let tmp = tempfile::tempdir().unwrap();
-        write_effective_file_in(tmp.path(), "proj", &effective(None)).unwrap();
-        assert_eq!(written_body(tmp.path()), r#"{"enabled":true}"#);
-    }
-
-    fn the_file_carries_the_user_value() {
-        let tmp = tempfile::tempdir().unwrap();
-        write_effective_file_in(tmp.path(), "proj", &effective(Some(false))).unwrap();
-        assert_eq!(written_body(tmp.path()), r#"{"enabled":false}"#);
-    }
-
     fn slack_dir(data_dir: &Path, project: &str) -> std::path::PathBuf {
         speedwave_runtime::api::plugin::token_dir_in(data_dir, project, "slack")
     }

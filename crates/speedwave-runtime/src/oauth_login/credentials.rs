@@ -2,8 +2,7 @@ use std::path::Path;
 
 use crate::consts::MAX_CREDENTIAL_BYTES;
 
-/// Stores one secret field of a service in the secret store.
-pub fn save_secret_credential(
+pub(super) fn save_secret_credential(
     data_dir: &Path,
     project: &str,
     service: &str,
@@ -20,8 +19,11 @@ pub fn save_secret_credential(
         .map_err(|e| e.to_string())
 }
 
-/// Writes one plain credential file with restricted permissions.
-pub fn save_credential_file(svc_dir: &Path, file_name: &str, value: &str) -> Result<(), String> {
+pub(crate) fn save_credential_file(
+    svc_dir: &Path,
+    file_name: &str,
+    value: &str,
+) -> Result<(), String> {
     if value.len() > MAX_CREDENTIAL_BYTES {
         return Err(format!("{file_name} exceeds {MAX_CREDENTIAL_BYTES} bytes"));
     }
