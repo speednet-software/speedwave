@@ -2168,6 +2168,18 @@ pub fn audit_all() -> Result<(), Vec<(String, String)>> {
     }
 }
 
+/// The hint printed after an audit failure: how to remove a broken plugin from this data directory.
+pub fn audit_failure_fix() -> String {
+    audit_failure_fix_in(consts::data_dir())
+}
+
+fn audit_failure_fix_in(data_dir: &Path) -> String {
+    format!(
+        "Fix: speedwave plugin remove <slug>   OR   rm -rf {}/<slug>/\nThen reinstall a signed plugin.",
+        plugins_base_dir_in(data_dir).display()
+    )
+}
+
 pub(crate) fn audit_all_in_dir(plugins_dir: &Path) -> Result<(), Vec<(String, String)>> {
     if !plugins_dir.exists() {
         return Ok(());
@@ -2824,6 +2836,17 @@ fn warn_legacy_addons() {
 )]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_audit_fix_hint_names_the_plugins_directory_of_the_given_data_dir() {
+        let dev = Path::new("/home/u/.speedwave-dev");
+
+        let hint = audit_failure_fix_in(dev).replace('\\', "/");
+
+        assert!(hint.contains("rm -rf /home/u/.speedwave-dev/plugins/<slug>/"));
+        assert!(!hint.contains("~/.speedwave/"));
+        assert!(hint.starts_with("Fix: speedwave plugin remove <slug>"));
+    }
     use crate::signing::test_support::{unsigned_env_lock, UnsignedBypassGuard};
 
     fn settings_file_in(data_dir: &Path, project: &str, service_id: &str) -> PathBuf {

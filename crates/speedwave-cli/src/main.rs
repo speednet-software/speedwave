@@ -123,10 +123,7 @@ fn run() -> anyhow::Result<()> {
             for (slug, reason) in &failures {
                 err!("  • {slug}: {reason}");
             }
-            err!(
-                "\nFix: speedwave plugin remove <slug>   OR   \
-                 rm -rf ~/.speedwave/plugins/<slug>/\nThen reinstall a signed plugin."
-            );
+            err!("\n{}", speedwave_runtime::api::plugin::audit_failure_fix());
             std::process::exit(2);
         }
     }
