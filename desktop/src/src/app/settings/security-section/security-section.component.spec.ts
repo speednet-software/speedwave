@@ -647,7 +647,7 @@ describe('SecuritySectionComponent', () => {
     expect(emitted).toContain('boom');
   });
 
-  it('registers in the dirty registry and unregisters on destroy (SPEED-637)', async () => {
+  it('registers in the dirty registry and unregisters on destroy', async () => {
     await create();
     const registry = TestBed.inject(SettingsDirtyService);
     component.ngOnInit();

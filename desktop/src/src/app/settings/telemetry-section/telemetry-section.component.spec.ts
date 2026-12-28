@@ -502,7 +502,7 @@ describe('TelemetrySectionComponent', () => {
     expect(fixture.nativeElement.querySelector('[data-testid="telemetry-error"]')).toBeNull();
   });
 
-  describe('dirty tracking (SPEED-637)', () => {
+  describe('dirty tracking', () => {
     async function createLoaded(): Promise<void> {
       await create();
       await component.ngOnInit();
@@ -568,7 +568,7 @@ describe('TelemetrySectionComponent', () => {
       expect(calls).toBe(1);
     });
 
-    it('a successful save with a reload that throws leaves the section dirty (SPEED-637)', async () => {
+    it('a successful save with a reload that throws leaves the section dirty', async () => {
       let getCalls = 0;
       mockTauri.invokeHandler = async (cmd: string) => {
         if (cmd === 'get_telemetry_config') {
@@ -595,7 +595,7 @@ describe('TelemetrySectionComponent', () => {
       expect(save()?.disabled).toBe(false);
     });
 
-    it('registers in the dirty registry and unregisters on destroy (SPEED-637)', async () => {
+    it('registers in the dirty registry and unregisters on destroy', async () => {
       await create();
       const registry = TestBed.inject(SettingsDirtyService);
       await component.ngOnInit();

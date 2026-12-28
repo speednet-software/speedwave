@@ -289,7 +289,7 @@ describe('LlmProviderComponent', () => {
     expect(calls).toBe(1);
   });
 
-  it('onOAuthDone awaits an in-flight save and then runs its own forced save (SPEED-637)', async () => {
+  it('onOAuthDone awaits an in-flight save and then runs its own forced save', async () => {
     fixture.componentRef.setInput('activeProject', 'proj');
     component.model.set('claude-opus-4-8');
 
@@ -2118,7 +2118,7 @@ describe('LlmProviderComponent', () => {
     expect(component.expandedExtraId).toBe('openrouter');
   });
 
-  describe('OpenRouter picked before the initial loads land (SPEED-861)', () => {
+  describe('OpenRouter picked before the initial loads land', () => {
     const SELECT = '[data-testid="settings-llm-extra-select-openrouter"]';
     const KEY = '[data-testid="settings-llm-extra-key-openrouter"]';
     const REFRESH = '[data-testid="settings-llm-extra-refresh-openrouter"]';
@@ -3570,7 +3570,7 @@ describe('LlmProviderComponent', () => {
     expect(applySpy).toHaveBeenCalledWith(status);
   });
 
-  it('registers in the dirty registry and unregisters on destroy (SPEED-637)', async () => {
+  it('registers in the dirty registry and unregisters on destroy', async () => {
     const registry = TestBed.inject(SettingsDirtyService);
     component.ngOnInit();
     await fixture.whenStable();
@@ -3582,7 +3582,7 @@ describe('LlmProviderComponent', () => {
     expect(registry.dirtySectionNames()).toEqual([]);
   });
 
-  describe('SPEED-555: test-connection gates Save', () => {
+  describe('test-connection gates Save', () => {
     it('shows the same "test connection" label on the local card and the OpenRouter row', () => {
       component.provider.set('local');
       component.selectedTarget.set('local');

@@ -725,7 +725,7 @@ describe('SettingsComponent', () => {
     });
   });
 
-  describe('unsaved-changes modal (SPEED-637)', () => {
+  describe('unsaved-changes modal', () => {
     afterEach(() => {
       TestBed.inject(SettingsDirtyService).resolvePrompt('stay');
     });
