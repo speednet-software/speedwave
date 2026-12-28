@@ -25,7 +25,7 @@ struct Hit {
 }
 
 static ANNOUNCED: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
-static FAILED: Mutex<BTreeMap<String, plan::PlanId>> = Mutex::new(BTreeMap::new());
+static FAILED: Mutex<BTreeMap<String, Fingerprints>> = Mutex::new(BTreeMap::new());
 
 /// Applies the services whose settings the organization changed, while the stack runs.
 pub fn apply_managed_change(
@@ -66,9 +66,9 @@ fn apply_hits(
 ) -> Result<ManagedApplied, ApplyError> {
     announce(project, hits);
     let services: Vec<String> = hits.iter().map(|hit| hit.service.clone()).collect();
-    let input = ApplyInput::new(Intent::Selected(services));
+    let input = ApplyInput::new(Intent::Selected(services.clone()));
     let result = apply::run_in(env, build_root, rt, project, &input, probe);
-    note_result(env, project, result.is_ok());
+    note_result(env, project, &services, result.is_ok());
     result.map(|applied| {
         let done = outcome(hits, &applied.applied);
         if !done.services.is_empty() {
@@ -83,24 +83,30 @@ fn apply_hits(
 }
 
 fn failed_before(env: &Env<'_>, project: &str) -> bool {
-    current_plan_id(env, project).is_some_and(|id| {
-        lock_failed()
-            .get(project)
-            .is_some_and(|failed| *failed == id)
+    let failed = lock_failed().get(project).cloned();
+    failed.is_some_and(|failed| {
+        fingerprints_of(env, project, failed.keys().cloned().collect()).as_ref() == Some(&failed)
     })
 }
 
-fn note_result(env: &Env<'_>, project: &str, succeeded: bool) {
-    let id = current_plan_id(env, project).filter(|_| !succeeded);
+fn note_result(env: &Env<'_>, project: &str, services: &[String], succeeded: bool) {
+    let fingerprints = fingerprints_of(env, project, services.to_vec()).filter(|_| !succeeded);
     let mut failed = lock_failed();
-    match id {
-        Some(id) => failed.insert(project.to_string(), id),
+    match fingerprints {
+        Some(fingerprints) => failed.insert(project.to_string(), fingerprints),
         None => failed.remove(project),
     };
 }
 
-fn current_plan_id(env: &Env<'_>, project: &str) -> Option<plan::PlanId> {
-    plan::compute(env, project).ok().map(|computed| computed.id)
+fn fingerprints_of(env: &Env<'_>, project: &str, services: Vec<String>) -> Option<Fingerprints> {
+    plan::current_fingerprints(env, project)
+        .ok()
+        .map(|current| {
+            current
+                .into_iter()
+                .filter(|(service, _)| services.contains(service))
+                .collect()
+        })
 }
 
 fn detect(env: &Env<'_>, project: &str) -> Result<Vec<Hit>, SettingsError> {
@@ -178,7 +184,7 @@ fn lock_announced() -> std::sync::MutexGuard<'static, BTreeMap<String, String>> 
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-fn lock_failed() -> std::sync::MutexGuard<'static, BTreeMap<String, plan::PlanId>> {
+fn lock_failed() -> std::sync::MutexGuard<'static, BTreeMap<String, Fingerprints>> {
     FAILED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -192,6 +198,14 @@ mod tests {
     use super::super::types::Limits;
     use super::*;
     use serde_json::json;
+
+    fn policy_of(policy: &str) -> Managed {
+        Managed {
+            machine: None,
+            projects: Some(json!({"policy": {"policies": [policy]}})),
+            limits: Limits::default(),
+        }
+    }
 
     fn read_only_policy() -> Managed {
         Managed {
@@ -366,7 +380,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_apply_is_not_tried_again_while_the_plan_stays_the_same() {
+    fn a_failed_apply_is_not_tried_again_while_the_fingerprints_stay_the_same() {
         let mut fixture = settled("mdm-retry-same", &[], Managed::default());
         fixture.organization = read_only_policy();
         let (rt, handles) = failing_runtime(&fixture);
@@ -380,16 +394,20 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_apply_is_tried_again_once_the_plan_changes() {
-        let mut fixture = settled("mdm-retry-changed", &["redmine"], Managed::default());
-        fixture.organization = read_only_policy();
+    fn a_failed_apply_is_tried_again_once_a_value_changes_under_the_same_input_names() {
+        let mut fixture = settled("mdm-retry-value", &[], policy_of("gdpr-art32"));
+        fixture.organization = policy_of("strict");
         let (rt, handles) = failing_runtime(&fixture);
-        assert!(apply_with_runtime(&fixture, &rt).is_err());
+        let first = apply_with_runtime(&fixture, &rt);
+        let names = fixture.computed().changes;
+        assert!(first.is_err());
+        assert_eq!(recreated(&handles).len(), 1);
 
-        fixture.enable(&["redmine", "slack"]);
+        fixture.organization = policy_of("eu-ai-act-art5");
         let again = apply_with_runtime(&fixture, &rt);
 
+        assert_eq!(fixture.computed().changes, names);
         assert!(again.is_err());
-        assert_eq!(recreated(&handles), vec!["mcp-hub", "mcp-hub"]);
+        assert_eq!(recreated(&handles).len(), 2);
     }
 }
