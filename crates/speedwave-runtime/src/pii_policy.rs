@@ -970,46 +970,6 @@ pub fn policy_to_store(
     submitted
 }
 
-/// Checks the PII policy at boot.
-pub fn check_pii_policy_at_boot() -> Result<(), String> {
-    check_pii_policy_in(crate::consts::data_dir())
-}
-
-fn check_pii_policy_in(data_dir: &Path) -> Result<(), String> {
-    crate::settings::limits_in(data_dir).map_err(|e| e.to_string())?;
-    let managed = crate::settings::managed_pii_policy_in(data_dir).map_err(|e| e.to_string())?;
-    let active = crate::settings::load_machine_in(data_dir)
-        .ok()
-        .and_then(|machine| machine.settings.active_project)
-        .and_then(|project| crate::settings::load_in(data_dir, &project).ok());
-    let selection = active.as_ref().map(|loaded| {
-        (
-            loaded.settings.policy.as_ref(),
-            loaded.pii_policies_locked(),
-        )
-    });
-    check_pii_selection(selection, managed.as_ref())
-}
-
-fn check_pii_selection(
-    active: Option<(Option<&crate::config::PiiPolicyUserConfig>, bool)>,
-    managed: Option<&crate::config::PiiPolicyUserConfig>,
-) -> Result<(), String> {
-    match (active, managed) {
-        (Some((policy, locked)), _) => resolve_pii_policy(policy, locked)
-            .map(|_| ())
-            .map_err(|e| {
-                if locked {
-                    e
-                } else {
-                    format!("invalid local PII policy configuration (no organization policy involved): {e}")
-                }
-            }),
-        (None, Some(managed)) => resolve_pii_policy(Some(managed), true).map(|_| ()),
-        (None, None) => Ok(()),
-    }
-}
-
 pub(crate) fn policy_config_dir_in(data_dir: &Path, project: &str) -> PathBuf {
     data_dir.join("policies").join(project)
 }
@@ -1329,79 +1289,6 @@ keywords: []
             Vec::new(),
         ));
         assert!(!pii_protection_active(Some(&all_off)));
-    }
-
-    fn data_dir_with_active_project(policies: &[&str]) -> tempfile::TempDir {
-        let tmp = tempfile::tempdir().unwrap();
-        crate::settings::update_machine_in(tmp.path(), |machine| {
-            machine.projects.push(crate::settings::RegisteredProject {
-                name: "proj".to_string(),
-                dir: "/tmp/proj".to_string(),
-            });
-            machine.active_project = Some("proj".to_string());
-        })
-        .unwrap();
-        crate::settings::update_in(tmp.path(), "proj", |settings| {
-            settings.policy = Some(PiiPolicyUserConfig {
-                policies: policies.iter().map(|id| id.to_string()).collect(),
-                ..Default::default()
-            });
-        })
-        .unwrap();
-        tmp
-    }
-
-    #[test]
-    fn the_boot_check_fails_for_an_invalid_policy_of_the_active_project() {
-        let tmp = data_dir_with_active_project(&["no-such-policy"]);
-        let error = check_pii_policy_in(tmp.path()).unwrap_err();
-        assert!(error.contains("no-such-policy"), "{error}");
-        assert!(error.contains("no organization policy involved"), "{error}");
-    }
-
-    #[test]
-    fn the_boot_check_validates_the_organization_policy_without_an_active_project() {
-        let invalid = PiiPolicyUserConfig {
-            policies: vec!["no-such-policy".into()],
-            ..Default::default()
-        };
-        let error = check_pii_selection(None, Some(&invalid)).unwrap_err();
-        assert!(error.contains("no-such-policy"), "{error}");
-        assert!(
-            !error.contains("no organization policy involved"),
-            "{error}"
-        );
-
-        let valid = PiiPolicyUserConfig {
-            policies: vec!["gdpr-art32".into()],
-            ..Default::default()
-        };
-        assert!(check_pii_selection(None, Some(&valid)).is_ok());
-        assert!(check_pii_selection(None, None).is_ok());
-    }
-
-    #[test]
-    fn the_boot_check_names_a_policy_the_organization_sets_for_the_active_project_as_organization_policy(
-    ) {
-        let invalid = PiiPolicyUserConfig {
-            policies: vec!["no-such-policy".into()],
-            ..Default::default()
-        };
-        let error = check_pii_selection(Some((Some(&invalid), true)), None).unwrap_err();
-        assert!(
-            !error.contains("no organization policy involved"),
-            "{error}"
-        );
-        let error = check_pii_selection(Some((Some(&invalid), false)), None).unwrap_err();
-        assert!(error.contains("no organization policy involved"), "{error}");
-    }
-
-    #[test]
-    fn the_boot_check_passes_for_a_valid_policy_and_for_a_fresh_data_dir() {
-        let tmp = data_dir_with_active_project(&["gdpr-art32"]);
-        assert!(check_pii_policy_in(tmp.path()).is_ok());
-        let fresh = tempfile::tempdir().unwrap();
-        assert!(check_pii_policy_in(fresh.path()).is_ok());
     }
 
     fn ids(ids: &[&str]) -> Vec<String> {

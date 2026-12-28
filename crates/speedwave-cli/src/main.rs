@@ -131,18 +131,6 @@ fn run() -> anyhow::Result<()> {
         }
     }
 
-    if let Err(e) = speedwave_runtime::api::config::check_telemetry_policy_at_boot() {
-        err!("Organization policy error: {}", redact_err(&e));
-        err!("Contact your administrator to correct the managed configuration.");
-        std::process::exit(2);
-    }
-
-    if let Err(e) = speedwave_runtime::api::pii_policy::check_pii_policy_at_boot() {
-        err!("Organization policy error: {}", redact_err(&e));
-        err!("Contact your administrator to correct the managed configuration.");
-        std::process::exit(2);
-    }
-
     let prepared = prepare(&action, consts::data_dir(), || {
         speedwave_runtime::api::settings::load_machine()
             .map(|loaded| loaded.settings)

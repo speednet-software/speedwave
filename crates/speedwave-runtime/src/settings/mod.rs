@@ -4,10 +4,13 @@ mod error;
 mod io;
 mod legacy;
 mod managed;
+mod managed_change;
 mod merge;
 mod plan;
 mod repo;
 mod schema;
+#[cfg(test)]
+mod test_support;
 mod types;
 
 use std::collections::BTreeSet;
@@ -20,6 +23,7 @@ use serde_json::Value;
 pub use apply::{apply, apply_with, Applied, ApplyError, ApplyInput, Intent, Stop};
 pub use error::SettingsError;
 pub use legacy::LEGACY_CONFIG_FILE;
+pub use managed_change::{apply_managed_change, ManagedApplied};
 pub use plan::{plan, plan_with, Change, Plan, PlanId, RestartNeeded, ServicePlan};
 pub(crate) use schema::access_mode_schema;
 pub use schema::{machine_settings_schema, managed_config_schema, project_settings_schema};
@@ -28,7 +32,7 @@ pub use types::{
     TelemetryLayers,
 };
 
-use crate::config::{IntegrationsConfig, ManagedTelemetryConfig, PiiPolicyUserConfig};
+use crate::config::{IntegrationsConfig, ManagedTelemetryConfig};
 use legacy::LegacyConfig;
 use managed::Managed;
 use merge::Merged;
@@ -64,10 +68,6 @@ pub fn load_machine() -> Result<Effective<MachineSettings>, SettingsError> {
 /// Loads the telemetry layers.
 pub fn load_telemetry() -> Result<TelemetryLayers, SettingsError> {
     load_telemetry_in(crate::consts::data_dir())
-}
-
-pub(crate) fn load_telemetry_for_boot() -> Result<TelemetryLayers, SettingsError> {
-    load_telemetry_for_boot_in(crate::consts::data_dir())
 }
 
 /// Loads the limits.
@@ -132,31 +132,41 @@ pub fn register_project_in(data_dir: &Path, name: &str, dir: &str) -> Result<(),
     .map(|_| ())
 }
 
-pub(crate) fn load_with_repo_model_in(
-    data_dir: &Path,
-    project: &str,
-) -> Result<(Effective<ProjectSettings>, Option<String>), SettingsError> {
-    load_layers(data_dir, &managed::load(data_dir)?, project)
-}
-
 pub(crate) fn load_machine_in(
     data_dir: &Path,
 ) -> Result<Effective<MachineSettings>, SettingsError> {
     load_machine_with(data_dir, &managed::load(data_dir)?)
 }
 
-pub(crate) fn load_telemetry_in(data_dir: &Path) -> Result<TelemetryLayers, SettingsError> {
+fn load_telemetry_in(data_dir: &Path) -> Result<TelemetryLayers, SettingsError> {
     load_telemetry_with(data_dir, &managed::load(data_dir)?)
 }
 
-pub(crate) fn managed_pii_policy_in(
-    data_dir: &Path,
-) -> Result<Option<PiiPolicyUserConfig>, SettingsError> {
-    managed_pii_policy(&managed::load(data_dir)?, data_dir)
+fn limits_in(data_dir: &Path) -> Result<Limits, SettingsError> {
+    Ok(managed::load(data_dir)?.limits)
 }
 
-pub(crate) fn limits_in(data_dir: &Path) -> Result<Limits, SettingsError> {
-    Ok(managed::load(data_dir)?.limits)
+pub(crate) struct Layers {
+    pub(crate) machine: Effective<MachineSettings>,
+    pub(crate) project: Effective<ProjectSettings>,
+    pub(crate) repo_model: Option<String>,
+    pub(crate) limits: Limits,
+    pub(crate) telemetry: TelemetryLayers,
+}
+
+pub(crate) fn layers_in(data_dir: &Path, project: &str) -> Result<Layers, SettingsError> {
+    layers_with(data_dir, &managed::load(data_dir)?, project)
+}
+
+fn layers_with(data_dir: &Path, managed: &Managed, project: &str) -> Result<Layers, SettingsError> {
+    let (project_settings, repo_model) = load_layers(data_dir, managed, project)?;
+    Ok(Layers {
+        machine: load_machine_with(data_dir, managed)?,
+        project: project_settings,
+        repo_model,
+        limits: managed.limits.clone(),
+        telemetry: load_telemetry_with(data_dir, managed)?,
+    })
 }
 
 fn update_with(
@@ -325,25 +335,6 @@ fn load_telemetry_with(
     ))
 }
 
-fn load_telemetry_for_boot_in(data_dir: &Path) -> Result<TelemetryLayers, SettingsError> {
-    load_telemetry_for_boot_with(data_dir, &managed::load(data_dir)?)
-}
-
-fn load_telemetry_for_boot_with(
-    data_dir: &Path,
-    managed: &Managed,
-) -> Result<TelemetryLayers, SettingsError> {
-    let managed = managed_telemetry(data_dir, managed)?;
-    let user = match io::read::<MachineSettings>(&io::machine_path(data_dir)) {
-        Ok(machine) => machine.telemetry,
-        Err(error) => {
-            log::warn!("the boot check reads the user telemetry as empty: {error}");
-            None
-        }
-    };
-    Ok(TelemetryLayers::new(user, managed))
-}
-
 fn managed_telemetry(
     data_dir: &Path,
     managed: &Managed,
@@ -352,25 +343,6 @@ fn managed_telemetry(
     let defaults = to_layer(&MachineSettings::default(), &path)?;
     effective::<MachineSettings>(merge::merge(&[&defaults], managed.machine.as_ref()), &path)?
         .managed_telemetry()
-}
-
-fn managed_pii_policy(
-    managed: &Managed,
-    data_dir: &Path,
-) -> Result<Option<PiiPolicyUserConfig>, SettingsError> {
-    managed
-        .projects
-        .as_ref()
-        .and_then(|projects| projects.get("policy"))
-        .map(|policy| {
-            serde_json::from_value(policy.clone()).map_err(|e| {
-                SettingsError::invalid(
-                    Path::new(&crate::managed_config::policy_file_label(data_dir)),
-                    e,
-                )
-            })
-        })
-        .transpose()
 }
 
 fn registered_dir(data_dir: &Path, project: &str) -> Result<String, SettingsError> {
@@ -1144,35 +1116,6 @@ mod tests {
 
         assert!(layers.user().is_none());
         assert_eq!(layers.managed().unwrap().enabled, Some(true));
-    }
-
-    #[test]
-    fn the_boot_telemetry_layers_keep_the_organization_policy_when_the_user_file_is_corrupt() {
-        let f = fixture();
-        std::fs::write(io::machine_path(&f.data_dir), "{ not json").unwrap();
-        assert!(load_telemetry_with(&f.data_dir, &Managed::default()).is_err());
-
-        let layers = load_telemetry_for_boot_with(
-            &f.data_dir,
-            &managed(Some(json!({"telemetry": {"enabled": true}})), None),
-        )
-        .unwrap();
-
-        assert!(layers.user().is_none());
-        assert_eq!(layers.managed().unwrap().enabled, Some(true));
-    }
-
-    #[test]
-    fn the_pii_policy_the_organization_sets_is_read_without_any_project() {
-        let f = fixture();
-        let org = managed(None, Some(json!({"policy": {"policies": ["gdpr-art32"]}})));
-
-        let policy = managed_pii_policy(&org, &f.data_dir).unwrap().unwrap();
-
-        assert_eq!(policy.policies, vec!["gdpr-art32".to_string()]);
-        assert!(managed_pii_policy(&Managed::default(), &f.data_dir)
-            .unwrap()
-            .is_none());
     }
 
     #[test]

@@ -1,9 +1,10 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use super::error::SettingsError;
+use super::plan::Influence;
 use crate::compose::Fingerprints;
 
 const FORMAT_VERSION: u32 = 1;
@@ -15,12 +16,15 @@ struct AppliedFile {
     services: Fingerprints,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     failures: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    managed: Influence,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct AppliedState {
     pub(super) services: Fingerprints,
     pub(super) failures: BTreeSet<String>,
+    pub(super) managed: Influence,
 }
 
 pub(super) enum Verdict {
@@ -49,6 +53,7 @@ fn parse(path: &Path, text: &str) -> Option<AppliedState> {
         Ok(file) if file.version == FORMAT_VERSION => Some(AppliedState {
             services: file.services,
             failures: file.failures,
+            managed: file.managed,
         }),
         Ok(file) => {
             log::warn!(
@@ -75,6 +80,7 @@ pub(super) fn write(
         version: FORMAT_VERSION,
         services: state.services.clone(),
         failures: state.failures.clone(),
+        managed: state.managed.clone(),
     })
     .map_err(|error| SettingsError::invalid(&path, error))?;
     if let Some(dir) = path.parent() {
@@ -135,7 +141,7 @@ mod tests {
     fn state(services: Fingerprints) -> AppliedState {
         AppliedState {
             services,
-            failures: BTreeSet::new(),
+            ..Default::default()
         }
     }
 
@@ -145,6 +151,10 @@ mod tests {
         let value = AppliedState {
             services: prints(&[("claude", &[("PII policy", "aaaa")]), ("proxy", &[])]),
             failures: BTreeSet::from(["proxy".to_string()]),
+            managed: BTreeMap::from([(
+                "claude".to_string(),
+                BTreeSet::from(["polityka PII".to_string()]),
+            )]),
         };
 
         write(dir.path(), "p", &value).unwrap();
@@ -180,6 +190,7 @@ mod tests {
         let read = read(dir.path(), "p").unwrap();
 
         assert!(read.failures.is_empty());
+        assert!(read.managed.is_empty());
     }
 
     #[cfg(unix)]

@@ -155,12 +155,12 @@ pub mod api {
     /// Items of `config` that other crates use.
     pub mod config {
         pub use crate::config::{
-            check_telemetry_policy_at_boot, is_foreign_anthropic_model, is_local_provider,
-            migrate_llm, resolve_claude_config, resolve_integrations, resolve_project_config,
-            resolve_telemetry, sync_llm_legacy_fields, AnthropicEvidence, ClaudeOverrides,
-            IntegrationConfig, IntegrationsConfig, LlmActive, LlmConfig, LlmProviderEntry,
-            LlmProviderKind, ManagedTelemetryConfig, NotificationPrefs, OsIntegrationsConfig,
-            OtlpProtocol, PiiPolicyDefinition, PiiPolicyUserConfig, ResolvedClaudeConfig,
+            is_foreign_anthropic_model, is_local_provider, migrate_llm, resolve_claude_config,
+            resolve_integrations, resolve_project_config, resolve_telemetry,
+            sync_llm_legacy_fields, AnthropicEvidence, ClaudeOverrides, IntegrationConfig,
+            IntegrationsConfig, LlmActive, LlmConfig, LlmProviderEntry, LlmProviderKind,
+            ManagedTelemetryConfig, NotificationPrefs, OsIntegrationsConfig, OtlpProtocol,
+            PiiPolicyDefinition, PiiPolicyUserConfig, ResolvedClaudeConfig,
             ResolvedIntegrationsConfig, ResolvedTelemetry, SelectedIde, TelemetryConfig,
             ANTHROPIC_PROVIDER_ID, LLM_SCHEMA_VERSION, LOCAL_PROVIDERS,
         };
@@ -343,11 +343,11 @@ pub mod api {
     /// Items of `pii_policy` that other crates use.
     pub mod pii_policy {
         pub use crate::pii_policy::{
-            builtin_templates, check_pii_policy_at_boot, pii_ner_enabled_for_project,
-            pii_ner_enabled_for_project_in, pii_protection_active, policy_config_path_in,
-            policy_to_store, rejected_forced_policies, resolve_pii_ner, resolve_pii_policy,
-            rule_library, validate_user_policy_config, KeywordV3, OwnRuleV3, ResolvedPiiPolicy,
-            RuleFlags, RuleOutput,
+            builtin_templates, pii_ner_enabled_for_project, pii_ner_enabled_for_project_in,
+            pii_protection_active, policy_config_path_in, policy_to_store,
+            rejected_forced_policies, resolve_pii_ner, resolve_pii_policy, rule_library,
+            validate_user_policy_config, KeywordV3, OwnRuleV3, ResolvedPiiPolicy, RuleFlags,
+            RuleOutput,
         };
     }
     /// Items of `pinned_dir` that other crates use.
@@ -433,13 +433,13 @@ pub mod api {
         #[cfg(any(test, feature = "test-support"))]
         pub use crate::settings::register_project_in;
         pub use crate::settings::{
-            apply, apply_with, import_legacy_config, limits, load, load_in, load_machine,
-            load_telemetry, load_user, machine_file_exists, machine_settings_schema,
+            apply, apply_managed_change, apply_with, import_legacy_config, limits, load, load_in,
+            load_machine, load_telemetry, load_user, machine_file_exists, machine_settings_schema,
             managed_config_schema, plan, plan_with, project_settings_schema, update,
             update_machine, Applied, ApplyError, ApplyInput, Change, Effective, Intent, Limits,
-            Locks, MachineSettings, Plan, PlanId, ProjectSettings, RegisteredProject,
-            RestartNeeded, Saved, ServicePlan, SettingsError, Stop, TelemetryLayers,
-            LEGACY_CONFIG_FILE,
+            Locks, MachineSettings, ManagedApplied, Plan, PlanId, ProjectSettings,
+            RegisteredProject, RestartNeeded, Saved, ServicePlan, SettingsError, Stop,
+            TelemetryLayers, LEGACY_CONFIG_FILE,
         };
     }
     /// Items of `slash` that other crates use.

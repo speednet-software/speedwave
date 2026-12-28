@@ -6,6 +6,24 @@
     </span>
   </div>
 
+  @if (mdmApplied().length > 0) {
+    <div
+      class="mb-4 flex items-center justify-between gap-3 px-3 py-2 bg-bg-1 ring-1 ring-line rounded text-[12px] mono"
+      data-testid="system-mdm-applied"
+      role="status"
+    >
+      <span>zmiana z MDM zastosowana: {{ mdmApplied().join(', ') }}</span>
+      <button
+        type="button"
+        class="text-sw-text-muted hover:text-sw-text"
+        data-testid="system-mdm-dismiss"
+        (click)="dismissMdmApplied()"
+      >
+        zamknij
+      </button>
+    </div>
+  }
+
   @if (error) {
     <div
       class="mb-4 px-3 py-2 bg-sw-error-bg border border-sw-accent rounded text-sw-accent text-[12px] mono"

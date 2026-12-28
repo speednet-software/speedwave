@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use speedwave_runtime::api::consts;
 use speedwave_runtime::api::runtime::{detect_runtime, LockedRuntime};
 use speedwave_runtime::api::session::CliSessionGuard;
-use speedwave_runtime::api::settings::MachineSettings;
+use speedwave_runtime::api::settings::{apply_managed_change, MachineSettings};
 use speedwave_runtime::api::validation;
 use speedwave_secret_store::{secret_store_state, unreadable_integration_messages};
 
@@ -61,11 +61,27 @@ pub(crate) fn prepare(
     if needs.runtime == RuntimeNeed::Start {
         speedwave_runtime::api::provision::ensure_windows_invariants();
     }
+    if let (Some(project), Some(runtime)) = (&project, &runtime) {
+        report_managed_change(runtime, &project.name);
+    }
     Ok(Prepared {
         project,
         runtime,
         _session: session,
     })
+}
+
+fn report_managed_change(runtime: &LockedRuntime, project: &str) {
+    match apply_managed_change(runtime, project, None) {
+        Ok(applied) if !applied.fields.is_empty() => {
+            err!("zmiana z MDM zastosowana: {}", applied.fields.join(", "));
+        }
+        Ok(_) => {}
+        Err(e) => err!(
+            "Warning: the change from your organization could not be applied: {}",
+            redact_err(&e)
+        ),
+    }
 }
 
 fn resolve_project(

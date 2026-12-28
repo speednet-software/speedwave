@@ -702,24 +702,6 @@ fn main() {
                 show_audit_failure_dialog_and_exit(app.handle(), "Plugin verification failed", body);
             }
 
-            if let Err(e) = speedwave_runtime::api::config::check_telemetry_policy_at_boot() {
-                let body = format!(
-                    "Speedwave could not apply the organization telemetry policy.\n\n{e}\n\n\
-                     Contact your administrator to correct the managed configuration."
-                );
-                log::error!("telemetry policy check failed: {}", e);
-                show_audit_failure_dialog_and_exit(app.handle(), "Organization policy error", body);
-            }
-
-            if let Err(e) = speedwave_runtime::api::pii_policy::check_pii_policy_at_boot() {
-                let body = format!(
-                    "Speedwave could not apply the organization PII policy.\n\n{e}\n\n\
-                     Contact your administrator to correct the managed configuration."
-                );
-                log::error!("PII policy check failed: {}", e);
-                show_audit_failure_dialog_and_exit(app.handle(), "Organization policy error", body);
-            }
-
             slack_message_footer::write_effective_files_at_start(
                 speedwave_runtime::api::consts::data_dir(),
             );

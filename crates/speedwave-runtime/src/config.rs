@@ -1409,11 +1409,6 @@ impl std::fmt::Display for InvalidOtlpEndpoint {
 
 impl std::error::Error for InvalidOtlpEndpoint {}
 
-enum TelemetryFault {
-    Organization(anyhow::Error),
-    Local(anyhow::Error),
-}
-
 /// Resolves the telemetry of the user and organization layers.
 pub fn resolve_telemetry(
     user: Option<&TelemetryConfig>,
@@ -1661,13 +1656,6 @@ impl Default for ResolvedClaudeConfig {
     }
 }
 
-/// Checks the telemetry policy at boot.
-pub fn check_telemetry_policy_at_boot() -> anyhow::Result<()> {
-    crate::settings::limits()?;
-    let layers = crate::settings::load_telemetry_for_boot()?;
-    check_telemetry_policy(layers.user(), layers.managed())
-}
-
 /// Resolves the config of a project.
 pub fn resolve_project_config(
     project: &str,
@@ -1679,22 +1667,30 @@ pub(crate) fn resolve_project_config_in(
     data_dir: &Path,
     project: &str,
 ) -> anyhow::Result<(ResolvedClaudeConfig, ResolvedIntegrationsConfig)> {
-    let machine = crate::settings::load_machine_in(data_dir)?;
-    let (settings, repo_model) = crate::settings::load_with_repo_model_in(data_dir, project)?;
-    let limits = crate::settings::limits_in(data_dir)?;
+    resolve_layers(
+        data_dir,
+        project,
+        crate::settings::layers_in(data_dir, project)?,
+    )
+}
+
+pub(crate) fn resolve_layers(
+    data_dir: &Path,
+    project: &str,
+    layers: crate::settings::Layers,
+) -> anyhow::Result<(ResolvedClaudeConfig, ResolvedIntegrationsConfig)> {
     let policy_file = crate::managed_config::policy_file_label(data_dir);
-    let telemetry = crate::settings::load_telemetry_in(data_dir)?;
     resolve_from(ResolveInputs {
         data_dir,
         project,
-        telemetry_user: telemetry.user(),
-        telemetry_managed: telemetry.managed(),
-        machine: &machine.settings,
-        read_only_locked: settings.read_only_locked(),
-        pii_policies_locked: settings.pii_policies_locked(),
-        settings: &settings.settings,
-        repo_model,
-        limits: &limits,
+        telemetry_user: layers.telemetry.user(),
+        telemetry_managed: layers.telemetry.managed(),
+        machine: &layers.machine.settings,
+        read_only_locked: layers.project.read_only_locked(),
+        pii_policies_locked: layers.project.pii_policies_locked(),
+        settings: &layers.project.settings,
+        repo_model: layers.repo_model.clone(),
+        limits: &layers.limits,
         policy_file: &policy_file,
     })
 }
@@ -1753,9 +1749,7 @@ fn resolve_from(
         policy_file,
     } = inputs;
 
-    if let Some(TelemetryFault::Organization(error)) =
-        telemetry_fault(telemetry_user, telemetry_managed)
-    {
+    if let Some(error) = organization_telemetry_fault(telemetry_user, telemetry_managed) {
         anyhow::bail!(
             "{policy_file}: the organization telemetry policy cannot be applied: {error:#}. \
              Contact your administrator to correct the managed configuration."
@@ -1875,45 +1869,27 @@ fn resolve_from(
     Ok((claude, integrations))
 }
 
-fn check_telemetry_policy(
+fn organization_telemetry_fault(
     user: Option<&TelemetryConfig>,
     managed: Option<&ManagedTelemetryConfig>,
-) -> anyhow::Result<()> {
-    match telemetry_fault(user, managed) {
-        None => Ok(()),
-        Some(TelemetryFault::Organization(error)) => Err(error),
-        Some(TelemetryFault::Local(error)) => Err(anyhow::anyhow!(
-            "invalid local telemetry configuration (no organization policy involved): {error}"
-        )),
-    }
-}
-
-fn telemetry_fault(
-    user: Option<&TelemetryConfig>,
-    managed: Option<&ManagedTelemetryConfig>,
-) -> Option<TelemetryFault> {
+) -> Option<anyhow::Error> {
     resolve_telemetry(user, managed)
         .err()
-        .and_then(|error| classify_telemetry_fault(user, managed, error))
+        .and_then(|error| organization_fault_of(user, managed, error))
 }
 
-fn classify_telemetry_fault(
+fn organization_fault_of(
     user: Option<&TelemetryConfig>,
     managed: Option<&ManagedTelemetryConfig>,
     error: anyhow::Error,
-) -> Option<TelemetryFault> {
+) -> Option<anyhow::Error> {
     let endpoint = error.downcast_ref::<InvalidOtlpEndpoint>();
     let organization_endpoint = endpoint.is_some_and(|ep| ep.mdm_locked);
     let degrades =
         endpoint.is_some_and(|ep| !ep.mdm_locked) && managed.and_then(|m| m.enabled) != Some(true);
-    if degrades {
-        None
-    } else if organization_endpoint || (managed.is_some() && resolve_telemetry(user, None).is_ok())
-    {
-        Some(TelemetryFault::Organization(error))
-    } else {
-        Some(TelemetryFault::Local(error))
-    }
+    let organization =
+        organization_endpoint || (managed.is_some() && resolve_telemetry(user, None).is_ok());
+    (!degrades && organization).then_some(error)
 }
 
 fn apply_repo_model_suggestion(llm: &mut LlmConfig, suggestion: Option<String>) {
@@ -3340,19 +3316,16 @@ mod tests {
     }
 
     #[test]
-    fn the_boot_check_names_an_organization_policy_without_an_endpoint_as_organization_policy() {
+    fn an_organization_policy_without_an_endpoint_is_an_organization_fault() {
         let managed = ManagedTelemetryConfig {
             enabled: Some(true),
             ..Default::default()
         };
-        let error = check_telemetry_policy(None, Some(&managed)).unwrap_err();
-        assert!(!error
-            .to_string()
-            .contains("no organization policy involved"));
+        assert!(organization_telemetry_fault(None, Some(&managed)).is_some());
     }
 
     #[test]
-    fn an_invalid_user_endpoint_next_to_a_valid_organization_policy_is_a_local_fault() {
+    fn an_invalid_user_endpoint_next_to_a_valid_organization_policy_is_no_organization_fault() {
         let user = TelemetryConfig {
             enabled: Some(true),
             endpoint: Some(bad_endpoint()),
@@ -3362,10 +3335,7 @@ mod tests {
             enabled: Some(true),
             ..Default::default()
         };
-        let error = check_telemetry_policy(Some(&user), Some(&managed)).unwrap_err();
-        assert!(error
-            .to_string()
-            .contains("no organization policy involved"));
+        assert!(organization_telemetry_fault(Some(&user), Some(&managed)).is_none());
     }
 
     #[test]
@@ -3420,7 +3390,7 @@ mod tests {
     }
 
     #[test]
-    fn the_boot_check_degrades_a_user_layer_invalid_endpoint() {
+    fn a_user_layer_invalid_endpoint_is_no_organization_telemetry_fault() {
         for endpoint in ["http://198.18.0.10:4318", "https://169.254.169.254/"] {
             let user = TelemetryConfig {
                 enabled: Some(true),
@@ -3430,14 +3400,14 @@ mod tests {
             };
             assert!(resolve_telemetry(Some(&user), None).is_err());
             assert!(
-                check_telemetry_policy(Some(&user), None).is_ok(),
+                organization_telemetry_fault(Some(&user), None).is_none(),
                 "{endpoint}"
             );
         }
     }
 
     #[test]
-    fn the_boot_check_degrades_a_user_endpoint_when_the_organization_locks_an_unrelated_field() {
+    fn a_user_endpoint_is_no_telemetry_fault_when_the_organization_locks_an_unrelated_field() {
         let user = TelemetryConfig {
             enabled: Some(true),
             endpoint: Some("http://198.19.0.1:4318".into()),
@@ -3447,17 +3417,17 @@ mod tests {
             log_user_prompts: Some(false),
             ..Default::default()
         };
-        assert!(check_telemetry_policy(Some(&user), Some(&managed)).is_ok());
+        assert!(organization_telemetry_fault(Some(&user), Some(&managed)).is_none());
     }
 
     #[test]
-    fn the_boot_check_fails_for_an_invalid_organization_endpoint() {
+    fn an_invalid_organization_endpoint_is_an_organization_telemetry_fault() {
         let managed = ManagedTelemetryConfig {
             enabled: Some(true),
             endpoint: Some(bad_endpoint()),
             ..Default::default()
         };
-        assert!(check_telemetry_policy(None, Some(&managed)).is_err());
+        assert!(organization_telemetry_fault(None, Some(&managed)).is_some());
         let user_on = TelemetryConfig {
             enabled: Some(true),
             ..Default::default()
@@ -3466,11 +3436,12 @@ mod tests {
             endpoint: Some(bad_endpoint()),
             ..Default::default()
         };
-        assert!(check_telemetry_policy(Some(&user_on), Some(&endpoint_only)).is_err());
+        assert!(organization_telemetry_fault(Some(&user_on), Some(&endpoint_only)).is_some());
     }
 
     #[test]
-    fn the_boot_check_fails_when_the_organization_forces_telemetry_on() {
+    fn forced_telemetry_without_an_endpoint_is_an_organization_fault_unless_the_user_endpoint_is_the_cause(
+    ) {
         let managed = ManagedTelemetryConfig {
             enabled: Some(true),
             ..Default::default()
@@ -3480,42 +3451,39 @@ mod tests {
             endpoint: Some(bad_endpoint()),
             ..Default::default()
         };
-        assert!(check_telemetry_policy(Some(&user), Some(&managed)).is_err());
-        assert!(check_telemetry_policy(None, Some(&managed)).is_err());
+        assert!(organization_telemetry_fault(Some(&user), Some(&managed)).is_none());
+        assert!(organization_telemetry_fault(None, Some(&managed)).is_some());
     }
 
     #[test]
-    fn the_boot_check_names_a_local_fault_as_not_organization_policy() {
+    fn a_fault_without_an_organization_policy_is_no_organization_fault() {
         let user = TelemetryConfig {
             enabled: Some(true),
             ..Default::default()
         };
-        let error = check_telemetry_policy(Some(&user), None).unwrap_err();
-        assert!(error
-            .to_string()
-            .contains("no organization policy involved"));
+        assert!(organization_telemetry_fault(Some(&user), None).is_none());
     }
 
     #[test]
-    fn the_boot_check_passes_for_valid_and_disabled_configs() {
-        assert!(check_telemetry_policy(None, None).is_ok());
+    fn valid_and_disabled_telemetry_configs_are_no_organization_telemetry_fault() {
+        assert!(organization_telemetry_fault(None, None).is_none());
         let valid = TelemetryConfig {
             enabled: Some(true),
             endpoint: Some("https://collector.example.com:4318".into()),
             export_metrics: Some(true),
             ..Default::default()
         };
-        assert!(check_telemetry_policy(Some(&valid), None).is_ok());
+        assert!(organization_telemetry_fault(Some(&valid), None).is_none());
         let off_with_bad_endpoint = TelemetryConfig {
             enabled: Some(false),
             endpoint: Some(bad_endpoint()),
             ..Default::default()
         };
-        assert!(check_telemetry_policy(Some(&off_with_bad_endpoint), None).is_ok());
+        assert!(organization_telemetry_fault(Some(&off_with_bad_endpoint), None).is_none());
     }
 
     #[test]
-    fn the_boot_check_accepts_a_valid_organization_endpoint_over_an_invalid_user_one() {
+    fn a_valid_organization_endpoint_over_an_invalid_user_one_is_no_organization_telemetry_fault() {
         let user = TelemetryConfig {
             enabled: Some(true),
             endpoint: Some(bad_endpoint()),
@@ -3527,7 +3495,7 @@ mod tests {
             export_metrics: Some(true),
             ..Default::default()
         };
-        assert!(check_telemetry_policy(Some(&user), Some(&managed)).is_ok());
+        assert!(organization_telemetry_fault(Some(&user), Some(&managed)).is_none());
     }
 
     #[test]

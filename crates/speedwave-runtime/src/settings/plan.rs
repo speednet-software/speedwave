@@ -1,4 +1,5 @@
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::SystemTime;
@@ -8,6 +9,7 @@ use sha2::{Digest, Sha256};
 
 use super::applied::{self, AppliedState, Verdict};
 use super::error::SettingsError;
+use super::managed::{self, Managed};
 use crate::bundle::BundleManifest;
 use crate::compose::{Fingerprints, HostBridgesInfo};
 use crate::config::{ResolvedClaudeConfig, ResolvedIntegrationsConfig};
@@ -76,6 +78,7 @@ pub(super) struct Env<'a> {
     pub(super) data_dir: &'a Path,
     pub(super) bridges: &'a HostBridgesInfo,
     pub(super) bundle: &'a BundleManifest,
+    pub(super) managed: Option<&'a Managed>,
 }
 
 pub(super) struct ProjectInputs {
@@ -83,6 +86,8 @@ pub(super) struct ProjectInputs {
     pub(super) resolved: ResolvedClaudeConfig,
     pub(super) integrations: ResolvedIntegrationsConfig,
 }
+
+pub(super) type Influence = BTreeMap<String, BTreeSet<String>>;
 
 pub(super) struct Computed {
     pub(super) services: Vec<ServicePlan>,
@@ -94,7 +99,10 @@ type Stamps = Vec<(PathBuf, Option<(SystemTime, u64)>)>;
 type Key = (Stamps, String);
 type Slot = Mutex<Option<(Key, Fingerprints)>>;
 
-static MEMO: Mutex<BTreeMap<String, &'static Slot>> = Mutex::new(BTreeMap::new());
+type Memo = Mutex<BTreeMap<String, &'static Slot>>;
+
+static MEMO: Memo = Mutex::new(BTreeMap::new());
+static WITHOUT_ORGANIZATION: Memo = Mutex::new(BTreeMap::new());
 
 /// Plans the settings of a project against what it last applied.
 pub fn plan(project: &str) -> Result<Plan, SettingsError> {
@@ -109,6 +117,7 @@ pub fn plan_with(project: &str, bridges: &HostBridgesInfo) -> Result<Plan, Setti
         data_dir: crate::consts::data_dir(),
         bridges,
         bundle: &bundle,
+        managed: None,
     };
     plan_in(
         &env,
@@ -188,8 +197,11 @@ fn plan_id(services: &[ServicePlan], changes: &[Change]) -> PlanId {
     PlanId(speedwave_crypto::hex_encode(&digest))
 }
 
-fn current_fingerprints(env: &Env<'_>, project: &str) -> Result<Fingerprints, SettingsError> {
-    let slot = slot_of(project);
+pub(super) fn current_fingerprints(
+    env: &Env<'_>,
+    project: &str,
+) -> Result<Fingerprints, SettingsError> {
+    let slot = slot_of(&MEMO, project);
     let key = (watched_stamps(env.data_dir, project)?, identity_of(env));
     memoized(slot, key, || collect(env, project))
 }
@@ -231,6 +243,9 @@ fn identity_with(env: &Env<'_>, alive: &dyn Fn(u32) -> bool) -> String {
             hasher.update([0u8]);
         }
     }
+    if let Some(managed) = env.managed {
+        hasher.update(format!("{managed:?}"));
+    }
     hasher.update(crate::resources::resolved_vm_memory_gib().to_le_bytes());
     for alive in host_workers_alive(env.data_dir, alive) {
         hasher.update([u8::from(alive)]);
@@ -269,15 +284,22 @@ fn host_workers_alive(data_dir: &Path, alive: &dyn Fn(u32) -> bool) -> Vec<bool>
         .collect()
 }
 
-fn slot_of(project: &str) -> &'static Slot {
-    let mut slots = MEMO.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+fn slot_of(memo: &'static Memo, project: &str) -> &'static Slot {
+    let mut slots = memo.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     slots
         .entry(project.to_string())
         .or_insert_with(|| Box::leak(Box::new(Mutex::new(None))))
 }
 
 fn collect(env: &Env<'_>, project: &str) -> Result<Fingerprints, SettingsError> {
-    let inputs = load_project(env.data_dir, project)?;
+    fingerprints_of(env, project, &load_project(env, project)?)
+}
+
+fn fingerprints_of(
+    env: &Env<'_>,
+    project: &str,
+    inputs: &ProjectInputs,
+) -> Result<Fingerprints, SettingsError> {
     crate::compose::input_fingerprints(
         env.data_dir,
         project,
@@ -292,15 +314,72 @@ fn collect(env: &Env<'_>, project: &str) -> Result<Fingerprints, SettingsError> 
     .map_err(|error| SettingsError::invalid(Path::new(project), error))
 }
 
-pub(super) fn load_project(data_dir: &Path, project: &str) -> Result<ProjectInputs, SettingsError> {
-    let machine = super::load_machine_in(data_dir)?;
-    let dir = machine
+pub(super) fn organization_influence(
+    env: &Env<'_>,
+    project: &str,
+    current: &Fingerprints,
+) -> Result<Influence, SettingsError> {
+    without_organization(env, project).map(|without| influence_between(current, &without))
+}
+
+fn without_organization(env: &Env<'_>, project: &str) -> Result<Fingerprints, SettingsError> {
+    let slot = slot_of(&WITHOUT_ORGANIZATION, project);
+    let key = (watched_stamps(env.data_dir, project)?, identity_of(env));
+    memoized(slot, key, || collect_without_organization(env, project))
+}
+
+fn collect_without_organization(
+    env: &Env<'_>,
+    project: &str,
+) -> Result<Fingerprints, SettingsError> {
+    fingerprints_of(
+        env,
+        project,
+        &load_project_under(env.data_dir, project, &Managed::default())?,
+    )
+}
+
+fn influence_between(current: &Fingerprints, without_organization: &Fingerprints) -> Influence {
+    current
+        .iter()
+        .map(|(service, inputs)| {
+            let influenced = inputs
+                .iter()
+                .filter(|(name, hash)| {
+                    without_organization
+                        .get(service)
+                        .and_then(|without| without.get(*name))
+                        != Some(*hash)
+                })
+                .map(|(name, _)| name.clone())
+                .collect();
+            (service.clone(), influenced)
+        })
+        .collect()
+}
+
+pub(super) fn load_project(env: &Env<'_>, project: &str) -> Result<ProjectInputs, SettingsError> {
+    let organization: Cow<'_, Managed> = match env.managed {
+        Some(managed) => Cow::Borrowed(managed),
+        None => Cow::Owned(managed::load(env.data_dir)?),
+    };
+    load_project_under(env.data_dir, project, &organization)
+}
+
+fn load_project_under(
+    data_dir: &Path,
+    project: &str,
+    organization: &Managed,
+) -> Result<ProjectInputs, SettingsError> {
+    let layers = super::layers_with(data_dir, organization, project)?;
+    let dir = layers
+        .machine
         .settings
         .find_project(project)
         .ok_or_else(|| SettingsError::UnknownProject(project.to_string()))?
         .dir
         .clone();
-    let (resolved, integrations) = crate::config::resolve_project_config_in(data_dir, project)
+    let (resolved, integrations) = crate::config::resolve_layers(data_dir, project, layers)
         .map_err(|error| SettingsError::invalid(Path::new(project), error))?;
     Ok(ProjectInputs {
         dir,
@@ -402,7 +481,7 @@ mod tests {
     fn build(current: &Fingerprints, applied: Option<&Fingerprints>, running: bool) -> Plan {
         let state = applied.map(|services| AppliedState {
             services: services.clone(),
-            failures: BTreeSet::new(),
+            ..Default::default()
         });
         assemble(current.clone(), state.as_ref()).into_plan(running)
     }
@@ -486,6 +565,7 @@ mod tests {
         let state = AppliedState {
             services: applied.clone(),
             failures: BTreeSet::from(["proxy".to_string()]),
+            ..Default::default()
         };
 
         let plan = assemble(applied, Some(&state)).into_plan(true);
@@ -539,6 +619,7 @@ mod tests {
             data_dir: dir.path(),
             bridges: &bridges,
             bundle: &bundle,
+            managed: None,
         };
 
         let error = plan_in(&env, "absent", &Probe(true)).unwrap_err();
@@ -592,6 +673,7 @@ mod tests {
                 data_dir: dir.path(),
                 bridges,
                 bundle,
+                managed: None,
             })
         };
 
@@ -616,6 +698,7 @@ mod tests {
             data_dir: dir.path(),
             bridges: &bridges,
             bundle: &bundle,
+            managed: None,
         };
 
         let alive = identity_with(&env, &|_| true);
@@ -651,5 +734,41 @@ mod tests {
         let after = watched_stamps(dir.path(), "p").unwrap();
 
         assert_ne!(before, after);
+    }
+
+    fn failure_of_a_project_read_under(project: &str, organization: Managed) -> String {
+        let mut fixture = super::super::test_support::Fixture::new(project, &[]);
+        fixture.organization = organization;
+        compute(&fixture.env(), project)
+            .map(|_| ())
+            .unwrap_err()
+            .to_string()
+    }
+
+    #[test]
+    fn an_invalid_organization_telemetry_policy_fails_the_read_of_a_project() {
+        let organization = Managed {
+            machine: Some(serde_json::json!({"telemetry": {"enabled": true}})),
+            ..Managed::default()
+        };
+
+        let error = failure_of_a_project_read_under("org-telemetry", organization);
+
+        assert!(
+            error.contains("the organization telemetry policy cannot be applied"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn an_invalid_organization_pii_policy_fails_the_read_of_a_project() {
+        let organization = Managed {
+            projects: Some(serde_json::json!({"policy": {"policies": ["no-such-policy"]}})),
+            ..Managed::default()
+        };
+
+        let error = failure_of_a_project_read_under("org-pii", organization);
+
+        assert!(error.contains("no-such-policy"), "{error}");
     }
 }

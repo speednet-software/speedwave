@@ -4,6 +4,7 @@ import { SystemHealthService, HEALTH_REFRESH_INTERVAL_MS } from './system-health
 import { TauriService } from './tauri.service';
 import { ProjectStateService } from './project-state.service';
 import { LoggerService } from './logger.service';
+import { HealthStoreService } from './health-store.service';
 import { MockTauriService } from '../testing/mock-tauri.service';
 import type { HealthReport } from '../models/health';
 import { makeMockLogger } from '../testing/mock-logger';
@@ -100,6 +101,23 @@ describe('SystemHealthService', () => {
 
       expect(service.health()).not.toBe(first);
       expect(service.health()?.overall_healthy).toBe(false);
+    });
+  });
+
+  describe('applied change from the organization', () => {
+    it('keeps the fields of the report that carried them until dismissed', async () => {
+      mockTauri.invokeHandler = async (cmd: string) =>
+        cmd === 'get_health' ? { ...makeReport(), mdm_applied: ['tryb dostępu'] } : undefined;
+      await service.refresh();
+      mockTauri.invokeHandler = async (cmd: string) =>
+        cmd === 'get_health' ? makeReport() : undefined;
+      await service.refresh();
+
+      const store = TestBed.inject(HealthStoreService);
+      expect(store.mdmApplied()).toEqual(['tryb dostępu']);
+
+      store.dismissMdmApplied();
+      expect(store.mdmApplied()).toEqual([]);
     });
   });
 

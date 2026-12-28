@@ -10,6 +10,7 @@ import { TauriService } from '../services/tauri.service';
 import { getHealth, recreateProjectContainers } from '../services/tauri-commands.generated';
 import { ProjectStateService } from '../services/project-state.service';
 import { PendingChangesService } from '../services/pending-changes.service';
+import { HealthStoreService } from '../services/health-store.service';
 import type { HealthReport } from '../models/health';
 
 /** How often the system view polls the backend for a fresh health report. */
@@ -39,6 +40,8 @@ export class SystemViewComponent implements OnInit, OnDestroy {
   private readonly tauri = inject(TauriService);
   private readonly projectState = inject(ProjectStateService);
   private readonly pendingChanges = inject(PendingChangesService);
+  private readonly store = inject(HealthStoreService);
+  protected readonly mdmApplied = this.store.mdmApplied;
   private readonly cdr = inject(ChangeDetectorRef);
 
   /** Starts the polling cycle and runs an immediate first fetch. */
@@ -69,6 +72,7 @@ export class SystemViewComponent implements OnInit, OnDestroy {
     }
     try {
       this.report = await getHealth<HealthReport>(this.tauri, { project });
+      this.store.latchMdmApplied(this.report);
       this.error = '';
     } catch (e: unknown) {
       this.error = e instanceof Error ? e.message : String(e);
@@ -76,6 +80,10 @@ export class SystemViewComponent implements OnInit, OnDestroy {
       this.loading = false;
       this.cdr.markForCheck();
     }
+  }
+
+  protected dismissMdmApplied(): void {
+    this.store.dismissMdmApplied();
   }
 
   protected async restart(name: string): Promise<void> {
