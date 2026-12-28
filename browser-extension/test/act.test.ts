@@ -2979,7 +2979,7 @@ test("a chord goes to the focused node as one key with its modifiers as often as
   const before = Object.getOwnPropertyDescriptor(globalThis, "navigator");
   Object.defineProperty(globalThis, "navigator", { value: { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)" }, configurable: true });
   try {
-    const mac = await prepare(desktop, { press_chord: { key: "Ctrl+Shift+ArrowDown", repeat: 1 } }, "p2");
+    const mac = await prepare(desktop, { press_chord: { key: "Ctrl+Shift+ArrowDown", repeat: 1 } }, "p2"); // gitleaks:allow
     assert.equal((await commit(desktop, mac))["error"], null);
   } finally {
     if (before !== undefined) {
@@ -3101,7 +3101,7 @@ test("a frame element holding the focus is no target: typing without a ref is NO
 test("a chord series attaches new frames before each read of the focus", async () => {
   const desktop = await screenPage();
   stage.focused = GRID;
-  const report = await prepare(desktop, { press_chord: { key: "Shift+ArrowDown", repeat: 2 } });
+  const report = await prepare(desktop, { press_chord: { key: "Shift+ArrowDown", repeat: 2 } }); // gitleaks:allow
   const from = fake.cdpCalls.length;
   assert.equal((await commit(desktop, report))["error"], null);
   const log = fake.cdpCalls
@@ -3128,7 +3128,7 @@ test("a chord series attaches new frames before each read of the focus", async (
 test("a chord series whose focus stays on one node reads that node's document once", async () => {
   const desktop = await screenPage();
   stage.focused = GRID;
-  const report = await prepare(desktop, { press_chord: { key: "Shift+ArrowDown", repeat: 5 } });
+  const report = await prepare(desktop, { press_chord: { key: "Shift+ArrowDown", repeat: 5 } }); // gitleaks:allow
   const from = fake.cdpCalls.length;
   assert.equal((await commit(desktop, report))["error"], null);
   const calls = fake.cdpCalls.slice(from);
@@ -3138,7 +3138,7 @@ test("a chord series whose focus stays on one node reads that node's document on
 });
 
 for (const [name, action] of [
-  ["a chord series", { press_chord: { key: "Shift+ArrowDown", repeat: 4 } }],
+  ["a chord series", { press_chord: { key: "Shift+ArrowDown", repeat: 4 } }], // gitleaks:allow
   ["typing without a ref", { type_focus: { text: "abcd" } }],
 ] as const) {
   test(`${name} stops before the next key when the site's flag is removed while it runs`, async () => {
