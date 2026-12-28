@@ -53,9 +53,6 @@ pub(crate) fn prepare(
         None
     };
     let runtime = acquire_runtime(needs.runtime);
-    if let (Some(project), Some(runtime)) = (&project, &runtime) {
-        report_managed_change(runtime, &project.name);
-    }
     let session = if needs.session_lock {
         acquire_session(data_dir)
     } else {
@@ -63,6 +60,9 @@ pub(crate) fn prepare(
     };
     if needs.runtime == RuntimeNeed::Start {
         speedwave_runtime::api::provision::ensure_windows_invariants();
+    }
+    if let (Some(project), Some(runtime)) = (&project, &runtime) {
+        report_managed_change(runtime, &project.name);
     }
     Ok(Prepared {
         project,

@@ -14,22 +14,6 @@ pub(super) struct SessionDetector {
     guardian: Option<Guardian>,
 }
 
-fn managed_change_check(project: String) -> impl FnMut() + Send + 'static {
-    let mut last_failure: Option<String> = None;
-    move || {
-        let rt = detect_runtime();
-        let failure = apply_managed_change(&rt, &project, None)
-            .err()
-            .map(|e| redact_err(&e));
-        if failure != last_failure {
-            if let Some(reason) = &failure {
-                log::warn!("organization change could not be applied: {reason}");
-            }
-            last_failure = failure;
-        }
-    }
-}
-
 impl SessionDetector {
     pub(super) fn ensure_for_start(project: &ProjectContext, runtime: &LockedRuntime) -> Self {
         Self::ensure_with(project, || demand_for_start(runtime, &project.name))
@@ -60,6 +44,22 @@ impl SessionDetector {
     pub(super) fn release_at_exit(&mut self) {
         let host = &self.host;
         stop_guardian_then(&mut self.guardian, || host.release_at_exit());
+    }
+}
+
+fn managed_change_check(project: String) -> impl FnMut() + Send + 'static {
+    let mut last_failure: Option<String> = None;
+    move || {
+        let rt = detect_runtime();
+        let failure = apply_managed_change(&rt, &project, None)
+            .err()
+            .map(|e| redact_err(&e));
+        if failure != last_failure {
+            if let Some(reason) = &failure {
+                log::warn!("organization change could not be applied: {reason}");
+            }
+            last_failure = failure;
+        }
     }
 }
 
