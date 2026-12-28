@@ -74,7 +74,7 @@ fn llm_route(llm: &LlmConfig) -> anyhow::Result<LlmRoute> {
     let needs_direct = active
         .is_some_and(|entry| entry.kind == LlmProviderKind::Local && entry.has_custom_headers);
     if proxied && needs_direct {
-        log::info!("custom headers configured — using the direct (non-proxy) path");
+        log::info!("custom headers configured, using the direct (non-proxy) path");
     }
     let route = if proxied && active.is_some() && !needs_direct {
         LlmRoute::Proxy
@@ -263,7 +263,7 @@ fn legacy_llm_env_in(
     }
     let auth_token = if llm.has_api_key {
         read_local_llm_token_opt_in(data_dir, project, "api_key").unwrap_or_else(|| {
-            log::warn!("local-llm api_key flagged but unreadable — using dummy");
+            log::warn!("local-llm api_key flagged but unreadable, using dummy");
             NO_KEY_REQUIRED_TOKEN.to_string()
         })
     } else {

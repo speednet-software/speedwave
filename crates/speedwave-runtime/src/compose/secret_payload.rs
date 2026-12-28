@@ -15,7 +15,7 @@ use speedwave_secret_store::{ProjectSecrets, SecretName, SecretStore};
 use std::path::Path;
 
 const REFRESH_TOKEN_FIELD: &str = "refresh_token";
-const ACCESS_TOKEN_FIELD: &str = "access_token";
+pub(super) const ACCESS_TOKEN_FIELD: &str = "access_token";
 const PII_SERVICE: &str = "pii";
 const PII_KEY_FIELD: &str = "key";
 const LLM_KEY_FIELD_SUFFIX: &str = "_api_key";

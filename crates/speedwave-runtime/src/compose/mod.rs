@@ -1018,9 +1018,12 @@ mod tests {
         project: &str,
         data_dir: &std::path::Path,
     ) -> anyhow::Result<String> {
+        let store = speedwave_secret_store::SecretStore::open(data_dir)?;
         apply_auth_config(
             yaml,
-            llm::anthropic_api_key_in(data_dir, project)?.is_some(),
+            store.exists(&speedwave_secret_store::SecretName::anthropic_api_key(
+                project,
+            )?),
         )
     }
 
@@ -1589,6 +1592,31 @@ mod tests {
         assert_eq!(first["mcp-slack"], second["mcp-slack"]);
         assert_eq!(first["claude"], second["claude"]);
         assert_eq!(first["proxy"], second["proxy"]);
+
+        let store = speedwave_secret_store::SecretStore::open(data_dir.path()).unwrap();
+        let put = |service: &str, field: &str, value: &str| {
+            let name =
+                speedwave_secret_store::SecretName::integration(project, service, field).unwrap();
+            store.write(&name, value).unwrap();
+        };
+        let startup_field = crate::secret_store::builtin_secret_fields("redmine")
+            .into_iter()
+            .find(|field| *field != "access_token")
+            .unwrap();
+        put("slack", "access_token", "token-one");
+        put("redmine", startup_field, "secret-one");
+        let before = print("before");
+        put("slack", "access_token", "token-two");
+        let refreshed = print("refreshed");
+        put("redmine", startup_field, "secret-two");
+        let rotated = print("rotated");
+
+        assert_eq!(before["mcp-slack"], refreshed["mcp-slack"]);
+        assert_eq!(before["mcp-redmine"], refreshed["mcp-redmine"]);
+        assert_ne!(
+            refreshed["mcp-redmine"][fingerprint::CREDENTIALS],
+            rotated["mcp-redmine"][fingerprint::CREDENTIALS]
+        );
     }
 
     #[test]

@@ -61,7 +61,7 @@ pub(super) fn collect(request: Request<'_>) -> anyhow::Result<ComposeInputs<'_>>
     crate::validation::validate_project_name(project)?;
     if !Path::new(project_dir).is_dir() {
         anyhow::bail!(
-            "project directory '{project_dir}' for '{project}' no longer exists — \
+            "project directory '{project_dir}' for '{project}' no longer exists: \
              restore it or remove the project"
         );
     }

@@ -87,7 +87,7 @@ fn worker_credentials(
 }
 
 const VOLATILE_CREDENTIAL_FILES: &[&str] = &[
-    "access_token",
+    super::secret_payload::ACCESS_TOKEN_FIELD,
     crate::consts::SLACK_FEATURES_FILE,
     crate::consts::SLACK_MESSAGE_FOOTER_FILE,
     crate::consts::OAUTH_REFRESH_STATUS_FILE,
