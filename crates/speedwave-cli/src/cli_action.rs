@@ -26,7 +26,7 @@ pub(crate) enum CliAction {
     SettingsSet {
         scope: Scope,
         path: String,
-        value: String,
+        value: SettingInput,
     },
     SettingsUnset {
         scope: Scope,
@@ -57,20 +57,17 @@ pub(crate) enum Scope {
     Machine,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SettingInput {
+    Argument(String),
+    Stdin,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SchemaKind {
     Project,
     Machine,
     Managed,
-}
-
-impl Scope {
-    fn project(&self) -> Option<&str> {
-        match self {
-            Scope::Project(project) => Some(project),
-            Scope::Machine => None,
-        }
-    }
 }
 
 impl CliAction {
@@ -95,6 +92,15 @@ impl CliAction {
             | CliAction::Init(_)
             | CliAction::SelfUpdate
             | CliAction::SettingsSchema(_) => None,
+        }
+    }
+}
+
+impl Scope {
+    fn project(&self) -> Option<&str> {
+        match self {
+            Scope::Project(project) => Some(project),
+            Scope::Machine => None,
         }
     }
 }
@@ -126,7 +132,7 @@ mod tests {
             CliAction::SettingsSet {
                 scope: Scope::Project("p".to_string()),
                 path: "a".to_string(),
-                value: "1".to_string(),
+                value: SettingInput::Stdin,
             },
             CliAction::SettingsUnset {
                 scope: Scope::Project("p".to_string()),

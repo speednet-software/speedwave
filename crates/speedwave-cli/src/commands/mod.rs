@@ -49,12 +49,22 @@ pub(crate) fn run(action: &CliAction, mut prepared: Prepared) -> anyhow::Result<
             project,
             service,
             field,
-        } => secret::set(project, service, field),
+        } => secret::set(
+            project,
+            service,
+            field,
+            prepared.take_runtime_if_running().as_ref(),
+        ),
         CliAction::SecretDelete {
             project,
             service,
             field,
-        } => secret::delete(project, service, field),
+        } => secret::delete(
+            project,
+            service,
+            field,
+            prepared.take_runtime_if_running().as_ref(),
+        ),
         CliAction::Apply {
             project,
             dry_run,

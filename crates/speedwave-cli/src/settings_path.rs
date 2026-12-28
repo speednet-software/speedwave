@@ -15,14 +15,6 @@ const CONSTRAINING_KEYWORDS: [&str; 9] = [
     "const",
 ];
 
-pub(crate) fn split(path: &str) -> anyhow::Result<Vec<&str>> {
-    let segments: Vec<&str> = path.split('.').collect();
-    if segments.iter().any(|segment| segment.is_empty()) {
-        bail!("'{path}' is not a valid path: write the keys separated by single dots, for example integrations.slack.enabled");
-    }
-    Ok(segments)
-}
-
 pub(crate) fn parse_value(raw: &str) -> Value {
     serde_json::from_str(raw).unwrap_or_else(|_| Value::String(raw.to_string()))
 }
@@ -76,6 +68,15 @@ pub(crate) fn ensure_known(schema: &Value, path: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+pub(crate) fn ensure_not_projects(path: &str) -> anyhow::Result<()> {
+    let first = path.split('.').next().unwrap_or_default();
+    anyhow::ensure!(
+        first != "projects",
+        "'{path}' cannot be changed here. Register a project with `speedwave init`."
+    );
+    Ok(())
+}
+
 pub(crate) fn edited<T: Serialize + DeserializeOwned>(
     settings: &T,
     path: &str,
@@ -110,6 +111,14 @@ fn join(prefix: &str, key: &str) -> String {
         "" => key.to_string(),
         _ => format!("{prefix}.{key}"),
     }
+}
+
+pub(crate) fn split(path: &str) -> anyhow::Result<Vec<&str>> {
+    let segments: Vec<&str> = path.split('.').collect();
+    if segments.iter().any(|segment| segment.is_empty()) {
+        bail!("'{path}' is not a valid path: write the keys separated by single dots, for example integrations.slack.enabled");
+    }
+    Ok(segments)
 }
 
 fn accepts(root: &Value, node: &Value, segments: &[&str]) -> bool {
@@ -313,6 +322,18 @@ mod tests {
         let locked = |field: &str| field == "read_only";
         assert_eq!(locked_leaves(Some(&tree), "", &locked), vec!["read_only"]);
         assert!(locked_leaves(Some(&json!({})), "", &|_| true).is_empty());
+    }
+
+    #[test]
+    fn the_projects_list_is_not_editable_but_its_neighbours_are() {
+        for path in ["projects", "projects.0.name", "projects.acme"] {
+            let message = ensure_not_projects(path).unwrap_err().to_string();
+            assert!(message.contains(&format!("'{path}'")), "{message}");
+            assert!(message.contains("speedwave init"), "{message}");
+        }
+        for path in ["active_project", "projects_extra", "ui.projects"] {
+            assert!(ensure_not_projects(path).is_ok(), "{path}");
+        }
     }
 
     #[test]

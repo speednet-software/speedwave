@@ -1,11 +1,15 @@
 use std::io::Read;
 
-pub(crate) fn read_value(mut reader: impl Read) -> anyhow::Result<String> {
+pub(crate) fn read_secret(reader: impl Read) -> anyhow::Result<String> {
+    read_text(reader).and_then(non_empty)
+}
+
+pub(crate) fn read_text(mut reader: impl Read) -> anyhow::Result<String> {
     let mut raw = String::new();
     reader
         .read_to_string(&mut raw)
-        .map_err(|_| anyhow::anyhow!("the secret value could not be read as UTF-8 text"))?;
-    non_empty(without_one_trailing_newline(&raw).to_string())
+        .map_err(|_| anyhow::anyhow!("the value could not be read as UTF-8 text"))?;
+    Ok(without_one_trailing_newline(&raw).to_string())
 }
 
 pub(crate) fn non_empty(value: String) -> anyhow::Result<String> {
@@ -29,7 +33,7 @@ mod tests {
     use super::*;
 
     fn read(text: &str) -> anyhow::Result<String> {
-        read_value(text.as_bytes())
+        read_secret(text.as_bytes())
     }
 
     #[test]
@@ -57,6 +61,13 @@ mod tests {
     }
 
     #[test]
+    fn plain_text_keeps_an_empty_value_and_strips_one_newline() {
+        assert_eq!(read_text("".as_bytes()).unwrap(), "");
+        assert_eq!(read_text("{\"a\":1}\n".as_bytes()).unwrap(), "{\"a\":1}");
+        assert_eq!(read_text("v\r\n".as_bytes()).unwrap(), "v");
+    }
+
+    #[test]
     fn an_empty_value_is_rejected() {
         for text in ["", "\n", "\r\n"] {
             let message = read(text).unwrap_err().to_string();
@@ -72,7 +83,9 @@ mod tests {
 
     #[test]
     fn bytes_that_are_not_text_are_rejected_without_echoing_them() {
-        let message = read_value(&[0xff, 0xfe, 0x41][..]).unwrap_err().to_string();
+        let message = read_secret(&[0xff, 0xfe, 0x41][..])
+            .unwrap_err()
+            .to_string();
         assert!(!message.contains('A'), "{message}");
         assert!(message.contains("UTF-8"), "{message}");
     }

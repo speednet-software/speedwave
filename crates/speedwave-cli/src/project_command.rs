@@ -586,7 +586,7 @@ mod tests {
             CliAction::SettingsSet {
                 scope: project_scope("beta"),
                 path: "a".to_string(),
-                value: "1".to_string(),
+                value: crate::cli_action::SettingInput::Argument("1".to_string()),
             },
             CliAction::SettingsUnset {
                 scope: project_scope("beta"),
@@ -621,11 +621,9 @@ mod tests {
     #[test]
     fn prepare_for_a_project_scoped_new_command_uses_its_project_and_creates_its_cli_log() {
         let data = tempfile::tempdir().unwrap();
-        for action in [settings_get(project_scope("beta")), secret_set("beta")] {
-            let machine = config_with(vec![proj("alpha"), proj("beta")], Some("alpha"));
-            let project = prepared_project(&action, data.path(), machine);
-            assert_eq!(project.name, "beta");
-        }
+        let machine = config_with(vec![proj("alpha"), proj("beta")], Some("alpha"));
+        let project = prepared_project(&settings_get(project_scope("beta")), data.path(), machine);
+        assert_eq!(project.name, "beta");
         assert!(cli_log_exists(data.path(), "beta"));
         assert!(!cli_log_exists(data.path(), "alpha"));
     }
@@ -652,7 +650,7 @@ mod tests {
             CliAction::SettingsSet {
                 scope: crate::cli_action::Scope::Machine,
                 path: "a".to_string(),
-                value: "1".to_string(),
+                value: crate::cli_action::SettingInput::Argument("1".to_string()),
             },
             CliAction::SettingsUnset {
                 scope: crate::cli_action::Scope::Machine,
@@ -672,10 +670,13 @@ mod tests {
     }
 
     #[test]
-    fn prepare_for_project_scoped_settings_and_secret_commands_acquires_no_runtime() {
+    fn prepare_for_project_scoped_settings_commands_acquires_no_runtime() {
         let data = tempfile::tempdir().unwrap();
         let machine = config_with(vec![proj("alpha")], Some("alpha"));
-        let mut prepared = prepare(&secret_set("alpha"), data.path(), || Ok(machine)).unwrap();
+        let mut prepared = prepare(&settings_get(project_scope("alpha")), data.path(), || {
+            Ok(machine)
+        })
+        .unwrap();
         assert!(prepared.take_runtime_if_running().is_none());
     }
 }

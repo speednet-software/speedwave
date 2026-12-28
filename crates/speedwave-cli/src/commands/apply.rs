@@ -74,7 +74,7 @@ fn next_step(facts: &Facts) -> Result<Step, UsageError> {
 
 fn show_plan(plan: &Plan, step: &Step, json: bool) -> anyhow::Result<()> {
     match (json, step) {
-        (true, Step::Finish) => out!("{}", serde_json::to_string_pretty(plan)?),
+        (true, Step::Finish) => out_raw!("{}", serde_json::to_string_pretty(plan)?),
         (true, Step::Confirm) => err!("{}", render_plan(plan)),
         (true, Step::Proceed) => {}
         (false, _) => out!("{}", render_plan(plan)),
@@ -107,7 +107,12 @@ fn apply_and_report(
         anyhow::anyhow!("internal error: the command needs a runtime that was not prepared")
     })?;
     let applied = settings::apply(runtime, project, Some(plan.id.clone())).map_err(explain)?;
-    out!("{}", report(plan, &applied, json)?);
+    let body = report(plan, &applied, json)?;
+    if json {
+        out_raw!("{body}");
+    } else {
+        out!("{body}");
+    }
     Ok(())
 }
 

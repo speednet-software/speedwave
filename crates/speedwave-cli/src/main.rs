@@ -7,13 +7,17 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 macro_rules! out {
-    () => { $crate::emit(false, format_args!("")) };
-    ($($arg:tt)*) => { $crate::emit(false, format_args!($($arg)*)) };
+    () => { $crate::emit(false, true, format_args!("")) };
+    ($($arg:tt)*) => { $crate::emit(false, true, format_args!($($arg)*)) };
+}
+
+macro_rules! out_raw {
+    ($($arg:tt)*) => { $crate::emit(false, false, format_args!($($arg)*)) };
 }
 
 macro_rules! err {
-    () => { $crate::emit(true, format_args!("")) };
-    ($($arg:tt)*) => { $crate::emit(true, format_args!($($arg)*)) };
+    () => { $crate::emit(true, true, format_args!("")) };
+    ($($arg:tt)*) => { $crate::emit(true, true, format_args!($($arg)*)) };
 }
 
 mod cli_action;
@@ -26,8 +30,8 @@ mod paste_watcher;
 mod plan_render;
 mod project_command;
 mod release_signature;
-mod secret_input;
 mod settings_path;
+mod stdin_input;
 mod terminal_restore;
 
 use cli_action::CliAction;
@@ -58,7 +62,7 @@ fn main() -> std::process::ExitCode {
 }
 
 fn run() -> anyhow::Result<()> {
-    let action = cli_args::parse_from(std::env::args_os()).unwrap_or_else(|e| e.exit());
+    let action = cli_args::parse_or_exit();
 
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -377,26 +381,34 @@ fn tag_is_newer_than(current: &str, tag: &str) -> anyhow::Result<bool> {
     Ok(candidate_version > current_version)
 }
 
+#[expect(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "the CLI's single output sink — every other call site routes through out!/err!"
+)]
+fn emit(to_stderr: bool, sanitize: bool, args: std::fmt::Arguments<'_>) {
+    let line = output_line(sanitize, &args.to_string());
+    if to_stderr {
+        eprintln!("{line}");
+    } else {
+        println!("{line}");
+    }
+}
+
+fn output_line(sanitize: bool, text: &str) -> String {
+    if sanitize {
+        sanitize_output_line(text)
+    } else {
+        text.to_string()
+    }
+}
+
 fn sanitize_output_line(line: &str) -> String {
     speedwave_runtime::api::log_sanitizer::sanitize(line)
 }
 
 fn redact_err(e: &impl std::fmt::Display) -> String {
     sanitize_output_line(&format!("{e:#}"))
-}
-
-#[expect(
-    clippy::print_stdout,
-    clippy::print_stderr,
-    reason = "the CLI's single output sink — every other call site routes through out!/err!"
-)]
-fn emit(to_stderr: bool, args: std::fmt::Arguments<'_>) {
-    let line = sanitize_output_line(&args.to_string());
-    if to_stderr {
-        eprintln!("{line}");
-    } else {
-        println!("{line}");
-    }
 }
 
 #[cfg(test)]
@@ -670,6 +682,13 @@ mod tests {
             "leaked: {redacted}"
         );
         assert!(redacted.contains("REDACTED"), "not redacted: {redacted}");
+    }
+
+    #[test]
+    fn raw_output_is_not_changed_and_sanitized_output_is() {
+        let text = "{\n  \"headers\": {\n    \"a\": 1\n  },\n  \"dir\": \"/Users/x/proj\"\n}";
+        assert_eq!(output_line(false, text), text);
+        assert_ne!(output_line(true, text), text);
     }
 
     #[test]

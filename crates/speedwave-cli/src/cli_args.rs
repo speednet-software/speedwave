@@ -1,7 +1,7 @@
 use clap::builder::NonEmptyStringValueParser;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
-use crate::cli_action::{CliAction, SchemaKind, Scope};
+use crate::cli_action::{CliAction, SchemaKind, Scope, SettingInput};
 
 const AFTER_HELP: &str = "\
 The active project is the one selected in Speedwave Desktop; `--project <p>`
@@ -10,12 +10,26 @@ overrides it. The working directory does not select the project.
 Most commands require Speedwave Desktop to be running.
 Full documentation: https://speedwave.dev/docs";
 
-pub(crate) fn parse_from<I, T>(args: I) -> Result<CliAction, clap::Error>
+pub(crate) fn parse_or_exit() -> CliAction {
+    parse_from(std::env::args_os()).unwrap_or_else(|error| match diagnostic(&error) {
+        Some(text) => {
+            err!("{text}");
+            std::process::exit(error.exit_code())
+        }
+        None => error.exit(),
+    })
+}
+
+fn parse_from<I, T>(args: I) -> Result<CliAction, clap::Error>
 where
     I: IntoIterator<Item = T>,
     T: Into<std::ffi::OsString> + Clone,
 {
     Cli::try_parse_from(args).map(CliAction::from)
+}
+
+fn diagnostic(error: &clap::Error) -> Option<String> {
+    error.use_stderr().then(|| error.render().to_string())
 }
 
 #[derive(Parser)]
@@ -134,8 +148,17 @@ enum SettingsCommand {
         #[command(flatten)]
         scope: ScopeArgs,
         path: String,
-        #[arg(allow_hyphen_values = true)]
-        value: String,
+        #[arg(
+            allow_hyphen_values = true,
+            conflicts_with = "stdin",
+            required_unless_present = "stdin"
+        )]
+        value: Option<String>,
+        #[arg(
+            long,
+            help = "Read the value from stdin, keeps it out of the shell history"
+        )]
+        stdin: bool,
     },
     #[command(about = "Remove the value at a dotted path, the default applies again")]
     Unset {
@@ -204,6 +227,57 @@ impl From<Command> for CliAction {
     }
 }
 
+impl From<PluginCommand> for CliAction {
+    fn from(command: PluginCommand) -> Self {
+        match command {
+            PluginCommand::Install { zip } => CliAction::PluginInstall(zip),
+            PluginCommand::List => CliAction::PluginList,
+            PluginCommand::Remove { slug } => CliAction::PluginRemove(slug),
+            PluginCommand::Enable {
+                service_id,
+                project,
+            } => CliAction::PluginEnable {
+                service_id,
+                project: project.project,
+            },
+            PluginCommand::Disable {
+                service_id,
+                project,
+            } => CliAction::PluginDisable {
+                service_id,
+                project: project.project,
+            },
+        }
+    }
+}
+
+impl From<SettingsCommand> for CliAction {
+    fn from(command: SettingsCommand) -> Self {
+        match command {
+            SettingsCommand::Get { scope, path, json } => CliAction::SettingsGet {
+                scope: scope.into(),
+                path,
+                json,
+            },
+            SettingsCommand::Set {
+                scope,
+                path,
+                value,
+                stdin: _,
+            } => CliAction::SettingsSet {
+                scope: scope.into(),
+                path,
+                value: value.map_or(SettingInput::Stdin, SettingInput::Argument),
+            },
+            SettingsCommand::Unset { scope, path } => CliAction::SettingsUnset {
+                scope: scope.into(),
+                path,
+            },
+            SettingsCommand::Schema { kind } => CliAction::SettingsSchema(kind.into()),
+        }
+    }
+}
+
 impl From<ScopeArgs> for Scope {
     fn from(args: ScopeArgs) -> Self {
         match args.project {
@@ -219,28 +293,6 @@ impl From<SchemaArg> for SchemaKind {
             SchemaArg::Project => SchemaKind::Project,
             SchemaArg::Machine => SchemaKind::Machine,
             SchemaArg::Managed => SchemaKind::Managed,
-        }
-    }
-}
-
-impl From<SettingsCommand> for CliAction {
-    fn from(command: SettingsCommand) -> Self {
-        match command {
-            SettingsCommand::Get { scope, path, json } => CliAction::SettingsGet {
-                scope: scope.into(),
-                path,
-                json,
-            },
-            SettingsCommand::Set { scope, path, value } => CliAction::SettingsSet {
-                scope: scope.into(),
-                path,
-                value,
-            },
-            SettingsCommand::Unset { scope, path } => CliAction::SettingsUnset {
-                scope: scope.into(),
-                path,
-            },
-            SettingsCommand::Schema { kind } => CliAction::SettingsSchema(kind.into()),
         }
     }
 }
@@ -265,30 +317,6 @@ impl From<SecretCommand> for CliAction {
                 project: project.project,
                 service,
                 field,
-            },
-        }
-    }
-}
-
-impl From<PluginCommand> for CliAction {
-    fn from(command: PluginCommand) -> Self {
-        match command {
-            PluginCommand::Install { zip } => CliAction::PluginInstall(zip),
-            PluginCommand::List => CliAction::PluginList,
-            PluginCommand::Remove { slug } => CliAction::PluginRemove(slug),
-            PluginCommand::Enable {
-                service_id,
-                project,
-            } => CliAction::PluginEnable {
-                service_id,
-                project: project.project,
-            },
-            PluginCommand::Disable {
-                service_id,
-                project,
-            } => CliAction::PluginDisable {
-                service_id,
-                project: project.project,
             },
         }
     }
@@ -596,7 +624,7 @@ mod tests {
             CliAction::SettingsSet {
                 scope: project_scope("acme"),
                 path: "integrations.slack.enabled".to_string(),
-                value: "true".to_string()
+                value: SettingInput::Argument("true".to_string())
             }
         );
         assert_eq!(
@@ -611,9 +639,65 @@ mod tests {
             CliAction::SettingsSet {
                 scope: Scope::Machine,
                 path: "active_project".to_string(),
-                value: "acme".to_string()
+                value: SettingInput::Argument("acme".to_string())
             }
         );
+    }
+
+    #[test]
+    fn settings_set_reads_the_value_from_stdin_when_asked() {
+        assert_eq!(
+            parse(&[
+                "speedwave",
+                "settings",
+                "set",
+                "--machine",
+                "telemetry.headers",
+                "--stdin"
+            ]),
+            CliAction::SettingsSet {
+                scope: Scope::Machine,
+                path: "telemetry.headers".to_string(),
+                value: SettingInput::Stdin
+            }
+        );
+    }
+
+    #[test]
+    fn settings_set_takes_the_value_from_exactly_one_source() {
+        for parts in [
+            &[
+                "speedwave",
+                "settings",
+                "set",
+                "--machine",
+                "a",
+                "1",
+                "--stdin",
+            ][..],
+            &["speedwave", "settings", "set", "--machine", "a"],
+        ] {
+            assert_eq!(parse_error(parts).exit_code(), 2, "{parts:?}");
+        }
+    }
+
+    #[test]
+    fn a_usage_error_is_rendered_for_the_sanitized_sink_and_help_and_version_are_not() {
+        let usage = parse_error(&[
+            "speedwave",
+            "secret",
+            "set",
+            "--project",
+            "p",
+            "slack",
+            "token",
+            "xoxb-1",
+        ]);
+        let text = diagnostic(&usage).unwrap();
+        assert!(text.contains("xoxb-1"), "{text}");
+        assert!(text.contains("Usage"), "{text}");
+        assert_eq!(diagnostic(&parse_error(&["speedwave", "--help"])), None);
+        assert_eq!(diagnostic(&parse_error(&["speedwave", "-V"])), None);
     }
 
     #[test]
@@ -623,7 +707,7 @@ mod tests {
             CliAction::SettingsSet {
                 scope: Scope::Machine,
                 path: "ui.zoom".to_string(),
-                value: "-1".to_string()
+                value: SettingInput::Argument("-1".to_string())
             }
         );
     }

@@ -1,11 +1,15 @@
+use std::io::Read;
+
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::{json, Value};
 use speedwave_runtime::api::settings::{self, Effective, Locks, Saved};
 
 use super::pending::print_pending;
-use crate::cli_action::{SchemaKind, Scope};
-use crate::settings_path;
+use crate::cli_action::{SchemaKind, Scope, SettingInput};
+use crate::{settings_path, stdin_input};
+
+const MACHINE_NOTE: &str = "Machine settings can change the containers of every project. Run `speedwave apply --project <name> --dry-run` to see what is pending.";
 
 struct Shown {
     body: String,
@@ -13,9 +17,12 @@ struct Shown {
 }
 
 pub(super) fn get(scope: &Scope, path: Option<&str>, json: bool) -> anyhow::Result<()> {
+    if let Some(path) = path {
+        settings_path::ensure_known(&schema_of(scope), path)?;
+    }
     let (tree, locks) = effective(scope)?;
     let shown = show(tree, path, &|field| locks.is_locked(field), json)?;
-    out!("{}", shown.body);
+    out_raw!("{}", shown.body);
     if !json && !shown.locked.is_empty() {
         err!(
             "Locked by your organization (MDM): {}",
@@ -25,8 +32,9 @@ pub(super) fn get(scope: &Scope, path: Option<&str>, json: bool) -> anyhow::Resu
     Ok(())
 }
 
-pub(super) fn set(scope: &Scope, path: &str, raw_value: &str) -> anyhow::Result<()> {
-    change(scope, path, Some(settings_path::parse_value(raw_value)))
+pub(super) fn set(scope: &Scope, path: &str, input: &SettingInput) -> anyhow::Result<()> {
+    let raw = raw_text(input, std::io::stdin().lock())?;
+    change(scope, path, Some(settings_path::parse_value(&raw)))
 }
 
 pub(super) fn unset(scope: &Scope, path: &str) -> anyhow::Result<()> {
@@ -34,13 +42,15 @@ pub(super) fn unset(scope: &Scope, path: &str) -> anyhow::Result<()> {
 }
 
 pub(super) fn schema(kind: SchemaKind) -> anyhow::Result<()> {
-    let schema = match kind {
-        SchemaKind::Project => settings::project_settings_schema(),
-        SchemaKind::Machine => settings::machine_settings_schema(),
-        SchemaKind::Managed => settings::managed_config_schema(),
-    };
-    out!("{}", serde_json::to_string_pretty(&schema)?);
+    out_raw!("{}", schema_text(kind)?);
     Ok(())
+}
+
+fn schema_of(scope: &Scope) -> Value {
+    match scope {
+        Scope::Project(_) => settings::project_settings_schema(),
+        Scope::Machine => settings::machine_settings_schema(),
+    }
 }
 
 fn effective(scope: &Scope) -> anyhow::Result<(Value, Locks)> {
@@ -75,7 +85,17 @@ fn show(
     Ok(Shown { body, locked })
 }
 
+fn raw_text(input: &SettingInput, stdin: impl Read) -> anyhow::Result<String> {
+    match input {
+        SettingInput::Argument(text) => Ok(text.clone()),
+        SettingInput::Stdin => stdin_input::read_text(stdin),
+    }
+}
+
 fn change(scope: &Scope, path: &str, value: Option<Value>) -> anyhow::Result<()> {
+    if matches!(scope, Scope::Machine) {
+        settings_path::ensure_not_projects(path)?;
+    }
     settings_path::ensure_known(&schema_of(scope), path)?;
     let saved = save(scope, path, value)?;
     out!(
@@ -86,17 +106,11 @@ fn change(scope: &Scope, path: &str, value: Option<Value>) -> anyhow::Result<()>
             "Unchanged."
         }
     );
-    if let Scope::Project(project) = scope {
-        print_pending(project);
+    match scope {
+        Scope::Project(project) => print_pending(project),
+        Scope::Machine => out!("{MACHINE_NOTE}"),
     }
     Ok(())
-}
-
-fn schema_of(scope: &Scope) -> Value {
-    match scope {
-        Scope::Project(_) => settings::project_settings_schema(),
-        Scope::Machine => settings::machine_settings_schema(),
-    }
 }
 
 fn save(scope: &Scope, path: &str, value: Option<Value>) -> anyhow::Result<Saved> {
@@ -125,6 +139,15 @@ fn edit_in_place<T: Serialize + DeserializeOwned>(
         Ok(edited) => *current = edited,
         Err(error) => *failure = Some(error),
     }
+}
+
+fn schema_text(kind: SchemaKind) -> anyhow::Result<String> {
+    let schema = match kind {
+        SchemaKind::Project => settings::project_settings_schema(),
+        SchemaKind::Machine => settings::machine_settings_schema(),
+        SchemaKind::Managed => settings::managed_config_schema(),
+    };
+    Ok(serde_json::to_string_pretty(&schema)?)
 }
 
 #[cfg(test)]
@@ -213,6 +236,35 @@ mod tests {
     #[test]
     fn a_malformed_path_is_an_error() {
         assert!(show(tree(), Some("a..b"), &nothing_locked, false).is_err());
+    }
+
+    #[test]
+    fn the_schema_text_of_every_kind_is_json_and_survives_the_raw_sink() {
+        for kind in [
+            SchemaKind::Project,
+            SchemaKind::Machine,
+            SchemaKind::Managed,
+        ] {
+            let text = schema_text(kind).unwrap();
+            let printed = crate::output_line(false, &text);
+            assert_eq!(printed, text);
+            let parsed: Value = serde_json::from_str(&printed).unwrap();
+            assert!(parsed.is_object());
+        }
+    }
+
+    #[test]
+    fn a_value_comes_from_the_argument_or_from_stdin() {
+        let argument = SettingInput::Argument("true".to_string());
+        assert_eq!(raw_text(&argument, "ignored".as_bytes()).unwrap(), "true");
+        assert_eq!(
+            raw_text(&SettingInput::Stdin, "{\"a\":\"b\"}\n".as_bytes()).unwrap(),
+            "{\"a\":\"b\"}"
+        );
+        assert_eq!(
+            raw_text(&SettingInput::Stdin, "two words\r\n".as_bytes()).unwrap(),
+            "two words"
+        );
     }
 
     #[test]
