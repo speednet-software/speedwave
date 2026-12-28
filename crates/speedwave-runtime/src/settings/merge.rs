@@ -25,6 +25,14 @@ pub(super) fn changed_paths(before: &Value, after: &Value) -> Vec<String> {
     changed
 }
 
+pub(super) fn restore_locked(edited: Value, user: &Value, managed: Option<&Value>) -> Value {
+    let mut result = edited;
+    if let Some(managed) = managed {
+        restore_fields(&mut result, user, managed);
+    }
+    result
+}
+
 pub(super) fn first_overlap<'a>(path: &str, locked: &'a BTreeSet<String>) -> Option<&'a str> {
     locked
         .iter()
@@ -54,6 +62,37 @@ fn overlay(base: &mut Value, top: &Value) {
         }
         (base, top) => *base = without_nulls(top),
     }
+}
+
+fn restore_fields(edited: &mut Value, user: &Value, managed: &Value) {
+    let Value::Object(locked) = managed else {
+        return;
+    };
+    let Some(edited_map) = edited.as_object_mut() else {
+        return;
+    };
+    for (key, locked_child) in locked.iter().filter(|(_, child)| !is_unset(child)) {
+        let user_child = user.get(key);
+        let descend = locked_child.is_object() && edited_map.get(key).is_some_and(Value::is_object);
+        if descend {
+            if let Some(slot) = edited_map.get_mut(key) {
+                restore_fields(slot, user_child.unwrap_or(&Value::Null), locked_child);
+            }
+        } else {
+            match user_child {
+                Some(original) => {
+                    edited_map.insert(key.clone(), original.clone());
+                }
+                None => {
+                    edited_map.remove(key);
+                }
+            }
+        }
+    }
+}
+
+fn is_unset(value: &Value) -> bool {
+    value.is_null() || value.as_object().is_some_and(Map::is_empty)
 }
 
 fn collect_leaf_paths(value: &Value, path: &str, out: &mut BTreeSet<String>) {

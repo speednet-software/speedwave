@@ -208,30 +208,28 @@ fn edit_file<T: Serialize + DeserializeOwned + Default + Clone>(
     within_limits: impl FnOnce(&T, &T) -> Result<(), SettingsError>,
     edit: impl FnOnce(&mut T),
 ) -> Result<Saved, SettingsError> {
-    let mut settings: T = io::read(path)?;
-    let stored = settings.clone();
-    let before = to_layer(&settings, path)?;
+    let stored: T = io::read(path)?;
+    let before = to_layer(&stored, path)?;
+    let merged = merge::merge(&[&before], managed_layer);
+    let mut settings: T = serde_json::from_value(merged.value.clone())
+        .map_err(|e| SettingsError::invalid(path, e))?;
     edit(&mut settings);
-    let after = to_layer(&settings, path)?;
-    let changed = merge::changed_paths(&before, &after);
-    let locked = merge::merge(&[], managed_layer).locked;
-    let conflict = changed
-        .iter()
-        .find(|field| merge::first_overlap(field, &locked).is_some());
-    match conflict {
-        Some(field) => Err(SettingsError::Locked {
-            field: field.clone(),
-        }),
-        None => {
-            within_limits(&stored, &settings)?;
-            if !changed.is_empty() {
-                io::write(path, &after)?;
-            }
-            Ok(Saved {
-                changed: !changed.is_empty(),
-            })
-        }
+    let requested = to_layer(&settings, path)?;
+    let conflict = merge::changed_paths(&merged.value, &requested)
+        .into_iter()
+        .find(|field| merge::first_overlap(field, &merged.locked).is_some());
+    if let Some(field) = conflict {
+        return Err(SettingsError::Locked { field });
     }
+    let after = merge::restore_locked(requested, &before, managed_layer);
+    let next: T =
+        serde_json::from_value(after.clone()).map_err(|e| SettingsError::invalid(path, e))?;
+    within_limits(&stored, &next)?;
+    let changed = !merge::changed_paths(&before, &after).is_empty();
+    if changed {
+        io::write(path, &after)?;
+    }
+    Ok(Saved { changed })
 }
 
 fn check_browser_limit(
@@ -486,7 +484,7 @@ mod tests {
     fn an_edit_of_a_field_the_organization_sets_is_refused_with_its_name_and_writes_nothing() {
         let f = fixture();
         let org = managed(None, Some(json!({"read_only": true})));
-        let error = update_with(&f.data_dir, &org, "acme", |s| s.read_only = true).unwrap_err();
+        let error = update_with(&f.data_dir, &org, "acme", |s| s.read_only = false).unwrap_err();
         assert_eq!(
             error,
             SettingsError::Locked {
@@ -548,6 +546,86 @@ mod tests {
         })
         .unwrap();
         assert!(saved.changed);
+    }
+
+    fn user_policies(f: &Fixture, policies: &[&str]) {
+        update_with(&f.data_dir, &Managed::default(), "acme", |s| {
+            s.policy = Some(PiiPolicyUserConfig {
+                policies: policies.iter().map(|p| p.to_string()).collect(),
+                ..PiiPolicyUserConfig::default()
+            });
+        })
+        .unwrap();
+    }
+
+    fn set_policies(settings: &mut ProjectSettings, policies: &[&str]) {
+        settings.policy = Some(PiiPolicyUserConfig {
+            policies: policies.iter().map(|p| p.to_string()).collect(),
+            ..PiiPolicyUserConfig::default()
+        });
+    }
+
+    #[test]
+    fn a_value_the_user_file_already_holds_is_refused_when_it_differs_from_the_locked_one() {
+        let f = fixture();
+        user_policies(&f, &["strict"]);
+        let org = managed(None, Some(json!({"policy": {"policies": ["gdpr-art32"]}})));
+
+        let error =
+            update_with(&f.data_dir, &org, "acme", |s| set_policies(s, &["strict"])).unwrap_err();
+
+        assert_eq!(
+            error,
+            SettingsError::Locked {
+                field: "policy.policies".into()
+            }
+        );
+    }
+
+    #[test]
+    fn the_locked_value_itself_is_accepted_as_unchanged_and_the_user_file_stays() {
+        let f = fixture();
+        user_policies(&f, &["strict"]);
+        let org = managed(None, Some(json!({"policy": {"policies": ["gdpr-art32"]}})));
+
+        let saved = update_with(&f.data_dir, &org, "acme", |s| {
+            set_policies(s, &["gdpr-art32"])
+        })
+        .unwrap();
+
+        assert!(!saved.changed);
+        let stored: ProjectSettings =
+            io::read(&io::project_path(&f.data_dir, "acme").unwrap()).unwrap();
+        assert_eq!(stored.policy.unwrap().policies, vec!["strict".to_string()]);
+    }
+
+    #[test]
+    fn a_machine_value_the_user_file_already_holds_is_refused_when_it_differs_from_the_locked_one()
+    {
+        let f = fixture();
+        update_machine_with(&f.data_dir, &Managed::default(), |m| {
+            m.telemetry = Some(TelemetryConfig {
+                enabled: Some(true),
+                ..TelemetryConfig::default()
+            });
+        })
+        .unwrap();
+        let org = managed(Some(json!({"telemetry": {"enabled": false}})), None);
+
+        let error = update_machine_with(&f.data_dir, &org, |m| {
+            m.telemetry = Some(TelemetryConfig {
+                enabled: Some(true),
+                ..TelemetryConfig::default()
+            });
+        })
+        .unwrap_err();
+
+        assert_eq!(
+            error,
+            SettingsError::Locked {
+                field: "telemetry.enabled".into()
+            }
+        );
     }
 
     #[test]
