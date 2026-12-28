@@ -545,17 +545,6 @@ describe('ShellComponent', () => {
       expect(bar.textContent).toContain('changed: PII policy');
       expect(bar.compareDocumentPosition(outlet) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     });
-
-    it('keeps the one bar on every screen', async () => {
-      await showPendingChanges();
-      const router = TestBed.inject(Router);
-
-      for (const url of ['/settings', '/integrations', '/plugins', '/chat', '/logs']) {
-        await router.navigateByUrl(url);
-        fixture.detectChanges();
-        expect(fixture.nativeElement.querySelectorAll(BAR)).toHaveLength(1);
-      }
-    });
   });
 
   describe('recording indicator', () => {

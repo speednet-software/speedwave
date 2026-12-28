@@ -213,6 +213,13 @@ describe('PluginDetailComponent', () => {
     expect(component).toBeTruthy();
   });
 
+  it('does not mount its own pending changes bar', async () => {
+    const { fixture } = setup();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(fixture.nativeElement.querySelector('app-pending-changes-bar')).toBeNull();
+  });
+
   it('should load plugin and settings on init', async () => {
     const { component, fixture } = setup();
     await initAndDetect(component, fixture);

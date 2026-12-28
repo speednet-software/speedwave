@@ -75,6 +75,12 @@ describe('SettingsComponent', () => {
     expect(component).toBeTruthy();
   });
 
+  it('does not mount its own pending changes bar', async () => {
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(fixture.nativeElement.querySelector('app-pending-changes-bar')).toBeNull();
+  });
+
   it('activeProject starts as null', () => {
     expect(component.activeProject()).toBeNull();
   });

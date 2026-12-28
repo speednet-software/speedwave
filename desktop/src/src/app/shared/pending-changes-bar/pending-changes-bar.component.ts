@@ -23,19 +23,25 @@ interface PendingRow {
   template: `
     @if (visible()) {
       <section
-        class="flex max-h-[40vh] flex-wrap items-start gap-x-4 gap-y-2 overflow-y-auto border-b border-[var(--line)] bg-[var(--amber-soft)] px-4 py-2.5 md:px-6"
+        class="flex flex-wrap items-start gap-x-4 gap-y-2 border-b border-[var(--line)] bg-[var(--amber-soft)] px-4 py-2.5 md:px-6"
         data-testid="pending-changes-bar"
         aria-label="Pending changes"
       >
         <div class="min-w-0 flex-1 basis-80 space-y-1.5">
-          <p class="m-0 text-[12px] font-medium text-[var(--ink)]">
+          <p
+            class="m-0 text-[12px] font-medium text-[var(--ink)]"
+            data-testid="pending-changes-heading"
+          >
             Saved settings are not running yet
           </p>
           <p class="m-0 text-[11px] text-[var(--ink-dim)]" data-testid="pending-changes-hint">
             A restart (Apply) is needed for all settings to take effect.
           </p>
           @if (rows().length > 0) {
-            <ul class="m-0 list-none space-y-1 p-0" data-testid="pending-changes-list">
+            <ul
+              class="m-0 max-h-[30vh] list-none space-y-1 overflow-y-auto p-0"
+              data-testid="pending-changes-list"
+            >
               @for (row of rows(); track row.service) {
                 <li class="mono text-[11px] leading-snug text-[var(--ink-dim)]">
                   <span class="text-[var(--ink)]">{{ row.service }}</span>

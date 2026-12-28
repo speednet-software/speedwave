@@ -116,6 +116,12 @@ describe('PluginsComponent', () => {
     expect(component).toBeTruthy();
   });
 
+  it('does not mount its own pending changes bar', async () => {
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(fixture.nativeElement.querySelector('app-pending-changes-bar')).toBeNull();
+  });
+
   it('should load active project and plugins on init', async () => {
     await component.ngOnInit();
     expect(component.activeProject).toBe('test-project');

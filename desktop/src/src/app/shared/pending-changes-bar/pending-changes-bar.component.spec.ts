@@ -88,6 +88,17 @@ describe('PendingChangesBarComponent', () => {
     expect(rows[0].textContent).toContain('model, server address');
   });
 
+  it('keeps the heading, the hint and Apply outside the list of changes', async () => {
+    await show(pending());
+
+    const list = el('pending-changes-list') as HTMLElement;
+    for (const id of ['pending-changes-heading', 'pending-changes-hint', 'pending-changes-apply']) {
+      expect(el(id)).not.toBeNull();
+      expect(list.contains(el(id))).toBe(false);
+    }
+    expect([...list.children].every((child) => child.tagName === 'LI')).toBe(true);
+  });
+
   it('lists a changed input of a service without a recorded reason', async () => {
     await show(
       pending({

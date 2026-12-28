@@ -18,12 +18,13 @@ import { swatchFor } from './project-swatch';
   host: { class: 'inline-flex' },
   template: `
     <button
+      #pill
       type="button"
       data-testid="project-pill"
       class="mono flex items-center gap-1.5 text-[11px] text-[var(--ink)] hover:text-[var(--accent)]"
       title="Switch project"
       aria-label="Switch project"
-      (click)="ui.toggleProjectSwitcher()"
+      (click)="ui.toggleProjectSwitcher(pill.getBoundingClientRect().bottom)"
     >
       <span
         class="inline-flex h-3.5 w-3.5 items-center justify-center rounded-sm text-[8px] font-bold text-[#07090f]"

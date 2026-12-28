@@ -72,6 +72,12 @@ describe('SystemViewComponent', () => {
     expect(component).toBeTruthy();
   });
 
+  it('does not mount its own pending changes bar', async () => {
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(fixture.nativeElement.querySelector('app-pending-changes-bar')).toBeNull();
+  });
+
   it('renders a row for every container in the health report', async () => {
     await component.ngOnInit();
     fixture.detectChanges();
