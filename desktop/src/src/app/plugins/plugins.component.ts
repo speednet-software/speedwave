@@ -28,7 +28,6 @@ import {
   PluginsResponse,
 } from '../models/plugin';
 import { ProjectPillComponent } from '../project-switcher/project-pill.component';
-import { PendingChangesBarComponent } from '../shared/pending-changes-bar/pending-changes-bar.component';
 import {
   ProgressStepsComponent,
   type SetupStep,
@@ -98,7 +97,7 @@ const RESOURCE_ONLY_INSTALL_STEPS: readonly SetupStep[] = [
 /** Manages installed plugins: list, install, remove, enable/disable, credentials. */
 @Component({
   selector: 'app-plugins',
-  imports: [CommonModule, ProjectPillComponent, ProgressStepsComponent, PendingChangesBarComponent],
+  imports: [CommonModule, ProjectPillComponent, ProgressStepsComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     @if (installing) {
@@ -145,8 +144,6 @@ const RESOURCE_ONLY_INSTALL_STEPS: readonly SetupStep[] = [
         <app-project-pill />
       </div>
     </div>
-
-    <app-pending-changes-bar />
 
     <div class="flex-1 overflow-y-auto p-4 md:p-6" data-testid="plugins-body">
       <div class="mx-auto max-w-3xl">

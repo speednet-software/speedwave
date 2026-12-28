@@ -49,7 +49,6 @@ import { GitRepositoriesComponent } from './git-repositories/git-repositories.co
 import { IdeBridgeComponent } from './ide-bridge/ide-bridge.component';
 import { SlackMessageFooterComponent } from './slack-message-footer/slack-message-footer.component';
 import { ProjectPillComponent } from '../project-switcher/project-pill.component';
-import { PendingChangesBarComponent } from '../shared/pending-changes-bar/pending-changes-bar.component';
 
 /** Per-service dot colour cycle used in the table. */
 const SERVICE_DOT_COLOURS: readonly string[] = [
@@ -74,7 +73,6 @@ function dotColourFor(svc: IntegrationStatusEntry, index: number): string {
 @Component({
   selector: 'app-integrations',
   imports: [
-    PendingChangesBarComponent,
     ServiceCardComponent,
     RedmineConfigComponent,
     GitRepositoriesComponent,
@@ -99,8 +97,6 @@ function dotColourFor(svc: IntegrationStatusEntry, index: number): string {
         <app-project-pill />
       </div>
     </div>
-
-    <app-pending-changes-bar />
 
     <div class="flex-1 overflow-y-auto p-4 md:p-6" data-testid="integrations-body">
       <div class="mx-auto max-w-3xl">

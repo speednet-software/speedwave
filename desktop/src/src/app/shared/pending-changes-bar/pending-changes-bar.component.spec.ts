@@ -13,12 +13,12 @@ function pending(overrides: Partial<PendingChanges['plan']> = {}, lastError: str
       stack_running: true,
       note: null,
       services: [
-        { service: 'proxy', restart_needed: { reason: 'zmieniono: model' } },
+        { service: 'proxy', restart_needed: { reason: 'changed: model' } },
         { service: 'hub', restart_needed: null },
       ],
       changes: [
         { service: 'proxy', input: 'model' },
-        { service: 'proxy', input: 'adres serwera' },
+        { service: 'proxy', input: 'server address' },
       ],
       ...overrides,
     },
@@ -84,26 +84,34 @@ describe('PendingChangesBarComponent', () => {
     const rows = fixture.nativeElement.querySelectorAll('[data-testid="pending-changes-list"] li');
     expect(rows).toHaveLength(1);
     expect(rows[0].textContent).toContain('proxy');
-    expect(rows[0].textContent).toContain('zmieniono: model');
-    expect(rows[0].textContent).toContain('model, adres serwera');
+    expect(rows[0].textContent).toContain('changed: model');
+    expect(rows[0].textContent).toContain('model, server address');
   });
 
   it('lists a changed input of a service without a recorded reason', async () => {
     await show(
       pending({
         services: [{ service: 'hub', restart_needed: null }],
-        changes: [{ service: 'hub', input: 'tryb tylko do odczytu' }],
+        changes: [{ service: 'hub', input: 'read-only mode' }],
       })
     );
 
     expect(el('pending-changes-list')?.textContent).toContain('hub');
-    expect(el('pending-changes-list')?.textContent).toContain('tryb tylko do odczytu');
+    expect(el('pending-changes-list')?.textContent).toContain('read-only mode');
+  });
+
+  it('says that a restart is needed for all settings to take effect', async () => {
+    await show(pending());
+
+    expect(el('pending-changes-hint')?.textContent).toContain(
+      'A restart (Apply) is needed for all settings to take effect.'
+    );
   });
 
   it('shows the plan note when there is one', async () => {
-    await show(pending({ note: 'zadziała przy następnym starcie' }));
+    await show(pending({ note: 'applies at the next start' }));
 
-    expect(el('pending-changes-note')?.textContent).toContain('zadziała przy następnym starcie');
+    expect(el('pending-changes-note')?.textContent).toContain('applies at the next start');
   });
 
   it('shows no note element without a note', async () => {
@@ -113,15 +121,15 @@ describe('PendingChangesBarComponent', () => {
   });
 
   it('shows the last apply error as a status', async () => {
-    await show(pending({}, 'compose up nie powiodło się'));
+    await show(pending({}, 'compose up failed'));
 
     const error = el('pending-changes-error');
-    expect(error?.textContent).toContain('compose up nie powiodło się');
+    expect(error?.textContent).toContain('compose up failed');
     expect(error?.getAttribute('role')).toBe('status');
   });
 
   it('shows the bar for a last apply error even when the plan lists nothing', async () => {
-    await show(pending({ services: [], changes: [] }, 'ostatni start nie powiódł się'));
+    await show(pending({ services: [], changes: [] }, 'the last start failed'));
 
     expect(el('pending-changes-bar')).not.toBeNull();
     expect(el('pending-changes-list')).toBeNull();
@@ -156,12 +164,12 @@ describe('PendingChangesBarComponent', () => {
 
   it('disables Apply and keeps the plan note when the plan cannot be applied now', async () => {
     canApply.set(false);
-    await show(pending({ stack_running: false, note: 'zadziała przy następnym starcie' }));
+    await show(pending({ stack_running: false, note: 'applies at the next start' }));
 
     const button = el('pending-changes-apply') as HTMLButtonElement;
     expect(button.disabled).toBe(true);
     expect(button.textContent).toContain('Apply');
-    expect(el('pending-changes-note')?.textContent).toContain('zadziała przy następnym starcie');
+    expect(el('pending-changes-note')?.textContent).toContain('applies at the next start');
   });
 
   it('keeps the bar on screen while an apply runs against an empty plan', async () => {

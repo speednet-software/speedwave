@@ -39,7 +39,6 @@ import { PluginSettingsFormComponent } from '../plugin-settings-form/plugin-sett
 import { PluginCredentialsFormComponent } from '../plugin-credentials-form/plugin-credentials-form.component';
 import { IntegrationAccessComponent } from '../../shared/integration-access/integration-access.component';
 import { ProjectPillComponent } from '../../project-switcher/project-pill.component';
-import { PendingChangesBarComponent } from '../../shared/pending-changes-bar/pending-changes-bar.component';
 import { TooltipDirective } from '../../shared/tooltip.directive';
 import { parseMarkdownSync, pluginMarkdown } from '../../shared/markdown';
 import { MermaidSlotsDirective } from '../../shared/mermaid-slots.directive';
@@ -55,7 +54,6 @@ const NO_ACTIVE_PROJECT_MSG = 'No active project — open or create a project fi
 @Component({
   selector: 'app-plugin-detail',
   imports: [
-    PendingChangesBarComponent,
     CommonModule,
     PluginSettingsFormComponent,
     PluginCredentialsFormComponent,
@@ -119,8 +117,6 @@ const NO_ACTIVE_PROJECT_MSG = 'No active project — open or create a project fi
         <app-project-pill />
       </div>
     </div>
-
-    <app-pending-changes-bar />
 
     <div class="flex-1 overflow-y-auto p-4 md:p-6" data-testid="detail-body">
       <div class="mx-auto max-w-3xl">

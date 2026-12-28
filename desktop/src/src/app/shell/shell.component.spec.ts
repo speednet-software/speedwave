@@ -7,6 +7,7 @@ import { ShellComponent } from './shell.component';
 import { TauriService } from '../services/tauri.service';
 import { ChatStateService } from '../services/chat-state.service';
 import { ProjectStateService } from '../services/project-state.service';
+import { PendingChangesService } from '../services/pending-changes.service';
 import { SecretStoreService } from '../services/secret-store.service';
 import { ThemeService } from '../services/theme.service';
 import { UiStateService } from '../services/ui-state.service';
@@ -507,6 +508,54 @@ describe('ShellComponent', () => {
     flags.setFlag('browser', false);
     fixture.detectChanges();
     expect(navIds()).not.toContain('nav-browser');
+  });
+
+  describe('pending changes bar', () => {
+    const BAR = '[data-testid="pending-changes-bar"]';
+
+    async function showPendingChanges(): Promise<void> {
+      const previous = mockTauri.invokeHandler;
+      mockTauri.invokeHandler = async (cmd, args) =>
+        cmd === 'get_pending_changes'
+          ? {
+              plan: {
+                id: 'plan-1',
+                stack_running: true,
+                note: null,
+                services: [{ service: 'proxy', restart_needed: { reason: 'changed: PII policy' } }],
+                changes: [{ service: 'proxy', input: 'PII policy' }],
+              },
+              last_apply_error: null,
+            }
+          : previous(cmd, args);
+      projectState.activeProject.set('test');
+      await TestBed.inject(PendingChangesService).refresh('test');
+      fixture.detectChanges();
+    }
+
+    it('shows no bar without pending changes', () => {
+      expect(fixture.nativeElement.querySelector(BAR)).toBeNull();
+    });
+
+    it('shows the bar above the routed screen while there are pending changes', async () => {
+      await showPendingChanges();
+
+      const bar = fixture.nativeElement.querySelector(BAR) as HTMLElement;
+      const outlet = fixture.nativeElement.querySelector('main');
+      expect(bar.textContent).toContain('changed: PII policy');
+      expect(bar.compareDocumentPosition(outlet) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+
+    it('keeps the one bar on every screen', async () => {
+      await showPendingChanges();
+      const router = TestBed.inject(Router);
+
+      for (const url of ['/settings', '/integrations', '/plugins', '/chat', '/logs']) {
+        await router.navigateByUrl(url);
+        fixture.detectChanges();
+        expect(fixture.nativeElement.querySelectorAll(BAR)).toHaveLength(1);
+      }
+    });
   });
 
   describe('recording indicator', () => {

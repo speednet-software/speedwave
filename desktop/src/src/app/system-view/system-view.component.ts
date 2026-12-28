@@ -11,7 +11,6 @@ import { getHealth, recreateProjectContainers } from '../services/tauri-commands
 import { ProjectStateService } from '../services/project-state.service';
 import { PendingChangesService } from '../services/pending-changes.service';
 import type { HealthReport } from '../models/health';
-import { PendingChangesBarComponent } from '../shared/pending-changes-bar/pending-changes-bar.component';
 
 /** How often the system view polls the backend for a fresh health report. */
 export const SYSTEM_REFRESH_INTERVAL_MS = 5000;
@@ -23,7 +22,6 @@ export const SYSTEM_REFRESH_INTERVAL_MS = 5000;
 @Component({
   selector: 'app-system-view',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [PendingChangesBarComponent],
   templateUrl: './system-view.component.html',
   host: { class: 'block bg-sw-bg-darkest min-h-screen p-6 text-sw-text' },
 })

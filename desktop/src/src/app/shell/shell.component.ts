@@ -29,6 +29,7 @@ import { UiStateService } from '../services/ui-state.service';
 import { CommandPaletteComponent } from './command-palette/command-palette.component';
 import { ModalOverlayComponent } from './modal-overlay/modal-overlay.component';
 import { NavRailComponent, type NavRailEntry } from './nav-rail/nav-rail.component';
+import { PendingChangesBarComponent } from '../shared/pending-changes-bar/pending-changes-bar.component';
 import { SpinIconComponent } from '../shared/spin-icon.component';
 import { CloudStorageModalComponent } from '../shared/cloudstorage-modal/cloudstorage-modal.component';
 import { SecretStoreDialogComponent } from './secret-store-dialog/secret-store-dialog.component';
@@ -54,6 +55,7 @@ const BROWSER_ENTRY_ID = 'browser';
     CloudStorageModalComponent,
     SecretStoreDialogComponent,
     SecretStoreNoticeComponent,
+    PendingChangesBarComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { '(document:keydown)': 'onKeydown($event)' },
@@ -157,6 +159,7 @@ const BROWSER_ENTRY_ID = 'browser';
           (paletteOpened)="ui.togglePalette()"
         />
         <div class="flex flex-1 flex-col overflow-hidden">
+          <app-pending-changes-bar class="block shrink-0" />
           <main class="flex min-h-0 flex-1 flex-col overflow-hidden">
             <router-outlet />
           </main>
