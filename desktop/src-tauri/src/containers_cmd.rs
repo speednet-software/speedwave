@@ -187,7 +187,8 @@ pub(crate) fn apply_to_stack(
     intent: settings::Intent,
     stop: settings::Stop,
 ) -> Result<(), settings::ApplyError> {
-    apply_input(
+    prepare_for_apply(project).map_err(prepare_error)?;
+    apply_prepared(
         rt,
         project,
         settings::ApplyInput::new(intent).stopping(stop),
@@ -200,22 +201,27 @@ pub(crate) fn apply_converging(
     project: &str,
     expected: Option<settings::PlanId>,
 ) -> Result<settings::Applied, settings::ApplyError> {
-    let input = settings::ApplyInput::new(settings::Intent::Converge);
-    let input = match expected {
-        Some(plan) => input.expecting(plan),
-        None => input,
-    };
-    apply_input(rt, project, input)
+    prepare_running_stack(project);
+    apply_prepared(
+        rt,
+        project,
+        settings::ApplyInput::new(settings::Intent::Converge).expecting(expected),
+    )
 }
 
-fn apply_input(
+fn apply_prepared(
     rt: &speedwave_runtime::api::runtime::LockedRuntime,
     project: &str,
     input: settings::ApplyInput<'_>,
 ) -> Result<settings::Applied, settings::ApplyError> {
-    prepare_for_apply(project).map_err(|e| settings::ApplyError::Prepare(anyhow::Error::msg(e)))?;
     let bridges = crate::reconcile::current_bridges_info();
-    settings::apply_with(rt, project, &input.with_bridges(&bridges))
+    let applied = settings::apply_with(rt, project, &input.with_bridges(&bridges))?;
+    crate::pending_changes_cmd::clear_last_apply_error(project);
+    Ok(applied)
+}
+
+pub(crate) fn prepare_error(message: String) -> settings::ApplyError {
+    settings::ApplyError::Prepare(anyhow::Error::msg(message))
 }
 
 pub(crate) fn ensure_exec_healthy(
@@ -230,8 +236,16 @@ pub(crate) fn ensure_exec_healthy(
 
 fn prepare_for_apply(project: &str) -> Result<(), String> {
     crate::secret_store_cmd::ensure_ready_for_start()?;
+    prepare_running_stack(project);
+    ensure_project_dir_readable(project)
+}
+
+fn prepare_running_stack(project: &str) {
     crate::pii_ner_service::ensure_for_start(project);
     crate::browser::sync_with_active_project();
+}
+
+pub(crate) fn ensure_project_dir_readable(project: &str) -> Result<(), String> {
     let project_dir = registered_project_dir(project)?;
     speedwave_runtime::api::cloudstorage::check_project_readable_or_err(std::path::Path::new(
         &project_dir,

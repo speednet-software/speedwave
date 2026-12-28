@@ -5,6 +5,7 @@ use serde::Serialize;
 use speedwave_runtime::api::runtime::LockedRuntime;
 use speedwave_runtime::api::settings::{self, Applied, ApplyError, Plan, PlanId};
 
+use crate::containers_cmd::prepare_error;
 use crate::types::check_project;
 
 static LAST_APPLY_ERRORS: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
@@ -86,21 +87,6 @@ fn outcome_of(result: Result<Applied, ApplyError>) -> Result<ApplyOutcome, Apply
     }
 }
 
-fn remember(project: &str, outcome: &Result<ApplyOutcome, ApplyError>) {
-    let mut errors = LAST_APPLY_ERRORS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    match outcome {
-        Ok(done) if done.status == ApplyStatus::Applied => {
-            errors.remove(project);
-        }
-        Ok(_) => {}
-        Err(error) => {
-            errors.insert(project.to_string(), error.to_string());
-        }
-    }
-}
-
 fn last_apply_error(project: &str) -> Option<String> {
     LAST_APPLY_ERRORS
         .lock()
@@ -109,10 +95,27 @@ fn last_apply_error(project: &str) -> Option<String> {
         .cloned()
 }
 
+fn remember(project: &str, outcome: &Result<ApplyOutcome, ApplyError>) {
+    if let Err(error) = outcome {
+        LAST_APPLY_ERRORS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(project.to_string(), error.to_string());
+    }
+}
+
+pub(crate) fn clear_last_apply_error(project: &str) {
+    LAST_APPLY_ERRORS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .remove(project);
+}
+
 fn ready_runtime(project: &str) -> Result<LockedRuntime, ApplyError> {
     crate::secret_store_cmd::ensure_ready_for_start().map_err(prepare_error)?;
     crate::containers_cmd::ensure_images_ready().map_err(prepare_error)?;
     check_project(project).map_err(prepare_error)?;
+    crate::containers_cmd::ensure_project_dir_readable(project).map_err(prepare_error)?;
     let rt = speedwave_runtime::api::runtime::detect_runtime();
     rt.ensure_ready()
         .map_err(|e| prepare_error(e.to_string()))?;
@@ -126,10 +129,6 @@ fn build_images(rt: &LockedRuntime, project: &str) -> Result<(), ApplyError> {
             "Image build failed: {sanitized}. Containers are still running with the previous configuration."
         ))
     })
-}
-
-fn prepare_error(message: String) -> ApplyError {
-    ApplyError::Prepare(anyhow::Error::msg(message))
 }
 
 fn apply_in_transaction(
@@ -259,7 +258,7 @@ mod tests {
         );
         assert_eq!(last_apply_error(project), Some("no disk".to_string()));
 
-        remember(project, &outcome_of(Ok(applied(&[], None))));
+        clear_last_apply_error(project);
         assert_eq!(last_apply_error(project), None);
     }
 

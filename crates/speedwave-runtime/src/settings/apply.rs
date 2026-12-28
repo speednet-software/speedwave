@@ -70,9 +70,9 @@ impl<'a> ApplyInput<'a> {
         }
     }
 
-    /// Refuses the apply when the plan is no longer this one.
-    pub fn expecting(mut self, plan: plan::PlanId) -> Self {
-        self.expected = Some(plan);
+    /// Refuses the apply when the plan is no longer this one; `None` applies whatever is pending.
+    pub fn expecting(mut self, plan: Option<plan::PlanId>) -> Self {
+        self.expected = plan;
         self
     }
 
@@ -172,10 +172,7 @@ pub fn apply(
     project: &str,
     expected: Option<plan::PlanId>,
 ) -> Result<Applied, ApplyError> {
-    let input = match expected {
-        Some(plan) => ApplyInput::new(Intent::Converge).expecting(plan),
-        None => ApplyInput::new(Intent::Converge),
-    };
+    let input = ApplyInput::new(Intent::Converge).expecting(expected);
     apply_with(rt, project, &input)
 }
 
@@ -1492,7 +1489,7 @@ mod tests {
         let fixture = settled_stack("apply-expecting", &["redmine"]);
         let (rt, handles) = fixture.runtime();
         let stale: plan::PlanId = serde_json::from_str("\"stale\"").unwrap();
-        let input = ApplyInput::new(Intent::Converge).expecting(stale);
+        let input = ApplyInput::new(Intent::Converge).expecting(Some(stale));
 
         let error = fixture.run_input(&rt, &input, true).unwrap_err();
 
