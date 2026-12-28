@@ -21,6 +21,14 @@ pub(super) const CREDENTIALS: &str = "credentials";
 pub(super) const PLUGIN_PREFIX: &str = "plugin";
 pub(super) const BRIDGE_PREFIX: &str = "host bridge";
 
+pub(crate) fn is_host_address_input(name: &str) -> bool {
+    name == MCP_OS
+        || name == BROWSER
+        || name
+            .strip_prefix(BRIDGE_PREFIX)
+            .is_some_and(|rest| rest.starts_with(' '))
+}
+
 pub(super) struct SharedInput {
     pub(super) name: &'static str,
     pub(super) services: &'static [&'static str],

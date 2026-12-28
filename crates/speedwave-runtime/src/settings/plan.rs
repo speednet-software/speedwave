@@ -62,6 +62,26 @@ pub struct Plan {
     pub changes: Vec<Change>,
 }
 
+impl Plan {
+    /// Services that wait for a restart because a host process they reach changed its address.
+    pub fn host_address_services(&self) -> Vec<String> {
+        if !self.stack_running {
+            return Vec::new();
+        }
+        self.services
+            .iter()
+            .filter(|plan| plan.restart_needed.is_some())
+            .filter(|plan| {
+                self.changes.iter().any(|change| {
+                    change.service == plan.service
+                        && crate::compose::is_host_address_input(&change.input)
+                })
+            })
+            .map(|plan| plan.service.clone())
+            .collect()
+    }
+}
+
 pub(super) trait StackProbe {
     fn runs(&self, project: &str) -> bool;
 }
@@ -451,6 +471,104 @@ mod tests {
         let back: PlanId = serde_json::from_str(&json).unwrap();
 
         assert_eq!(back, id);
+    }
+
+    fn plan_of(running: bool, waiting: &[&str], changes: &[(&str, &str)]) -> Plan {
+        let services: Vec<ServicePlan> = ["claude", "mcp-hub", "proxy"]
+            .iter()
+            .map(|service| ServicePlan {
+                service: service.to_string(),
+                restart_needed: waiting.contains(service).then(|| RestartNeeded {
+                    reason: "settings changed".into(),
+                }),
+            })
+            .collect();
+        let changes: Vec<Change> = changes
+            .iter()
+            .map(|(service, input)| Change {
+                service: service.to_string(),
+                input: input.to_string(),
+            })
+            .collect();
+        Plan {
+            id: plan_id(&services, &changes),
+            stack_running: running,
+            note: None,
+            services,
+            changes,
+        }
+    }
+
+    #[test]
+    fn a_service_waiting_only_for_a_host_process_address_is_selected() {
+        let plan = plan_of(
+            true,
+            &["claude", "mcp-hub"],
+            &[
+                ("mcp-hub", "mcp-os process address"),
+                ("claude", "browser process address"),
+            ],
+        );
+
+        assert_eq!(plan.host_address_services(), vec!["claude", "mcp-hub"]);
+    }
+
+    #[test]
+    fn a_host_bridge_of_a_plugin_counts_as_a_host_process_address() {
+        let plan = plan_of(true, &["mcp-hub"], &[("mcp-hub", "host bridge acme")]);
+
+        assert_eq!(plan.host_address_services(), vec!["mcp-hub"]);
+    }
+
+    #[test]
+    fn a_service_with_a_user_change_next_to_an_address_change_is_selected_whole() {
+        let plan = plan_of(
+            true,
+            &["mcp-hub"],
+            &[
+                ("mcp-hub", "mcp-os process address"),
+                ("mcp-hub", "access mode"),
+            ],
+        );
+
+        assert_eq!(plan.host_address_services(), vec!["mcp-hub"]);
+    }
+
+    #[test]
+    fn a_user_change_in_another_service_is_left_waiting() {
+        let plan = plan_of(
+            true,
+            &["mcp-hub", "proxy"],
+            &[
+                ("mcp-hub", "mcp-os process address"),
+                ("proxy", "proxy configuration"),
+            ],
+        );
+
+        assert_eq!(plan.host_address_services(), vec!["mcp-hub"]);
+    }
+
+    #[test]
+    fn a_user_change_alone_selects_nothing() {
+        let plan = plan_of(true, &["proxy"], &[("proxy", "proxy configuration")]);
+
+        assert!(plan.host_address_services().is_empty());
+    }
+
+    #[test]
+    fn a_plan_without_changes_selects_nothing() {
+        assert!(plan_of(true, &[], &[]).host_address_services().is_empty());
+    }
+
+    #[test]
+    fn a_stopped_stack_selects_nothing() {
+        let plan = plan_of(
+            false,
+            &["mcp-hub"],
+            &[("mcp-hub", "mcp-os process address")],
+        );
+
+        assert!(plan.host_address_services().is_empty());
     }
 
     fn prints(entries: &[(&str, &[(&str, &str)])]) -> Fingerprints {

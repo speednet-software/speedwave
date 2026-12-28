@@ -833,50 +833,74 @@ pub(crate) fn reconcile_compose_port(app_handle: &tauri::AppHandle) {
         let ner_state = ner_url_state(&compose_content, ner_port);
         let browser_port = crate::browser::endpoint_port();
         let browser_state = browser_url_state(&compose_content, browser_port);
-        if os_state != RenderedUrlState::Stale
-            && ner_state != RenderedUrlState::Stale
-            && browser_state != RenderedUrlState::Stale
+        if os_state == RenderedUrlState::Stale
+            || ner_state == RenderedUrlState::Stale
+            || browser_state == RenderedUrlState::Stale
         {
-            log::debug!(
-                "compose host URLs are current (mcp-os {os_state:?}, pii-ner {ner_state:?}, \
-                 browser {browser_state:?})"
+            log::info!(
+                "compose host URLs are stale (mcp-os {os_state:?} port {mcp_os_port:?}, \
+                 pii-ner {ner_state:?} port {ner_port:?}, browser {browser_state:?} port \
+                 {browser_port:?}), regenerating"
             );
+            if apply_reconcile(&rt, &project, settings::Intent::Recreate) {
+                log::info!(
+                    "containers recreated with mcp-os port {mcp_os_port:?} and pii-ner port \
+                     {ner_port:?}"
+                );
+                notify_reconciled(&handle, mcp_os_port);
+            }
             return;
         }
-        log::info!(
-            "compose host URLs are stale (mcp-os {os_state:?} port {mcp_os_port:?}, \
-             pii-ner {ner_state:?} port {ner_port:?}, browser {browser_state:?} port \
-             {browser_port:?}), regenerating"
+        log::debug!(
+            "compose host URLs are current (mcp-os {os_state:?}, pii-ner {ner_state:?}, \
+             browser {browser_state:?})"
         );
 
-        if let Err(e) = crate::containers_cmd::ensure_images_ready() {
-            log::warn!("images not ready, skipping compose port reconcile: {e}");
+        let services = pending_host_address_services(&project);
+        if services.is_empty() {
             return;
         }
-
-        if let Err(e) = crate::integrations_cmd::ensure_project_images_built(&rt, &project) {
-            log::warn!("project images not built, skipping compose port reconcile: {e}");
-            return;
+        log::info!("services wait for a host process address, applying {services:?}");
+        if apply_reconcile(&rt, &project, settings::Intent::Selected(services)) {
+            notify_reconciled(&handle, mcp_os_port);
         }
-
-        let result = crate::containers_cmd::apply_to_stack(
-            &rt,
-            &project,
-            speedwave_runtime::api::settings::Intent::Recreate,
-            speedwave_runtime::api::settings::Stop::Never,
-        );
-        if let Err(e) = result {
-            log::error!("compose port reconcile failed: {e}");
-            return;
-        }
-
-        log::info!(
-            "containers recreated with mcp-os port {mcp_os_port:?} and pii-ner port {ner_port:?}"
-        );
-
-        use tauri::Emitter;
-        let _ = handle.emit("containers_reconciled", mcp_os_port.unwrap_or(0));
     });
+}
+
+fn pending_host_address_services(project: &str) -> Vec<String> {
+    match settings::plan_with(project, &current_bridges_info()) {
+        Ok(plan) => plan.host_address_services(),
+        Err(e) => {
+            log::warn!("settings plan unavailable, skipping host address reconcile: {e}");
+            Vec::new()
+        }
+    }
+}
+
+fn apply_reconcile(
+    rt: &speedwave_runtime::api::runtime::LockedRuntime,
+    project: &str,
+    intent: settings::Intent,
+) -> bool {
+    if let Err(e) = crate::containers_cmd::ensure_images_ready() {
+        log::warn!("images not ready, skipping compose port reconcile: {e}");
+        return false;
+    }
+    if let Err(e) = crate::integrations_cmd::ensure_project_images_built(rt, project) {
+        log::warn!("project images not built, skipping compose port reconcile: {e}");
+        return false;
+    }
+    match crate::containers_cmd::apply_to_stack(rt, project, intent, settings::Stop::Never) {
+        Ok(()) => true,
+        Err(e) => {
+            log::error!("compose port reconcile failed: {e}");
+            false
+        }
+    }
+}
+
+fn notify_reconciled(handle: &tauri::AppHandle, mcp_os_port: Option<u16>) {
+    let _ = handle.emit("containers_reconciled", mcp_os_port.unwrap_or(0));
 }
 
 #[cfg(target_os = "windows")]
