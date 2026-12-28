@@ -1,5 +1,5 @@
 import { switchToProject, activeProjectSlug } from '../helpers/projects';
-import { confirmRestartAndWait, RESTART_WAIT_MS } from '../helpers/shell';
+import { applyPendingChangesAndWait, RESTART_WAIT_MS } from '../helpers/shell';
 import {
   openSettings,
   openChat,
@@ -43,7 +43,7 @@ describe('Local Provider + Resume', function () {
     const local = requireLocalLlm();
     await openSettings();
     await configureLocalProvider(local.baseUrl, local.apiKey);
-    await confirmRestartAndWait();
+    await applyPendingChangesAndWait();
     await openChat();
     await pickComposerModel(local.model);
   });
@@ -105,7 +105,7 @@ describe('Local Provider + Resume', function () {
     await openSettings();
     await configureOpenRouter(requireOpenrouterKey());
     expect(await storedProviderModel('openrouter')).toBe(requireOpenrouterModel());
-    await confirmRestartAndWait();
+    await applyPendingChangesAndWait();
     await openChat();
     await useCheapOpenRouterModel();
     await sendMessageAndWait('Reply with the single word: ok.');

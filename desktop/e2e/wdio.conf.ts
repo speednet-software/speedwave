@@ -22,7 +22,6 @@ const ALL_SPECS = [
   './specs/13-chat-controls.spec.ts',
   './specs/14-usage-per-project.spec.ts',
   './specs/15-integration-toggle.spec.ts',
-  './specs/16-restart-deferral.spec.ts',
   './specs/17-logs-diagnostics.spec.ts',
   './specs/18-anthropic-oauth-login.spec.ts',
   './specs/19-dirty-state-self-heal.spec.ts',

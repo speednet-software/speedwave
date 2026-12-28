@@ -1,12 +1,24 @@
 /** Helpers for synchronising with the shell's `projectState` lifecycle. */
 
+import { invokeOr } from './tauri-invoke';
+
 export const RESTART_WAIT_MS = 360_000;
 
 export const FLAKY_STEP_RETRIES = 3;
 
-interface RestartUi {
+interface BarUi {
   errorText: string | null;
-  overlay: boolean;
+  present: boolean;
+  applying: boolean;
+}
+
+interface RecreateRun {
+  done: boolean;
+  error: string | null;
+}
+
+interface PendingChangesView {
+  plan: { services: { service: string; restart_needed: { reason: string } | null }[] };
 }
 
 /**
@@ -23,57 +35,123 @@ export async function waitForShellReady(timeoutMs = 60_000): Promise<void> {
   });
 }
 
-function readRestartUi(): Promise<RestartUi> {
+function readBarUi(): Promise<BarUi> {
   return browser.execute(() => ({
-    errorText: document.querySelector('[data-testid="restart-error"]')?.textContent?.trim() ?? null,
-    overlay: document.querySelector('[data-testid="restart-overlay"]') !== null,
+    errorText:
+      document.querySelector('[data-testid="pending-changes-error"]')?.textContent?.trim() ?? null,
+    present: document.querySelector('[data-testid="pending-changes-bar"]') !== null,
+    applying:
+      (document.querySelector('[data-testid="pending-changes-apply"]') as HTMLButtonElement | null)
+        ?.disabled ?? false,
   }));
 }
 
+async function activeProjectName(): Promise<string> {
+  const projects = await invokeOr<{ active_project: string | null } | null>(null, 'list_projects');
+  const project = projects?.active_project;
+  if (!project) throw new Error('no active project');
+  return project;
+}
+
 /**
- * Confirms the restart-required overlay (provider/integration change) and
- * waits for the container restart to finish. requestRestart() only sets
- * needsRestart — the user must click restart-now-btn to actually restart.
- * @param timeoutMs - How long to wait for the restart to complete.
+ * Clicks Apply in the pending-changes bar (provider/integration change) and
+ * waits for the apply to finish. A save only refreshes the bar; the containers
+ * change when the user applies.
+ * @param timeoutMs - How long to wait for the apply to complete.
  */
-export async function confirmRestartAndWait(timeoutMs = RESTART_WAIT_MS): Promise<void> {
-  const btn = await $('[data-testid="restart-now-btn"]');
+export async function applyPendingChangesAndWait(timeoutMs = RESTART_WAIT_MS): Promise<void> {
+  const btn = await $('[data-testid="pending-changes-apply"]');
   await btn.waitForExist({
     timeout: 60_000,
-    timeoutMsg: 'restart-now-btn never appeared — provider change did not request a restart',
+    timeoutMsg: 'pending-changes-apply never appeared: the change did not produce pending changes',
   });
-  const before = await readRestartUi();
+  const before = await readBarUi();
   await btn.click();
-  let sawClear = before.errorText === null;
+  let sawApplying = false;
   const outcome = await browser.waitUntil(
     async () => {
-      const now = await readRestartUi();
-      if (now.errorText === null) {
-        sawClear = true;
-        return now.overlay ? false : { failure: null };
-      }
-      if (!sawClear && now.errorText === before.errorText) return false;
+      const now = await readBarUi();
+      sawApplying ||= now.applying;
+      if (!now.present) return { failure: null };
+      if (now.applying) return false;
+      if (now.errorText === null) return sawApplying ? { failure: null } : false;
+      if (!sawApplying && now.errorText === before.errorText) return false;
       return { failure: now.errorText };
     },
     {
       timeout: timeoutMs,
-      timeoutMsg: `restart-overlay still visible after ${timeoutMs}ms — restart did not complete`,
+      timeoutMsg: `pending-changes-bar still applying after ${timeoutMs}ms: the apply did not complete`,
     }
   );
   if (outcome.failure !== null) {
-    throw new Error(`restart failed: ${outcome.failure || '(no error text)'}`);
+    throw new Error(`apply failed: ${outcome.failure || '(no error text)'}`);
   }
 }
 
+/** Services of the active project whose containers wait for a restart. */
+export async function servicesWaitingForRestart(): Promise<string[]> {
+  const project = await activeProjectName();
+  const pending = await invokeOr<PendingChangesView | null>(null, 'get_pending_changes', {
+    project,
+  });
+  if (!pending) throw new Error('get_pending_changes did not answer');
+  return pending.plan.services.filter((s) => s.restart_needed !== null).map((s) => s.service);
+}
+
 /**
- * Requests a backend container restart via the command-palette action and
- * waits for it to complete. An independent entry point into requestRestart()
- * that does not depend on a pending config change.
+ * Waits for the apply the chat starts itself (a routed model pick) to finish:
+ * first for the pick to leave containers waiting, then for none to wait.
+ * @param timeoutMs - How long to wait for the apply to complete.
+ */
+export async function waitForChatApply(timeoutMs = RESTART_WAIT_MS): Promise<void> {
+  await browser
+    .waitUntil(async () => (await servicesWaitingForRestart()).length > 0, {
+      timeout: 15_000,
+      timeoutMsg: 'the pick never left containers waiting for a restart',
+    })
+    .catch(() => undefined);
+  await browser.waitUntil(async () => (await servicesWaitingForRestart()).length === 0, {
+    timeout: timeoutMs,
+    timeoutMsg: `containers still waiting for a restart after ${timeoutMs}ms: the apply never finished`,
+  });
+}
+
+/**
+ * Recreates the active project's containers through the command behind the
+ * System Health "restart all" button, independent of any pending change, and
+ * waits for it to complete.
  * @param timeoutMs - How long to wait for the restart to complete.
  */
 export async function requestBackendRestart(timeoutMs = RESTART_WAIT_MS): Promise<void> {
-  await (await $('[data-testid="nav-rail-palette"]')).click();
-  await $('[data-testid="command-palette"]').waitForExist({ timeout: 10_000 });
-  await (await $('[data-testid="palette-item-action-restart-containers"]')).click();
-  await confirmRestartAndWait(timeoutMs);
+  const project = await activeProjectName();
+  await browser.execute((name) => {
+    const w = window as unknown as {
+      __e2eRecreate: RecreateRun;
+      __TAURI_INTERNALS__: {
+        invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+      };
+    };
+    w.__e2eRecreate = { done: false, error: null };
+    w.__TAURI_INTERNALS__
+      .invoke('recreate_project_containers', { project: name })
+      .then(() => {
+        w.__e2eRecreate = { done: true, error: null };
+      })
+      .catch((e: unknown) => {
+        w.__e2eRecreate = { done: true, error: String(e) };
+      });
+  }, project);
+  const run = await browser.waitUntil(
+    async () => {
+      const now = await browser.execute(
+        () => (window as unknown as { __e2eRecreate: RecreateRun }).__e2eRecreate
+      );
+      return now.done ? now : false;
+    },
+    {
+      timeout: timeoutMs,
+      timeoutMsg: `recreate_project_containers did not finish after ${timeoutMs}ms`,
+    }
+  );
+  if (run.error !== null) throw new Error(`restart failed: ${run.error}`);
 }

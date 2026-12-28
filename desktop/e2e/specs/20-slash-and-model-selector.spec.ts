@@ -1,5 +1,10 @@
 import { switchToProject, activeProjectSlug } from '../helpers/projects';
-import { confirmRestartAndWait, FLAKY_STEP_RETRIES, RESTART_WAIT_MS } from '../helpers/shell';
+import {
+  applyPendingChangesAndWait,
+  FLAKY_STEP_RETRIES,
+  RESTART_WAIT_MS,
+  servicesWaitingForRestart,
+} from '../helpers/shell';
 import { waitForHealthy } from '../helpers/health';
 import { restartAppAndReconnect } from '../helpers/app-restart';
 import { chatSpawn, waitForReadySession } from '../helpers/spawn-args';
@@ -310,7 +315,7 @@ describe('Slash Popover + Model/Effort Selector', function () {
     console.log(`[20-slash-and-model-selector] switching to model-selector option: ${targetId}`);
     await pickModelOption(targetId);
 
-    expect(await $('[data-testid="restart-overlay"]').isExisting()).toBe(false);
+    expect(await servicesWaitingForRestart()).toEqual([]);
     await waitForHealthy(E2E_PROJECT_NAME);
 
     await $('[data-testid="control-chip"][data-command="model"]').waitForExist({
@@ -343,7 +348,7 @@ describe('Slash Popover + Model/Effort Selector', function () {
     const local = requireLocalLlm();
     await openSettings();
     await configureLocalProvider(local.baseUrl, local.apiKey);
-    await confirmRestartAndWait();
+    await applyPendingChangesAndWait();
     await openChat();
 
     await pickComposerModel(local.model);
@@ -352,7 +357,7 @@ describe('Slash Popover + Model/Effort Selector', function () {
 
     await openSettings();
     await configureOpenRouter(requireOpenrouterKey());
-    await confirmRestartAndWait();
+    await applyPendingChangesAndWait();
     await openChat();
   });
 
@@ -361,12 +366,12 @@ describe('Slash Popover + Model/Effort Selector', function () {
     this.timeout(2 * RESTART_WAIT_MS + 60_000);
     await openSettings();
     await configureOpenRouter(requireOpenrouterKey());
-    const restartBtn = await $('[data-testid="restart-now-btn"]');
-    const restartRequested = await restartBtn.waitForExist({ timeout: 10_000 }).then(
+    const applyBtn = await $('[data-testid="pending-changes-apply"]');
+    const restartRequested = await applyBtn.waitForExist({ timeout: 10_000 }).then(
       () => true,
       () => false
     );
-    if (restartRequested) await confirmRestartAndWait();
+    if (restartRequested) await applyPendingChangesAndWait();
     await openChat();
     await startNewConversation();
 
