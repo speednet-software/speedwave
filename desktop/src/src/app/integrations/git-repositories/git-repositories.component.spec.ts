@@ -2,10 +2,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { GitRepositoriesComponent } from './git-repositories.component';
 import { TauriService } from '../../services/tauri.service';
-import { ProjectStateService } from '../../services/project-state.service';
-import { LoggerService } from '../../services/logger.service';
+import { PendingChangesService } from '../../services/pending-changes.service';
 import { MockTauriService } from '../../testing/mock-tauri.service';
-import { makeMockLogger } from '../../testing/mock-logger';
 import { createDeferred } from '../../testing/deferred';
 import type { GitForgeService, GitRepositoriesView } from '../../models/integration';
 
@@ -16,11 +14,8 @@ function view(overrides?: Partial<GitRepositoriesView>): GitRepositoriesView {
 describe('GitRepositoriesComponent', () => {
   let fixture: ComponentFixture<GitRepositoriesComponent>;
   let tauri: MockTauriService;
-  let logger: ReturnType<typeof makeMockLogger>;
-  let projectState: {
-    isSettledOn: ReturnType<typeof vi.fn>;
-    status: ReturnType<typeof vi.fn>;
-    requestRestartFor: ReturnType<typeof vi.fn>;
+  let pendingChanges: {
+    refresh: ReturnType<typeof vi.fn>;
   };
   let calls: { cmd: string; args?: Record<string, unknown> }[];
   let responses: Record<string, () => Promise<unknown>>;
@@ -57,7 +52,6 @@ describe('GitRepositoriesComponent', () => {
     calls = [];
     responses = {
       get_git_repositories: async () => view(),
-      restart_llm_proxy: async () => undefined,
     };
     tauri = new MockTauriService();
     tauri.invokeHandler = async (cmd, args) => {
@@ -66,18 +60,14 @@ describe('GitRepositoriesComponent', () => {
       if (!handler) throw new Error(`unexpected ${cmd}`);
       return handler();
     };
-    logger = makeMockLogger();
-    projectState = {
-      isSettledOn: vi.fn().mockReturnValue(true),
-      status: vi.fn().mockReturnValue('ready'),
-      requestRestartFor: vi.fn(),
+    pendingChanges = {
+      refresh: vi.fn(),
     };
     TestBed.configureTestingModule({
       imports: [GitRepositoriesComponent],
       providers: [
         { provide: TauriService, useValue: tauri },
-        { provide: LoggerService, useValue: logger },
-        { provide: ProjectStateService, useValue: projectState },
+        { provide: PendingChangesService, useValue: pendingChanges },
       ],
     });
   });
@@ -114,7 +104,7 @@ describe('GitRepositoriesComponent', () => {
     expect(el('git-repositories-empty-notice')).toBeNull();
   });
 
-  it('adds the trimmed entry, renders the returned list and restarts the proxy', async () => {
+  it('adds the trimmed entry, renders the returned list and refreshes the pending changes', async () => {
     responses['add_git_repository'] = async () => view({ repositories: ['acme/api'] });
     await create();
     await type('  acme/api  ');
@@ -126,18 +116,16 @@ describe('GitRepositoriesComponent', () => {
     });
     expect(el('git-repositories-row-acme/api')).not.toBeNull();
     expect((el('git-repositories-input') as HTMLInputElement).value).toBe('');
-    expect(invoked('restart_llm_proxy')[0].args).toEqual({ project: 'proj' });
-    expect(projectState.requestRestartFor).not.toHaveBeenCalled();
+    expect(pendingChanges.refresh).toHaveBeenCalledWith('proj');
   });
 
-  it('does not touch the proxy while the integration is disabled', async () => {
+  it('does not refresh the pending changes while the integration is disabled', async () => {
     responses['add_git_repository'] = async () => view({ repositories: ['acme/api'] });
     await create(false);
     await type('acme/api');
     await click('git-repositories-add');
     expect(invoked('add_git_repository')).toHaveLength(1);
-    expect(invoked('restart_llm_proxy')).toHaveLength(0);
-    expect(projectState.requestRestartFor).not.toHaveBeenCalled();
+    expect(pendingChanges.refresh).not.toHaveBeenCalled();
   });
 
   it('shows the error of a rejected add and keeps the input', async () => {
@@ -149,7 +137,7 @@ describe('GitRepositoriesComponent', () => {
     await click('git-repositories-add');
     expect(el('git-repositories-error')?.textContent).toContain('A bare * is not allowed');
     expect((el('git-repositories-input') as HTMLInputElement).value).toBe('*');
-    expect(invoked('restart_llm_proxy')).toHaveLength(0);
+    expect(pendingChanges.refresh).not.toHaveBeenCalled();
   });
 
   it('adds with Enter in the field', async () => {
@@ -175,7 +163,7 @@ describe('GitRepositoriesComponent', () => {
     expect(el('git-repositories-suggestions')).toBeNull();
   });
 
-  it('removes an entry and restarts the proxy', async () => {
+  it('removes an entry and refreshes the pending changes', async () => {
     responses['get_git_repositories'] = async () => view({ repositories: ['acme/api'] });
     responses['remove_git_repository'] = async () => view();
     await create();
@@ -186,39 +174,7 @@ describe('GitRepositoriesComponent', () => {
       entry: 'acme/api',
     });
     expect(el('git-repositories-row-acme/api')).toBeNull();
-    expect(invoked('restart_llm_proxy')).toHaveLength(1);
-  });
-
-  it('falls back to requestRestartFor when restart_llm_proxy fails', async () => {
-    responses['add_git_repository'] = async () => view({ repositories: ['acme/api'] });
-    responses['restart_llm_proxy'] = async () => {
-      throw new Error('proxy down');
-    };
-    await create();
-    await type('acme/api');
-    await click('git-repositories-add');
-    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('proxy down'));
-    expect(projectState.requestRestartFor).toHaveBeenCalledWith('proj');
-  });
-
-  it('requests a restart without hot-reload when the project is not settled', async () => {
-    projectState.isSettledOn.mockReturnValue(false);
-    responses['add_git_repository'] = async () => view({ repositories: ['acme/api'] });
-    await create();
-    await type('acme/api');
-    await click('git-repositories-add');
-    expect(invoked('restart_llm_proxy')).toHaveLength(0);
-    expect(projectState.requestRestartFor).toHaveBeenCalledWith('proj');
-  });
-
-  it('requests a restart without hot-reload when the project is not ready', async () => {
-    projectState.status.mockReturnValue('starting');
-    responses['add_git_repository'] = async () => view({ repositories: ['acme/api'] });
-    await create();
-    await type('acme/api');
-    await click('git-repositories-add');
-    expect(invoked('restart_llm_proxy')).toHaveLength(0);
-    expect(projectState.requestRestartFor).toHaveBeenCalledWith('proj');
+    expect(pendingChanges.refresh).toHaveBeenCalledWith('proj');
   });
 
   it('disables Add and explains when the host is unusable', async () => {

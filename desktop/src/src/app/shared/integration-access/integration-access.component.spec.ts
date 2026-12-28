@@ -4,7 +4,7 @@ import { Router } from '@angular/router';
 
 import { IntegrationAccessComponent } from './integration-access.component';
 import { TauriService } from '../../services/tauri.service';
-import { ProjectStateService } from '../../services/project-state.service';
+import { PendingChangesService } from '../../services/pending-changes.service';
 import { MockTauriService } from '../../testing/mock-tauri.service';
 import { createDeferred } from '../../testing/deferred';
 import type { IntegrationAccessView } from '../../models/access';
@@ -16,8 +16,8 @@ function view(overrides?: Partial<IntegrationAccessView>): IntegrationAccessView
 describe('IntegrationAccessComponent', () => {
   let fixture: ComponentFixture<IntegrationAccessComponent>;
   let tauri: MockTauriService;
-  let projectState: {
-    requestRestartFor: ReturnType<typeof vi.fn>;
+  let pendingChanges: {
+    refresh: ReturnType<typeof vi.fn>;
   };
   let router: { navigate: ReturnType<typeof vi.fn> };
   let calls: { cmd: string; args?: Record<string, unknown> }[];
@@ -61,14 +61,14 @@ describe('IntegrationAccessComponent', () => {
       return handler();
     };
     router = { navigate: vi.fn().mockResolvedValue(true) };
-    projectState = {
-      requestRestartFor: vi.fn(),
+    pendingChanges = {
+      refresh: vi.fn(),
     };
     TestBed.configureTestingModule({
       imports: [IntegrationAccessComponent],
       providers: [
         { provide: TauriService, useValue: tauri },
-        { provide: ProjectStateService, useValue: projectState },
+        { provide: PendingChangesService, useValue: pendingChanges },
         { provide: Router, useValue: router },
       ],
     });
@@ -139,7 +139,7 @@ describe('IntegrationAccessComponent', () => {
       service: 'mail',
       mode: 'read_only',
     });
-    expect(projectState.requestRestartFor).toHaveBeenCalledWith('proj');
+    expect(pendingChanges.refresh).toHaveBeenCalledWith('proj');
     expect(toggle().checked).toBe(true);
   });
 
@@ -241,7 +241,7 @@ describe('IntegrationAccessComponent', () => {
     await settle();
 
     expect(el('integration-access-error')?.textContent).toContain('unknown integration: slack');
-    expect(projectState.requestRestartFor).not.toHaveBeenCalled();
+    expect(pendingChanges.refresh).not.toHaveBeenCalled();
     expect(toggle().checked).toBe(false);
   });
 

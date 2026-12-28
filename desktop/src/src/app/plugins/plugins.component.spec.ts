@@ -1,10 +1,11 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { Router } from '@angular/router';
 import { PluginsComponent } from './plugins.component';
 import { TauriService } from '../services/tauri.service';
 import { ProjectStateService } from '../services/project-state.service';
+import { PendingChangesService } from '../services/pending-changes.service';
 import { MockTauriService } from '../testing/mock-tauri.service';
 import { createDeferred } from '../testing/deferred';
 
@@ -85,6 +86,7 @@ describe('PluginsComponent', () => {
   let fixture: ComponentFixture<PluginsComponent>;
   let mockTauri: MockTauriService;
   let projectState: ProjectStateService;
+  let refreshSpy: MockInstance<PendingChangesService['refresh']>;
 
   beforeEach(async () => {
     openMock.mockReset();
@@ -100,6 +102,7 @@ describe('PluginsComponent', () => {
     projectState = TestBed.inject(ProjectStateService);
     projectState.activeProject.set('test-project');
     projectState.status.set('ready');
+    refreshSpy = vi.spyOn(TestBed.inject(PendingChangesService), 'refresh').mockResolvedValue();
 
     fixture = TestBed.createComponent(PluginsComponent);
     component = fixture.componentInstance;
@@ -157,12 +160,12 @@ describe('PluginsComponent', () => {
   });
 
   describe('handleTogglePlugin()', () => {
-    it('sets enabled and marks needsRestart', async () => {
+    it('sets enabled and refreshes the pending changes', async () => {
       await component.ngOnInit();
       const event = { target: { checked: false } } as unknown as Event;
       await component.handleTogglePlugin({ plugin: component.plugins[0], event });
       expect(component.plugins[0].enabled).toBe(false);
-      expect(projectState.needsRestart).toBe(true);
+      expect(refreshSpy).toHaveBeenCalledWith();
     });
 
     it('invokes set_plugin_enabled', async () => {
@@ -216,7 +219,7 @@ describe('PluginsComponent', () => {
         slug: 'example-plugin',
         credentials: { api_key: 'secret-123' },
       });
-      expect(projectState.needsRestart).toBe(true);
+      expect(refreshSpy).toHaveBeenCalledWith();
     });
 
     it('auto-enables plugin after save when configured and not enabled', async () => {
@@ -267,7 +270,7 @@ describe('PluginsComponent', () => {
   });
 
   describe('handleSaveCredentials() ordering', () => {
-    it('calls set_plugin_enabled before requestRestart', async () => {
+    it('calls set_plugin_enabled before refreshing the pending changes', async () => {
       await component.ngOnInit();
       const callLog: string[] = [];
 
@@ -283,10 +286,8 @@ describe('PluginsComponent', () => {
         return undefined;
       };
 
-      const originalRequestRestart = projectState.requestRestart.bind(projectState);
-      vi.spyOn(projectState, 'requestRestart').mockImplementation(() => {
-        callLog.push('requestRestart');
-        originalRequestRestart();
+      refreshSpy.mockImplementation(async () => {
+        callLog.push('refresh');
       });
 
       await component.handleSaveCredentials({
@@ -295,29 +296,29 @@ describe('PluginsComponent', () => {
       });
 
       const enableIdx = callLog.indexOf('set_plugin_enabled');
-      const restartIdx = callLog.indexOf('requestRestart');
+      const refreshIdx = callLog.indexOf('refresh');
       expect(enableIdx).toBeGreaterThanOrEqual(0);
-      expect(restartIdx).toBeGreaterThanOrEqual(0);
-      expect(enableIdx).toBeLessThan(restartIdx);
+      expect(refreshIdx).toBeGreaterThanOrEqual(0);
+      expect(enableIdx).toBeLessThan(refreshIdx);
     });
 
-    it('does not call requestRestart when save_plugin_credentials fails', async () => {
+    it('does not refresh the pending changes when save_plugin_credentials fails', async () => {
       await component.ngOnInit();
       mockTauri.invokeHandler = async (cmd: string) => {
         if (cmd === 'save_plugin_credentials') throw new Error('save failed');
         return undefined;
       };
-      const restartSpy = vi.spyOn(projectState, 'requestRestart');
+      refreshSpy.mockClear();
       await component.handleSaveCredentials({
         plugin: component.plugins[0],
         credentials: { api_key: 'key' },
       });
-      expect(restartSpy).not.toHaveBeenCalled();
+      expect(refreshSpy).not.toHaveBeenCalled();
     });
   });
 
   describe('handleDeleteCredentials()', () => {
-    it('invokes delete_plugin_credentials and marks needsRestart', async () => {
+    it('invokes delete_plugin_credentials and refreshes the pending changes', async () => {
       await component.ngOnInit();
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
       await component.handleDeleteCredentials(component.plugins[0]);
@@ -325,7 +326,7 @@ describe('PluginsComponent', () => {
         project: 'test-project',
         slug: 'example-plugin',
       });
-      expect(projectState.needsRestart).toBe(true);
+      expect(refreshSpy).toHaveBeenCalledWith();
     });
 
     it('sets error on failure', async () => {
@@ -346,7 +347,7 @@ describe('PluginsComponent', () => {
       await component.handleRemovePlugin(component.plugins[0]);
       expect(invokeSpy).toHaveBeenCalledWith('remove_plugin', { slug: 'example-plugin' });
       expect(component.success).toContain('Example Plugin CRM');
-      expect(projectState.needsRestart).toBe(true);
+      expect(refreshSpy).toHaveBeenCalledWith();
     });
 
     it('sets error on failure', async () => {
@@ -390,7 +391,7 @@ describe('PluginsComponent', () => {
         zipPath: '/tmp/example-plugin-1.0.0.zip',
       });
       expect(component.success).toBe('Plugin installed');
-      expect(projectState.needsRestart).toBe(true);
+      expect(refreshSpy).toHaveBeenCalledWith();
     });
 
     it('does nothing when dialog is cancelled', async () => {

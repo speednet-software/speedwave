@@ -20,6 +20,7 @@ import {
   setPluginEnabled,
 } from '../services/tauri-commands.generated';
 import { ProjectStateService } from '../services/project-state.service';
+import { PendingChangesService } from '../services/pending-changes.service';
 import {
   PluginInstallProgress,
   PluginManifestSummary,
@@ -27,6 +28,7 @@ import {
   PluginsResponse,
 } from '../models/plugin';
 import { ProjectPillComponent } from '../project-switcher/project-pill.component';
+import { PendingChangesBarComponent } from '../shared/pending-changes-bar/pending-changes-bar.component';
 import {
   ProgressStepsComponent,
   type SetupStep,
@@ -96,7 +98,7 @@ const RESOURCE_ONLY_INSTALL_STEPS: readonly SetupStep[] = [
 /** Manages installed plugins: list, install, remove, enable/disable, credentials. */
 @Component({
   selector: 'app-plugins',
-  imports: [CommonModule, ProjectPillComponent, ProgressStepsComponent],
+  imports: [CommonModule, ProjectPillComponent, ProgressStepsComponent, PendingChangesBarComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     @if (installing) {
@@ -143,6 +145,8 @@ const RESOURCE_ONLY_INSTALL_STEPS: readonly SetupStep[] = [
         <app-project-pill />
       </div>
     </div>
+
+    <app-pending-changes-bar />
 
     <div class="flex-1 overflow-y-auto p-4 md:p-6" data-testid="plugins-body">
       <div class="mx-auto max-w-3xl">
@@ -311,6 +315,7 @@ export class PluginsComponent implements OnInit, OnDestroy {
   private router = inject(Router);
   private tauri = inject(TauriService);
   private projectState = inject(ProjectStateService);
+  private pendingChanges = inject(PendingChangesService);
   private unsubProjectReady: (() => void) | null = null;
 
   /** Loads the active project and plugins on init. */
@@ -478,7 +483,7 @@ export class PluginsComponent implements OnInit, OnDestroy {
         zipPath,
       });
       this.success = msg;
-      this.projectState.requestRestart();
+      void this.pendingChanges.refresh();
       await this.loadPlugins();
     } catch (e: unknown) {
       this.error = e instanceof Error ? e.message : String(e);
@@ -557,7 +562,7 @@ export class PluginsComponent implements OnInit, OnDestroy {
         serviceId: sid,
         enabled: next,
       });
-      this.projectState.requestRestart();
+      void this.pendingChanges.refresh();
     } catch (e: unknown) {
       plugin.enabled = previous;
       this.error = e instanceof Error ? e.message : String(e);
@@ -582,7 +587,7 @@ export class PluginsComponent implements OnInit, OnDestroy {
         enabled,
       });
       plugin.enabled = enabled;
-      this.projectState.requestRestart();
+      void this.pendingChanges.refresh();
     } catch (e: unknown) {
       this.error = e instanceof Error ? e.message : String(e);
       (event.target as HTMLInputElement).checked = !enabled;
@@ -622,7 +627,7 @@ export class PluginsComponent implements OnInit, OnDestroy {
         updated.enabled = true;
       }
 
-      this.projectState.requestRestart();
+      void this.pendingChanges.refresh();
     } catch (e: unknown) {
       this.error = e instanceof Error ? e.message : String(e);
     }
@@ -641,7 +646,7 @@ export class PluginsComponent implements OnInit, OnDestroy {
         project: this.activeProject,
         slug: plugin.slug,
       });
-      this.projectState.requestRestart();
+      void this.pendingChanges.refresh();
       await this.loadPlugins();
     } catch (e: unknown) {
       this.error = e instanceof Error ? e.message : String(e);
@@ -659,7 +664,7 @@ export class PluginsComponent implements OnInit, OnDestroy {
     try {
       await removePlugin(this.tauri, { slug: plugin.slug });
       this.success = `Plugin '${plugin.name}' removed`;
-      this.projectState.requestRestart();
+      void this.pendingChanges.refresh();
       await this.loadPlugins();
     } catch (e: unknown) {
       this.error = e instanceof Error ? e.message : String(e);

@@ -18,7 +18,7 @@ import {
   probeOtlpEndpoint,
   updateTelemetryConfig,
 } from '../../services/tauri-commands.generated';
-import { ProjectStateService } from '../../services/project-state.service';
+import { PendingChangesService } from '../../services/pending-changes.service';
 import { SettingsDirtyService } from '../settings-dirty.service';
 import { ToggleComponent } from '../../shared/toggle.component';
 import { eventChecked, eventValue } from '../../shared/dom-event';
@@ -587,7 +587,7 @@ export class TelemetrySectionComponent implements OnInit, OnDestroy {
 
   private readonly tauri = inject(TauriService);
   private readonly cdr = inject(ChangeDetectorRef);
-  private readonly projectState = inject(ProjectStateService);
+  private readonly pendingChanges = inject(PendingChangesService);
   private readonly dirtyRegistry = inject(SettingsDirtyService);
   private savedTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -833,7 +833,7 @@ export class TelemetrySectionComponent implements OnInit, OnDestroy {
       if (this.error()) {
         this.saveError.set(this.error());
       } else {
-        this.projectState.requestRestart();
+        void this.pendingChanges.refresh();
         this.saved.set(true);
         if (this.savedTimer !== null) {
           clearTimeout(this.savedTimer);

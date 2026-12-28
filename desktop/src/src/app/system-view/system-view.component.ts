@@ -9,7 +9,9 @@ import {
 import { TauriService } from '../services/tauri.service';
 import { getHealth, recreateProjectContainers } from '../services/tauri-commands.generated';
 import { ProjectStateService } from '../services/project-state.service';
+import { PendingChangesService } from '../services/pending-changes.service';
 import type { HealthReport } from '../models/health';
+import { PendingChangesBarComponent } from '../shared/pending-changes-bar/pending-changes-bar.component';
 
 /** How often the system view polls the backend for a fresh health report. */
 export const SYSTEM_REFRESH_INTERVAL_MS = 5000;
@@ -21,6 +23,7 @@ export const SYSTEM_REFRESH_INTERVAL_MS = 5000;
 @Component({
   selector: 'app-system-view',
   changeDetection: ChangeDetectionStrategy.OnPush,
+  imports: [PendingChangesBarComponent],
   templateUrl: './system-view.component.html',
   host: { class: 'block bg-sw-bg-darkest min-h-screen p-6 text-sw-text' },
 })
@@ -37,6 +40,7 @@ export class SystemViewComponent implements OnInit, OnDestroy {
   private refreshTimer: ReturnType<typeof setInterval> | null = null;
   private readonly tauri = inject(TauriService);
   private readonly projectState = inject(ProjectStateService);
+  private readonly pendingChanges = inject(PendingChangesService);
   private readonly cdr = inject(ChangeDetectorRef);
 
   /** Starts the polling cycle and runs an immediate first fetch. */
@@ -84,6 +88,7 @@ export class SystemViewComponent implements OnInit, OnDestroy {
     try {
       await recreateProjectContainers(this.tauri, { project });
       await this.refresh();
+      await this.pendingChanges.refresh(project);
     } catch (e: unknown) {
       this.error = e instanceof Error ? e.message : String(e);
     } finally {

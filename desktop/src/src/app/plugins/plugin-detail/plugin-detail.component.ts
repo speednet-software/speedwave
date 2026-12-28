@@ -23,6 +23,7 @@ import {
   startPluginOauth,
 } from '../../services/tauri-commands.generated';
 import { ProjectStateService } from '../../services/project-state.service';
+import { PendingChangesService } from '../../services/pending-changes.service';
 import { LoggerService } from '../../services/logger.service';
 import {
   PluginStatusEntry,
@@ -38,6 +39,7 @@ import { PluginSettingsFormComponent } from '../plugin-settings-form/plugin-sett
 import { PluginCredentialsFormComponent } from '../plugin-credentials-form/plugin-credentials-form.component';
 import { IntegrationAccessComponent } from '../../shared/integration-access/integration-access.component';
 import { ProjectPillComponent } from '../../project-switcher/project-pill.component';
+import { PendingChangesBarComponent } from '../../shared/pending-changes-bar/pending-changes-bar.component';
 import { TooltipDirective } from '../../shared/tooltip.directive';
 import { parseMarkdownSync, pluginMarkdown } from '../../shared/markdown';
 import { MermaidSlotsDirective } from '../../shared/mermaid-slots.directive';
@@ -53,6 +55,7 @@ const NO_ACTIVE_PROJECT_MSG = 'No active project — open or create a project fi
 @Component({
   selector: 'app-plugin-detail',
   imports: [
+    PendingChangesBarComponent,
     CommonModule,
     PluginSettingsFormComponent,
     PluginCredentialsFormComponent,
@@ -116,6 +119,8 @@ const NO_ACTIVE_PROJECT_MSG = 'No active project — open or create a project fi
         <app-project-pill />
       </div>
     </div>
+
+    <app-pending-changes-bar />
 
     <div class="flex-1 overflow-y-auto p-4 md:p-6" data-testid="detail-body">
       <div class="mx-auto max-w-3xl">
@@ -494,6 +499,7 @@ export class PluginDetailComponent implements OnInit, OnDestroy {
   private cdr = inject(ChangeDetectorRef);
   private tauri = inject(TauriService);
   private projectState = inject(ProjectStateService);
+  private pendingChanges = inject(PendingChangesService);
   private log = inject(LoggerService);
   protected activeProject: string | null = null;
   private unsubProjectReady: (() => void) | null = null;
@@ -626,7 +632,7 @@ export class PluginDetailComponent implements OnInit, OnDestroy {
     this.cdr.markForCheck();
     try {
       await removePlugin(this.tauri, { slug: this.plugin.slug });
-      this.projectState.requestRestart();
+      void this.pendingChanges.refresh();
       this.router.navigate(['/plugins']);
     } catch (e: unknown) {
       this.error = e instanceof Error ? e.message : String(e);
@@ -650,7 +656,7 @@ export class PluginDetailComponent implements OnInit, OnDestroy {
         serviceId: sid,
         enabled: next,
       });
-      this.projectState.requestRestart();
+      void this.pendingChanges.refresh();
     } catch (e: unknown) {
       this.plugin.enabled = previous;
       this.error = e instanceof Error ? e.message : String(e);
@@ -690,7 +696,7 @@ export class PluginDetailComponent implements OnInit, OnDestroy {
       return false;
     }
     this.success = successMsg;
-    this.projectState.requestRestart();
+    void this.pendingChanges.refresh();
     await this.loadPlugin(slug);
     if (this.error) {
       this.log.warn(`plugin reload after mutation failed: ${this.error}`);
@@ -821,7 +827,7 @@ export class PluginDetailComponent implements OnInit, OnDestroy {
       this.activeOAuthRequestId = null;
       this.oauthRedirectUri = null;
       await this.loadPlugin(slug);
-      this.projectState.requestRestart();
+      void this.pendingChanges.refresh();
     }
     if (['error', 'expired', 'cancelled'].includes(payload.status)) {
       this.activeOAuthRequestId = null;

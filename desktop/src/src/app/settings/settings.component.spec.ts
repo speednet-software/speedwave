@@ -9,6 +9,7 @@ import { SecuritySectionComponent } from './security-section/security-section.co
 import { TauriService } from '../services/tauri.service';
 import { FeatureFlagsService } from '../services/feature-flags.service';
 import { ProjectStateService } from '../services/project-state.service';
+import { PendingChangesService } from '../services/pending-changes.service';
 import { ThemeService, THEME_IDS, THEME_MODES } from '../services/theme.service';
 import { MockTauriService } from '../testing/mock-tauri.service';
 import { FakeFeatureFlagsService } from '../testing/fake-feature-flags.service';
@@ -289,7 +290,6 @@ describe('SettingsComponent', () => {
     let authStatus: (project: string) => Promise<unknown>;
     let updateLlmConfig: (update: Record<string, unknown>) => Promise<unknown>;
     let updateSecurityPolicy: (project: unknown) => Promise<unknown>;
-    let restartLlmProxy: () => Promise<unknown>;
 
     function refuseUnlessActive(project: unknown): void {
       if (project != null && project !== backendProject) {
@@ -307,7 +307,6 @@ describe('SettingsComponent', () => {
       authStatus = async () => ({ api_key_configured: false, oauth_authenticated: false });
       updateLlmConfig = async (update) => refuseUnlessActive(update['project']);
       updateSecurityPolicy = async (project) => refuseUnlessActive(project);
-      restartLlmProxy = async () => undefined;
       const base = mockTauri.invokeHandler;
       mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
         switch (cmd) {
@@ -331,8 +330,6 @@ describe('SettingsComponent', () => {
             return updateLlmConfig(args?.['update'] as Record<string, unknown>);
           case 'update_security_policy':
             return updateSecurityPolicy(args?.['project']);
-          case 'restart_llm_proxy':
-            return restartLlmProxy();
           default:
             return base(cmd, args);
         }
@@ -486,12 +483,15 @@ describe('SettingsComponent', () => {
       expect(component.error).toContain('nothing was saved');
     });
 
-    it('still requests the restart of a save that lands after Settings is left', async () => {
+    it('still refreshes the pending changes of a save that lands after Settings is left', async () => {
       const save = createDeferred();
       updateLlmConfig = () => save.promise;
-      const restart = vi.spyOn(TestBed.inject(ProjectStateService), 'requestRestart');
+      const refresh = vi
+        .spyOn(TestBed.inject(PendingChangesService), 'refresh')
+        .mockResolvedValue();
       const warn = vi.spyOn(console, 'warn');
       const form = await showProject('with-openrouter');
+      refresh.mockClear();
 
       const saving = form.saveConfig();
       await settle();
@@ -499,63 +499,29 @@ describe('SettingsComponent', () => {
       save.resolve();
       await saving;
 
-      expect(restart).toHaveBeenCalledTimes(1);
+      expect(refresh.mock.calls).toEqual([['with-openrouter']]);
       expect(
         warn.mock.calls.filter((args) => args.some((a) => String(a).includes('NG0953')))
       ).toEqual([]);
     });
 
-    it('requests no restart for a save that lands after a switch replaced its form', async () => {
+    it('refreshes the pending changes of the project a replaced form saved', async () => {
       const save = createDeferred();
       updateLlmConfig = () => save.promise;
-      const restart = vi.spyOn(TestBed.inject(ProjectStateService), 'requestRestart');
+      const refresh = vi
+        .spyOn(TestBed.inject(PendingChangesService), 'refresh')
+        .mockResolvedValue();
       const before = await showProject('with-openrouter');
+      refresh.mockClear();
 
       const saving = before.saveConfig();
       await settle();
       await showProject('no-llm');
+      refresh.mockClear();
       save.resolve();
       await saving;
 
-      expect(restart).not.toHaveBeenCalled();
-    });
-
-    it('keeps the restart of a save that lands while a switch runs for a switch that fails back', async () => {
-      await listenToSwitches();
-      const save = createDeferred();
-      updateLlmConfig = () => save.promise;
-      const projectState = TestBed.inject(ProjectStateService);
-      const restart = vi.spyOn(projectState, 'requestRestart');
-      const owed = vi.spyOn(projectState, 'requestRestartFor');
-      const form = await showProject('with-openrouter');
-
-      const saving = form.saveConfig();
-      await settle();
-      startSwitch('no-llm');
-      save.resolve();
-      await saving;
-
-      expect(restart).not.toHaveBeenCalled();
-      expect(owed).toHaveBeenCalledWith('with-openrouter');
-    });
-
-    it('requests no restart when the proxy restart fails after a switch started', async () => {
-      await listenToSwitches();
-      const projectState = TestBed.inject(ProjectStateService);
-      const restart = vi.spyOn(projectState, 'requestRestart');
-      let proxyRestarts = 0;
-      restartLlmProxy = async () => {
-        proxyRestarts++;
-        startSwitch('no-llm');
-        throw new Error('proxy restart failed');
-      };
-      const form = await showProject('with-openrouter');
-      projectState.status.set('ready');
-
-      await form.saveConfig();
-
-      expect(proxyRestarts).toBe(1);
-      expect(restart).not.toHaveBeenCalled();
+      expect(refresh.mock.calls).toEqual([['with-openrouter']]);
     });
 
     it('recreates the security section for the project a switch lands on', async () => {
@@ -568,31 +534,38 @@ describe('SettingsComponent', () => {
       expect(policyLoads).toEqual(['no-llm', 'with-openrouter']);
     });
 
-    it('requests no restart for a security save that lands after a switch', async () => {
+    it('refreshes the pending changes of the project a security save belongs to after a switch', async () => {
       const save = createDeferred();
       const sent: unknown[] = [];
       updateSecurityPolicy = (project) => {
         sent.push(project);
         return save.promise;
       };
-      const restart = vi.spyOn(TestBed.inject(ProjectStateService), 'requestRestart');
+      const refresh = vi
+        .spyOn(TestBed.inject(PendingChangesService), 'refresh')
+        .mockResolvedValue();
       await showProject('with-openrouter');
+      refresh.mockClear();
 
       const saving = securitySection().save();
       await settle();
       await showProject('no-llm');
+      refresh.mockClear();
       save.resolve();
       await saving;
 
       expect(sent).toEqual(['with-openrouter']);
-      expect(restart).not.toHaveBeenCalled();
+      expect(refresh.mock.calls).toEqual([['with-openrouter']]);
     });
 
-    it('still requests the restart of a security save that lands after Settings is left', async () => {
+    it('still refreshes the pending changes of a security save that lands after Settings is left', async () => {
       const save = createDeferred();
       updateSecurityPolicy = () => save.promise;
-      const restart = vi.spyOn(TestBed.inject(ProjectStateService), 'requestRestart');
+      const refresh = vi
+        .spyOn(TestBed.inject(PendingChangesService), 'refresh')
+        .mockResolvedValue();
       await showProject('with-openrouter');
+      refresh.mockClear();
 
       const saving = securitySection().save();
       await settle();
@@ -600,7 +573,7 @@ describe('SettingsComponent', () => {
       save.resolve();
       await saving;
 
-      expect(restart).toHaveBeenCalledTimes(1);
+      expect(refresh.mock.calls).toEqual([['with-openrouter']]);
     });
 
     it('recreates the forms without the dev-mode warning about a re-created collection', async () => {

@@ -25,6 +25,7 @@ import { ExperimentalSectionComponent } from './experimental-section/experimenta
 import { SleepSectionComponent } from './sleep-section/sleep-section.component';
 import { AccessSectionComponent } from './access-section/access-section.component';
 import { ProjectPillComponent } from '../project-switcher/project-pill.component';
+import { PendingChangesBarComponent } from '../shared/pending-changes-bar/pending-changes-bar.component';
 import { RecreateOnDirective } from '../shared/recreate-on.directive';
 import { ModalOverlayComponent } from '../shell/modal-overlay/modal-overlay.component';
 import { SettingsDirtyService } from './settings-dirty.service';
@@ -72,6 +73,7 @@ const MODE_CARDS: readonly ModeCard[] = THEME_MODES.map((id) => ({
 @Component({
   selector: 'app-settings',
   imports: [
+    PendingChangesBarComponent,
     RouterLink,
     LlmProviderComponent,
     AdvancedSectionComponent,
@@ -113,6 +115,8 @@ const MODE_CARDS: readonly ModeCard[] = THEME_MODES.map((id) => ({
         <app-project-pill />
       </div>
     </div>
+
+    <app-pending-changes-bar />
 
     <!-- Scrollable content -->
     <div class="flex-1 overflow-y-auto p-4 md:p-6">

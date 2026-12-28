@@ -39,7 +39,7 @@ const BROWSER_ENTRY_ID = 'browser';
 
 /**
  * Application shell — hosts the icon rail, routed content, global keyboard
- * shortcuts, and the blocking overlays (loading / check-failed / restart / error).
+ * shortcuts, and the blocking overlays (loading / check-failed / error).
  */
 @Component({
   selector: 'app-shell',
@@ -121,46 +121,6 @@ const BROWSER_ENTRY_ID = 'browser';
             <p class="mono mt-4 text-sm text-[var(--ink)]">{{ statusMessage }}</p>
           </div>
         }
-      }
-      @if (projectState.restarting) {
-        <div
-          class="fixed inset-0 z-[900] flex items-center justify-center bg-black/75 backdrop-blur-sm"
-          role="alertdialog"
-          aria-modal="true"
-          aria-label="Restarting containers"
-          data-testid="restart-overlay"
-        >
-          <div
-            class="w-[min(24rem,calc(100vw-2rem))] rounded border border-[var(--line-strong)] bg-[var(--bg-1)] p-5"
-          >
-            <div class="flex flex-col items-center">
-              <app-spin-icon class="block h-8 w-8 text-[var(--accent)]" />
-              <p class="mono mt-4 text-sm text-[var(--ink)]">Restarting containers...</p>
-              <p class="mono mt-2 text-[11px] text-[var(--ink-mute)]">This may take a while</p>
-            </div>
-          </div>
-        </div>
-      } @else if (
-        projectState.needsRestart &&
-        (projectState.status() === 'ready' || projectState.status() === 'auth_required')
-      ) {
-        <app-modal-overlay
-          [open]="true"
-          kicker="⚠ restart required"
-          kickerColor="amber"
-          modalTitle="Container config changed"
-          body="Applying this change needs a container restart. Running conversations will pause briefly."
-          [inlineError]="projectState.restartError"
-          primaryLabel="restart now"
-          secondaryLabel="later"
-          testId="restart-overlay"
-          primaryTestId="restart-now-btn"
-          secondaryTestId="restart-later-btn"
-          inlineErrorTestId="restart-error"
-          (primary)="restartContainers()"
-          (secondary)="dismissRestart()"
-          (closed)="dismissRestart()"
-        />
       }
       @if (chat.closeRequest() !== null) {
         <app-modal-overlay
@@ -450,16 +410,6 @@ export class ShellComponent implements OnInit, OnDestroy {
   /** Retries the system check (prereqs + security) on check_failed. */
   retryCheck(): void {
     this.projectState.ensureContainersRunning();
-  }
-
-  /** Triggers a container restart from the restart-required overlay. */
-  restartContainers(): void {
-    this.projectState.restartContainers(this.projectState.activeProject());
-  }
-
-  /** Dismisses the restart-required overlay without restarting. */
-  dismissRestart(): void {
-    this.projectState.dismissRestart();
   }
 
   /** Clears the active error banner. */

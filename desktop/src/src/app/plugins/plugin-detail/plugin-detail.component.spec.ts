@@ -1,10 +1,11 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, type MockInstance } from 'vitest';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Router } from '@angular/router';
 import { ActivatedRoute } from '@angular/router';
 import { PluginDetailComponent } from './plugin-detail.component';
 import { TauriService } from '../../services/tauri.service';
 import { ProjectStateService } from '../../services/project-state.service';
+import { PendingChangesService } from '../../services/pending-changes.service';
 import { MockTauriService } from '../../testing/mock-tauri.service';
 import { createDeferred } from '../../testing/deferred';
 import { createFakeMermaid, fakeMermaidLoader } from '../../testing/fake-mermaid';
@@ -148,6 +149,7 @@ async function initAndDetect(
 
 describe('PluginDetailComponent', () => {
   let mockTauri: MockTauriService;
+  let refreshSpy: MockInstance<PendingChangesService['refresh']>;
 
   function setup(slug = 'example-plugin') {
     mockTauri = new MockTauriService();
@@ -167,6 +169,7 @@ describe('PluginDetailComponent', () => {
     const projectState = TestBed.inject(ProjectStateService);
     projectState.activeProject.set('test-project');
     projectState.status.set('ready');
+    refreshSpy = vi.spyOn(TestBed.inject(PendingChangesService), 'refresh').mockResolvedValue();
 
     const fixture = TestBed.createComponent(PluginDetailComponent);
     return { component: fixture.componentInstance, fixture };
@@ -895,8 +898,7 @@ describe('PluginDetailComponent', () => {
           ? Promise.resolve({ request_id: 'rid', expires_in: 60 })
           : defaultInvokeHandler(cmd);
       await component.handleStartPluginOAuth();
-      const projectState = TestBed.inject(ProjectStateService);
-      const restartSpy = vi.spyOn(projectState, 'requestRestart');
+      refreshSpy.mockClear();
 
       mockTauri.dispatchEvent('plugin_oauth_progress', {
         status: 'success',
@@ -904,7 +906,7 @@ describe('PluginDetailComponent', () => {
         request_id: 'rid',
       });
       await new Promise((r) => setTimeout(r, 0));
-      expect(restartSpy).toHaveBeenCalled();
+      expect(refreshSpy).toHaveBeenCalledWith();
       expect(component.oauthRedirectUri).toBeNull();
     });
 
@@ -1022,12 +1024,11 @@ describe('PluginDetailComponent', () => {
       const { component, fixture } = setup();
       await initAndDetect(component, fixture);
       const projectState = TestBed.inject(ProjectStateService);
-      projectState.needsRestart = false;
       projectState.status.set('ready');
 
       await component.onConfirmUninstall();
 
-      expect(projectState.needsRestart).toBe(true);
+      expect(refreshSpy).toHaveBeenCalledWith();
       expect(mockRouter.navigate).toHaveBeenCalledWith(['/plugins']);
     });
 
@@ -1165,6 +1166,7 @@ describe('PluginDetailComponent', () => {
 
       const projectState = TestBed.inject(ProjectStateService);
       projectState.activeProject.set('test-project');
+      refreshSpy = vi.spyOn(TestBed.inject(PendingChangesService), 'refresh').mockResolvedValue();
 
       const fixture = TestBed.createComponent(PluginDetailComponent);
       return { component: fixture.componentInstance, fixture, mockTauri };
@@ -1287,16 +1289,15 @@ describe('PluginDetailComponent', () => {
       expect(fixture).toBeDefined();
     });
 
-    it('save success requests a container restart', async () => {
+    it('save success refreshes the pending changes', async () => {
       const { component, fixture } = setupWithAuth();
       await initAndDetect(component, fixture);
       const projectState = TestBed.inject(ProjectStateService);
-      projectState.needsRestart = false;
       projectState.status.set('ready');
 
       await component.onSaveCredentials({ credentials: { example_pat: 'tok_X' } });
 
-      expect(projectState.needsRestart).toBe(true);
+      expect(refreshSpy).toHaveBeenCalledWith();
     });
 
     it('save refreshes the plugin entry so the configured badge can flip', async () => {
@@ -1378,16 +1379,15 @@ describe('PluginDetailComponent', () => {
       expect(component.resetting).toBe(false);
     });
 
-    it('reset success requests a container restart', async () => {
+    it('reset success refreshes the pending changes', async () => {
       const { component, fixture } = setupWithAuth();
       await initAndDetect(component, fixture);
       const projectState = TestBed.inject(ProjectStateService);
-      projectState.needsRestart = false;
       projectState.status.set('ready');
 
       await component.onResetCredentials();
 
-      expect(projectState.needsRestart).toBe(true);
+      expect(refreshSpy).toHaveBeenCalledWith();
     });
 
     it('onResetCredentials sets an error (not silent return) when plugin is null', async () => {

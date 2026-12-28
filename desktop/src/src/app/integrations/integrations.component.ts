@@ -27,6 +27,7 @@ import {
   validateOsIntegrationsOnStartup,
 } from '../services/tauri-commands.generated';
 import { ProjectStateService } from '../services/project-state.service';
+import { PendingChangesService } from '../services/pending-changes.service';
 import { LoggerService } from '../services/logger.service';
 import { FeatureFlagsService } from '../services/feature-flags.service';
 import {
@@ -48,6 +49,7 @@ import { GitRepositoriesComponent } from './git-repositories/git-repositories.co
 import { IdeBridgeComponent } from './ide-bridge/ide-bridge.component';
 import { SlackMessageFooterComponent } from './slack-message-footer/slack-message-footer.component';
 import { ProjectPillComponent } from '../project-switcher/project-pill.component';
+import { PendingChangesBarComponent } from '../shared/pending-changes-bar/pending-changes-bar.component';
 
 /** Per-service dot colour cycle used in the table. */
 const SERVICE_DOT_COLOURS: readonly string[] = [
@@ -72,6 +74,7 @@ function dotColourFor(svc: IntegrationStatusEntry, index: number): string {
 @Component({
   selector: 'app-integrations',
   imports: [
+    PendingChangesBarComponent,
     ServiceCardComponent,
     RedmineConfigComponent,
     GitRepositoriesComponent,
@@ -96,6 +99,8 @@ function dotColourFor(svc: IntegrationStatusEntry, index: number): string {
         <app-project-pill />
       </div>
     </div>
+
+    <app-pending-changes-bar />
 
     <div class="flex-1 overflow-y-auto p-4 md:p-6" data-testid="integrations-body">
       <div class="mx-auto max-w-3xl">
@@ -482,10 +487,10 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
   private cdr = inject(ChangeDetectorRef);
   private tauri = inject(TauriService);
   private projectState = inject(ProjectStateService);
+  private pendingChanges = inject(PendingChangesService);
   private logger = inject(LoggerService);
   private flags = inject(FeatureFlagsService);
   private unsubProjectSettled: (() => void) | null = null;
-  private unsubStatusRefresher: (() => void) | null = null;
 
   protected readonly isGitForge = isGitForge;
 
@@ -509,9 +514,6 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
       }
       await this.loadActiveProject();
       await this.loadIntegrations();
-    });
-    this.unsubStatusRefresher = this.projectState.registerIntegrationStatusRefresher(() => {
-      void this.loadIntegrations();
     });
 
     this.unlistenOAuth = await this.subscribeOAuthProgress(
@@ -562,7 +564,7 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
             if (flowProject !== this.activeProject) return;
             if (enabledFeature) this.reportFeatureNotGranted(enabledFeature);
             await this.autoEnableIfConfigured(service);
-            this.projectState.requestRestart();
+            void this.pendingChanges.refresh();
           }
           if (['error', 'expired', 'cancelled'].includes(payload.status)) {
             this.deviceCodeInfo = null;
@@ -586,10 +588,6 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
     if (this.unsubProjectSettled) {
       this.unsubProjectSettled();
       this.unsubProjectSettled = null;
-    }
-    if (this.unsubStatusRefresher) {
-      this.unsubStatusRefresher();
-      this.unsubStatusRefresher = null;
     }
     if (this.unlistenOAuth) {
       this.unlistenOAuth();
@@ -863,7 +861,7 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
 
       await this.loadIntegrations();
       await this.autoEnableIfConfigured(payload.svc.service);
-      this.projectState.requestRestart();
+      void this.pendingChanges.refresh();
     } catch (e: unknown) {
       this.error = e instanceof Error ? e.message : String(e);
     }
@@ -1028,7 +1026,7 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
   }
 
   /**
-   * SSOT for user-toggled MCP service. Persists enabled state and requests restart.
+   * SSOT for user-toggled MCP service. Persists the enabled state and refreshes the pending changes.
    * @param svc - the integration being toggled
    * @param enabled - target enabled state
    */
@@ -1039,10 +1037,7 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
       enabled,
     });
     svc.enabled = enabled;
-    if (enabled) {
-      this.projectState.pendingJustEnabled = svc.service;
-    }
-    this.projectState.requestRestart();
+    void this.pendingChanges.refresh();
   }
 
   /**
@@ -1071,7 +1066,7 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
           (e) => e.service !== os.service
         );
       }
-      this.projectState.requestRestart();
+      void this.pendingChanges.refresh();
     } catch (e: unknown) {
       os.enabled = previous;
       const msg = e instanceof Error ? e.message : String(e);
@@ -1097,7 +1092,7 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
         enabled,
       });
       os.enabled = enabled;
-      this.projectState.requestRestart();
+      void this.pendingChanges.refresh();
     } catch (e: unknown) {
       this.error = e instanceof Error ? e.message : String(e);
       (event.target as HTMLInputElement).checked = !enabled;
@@ -1116,7 +1111,6 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
         project: this.activeProject,
         service: svc.service,
       });
-      this.projectState.requestRestart();
 
       const updated = this.services.find((s) => s.service === svc.service);
       if (updated) {
@@ -1132,6 +1126,7 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
       }
 
       await this.loadIntegrations();
+      void this.pendingChanges.refresh();
     } catch (e: unknown) {
       this.error = e instanceof Error ? e.message : String(e);
     }

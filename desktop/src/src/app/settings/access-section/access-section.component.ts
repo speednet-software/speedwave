@@ -12,7 +12,7 @@ import {
 
 import { TauriService } from '../../services/tauri.service';
 import { getAccessSettings, setReadOnlyMode } from '../../services/tauri-commands.generated';
-import { ProjectStateService } from '../../services/project-state.service';
+import { PendingChangesService } from '../../services/pending-changes.service';
 import { FeatureFlagsService } from '../../services/feature-flags.service';
 import { ToggleComponent } from '../../shared/toggle.component';
 import { AccessSettingsView, READ_ONLY_SECTION_ID } from '../../models/access';
@@ -130,7 +130,7 @@ export class AccessSectionComponent {
   protected readonly browserFlag = computed(() => this.flags.enabled('browser'));
 
   private readonly tauri = inject(TauriService);
-  private readonly projectState = inject(ProjectStateService);
+  private readonly pendingChanges = inject(PendingChangesService);
   private readonly flags = inject(FeatureFlagsService);
 
   /** Reloads the view when the project changes. */
@@ -156,7 +156,7 @@ export class AccessSectionComponent {
         enabled,
       });
       if (this.project() === project) this.view.set(next);
-      this.projectState.requestRestartFor(project);
+      void this.pendingChanges.refresh(project);
     } catch (e: unknown) {
       this.errorOccurred.emit(errorText(e));
       await this.load(project);

@@ -865,10 +865,9 @@ export class ChatSessionStore {
   }
 
   private async rerenderContainersForModel(pick: ModelPick): Promise<boolean> {
-    const outcome = await this.deps.projectState.restartContainers(pick.project);
-    if (outcome === 'restarted') return true;
+    const outcome = await this.deps.projectState.applyChanges(pick.project, null);
+    if (outcome === 'applied') return true;
     if (outcome === 'failed') {
-      this.deps.projectState.requestRestartFor(pick.project);
       if (this.isNewestSavedModelPick(pick)) {
         this.reportSelectionFailure(
           'compose re-render for the picked model',
