@@ -1397,22 +1397,39 @@ fn apply_or_roll_back(
     );
     match up_result {
         Ok(()) => Ok(()),
-        Err(e) if !needs_rollback(&e) => Err(anyhow::Error::from(e)),
-        Err(e) => Err(roll_back_after(rt, project, just_enabled, &e)),
+        Err(e) => Err(recover(rt, project, just_enabled, &e)),
     }
 }
 
-fn roll_back_after(
+struct Recovery {
+    disable_toggle: bool,
+    roll_back_containers: bool,
+}
+
+fn recovery_for(
+    error: &speedwave_runtime::api::settings::ApplyError,
+    just_enabled: Option<&str>,
+) -> Recovery {
+    use speedwave_runtime::api::settings::ApplyError;
+    Recovery {
+        disable_toggle: just_enabled.is_some(),
+        roll_back_containers: matches!(error, ApplyError::Up { .. } | ApplyError::TornDown(_)),
+    }
+}
+
+fn recover(
     rt: &speedwave_runtime::api::runtime::LockedRuntime,
     project: &str,
     just_enabled: Option<&str>,
     e: &speedwave_runtime::api::settings::ApplyError,
 ) -> anyhow::Error {
-    log::error!(
-        "compose up failed while restarting integration containers: {e}, attempting rollback"
-    );
-    if let Some(svc) = just_enabled {
+    log::error!("restarting integration containers failed: {e}");
+    let recovery = recovery_for(e, just_enabled);
+    if let Some(svc) = just_enabled.filter(|_| recovery.disable_toggle) {
         rollback_integration_to_disabled(project, svc);
+    }
+    if !recovery.roll_back_containers {
+        return anyhow::anyhow!("{e}");
     }
     match speedwave_runtime::api::update::rollback_containers(rt, project) {
         Err(rb_err) => {
@@ -1426,11 +1443,6 @@ fn roll_back_after(
             anyhow::anyhow!("Restart failed: {e}. Rolled back to previous configuration.")
         }
     }
-}
-
-fn needs_rollback(error: &speedwave_runtime::api::settings::ApplyError) -> bool {
-    use speedwave_runtime::api::settings::ApplyError;
-    matches!(error, ApplyError::Up { .. } | ApplyError::TornDown(_))
 }
 
 #[cfg(test)]
@@ -2484,11 +2496,16 @@ mod tests {
     // -- restart_integration_containers structural tests --
 
     #[test]
-    fn a_failure_before_anything_was_stopped_is_not_rolled_back() {
+    fn the_toggle_goes_back_on_every_failure_but_containers_only_after_the_stack_was_touched() {
         use speedwave_runtime::api::settings::ApplyError;
-        assert!(!needs_rollback(&ApplyError::Prepare(anyhow::anyhow!("x"))));
-        assert!(!needs_rollback(&ApplyError::Build(anyhow::anyhow!("x"))));
-        assert!(needs_rollback(&ApplyError::TornDown(anyhow::anyhow!("x"))));
+        let before = recovery_for(&ApplyError::Prepare(anyhow::anyhow!("x")), Some("slack"));
+        assert!(before.disable_toggle && !before.roll_back_containers);
+        let build = recovery_for(&ApplyError::Build(anyhow::anyhow!("x")), Some("slack"));
+        assert!(build.disable_toggle && !build.roll_back_containers);
+        let torn = recovery_for(&ApplyError::TornDown(anyhow::anyhow!("x")), Some("slack"));
+        assert!(torn.disable_toggle && torn.roll_back_containers);
+        let none = recovery_for(&ApplyError::TornDown(anyhow::anyhow!("x")), None);
+        assert!(!none.disable_toggle && none.roll_back_containers);
     }
 
     #[test]
