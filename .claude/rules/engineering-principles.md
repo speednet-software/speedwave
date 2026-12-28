@@ -8,7 +8,7 @@ Speedwave is a **thin orchestration layer**, not a reimplementation of Lima, ner
 
 ## YAGNI
 
-Build only what's needed now — no speculative features, flags, or "future extensibility". The `speedwave` CLI does what a person without Desktop needs and no more: start containers, launch Claude, `check`/`init`/`login`/`logout`/`update`/`self-update`, the `plugin` subcommands (`install`/`list`/`remove`/`enable`/`disable`), `settings get|set|unset|schema`, `secret set|delete` and `apply [--dry-run]` (ADR-131); still no `logs`/`status`/`stop` (Desktop handles those).
+Build only what's needed now — no speculative features, flags, or "future extensibility". The `speedwave` CLI does what a person without Desktop needs and no more: start containers, launch Claude, `check`/`init`/`login`/`logout`/`update`/`self-update`, the `plugin` subcommands (`install`/`list`/`remove`/`enable`/`disable`), `settings get|set|unset|schema`, `secret set|delete`, `integration login|logout` and `apply [--dry-run]` (ADR-131); still no `logs`/`status`/`stop` (Desktop handles those).
 
 ## DRY / SSOT
 
