@@ -113,7 +113,7 @@ pub enum ApplyError {
     #[error("the settings changed since the plan")]
     PlanChanged,
     /// The plan differs after the image build, because of its outcome.
-    #[error("the plan changed after the image build (the plugin build result)")]
+    #[error("the plugin image build changed the plan")]
     PlanChangedByBuild,
     /// The settings could not be read.
     #[error(transparent)]
@@ -131,7 +131,7 @@ pub enum ApplyError {
     #[error("{0:#}")]
     Prepare(anyhow::Error),
     /// The start failed after some services may have started.
-    #[error("the start of services {failed:?} failed: {source:#}")]
+    #[error("services {failed:?} failed to start: {source:#}")]
     Up {
         /// Services now running on the new settings.
         applied: Vec<String>,
