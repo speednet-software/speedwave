@@ -30,6 +30,15 @@ struct TokenErrorResponse {
     error: String,
 }
 
+struct TokenRequest<'a> {
+    oauth: &'a PluginOAuthSpec,
+    token_url: &'a str,
+    redirect_uri: &'a str,
+    client_id: &'a str,
+    client_secret: Option<&'a str>,
+    verifier: &'a str,
+}
+
 struct PluginListeners {
     primary: Option<tokio::net::TcpListener>,
     secondary: Option<tokio::net::TcpListener>,
@@ -96,7 +105,48 @@ impl PluginLogin {
             seed,
         })
     }
+}
 
+impl PreparedPluginLogin {
+    /// Binds the redirect port.
+    pub async fn begin(self, http_client: reqwest::Client) -> Result<PluginLogin, String> {
+        let pkce = crate::pkce::generate_pkce();
+        let state = crate::pkce::generate_state();
+        let port = self.oauth.redirect_port.unwrap_or(0);
+        let listening = bind_plugin_listeners(self.oauth.redirect_host, port).await?;
+        let authorize_url = build_authorize_url(
+            &self.authorize_url,
+            &self.client_id,
+            &listening.redirect_uri,
+            &self.oauth.scopes,
+            &state,
+            &pkce.challenge,
+            "scope",
+        )?;
+
+        Ok(PluginLogin {
+            project: self.project,
+            slug: self.slug,
+            oauth: self.oauth,
+            token_url: self.token_url,
+            client_id: self.client_id,
+            client_secret: self.client_secret,
+            seed: self.seed,
+            http_client,
+            session: LoopbackSession {
+                primary: listening.primary,
+                secondary: listening.secondary,
+                busy_port: None,
+                redirect_uri: listening.redirect_uri,
+                authorize_url,
+                state,
+                verifier: pkce.verifier,
+            },
+        })
+    }
+}
+
+impl PluginLogin {
     /// Waits for the browser, stores the tokens and turns the plugin on.
     pub async fn complete(self, run: LoginRun<'_>) -> LoginEnd {
         let LoginRun {
@@ -181,45 +231,6 @@ impl PluginLogin {
     }
 }
 
-impl PreparedPluginLogin {
-    /// Binds the redirect port.
-    pub async fn begin(self, http_client: reqwest::Client) -> Result<PluginLogin, String> {
-        let pkce = crate::pkce::generate_pkce();
-        let state = crate::pkce::generate_state();
-        let port = self.oauth.redirect_port.unwrap_or(0);
-        let listening = bind_plugin_listeners(self.oauth.redirect_host, port).await?;
-        let authorize_url = build_authorize_url(
-            &self.authorize_url,
-            &self.client_id,
-            &listening.redirect_uri,
-            &self.oauth.scopes,
-            &state,
-            &pkce.challenge,
-            "scope",
-        )?;
-
-        Ok(PluginLogin {
-            project: self.project,
-            slug: self.slug,
-            oauth: self.oauth,
-            token_url: self.token_url,
-            client_id: self.client_id,
-            client_secret: self.client_secret,
-            seed: self.seed,
-            http_client,
-            session: LoopbackSession {
-                primary: listening.primary,
-                secondary: listening.secondary,
-                busy_port: None,
-                redirect_uri: listening.redirect_uri,
-                authorize_url,
-                state,
-                verifier: pkce.verifier,
-            },
-        })
-    }
-}
-
 fn authorization_code_spec(
     slug: &str,
     oauth: Option<&PluginOAuthSpec>,
@@ -283,15 +294,6 @@ fn project_base_url_to_mount(
     crate::oauth_login::save_credential_file(&dir, field, value)
 }
 
-struct TokenRequest<'a> {
-    oauth: &'a PluginOAuthSpec,
-    token_url: &'a str,
-    redirect_uri: &'a str,
-    client_id: &'a str,
-    client_secret: Option<&'a str>,
-    verifier: &'a str,
-}
-
 async fn exchange_code(
     client: &reqwest::Client,
     request: &TokenRequest<'_>,
@@ -349,7 +351,7 @@ fn persist_state(
     token: &TokenResponse,
 ) -> Result<(), String> {
     let refresh_token = token.refresh_token.clone().ok_or_else(|| {
-        "IdP returned no refresh_token — Speedwave's authorization_code flow requires one \
+        "IdP returned no refresh_token: Speedwave's authorization_code flow requires one \
          (use a confidential client or an IdP that issues refresh tokens with PKCE)"
             .to_string()
     })?;
@@ -884,8 +886,10 @@ mod tests {
         let mut other = spec();
         other.grant_type = OAuthGrantType::DeviceCode;
         let error = authorization_code_spec("plug", Some(&other)).unwrap_err();
-        assert!(!error.contains("start_plugin_oauth"), "{error}");
-        assert!(error.contains("plug"), "{error}");
+        assert_eq!(
+            error,
+            "plugin 'plug' uses the device_code grant, which this sign-in does not support"
+        );
     }
 
     #[tokio::test]

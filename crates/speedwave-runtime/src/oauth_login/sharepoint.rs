@@ -44,42 +44,6 @@ struct MsTokenErrorResponse {
     error_description: Option<String>,
 }
 
-fn validate_tenant_id(tenant_id: &str) -> Result<(), String> {
-    if tenant_id.is_empty() {
-        return Err("tenant_id is required".to_string());
-    }
-    if tenant_id.contains('\0') {
-        return Err("tenant_id contains null byte".to_string());
-    }
-    if tenant_id.len() > 253 {
-        return Err("tenant_id exceeds 253 characters".to_string());
-    }
-
-    if matches!(tenant_id, "common" | "organizations" | "consumers") {
-        return Ok(());
-    }
-
-    let stripped = tenant_id.replace('-', "");
-    if stripped.len() == 32 && stripped.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Ok(());
-    }
-
-    let bytes = tenant_id.as_bytes();
-    let first = bytes[0];
-    let last = bytes[bytes.len() - 1];
-    if !first.is_ascii_alphanumeric() || !last.is_ascii_alphanumeric() {
-        return Err(format!("invalid tenant_id: {tenant_id}"));
-    }
-    if tenant_id
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
-    {
-        return Ok(());
-    }
-
-    Err(format!("invalid tenant_id: {tenant_id}"))
-}
-
 struct SpOAuthState<'a> {
     client_id: &'a str,
     tenant_id: &'a str,
@@ -89,110 +53,6 @@ struct SpOAuthState<'a> {
     expires_in: u64,
 }
 
-fn save_oauth_state_in(
-    data_dir: &std::path::Path,
-    project: &str,
-    service: &str,
-    st: &SpOAuthState<'_>,
-) -> Result<(), String> {
-    let max = MAX_CREDENTIAL_BYTES;
-    if st.refresh_token.len() > max {
-        return Err(format!("refresh_token exceeds {max} bytes"));
-    }
-    if st.access_token.len() > max {
-        return Err(format!("access_token exceeds {max} bytes"));
-    }
-    let scopes_vec: Vec<String> = st.scopes.split_whitespace().map(String::from).collect();
-    let mut provider_data = std::collections::BTreeMap::new();
-    provider_data.insert(CLIENT_ID_KEY.to_string(), st.client_id.to_string());
-    provider_data.insert(TENANT_ID_KEY.to_string(), st.tenant_id.to_string());
-
-    crate::oauth_persist::write_oauth_state(
-        data_dir,
-        project,
-        service,
-        &crate::oauth_persist::OAuthStateParams {
-            provider: MICROSOFT_PROVIDER_ID,
-            grant_type: None,
-            provider_data,
-            scopes: scopes_vec.clone(),
-            granted_scopes: scopes_vec,
-            refresh_token: st.refresh_token,
-            access_token: Some(st.access_token),
-            expires_in: st.expires_in,
-        },
-    )
-}
-
-fn redact_ms_error_description(raw: &str) -> String {
-    if raw.is_empty() {
-        return "no description".to_string();
-    }
-    let bytes = raw.as_bytes();
-    if let Some(start) = raw.find("AADSTS") {
-        let mut end = start + "AADSTS".len();
-        while end < bytes.len() && bytes[end].is_ascii_digit() {
-            end += 1;
-        }
-        if end > start + "AADSTS".len() {
-            return raw[start..end].to_string();
-        }
-    }
-    "redacted".to_string()
-}
-
-fn classify_sharepoint_response(status: u16, bytes: &[u8]) -> Result<(), PollAction> {
-    if serde_json::from_slice::<MsTokenResponse>(bytes).is_ok() {
-        return Ok(());
-    }
-    if let Ok(err) = serde_json::from_slice::<MsTokenErrorResponse>(bytes) {
-        return Err(match err.error.as_str() {
-            "authorization_pending" => PollAction::KeepPolling,
-            "slow_down" => PollAction::SlowDown,
-            "expired_token" => PollAction::Expired(DEVICE_CODE_EXPIRED_MSG.to_string()),
-            "authorization_declined" => {
-                PollAction::Failed("Authorization was declined".to_string())
-            }
-            "bad_verification_code" => PollAction::Failed("Invalid verification code".to_string()),
-            other => {
-                let msg = err
-                    .error_description
-                    .as_deref()
-                    .map(redact_ms_error_description)
-                    .unwrap_or_else(|| other.to_string());
-                PollAction::Failed(msg)
-            }
-        });
-    }
-    let preview = String::from_utf8_lossy(bytes);
-    let truncated = preview.chars().take(200).collect::<String>();
-    Err(PollAction::Failed(format!(
-        "Unexpected response from Microsoft (HTTP {status}): {truncated}"
-    )))
-}
-
-fn save_tokens_in(
-    data_dir: &std::path::Path,
-    project: &str,
-    client_id: &str,
-    tenant_id: &str,
-    tokens: &MsTokenResponse,
-) -> Result<(), String> {
-    save_oauth_state_in(
-        data_dir,
-        project,
-        "sharepoint",
-        &SpOAuthState {
-            client_id,
-            tenant_id,
-            refresh_token: &tokens.refresh_token,
-            access_token: &tokens.access_token,
-            scopes: SHAREPOINT_OAUTH_SCOPES,
-            expires_in: tokens.expires_in(),
-        },
-    )
-}
-
 struct SharepointProvider {
     project: String,
     client_id: String,
@@ -200,51 +60,6 @@ struct SharepointProvider {
     device_code: String,
     token_url: String,
     data_dir: std::path::PathBuf,
-}
-
-impl DeviceCodeProvider for SharepointProvider {
-    fn token_request(&self, client: &reqwest::Client) -> reqwest::RequestBuilder {
-        let body = url::form_urlencoded::Serializer::new(String::new())
-            .append_pair("grant_type", "urn:ietf:params:oauth:grant-type:device_code")
-            .append_pair("client_id", &self.client_id)
-            .append_pair("device_code", &self.device_code)
-            .finish();
-        client
-            .post(&self.token_url)
-            .header("Content-Type", "application/x-www-form-urlencoded")
-            .body(body)
-    }
-
-    fn handle_token_response(
-        &self,
-        http_status: reqwest::StatusCode,
-        body_bytes: &[u8],
-    ) -> PollStep {
-        match classify_sharepoint_response(http_status.as_u16(), body_bytes) {
-            Ok(()) => {
-                let tokens: MsTokenResponse = match serde_json::from_slice(body_bytes) {
-                    Ok(t) => t,
-                    Err(e) => return failed(format!("Failed to parse token response: {e}")),
-                };
-                if let Err(e) = save_tokens_in(
-                    &self.data_dir,
-                    &self.project,
-                    &self.client_id,
-                    &self.tenant_id,
-                    &tokens,
-                ) {
-                    return failed(format!("Failed to save tokens: {e}"));
-                }
-                done()
-            }
-            Err(action) => action.into_step(),
-        }
-    }
-}
-
-/// Stored SharePoint application and tenant ids of the last sign-in.
-pub fn stored_app_ids(project: &str) -> (Option<String>, Option<String>) {
-    stored_app_ids_in(crate::consts::data_dir(), project)
 }
 
 /// A SharePoint sign-in request that passed the checks.
@@ -262,6 +77,11 @@ pub struct SharepointLogin {
     provider: SharepointProvider,
 }
 
+/// Stored SharePoint application and tenant ids of the last sign-in.
+pub fn stored_app_ids(project: &str) -> (Option<String>, Option<String>) {
+    stored_app_ids_in(crate::consts::data_dir(), project)
+}
+
 impl SharepointLogin {
     /// Checks the application and tenant ids.
     pub fn prepare(
@@ -277,25 +97,6 @@ impl SharepointLogin {
             client_id: client_id.to_string(),
             tenant_id: tenant_id.to_string(),
         })
-    }
-
-    /// The code to show.
-    pub fn device_code(&self) -> &DeviceCode {
-        &self.device_code
-    }
-
-    /// Waits for the approval and stores the tokens.
-    pub async fn complete(self, cancel: &CancellationToken) -> LoginEnd {
-        run_device_code_poll(
-            DevicePoll {
-                cancel,
-                http_client: self.http_client,
-                interval: self.interval,
-                expires_in: self.device_code.expires_in,
-            },
-            self.provider,
-        )
-        .await
     }
 }
 
@@ -354,6 +155,67 @@ impl PreparedSharepointLogin {
     }
 }
 
+impl SharepointLogin {
+    /// The code to show.
+    pub fn device_code(&self) -> &DeviceCode {
+        &self.device_code
+    }
+
+    /// Waits for the approval and stores the tokens.
+    pub async fn complete(self, cancel: &CancellationToken) -> LoginEnd {
+        run_device_code_poll(
+            DevicePoll {
+                cancel,
+                http_client: self.http_client,
+                interval: self.interval,
+                expires_in: self.device_code.expires_in,
+            },
+            self.provider,
+        )
+        .await
+    }
+}
+
+impl DeviceCodeProvider for SharepointProvider {
+    fn token_request(&self, client: &reqwest::Client) -> reqwest::RequestBuilder {
+        let body = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("grant_type", "urn:ietf:params:oauth:grant-type:device_code")
+            .append_pair("client_id", &self.client_id)
+            .append_pair("device_code", &self.device_code)
+            .finish();
+        client
+            .post(&self.token_url)
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .body(body)
+    }
+
+    fn handle_token_response(
+        &self,
+        http_status: reqwest::StatusCode,
+        body_bytes: &[u8],
+    ) -> PollStep {
+        match classify_sharepoint_response(http_status.as_u16(), body_bytes) {
+            Ok(()) => {
+                let tokens: MsTokenResponse = match serde_json::from_slice(body_bytes) {
+                    Ok(t) => t,
+                    Err(e) => return failed(format!("Failed to parse token response: {e}")),
+                };
+                if let Err(e) = save_tokens_in(
+                    &self.data_dir,
+                    &self.project,
+                    &self.client_id,
+                    &self.tenant_id,
+                    &tokens,
+                ) {
+                    return failed(format!("Failed to save tokens: {e}"));
+                }
+                done()
+            }
+            Err(action) => action.into_step(),
+        }
+    }
+}
+
 fn stored_app_ids_in(
     data_dir: &std::path::Path,
     project: &str,
@@ -372,6 +234,146 @@ fn stored_app_ids_in(
             .map(str::to_string)
     };
     (field(CLIENT_ID_KEY), field(TENANT_ID_KEY))
+}
+
+fn validate_tenant_id(tenant_id: &str) -> Result<(), String> {
+    if tenant_id.is_empty() {
+        return Err("tenant_id is required".to_string());
+    }
+    if tenant_id.contains('\0') {
+        return Err("tenant_id contains null byte".to_string());
+    }
+    if tenant_id.len() > 253 {
+        return Err("tenant_id exceeds 253 characters".to_string());
+    }
+
+    if matches!(tenant_id, "common" | "organizations" | "consumers") {
+        return Ok(());
+    }
+
+    let stripped = tenant_id.replace('-', "");
+    if stripped.len() == 32 && stripped.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Ok(());
+    }
+
+    let bytes = tenant_id.as_bytes();
+    let first = bytes[0];
+    let last = bytes[bytes.len() - 1];
+    if !first.is_ascii_alphanumeric() || !last.is_ascii_alphanumeric() {
+        return Err(format!("invalid tenant_id: {tenant_id}"));
+    }
+    if tenant_id
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+    {
+        return Ok(());
+    }
+
+    Err(format!("invalid tenant_id: {tenant_id}"))
+}
+
+fn save_tokens_in(
+    data_dir: &std::path::Path,
+    project: &str,
+    client_id: &str,
+    tenant_id: &str,
+    tokens: &MsTokenResponse,
+) -> Result<(), String> {
+    save_oauth_state_in(
+        data_dir,
+        project,
+        "sharepoint",
+        &SpOAuthState {
+            client_id,
+            tenant_id,
+            refresh_token: &tokens.refresh_token,
+            access_token: &tokens.access_token,
+            scopes: SHAREPOINT_OAUTH_SCOPES,
+            expires_in: tokens.expires_in(),
+        },
+    )
+}
+
+fn save_oauth_state_in(
+    data_dir: &std::path::Path,
+    project: &str,
+    service: &str,
+    st: &SpOAuthState<'_>,
+) -> Result<(), String> {
+    let max = MAX_CREDENTIAL_BYTES;
+    if st.refresh_token.len() > max {
+        return Err(format!("refresh_token exceeds {max} bytes"));
+    }
+    if st.access_token.len() > max {
+        return Err(format!("access_token exceeds {max} bytes"));
+    }
+    let scopes_vec: Vec<String> = st.scopes.split_whitespace().map(String::from).collect();
+    let mut provider_data = std::collections::BTreeMap::new();
+    provider_data.insert(CLIENT_ID_KEY.to_string(), st.client_id.to_string());
+    provider_data.insert(TENANT_ID_KEY.to_string(), st.tenant_id.to_string());
+
+    crate::oauth_persist::write_oauth_state(
+        data_dir,
+        project,
+        service,
+        &crate::oauth_persist::OAuthStateParams {
+            provider: MICROSOFT_PROVIDER_ID,
+            grant_type: None,
+            provider_data,
+            scopes: scopes_vec.clone(),
+            granted_scopes: scopes_vec,
+            refresh_token: st.refresh_token,
+            access_token: Some(st.access_token),
+            expires_in: st.expires_in,
+        },
+    )
+}
+
+fn classify_sharepoint_response(status: u16, bytes: &[u8]) -> Result<(), PollAction> {
+    if serde_json::from_slice::<MsTokenResponse>(bytes).is_ok() {
+        return Ok(());
+    }
+    if let Ok(err) = serde_json::from_slice::<MsTokenErrorResponse>(bytes) {
+        return Err(match err.error.as_str() {
+            "authorization_pending" => PollAction::KeepPolling,
+            "slow_down" => PollAction::SlowDown,
+            "expired_token" => PollAction::Expired(DEVICE_CODE_EXPIRED_MSG.to_string()),
+            "authorization_declined" => {
+                PollAction::Failed("Authorization was declined".to_string())
+            }
+            "bad_verification_code" => PollAction::Failed("Invalid verification code".to_string()),
+            other => {
+                let msg = err
+                    .error_description
+                    .as_deref()
+                    .map(redact_ms_error_description)
+                    .unwrap_or_else(|| other.to_string());
+                PollAction::Failed(msg)
+            }
+        });
+    }
+    let preview = String::from_utf8_lossy(bytes);
+    let truncated = preview.chars().take(200).collect::<String>();
+    Err(PollAction::Failed(format!(
+        "Unexpected response from Microsoft (HTTP {status}): {truncated}"
+    )))
+}
+
+fn redact_ms_error_description(raw: &str) -> String {
+    if raw.is_empty() {
+        return "no description".to_string();
+    }
+    let bytes = raw.as_bytes();
+    if let Some(start) = raw.find("AADSTS") {
+        let mut end = start + "AADSTS".len();
+        while end < bytes.len() && bytes[end].is_ascii_digit() {
+            end += 1;
+        }
+        if end > start + "AADSTS".len() {
+            return raw[start..end].to_string();
+        }
+    }
+    "redacted".to_string()
 }
 
 #[cfg(test)]

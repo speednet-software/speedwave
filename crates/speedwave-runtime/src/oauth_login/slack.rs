@@ -53,6 +53,29 @@ struct SlackUserToken {
     authed_user_name: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct SlackUserInfoProfile {
+    #[serde(default)]
+    display_name: Option<String>,
+    #[serde(default)]
+    real_name: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SlackUserInfoUser {
+    #[serde(default)]
+    real_name: Option<String>,
+    #[serde(default)]
+    profile: Option<SlackUserInfoProfile>,
+}
+
+#[derive(Deserialize)]
+struct SlackUserInfoResponse {
+    ok: bool,
+    #[serde(default)]
+    user: Option<SlackUserInfoUser>,
+}
+
 const FEATURE_REFUSAL_CODES: &[&str] = &["invalid_scope", "unapproved_scope", "access_denied"];
 
 const ACCESS_DENIED_MESSAGE: &str = "Slack authorization was declined. If your workspace requires \
@@ -98,51 +121,24 @@ impl SlackLogin {
         project: &str,
         enable_feature: Option<&str>,
     ) -> Result<PreparedSlackLogin, String> {
+        Self::prepare_in(consts::data_dir(), project, enable_feature)
+    }
+
+    fn prepare_in(
+        data_dir: &Path,
+        project: &str,
+        enable_feature: Option<&str>,
+    ) -> Result<PreparedSlackLogin, String> {
         let feature = enable_feature
             .map(|id| {
                 consts::find_slack_feature(id).ok_or_else(|| "unknown Slack feature".to_string())
             })
             .transpose()?;
-        let granted =
-            slack_features::granted_scopes_in(consts::data_dir(), project).unwrap_or_default();
+        let granted = slack_features::granted_scopes_in(data_dir, project).unwrap_or_default();
         Ok(PreparedSlackLogin {
             project: project.to_string(),
             scopes: slack_features::requested_scopes(&granted, feature),
         })
-    }
-
-    /// The redirect port when it is taken.
-    pub fn busy_port(&self) -> Option<u16> {
-        self.session.busy_port
-    }
-
-    /// Waits for the browser and stores the tokens.
-    pub async fn complete(self, run: LoginRun<'_>) -> LoginEnd {
-        let LoginRun {
-            cancel,
-            mut paste,
-            progress,
-        } = run;
-        let callback = self.session.await_code(cancel, &mut paste, progress).await;
-        let exchange = ExchangeRequest {
-            client: &self.http_client,
-            token_url: consts::SLACK_OAUTH_TOKEN_URL,
-            redirect_uri: &self.session.redirect_uri,
-            verifier: &self.session.verifier,
-        };
-        let grant = Grant {
-            data_dir: consts::data_dir(),
-            project: &self.project,
-            exchange: &exchange,
-            requested_scopes: &self.scopes,
-        };
-        complete_flow(
-            &grant,
-            callback,
-            || cancel.is_cancelled(),
-            || progress(LoginProgress::Exchanging),
-        )
-        .await
     }
 }
 
@@ -185,6 +181,42 @@ impl PreparedSlackLogin {
     }
 }
 
+impl SlackLogin {
+    /// The redirect port when it is taken.
+    pub fn busy_port(&self) -> Option<u16> {
+        self.session.busy_port
+    }
+
+    /// Waits for the browser and stores the tokens.
+    pub async fn complete(self, run: LoginRun<'_>) -> LoginEnd {
+        let LoginRun {
+            cancel,
+            mut paste,
+            progress,
+        } = run;
+        let callback = self.session.await_code(cancel, &mut paste, progress).await;
+        let exchange = ExchangeRequest {
+            client: &self.http_client,
+            token_url: consts::SLACK_OAUTH_TOKEN_URL,
+            redirect_uri: &self.session.redirect_uri,
+            verifier: &self.session.verifier,
+        };
+        let grant = Grant {
+            data_dir: consts::data_dir(),
+            project: &self.project,
+            exchange: &exchange,
+            requested_scopes: &self.scopes,
+        };
+        complete_flow(
+            &grant,
+            callback,
+            || cancel.is_cancelled(),
+            || progress(LoginProgress::Exchanging),
+        )
+        .await
+    }
+}
+
 async fn bind_slack_listeners(port: u16, busy_port: BusyPort) -> Result<SlackListeners, String> {
     // SSOT-allow: browser-side OAuth redirect listener, not a container-reach bind (see ADR-071; same rationale as the plugin login).
     let v4 = TcpListener::bind(("127.0.0.1", port)).await;
@@ -206,7 +238,7 @@ async fn bind_slack_listeners(port: u16, busy_port: BusyPort) -> Result<SlackLis
             busy_port: Some(port),
         }),
         (Err(e4), Err(_), BusyPort::Fail) => Err(format!(
-            "port {port} is already in use ({e4}) — close the other application \
+            "port {port} is already in use ({e4}), close the other application \
              (or Speedwave instance) using it and try again"
         )),
     }
@@ -295,29 +327,6 @@ fn exchange_failure_message(raw: &str, features: &[&SlackFeature]) -> String {
     raw.to_string()
 }
 
-#[derive(Deserialize)]
-struct SlackUserInfoProfile {
-    #[serde(default)]
-    display_name: Option<String>,
-    #[serde(default)]
-    real_name: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct SlackUserInfoUser {
-    #[serde(default)]
-    real_name: Option<String>,
-    #[serde(default)]
-    profile: Option<SlackUserInfoProfile>,
-}
-
-#[derive(Deserialize)]
-struct SlackUserInfoResponse {
-    ok: bool,
-    #[serde(default)]
-    user: Option<SlackUserInfoUser>,
-}
-
 fn pick_display_name(user: SlackUserInfoUser) -> Option<String> {
     let from_profile = user.profile.and_then(|p| {
         p.display_name
@@ -388,7 +397,7 @@ async fn exchange_slack_code(
     }
 
     let user = body.authed_user.ok_or_else(|| {
-        "Slack returned no authed_user — check the app's user_scope configuration".to_string()
+        "Slack returned no authed_user: check the app's user_scope configuration".to_string()
     })?;
     if let Some(tt) = user.token_type.as_deref() {
         if tt != "user" {
@@ -396,17 +405,17 @@ async fn exchange_slack_code(
         }
     }
     let access_token = user.access_token.filter(|t| !t.is_empty()).ok_or_else(|| {
-        "Slack returned no user access token — check the app's user_scope configuration".to_string()
+        "Slack returned no user access token: check the app's user_scope configuration".to_string()
     })?;
     let refresh_token = user
         .refresh_token
         .filter(|t| !t.is_empty())
         .ok_or_else(|| {
-            "Slack returned no refresh_token — token rotation is not enabled on the Slack app"
+            "Slack returned no refresh_token: token rotation is not enabled on the Slack app"
                 .to_string()
         })?;
     let expires_in = user.expires_in.filter(|&e| e > 0).ok_or_else(|| {
-        "Slack returned no expires_in — token rotation is not enabled on the Slack app".to_string()
+        "Slack returned no expires_in: token rotation is not enabled on the Slack app".to_string()
     })?;
     let granted_scopes: Vec<String> = user
         .scope
@@ -1178,10 +1187,11 @@ mod tests {
 
     #[test]
     fn an_unknown_feature_is_refused_when_the_sign_in_is_prepared() {
-        let error = SlackLogin::prepare("proj", Some("no-such-feature"))
+        let tmp = tempfile::tempdir().unwrap();
+        let error = SlackLogin::prepare_in(tmp.path(), "proj", Some("no-such-feature"))
             .err()
             .unwrap();
         assert_eq!(error, "unknown Slack feature");
-        assert!(SlackLogin::prepare("proj", None).is_ok());
+        assert!(SlackLogin::prepare_in(tmp.path(), "proj", None).is_ok());
     }
 }

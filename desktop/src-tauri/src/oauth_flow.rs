@@ -132,6 +132,14 @@ pub(crate) fn emit_terminal(
     registry.clear_if_current(request_id);
 }
 
+pub(crate) fn not_cancelled<T>(cancel: &CancellationToken, value: T) -> Result<T, String> {
+    if cancel.is_cancelled() {
+        Err("OAuth flow was cancelled".to_string())
+    } else {
+        Ok(value)
+    }
+}
+
 pub(crate) fn emit_login_end(
     app: &tauri::AppHandle,
     registry: &FlowRegistry,

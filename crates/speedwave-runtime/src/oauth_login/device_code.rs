@@ -5,7 +5,7 @@ use tokio_util::sync::CancellationToken;
 use super::LoginEnd;
 use crate::http_client::read_body_limited;
 
-pub(super) const DEVICE_CODE_EXPIRED_MSG: &str = "Device code expired — please try again.";
+pub(super) const DEVICE_CODE_EXPIRED_MSG: &str = "Device code expired, please try again.";
 
 const SLOW_DOWN_STEP_SECS: u64 = 5;
 const TOKEN_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);

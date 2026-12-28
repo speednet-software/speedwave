@@ -37,96 +37,10 @@ struct GhTokenErrorResponse {
     error_description: Option<String>,
 }
 
-fn classify_github_response(status: u16, bytes: &[u8]) -> Result<(), PollAction> {
-    if serde_json::from_slice::<GhTokenResponse>(bytes).is_ok() {
-        return Ok(());
-    }
-    if let Ok(err) = serde_json::from_slice::<GhTokenErrorResponse>(bytes) {
-        return match map_github_error(err.error.as_str()) {
-            None if err.error == "slow_down" => Err(PollAction::SlowDown),
-            None => Err(PollAction::KeepPolling),
-            Some(msg) => {
-                let full = err
-                    .error_description
-                    .map(|d| format!("{msg} ({d})"))
-                    .unwrap_or_else(|| msg.to_string());
-                if err.error == "expired_token" {
-                    Err(PollAction::Expired(full))
-                } else {
-                    Err(PollAction::Failed(full))
-                }
-            }
-        };
-    }
-    let preview = String::from_utf8_lossy(bytes);
-    let truncated = preview.chars().take(200).collect::<String>();
-    Err(PollAction::Failed(format!(
-        "Unexpected response from GitHub (HTTP {status}): {truncated}"
-    )))
-}
-
-fn map_github_error(code: &str) -> Option<&'static str> {
-    match code {
-        "authorization_pending" | "slow_down" => None,
-        "expired_token" => Some(DEVICE_CODE_EXPIRED_MSG),
-        "access_denied" => Some("Authorization was denied."),
-        "incorrect_device_code" => Some("Internal error: device code rejected by GitHub."),
-        "incorrect_client_credentials" => {
-            Some("Speedwave GitHub OAuth App is misconfigured. Contact support.")
-        }
-        "device_flow_disabled" => {
-            Some("Device flow is not enabled on the Speedwave GitHub OAuth App. Contact support.")
-        }
-        "unsupported_grant_type" => Some("Internal error: unsupported grant type."),
-        _ => Some("GitHub returned an unexpected error."),
-    }
-}
-
 struct GithubProvider {
     project: String,
     device_code: String,
     data_dir: std::path::PathBuf,
-}
-
-impl DeviceCodeProvider for GithubProvider {
-    fn token_request(&self, client: &reqwest::Client) -> reqwest::RequestBuilder {
-        let body = url::form_urlencoded::Serializer::new(String::new())
-            .append_pair("client_id", GITHUB_OAUTH_CLIENT_ID)
-            .append_pair("device_code", &self.device_code)
-            .append_pair("grant_type", "urn:ietf:params:oauth:grant-type:device_code")
-            .finish();
-        client
-            .post(TOKEN_URL)
-            .header("Accept", "application/json")
-            .header("Content-Type", "application/x-www-form-urlencoded")
-            .body(body)
-    }
-
-    fn handle_token_response(
-        &self,
-        http_status: reqwest::StatusCode,
-        body_bytes: &[u8],
-    ) -> PollStep {
-        match classify_github_response(http_status.as_u16(), body_bytes) {
-            Ok(()) => {
-                let tokens: GhTokenResponse = match serde_json::from_slice(body_bytes) {
-                    Ok(t) => t,
-                    Err(e) => return failed(format!("Failed to parse token response: {e}")),
-                };
-                if let Err(e) = save_secret_credential(
-                    &self.data_dir,
-                    &self.project,
-                    "github",
-                    "token",
-                    &tokens.access_token,
-                ) {
-                    return failed(format!("Failed to save token: {e}"));
-                }
-                done()
-            }
-            Err(action) => action.into_step(),
-        }
-    }
 }
 
 /// A GitHub device code sign-in.
@@ -198,6 +112,92 @@ impl GithubLogin {
             self.provider,
         )
         .await
+    }
+}
+
+impl DeviceCodeProvider for GithubProvider {
+    fn token_request(&self, client: &reqwest::Client) -> reqwest::RequestBuilder {
+        let body = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("client_id", GITHUB_OAUTH_CLIENT_ID)
+            .append_pair("device_code", &self.device_code)
+            .append_pair("grant_type", "urn:ietf:params:oauth:grant-type:device_code")
+            .finish();
+        client
+            .post(TOKEN_URL)
+            .header("Accept", "application/json")
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .body(body)
+    }
+
+    fn handle_token_response(
+        &self,
+        http_status: reqwest::StatusCode,
+        body_bytes: &[u8],
+    ) -> PollStep {
+        match classify_github_response(http_status.as_u16(), body_bytes) {
+            Ok(()) => {
+                let tokens: GhTokenResponse = match serde_json::from_slice(body_bytes) {
+                    Ok(t) => t,
+                    Err(e) => return failed(format!("Failed to parse token response: {e}")),
+                };
+                if let Err(e) = save_secret_credential(
+                    &self.data_dir,
+                    &self.project,
+                    "github",
+                    "token",
+                    &tokens.access_token,
+                ) {
+                    return failed(format!("Failed to save token: {e}"));
+                }
+                done()
+            }
+            Err(action) => action.into_step(),
+        }
+    }
+}
+
+fn classify_github_response(status: u16, bytes: &[u8]) -> Result<(), PollAction> {
+    if serde_json::from_slice::<GhTokenResponse>(bytes).is_ok() {
+        return Ok(());
+    }
+    if let Ok(err) = serde_json::from_slice::<GhTokenErrorResponse>(bytes) {
+        return match map_github_error(err.error.as_str()) {
+            None if err.error == "slow_down" => Err(PollAction::SlowDown),
+            None => Err(PollAction::KeepPolling),
+            Some(msg) => {
+                let full = err
+                    .error_description
+                    .map(|d| format!("{msg} ({d})"))
+                    .unwrap_or_else(|| msg.to_string());
+                if err.error == "expired_token" {
+                    Err(PollAction::Expired(full))
+                } else {
+                    Err(PollAction::Failed(full))
+                }
+            }
+        };
+    }
+    let preview = String::from_utf8_lossy(bytes);
+    let truncated = preview.chars().take(200).collect::<String>();
+    Err(PollAction::Failed(format!(
+        "Unexpected response from GitHub (HTTP {status}): {truncated}"
+    )))
+}
+
+fn map_github_error(code: &str) -> Option<&'static str> {
+    match code {
+        "authorization_pending" | "slow_down" => None,
+        "expired_token" => Some(DEVICE_CODE_EXPIRED_MSG),
+        "access_denied" => Some("Authorization was denied."),
+        "incorrect_device_code" => Some("Internal error: device code rejected by GitHub."),
+        "incorrect_client_credentials" => {
+            Some("Speedwave GitHub OAuth App is misconfigured. Contact support.")
+        }
+        "device_flow_disabled" => {
+            Some("Device flow is not enabled on the Speedwave GitHub OAuth App. Contact support.")
+        }
+        "unsupported_grant_type" => Some("Internal error: unsupported grant type."),
+        _ => Some("GitHub returned an unexpected error."),
     }
 }
 

@@ -120,8 +120,13 @@ async fn sign_in(
                 .map_err(anyhow::Error::msg)?;
             let busy = login.busy_port();
             warn_busy_port(busy);
-            let progress = move |progress| print_progress(progress, busy.is_none());
-            login.complete(browser_run(&cancel, &progress)).await
+            let paste = paste_receiver();
+            let hints = RedirectHints {
+                browser_can_return: busy.is_none(),
+                can_paste: paste.is_some(),
+            };
+            let progress = move |progress| print_progress(progress, &hints);
+            login.complete(browser_run(&cancel, paste, &progress)).await
         }
         Target::Plugin(slug) => {
             let login = PluginLogin::prepare(project, slug)
@@ -129,11 +134,13 @@ async fn sign_in(
                 .begin(client()?)
                 .await
                 .map_err(anyhow::Error::msg)?;
-            login
-                .complete(browser_run(&cancel, &|progress| {
-                    print_progress(progress, true)
-                }))
-                .await
+            let paste = paste_receiver();
+            let hints = RedirectHints {
+                browser_can_return: true,
+                can_paste: paste.is_some(),
+            };
+            let progress = move |progress| print_progress(progress, &hints);
+            login.complete(browser_run(&cancel, paste, &progress)).await
         }
         Target::Sharepoint => {
             let (client_id, tenant_id) = pick_sharepoint_ids(sharepoint, stored_app_ids(project))?;
@@ -186,11 +193,12 @@ fn busy_port_notice(port: u16) -> String {
 
 fn browser_run<'a>(
     cancel: &'a CancellationToken,
+    paste: Option<mpsc::Receiver<String>>,
     progress: &'a (dyn Fn(LoginProgress) + Send + Sync),
 ) -> LoginRun<'a> {
     LoginRun {
         cancel,
-        paste: paste_receiver(),
+        paste,
         progress,
     }
 }
@@ -211,26 +219,40 @@ fn paste_receiver() -> Option<mpsc::Receiver<String>> {
     Some(receiver)
 }
 
-fn print_progress(progress: LoginProgress, browser_can_return: bool) {
+struct RedirectHints {
+    browser_can_return: bool,
+    can_paste: bool,
+}
+
+fn print_progress(progress: LoginProgress, hints: &RedirectHints) {
     match progress {
         LoginProgress::AwaitingRedirect {
             authorize_url,
             redirect_uri,
         } => {
             out!("Open this address in a browser to sign in:");
-            out!("{authorize_url}");
+            out_raw!("{authorize_url}");
             if let Err(error) = open::that_detached(&authorize_url) {
                 err!("The browser could not be opened automatically ({error}).");
             }
-            if browser_can_return {
-                out!(
-                    "Waiting for the browser to return to {redirect_uri}. If the browser is on another computer, \
-                     paste the address it ends on here and press Enter."
-                );
+            if let Some(line) = redirect_hint(&redirect_uri, hints) {
+                out!("{line}");
             }
         }
         LoginProgress::Exchanging => out!("Completing the sign-in."),
         LoginProgress::PastedAddressRejected(reason) => err!("{reason}"),
+    }
+}
+
+fn redirect_hint(redirect_uri: &str, hints: &RedirectHints) -> Option<String> {
+    match (hints.browser_can_return, hints.can_paste) {
+        (true, true) => Some(format!(
+            "Waiting for the browser to return to {redirect_uri}. If the browser is on another computer, paste the address it ends on here and press Enter."
+        )),
+        (true, false) => Some(format!(
+            "Waiting for the browser to return to {redirect_uri}."
+        )),
+        (false, _) => None,
     }
 }
 
@@ -354,6 +376,24 @@ mod tests {
         let notice = busy_port_notice(41739);
         assert!(notice.contains("Port 41739 is already in use"), "{notice}");
         assert!(notice.contains("paste the address"), "{notice}");
+    }
+
+    #[test]
+    fn the_paste_hint_is_printed_only_when_pasting_is_possible() {
+        let hint = |browser_can_return, can_paste| {
+            redirect_hint(
+                "http://localhost:41739/callback",
+                &RedirectHints {
+                    browser_can_return,
+                    can_paste,
+                },
+            )
+        };
+        assert!(hint(true, true).unwrap().contains("paste the address"));
+        let without_paste = hint(true, false).unwrap();
+        assert!(!without_paste.contains("paste"), "{without_paste}");
+        assert!(without_paste.contains("localhost:41739"));
+        assert_eq!(hint(false, true), None);
     }
 
     #[test]

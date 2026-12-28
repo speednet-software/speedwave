@@ -1,4 +1,4 @@
-use crate::oauth_flow::{self, DeviceCodeInfo, FlowRegistry};
+use crate::oauth_flow::{self, not_cancelled, DeviceCodeInfo, FlowRegistry};
 use crate::types::check_project;
 use speedwave_runtime::api::oauth_login::SharepointLogin;
 use tokio_util::sync::CancellationToken;
@@ -25,11 +25,8 @@ pub async fn start_sharepoint_oauth(
     let login = prepared
         .begin(http_client)
         .await
+        .and_then(|login| not_cancelled(&cancel, login))
         .inspect_err(|_| FLOW_STATE.clear_if_current(&request_id))?;
-    if cancel.is_cancelled() {
-        FLOW_STATE.clear_if_current(&request_id);
-        return Err("OAuth flow was cancelled".to_string());
-    }
 
     let info = DeviceCodeInfo::new(login.device_code(), request_id.clone());
     tokio::spawn(async move {

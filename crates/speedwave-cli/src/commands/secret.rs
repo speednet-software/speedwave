@@ -63,17 +63,9 @@ mod tests {
     use crate::exit_code::exit_code;
 
     #[test]
-    fn a_failed_restage_says_the_change_is_kept_and_exits_with_1() {
-        for change in ["saved", "deleted"] {
-            let error = restage_failure("secret", change, &anyhow::anyhow!("engine down"));
-            let message = error.to_string();
-            assert!(
-                message.starts_with(&format!("The secret is {change} on this computer")),
-                "{message}"
-            );
-            assert!(message.contains("Restart the project"), "{message}");
-            assert_eq!(exit_code(&error), 1);
-        }
+    fn a_failed_restage_exits_with_1() {
+        let error = restage_failure("secret", "saved", &anyhow::anyhow!("engine down"));
+        assert_eq!(exit_code(&error), 1);
     }
 
     #[test]

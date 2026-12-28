@@ -192,7 +192,7 @@ async fn wait_for_callback(wait: CallbackWait<'_>) -> Result<String, CallbackFai
         () = cancel.cancelled() => Err(CallbackFailure::Cancelled),
         () = tokio::time::sleep(CALLBACK_TIMEOUT) => Err(CallbackFailure::TimedOut),
         res = accept_callback(primary, secondary, expected_state) => res,
-        res = read_pasted_callback(paste, expected_state, on_rejected_paste) => res,
+        res = read_pasted_callback(paste, expected_state, on_rejected_paste, primary.is_some()) => res,
     }
 }
 
@@ -269,18 +269,30 @@ async fn read_pasted_callback(
     paste: &mut Option<mpsc::Receiver<String>>,
     expected_state: &str,
     on_rejected: &(dyn Fn(String) + Send + Sync),
+    listening: bool,
 ) -> Result<String, CallbackFailure> {
     let Some(receiver) = paste.as_mut() else {
-        return std::future::pending().await;
+        return nothing_pasted(listening).await;
     };
     loop {
         let settled = match receiver.recv().await {
             Some(line) => settle_pasted(&line, expected_state, on_rejected),
-            None => std::future::pending().await,
+            None => Some(nothing_pasted(listening).await),
         };
         if let Some(done) = settled {
             break done;
         }
+    }
+}
+
+async fn nothing_pasted(listening: bool) -> Result<String, CallbackFailure> {
+    if listening {
+        std::future::pending().await
+    } else {
+        Err(CallbackFailure::Error(
+            "no callback address was pasted and nothing else can receive it, run the command again and paste the address the browser ends on"
+                .to_string(),
+        ))
     }
 }
 
@@ -535,6 +547,31 @@ mod tests {
             "{rejected:?}"
         );
         assert!(rejected[1].contains("state does not match"), "{rejected:?}");
+    }
+
+    #[tokio::test]
+    async fn waiting_without_a_listener_fails_once_the_paste_channel_is_closed() {
+        let (sender, receiver) = mpsc::channel::<String>(1);
+        drop(sender);
+        let cancel = CancellationToken::new();
+        let mut paste = Some(receiver);
+
+        let failure = wait_for_callback(CallbackWait {
+            primary: None,
+            secondary: None,
+            expected_state: "good",
+            cancel: &cancel,
+            paste: &mut paste,
+            on_rejected_paste: &|_| {},
+        })
+        .await
+        .unwrap_err();
+
+        assert!(
+            failure.message().contains("no callback address was pasted"),
+            "{}",
+            failure.message()
+        );
     }
 
     #[tokio::test]
