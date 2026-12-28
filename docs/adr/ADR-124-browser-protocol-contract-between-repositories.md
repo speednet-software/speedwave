@@ -123,7 +123,7 @@ This amendment fixes the encoding of `basis_digest` that item 3 of the previous 
 
 ## Amendment (2026-12-23): working from screenshots
 
-Stage 2.5 adds work from screenshots on a flagged site ([ADR-128](ADR-128-browser-work-from-screenshots.md)). Still protocol version 1; nothing a stage 2 peer sends or receives changes shape.
+Stage 2.5 adds work from screenshots on a flagged site ([ADR-129](ADR-129-browser-work-from-screenshots.md)). Still protocol version 1; nothing a stage 2 peer sends or receives changes shape.
 
 1. **Capability `act.screenshots`** (`consts.rs::CAPABILITY_ACT_SCREENSHOTS`). It counts only together with `level.act`. The extension announces it in `ext.hello`, and Desktop announces it in `desktop.hello`, so each side sends the new frames, keys, codes and the event below only to a peer that knows them.
 2. **Three action variants.** `ActionArgs` gains `click_point` (`coordinate` `[x, y]` of whole numbers 0 to 65535, `click_count` 1 or 2, `modifiers` with at most `shift`), `type_focus` (`text`) and `press_chord` (`key` from the closed `Chord` list, `repeat` 1 to `MAX_CHORD_REPEAT`, 100); `ActionArgs::works_from_screenshot` names them. They are separate variants rather than optional fields of `click`, `type` and `press_key`, so the stage 2 bodies and their action digests keep their bytes and an extension without the capability never gets an unknown key in a known variant. `click_point` with `element` or `button` is `BAD_FRAME`; the choice between `ref` and `coordinate` and their exclusion is the tool argument parser's (`crates/browser-policy/src/decide.rs`). An extension without the capability gets none of them: Desktop answers `UPDATE_EXTENSION`.

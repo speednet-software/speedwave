@@ -1,6 +1,6 @@
 # Work from screenshots: acceptance before merge
 
-The manual part of the acceptance of stage 2.5 ("Work from screenshots", ADR-128): Excel Online and Google Sheets in a real Chrome, and every measurement that the automatic spike in headless Chromium could not take or that the implementation left to this script. CI has no Chromium job for the extension, so nothing here runs in CI. Run every section on the branch before the pull request merges, on macOS and on Windows where a step says so.
+The manual part of the acceptance of stage 2.5 ("Work from screenshots", ADR-129): Excel Online and Google Sheets in a real Chrome, and every measurement that the automatic spike in headless Chromium could not take or that the implementation left to this script. CI has no Chromium job for the extension, so nothing here runs in CI. Run every section on the branch before the pull request merges, on macOS and on Windows where a step says so.
 
 Use fictitious data only: no client data, no personal data, no real names, amounts or identifiers. The Google test sheet is shared with nobody (setup step 6); write nothing into either sheet but the data of this script, and clear both at the end.
 

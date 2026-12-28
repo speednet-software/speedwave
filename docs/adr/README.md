@@ -131,7 +131,7 @@ This directory contains all Architecture Decision Records (ADRs) for Speedwave. 
 | [ADR-126](ADR-126-browser-browsing-level.md)                           | Browser browsing level (P2): links and start addresses only, site policy on both sides, PSL wildcards, ask mode             | Proposed (defaults amendment 2026-12-16)                                           |
 | [ADR-127](ADR-127-browser-actions-and-consents.md)                     | Browser actions and consents (P3): two phases, Desktop decides and journals, consent window in the Chrome panel, user steps | Proposed (actions amendment 2026-12-21, screenshots amendment 2026-12-23, focus and dialogs amendment 2026-12-24, sign-in forms amendment 2026-12-24) |
 | [ADR-128](ADR-128-session-titles-from-the-claude-code-transcript.md)   | Session titles come from the Claude Code transcript: the Desktop asks for the AI title, no second store, one reader         | Accepted                                                                           |
-| [ADR-128](ADR-129-browser-work-from-screenshots.md)                    | Browser work from screenshots (P2.5): per-site flag, coordinates where readPage gives no element, chords, loosenings P1 to P9 | Proposed                                                                           |
+| [ADR-129](ADR-129-browser-work-from-screenshots.md)                    | Browser work from screenshots (P2.5): per-site flag, coordinates where readPage gives no element, chords, loosenings P1 to P9 | Proposed                                                                           |
 
 ## Creating a New ADR
 

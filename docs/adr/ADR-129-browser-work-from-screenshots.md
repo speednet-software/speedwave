@@ -1,4 +1,4 @@
-# ADR-128: Browser work from screenshots (P2.5)
+# ADR-129: Browser work from screenshots (P2.5)
 
 > **Status:** Proposed
 > **Date:** 2026-12-23
