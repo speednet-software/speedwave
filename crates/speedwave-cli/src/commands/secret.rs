@@ -42,7 +42,7 @@ pub(super) fn delete(
     Ok(())
 }
 
-fn read_value() -> anyhow::Result<String> {
+pub(super) fn read_value() -> anyhow::Result<String> {
     let stdin = std::io::stdin();
     if stdin.is_terminal() {
         rpassword::prompt_password("Secret value: ")
