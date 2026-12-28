@@ -1,8 +1,5 @@
 pub(crate) use speedwave_runtime::api::http_client::{error_chain, read_body_limited};
 
-pub(crate) const MAX_RESPONSE_BODY_BYTES: usize =
-    speedwave_runtime::api::consts::HTTP_MAX_RESPONSE_BODY_BYTES;
-
 pub(crate) fn build_hardened_client(
     default_headers: Option<reqwest::header::HeaderMap>,
 ) -> Result<reqwest::Client, String> {
@@ -23,11 +20,6 @@ pub(crate) fn rewrite_container_alias_to_loopback(host: &str) -> Option<&'static
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_max_response_body_bytes_is_5_mib() {
-        assert_eq!(MAX_RESPONSE_BODY_BYTES, 5 * 1024 * 1024);
-    }
 
     #[test]
     fn test_rewrite_alias_host_docker_internal() {

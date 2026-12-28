@@ -722,6 +722,49 @@ pub fn oauth_seed_keys_in(
     keys
 }
 
+/// Turns a plugin on or off for a project.
+pub fn set_plugin_enabled(
+    project: &str,
+    service_id: &str,
+    enabled: bool,
+) -> Result<crate::settings::Saved, crate::settings::SettingsError> {
+    set_plugin_enabled_in(consts::data_dir(), project, service_id, enabled)
+}
+
+fn set_plugin_enabled_in(
+    data_dir: &Path,
+    project: &str,
+    service_id: &str,
+    enabled: bool,
+) -> Result<crate::settings::Saved, crate::settings::SettingsError> {
+    crate::settings::update_in(data_dir, project, |settings| {
+        settings
+            .integrations
+            .get_or_insert_with(Default::default)
+            .set_plugin_enabled(service_id, enabled);
+    })
+}
+
+/// Deletes the secrets, the OAuth state file and the OAuth seed file of one plugin service.
+pub fn remove_plugin_oauth_data_in(
+    data_dir: &Path,
+    project: &str,
+    service_id: &str,
+) -> Result<(), String> {
+    remove_plugin_secrets_in(data_dir, project, service_id).map_err(|e| e.to_string())?;
+    for path in [
+        oauth_state_file_in(data_dir, project, service_id),
+        oauth_seed_file_in(data_dir, project, service_id),
+    ] {
+        if let Err(e) = std::fs::remove_file(&path) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                return Err(format!("failed to remove {}: {e}", path.display()));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Deletes every stored secret of one plugin service in a project.
 pub fn remove_plugin_secrets_in(
     data_dir: &Path,
@@ -4333,6 +4376,53 @@ mod tests {
         for (status, expected) in cases {
             assert_eq!(serde_json::to_string(&status).unwrap(), expected);
         }
+    }
+
+    #[test]
+    fn a_plugin_is_turned_on_and_off_in_the_project_settings() {
+        let tmp = tempfile::tempdir().unwrap();
+        crate::settings::update_machine_in(tmp.path(), |machine| {
+            machine.projects.push(crate::settings::RegisteredProject {
+                name: "proj".to_string(),
+                dir: "/tmp/proj".to_string(),
+            });
+        })
+        .unwrap();
+        let enabled_in_settings = || {
+            crate::settings::load_in(tmp.path(), "proj")
+                .unwrap()
+                .settings
+                .integrations
+                .and_then(|i| i.plugins)
+                .and_then(|plugins| plugins.get("svc").and_then(|cfg| cfg.enabled))
+        };
+
+        set_plugin_enabled_in(tmp.path(), "proj", "svc", true).unwrap();
+        assert_eq!(enabled_in_settings(), Some(true));
+        set_plugin_enabled_in(tmp.path(), "proj", "svc", false).unwrap();
+        assert_eq!(enabled_in_settings(), Some(false));
+    }
+
+    #[test]
+    fn removing_the_oauth_data_of_a_plugin_deletes_secrets_state_and_seed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = oauth_state_file_in(tmp.path(), "proj", "svc");
+        let seed = oauth_seed_file_in(tmp.path(), "proj", "svc");
+        std::fs::create_dir_all(state.parent().unwrap()).unwrap();
+        std::fs::write(&state, "{}").unwrap();
+        std::fs::write(&seed, "{}").unwrap();
+        let name = SecretName::integration("proj", "svc", "refresh_token").unwrap();
+        SecretStore::open(tmp.path())
+            .unwrap()
+            .write(&name, "secret")
+            .unwrap();
+
+        remove_plugin_oauth_data_in(tmp.path(), "proj", "svc").unwrap();
+
+        assert!(!state.exists());
+        assert!(!seed.exists());
+        assert!(!secret_exists_in(tmp.path(), &name));
+        remove_plugin_oauth_data_in(tmp.path(), "proj", "svc").unwrap();
     }
 
     #[test]

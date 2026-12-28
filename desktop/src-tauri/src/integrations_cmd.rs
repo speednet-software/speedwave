@@ -3,8 +3,9 @@ use crate::types::{
     IntegrationsResponse, OsIntegrationStatusEntry,
 };
 use speedwave_runtime::api::config;
+use speedwave_runtime::api::oauth_login;
 use speedwave_runtime::api::plugin;
-use speedwave_runtime::api::secret_store::{builtin_secret_fields, is_builtin_secret_field};
+use speedwave_runtime::api::secret_store::is_builtin_secret_field;
 use speedwave_secret_store::{secret_exists_in, SecretName, SecretStore};
 
 fn detect_oauth_action_required(project: &str, service: &str) -> Option<String> {
@@ -1147,90 +1148,12 @@ pub fn save_redmine_mappings(
     Ok(())
 }
 
-fn remove_credential_files(svc_dir: &std::path::Path, files: &[&str]) -> Result<(), String> {
-    for &file in files {
-        let path = svc_dir.join(file);
-        if path.exists() {
-            std::fs::remove_file(&path).map_err(|e| e.to_string())?;
-        }
-    }
-    Ok(())
-}
-
-fn remove_integration_credentials_in(
-    data_dir: &std::path::Path,
-    project: &str,
-    service: &str,
-    files: &[&str],
-) -> Result<(), String> {
-    remove_integration_secrets_in(data_dir, project, service)?;
-    remove_credential_files(&plugin::token_dir_in(data_dir, project, service), files)?;
-    let svc_desc = speedwave_runtime::api::consts::find_mcp_service(service);
-    if svc_desc.is_some_and(|d| d.oauth_state_fields.is_some()) {
-        let oauth_path = plugin::oauth_state_file_in(data_dir, project, service);
-        if oauth_path.exists() {
-            std::fs::remove_file(&oauth_path).map_err(|e| e.to_string())?;
-        }
-    }
-    Ok(())
-}
-
-fn remove_integration_secrets_in(
-    data_dir: &std::path::Path,
-    project: &str,
-    service: &str,
-) -> Result<(), String> {
-    let mut names = Vec::new();
-    for field in builtin_secret_fields(service) {
-        names.push(SecretName::integration(project, service, field));
-    }
-    if speedwave_runtime::api::consts::find_mcp_service(service)
-        .is_some_and(|d| d.oauth_state_fields.is_some())
-    {
-        names.push(SecretName::oauth_client_secret(project, service));
-    }
-    if names.is_empty() {
-        return Ok(());
-    }
-    let store = SecretStore::open(data_dir).map_err(|e| e.to_string())?;
-    for name in names {
-        let name = name.map_err(|e| e.to_string())?;
-        store.delete(&name).map_err(|e| e.to_string())?;
-    }
-    Ok(())
-}
-
 #[tauri::command]
 pub fn delete_integration_credentials(project: String, service: String) -> Result<(), String> {
     check_project(&project)?;
     log::info!("deleting integration credentials project={project} service={service}");
-    let allowed =
-        get_allowed_fields(&service).ok_or_else(|| format!("unknown service: {}", service))?;
-
-    remove_integration_credentials_in(
-        speedwave_runtime::api::consts::data_dir(),
-        &project,
-        &service,
-        allowed,
-    )?;
-
-    let svc_desc = speedwave_runtime::api::consts::find_mcp_service(&service);
-    let all_optional = svc_desc
-        .map(|d| !d.auth_fields.is_empty() && d.auth_fields.iter().all(|f| f.optional))
-        .unwrap_or(false);
-
-    if !all_optional {
-        crate::settings_edit::edit_project(&project, |stored| {
-            let integrations = stored.integrations.get_or_insert_with(Default::default);
-            let cfg = config::IntegrationConfig {
-                enabled: Some(false),
-                ..Default::default()
-            };
-            integrations.set_service(&service, cfg);
-            Ok(())
-        })?;
-    }
-
+    oauth_login::disconnect_service(&project, &service)?;
+    oauth_login::disable_disconnected_service(&project, &service).map_err(|e| e.to_string())?;
     restage_container_secrets(&project);
     Ok(())
 }
@@ -3277,92 +3200,6 @@ mod tests {
                 key
             );
         }
-    }
-
-    #[test]
-    fn disconnecting_slack_removes_the_features_file_with_the_access_token() {
-        let tmp = tempfile::tempdir().unwrap();
-        let data_dir = tmp.path();
-        let svc_dir = plugin::token_dir_in(data_dir, "proj", "slack");
-        std::fs::create_dir_all(&svc_dir).unwrap();
-        std::fs::write(svc_dir.join("features.json"), "{}").unwrap();
-        plant_secret(data_dir, "proj", "slack", "access_token", SENTINEL);
-        plant_secret(data_dir, "proj", "slack", "refresh_token", SENTINEL);
-        let client = SecretName::oauth_client_secret("proj", "slack").unwrap();
-        SecretStore::open(data_dir)
-            .unwrap()
-            .write(&client, SENTINEL)
-            .unwrap();
-        let state = plugin::oauth_state_file_in(data_dir, "proj", "slack");
-        std::fs::create_dir_all(state.parent().unwrap()).unwrap();
-        std::fs::write(&state, "{}").unwrap();
-        plant_secret(data_dir, "proj", "sharepoint", "access_token", "other");
-
-        remove_integration_credentials_in(
-            data_dir,
-            "proj",
-            "slack",
-            get_allowed_fields("slack").unwrap(),
-        )
-        .unwrap();
-
-        assert!(!svc_dir.join("features.json").exists());
-        assert!(!state.exists());
-        assert!(!secret_file_exists(
-            data_dir,
-            "proj",
-            "slack",
-            "access_token"
-        ));
-        assert!(!secret_file_exists(
-            data_dir,
-            "proj",
-            "slack",
-            "refresh_token"
-        ));
-        assert!(!secret_exists_in(data_dir, &client));
-        assert!(
-            secret_file_exists(data_dir, "proj", "sharepoint", "access_token"),
-            "another service keeps its secrets"
-        );
-    }
-
-    #[test]
-    fn disconnecting_is_idempotent_and_needs_no_store_when_nothing_is_stored() {
-        let tmp = tempfile::tempdir().unwrap();
-        let data_dir = tmp.path();
-        for _ in 0..2 {
-            remove_integration_credentials_in(
-                data_dir,
-                "proj",
-                "github",
-                get_allowed_fields("github").unwrap(),
-            )
-            .unwrap();
-        }
-        assert!(!data_dir.join("secrets").exists());
-    }
-
-    #[test]
-    fn disconnecting_with_a_missing_install_key_reports_the_error_and_keeps_the_files() {
-        let tmp = tempfile::tempdir().unwrap();
-        let data_dir = tmp.path();
-        plant_secret_without_install_key(data_dir, "proj", "github", "token", SENTINEL);
-        let svc_dir = plugin::token_dir_in(data_dir, "proj", "github");
-        std::fs::create_dir_all(&svc_dir).unwrap();
-        std::fs::write(svc_dir.join("token"), "legacy").unwrap();
-
-        let err = remove_integration_credentials_in(
-            data_dir,
-            "proj",
-            "github",
-            get_allowed_fields("github").unwrap(),
-        )
-        .unwrap_err();
-
-        assert!(!err.contains(SENTINEL));
-        assert!(secret_file_exists(data_dir, "proj", "github", "token"));
-        assert!(svc_dir.join("token").exists());
     }
 
     #[test]

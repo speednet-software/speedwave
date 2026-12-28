@@ -368,26 +368,7 @@ fn remove_plugin_data_in(
     if svc_dir.exists() {
         std::fs::remove_dir_all(&svc_dir).map_err(|e| e.to_string())?;
     }
-    remove_oauth_offmount_in(data_dir, project, service_id)
-}
-
-fn remove_oauth_offmount_in(
-    data_dir: &std::path::Path,
-    project: &str,
-    service_id: &str,
-) -> Result<(), String> {
-    plugin::remove_plugin_secrets_in(data_dir, project, service_id).map_err(|e| e.to_string())?;
-    for path in [
-        speedwave_runtime::api::plugin::oauth_state_file_in(data_dir, project, service_id),
-        speedwave_runtime::api::plugin::oauth_seed_file_in(data_dir, project, service_id),
-    ] {
-        if let Err(e) = std::fs::remove_file(&path) {
-            if e.kind() != std::io::ErrorKind::NotFound {
-                return Err(format!("failed to remove {}: {e}", path.display()));
-            }
-        }
-    }
-    Ok(())
+    plugin::remove_plugin_oauth_data_in(data_dir, project, service_id)
 }
 
 #[tauri::command]
@@ -435,11 +416,9 @@ pub(crate) fn set_plugin_enabled_in_config(
     plugin_key: &str,
     enabled: bool,
 ) -> Result<(), String> {
-    crate::settings_edit::edit_project(project, |stored| {
-        let integrations = stored.integrations.get_or_insert_with(Default::default);
-        integrations.set_plugin_enabled(plugin_key, enabled);
-        Ok(())
-    })
+    plugin::set_plugin_enabled(project, plugin_key, enabled)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -559,41 +538,11 @@ pub fn delete_plugin_credentials(project: String, slug: String) -> Result<(), St
     check_project(&project)?;
     log::info!("deleting plugin credentials for project={project} slug={slug}");
 
-    let entries = plugin::list_for_ui();
-    let entry = entries.iter().find(|e| e.slug == slug);
-    let manifest = entry.and_then(|e| e.manifest.as_ref());
-    let sid = manifest
-        .and_then(|m| m.service_id.as_deref())
-        .unwrap_or(slug.as_str());
+    let sid = speedwave_runtime::api::oauth_login::disconnect_plugin(&project, &slug)?;
 
-    delete_plugin_credentials_in(consts::data_dir(), &project, sid, manifest)?;
-
-    set_plugin_enabled_in_config(&project, sid, false)?;
+    set_plugin_enabled_in_config(&project, &sid, false)?;
     crate::integrations_cmd::restage_container_secrets(&project);
     Ok(())
-}
-
-fn delete_plugin_credentials_in(
-    data_dir: &std::path::Path,
-    project: &str,
-    sid: &str,
-    manifest: Option<&plugin::PluginManifest>,
-) -> Result<(), String> {
-    let svc_dir = plugin::token_dir_in(data_dir, project, sid);
-    if svc_dir.exists() {
-        let keys: Vec<String> = match manifest {
-            Some(m) => m.auth_fields.iter().map(|f| f.key.clone()).collect(),
-            None => std::fs::read_dir(&svc_dir)
-                .map_err(|e| e.to_string())?
-                .flatten()
-                .filter_map(|e| e.file_name().into_string().ok())
-                .collect(),
-        };
-        for key in &keys {
-            remove_credential_file_guarded(&svc_dir, key)?;
-        }
-    }
-    remove_oauth_offmount_in(data_dir, project, sid)
 }
 
 #[tauri::command]
@@ -631,20 +580,7 @@ fn delete_plugin_credential_field_in(
         plugin::remove_plugin_secret_in(data_dir, project, sid, key).map_err(|e| e.to_string())?;
     }
     let svc_dir = plugin::token_dir_in(data_dir, project, sid);
-    remove_credential_file_guarded(&svc_dir, key)
-}
-
-fn remove_credential_file_guarded(svc_dir: &std::path::Path, key: &str) -> Result<(), String> {
-    let path = svc_dir.join(key);
-    match std::fs::symlink_metadata(&path) {
-        Ok(meta) if meta.file_type().is_symlink() => Err(format!(
-            "refusing to delete '{}': credential entry is a symlink (defence-in-depth — credentials are written via fs::write, never as symlinks)",
-            path.display()
-        )),
-        Ok(_) => std::fs::remove_file(&path).map_err(|e| e.to_string()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!("could not stat credential entry '{key}': {e}")),
-    }
+    speedwave_runtime::api::oauth_login::remove_credential_file_guarded(&svc_dir, key)
 }
 
 #[cfg(test)]
@@ -715,21 +651,6 @@ mod tests {
             crate::types::test_support::files_containing(data_dir, needle).is_empty(),
             "a secret is stored as plaintext"
         );
-    }
-
-    #[test]
-    fn remove_oauth_offmount_deletes_state_and_seed() {
-        let tmp = tempfile::tempdir().unwrap();
-        let state = speedwave_runtime::api::plugin::oauth_state_file_in(tmp.path(), "proj", "svc");
-        let seed = speedwave_runtime::api::plugin::oauth_seed_file_in(tmp.path(), "proj", "svc");
-        std::fs::create_dir_all(state.parent().unwrap()).unwrap();
-        std::fs::write(&state, "{}").unwrap();
-        std::fs::write(&seed, "{}").unwrap();
-
-        remove_oauth_offmount_in(tmp.path(), "proj", "svc").unwrap();
-        assert!(!state.exists(), "state file must be deleted");
-        assert!(!seed.exists(), "seed file must be deleted");
-        remove_oauth_offmount_in(tmp.path(), "proj", "svc").unwrap();
     }
 
     #[test]
@@ -1022,67 +943,6 @@ mod tests {
             "proj",
             "slug",
         ));
-    }
-
-    #[test]
-    fn remove_credential_file_guarded_deletes_within_dir() {
-        let dir = tempfile::tempdir().unwrap();
-        let f = dir.path().join("api_key");
-        std::fs::write(&f, "secret").unwrap();
-        assert!(remove_credential_file_guarded(dir.path(), "api_key").is_ok());
-        assert!(!f.exists(), "file inside the token dir must be deleted");
-    }
-
-    #[test]
-    fn remove_credential_file_guarded_idempotent_when_missing() {
-        let dir = tempfile::tempdir().unwrap();
-        assert!(
-            remove_credential_file_guarded(dir.path(), "never_existed").is_ok(),
-            "deleting a missing file must be an idempotent success"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn remove_credential_file_guarded_refuses_symlink_escape() {
-        let svc = tempfile::tempdir().unwrap();
-        let outside = tempfile::tempdir().unwrap();
-        let victim = outside.path().join("victim");
-        std::fs::write(&victim, "must NOT be deleted").unwrap();
-        std::os::unix::fs::symlink(&victim, svc.path().join("evil")).unwrap();
-
-        let err = remove_credential_file_guarded(svc.path(), "evil").unwrap_err();
-        assert!(err.contains("symlink"), "got: {err}");
-        assert!(
-            victim.exists(),
-            "a file outside the token dir must never be deleted via a symlink"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn remove_credential_file_guarded_refuses_intra_dir_symlink() {
-        let svc = tempfile::tempdir().unwrap();
-        let target = svc.path().join("real");
-        std::fs::write(&target, "real credential").unwrap();
-        std::os::unix::fs::symlink(&target, svc.path().join("alias")).unwrap();
-
-        let err = remove_credential_file_guarded(svc.path(), "alias").unwrap_err();
-        assert!(err.contains("symlink"), "got: {err}");
-        assert!(
-            target.exists(),
-            "an intra-dir symlink target must NOT be unlinked when deleting the alias"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn remove_credential_file_guarded_refuses_dangling_symlink() {
-        let svc = tempfile::tempdir().unwrap();
-        std::os::unix::fs::symlink("/no/such/thing", svc.path().join("ghost")).unwrap();
-
-        let err = remove_credential_file_guarded(svc.path(), "ghost").unwrap_err();
-        assert!(err.contains("symlink"), "got: {err}");
     }
 
     #[test]
@@ -1836,68 +1696,6 @@ mod tests {
             delete_plugin_credential_field_in(tmp.path(), "proj", &manifest, "other").unwrap_err();
 
         assert!(err.contains("not declared"));
-        assert!(secret_exists_in(
-            tmp.path(),
-            &secret_name("proj", "test-plugin", "api_key")
-        ));
-    }
-
-    #[test]
-    fn deleting_all_credentials_removes_files_secrets_state_and_seed() {
-        let tmp = tempfile::tempdir().unwrap();
-        let manifest = manifest_with_auth_fields(vec![
-            auth_field("api_key", false, None),
-            plain_field("host_url", false, None),
-        ]);
-        save_plugin_credentials_in(
-            tmp.path(),
-            "proj",
-            &manifest,
-            &credentials(&[("api_key", SENTINEL), ("host_url", "https://x.test")]),
-        )
-        .unwrap();
-        for field in ["access_token", "refresh_token", "client_secret"] {
-            plant_secret(tmp.path(), "proj", "test-plugin", field, SENTINEL);
-        }
-        plant_secret(tmp.path(), "proj", "other-plugin", "api_key", "other");
-        write_oauth_state(
-            tmp.path(),
-            "proj",
-            "test-plugin",
-            "2026-01-01T00:00:00.000Z",
-        );
-        let seed = plugin::oauth_seed_file_in(tmp.path(), "proj", "test-plugin");
-        std::fs::write(&seed, "{}").unwrap();
-
-        delete_plugin_credentials_in(tmp.path(), "proj", "test-plugin", Some(&manifest)).unwrap();
-
-        for field in ["api_key", "access_token", "refresh_token", "client_secret"] {
-            assert!(!secret_exists_in(
-                tmp.path(),
-                &secret_name("proj", "test-plugin", field)
-            ));
-        }
-        assert!(secret_exists_in(
-            tmp.path(),
-            &secret_name("proj", "other-plugin", "api_key")
-        ));
-        assert!(!plugin::token_dir_in(tmp.path(), "proj", "test-plugin")
-            .join("host_url")
-            .exists());
-        assert!(!seed.exists());
-        assert!(!plugin::oauth_state_file_in(tmp.path(), "proj", "test-plugin").exists());
-        delete_plugin_credentials_in(tmp.path(), "proj", "test-plugin", Some(&manifest)).unwrap();
-    }
-
-    #[test]
-    fn deleting_credentials_with_a_missing_install_key_reports_the_error() {
-        let tmp = tempfile::tempdir().unwrap();
-        plant_secret_without_install_key(tmp.path(), "proj", "test-plugin", "api_key");
-
-        let err =
-            delete_plugin_credentials_in(tmp.path(), "proj", "test-plugin", None).unwrap_err();
-
-        assert!(!err.contains(SENTINEL));
         assert!(secret_exists_in(
             tmp.path(),
             &secret_name("proj", "test-plugin", "api_key")

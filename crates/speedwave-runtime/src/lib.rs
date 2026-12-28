@@ -302,9 +302,10 @@ pub mod api {
     /// Items of `oauth_login` that other crates use.
     pub mod oauth_login {
         pub use crate::oauth_login::{
-            feature_statuses_in, features_in, granted_scopes_in, refusal_message, requested_scopes,
-            save_credential_file, save_secret_credential, write_features_file_in,
-            SlackFeatureStatus,
+            disable_disconnected_service, disconnect_plugin, disconnect_service,
+            feature_statuses_in, features_in, granted_scopes_in, refusal_message,
+            remove_credential_file_guarded, requested_scopes, save_credential_file,
+            save_secret_credential, write_features_file_in, SlackFeatureStatus,
         };
     }
     /// Items of `oauth_persist` that other crates use.
@@ -365,13 +366,14 @@ pub mod api {
             list_verified_plugins, missing_required_credentials_in, oauth_seed_file_in,
             oauth_seed_keys_in, oauth_state_file, oauth_state_file_in, peek_plugin_manifest,
             plugin_credential_present_in, plugin_state_dir, read_oauth_seed_in, remove_plugin,
-            remove_plugin_secret_in, remove_plugin_secrets_in, require_verified_manifest,
-            resolve_oauth_endpoints, token_dir_in, validate_credential_value,
-            write_plugin_credentials_in, write_settings_file, AuthFieldDef, AuthFieldValidation,
-            HostBridgeCollisionPolicy, HostBridgeManifest, HostBridgeOriginPolicy,
-            HostBridgeRoleAuth, InstallOutcome, OAuthAuthStyle, OAuthGrantType, OAuthRedirectHost,
-            PluginListEntry, PluginManifest, PluginManifestSummary, PluginOAuthSpec, TokenMount,
-            VerificationStatus, BRIDGE_TOKEN_FILENAME,
+            remove_plugin_oauth_data_in, remove_plugin_secret_in, remove_plugin_secrets_in,
+            require_verified_manifest, resolve_oauth_endpoints, set_plugin_enabled, token_dir_in,
+            validate_credential_value, write_plugin_credentials_in, write_settings_file,
+            AuthFieldDef, AuthFieldValidation, HostBridgeCollisionPolicy, HostBridgeManifest,
+            HostBridgeOriginPolicy, HostBridgeRoleAuth, InstallOutcome, OAuthAuthStyle,
+            OAuthGrantType, OAuthRedirectHost, PluginListEntry, PluginManifest,
+            PluginManifestSummary, PluginOAuthSpec, TokenMount, VerificationStatus,
+            BRIDGE_TOKEN_FILENAME,
         };
     }
     /// Items of `project` that other crates use.

@@ -848,7 +848,7 @@ async fn discover_llm_models_in(
 #[expect(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::http_util::MAX_RESPONSE_BODY_BYTES;
+    use speedwave_runtime::api::consts::HTTP_MAX_RESPONSE_BODY_BYTES as MAX_RESPONSE_BODY_BYTES;
     use std::sync::{Mutex, OnceLock};
 
     fn build_llm_probe_client() -> Result<reqwest::Client, String> {
