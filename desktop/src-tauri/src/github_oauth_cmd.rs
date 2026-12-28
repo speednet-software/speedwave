@@ -22,6 +22,10 @@ pub async fn start_github_oauth(
     let login = GithubLogin::begin(http_client, &project)
         .await
         .inspect_err(|_| FLOW_STATE.clear_if_current(&request_id))?;
+    if cancel.is_cancelled() {
+        FLOW_STATE.clear_if_current(&request_id);
+        return Err("OAuth flow was cancelled".to_string());
+    }
 
     let info = DeviceCodeInfo::new(login.device_code(), request_id.clone());
     tokio::spawn(async move {

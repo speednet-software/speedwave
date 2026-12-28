@@ -9,6 +9,9 @@ use serde::Deserialize;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
+const CLIENT_ID_KEY: &str = "clientId";
+const TENANT_ID_KEY: &str = "tenantId";
+
 #[derive(Deserialize)]
 struct MsDeviceCodeResponse {
     device_code: String,
@@ -101,8 +104,8 @@ fn save_oauth_state_in(
     }
     let scopes_vec: Vec<String> = st.scopes.split_whitespace().map(String::from).collect();
     let mut provider_data = std::collections::BTreeMap::new();
-    provider_data.insert("clientId".to_string(), st.client_id.to_string());
-    provider_data.insert("tenantId".to_string(), st.tenant_id.to_string());
+    provider_data.insert(CLIENT_ID_KEY.to_string(), st.client_id.to_string());
+    provider_data.insert(TENANT_ID_KEY.to_string(), st.tenant_id.to_string());
 
     crate::oauth_persist::write_oauth_state(
         data_dir,
@@ -239,7 +242,19 @@ impl DeviceCodeProvider for SharepointProvider {
     }
 }
 
-/// A SharePoint sign-in that has its device code and waits for the person to approve it.
+/// Stored SharePoint application and tenant ids of the last sign-in.
+pub fn stored_app_ids(project: &str) -> (Option<String>, Option<String>) {
+    stored_app_ids_in(crate::consts::data_dir(), project)
+}
+
+/// A SharePoint sign-in request that passed the checks.
+pub struct PreparedSharepointLogin {
+    project: String,
+    client_id: String,
+    tenant_id: String,
+}
+
+/// A SharePoint device code sign-in.
 pub struct SharepointLogin {
     device_code: DeviceCode,
     http_client: reqwest::Client,
@@ -248,23 +263,51 @@ pub struct SharepointLogin {
 }
 
 impl SharepointLogin {
-    /// Asks Microsoft for a device code after checking the client and tenant ids.
-    pub async fn begin(
-        http_client: reqwest::Client,
+    /// Checks the application and tenant ids.
+    pub fn prepare(
         project: &str,
         client_id: &str,
         tenant_id: &str,
-    ) -> Result<Self, String> {
+    ) -> Result<PreparedSharepointLogin, String> {
         uuid::Uuid::parse_str(client_id)
             .map_err(|_| "client_id must be a valid UUID".to_string())?;
         validate_tenant_id(tenant_id)?;
+        Ok(PreparedSharepointLogin {
+            project: project.to_string(),
+            client_id: client_id.to_string(),
+            tenant_id: tenant_id.to_string(),
+        })
+    }
 
+    /// The code to show.
+    pub fn device_code(&self) -> &DeviceCode {
+        &self.device_code
+    }
+
+    /// Waits for the approval and stores the tokens.
+    pub async fn complete(self, cancel: &CancellationToken) -> LoginEnd {
+        run_device_code_poll(
+            DevicePoll {
+                cancel,
+                http_client: self.http_client,
+                interval: self.interval,
+                expires_in: self.device_code.expires_in,
+            },
+            self.provider,
+        )
+        .await
+    }
+}
+
+impl PreparedSharepointLogin {
+    /// Asks Microsoft for a device code.
+    pub async fn begin(self, http_client: reqwest::Client) -> Result<SharepointLogin, String> {
         let devicecode_url = format!(
             "https://login.microsoftonline.com/{}/oauth2/v2.0/devicecode",
-            tenant_id
+            self.tenant_id
         );
         let body = url::form_urlencoded::Serializer::new(String::new())
-            .append_pair("client_id", client_id)
+            .append_pair("client_id", &self.client_id)
             .append_pair("scope", SHAREPOINT_OAUTH_SCOPES)
             .finish();
         let resp = http_client
@@ -289,9 +332,9 @@ impl SharepointLogin {
 
         let token_url = format!(
             "https://login.microsoftonline.com/{}/oauth2/v2.0/token",
-            tenant_id
+            self.tenant_id
         );
-        Ok(Self {
+        Ok(SharepointLogin {
             device_code: DeviceCode {
                 user_code: dc_resp.user_code,
                 verification_uri: dc_resp.verification_uri,
@@ -300,34 +343,35 @@ impl SharepointLogin {
             http_client,
             interval: dc_resp.interval,
             provider: SharepointProvider {
-                project: project.to_string(),
-                client_id: client_id.to_string(),
-                tenant_id: tenant_id.to_string(),
+                project: self.project,
+                client_id: self.client_id,
+                tenant_id: self.tenant_id,
                 device_code: dc_resp.device_code,
                 token_url,
                 data_dir: crate::consts::data_dir().to_path_buf(),
             },
         })
     }
+}
 
-    /// The code and address the person has to use.
-    pub fn device_code(&self) -> &DeviceCode {
-        &self.device_code
-    }
-
-    /// Polls Microsoft until the sign-in is approved, refused, expired or cancelled, and stores the tokens.
-    pub async fn complete(self, cancel: &CancellationToken) -> LoginEnd {
-        run_device_code_poll(
-            DevicePoll {
-                cancel,
-                http_client: self.http_client,
-                interval: self.interval,
-                expires_in: self.device_code.expires_in,
-            },
-            self.provider,
-        )
-        .await
-    }
+fn stored_app_ids_in(
+    data_dir: &std::path::Path,
+    project: &str,
+) -> (Option<String>, Option<String>) {
+    let raw = std::fs::read_to_string(crate::plugin::oauth_state_file_in(
+        data_dir,
+        project,
+        "sharepoint",
+    ))
+    .unwrap_or_default();
+    let state: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+    let field = |key: &str| {
+        state["providerData"][key]
+            .as_str()
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    };
+    (field(CLIENT_ID_KEY), field(TENANT_ID_KEY))
 }
 
 #[cfg(test)]
@@ -683,6 +727,32 @@ mod tests {
         );
         assert!(result.unwrap_err().contains("access_token"));
         assert!(!tmp.path().join("secrets").exists());
+    }
+
+    #[test]
+    fn the_stored_app_ids_are_the_ones_of_the_last_saved_sign_in() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(stored_app_ids_in(tmp.path(), "test-project"), (None, None));
+        let tokens = MsTokenResponse {
+            access_token: "at".to_string(),
+            refresh_token: "rt".to_string(),
+            _token_type: "Bearer".to_string(),
+            expires_in: 3600,
+        };
+        save_tokens_in(tmp.path(), "test-project", "cid", "tid", &tokens).unwrap();
+        assert_eq!(
+            stored_app_ids_in(tmp.path(), "test-project"),
+            (Some("cid".to_string()), Some("tid".to_string()))
+        );
+    }
+
+    #[test]
+    fn prepare_rejects_bad_ids_before_any_request() {
+        assert!(SharepointLogin::prepare("p", "not-a-uuid", "common").is_err());
+        assert!(SharepointLogin::prepare("p", "11111111-1111-1111-1111-111111111111", "").is_err());
+        assert!(
+            SharepointLogin::prepare("p", "11111111-1111-1111-1111-111111111111", "common").is_ok()
+        );
     }
 
     #[test]

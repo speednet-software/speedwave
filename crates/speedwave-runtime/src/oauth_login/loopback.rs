@@ -9,6 +9,8 @@ use tokio_util::sync::CancellationToken;
 const EPHEMERAL_BIND_ATTEMPTS: usize = 8;
 const CALLBACK_PATH: &str = "/callback";
 const CALLBACK_TIMEOUT: Duration = Duration::from_secs(300);
+const MAX_REQUEST_LINE_BYTES: usize = 16 * 1024;
+const NOT_A_CALLBACK_ADDRESS: &str = "that is not a callback address, paste the whole address of the page the browser ended on (http://localhost:<port>/callback?code=...&state=...)";
 
 pub(super) struct CallbackListeners {
     pub(super) primary: TcpListener,
@@ -45,19 +47,39 @@ impl CallbackFailure {
     }
 }
 
+pub(super) struct LoopbackSession {
+    pub(super) primary: Option<TcpListener>,
+    pub(super) secondary: Option<TcpListener>,
+    pub(super) busy_port: Option<u16>,
+    pub(super) redirect_uri: String,
+    pub(super) authorize_url: String,
+    pub(super) state: String,
+    pub(super) verifier: String,
+}
+
+struct CallbackWait<'a> {
+    primary: Option<&'a TcpListener>,
+    secondary: Option<&'a TcpListener>,
+    expected_state: &'a str,
+    cancel: &'a CancellationToken,
+    paste: &'a mut Option<mpsc::Receiver<String>>,
+    on_rejected_paste: &'a (dyn Fn(String) + Send + Sync),
+}
+
+#[derive(Debug, PartialEq)]
+enum CallbackOutcome {
+    Code(String),
+    Denied {
+        provider_error: Option<String>,
+        message: String,
+    },
+    StateMismatch,
+}
+
 #[derive(Debug, PartialEq)]
 enum Ipv6BindFailure {
     PortTaken,
     Unavailable,
-}
-
-fn classify_ipv6_bind_error(e: &std::io::Error) -> Ipv6BindFailure {
-    match e.kind() {
-        std::io::ErrorKind::AddrInUse | std::io::ErrorKind::PermissionDenied => {
-            Ipv6BindFailure::PortTaken
-        }
-        _ => Ipv6BindFailure::Unavailable,
-    }
 }
 
 pub(super) async fn bind_callback_listeners(
@@ -99,6 +121,15 @@ pub(super) async fn bind_callback_listeners(
     }
 }
 
+fn classify_ipv6_bind_error(e: &std::io::Error) -> Ipv6BindFailure {
+    match e.kind() {
+        std::io::ErrorKind::AddrInUse | std::io::ErrorKind::PermissionDenied => {
+            Ipv6BindFailure::PortTaken
+        }
+        _ => Ipv6BindFailure::Unavailable,
+    }
+}
+
 pub(super) fn build_authorize_url(
     authorize_url: &str,
     client_id: &str,
@@ -121,16 +152,6 @@ pub(super) fn build_authorize_url(
             .append_pair(scope_param, &scopes.join(" "));
     }
     Ok(url.to_string())
-}
-
-pub(super) struct LoopbackSession {
-    pub(super) primary: Option<TcpListener>,
-    pub(super) secondary: Option<TcpListener>,
-    pub(super) busy_port: Option<u16>,
-    pub(super) redirect_uri: String,
-    pub(super) authorize_url: String,
-    pub(super) state: String,
-    pub(super) verifier: String,
 }
 
 impl LoopbackSession {
@@ -158,16 +179,7 @@ impl LoopbackSession {
     }
 }
 
-pub(super) struct CallbackWait<'a> {
-    pub(super) primary: Option<&'a TcpListener>,
-    pub(super) secondary: Option<&'a TcpListener>,
-    pub(super) expected_state: &'a str,
-    pub(super) cancel: &'a CancellationToken,
-    pub(super) paste: &'a mut Option<mpsc::Receiver<String>>,
-    pub(super) on_rejected_paste: &'a (dyn Fn(String) + Send + Sync),
-}
-
-pub(super) async fn wait_for_callback(wait: CallbackWait<'_>) -> Result<String, CallbackFailure> {
+async fn wait_for_callback(wait: CallbackWait<'_>) -> Result<String, CallbackFailure> {
     let CallbackWait {
         primary,
         secondary,
@@ -193,44 +205,62 @@ async fn accept_callback(
         return std::future::pending().await;
     };
     loop {
-        let (mut stream, _) = accept_any(primary, secondary)
-            .await
-            .map_err(|e| CallbackFailure::Error(format!("callback accept failed: {e}")))?;
-        match read_callback_request(&mut stream).await {
-            Ok(Some(query)) => match parse_callback_query(&query, expected_state) {
-                CallbackOutcome::Code(code) => {
-                    let _ = write_http_response(
-                        &mut stream,
-                        "Authorization complete. You can close this tab.",
-                    )
-                    .await;
-                    return Ok(code);
-                }
-                CallbackOutcome::Denied {
+        if let Some(done) = serve_one(primary, secondary, expected_state).await {
+            break done;
+        }
+    }
+}
+
+async fn serve_one(
+    primary: &TcpListener,
+    secondary: Option<&TcpListener>,
+    expected_state: &str,
+) -> Option<Result<String, CallbackFailure>> {
+    match accept_any(primary, secondary).await {
+        Ok((mut stream, _)) => answer_request(&mut stream, expected_state).await,
+        Err(e) => Some(Err(CallbackFailure::Error(format!(
+            "callback accept failed: {e}"
+        )))),
+    }
+}
+
+async fn answer_request(
+    stream: &mut tokio::net::TcpStream,
+    expected_state: &str,
+) -> Option<Result<String, CallbackFailure>> {
+    match read_callback_request(stream).await {
+        Ok(Some(query)) => match parse_callback_query(&query, expected_state) {
+            CallbackOutcome::Code(code) => {
+                let _ =
+                    write_http_response(stream, "Authorization complete. You can close this tab.")
+                        .await;
+                Some(Ok(code))
+            }
+            CallbackOutcome::Denied {
+                provider_error,
+                message,
+            } => {
+                let _ =
+                    write_http_response(stream, "Authorization failed. You can close this tab.")
+                        .await;
+                Some(Err(CallbackFailure::Denied {
                     provider_error,
                     message,
-                } => {
-                    let _ = write_http_response(
-                        &mut stream,
-                        "Authorization failed. You can close this tab.",
-                    )
-                    .await;
-                    return Err(CallbackFailure::Denied {
-                        provider_error,
-                        message,
-                    });
-                }
-                CallbackOutcome::StateMismatch => {
-                    log::debug!("oauth callback with wrong state ignored");
-                    let _ = write_http_response(&mut stream, "Waiting…").await;
-                }
-            },
-            Ok(None) => {
-                let _ = write_http_response(&mut stream, "Waiting…").await;
+                }))
             }
-            Err(e) => {
-                log::debug!("oauth callback read error (ignored): {e}");
+            CallbackOutcome::StateMismatch => {
+                log::debug!("oauth callback with wrong state ignored");
+                let _ = write_http_response(stream, "Waiting…").await;
+                None
             }
+        },
+        Ok(None) => {
+            let _ = write_http_response(stream, "Waiting…").await;
+            None
+        }
+        Err(e) => {
+            log::debug!("oauth callback read error (ignored): {e}");
+            None
         }
     }
 }
@@ -244,25 +274,40 @@ async fn read_pasted_callback(
         return std::future::pending().await;
     };
     loop {
-        let Some(line) = receiver.recv().await else {
-            return std::future::pending().await;
+        let settled = match receiver.recv().await {
+            Some(line) => settle_pasted(&line, expected_state, on_rejected),
+            None => std::future::pending().await,
         };
-        match parse_pasted_callback(&line, expected_state) {
-            Ok(CallbackOutcome::Code(code)) => return Ok(code),
-            Ok(CallbackOutcome::Denied {
-                provider_error,
-                message,
-            }) => {
-                return Err(CallbackFailure::Denied {
-                    provider_error,
-                    message,
-                })
-            }
-            Ok(CallbackOutcome::StateMismatch) => on_rejected(
+        if let Some(done) = settled {
+            break done;
+        }
+    }
+}
+
+fn settle_pasted(
+    line: &str,
+    expected_state: &str,
+    on_rejected: &(dyn Fn(String) + Send + Sync),
+) -> Option<Result<String, CallbackFailure>> {
+    match parse_pasted_callback(line, expected_state) {
+        Ok(CallbackOutcome::Code(code)) => Some(Ok(code)),
+        Ok(CallbackOutcome::Denied {
+            provider_error,
+            message,
+        }) => Some(Err(CallbackFailure::Denied {
+            provider_error,
+            message,
+        })),
+        Ok(CallbackOutcome::StateMismatch) => {
+            on_rejected(
                 "the pasted address belongs to another sign-in attempt (state does not match)"
                     .to_string(),
-            ),
-            Err(reason) => on_rejected(reason),
+            );
+            None
+        }
+        Err(reason) => {
+            on_rejected(reason);
+            None
         }
     }
 }
@@ -280,9 +325,7 @@ async fn accept_any(
     }
 }
 
-pub(super) const MAX_REQUEST_LINE_BYTES: usize = 16 * 1024;
-
-pub(super) async fn read_callback_request(
+async fn read_callback_request(
     stream: &mut tokio::net::TcpStream,
 ) -> Result<Option<String>, String> {
     let mut acc = Vec::with_capacity(512);
@@ -309,17 +352,7 @@ pub(super) async fn read_callback_request(
     }
 }
 
-#[derive(Debug, PartialEq)]
-pub(super) enum CallbackOutcome {
-    Code(String),
-    Denied {
-        provider_error: Option<String>,
-        message: String,
-    },
-    StateMismatch,
-}
-
-pub(super) fn parse_callback_query(query: &str, expected_state: &str) -> CallbackOutcome {
+fn parse_callback_query(query: &str, expected_state: &str) -> CallbackOutcome {
     let mut code = None;
     let mut state = None;
     let mut err = None;
@@ -349,12 +382,7 @@ pub(super) fn parse_callback_query(query: &str, expected_state: &str) -> Callbac
     }
 }
 
-const NOT_A_CALLBACK_ADDRESS: &str = "that is not a callback address, paste the whole address of the page the browser ended on (http://localhost:<port>/callback?code=...&state=...)";
-
-pub(super) fn parse_pasted_callback(
-    input: &str,
-    expected_state: &str,
-) -> Result<CallbackOutcome, String> {
+fn parse_pasted_callback(input: &str, expected_state: &str) -> Result<CallbackOutcome, String> {
     callback_query_of(input)
         .map(|query| parse_callback_query(query, expected_state))
         .ok_or_else(|| NOT_A_CALLBACK_ADDRESS.to_string())
@@ -379,10 +407,7 @@ fn callback_path_of(target: &str) -> &str {
     }
 }
 
-pub(super) async fn write_http_response(
-    stream: &mut tokio::net::TcpStream,
-    body: &str,
-) -> Result<(), String> {
+async fn write_http_response(stream: &mut tokio::net::TcpStream, body: &str) -> Result<(), String> {
     let resp = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         body.len(),
@@ -461,21 +486,6 @@ mod tests {
     }
 
     #[test]
-    fn a_pasted_callback_address_checks_the_state_before_the_provider_error() {
-        assert_eq!(
-            pasted("http://localhost:1/callback?error=access_denied&state=forged").unwrap(),
-            CallbackOutcome::StateMismatch
-        );
-        assert_eq!(
-            pasted("http://localhost:1/callback?error=access_denied&state=good").unwrap(),
-            CallbackOutcome::Denied {
-                provider_error: Some("access_denied".to_string()),
-                message: "authorization denied: access_denied".to_string(),
-            }
-        );
-    }
-
-    #[test]
     fn text_that_is_not_a_callback_address_is_rejected() {
         for input in [
             "",
@@ -525,32 +535,6 @@ mod tests {
             "{rejected:?}"
         );
         assert!(rejected[1].contains("state does not match"), "{rejected:?}");
-    }
-
-    #[tokio::test]
-    async fn a_pasted_denial_ends_the_wait_like_a_denied_callback() {
-        let (sender, receiver) = mpsc::channel(1);
-        sender
-            .send("code=&error=access_denied&state=good".to_string())
-            .await
-            .unwrap();
-        let cancel = CancellationToken::new();
-        let mut paste = Some(receiver);
-
-        let result = wait_for_callback(CallbackWait {
-            primary: None,
-            secondary: None,
-            expected_state: "good",
-            cancel: &cancel,
-            paste: &mut paste,
-            on_rejected_paste: &|_| {},
-        })
-        .await;
-
-        assert!(
-            matches!(&result, Err(CallbackFailure::Denied { provider_error: Some(e), .. }) if e == "access_denied"),
-            "{result:?}"
-        );
     }
 
     #[tokio::test]

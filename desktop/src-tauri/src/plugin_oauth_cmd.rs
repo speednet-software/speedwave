@@ -1,6 +1,6 @@
 use crate::oauth_flow::{self, FlowRegistry};
 use crate::types::check_project;
-use speedwave_runtime::api::oauth_login::{BusyPort, LoginRun, PluginLogin};
+use speedwave_runtime::api::oauth_login::{LoginRun, PluginLogin};
 use tokio_util::sync::CancellationToken;
 
 const PROGRESS_EVENT: &str = "plugin_oauth_progress";
@@ -19,13 +19,15 @@ pub async fn start_plugin_oauth(
     app: tauri::AppHandle,
 ) -> Result<PluginOAuthResult, String> {
     check_project(&project)?;
+    let prepared = PluginLogin::prepare(&project, &slug)?;
     let http_client = crate::http_util::build_hardened_client(None)?;
 
     let request_id = uuid::Uuid::new_v4().to_string();
     let cancel = CancellationToken::new();
     FLOW_STATE.install(request_id.clone(), cancel.clone());
 
-    let login = PluginLogin::begin(http_client, &project, &slug, BusyPort::Fail)
+    let login = prepared
+        .begin(http_client)
         .await
         .inspect_err(|_| FLOW_STATE.clear_if_current(&request_id))?;
 

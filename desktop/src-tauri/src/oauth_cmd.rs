@@ -15,15 +15,21 @@ pub async fn start_sharepoint_oauth(
     app: tauri::AppHandle,
 ) -> Result<DeviceCodeInfo, String> {
     check_project(&project)?;
+    let prepared = SharepointLogin::prepare(&project, &client_id, &tenant_id)?;
     let http_client = crate::http_util::build_hardened_client(None)?;
 
     let request_id = uuid::Uuid::new_v4().to_string();
     let cancel = CancellationToken::new();
     FLOW_STATE.install(request_id.clone(), cancel.clone());
 
-    let login = SharepointLogin::begin(http_client, &project, &client_id, &tenant_id)
+    let login = prepared
+        .begin(http_client)
         .await
         .inspect_err(|_| FLOW_STATE.clear_if_current(&request_id))?;
+    if cancel.is_cancelled() {
+        FLOW_STATE.clear_if_current(&request_id);
+        return Err("OAuth flow was cancelled".to_string());
+    }
 
     let info = DeviceCodeInfo::new(login.device_code(), request_id.clone());
     tokio::spawn(async move {

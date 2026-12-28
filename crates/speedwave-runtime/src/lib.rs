@@ -281,8 +281,7 @@ pub mod api {
     /// Items of `message_footer` that other crates use.
     pub mod message_footer {
         pub use crate::message_footer::{
-            message_footer_state, set_message_footer, write_effective_file_for_sign_in,
-            write_effective_file_in,
+            message_footer_state, set_message_footer, write_effective_file_in,
         };
     }
     /// Items of `mcp_os_process` that other crates use.
@@ -303,9 +302,10 @@ pub mod api {
     pub mod oauth_login {
         pub use crate::oauth_login::{
             disable_disconnected_service, disconnect_plugin, disconnect_service,
-            feature_statuses_in, remove_credential_file_guarded, BusyPort, DeviceCode, GithubLogin,
-            LoginEnd, LoginProgress, LoginRun, PluginLogin, SharepointLogin, SlackFeatureStatus,
-            SlackLogin, MICROSOFT_PROVIDER_ID, SLACK_PROVIDER_ID,
+            feature_statuses_in, remove_credential_file_guarded, stored_app_ids, BusyPort,
+            DeviceCode, GithubLogin, LoginEnd, LoginProgress, LoginRun, PluginLogin,
+            PreparedPluginLogin, PreparedSharepointLogin, PreparedSlackLogin, SharepointLogin,
+            SlackFeatureStatus, SlackLogin, MICROSOFT_PROVIDER_ID, SLACK_PROVIDER_ID,
         };
     }
     /// Items of `oauth_persist` that other crates use.

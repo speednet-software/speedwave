@@ -62,7 +62,7 @@ pub(super) fn write_features_file_in(svc_dir: &Path, granted: &[String]) -> Resu
     save_credential_file(svc_dir, consts::SLACK_FEATURES_FILE, &body)
 }
 
-/// Status of every Slack feature for a project; empty while Slack is not signed in.
+/// Status of every Slack feature for a project.
 pub fn feature_statuses_in(data_dir: &Path, project: &str) -> Vec<SlackFeatureStatus> {
     let Some(granted) = granted_scopes_in(data_dir, project) else {
         return Vec::new();

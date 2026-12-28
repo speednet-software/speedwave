@@ -286,7 +286,7 @@ pub const HTTP_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_
 /// Maximum outbound HTTP response body size (5 MiB) to prevent OOM from rogue servers.
 pub const HTTP_MAX_RESPONSE_BODY_BYTES: usize = 5 * 1024 * 1024;
 
-/// Longest credential value Speedwave stores, in bytes. Mirrored by `MAX_PLUGIN_CREDENTIAL_BYTES` in the Desktop UI.
+/// Longest credential value, in bytes.
 pub const MAX_CREDENTIAL_BYTES: usize = 4096;
 
 pub(crate) const CONTAINER_STABILIZATION_DELAY_SECS: u64 = 3;

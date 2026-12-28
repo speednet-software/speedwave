@@ -19,7 +19,7 @@ pub fn build_hardened_client(
         .map_err(|e| format!("Failed to build HTTP client: {e}"))
 }
 
-/// Reads a response body and fails once it exceeds the response size limit.
+/// Reads a response body up to the size limit.
 pub async fn read_body_limited(resp: reqwest::Response, label: &str) -> Result<Vec<u8>, String> {
     let limit = HTTP_MAX_RESPONSE_BODY_BYTES;
     if let Some(len) = resp.content_length() {

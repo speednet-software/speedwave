@@ -8,12 +8,12 @@ use crate::plugin;
 use crate::secret_store::builtin_secret_fields;
 use crate::settings::{self, SettingsError};
 
-/// Deletes the stored credentials of a built-in service of a project.
+/// Deletes the stored credentials of a built-in service.
 pub fn disconnect_service(project: &str, service: &str) -> Result<(), String> {
     disconnect_service_in(consts::data_dir(), project, service)
 }
 
-/// Turns a disconnected built-in service off unless every one of its credentials is optional.
+/// Turns a disconnected built-in service off.
 pub fn disable_disconnected_service(project: &str, service: &str) -> Result<(), SettingsError> {
     let all_optional = find_mcp_service(service)
         .map(|d| !d.auth_fields.is_empty() && d.auth_fields.iter().all(|f| f.optional))
@@ -36,7 +36,7 @@ pub fn disable_disconnected_service(project: &str, service: &str) -> Result<(), 
     .map(|_| ())
 }
 
-/// Deletes the stored credentials of an installed plugin and returns the plugin service id.
+/// Deletes the stored credentials of a plugin and returns its service id.
 pub fn disconnect_plugin(project: &str, plugin_id: &str) -> Result<String, String> {
     let entries = plugin::list_for_ui();
     let entry = entries.iter().find(|e| {
@@ -126,7 +126,7 @@ fn disconnect_plugin_in(
     plugin::remove_plugin_oauth_data_in(data_dir, project, service_id)
 }
 
-/// Deletes one credential file of a service, refusing a symlink; a missing file is fine.
+/// Deletes one credential file.
 pub fn remove_credential_file_guarded(svc_dir: &Path, key: &str) -> Result<(), String> {
     let path = svc_dir.join(key);
     match std::fs::symlink_metadata(&path) {

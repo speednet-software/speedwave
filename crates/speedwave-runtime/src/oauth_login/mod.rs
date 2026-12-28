@@ -17,9 +17,9 @@ pub use disconnect::{
     remove_credential_file_guarded,
 };
 pub use github::GithubLogin;
-pub use plugin::PluginLogin;
-pub use sharepoint::SharepointLogin;
-pub use slack::SlackLogin;
+pub use plugin::{PluginLogin, PreparedPluginLogin};
+pub use sharepoint::{stored_app_ids, PreparedSharepointLogin, SharepointLogin};
+pub use slack::{PreparedSlackLogin, SlackLogin};
 pub use slack_features::{feature_statuses_in, SlackFeatureStatus};
 
 /// Provider id of the Microsoft OAuth state.

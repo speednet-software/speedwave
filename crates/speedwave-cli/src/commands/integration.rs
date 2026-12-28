@@ -1,12 +1,11 @@
 use std::io::{BufRead, IsTerminal};
 
-use speedwave_runtime::api::build::user_facing_engine_error;
 use speedwave_runtime::api::config::IntegrationConfig;
-use speedwave_runtime::api::consts;
 use speedwave_runtime::api::http_client::build_hardened_client;
 use speedwave_runtime::api::oauth_login::{
-    disable_disconnected_service, disconnect_plugin, disconnect_service, BusyPort, DeviceCode,
-    GithubLogin, LoginEnd, LoginProgress, LoginRun, PluginLogin, SharepointLogin, SlackLogin,
+    disable_disconnected_service, disconnect_plugin, disconnect_service, stored_app_ids, BusyPort,
+    DeviceCode, GithubLogin, LoginEnd, LoginProgress, LoginRun, PluginLogin, SharepointLogin,
+    SlackLogin,
 };
 use speedwave_runtime::api::oauth_refresh::service_display_name;
 use speedwave_runtime::api::plugin;
@@ -17,7 +16,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::pending::print_pending;
 use super::plugin::find_entry;
-use super::restage::stage_secrets;
+use super::restage::{restage_failure, stage_secrets};
 
 pub(super) struct SharepointApp<'a> {
     pub(super) client_id: Option<&'a str>,
@@ -63,6 +62,7 @@ pub(super) fn login(
     runtime: Option<&LockedRuntime>,
 ) -> anyhow::Result<()> {
     let target = Target::resolve(service, &plugin::list_for_ui())?;
+    reject_sharepoint_flags(&target, sharepoint)?;
     let end = block_on(sign_in(project, &target, sharepoint))??;
     finish_login(project, &target, end, runtime)
 }
@@ -74,10 +74,21 @@ pub(super) fn logout(
 ) -> anyhow::Result<()> {
     let target = Target::resolve(service, &plugin::list_for_ui())?;
     disconnect(project, &target)?;
-    stage_secrets(project, runtime).map_err(|error| restage_failure("removed", &error))?;
+    stage_secrets(project, runtime)
+        .map_err(|error| restage_failure("sign-in", "removed", &error))?;
     out!("Signed out of {}.", target.name());
     print_pending(project);
     Ok(())
+}
+
+fn reject_sharepoint_flags(target: &Target, app: &SharepointApp<'_>) -> anyhow::Result<()> {
+    if *target != Target::Sharepoint && (app.client_id.is_some() || app.tenant_id.is_some()) {
+        Err(anyhow::anyhow!(
+            "--client-id and --tenant-id are for sharepoint only"
+        ))
+    } else {
+        Ok(())
+    }
 }
 
 fn block_on<T>(future: impl std::future::Future<Output = T>) -> anyhow::Result<T> {
@@ -102,22 +113,33 @@ async fn sign_in(
     let cancel = CancellationToken::new();
     let end = match target {
         Target::Slack => {
-            let login = SlackLogin::begin(client()?, project, None, busy_port_policy())
+            let login = SlackLogin::prepare(project, None)
+                .map_err(anyhow::Error::msg)?
+                .begin(client()?, busy_port_policy())
                 .await
                 .map_err(anyhow::Error::msg)?;
-            warn_busy_port(login.busy_port());
-            login.complete(browser_run(&cancel)).await
+            let busy = login.busy_port();
+            warn_busy_port(busy);
+            let progress = move |progress| print_progress(progress, busy.is_none());
+            login.complete(browser_run(&cancel, &progress)).await
         }
         Target::Plugin(slug) => {
-            let login = PluginLogin::begin(client()?, project, slug, busy_port_policy())
+            let login = PluginLogin::prepare(project, slug)
+                .map_err(anyhow::Error::msg)?
+                .begin(client()?)
                 .await
                 .map_err(anyhow::Error::msg)?;
-            warn_busy_port(login.busy_port());
-            login.complete(browser_run(&cancel)).await
+            login
+                .complete(browser_run(&cancel, &|progress| {
+                    print_progress(progress, true)
+                }))
+                .await
         }
         Target::Sharepoint => {
-            let (client_id, tenant_id) = sharepoint_ids(project, sharepoint)?;
-            let login = SharepointLogin::begin(client()?, project, &client_id, &tenant_id)
+            let (client_id, tenant_id) = pick_sharepoint_ids(sharepoint, stored_app_ids(project))?;
+            let login = SharepointLogin::prepare(project, &client_id, &tenant_id)
+                .map_err(anyhow::Error::msg)?
+                .begin(client()?)
                 .await
                 .map_err(anyhow::Error::msg)?;
             out!(
@@ -140,19 +162,36 @@ async fn sign_in(
     Ok(end)
 }
 
-fn browser_run(cancel: &CancellationToken) -> LoginRun<'_> {
-    LoginRun {
-        cancel,
-        paste: paste_receiver(),
-        progress: &print_progress,
-    }
-}
-
 fn busy_port_policy() -> BusyPort {
     if std::io::stdin().is_terminal() {
         BusyPort::PasteOnly
     } else {
         BusyPort::Fail
+    }
+}
+
+fn warn_busy_port(busy: Option<u16>) {
+    if let Some(port) = busy {
+        err!("{}", busy_port_notice(port));
+    }
+}
+
+fn busy_port_notice(port: u16) -> String {
+    format!(
+        "Port {port} is already in use, so the browser cannot return to Speedwave by itself. \
+         Finish the sign-in in the browser, then paste the address the browser ends on and press Enter. \
+         To use the automatic return, close the program that uses port {port} and run the command again."
+    )
+}
+
+fn browser_run<'a>(
+    cancel: &'a CancellationToken,
+    progress: &'a (dyn Fn(LoginProgress) + Send + Sync),
+) -> LoginRun<'a> {
+    LoginRun {
+        cancel,
+        paste: paste_receiver(),
+        progress,
     }
 }
 
@@ -172,21 +211,7 @@ fn paste_receiver() -> Option<mpsc::Receiver<String>> {
     Some(receiver)
 }
 
-fn warn_busy_port(busy: Option<u16>) {
-    if let Some(port) = busy {
-        err!("{}", busy_port_notice(port));
-    }
-}
-
-fn busy_port_notice(port: u16) -> String {
-    format!(
-        "Port {port} is already in use, so the browser cannot return to Speedwave by itself. \
-         Finish the sign-in in the browser, then paste the address the browser ends on and press Enter. \
-         To use the automatic return, close the program that uses port {port} and run the command again."
-    )
-}
-
-fn print_progress(progress: LoginProgress) {
+fn print_progress(progress: LoginProgress, browser_can_return: bool) {
     match progress {
         LoginProgress::AwaitingRedirect {
             authorize_url,
@@ -194,13 +219,15 @@ fn print_progress(progress: LoginProgress) {
         } => {
             out!("Open this address in a browser to sign in:");
             out!("{authorize_url}");
-            if let Err(error) = open::that(&authorize_url) {
+            if let Err(error) = open::that_detached(&authorize_url) {
                 err!("The browser could not be opened automatically ({error}).");
             }
-            out!(
-                "Waiting for the browser to return to {redirect_uri}. If the browser is on another computer, \
-                 paste the address it ends on here and press Enter."
-            );
+            if browser_can_return {
+                out!(
+                    "Waiting for the browser to return to {redirect_uri}. If the browser is on another computer, \
+                     paste the address it ends on here and press Enter."
+                );
+            }
         }
         LoginProgress::Exchanging => out!("Completing the sign-in."),
         LoginProgress::PastedAddressRejected(reason) => err!("{reason}"),
@@ -214,28 +241,6 @@ fn device_code_instructions(provider: &str, code: &DeviceCode) -> String {
         code.user_code,
         code.expires_in.div_ceil(60)
     )
-}
-
-fn sharepoint_ids(project: &str, given: &SharepointApp<'_>) -> anyhow::Result<(String, String)> {
-    let stored = std::fs::read_to_string(plugin::oauth_state_file_in(
-        consts::data_dir(),
-        project,
-        "sharepoint",
-    ))
-    .ok()
-    .map(|raw| ids_from_state(&raw));
-    pick_sharepoint_ids(given, stored.unwrap_or_default())
-}
-
-fn ids_from_state(raw: &str) -> (Option<String>, Option<String>) {
-    let state: serde_json::Value = serde_json::from_str(raw).unwrap_or_default();
-    let field = |key: &str| {
-        state["providerData"][key]
-            .as_str()
-            .filter(|value| !value.is_empty())
-            .map(str::to_string)
-    };
-    (field("clientId"), field("tenantId"))
 }
 
 fn pick_sharepoint_ids(
@@ -265,7 +270,8 @@ fn finish_login(
                 err!("{warning}");
             }
             enable_after_login(project, target)?;
-            stage_secrets(project, runtime).map_err(|error| restage_failure("saved", &error))?;
+            stage_secrets(project, runtime)
+                .map_err(|error| restage_failure("sign-in", "saved", &error))?;
             out!("Signed in to {}.", target.name());
             print_pending(project);
             Ok(())
@@ -307,13 +313,6 @@ fn disconnect(project: &str, target: &Target) -> anyhow::Result<()> {
         }
     }
     Ok(())
-}
-
-fn restage_failure(change: &str, error: &anyhow::Error) -> anyhow::Error {
-    anyhow::anyhow!(
-        "The sign-in is {change} on this computer, but the running containers could not be updated ({}). Restart the project to apply it.",
-        user_facing_engine_error(error)
-    )
 }
 
 #[cfg(test)]
@@ -374,17 +373,18 @@ mod tests {
     }
 
     #[test]
-    fn the_stored_sharepoint_ids_come_from_the_provider_data() {
-        let raw = r#"{"provider":"microsoft","providerData":{"clientId":"cid","tenantId":"tid"}}"#;
-        assert_eq!(
-            ids_from_state(raw),
-            (Some("cid".to_string()), Some("tid".to_string()))
-        );
-        assert_eq!(ids_from_state("not json"), (None, None));
-        assert_eq!(
-            ids_from_state(r#"{"providerData":{"clientId":""}}"#),
-            (None, None)
-        );
+    fn the_sharepoint_flags_are_refused_for_other_services() {
+        let flags = app(Some("c"), None);
+        for target in [
+            Target::Slack,
+            Target::Github,
+            Target::Plugin("plug".to_string()),
+        ] {
+            let error = reject_sharepoint_flags(&target, &flags).unwrap_err();
+            assert!(error.to_string().contains("sharepoint only"), "{error}");
+        }
+        assert!(reject_sharepoint_flags(&Target::Sharepoint, &flags).is_ok());
+        assert!(reject_sharepoint_flags(&Target::Slack, &app(None, None)).is_ok());
     }
 
     #[test]
@@ -422,22 +422,12 @@ mod tests {
     }
 
     #[test]
-    fn enabling_after_a_login_turns_the_service_on_and_keeps_the_rest() {
+    fn enabling_a_built_in_service_marks_it_enabled() {
         for key in ["slack", "sharepoint", "github"] {
             let mut stored = ProjectSettings::default();
             mark_enabled(&mut stored, key);
             let json = serde_json::to_value(&stored).unwrap();
             assert_eq!(json["integrations"][key]["enabled"], true, "{key}");
         }
-    }
-
-    #[test]
-    fn a_failed_restage_says_the_change_is_kept() {
-        let message = restage_failure("saved", &anyhow::anyhow!("engine down")).to_string();
-        assert!(
-            message.starts_with("The sign-in is saved on this computer"),
-            "{message}"
-        );
-        assert!(message.contains("Restart the project"), "{message}");
     }
 }

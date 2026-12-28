@@ -731,7 +731,7 @@ pub fn set_plugin_enabled(
     set_plugin_enabled_in(consts::data_dir(), project, service_id, enabled)
 }
 
-fn set_plugin_enabled_in(
+pub(crate) fn set_plugin_enabled_in(
     data_dir: &Path,
     project: &str,
     service_id: &str,
@@ -1917,7 +1917,7 @@ pub fn list_for_ui() -> Vec<PluginListEntry> {
     }
 }
 
-/// Manifest of an installed plugin whose signature verified; an error names why it is refused.
+/// Manifest of an installed plugin whose signature verified.
 pub fn require_verified_manifest(slug: &str) -> Result<PluginManifest, String> {
     verified_manifest_of(list_for_ui(), slug)
 }

@@ -27,13 +27,15 @@ pub fn set_message_footer(project: &str, enabled: bool) -> Result<(), String> {
     set_message_footer_in(crate::consts::data_dir(), project, enabled)
 }
 
-/// Writes the footer file of a project from its settings after a Slack sign-in.
-pub fn write_effective_file_for_sign_in(data_dir: &Path, project: &str) -> Result<(), String> {
+pub(crate) fn write_effective_file_for_sign_in(
+    data_dir: &Path,
+    project: &str,
+) -> Result<(), String> {
     let loaded = crate::settings::load_in(data_dir, project).map_err(|e| e.to_string())?;
     write_effective_file_in(data_dir, project, &loaded)
 }
 
-/// Writes the footer file the Slack worker reads from the effective settings.
+/// Writes the footer file of the Slack worker.
 pub fn write_effective_file_in(
     data_dir: &Path,
     project: &str,

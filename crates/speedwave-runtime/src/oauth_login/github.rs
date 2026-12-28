@@ -129,7 +129,7 @@ impl DeviceCodeProvider for GithubProvider {
     }
 }
 
-/// A GitHub sign-in that has its device code and waits for the person to approve it.
+/// A GitHub device code sign-in.
 pub struct GithubLogin {
     device_code: DeviceCode,
     http_client: reqwest::Client,
@@ -181,12 +181,12 @@ impl GithubLogin {
         })
     }
 
-    /// The code and address the person has to use.
+    /// The code to show.
     pub fn device_code(&self) -> &DeviceCode {
         &self.device_code
     }
 
-    /// Polls GitHub until the sign-in is approved, refused, expired or cancelled, and stores the token.
+    /// Waits for the approval and stores the token.
     pub async fn complete(self, cancel: &CancellationToken) -> LoginEnd {
         run_device_code_poll(
             DevicePoll {

@@ -1,12 +1,11 @@
 use std::io::IsTerminal;
 
-use speedwave_runtime::api::build::user_facing_engine_error;
 use speedwave_runtime::api::consts;
 use speedwave_runtime::api::runtime::LockedRuntime;
 use speedwave_secret_store::{SecretName, SecretStore};
 
 use super::pending::print_pending;
-use super::restage::stage_secrets;
+use super::restage::{restage_failure, stage_secrets};
 use crate::stdin_input;
 
 pub(super) fn set(
@@ -55,14 +54,7 @@ fn read_value() -> anyhow::Result<String> {
 }
 
 fn restage(project: &str, runtime: Option<&LockedRuntime>, change: &str) -> anyhow::Result<()> {
-    stage_secrets(project, runtime).map_err(|error| restage_failure(change, &error))
-}
-
-fn restage_failure(change: &str, error: &anyhow::Error) -> anyhow::Error {
-    anyhow::anyhow!(
-        "The secret is {change} on this computer, but the running containers could not be updated ({}). Restart the project to apply it.",
-        user_facing_engine_error(error)
-    )
+    stage_secrets(project, runtime).map_err(|error| restage_failure("secret", change, &error))
 }
 
 #[cfg(test)]
@@ -73,7 +65,7 @@ mod tests {
     #[test]
     fn a_failed_restage_says_the_change_is_kept_and_exits_with_1() {
         for change in ["saved", "deleted"] {
-            let error = restage_failure(change, &anyhow::anyhow!("engine down"));
+            let error = restage_failure("secret", change, &anyhow::anyhow!("engine down"));
             let message = error.to_string();
             assert!(
                 message.starts_with(&format!("The secret is {change} on this computer")),

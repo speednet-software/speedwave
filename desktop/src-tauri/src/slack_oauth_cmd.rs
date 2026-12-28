@@ -19,20 +19,17 @@ pub async fn start_slack_oauth(
     app: tauri::AppHandle,
 ) -> Result<SlackOAuthResult, String> {
     check_project(&project)?;
+    let prepared = SlackLogin::prepare(&project, enable_feature.as_deref())?;
     let http_client = crate::http_util::build_hardened_client(None)?;
 
     let request_id = uuid::Uuid::new_v4().to_string();
     let cancel = CancellationToken::new();
     FLOW_STATE.install(request_id.clone(), cancel.clone());
 
-    let login = SlackLogin::begin(
-        http_client,
-        &project,
-        enable_feature.as_deref(),
-        BusyPort::Fail,
-    )
-    .await
-    .inspect_err(|_| FLOW_STATE.clear_if_current(&request_id))?;
+    let login = prepared
+        .begin(http_client, BusyPort::Fail)
+        .await
+        .inspect_err(|_| FLOW_STATE.clear_if_current(&request_id))?;
 
     let resp = SlackOAuthResult {
         request_id: request_id.clone(),

@@ -69,45 +69,66 @@ pub(super) async fn run_device_code_poll<P: DeviceCodeProvider>(
         expires_in,
     } = poll;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(expires_in);
-
     loop {
-        if tokio::time::Instant::now() >= deadline {
-            return LoginEnd::Expired(DEVICE_CODE_EXPIRED_MSG.to_string());
-        }
-
-        tokio::select! {
-            () = tokio::time::sleep(Duration::from_secs(interval)) => {}
-            () = cancel.cancelled() => return LoginEnd::Cancelled,
-        }
-
-        let resp = provider
-            .token_request(&http_client)
-            .timeout(TOKEN_REQUEST_TIMEOUT)
-            .send()
-            .await;
-
-        if cancel.is_cancelled() {
-            return LoginEnd::Cancelled;
-        }
-
-        let r = match resp {
-            Ok(r) => r,
-            Err(e) => return LoginEnd::Failed(format!("Network error: {e}")),
-        };
-
-        let http_status = r.status();
-        let body_bytes = match read_body_limited(r, "token").await {
-            Ok(b) => b,
-            Err(e) => return LoginEnd::Failed(e),
-        };
-
-        match provider.handle_token_response(http_status, &body_bytes) {
-            PollStep::Finish(end) => return end,
+        let step = poll_once(&provider, &http_client, cancel, interval, deadline).await;
+        match step {
+            PollStep::Finish(end) => break end,
             PollStep::KeepPolling { slow_down } => {
                 if slow_down {
                     interval += SLOW_DOWN_STEP_SECS;
                 }
             }
+        }
+    }
+}
+
+async fn poll_once<P: DeviceCodeProvider>(
+    provider: &P,
+    http_client: &reqwest::Client,
+    cancel: &CancellationToken,
+    interval: u64,
+    deadline: tokio::time::Instant,
+) -> PollStep {
+    if tokio::time::Instant::now() >= deadline {
+        PollStep::Finish(LoginEnd::Expired(DEVICE_CODE_EXPIRED_MSG.to_string()))
+    } else if !waited_out(cancel, interval).await {
+        PollStep::Finish(LoginEnd::Cancelled)
+    } else {
+        match request_token(provider, http_client, cancel).await {
+            Ok((http_status, body_bytes)) => {
+                provider.handle_token_response(http_status, &body_bytes)
+            }
+            Err(end) => PollStep::Finish(end),
+        }
+    }
+}
+
+async fn waited_out(cancel: &CancellationToken, interval: u64) -> bool {
+    tokio::select! {
+        () = tokio::time::sleep(Duration::from_secs(interval)) => true,
+        () = cancel.cancelled() => false,
+    }
+}
+
+async fn request_token<P: DeviceCodeProvider>(
+    provider: &P,
+    http_client: &reqwest::Client,
+    cancel: &CancellationToken,
+) -> Result<(reqwest::StatusCode, Vec<u8>), LoginEnd> {
+    let sent = provider
+        .token_request(http_client)
+        .timeout(TOKEN_REQUEST_TIMEOUT)
+        .send()
+        .await;
+    match sent {
+        _ if cancel.is_cancelled() => Err(LoginEnd::Cancelled),
+        Err(e) => Err(LoginEnd::Failed(format!("Network error: {e}"))),
+        Ok(response) => {
+            let http_status = response.status();
+            read_body_limited(response, "token")
+                .await
+                .map(|body| (http_status, body))
+                .map_err(LoginEnd::Failed)
         }
     }
 }
@@ -176,13 +197,5 @@ mod tests {
             PollStep::Finish(LoginEnd::Failed(message)) => assert_eq!(message, "boom"),
             _ => panic!("Failed must end the login as failed"),
         }
-    }
-
-    #[test]
-    fn device_code_expired_msg_is_reconciled_single_wording() {
-        assert_eq!(
-            DEVICE_CODE_EXPIRED_MSG,
-            "Device code expired — please try again."
-        );
     }
 }

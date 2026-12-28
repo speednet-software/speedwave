@@ -53,7 +53,38 @@ struct SlackUserToken {
     authed_user_name: Option<String>,
 }
 
-/// A Slack sign-in that waits for the browser to come back with an authorization code.
+const FEATURE_REFUSAL_CODES: &[&str] = &["invalid_scope", "unapproved_scope", "access_denied"];
+
+const ACCESS_DENIED_MESSAGE: &str = "Slack authorization was declined. If your workspace requires \
+     app approval, ask a workspace admin to approve Speedwave and try again.";
+
+struct SlackListeners {
+    primary: Option<TcpListener>,
+    secondary: Option<TcpListener>,
+    busy_port: Option<u16>,
+}
+
+struct ExchangeRequest<'a> {
+    client: &'a reqwest::Client,
+    token_url: &'a str,
+    redirect_uri: &'a str,
+    verifier: &'a str,
+}
+
+struct Grant<'a> {
+    data_dir: &'a Path,
+    project: &'a str,
+    exchange: &'a ExchangeRequest<'a>,
+    requested_scopes: &'a [String],
+}
+
+/// A Slack sign-in request that passed the checks.
+pub struct PreparedSlackLogin {
+    project: String,
+    scopes: Vec<String>,
+}
+
+/// A Slack sign-in that waits for the browser.
 pub struct SlackLogin {
     project: String,
     scopes: Vec<String>,
@@ -62,13 +93,11 @@ pub struct SlackLogin {
 }
 
 impl SlackLogin {
-    /// Prepares the sign-in: scopes, callback listener on the Slack redirect port and authorize address.
-    pub async fn begin(
-        http_client: reqwest::Client,
+    /// Checks the feature to enable and works out the scopes.
+    pub fn prepare(
         project: &str,
         enable_feature: Option<&str>,
-        busy_port: BusyPort,
-    ) -> Result<Self, String> {
+    ) -> Result<PreparedSlackLogin, String> {
         let feature = enable_feature
             .map(|id| {
                 consts::find_slack_feature(id).ok_or_else(|| "unknown Slack feature".to_string())
@@ -76,55 +105,18 @@ impl SlackLogin {
             .transpose()?;
         let granted =
             slack_features::granted_scopes_in(consts::data_dir(), project).unwrap_or_default();
-        let scopes = slack_features::requested_scopes(&granted, feature);
-
-        let pkce = crate::pkce::generate_pkce();
-        let state = crate::pkce::generate_state();
-        let port = consts::SLACK_OAUTH_REDIRECT_PORT;
-        let listening = bind_slack_listeners(port, busy_port).await?;
-        let redirect_uri = format!("http://localhost:{port}/callback");
-        let authorize_url = build_authorize_url(
-            consts::SLACK_OAUTH_AUTHORIZE_URL,
-            consts::SLACK_OAUTH_CLIENT_ID,
-            &redirect_uri,
-            &scopes,
-            &state,
-            &pkce.challenge,
-            "user_scope",
-        )?;
-
-        Ok(Self {
+        Ok(PreparedSlackLogin {
             project: project.to_string(),
-            scopes,
-            http_client,
-            session: LoopbackSession {
-                primary: listening.primary,
-                secondary: listening.secondary,
-                busy_port: listening.busy_port,
-                redirect_uri,
-                authorize_url,
-                state,
-                verifier: pkce.verifier,
-            },
+            scopes: slack_features::requested_scopes(&granted, feature),
         })
     }
 
-    /// The address that starts the authorization in a browser.
-    pub fn authorize_url(&self) -> &str {
-        &self.session.authorize_url
-    }
-
-    /// The address the browser is sent back to.
-    pub fn redirect_uri(&self) -> &str {
-        &self.session.redirect_uri
-    }
-
-    /// The redirect port when it is taken and the sign-in waits for a pasted address only.
+    /// The redirect port when it is taken.
     pub fn busy_port(&self) -> Option<u16> {
         self.session.busy_port
     }
 
-    /// Waits for the authorization code, exchanges it and stores the tokens.
+    /// Waits for the browser and stores the tokens.
     pub async fn complete(self, run: LoginRun<'_>) -> LoginEnd {
         let LoginRun {
             cancel,
@@ -138,12 +130,15 @@ impl SlackLogin {
             redirect_uri: &self.session.redirect_uri,
             verifier: &self.session.verifier,
         };
+        let grant = Grant {
+            data_dir: consts::data_dir(),
+            project: &self.project,
+            exchange: &exchange,
+            requested_scopes: &self.scopes,
+        };
         complete_flow(
-            consts::data_dir(),
-            &self.project,
+            &grant,
             callback,
-            &exchange,
-            &self.scopes,
             || cancel.is_cancelled(),
             || progress(LoginProgress::Exchanging),
         )
@@ -151,10 +146,43 @@ impl SlackLogin {
     }
 }
 
-struct SlackListeners {
-    primary: Option<TcpListener>,
-    secondary: Option<TcpListener>,
-    busy_port: Option<u16>,
+impl PreparedSlackLogin {
+    /// Binds the redirect port.
+    pub async fn begin(
+        self,
+        http_client: reqwest::Client,
+        busy_port: BusyPort,
+    ) -> Result<SlackLogin, String> {
+        let pkce = crate::pkce::generate_pkce();
+        let state = crate::pkce::generate_state();
+        let port = consts::SLACK_OAUTH_REDIRECT_PORT;
+        let listening = bind_slack_listeners(port, busy_port).await?;
+        let redirect_uri = format!("http://localhost:{port}/callback");
+        let authorize_url = build_authorize_url(
+            consts::SLACK_OAUTH_AUTHORIZE_URL,
+            consts::SLACK_OAUTH_CLIENT_ID,
+            &redirect_uri,
+            &self.scopes,
+            &state,
+            &pkce.challenge,
+            "user_scope",
+        )?;
+
+        Ok(SlackLogin {
+            project: self.project,
+            scopes: self.scopes,
+            http_client,
+            session: LoopbackSession {
+                primary: listening.primary,
+                secondary: listening.secondary,
+                busy_port: listening.busy_port,
+                redirect_uri,
+                authorize_url,
+                state,
+                verifier: pkce.verifier,
+            },
+        })
+    }
 }
 
 async fn bind_slack_listeners(port: u16, busy_port: BusyPort) -> Result<SlackListeners, String> {
@@ -184,52 +212,58 @@ async fn bind_slack_listeners(port: u16, busy_port: BusyPort) -> Result<SlackLis
     }
 }
 
-const FEATURE_REFUSAL_CODES: &[&str] = &["invalid_scope", "unapproved_scope", "access_denied"];
-
-struct ExchangeRequest<'a> {
-    client: &'a reqwest::Client,
-    token_url: &'a str,
-    redirect_uri: &'a str,
-    verifier: &'a str,
-}
-
 async fn complete_flow(
-    data_dir: &Path,
-    project: &str,
+    grant: &Grant<'_>,
     callback: Result<String, CallbackFailure>,
-    exchange: &ExchangeRequest<'_>,
-    requested_scopes: &[String],
     cancelled: impl Fn() -> bool,
     on_exchanging: impl Fn(),
 ) -> LoginEnd {
-    let features = slack_features::features_in(requested_scopes);
-    let code = match callback {
-        Ok(code) => code,
-        Err(CallbackFailure::Cancelled) => return LoginEnd::Cancelled,
-        Err(failure) => return LoginEnd::Failed(callback_failure_message(&failure, &features)),
-    };
+    match callback {
+        Ok(code) => exchange_and_store(grant, &code, cancelled, on_exchanging).await,
+        Err(CallbackFailure::Cancelled) => LoginEnd::Cancelled,
+        Err(failure) => {
+            let features = slack_features::features_in(grant.requested_scopes);
+            LoginEnd::Failed(callback_failure_message(&failure, &features))
+        }
+    }
+}
+
+async fn exchange_and_store(
+    grant: &Grant<'_>,
+    code: &str,
+    cancelled: impl Fn() -> bool,
+    on_exchanging: impl Fn(),
+) -> LoginEnd {
     if cancelled() {
         return LoginEnd::Cancelled;
     }
     on_exchanging();
-    let token = match exchange_slack_code(
+    let exchange = grant.exchange;
+    let exchanged = exchange_slack_code(
         exchange.client,
         exchange.token_url,
-        &code,
+        code,
         exchange.redirect_uri,
         exchange.verifier,
     )
-    .await
-    {
-        Ok(token) => token,
-        Err(raw) => return LoginEnd::Failed(exchange_failure_message(&raw, &features)),
-    };
-    if cancelled() {
-        return LoginEnd::Cancelled;
-    }
-    match persist_slack_tokens_in(data_dir, project, &token, requested_scopes) {
-        Ok(()) => LoginEnd::Done { warning: None },
-        Err(e) => LoginEnd::Failed(e),
+    .await;
+    match exchanged {
+        Err(raw) => {
+            let features = slack_features::features_in(grant.requested_scopes);
+            LoginEnd::Failed(exchange_failure_message(&raw, &features))
+        }
+        Ok(_) if cancelled() => LoginEnd::Cancelled,
+        Ok(token) => {
+            match persist_slack_tokens_in(
+                grant.data_dir,
+                grant.project,
+                &token,
+                grant.requested_scopes,
+            ) {
+                Ok(()) => LoginEnd::Done { warning: None },
+                Err(e) => LoginEnd::Failed(e),
+            }
+        }
     }
 }
 
@@ -252,9 +286,6 @@ fn callback_failure_message(failure: &CallbackFailure, features: &[&SlackFeature
     }
     failure.message().to_string()
 }
-
-const ACCESS_DENIED_MESSAGE: &str = "Slack authorization was declined. If your workspace requires \
-     app approval, ask a workspace admin to approve Speedwave and try again.";
 
 fn exchange_failure_message(raw: &str, features: &[&SlackFeature]) -> String {
     let refused = FEATURE_REFUSAL_CODES.iter().any(|code| raw.contains(code));
@@ -998,16 +1029,13 @@ mod tests {
             redirect_uri: "http://localhost:41739/callback",
             verifier: "ver",
         };
-        complete_flow(
+        let grant = Grant {
             data_dir,
-            "proj",
-            callback,
-            &exchange,
-            scopes,
-            || false,
-            || {},
-        )
-        .await
+            project: "proj",
+            exchange: &exchange,
+            requested_scopes: scopes,
+        };
+        complete_flow(&grant, callback, || false, || {}).await
     }
 
     #[tokio::test]
@@ -1098,5 +1126,62 @@ mod tests {
         )
         .unwrap();
         assert_eq!(features, r#"{"enabled":["file_upload"]}"#);
+    }
+
+    async fn squat() -> (Vec<TcpListener>, u16) {
+        let v4 = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = v4.local_addr().unwrap().port();
+        let mut held = vec![v4];
+        if let Ok(v6) = TcpListener::bind(("::1", port)).await {
+            held.push(v6);
+        }
+        (held, port)
+    }
+
+    #[tokio::test]
+    async fn a_taken_redirect_port_fails_the_sign_in_with_the_port_named() {
+        let (_held, port) = squat().await;
+
+        let error = bind_slack_listeners(port, BusyPort::Fail)
+            .await
+            .err()
+            .unwrap();
+
+        assert!(
+            error.contains(&format!("port {port} is already in use")),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_taken_redirect_port_leaves_a_paste_only_sign_in_without_listeners() {
+        let (_held, port) = squat().await;
+
+        let listening = bind_slack_listeners(port, BusyPort::PasteOnly)
+            .await
+            .unwrap();
+
+        assert!(listening.primary.is_none());
+        assert!(listening.secondary.is_none());
+        assert_eq!(listening.busy_port, Some(port));
+    }
+
+    #[tokio::test]
+    async fn a_free_redirect_port_is_listened_on_whatever_the_busy_port_policy() {
+        for policy in [BusyPort::Fail, BusyPort::PasteOnly] {
+            let listening = bind_slack_listeners(0, policy).await.unwrap();
+
+            assert!(listening.primary.is_some());
+            assert_eq!(listening.busy_port, None);
+        }
+    }
+
+    #[test]
+    fn an_unknown_feature_is_refused_when_the_sign_in_is_prepared() {
+        let error = SlackLogin::prepare("proj", Some("no-such-feature"))
+            .err()
+            .unwrap();
+        assert_eq!(error, "unknown Slack feature");
+        assert!(SlackLogin::prepare("proj", None).is_ok());
     }
 }

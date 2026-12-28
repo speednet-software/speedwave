@@ -1,13 +1,14 @@
 use super::loopback::{
     bind_callback_listeners, build_authorize_url, CallbackFailure, LoopbackSession,
 };
-use super::{BusyPort, LoginEnd, LoginProgress, LoginRun};
+use super::{LoginEnd, LoginProgress, LoginRun};
 use crate::consts::MAX_CREDENTIAL_BYTES;
 use crate::http_client::read_body_limited;
 use crate::plugin::{OAuthAuthStyle, OAuthGrantType, OAuthRedirectHost, PluginOAuthSpec};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 fn default_expires_in() -> u64 {
     3600
@@ -29,7 +30,25 @@ struct TokenErrorResponse {
     error: String,
 }
 
-/// A plugin sign-in that waits for the browser to come back with an authorization code.
+struct PluginListeners {
+    primary: Option<tokio::net::TcpListener>,
+    secondary: Option<tokio::net::TcpListener>,
+    redirect_uri: String,
+}
+
+/// A plugin sign-in request that passed the checks.
+pub struct PreparedPluginLogin {
+    project: String,
+    slug: String,
+    oauth: PluginOAuthSpec,
+    token_url: String,
+    authorize_url: String,
+    client_id: String,
+    client_secret: Option<String>,
+    seed: HashMap<String, String>,
+}
+
+/// A plugin sign-in that waits for the browser.
 pub struct PluginLogin {
     project: String,
     slug: String,
@@ -43,24 +62,10 @@ pub struct PluginLogin {
 }
 
 impl PluginLogin {
-    /// Prepares the sign-in of a verified plugin: endpoints, callback listener and authorize address.
-    pub async fn begin(
-        http_client: reqwest::Client,
-        project: &str,
-        slug: &str,
-        busy_port: BusyPort,
-    ) -> Result<Self, String> {
+    /// Checks the plugin and its saved settings.
+    pub fn prepare(project: &str, slug: &str) -> Result<PreparedPluginLogin, String> {
         let manifest = crate::plugin::require_verified_manifest(slug)?;
-        let oauth = manifest
-            .oauth
-            .clone()
-            .ok_or_else(|| format!("plugin '{slug}' has no oauth block"))?;
-        if oauth.grant_type != OAuthGrantType::AuthorizationCode {
-            return Err(format!(
-                "start_plugin_oauth: grant_type {} not supported here",
-                oauth.grant_type.as_str()
-            ));
-        }
+        let oauth = authorization_code_spec(slug, manifest.oauth.as_ref())?;
         let seed = crate::plugin::read_oauth_seed_in(
             crate::consts::data_dir(),
             project,
@@ -76,79 +81,48 @@ impl PluginLogin {
             .client_secret_field
             .as_ref()
             .and_then(|k| seed.get(k).cloned());
-
         let (resolved_authorize, token_url) = resolve_endpoints(&oauth, &seed)?;
         let authorize_url =
             resolved_authorize.ok_or_else(|| "oauth.authorize_url missing".to_string())?;
 
-        let pkce = crate::pkce::generate_pkce();
-        let state = crate::pkce::generate_state();
-        let port = oauth.redirect_port.unwrap_or(0);
-        let listening = bind_plugin_listeners(oauth.redirect_host, port, busy_port).await?;
-        let auth_redirect = build_authorize_url(
-            &authorize_url,
-            &client_id,
-            &listening.redirect_uri,
-            &oauth.scopes,
-            &state,
-            &pkce.challenge,
-            "scope",
-        )?;
-
-        Ok(Self {
+        Ok(PreparedPluginLogin {
             project: project.to_string(),
             slug: slug.to_string(),
             oauth,
             token_url,
+            authorize_url,
             client_id,
             client_secret,
             seed,
-            http_client,
-            session: LoopbackSession {
-                primary: listening.primary,
-                secondary: listening.secondary,
-                busy_port: listening.busy_port,
-                redirect_uri: listening.redirect_uri,
-                authorize_url: auth_redirect,
-                state,
-                verifier: pkce.verifier,
-            },
         })
     }
 
-    /// The address that starts the authorization in a browser.
-    pub fn authorize_url(&self) -> &str {
-        &self.session.authorize_url
-    }
-
-    /// The address the browser is sent back to.
-    pub fn redirect_uri(&self) -> &str {
-        &self.session.redirect_uri
-    }
-
-    /// The redirect port when it is taken and the sign-in waits for a pasted address only.
-    pub fn busy_port(&self) -> Option<u16> {
-        self.session.busy_port
-    }
-
-    /// Waits for the authorization code, exchanges it, stores the tokens and turns the plugin on.
+    /// Waits for the browser, stores the tokens and turns the plugin on.
     pub async fn complete(self, run: LoginRun<'_>) -> LoginEnd {
         let LoginRun {
             cancel,
             mut paste,
             progress,
         } = run;
-        let code = match self.session.await_code(cancel, &mut paste, progress).await {
-            Ok(code) => code,
-            Err(CallbackFailure::Cancelled) => return LoginEnd::Cancelled,
-            Err(failure) => return LoginEnd::Failed(failure.message().to_string()),
-        };
+        let callback = self.session.await_code(cancel, &mut paste, progress).await;
+        match callback {
+            Ok(code) => self.exchange_and_store(&code, cancel, progress).await,
+            Err(CallbackFailure::Cancelled) => LoginEnd::Cancelled,
+            Err(failure) => LoginEnd::Failed(failure.message().to_string()),
+        }
+    }
+
+    async fn exchange_and_store(
+        &self,
+        code: &str,
+        cancel: &CancellationToken,
+        progress: &(dyn Fn(LoginProgress) + Send + Sync),
+    ) -> LoginEnd {
         if cancel.is_cancelled() {
             return LoginEnd::Cancelled;
         }
-
         progress(LoginProgress::Exchanging);
-        let token = match exchange_code(
+        let exchanged = exchange_code(
             &self.http_client,
             &TokenRequest {
                 oauth: &self.oauth,
@@ -158,18 +132,17 @@ impl PluginLogin {
                 client_secret: self.client_secret.as_deref(),
                 verifier: &self.session.verifier,
             },
-            &code,
+            code,
         )
-        .await
-        {
-            Ok(token) => token,
-            Err(e) => return LoginEnd::Failed(e),
-        };
-        if cancel.is_cancelled() {
-            return LoginEnd::Cancelled;
+        .await;
+        match exchanged {
+            Err(e) => LoginEnd::Failed(e),
+            Ok(_) if cancel.is_cancelled() => LoginEnd::Cancelled,
+            Ok(token) => self.store_and_enable(crate::consts::data_dir(), &token),
         }
+    }
 
-        let data_dir = crate::consts::data_dir();
+    fn store_and_enable(&self, data_dir: &std::path::Path, token: &TokenResponse) -> LoginEnd {
         let provider_data = build_provider_data(
             &self.oauth,
             &self.token_url,
@@ -182,21 +155,21 @@ impl PluginLogin {
             &self.slug,
             &self.oauth,
             provider_data,
-            &token,
+            token,
         )
         .and_then(|()| {
             project_base_url_to_mount(data_dir, &self.project, &self.slug, &self.oauth, &self.seed)
         });
         match stored {
             Ok(()) => LoginEnd::Done {
-                warning: self.enable_plugin(),
+                warning: self.enable_plugin(data_dir),
             },
             Err(e) => LoginEnd::Failed(e),
         }
     }
 
-    fn enable_plugin(&self) -> Option<String> {
-        crate::plugin::set_plugin_enabled(&self.project, &self.slug, true)
+    fn enable_plugin(&self, data_dir: &std::path::Path) -> Option<String> {
+        crate::plugin::set_plugin_enabled_in(data_dir, &self.project, &self.slug, true)
             .err()
             .map(|e| {
                 log::warn!(
@@ -208,34 +181,73 @@ impl PluginLogin {
     }
 }
 
-struct PluginListeners {
-    primary: Option<tokio::net::TcpListener>,
-    secondary: Option<tokio::net::TcpListener>,
-    redirect_uri: String,
-    busy_port: Option<u16>,
+impl PreparedPluginLogin {
+    /// Binds the redirect port.
+    pub async fn begin(self, http_client: reqwest::Client) -> Result<PluginLogin, String> {
+        let pkce = crate::pkce::generate_pkce();
+        let state = crate::pkce::generate_state();
+        let port = self.oauth.redirect_port.unwrap_or(0);
+        let listening = bind_plugin_listeners(self.oauth.redirect_host, port).await?;
+        let authorize_url = build_authorize_url(
+            &self.authorize_url,
+            &self.client_id,
+            &listening.redirect_uri,
+            &self.oauth.scopes,
+            &state,
+            &pkce.challenge,
+            "scope",
+        )?;
+
+        Ok(PluginLogin {
+            project: self.project,
+            slug: self.slug,
+            oauth: self.oauth,
+            token_url: self.token_url,
+            client_id: self.client_id,
+            client_secret: self.client_secret,
+            seed: self.seed,
+            http_client,
+            session: LoopbackSession {
+                primary: listening.primary,
+                secondary: listening.secondary,
+                busy_port: None,
+                redirect_uri: listening.redirect_uri,
+                authorize_url,
+                state,
+                verifier: pkce.verifier,
+            },
+        })
+    }
+}
+
+fn authorization_code_spec(
+    slug: &str,
+    oauth: Option<&PluginOAuthSpec>,
+) -> Result<PluginOAuthSpec, String> {
+    let spec = oauth.ok_or_else(|| format!("plugin '{slug}' has no oauth block"))?;
+    if spec.grant_type == OAuthGrantType::AuthorizationCode {
+        Ok(spec.clone())
+    } else {
+        Err(format!(
+            "plugin '{slug}' uses the {} grant, which this sign-in does not support",
+            spec.grant_type.as_str()
+        ))
+    }
 }
 
 async fn bind_plugin_listeners(
     host: OAuthRedirectHost,
     port: u16,
-    busy_port: BusyPort,
 ) -> Result<PluginListeners, String> {
     match bind_callback_listeners(host, port).await {
-        Ok(listeners) => {
-            let redirect_uri = listeners.redirect_uri();
-            Ok(PluginListeners {
-                primary: Some(listeners.primary),
-                secondary: listeners.secondary,
-                redirect_uri,
-                busy_port: None,
-            })
-        }
-        Err(_) if port != 0 && busy_port == BusyPort::PasteOnly => Ok(PluginListeners {
-            primary: None,
-            secondary: None,
-            redirect_uri: format!("http://{}:{port}/callback", host.as_str()),
-            busy_port: Some(port),
+        Ok(listeners) => Ok(PluginListeners {
+            redirect_uri: listeners.redirect_uri(),
+            primary: Some(listeners.primary),
+            secondary: listeners.secondary,
         }),
+        Err(e) if port != 0 => Err(format!(
+            "port {port} is already in use ({e}), close the program that uses it and try again"
+        )),
         Err(e) => Err(format!("failed to bind loopback callback server: {e}")),
     }
 }
@@ -806,5 +818,101 @@ mod tests {
         let data = build_provider_data(&s, "https://idp.example.com/token", "cid", None);
         assert_eq!(data["authStyle"], "body");
         assert!(!data.contains_key("clientSecret"));
+    }
+
+    fn login_without_listeners(project: &str) -> PluginLogin {
+        PluginLogin {
+            project: project.to_string(),
+            slug: "plug".to_string(),
+            oauth: spec(),
+            token_url: "https://idp.example.com/token".to_string(),
+            client_id: "cid".to_string(),
+            client_secret: None,
+            seed: HashMap::new(),
+            http_client: reqwest::Client::new(),
+            session: LoopbackSession {
+                primary: None,
+                secondary: None,
+                busy_port: None,
+                redirect_uri: "http://127.0.0.1:1/callback".to_string(),
+                authorize_url: "https://idp.example.com/authorize".to_string(),
+                state: "s".to_string(),
+                verifier: "v".to_string(),
+            },
+        }
+    }
+
+    #[test]
+    fn a_stored_login_turns_the_plugin_on_in_the_project_settings() {
+        let tmp = tempfile::tempdir().unwrap();
+        crate::settings::register_project_in(tmp.path(), "proj", "/tmp/proj").unwrap();
+
+        let end = login_without_listeners("proj").store_and_enable(tmp.path(), &sample_token());
+
+        assert_eq!(end, LoginEnd::Done { warning: None });
+        let enabled = crate::settings::load_in(tmp.path(), "proj")
+            .unwrap()
+            .settings
+            .integrations
+            .and_then(|i| i.plugins)
+            .and_then(|plugins| plugins.get("plug").and_then(|cfg| cfg.enabled));
+        assert_eq!(enabled, Some(true));
+    }
+
+    #[test]
+    fn a_login_whose_plugin_cannot_be_turned_on_is_done_with_a_warning() {
+        let tmp = tempfile::tempdir().unwrap();
+
+        let end =
+            login_without_listeners("unregistered").store_and_enable(tmp.path(), &sample_token());
+
+        match end {
+            LoginEnd::Done {
+                warning: Some(warning),
+            } => {
+                assert!(warning.contains("could not be turned on"), "{warning}")
+            }
+            other => panic!("expected a warning, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn only_the_authorization_code_grant_is_signed_in() {
+        assert!(authorization_code_spec("plug", Some(&spec())).is_ok());
+        let none = authorization_code_spec("plug", None).unwrap_err();
+        assert!(none.contains("no oauth block"), "{none}");
+        let mut other = spec();
+        other.grant_type = OAuthGrantType::DeviceCode;
+        let error = authorization_code_spec("plug", Some(&other)).unwrap_err();
+        assert!(!error.contains("start_plugin_oauth"), "{error}");
+        assert!(error.contains("plug"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_taken_redirect_port_fails_the_sign_in_with_the_port_named() {
+        let squatter = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let port = squatter.local_addr().unwrap().port();
+
+        let error = bind_plugin_listeners(OAuthRedirectHost::Loopback, port)
+            .await
+            .err()
+            .unwrap();
+
+        assert!(
+            error.contains(&format!("port {port} is already in use")),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_free_redirect_port_gets_listeners_and_the_redirect_address() {
+        let listening = bind_plugin_listeners(OAuthRedirectHost::Loopback, 0)
+            .await
+            .unwrap();
+
+        assert!(listening.primary.is_some());
+        assert!(listening.redirect_uri.starts_with("http://127.0.0.1:"));
     }
 }
