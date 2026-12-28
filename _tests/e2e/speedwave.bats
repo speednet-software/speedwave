@@ -11,23 +11,24 @@ load setup
 @test "speedwave --help prints usage without touching runtime" {
     run "$SPEEDWAVE_BIN" --help
     [ "$status" -eq 0 ]
-    [[ "$output" == *"USAGE"* ]]
-    [[ "$output" == *"speedwave check"* ]]
-    [[ "$output" == *"plugin install"* ]]
+    [[ "$output" == *"Usage:"* ]]
+    [[ "$output" == *"check"* ]]
+    [[ "$output" == *"plugin"* ]]
+    [[ "$output" == *"settings"* ]]
     [[ "$output" != *"runtime is not running"* ]]
 }
 
 @test "speedwave -h is equivalent to --help" {
     run "$SPEEDWAVE_BIN" -h
     [ "$status" -eq 0 ]
-    [[ "$output" == *"USAGE"* ]]
+    [[ "$output" == *"Usage:"* ]]
     [[ "$output" != *"runtime is not running"* ]]
 }
 
 @test "speedwave help (subcommand form) prints usage" {
     run "$SPEEDWAVE_BIN" help
     [ "$status" -eq 0 ]
-    [[ "$output" == *"USAGE"* ]]
+    [[ "$output" == *"Usage:"* ]]
     [[ "$output" != *"runtime is not running"* ]]
 }
 
@@ -51,11 +52,13 @@ load setup
 @test "speedwave plugin without subcommand shows usage" {
     run "$SPEEDWAVE_BIN" plugin 2>&1
     [ "$status" -ne 0 ]
-    [[ "$output" == *"usage"* ]] || [[ "$output" == *"Usage"* ]] || [[ "$output" == *"plugin install"* ]]
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"Usage"* ]]
 }
 
 @test "speedwave plugin install without path shows usage" {
     run "$SPEEDWAVE_BIN" plugin install 2>&1
     [ "$status" -ne 0 ]
-    [[ "$output" == *"usage"* ]] || [[ "$output" == *"Usage"* ]] || [[ "$output" == *"zip-path"* ]]
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"Usage"* ]]
 }
