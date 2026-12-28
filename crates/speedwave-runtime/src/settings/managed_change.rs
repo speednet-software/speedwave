@@ -68,7 +68,10 @@ fn apply_in(
 fn detect(env: &Env<'_>, project: &str) -> Result<Vec<Hit>, SettingsError> {
     let current = plan::current_fingerprints(env, project)?;
     let state = applied::read(env.data_dir, project).unwrap_or_default();
-    let pending = pending_inputs(&current, &state);
+    let pending: Vec<(String, Vec<String>)> = pending_inputs(&current, &state)
+        .into_iter()
+        .filter(|(service, _)| state.managed.contains_key(service))
+        .collect();
     let influence = match pending.is_empty() {
         true => plan::Influence::new(),
         false => plan::organization_influence(env, project, &current)?,

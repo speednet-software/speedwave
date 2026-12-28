@@ -99,7 +99,10 @@ type Stamps = Vec<(PathBuf, Option<(SystemTime, u64)>)>;
 type Key = (Stamps, String);
 type Slot = Mutex<Option<(Key, Fingerprints)>>;
 
-static MEMO: Mutex<BTreeMap<String, &'static Slot>> = Mutex::new(BTreeMap::new());
+type Memo = Mutex<BTreeMap<String, &'static Slot>>;
+
+static MEMO: Memo = Mutex::new(BTreeMap::new());
+static WITHOUT_ORGANIZATION: Memo = Mutex::new(BTreeMap::new());
 
 /// Plans the settings of a project against what it last applied.
 pub fn plan(project: &str) -> Result<Plan, SettingsError> {
@@ -198,7 +201,7 @@ pub(super) fn current_fingerprints(
     env: &Env<'_>,
     project: &str,
 ) -> Result<Fingerprints, SettingsError> {
-    let slot = slot_of(project);
+    let slot = slot_of(&MEMO, project);
     let key = (watched_stamps(env.data_dir, project)?, identity_of(env));
     memoized(slot, key, || collect(env, project))
 }
@@ -281,8 +284,8 @@ fn host_workers_alive(data_dir: &Path, alive: &dyn Fn(u32) -> bool) -> Vec<bool>
         .collect()
 }
 
-fn slot_of(project: &str) -> &'static Slot {
-    let mut slots = MEMO.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+fn slot_of(memo: &'static Memo, project: &str) -> &'static Slot {
+    let mut slots = memo.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     slots
         .entry(project.to_string())
         .or_insert_with(|| Box::leak(Box::new(Mutex::new(None))))
@@ -290,17 +293,6 @@ fn slot_of(project: &str) -> &'static Slot {
 
 fn collect(env: &Env<'_>, project: &str) -> Result<Fingerprints, SettingsError> {
     fingerprints_of(env, project, &load_project(env, project)?)
-}
-
-fn collect_without_organization(
-    env: &Env<'_>,
-    project: &str,
-) -> Result<Fingerprints, SettingsError> {
-    fingerprints_of(
-        env,
-        project,
-        &load_project_under(env.data_dir, project, &Managed::default())?,
-    )
 }
 
 fn fingerprints_of(
@@ -327,7 +319,24 @@ pub(super) fn organization_influence(
     project: &str,
     current: &Fingerprints,
 ) -> Result<Influence, SettingsError> {
-    collect_without_organization(env, project).map(|without| influence_between(current, &without))
+    without_organization(env, project).map(|without| influence_between(current, &without))
+}
+
+fn without_organization(env: &Env<'_>, project: &str) -> Result<Fingerprints, SettingsError> {
+    let slot = slot_of(&WITHOUT_ORGANIZATION, project);
+    let key = (watched_stamps(env.data_dir, project)?, identity_of(env));
+    memoized(slot, key, || collect_without_organization(env, project))
+}
+
+fn collect_without_organization(
+    env: &Env<'_>,
+    project: &str,
+) -> Result<Fingerprints, SettingsError> {
+    fingerprints_of(
+        env,
+        project,
+        &load_project_under(env.data_dir, project, &Managed::default())?,
+    )
 }
 
 fn influence_between(current: &Fingerprints, without_organization: &Fingerprints) -> Influence {
