@@ -1,7 +1,12 @@
+use std::collections::HashMap;
+
+use speedwave_runtime::api::consts;
 use speedwave_runtime::api::plugin;
 use speedwave_runtime::api::runtime::LockedRuntime;
 
 use super::pending::print_pending;
+use super::restage::{restage_failure, stage_secrets};
+use super::secret::read_value;
 
 pub(super) fn install(path: &str, runtime: Option<&LockedRuntime>) -> anyhow::Result<()> {
     let outcome = plugin::install_plugin(std::path::Path::new(path), runtime, &mut |_| {})?;
@@ -92,6 +97,23 @@ pub(super) fn disable(service_id: &str, project: &str) -> anyhow::Result<()> {
         service_id,
         project
     );
+    print_pending(project);
+    Ok(())
+}
+
+pub(super) fn credential_set(
+    project: &str,
+    slug: &str,
+    field: &str,
+    runtime: Option<&LockedRuntime>,
+) -> anyhow::Result<()> {
+    let manifest = plugin::require_verified_manifest(slug).map_err(anyhow::Error::msg)?;
+    let values = HashMap::from([(field.to_string(), read_value()?)]);
+    plugin::save_plugin_credentials_in(consts::data_dir(), project, &manifest, &values)?;
+    log::info!("saved plugin credential for project={project} slug={slug} field={field}");
+    stage_secrets(project, runtime)
+        .map_err(|error| restage_failure("credential", "saved", &error))?;
+    out!("Credential saved.");
     print_pending(project);
     Ok(())
 }

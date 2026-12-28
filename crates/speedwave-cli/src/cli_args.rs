@@ -126,6 +126,22 @@ enum PluginCommand {
         #[command(flatten)]
         project: RequiredProject,
     },
+    #[command(about = "Manage the credentials of an installed plugin")]
+    Credential {
+        #[command(subcommand)]
+        command: CredentialCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum CredentialCommand {
+    #[command(about = "Store a plugin credential read from stdin or a hidden prompt")]
+    Set {
+        #[command(flatten)]
+        project: RequiredProject,
+        slug: String,
+        field: String,
+    },
 }
 
 #[derive(Args)]
@@ -293,6 +309,18 @@ impl From<PluginCommand> for CliAction {
             } => CliAction::PluginDisable {
                 service_id,
                 project: project.project,
+            },
+            PluginCommand::Credential {
+                command:
+                    CredentialCommand::Set {
+                        project,
+                        slug,
+                        field,
+                    },
+            } => CliAction::PluginCredentialSet {
+                project: project.project,
+                slug,
+                field,
             },
         }
     }
@@ -933,6 +961,77 @@ mod tests {
             &["speedwave", "secret", "delete", "slack", "token"],
             &["speedwave", "secret", "set", "--machine", "slack", "token"],
             &["speedwave", "secret"],
+        ] {
+            assert_eq!(parse_error(parts).exit_code(), 2, "{parts:?}");
+        }
+    }
+
+    #[test]
+    fn plugin_credential_set_takes_a_project_a_slug_and_a_field() {
+        let expected = CliAction::PluginCredentialSet {
+            project: "acme".to_string(),
+            slug: "glpi".to_string(),
+            field: "client_id".to_string(),
+        };
+        assert_eq!(
+            parse(&[
+                "speedwave",
+                "plugin",
+                "credential",
+                "set",
+                "--project",
+                "acme",
+                "glpi",
+                "client_id"
+            ]),
+            expected
+        );
+        assert_eq!(
+            parse(&[
+                "speedwave",
+                "plugin",
+                "credential",
+                "set",
+                "--project=acme",
+                "glpi",
+                "client_id"
+            ]),
+            expected
+        );
+    }
+
+    #[test]
+    fn plugin_credential_set_rejects_a_value_argument_and_a_missing_project() {
+        for parts in [
+            &[
+                "speedwave",
+                "plugin",
+                "credential",
+                "set",
+                "--project",
+                "acme",
+                "glpi",
+                "client_id",
+                "value",
+            ][..],
+            &[
+                "speedwave",
+                "plugin",
+                "credential",
+                "set",
+                "glpi",
+                "client_id",
+            ],
+            &[
+                "speedwave",
+                "plugin",
+                "credential",
+                "set",
+                "--project",
+                "acme",
+                "glpi",
+            ],
+            &["speedwave", "plugin", "credential"],
         ] {
             assert_eq!(parse_error(parts).exit_code(), 2, "{parts:?}");
         }

@@ -41,6 +41,16 @@ pub(crate) fn run(action: &CliAction, mut prepared: Prepared) -> anyhow::Result<
         CliAction::PluginDisable { service_id, .. } => {
             plugin::disable(service_id, &prepared.take_project()?.name)
         }
+        CliAction::PluginCredentialSet {
+            project,
+            slug,
+            field,
+        } => plugin::credential_set(
+            project,
+            slug,
+            field,
+            prepared.take_runtime_if_running().as_ref(),
+        ),
         CliAction::SettingsGet { scope, path, json } => {
             settings::get(scope, path.as_deref(), *json)
         }

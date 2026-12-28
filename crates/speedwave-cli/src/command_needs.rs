@@ -46,7 +46,8 @@ pub(crate) fn command_needs(action: &CliAction) -> CommandNeeds {
         CliAction::SettingsGet { scope, .. }
         | CliAction::SettingsSet { scope, .. }
         | CliAction::SettingsUnset { scope, .. } => offline(!matches!(scope, Scope::Machine)),
-        CliAction::SecretSet { .. }
+        CliAction::PluginCredentialSet { .. }
+        | CliAction::SecretSet { .. }
         | CliAction::SecretDelete { .. }
         | CliAction::Apply { .. }
         | CliAction::IntegrationLogin { .. }
@@ -293,7 +294,7 @@ mod tests {
     }
 
     #[test]
-    fn apply_the_secret_and_the_integration_commands_need_a_project_and_the_runtime_only_when_it_runs(
+    fn apply_the_secret_the_plugin_credential_and_the_integration_commands_need_a_project_and_the_runtime_only_when_it_runs(
     ) {
         let expected = needs(true, RuntimeNeed::IfRunning, false, false);
         let apply = CliAction::Apply {
@@ -315,6 +316,12 @@ mod tests {
         assert_eq!(command_needs(&apply), expected);
         assert_eq!(command_needs(&set), expected);
         assert_eq!(command_needs(&delete), expected);
+        let credential = CliAction::PluginCredentialSet {
+            project: "p".to_string(),
+            slug: "glpi".to_string(),
+            field: "client_id".to_string(),
+        };
+        assert_eq!(command_needs(&credential), expected);
         let login = CliAction::IntegrationLogin {
             project: "p".to_string(),
             service: "slack".to_string(),

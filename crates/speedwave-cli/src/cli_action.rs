@@ -11,6 +11,11 @@ pub(crate) enum CliAction {
         service_id: String,
         project: String,
     },
+    PluginCredentialSet {
+        project: String,
+        slug: String,
+        field: String,
+    },
     Check,
     Init(Option<String>),
     Login(Option<String>),
@@ -89,6 +94,7 @@ impl CliAction {
             | CliAction::Update(project) => project.as_deref(),
             CliAction::PluginEnable { project, .. }
             | CliAction::PluginDisable { project, .. }
+            | CliAction::PluginCredentialSet { project, .. }
             | CliAction::SecretSet { project, .. }
             | CliAction::SecretDelete { project, .. }
             | CliAction::Apply { project, .. }
@@ -159,6 +165,11 @@ mod tests {
                 project: "p".to_string(),
                 service: "s".to_string(),
                 field: "f".to_string(),
+            },
+            CliAction::PluginCredentialSet {
+                project: "p".to_string(),
+                slug: "glpi".to_string(),
+                field: "client_id".to_string(),
             },
             CliAction::Apply {
                 project: "p".to_string(),
