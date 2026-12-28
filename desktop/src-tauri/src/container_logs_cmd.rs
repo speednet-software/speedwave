@@ -96,38 +96,46 @@ fn rewrite_desktop_bracketed_level(line: &str) -> String {
 
 pub(crate) fn prefix_lines(source: &str, raw: &str, project: Option<&str>) -> String {
     let mut out = String::with_capacity(raw.len() + raw.lines().count() * (source.len() + 4));
-    for line in raw.split('\n') {
-        if line.is_empty() {
-            continue;
-        }
-        if has_source_prefix(line) {
-            if let Some(proj) = project {
-                if let Some((container, rest)) = line.split_once(" | ") {
-                    let normalised = speedwave_runtime::api::consts::strip_compose_container_prefix(
-                        container, proj,
-                    );
-                    out.push_str(normalised);
-                    out.push_str(" | ");
-                    out.push_str(rest);
-                    out.push('\n');
-                    continue;
-                }
+    for line in raw.split('\n').filter(|line| !line.is_empty()) {
+        match (split_compose_line(line), project) {
+            (Some((container, rest)), Some(proj)) => {
+                out.push_str(&compose_service(container, proj));
+                out.push_str(" | ");
+                out.push_str(rest);
             }
-            out.push_str(line);
-            out.push('\n');
-            continue;
+            (Some(_), None) => out.push_str(line),
+            (None, _) => {
+                let normalized = if source == "desktop" || source == "cli" {
+                    rewrite_desktop_bracketed_level(line)
+                } else {
+                    line.to_string()
+                };
+                out.push_str(source);
+                out.push_str(" | ");
+                out.push_str(&normalized);
+            }
         }
-        let normalized = if source == "desktop" || source == "cli" {
-            rewrite_desktop_bracketed_level(line)
-        } else {
-            line.to_string()
-        };
-        out.push_str(source);
-        out.push_str(" | ");
-        out.push_str(&normalized);
         out.push('\n');
     }
     out
+}
+
+fn split_compose_line(line: &str) -> Option<(&str, &str)> {
+    if !has_source_prefix(line) {
+        return None;
+    }
+    let (container, rest) = line.split_once('|')?;
+    Some((container.trim_end(), rest.strip_prefix(' ').unwrap_or(rest)))
+}
+
+fn compose_service(container: &str, project: &str) -> String {
+    let service =
+        speedwave_runtime::api::consts::strip_compose_container_prefix(container, project);
+    if service.len() == container.len() {
+        container.to_string()
+    } else {
+        service.replace('_', "-")
+    }
 }
 
 pub(crate) struct LogSources {
@@ -232,19 +240,14 @@ fn compose_busy_marker() -> String {
 fn qualify_compose_sources(raw: &str, project: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for line in raw.split('\n').filter(|line| !line.is_empty()) {
-        match line.split_once(" | ") {
-            Some((container, rest)) if has_source_prefix(line) => {
-                let service = speedwave_runtime::api::consts::strip_compose_container_prefix(
-                    container.trim_end(),
-                    project,
-                );
-                out.push_str(&format!("{project}.{service} | {rest}\n"));
+        match split_compose_line(line) {
+            Some((container, rest)) => {
+                let service = compose_service(container, project);
+                out.push_str(&format!("{project}.{service} | {rest}"));
             }
-            _ => {
-                out.push_str(line);
-                out.push('\n');
-            }
+            None => out.push_str(line),
         }
+        out.push('\n');
     }
     out
 }
@@ -581,7 +584,7 @@ mod tests {
         let raw = format!("{prefix}_my_proj_mcp_hub | line a\nother_container | line b");
         let out = prefix_lines("compose", &raw, Some("my_proj"));
         assert!(
-            out.contains("mcp_hub | line a"),
+            out.contains("mcp-hub | line a"),
             "prefix must be stripped, got: {out}"
         );
         assert!(
@@ -884,6 +887,23 @@ mod tests {
         assert_eq!(
             out,
             "acme.mcp-hub | [14:34:02] INFO  hello\ncontinued line\n"
+        );
+    }
+
+    #[test]
+    fn compose_lines_of_the_engine_get_the_compose_service_name() {
+        let prefix = speedwave_runtime::api::consts::compose_prefix();
+        let raw = format!(
+            "{prefix}_alpha_mcp_slack |{{\"level\":\"info\"}}\n{prefix}_alpha_claude   | ready\n"
+        );
+
+        assert_eq!(
+            prefix_lines("compose", &raw, Some("alpha")),
+            "mcp-slack | {\"level\":\"info\"}\nclaude | ready\n"
+        );
+        assert_eq!(
+            qualify_compose_sources(&raw, "alpha"),
+            "alpha.mcp-slack | {\"level\":\"info\"}\nalpha.claude | ready\n"
         );
     }
 
