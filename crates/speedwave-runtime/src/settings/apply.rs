@@ -489,7 +489,9 @@ fn provided_targets(intent: &Intent, services: &[String]) -> Result<Vec<String>,
 }
 
 fn not_in_project(name: &str) -> ApplyError {
-    ApplyError::Prepare(anyhow::anyhow!("service '{name}' does not belong to the project"))
+    ApplyError::Prepare(anyhow::anyhow!(
+        "service '{name}' does not belong to the project"
+    ))
 }
 
 fn compose_services(compose_yaml: &str) -> Result<Vec<String>, ApplyError> {

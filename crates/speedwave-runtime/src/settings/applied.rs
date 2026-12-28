@@ -158,10 +158,7 @@ mod tests {
         write(
             dir.path(),
             "p",
-            &state(prints(&[(
-                "claude",
-                &[("PII policy", "0123456789abcdef")],
-            )])),
+            &state(prints(&[("claude", &[("PII policy", "0123456789abcdef")])])),
         )
         .unwrap();
 
@@ -169,10 +166,7 @@ mod tests {
         let json: serde_json::Value = serde_json::from_str(&text).unwrap();
 
         assert_eq!(json["version"], 1);
-        assert_eq!(
-            json["services"]["claude"]["PII policy"],
-            "0123456789abcdef"
-        );
+        assert_eq!(json["services"]["claude"]["PII policy"], "0123456789abcdef");
         assert_eq!(json.as_object().unwrap().len(), 2);
     }
 

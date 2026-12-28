@@ -458,10 +458,7 @@ mod tests {
         let none = build(&current, None, true);
         let partial = build(&current, Some(&applied), true);
 
-        assert_eq!(
-            reason_of(&none, "claude"),
-            Some("no entry in applied.json")
-        );
+        assert_eq!(reason_of(&none, "claude"), Some("no entry in applied.json"));
         assert_eq!(reason_of(&partial, "claude"), None);
         assert_eq!(
             reason_of(&partial, "proxy"),
@@ -478,10 +475,7 @@ mod tests {
         let running = build(&current, Some(&applied), true);
         let unchanged = build(&applied, Some(&applied), false);
 
-        assert_eq!(
-            stopped.note.as_deref(),
-            Some("applies at the next start")
-        );
+        assert_eq!(stopped.note.as_deref(), Some("applies at the next start"));
         assert_eq!(running.note, None);
         assert_eq!(unchanged.note, None);
     }
