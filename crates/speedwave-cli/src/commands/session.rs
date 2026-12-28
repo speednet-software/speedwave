@@ -31,17 +31,26 @@ impl Started {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct ReconnectWarnings(Arc<Mutex<ReconnectState>>);
 
-#[derive(Default)]
 struct ReconnectState {
+    project: String,
     reported: HashSet<String>,
     deferred: Vec<String>,
     held: bool,
 }
 
 impl ReconnectWarnings {
+    fn for_project(project: &str) -> Self {
+        Self(Arc::new(Mutex::new(ReconnectState {
+            project: project.to_string(),
+            reported: HashSet::new(),
+            deferred: Vec::new(),
+            held: false,
+        })))
+    }
+
     fn warn_once(&self, service: &str) {
         if let Some(message) = self.report(service) {
             err!("{message}");
@@ -63,7 +72,7 @@ impl ReconnectWarnings {
         if !state.reported.insert(service.to_string()) {
             return None;
         }
-        let message = reconnect_warning(service);
+        let message = reconnect_warning(&state.project, service);
         if state.held {
             state.deferred.push(message);
             return None;
@@ -87,7 +96,7 @@ pub(super) fn run(project: ProjectContext, runtime: LockedRuntime) -> anyhow::Re
         None => bring_up(&project, &runtime)?,
     };
 
-    let reconnect_warnings = ReconnectWarnings::default();
+    let reconnect_warnings = ReconnectWarnings::for_project(&project.name);
     let refreshed_at_start =
         oauth_refresh::refresh_now_with_timeout(&project.name, START_REFRESH_TIMEOUT);
     for refreshed in refreshed_at_start {
@@ -264,11 +273,11 @@ fn reap_warning(runtime: &LockedRuntime, container: &str, instance_id: &str) -> 
     ))
 }
 
-fn reconnect_warning(service: &str) -> String {
+fn reconnect_warning(project: &str, service: &str) -> String {
     let name = oauth_refresh::service_display_name(service);
     format!(
         "Warning: the {name} sign-in expired and Speedwave cannot refresh it. \
-         Reconnect {name} in Speedwave Desktop: Settings, Integrations, {name}."
+         Reconnect {name} with: speedwave integration login --project {project} {service}"
     )
 }
 
@@ -283,7 +292,7 @@ mod tests {
 
     #[test]
     fn reconnect_warning_is_reported_once_per_service() {
-        let warnings = ReconnectWarnings::default();
+        let warnings = ReconnectWarnings::for_project("proj");
         assert!(warnings.report("slack").is_some());
         assert!(warnings.report("slack").is_none());
         assert!(warnings.report("sharepoint").is_some());
@@ -291,15 +300,18 @@ mod tests {
 
     #[test]
     fn reconnect_warning_when_not_held_is_returned_at_once() {
-        let warnings = ReconnectWarnings::default();
+        let warnings = ReconnectWarnings::for_project("proj");
 
-        assert_eq!(warnings.report("slack"), Some(reconnect_warning("slack")));
+        assert_eq!(
+            warnings.report("slack"),
+            Some(reconnect_warning("proj", "slack"))
+        );
         assert!(warnings.release().is_empty());
     }
 
     #[test]
     fn reconnect_warning_during_a_hold_is_deferred_and_released_once_per_service() {
-        let warnings = ReconnectWarnings::default();
+        let warnings = ReconnectWarnings::for_project("proj");
         warnings.hold();
 
         assert!(warnings.report("slack").is_none());
@@ -308,14 +320,17 @@ mod tests {
 
         assert_eq!(
             warnings.release(),
-            vec![reconnect_warning("slack"), reconnect_warning("sharepoint")]
+            vec![
+                reconnect_warning("proj", "slack"),
+                reconnect_warning("proj", "sharepoint")
+            ]
         );
         assert!(warnings.release().is_empty());
     }
 
     #[test]
     fn reconnect_warning_after_release_is_returned_at_once_again() {
-        let warnings = ReconnectWarnings::default();
+        let warnings = ReconnectWarnings::for_project("proj");
         warnings.hold();
         assert!(warnings.report("slack").is_none());
         let _ = warnings.release();
@@ -323,19 +338,19 @@ mod tests {
         assert!(warnings.report("slack").is_none());
         assert_eq!(
             warnings.report("sharepoint"),
-            Some(reconnect_warning("sharepoint"))
+            Some(reconnect_warning("proj", "sharepoint"))
         );
     }
 
     #[test]
-    fn reconnect_warning_names_the_service_and_the_desktop_path() {
+    fn reconnect_warning_names_the_service_and_the_login_command() {
         assert_eq!(
-            reconnect_warning("slack"),
+            reconnect_warning("acme", "slack"),
             "Warning: the Slack sign-in expired and Speedwave cannot refresh it. \
-             Reconnect Slack in Speedwave Desktop: Settings, Integrations, Slack."
+             Reconnect Slack with: speedwave integration login --project acme slack"
         );
-        assert!(reconnect_warning("no-such-service")
-            .contains("Settings, Integrations, no-such-service."));
+        assert!(reconnect_warning("acme", "no-such-service")
+            .ends_with("--project acme no-such-service"));
     }
 
     fn project_context(name: &str, dir: &std::path::Path) -> ProjectContext {

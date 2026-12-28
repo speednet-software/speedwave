@@ -1,6 +1,5 @@
 use speedwave_runtime::api::plugin;
 use speedwave_runtime::api::runtime::LockedRuntime;
-use speedwave_runtime::api::settings;
 
 use super::pending::print_pending;
 
@@ -97,7 +96,7 @@ pub(super) fn disable(service_id: &str, project: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn find_entry<'a>(
+pub(super) fn find_entry<'a>(
     entries: &'a [plugin::PluginListEntry],
     service_id: &str,
 ) -> anyhow::Result<&'a plugin::PluginListEntry> {
@@ -124,11 +123,6 @@ fn display_name(entry: &plugin::PluginListEntry, service_id: &str) -> String {
 }
 
 fn set_enabled(service_id: &str, project: &str, enabled: bool) -> anyhow::Result<()> {
-    settings::update(project, |settings| {
-        settings
-            .integrations
-            .get_or_insert_with(Default::default)
-            .set_plugin_enabled(service_id, enabled);
-    })?;
+    plugin::set_plugin_enabled(project, service_id, enabled)?;
     Ok(())
 }

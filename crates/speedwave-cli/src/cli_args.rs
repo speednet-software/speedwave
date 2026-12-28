@@ -78,6 +78,9 @@ enum Command {
     #[command(about = "Store and delete integration secrets")]
     #[command(subcommand)]
     Secret(SecretCommand),
+    #[command(about = "Sign in to and out of integrations")]
+    #[command(subcommand)]
+    Integration(IntegrationCommand),
     #[command(about = "Apply the pending settings to the running containers")]
     Apply {
         #[command(flatten)]
@@ -199,6 +202,41 @@ enum SecretCommand {
     },
 }
 
+#[derive(Subcommand)]
+enum IntegrationCommand {
+    #[command(
+        about = "Sign in to slack, sharepoint, github or a plugin",
+        after_help = "Slack and plugins open a browser; the address is always printed, and the address the browser returns to can be pasted here when the browser is on another computer. SharePoint and GitHub print a code to enter on the provider page."
+    )]
+    Login {
+        #[command(flatten)]
+        project: RequiredProject,
+        #[arg(help = "slack, sharepoint, github or a plugin id")]
+        service: String,
+        #[arg(
+            long,
+            value_name = "UUID",
+            value_parser = NonEmptyStringValueParser::new(),
+            help = "SharePoint application (client) id; defaults to the one of the last sign-in"
+        )]
+        client_id: Option<String>,
+        #[arg(
+            long,
+            value_name = "TENANT",
+            value_parser = NonEmptyStringValueParser::new(),
+            help = "SharePoint tenant id; defaults to the one of the last sign-in"
+        )]
+        tenant_id: Option<String>,
+    },
+    #[command(about = "Remove the sign-in of slack, sharepoint, github or a plugin")]
+    Logout {
+        #[command(flatten)]
+        project: RequiredProject,
+        #[arg(help = "slack, sharepoint, github or a plugin id")]
+        service: String,
+    },
+}
+
 impl From<Cli> for CliAction {
     fn from(cli: Cli) -> Self {
         match cli.command {
@@ -220,6 +258,7 @@ impl From<Command> for CliAction {
             Command::Plugin(plugin) => plugin.into(),
             Command::Settings(settings) => settings.into(),
             Command::Secret(secret) => secret.into(),
+            Command::Integration(integration) => integration.into(),
             Command::Apply {
                 project,
                 dry_run,
@@ -301,6 +340,28 @@ impl From<SchemaArg> for SchemaKind {
             SchemaArg::Project => SchemaKind::Project,
             SchemaArg::Machine => SchemaKind::Machine,
             SchemaArg::Managed => SchemaKind::Managed,
+        }
+    }
+}
+
+impl From<IntegrationCommand> for CliAction {
+    fn from(command: IntegrationCommand) -> Self {
+        match command {
+            IntegrationCommand::Login {
+                project,
+                service,
+                client_id,
+                tenant_id,
+            } => CliAction::IntegrationLogin {
+                project: project.project,
+                service,
+                client_id,
+                tenant_id,
+            },
+            IntegrationCommand::Logout { project, service } => CliAction::IntegrationLogout {
+                project: project.project,
+                service,
+            },
         }
     }
 }
@@ -878,6 +939,86 @@ mod tests {
     }
 
     #[test]
+    fn integration_login_takes_a_project_a_service_and_the_sharepoint_ids() {
+        assert_eq!(
+            parse(&[
+                "speedwave",
+                "integration",
+                "login",
+                "--project",
+                "acme",
+                "slack"
+            ]),
+            CliAction::IntegrationLogin {
+                project: "acme".to_string(),
+                service: "slack".to_string(),
+                client_id: None,
+                tenant_id: None
+            }
+        );
+        assert_eq!(
+            parse(&[
+                "speedwave",
+                "integration",
+                "login",
+                "--project=acme",
+                "sharepoint",
+                "--client-id",
+                "c",
+                "--tenant-id=t"
+            ]),
+            CliAction::IntegrationLogin {
+                project: "acme".to_string(),
+                service: "sharepoint".to_string(),
+                client_id: Some("c".to_string()),
+                tenant_id: Some("t".to_string())
+            }
+        );
+    }
+
+    #[test]
+    fn integration_logout_takes_a_project_and_a_service() {
+        assert_eq!(
+            parse(&[
+                "speedwave",
+                "integration",
+                "logout",
+                "--project",
+                "acme",
+                "github"
+            ]),
+            CliAction::IntegrationLogout {
+                project: "acme".to_string(),
+                service: "github".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn integration_commands_need_a_project_and_a_service() {
+        for parts in [
+            &["speedwave", "integration"][..],
+            &["speedwave", "integration", "login", "slack"],
+            &["speedwave", "integration", "login", "--project", "acme"],
+            &["speedwave", "integration", "logout", "slack"],
+            &["speedwave", "integration", "logout", "--project", "acme"],
+            &["speedwave", "integration", "login", "--machine", "slack"],
+            &[
+                "speedwave",
+                "integration",
+                "logout",
+                "--project",
+                "acme",
+                "slack",
+                "--client-id",
+                "c",
+            ],
+        ] {
+            assert_eq!(parse_error(parts).exit_code(), 2, "{parts:?}");
+        }
+    }
+
+    #[test]
     fn apply_takes_a_project_and_the_flags() {
         assert_eq!(
             parse(&["speedwave", "apply", "--project", "acme"]),
@@ -921,7 +1062,7 @@ mod tests {
     #[test]
     fn help_lists_the_new_commands() {
         let text = parse_error(&["speedwave", "--help"]).to_string();
-        for command in ["settings", "secret", "apply"] {
+        for command in ["settings", "secret", "integration", "apply"] {
             assert!(text.contains(command), "{command} missing from: {text}");
         }
     }

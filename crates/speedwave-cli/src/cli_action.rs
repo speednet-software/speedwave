@@ -49,6 +49,16 @@ pub(crate) enum CliAction {
         yes: bool,
         json: bool,
     },
+    IntegrationLogin {
+        project: String,
+        service: String,
+        client_id: Option<String>,
+        tenant_id: Option<String>,
+    },
+    IntegrationLogout {
+        project: String,
+        service: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,7 +91,9 @@ impl CliAction {
             | CliAction::PluginDisable { project, .. }
             | CliAction::SecretSet { project, .. }
             | CliAction::SecretDelete { project, .. }
-            | CliAction::Apply { project, .. } => Some(project),
+            | CliAction::Apply { project, .. }
+            | CliAction::IntegrationLogin { project, .. }
+            | CliAction::IntegrationLogout { project, .. } => Some(project),
             CliAction::SettingsGet { scope, .. }
             | CliAction::SettingsSet { scope, .. }
             | CliAction::SettingsUnset { scope, .. } => scope.project(),
@@ -153,6 +165,16 @@ mod tests {
                 dry_run: false,
                 yes: false,
                 json: false,
+            },
+            CliAction::IntegrationLogin {
+                project: "p".to_string(),
+                service: "slack".to_string(),
+                client_id: None,
+                tenant_id: None,
+            },
+            CliAction::IntegrationLogout {
+                project: "p".to_string(),
+                service: "slack".to_string(),
             },
         ];
         assert!(named.iter().all(|a| a.explicit_project() == Some("p")));

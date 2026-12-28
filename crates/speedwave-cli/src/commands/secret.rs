@@ -2,10 +2,11 @@ use std::io::IsTerminal;
 
 use speedwave_runtime::api::build::user_facing_engine_error;
 use speedwave_runtime::api::consts;
-use speedwave_runtime::api::runtime::{project_stack_runs, LockedRuntime};
+use speedwave_runtime::api::runtime::LockedRuntime;
 use speedwave_secret_store::{SecretName, SecretStore};
 
 use super::pending::print_pending;
+use super::restage::stage_secrets;
 use crate::stdin_input;
 
 pub(super) fn set(
@@ -54,12 +55,7 @@ fn read_value() -> anyhow::Result<String> {
 }
 
 fn restage(project: &str, runtime: Option<&LockedRuntime>, change: &str) -> anyhow::Result<()> {
-    match runtime.filter(|runtime| project_stack_runs(runtime, project)) {
-        Some(runtime) => runtime
-            .stage_project_secrets(project)
-            .map_err(|error| restage_failure(change, &error)),
-        None => Ok(()),
-    }
+    stage_secrets(project, runtime).map_err(|error| restage_failure(change, &error))
 }
 
 fn restage_failure(change: &str, error: &anyhow::Error) -> anyhow::Error {

@@ -46,14 +46,16 @@ pub(crate) fn command_needs(action: &CliAction) -> CommandNeeds {
         CliAction::SettingsGet { scope, .. }
         | CliAction::SettingsSet { scope, .. }
         | CliAction::SettingsUnset { scope, .. } => offline(!matches!(scope, Scope::Machine)),
-        CliAction::SecretSet { .. } | CliAction::SecretDelete { .. } | CliAction::Apply { .. } => {
-            CommandNeeds {
-                project: true,
-                runtime: RuntimeNeed::IfRunning,
-                session_lock: false,
-                plugin_audit: false,
-            }
-        }
+        CliAction::SecretSet { .. }
+        | CliAction::SecretDelete { .. }
+        | CliAction::Apply { .. }
+        | CliAction::IntegrationLogin { .. }
+        | CliAction::IntegrationLogout { .. } => CommandNeeds {
+            project: true,
+            runtime: RuntimeNeed::IfRunning,
+            session_lock: false,
+            plugin_audit: false,
+        },
         CliAction::PluginList
         | CliAction::Init(_)
         | CliAction::SelfUpdate
@@ -291,7 +293,8 @@ mod tests {
     }
 
     #[test]
-    fn apply_and_the_secret_commands_need_a_project_and_the_runtime_only_when_it_runs() {
+    fn apply_the_secret_and_the_integration_commands_need_a_project_and_the_runtime_only_when_it_runs(
+    ) {
         let expected = needs(true, RuntimeNeed::IfRunning, false, false);
         let apply = CliAction::Apply {
             project: "p".to_string(),
@@ -312,5 +315,17 @@ mod tests {
         assert_eq!(command_needs(&apply), expected);
         assert_eq!(command_needs(&set), expected);
         assert_eq!(command_needs(&delete), expected);
+        let login = CliAction::IntegrationLogin {
+            project: "p".to_string(),
+            service: "slack".to_string(),
+            client_id: None,
+            tenant_id: None,
+        };
+        let logout = CliAction::IntegrationLogout {
+            project: "p".to_string(),
+            service: "slack".to_string(),
+        };
+        assert_eq!(command_needs(&login), expected);
+        assert_eq!(command_needs(&logout), expected);
     }
 }

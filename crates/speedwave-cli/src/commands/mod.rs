@@ -2,11 +2,13 @@ mod apply;
 mod check;
 mod compose_inputs;
 mod init;
+mod integration;
 mod login;
 mod logout;
 mod pending;
 mod pii_ner;
 mod plugin;
+mod restage;
 mod secret;
 mod session;
 mod settings;
@@ -63,6 +65,25 @@ pub(crate) fn run(action: &CliAction, mut prepared: Prepared) -> anyhow::Result<
             project,
             service,
             field,
+            prepared.take_runtime_if_running().as_ref(),
+        ),
+        CliAction::IntegrationLogin {
+            service,
+            client_id,
+            tenant_id,
+            ..
+        } => integration::login(
+            &prepared.take_project()?.name,
+            service,
+            &integration::SharepointApp {
+                client_id: client_id.as_deref(),
+                tenant_id: tenant_id.as_deref(),
+            },
+            prepared.take_runtime_if_running().as_ref(),
+        ),
+        CliAction::IntegrationLogout { service, .. } => integration::logout(
+            &prepared.take_project()?.name,
+            service,
             prepared.take_runtime_if_running().as_ref(),
         ),
         CliAction::Apply {
