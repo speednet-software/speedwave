@@ -38,7 +38,7 @@ pub(crate) fn write_effective_file_for_sign_in(
     data_dir: &Path,
     project: &str,
 ) -> Result<(), String> {
-    let loaded = settings::load(project).map_err(|e| e.to_string())?;
+    let loaded = settings::load_in(data_dir, project).map_err(|e| e.to_string())?;
     write_effective_file_in(data_dir, project, &loaded)
 }
 

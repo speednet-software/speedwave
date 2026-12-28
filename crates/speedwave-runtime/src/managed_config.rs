@@ -59,6 +59,13 @@ fn policy_source_in(
 }
 
 fn managed_config_dir() -> anyhow::Result<Option<PathBuf>> {
+    if cfg!(any(test, feature = "test-support")) {
+        return Ok(None);
+    }
+    system_managed_config_dir()
+}
+
+fn system_managed_config_dir() -> anyhow::Result<Option<PathBuf>> {
     let vendor = crate::consts::MANAGED_CONFIG_VENDOR_DIR;
     #[cfg(target_os = "macos")]
     {

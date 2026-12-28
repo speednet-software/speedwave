@@ -107,11 +107,24 @@ pub(crate) fn update_machine_in(
     update_machine_with(data_dir, &managed::load(data_dir)?, edit)
 }
 
-pub(crate) fn load_in(
+/// Loads the merged settings of a project from an explicit data directory.
+pub fn load_in(
     data_dir: &Path,
     project: &str,
 ) -> Result<Effective<ProjectSettings>, SettingsError> {
     load_with(data_dir, &managed::load(data_dir)?, project)
+}
+
+/// Registers a project in the machine settings of an explicit data directory.
+#[cfg(any(test, feature = "test-support"))]
+pub fn register_project_in(data_dir: &Path, name: &str, dir: &str) -> Result<(), SettingsError> {
+    update_machine_in(data_dir, |machine| {
+        machine.projects.push(RegisteredProject {
+            name: name.to_string(),
+            dir: dir.to_string(),
+        });
+    })
+    .map(|_| ())
 }
 
 pub(crate) fn load_with_repo_model_in(

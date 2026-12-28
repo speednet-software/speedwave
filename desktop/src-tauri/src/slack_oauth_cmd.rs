@@ -757,6 +757,13 @@ mod tests {
             .map(|value| value.as_str().to_string())
     }
 
+    fn registered_data_dir() -> tempfile::TempDir {
+        let tmp = tempfile::tempdir().unwrap();
+        speedwave_runtime::api::settings::register_project_in(tmp.path(), "proj", "/tmp/proj")
+            .unwrap();
+        tmp
+    }
+
     fn sample_token() -> SlackUserToken {
         SlackUserToken {
             access_token: SENTINEL_AT.to_string(),
@@ -772,7 +779,7 @@ mod tests {
 
     #[test]
     fn persist_writes_state_and_access_token() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = registered_data_dir();
         persist_slack_tokens_in(tmp.path(), "proj", &sample_token(), &requested()).unwrap();
 
         let state_raw = std::fs::read_to_string(
@@ -879,7 +886,7 @@ mod tests {
 
     #[test]
     fn persist_omits_absent_identity_fields() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = registered_data_dir();
         let mut token = sample_token();
         token.team_id = None;
         token.team_name = None;
@@ -896,7 +903,7 @@ mod tests {
 
     #[test]
     fn persist_writes_the_features_file_before_the_state_and_the_tokens() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = registered_data_dir();
         let mut token = sample_token();
         token.expires_in = 0;
         let svc_dir = speedwave_runtime::api::plugin::token_dir_in(tmp.path(), "proj", "slack");
@@ -913,7 +920,7 @@ mod tests {
 
     #[test]
     fn persist_writes_the_message_footer_file_with_the_stored_choice() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = registered_data_dir();
         let svc_dir = speedwave_runtime::api::plugin::token_dir_in(tmp.path(), "proj", "slack");
 
         persist_slack_tokens_in(tmp.path(), "proj", &sample_token(), &requested()).unwrap();
@@ -957,7 +964,7 @@ mod tests {
     }
 
     fn seeded_data_dir() -> (tempfile::TempDir, Stored) {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = registered_data_dir();
         persist_slack_tokens_in(tmp.path(), "proj", &sample_token(), &requested()).unwrap();
         let before = stored(tmp.path());
         (tmp, before)
@@ -1056,7 +1063,7 @@ mod tests {
 
     #[test]
     fn persist_records_requested_scopes_and_enabled_features() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = registered_data_dir();
         let mut token = sample_token();
         token.granted_scopes = vec!["chat:write".to_string(), "files:write".to_string()];
         let feature = consts::find_slack_feature("file_upload");

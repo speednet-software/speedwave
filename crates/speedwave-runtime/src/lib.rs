@@ -417,8 +417,10 @@ pub mod api {
     }
     /// Items of `settings` that other crates use.
     pub mod settings {
+        #[cfg(any(test, feature = "test-support"))]
+        pub use crate::settings::register_project_in;
         pub use crate::settings::{
-            import_legacy_config, limits, load, load_machine, load_telemetry, load_user,
+            import_legacy_config, limits, load, load_in, load_machine, load_telemetry, load_user,
             machine_file_exists, machine_settings_schema, managed_config_schema,
             project_settings_schema, update, update_machine, Effective, Limits, Locks,
             MachineSettings, ProjectSettings, RegisteredProject, Saved, SettingsError,
