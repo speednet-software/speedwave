@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -12,6 +13,14 @@ pub(super) const MISSING_ENTRY: &str = "brak wpisu w applied.json";
 struct AppliedFile {
     version: u32,
     services: Fingerprints,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    failures: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct AppliedState {
+    pub(super) services: Fingerprints,
+    pub(super) failures: BTreeMap<String, String>,
 }
 
 pub(super) enum Verdict {
@@ -20,7 +29,7 @@ pub(super) enum Verdict {
     Missing,
 }
 
-pub(super) fn read(data_dir: &Path, project: &str) -> Result<Option<Fingerprints>, SettingsError> {
+pub(super) fn read(data_dir: &Path, project: &str) -> Result<Option<AppliedState>, SettingsError> {
     let path = path(data_dir, project);
     let Ok(text) = std::fs::read_to_string(&path) else {
         return Ok(None);
@@ -33,18 +42,22 @@ pub(super) fn read(data_dir: &Path, project: &str) -> Result<Option<Fingerprints
             format!("unsupported version {}", file.version),
         ));
     }
-    Ok(Some(file.services))
+    Ok(Some(AppliedState {
+        services: file.services,
+        failures: file.failures,
+    }))
 }
 
 pub(super) fn write(
     data_dir: &Path,
     project: &str,
-    services: &Fingerprints,
+    state: &AppliedState,
 ) -> Result<(), SettingsError> {
     let path = path(data_dir, project);
     let text = serde_json::to_string_pretty(&AppliedFile {
         version: FORMAT_VERSION,
-        services: services.clone(),
+        services: state.services.clone(),
+        failures: state.failures.clone(),
     })
     .map_err(|error| SettingsError::invalid(&path, error))?;
     if let Some(dir) = path.parent() {
@@ -102,10 +115,20 @@ mod tests {
             .collect()
     }
 
+    fn state(services: Fingerprints) -> AppliedState {
+        AppliedState {
+            services,
+            failures: BTreeMap::new(),
+        }
+    }
+
     #[test]
     fn a_written_file_reads_back_the_same() {
         let dir = tempfile::tempdir().unwrap();
-        let value = prints(&[("claude", &[("polityka PII", "aaaa")]), ("proxy", &[])]);
+        let value = AppliedState {
+            services: prints(&[("claude", &[("polityka PII", "aaaa")]), ("proxy", &[])]),
+            failures: BTreeMap::from([("proxy".to_string(), "boom".to_string())]),
+        };
 
         write(dir.path(), "p", &value).unwrap();
 
@@ -118,7 +141,10 @@ mod tests {
         write(
             dir.path(),
             "p",
-            &prints(&[("claude", &[("polityka PII", "0123456789abcdef")])]),
+            &state(prints(&[(
+                "claude",
+                &[("polityka PII", "0123456789abcdef")],
+            )])),
         )
         .unwrap();
 
@@ -133,12 +159,24 @@ mod tests {
         assert_eq!(json.as_object().unwrap().len(), 2);
     }
 
+    #[test]
+    fn a_file_without_failures_reads_as_none_failed() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = path(dir.path(), "p");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, r#"{"version":1,"services":{"claude":{}}}"#).unwrap();
+
+        let read = read(dir.path(), "p").unwrap().unwrap();
+
+        assert!(read.failures.is_empty());
+    }
+
     #[cfg(unix)]
     #[test]
     fn the_file_is_readable_by_the_owner_only() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "p", &prints(&[])).unwrap();
+        write(dir.path(), "p", &state(prints(&[]))).unwrap();
 
         let mode = std::fs::metadata(path(dir.path(), "p"))
             .unwrap()

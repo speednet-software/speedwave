@@ -202,9 +202,9 @@ pub fn render_compose(
     )
 }
 
-struct RenderInputs<'a> {
-    bridges: &'a HostBridgesInfo,
-    bundle_manifest: &'a bundle::BundleManifest,
+pub(crate) struct RenderInputs<'a> {
+    pub(crate) bridges: &'a HostBridgesInfo,
+    pub(crate) bundle_manifest: &'a bundle::BundleManifest,
 }
 
 fn render_compose_in(
@@ -216,6 +216,32 @@ fn render_compose_in(
     runtime: Option<&crate::runtime::LockedRuntime>,
     inputs: RenderInputs<'_>,
 ) -> anyhow::Result<String> {
+    render_in(
+        data_dir,
+        project_name,
+        project_dir,
+        resolved_config,
+        integrations,
+        runtime,
+        inputs,
+    )
+    .map(|rendered| rendered.yaml)
+}
+
+pub(crate) struct Rendered {
+    pub(crate) yaml: String,
+    pub(crate) fingerprints: fingerprint::Fingerprints,
+}
+
+pub(crate) fn render_in(
+    data_dir: &Path,
+    project_name: &str,
+    project_dir: &str,
+    resolved_config: &ResolvedClaudeConfig,
+    integrations: &ResolvedIntegrationsConfig,
+    runtime: Option<&crate::runtime::LockedRuntime>,
+    inputs: RenderInputs<'_>,
+) -> anyhow::Result<Rendered> {
     let RenderInputs {
         bridges,
         bundle_manifest,
@@ -240,7 +266,12 @@ fn render_compose_in(
     };
     let yaml = render_text(&collected, &facts)?;
     prepare::mount_sources_and_warnings(&collected, &yaml)?;
-    Ok(yaml)
+    let store = speedwave_secret_store::SecretStore::open(data_dir)?;
+    let salt = inputs::salt(&store, project_name)?;
+    Ok(Rendered {
+        yaml,
+        fingerprints: fingerprint::fingerprints(&collected.values, &salt),
+    })
 }
 
 pub(crate) fn input_fingerprints(
@@ -249,17 +280,16 @@ pub(crate) fn input_fingerprints(
     project_dir: &str,
     resolved_config: &ResolvedClaudeConfig,
     integrations: &ResolvedIntegrationsConfig,
+    inputs: RenderInputs<'_>,
 ) -> anyhow::Result<fingerprint::Fingerprints> {
-    let bundle_manifest = bundle::load_current_bundle_manifest()?;
-    let bridges = host_bridges_from_disk();
     let collected = inputs::collect(inputs::Request {
         data_dir,
         project: project_name,
         project_dir,
         resolved: resolved_config,
         integrations,
-        bridges: &bridges,
-        bundle: &bundle_manifest,
+        bridges: inputs.bridges,
+        bundle: inputs.bundle_manifest,
     })?;
     let store = speedwave_secret_store::SecretStore::open(data_dir)?;
     let salt = inputs::salt(&store, project_name)?;

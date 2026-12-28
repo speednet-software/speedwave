@@ -6,11 +6,15 @@ use std::time::SystemTime;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use super::applied::{self, Verdict};
+use super::applied::{self, AppliedState, Verdict};
 use super::error::SettingsError;
-use crate::compose::Fingerprints;
+use crate::bundle::BundleManifest;
+use crate::compose::{Fingerprints, HostBridgesInfo};
+use crate::config::{ResolvedClaudeConfig, ResolvedIntegrationsConfig};
+use crate::runtime::LockedRuntime;
 
-const NEXT_START: &str = "zadziała przy następnym starcie";
+pub(super) const NEXT_START: &str = "zadziała przy następnym starcie";
+const FAILED_START: &str = "ostatni start nie powiódł się";
 
 /// Identity of a plan, a hash of its content.
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
@@ -61,12 +65,30 @@ pub(super) trait StackProbe {
     fn runs(&self, project: &str) -> bool;
 }
 
-struct EngineProbe;
+pub(super) struct RuntimeProbe<'a>(pub(super) &'a LockedRuntime);
 
-impl StackProbe for EngineProbe {
+impl StackProbe for RuntimeProbe<'_> {
     fn runs(&self, project: &str) -> bool {
-        crate::runtime::project_stack_runs(&crate::runtime::detect_runtime(), project)
+        crate::runtime::project_stack_runs(self.0, project)
     }
+}
+
+pub(super) struct Env<'a> {
+    pub(super) data_dir: &'a Path,
+    pub(super) bridges: &'a HostBridgesInfo,
+    pub(super) bundle: &'a BundleManifest,
+}
+
+pub(super) struct ProjectInputs {
+    pub(super) dir: String,
+    pub(super) resolved: ResolvedClaudeConfig,
+    pub(super) integrations: ResolvedIntegrationsConfig,
+}
+
+pub(super) struct Computed {
+    pub(super) services: Vec<ServicePlan>,
+    pub(super) changes: Vec<Change>,
+    pub(super) id: PlanId,
 }
 
 type Stamps = Vec<(PathBuf, Option<(SystemTime, u64)>)>;
@@ -76,52 +98,80 @@ static MEMO: Mutex<BTreeMap<String, &'static Slot>> = Mutex::new(BTreeMap::new()
 
 /// Plans the settings of a project against what it last applied.
 pub fn plan(project: &str) -> Result<Plan, SettingsError> {
-    plan_in(crate::consts::data_dir(), project, &EngineProbe)
+    let bundle = crate::bundle::load_current_bundle_manifest()
+        .map_err(|error| SettingsError::invalid(Path::new(project), error))?;
+    let bridges = crate::compose::host_bridges_from_disk();
+    let env = Env {
+        data_dir: crate::consts::data_dir(),
+        bridges: &bridges,
+        bundle: &bundle,
+    };
+    plan_in(
+        &env,
+        project,
+        &RuntimeProbe(&crate::runtime::detect_runtime()),
+    )
 }
 
 pub(super) fn plan_in(
-    data_dir: &Path,
+    env: &Env<'_>,
     project: &str,
     probe: &dyn StackProbe,
 ) -> Result<Plan, SettingsError> {
-    let current = current_fingerprints(data_dir, project)?;
-    let applied = applied::read(data_dir, project)?;
-    Ok(build(&current, applied.as_ref(), probe.runs(project)))
+    Ok(compute(env, project)?.into_plan(probe.runs(project)))
 }
 
-fn build(current: &Fingerprints, applied: Option<&Fingerprints>, stack_running: bool) -> Plan {
+pub(super) fn compute(env: &Env<'_>, project: &str) -> Result<Computed, SettingsError> {
+    let current = current_fingerprints(env, project)?;
+    let state = applied::read(env.data_dir, project)?;
+    Ok(assemble(current, state.as_ref()))
+}
+
+pub(super) fn assemble(current: Fingerprints, state: Option<&AppliedState>) -> Computed {
     let mut services = Vec::new();
     let mut changes = Vec::new();
-    for (service, inputs) in current {
-        let restart_needed = match applied::verdict(applied, service, inputs) {
-            Verdict::Same => None,
-            Verdict::Missing => Some(RestartNeeded {
-                reason: applied::MISSING_ENTRY.to_string(),
-            }),
-            Verdict::Changed(names) => {
-                changes.extend(names.iter().map(|input| Change {
-                    service: service.clone(),
-                    input: input.clone(),
-                }));
-                Some(RestartNeeded {
-                    reason: format!("zmieniono: {}", names.join(", ")),
-                })
-            }
+    for (service, inputs) in &current {
+        let failure = state.and_then(|state| state.failures.get(service));
+        let verdict = applied::verdict(state.map(|state| &state.services), service, inputs);
+        let reason = match (&verdict, failure) {
+            (_, Some(failure)) => Some(format!("{FAILED_START}: {failure}")),
+            (Verdict::Same, None) => None,
+            (Verdict::Missing, None) => Some(applied::MISSING_ENTRY.to_string()),
+            (Verdict::Changed(names), None) => Some(format!("zmieniono: {}", names.join(", "))),
         };
+        if let Verdict::Changed(names) = verdict {
+            changes.extend(names.into_iter().map(|input| Change {
+                service: service.clone(),
+                input,
+            }));
+        }
         services.push(ServicePlan {
             service: service.clone(),
-            restart_needed,
+            restart_needed: reason.map(|reason| RestartNeeded { reason }),
         });
     }
-    let waiting = services.iter().any(|plan| plan.restart_needed.is_some());
-    let note = (waiting && !stack_running).then(|| NEXT_START.to_string());
-    let id = plan_id(current, &services, &changes);
-    Plan {
-        id,
-        stack_running,
-        note,
+    let id = plan_id(&current, &services, &changes);
+    Computed {
         services,
         changes,
+        id,
+    }
+}
+
+impl Computed {
+    fn into_plan(self, stack_running: bool) -> Plan {
+        let waiting = self
+            .services
+            .iter()
+            .any(|plan| plan.restart_needed.is_some());
+        let note = (waiting && !stack_running).then(|| NEXT_START.to_string());
+        Plan {
+            id: self.id,
+            stack_running,
+            note,
+            services: self.services,
+            changes: self.changes,
+        }
     }
 }
 
@@ -135,10 +185,10 @@ fn plan_id(current: &Fingerprints, services: &[ServicePlan], changes: &[Change])
     PlanId(speedwave_crypto::hex_encode(&digest))
 }
 
-fn current_fingerprints(data_dir: &Path, project: &str) -> Result<Fingerprints, SettingsError> {
+fn current_fingerprints(env: &Env<'_>, project: &str) -> Result<Fingerprints, SettingsError> {
     let slot = slot_of(project);
-    let stamps = watched_stamps(data_dir, project)?;
-    memoized(slot, stamps, || collect(data_dir, project))
+    let stamps = watched_stamps(env.data_dir, project)?;
+    memoized(slot, stamps, || collect(env, project))
 }
 
 fn memoized<E>(
@@ -164,16 +214,37 @@ fn slot_of(project: &str) -> &'static Slot {
         .or_insert_with(|| Box::leak(Box::new(Mutex::new(None))))
 }
 
-fn collect(data_dir: &Path, project: &str) -> Result<Fingerprints, SettingsError> {
+fn collect(env: &Env<'_>, project: &str) -> Result<Fingerprints, SettingsError> {
+    let inputs = load_project(env.data_dir, project)?;
+    crate::compose::input_fingerprints(
+        env.data_dir,
+        project,
+        &inputs.dir,
+        &inputs.resolved,
+        &inputs.integrations,
+        crate::compose::RenderInputs {
+            bridges: env.bridges,
+            bundle_manifest: env.bundle,
+        },
+    )
+    .map_err(|error| SettingsError::invalid(Path::new(project), error))
+}
+
+pub(super) fn load_project(data_dir: &Path, project: &str) -> Result<ProjectInputs, SettingsError> {
     let machine = super::load_machine_in(data_dir)?;
-    let registered = machine
+    let dir = machine
         .settings
-        .require_project(project)
-        .map_err(|error| SettingsError::UnknownProject(format!("{project} ({error})")))?;
+        .find_project(project)
+        .ok_or_else(|| SettingsError::UnknownProject(project.to_string()))?
+        .dir
+        .clone();
     let (resolved, integrations) = crate::config::resolve_project_config_in(data_dir, project)
         .map_err(|error| SettingsError::invalid(Path::new(project), error))?;
-    crate::compose::input_fingerprints(data_dir, project, &registered.dir, &resolved, &integrations)
-        .map_err(|error| SettingsError::invalid(Path::new(project), error))
+    Ok(ProjectInputs {
+        dir,
+        resolved,
+        integrations,
+    })
 }
 
 fn watched_stamps(data_dir: &Path, project: &str) -> Result<Stamps, SettingsError> {
@@ -259,6 +330,14 @@ mod tests {
             .map(|needed| needed.reason.as_str())
     }
 
+    fn build(current: &Fingerprints, applied: Option<&Fingerprints>, running: bool) -> Plan {
+        let state = applied.map(|services| AppliedState {
+            services: services.clone(),
+            failures: BTreeMap::new(),
+        });
+        assemble(current.clone(), state.as_ref()).into_plan(running)
+    }
+
     struct Probe(bool);
 
     impl StackProbe for Probe {
@@ -339,6 +418,26 @@ mod tests {
     }
 
     #[test]
+    fn a_recorded_failure_keeps_the_service_pending_with_its_reason() {
+        let applied = prints(&[("claude", &[("a", "1")]), ("proxy", &[("a", "1")])]);
+        let state = AppliedState {
+            services: applied.clone(),
+            failures: BTreeMap::from([("proxy".to_string(), "boom".to_string())]),
+        };
+
+        let plan = assemble(applied, Some(&state)).into_plan(true);
+
+        assert_eq!(
+            plan.services[1]
+                .restart_needed
+                .as_ref()
+                .map(|r| r.reason.as_str()),
+            Some("ostatni start nie powiódł się: boom")
+        );
+        assert_eq!(plan.services[0].restart_needed, None);
+    }
+
+    #[test]
     fn restart_needed_serializes_to_null_or_an_object_with_a_reason() {
         let applied = prints(&[("claude", &[("a", "1")]), ("proxy", &[])]);
         let current = prints(&[("claude", &[("a", "2")]), ("proxy", &[])]);
@@ -369,8 +468,15 @@ mod tests {
     #[test]
     fn plan_in_reads_the_probe_and_reports_an_unknown_project() {
         let dir = tempfile::tempdir().unwrap();
+        let bundle = BundleManifest::for_tests("t");
+        let bridges = HostBridgesInfo::default();
+        let env = Env {
+            data_dir: dir.path(),
+            bridges: &bridges,
+            bundle: &bundle,
+        };
 
-        let error = plan_in(dir.path(), "absent", &Probe(true)).unwrap_err();
+        let error = plan_in(&env, "absent", &Probe(true)).unwrap_err();
 
         assert!(matches!(error, SettingsError::UnknownProject(_)));
     }

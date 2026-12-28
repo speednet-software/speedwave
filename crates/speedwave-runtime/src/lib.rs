@@ -420,11 +420,12 @@ pub mod api {
         #[cfg(any(test, feature = "test-support"))]
         pub use crate::settings::register_project_in;
         pub use crate::settings::{
-            import_legacy_config, limits, load, load_in, load_machine, load_telemetry, load_user,
-            machine_file_exists, machine_settings_schema, managed_config_schema, plan,
-            project_settings_schema, update, update_machine, Change, Effective, Limits, Locks,
-            MachineSettings, Plan, PlanId, ProjectSettings, RegisteredProject, RestartNeeded,
-            Saved, ServicePlan, SettingsError, TelemetryLayers, LEGACY_CONFIG_FILE,
+            apply, apply_with, import_legacy_config, limits, load, load_in, load_machine,
+            load_telemetry, load_user, machine_file_exists, machine_settings_schema,
+            managed_config_schema, plan, project_settings_schema, update, update_machine, Applied,
+            ApplyError, Change, Effective, Intent, Limits, Locks, MachineSettings, Plan, PlanId,
+            ProjectSettings, RegisteredProject, RestartNeeded, Saved, ServicePlan, SettingsError,
+            TelemetryLayers, LEGACY_CONFIG_FILE,
         };
     }
     /// Items of `slash` that other crates use.

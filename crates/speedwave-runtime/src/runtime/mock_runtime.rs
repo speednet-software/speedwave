@@ -57,6 +57,8 @@ pub struct MockHandles {
     pub network_exists_calls: Arc<Mutex<Vec<String>>>,
     /// Recorded `remove_dead_ip_reservations` candidate network lists.
     pub reservation_sweep_calls: Arc<Mutex<Vec<Vec<String>>>>,
+    /// Whether the project lock was held at each `validate`, `up` and `up_service` call.
+    pub lock_held_calls: Arc<Mutex<Vec<(&'static str, bool)>>>,
     /// Order in which the compose up variants and the reservation sweep ran.
     pub start_order: Arc<Mutex<Vec<&'static str>>>,
 }
@@ -149,7 +151,12 @@ impl MockHandles {
     pub fn reservation_sweeps(&self) -> Vec<Vec<String>> {
         self.reservation_sweep_calls.lock().unwrap().clone()
     }
-    /// `sweep`, `up`, `recreate` and `up_service` in the order they ran.
+    /// Whether the project lock was held at every recorded engine call.
+    pub fn lock_held_at_every_call(&self) -> bool {
+        let calls = self.lock_held_calls.lock().unwrap();
+        !calls.is_empty() && calls.iter().all(|(_, held)| *held)
+    }
+    /// `build`, `validate`, `sweep`, `up`, `recreate` and `up_service` in the order they ran.
     pub fn start_events(&self) -> Vec<&'static str> {
         self.start_order.lock().unwrap().clone()
     }
@@ -162,6 +169,7 @@ pub struct MockRuntimeBuilder {
     ensure_ready_result: ResultCell,
     ensure_ready_script: Arc<Mutex<VecDeque<ScriptedEnsureReady>>>,
     fail_on_up: HashSet<String>,
+    fail_on_up_service: HashSet<String>,
     fail_on_down: HashSet<String>,
     fail_on_recreate: HashSet<String>,
     ps_responses: HashMap<String, Vec<Value>>,
@@ -243,6 +251,7 @@ impl MockRuntimeBuilder {
             ensure_ready_result: ResultCell::Ok,
             ensure_ready_script: Arc::new(Mutex::new(VecDeque::new())),
             fail_on_up: HashSet::new(),
+            fail_on_up_service: HashSet::new(),
             fail_on_down: HashSet::new(),
             fail_on_recreate: HashSet::new(),
             ps_responses: HashMap::new(),
@@ -333,6 +342,11 @@ impl MockRuntimeBuilder {
     /// Makes `compose_up` fail for these projects.
     pub fn with_fail_on_up(mut self, projects: &[&str]) -> Self {
         self.fail_on_up = projects.iter().map(|s| s.to_string()).collect();
+        self
+    }
+    /// Makes `compose_up_service` fail for these service names.
+    pub fn with_fail_on_up_service(mut self, services: &[&str]) -> Self {
+        self.fail_on_up_service = services.iter().map(|s| s.to_string()).collect();
         self
     }
     /// Makes `compose_down` fail for these projects.
@@ -544,6 +558,7 @@ impl MockRuntimeBuilder {
             ensure_ready_result: self.ensure_ready_result,
             ensure_ready_script: self.ensure_ready_script,
             fail_on_up: self.fail_on_up,
+            fail_on_up_service: self.fail_on_up_service,
             fail_on_down: self.fail_on_down,
             fail_on_recreate: self.fail_on_recreate,
             ps_responses: self.ps_responses,
@@ -600,6 +615,7 @@ struct MockRuntime {
     ensure_ready_result: ResultCell,
     ensure_ready_script: Arc<Mutex<VecDeque<ScriptedEnsureReady>>>,
     fail_on_up: HashSet<String>,
+    fail_on_up_service: HashSet<String>,
     fail_on_down: HashSet<String>,
     fail_on_recreate: HashSet<String>,
     ps_responses: HashMap<String, Vec<Value>>,
@@ -642,9 +658,20 @@ struct MockRuntime {
     reservation_sweep_error: Option<String>,
 }
 
+impl MockRuntime {
+    fn note_lock_held(&self, call: &'static str, project: &str) {
+        self.handles
+            .lock_held_calls
+            .lock()
+            .unwrap()
+            .push((call, super::locked::project_lock_held(project)));
+    }
+}
+
 impl ContainerRuntime for MockRuntime {
     fn compose_up(&self, project: &str) -> anyhow::Result<()> {
         self.handles.start_order.lock().unwrap().push("up");
+        self.note_lock_held("up", project);
         self.handles
             .up_calls
             .lock()
@@ -778,6 +805,7 @@ impl ContainerRuntime for MockRuntime {
         containerfile: &str,
         build_args: &[(&str, &str)],
     ) -> anyhow::Result<()> {
+        self.handles.start_order.lock().unwrap().push("build");
         for needle in &self.build_panic_substrings {
             if tag.contains(needle.as_str()) {
                 panic!("mock build_image panic for tag containing {needle:?}");
@@ -894,11 +922,15 @@ impl ContainerRuntime for MockRuntime {
     fn compose_up_service(&self, project: &str, service: &str) -> anyhow::Result<()> {
         super::validate_builtin_service_name(service)?;
         self.handles.start_order.lock().unwrap().push("up_service");
+        self.note_lock_held("up_service", project);
         self.handles
             .up_service_calls
             .lock()
             .unwrap()
             .push((project.to_string(), service.to_string()));
+        if self.fail_on_up_service.contains(service) {
+            anyhow::bail!("mock compose_up_service failure for '{service}'");
+        }
         Ok(())
     }
 
@@ -958,6 +990,8 @@ impl ContainerRuntime for MockRuntime {
     }
 
     fn compose_validate(&self, project: &str) -> anyhow::Result<()> {
+        self.handles.start_order.lock().unwrap().push("validate");
+        self.note_lock_held("validate", project);
         self.handles
             .validate_calls
             .lock()

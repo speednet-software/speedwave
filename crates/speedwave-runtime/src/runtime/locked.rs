@@ -59,6 +59,11 @@ where
     })
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub(super) fn project_lock_held(project: &str) -> bool {
+    HELD_LOCKS.with(|s| s.borrow().contains(project))
+}
+
 /// Public wrapper for `ContainerRuntime`. Compose mutations lock via `with_acquired`; read-only
 /// queries (`ps`, `logs`) and non-compose ops are passthrough. See ADR-066.
 pub struct LockedRuntime {
