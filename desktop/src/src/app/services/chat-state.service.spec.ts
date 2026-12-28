@@ -248,7 +248,7 @@ describe('ChatStateService', () => {
       await new Promise((r) => setTimeout(r, 0));
       const spy = vi.spyOn(mockTauri, 'invoke');
 
-      await projectState.applyChanges('test', null);
+      await projectState.applyChanges('test', null, true);
 
       expect(projectState.status()).toBe('ready');
       expect(spy.mock.calls.filter(([cmd]) => cmd === 'start_chat')).toHaveLength(0);
@@ -1751,9 +1751,9 @@ describe('ChatStateService', () => {
       overrideInvoke('apply_pending_changes', rejected('SecurityCheck failed'));
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
 
-      await expect(TestBed.inject(ProjectStateService).applyChanges('test', null)).resolves.toBe(
-        'failed'
-      );
+      await expect(
+        TestBed.inject(ProjectStateService).applyChanges('test', null, true)
+      ).resolves.toBe('failed');
 
       await vi.waitFor(() => {
         expect(indexOfCall(invokeSpy.mock.calls, appliedEffort('xhigh'))).toBeGreaterThan(-1);
@@ -3090,6 +3090,42 @@ describe('ChatStateService', () => {
       await service.init();
     });
 
+    it('resumes a turn the begin hook interrupted when the apply left claude alone', async () => {
+      service.seedSessionId('sess-1');
+      service.isStreaming = true;
+      const calls: string[] = [];
+      mockTauri.invokeHandler = async (cmd: string) => {
+        calls.push(cmd);
+        if (cmd === 'apply_pending_changes') return { status: 'stale', applied: [], note: null };
+        if (cmd === 'get_conversation') return { session_id: 'sess-1', messages: [] };
+        return undefined;
+      };
+
+      await projectState.applyChanges('test', 'old-plan', true);
+      await vi.waitFor(() => expect(calls).toContain('resume_conversation'));
+
+      expect(calls.indexOf('stop_chat')).toBeLessThan(calls.indexOf('resume_conversation'));
+    });
+
+    it('does not touch the chat for an apply that does not recreate claude', async () => {
+      service.seedSessionId('sess-1');
+      service.isStreaming = true;
+      const calls: string[] = [];
+      mockTauri.invokeHandler = async (cmd: string) => {
+        calls.push(cmd);
+        if (cmd === 'apply_pending_changes') {
+          return { status: 'applied', applied: ['proxy'], note: null };
+        }
+        return undefined;
+      };
+
+      await projectState.applyChanges('test', 'plan', false);
+      await new Promise((r) => setTimeout(r, 0));
+
+      expect(calls).not.toContain('stop_chat');
+      expect(calls).not.toContain('resume_conversation');
+    });
+
     it('resumes the durable session with NO ChatComponent mounted (key regression)', async () => {
       service.seedSessionId('sess-1');
       const calls: string[] = [];
@@ -3797,7 +3833,7 @@ describe('ChatStateService', () => {
     }
 
     it('claims the chat at once and replaces the session only after the restart ends', async () => {
-      const restart = projectState.applyChanges('test', null);
+      const restart = projectState.applyChanges('test', null, true);
       const resume = service.activeStore().resumeConversation('sess-picked');
       await new Promise((r) => setTimeout(r, 0));
 
@@ -3819,7 +3855,7 @@ describe('ChatStateService', () => {
     it('the restart-complete resume of the prior session yields to the one resumed meanwhile', async () => {
       service.seedSessionId('sess-live');
 
-      const restart = projectState.applyChanges('test', null);
+      const restart = projectState.applyChanges('test', null, true);
       const resume = service.activeStore().resumeConversation('sess-picked');
       pendingRestart.resolve(APPLIED);
       await restart;
@@ -3831,7 +3867,7 @@ describe('ChatStateService', () => {
     });
 
     it('still resumes after the restart fails', async () => {
-      const restart = projectState.applyChanges('test', null);
+      const restart = projectState.applyChanges('test', null, true);
       const resume = service.activeStore().resumeConversation('sess-picked');
       pendingRestart.reject(new Error('compose failed'));
 
@@ -3854,10 +3890,10 @@ describe('ChatStateService', () => {
       projectState.onRestartComplete(() => {
         if (chained) return;
         chained = true;
-        void projectState.applyChanges('test', null);
+        void projectState.applyChanges('test', null, true);
       });
 
-      const first = projectState.applyChanges('test', null);
+      const first = projectState.applyChanges('test', null, true);
       const resume = service.activeStore().resumeConversation('sess-picked');
       pendingRestart.resolve(APPLIED);
       await first;
@@ -3873,7 +3909,7 @@ describe('ChatStateService', () => {
     });
 
     it('drops the resume when a project switch starts before the restart ends', async () => {
-      const restart = projectState.applyChanges('test', null);
+      const restart = projectState.applyChanges('test', null, true);
       const resume = service.activeStore().resumeConversation('sess-of-test');
       await new Promise((r) => setTimeout(r, 0));
       mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
@@ -3887,7 +3923,7 @@ describe('ChatStateService', () => {
     });
 
     it('drops the resume when a project switch starts and fails back before the restart ends', async () => {
-      const restart = projectState.applyChanges('test', null);
+      const restart = projectState.applyChanges('test', null, true);
       const resume = service.activeStore().resumeConversation('sess-of-test');
       await new Promise((r) => setTimeout(r, 0));
       mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
@@ -3902,7 +3938,7 @@ describe('ChatStateService', () => {
     });
 
     it('drops the resume when the project changes before the restart ends, and frees the chat', async () => {
-      const restart = projectState.applyChanges('test', null);
+      const restart = projectState.applyChanges('test', null, true);
       const resume = service.activeStore().resumeConversation('sess-of-test');
       await new Promise((r) => setTimeout(r, 0));
       projectState.activeProject.set('other');

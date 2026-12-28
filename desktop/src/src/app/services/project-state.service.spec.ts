@@ -1688,7 +1688,7 @@ describe('ProjectStateService', () => {
         cmd === 'apply_pending_changes' ? invoked.promise : base(cmd, args);
       expect(readsRestarting()).toBe(false);
 
-      const restart = service.applyChanges('test', null);
+      const restart = service.applyChanges('test', null, true);
       await vi.waitFor(() => {
         expect(readsRestarting()).toBe(true);
       });
@@ -1701,7 +1701,7 @@ describe('ProjectStateService', () => {
     it('applyChanges invokes apply_pending_changes with the expected plan id', async () => {
       const spy = vi.spyOn(mockTauri, 'invoke');
 
-      await service.applyChanges('test', 'plan-1');
+      await service.applyChanges('test', 'plan-1', true);
 
       expect(spy).toHaveBeenCalledWith('apply_pending_changes', {
         project: 'test',
@@ -1727,7 +1727,7 @@ describe('ProjectStateService', () => {
         return APPLIED as never;
       });
 
-      await service.applyChanges('test', null);
+      await service.applyChanges('test', null, true);
 
       expect(order.indexOf('begin')).toBeLessThan(order.indexOf('invoke'));
       expect(order.indexOf('ready')).toBeLessThan(order.indexOf('complete'));
@@ -1739,14 +1739,14 @@ describe('ProjectStateService', () => {
       service.onRestartFailed(failed);
       service.onRestartComplete(complete);
 
-      await expect(service.applyChanges('test', null)).resolves.toBe('applied');
+      await expect(service.applyChanges('test', null, true)).resolves.toBe('applied');
       expect(failed).not.toHaveBeenCalled();
 
       mockTauri.invokeHandler = async (cmd: string) => {
         if (cmd === 'apply_pending_changes') throw new Error('compose failed');
         return undefined;
       };
-      await expect(service.applyChanges('test', null)).resolves.toBe('failed');
+      await expect(service.applyChanges('test', null, true)).resolves.toBe('failed');
 
       expect(failed).toHaveBeenCalledTimes(1);
       expect(complete).toHaveBeenCalledTimes(1);
@@ -1761,7 +1761,7 @@ describe('ProjectStateService', () => {
         return undefined;
       };
 
-      await expect(service.applyChanges('test', null)).resolves.toBe('failed');
+      await expect(service.applyChanges('test', null, true)).resolves.toBe('failed');
 
       expect(failed).not.toHaveBeenCalled();
     });
@@ -1779,7 +1779,7 @@ describe('ProjectStateService', () => {
         return cmd === 'apply_pending_changes' ? APPLIED : undefined;
       };
 
-      await service.applyChanges('test', null);
+      await service.applyChanges('test', null, true);
 
       expect(service.status()).toBe('ready');
     });
@@ -1790,7 +1790,7 @@ describe('ProjectStateService', () => {
         return cmd === 'apply_pending_changes' ? APPLIED : undefined;
       };
 
-      await service.applyChanges('test', null);
+      await service.applyChanges('test', null, true);
 
       expect(service.restartError).toBe('');
       expect(mockLogger.warn).toHaveBeenCalledWith(
@@ -1810,7 +1810,7 @@ describe('ProjectStateService', () => {
         return Promise.resolve(undefined);
       };
 
-      const promise = service.applyChanges('test', null);
+      const promise = service.applyChanges('test', null, true);
       await new Promise((r) => setTimeout(r, 0));
       await new Promise((r) => setTimeout(r, 0));
 
@@ -1835,7 +1835,7 @@ describe('ProjectStateService', () => {
         cmd === 'apply_pending_changes' ? STALE : undefined;
       const spy = vi.spyOn(mockTauri, 'invoke');
 
-      await expect(service.applyChanges('test', 'old-plan')).resolves.toBe('stale');
+      await expect(service.applyChanges('test', 'old-plan', true)).resolves.toBe('stale');
 
       expect(failed).toHaveBeenCalledTimes(1);
       expect(complete).not.toHaveBeenCalled();
@@ -1851,7 +1851,7 @@ describe('ProjectStateService', () => {
         return undefined;
       };
 
-      const outcome = await service.applyChanges('test', null);
+      const outcome = await service.applyChanges('test', null, true);
 
       expect(outcome).toBe('failed');
       expect(service.restartError).toBe('compose failed');
@@ -1868,7 +1868,7 @@ describe('ProjectStateService', () => {
       };
       expect(service.restartInFlight).toBeNull();
 
-      const promise = service.applyChanges('test', null);
+      const promise = service.applyChanges('test', null, true);
       const inFlight = service.restartInFlight;
       expect(inFlight).not.toBeNull();
       void inFlight?.then(() => order.push('settled'));
@@ -1889,7 +1889,7 @@ describe('ProjectStateService', () => {
         return undefined;
       };
 
-      const promise = service.applyChanges('test', null);
+      const promise = service.applyChanges('test', null, true);
       const inFlight = service.restartInFlight;
 
       await expect(promise).resolves.toBe('failed');
@@ -1897,51 +1897,159 @@ describe('ProjectStateService', () => {
       expect(service.restartInFlight).toBeNull();
     });
 
-    it('a restart ending after a project switch let a newer one start leaves the newer handle', async () => {
+    it('an apply that outlasts a project switch blocks another apply until it ends', async () => {
       const first = createDeferred<ApplyOutcome>();
-      const second = createDeferred<ApplyOutcome>();
-      const pending = [first, second];
-      mockTauri.invokeHandler = (cmd: string) => {
-        const next = cmd === 'apply_pending_changes' ? pending.shift() : undefined;
-        return next ? next.promise : Promise.resolve(undefined);
-      };
+      mockTauri.invokeHandler = (cmd: string) =>
+        cmd === 'apply_pending_changes' ? first.promise : Promise.resolve(undefined);
 
-      const older = service.applyChanges('test', null);
+      const older = service.applyChanges('test', null, true);
+      const olderHandle = service.restartInFlight;
       await new Promise((r) => setTimeout(r, 0));
       mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
       mockTauri.dispatchEvent('project_switch_failed', { project: 'test', error: 'switch failed' });
-      const newer = service.applyChanges('test', null);
-      const newerHandle = service.restartInFlight;
-      await new Promise((r) => setTimeout(r, 0));
+
+      await expect(service.applyChanges('test', null, true)).resolves.toBe('skipped');
+      expect(service.restarting).toBe(true);
+      expect(service.restartInFlight).toBe(olderHandle);
+
       first.resolve(APPLIED);
       await older;
 
-      expect(newerHandle).not.toBeNull();
-      expect(service.restartInFlight).toBe(newerHandle);
-
-      second.resolve(APPLIED);
-      await newer;
-
+      expect(service.restarting).toBe(false);
       expect(service.restartInFlight).toBeNull();
+    });
+
+    it('an apply that ends on another project touches no shared state and runs no hook', async () => {
+      const first = createDeferred<ApplyOutcome>();
+      mockTauri.invokeHandler = (cmd: string) =>
+        cmd === 'apply_pending_changes' ? first.promise : Promise.resolve(undefined);
+      const hooks = {
+        ready: vi.fn(),
+        settled: vi.fn(),
+        complete: vi.fn(),
+        failed: vi.fn(),
+        abandoned: vi.fn(),
+      };
+      service.onProjectReady(hooks.ready);
+      service.onProjectSettled(hooks.settled);
+      service.onRestartComplete(hooks.complete);
+      service.onRestartFailed(hooks.failed);
+      service.onRestartAbandoned(hooks.abandoned);
+
+      const older = service.applyChanges('test', null, true);
+      await new Promise((r) => setTimeout(r, 0));
+      mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
+      mockTauri.dispatchEvent('project_switch_succeeded', { project: 'other' });
+      await new Promise((r) => setTimeout(r, 0));
+      hooks.ready.mockClear();
+      hooks.settled.mockClear();
+      first.resolve(APPLIED);
+
+      await expect(older).resolves.toBe('applied');
+
+      expect(service.restarting).toBe(false);
+      expect(service.restartError).toBe('');
+      expect(hooks.ready).not.toHaveBeenCalled();
+      expect(hooks.settled).not.toHaveBeenCalled();
+      expect(hooks.complete).not.toHaveBeenCalled();
+      expect(hooks.failed).not.toHaveBeenCalled();
+      expect(hooks.abandoned).not.toHaveBeenCalled();
+    });
+
+    it('a failed apply of a project the app left does not set the error of the new one', async () => {
+      const first = createDeferred<ApplyOutcome>();
+      mockTauri.invokeHandler = (cmd: string) =>
+        cmd === 'apply_pending_changes' ? first.promise : Promise.resolve(undefined);
+
+      const older = service.applyChanges('test', null, true);
+      await new Promise((r) => setTimeout(r, 0));
+      mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
+      mockTauri.dispatchEvent('project_switch_succeeded', { project: 'other' });
+      first.reject(new Error('compose failed'));
+
+      await expect(older).resolves.toBe('failed');
+
+      expect(service.restartError).toBe('');
+    });
+
+    it('the restart-begin listeners run only for a plan that recreates claude', async () => {
+      const begin = vi.fn().mockResolvedValue(undefined);
+      service.onRestartBegin(begin);
+
+      await service.applyChanges('test', null, false);
+      expect(begin).not.toHaveBeenCalled();
+
+      await service.applyChanges('test', null, true);
+      expect(begin).toHaveBeenCalledTimes(1);
+    });
+
+    it('the restart-complete listeners run only when claude was recreated', async () => {
+      const complete = vi.fn();
+      service.onRestartComplete(complete);
+      mockTauri.invokeHandler = async (cmd: string) =>
+        cmd === 'apply_pending_changes'
+          ? { status: 'applied', applied: ['proxy'], note: null }
+          : undefined;
+
+      await service.applyChanges('test', null, false);
+      expect(complete).not.toHaveBeenCalled();
+
+      mockTauri.invokeHandler = async (cmd: string) =>
+        cmd === 'apply_pending_changes' ? APPLIED : undefined;
+      await service.applyChanges('test', null, true);
+      expect(complete).toHaveBeenCalledTimes(1);
+    });
+
+    it('a turn interrupted for a stale plan or an apply that left claude alone is handed back', async () => {
+      const abandoned = vi.fn();
+      service.onRestartAbandoned(abandoned);
+
+      mockTauri.invokeHandler = async (cmd: string) =>
+        cmd === 'apply_pending_changes' ? STALE : undefined;
+      await service.applyChanges('test', 'old', true);
+      expect(abandoned).toHaveBeenCalledTimes(1);
+
+      mockTauri.invokeHandler = async (cmd: string) =>
+        cmd === 'apply_pending_changes'
+          ? { status: 'applied', applied: ['proxy'], note: null }
+          : undefined;
+      await service.applyChanges('test', null, true);
+      expect(abandoned).toHaveBeenCalledTimes(2);
+
+      await service.applyChanges('test', null, false);
+      expect(abandoned).toHaveBeenCalledTimes(2);
+    });
+
+    it('a failed apply does not hand the turn back', async () => {
+      const abandoned = vi.fn();
+      service.onRestartAbandoned(abandoned);
+      mockTauri.invokeHandler = async (cmd: string) => {
+        if (cmd === 'apply_pending_changes') throw new Error('compose failed');
+        return undefined;
+      };
+
+      await service.applyChanges('test', null, true);
+
+      expect(abandoned).not.toHaveBeenCalled();
     });
 
     it('restartInFlight stays null for a restart that never started', async () => {
       service.restarting = true;
 
-      await expect(service.applyChanges('test', null)).resolves.toBe('skipped');
+      await expect(service.applyChanges('test', null, true)).resolves.toBe('skipped');
 
       expect(service.restartInFlight).toBeNull();
     });
 
     it('applyChanges separates a restart it ran from one it never started', async () => {
-      await expect(service.applyChanges('test', null)).resolves.toBe('applied');
+      await expect(service.applyChanges('test', null, true)).resolves.toBe('applied');
 
       service.restarting = true;
-      await expect(service.applyChanges('test', null)).resolves.toBe('skipped');
+      await expect(service.applyChanges('test', null, true)).resolves.toBe('skipped');
 
       service.restarting = false;
       service.activeProject.set(null);
-      await expect(service.applyChanges(null, null)).resolves.toBe('skipped');
+      await expect(service.applyChanges(null, null, true)).resolves.toBe('skipped');
     });
 
     it('applyChanges recovers after previous failure', async () => {
@@ -1954,11 +2062,11 @@ describe('ProjectStateService', () => {
         return undefined;
       };
 
-      await service.applyChanges('test', null);
+      await service.applyChanges('test', null, true);
       expect(service.restartError).toBe('first attempt failed');
 
       shouldFail = false;
-      await service.applyChanges('test', null);
+      await service.applyChanges('test', null, true);
       expect(service.restartError).toBe('');
     });
 
@@ -1967,7 +2075,7 @@ describe('ProjectStateService', () => {
       const spy = vi.spyOn(mockTauri, 'invoke');
       const callsBefore = spy.mock.calls.length;
 
-      await service.applyChanges('test', null);
+      await service.applyChanges('test', null, true);
 
       expect(spy.mock.calls.length).toBe(callsBefore);
     });
@@ -1977,7 +2085,7 @@ describe('ProjectStateService', () => {
       const spy = vi.spyOn(mockTauri, 'invoke');
       const callsBefore = spy.mock.calls.length;
 
-      await service.applyChanges(null, null);
+      await service.applyChanges(null, null, true);
 
       expect(spy.mock.calls.length).toBe(callsBefore);
     });
@@ -1989,7 +2097,7 @@ describe('ProjectStateService', () => {
       service.onProjectReady(readyCallback);
       service.onProjectSettled(settledCallback);
 
-      await service.applyChanges('test', null);
+      await service.applyChanges('test', null, true);
 
       expect(spy).toHaveBeenCalledWith('invalidate_slash_cache', { projectId: 'test' });
       expect(readyCallback).toHaveBeenCalled();
@@ -2009,7 +2117,7 @@ describe('ProjectStateService', () => {
       service.onProjectReady(readyCallback);
       service.onProjectSettled(settledCallback);
 
-      await service.applyChanges('test', null);
+      await service.applyChanges('test', null, true);
 
       expect(service.restartError).toBe('boom');
       expect(spy).not.toHaveBeenCalledWith('invalidate_slash_cache', expect.anything());
@@ -2029,7 +2137,7 @@ describe('ProjectStateService', () => {
       service.onProjectReady(readyCallback);
       service.onProjectSettled(settledCallback);
 
-      await service.applyChanges('test', null);
+      await service.applyChanges('test', null, true);
 
       expect(service.restartError).toBe('');
       expect(readyCallback).toHaveBeenCalled();
@@ -2039,9 +2147,9 @@ describe('ProjectStateService', () => {
     it('applyChanges refuses a project the app is not settled on', async () => {
       const spy = vi.spyOn(mockTauri, 'invoke');
 
-      await expect(service.applyChanges('other', null)).resolves.toBe('skipped');
+      await expect(service.applyChanges('other', null, true)).resolves.toBe('skipped');
       mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
-      await expect(service.applyChanges('test', null)).resolves.toBe('skipped');
+      await expect(service.applyChanges('test', null, true)).resolves.toBe('skipped');
 
       expect(spy).not.toHaveBeenCalledWith('apply_pending_changes', expect.anything());
       expect(service.restartInFlight).toBeNull();
@@ -2059,7 +2167,7 @@ describe('ProjectStateService', () => {
       const complete = vi.fn();
       service.onRestartComplete(complete);
 
-      const restart = service.applyChanges('test', null);
+      const restart = service.applyChanges('test', null, true);
       mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
       begin.resolve();
 
@@ -2074,7 +2182,7 @@ describe('ProjectStateService', () => {
       const begin = beginHeldOpen();
       const spy = vi.spyOn(mockTauri, 'invoke');
 
-      const restart = service.applyChanges('test', null);
+      const restart = service.applyChanges('test', null, true);
       mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
       mockTauri.dispatchEvent('project_switch_failed', { project: 'test', error: 'switch failed' });
       expect(service.isSettledOn('test')).toBe(true);
@@ -2084,13 +2192,13 @@ describe('ProjectStateService', () => {
       expect(spy).not.toHaveBeenCalledWith('apply_pending_changes', expect.anything());
     });
 
-    it('project switch clears restart state', () => {
+    it('a project switch clears the restart error and leaves the running apply alone', () => {
       service.restarting = true;
       service.restartError = 'error';
 
       mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
 
-      expect(service.restarting).toBe(false);
+      expect(service.restarting).toBe(true);
       expect(service.restartError).toBe('');
     });
 
@@ -2105,7 +2213,7 @@ describe('ProjectStateService', () => {
         return undefined;
       };
       service.activeProject.set('p');
-      await service.applyChanges('p', null);
+      await service.applyChanges('p', null, true);
       expect(order).toEqual(['begin', 'restart']);
     });
 
@@ -2119,7 +2227,7 @@ describe('ProjectStateService', () => {
         return undefined;
       };
       service.activeProject.set('p');
-      await service.applyChanges('p', null);
+      await service.applyChanges('p', null, true);
       expect(order).toEqual(['restart']);
     });
   });

@@ -95,6 +95,53 @@ describe('PendingChangesService', () => {
       expect(service.pending()).toBeNull();
     });
 
+    it('shows no plan of the old project when the read of the new one fails', async () => {
+      await service.refresh();
+      mockTauri.invokeHandler = async () => {
+        throw new Error('backend gone');
+      };
+      projectState.activeProject.set('other');
+
+      await service.refresh('other');
+
+      expect(service.pending()).toBeNull();
+    });
+
+    it('ignores a read that finishes after a newer one for the same project', async () => {
+      const slow = createDeferred<PendingChanges>();
+      mockTauri.invokeHandler = async () => slow.promise;
+      const older = service.refresh('test');
+      mockTauri.invokeHandler = async () => pendingWith('plan-newer');
+      await service.refresh('test');
+
+      slow.resolve(pendingWith('plan-older'));
+      await older;
+
+      expect(service.pending()?.plan.id).toBe('plan-newer');
+    });
+
+    it('clears the stale notice on every refresh', async () => {
+      await service.refresh();
+      applyOutcome = STALE;
+      await service.apply();
+      await vi.waitFor(() => expect(service.staleNotice()).not.toBeNull());
+
+      await service.refresh();
+
+      expect(service.staleNotice()).toBeNull();
+    });
+
+    it('shows the stale notice only on the project it belongs to', async () => {
+      await service.refresh();
+      applyOutcome = STALE;
+      await service.apply();
+      await vi.waitFor(() => expect(service.staleNotice()).not.toBeNull());
+
+      projectState.activeProject.set('other');
+
+      expect(service.staleNotice()).toBeNull();
+    });
+
     it('keeps the plan on screen and logs when the read fails', async () => {
       await service.refresh();
       mockTauri.invokeHandler = async () => {
@@ -177,6 +224,26 @@ describe('PendingChangesService', () => {
       expect(service.staleNotice()).toBeNull();
     });
 
+    it('tells the project state whether the plan recreates claude', async () => {
+      const spy = vi.spyOn(projectState, 'applyChanges');
+      await service.refresh();
+      await service.apply();
+      expect(spy).toHaveBeenLastCalledWith('test', 'plan-1', false);
+
+      plan = {
+        ...plan,
+        plan: {
+          ...plan.plan,
+          id: 'plan-2',
+          services: [{ service: 'claude', restart_needed: { reason: 'zmieniono: model' } }],
+        },
+      };
+      await service.refresh();
+      await service.apply();
+
+      expect(spy).toHaveBeenLastCalledWith('test', 'plan-2', true);
+    });
+
     it('reports applying while the project state restarts containers', () => {
       expect(service.applying()).toBe(false);
 
@@ -186,10 +253,52 @@ describe('PendingChangesService', () => {
     });
   });
 
+  describe('canApply', () => {
+    it('is true for a plan on a running stack of a ready project', async () => {
+      await service.refresh();
+
+      expect(service.canApply()).toBe(true);
+    });
+
+    it('is false without a plan', () => {
+      expect(service.canApply()).toBe(false);
+    });
+
+    it('is false when the stack is not running', async () => {
+      plan = { ...plan, plan: { ...plan.plan, stack_running: false } };
+      await service.refresh();
+
+      expect(service.canApply()).toBe(false);
+    });
+
+    it('is false while a project switch or an apply runs, or the project is not ready', async () => {
+      await service.refresh();
+
+      projectState.status.set('switching');
+      expect(service.canApply()).toBe(false);
+      projectState.status.set('no_provider');
+      expect(service.canApply()).toBe(false);
+      projectState.status.set('auth_required');
+      expect(service.canApply()).toBe(true);
+      projectState.restarting = true;
+      expect(service.canApply()).toBe(false);
+    });
+
+    it('does not apply when it is false', async () => {
+      await service.refresh();
+      projectState.status.set('switching');
+      const spy = vi.spyOn(mockTauri, 'invoke');
+
+      await service.apply();
+
+      expect(spy).not.toHaveBeenCalledWith('apply_pending_changes', expect.anything());
+    });
+  });
+
   it('reads the plan again after a model pick re-rendered the containers', async () => {
     plan = pendingWith('plan-9');
 
-    projectState.notifyRestartComplete();
+    await projectState.applyChanges('test', null, true);
 
     await vi.waitFor(() => expect(service.pending()?.plan.id).toBe('plan-9'));
   });

@@ -3,55 +3,89 @@ import { getPendingChanges } from './tauri-commands.generated';
 import { LoggerService } from './logger.service';
 import { ProjectStateService } from './project-state.service';
 import { TauriService } from './tauri.service';
-import type { PendingChanges } from '../models/pending-changes';
+import type { PendingChanges, PendingPlan } from '../models/pending-changes';
 
 const STALE_PLAN_NOTICE =
   'The settings changed after this list was made. The list is refreshed: review it and apply again.';
 
-/** Pending changes of the active project: the plan, the last failed apply and the apply itself. */
+interface HeldPlan {
+  project: string;
+  value: PendingChanges;
+}
+
+/** Pending changes of the active project. */
 @Injectable({ providedIn: 'root' })
 export class PendingChangesService {
   private readonly tauri = inject(TauriService);
   private readonly log = inject(LoggerService);
   private readonly projectState = inject(ProjectStateService);
 
-  private readonly pendingSignal = signal<PendingChanges | null>(null);
-  private readonly staleNoticeSignal = signal(false);
+  private readonly heldSignal = signal<HeldPlan | null>(null);
+  private readonly staleProject = signal<string | null>(null);
+  private reads = 0;
 
-  readonly pending = this.pendingSignal.asReadonly();
-  readonly staleNotice = computed(() => (this.staleNoticeSignal() ? STALE_PLAN_NOTICE : null));
+  readonly pending = computed(() => {
+    const held = this.heldSignal();
+    return held !== null && held.project === this.projectState.activeProject() ? held.value : null;
+  });
+  readonly staleNotice = computed(() => {
+    const project = this.staleProject();
+    return project !== null && project === this.projectState.activeProject()
+      ? STALE_PLAN_NOTICE
+      : null;
+  });
   readonly applying = computed(() => this.projectState.restarting);
+  readonly canApply = computed(() => {
+    const status = this.projectState.status();
+    return (
+      this.pending()?.plan.stack_running === true &&
+      !this.projectState.restarting &&
+      (status === 'ready' || status === 'auth_required')
+    );
+  });
 
   constructor() {
-    this.projectState.onRestartComplete(() => void this.refresh());
+    this.projectState.onProjectSettled(() => void this.refresh());
     this.projectState.onRestartFailed(() => void this.refresh());
   }
 
   /**
-   * Reads the plan of `project` again; a plan that arrives after the app moved to another project is dropped.
-   * @param project - the project whose settings changed, the active project when omitted
+   * Reads the plan of a project again.
+   * @param project - the project to read, the active project when omitted
    */
   async refresh(project: string | null = this.projectState.activeProject()): Promise<void> {
+    const read = ++this.reads;
+    this.staleProject.set(null);
     if (project === null) {
-      this.pendingSignal.set(null);
+      this.heldSignal.set(null);
     } else {
-      try {
-        const next = await getPendingChanges<PendingChanges>(this.tauri, { project });
-        if (project === this.projectState.activeProject()) this.pendingSignal.set(next);
-      } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : String(err);
-        this.log.warn(`[PendingChangesService] get_pending_changes failed: ${msg}`);
-      }
+      await this.read(project, read);
     }
   }
 
-  /** Applies the plan on screen; a stale plan raises the notice and the plan is read again. */
+  /** Applies the plan on screen. */
   async apply(): Promise<void> {
     const project = this.projectState.activeProject();
-    const plan = this.pendingSignal()?.plan;
-    if (project === null || !plan) return;
-    this.staleNoticeSignal.set(false);
-    const outcome = await this.projectState.applyChanges(project, plan.id);
-    if (outcome === 'stale') this.staleNoticeSignal.set(true);
+    const plan = this.pending()?.plan;
+    if (project === null || !plan || !this.canApply()) return;
+    this.staleProject.set(null);
+    const outcome = await this.projectState.applyChanges(project, plan.id, recreatesClaude(plan));
+    if (outcome === 'stale') this.staleProject.set(project);
   }
+
+  private async read(project: string, read: number): Promise<void> {
+    try {
+      const value = await getPendingChanges<PendingChanges>(this.tauri, { project });
+      if (read === this.reads && project === this.projectState.activeProject()) {
+        this.heldSignal.set({ project, value });
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.log.warn(`[PendingChangesService] get_pending_changes failed: ${msg}`);
+    }
+  }
+}
+
+function recreatesClaude(plan: PendingPlan): boolean {
+  return plan.services.some((s) => s.service === 'claude' && s.restart_needed !== null);
 }

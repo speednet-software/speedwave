@@ -775,6 +775,9 @@ export class ChatStateService {
     this.projectState.onRestartFailed(() => {
       for (const store of this._tabs().values()) store.releasePicksAfterFailedRestart();
     });
+    this.projectState.onRestartAbandoned(() => {
+      void this.activeStore().resumeAfterAbandonedRestart();
+    });
     this.projectState.onRestartComplete(() => {
       const activeTabId = this._activeTabId();
       for (const [tabId, store] of this._tabs()) {

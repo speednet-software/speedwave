@@ -358,6 +358,7 @@ export class ChatSessionStore {
   private _modelApply: Promise<void> = Promise.resolve();
   private readonly _modelWork = new Set<Promise<unknown>>();
   private _launchedFor: { wireId: string; generation: number } | null = null;
+  private _interruptedForRestart = false;
   private _confirmedModel: { catalogId: string; generation: number } | null = null;
   readonly pendingModelOverride: Signal<string | null> = computed(
     () => this._pendingModelPick()?.wireId ?? null
@@ -865,7 +866,7 @@ export class ChatSessionStore {
   }
 
   private async rerenderContainersForModel(pick: ModelPick): Promise<boolean> {
-    const outcome = await this.deps.projectState.applyChanges(pick.project, null);
+    const outcome = await this.deps.projectState.applyChanges(pick.project, null, true);
     if (outcome === 'applied') return true;
     if (outcome === 'failed') {
       if (this.isNewestSavedModelPick(pick)) {
@@ -2347,7 +2348,9 @@ export class ChatSessionStore {
   /** A container restart began: forgets the routed launch marker and interrupts a streaming turn. */
   async interruptForRestart(): Promise<void> {
     this._launchedFor = null;
+    const streaming = this.isStreaming;
     await this.interruptTurn();
+    this._interruptedForRestart = streaming;
   }
 
   /** A container restart failed: applies the picks that queued behind it. */
@@ -2355,8 +2358,14 @@ export class ChatSessionStore {
     this.releasePendingPicks();
   }
 
+  /** Resumes the session a restart interrupted when the container was not recreated. */
+  async resumeAfterAbandonedRestart(): Promise<void> {
+    if (this._interruptedForRestart) await this.decideResumeAfterRestart();
+  }
+
   /** Resumes the durable session after a container restart, asking the decider when history may not fit. */
   async decideResumeAfterRestart(): Promise<void> {
+    this._interruptedForRestart = false;
     const id = this._lastKnownSessionId;
     if (!id) return;
     this.restartResumesSignal.update((n) => n + 1);

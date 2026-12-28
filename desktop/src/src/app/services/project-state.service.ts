@@ -66,8 +66,15 @@ export type AuthReadiness = 'no_provider' | 'ready' | 'auth_required';
 /** Claude Code's sign-in verdict (Rust `OauthSignIn`, snake_case wire values). */
 export type OauthSignIn = 'verified' | 'saved_unverified' | 'none';
 
-/** What an `applyChanges` call did, for a caller that depends on the re-rendered compose. */
 type ApplyChangesOutcome = 'applied' | 'stale' | 'skipped' | 'failed';
+
+interface ApplyAttempt {
+  outcome: ApplyChangesOutcome;
+  applied: string[];
+  error: string;
+}
+
+const SKIPPED_APPLY: ApplyAttempt = { outcome: 'skipped', applied: [], error: '' };
 
 /** Backend response from the `get_auth_status` Tauri command. */
 export interface AuthStatusResponse {
@@ -143,6 +150,7 @@ export class ProjectStateService {
   private restartListeners: Array<() => void> = [];
   private restartBeginListeners: Array<() => Promise<void>> = [];
   private restartFailedListeners: Array<() => void> = [];
+  private restartAbandonedListeners: Array<() => void> = [];
   private failedListeners: Array<(error: string) => void> = [];
   private settledListeners: Array<() => void> = [];
 
@@ -204,6 +212,17 @@ export class ProjectStateService {
     this.restartFailedListeners.push(cb);
     return () => {
       this.restartFailedListeners = this.restartFailedListeners.filter((l) => l !== cb);
+    };
+  }
+
+  /**
+   * Subscribe to a restart that began but left the claude container as it was, so an interrupted turn can resume.
+   * @param cb - Listener invoked when the restart ended without recreating claude; unsubscribe via the returned function.
+   */
+  onRestartAbandoned(cb: () => void): () => void {
+    this.restartAbandonedListeners.push(cb);
+    return () => {
+      this.restartAbandonedListeners = this.restartAbandonedListeners.filter((l) => l !== cb);
     };
   }
 
@@ -539,21 +558,22 @@ export class ProjectStateService {
   }
 
   /**
-   * Applies the pending changes of `project`: the backend recreates the services that wait for it.
-   * @param project - the project to apply, only while the app stays settled on it until the backend call
-   * @param expected - the plan id the user saw, or `null` to apply whatever is pending
-   * @returns `skipped` when it never ran (no project, the app not settled on it, one already in flight, so `restartError` still belongs to an older attempt), `stale` when the plan changed since `expected`, else whether it succeeded.
+   * Applies the pending changes of a project.
+   * @param project - the project to apply
+   * @param expected - the plan id the user saw, or `null` for whatever is pending
+   * @param recreatesClaude - whether the plan recreates the claude container
    */
   async applyChanges(
     project: string | null,
-    expected: string | null
+    expected: string | null,
+    recreatesClaude: boolean
   ): Promise<ApplyChangesOutcome> {
     const mark = this.settledMark(project);
     if (project === null || mark === null || this.restarting) return 'skipped';
     this.restarting = true;
     this.restartError = '';
     this.notifyChange();
-    const run = this.runApply(project, mark, expected);
+    const run = this.runApply(project, mark, expected, recreatesClaude);
     const done = run.then(
       () => undefined,
       () => undefined
@@ -569,30 +589,51 @@ export class ProjectStateService {
   private async runApply(
     project: string,
     mark: number,
-    expected: string | null
+    expected: string | null,
+    recreatesClaude: boolean
   ): Promise<ApplyChangesOutcome> {
-    await this.notifyRestartBegin();
-    if (!this.isStillSettledOn(project, mark)) return 'skipped';
-    let outcome: ApplyChangesOutcome = 'failed';
+    if (recreatesClaude) await this.notifyRestartBegin();
+    const attempt = this.isStillSettledOn(project, mark)
+      ? await this.attemptApply(project, expected)
+      : SKIPPED_APPLY;
+    const current = this.isStillSettledOn(project, mark);
+    this.restarting = false;
+    if (current) await this.settleApply(attempt, recreatesClaude);
+    return attempt.outcome;
+  }
+
+  private async attemptApply(project: string, expected: string | null): Promise<ApplyAttempt> {
+    let attempt: ApplyAttempt = { outcome: 'failed', applied: [], error: '' };
     try {
       const result = await applyPendingChanges<ApplyOutcome>(this.tauri, { project, expected });
-      outcome = result.status === 'stale' ? 'stale' : 'applied';
-      if (outcome === 'applied') await this.invalidateSlash(project);
+      if (result.status === 'stale') {
+        attempt = { outcome: 'stale', applied: [], error: '' };
+      } else {
+        attempt = { outcome: 'applied', applied: result.applied, error: '' };
+        await this.invalidateSlash(project);
+      }
     } catch (e: unknown) {
-      this.restartError = e instanceof Error ? e.message : String(e);
+      attempt.error = e instanceof Error ? e.message : String(e);
     }
+    return attempt;
+  }
 
-    this.restarting = false;
+  private async settleApply(attempt: ApplyAttempt, interrupted: boolean): Promise<void> {
+    this.restartError = attempt.error;
     this.notifyChange();
-    if (outcome === 'applied') {
+    const recreated = attempt.applied.includes('claude');
+    if (attempt.outcome === 'applied') {
       if (this.status() === 'auth_required') await this.retryAuth();
       this.notifyReady();
       this.notifySettled();
-      this.notifyRestartComplete();
-    } else {
+      if (recreated) this.notifyRestartComplete();
+    }
+    if (attempt.outcome !== 'applied') {
       for (const cb of this.restartFailedListeners) cb();
     }
-    return outcome;
+    if (interrupted && !recreated && attempt.outcome !== 'failed') {
+      for (const cb of this.restartAbandonedListeners) cb();
+    }
   }
 
   private async invalidateSlash(project: string): Promise<void> {
@@ -641,7 +682,6 @@ export class ProjectStateService {
         this.errorKind = undefined;
         this.failureProvider = undefined;
         this.failureProjectDir = undefined;
-        this.restarting = false;
         this.restartError = '';
         this.notifyChange();
       });

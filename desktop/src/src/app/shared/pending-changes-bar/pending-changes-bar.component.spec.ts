@@ -31,6 +31,7 @@ describe('PendingChangesBarComponent', () => {
   let fixture: ComponentFixture<PendingChangesBarComponent>;
   let state: WritableSignal<PendingChanges | null>;
   let applying: WritableSignal<boolean>;
+  let canApply: WritableSignal<boolean>;
   let staleNotice: WritableSignal<string | null>;
   let service: { refresh: ReturnType<typeof vi.fn>; apply: ReturnType<typeof vi.fn> };
   let projectState: ProjectStateService;
@@ -46,6 +47,7 @@ describe('PendingChangesBarComponent', () => {
   beforeEach(() => {
     state = signal(null);
     applying = signal(false);
+    canApply = signal(true);
     staleNotice = signal(null);
     service = { refresh: vi.fn().mockResolvedValue(undefined), apply: vi.fn() };
     TestBed.configureTestingModule({
@@ -56,6 +58,7 @@ describe('PendingChangesBarComponent', () => {
           useValue: {
             pending: state.asReadonly(),
             applying,
+            canApply,
             staleNotice,
             refresh: service.refresh,
             apply: service.apply,
@@ -142,12 +145,23 @@ describe('PendingChangesBarComponent', () => {
   it('disables Apply and says so while applying', async () => {
     await show(pending());
     applying.set(true);
+    canApply.set(false);
     await fixture.whenStable();
     fixture.detectChanges();
 
     const button = el('pending-changes-apply') as HTMLButtonElement;
     expect(button.disabled).toBe(true);
     expect(button.textContent).toContain('Applying');
+  });
+
+  it('disables Apply and keeps the plan note when the plan cannot be applied now', async () => {
+    canApply.set(false);
+    await show(pending({ stack_running: false, note: 'zadziała przy następnym starcie' }));
+
+    const button = el('pending-changes-apply') as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    expect(button.textContent).toContain('Apply');
+    expect(el('pending-changes-note')?.textContent).toContain('zadziała przy następnym starcie');
   });
 
   it('keeps the bar on screen while an apply runs against an empty plan', async () => {

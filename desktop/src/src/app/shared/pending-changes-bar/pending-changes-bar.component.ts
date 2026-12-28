@@ -16,21 +16,6 @@ interface PendingRow {
   inputs: string[];
 }
 
-function rowsOf(pending: PendingChanges | null): PendingRow[] {
-  const rows = new Map<string, PendingRow>();
-  for (const s of pending?.plan.services ?? []) {
-    if (s.restart_needed) {
-      rows.set(s.service, { service: s.service, reason: s.restart_needed.reason, inputs: [] });
-    }
-  }
-  for (const c of pending?.plan.changes ?? []) {
-    const row = rows.get(c.service) ?? { service: c.service, reason: null, inputs: [] };
-    row.inputs.push(c.input);
-    rows.set(c.service, row);
-  }
-  return [...rows.values()];
-}
-
 /** Settings saved but not applied to the running containers, with the button that applies them. */
 @Component({
   selector: 'app-pending-changes-bar',
@@ -89,7 +74,7 @@ function rowsOf(pending: PendingChanges | null): PendingRow[] {
           type="button"
           class="mono shrink-0 rounded bg-[var(--accent)] px-4 py-1.5 text-[11px] font-medium text-[var(--on-accent)] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
           data-testid="pending-changes-apply"
-          [disabled]="applying()"
+          [disabled]="!canApply()"
           [attr.aria-busy]="applying()"
           (click)="apply()"
         >
@@ -104,6 +89,7 @@ export class PendingChangesBarComponent {
   private readonly projectState = inject(ProjectStateService);
 
   protected readonly applying = this.pendingChanges.applying;
+  protected readonly canApply = this.pendingChanges.canApply;
   protected readonly staleNotice = this.pendingChanges.staleNotice;
   protected readonly rows = computed(() => rowsOf(this.pendingChanges.pending()));
   protected readonly note = computed(() => this.pendingChanges.pending()?.plan.note ?? null);
@@ -128,4 +114,19 @@ export class PendingChangesBarComponent {
   protected apply(): void {
     void this.pendingChanges.apply();
   }
+}
+
+function rowsOf(pending: PendingChanges | null): PendingRow[] {
+  const rows = new Map<string, PendingRow>();
+  for (const s of pending?.plan.services ?? []) {
+    if (s.restart_needed) {
+      rows.set(s.service, { service: s.service, reason: s.restart_needed.reason, inputs: [] });
+    }
+  }
+  for (const c of pending?.plan.changes ?? []) {
+    const row = rows.get(c.service) ?? { service: c.service, reason: null, inputs: [] };
+    row.inputs.push(c.input);
+    rows.set(c.service, row);
+  }
+  return [...rows.values()];
 }

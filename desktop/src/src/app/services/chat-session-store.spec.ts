@@ -4744,7 +4744,7 @@ describe('ChatSessionStore', () => {
             -1
           );
         });
-        const restarting = projectState.applyChanges('test', null);
+        const restarting = projectState.applyChanges('test', null, true);
         stopped.resolve();
         await stopping;
         await new Promise((r) => setTimeout(r, 0));
@@ -4783,7 +4783,7 @@ describe('ChatSessionStore', () => {
 
         const resuming = store.resumeConversation('sess-older');
         await vi.waitFor(() => expect(called('stop_chat')).toBeGreaterThan(-1));
-        const restarting = projectState.applyChanges('test', null);
+        const restarting = projectState.applyChanges('test', null, true);
         stopped.resolve();
         await new Promise((r) => setTimeout(r, 0));
         expect(called('resume_conversation')).toBe(-1);
