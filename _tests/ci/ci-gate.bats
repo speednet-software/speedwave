@@ -119,6 +119,18 @@ _needs_ids() {
     [[ "$output" != *"got a runner"* ]]
 }
 
+@test "gate passes a five-attempt group that succeeded on the fourth attempt" {
+    run_gate "$(needs_json build-macos-1=cancelled build-macos-2=cancelled build-macos-3=cancelled build-macos-4=success build-macos-5=skipped)"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"build-macos: success (attempts: cancelled, cancelled, cancelled, success, skipped)"* ]]
+}
+
+@test "gate fails a pull request group with one cancelled attempt and later ones skipped, and says no runner" {
+    run_gate "$(needs_json test-macos-1=cancelled test-macos-2=skipped test-macos-3=skipped test-macos-4=skipped test-macos-5=skipped)"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"::error::ci-gate: test-macos: none of its attempts got a runner (attempts: cancelled, skipped, skipped, skipped, skipped)"* ]]
+}
+
 @test "gate still fails a skipped job that is not an attempt" {
     run_gate "$(needs_json build-windows=skipped build-macos-1=success build-macos-2=skipped build-macos-3=skipped)"
     [ "$status" -eq 1 ]
