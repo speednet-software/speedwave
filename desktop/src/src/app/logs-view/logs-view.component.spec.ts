@@ -12,6 +12,7 @@ import { ProjectStateService } from '../services/project-state.service';
 import { HEALTH_REFRESH_INTERVAL_MS } from '../services/system-health.service';
 import { MockTauriService } from '../testing/mock-tauri.service';
 import { createDeferred } from '../testing/deferred';
+import { makeProject, makeService, makeSystemHealth } from '../testing/health-report';
 
 const MOCK_LOGS = [
   'mcp_hub | [14:34:02.814] INFO  Dispatched tool call',
@@ -581,35 +582,17 @@ describe('sortLogLinesByTime', () => {
   });
 });
 
-describe('LogsViewComponent — status bar layout', () => {
+describe('LogsViewComponent — live tail and report sources', () => {
   let component: LogsViewComponent;
   let fixture: ComponentFixture<LogsViewComponent>;
   let mockTauri: MockTauriService;
   let projectState: ProjectStateService;
 
-  const MOCK_HEALTH = {
-    containers: [
-      { name: 'mcp_hub', status: 'running', healthy: true },
-      { name: 'mcp_redmine', status: 'running', healthy: true },
-      { name: 'mcp_sharepoint', status: 'starting', healthy: false },
-    ],
-    vm: { running: true, vm_type: 'lima' },
-    mcp_os: { running: true },
-    ide_bridge: {
-      running: true,
-      port: 4001,
-      ws_url: 'ws://127.0.0.1:4001',
-      detected_ides: [{ ide_name: 'cursor', port: 49820, ws_url: null }],
-      selected_ide: { ide_name: 'cursor', port: 49820, ws_url: null },
-    },
-    overall_healthy: false,
-  };
-
   beforeEach(async () => {
     mockTauri = new MockTauriService();
     mockTauri.invokeHandler = async (cmd: string) => {
       if (cmd === 'get_all_logs') return '';
-      if (cmd === 'get_health') return MOCK_HEALTH;
+      if (cmd === 'get_system_health') return makeSystemHealth();
       return undefined;
     };
 
@@ -627,451 +610,6 @@ describe('LogsViewComponent — status bar layout', () => {
 
   afterEach(() => {
     fixture.destroy();
-  });
-
-  it('renders the System health header with project pill and refresh hint', async () => {
-    await component.ngOnInit();
-    fixture.detectChanges();
-    const title = fixture.nativeElement.querySelector('[data-testid="logs-title"]');
-    expect(title).not.toBeNull();
-    expect(title.textContent).toContain('System health');
-    const hint = fixture.nativeElement.querySelector('[data-testid="logs-refresh-hint"]');
-    expect(hint).not.toBeNull();
-    const pill = fixture.nativeElement.querySelector('app-project-pill');
-    expect(pill).not.toBeNull();
-  });
-
-  it('renders a single full-width status bar with overall / vm / containers / bridge / mcp_os sections', async () => {
-    await component.ngOnInit();
-    fixture.detectChanges();
-    const bar = fixture.nativeElement.querySelector('[data-testid="logs-status-bar"]');
-    expect(bar).not.toBeNull();
-    expect(bar?.getAttribute('role')).toBe('status');
-
-    expect(fixture.nativeElement.querySelector('[data-testid="health-overall"]')).not.toBeNull();
-    expect(fixture.nativeElement.querySelector('[data-testid="health-vm"]')).not.toBeNull();
-    expect(fixture.nativeElement.querySelector('[data-testid="health-containers"]')).not.toBeNull();
-    expect(fixture.nativeElement.querySelector('[data-testid="health-bridge"]')).not.toBeNull();
-    expect(fixture.nativeElement.querySelector('[data-testid="health-mcpos"]')).not.toBeNull();
-  });
-
-  it('shows a neutral checking placeholder until the first health snapshot lands', async () => {
-    mockTauri.invokeHandler = async (cmd: string) => {
-      if (cmd === 'get_all_logs') return '';
-      return undefined;
-    };
-    await component.ngOnInit();
-    fixture.detectChanges();
-
-    expect(fixture.nativeElement.querySelector('[data-testid="health-checking"]')).not.toBeNull();
-    expect(fixture.nativeElement.querySelector('[data-testid="health-overall"]')).toBeNull();
-    expect(fixture.nativeElement.querySelector('[data-testid="health-mcpos"]')).toBeNull();
-  });
-
-  it('computed signals reflect the current health snapshot', async () => {
-    await component.ngOnInit();
-    fixture.detectChanges();
-    expect(component.vmRunning()).toBe(true);
-    expect(component.bridgeConnected()).toBe(true);
-    expect(component.mcpOsRunning()).toBe(true);
-    expect(component.anyContainerUnhealthy()).toBe(true);
-    expect(component.containersLabel()).toContain('2 of 3');
-    expect(component.containersDetail()).toContain('mcp_sharepoint');
-    expect(component.detectedIdes()).toHaveLength(1);
-  });
-
-  it('reports disconnected and surfaces a connect link when bridge is running but no IDE is selected (SSOT regression guard)', async () => {
-    mockTauri.invokeHandler = async (cmd: string) => {
-      if (cmd === 'get_all_logs') return '';
-      if (cmd === 'get_health')
-        return {
-          ...MOCK_HEALTH,
-          ide_bridge: {
-            ...MOCK_HEALTH.ide_bridge,
-            selected_ide: null,
-          },
-        };
-      return undefined;
-    };
-    await component.ngOnInit();
-    fixture.detectChanges();
-    expect(component.bridgeConnected()).toBe(false);
-    expect(component.bridgeDetail()).toBe('1 detected');
-    expect(component.bridgeShowConnectLink()).toBe(true);
-
-    const link = fixture.nativeElement.querySelector(
-      '[data-testid="bridge-connect-link"]'
-    ) as HTMLAnchorElement;
-    expect(link).not.toBeNull();
-    expect(link.textContent?.trim()).toContain('connect');
-    expect(link.getAttribute('href')).toBe('/integrations#ide-bridge');
-  });
-
-  it('hides the connect link and reports `no IDE detected` when neither selected nor detected', async () => {
-    mockTauri.invokeHandler = async (cmd: string) => {
-      if (cmd === 'get_all_logs') return '';
-      if (cmd === 'get_health')
-        return {
-          ...MOCK_HEALTH,
-          ide_bridge: {
-            running: false,
-            port: null,
-            ws_url: null,
-            detected_ides: [],
-            selected_ide: null,
-          },
-        };
-      return undefined;
-    };
-    await component.ngOnInit();
-    fixture.detectChanges();
-    expect(component.bridgeConnected()).toBe(false);
-    expect(component.bridgeDetail()).toBe('no IDE detected');
-    expect(component.bridgeShowConnectLink()).toBe(false);
-    expect(fixture.nativeElement.querySelector('[data-testid="bridge-connect-link"]')).toBeNull();
-  });
-
-  it('hides the connect link when an IDE is already selected', async () => {
-    await component.ngOnInit();
-    fixture.detectChanges();
-    expect(component.bridgeConnected()).toBe(true);
-    expect(component.bridgeShowConnectLink()).toBe(false);
-    expect(fixture.nativeElement.querySelector('[data-testid="bridge-connect-link"]')).toBeNull();
-  });
-
-  it('details panel toggles open and lists per-container + detected IDE rows', async () => {
-    await component.ngOnInit();
-    fixture.detectChanges();
-
-    expect(fixture.nativeElement.querySelector('[data-testid="logs-status-details"]')).toBeNull();
-
-    const overallBtn = fixture.nativeElement.querySelector(
-      '[data-testid="health-overall"]'
-    ) as HTMLButtonElement;
-    overallBtn.click();
-    fixture.detectChanges();
-
-    const details = fixture.nativeElement.querySelector('[data-testid="logs-status-details"]');
-    expect(details).not.toBeNull();
-
-    expect(
-      fixture.nativeElement.querySelector('[data-testid="health-container-mcp_hub"]')
-    ).not.toBeNull();
-    expect(
-      fixture.nativeElement.querySelector('[data-testid="health-container-mcp_sharepoint"]')
-    ).not.toBeNull();
-
-    const ideRows = fixture.nativeElement.querySelectorAll('[data-testid="health-ide-row"]');
-    expect(ideRows).toHaveLength(1);
-    expect(ideRows[0].textContent).toContain('cursor');
-    expect(ideRows[0].textContent).toContain('49820');
-
-    overallBtn.click();
-    fixture.detectChanges();
-    expect(fixture.nativeElement.querySelector('[data-testid="logs-status-details"]')).toBeNull();
-  });
-
-  it('renders refresh and export-diagnostics controls in the status bar', async () => {
-    await component.ngOnInit();
-    fixture.detectChanges();
-    expect(fixture.nativeElement.querySelector('[data-testid="logs-refresh"]')).not.toBeNull();
-    expect(fixture.nativeElement.querySelector('[data-testid="logs-export"]')).not.toBeNull();
-  });
-
-  it('export-diagnostics invokes the matching tauri command and opens the confirmation dialog with the resulting path', async () => {
-    mockTauri.invokeHandler = async (cmd: string) => {
-      if (cmd === 'get_all_logs') return '';
-      if (cmd === 'get_health') return MOCK_HEALTH;
-      if (cmd === 'export_diagnostics') return '/tmp/speedwave-diag.zip';
-      return undefined;
-    };
-    await component.ngOnInit();
-    fixture.detectChanges();
-    const invokeSpy = vi.spyOn(mockTauri, 'invoke');
-
-    expect(
-      fixture.nativeElement.querySelector('[data-testid="export-diagnostics-overlay"]')
-    ).toBeNull();
-
-    const btn = fixture.nativeElement.querySelector(
-      '[data-testid="logs-export"]'
-    ) as HTMLButtonElement;
-    btn.click();
-    await fixture.whenStable();
-    fixture.detectChanges();
-
-    expect(invokeSpy).toHaveBeenCalledWith(
-      'export_diagnostics',
-      expect.objectContaining({ project: 'demo' })
-    );
-    expect(component.diagnosticsExporting()).toBe(false);
-    expect(component.diagnosticsPath()).toBe('/tmp/speedwave-diag.zip');
-    expect(component.exportDialogOpen()).toBe(true);
-
-    expect(document.querySelector('[data-testid="export-diagnostics-overlay"]')).not.toBeNull();
-    const note = document.querySelector('[data-testid="modal-note"]');
-    expect(note?.textContent).toContain('/tmp/speedwave-diag.zip');
-  });
-
-  describe('export window selector', () => {
-    const mockExport = (): void => {
-      mockTauri.invokeHandler = async (cmd: string) => {
-        if (cmd === 'get_all_logs') return '';
-        if (cmd === 'get_health') return MOCK_HEALTH;
-        if (cmd === 'export_diagnostics') return '/tmp/speedwave-diag.zip';
-        return undefined;
-      };
-    };
-
-    const selector = (): HTMLSelectElement =>
-      fixture.nativeElement.querySelector(
-        '[data-testid="logs-export-window"]'
-      ) as HTMLSelectElement;
-
-    const choose = (value: string): void => {
-      const el = selector();
-      el.value = value;
-      el.dispatchEvent(new Event('change'));
-      fixture.detectChanges();
-    };
-
-    const clickExport = async (): Promise<void> => {
-      (
-        fixture.nativeElement.querySelector('[data-testid="logs-export"]') as HTMLButtonElement
-      ).click();
-      await fixture.whenStable();
-      fixture.detectChanges();
-    };
-
-    it('offers 2 h, 24 h, 7 days and 30 days with 7 days selected', async () => {
-      mockExport();
-      await component.ngOnInit();
-      fixture.detectChanges();
-
-      const options = Array.from(selector().options).map((o) => [o.value, o.textContent?.trim()]);
-      expect(options).toEqual([
-        ['2h', '2 h'],
-        ['24h', '24 h'],
-        ['7d', '7 days'],
-        ['30d', '30 days'],
-      ]);
-      expect(selector().value).toBe('7d');
-      expect(component.exportWindow()).toBe('7d');
-    });
-
-    it('passes the default window to export_diagnostics', async () => {
-      mockExport();
-      await component.ngOnInit();
-      fixture.detectChanges();
-      const invokeSpy = vi.spyOn(mockTauri, 'invoke');
-
-      await clickExport();
-
-      expect(invokeSpy).toHaveBeenCalledWith('export_diagnostics', {
-        project: 'demo',
-        window: '7d',
-      });
-    });
-
-    it.each(['2h', '24h', '30d'])(
-      'passes the chosen window %s to export_diagnostics',
-      async (value) => {
-        mockExport();
-        await component.ngOnInit();
-        fixture.detectChanges();
-        const invokeSpy = vi.spyOn(mockTauri, 'invoke');
-
-        choose(value);
-        await clickExport();
-
-        expect(invokeSpy).toHaveBeenCalledWith('export_diagnostics', {
-          project: 'demo',
-          window: value,
-        });
-      }
-    );
-
-    it('ignores a value outside the four windows', async () => {
-      mockExport();
-      await component.ngOnInit();
-      fixture.detectChanges();
-
-      choose('24h');
-      component['onExportWindowChange']({ target: { value: '1y' } } as unknown as Event);
-
-      expect(component.exportWindow()).toBe('24h');
-    });
-
-    it('does not remember the choice: a new visit starts on 7 days', async () => {
-      mockExport();
-      await component.ngOnInit();
-      fixture.detectChanges();
-      choose('30d');
-      await clickExport();
-      expect(component.exportWindow()).toBe('30d');
-
-      const revisit = TestBed.createComponent(LogsViewComponent);
-      expect(revisit.componentInstance.exportWindow()).toBe('7d');
-      revisit.destroy();
-    });
-
-    it('is disabled while an export is in flight', async () => {
-      const gate = createDeferred<string>();
-      mockTauri.invokeHandler = async (cmd: string) => {
-        if (cmd === 'get_all_logs') return '';
-        if (cmd === 'get_health') return MOCK_HEALTH;
-        if (cmd === 'export_diagnostics') return gate.promise;
-        return undefined;
-      };
-      await component.ngOnInit();
-      fixture.detectChanges();
-
-      (
-        fixture.nativeElement.querySelector('[data-testid="logs-export"]') as HTMLButtonElement
-      ).click();
-      fixture.detectChanges();
-      expect(selector().disabled).toBe(true);
-
-      gate.resolve('/tmp/speedwave-diag.zip');
-      await vi.waitFor(() => expect(component.diagnosticsExporting()).toBe(false));
-      fixture.detectChanges();
-      expect(selector().disabled).toBe(false);
-    });
-  });
-
-  it('does not open the export dialog when the backend returns an empty path', async () => {
-    mockTauri.invokeHandler = async (cmd: string) => {
-      if (cmd === 'get_all_logs') return '';
-      if (cmd === 'get_health') return MOCK_HEALTH;
-      if (cmd === 'export_diagnostics') return '   ';
-      return undefined;
-    };
-    await component.ngOnInit();
-    fixture.detectChanges();
-
-    (
-      fixture.nativeElement.querySelector('[data-testid="logs-export"]') as HTMLButtonElement
-    ).click();
-    await fixture.whenStable();
-    fixture.detectChanges();
-
-    expect(component.exportDialogOpen()).toBe(false);
-    expect(document.querySelector('[data-testid="export-diagnostics-overlay"]')).toBeNull();
-  });
-
-  it('copy button writes the path to the clipboard and flips its label to copied', async () => {
-    mockTauri.invokeHandler = async (cmd: string) => {
-      if (cmd === 'get_all_logs') return '';
-      if (cmd === 'get_health') return MOCK_HEALTH;
-      if (cmd === 'export_diagnostics') return '/tmp/speedwave-diag.zip';
-      return undefined;
-    };
-    const writeText = vi.fn().mockResolvedValue(undefined);
-    Object.defineProperty(navigator, 'clipboard', {
-      value: { writeText },
-      configurable: true,
-    });
-    await component.ngOnInit();
-    fixture.detectChanges();
-
-    (
-      fixture.nativeElement.querySelector('[data-testid="logs-export"]') as HTMLButtonElement
-    ).click();
-    await fixture.whenStable();
-    fixture.detectChanges();
-
-    const copyBtn = document.querySelector(
-      '[data-testid="export-diagnostics-copy"]'
-    ) as HTMLButtonElement;
-    expect(copyBtn.textContent?.trim()).toBe('copy path');
-    copyBtn.click();
-    await fixture.whenStable();
-    fixture.detectChanges();
-
-    expect(writeText).toHaveBeenCalledWith('/tmp/speedwave-diag.zip');
-    expect(component.diagnosticsCopied()).toBe(true);
-    const updated = document.querySelector(
-      '[data-testid="export-diagnostics-copy"]'
-    ) as HTMLButtonElement;
-    expect(updated.textContent?.trim()).toBe('copied ✓');
-  });
-
-  it('close button dismisses the dialog and clears the transient copy state', async () => {
-    mockTauri.invokeHandler = async (cmd: string) => {
-      if (cmd === 'get_all_logs') return '';
-      if (cmd === 'get_health') return MOCK_HEALTH;
-      if (cmd === 'export_diagnostics') return '/tmp/speedwave-diag.zip';
-      return undefined;
-    };
-    await component.ngOnInit();
-    fixture.detectChanges();
-
-    (
-      fixture.nativeElement.querySelector('[data-testid="logs-export"]') as HTMLButtonElement
-    ).click();
-    await fixture.whenStable();
-    fixture.detectChanges();
-    component.diagnosticsCopied.set(true);
-
-    (
-      document.querySelector('[data-testid="export-diagnostics-close"]') as HTMLButtonElement
-    ).click();
-    fixture.detectChanges();
-
-    expect(component.exportDialogOpen()).toBe(false);
-    expect(component.diagnosticsCopied()).toBe(false);
-    expect(document.querySelector('[data-testid="export-diagnostics-overlay"]')).toBeNull();
-  });
-
-  it('clipboard rejection routes the failure into the error banner and closes the dialog', async () => {
-    mockTauri.invokeHandler = async (cmd: string) => {
-      if (cmd === 'get_all_logs') return '';
-      if (cmd === 'get_health') return MOCK_HEALTH;
-      if (cmd === 'export_diagnostics') return '/tmp/speedwave-diag.zip';
-      return undefined;
-    };
-    Object.defineProperty(navigator, 'clipboard', {
-      value: { writeText: vi.fn().mockRejectedValue(new Error('clipboard denied')) },
-      configurable: true,
-    });
-    await component.ngOnInit();
-    fixture.detectChanges();
-
-    (
-      fixture.nativeElement.querySelector('[data-testid="logs-export"]') as HTMLButtonElement
-    ).click();
-    await fixture.whenStable();
-    fixture.detectChanges();
-    (
-      document.querySelector('[data-testid="export-diagnostics-copy"]') as HTMLButtonElement
-    ).click();
-    await fixture.whenStable();
-    fixture.detectChanges();
-
-    expect(component.exportDialogOpen()).toBe(false);
-    expect(component.error()).toContain('clipboard denied');
-  });
-
-  it('export-diagnostics surfaces backend errors via the existing error banner', async () => {
-    mockTauri.invokeHandler = async (cmd: string) => {
-      if (cmd === 'get_all_logs') return '';
-      if (cmd === 'get_health') return MOCK_HEALTH;
-      if (cmd === 'export_diagnostics') throw new Error('zip failed');
-      return undefined;
-    };
-    await component.ngOnInit();
-    fixture.detectChanges();
-
-    const btn = fixture.nativeElement.querySelector(
-      '[data-testid="logs-export"]'
-    ) as HTMLButtonElement;
-    btn.click();
-    await fixture.whenStable();
-    fixture.detectChanges();
-
-    expect(component.diagnosticsExporting()).toBe(false);
-    const banner = fixture.nativeElement.querySelector('[data-testid="logs-error"]');
-    expect(banner?.textContent).toContain('zip failed');
   });
 
   it('schedules a scroll-to-bottom write after each successful fetch', async () => {
@@ -1094,6 +632,59 @@ describe('LogsViewComponent — status bar layout', () => {
     const calledCommands = invokeSpy.mock.calls.map((c) => c[0]);
     expect(calledCommands).toContain('get_all_logs');
     expect(calledCommands).not.toContain('get_compose_logs');
+  });
+
+  describe('sources from the system health report', () => {
+    const report = makeSystemHealth({
+      projects: [
+        makeProject('demo', { services: [makeService('claude'), makeService('mcp-hub')] }),
+        makeProject('other', {
+          services: [makeService('claude'), makeService('mcp-gitlab', { state: 'not_created' })],
+        }),
+        makeProject('absent', { services: [makeService('claude', { state: 'not_created' })] }),
+      ],
+    });
+
+    const optionValues = (): string[] =>
+      Array.from(
+        fixture.nativeElement.querySelectorAll('[data-testid="logs-source-select"] option')
+      ).map((o) => (o as HTMLOptionElement).value);
+
+    beforeEach(() => {
+      mockTauri.invokeHandler = async (cmd: string) => {
+        if (cmd === 'get_all_logs') return '';
+        if (cmd === 'get_system_health') return report;
+        return undefined;
+      };
+    });
+
+    it('lists the services of every project, the active project unqualified', async () => {
+      await component.ngOnInit();
+      fixture.detectChanges();
+
+      expect(optionValues()).toEqual(['all', 'claude', 'mcp-hub', 'other.claude']);
+    });
+
+    it('asks for the logs of the other projects of the report', async () => {
+      const invokeSpy = vi.spyOn(mockTauri, 'invoke');
+
+      await component.ngOnInit();
+
+      expect(invokeSpy).toHaveBeenCalledWith('get_all_logs', {
+        project: 'demo',
+        tail: 500,
+        alsoProjects: ['other'],
+      });
+    });
+
+    it('keeps a selected source that has no log lines yet', async () => {
+      await component.ngOnInit();
+      component['setSource']('other.claude');
+
+      await component['refresh']();
+
+      expect(component.filters().source).toBe('other.claude');
+    });
   });
 
   it('live-tail: arms a poll on the health cadence and clears it on destroy', async () => {

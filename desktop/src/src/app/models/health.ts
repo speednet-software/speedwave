@@ -5,13 +5,6 @@ export interface BridgeStatus {
   upstream_port: number | null;
 }
 
-/** Health status of a single project container. */
-export interface ContainerHealth {
-  name: string;
-  status: string;
-  healthy: boolean;
-}
-
 /** Health status of the Lima/WSL2 virtual machine. */
 export interface VmHealth {
   running: boolean;
@@ -43,11 +36,62 @@ export interface IdeBridgeHealth {
   selected_ide: DetectedIde | null;
 }
 
-/** Aggregated system health report across all Speedwave subsystems. */
-export interface HealthReport {
-  containers: ContainerHealth[];
-  vm: VmHealth;
+/** State of the PII NER detector as the host sees it. */
+export type PiiNerState = 'stopped' | 'running' | 'loading' | 'ready' | 'failed';
+
+/** The process that holds the PII NER detector: the Desktop app or a CLI session. */
+export type PiiNerHolder = { kind: 'desktop' } | { kind: 'cli'; pid: number };
+
+/** Health of the PII NER detector. */
+export interface PiiNerHealth {
+  state: PiiNerState;
+  port: number | null;
+  holder: PiiNerHolder | null;
+}
+
+/** State of one service of a project stack. */
+export type ServiceState = 'running' | 'exited' | 'stopped' | 'not_created';
+
+/** Why a service runs on settings older than the current ones. */
+export interface RestartNeeded {
+  reason: string;
+}
+
+/** One service of a project stack. */
+export interface ServiceHealth {
+  name: string;
+  state: ServiceState;
+  exit_code: number | null;
+  started_at: string | null;
+  finished_at: string | null;
+  restart_needed: RestartNeeded | null;
+}
+
+/** Sessions that run in a project's `claude` container. */
+export interface SessionCounts {
+  chat: number;
+  cli: number;
+}
+
+/** One project stack in the VM. */
+export interface ProjectHealth {
+  name: string;
+  in_config: boolean;
+  sessions: SessionCounts | null;
+  services: ServiceHealth[];
+}
+
+/** Host-side workers. */
+export interface HostHealth {
+  pii_ner: PiiNerHealth;
   mcp_os: McpOsHealth;
   ide_bridge: IdeBridgeHealth;
-  overall_healthy: boolean;
+}
+
+/** Report of `get_system_health`: the VM, the host workers and every project stack. */
+export interface SystemHealthReport {
+  vm: VmHealth;
+  host: HostHealth;
+  read_error: string | null;
+  projects: ProjectHealth[];
 }

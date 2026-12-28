@@ -67,10 +67,7 @@ fn start_session_inner(
             .lock()
             .map_err(|e| format!("Lock poisoned: {e}"))
             .map_err(kept_session_error)?;
-        std::mem::replace(
-            &mut *guard,
-            ChatSession::new(project, tab_id, entry.transcript.clone()),
-        )
+        std::mem::replace(&mut *guard, entry.fresh_session(tab_id))
     };
     log::info!("stopping old session (outside lock)");
     old_session.stop().map_err(|e| e.to_string())?;

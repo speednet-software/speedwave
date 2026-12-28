@@ -57,6 +57,7 @@ mod secrets_tmpfs;
 mod session;
 mod signing;
 mod slash;
+mod stacks;
 mod stream;
 mod telemetry_env;
 mod transcript_prompts;
@@ -173,10 +174,11 @@ pub mod api {
         pub use crate::consts::wsl_automount_options;
         pub use crate::consts::{
             claude_session_log_path, cli_binary_filename, cli_install_path, cli_install_path_for,
-            cli_log_path_under, compose_prefix, container_uid_gid, data_dir, data_dir_from_cli_exe,
-            derive_cli_binary_name_from, find_mcp_service, find_slack_feature,
-            installed_cli_filename, lima_vm_name, strip_compose_container_prefix, wsl_distro_name,
-            FieldStorage, SlackFeature, BROWSER_MCP_LOCK_FILE, BUNDLE_RESOURCES_ENV, CLAUDE_BINARY,
+            cli_log_path_under, compose_prefix, compose_service_name, container_uid_gid, data_dir,
+            data_dir_from_cli_exe, derive_cli_binary_name_from, find_mcp_service,
+            find_slack_feature, installed_cli_filename, lima_vm_name,
+            strip_compose_container_prefix, wsl_distro_name, FieldStorage, SlackFeature,
+            BROWSER_MCP_LOCK_FILE, BUNDLE_RESOURCES_ENV, CLAUDE_BINARY,
             CLAUDE_DISABLE_NONESSENTIAL_TRAFFIC_ENV, CLAUDE_HOME_SUBDIR,
             CLAUDE_OFFLINE_HTTPS_PROXY, CLI_BINARY, CLI_BIN_SUBDIR, CLOUDSTORAGE_TCC_PREFIX,
             COMPOSE_PREFIX, CONTAINER_EXEC_PROBE_TIMEOUT, DATA_DIR, DATA_DIR_ENV,
@@ -331,7 +333,8 @@ pub mod api {
     /// Items of `pii_ner_service` that other crates use.
     pub mod pii_ner_service {
         pub use crate::pii_ner_service::{
-            demand_for_attach, demand_for_start, project_wants_ner, Demand, DetectorHost, Guardian,
+            demand_for_attach, demand_for_start, project_wants_ner, Demand, DetectorHolder,
+            DetectorHost, DetectorRun, DetectorStatus, Guardian,
         };
     }
     /// Items of `pii_policy` that other crates use.
@@ -425,6 +428,12 @@ pub mod api {
         pub use crate::slash::{
             discover_slash_commands, invalidate_cache, is_bare_slash, parse_control_command,
             ProjectHandle, SessionSlash, SlashCommand, SlashDiscovery, SlashKind,
+        };
+    }
+    /// Stack reads and operations.
+    pub mod stacks {
+        pub use crate::stacks::{
+            running_projects, RestartNeeded, ServiceReport, StackError, StackProject, Stacks,
         };
     }
     /// Items of `stream` that other crates use.

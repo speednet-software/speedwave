@@ -44,28 +44,27 @@ pub fn project_wants_ner(config: &SpeedwaveUserConfig, project: &str) -> bool {
 }
 
 fn running_ner_projects(runtime: &LockedRuntime, config: &SpeedwaveUserConfig) -> Vec<String> {
-    let mut running = Vec::new();
-    let any_wants_ner = config
+    let wanting: Vec<String> = config
         .projects
         .iter()
-        .any(|entry| project_wants_ner(config, &entry.name));
-    if any_wants_ner && runtime.is_available() {
-        running = config
-            .projects
-            .iter()
-            .filter(|entry| project_wants_ner(config, &entry.name))
-            .filter(|entry| stack_is_running(runtime, &entry.name))
-            .map(|entry| entry.name.clone())
-            .collect();
+        .filter(|entry| project_wants_ner(config, &entry.name))
+        .map(|entry| entry.name.clone())
+        .collect();
+    if wanting.is_empty() || !runtime.is_available() {
+        return Vec::new();
     }
-    running
+    running_among(runtime, wanting)
 }
 
-fn stack_is_running(runtime: &LockedRuntime, project: &str) -> bool {
-    crate::runtime::project_has_compose_file(project)
-        && runtime
-            .compose_ps(project)
-            .is_ok_and(|containers| !containers.is_empty())
+fn running_among(runtime: &LockedRuntime, projects: Vec<String>) -> Vec<String> {
+    let running = crate::stacks::running_projects(runtime).unwrap_or_else(|e| {
+        log::warn!("PII NER demand counts no running stack, the containers cannot be read: {e}");
+        Default::default()
+    });
+    projects
+        .into_iter()
+        .filter(|project| running.contains(project))
+        .collect()
 }
 
 fn demand_in(data_dir: &Path, running: &[String], wants_ner: impl Fn(&str) -> bool) -> Demand {
@@ -121,6 +120,35 @@ mod tests {
             format!("services:\n  proxy:\n    image: proxy\n{env}"),
         )
         .unwrap();
+    }
+
+    fn running_among_names(
+        builder: crate::runtime::mock_runtime::MockRuntimeBuilder,
+        projects: &[&str],
+    ) -> Vec<String> {
+        let (runtime, _handles) = builder.build();
+        running_among(&runtime, names(projects))
+    }
+
+    #[test]
+    fn a_stack_counts_as_running_while_its_claude_container_runs() {
+        let builder = crate::runtime::mock_runtime::MockRuntimeBuilder::new()
+            .with_stack_container("up", "claude", "Up")
+            .with_stack_container("stopped", "claude", "Exited (0) 1 minute ago")
+            .with_stack_container("stopped", "proxy", "Up");
+
+        assert_eq!(
+            running_among_names(builder, &["up", "stopped", "never"]),
+            names(&["up"])
+        );
+    }
+
+    #[test]
+    fn an_unreadable_engine_counts_no_stack_as_running() {
+        let builder = crate::runtime::mock_runtime::MockRuntimeBuilder::new()
+            .with_engine_ps_error("engine unreachable");
+
+        assert!(running_among_names(builder, &["up"]).is_empty());
     }
 
     fn names(projects: &[&str]) -> Vec<String> {

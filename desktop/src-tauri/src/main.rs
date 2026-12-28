@@ -23,12 +23,13 @@ mod git_cmd;
 mod git_repositories_cmd;
 mod gitlab_connection_cmd;
 mod health;
-mod health_cmd;
 mod history;
 mod history_cmd;
 mod http_util;
 #[cfg(test)]
 mod installer_hooks;
+mod system_health;
+mod system_health_cmd;
 use bridges::ide_bridge;
 mod github_oauth_cmd;
 mod ide_bridge_cmd;
@@ -637,6 +638,7 @@ fn main() {
             }
         }))
         .manage(chat_sessions)
+        .manage(system_health::LastProjects::default())
         .manage(migration_notices)
         .manage(ide_bridge.clone())
         .manage(clipboard_bridge_slot.clone())
@@ -1059,7 +1061,12 @@ fn main() {
             project_cmd::switch_project,
             containers_cmd::add_project,
             containers_cmd::remove_project,
-            health_cmd::get_health,
+            system_health_cmd::get_system_health,
+            system_health_cmd::restart_service,
+            system_health_cmd::stop_service,
+            system_health_cmd::start_project,
+            system_health_cmd::stop_project,
+            system_health_cmd::restart_project,
             container_logs_cmd::get_all_logs,
             ide_bridge_cmd::list_available_ides,
             ide_bridge_cmd::select_ide,
@@ -1098,7 +1105,6 @@ fn main() {
             integrations_cmd::save_redmine_mappings,
             integrations_cmd::delete_integration_credentials,
             integrations_cmd::restart_integration_containers,
-            containers_cmd::recreate_project_containers,
             oauth_cmd::start_sharepoint_oauth,
             oauth_cmd::cancel_sharepoint_oauth,
             github_oauth_cmd::start_github_oauth,

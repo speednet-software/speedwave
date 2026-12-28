@@ -1282,6 +1282,13 @@ pub fn strip_compose_container_prefix<'a>(name: &'a str, project: &str) -> &'a s
     name.strip_prefix(&prefix).unwrap_or(name)
 }
 
+/// Compose service name of a container of `project`, `None` without its prefix.
+pub fn compose_service_name(name: &str, project: &str) -> Option<String> {
+    let prefix = format!("{}_{}_", compose_prefix(), project);
+    name.strip_prefix(&prefix)
+        .map(|service| service.replace('_', "-"))
+}
+
 #[cfg(test)]
 #[expect(
     clippy::unwrap_used,
@@ -3134,6 +3141,22 @@ mod tests {
     fn strip_compose_container_prefix_leaves_unrelated_name_unchanged() {
         let out = strip_compose_container_prefix("other_unrelated_thing", "acme");
         assert_eq!(out, "other_unrelated_thing");
+    }
+
+    #[test]
+    fn compose_service_name_turns_underscores_into_dashes() {
+        let input = format!("{}_acme_mcp_hub", compose_prefix());
+        assert_eq!(
+            compose_service_name(&input, "acme").as_deref(),
+            Some("mcp-hub")
+        );
+    }
+
+    #[test]
+    fn compose_service_name_is_none_without_the_project_prefix() {
+        assert_eq!(compose_service_name("other_unrelated_thing", "acme"), None);
+        let other_project = format!("{}_other_claude", compose_prefix());
+        assert_eq!(compose_service_name(&other_project, "acme"), None);
     }
 
     #[test]

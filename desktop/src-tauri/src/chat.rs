@@ -2275,7 +2275,7 @@ pub struct ChatSession {
     session_info_emitter: Option<SessionInfoEmitter>,
     drain_handles: Vec<std::thread::JoinHandle<()>>,
     session_log_path: Option<std::path::PathBuf>,
-    instance_id: Option<String>,
+    instance_id: Arc<Mutex<Option<String>>>,
     stopping: Arc<std::sync::atomic::AtomicBool>,
     awaited_result: AwaitedResult,
     model_settled: ModelSettled,
@@ -2299,13 +2299,18 @@ impl ChatSession {
             session_info_emitter: None,
             drain_handles: Vec::new(),
             session_log_path: None,
-            instance_id: None,
+            instance_id: Arc::new(Mutex::new(None)),
             stopping: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             awaited_result: AwaitedResult::new(),
             model_settled: ModelSettled::default(),
             first_turn_gate: FirstTurnGate::open(),
             title_state,
         }
+    }
+
+    pub(crate) fn sharing_instance(mut self, handle: Arc<Mutex<Option<String>>>) -> Self {
+        self.instance_id = handle;
+        self
     }
 
     pub(crate) fn first_turn_gate(&self) -> FirstTurnGate {
@@ -2502,7 +2507,7 @@ impl ChatSession {
             .stderr(Stdio::piped())
             .spawn()?;
 
-        self.instance_id = Some(instance_id);
+        self.set_instance(instance_id);
         self.stopping
             .store(false, std::sync::atomic::Ordering::SeqCst);
         *self
@@ -3236,14 +3241,37 @@ impl ChatSession {
         Ok(())
     }
 
+    fn set_instance(&self, id: String) {
+        *self
+            .instance_id
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(id);
+    }
+
+    fn has_instance(&self) -> bool {
+        self.instance_id
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some()
+    }
+
+    pub(crate) fn instance_handle(&self) -> Arc<Mutex<Option<String>>> {
+        Arc::clone(&self.instance_id)
+    }
+
     fn reap_instance(&mut self) {
-        if self.instance_id.is_some() {
+        if self.has_instance() {
             self.reap_instance_with(&runtime::detect_runtime());
         }
     }
 
     fn reap_instance_with(&mut self, rt: &runtime::LockedRuntime) {
-        let Some(id) = self.instance_id.take() else {
+        let taken = self
+            .instance_id
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        let Some(id) = taken else {
             return;
         };
         let container = claude_container_name(&self.project_name);
@@ -3417,6 +3445,14 @@ pub(crate) mod test_support {
 
         pub(crate) fn control_channel_for_test(&self) -> ControlChannel {
             self.control.clone()
+        }
+
+        pub(crate) fn project_name_for_test(&self) -> &str {
+            &self.project_name
+        }
+
+        pub(crate) fn tab_id_for_test(&self) -> &str {
+            &self.tab_id
         }
 
         pub(super) fn set_test_stdin_capture(&mut self) -> std::thread::JoinHandle<Vec<u8>> {
@@ -5380,7 +5416,7 @@ mod tests {
             "550e8400-e29b-41d4-a716-446655440000",
             std::sync::Arc::new(std::sync::Mutex::new(None)),
         );
-        session.instance_id = Some("inst-123".to_string());
+        session.set_instance("inst-123".to_string());
 
         session.reap_instance_with(&rt);
 
@@ -5391,7 +5427,7 @@ mod tests {
             calls[0].argv,
             speedwave_runtime::api::session::kill_by_instance_command("inst-123")
         );
-        assert!(session.instance_id.is_none());
+        assert!(!session.has_instance());
     }
 
     #[test]
@@ -5419,9 +5455,9 @@ mod tests {
             "550e8400-e29b-41d4-a716-446655440000",
             std::sync::Arc::new(std::sync::Mutex::new(None)),
         );
-        assert!(s.instance_id.is_none());
+        assert!(!s.has_instance());
         s.reap_instance();
-        assert!(s.instance_id.is_none());
+        assert!(!s.has_instance());
     }
 
     #[test]

@@ -1,0 +1,686 @@
+import {
+  ChangeDetectionStrategy,
+  Component,
+  OnDestroy,
+  OnInit,
+  computed,
+  inject,
+  signal,
+} from '@angular/core';
+import { RouterLink } from '@angular/router';
+import { SystemHealthService } from '../services/system-health.service';
+import { IconComponent } from '../shared/icon.component';
+import { ModalOverlayComponent } from '../shell/modal-overlay/modal-overlay.component';
+import type { PiiNerState, ProjectHealth, ServiceHealth, ServiceState } from '../models/health';
+import {
+  confirmationBody,
+  elapsedSince,
+  healthSummary,
+  healthTotals,
+  needsAttention,
+  piiNerDetail,
+  projectRuns,
+  sessionsPhrase,
+} from './health-summary';
+
+const DURATION_TICK_MS = 30_000;
+
+const TONE_COLOURS = {
+  ok: 'var(--green)',
+  attention: 'var(--amber)',
+  failed: 'var(--red)',
+  neutral: 'var(--ink-mute)',
+};
+
+const SERVICE_COLOURS: Record<ServiceState, string> = {
+  running: 'var(--green)',
+  exited: 'var(--red)',
+  not_created: 'var(--amber)',
+  stopped: 'var(--ink-mute)',
+};
+
+const PII_COLOURS: Record<PiiNerState, string> = {
+  ready: 'var(--green)',
+  running: 'var(--green)',
+  failed: 'var(--red)',
+  loading: 'var(--amber)',
+  stopped: 'var(--ink-mute)',
+};
+
+const STATE_LABELS: Record<ServiceState, string> = {
+  running: 'running',
+  exited: 'exited',
+  stopped: 'stopped',
+  not_created: 'not created',
+};
+
+const START_LABELS: Record<ServiceState, string> = {
+  running: 'Restart',
+  exited: 'Restart',
+  stopped: 'Start',
+  not_created: 'Create',
+};
+
+type HealthFilter = 'all' | 'attention';
+
+interface PendingOperation {
+  title: string;
+  confirmLabel: string;
+  body: string;
+  run: () => Promise<void>;
+}
+
+interface OperationSpec {
+  title?: string;
+  confirmLabel?: string;
+  key: string;
+  sessions: ProjectHealth | null;
+}
+
+/** Health tab of the System screen: host workers and every project stack in the VM, with restart and stop. */
+@Component({
+  selector: 'app-health-view',
+  imports: [IconComponent, ModalOverlayComponent, RouterLink],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  template: `
+    <div class="mx-auto flex max-w-[1040px] flex-col gap-5 px-4 py-5 md:px-6">
+      @if (report(); as r) {
+        @if (r.read_error) {
+          <div
+            class="flex flex-wrap items-start gap-3 rounded border border-red-500/40 bg-red-500/[0.06] px-3 py-2.5 text-[12.5px]"
+            role="alert"
+            data-testid="health-read-error"
+          >
+            <span class="dot mt-1.5" style="background: var(--red)" aria-hidden="true"></span>
+            <div class="min-w-0 flex-1">
+              <strong class="font-semibold text-[var(--ink)]">Could not read the containers</strong>
+              <p class="mono mt-0.5 break-words text-[11.5px] text-[var(--ink-dim)]">
+                {{ r.read_error }}
+              </p>
+              <p class="mt-0.5 text-[11.5px] text-[var(--ink-mute)]">
+                The projects below are from the last successful read.
+              </p>
+            </div>
+            <button
+              type="button"
+              class="mono rounded border border-[var(--line-strong)] bg-[var(--bg-2)] px-2.5 py-1 text-[11px] text-[var(--ink)] hover:bg-[var(--bg-3)]"
+              data-testid="health-retry"
+              (click)="retry()"
+            >
+              Retry
+            </button>
+          </div>
+        }
+
+        @if (actionError()) {
+          <div
+            class="flex items-start gap-3 rounded border border-red-500/40 bg-red-500/[0.06] px-3 py-2.5 text-[12.5px]"
+            role="alert"
+            data-testid="health-action-error"
+          >
+            <span class="dot mt-1.5" style="background: var(--red)" aria-hidden="true"></span>
+            <p class="mono min-w-0 flex-1 break-words text-[11.5px] text-[var(--ink-dim)]">
+              {{ actionError() }}
+            </p>
+            <button
+              type="button"
+              class="mono text-[11px] text-[var(--ink-mute)] hover:text-[var(--ink)]"
+              (click)="actionError.set('')"
+            >
+              Dismiss
+            </button>
+          </div>
+        }
+
+        <div class="flex flex-wrap items-center gap-x-4 gap-y-2" data-testid="health-summary">
+          <span class="flex items-center gap-2 text-[14px] font-semibold text-[var(--ink)]">
+            <span class="dot" [style.background]="summaryColour()" aria-hidden="true"></span>
+            <span data-testid="health-summary-text">{{ summary().text }}</span>
+          </span>
+          <span class="text-[12px] text-[var(--ink-dim)]" data-testid="health-summary-meta">
+            {{ metaText() }}
+          </span>
+          <div
+            class="mono ml-auto flex overflow-hidden rounded border border-[var(--line)] text-[11px]"
+            role="group"
+            aria-label="Show services"
+          >
+            <button
+              type="button"
+              class="px-2.5 py-1"
+              [style.background]="filter() === 'all' ? 'var(--bg-2)' : 'transparent'"
+              [style.color]="filter() === 'all' ? 'var(--ink)' : 'var(--ink-mute)'"
+              [attr.aria-pressed]="filter() === 'all'"
+              data-testid="health-filter-all"
+              (click)="filter.set('all')"
+            >
+              All
+            </button>
+            <button
+              type="button"
+              class="px-2.5 py-1"
+              [style.background]="filter() === 'attention' ? 'var(--bg-2)' : 'transparent'"
+              [style.color]="filter() === 'attention' ? 'var(--ink)' : 'var(--ink-mute)'"
+              [attr.aria-pressed]="filter() === 'attention'"
+              data-testid="health-filter-attention"
+              (click)="filter.set('attention')"
+            >
+              Needs attention
+            </button>
+          </div>
+        </div>
+
+        <section aria-labelledby="health-host-title">
+          <h2
+            id="health-host-title"
+            class="mono mb-2 text-[11px] font-semibold uppercase tracking-widest text-[var(--ink-mute)]"
+          >
+            Host
+          </h2>
+          <div
+            class="grid grid-cols-1 overflow-hidden rounded border border-[var(--line)] sm:grid-cols-2"
+            data-testid="health-host"
+          >
+            <div
+              class="border-b border-[var(--line)] px-3 py-2.5 sm:border-r"
+              data-testid="health-vm"
+            >
+              <div class="flex items-center gap-2 text-[13px] font-medium">
+                <span
+                  class="dot"
+                  [style.background]="r.vm.running ? 'var(--green)' : 'var(--ink-mute)'"
+                  aria-hidden="true"
+                ></span>
+                VM
+                <span class="mono text-[11.5px] font-normal text-[var(--ink-dim)]">{{
+                  r.vm.running ? 'running' : 'stopped'
+                }}</span>
+              </div>
+              <div class="mono mt-1 text-[11.5px] text-[var(--ink-mute)]">{{ r.vm.vm_type }}</div>
+            </div>
+            <div class="border-b border-[var(--line)] px-3 py-2.5" data-testid="health-pii-ner">
+              <div class="flex items-center gap-2 text-[13px] font-medium">
+                <span class="dot" [style.background]="piiColour()" aria-hidden="true"></span>
+                PII NER detector
+                <span class="mono text-[11.5px] font-normal text-[var(--ink-dim)]">{{
+                  r.host.pii_ner.state
+                }}</span>
+              </div>
+              <div class="mono mt-1 text-[11.5px] text-[var(--ink-mute)]">{{ piiDetail() }}</div>
+            </div>
+            <div
+              class="border-b border-[var(--line)] px-3 py-2.5 sm:border-b-0 sm:border-r"
+              data-testid="health-mcpos"
+            >
+              <div class="flex items-center gap-2 text-[13px] font-medium">
+                <span
+                  class="dot"
+                  [style.background]="r.host.mcp_os.running ? 'var(--green)' : 'var(--ink-mute)'"
+                  aria-hidden="true"
+                ></span>
+                mcp-os
+                <span class="mono text-[11.5px] font-normal text-[var(--ink-dim)]">{{
+                  r.host.mcp_os.running ? 'running' : 'stopped'
+                }}</span>
+              </div>
+            </div>
+            <div class="px-3 py-2.5" data-testid="health-bridge">
+              <div class="flex items-center gap-2 text-[13px] font-medium">
+                <span
+                  class="dot"
+                  [style.background]="bridgeConnected() ? 'var(--green)' : 'var(--ink-mute)'"
+                  aria-hidden="true"
+                ></span>
+                IDE Bridge
+                <span class="mono text-[11.5px] font-normal text-[var(--ink-dim)]">{{
+                  bridgeConnected() ? 'connected' : 'disconnected'
+                }}</span>
+              </div>
+              <div class="mono mt-1 text-[11.5px] text-[var(--ink-mute)]">
+                {{ bridgeDetail() }}
+                @if (bridgeShowConnectLink()) {
+                  <a
+                    routerLink="/integrations"
+                    fragment="ide-bridge"
+                    class="ml-1 text-[var(--accent)] hover:underline"
+                    data-testid="bridge-connect-link"
+                    >connect</a
+                  >
+                }
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section aria-labelledby="health-projects-title">
+          <h2
+            id="health-projects-title"
+            class="mono mb-2 text-[11px] font-semibold uppercase tracking-widest text-[var(--ink-mute)]"
+          >
+            Projects
+          </h2>
+          @if (!r.vm.running) {
+            <div
+              class="rounded border border-dashed border-[var(--line-strong)] px-6 py-7 text-center text-[var(--ink-dim)]"
+              data-testid="health-vm-stopped"
+            >
+              <strong class="mb-1 block text-[14px] text-[var(--ink)]"
+                >The VM is not running</strong
+              >
+              No project containers exist until the VM starts. Opening a project in Desktop or with
+              the CLI starts it.
+            </div>
+          } @else if (visibleProjects().length === 0) {
+            <div
+              class="rounded border border-dashed border-[var(--line-strong)] px-6 py-7 text-center text-[var(--ink-dim)]"
+              data-testid="health-no-projects"
+            >
+              @if (filter() === 'attention') {
+                No service needs attention.
+              } @else {
+                No project has containers in the VM.
+              }
+            </div>
+          }
+          @for (p of visibleProjects(); track p.name) {
+            <section
+              class="mb-3 overflow-hidden rounded border border-[var(--line)]"
+              [attr.data-testid]="'health-project-' + p.name"
+            >
+              <div
+                class="flex flex-wrap items-center gap-x-3 gap-y-1.5 bg-[var(--bg-1)] px-3 py-2.5"
+                [class.border-b]="!isCollapsed(p.name)"
+                [class.border-[var(--line)]]="!isCollapsed(p.name)"
+              >
+                <button
+                  type="button"
+                  class="grid h-5 w-5 place-items-center text-[var(--ink-mute)] hover:text-[var(--ink)]"
+                  [attr.aria-expanded]="!isCollapsed(p.name)"
+                  [attr.aria-controls]="'health-rows-' + p.name"
+                  [attr.aria-label]="(isCollapsed(p.name) ? 'Expand ' : 'Collapse ') + p.name"
+                  [attr.data-testid]="'health-toggle-' + p.name"
+                  (click)="toggle(p.name)"
+                >
+                  <app-icon
+                    [name]="isCollapsed(p.name) ? 'chevron-right' : 'chevron-down'"
+                    class="h-3 w-3"
+                  />
+                </button>
+                <span class="flex items-center gap-2 text-[13.5px] font-semibold text-[var(--ink)]">
+                  <span class="dot" [style.background]="projectColour(p)" aria-hidden="true"></span>
+                  {{ p.name }}
+                </span>
+                <span class="text-[12px] text-[var(--ink-dim)]" data-testid="health-project-who">
+                  @if (!p.in_config) {
+                    not in your projects
+                  } @else {
+                    {{ whoText(p) }}
+                  }
+                </span>
+                <div class="ml-auto flex gap-1.5">
+                  @if (p.in_config && runs(p)) {
+                    <button
+                      type="button"
+                      class="mono rounded border border-[var(--line-strong)] bg-[var(--bg-2)] px-2.5 py-1 text-[11px] text-[var(--ink)] hover:bg-[var(--bg-3)] disabled:opacity-50"
+                      [disabled]="isBusy(p.name)"
+                      [attr.data-testid]="'health-restart-project-' + p.name"
+                      (click)="restartProject(p)"
+                    >
+                      Restart project
+                    </button>
+                  }
+                  @if (p.in_config && !runs(p)) {
+                    <button
+                      type="button"
+                      class="mono rounded border border-[var(--line-strong)] bg-[var(--bg-2)] px-2.5 py-1 text-[11px] text-[var(--ink)] hover:bg-[var(--bg-3)] disabled:opacity-50"
+                      [disabled]="isBusy(p.name)"
+                      [attr.data-testid]="'health-start-project-' + p.name"
+                      (click)="startProject(p)"
+                    >
+                      Start project
+                    </button>
+                  }
+                  @if (!p.in_config || runs(p)) {
+                    <button
+                      type="button"
+                      class="mono rounded border border-[var(--line-strong)] bg-transparent px-2.5 py-1 text-[11px] text-[var(--ink-dim)] hover:bg-[var(--bg-3)] hover:text-[var(--ink)] disabled:opacity-50"
+                      [disabled]="isBusy(p.name)"
+                      [attr.data-testid]="'health-stop-project-' + p.name"
+                      (click)="stopProject(p)"
+                    >
+                      Stop project
+                    </button>
+                  }
+                </div>
+              </div>
+              @if (!isCollapsed(p.name)) {
+                <ul [id]="'health-rows-' + p.name">
+                  @for (s of visibleServices(p); track s.name) {
+                    <li
+                      class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 border-t border-[var(--line)] px-3 py-2 first:border-t-0 md:grid-cols-[11rem_minmax(0,1fr)_auto]"
+                      [attr.data-testid]="'health-service-' + p.name + '-' + s.name"
+                    >
+                      <span class="flex items-center gap-2 text-[12.5px] font-medium mono">
+                        <span
+                          class="dot"
+                          [style.background]="serviceColour(s)"
+                          aria-hidden="true"
+                        ></span>
+                        {{ s.name }}
+                      </span>
+                      <span
+                        class="order-last col-span-2 text-[12px] text-[var(--ink-dim)] md:order-none md:col-span-1"
+                        data-testid="health-service-state"
+                      >
+                        <span
+                          class="mono"
+                          [style.color]="s.state === 'exited' ? 'var(--red)' : null"
+                          >{{ stateLabel(s) }}</span
+                        >
+                        @if (stateDetail(s); as detail) {
+                          <span class="text-[var(--ink-mute)]"> · {{ detail }}</span>
+                        }
+                        @if (s.restart_needed; as need) {
+                          <span
+                            class="mono ml-2 rounded border border-[var(--amber)] px-1.5 py-0.5 text-[10.5px] text-[var(--amber)]"
+                            data-testid="health-restart-needed"
+                            >restart needed</span
+                          >
+                          <span class="block text-[11px] text-[var(--ink-mute)]">{{
+                            need.reason
+                          }}</span>
+                        }
+                      </span>
+                      @if (p.in_config) {
+                        <span class="flex justify-end gap-1">
+                          <button
+                            type="button"
+                            class="mono rounded border border-[var(--line-strong)] bg-[var(--bg-2)] px-2 py-1 text-[11px] text-[var(--ink)] hover:bg-[var(--bg-3)] disabled:opacity-50"
+                            [disabled]="isBusy(p.name, s.name)"
+                            [attr.aria-label]="startLabel(s) + ' ' + s.name + ' in ' + p.name"
+                            [attr.data-testid]="'health-restart-' + p.name + '-' + s.name"
+                            (click)="restartService(p, s)"
+                          >
+                            {{ startLabel(s) }}
+                          </button>
+                          @if (s.state === 'running') {
+                            <button
+                              type="button"
+                              class="mono rounded border border-[var(--line-strong)] bg-transparent px-2 py-1 text-[11px] text-[var(--ink-dim)] hover:bg-[var(--bg-3)] hover:text-[var(--ink)] disabled:opacity-50"
+                              [disabled]="isBusy(p.name, s.name)"
+                              [attr.aria-label]="'Stop ' + s.name + ' in ' + p.name"
+                              [attr.data-testid]="'health-stop-' + p.name + '-' + s.name"
+                              (click)="stopService(p, s)"
+                            >
+                              Stop
+                            </button>
+                          }
+                        </span>
+                      }
+                    </li>
+                  }
+                </ul>
+              }
+            </section>
+          }
+        </section>
+      } @else {
+        <div class="flex items-center gap-2 text-[13px]" data-testid="health-checking">
+          <span class="dot" style="background: var(--ink-mute)" aria-hidden="true"></span>
+          <span class="text-[var(--ink-mute)]">checking system health…</span>
+        </div>
+      }
+    </div>
+
+    <app-modal-overlay
+      [open]="pending() !== null"
+      kicker="sessions will end"
+      kickerColor="amber"
+      [modalTitle]="pending()?.title ?? ''"
+      [body]="pending()?.body ?? ''"
+      [primaryLabel]="pending()?.confirmLabel ?? ''"
+      secondaryLabel="Cancel"
+      testId="health-confirm"
+      primaryTestId="health-confirm-ok"
+      secondaryTestId="health-confirm-cancel"
+      (primary)="confirm()"
+      (secondary)="cancel()"
+      (closed)="cancel()"
+    />
+  `,
+  host: { class: 'block' },
+})
+export class HealthViewComponent implements OnInit, OnDestroy {
+  private readonly systemHealth = inject(SystemHealthService);
+
+  readonly report = this.systemHealth.health;
+  readonly filter = signal<HealthFilter>('all');
+  readonly actionError = signal('');
+  readonly pending = signal<PendingOperation | null>(null);
+
+  private readonly collapsed = signal<ReadonlySet<string>>(new Set());
+  private readonly busy = signal<ReadonlySet<string>>(new Set());
+  private readonly now = signal(Date.now());
+  private tick: ReturnType<typeof setInterval> | null = null;
+
+  readonly summary = computed(() => {
+    const report = this.report();
+    return report ? healthSummary(report) : { text: '', tone: 'neutral' as const };
+  });
+
+  readonly summaryColour = computed(() => TONE_COLOURS[this.summary().tone]);
+
+  readonly metaText = computed(() => {
+    const { runningProjects, runningContainers } = healthTotals(this.report()?.projects ?? []);
+    const projects = `${runningProjects} ${runningProjects === 1 ? 'project' : 'projects'}`;
+    return `${projects} running in the VM · ${runningContainers} containers up`;
+  });
+
+  readonly visibleProjects = computed<ProjectHealth[]>(() => {
+    const projects = this.report()?.projects ?? [];
+    return this.filter() === 'all'
+      ? projects
+      : projects.filter((p) => p.services.some(needsAttention));
+  });
+
+  readonly piiColour = computed(() => {
+    const state = this.report()?.host.pii_ner.state;
+    return state ? PII_COLOURS[state] : TONE_COLOURS.neutral;
+  });
+
+  readonly piiDetail = computed(() => {
+    const pii = this.report()?.host.pii_ner;
+    return pii ? piiNerDetail(pii) : '';
+  });
+
+  readonly bridgeConnected = computed(() => !!this.report()?.host.ide_bridge.selected_ide);
+
+  readonly bridgeDetail = computed(() => {
+    const bridge = this.report()?.host.ide_bridge;
+    const selected = bridge?.selected_ide;
+    const detected = bridge?.detected_ides.length ?? 0;
+    const unselected = detected === 0 ? 'no IDE detected' : `${detected} detected`;
+    return selected ? `${selected.ide_name} :${selected.port ?? '-'}` : unselected;
+  });
+
+  readonly bridgeShowConnectLink = computed(() => {
+    const bridge = this.report()?.host.ide_bridge;
+    return !!bridge && !bridge.selected_ide && bridge.detected_ides.length > 0;
+  });
+
+  /** Starts polling and the duration clock. */
+  ngOnInit(): void {
+    void this.systemHealth.ensurePolling();
+    this.tick = setInterval(() => this.now.set(Date.now()), DURATION_TICK_MS);
+  }
+
+  /** Stops the clock. */
+  ngOnDestroy(): void {
+    if (this.tick !== null) {
+      clearInterval(this.tick);
+      this.tick = null;
+    }
+  }
+
+  protected isCollapsed(name: string): boolean {
+    return this.collapsed().has(name);
+  }
+
+  protected toggle(name: string): void {
+    this.collapsed.update((set) => {
+      const next = new Set(set);
+      if (!next.delete(name)) next.add(name);
+      return next;
+    });
+  }
+
+  protected isBusy(project: string, service = ''): boolean {
+    return this.busy().has(`${project}/`) || this.busy().has(`${project}/${service}`);
+  }
+
+  protected runs(project: ProjectHealth): boolean {
+    return projectRuns(project);
+  }
+
+  protected visibleServices(project: ProjectHealth): ServiceHealth[] {
+    return this.filter() === 'all' ? project.services : project.services.filter(needsAttention);
+  }
+
+  protected whoText(project: ProjectHealth): string {
+    return sessionsPhrase(project.sessions);
+  }
+
+  protected projectColour(project: ProjectHealth): string {
+    const services = project.services;
+    const colours: [boolean, string][] = [
+      [services.some((s) => s.state === 'exited'), 'var(--red)'],
+      [
+        services.some((s) => s.restart_needed !== null || s.state === 'not_created'),
+        'var(--amber)',
+      ],
+      [projectRuns(project), 'var(--green)'],
+    ];
+    return colours.find(([applies]) => applies)?.[1] ?? 'var(--ink-mute)';
+  }
+
+  protected serviceColour(service: ServiceHealth): string {
+    return SERVICE_COLOURS[service.state];
+  }
+
+  protected stateLabel(service: ServiceHealth): string {
+    const coded = service.state === 'exited' && service.exit_code !== null;
+    return coded ? `exited (code ${service.exit_code})` : STATE_LABELS[service.state];
+  }
+
+  protected stateDetail(service: ServiceHealth): string {
+    const running = service.state === 'running';
+    const at = running ? service.started_at : service.finished_at;
+    const elapsed = service.state === 'not_created' ? '' : elapsedSince(at, this.now());
+    const detail = running ? `up ${elapsed}` : `${elapsed} ago`;
+    return elapsed ? detail : '';
+  }
+
+  protected retry(): void {
+    void this.systemHealth.refresh();
+  }
+
+  protected restartService(project: ProjectHealth, service: ServiceHealth): void {
+    const label = this.startLabel(service);
+    this.perform(
+      {
+        title: `${label} ${service.name} in ${project.name}?`,
+        confirmLabel: `${label} ${service.name}`,
+        key: `${project.name}/${service.name}`,
+        sessions: service.name === 'claude' ? project : null,
+      },
+      () => this.systemHealth.restartService(project.name, service.name)
+    );
+  }
+
+  protected stopService(project: ProjectHealth, service: ServiceHealth): void {
+    this.perform(
+      {
+        title: `Stop ${service.name} in ${project.name}?`,
+        confirmLabel: `Stop ${service.name}`,
+        key: `${project.name}/${service.name}`,
+        sessions: service.name === 'claude' ? project : null,
+      },
+      () => this.systemHealth.stopService(project.name, service.name)
+    );
+  }
+
+  protected startProject(project: ProjectHealth): void {
+    this.perform({ key: `${project.name}/`, sessions: null }, () =>
+      this.systemHealth.startProject(project.name)
+    );
+  }
+
+  protected stopProject(project: ProjectHealth): void {
+    this.perform(
+      {
+        title: `Stop project ${project.name}?`,
+        confirmLabel: 'Stop project',
+        key: `${project.name}/`,
+        sessions: project,
+      },
+      () => this.systemHealth.stopProject(project.name)
+    );
+  }
+
+  protected restartProject(project: ProjectHealth): void {
+    this.perform(
+      {
+        title: `Restart project ${project.name}?`,
+        confirmLabel: 'Restart project',
+        key: `${project.name}/`,
+        sessions: project,
+      },
+      () => this.systemHealth.restartProject(project.name)
+    );
+  }
+
+  protected startLabel(service: ServiceHealth): string {
+    return START_LABELS[service.state];
+  }
+
+  protected confirm(): void {
+    const operation = this.pending();
+    this.pending.set(null);
+    if (operation) void operation.run();
+  }
+
+  protected cancel(): void {
+    this.pending.set(null);
+  }
+
+  private perform(spec: OperationSpec, operation: () => Promise<void>): void {
+    const run = () => this.execute(spec.key, operation);
+    const body = spec.sessions ? confirmationBody(spec.sessions) : '';
+    if (body) {
+      this.pending.set({
+        title: spec.title ?? '',
+        confirmLabel: spec.confirmLabel ?? '',
+        body,
+        run,
+      });
+    } else {
+      void run();
+    }
+  }
+
+  private async execute(key: string, operation: () => Promise<void>): Promise<void> {
+    this.actionError.set('');
+    this.busy.update((set) => new Set(set).add(key));
+    try {
+      await operation();
+    } catch (e: unknown) {
+      this.actionError.set(e instanceof Error ? e.message : String(e));
+    } finally {
+      this.busy.update((set) => {
+        const next = new Set(set);
+        next.delete(key);
+        return next;
+      });
+    }
+  }
+}

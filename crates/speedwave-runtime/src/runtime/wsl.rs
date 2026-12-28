@@ -193,6 +193,10 @@ impl WslRuntime {
     }
 
     fn network_command(&self, args: &[&str]) -> anyhow::Result<String> {
+        self.nerdctl_bounded(args)
+    }
+
+    fn nerdctl_bounded(&self, args: &[&str]) -> anyhow::Result<String> {
         let mut argv = vec!["nerdctl"];
         argv.extend_from_slice(args);
         let remote_cmd = super::shell_quote_argv(&argv);
@@ -509,6 +513,46 @@ impl ContainerRuntime for WslRuntime {
         Ok(super::parse_compose_ps_json(&output))
     }
 
+    fn engine_ps_all(&self, label_filter: &str, format: &str) -> anyhow::Result<String> {
+        self.nerdctl_bounded(&[
+            "ps",
+            "-a",
+            "--no-trunc",
+            "--filter",
+            label_filter,
+            "--format",
+            format,
+        ])
+    }
+
+    fn inspect_containers(&self, ids: &[String]) -> anyhow::Result<String> {
+        let mut args = vec!["inspect"];
+        args.extend(ids.iter().map(String::as_str));
+        self.nerdctl_bounded(&args)
+    }
+
+    fn compose_stop(&self, project: &str) -> anyhow::Result<()> {
+        let compose_file = wsl_compose_file_path(project)?;
+        self.run_in_distro(
+            &[
+                "nerdctl",
+                "compose",
+                "-f",
+                &compose_file,
+                "-p",
+                project,
+                "stop",
+            ],
+            false,
+        )?;
+        Ok(())
+    }
+
+    fn stop_container(&self, container: &str) -> anyhow::Result<()> {
+        self.nerdctl_bounded(&["stop", container])?;
+        Ok(())
+    }
+
     fn container_exec(&self, container: &str, cmd: &[&str]) -> Command {
         let distro = self.distro();
         let path_env = format!("PATH={}", consts::CONTAINER_PATH);
@@ -650,7 +694,7 @@ impl ContainerRuntime for WslRuntime {
     }
 
     fn compose_up_service(&self, project: &str, service: &str) -> anyhow::Result<()> {
-        super::validate_builtin_service_name(service)?;
+        super::validate_service_name(service)?;
         let compose_file = wsl_compose_file_path(project)?;
         self.ensure_claude_home_writable(project);
         let result = self.up_with_heal(project, &compose_file, super::UpMode::Service(service));
@@ -1601,6 +1645,65 @@ mod tests {
             .with_response(&format!("wsl.exe -d {distro} -- nerdctl rm -f stale-id"), "");
         let rt = WslRuntime::with_runner(Box::new(runner));
         assert!(rt.compose_down("wsl-cleanup-test").is_ok());
+    }
+
+    fn nerdctl_key(args: &[&str]) -> String {
+        let mut argv = vec!["nerdctl"];
+        argv.extend_from_slice(args);
+        format!(
+            "wsl.exe -d {} -- sh -c {}",
+            consts::wsl_distro_name(),
+            crate::runtime::shell_quote_argv(&argv)
+        )
+    }
+
+    #[test]
+    fn engine_ps_all_lists_every_container_that_carries_the_filter_label() {
+        let key = nerdctl_key(&[
+            "ps",
+            "-a",
+            "--no-trunc",
+            "--filter",
+            "label=com.docker.compose.project",
+            "--format",
+            "{{json .ID}}",
+        ]);
+        let rt = WslRuntime::with_runner(Box::new(MockRunner::new().with_response(&key, "\"a1\"")));
+
+        let output = rt
+            .engine_ps_all("label=com.docker.compose.project", "{{json .ID}}")
+            .unwrap();
+
+        assert_eq!(output, "\"a1\"");
+    }
+
+    #[test]
+    fn inspect_containers_inspects_all_ids_in_one_call() {
+        let key = nerdctl_key(&["inspect", "a1", "b2"]);
+        let rt = WslRuntime::with_runner(Box::new(MockRunner::new().with_response(&key, "[]")));
+
+        let output = rt
+            .inspect_containers(&["a1".to_string(), "b2".to_string()])
+            .unwrap();
+
+        assert_eq!(output, "[]");
+    }
+
+    #[test]
+    fn compose_stop_stops_the_project_and_removes_nothing() {
+        let compose_file = wsl_compose_file_path("acme").unwrap();
+        let key = nerdctl_key(&["compose", "-f", &compose_file, "-p", "acme", "stop"]);
+        let rt = WslRuntime::with_runner(Box::new(MockRunner::new().with_response(&key, "")));
+
+        assert!(rt.compose_stop("acme").is_ok());
+    }
+
+    #[test]
+    fn stop_container_stops_the_named_container() {
+        let key = nerdctl_key(&["stop", "speedwave_acme_proxy"]);
+        let rt = WslRuntime::with_runner(Box::new(MockRunner::new().with_response(&key, "")));
+
+        assert!(rt.stop_container("speedwave_acme_proxy").is_ok());
     }
 
     fn bounded_up_key(project: &str, flags: &[&str]) -> String {

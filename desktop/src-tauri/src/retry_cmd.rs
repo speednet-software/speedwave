@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 
-use crate::chat::{validate_retry_uuid, ChatSession};
+use crate::chat::validate_retry_uuid;
 use crate::chat_registry::{self, SharedChatSessions, TabEntry};
 use crate::history::validate_session_id;
 
@@ -86,14 +86,7 @@ impl SessionDriver for ChatSessionDriver<'_> {
                 .session
                 .lock()
                 .map_err(|e| format!("session lock poisoned: {e}"))?;
-            std::mem::replace(
-                &mut *guard,
-                ChatSession::new(
-                    &self.entry.project,
-                    &self.tab_id,
-                    self.entry.transcript.clone(),
-                ),
-            )
+            std::mem::replace(&mut *guard, self.entry.fresh_session(&self.tab_id))
         };
         old.stop().map_err(|e| e.to_string())?;
         drop(old);
@@ -488,24 +481,6 @@ mod tests {
         let resolved = tab_entry_for_retry(&reg, TAB_A).unwrap();
         assert!(std::sync::Arc::ptr_eq(&resolved.session, &entry.session));
         assert_eq!(resolved.project, "acme");
-    }
-
-    #[test]
-    fn the_retry_driver_replaces_the_session_with_the_same_tab_identity() {
-        let source = include_str!("retry_cmd.rs");
-        let stop_impl = source
-            .split("fn stop(&mut self) -> Result<(), String> {")
-            .nth(1)
-            .unwrap();
-        let body = &stop_impl[..stop_impl.find("fn start_with_retry").unwrap()];
-        assert!(
-            body.contains("self.entry.project") && body.contains("self.tab_id"),
-            "the replacement session must carry the tab's own project and tab id"
-        );
-        assert!(
-            body.contains("self.entry.transcript.clone()"),
-            "the replacement session must keep the tab's transcript slot"
-        );
     }
 
     #[test]
