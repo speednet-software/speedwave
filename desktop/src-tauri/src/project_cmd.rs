@@ -23,9 +23,7 @@ pub(crate) fn list_projects() -> Result<ProjectList, String> {
 }
 
 fn apply_switch_project(machine: &mut MachineSettings, name: &str) -> Result<(), String> {
-    if machine.find_project(name).is_none() {
-        return Err(format!("Project '{}' not found", name));
-    }
+    machine.require_project(name).map_err(|e| e.to_string())?;
     machine.active_project = Some(name.to_string());
     Ok(())
 }
@@ -428,8 +426,8 @@ mod tests {
         assert!(result.is_err());
         let err = result.unwrap_err().to_string();
         assert!(
-            err.contains("not found"),
-            "expected 'not found' error, got: {err}"
+            err.contains("is not registered"),
+            "expected 'not registered' error, got: {err}"
         );
         assert!(
             err.contains("nonexistent"),

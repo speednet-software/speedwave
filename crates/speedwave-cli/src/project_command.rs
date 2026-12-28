@@ -126,16 +126,16 @@ fn resolve_project_fallback(machine: &MachineSettings) -> anyhow::Result<String>
 
 fn project_dir(machine: &MachineSettings, name: &str) -> anyhow::Result<PathBuf> {
     machine
-        .find_project(name)
+        .require_project(name)
         .map(|p| PathBuf::from(&p.dir))
-        .ok_or_else(|| {
+        .map_err(|error| {
             let available = machine
                 .projects
                 .iter()
                 .map(|p| p.name.as_str())
                 .collect::<Vec<_>>()
                 .join(", ");
-            anyhow::anyhow!("project '{name}' is not registered. Available projects: {available}")
+            anyhow::anyhow!("{error}. Available projects: {available}")
         })
 }
 

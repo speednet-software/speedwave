@@ -329,9 +329,10 @@ pub(crate) fn resolve_login_dirs(
     project: &str,
 ) -> Result<(std::path::PathBuf, std::path::PathBuf), String> {
     let machine = settings::load_machine().map_err(|e| format!("Failed to load settings: {e}"))?;
-    if machine.settings.find_project(project).is_none() {
-        return Err(format!("project '{project}' is not registered"));
-    }
+    machine
+        .settings
+        .require_project(project)
+        .map_err(|e| e.to_string())?;
     let home = dirs::home_dir().ok_or_else(|| "cannot determine home directory".to_string())?;
     let data_dir = speedwave_runtime::api::consts::data_dir().clone();
     Ok((home, data_dir))
