@@ -25,6 +25,7 @@ struct Hit {
 }
 
 static ANNOUNCED: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+static FAILED: Mutex<BTreeMap<String, plan::PlanId>> = Mutex::new(BTreeMap::new());
 
 /// Applies the services whose settings the organization changed, while the stack runs.
 pub fn apply_managed_change(
@@ -45,13 +46,31 @@ fn apply_in(
     probe: &dyn StackProbe,
 ) -> Result<ManagedApplied, ApplyError> {
     let hits = detect(env, project)?;
-    let mut done = ManagedApplied::default();
-    if !hits.is_empty() && probe.runs(project) {
-        announce(project, &hits);
-        let services: Vec<String> = hits.iter().map(|hit| hit.service.clone()).collect();
-        let input = ApplyInput::new(Intent::Selected(services));
-        let applied = apply::run_in(env, build_root, rt, project, &input, probe)?;
-        done = outcome(&hits, &applied.applied);
+    if hits.is_empty() {
+        forget(project);
+        Ok(ManagedApplied::default())
+    } else if !probe.runs(project) || failed_before(env, project) {
+        Ok(ManagedApplied::default())
+    } else {
+        apply_hits(env, build_root, rt, project, probe, &hits)
+    }
+}
+
+fn apply_hits(
+    env: &Env<'_>,
+    build_root: &Path,
+    rt: &LockedRuntime,
+    project: &str,
+    probe: &dyn StackProbe,
+    hits: &[Hit],
+) -> Result<ManagedApplied, ApplyError> {
+    announce(project, hits);
+    let services: Vec<String> = hits.iter().map(|hit| hit.service.clone()).collect();
+    let input = ApplyInput::new(Intent::Selected(services));
+    let result = apply::run_in(env, build_root, rt, project, &input, probe);
+    note_result(env, project, result.is_ok());
+    result.map(|applied| {
+        let done = outcome(hits, &applied.applied);
         if !done.services.is_empty() {
             log::info!(
                 "organization change applied in '{project}': services {:?}, inputs {:?}",
@@ -59,10 +78,29 @@ fn apply_in(
                 done.fields
             );
         }
-    } else if hits.is_empty() {
-        forget(project);
-    }
-    Ok(done)
+        done
+    })
+}
+
+fn failed_before(env: &Env<'_>, project: &str) -> bool {
+    current_plan_id(env, project).is_some_and(|id| {
+        lock_failed()
+            .get(project)
+            .is_some_and(|failed| *failed == id)
+    })
+}
+
+fn note_result(env: &Env<'_>, project: &str, succeeded: bool) {
+    let id = current_plan_id(env, project).filter(|_| !succeeded);
+    let mut failed = lock_failed();
+    match id {
+        Some(id) => failed.insert(project.to_string(), id),
+        None => failed.remove(project),
+    };
+}
+
+fn current_plan_id(env: &Env<'_>, project: &str) -> Option<plan::PlanId> {
+    plan::compute(env, project).ok().map(|computed| computed.id)
 }
 
 fn detect(env: &Env<'_>, project: &str) -> Result<Vec<Hit>, SettingsError> {
@@ -131,10 +169,17 @@ fn announce(project: &str, hits: &[Hit]) {
 
 fn forget(project: &str) {
     lock_announced().remove(project);
+    lock_failed().remove(project);
 }
 
 fn lock_announced() -> std::sync::MutexGuard<'static, BTreeMap<String, String>> {
     ANNOUNCED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn lock_failed() -> std::sync::MutexGuard<'static, BTreeMap<String, plan::PlanId>> {
+    FAILED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
@@ -178,6 +223,29 @@ mod tests {
         )
         .unwrap();
         (done, handles)
+    }
+
+    fn failing_runtime(
+        fixture: &Fixture,
+    ) -> (LockedRuntime, crate::runtime::mock_runtime::MockHandles) {
+        crate::runtime::mock_runtime::MockRuntimeBuilder::new()
+            .with_data_dir(fixture.data.path())
+            .with_image_exists_default(true)
+            .with_fail_on_up_service(&["mcp-hub"])
+            .build()
+    }
+
+    fn apply_with_runtime(
+        fixture: &Fixture,
+        rt: &LockedRuntime,
+    ) -> Result<ManagedApplied, ApplyError> {
+        apply_in(
+            &fixture.env(),
+            fixture.build_root.path(),
+            rt,
+            &fixture.project,
+            &Probe(true),
+        )
     }
 
     fn recreated(handles: &crate::runtime::mock_runtime::MockHandles) -> Vec<String> {
@@ -295,5 +363,33 @@ mod tests {
             vec!["tryb dostępu"]
         );
         assert!(managed["claude"].is_empty());
+    }
+
+    #[test]
+    fn a_failed_apply_is_not_tried_again_while_the_plan_stays_the_same() {
+        let mut fixture = settled("mdm-retry-same", &[], Managed::default());
+        fixture.organization = read_only_policy();
+        let (rt, handles) = failing_runtime(&fixture);
+
+        let first = apply_with_runtime(&fixture, &rt);
+        let second = apply_with_runtime(&fixture, &rt);
+
+        assert!(first.is_err());
+        assert_eq!(second.unwrap(), ManagedApplied::default());
+        assert_eq!(recreated(&handles), vec!["mcp-hub"]);
+    }
+
+    #[test]
+    fn a_failed_apply_is_tried_again_once_the_plan_changes() {
+        let mut fixture = settled("mdm-retry-changed", &["redmine"], Managed::default());
+        fixture.organization = read_only_policy();
+        let (rt, handles) = failing_runtime(&fixture);
+        assert!(apply_with_runtime(&fixture, &rt).is_err());
+
+        fixture.enable(&["redmine", "slack"]);
+        let again = apply_with_runtime(&fixture, &rt);
+
+        assert!(again.is_err());
+        assert_eq!(recreated(&handles), vec!["mcp-hub", "mcp-hub"]);
     }
 }
