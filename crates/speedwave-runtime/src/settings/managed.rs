@@ -42,7 +42,7 @@ struct ManagedMachine {
     ui: Option<UiPrefsConfig>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(super) struct Managed {
     pub(super) machine: Option<Value>,
     pub(super) projects: Option<Value>,

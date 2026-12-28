@@ -19,6 +19,8 @@ pub enum Intent {
     Start,
     /// Every service, recreated.
     Recreate,
+    /// The named services whose settings changed, only while the stack runs.
+    Selected(Vec<String>),
     /// One service, recreated.
     Service(String),
 }
@@ -42,7 +44,7 @@ enum Source<'a> {
 /// How to apply a project's settings.
 pub struct ApplyInput<'a> {
     intent: Intent,
-    expected: Option<plan::PlanId>,
+    pub(super) expected: Option<plan::PlanId>,
     bridges: Option<&'a HostBridgesInfo>,
     source: Source<'a>,
     stop: Stop,
@@ -190,21 +192,31 @@ fn run_rendered(
     project: &str,
     input: &ApplyInput<'_>,
 ) -> Result<Applied, ApplyError> {
+    in_current_env(input.bridges, |env, build_root| {
+        run_in(env, build_root, rt, project, input, &RuntimeProbe(rt))
+    })
+}
+
+pub(super) fn in_current_env<T>(
+    bridges: Option<&HostBridgesInfo>,
+    run: impl FnOnce(&Env<'_>, &Path) -> Result<T, ApplyError>,
+) -> Result<T, ApplyError> {
     let bundle = crate::bundle::load_current_bundle_manifest().map_err(ApplyError::Prepare)?;
     let build_root = crate::build::resolve_build_root().map_err(ApplyError::Prepare)?;
-    let disk_bridges = match input.bridges {
+    let disk_bridges = match bridges {
         Some(_) => HostBridgesInfo::default(),
         None => compose::host_bridges_from_disk(),
     };
     let env = Env {
         data_dir: crate::consts::data_dir(),
-        bridges: input.bridges.unwrap_or(&disk_bridges),
+        bridges: bridges.unwrap_or(&disk_bridges),
         bundle: &bundle,
+        managed: None,
     };
-    run_in(&env, &build_root, rt, project, input, &RuntimeProbe(rt))
+    run(&env, &build_root)
 }
 
-fn run_in(
+pub(super) fn run_in(
     env: &Env<'_>,
     build_root: &Path,
     rt: &LockedRuntime,
@@ -243,7 +255,7 @@ fn run_locked(
         &computed.id,
         ApplyError::PlanChanged,
     )?;
-    if input.intent == Intent::Converge && !probe.runs(project) {
+    if waits_for_a_running_stack(&input.intent) && !probe.runs(project) {
         Ok(Applied {
             applied: Vec::new(),
             note: Some(plan::NEXT_START.to_string()),
@@ -252,6 +264,10 @@ fn run_locked(
     } else {
         start(env, build_root, rt, project, input)
     }
+}
+
+fn waits_for_a_running_stack(intent: &Intent) -> bool {
+    matches!(intent, Intent::Converge | Intent::Selected(_))
 }
 
 fn check_expected(
@@ -273,7 +289,7 @@ fn start(
     input: &ApplyInput<'_>,
 ) -> Result<Applied, ApplyError> {
     check_prerequisites()?;
-    let inputs = plan::load_project(env.data_dir, project)?;
+    let inputs = plan::load_project(env, project)?;
     let state = applied::read(env.data_dir, project).unwrap_or_default();
     let first = render_confirmed(
         env,
@@ -286,11 +302,12 @@ fn start(
     let images_built = build_images(env, build_root, rt, &inputs, input)?;
     let rendered = render_after_plugin_images(env, project, &inputs, &state, input, first)?;
     let targets = targets(&input.intent, &rendered.fingerprints, &state)?;
+    let influence = organization_influence(env, project, &rendered.fingerprints);
     let saved = SavedCompose::save(env.data_dir, project, &rendered.yaml)?;
     let stopped = stop_stack(rt, project, input.stop)?;
     validate_rendered(rt, project, saved, stopped)?;
     let outcome = bring_up(rt, project, &input.intent, &targets);
-    let known = Known::Rendered(&rendered.fingerprints);
+    let known = Known::Rendered(&rendered.fingerprints, influence.as_ref());
     record(env.data_dir, project, known, state, outcome, stopped).map(|applied| Applied {
         images_built,
         ..applied
@@ -529,6 +546,18 @@ fn after_stop(error: ApplyError, stopped: bool) -> ApplyError {
     }
 }
 
+fn organization_influence(
+    env: &Env<'_>,
+    project: &str,
+    current: &Fingerprints,
+) -> Option<plan::Influence> {
+    plan::organization_influence(env, project, current)
+        .inspect_err(|error| {
+            log::warn!("the organization influence of '{project}' was not recorded: {error}");
+        })
+        .ok()
+}
+
 fn targets(
     intent: &Intent,
     current: &Fingerprints,
@@ -539,13 +568,24 @@ fn targets(
         Intent::Start | Intent::Recreate => Ok(all()),
         Intent::Service(name) if current.contains_key(name) => Ok(vec![name.clone()]),
         Intent::Service(name) => Err(not_in_project(name)),
-        Intent::Converge => Ok(plan::assemble(current.clone(), Some(state))
-            .services
-            .into_iter()
-            .filter(|service| service.restart_needed.is_some())
-            .map(|service| service.service)
-            .collect()),
+        Intent::Converge => Ok(pending(current, state, |_| true)),
+        Intent::Selected(names) => Ok(pending(current, state, |service| {
+            names.iter().any(|name| name == service)
+        })),
     }
+}
+
+fn pending(
+    current: &Fingerprints,
+    state: &AppliedState,
+    wanted: impl Fn(&str) -> bool,
+) -> Vec<String> {
+    plan::assemble(current.clone(), Some(state))
+        .services
+        .into_iter()
+        .filter(|service| service.restart_needed.is_some() && wanted(&service.service))
+        .map(|service| service.service)
+        .collect()
 }
 
 struct UpOutcome {
@@ -576,7 +616,7 @@ fn bring_up(rt: &LockedRuntime, project: &str, intent: &Intent, targets: &[Strin
         Intent::Start => UpOutcome::all(targets, rt.compose_up(project)),
         Intent::Recreate => UpOutcome::all(targets, rt.compose_up_recreate(project)),
         Intent::Service(name) => UpOutcome::all(targets, rt.compose_up_service(project, name)),
-        Intent::Converge => converge(rt, project, targets),
+        Intent::Converge | Intent::Selected(_) => converge(rt, project, targets),
     }
 }
 
@@ -656,21 +696,28 @@ fn merge(mut done: Vec<String>, outcome: UpOutcome) -> UpOutcome {
 }
 
 enum Known<'a> {
-    Rendered(&'a Fingerprints),
+    Rendered(&'a Fingerprints, Option<&'a plan::Influence>),
     Provided(&'a [String]),
 }
 
 impl Known<'_> {
     fn contains(&self, service: &str) -> bool {
         match self {
-            Known::Rendered(current) => current.contains_key(service),
+            Known::Rendered(current, _) => current.contains_key(service),
             Known::Provided(names) => names.iter().any(|name| name == service),
         }
     }
 
     fn inputs(&self, service: &str) -> Option<&BTreeMap<String, String>> {
         match self {
-            Known::Rendered(current) => current.get(service),
+            Known::Rendered(current, _) => current.get(service),
+            Known::Provided(_) => None,
+        }
+    }
+
+    fn influence(&self, service: &str) -> Option<&BTreeSet<String>> {
+        match self {
+            Known::Rendered(_, influence) => influence.and_then(|influence| influence.get(service)),
             Known::Provided(_) => None,
         }
     }
@@ -694,6 +741,11 @@ fn record(
         .into_iter()
         .filter(|name| known.contains(name))
         .collect();
+    let mut managed: plan::Influence = previous
+        .managed
+        .into_iter()
+        .filter(|(name, _)| known.contains(name))
+        .collect();
     for name in &outcome.done {
         match known.inputs(name) {
             Some(inputs) => {
@@ -701,6 +753,14 @@ fn record(
             }
             None => {
                 services.remove(name);
+            }
+        }
+        match known.influence(name) {
+            Some(influence) => {
+                managed.insert(name.clone(), influence.clone());
+            }
+            None => {
+                managed.remove(name);
             }
         }
         failures.remove(name);
@@ -713,7 +773,15 @@ fn record(
         );
         failures.extend(outcome.failed.iter().cloned());
     }
-    let written = applied::write(data_dir, project, &AppliedState { services, failures });
+    let written = applied::write(
+        data_dir,
+        project,
+        &AppliedState {
+            services,
+            failures,
+            managed,
+        },
+    );
     if let (Err(error), Known::Provided(_)) = (&written, &known) {
         log::warn!("applied.json of '{project}' was not updated after the restore: {error}");
     } else {
@@ -739,145 +807,9 @@ fn record(
 #[cfg(test)]
 #[expect(clippy::unwrap_used, reason = "test code asserts via unwrap")]
 mod tests {
+    use super::super::test_support::Fixture;
     use super::*;
-    use crate::bundle::BundleManifest;
-    use crate::compose::HostBridgesInfo;
-    use crate::config::{IntegrationConfig, IntegrationsConfig};
     use crate::runtime::mock_runtime::{MockHandles, MockRuntimeBuilder};
-
-    struct Probe(bool);
-
-    impl StackProbe for Probe {
-        fn runs(&self, _project: &str) -> bool {
-            self.0
-        }
-    }
-
-    struct Fixture {
-        data: tempfile::TempDir,
-        _project_dir: tempfile::TempDir,
-        build_root: tempfile::TempDir,
-        project: String,
-        bundle: BundleManifest,
-        bridges: HostBridgesInfo,
-    }
-
-    impl Fixture {
-        fn new(project: &str, integrations: &[&str]) -> Self {
-            let data = tempfile::tempdir().unwrap();
-            let project_dir = tempfile::tempdir().unwrap();
-            super::super::register_project_in(
-                data.path(),
-                project,
-                project_dir.path().to_str().unwrap(),
-            )
-            .unwrap();
-            super::super::update_in(data.path(), project, |settings| {
-                let mut llm = crate::config::LlmConfig::default();
-                crate::config::migrate_llm(&mut llm, crate::config::AnthropicEvidence::Oauth);
-                settings.claude = Some(crate::config::ClaudeOverrides {
-                    llm: Some(llm),
-                    ..Default::default()
-                });
-            })
-            .unwrap();
-            let fixture = Self {
-                data,
-                _project_dir: project_dir,
-                build_root: tempfile::tempdir().unwrap(),
-                project: project.to_string(),
-                bundle: BundleManifest::for_tests("bundle-a"),
-                bridges: HostBridgesInfo::default(),
-            };
-            fixture.enable(integrations);
-            fixture
-        }
-
-        fn enable(&self, names: &[&str]) {
-            let toggle = || {
-                Some(IntegrationConfig {
-                    enabled: Some(true),
-                    ..Default::default()
-                })
-            };
-            super::super::update_in(self.data.path(), &self.project, |settings| {
-                let mut integrations = IntegrationsConfig::default();
-                for name in names {
-                    match *name {
-                        "redmine" => integrations.redmine = toggle(),
-                        "slack" => integrations.slack = toggle(),
-                        "office" => integrations.office = toggle(),
-                        other => panic!("unknown integration {other}"),
-                    }
-                }
-                settings.integrations = Some(integrations);
-            })
-            .unwrap();
-        }
-
-        fn env(&self) -> Env<'_> {
-            Env {
-                data_dir: self.data.path(),
-                bridges: &self.bridges,
-                bundle: &self.bundle,
-            }
-        }
-
-        fn runtime(&self) -> (LockedRuntime, MockHandles) {
-            MockRuntimeBuilder::new()
-                .with_data_dir(self.data.path())
-                .with_image_exists_default(true)
-                .build()
-        }
-
-        fn run(
-            &self,
-            rt: &LockedRuntime,
-            intent: &Intent,
-            expected: Option<&plan::PlanId>,
-            running: bool,
-        ) -> Result<Applied, ApplyError> {
-            let mut input = ApplyInput::new(intent.clone());
-            input.expected = expected.cloned();
-            self.run_input(rt, &input, running)
-        }
-
-        fn run_input(
-            &self,
-            rt: &LockedRuntime,
-            input: &ApplyInput<'_>,
-            running: bool,
-        ) -> Result<Applied, ApplyError> {
-            run_in(
-                &self.env(),
-                self.build_root.path(),
-                rt,
-                &self.project,
-                input,
-                &Probe(running),
-            )
-        }
-
-        fn state(&self) -> Option<AppliedState> {
-            applied::read(self.data.path(), &self.project)
-        }
-
-        fn compose_file(&self) -> std::path::PathBuf {
-            compose::compose_output_path_in(self.data.path(), &self.project).unwrap()
-        }
-
-        fn write_credential(&self, service: &str, field: &str, value: &str) {
-            let dir = compose::resolve_tokens_dir_in(self.data.path(), &self.project).join(service);
-            std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(dir.join(field), value).unwrap();
-        }
-
-        fn computed(&self) -> Computed {
-            plan::compute(&self.env(), &self.project).unwrap()
-        }
-    }
-
-    use super::plan::Computed;
 
     fn started(handles: &MockHandles) -> Vec<&'static str> {
         handles.start_events()
