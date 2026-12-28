@@ -150,13 +150,15 @@ impl PluginLogin {
         progress(LoginProgress::Exchanging);
         let token = match exchange_code(
             &self.http_client,
-            &self.oauth,
-            &self.token_url,
+            &TokenRequest {
+                oauth: &self.oauth,
+                token_url: &self.token_url,
+                redirect_uri: &self.session.redirect_uri,
+                client_id: &self.client_id,
+                client_secret: self.client_secret.as_deref(),
+                verifier: &self.session.verifier,
+            },
             &code,
-            &self.session.redirect_uri,
-            &self.client_id,
-            self.client_secret.as_deref(),
-            &self.session.verifier,
         )
         .await
         {
@@ -269,16 +271,28 @@ fn project_base_url_to_mount(
     crate::oauth_login::save_credential_file(&dir, field, value)
 }
 
+struct TokenRequest<'a> {
+    oauth: &'a PluginOAuthSpec,
+    token_url: &'a str,
+    redirect_uri: &'a str,
+    client_id: &'a str,
+    client_secret: Option<&'a str>,
+    verifier: &'a str,
+}
+
 async fn exchange_code(
     client: &reqwest::Client,
-    oauth: &PluginOAuthSpec,
-    token_url: &str,
+    request: &TokenRequest<'_>,
     code: &str,
-    redirect_uri: &str,
-    client_id: &str,
-    client_secret: Option<&str>,
-    verifier: &str,
 ) -> Result<TokenResponse, String> {
+    let TokenRequest {
+        oauth,
+        token_url,
+        redirect_uri,
+        client_id,
+        client_secret,
+        verifier,
+    } = *request;
     let mut form: Vec<(&str, &str)> = vec![
         ("grant_type", "authorization_code"),
         ("code", code),
@@ -379,11 +393,7 @@ fn build_provider_data(
 }
 
 #[cfg(test)]
-#[expect(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    reason = "unwrap/expect are fine in test assertions"
-)]
+#[expect(clippy::unwrap_used, reason = "unwrap is fine in test assertions")]
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -507,13 +517,15 @@ mod tests {
         .await;
         let token = exchange_code(
             &client(),
-            &spec(),
-            &url,
+            &TokenRequest {
+                oauth: &spec(),
+                token_url: &url,
+                redirect_uri: "http://127.0.0.1:1/callback",
+                client_id: "cid",
+                client_secret: Some("sec"),
+                verifier: "ver",
+            },
             "code1",
-            "http://127.0.0.1:1/callback",
-            "cid",
-            Some("sec"),
-            "ver",
         )
         .await
         .unwrap();
@@ -545,13 +557,15 @@ mod tests {
             stub_token_endpoint(200, r#"{"access_token":"at","expires_in":60}"#).await;
         let token = exchange_code(
             &client(),
-            &s,
-            &url,
+            &TokenRequest {
+                oauth: &s,
+                token_url: &url,
+                redirect_uri: "http://127.0.0.1:1/callback",
+                client_id: "cid",
+                client_secret: Some("sec"),
+                verifier: "ver",
+            },
             "code1",
-            "http://127.0.0.1:1/callback",
-            "cid",
-            Some("sec"),
-            "ver",
         )
         .await
         .unwrap();
@@ -569,13 +583,15 @@ mod tests {
         let (url, handle) = stub_token_endpoint(400, r#"{"error":"invalid_grant"}"#).await;
         let err = exchange_code(
             &client(),
-            &spec(),
-            &url,
+            &TokenRequest {
+                oauth: &spec(),
+                token_url: &url,
+                redirect_uri: "http://127.0.0.1:1/callback",
+                client_id: "cid",
+                client_secret: None,
+                verifier: "v",
+            },
             "c",
-            "http://127.0.0.1:1/callback",
-            "cid",
-            None,
-            "v",
         )
         .await
         .map(|_| ())
@@ -592,13 +608,15 @@ mod tests {
         let (url, handle) = stub_token_endpoint(500, "not json at all").await;
         let err = exchange_code(
             &client(),
-            &spec(),
-            &url,
+            &TokenRequest {
+                oauth: &spec(),
+                token_url: &url,
+                redirect_uri: "http://127.0.0.1:1/callback",
+                client_id: "cid",
+                client_secret: None,
+                verifier: "v",
+            },
             "c",
-            "http://127.0.0.1:1/callback",
-            "cid",
-            None,
-            "v",
         )
         .await
         .map(|_| ())
@@ -615,13 +633,15 @@ mod tests {
         let (url, handle) = stub_token_endpoint(200, "{not valid json").await;
         let err = exchange_code(
             &client(),
-            &spec(),
-            &url,
+            &TokenRequest {
+                oauth: &spec(),
+                token_url: &url,
+                redirect_uri: "http://127.0.0.1:1/callback",
+                client_id: "cid",
+                client_secret: None,
+                verifier: "v",
+            },
             "c",
-            "http://127.0.0.1:1/callback",
-            "cid",
-            None,
-            "v",
         )
         .await
         .map(|_| ())
