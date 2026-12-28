@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 
-use crate::chat::{validate_retry_uuid, ChatSession};
+use crate::chat::validate_retry_uuid;
 use crate::chat_registry::{self, SharedChatSessions, TabEntry};
 use crate::history::validate_session_id;
 
@@ -86,14 +86,7 @@ impl SessionDriver for ChatSessionDriver<'_> {
                 .session
                 .lock()
                 .map_err(|e| format!("session lock poisoned: {e}"))?;
-            std::mem::replace(
-                &mut *guard,
-                ChatSession::new(
-                    &self.entry.project,
-                    &self.tab_id,
-                    self.entry.transcript.clone(),
-                ),
-            )
+            std::mem::replace(&mut *guard, self.entry.fresh_session(&self.tab_id))
         };
         old.stop().map_err(|e| e.to_string())?;
         drop(old);

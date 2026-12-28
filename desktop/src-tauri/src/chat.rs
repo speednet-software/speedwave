@@ -2308,6 +2308,11 @@ impl ChatSession {
         }
     }
 
+    pub(crate) fn sharing_instance(mut self, handle: Arc<Mutex<Option<String>>>) -> Self {
+        self.instance_id = handle;
+        self
+    }
+
     pub(crate) fn first_turn_gate(&self) -> FirstTurnGate {
         self.first_turn_gate.clone()
     }

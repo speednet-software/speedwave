@@ -33,6 +33,13 @@ pub struct ChatSessions {
 
 pub type SharedChatSessions = Arc<ChatSessions>;
 
+impl TabEntry {
+    pub(crate) fn fresh_session(&self, tab_id: &str) -> ChatSession {
+        ChatSession::new(&self.project, tab_id, self.transcript.clone())
+            .sharing_instance(Arc::clone(&self.instance))
+    }
+}
+
 impl ChatSessions {
     fn lock_tabs(&self) -> std::sync::MutexGuard<'_, HashMap<String, TabEntry>> {
         self.tabs.lock().unwrap_or_else(PoisonError::into_inner)
@@ -262,6 +269,30 @@ mod tests {
             vec!["inst-a".to_string(), "inst-b".to_string()]
         );
         assert!(reg.instance_ids_of_project("nobody").is_empty());
+    }
+
+    #[test]
+    fn a_tab_reports_the_instance_of_the_session_that_replaced_its_first_one() {
+        let reg = ChatSessions::default();
+        let entry = reg.prepare(TAB_A, "acme").unwrap();
+
+        let fresh = entry.fresh_session(TAB_A);
+        let stale = std::mem::replace(&mut *entry.session.lock().unwrap(), fresh);
+        drop(stale);
+        *entry
+            .session
+            .lock()
+            .unwrap()
+            .instance_handle()
+            .lock()
+            .unwrap() = Some("inst-a".to_string());
+
+        assert_eq!(
+            reg.instance_ids_of_project("acme")
+                .into_iter()
+                .collect::<Vec<_>>(),
+            vec!["inst-a".to_string()]
+        );
     }
 
     #[test]
