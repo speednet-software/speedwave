@@ -343,8 +343,8 @@ mod tests {
         let json = serde_json::to_value(&report).unwrap();
         assert_eq!(json["mdm_applied"], serde_json::json!([]));
 
-        let json = serde_json::to_value(report.with_mdm_applied(vec!["access mode".to_string()]))
-            .unwrap();
+        let json =
+            serde_json::to_value(report.with_mdm_applied(vec!["access mode".to_string()])).unwrap();
         assert_eq!(json["mdm_applied"], serde_json::json!(["access mode"]));
     }
 }
