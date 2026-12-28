@@ -53,23 +53,6 @@ fn instructions_for_ui(verified: bool, instructions: Option<&str>) -> Option<Str
     Some(s.to_string())
 }
 
-pub(crate) fn validate_credential_field(key: &str, value: &str) -> Result<(), String> {
-    if key.contains('/') || key.contains('\\') || key.contains("..") || key.contains('\0') {
-        return Err(format!("invalid field name: {}", key));
-    }
-    if value.contains('\0') {
-        return Err(format!("value for '{}' contains null byte", key));
-    }
-    if value.len() > crate::types::MAX_CREDENTIAL_BYTES {
-        return Err(format!(
-            "value for '{}' exceeds {} bytes",
-            key,
-            crate::types::MAX_CREDENTIAL_BYTES
-        ));
-    }
-    Ok(())
-}
-
 #[tauri::command]
 pub fn get_plugins(project: String) -> Result<PluginsResponse, String> {
     check_project(&project)?;
@@ -431,30 +414,10 @@ pub fn save_plugin_credentials(
     log::info!("saving plugin credentials for project={project} slug={slug}");
 
     let manifest = plugin::require_verified_manifest(&slug)?;
-    save_plugin_credentials_in(consts::data_dir(), &project, &manifest, &credentials)?;
+    plugin::save_plugin_credentials_in(consts::data_dir(), &project, &manifest, &credentials)
+        .map_err(|e| e.to_string())?;
     crate::integrations_cmd::restage_container_secrets(&project);
     Ok(())
-}
-
-fn save_plugin_credentials_in(
-    data_dir: &std::path::Path,
-    project: &str,
-    manifest: &plugin::PluginManifest,
-    credentials: &HashMap<String, String>,
-) -> Result<(), String> {
-    for (key, value) in credentials {
-        let field = manifest
-            .auth_fields
-            .iter()
-            .find(|f| f.key == *key)
-            .ok_or_else(|| format!("field '{}' not allowed for plugin '{}'", key, manifest.slug))?;
-        validate_credential_field(key, value)?;
-        plugin::validate_credential_value(field, value)?;
-    }
-
-    let sid = manifest.service_id.as_deref().unwrap_or(&manifest.slug);
-    plugin::write_plugin_credentials_in(data_dir, project, sid, &manifest.auth_fields, credentials)
-        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -574,7 +537,7 @@ fn delete_plugin_credential_field_in(
             key, manifest.slug
         ));
     };
-    validate_credential_field(key, "")?;
+    plugin::validate_credential_field(key, "")?;
 
     if field.is_secret {
         plugin::remove_plugin_secret_in(data_dir, project, sid, key).map_err(|e| e.to_string())?;
@@ -631,26 +594,6 @@ mod tests {
             .write(&secret_name(project, sid, key), SENTINEL)
             .unwrap();
         std::fs::remove_file(data_dir.join("secret-store.key")).unwrap();
-    }
-
-    fn read_secret(
-        data_dir: &std::path::Path,
-        project: &str,
-        sid: &str,
-        key: &str,
-    ) -> Option<String> {
-        SecretStore::open(data_dir)
-            .unwrap()
-            .read(&secret_name(project, sid, key))
-            .unwrap()
-            .map(|value| value.as_str().to_string())
-    }
-
-    fn no_plaintext(data_dir: &std::path::Path, needle: &str) {
-        assert!(
-            crate::types::test_support::files_containing(data_dir, needle).is_empty(),
-            "a secret is stored as plaintext"
-        );
     }
 
     #[test]
@@ -1143,30 +1086,6 @@ mod tests {
     }
 
     #[test]
-    fn credential_field_validation_rejects_path_traversal() {
-        assert!(validate_credential_field("../../etc/passwd", "val").is_err());
-        assert!(validate_credential_field("foo\\bar", "val").is_err());
-        assert!(validate_credential_field("foo..bar", "val").is_err());
-        assert!(validate_credential_field("valid_key", "val").is_ok());
-    }
-
-    #[test]
-    fn credential_field_validation_rejects_null_bytes() {
-        assert!(validate_credential_field("key\0evil", "val").is_err());
-        assert!(validate_credential_field("key", "val\0ue").is_err());
-    }
-
-    #[test]
-    fn credential_value_length_limit() {
-        let max_len = crate::types::MAX_CREDENTIAL_BYTES;
-        let at_limit = "a".repeat(max_len);
-        assert!(validate_credential_field("key", &at_limit).is_ok());
-
-        let over_limit = "a".repeat(max_len + 1);
-        assert!(validate_credential_field("key", &over_limit).is_err());
-    }
-
-    #[test]
     fn oauth_seed_path_is_off_mount() {
         let base = std::path::Path::new("/data");
         let seed = plugin::oauth_seed_file_in(base, "proj", "my-plugin");
@@ -1403,251 +1322,6 @@ mod tests {
             .collect()
     }
 
-    fn fs_snapshot(
-        root: &std::path::Path,
-    ) -> std::collections::BTreeMap<std::path::PathBuf, Option<Vec<u8>>> {
-        fn walk(
-            root: &std::path::Path,
-            dir: &std::path::Path,
-            out: &mut std::collections::BTreeMap<std::path::PathBuf, Option<Vec<u8>>>,
-        ) {
-            for entry in std::fs::read_dir(dir).unwrap() {
-                let path = entry.unwrap().path();
-                let rel = path.strip_prefix(root).unwrap().to_path_buf();
-                if path.is_dir() {
-                    out.insert(rel, None);
-                    walk(root, &path, out);
-                } else {
-                    out.insert(rel, Some(std::fs::read(&path).unwrap()));
-                }
-            }
-        }
-        let mut out = std::collections::BTreeMap::new();
-        walk(root, root, &mut out);
-        out
-    }
-
-    fn assert_owner_only_file(path: &std::path::Path) {
-        let meta = std::fs::metadata(path).unwrap();
-        assert!(meta.is_file(), "{} must be a regular file", path.display());
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            assert_eq!(
-                meta.permissions().mode() & 0o777,
-                0o600,
-                "{} must be chmod 600",
-                path.display()
-            );
-        }
-    }
-
-    fn token_file_names(svc_dir: &std::path::Path) -> Vec<String> {
-        let mut names: Vec<String> = std::fs::read_dir(svc_dir)
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        names.sort();
-        names
-    }
-
-    #[test]
-    fn save_plugin_credentials_in_routes_secrets_to_the_store_and_the_rest_to_files() {
-        let tmp = tempfile::tempdir().unwrap();
-        let manifest = manifest_with_auth_fields(vec![
-            auth_field("api_key", false, None),
-            plain_field("host_url", false, Some("https://.*")),
-            plain_field("client_id", true, None),
-            auth_field("client_secret", true, None),
-        ]);
-        let creds = credentials(&[
-            ("api_key", SENTINEL),
-            ("host_url", "https://example.test"),
-            ("client_id", "cid-1"),
-            ("client_secret", SENTINEL),
-        ]);
-
-        save_plugin_credentials_in(tmp.path(), "proj", &manifest, &creds).unwrap();
-
-        let svc_dir = plugin::token_dir_in(tmp.path(), "proj", "test-plugin");
-        assert_eq!(token_file_names(&svc_dir), ["host_url"]);
-        assert_eq!(
-            std::fs::read_to_string(svc_dir.join("host_url")).unwrap(),
-            "https://example.test"
-        );
-        assert_owner_only_file(&svc_dir.join("host_url"));
-        assert_eq!(
-            read_secret(tmp.path(), "proj", "test-plugin", "api_key").as_deref(),
-            Some(SENTINEL)
-        );
-        assert_eq!(
-            read_secret(tmp.path(), "proj", "test-plugin", "client_secret").as_deref(),
-            Some(SENTINEL)
-        );
-        no_plaintext(tmp.path(), SENTINEL);
-
-        let seed_path = plugin::oauth_seed_file_in(tmp.path(), "proj", "test-plugin");
-        let seed: HashMap<String, String> =
-            serde_json::from_str(&std::fs::read_to_string(&seed_path).unwrap()).unwrap();
-        assert_eq!(seed, credentials(&[("client_id", "cid-1")]));
-        assert_owner_only_file(&seed_path);
-    }
-
-    #[test]
-    fn save_plugin_credentials_in_writes_nothing_when_a_secret_is_empty() {
-        let tmp = tempfile::tempdir().unwrap();
-        let manifest = manifest_with_auth_fields(vec![
-            auth_field("api_key", false, None),
-            plain_field("host_url", false, None),
-        ]);
-        let creds = credentials(&[("api_key", ""), ("host_url", "https://example.test")]);
-
-        let result = save_plugin_credentials_in(tmp.path(), "proj", &manifest, &creds);
-
-        assert!(result.is_err());
-        assert!(fs_snapshot(tmp.path()).is_empty());
-    }
-
-    #[test]
-    fn save_plugin_credentials_in_writes_nothing_when_one_field_fails_its_pattern() {
-        let tmp = tempfile::tempdir().unwrap();
-        let manifest = manifest_with_auth_fields(vec![
-            auth_field("api_key", false, None),
-            auth_field("webhook_url", false, Some("https://.*")),
-        ]);
-        let creds = credentials(&[
-            ("api_key", "sk-live-123"),
-            ("webhook_url", "http://insecure.test"),
-        ]);
-
-        let err = save_plugin_credentials_in(tmp.path(), "proj", &manifest, &creds).unwrap_err();
-
-        assert_eq!(err, "webhook_url has the wrong format");
-        assert!(
-            fs_snapshot(tmp.path()).is_empty(),
-            "a rejected save must not create the service dir or any credential file"
-        );
-    }
-
-    #[test]
-    fn save_plugin_credentials_in_accepts_an_empty_map_and_writes_no_files() {
-        let tmp = tempfile::tempdir().unwrap();
-        let manifest = manifest_with_auth_fields(vec![
-            auth_field("api_key", false, None),
-            plain_field("client_id", true, None),
-        ]);
-
-        save_plugin_credentials_in(tmp.path(), "proj", &manifest, &HashMap::new()).unwrap();
-
-        assert!(
-            fs_snapshot(tmp.path()).is_empty(),
-            "an empty save must not create a token dir, a secret, a key or an OAuth seed"
-        );
-    }
-
-    #[test]
-    fn save_plugin_credentials_in_rejects_an_undeclared_key_without_touching_disk() {
-        let tmp = tempfile::tempdir().unwrap();
-        let manifest = manifest_with_auth_fields(vec![auth_field("api_key", false, None)]);
-
-        for bad_key in ["secret_token", "../../etc/passwd"] {
-            let creds = credentials(&[("api_key", "sk-live-123"), (bad_key, "x")]);
-            let err =
-                save_plugin_credentials_in(tmp.path(), "proj", &manifest, &creds).unwrap_err();
-            assert_eq!(
-                err,
-                format!("field '{bad_key}' not allowed for plugin 'test-plugin'")
-            );
-        }
-        assert!(
-            fs_snapshot(tmp.path()).is_empty(),
-            "an undeclared key must not create anything"
-        );
-    }
-
-    #[test]
-    fn save_plugin_credentials_in_rejects_a_null_byte_value_without_touching_disk() {
-        let tmp = tempfile::tempdir().unwrap();
-        let manifest = manifest_with_auth_fields(vec![
-            auth_field("api_key", false, None),
-            auth_field("client_secret", true, None),
-        ]);
-        let creds = credentials(&[("api_key", "sk-live-123"), ("client_secret", "bad\0secret")]);
-
-        let err = save_plugin_credentials_in(tmp.path(), "proj", &manifest, &creds).unwrap_err();
-
-        assert_eq!(err, "value for 'client_secret' contains null byte");
-        assert!(fs_snapshot(tmp.path()).is_empty());
-    }
-
-    #[test]
-    fn save_plugin_credentials_in_leaves_existing_files_byte_identical_when_a_field_fails() {
-        let tmp = tempfile::tempdir().unwrap();
-        let manifest = manifest_with_auth_fields(vec![
-            auth_field("api_key", false, None),
-            plain_field("webhook_url", false, Some("https://.*")),
-            plain_field("client_id", true, None),
-        ]);
-        let planted = credentials(&[
-            ("api_key", "old-key"),
-            ("webhook_url", "https://old.test"),
-            ("client_id", "old-cid"),
-        ]);
-        save_plugin_credentials_in(tmp.path(), "proj", &manifest, &planted).unwrap();
-        let before = fs_snapshot(tmp.path());
-        assert!(
-            before.values().filter(|v| v.is_some()).count() >= 4,
-            "plant: the install key, the secret, one token file and the OAuth seed"
-        );
-
-        let rejected = credentials(&[
-            ("api_key", "new-key"),
-            ("webhook_url", "ftp://not-https.test"),
-            ("client_id", "new-cid"),
-        ]);
-        save_plugin_credentials_in(tmp.path(), "proj", &manifest, &rejected).unwrap_err();
-
-        assert_eq!(
-            fs_snapshot(tmp.path()),
-            before,
-            "a rejected save must leave every existing file byte-identical"
-        );
-    }
-
-    #[test]
-    fn save_plugin_credentials_in_replaces_stored_values_on_a_later_save() {
-        let tmp = tempfile::tempdir().unwrap();
-        let manifest = manifest_with_auth_fields(vec![
-            auth_field("api_key", false, None),
-            plain_field("host_url", false, None),
-            plain_field("client_id", true, None),
-        ]);
-        let first = credentials(&[
-            ("api_key", "old-key"),
-            ("host_url", "https://old.test"),
-            ("client_id", "old-cid"),
-        ]);
-        save_plugin_credentials_in(tmp.path(), "proj", &manifest, &first).unwrap();
-
-        let second = credentials(&[("api_key", "new-key"), ("client_id", "new-cid")]);
-        save_plugin_credentials_in(tmp.path(), "proj", &manifest, &second).unwrap();
-
-        let svc_dir = plugin::token_dir_in(tmp.path(), "proj", "test-plugin");
-        assert_eq!(
-            read_secret(tmp.path(), "proj", "test-plugin", "api_key").as_deref(),
-            Some("new-key")
-        );
-        assert_eq!(
-            std::fs::read_to_string(svc_dir.join("host_url")).unwrap(),
-            "https://old.test"
-        );
-        assert_owner_only_file(&svc_dir.join("host_url"));
-        let seed_path = plugin::oauth_seed_file_in(tmp.path(), "proj", "test-plugin");
-        let seed: HashMap<String, String> =
-            serde_json::from_str(&std::fs::read_to_string(seed_path).unwrap()).unwrap();
-        assert_eq!(seed, credentials(&[("client_id", "new-cid")]));
-    }
-
     #[test]
     fn deleting_a_secret_field_removes_it_from_the_store_and_keeps_the_others() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1656,7 +1330,7 @@ mod tests {
             auth_field("other_key", false, None),
             plain_field("host_url", false, None),
         ]);
-        save_plugin_credentials_in(
+        plugin::save_plugin_credentials_in(
             tmp.path(),
             "proj",
             &manifest,
