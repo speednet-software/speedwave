@@ -129,13 +129,8 @@ fn split_compose_line(line: &str) -> Option<(&str, &str)> {
 }
 
 fn compose_service(container: &str, project: &str) -> String {
-    let service =
-        speedwave_runtime::api::consts::strip_compose_container_prefix(container, project);
-    if service.len() == container.len() {
-        container.to_string()
-    } else {
-        service.replace('_', "-")
-    }
+    speedwave_runtime::api::consts::compose_service_name(container, project)
+        .unwrap_or_else(|| container.to_string())
 }
 
 pub(crate) struct LogSources {
