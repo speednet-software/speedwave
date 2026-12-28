@@ -15,6 +15,7 @@ import { UiStateService } from '../services/ui-state.service';
 import { LoggerService } from '../services/logger.service';
 import { TranscriptionService } from '../services/transcription.service';
 import { MockTauriService } from '../testing/mock-tauri.service';
+import { CHAT_TITLE_CHANGED_EVENT } from '../models/chat';
 import { createDeferred } from '../testing/deferred';
 import { makeMockLogger } from '../testing/mock-logger';
 import { makeStagedImage } from '../testing/attachments';
@@ -424,7 +425,7 @@ describe('ChatComponent', () => {
       ).toBeTruthy();
     });
 
-    it('a mount-time tab-draft restore does not clobber a staged transcript prompt (SPEED-557)', async () => {
+    it('a mount-time tab-draft restore does not clobber a staged transcript prompt', async () => {
       projectState.activeProject.set('test');
       projectState.status.set('ready');
       await component.ngOnInit();
@@ -672,6 +673,31 @@ describe('ChatComponent', () => {
   });
 
   describe('loadConversations', () => {
+    it('patches a loaded row with the title the backend announces', async () => {
+      projectState.activeProject.set('test');
+      mockTauri.invokeHandler = async (cmd: string) => {
+        if (cmd === 'list_conversations') {
+          return [
+            { session_id: 's1', timestamp: null, title: null, preview: 'napraw', message_count: 2 },
+            { session_id: 's2', timestamp: null, title: 'Inna', preview: 'x', message_count: 2 },
+          ];
+        }
+        return undefined;
+      };
+      await chatState.init();
+      await component.loadConversations();
+
+      mockTauri.dispatchEvent(CHAT_TITLE_CHANGED_EVENT, {
+        project: 'test',
+        tab_id: chatState.activeTabId(),
+        session_id: 's1',
+        title: 'Auth login fix',
+      });
+      TestBed.tick();
+
+      expect(component.conversations.map((c) => c.title)).toEqual(['Auth login fix', 'Inna']);
+    });
+
     it('calls backend with active project and sets conversations', async () => {
       const mockConversations = [
         {
@@ -752,7 +778,7 @@ describe('ChatComponent', () => {
     });
   });
 
-  describe('chat view presence (SPEED-914)', () => {
+  describe('chat view presence', () => {
     it('tells the chat state the view is open from construction until it is destroyed', () => {
       const setOpen = vi.spyOn(chatState, 'setChatViewOpen');
       fixture.destroy();
@@ -1781,6 +1807,16 @@ describe('ChatComponent', () => {
       expect(drawer()).toBeNull();
     });
 
+    it('closes the drawer when another conversation is resumed', async () => {
+      await openDrawer();
+      vi.spyOn(chatState, 'resumeConversation').mockImplementation(async () => {
+        chatState._setState({ messages: [{ ...finishedTurn, timestamp: 8 }] });
+      });
+      await component.resumeConversation('s1');
+      flush();
+      expect(drawer()).toBeNull();
+    });
+
     it('closes the drawer when the conversation is reset', async () => {
       await openDrawer();
       chatState._setState({ messages: [] });
@@ -1831,6 +1867,32 @@ describe('ChatComponent', () => {
       ).click();
       flush();
     }
+
+    it('does not expand a failed step when the pill of a running turn is clicked', async () => {
+      projectState.activeProject.set('test');
+      projectState.status.set('ready');
+      await component.ngOnInit();
+      const failed = {
+        type: 'tool_use' as const,
+        tool: {
+          type: 'tool_use' as const,
+          tool_id: 't9',
+          tool_name: 'Bash',
+          input_json: '{}',
+          status: 'error' as const,
+          result: 'boom',
+          result_is_error: true as const,
+        },
+      };
+      setLive([failed], true);
+      (
+        fixture.nativeElement.querySelector('[data-testid="work-steps-pill"]') as HTMLElement
+      ).click();
+      flush();
+
+      expect(drawer()).not.toBeNull();
+      expect(document.querySelectorAll('[data-testid="tool-result"]')).toHaveLength(0);
+    });
 
     it('keeps the drawer on a thinking-led group when its first tool call arrives and when the turn finishes', async () => {
       await openLiveThinkingGroup();
@@ -2083,7 +2145,7 @@ describe('ChatComponent', () => {
     });
   });
 
-  describe('per-tab composer draft and scroll restore (SPEED-388 phase 3)', () => {
+  describe('per-tab composer draft and scroll restore', () => {
     function scrollEl(): HTMLDivElement {
       return fixture.nativeElement.querySelector(
         '[data-testid="chat-message-list"]'
@@ -2122,7 +2184,7 @@ describe('ChatComponent', () => {
       expect(el.scrollTop).toBe(250);
     });
 
-    it('persists the draft and plan mode across the component being destroyed and recreated (nav-rail switch, SPEED-557)', async () => {
+    it('persists the draft and plan mode across the component being destroyed and recreated (nav-rail switch)', async () => {
       projectState.activeProject.set('test');
       projectState.status.set('ready');
       await component.ngOnInit();
@@ -2152,7 +2214,7 @@ describe('ChatComponent', () => {
       fixture2.destroy();
     });
 
-    it('applies a tab switch synchronously, with no window where a fast send could reach the wrong tab (SPEED-557)', async () => {
+    it('applies a tab switch synchronously, with no window where a fast send could reach the wrong tab', async () => {
       projectState.activeProject.set('test');
       projectState.status.set('ready');
       await component.ngOnInit();
@@ -2174,7 +2236,7 @@ describe('ChatComponent', () => {
       expect(composer.text.value).toBe('alpha');
     });
 
-    it('ngOnDestroy does not clobber the stored draft when the composer is not rendered (SPEED-557)', async () => {
+    it('ngOnDestroy does not clobber the stored draft when the composer is not rendered', async () => {
       projectState.activeProject.set('test');
       projectState.status.set('ready');
       await component.ngOnInit();
@@ -2199,7 +2261,7 @@ describe('ChatComponent', () => {
       expect(store.composerDraft()).toBe('saved before auth hiccup');
     });
 
-    it("keeps each tab's draft independent across a destroy/recreate round trip (SPEED-557)", async () => {
+    it("keeps each tab's draft independent across a destroy/recreate round trip", async () => {
       projectState.activeProject.set('test');
       projectState.status.set('ready');
       await component.ngOnInit();
@@ -2352,7 +2414,7 @@ describe('ChatComponent', () => {
       expect(composer.text.value).toBe('typing');
     });
 
-    it('an attachment staged in one tab is not visible in another, and survives the round trip (SPEED-785)', async () => {
+    it('an attachment staged in one tab is not visible in another, and survives the round trip', async () => {
       projectState.activeProject.set('test');
       projectState.status.set('ready');
       await component.ngOnInit();
@@ -2384,7 +2446,7 @@ describe('ChatComponent', () => {
       expect(composer.attachmentDraft().records()[0].previewUrl).toBe('blob:a');
     });
 
-    it('closing a tab with a staged attachment revokes its preview URL (SPEED-785)', async () => {
+    it('closing a tab with a staged attachment revokes its preview URL', async () => {
       projectState.activeProject.set('test');
       projectState.status.set('ready');
       await component.ngOnInit();
@@ -2410,7 +2472,7 @@ describe('ChatComponent', () => {
     });
   });
 
-  describe('session-ended banner (SPEED-388 phase 3)', () => {
+  describe('session-ended banner', () => {
     const banner = () => fixture.debugElement.query(By.css('[data-testid="session-ended-banner"]'));
     const resumeBtn = () =>
       fixture.debugElement.query(By.css('[data-testid="session-ended-resume"]'));

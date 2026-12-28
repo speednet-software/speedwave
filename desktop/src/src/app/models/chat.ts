@@ -387,6 +387,16 @@ export type HistoryMessageBlock =
   | { type: 'control_chip'; command: string; argument: string }
   | { type: 'turn_origin'; origin: SelfStartedTurnOrigin };
 
+export const CHAT_TITLE_CHANGED_EVENT = 'chat_title_changed';
+
+/** Payload of the title event. */
+export interface ChatTitleChangedEvent {
+  project: string;
+  tab_id: string;
+  session_id: string;
+  title: string | null;
+}
+
 /** A single message within a conversation transcript. */
 export interface ConversationMessage {
   role: string;

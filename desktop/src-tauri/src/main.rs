@@ -61,6 +61,7 @@ mod retry_cmd;
 mod secret_store_cmd;
 mod session_model;
 mod session_refresh;
+mod session_title;
 mod setup_wizard;
 mod slack_features;
 mod slack_message_footer;
@@ -1623,7 +1624,7 @@ mod tests {
             "dragDropEnabled must be false: Tauri's default native drag-drop \
              handler swallows the drop before it reaches the webview, so \
              composer.component.ts's HTML5 drag & drop (file-drop.directive.ts) \
-             never fires (SPEED-636)"
+             never fires"
         );
     }
 }

@@ -973,7 +973,6 @@ export class ChatSessionStore {
   readonly agentPanelExpanded = signal(false);
   private readonly _subagentRuns = signal<AgentRuns>(NO_AGENT_RUNS);
   private readonly _workflowRuns = signal<WorkflowRuns>(NO_WORKFLOW_RUNS);
-  /** Per-tab staged image attachments (SPEED-785) — a paste/drop resolves into this instance regardless of which tab's composer is active when it finishes. */
   readonly composerAttachments = new ComposerAttachments();
   private readonly _stagedTranscript = signal<StagedTranscript | null>(null);
   readonly stagedTranscript: Signal<StagedTranscript | null> = this._stagedTranscript.asReadonly();
@@ -1073,6 +1072,24 @@ export class ChatSessionStore {
   /** Clears the unseen mark once the user looks at this tab. */
   markSeen(): void {
     this._unseenEvent.set(null);
+  }
+
+  private readonly _titledSession = signal<{ sessionId: string; title: string | null } | null>(
+    null
+  );
+  readonly title: Signal<string | null> = computed(() => {
+    const titled = this._titledSession();
+    const sessionId = this._sessionStats()?.session_id;
+    return titled && sessionId && titled.sessionId === sessionId ? titled.title : null;
+  });
+
+  /**
+   * Records the title announced for a session.
+   * @param sessionId - The session the title belongs to.
+   * @param title - The title.
+   */
+  applyTitle(sessionId: string, title: string | null): void {
+    this._titledSession.set({ sessionId, title });
   }
 
   private readonly _state = signal<ConversationStateTree>({ ...DEFAULT_STATE_TREE });

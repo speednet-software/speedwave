@@ -191,6 +191,64 @@ impl TranscriptDedupe {
     }
 }
 
+#[derive(Default)]
+struct HeadTally {
+    last_timestamp: Option<String>,
+    preview: String,
+    message_count: usize,
+    user_message_count: usize,
+    previous: Option<ConversationMessage>,
+    dedupe: TranscriptDedupe,
+}
+
+impl HeadTally {
+    fn record(&mut self, line: &str) {
+        let Some((parsed, msg)) = counted_candidate(line) else {
+            return;
+        };
+        if is_control_chip_user(&msg) || is_turn_origin_message(&msg) {
+            self.previous = None;
+        } else if self.admits(&parsed, &msg) {
+            self.count(msg);
+        }
+    }
+
+    fn admits(&mut self, parsed: &serde_json::Value, msg: &ConversationMessage) -> bool {
+        !is_synthetic_chip_reply(msg) && self.dedupe.admit(parsed, msg, self.message_count)
+    }
+
+    fn count(&mut self, msg: ConversationMessage) {
+        if !self.previous.as_ref().is_some_and(|p| joins_turn(p, &msg)) {
+            self.message_count += 1;
+        }
+        if msg.role == "user" {
+            self.user_message_count += 1;
+        }
+        if msg.timestamp.is_some() {
+            self.last_timestamp.clone_from(&msg.timestamp);
+        }
+        if self.preview.is_empty() && msg.role == "user" {
+            self.preview = truncate_preview(&msg.content, LABEL_MAX_CHARS);
+        }
+        self.previous = Some(msg);
+    }
+}
+
+fn counted_candidate(line: &str) -> Option<(serde_json::Value, ConversationMessage)> {
+    let parsed = parse_jsonl_line(line).filter(|p| !crate::chat::is_sidechain_event(p));
+    let msg = parsed.as_ref().and_then(parse_jsonl_entry);
+    parsed.zip(msg)
+}
+
+fn is_control_chip_user(msg: &ConversationMessage) -> bool {
+    msg.role == "user"
+        && speedwave_runtime::api::slash::parse_control_command(&msg.content).is_some()
+}
+
+fn is_synthetic_chip_reply(msg: &ConversationMessage) -> bool {
+    msg.role == "assistant" && msg.model.as_deref() == Some(crate::session_model::SYNTHETIC_MODEL)
+}
+
 fn parse_jsonl_entry(parsed: &serde_json::Value) -> Option<ConversationMessage> {
     let msg_type = parsed["type"].as_str().unwrap_or("");
 
@@ -228,6 +286,7 @@ fn parse_jsonl_entry(parsed: &serde_json::Value) -> Option<ConversationMessage> 
 }
 
 const MAX_SCAN_LINES: usize = 50;
+const MAX_HEAD_LINE_BYTES: usize = 1024 * 1024;
 const TAIL_READ_BYTES: u64 = 64 * 1024;
 const LABEL_MAX_CHARS: usize = 200;
 
@@ -723,7 +782,7 @@ fn fold_history_control_chips(messages: &mut Vec<ConversationMessage>) {
     let mut i = 0;
     while i < messages.len() {
         let chip = match messages[i].blocks.as_deref() {
-            Some([MessageBlock::Text { content }]) if messages[i].role == "user" => {
+            Some([MessageBlock::Text { content }]) if is_control_chip_user(&messages[i]) => {
                 speedwave_runtime::api::slash::parse_control_command(content)
                     .map(|(command, argument)| (command.to_string(), argument.to_string()))
             }
@@ -735,10 +794,7 @@ fn fold_history_control_chips(messages: &mut Vec<ConversationMessage>) {
         };
         messages[i].blocks = Some(vec![MessageBlock::ControlChip { command, argument }]);
 
-        let next_is_synthetic = messages.get(i + 1).is_some_and(|m| {
-            m.role == "assistant"
-                && m.model.as_deref() == Some(crate::session_model::SYNTHETIC_MODEL)
-        });
+        let next_is_synthetic = messages.get(i + 1).is_some_and(is_synthetic_chip_reply);
         if next_is_synthetic {
             messages.remove(i + 1);
         }
@@ -787,93 +843,27 @@ fn list_conversations_impl(
             continue;
         }
 
-        let file = match fs::File::open(&path) {
-            Ok(f) => f,
+        let mut tally = HeadTally::default();
+
+        let scan = match scan_head_and_tail(&path, |line| tally.record(line)) {
+            Ok(scan) => scan,
             Err(e) => {
                 log::debug!("cannot read session file {}: {e}", path.display());
                 continue;
             }
         };
-
-        let reader = BufReader::new(file);
-        let mut last_timestamp: Option<String> = None;
-        let mut preview = String::new();
-        let mut message_count: usize = 0;
-        let mut user_message_count: usize = 0;
-        let mut previous: Option<ConversationMessage> = None;
-        let mut dedupe = TranscriptDedupe::default();
-        let mut titles = SessionTitles::default();
-        let mut scanned_lines: usize = 0;
-        let mut head_read_failed = false;
-
-        for line in reader.lines().take(MAX_SCAN_LINES) {
-            let line = match line {
-                Ok(l) => l,
-                Err(e) => {
-                    log::debug!(
-                        "stopped reading session file {} at line {}: {e}",
-                        path.display(),
-                        scanned_lines + 1
-                    );
-                    head_read_failed = true;
-                    break;
-                }
-            };
-            scanned_lines += 1;
-            titles.record(&line);
-            let Some(parsed) = parse_jsonl_line(&line) else {
-                continue;
-            };
-            if crate::chat::is_sidechain_event(&parsed) {
-                continue;
-            }
-            if let Some(msg) = parse_jsonl_entry(&parsed) {
-                let is_control_chip_user = msg.role == "user"
-                    && speedwave_runtime::api::slash::parse_control_command(&msg.content).is_some();
-                let is_synthetic_chip_reply = msg.role == "assistant"
-                    && msg.model.as_deref() == Some(crate::session_model::SYNTHETIC_MODEL);
-                if is_control_chip_user || is_turn_origin_message(&msg) {
-                    previous = None;
-                    continue;
-                }
-                if is_synthetic_chip_reply {
-                    continue;
-                }
-                if !dedupe.admit(&parsed, &msg, message_count) {
-                    continue;
-                }
-                if !previous.as_ref().is_some_and(|p| joins_turn(p, &msg)) {
-                    message_count += 1;
-                }
-                if msg.role == "user" {
-                    user_message_count += 1;
-                }
-                if msg.timestamp.is_some() {
-                    last_timestamp = msg.timestamp.clone();
-                }
-                if preview.is_empty() && msg.role == "user" {
-                    preview = truncate_preview(&msg.content, LABEL_MAX_CHARS);
-                }
-                previous = Some(msg);
-            }
+        let HeadTally {
+            mut last_timestamp,
+            preview,
+            message_count,
+            user_message_count,
+            ..
+        } = tally;
+        if scan.tail_timestamp.is_some() {
+            last_timestamp = scan.tail_timestamp;
         }
-
-        let head_saw_whole_file = !head_read_failed && scanned_lines < MAX_SCAN_LINES;
-
-        if !head_saw_whole_file {
-            match scan_tail(&path) {
-                Ok(tail) => {
-                    if tail.timestamp.is_some() {
-                        last_timestamp = tail.timestamp;
-                    }
-                    titles = tail.titles.latest_over(titles);
-                }
-                Err(e) => log::debug!(
-                    "cannot read the end of session file {}: {e}",
-                    path.display()
-                ),
-            }
-        }
+        let titles = scan.titles;
+        let head_saw_whole_file = scan.head_saw_whole_file;
 
         if message_count == 0 {
             continue;
@@ -915,6 +905,134 @@ fn list_conversations_impl(
     }
 
     Ok(summaries)
+}
+
+pub(crate) fn read_session_title(
+    project: &str,
+    session_id: &str,
+) -> std::io::Result<Option<String>> {
+    read_session_title_impl(consts::data_dir(), project, session_id)
+}
+
+fn read_session_title_impl(
+    data_dir: &Path,
+    project: &str,
+    session_id: &str,
+) -> std::io::Result<Option<String>> {
+    if validate_session_id_impl(session_id).is_err() {
+        return Ok(None);
+    }
+    let path = sessions_dir_impl(data_dir, project).join(format!("{session_id}.jsonl"));
+    match scan_head_and_tail(&path, |_| {}) {
+        Ok(scan) => Ok(scan.titles.label()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => {
+            log::debug!("cannot read the title of {}: {e}", path.display());
+            Err(e)
+        }
+    }
+}
+
+struct SessionScan {
+    titles: SessionTitles,
+    head_saw_whole_file: bool,
+    tail_timestamp: Option<String>,
+}
+
+enum HeadLine {
+    Text(String),
+    TooLong,
+    End,
+}
+
+fn scan_head_and_tail(
+    path: &Path,
+    mut on_head_line: impl FnMut(&str),
+) -> std::io::Result<SessionScan> {
+    let file = fs::File::open(path)?;
+    let mut reader = BufReader::new(file);
+    let mut titles = SessionTitles::default();
+    let mut scanned_lines: usize = 0;
+    let mut head_read_failed = false;
+    while scanned_lines < MAX_SCAN_LINES {
+        match read_head_line(&mut reader) {
+            Ok(HeadLine::Text(line)) => {
+                titles.record(&line);
+                on_head_line(&line);
+            }
+            Ok(HeadLine::TooLong) => head_read_failed = true,
+            Ok(HeadLine::End) => break,
+            Err(e) => {
+                log::debug!(
+                    "stopped reading session file {} at line {}: {e}",
+                    path.display(),
+                    scanned_lines + 1
+                );
+                head_read_failed = true;
+                break;
+            }
+        }
+        scanned_lines += 1;
+    }
+    let head_saw_whole_file = !head_read_failed && scanned_lines < MAX_SCAN_LINES;
+    let mut tail_timestamp = None;
+    if !head_saw_whole_file {
+        match scan_tail(path) {
+            Ok(tail) => {
+                tail_timestamp = tail.timestamp;
+                titles = tail.titles.latest_over(titles);
+            }
+            Err(e) => log::debug!(
+                "cannot read the end of session file {}: {e}",
+                path.display()
+            ),
+        }
+    }
+    Ok(SessionScan {
+        titles,
+        head_saw_whole_file,
+        tail_timestamp,
+    })
+}
+
+fn read_head_line(reader: &mut impl BufRead) -> std::io::Result<HeadLine> {
+    use std::io::Read;
+    let mut buf = Vec::new();
+    let read = reader
+        .by_ref()
+        .take(MAX_HEAD_LINE_BYTES as u64 + 1)
+        .read_until(b'\n', &mut buf)?;
+    let terminated = buf.ends_with(b"\n");
+    let line = if read == 0 {
+        HeadLine::End
+    } else if !terminated && buf.len() > MAX_HEAD_LINE_BYTES {
+        discard_rest_of_line(reader)?;
+        HeadLine::TooLong
+    } else {
+        if terminated {
+            buf.pop();
+            if buf.ends_with(b"\r") {
+                buf.pop();
+            }
+        }
+        let text = String::from_utf8(buf)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        HeadLine::Text(text)
+    };
+    Ok(line)
+}
+
+fn discard_rest_of_line(reader: &mut impl BufRead) -> std::io::Result<()> {
+    loop {
+        let chunk = reader.fill_buf()?;
+        let newline = chunk.iter().position(|&b| b == b'\n');
+        let used = newline.map_or(chunk.len(), |at| at + 1);
+        reader.consume(used);
+        if newline.is_some() || used == 0 {
+            break;
+        }
+    }
+    Ok(())
 }
 
 fn is_turn_origin_message(msg: &ConversationMessage) -> bool {
@@ -5884,6 +6002,235 @@ mod tests {
         assert_eq!(
             last_session_model_impl(tmp.path(), "proj", |_| true),
             Some("claude-fable-5".to_string())
+        );
+    }
+
+    fn session_title_capture() -> serde_json::Value {
+        serde_json::from_str(crate::control_channel::test_support::SESSION_TITLE_FIXTURE).unwrap()
+    }
+
+    fn capture_lines(value: &serde_json::Value) -> Vec<String> {
+        value
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(serde_json::Value::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn read_session_title_prefers_the_custom_title_over_the_ai_title() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = setup_sessions_dir(tmp.path(), "proj");
+        let ai = ai_title_line("Auth login fix");
+        let custom = custom_title_line("Auth fix");
+        write_session(
+            &dir,
+            TITLED_SESSION_ID,
+            &[FIRST_QUESTION, ai.as_str(), REPLY, custom.as_str()],
+        );
+        assert_eq!(
+            read_session_title_impl(tmp.path(), "proj", TITLED_SESSION_ID)
+                .unwrap()
+                .as_deref(),
+            Some("Auth fix")
+        );
+    }
+
+    #[test]
+    fn read_session_title_is_none_without_a_title_line_a_file_or_a_valid_id() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = setup_sessions_dir(tmp.path(), "proj");
+        write_session(&dir, TITLED_SESSION_ID, &[FIRST_QUESTION, REPLY]);
+        assert_eq!(
+            read_session_title_impl(tmp.path(), "proj", TITLED_SESSION_ID).unwrap(),
+            None
+        );
+        assert_eq!(
+            read_session_title_impl(tmp.path(), "proj", "abcdef01-2345-6789-abcd-ef0123456780")
+                .unwrap(),
+            None,
+            "a session file that does not exist yet is a session without a title, not a read failure"
+        );
+        assert_eq!(
+            read_session_title_impl(tmp.path(), "proj", "../etc/passwd").unwrap(),
+            None
+        );
+        assert_eq!(
+            read_session_title_impl(tmp.path(), "other", TITLED_SESSION_ID).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn read_session_title_reads_the_latest_title_from_the_tail_of_a_long_session() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = setup_sessions_dir(tmp.path(), "proj");
+        let mut lines = vec![FIRST_QUESTION.to_string(), ai_title_line("Early")];
+        lines.extend(std::iter::repeat_n(REPLY.to_string(), MAX_SCAN_LINES * 2));
+        lines.push(custom_title_line("Late"));
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        write_session(&dir, TITLED_SESSION_ID, &refs);
+        assert_eq!(
+            read_session_title_impl(tmp.path(), "proj", TITLED_SESSION_ID)
+                .unwrap()
+                .as_deref(),
+            Some("Late")
+        );
+    }
+
+    #[test]
+    fn an_over_long_head_line_is_skipped_and_the_lines_after_it_are_still_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = setup_sessions_dir(tmp.path(), "proj");
+        let over_long = format!(
+            r#"{{"type":"user","message":{{"role":"user","content":"{}"}}}}"#,
+            "x".repeat(MAX_HEAD_LINE_BYTES * 3)
+        );
+        let title = ai_title_line("After the long line");
+        write_session(
+            &dir,
+            TITLED_SESSION_ID,
+            &[FIRST_QUESTION, over_long.as_str(), title.as_str()],
+        );
+        let path = dir.join(format!("{TITLED_SESSION_ID}.jsonl"));
+        let mut longest = 0;
+        let scan = scan_head_and_tail(&path, |line| longest = longest.max(line.len())).unwrap();
+        assert!(longest <= MAX_HEAD_LINE_BYTES);
+        assert_eq!(scan.titles.label().as_deref(), Some("After the long line"));
+        assert!(!scan.head_saw_whole_file);
+    }
+
+    #[test]
+    fn the_head_line_reader_skips_an_over_long_line_without_losing_the_next_one() {
+        let mut input = "y".repeat(MAX_HEAD_LINE_BYTES * 2 + 7).into_bytes();
+        input.extend_from_slice(b"\nnext\r\nlast");
+        let mut reader = BufReader::with_capacity(512, std::io::Cursor::new(input));
+        assert!(matches!(
+            read_head_line(&mut reader).unwrap(),
+            HeadLine::TooLong
+        ));
+        assert!(matches!(read_head_line(&mut reader).unwrap(), HeadLine::Text(t) if t == "next"));
+        assert!(matches!(read_head_line(&mut reader).unwrap(), HeadLine::Text(t) if t == "last"));
+        assert!(matches!(
+            read_head_line(&mut reader).unwrap(),
+            HeadLine::End
+        ));
+    }
+
+    #[test]
+    fn a_head_line_of_exactly_the_cap_is_read_whole() {
+        let line = "z".repeat(MAX_HEAD_LINE_BYTES);
+        let mut input = line.clone().into_bytes();
+        input.push(b'\n');
+        let mut reader = BufReader::new(std::io::Cursor::new(input));
+        assert!(matches!(read_head_line(&mut reader).unwrap(), HeadLine::Text(t) if t == line));
+    }
+
+    #[test]
+    fn a_persisted_title_is_written_twice_and_read_once() {
+        let capture = session_title_capture();
+        let lines = capture["generate_session_title"]["transcript_lines_after_first_turn"]
+            .as_array()
+            .unwrap();
+        assert_eq!(lines.len(), 2);
+        let session_id = lines[0]["sessionId"].as_str().unwrap();
+        let (first, second) = (lines[0].to_string(), lines[1].to_string());
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = setup_sessions_dir(tmp.path(), "proj");
+        write_session(
+            &dir,
+            session_id,
+            &[FIRST_QUESTION, first.as_str(), REPLY, second.as_str()],
+        );
+        assert_eq!(
+            read_session_title_impl(tmp.path(), "proj", session_id)
+                .unwrap()
+                .as_deref(),
+            Some("Auth login fix 2")
+        );
+    }
+
+    #[test]
+    fn the_rename_capture_titles_the_session_and_rebuilds_a_multi_word_chip() {
+        let capture = session_title_capture();
+        let session_id = capture["rename"]["transcript_lines"][0]["sessionId"]
+            .as_str()
+            .unwrap();
+        let mut lines = vec![FIRST_QUESTION.to_string(), REPLY.to_string()];
+        lines.extend(capture_lines(
+            &capture["generate_session_title"]["transcript_lines_after_first_turn"],
+        ));
+        lines.extend(capture_lines(&capture["rename"]["transcript_lines"]));
+        lines.extend(capture_lines(
+            &capture["rename"]["bare"]["transcript_lines"],
+        ));
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = setup_sessions_dir(tmp.path(), "proj");
+        write_session(&dir, session_id, &refs);
+
+        assert_eq!(
+            read_session_title_impl(tmp.path(), "proj", session_id)
+                .unwrap()
+                .as_deref(),
+            Some("Auth fix"),
+            "the custom title written by /rename wins over the AI title"
+        );
+        let transcript = get_conversation_impl(tmp.path(), "proj", session_id).unwrap();
+        let chips: Vec<(String, String)> = transcript
+            .messages
+            .iter()
+            .filter_map(|m| match m.blocks.as_deref() {
+                Some([MessageBlock::ControlChip { command, argument }]) => {
+                    Some((command.clone(), argument.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            chips,
+            vec![("rename".to_string(), "Auth fix".to_string())],
+            "the typed /rename Auth fix is rebuilt as a chip; the bare /rename is no chip"
+        );
+        assert!(
+            transcript.messages.iter().any(|m| m.role == "user"
+                && m.content == "/rename"
+                && m.blocks
+                    .as_deref()
+                    .is_some_and(|b| matches!(b, [MessageBlock::Text { .. }]))),
+            "the bare /rename entry comes back as the typed line, like any other command"
+        );
+        assert!(
+            transcript
+                .messages
+                .iter()
+                .all(|m| !m.content.contains("Session renamed")),
+            "Claude Code's confirmation is not a message"
+        );
+    }
+
+    #[test]
+    fn agent_name_lines_are_not_read_as_a_title() {
+        let capture = session_title_capture();
+        let agent = capture["rename"]["transcript_lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|line| line["type"] == "agent-name")
+            .expect("/rename also writes an agent-name line")
+            .to_string();
+        assert!(agent.contains("\"agentName\":\"Auth fix\""));
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = setup_sessions_dir(tmp.path(), "proj");
+        write_session(
+            &dir,
+            TITLED_SESSION_ID,
+            &[FIRST_QUESTION, agent.as_str(), REPLY],
+        );
+        assert_eq!(
+            read_session_title_impl(tmp.path(), "proj", TITLED_SESSION_ID).unwrap(),
+            None
         );
     }
 }

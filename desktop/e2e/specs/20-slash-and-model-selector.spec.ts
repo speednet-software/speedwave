@@ -36,6 +36,8 @@ import {
   queueMessageViaEnter,
   waitForTurnStart,
   waitForTurnComplete,
+  sendMessageNoWait,
+  openHistory,
 } from '../helpers/llm';
 import { localLlmUnreachable } from '../helpers/preflight';
 
@@ -44,6 +46,58 @@ const ANTHROPIC_PROJECT = 'e2e-second';
 const HAIKU_MODEL = 'claude-haiku-5-5';
 const SONNET_MODEL = 'claude-sonnet-5-5';
 const ALL_EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'];
+const RENAMED_TITLE = 'E2E renamed tab';
+
+async function readActiveTab(
+  read: (tab: ChainablePromiseElement) => Promise<string>
+): Promise<string> {
+  const tab = await $('[data-testid="chat-tab"][data-active="true"]');
+  if (!(await tab.isExisting())) return '';
+  return (await read(tab)).trim();
+}
+
+async function activeTabTitle(): Promise<string> {
+  return readActiveTab(async (tab) => (await tab.$('[data-testid="chat-tab-title"]')).getText());
+}
+
+async function activeTabFullTitle(): Promise<string> {
+  return readActiveTab(async (tab) => (await tab.getAttribute('data-title')) ?? '');
+}
+
+async function waitForActiveTabTitle(
+  accept: (title: string) => boolean,
+  what: string
+): Promise<string> {
+  let seen = '';
+  try {
+    await browser.waitUntil(
+      async () => {
+        seen = await activeTabTitle();
+        return accept(seen);
+      },
+      { timeout: 60_000, interval: 1_000 }
+    );
+  } catch (e) {
+    throw new Error(`the active tab title stayed "${seen}" instead of ${what}: ${String(e)}`);
+  }
+  return seen;
+}
+
+async function activeHistoryRowLabel(): Promise<string> {
+  await openHistory();
+  const row = await $('[data-testid="conversations-sidebar-row"][data-active="true"]');
+  await row.waitForExist({
+    timeout: 15_000,
+    timeoutMsg: 'the history listed no row for the active session',
+  });
+  const label = (await (await row.$('[data-testid="conversation-row-label"]')).getText()).trim();
+  await (await $('[data-testid="conversations-sidebar-close"]')).click();
+  return label;
+}
+
+function shownPrefix(tabTitle: string): string {
+  return tabTitle.replace(/…$/, '');
+}
 
 async function openSlashPopover(): Promise<void> {
   const input = await $('[data-testid="chat-input"]');
@@ -165,17 +219,20 @@ async function waitForCatalogBadge(
 ): Promise<AnthropicCatalogEntry> {
   let label = '';
   let entry: AnthropicCatalogEntry | null = null;
-  await browser.waitUntil(
-    async () => {
-      label = (await (await $('[data-testid="composer-model-badge"]')).getText()).trim();
-      entry = catalogEntryForBadgeLabel(catalog, label);
-      return entry !== null;
-    },
-    {
-      timeout: 30_000,
-      timeoutMsg: () => `composer-model-badge never showed a catalog family, last label "${label}"`,
-    }
-  );
+  try {
+    await browser.waitUntil(
+      async () => {
+        label = (await (await $('[data-testid="composer-model-badge"]')).getText()).trim();
+        entry = catalogEntryForBadgeLabel(catalog, label);
+        return entry !== null;
+      },
+      { timeout: 30_000 }
+    );
+  } catch (e) {
+    throw new Error(
+      `composer-model-badge never showed a catalog family, last label "${label}": ${String(e)}`
+    );
+  }
   expect(label).not.toMatch(ONE_MILLION_MARKER);
   if (!entry) throw new Error(`composer-model-badge showed an unrecognized label "${label}"`);
   return entry;
@@ -335,7 +392,7 @@ describe('Slash Popover + Model/Effort Selector', function () {
     }
   });
 
-  describe('Anthropic model + effort persistence (SPEED-535)', function () {
+  describe('Anthropic model + effort persistence', function () {
     before(async function () {
       this.timeout(600_000);
       if ((await activeProjectSlug()) !== ANTHROPIC_PROJECT) {
@@ -403,7 +460,7 @@ describe('Slash Popover + Model/Effort Selector', function () {
       await browser.keys('Escape');
     });
 
-    it('(b) a composer pick is tab-scoped and writes the settings.json pin: it wires the switch, rides the tab respawn as --model, and sets the project default for new tabs (SPEED-388)', async function () {
+    it('(b) a composer pick is tab-scoped and writes the settings.json pin: it wires the switch, rides the tab respawn as --model, and sets the project default for new tabs', async function () {
       this.timeout(360_000);
       const catalog = await anthropicCatalog();
       const haiku = requireCatalogEntry(catalog, HAIKU_MODEL);
@@ -531,9 +588,26 @@ describe('Slash Popover + Model/Effort Selector', function () {
           timeoutMsg: 'chat-tabs-new never became enabled',
         });
         await secondNewTabBtn.click();
-        const thirdTabArgs = (await waitForReadySession(afterDefault)).args;
+        const thirdTab = await waitForReadySession(afterDefault);
+        const thirdTabArgs = thirdTab.args;
         expect(thirdTabArgs.filter((a) => a === '--model').length).toBe(1);
         expect(thirdTabArgs[thirdTabArgs.indexOf('--model') + 1]).toBe('default');
+
+        const haiku = requireCatalogEntry(await anthropicCatalog(), HAIKU_MODEL);
+        await selectModel(HAIKU_MODEL);
+        await waitForReadySession(thirdTab);
+        await waitForBadgeFamily(haiku);
+        const prompt = 'Say hi in one word, so this tab gets a title.';
+        await sendMessageAndWait(prompt);
+        await waitForActiveTabTitle(
+          (title) => title !== '' && title !== 'New chat' && !prompt.startsWith(shownPrefix(title)),
+          'the title Claude Code generated'
+        );
+        expect(await activeHistoryRowLabel()).toBe(await activeTabFullTitle());
+
+        await sendMessageNoWait(`/rename ${RENAMED_TITLE}`);
+        await waitForActiveTabTitle((title) => title === RENAMED_TITLE, `"${RENAMED_TITLE}"`);
+        expect(await activeHistoryRowLabel()).toBe(RENAMED_TITLE);
       } finally {
         await restartAppAndReconnect();
         if ((await activeProjectSlug()) !== ANTHROPIC_PROJECT) {

@@ -20,6 +20,7 @@ import { createDeferred, type Deferred } from '../testing/deferred';
 import { makeMockLogger } from '../testing/mock-logger';
 import { CLAUDE_MODEL_SWITCH_FAILED_EVENT } from '../models/claude-control';
 import { CHAT_SESSION_EVENT, type ChatSessionEventKind } from '../models/notifications';
+import { CHAT_TITLE_CHANGED_EVENT } from '../models/chat';
 import { DEFAULT_CONTEXT_TOKENS } from '../models/llm';
 
 describe('ChatStateService', () => {
@@ -176,7 +177,7 @@ describe('ChatStateService', () => {
     });
   });
 
-  describe('tab id addressing (SPEED-388)', () => {
+  describe('tab id addressing', () => {
     it('passes its tab id to start_chat', async () => {
       const projectState = TestBed.inject(ProjectStateService);
       await projectState.init();
@@ -250,7 +251,7 @@ describe('ChatStateService', () => {
     });
   });
 
-  describe('reset_chat_tabs on a fresh webview boot (SPEED-388 phase 5)', () => {
+  describe('reset_chat_tabs on a fresh webview boot', () => {
     it('invokes reset_chat_tabs before the first chat session starts', async () => {
       const projectState = TestBed.inject(ProjectStateService);
       await projectState.init();
@@ -315,7 +316,7 @@ describe('ChatStateService', () => {
     });
   });
 
-  describe('tab registry (SPEED-388 phase 2)', () => {
+  describe('tab registry', () => {
     describe('per-tab model selection', () => {
       it('a pick in one tab never leaks into a sibling tab or its spawn', async () => {
         await service.init();
@@ -1859,7 +1860,7 @@ describe('ChatStateService', () => {
     });
   });
 
-  describe('model switch failures the backend reports on its own (SPEED-709)', () => {
+  describe('model switch failures the backend reports on its own', () => {
     it('a switch the backend sent on its own and Claude Code refused shows in the composer of its project only', async () => {
       const projectState = TestBed.inject(ProjectStateService);
       await projectState.init();
@@ -1924,7 +1925,7 @@ describe('ChatStateService', () => {
     });
   });
 
-  describe('unseen session events (SPEED-914)', () => {
+  describe('unseen session events', () => {
     const DWELL_MS = 500;
 
     afterEach(() => {
@@ -2068,7 +2069,66 @@ describe('ChatStateService', () => {
     });
   });
 
-  describe('tabsByRecentUse (SPEED-914)', () => {
+  describe('session title events', () => {
+    async function twoTabs(): Promise<{ first: string; second: string }> {
+      const projectState = TestBed.inject(ProjectStateService);
+      await projectState.init();
+      projectState.activeProject.set('test');
+      await service.init();
+      const first = service.activeTabId();
+      const second = await service.openTab();
+      for (const tabId of [first, second]) {
+        service
+          .tabs()
+          .get(tabId)!
+          .handleStreamChunk({
+            chunk_type: 'SystemInit',
+            data: { model: 'claude-opus-5-5', session_id: `s-${tabId}` },
+          } as never);
+      }
+      return { first, second };
+    }
+
+    function titleEvent(
+      tab_id: string,
+      session_id: string,
+      title: string | null,
+      project = 'test'
+    ): void {
+      mockTauri.dispatchEvent(CHAT_TITLE_CHANGED_EVENT, { project, tab_id, session_id, title });
+    }
+
+    it('gives the title to the tab it names and exposes it for the history list', async () => {
+      const { first, second } = await twoTabs();
+
+      titleEvent(first, `s-${first}`, 'Auth login fix');
+      TestBed.tick();
+
+      expect(service.tabs().get(first)?.title()).toBe('Auth login fix');
+      expect(service.tabs().get(second)?.title()).toBeNull();
+      expect(service.lastTitleChange()).toEqual({
+        project: 'test',
+        tab_id: first,
+        session_id: `s-${first}`,
+        title: 'Auth login fix',
+      });
+    });
+
+    it('ignores a title of another project and keeps the one for a closed tab out of every store', async () => {
+      const { first } = await twoTabs();
+
+      titleEvent(first, `s-${first}`, 'Inna rozmowa', 'other');
+      titleEvent('closed-tab', 's-closed', 'Zamknięta');
+      TestBed.tick();
+
+      for (const store of service.tabs().values()) {
+        expect(store.title()).toBeNull();
+      }
+      expect(service.lastTitleChange()?.title).toBe('Zamknięta');
+    });
+  });
+
+  describe('tabsByRecentUse', () => {
     it('lists the most recently active tab first and drops closed tabs', async () => {
       await service.init();
       const first = service.activeTabId();
@@ -2688,7 +2748,7 @@ describe('ChatStateService', () => {
     });
   });
 
-  describe('a turn Claude Code started on its own (SPEED-908)', () => {
+  describe('a turn Claude Code started on its own', () => {
     const dispatch = (chunk_type: string, data: Record<string, unknown>): void =>
       mockTauri.dispatchEvent('chat_stream', { chunk_type, tab_id: service.tabId, data });
 

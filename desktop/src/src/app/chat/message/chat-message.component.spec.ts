@@ -126,33 +126,68 @@ describe('ChatMessageComponent', () => {
     expect(el.querySelector('[data-testid="work-steps-errors"]')).toBeNull();
   });
 
-  it('shows two pills when text separates two runs of steps', () => {
+  it('shows one pill below interleaved text, with both texts and no step rows', () => {
     const el = render([
+      { type: 'thinking', content: 'hmm', collapsed: true },
       tool('t1', 'Read', '{}'),
-      { type: 'text', content: 'in between' },
-      tool('t2', 'Read', '{}'),
-      tool('t3', 'Read', '{}'),
+      { type: 'text', content: 'first text' },
+      tool('t2', 'Grep', '{}'),
+      tool('t3', 'Bash', '{}', 'error'),
+      { type: 'text', content: 'last text' },
     ]);
 
-    expect(pills(el).map(pillText)).toEqual(['1 step', '2 steps']);
-    expect(el.textContent).toContain('in between');
+    expect(pills(el).map(pillText)).toEqual(['4 steps · 1 error']);
+    expect(pills(el)[0].nextElementSibling).toBeNull();
+    expect(el.textContent).toContain('first text');
+    expect(el.textContent).toContain('last text');
+    expect(el.querySelector('app-tool-block')).toBeNull();
   });
 
-  it('keeps error and chip blocks in the chat and splits the group', () => {
+  it('keeps one pill, the last line, when text arrives between steps of a streaming turn', () => {
+    const el = render(
+      [
+        tool('t1', 'Read', '{}'),
+        { type: 'text', content: 'in between' },
+        tool('t2', 'Read', '{}', 'running'),
+      ],
+      true
+    );
+
+    expect(pills(el)).toHaveLength(1);
+    expect(pills(el)[0].nextElementSibling).toBeNull();
+  });
+
+  it('keeps error, ask_user, permission and chip blocks in the chat without a second pill', () => {
     const el = render([
       tool('t1', 'Read', '{}'),
       { type: 'error', content: 'turn failed' },
       tool('t2', 'Read', '{}'),
       { type: 'chip', command: 'model', argument: 'claude-sonnet-5' },
+      { type: 'permission_prompt', command: 'ls' },
+      {
+        type: 'ask_user',
+        question: {
+          tool_id: 'q',
+          questions: [{ question: 'q?', header: '', options: [], multi_select: false }],
+          current_index: 0,
+          answers: [null],
+        },
+      },
       tool('t3', 'Read', '{}'),
     ]);
 
-    expect(pills(el)).toHaveLength(3);
+    expect(pills(el).map(pillText)).toEqual(['3 steps']);
     expect(el.querySelector('[data-testid="error-block"]')).not.toBeNull();
     expect(el.querySelector('[data-testid="control-chip"]')).not.toBeNull();
+    expect(el.querySelector('app-permission-prompt')).not.toBeNull();
+    expect(el.querySelector('app-ask-user-block')).not.toBeNull();
   });
 
-  it('shows a spinner and the current step label on the pill of a streaming turn', () => {
+  it('shows no pill for a turn without steps', () => {
+    expect(pills(render([{ type: 'text', content: 'just text' }]))).toHaveLength(0);
+  });
+
+  it('shows a spinner and "working… · step N" on the pill of a streaming turn', () => {
     const el = render(
       [
         tool('t1', 'Read', '{"file_path":"/a.ts"}'),
@@ -164,13 +199,39 @@ describe('ChatMessageComponent', () => {
     const pill = pills(el)[0];
     expect(pill.getAttribute('data-running')).toBe('true');
     expect(pill.querySelector('app-spin-icon')).not.toBeNull();
-    expect(pillText(pill)).toBe('working · Bash $ make test-angular');
+    expect(pillText(pill)).toBe('working… · step 2');
   });
 
-  it('labels a streaming pill "thinking" while the last step is a thinking block', () => {
+  it('counts a thinking step in "working… · step N" and names no step', () => {
     const el = render([{ type: 'thinking', content: 'hmm', collapsed: false }], true);
 
-    expect(pillText(pills(el)[0])).toBe('working · thinking');
+    expect(pillText(pills(el)[0])).toBe('working… · step 1');
+  });
+
+  it('keeps the same pill element when another step arrives', () => {
+    const blocks: MessageBlock[] = [tool('t1', 'Read', '{}', 'running')];
+    const before = pills(render(blocks, true))[0];
+
+    const after = pills(
+      render(
+        [tool('t1', 'Read', '{}'), { type: 'text', content: 'x' }, tool('t2', 'Read', '{}')],
+        true
+      )
+    )[0];
+
+    expect(after).toBe(before);
+    expect(pillText(after)).toBe('working… · step 2');
+  });
+
+  it('shows the finished label when the turn ends, also an interrupted one', () => {
+    const blocks: MessageBlock[] = [tool('t1', 'Read', '{}'), tool('t2', 'Bash', '{}', 'error')];
+    const el = render(blocks, true);
+    expect(pillText(pills(el)[0])).toBe('working… · step 2');
+
+    render(blocks, false);
+
+    expect(pillText(pills(el)[0])).toBe('2 steps · 1 error');
+    expect(pills(el)[0].querySelector('app-spin-icon')).toBeNull();
   });
 
   it('shows a finished pill, without spinner, for an entry loaded from history', () => {
@@ -181,18 +242,26 @@ describe('ChatMessageComponent', () => {
     });
     const el = render([tool('t1', 'Read', '{}')]);
 
+    expect(pills(el)).toHaveLength(1);
     expect(pills(el)[0].hasAttribute('data-running')).toBe(false);
     expect(pills(el)[0].querySelector('app-spin-icon')).toBeNull();
   });
 
+  it('hides the message-level cursor while the message has a pill', () => {
+    const el = render([tool('t1', 'Read', '{}', 'running')], true);
+
+    expect(pills(el)).toHaveLength(1);
+    expect(el.querySelector('[data-testid="cursor"]')).toBeNull();
+  });
+
   it('emits the group when the pill is clicked', () => {
-    const opened: (string | null)[] = [];
-    component.stepsOpened.subscribe((g) => opened.push(g.toolId));
+    const opened: number[] = [];
+    component.stepsOpened.subscribe((g) => opened.push(g.stepCount));
     const el = render([{ type: 'text', content: 'a' }, tool('t1', 'Read', '{}')]);
 
     pills(el)[0].click();
 
-    expect(opened).toEqual(['t1']);
+    expect(opened).toEqual([1]);
   });
 
   it('dispatches to app-user-message when role is user', () => {
@@ -269,16 +338,7 @@ describe('ChatMessageComponent', () => {
 
   it('shows the block-level cursor when streaming and last block is NOT text', () => {
     fixture.componentRef.setInput('blocks', [
-      {
-        type: 'tool_use',
-        tool: {
-          type: 'tool_use',
-          tool_id: 't1',
-          tool_name: 'Read',
-          input_json: '{}',
-          status: 'running',
-        },
-      },
+      { type: 'chip', command: 'model', argument: 'claude-sonnet-5' },
     ]);
     fixture.componentRef.setInput('role', 'assistant');
     fixture.componentRef.setInput('streaming', true);

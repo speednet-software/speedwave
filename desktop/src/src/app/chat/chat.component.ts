@@ -170,6 +170,14 @@ export class ChatComponent implements OnInit, OnDestroy {
       if (this.ui.sidebarOpen()) void this.loadConversations();
     });
     effect(() => {
+      const change = this.chat.lastTitleChange();
+      if (!change) return;
+      this.conversations = this.conversations.map((c) =>
+        c.session_id === change.session_id ? { ...c, title: change.title } : c
+      );
+      this.cdr.markForCheck();
+    });
+    effect(() => {
       if (this.ui.memoryOpen()) void this.loadProjectMemory();
     });
 
@@ -475,6 +483,7 @@ export class ChatComponent implements OnInit, OnDestroy {
    */
   async resumeConversation(sessionId: string): Promise<void> {
     this.ui.closeSidebar();
+    this.closeWorkSteps();
     await this.chat.resumeConversation(sessionId);
     this.cdr.markForCheck();
   }
@@ -546,12 +555,8 @@ export class ChatComponent implements OnInit, OnDestroy {
   }
 
   protected openWorkSteps(group: WorkStepsGroup): void {
-    this.workStepsFocusError.set(group.errorCount > 0);
-    this.workStepsTarget.set({
-      timestamp: group.timestamp,
-      firstIndex: group.firstIndex,
-      toolId: group.toolId,
-    });
+    this.workStepsFocusError.set(group.errorCount > 0 && !group.running);
+    this.workStepsTarget.set({ entryIndex: group.entryIndex });
   }
 
   protected closeWorkSteps(): void {
