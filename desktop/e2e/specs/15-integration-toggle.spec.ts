@@ -3,14 +3,7 @@
  *
  * Covers enabling/disabling a built-in MCP integration (context7 — its api_key
  * is optional, so it toggles without credentials) across the project/LLM
- * matrix. Behavior confirmed against the backend:
- *   - no-provider project (e2e-second): the row reflects the new toggle state,
- *     but containers STAY DOWN (setup_wizard::start_containers guards on
- *     no-provider and defers). This asserts the deferred, no-op-start behavior
- *     is intact.
- *   - provider-configured project (e2e-test): toggling shows the pending-changes
- *     bar; applying it recreates containers and the row settles on
- *     running (enable) / disabled (disable).
+ * matrix.
  *
  * Runs after spec 14 and before spec 07 (factory reset, always last).
  * All assertions use data-testid attributes, never UX-volatile text.

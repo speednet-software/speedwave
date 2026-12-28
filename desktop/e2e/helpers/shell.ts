@@ -10,11 +10,12 @@ interface BarUi {
   errorText: string | null;
   present: boolean;
   applying: boolean;
+  stale: boolean;
 }
 
 interface RecreateRun {
   done: boolean;
-  error: string | null;
+  reason: string | null;
 }
 
 interface PendingChangesView {
@@ -40,6 +41,7 @@ function readBarUi(): Promise<BarUi> {
     errorText:
       document.querySelector('[data-testid="pending-changes-error"]')?.textContent?.trim() ?? null,
     present: document.querySelector('[data-testid="pending-changes-bar"]') !== null,
+    stale: document.querySelector('[data-testid="pending-changes-stale"]') !== null,
     applying:
       (document.querySelector('[data-testid="pending-changes-apply"]') as HTMLButtonElement | null)
         ?.disabled ?? false,
@@ -53,12 +55,6 @@ async function activeProjectName(): Promise<string> {
   return project;
 }
 
-/**
- * Clicks Apply in the pending-changes bar (provider/integration change) and
- * waits for the apply to finish. A save only refreshes the bar; the containers
- * change when the user applies.
- * @param timeoutMs - How long to wait for the apply to complete.
- */
 export async function applyPendingChangesAndWait(timeoutMs = RESTART_WAIT_MS): Promise<void> {
   const btn = await $('[data-testid="pending-changes-apply"]');
   await btn.waitForExist({
@@ -74,6 +70,7 @@ export async function applyPendingChangesAndWait(timeoutMs = RESTART_WAIT_MS): P
       sawApplying ||= now.applying;
       if (!now.present) return { failure: null };
       if (now.applying) return false;
+      if (sawApplying && now.stale) return { failure: 'the plan changed after it was shown' };
       if (now.errorText === null) return sawApplying ? { failure: null } : false;
       if (!sawApplying && now.errorText === before.errorText) return false;
       return { failure: now.errorText };
@@ -88,7 +85,6 @@ export async function applyPendingChangesAndWait(timeoutMs = RESTART_WAIT_MS): P
   }
 }
 
-/** Services of the active project whose containers wait for a restart. */
 export async function servicesWaitingForRestart(): Promise<string[]> {
   const project = await activeProjectName();
   const pending = await invokeOr<PendingChangesView | null>(null, 'get_pending_changes', {
@@ -98,11 +94,6 @@ export async function servicesWaitingForRestart(): Promise<string[]> {
   return pending.plan.services.filter((s) => s.restart_needed !== null).map((s) => s.service);
 }
 
-/**
- * Waits for the apply the chat starts itself (a routed model pick) to finish:
- * first for the pick to leave containers waiting, then for none to wait.
- * @param timeoutMs - How long to wait for the apply to complete.
- */
 export async function waitForChatApply(timeoutMs = RESTART_WAIT_MS): Promise<void> {
   await browser
     .waitUntil(async () => (await servicesWaitingForRestart()).length > 0, {
@@ -116,12 +107,6 @@ export async function waitForChatApply(timeoutMs = RESTART_WAIT_MS): Promise<voi
   });
 }
 
-/**
- * Recreates the active project's containers through the command behind the
- * System Health "restart all" button, independent of any pending change, and
- * waits for it to complete.
- * @param timeoutMs - How long to wait for the restart to complete.
- */
 export async function requestBackendRestart(timeoutMs = RESTART_WAIT_MS): Promise<void> {
   const project = await activeProjectName();
   await browser.execute((name) => {
@@ -131,14 +116,14 @@ export async function requestBackendRestart(timeoutMs = RESTART_WAIT_MS): Promis
         invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
       };
     };
-    w.__e2eRecreate = { done: false, error: null };
+    w.__e2eRecreate = { done: false, reason: null };
     w.__TAURI_INTERNALS__
       .invoke('recreate_project_containers', { project: name })
       .then(() => {
-        w.__e2eRecreate = { done: true, error: null };
+        w.__e2eRecreate = { done: true, reason: null };
       })
       .catch((e: unknown) => {
-        w.__e2eRecreate = { done: true, error: String(e) };
+        w.__e2eRecreate = { done: true, reason: String(e) };
       });
   }, project);
   const run = await browser.waitUntil(
@@ -153,5 +138,5 @@ export async function requestBackendRestart(timeoutMs = RESTART_WAIT_MS): Promis
       timeoutMsg: `recreate_project_containers did not finish after ${timeoutMs}ms`,
     }
   );
-  if (run.error !== null) throw new Error(`restart failed: ${run.error}`);
+  if (run.reason !== null) throw new Error(`restart failed: ${run.reason}`);
 }
