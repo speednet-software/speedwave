@@ -63,9 +63,9 @@ fn cfg_test_guards_a_module(lines: &[&str], cfg_idx: usize) -> bool {
         if l.is_empty() || l.starts_with("//") || l.starts_with("#[") {
             continue;
         }
-        return l.starts_with("mod ")
-            || l.starts_with("pub mod ")
-            || l.starts_with("pub(crate) mod ");
+        let is_mod =
+            l.starts_with("mod ") || l.starts_with("pub mod ") || l.starts_with("pub(crate) mod ");
+        return is_mod && !l.trim_end().ends_with(';');
     }
     false
 }
@@ -193,4 +193,26 @@ fn no_raw_data_dir_in_test_regions() {
         violations.len(),
         violations.join("\n\n")
     );
+}
+
+fn flagged_lines(source: &str) -> Vec<usize> {
+    let lines: Vec<&str> = source.lines().collect();
+    (0..lines.len())
+        .filter(|&idx| {
+            PATTERNS.iter().any(|p| matches_bare_call(lines[idx], p))
+                && is_in_test_module(&lines, idx)
+        })
+        .collect()
+}
+
+#[test]
+fn cfg_test_module_declaration_does_not_mark_following_production_code_as_test() {
+    let source = "#[cfg(test)]\nmod test_support;\n\nfn production() {\n    update_in(crate::consts::data_dir(), 1);\n}\n";
+    assert!(flagged_lines(source).is_empty());
+}
+
+#[test]
+fn cfg_test_inline_module_still_flags_a_bare_call() {
+    let source = "#[cfg(test)]\nmod tests {\n    fn t() {\n        let d = crate::consts::data_dir();\n    }\n}\n";
+    assert_eq!(flagged_lines(source), vec![3]);
 }
