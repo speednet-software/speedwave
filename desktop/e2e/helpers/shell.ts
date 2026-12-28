@@ -43,8 +43,8 @@ function readBarUi(): Promise<BarUi> {
     present: document.querySelector('[data-testid="pending-changes-bar"]') !== null,
     stale: document.querySelector('[data-testid="pending-changes-stale"]') !== null,
     applying:
-      (document.querySelector('[data-testid="pending-changes-apply"]') as HTMLButtonElement | null)
-        ?.disabled ?? false,
+      document.querySelector('[data-testid="pending-changes-apply"]')?.getAttribute('aria-busy') ===
+      'true',
   }));
 }
 

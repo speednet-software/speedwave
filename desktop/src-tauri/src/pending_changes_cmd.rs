@@ -112,9 +112,9 @@ pub(crate) fn clear_last_apply_error(project: &str) {
 }
 
 fn ready_runtime(project: &str) -> Result<LockedRuntime, ApplyError> {
+    check_project(project).map_err(prepare_error)?;
     crate::secret_store_cmd::ensure_ready_for_start().map_err(prepare_error)?;
     crate::containers_cmd::ensure_images_ready().map_err(prepare_error)?;
-    check_project(project).map_err(prepare_error)?;
     crate::containers_cmd::ensure_project_dir_readable(project).map_err(prepare_error)?;
     let rt = speedwave_runtime::api::runtime::detect_runtime();
     rt.ensure_ready()
@@ -249,7 +249,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_apply_is_remembered_and_a_later_success_clears_it() {
+    fn clearing_removes_a_remembered_apply_error() {
         let project = "remember-failure";
 
         remember(

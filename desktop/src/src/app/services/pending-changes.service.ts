@@ -54,6 +54,7 @@ export class PendingChangesService {
    * @param project - the project to read, the active project when omitted
    */
   async refresh(project: string | null = this.projectState.activeProject()): Promise<void> {
+    if (project !== this.projectState.activeProject()) return;
     const read = ++this.reads;
     this.staleProject.set(null);
     if (project === null) {

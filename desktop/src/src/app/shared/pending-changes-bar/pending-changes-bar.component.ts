@@ -64,7 +64,7 @@ interface PendingRow {
             <p
               class="mono m-0 break-words text-[11px] text-[var(--red)]"
               data-testid="pending-changes-error"
-              role="alert"
+              role="status"
             >
               {{ lastError() }}
             </p>

@@ -95,6 +95,29 @@ describe('PendingChangesService', () => {
       expect(service.pending()).toBeNull();
     });
 
+    it('keeps the read of the active project when a refresh for another project comes late', async () => {
+      const slow = createDeferred<PendingChanges>();
+      mockTauri.invokeHandler = async () => slow.promise;
+      const reading = service.refresh('test');
+
+      await service.refresh('other');
+      slow.resolve(plan);
+      await reading;
+
+      expect(service.pending()?.plan.id).toBe('plan-1');
+    });
+
+    it('keeps the stale notice when a refresh for another project comes late', async () => {
+      await service.refresh();
+      applyOutcome = STALE;
+      await service.apply();
+      await vi.waitFor(() => expect(service.staleNotice()).not.toBeNull());
+
+      await service.refresh('other');
+
+      expect(service.staleNotice()).not.toBeNull();
+    });
+
     it('shows no plan of the old project when the read of the new one fails', async () => {
       await service.refresh();
       mockTauri.invokeHandler = async () => {

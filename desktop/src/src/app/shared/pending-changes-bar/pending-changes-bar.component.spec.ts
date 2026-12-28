@@ -112,12 +112,12 @@ describe('PendingChangesBarComponent', () => {
     expect(el('pending-changes-note')).toBeNull();
   });
 
-  it('shows the last apply error as an alert', async () => {
+  it('shows the last apply error as a status', async () => {
     await show(pending({}, 'compose up nie powiodło się'));
 
     const error = el('pending-changes-error');
     expect(error?.textContent).toContain('compose up nie powiodło się');
-    expect(error?.getAttribute('role')).toBe('alert');
+    expect(error?.getAttribute('role')).toBe('status');
   });
 
   it('shows the bar for a last apply error even when the plan lists nothing', async () => {
