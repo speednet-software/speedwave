@@ -19,6 +19,7 @@ speedwave-migrations = { path = "../speedwave-migrations" }
 speedwave-secret-store = { path = "../speedwave-secret-store" }
 anyhow = { workspace = true }
 clap = { workspace = true }
+rpassword = "7"
 strum = { version = "0.28", features = ["derive"] }
 serde = { workspace = true }
 serde_json = { workspace = true }

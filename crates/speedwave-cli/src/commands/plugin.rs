@@ -2,6 +2,8 @@ use speedwave_runtime::api::plugin;
 use speedwave_runtime::api::runtime::LockedRuntime;
 use speedwave_runtime::api::settings;
 
+use super::pending::print_pending;
+
 pub(super) fn install(path: &str, runtime: Option<&LockedRuntime>) -> anyhow::Result<()> {
     let outcome = plugin::install_plugin(std::path::Path::new(path), runtime, &mut |_| {})?;
     match outcome {
@@ -76,6 +78,7 @@ pub(super) fn enable(service_id: &str, project: &str) -> anyhow::Result<()> {
         service_id,
         project
     );
+    print_pending(project);
     Ok(())
 }
 
@@ -90,6 +93,7 @@ pub(super) fn disable(service_id: &str, project: &str) -> anyhow::Result<()> {
         service_id,
         project
     );
+    print_pending(project);
     Ok(())
 }
 

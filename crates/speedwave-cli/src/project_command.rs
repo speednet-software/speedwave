@@ -548,4 +548,134 @@ mod tests {
             "{message}"
         );
     }
+
+    fn settings_get(scope: crate::cli_action::Scope) -> CliAction {
+        CliAction::SettingsGet {
+            scope,
+            path: None,
+            json: false,
+        }
+    }
+
+    fn project_scope(name: &str) -> crate::cli_action::Scope {
+        crate::cli_action::Scope::Project(name.to_string())
+    }
+
+    fn secret_set(project: &str) -> CliAction {
+        CliAction::SecretSet {
+            project: project.to_string(),
+            service: "slack".to_string(),
+            field: "token".to_string(),
+        }
+    }
+
+    fn apply(project: &str) -> CliAction {
+        CliAction::Apply {
+            project: project.to_string(),
+            dry_run: false,
+            yes: false,
+            json: false,
+        }
+    }
+
+    #[test]
+    fn resolve_action_project_uses_the_project_of_every_new_command() {
+        let cfg = config_with(vec![proj("alpha"), proj("beta")], Some("alpha"));
+        let actions = [
+            settings_get(project_scope("beta")),
+            CliAction::SettingsSet {
+                scope: project_scope("beta"),
+                path: "a".to_string(),
+                value: "1".to_string(),
+            },
+            CliAction::SettingsUnset {
+                scope: project_scope("beta"),
+                path: "a".to_string(),
+            },
+            secret_set("beta"),
+            CliAction::SecretDelete {
+                project: "beta".to_string(),
+                service: "slack".to_string(),
+                field: "token".to_string(),
+            },
+            apply("beta"),
+        ];
+        for action in &actions {
+            assert_eq!(resolve_action_project(action, &cfg).unwrap(), "beta");
+        }
+    }
+
+    #[test]
+    fn resolve_action_project_rejects_an_unregistered_project_of_a_new_command() {
+        let cfg = config_with(vec![proj("alpha")], Some("alpha"));
+        for action in [
+            settings_get(project_scope("typo")),
+            secret_set("typo"),
+            apply("typo"),
+        ] {
+            let err = resolve_action_project(&action, &cfg).unwrap_err();
+            assert!(err.to_string().contains("is not registered"), "{err}");
+        }
+    }
+
+    #[test]
+    fn prepare_for_a_project_scoped_new_command_uses_its_project_and_creates_its_cli_log() {
+        let data = tempfile::tempdir().unwrap();
+        for action in [settings_get(project_scope("beta")), secret_set("beta")] {
+            let machine = config_with(vec![proj("alpha"), proj("beta")], Some("alpha"));
+            let project = prepared_project(&action, data.path(), machine);
+            assert_eq!(project.name, "beta");
+        }
+        assert!(cli_log_exists(data.path(), "beta"));
+        assert!(!cli_log_exists(data.path(), "alpha"));
+    }
+
+    #[test]
+    fn prepare_for_a_new_command_rejects_an_unknown_project_without_a_log_directory() {
+        let data = tempfile::tempdir().unwrap();
+        let machine = config_with(vec![proj("alpha")], Some("alpha"));
+
+        let message = prepare_error(&apply("typo"), data.path(), machine);
+
+        assert!(
+            message.contains("project 'typo' is not registered"),
+            "{message}"
+        );
+        assert!(!data.path().join("logs").exists());
+    }
+
+    #[test]
+    fn prepare_for_machine_scoped_commands_loads_no_settings_and_creates_no_log() {
+        let data = tempfile::tempdir().unwrap();
+        let actions = [
+            settings_get(crate::cli_action::Scope::Machine),
+            CliAction::SettingsSet {
+                scope: crate::cli_action::Scope::Machine,
+                path: "a".to_string(),
+                value: "1".to_string(),
+            },
+            CliAction::SettingsUnset {
+                scope: crate::cli_action::Scope::Machine,
+                path: "a".to_string(),
+            },
+            CliAction::SettingsSchema(crate::cli_action::SchemaKind::Machine),
+        ];
+        for action in &actions {
+            let mut prepared = prepare(action, data.path(), || {
+                panic!("settings must not be loaded")
+            })
+            .unwrap();
+            assert!(prepared.take_project().is_err());
+            assert!(prepared.take_runtime_if_running().is_none());
+        }
+        assert!(!data.path().join("logs").exists());
+    }
+
+    #[test]
+    fn prepare_for_project_scoped_settings_and_secret_commands_acquires_no_runtime() {
+        let data = tempfile::tempdir().unwrap();
+        let machine = config_with(vec![proj("alpha")], Some("alpha"));
+        let mut prepared = prepare(&secret_set("alpha"), data.path(), || Ok(machine)).unwrap();
+        assert!(prepared.take_runtime_if_running().is_none());
+    }
 }

@@ -21,9 +21,13 @@ mod cli_args;
 mod cli_logger;
 mod command_needs;
 mod commands;
+mod exit_code;
 mod paste_watcher;
+mod plan_render;
 mod project_command;
 mod release_signature;
+mod secret_input;
+mod settings_path;
 mod terminal_restore;
 
 use cli_action::CliAction;
@@ -43,7 +47,17 @@ struct UpdateCheckCache {
     latest_version: String,
 }
 
-fn main() -> anyhow::Result<()> {
+fn main() -> std::process::ExitCode {
+    match run() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            err!("Error: {error:?}");
+            std::process::ExitCode::from(exit_code::exit_code(&error))
+        }
+    }
+}
+
+fn run() -> anyhow::Result<()> {
     let action = cli_args::parse_from(std::env::args_os()).unwrap_or_else(|e| e.exit());
 
     let default_hook = std::panic::take_hook();

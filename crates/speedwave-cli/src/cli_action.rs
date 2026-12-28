@@ -3,8 +3,14 @@ pub(crate) enum CliAction {
     PluginInstall(String),
     PluginList,
     PluginRemove(String),
-    PluginEnable { service_id: String, project: String },
-    PluginDisable { service_id: String, project: String },
+    PluginEnable {
+        service_id: String,
+        project: String,
+    },
+    PluginDisable {
+        service_id: String,
+        project: String,
+    },
     Check,
     Init(Option<String>),
     Login(Option<String>),
@@ -12,6 +18,59 @@ pub(crate) enum CliAction {
     SelfUpdate,
     Update(Option<String>),
     Run(Option<String>),
+    SettingsGet {
+        scope: Scope,
+        path: Option<String>,
+        json: bool,
+    },
+    SettingsSet {
+        scope: Scope,
+        path: String,
+        value: String,
+    },
+    SettingsUnset {
+        scope: Scope,
+        path: String,
+    },
+    SettingsSchema(SchemaKind),
+    SecretSet {
+        project: String,
+        service: String,
+        field: String,
+    },
+    SecretDelete {
+        project: String,
+        service: String,
+        field: String,
+    },
+    Apply {
+        project: String,
+        dry_run: bool,
+        yes: bool,
+        json: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Scope {
+    Project(String),
+    Machine,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SchemaKind {
+    Project,
+    Machine,
+    Managed,
+}
+
+impl Scope {
+    fn project(&self) -> Option<&str> {
+        match self {
+            Scope::Project(project) => Some(project),
+            Scope::Machine => None,
+        }
+    }
 }
 
 impl CliAction {
@@ -21,10 +80,21 @@ impl CliAction {
             | CliAction::Login(project)
             | CliAction::Logout(project)
             | CliAction::Update(project) => project.as_deref(),
-            CliAction::PluginEnable { project, .. } | CliAction::PluginDisable { project, .. } => {
-                Some(project)
-            }
-            _ => None,
+            CliAction::PluginEnable { project, .. }
+            | CliAction::PluginDisable { project, .. }
+            | CliAction::SecretSet { project, .. }
+            | CliAction::SecretDelete { project, .. }
+            | CliAction::Apply { project, .. } => Some(project),
+            CliAction::SettingsGet { scope, .. }
+            | CliAction::SettingsSet { scope, .. }
+            | CliAction::SettingsUnset { scope, .. } => scope.project(),
+            CliAction::PluginInstall(_)
+            | CliAction::PluginList
+            | CliAction::PluginRemove(_)
+            | CliAction::Check
+            | CliAction::Init(_)
+            | CliAction::SelfUpdate
+            | CliAction::SettingsSchema(_) => None,
         }
     }
 }
@@ -48,6 +118,36 @@ mod tests {
                 service_id: "svc".to_string(),
                 project: "p".to_string(),
             },
+            CliAction::SettingsGet {
+                scope: Scope::Project("p".to_string()),
+                path: None,
+                json: false,
+            },
+            CliAction::SettingsSet {
+                scope: Scope::Project("p".to_string()),
+                path: "a".to_string(),
+                value: "1".to_string(),
+            },
+            CliAction::SettingsUnset {
+                scope: Scope::Project("p".to_string()),
+                path: "a".to_string(),
+            },
+            CliAction::SecretSet {
+                project: "p".to_string(),
+                service: "s".to_string(),
+                field: "f".to_string(),
+            },
+            CliAction::SecretDelete {
+                project: "p".to_string(),
+                service: "s".to_string(),
+                field: "f".to_string(),
+            },
+            CliAction::Apply {
+                project: "p".to_string(),
+                dry_run: false,
+                yes: false,
+                json: false,
+            },
         ];
         assert!(named.iter().all(|a| a.explicit_project() == Some("p")));
     }
@@ -61,6 +161,11 @@ mod tests {
             CliAction::Init(Some("name".to_string())),
             CliAction::SelfUpdate,
             CliAction::PluginList,
+            CliAction::SettingsSchema(SchemaKind::Managed),
+            CliAction::SettingsUnset {
+                scope: Scope::Machine,
+                path: "active_project".to_string(),
+            },
         ];
         assert!(unnamed.iter().all(|a| a.explicit_project().is_none()));
     }

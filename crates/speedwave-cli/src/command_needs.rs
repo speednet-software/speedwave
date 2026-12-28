@@ -1,4 +1,4 @@
-use crate::cli_action::CliAction;
+use crate::cli_action::{CliAction, Scope};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RuntimeNeed {
@@ -43,7 +43,20 @@ pub(crate) fn command_needs(action: &CliAction) -> CommandNeeds {
             session_lock: false,
             plugin_audit: false,
         },
-        CliAction::PluginList | CliAction::Init(_) | CliAction::SelfUpdate => CommandNeeds {
+        CliAction::SettingsGet { scope, .. }
+        | CliAction::SettingsSet { scope, .. }
+        | CliAction::SettingsUnset { scope, .. } => offline(!matches!(scope, Scope::Machine)),
+        CliAction::SecretSet { .. } | CliAction::SecretDelete { .. } => offline(true),
+        CliAction::Apply { .. } => CommandNeeds {
+            project: true,
+            runtime: RuntimeNeed::IfRunning,
+            session_lock: false,
+            plugin_audit: false,
+        },
+        CliAction::PluginList
+        | CliAction::Init(_)
+        | CliAction::SelfUpdate
+        | CliAction::SettingsSchema(_) => CommandNeeds {
             project: false,
             runtime: RuntimeNeed::None,
             session_lock: false,
@@ -52,9 +65,19 @@ pub(crate) fn command_needs(action: &CliAction) -> CommandNeeds {
     }
 }
 
+fn offline(project: bool) -> CommandNeeds {
+    CommandNeeds {
+        project,
+        runtime: RuntimeNeed::None,
+        session_lock: false,
+        plugin_audit: false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cli_action::SchemaKind;
 
     fn needs(
         project: bool,
@@ -209,5 +232,91 @@ mod tests {
         ];
         assert!(locked.iter().all(|a| command_needs(a).session_lock));
         assert!(unlocked.iter().all(|a| !command_needs(a).session_lock));
+    }
+
+    fn project_scope() -> Scope {
+        Scope::Project("p".to_string())
+    }
+
+    #[test]
+    fn project_scoped_settings_commands_need_a_project_and_no_runtime() {
+        let expected = needs(true, RuntimeNeed::None, false, false);
+        let get = CliAction::SettingsGet {
+            scope: project_scope(),
+            path: None,
+            json: false,
+        };
+        let set = CliAction::SettingsSet {
+            scope: project_scope(),
+            path: "a".to_string(),
+            value: "1".to_string(),
+        };
+        let unset = CliAction::SettingsUnset {
+            scope: project_scope(),
+            path: "a".to_string(),
+        };
+        assert_eq!(command_needs(&get), expected);
+        assert_eq!(command_needs(&set), expected);
+        assert_eq!(command_needs(&unset), expected);
+    }
+
+    #[test]
+    fn machine_scoped_settings_commands_and_the_schema_need_nothing() {
+        let expected = needs(false, RuntimeNeed::None, false, false);
+        let get = CliAction::SettingsGet {
+            scope: Scope::Machine,
+            path: None,
+            json: true,
+        };
+        let set = CliAction::SettingsSet {
+            scope: Scope::Machine,
+            path: "a".to_string(),
+            value: "1".to_string(),
+        };
+        let unset = CliAction::SettingsUnset {
+            scope: Scope::Machine,
+            path: "a".to_string(),
+        };
+        assert_eq!(command_needs(&get), expected);
+        assert_eq!(command_needs(&set), expected);
+        assert_eq!(command_needs(&unset), expected);
+        for kind in [
+            SchemaKind::Project,
+            SchemaKind::Machine,
+            SchemaKind::Managed,
+        ] {
+            assert_eq!(command_needs(&CliAction::SettingsSchema(kind)), expected);
+        }
+    }
+
+    #[test]
+    fn secret_commands_need_a_project_and_no_runtime() {
+        let expected = needs(true, RuntimeNeed::None, false, false);
+        let set = CliAction::SecretSet {
+            project: "p".to_string(),
+            service: "slack".to_string(),
+            field: "token".to_string(),
+        };
+        let delete = CliAction::SecretDelete {
+            project: "p".to_string(),
+            service: "slack".to_string(),
+            field: "token".to_string(),
+        };
+        assert_eq!(command_needs(&set), expected);
+        assert_eq!(command_needs(&delete), expected);
+    }
+
+    #[test]
+    fn apply_needs_a_project_and_the_runtime_only_when_it_runs() {
+        let apply = CliAction::Apply {
+            project: "p".to_string(),
+            dry_run: false,
+            yes: false,
+            json: false,
+        };
+        assert_eq!(
+            command_needs(&apply),
+            needs(true, RuntimeNeed::IfRunning, false, false)
+        );
     }
 }

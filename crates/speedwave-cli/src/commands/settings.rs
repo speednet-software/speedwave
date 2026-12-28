@@ -1,0 +1,254 @@
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+use serde_json::{json, Value};
+use speedwave_runtime::api::settings::{self, Effective, Locks, Saved};
+
+use super::pending::print_pending;
+use crate::cli_action::{SchemaKind, Scope};
+use crate::settings_path;
+
+struct Shown {
+    body: String,
+    locked: Vec<String>,
+}
+
+pub(super) fn get(scope: &Scope, path: Option<&str>, json: bool) -> anyhow::Result<()> {
+    let (tree, locks) = effective(scope)?;
+    let shown = show(tree, path, &|field| locks.is_locked(field), json)?;
+    out!("{}", shown.body);
+    if !json && !shown.locked.is_empty() {
+        err!(
+            "Locked by your organization (MDM): {}",
+            shown.locked.join(", ")
+        );
+    }
+    Ok(())
+}
+
+pub(super) fn set(scope: &Scope, path: &str, raw_value: &str) -> anyhow::Result<()> {
+    change(scope, path, Some(settings_path::parse_value(raw_value)))
+}
+
+pub(super) fn unset(scope: &Scope, path: &str) -> anyhow::Result<()> {
+    change(scope, path, None)
+}
+
+pub(super) fn schema(kind: SchemaKind) -> anyhow::Result<()> {
+    let schema = match kind {
+        SchemaKind::Project => settings::project_settings_schema(),
+        SchemaKind::Machine => settings::machine_settings_schema(),
+        SchemaKind::Managed => settings::managed_config_schema(),
+    };
+    out!("{}", serde_json::to_string_pretty(&schema)?);
+    Ok(())
+}
+
+fn effective(scope: &Scope) -> anyhow::Result<(Value, Locks)> {
+    match scope {
+        Scope::Project(project) => parts(settings::load(project)?),
+        Scope::Machine => parts(settings::load_machine()?),
+    }
+}
+
+fn parts<T: Serialize>(effective: Effective<T>) -> anyhow::Result<(Value, Locks)> {
+    Ok((serde_json::to_value(&effective.settings)?, effective.locks))
+}
+
+fn show(
+    tree: Value,
+    path: Option<&str>,
+    is_locked: &dyn Fn(&str) -> bool,
+    json: bool,
+) -> anyhow::Result<Shown> {
+    let segments = path
+        .map(settings_path::split)
+        .transpose()?
+        .unwrap_or_default();
+    let tree = settings_path::prune_nulls(tree);
+    let selected = settings_path::lookup(&tree, &segments);
+    let locked = settings_path::locked_leaves(selected, path.unwrap_or(""), is_locked);
+    let body = if json {
+        serde_json::to_string_pretty(&json!({"value": selected, "locked": locked}))?
+    } else {
+        settings_path::display_value(selected)
+    };
+    Ok(Shown { body, locked })
+}
+
+fn change(scope: &Scope, path: &str, value: Option<Value>) -> anyhow::Result<()> {
+    settings_path::ensure_known(&schema_of(scope), path)?;
+    let saved = save(scope, path, value)?;
+    out!(
+        "{}",
+        if saved.changed {
+            "Saved."
+        } else {
+            "Unchanged."
+        }
+    );
+    if let Scope::Project(project) = scope {
+        print_pending(project);
+    }
+    Ok(())
+}
+
+fn schema_of(scope: &Scope) -> Value {
+    match scope {
+        Scope::Project(_) => settings::project_settings_schema(),
+        Scope::Machine => settings::machine_settings_schema(),
+    }
+}
+
+fn save(scope: &Scope, path: &str, value: Option<Value>) -> anyhow::Result<Saved> {
+    let mut failure = None;
+    let saved = match scope {
+        Scope::Project(project) => settings::update(project, |current| {
+            edit_in_place(current, path, value, &mut failure)
+        }),
+        Scope::Machine => {
+            settings::update_machine(|current| edit_in_place(current, path, value, &mut failure))
+        }
+    };
+    match failure {
+        Some(error) => Err(error),
+        None => saved.map_err(Into::into),
+    }
+}
+
+fn edit_in_place<T: Serialize + DeserializeOwned>(
+    current: &mut T,
+    path: &str,
+    value: Option<Value>,
+    failure: &mut Option<anyhow::Error>,
+) {
+    match settings_path::edited(current, path, value) {
+        Ok(edited) => *current = edited,
+        Err(error) => *failure = Some(error),
+    }
+}
+
+#[cfg(test)]
+#[expect(
+    clippy::unwrap_used,
+    reason = "test fixtures assert on setup that must not silently fail"
+)]
+mod tests {
+    use super::*;
+    use speedwave_runtime::api::settings::ProjectSettings;
+
+    fn tree() -> Value {
+        json!({
+            "claude": null,
+            "integrations": {"slack": {"enabled": true}, "github": null},
+            "effort_pin": "high"
+        })
+    }
+
+    fn nothing_locked(_: &str) -> bool {
+        false
+    }
+
+    fn slack_locked(field: &str) -> bool {
+        field == "integrations.slack.enabled"
+    }
+
+    #[test]
+    fn without_a_path_the_whole_tree_is_printed_without_nulls() {
+        let shown = show(tree(), None, &nothing_locked, false).unwrap();
+        let printed: Value = serde_json::from_str(&shown.body).unwrap();
+        assert_eq!(
+            printed,
+            json!({"integrations": {"slack": {"enabled": true}}, "effort_pin": "high"})
+        );
+        assert!(shown.locked.is_empty());
+    }
+
+    #[test]
+    fn a_scalar_is_printed_bare_and_a_missing_value_as_not_set() {
+        let text = |path| {
+            show(tree(), Some(path), &nothing_locked, false)
+                .unwrap()
+                .body
+        };
+        assert_eq!(text("effort_pin"), "high");
+        assert_eq!(text("integrations.slack.enabled"), "true");
+        assert_eq!(text("integrations.github"), "(not set)");
+        assert_eq!(text("claude.env"), "(not set)");
+    }
+
+    #[test]
+    fn an_object_is_printed_as_pretty_json() {
+        let shown = show(tree(), Some("integrations.slack"), &nothing_locked, false).unwrap();
+        assert_eq!(shown.body, "{\n  \"enabled\": true\n}");
+    }
+
+    #[test]
+    fn json_mode_prints_the_value_and_the_locked_paths() {
+        let shown = show(tree(), Some("integrations"), &slack_locked, true).unwrap();
+        let printed: Value = serde_json::from_str(&shown.body).unwrap();
+        assert_eq!(
+            printed,
+            json!({
+                "value": {"slack": {"enabled": true}},
+                "locked": ["integrations.slack.enabled"]
+            })
+        );
+        assert_eq!(shown.locked, vec!["integrations.slack.enabled"]);
+    }
+
+    #[test]
+    fn json_mode_prints_null_for_a_missing_value() {
+        let shown = show(tree(), Some("claude.env"), &nothing_locked, true).unwrap();
+        let printed: Value = serde_json::from_str(&shown.body).unwrap();
+        assert_eq!(printed, json!({"value": null, "locked": []}));
+    }
+
+    #[test]
+    fn a_locked_missing_value_reports_its_own_path() {
+        let locked = |field: &str| field == "claude.env";
+        let shown = show(tree(), Some("claude.env"), &locked, true).unwrap();
+        assert_eq!(shown.locked, vec!["claude.env"]);
+    }
+
+    #[test]
+    fn a_malformed_path_is_an_error() {
+        assert!(show(tree(), Some("a..b"), &nothing_locked, false).is_err());
+    }
+
+    #[test]
+    fn a_failed_edit_is_captured_and_leaves_the_settings_untouched() {
+        let mut current = ProjectSettings::default();
+        let mut failure = None;
+
+        edit_in_place(
+            &mut current,
+            "integrations.slack.enabled",
+            Some(json!("yes")),
+            &mut failure,
+        );
+
+        assert!(current.integrations.is_none());
+        let message = failure.unwrap().to_string();
+        assert!(
+            message.contains("'integrations.slack.enabled'"),
+            "{message}"
+        );
+        assert!(message.contains("expected a boolean"), "{message}");
+    }
+
+    #[test]
+    fn a_good_edit_replaces_the_settings_and_captures_nothing() {
+        let mut current = ProjectSettings::default();
+        let mut failure = None;
+
+        edit_in_place(
+            &mut current,
+            "effort_pin",
+            Some(json!("high")),
+            &mut failure,
+        );
+
+        assert_eq!(current.effort_pin.as_deref(), Some("high"));
+        assert!(failure.is_none());
+    }
+}

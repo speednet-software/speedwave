@@ -1,7 +1,7 @@
 use clap::builder::NonEmptyStringValueParser;
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 
-use crate::cli_action::CliAction;
+use crate::cli_action::{CliAction, SchemaKind, Scope};
 
 const AFTER_HELP: &str = "\
 The active project is the one selected in Speedwave Desktop; `--project <p>`
@@ -35,21 +35,38 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Run security and OS prerequisite checks
+    #[command(about = "Run security and OS prerequisite checks")]
     Check,
-    /// Register the current directory as a project
+    #[command(about = "Register the current directory as a project")]
     Init { name: Option<String> },
-    /// Run Anthropic OAuth login
+    #[command(about = "Run Anthropic OAuth login")]
     Login(OptionalProject),
-    /// Delete Claude Code credentials for the project
+    #[command(about = "Delete Claude Code credentials for the project")]
     Logout(OptionalProject),
-    /// Rebuild container images for the project
+    #[command(about = "Rebuild container images for the project")]
     Update(OptionalProject),
-    /// Download the latest speedwave CLI binary
+    #[command(about = "Download the latest speedwave CLI binary")]
     SelfUpdate,
-    /// Install, list, remove, enable and disable plugins
+    #[command(about = "Install, list, remove, enable and disable plugins")]
     #[command(subcommand)]
     Plugin(PluginCommand),
+    #[command(about = "Read and change settings")]
+    #[command(subcommand)]
+    Settings(SettingsCommand),
+    #[command(about = "Store and delete integration secrets")]
+    #[command(subcommand)]
+    Secret(SecretCommand),
+    #[command(about = "Apply the pending settings to the running containers")]
+    Apply {
+        #[command(flatten)]
+        project: RequiredProject,
+        #[arg(long, help = "Show the plan and stop")]
+        dry_run: bool,
+        #[arg(long, help = "Apply without asking")]
+        yes: bool,
+        #[arg(long, help = "Print JSON")]
+        json: bool,
+    },
 }
 
 #[derive(Args)]
@@ -66,23 +83,88 @@ struct RequiredProject {
 
 #[derive(Subcommand)]
 enum PluginCommand {
-    /// Install a plugin from a signed ZIP
+    #[command(about = "Install a plugin from a signed ZIP")]
     Install { zip: String },
-    /// List installed plugins
+    #[command(about = "List installed plugins")]
     List,
-    /// Uninstall a plugin
+    #[command(about = "Uninstall a plugin")]
     Remove { slug: String },
-    /// Enable a plugin for a project
+    #[command(about = "Enable a plugin for a project")]
     Enable {
         service_id: String,
         #[command(flatten)]
         project: RequiredProject,
     },
-    /// Disable a plugin for a project
+    #[command(about = "Disable a plugin for a project")]
     Disable {
         service_id: String,
         #[command(flatten)]
         project: RequiredProject,
+    },
+}
+
+#[derive(Args)]
+#[group(required = true, multiple = false)]
+struct ScopeArgs {
+    #[arg(long, value_name = "PROJECT", value_parser = NonEmptyStringValueParser::new())]
+    project: Option<String>,
+    #[arg(long)]
+    machine: bool,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum SchemaArg {
+    Project,
+    Machine,
+    Managed,
+}
+
+#[derive(Subcommand)]
+enum SettingsCommand {
+    #[command(about = "Print the effective settings, or the value at a dotted path")]
+    Get {
+        #[command(flatten)]
+        scope: ScopeArgs,
+        path: Option<String>,
+        #[arg(long, help = "Print JSON with the locked paths")]
+        json: bool,
+    },
+    #[command(about = "Set the value at a dotted path (JSON, or text when it is not JSON)")]
+    Set {
+        #[command(flatten)]
+        scope: ScopeArgs,
+        path: String,
+        #[arg(allow_hyphen_values = true)]
+        value: String,
+    },
+    #[command(about = "Remove the value at a dotted path, the default applies again")]
+    Unset {
+        #[command(flatten)]
+        scope: ScopeArgs,
+        path: String,
+    },
+    #[command(about = "Print the JSON schema of a settings file")]
+    Schema {
+        #[arg(value_enum, default_value_t = SchemaArg::Project)]
+        kind: SchemaArg,
+    },
+}
+
+#[derive(Subcommand)]
+enum SecretCommand {
+    #[command(about = "Store a secret read from stdin or a hidden prompt")]
+    Set {
+        #[command(flatten)]
+        project: RequiredProject,
+        service: String,
+        field: String,
+    },
+    #[command(about = "Delete a secret")]
+    Delete {
+        #[command(flatten)]
+        project: RequiredProject,
+        service: String,
+        field: String,
     },
 }
 
@@ -105,6 +187,85 @@ impl From<Command> for CliAction {
             Command::Update(arg) => CliAction::Update(arg.project),
             Command::SelfUpdate => CliAction::SelfUpdate,
             Command::Plugin(plugin) => plugin.into(),
+            Command::Settings(settings) => settings.into(),
+            Command::Secret(secret) => secret.into(),
+            Command::Apply {
+                project,
+                dry_run,
+                yes,
+                json,
+            } => CliAction::Apply {
+                project: project.project,
+                dry_run,
+                yes,
+                json,
+            },
+        }
+    }
+}
+
+impl From<ScopeArgs> for Scope {
+    fn from(args: ScopeArgs) -> Self {
+        match args.project {
+            Some(project) => Scope::Project(project),
+            None => Scope::Machine,
+        }
+    }
+}
+
+impl From<SchemaArg> for SchemaKind {
+    fn from(arg: SchemaArg) -> Self {
+        match arg {
+            SchemaArg::Project => SchemaKind::Project,
+            SchemaArg::Machine => SchemaKind::Machine,
+            SchemaArg::Managed => SchemaKind::Managed,
+        }
+    }
+}
+
+impl From<SettingsCommand> for CliAction {
+    fn from(command: SettingsCommand) -> Self {
+        match command {
+            SettingsCommand::Get { scope, path, json } => CliAction::SettingsGet {
+                scope: scope.into(),
+                path,
+                json,
+            },
+            SettingsCommand::Set { scope, path, value } => CliAction::SettingsSet {
+                scope: scope.into(),
+                path,
+                value,
+            },
+            SettingsCommand::Unset { scope, path } => CliAction::SettingsUnset {
+                scope: scope.into(),
+                path,
+            },
+            SettingsCommand::Schema { kind } => CliAction::SettingsSchema(kind.into()),
+        }
+    }
+}
+
+impl From<SecretCommand> for CliAction {
+    fn from(command: SecretCommand) -> Self {
+        match command {
+            SecretCommand::Set {
+                project,
+                service,
+                field,
+            } => CliAction::SecretSet {
+                project: project.project,
+                service,
+                field,
+            },
+            SecretCommand::Delete {
+                project,
+                service,
+                field,
+            } => CliAction::SecretDelete {
+                project: project.project,
+                service,
+                field,
+            },
         }
     }
 }
@@ -372,6 +533,294 @@ mod tests {
                 error.to_string().trim_end(),
                 format!("speedwave {}", env!("SPEEDWAVE_VERSION"))
             );
+        }
+    }
+
+    fn project_scope(name: &str) -> Scope {
+        Scope::Project(name.to_string())
+    }
+
+    #[test]
+    fn settings_get_takes_a_scope_an_optional_path_and_json() {
+        assert_eq!(
+            parse(&["speedwave", "settings", "get", "--project", "acme"]),
+            CliAction::SettingsGet {
+                scope: project_scope("acme"),
+                path: None,
+                json: false
+            }
+        );
+        assert_eq!(
+            parse(&[
+                "speedwave",
+                "settings",
+                "get",
+                "--machine",
+                "active_project",
+                "--json"
+            ]),
+            CliAction::SettingsGet {
+                scope: Scope::Machine,
+                path: Some("active_project".to_string()),
+                json: true
+            }
+        );
+        assert_eq!(
+            parse(&[
+                "speedwave",
+                "settings",
+                "get",
+                "integrations.slack",
+                "--project=acme"
+            ]),
+            CliAction::SettingsGet {
+                scope: project_scope("acme"),
+                path: Some("integrations.slack".to_string()),
+                json: false
+            }
+        );
+    }
+
+    #[test]
+    fn settings_set_takes_a_path_and_a_value() {
+        assert_eq!(
+            parse(&[
+                "speedwave",
+                "settings",
+                "set",
+                "--project",
+                "acme",
+                "integrations.slack.enabled",
+                "true"
+            ]),
+            CliAction::SettingsSet {
+                scope: project_scope("acme"),
+                path: "integrations.slack.enabled".to_string(),
+                value: "true".to_string()
+            }
+        );
+        assert_eq!(
+            parse(&[
+                "speedwave",
+                "settings",
+                "set",
+                "--machine",
+                "active_project",
+                "acme"
+            ]),
+            CliAction::SettingsSet {
+                scope: Scope::Machine,
+                path: "active_project".to_string(),
+                value: "acme".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn settings_set_accepts_a_value_that_starts_with_a_dash() {
+        assert_eq!(
+            parse(&["speedwave", "settings", "set", "--machine", "ui.zoom", "-1"]),
+            CliAction::SettingsSet {
+                scope: Scope::Machine,
+                path: "ui.zoom".to_string(),
+                value: "-1".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn settings_unset_takes_a_path() {
+        assert_eq!(
+            parse(&[
+                "speedwave",
+                "settings",
+                "unset",
+                "--project",
+                "acme",
+                "effort_pin"
+            ]),
+            CliAction::SettingsUnset {
+                scope: project_scope("acme"),
+                path: "effort_pin".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn settings_commands_need_exactly_one_scope() {
+        for parts in [
+            &["speedwave", "settings", "get"][..],
+            &[
+                "speedwave",
+                "settings",
+                "get",
+                "--project",
+                "a",
+                "--machine",
+            ],
+            &["speedwave", "settings", "set", "a", "1"],
+            &[
+                "speedwave",
+                "settings",
+                "set",
+                "--machine",
+                "--project",
+                "a",
+                "x",
+                "1",
+            ],
+            &["speedwave", "settings", "unset", "a"],
+            &["speedwave", "settings", "get", "--project="],
+            &["speedwave", "settings", "get", "--project"],
+        ] {
+            assert_eq!(parse_error(parts).exit_code(), 2, "{parts:?}");
+        }
+    }
+
+    #[test]
+    fn settings_set_and_unset_need_their_arguments() {
+        for parts in [
+            &["speedwave", "settings", "set", "--machine", "path"][..],
+            &["speedwave", "settings", "set", "--machine"],
+            &["speedwave", "settings", "unset", "--machine"],
+            &["speedwave", "settings"],
+        ] {
+            assert_eq!(parse_error(parts).exit_code(), 2, "{parts:?}");
+        }
+    }
+
+    #[test]
+    fn settings_schema_defaults_to_the_project_file() {
+        assert_eq!(
+            parse(&["speedwave", "settings", "schema"]),
+            CliAction::SettingsSchema(SchemaKind::Project)
+        );
+        assert_eq!(
+            parse(&["speedwave", "settings", "schema", "project"]),
+            CliAction::SettingsSchema(SchemaKind::Project)
+        );
+        assert_eq!(
+            parse(&["speedwave", "settings", "schema", "machine"]),
+            CliAction::SettingsSchema(SchemaKind::Machine)
+        );
+        assert_eq!(
+            parse(&["speedwave", "settings", "schema", "managed"]),
+            CliAction::SettingsSchema(SchemaKind::Managed)
+        );
+    }
+
+    #[test]
+    fn settings_schema_rejects_an_unknown_kind() {
+        assert_eq!(
+            parse_error(&["speedwave", "settings", "schema", "user"]).exit_code(),
+            2
+        );
+    }
+
+    #[test]
+    fn secret_set_and_delete_take_a_project_a_service_and_a_field() {
+        assert_eq!(
+            parse(&[
+                "speedwave",
+                "secret",
+                "set",
+                "--project",
+                "acme",
+                "slack",
+                "token"
+            ]),
+            CliAction::SecretSet {
+                project: "acme".to_string(),
+                service: "slack".to_string(),
+                field: "token".to_string()
+            }
+        );
+        assert_eq!(
+            parse(&[
+                "speedwave",
+                "secret",
+                "delete",
+                "--project=acme",
+                "slack",
+                "token"
+            ]),
+            CliAction::SecretDelete {
+                project: "acme".to_string(),
+                service: "slack".to_string(),
+                field: "token".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn secret_commands_reject_a_value_argument_and_a_missing_project() {
+        for parts in [
+            &[
+                "speedwave",
+                "secret",
+                "set",
+                "--project",
+                "acme",
+                "slack",
+                "token",
+                "value",
+            ][..],
+            &["speedwave", "secret", "set", "slack", "token"],
+            &["speedwave", "secret", "set", "--project", "acme", "slack"],
+            &["speedwave", "secret", "delete", "slack", "token"],
+            &["speedwave", "secret", "set", "--machine", "slack", "token"],
+            &["speedwave", "secret"],
+        ] {
+            assert_eq!(parse_error(parts).exit_code(), 2, "{parts:?}");
+        }
+    }
+
+    #[test]
+    fn apply_takes_a_project_and_the_flags() {
+        assert_eq!(
+            parse(&["speedwave", "apply", "--project", "acme"]),
+            CliAction::Apply {
+                project: "acme".to_string(),
+                dry_run: false,
+                yes: false,
+                json: false
+            }
+        );
+        assert_eq!(
+            parse(&[
+                "speedwave",
+                "apply",
+                "--project=acme",
+                "--dry-run",
+                "--yes",
+                "--json"
+            ]),
+            CliAction::Apply {
+                project: "acme".to_string(),
+                dry_run: true,
+                yes: true,
+                json: true
+            }
+        );
+    }
+
+    #[test]
+    fn apply_needs_a_project() {
+        for parts in [
+            &["speedwave", "apply"][..],
+            &["speedwave", "apply", "--yes"],
+            &["speedwave", "apply", "--machine"],
+            &["speedwave", "apply", "--project="],
+        ] {
+            assert_eq!(parse_error(parts).exit_code(), 2, "{parts:?}");
+        }
+    }
+
+    #[test]
+    fn help_lists_the_new_commands() {
+        let text = parse_error(&["speedwave", "--help"]).to_string();
+        for command in ["settings", "secret", "apply"] {
+            assert!(text.contains(command), "{command} missing from: {text}");
         }
     }
 }
