@@ -70,6 +70,12 @@ impl<'a> ApplyInput<'a> {
         }
     }
 
+    /// Refuses the apply when the plan is no longer this one.
+    pub fn expecting(mut self, plan: plan::PlanId) -> Self {
+        self.expected = Some(plan);
+        self
+    }
+
     /// Uses these live host bridges instead of the ones found on disk.
     pub fn with_bridges(mut self, bridges: &'a HostBridgesInfo) -> Self {
         self.bridges = Some(bridges);
@@ -166,8 +172,10 @@ pub fn apply(
     project: &str,
     expected: Option<plan::PlanId>,
 ) -> Result<Applied, ApplyError> {
-    let mut input = ApplyInput::new(Intent::Converge);
-    input.expected = expected;
+    let input = match expected {
+        Some(plan) => ApplyInput::new(Intent::Converge).expecting(plan),
+        None => ApplyInput::new(Intent::Converge),
+    };
     apply_with(rt, project, &input)
 }
 
@@ -1477,6 +1485,19 @@ mod tests {
             std::fs::read_to_string(fixture.compose_file()).unwrap(),
             before
         );
+    }
+
+    #[test]
+    fn an_input_expecting_another_plan_is_refused() {
+        let fixture = settled_stack("apply-expecting", &["redmine"]);
+        let (rt, handles) = fixture.runtime();
+        let stale: plan::PlanId = serde_json::from_str("\"stale\"").unwrap();
+        let input = ApplyInput::new(Intent::Converge).expecting(stale);
+
+        let error = fixture.run_input(&rt, &input, true).unwrap_err();
+
+        assert!(matches!(error, ApplyError::PlanChanged), "{error}");
+        assert!(started(&handles).is_empty());
     }
 
     fn install_plugin(fixture: &Fixture) {

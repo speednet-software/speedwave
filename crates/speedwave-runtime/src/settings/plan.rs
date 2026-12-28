@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::SystemTime;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::applied::{self, AppliedState, Verdict};
@@ -17,7 +17,7 @@ pub(super) const NEXT_START: &str = "zadziała przy następnym starcie";
 const FAILED_START: &str = "ostatni start nie powiódł się";
 
 /// Identity of a plan, a hash of its content.
-#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct PlanId(String);
 
 /// Why a service needs a restart.
@@ -363,6 +363,16 @@ mod tests {
     use super::*;
     use std::cell::Cell;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn a_plan_id_survives_a_round_trip_through_json() {
+        let id = plan_id(&[], &[]);
+
+        let json = serde_json::to_string(&id).unwrap();
+        let back: PlanId = serde_json::from_str(&json).unwrap();
+
+        assert_eq!(back, id);
+    }
 
     fn prints(entries: &[(&str, &[(&str, &str)])]) -> Fingerprints {
         entries
