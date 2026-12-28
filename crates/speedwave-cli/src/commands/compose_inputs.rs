@@ -15,10 +15,9 @@ pub(super) struct ComposeInputs {
     pub(super) prereq_violations: Vec<PrereqViolation>,
 }
 
-pub(super) fn gather(
+pub(super) fn resolve(
     project: &ProjectContext,
-    runtime: &LockedRuntime,
-) -> anyhow::Result<ComposeInputs> {
+) -> anyhow::Result<(ResolvedClaudeConfig, ResolvedIntegrationsConfig)> {
     if let Err(e) =
         speedwave_runtime::api::cloudstorage::check_project_readable_or_err(&project.dir)
     {
@@ -30,7 +29,14 @@ pub(super) fn gather(
         std::process::exit(1);
     }
 
-    let (resolved, integrations) = config::resolve_project_config(&project.name)?;
+    config::resolve_project_config(&project.name)
+}
+
+pub(super) fn gather(
+    project: &ProjectContext,
+    runtime: &LockedRuntime,
+) -> anyhow::Result<ComposeInputs> {
+    let (resolved, integrations) = resolve(project)?;
 
     let host_bridges = compose::host_bridges_from_disk();
 

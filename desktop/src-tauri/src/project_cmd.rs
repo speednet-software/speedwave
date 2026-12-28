@@ -82,13 +82,12 @@ pub(crate) async fn switch_project(
                 if let Err(sanitized) = integrations_cmd::ensure_project_images_built(rt, proj) {
                     return Err(format!("Image build failed: {sanitized}"));
                 }
-                use crate::types::IntoAnyhow;
-                rt.transaction(proj, |rt| -> anyhow::Result<()> {
-                    containers_cmd::render_and_save_compose(proj).into_anyhow()?;
-                    speedwave_runtime::api::runtime::compose_validate_with_retry(rt, proj)?;
-                    rt.compose_up(proj)?;
-                    Ok(())
-                })
+                containers_cmd::apply_to_stack(
+                    rt,
+                    proj,
+                    speedwave_runtime::api::settings::Intent::Start,
+                    speedwave_runtime::api::settings::Stop::Never,
+                )
                 .map_err(|e| e.to_string())
             },
         )
@@ -236,44 +235,6 @@ mod tests {
             active_project: Some("alpha".to_string()),
             ..Default::default()
         }
-    }
-
-    #[test]
-    fn switch_uses_idempotent_compose_up() {
-        let source = include_str!("project_cmd.rs");
-        let switch_fn = source
-            .split("pub(crate) async fn switch_project(")
-            .nth(1)
-            .expect("switch_project must exist");
-        let body = switch_fn.split("\nmod tests").next().unwrap_or(switch_fn);
-        assert!(
-            body.contains("rt.compose_up(proj)"),
-            "switch must call idempotent compose_up"
-        );
-        assert!(
-            !body.contains("compose_up_recreate"),
-            "switch must NOT force-recreate (nerdctl config-hash handles it)"
-        );
-    }
-
-    #[test]
-    fn switch_checks_no_provider_before_render() {
-        let source = include_str!("project_cmd.rs");
-        let switch_fn = source
-            .split("pub(crate) async fn switch_project(")
-            .nth(1)
-            .expect("switch_project must exist");
-        let body = switch_fn.split("\nmod tests").next().unwrap_or(switch_fn);
-        let check_pos = body
-            .find("project_llm_is_unconfigured(proj)")
-            .expect("switch_project closure must pre-check for a missing provider");
-        let render_pos = body
-            .find("render_and_save_compose")
-            .expect("switch must render compose");
-        assert!(
-            check_pos < render_pos,
-            "no-provider check must precede compose render"
-        );
     }
 
     #[tokio::test]

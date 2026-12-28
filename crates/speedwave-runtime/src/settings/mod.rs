@@ -17,7 +17,7 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::Value;
 
-pub use apply::{apply, apply_with, Applied, ApplyError, Intent};
+pub use apply::{apply, apply_with, Applied, ApplyError, ApplyInput, Intent, Stop};
 pub use error::SettingsError;
 pub use legacy::LEGACY_CONFIG_FILE;
 pub use plan::{plan, Change, Plan, PlanId, RestartNeeded, ServicePlan};

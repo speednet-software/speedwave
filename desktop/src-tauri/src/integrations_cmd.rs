@@ -1336,6 +1336,14 @@ fn is_installed_plugin_service(service: &str) -> bool {
         .any(|m| m.service_id.as_deref() == Some(service) || m.slug == service)
 }
 
+fn needs_rollback(error: &speedwave_runtime::api::settings::ApplyError) -> bool {
+    use speedwave_runtime::api::settings::ApplyError;
+    matches!(
+        error,
+        ApplyError::Prepare(_) | ApplyError::Up { .. } | ApplyError::TornDown(_)
+    )
+}
+
 #[tauri::command]
 pub async fn restart_integration_containers(
     project: String,
@@ -1375,14 +1383,17 @@ pub async fn restart_integration_containers(
                 )
             })?;
 
-            use crate::types::IntoAnyhow;
-            crate::containers_cmd::render_and_save_compose(&project).into_anyhow()?;
-
-            let up_result =
-                speedwave_runtime::api::runtime::compose_validate_with_retry(rt, &project)
-                    .and_then(|()| rt.compose_up(&project));
+            let up_result = crate::containers_cmd::apply_to_stack(
+                rt,
+                &project,
+                speedwave_runtime::api::settings::Intent::Start,
+                speedwave_runtime::api::settings::Stop::Never,
+            );
 
             if let Err(e) = up_result {
+                if !needs_rollback(&e) {
+                    return Err(anyhow::Error::from(e));
+                }
                 log::error!("compose up failed while restarting integration containers: {e}, attempting rollback");
                 if let Some(svc) = just_enabled.as_deref() {
                     rollback_integration_to_disabled(&project, svc);
@@ -2460,26 +2471,6 @@ mod tests {
     // -- restart_integration_containers structural tests --
 
     #[test]
-    fn restart_rebuilds_images_before_compose_up() {
-        let source = include_str!("integrations_cmd.rs");
-        let fn_start = source
-            .find("fn restart_integration_containers(")
-            .expect("restart_integration_containers function must exist");
-        let fn_body = &source[fn_start..];
-
-        let build_pos = fn_body.find("ensure_project_images_built").expect(
-            "ensure_project_images_built call must exist in restart_integration_containers",
-        );
-        let render_pos = fn_body
-            .find("render_and_save_compose")
-            .expect("render_and_save_compose call must exist");
-        assert!(
-            build_pos < render_pos,
-            "ensure_project_images_built (offset {build_pos}) must appear before render (offset {render_pos}) — builds stay outside the compose lock (ADR-066)"
-        );
-    }
-
-    #[test]
     fn restart_rolls_back_just_enabled_on_up_failure_too() {
         let source = include_str!("integrations_cmd.rs");
         let fn_start = source
@@ -2546,52 +2537,6 @@ mod tests {
         assert!(
             err_block.contains("rollback_integration_to_disabled"),
             "build failure must call rollback_integration_to_disabled, context: {err_block}"
-        );
-    }
-
-    #[test]
-    fn restart_uses_idempotent_up_without_down() {
-        let source = include_str!("integrations_cmd.rs");
-        let fn_start = source
-            .find("fn restart_integration_containers(")
-            .expect("restart_integration_containers function must exist");
-        let fn_end = source[fn_start..]
-            .find("\n#[cfg(test)]")
-            .map(|e| fn_start + e)
-            .expect("test module boundary must exist after restart_integration_containers");
-        let fn_body = &source[fn_start..fn_end];
-
-        assert!(
-            !fn_body.contains("compose_up_recreate"),
-            "toggle must use idempotent compose_up (ADR-072 convergence), not force-recreate"
-        );
-        assert!(
-            !fn_body.contains("compose_down"),
-            "toggle must not down the project — config-hash convergence touches only changed containers"
-        );
-        assert!(
-            fn_body.contains("rt.compose_up(&project)"),
-            "toggle must call idempotent compose_up"
-        );
-    }
-
-    #[test]
-    fn restart_integration_containers_waits_for_image_readiness() {
-        let source = include_str!("integrations_cmd.rs");
-        let fn_start = source
-            .find("fn restart_integration_containers(")
-            .expect("restart_integration_containers function must exist");
-        let fn_body = &source[fn_start..];
-
-        let ensure_pos = fn_body
-            .find("ensure_images_ready")
-            .expect("restart_integration_containers must call ensure_images_ready");
-        let up_pos = fn_body
-            .find("rt.compose_up(&project)")
-            .expect("compose_up must exist in restart_integration_containers");
-        assert!(
-            ensure_pos < up_pos,
-            "ensure_images_ready must come BEFORE compose_up"
         );
     }
 

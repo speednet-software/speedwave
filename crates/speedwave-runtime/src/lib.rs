@@ -140,12 +140,11 @@ pub mod api {
             host_bind_port_for_container_facing, host_bridges_from_disk,
             invalidate_host_addressing_cache, mirror_relay_port, ner_url_state,
             read_local_llm_token_opt_in, recorded_pii_ner_service_in, remove_llm_provider_key_in,
-            render_compose, rendered_service_env_in, save_compose, save_compose_in,
-            strip_trailing_v1, validate_base_url, worker_os_url_state, write_llm_provider_key_in,
-            HostAddressing, HostAddressingComputer, HostBridgeRegistration, HostBridgesInfo,
-            RenderedUrlState, SecurityCheck, SecurityExpectedPaths, SecurityRule,
-            SecurityViolation, DEFAULT_NER_LABELS, HOST_ONLY_BIND_IPV4_FALLBACK,
-            HOST_ONLY_BIND_IPV6, PROXY_BASE_URL,
+            render_compose, rendered_service_env_in, save_compose_in, strip_trailing_v1,
+            validate_base_url, worker_os_url_state, write_llm_provider_key_in, HostAddressing,
+            HostAddressingComputer, HostBridgeRegistration, HostBridgesInfo, RenderedUrlState,
+            SecurityCheck, SecurityExpectedPaths, SecurityRule, SecurityViolation,
+            DEFAULT_NER_LABELS, HOST_ONLY_BIND_IPV4_FALLBACK, HOST_ONLY_BIND_IPV6, PROXY_BASE_URL,
         };
         #[cfg(any(test, feature = "test-support"))]
         pub use crate::compose::{
@@ -423,9 +422,9 @@ pub mod api {
             apply, apply_with, import_legacy_config, limits, load, load_in, load_machine,
             load_telemetry, load_user, machine_file_exists, machine_settings_schema,
             managed_config_schema, plan, project_settings_schema, update, update_machine, Applied,
-            ApplyError, Change, Effective, Intent, Limits, Locks, MachineSettings, Plan, PlanId,
-            ProjectSettings, RegisteredProject, RestartNeeded, Saved, ServicePlan, SettingsError,
-            TelemetryLayers, LEGACY_CONFIG_FILE,
+            ApplyError, ApplyInput, Change, Effective, Intent, Limits, Locks, MachineSettings,
+            Plan, PlanId, ProjectSettings, RegisteredProject, RestartNeeded, Saved, ServicePlan,
+            SettingsError, Stop, TelemetryLayers, LEGACY_CONFIG_FILE,
         };
     }
     /// Items of `slash` that other crates use.
@@ -536,7 +535,5 @@ pub mod bundle_test_support {
 /// Test-only re-exports of internal transaction helpers.
 #[cfg(any(test, feature = "test-support"))]
 pub mod update_test_support {
-    pub use crate::update::{
-        apply_rollback_transaction, apply_update_transaction, maybe_prune_previous_bundle,
-    };
+    pub use crate::update::maybe_prune_previous_bundle;
 }

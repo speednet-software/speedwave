@@ -772,11 +772,25 @@ fn log_container_states(runtime: &LockedRuntime, project: &str, when: &str) {
     }
 }
 
-/// Probes a container until it can run an exec, surfacing health failures.
+/// Probes a container until it can run an exec and recreates the stack through `recovery` when it cannot.
 pub fn ensure_exec_healthy(
     runtime: &LockedRuntime,
     project: &str,
     container: &str,
+    recovery: &crate::settings::ApplyInput<'_>,
+) -> anyhow::Result<()> {
+    ensure_exec_healthy_with(runtime, project, container, |runtime| {
+        crate::settings::apply_with(runtime, project, recovery)
+            .map(|_| ())
+            .map_err(anyhow::Error::from)
+    })
+}
+
+fn ensure_exec_healthy_with(
+    runtime: &LockedRuntime,
+    project: &str,
+    container: &str,
+    recreate: impl FnOnce(&LockedRuntime) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
     log::debug!("probing container '{container}'");
     match probe_container_exec(runtime, container) {
@@ -807,7 +821,7 @@ pub fn ensure_exec_healthy(
             }
         }
     }
-    runtime.compose_up_recreate(project).map_err(|e| {
+    recreate(runtime).map_err(|e| {
         let msg = e.to_string().to_ascii_lowercase();
         if msg.contains(NO_SUCH_IMAGE_FRAGMENT) || msg.contains("image not found") {
             anyhow::anyhow!(
@@ -2941,10 +2955,14 @@ services:
         assert!(!handles.was_recreated());
     }
 
+    fn recreate_proj(runtime: &LockedRuntime) -> anyhow::Result<()> {
+        runtime.compose_up_recreate("proj")
+    }
+
     #[test]
     fn test_ensure_exec_healthy_noop_when_healthy() {
         let (rt, handles) = MockRuntimeBuilder::new().build();
-        ensure_exec_healthy(&rt, "proj", "container").unwrap();
+        ensure_exec_healthy_with(&rt, "proj", "container", recreate_proj).unwrap();
         assert!(
             !handles.was_recreated(),
             "compose_up_recreate should NOT be called when container is healthy"
@@ -2956,7 +2974,7 @@ services:
         let (rt, handles) = MockRuntimeBuilder::new()
             .push_exec_piped_failure(STALE_MOUNT_STDERR)
             .build();
-        ensure_exec_healthy(&rt, "proj", "container").unwrap();
+        ensure_exec_healthy_with(&rt, "proj", "container", recreate_proj).unwrap();
         assert!(
             handles.was_recreated(),
             "compose_up_recreate should be called for stale container"
@@ -2968,7 +2986,7 @@ services:
         let (rt, handles) = MockRuntimeBuilder::new()
             .push_exec_piped_failure("connection refused")
             .build();
-        let err = ensure_exec_healthy(&rt, "proj", "container").unwrap_err();
+        let err = ensure_exec_healthy_with(&rt, "proj", "container", recreate_proj).unwrap_err();
         assert!(
             err.to_string().contains("connection refused"),
             "non-stale error should propagate: {err}"
@@ -2985,7 +3003,7 @@ services:
             .push_exec_piped_failure(STALE_MOUNT_STDERR)
             .with_fail_on_recreate(&["proj"])
             .build();
-        let err = ensure_exec_healthy(&rt, "proj", "container").unwrap_err();
+        let err = ensure_exec_healthy_with(&rt, "proj", "container", recreate_proj).unwrap_err();
         assert!(
             err.to_string().contains("Please restart Speedwave"),
             "recovery failure should include actionable message: {err}"
@@ -2998,7 +3016,7 @@ services:
             .push_exec_piped_failure(STALE_MOUNT_STDERR)
             .push_exec_piped_failure(STALE_MOUNT_STDERR)
             .build();
-        let err = ensure_exec_healthy(&rt, "proj", "container").unwrap_err();
+        let err = ensure_exec_healthy_with(&rt, "proj", "container", recreate_proj).unwrap_err();
         assert!(
             handles.was_recreated(),
             "compose_up_recreate should be called"
@@ -3019,7 +3037,7 @@ services:
         let (rt, handles) = MockRuntimeBuilder::new()
             .push_exec_piped_failure("no such container: speedwave_test_claude")
             .build();
-        ensure_exec_healthy(&rt, "proj", "container").unwrap();
+        ensure_exec_healthy_with(&rt, "proj", "container", recreate_proj).unwrap();
         assert!(
             handles.was_recreated(),
             "compose_up_recreate should be called for missing container"
@@ -3031,7 +3049,7 @@ services:
         let (rt, handles) = MockRuntimeBuilder::new()
             .push_exec_piped_failure("container not found")
             .build();
-        ensure_exec_healthy(&rt, "proj", "container").unwrap();
+        ensure_exec_healthy_with(&rt, "proj", "container", recreate_proj).unwrap();
         assert!(
             handles.was_recreated(),
             "compose_up_recreate should be called for 'not found' container"
@@ -3046,7 +3064,7 @@ services:
                  msg=\"cannot exec in a stopped state\"",
             )
             .build();
-        ensure_exec_healthy(&rt, "proj", "container").unwrap();
+        ensure_exec_healthy_with(&rt, "proj", "container", recreate_proj).unwrap();
         assert!(
             handles.was_recreated(),
             "compose_up_recreate should be called for stopped container"

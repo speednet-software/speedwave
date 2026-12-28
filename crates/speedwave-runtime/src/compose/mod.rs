@@ -556,14 +556,8 @@ fn read_back_compose(path: &std::path::Path) -> std::io::Result<String> {
     std::fs::read_to_string(path)
 }
 
-/// Atomic 0o600 write (YAML may carry `ANTHROPIC_AUTH_TOKEN`, ADR-040). Validates network
-/// refs in-memory + post-read-back (catches macOS virtiofs lag; no-op on ext4/NTFS).
-pub fn save_compose(project: &str, yaml: &str) -> anyhow::Result<()> {
-    save_compose_in(consts::data_dir(), project, yaml)
-}
-
-/// Env-free core of [`save_compose`]: writes the per-project compose under an explicit
-/// `data_dir` (tests use a tempdir). The public shim resolves `data_dir()` at the call site.
+/// Atomic 0o600 write (YAML may carry `ANTHROPIC_AUTH_TOKEN`, ADR-040) under an explicit `data_dir`.
+/// Validates network refs in-memory + post-read-back (catches macOS virtiofs lag; no-op on ext4/NTFS).
 pub fn save_compose_in(data_dir: &Path, project: &str, yaml: &str) -> anyhow::Result<()> {
     validate_compose_network_refs(yaml)
         .map_err(|e| anyhow::anyhow!("save_compose: in-memory YAML failed validation: {e}"))?;

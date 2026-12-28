@@ -2,7 +2,6 @@ use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use speedwave_runtime::api::compose::{self, SecurityCheck};
 use speedwave_runtime::api::config;
 use speedwave_runtime::api::consts;
 use speedwave_runtime::api::oauth_refresh::{self, RefreshOutcome};
@@ -10,6 +9,7 @@ use speedwave_runtime::api::plugin;
 use speedwave_runtime::api::runtime::{
     ensure_exec_healthy, project_claude_container_name, project_stack_runs, LockedRuntime,
 };
+use speedwave_runtime::api::settings::{self, ApplyError, ApplyInput, Intent};
 
 use super::compose_inputs;
 use super::pii_ner::SessionDetector;
@@ -154,34 +154,10 @@ pub(super) fn bring_up(
     runtime: &LockedRuntime,
 ) -> anyhow::Result<Started> {
     let detector = SessionDetector::ensure_for_start(project, runtime);
-    let inputs = compose_inputs::gather(project, runtime)?;
-
-    if !inputs.prereq_violations.is_empty() {
-        err!("speedwave check FAILED -- containers NOT started\n");
-        for v in &inputs.prereq_violations {
-            err!("  {} -- {}", v.rule, v.message);
-            err!("  Fix: {}\n", v.remediation);
-        }
-        std::process::exit(1);
-    }
-    speedwave_runtime::api::fs_security::ensure_data_dir_permissions()?;
-    let violations = SecurityCheck::run(
-        &inputs.compose_yml,
-        &project.name,
-        &inputs.manifests,
-        &inputs.expected_paths,
-    );
-    if !violations.is_empty() {
-        err!("speedwave check FAILED -- containers NOT started\n");
-        for v in &violations {
-            err!("  [{}] {} -- {}", v.container, v.rule, v.message);
-            err!("  Fix: {}\n", v.remediation);
-        }
-        std::process::exit(1);
-    }
+    let (resolved, integrations) = compose_inputs::resolve(project)?;
 
     let bundle_manifest = speedwave_runtime::api::bundle::load_current_bundle_manifest()?;
-    let enabled_imgs = speedwave_runtime::api::build::enabled_images(&inputs.integrations);
+    let enabled_imgs = speedwave_runtime::api::build::enabled_images(&integrations);
     let prior_state = speedwave_runtime::api::bundle::load_bundle_state();
     let built = speedwave_runtime::api::build::build_missing_images_locked(
         runtime,
@@ -212,28 +188,50 @@ pub(super) fn bring_up(
             &bundle_manifest,
         );
     }
-    let enabled_plugin_ids: Vec<&str> = inputs.integrations.enabled_plugin_service_ids();
+    let enabled_plugin_ids: Vec<&str> = integrations.enabled_plugin_service_ids();
     plugin::ensure_plugin_images(runtime, &enabled_plugin_ids)
         .map_err(|e| anyhow::anyhow!("plugin image build failed: {}", redact_err(&e)))?;
 
-    runtime.transaction(&project.name, |runtime| -> anyhow::Result<()> {
-        compose::save_compose(&project.name, &inputs.compose_yml)?;
-        speedwave_runtime::api::runtime::compose_validate_with_retry(runtime, &project.name)?;
-        runtime.compose_up(&project.name)?;
-        Ok(())
-    })?;
+    start_stack(runtime, &project.name)?;
 
     let container_name = project_claude_container_name(&project.name);
-    ensure_exec_healthy(runtime, &project.name, &container_name)?;
+    ensure_exec_healthy(
+        runtime,
+        &project.name,
+        &container_name,
+        &ApplyInput::new(Intent::Recreate),
+    )?;
 
     let paste_watcher = PasteWatcher::spawn(project.dir.clone());
 
     Ok(Started {
         container_name,
-        flags: inputs.resolved.flags,
+        flags: resolved.flags,
         _paste_watcher: paste_watcher,
         detector,
     })
+}
+
+fn start_stack(runtime: &LockedRuntime, project: &str) -> anyhow::Result<()> {
+    match settings::apply_with(runtime, project, &ApplyInput::new(Intent::Start)) {
+        Err(ApplyError::Prereq(violations)) => {
+            err!("speedwave check FAILED -- containers NOT started\n");
+            for v in &violations {
+                err!("  {} -- {}", v.rule, v.message);
+                err!("  Fix: {}\n", v.remediation);
+            }
+            std::process::exit(1);
+        }
+        Err(ApplyError::Security(violations)) => {
+            err!("speedwave check FAILED -- containers NOT started\n");
+            for v in &violations {
+                err!("  [{}] {} -- {}", v.container, v.rule, v.message);
+                err!("  Fix: {}\n", v.remediation);
+            }
+            std::process::exit(1);
+        }
+        other => other.map(|_| ()).map_err(anyhow::Error::from),
+    }
 }
 
 pub(super) fn stamped_exec_argv(instance_id: &str, tail: Vec<String>) -> Vec<String> {

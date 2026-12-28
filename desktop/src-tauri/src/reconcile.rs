@@ -253,16 +253,13 @@ fn restore_one_project(
 ) -> Result<(), String> {
     crate::integrations_cmd::ensure_project_images_built(rt, project)?;
 
-    use crate::types::IntoAnyhow;
-    rt.transaction(project, |rt| -> anyhow::Result<()> {
-        let _ = rt.compose_down(project);
-        crate::containers_cmd::render_and_save_compose(project).into_anyhow()?;
-        speedwave_runtime::api::runtime::compose_validate_with_retry(rt, project)?;
-        rt.compose_up_recreate(project)
-            .map_err(|e| anyhow::anyhow!("compose_up_recreate failed for '{project}': {e}"))?;
-        Ok(())
-    })
-    .map_err(|e| build::user_facing_engine_error(&e))
+    crate::containers_cmd::apply_to_stack(
+        rt,
+        project,
+        speedwave_runtime::api::settings::Intent::Recreate,
+        speedwave_runtime::api::settings::Stop::BestEffort,
+    )
+    .map_err(|e| build::user_facing_engine_error(&anyhow::Error::from(e)))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -882,13 +879,12 @@ pub(crate) fn reconcile_compose_port(app_handle: &tauri::AppHandle) {
             return;
         }
 
-        use crate::types::IntoAnyhow;
-        let result = rt.transaction(&project, |rt| -> anyhow::Result<()> {
-            crate::containers_cmd::render_and_save_compose(&project).into_anyhow()?;
-            speedwave_runtime::api::runtime::compose_validate_with_retry(rt, &project)?;
-            rt.compose_up_recreate(&project)?;
-            Ok(())
-        });
+        let result = crate::containers_cmd::apply_to_stack(
+            &rt,
+            &project,
+            speedwave_runtime::api::settings::Intent::Recreate,
+            speedwave_runtime::api::settings::Stop::Never,
+        );
         if let Err(e) = result {
             log::error!("compose port reconcile failed: {e}");
             return;
@@ -1153,40 +1149,6 @@ mod tests {
     use serial_test::serial;
 
     #[test]
-    fn restore_one_project_wraps_full_sequence_in_transaction() {
-        let source = include_str!("reconcile.rs");
-        let fn_start = source
-            .find("fn restore_one_project(")
-            .expect("restore_one_project must exist");
-        let fn_body = &source[fn_start..];
-
-        let tx_pos = fn_body
-            .find("rt.transaction(")
-            .expect("restore_one_project must call rt.transaction(project, ...)");
-        let down_pos = fn_body
-            .find("rt.compose_down(project)")
-            .expect("restore_one_project must call compose_down (best-effort)");
-        let render_pos = fn_body
-            .find("render_and_save_compose")
-            .expect("restore_one_project must call render_and_save_compose");
-        let validate_pos = fn_body
-            .find("compose_validate_with_retry")
-            .expect("restore_one_project must call compose_validate_with_retry");
-        let up_pos = fn_body
-            .find("rt.compose_up_recreate(project)")
-            .expect("restore_one_project must call compose_up_recreate");
-
-        assert!(
-            tx_pos < down_pos
-                && down_pos < render_pos
-                && render_pos < validate_pos
-                && validate_pos < up_pos,
-            "restore_one_project must follow order: transaction(...) {{ compose_down -> render_and_save_compose -> compose_validate_with_retry -> compose_up_recreate }} \
-             (tx={tx_pos}, down={down_pos}, render={render_pos}, validate={validate_pos}, up={up_pos})"
-        );
-    }
-
-    #[test]
     fn the_container_check_waits_until_every_compose_port_reconcile_settles() {
         assert!(wait_for_compose_port_reconcile(Duration::from_millis(10)));
         let first = ComposePortReconcileGuard::begin();
@@ -1216,23 +1178,6 @@ mod tests {
             .find("let _settles = settles;")
             .expect("the guard moves into the thread so every return path settles the wait");
         assert!(spawn < moved);
-    }
-
-    #[test]
-    fn reconcile_compose_port_waits_for_image_readiness() {
-        let source = include_str!("reconcile.rs");
-        let fn_body = extract_fn_body_braced(source, "pub(crate) fn reconcile_compose_port(");
-
-        let ensure_pos = fn_body
-            .find("ensure_images_ready(")
-            .expect("reconcile_compose_port must call ensure_images_ready");
-        let up_pos = fn_body
-            .find("compose_up_recreate(")
-            .expect("compose_up_recreate must exist in reconcile_compose_port");
-        assert!(
-            ensure_pos < up_pos,
-            "ensure_images_ready must come BEFORE compose_up_recreate"
-        );
     }
 
     #[test]

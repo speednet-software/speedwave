@@ -1,6 +1,5 @@
 use serde::{Deserialize, Serialize};
-use speedwave_runtime::api::runtime::ensure_exec_healthy;
-use speedwave_runtime::api::{binary, build, bundle, compose, config, consts, project, runtime};
+use speedwave_runtime::api::{binary, build, bundle, consts, project, runtime};
 use std::path::PathBuf;
 
 #[derive(Serialize, Deserialize, Default, Clone, Debug)]
@@ -195,45 +194,16 @@ pub fn start_containers(project: &str) -> anyhow::Result<()> {
     rt.ensure_ready()?;
     log::info!("runtime ready, rendering compose");
 
-    let machine = speedwave_runtime::api::settings::load_machine()?;
-    let project_dir = &machine.settings.require_project(project)?.dir;
-    let (resolved, integrations) = config::resolve_project_config(project)?;
-    let yaml = compose::render_compose(
+    crate::containers_cmd::apply_to_stack(
+        &rt,
         project,
-        project_dir,
-        &resolved,
-        &integrations,
-        Some(&rt),
-        &crate::reconcile::current_bridges_info(),
+        speedwave_runtime::api::settings::Intent::Start,
+        speedwave_runtime::api::settings::Stop::Never,
     )?;
-
-    let manifests = speedwave_runtime::api::plugin::list_installed_plugins().unwrap_or_else(|e| {
-        log::warn!("Failed to list installed plugins: {e}");
-        Vec::new()
-    });
-    let expected_paths = compose::SecurityExpectedPaths::compute(project_dir)?
-        .with_telemetry_locked(resolved.telemetry.any_locked);
-    speedwave_runtime::api::fs_security::ensure_data_dir_permissions()?;
-    let violations = compose::SecurityCheck::run(&yaml, project, &manifests, &expected_paths);
-    if !violations.is_empty() {
-        anyhow::bail!(
-            "{}\n{}",
-            speedwave_runtime::api::consts::SYSTEM_CHECK_FAILED_PREFIX,
-            crate::containers_cmd::format_security_violations(&violations)
-        );
-    }
-
-    rt.transaction(project, |rt| -> anyhow::Result<()> {
-        compose::save_compose(project, &yaml)?;
-        log::info!("starting containers via idempotent compose_up");
-        speedwave_runtime::api::runtime::compose_validate_with_retry(rt, project)?;
-        rt.compose_up(project)?;
-        Ok(())
-    })?;
     log::info!("containers started, verifying health");
 
     let claude_container = crate::chat::claude_container_name(project);
-    runtime::ensure_exec_healthy(&rt, project, &claude_container)?;
+    crate::containers_cmd::ensure_exec_healthy(&rt, project, &claude_container)?;
 
     let mut state = SetupState::load();
     state.containers_started = true;
@@ -311,7 +281,7 @@ fn auth_status_exec_argv() -> Vec<String> {
 fn probe_claude_sign_in(rt: &runtime::LockedRuntime, project: &str) -> anyhow::Result<bool> {
     let container_name = crate::chat::claude_container_name(project);
     log::info!("checking Claude auth in container {container_name}");
-    ensure_exec_healthy(rt, project, &container_name)?;
+    crate::containers_cmd::ensure_exec_healthy(rt, project, &container_name)?;
     log::info!("container {container_name} healthy, checking auth");
     let argv = auth_status_exec_argv();
     let argv_refs: Vec<&str> = argv.iter().map(String::as_str).collect();
@@ -951,6 +921,7 @@ fn link_cli_from(
 )]
 mod tests {
     use super::*;
+    use speedwave_runtime::api::compose;
     use speedwave_runtime::api::config::{ClaudeOverrides, LlmConfig};
     use speedwave_runtime::api::runtime::decode_wsl_output;
     use speedwave_runtime::api::settings::ProjectSettings;
@@ -3085,35 +3056,6 @@ networks:
         assert!(
             body.contains("bundle::load_current_bundle_manifest"),
             "build_images() must load the current manifest to get bundle_id for BundleState"
-        );
-    }
-
-    #[test]
-    fn start_containers_probes_exec_after_compose_up() {
-        let source = include_str!("setup_wizard.rs");
-        let body = extract_fn_body(source, "pub fn start_containers(");
-
-        assert!(
-            !body.contains("compose_up_recreate"),
-            "start must use idempotent compose_up (ADR-072), not force-recreate"
-        );
-        let up_pos = body
-            .find("rt.compose_up(project)")
-            .expect("start_containers must call compose_up");
-        let probe_pos = body
-            .find("ensure_exec_healthy")
-            .expect("start_containers must call ensure_exec_healthy");
-        let state_pos = body
-            .find("containers_started = true")
-            .expect("start_containers must set containers_started = true");
-
-        assert!(
-            up_pos < probe_pos,
-            "ensure_exec_healthy must come AFTER compose_up"
-        );
-        assert!(
-            probe_pos < state_pos,
-            "ensure_exec_healthy must come BEFORE containers_started = true"
         );
     }
 

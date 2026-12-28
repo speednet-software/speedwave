@@ -3,6 +3,7 @@ use crate::bundle;
 use crate::compose::{self, SecurityCheck};
 use crate::config;
 use crate::consts;
+use crate::settings::{self, Applied, ApplyError, ApplyInput, Intent, Stop};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -167,86 +168,38 @@ fn maybe_prune_previous_bundle_inner(
     );
 }
 
-/// Compose mutation core. Caller MUST build images before calling — builds run outside the lock
-/// (90+ s would block concurrent sessions). See ADR-066.
-#[cfg(any(test, feature = "test-support"))]
-pub fn apply_update_transaction(
+fn recreate_after_snapshot(
     runtime: &crate::runtime::LockedRuntime,
     project: &str,
-    compose_yml: &str,
+    snapshot: impl FnOnce() -> anyhow::Result<()>,
+    apply: impl FnOnce(&crate::runtime::LockedRuntime) -> Result<Applied, ApplyError>,
 ) -> anyhow::Result<()> {
-    apply_update_transaction_inner(runtime, project, compose_yml)
-}
-
-#[cfg(not(any(test, feature = "test-support")))]
-fn apply_update_transaction(
-    runtime: &crate::runtime::LockedRuntime,
-    project: &str,
-    compose_yml: &str,
-) -> anyhow::Result<()> {
-    apply_update_transaction_inner(runtime, project, compose_yml)
-}
-
-fn apply_update_transaction_inner(
-    runtime: &crate::runtime::LockedRuntime,
-    project: &str,
-    compose_yml: &str,
-) -> anyhow::Result<()> {
-    runtime.transaction(project, |runtime| -> anyhow::Result<()> {
-        save_snapshot(project)?;
-        compose::save_compose(project, compose_yml)?;
-        runtime
-            .compose_down(project)
-            .map_err(|e| e.context(ContainersTornDown))?;
-        crate::runtime::compose_validate_with_retry(runtime, project)
-            .map_err(|e| e.context(ContainersTornDown))?;
-        runtime
-            .compose_up_recreate(project)
-            .map_err(|e| e.context(ContainersTornDown))?;
-        Ok(())
+    runtime.transaction(project, |runtime| {
+        snapshot()?;
+        apply(runtime).map(|_| ()).map_err(torn_down_marker)
     })
 }
 
-/// Mutation core of `rollback_containers`. Restores snapshot YAML and
-/// recreates containers under the per-project compose lock.
-#[cfg(any(test, feature = "test-support"))]
-pub fn apply_rollback_transaction(
-    runtime: &crate::runtime::LockedRuntime,
-    project: &str,
-    snapshot_yml: &str,
-) -> anyhow::Result<()> {
-    apply_rollback_transaction_inner(runtime, project, snapshot_yml)
+fn torn_down_marker(error: ApplyError) -> anyhow::Error {
+    match error {
+        ApplyError::TornDown(inner) => inner.context(ContainersTornDown),
+        other => other.into(),
+    }
 }
 
-#[cfg(not(any(test, feature = "test-support")))]
-fn apply_rollback_transaction(
+fn restore_compose(
     runtime: &crate::runtime::LockedRuntime,
     project: &str,
-    snapshot_yml: &str,
+    compose_yml: &str,
 ) -> anyhow::Result<()> {
-    apply_rollback_transaction_inner(runtime, project, snapshot_yml)
-}
-
-fn apply_rollback_transaction_inner(
-    runtime: &crate::runtime::LockedRuntime,
-    project: &str,
-    snapshot_yml: &str,
-) -> anyhow::Result<()> {
-    runtime.transaction(project, |runtime| -> anyhow::Result<()> {
-        compose::save_compose(project, snapshot_yml)?;
-        if let Err(e) = crate::runtime::compose_validate_with_retry(runtime, project) {
-            log::warn!(
-                "compose validate before rollback recreate failed for '{project}' — proceeding with recreate: {e}"
-            );
-        }
-        runtime.compose_up_recreate(project).map_err(|e| {
-            anyhow::anyhow!(
-                "Rollback failed: {}. Old compose.yml was restored. Run `speedwave` to start containers manually.",
-                e
-            )
-        })?;
-        Ok(())
-    })
+    settings::apply_with(runtime, project, &ApplyInput::restoring(compose_yml))
+        .map(|_| ())
+        .map_err(|error| match error {
+            ApplyError::Up { .. } => anyhow::anyhow!(
+                "Rollback failed: {error}. Old compose.yml was restored. Run `speedwave` to start containers manually."
+            ),
+            other => anyhow::anyhow!("Rollback failed: {other}"),
+        })
 }
 
 /// Rebuilds images and recreates containers for a project.
@@ -256,53 +209,7 @@ pub fn update_containers(
 ) -> anyhow::Result<ContainerUpdateResult> {
     validate_project_name(project)?;
 
-    let project_dir = crate::settings::load_machine()?
-        .settings
-        .require_project(project)?
-        .dir
-        .clone();
-    let (resolved, integrations) = config::resolve_project_config(project)?;
-
-    let host_bridges = compose::host_bridges_from_disk();
-    let compose_yml = compose::render_compose(
-        project,
-        &project_dir,
-        &resolved,
-        &integrations,
-        Some(runtime),
-        &host_bridges,
-    )?;
-
-    let prereq_violations = crate::os_prereqs::check_os_prereqs();
-    if !prereq_violations.is_empty() {
-        let msgs: Vec<String> = prereq_violations.iter().map(|v| v.to_string()).collect();
-        anyhow::bail!(
-            "{} {}",
-            crate::consts::SYSTEM_CHECK_FAILED_PREFIX,
-            msgs.join("\n\n")
-        );
-    }
-
-    crate::fs_security::ensure_data_dir_permissions()?;
-
-    let manifests = crate::plugin::list_installed_plugins().unwrap_or_else(|e| {
-        log::warn!("Failed to list installed plugins for security check: {e}");
-        Vec::new()
-    });
-    let expected_paths = compose::SecurityExpectedPaths::compute(&project_dir)?
-        .with_telemetry_locked(resolved.telemetry.any_locked);
-    let violations = SecurityCheck::run(&compose_yml, project, &manifests, &expected_paths);
-    if !violations.is_empty() {
-        let msgs: Vec<String> = violations
-            .iter()
-            .map(|v| format!("[{}] {} -- {}", v.container, v.rule, v.message))
-            .collect();
-        anyhow::bail!(
-            "{}\n{}",
-            crate::consts::SYSTEM_CHECK_FAILED_PREFIX,
-            msgs.join("\n")
-        );
-    }
+    let integrations = config::resolve_integrations(project)?;
 
     let new_manifest = bundle::load_current_bundle_manifest()?;
     let bundle_state = bundle::load_bundle_state();
@@ -331,7 +238,18 @@ pub fn update_containers(
             .map_err(|e| anyhow::anyhow!("claude-resources sync failed: {e}"))?;
     }
 
-    apply_update_transaction(runtime, project, &compose_yml)?;
+    recreate_after_snapshot(
+        runtime,
+        project,
+        || save_snapshot(project),
+        |runtime| {
+            settings::apply_with(
+                runtime,
+                project,
+                &ApplyInput::new(Intent::Recreate).stopping(Stop::Required),
+            )
+        },
+    )?;
 
     std::thread::sleep(std::time::Duration::from_secs(
         consts::CONTAINER_STABILIZATION_DELAY_SECS,
@@ -436,7 +354,7 @@ pub fn rollback_containers(
         fresh_check.as_ref().map(|(yml, v)| (*yml, v.as_slice())),
     ) {
         RollbackComposeChoice::UseSnapshot => {
-            apply_rollback_transaction(runtime, project, &snapshot.compose_yml)
+            restore_compose(runtime, project, &snapshot.compose_yml)
         }
         RollbackComposeChoice::UseFreshRender => {
             let yml = fresh.map(|(yml, _)| yml).unwrap_or(snapshot.compose_yml);
@@ -444,7 +362,7 @@ pub fn rollback_containers(
                 "rollback: snapshot compose predates a current invariant; \
                  recovering from a freshly rendered compose instead"
             );
-            apply_rollback_transaction(runtime, project, &yml)
+            restore_compose(runtime, project, &yml)
         }
         RollbackComposeChoice::Abort => {
             let msgs: Vec<String> = snapshot_violations
@@ -547,31 +465,6 @@ mod tests {
             .join("snapshots")
             .join(project)
             .join("snapshot.json")
-    }
-
-    #[test]
-    fn cli_update_syncs_resources_after_build_before_recreate() {
-        let source = include_str!("update.rs");
-        let build_pos = source
-            .find("build_missing_images_locked(")
-            .expect("update must build images");
-        let sync_pos = source
-            .find("sync_claude_resources(&build_root)")
-            .expect("CLI update must sync claude-resources");
-        let guard_pos = source
-            .find("other_projects_running(runtime, project)")
-            .expect("sync must be guarded against other running projects");
-        assert!(
-            guard_pos < sync_pos,
-            "live-mount guard must precede the resources swap"
-        );
-        let txn_pos = source
-            .find("apply_update_transaction(runtime, project, &compose_yml)")
-            .expect("update transaction must exist");
-        assert!(
-            build_pos < sync_pos && sync_pos < txn_pos,
-            "sync must land after the build and before the recreate"
-        );
     }
 
     #[test]
@@ -781,29 +674,6 @@ mod tests {
     }
 
     #[test]
-    fn test_update_checks_os_prereqs() {
-        let source = include_str!("update.rs");
-
-        let fn_start = source
-            .find("fn update_containers(")
-            .expect("update_containers function must exist in update.rs");
-        let fn_body = &source[fn_start..];
-
-        let prereq_pos = fn_body
-            .find("os_prereqs::check_os_prereqs()")
-            .expect("os_prereqs::check_os_prereqs() call must exist in update_containers");
-        let security_pos = fn_body
-            .find("SecurityCheck::run(")
-            .expect("SecurityCheck::run() call must exist in update_containers");
-
-        assert!(
-            prereq_pos < security_pos,
-            "OS prerequisite check (at byte offset {prereq_pos}) must appear before \
-             SecurityCheck::run (at byte offset {security_pos}) in update_containers",
-        );
-    }
-
-    #[test]
     fn test_rollback_checks_os_prereqs() {
         let source = include_str!("update.rs");
 
@@ -823,29 +693,6 @@ mod tests {
             prereq_pos < security_pos,
             "OS prerequisite check (at byte offset {prereq_pos}) must appear before \
              SecurityCheck::run (at byte offset {security_pos}) in rollback_containers",
-        );
-    }
-
-    #[test]
-    fn test_update_calls_ensure_before_security_check() {
-        let source = include_str!("update.rs");
-
-        let fn_start = source
-            .find("fn update_containers(")
-            .expect("update_containers function must exist in update.rs");
-        let fn_body = &source[fn_start..];
-
-        let ensure_pos = fn_body
-            .find("ensure_data_dir_permissions(")
-            .expect("ensure_data_dir_permissions call must exist in update_containers");
-        let security_pos = fn_body
-            .find("SecurityCheck::run(")
-            .expect("SecurityCheck::run() call must exist in update_containers");
-
-        assert!(
-            ensure_pos < security_pos,
-            "ensure_data_dir_permissions (at byte offset {ensure_pos}) must appear before \
-             SecurityCheck::run (at byte offset {security_pos}) in update_containers",
         );
     }
 
@@ -945,64 +792,6 @@ mod tests {
         assert!(
             consts::CONTAINER_STABILIZATION_DELAY_SECS <= 10,
             "stabilization delay must not exceed 10 seconds"
-        );
-    }
-
-    #[test]
-    fn test_render_compose_called_with_runtime_in_update_containers() {
-        let source = include_str!("update.rs");
-
-        let fn_start = source
-            .find("fn update_containers(")
-            .expect("update_containers function must exist in update.rs");
-        let fn_body = &source[fn_start..];
-
-        let render_pos = fn_body
-            .find("render_compose(")
-            .expect("render_compose call must exist in update_containers");
-        let render_call = &fn_body[render_pos..render_pos + 300];
-
-        assert!(
-            !render_call.contains("None)?"),
-            "render_compose in update_containers must NOT pass None for runtime — \
-             plugin images won't be rebuilt during CLI updates: {render_call}"
-        );
-
-        assert!(
-            render_call.contains("Some(runtime)"),
-            "render_compose in update_containers must pass Some(runtime) so that \
-             plugin images are rebuilt if missing: {render_call}"
-        );
-    }
-
-    #[test]
-    fn test_update_containers_reconstructs_host_bridges() {
-        let source = include_str!("update.rs");
-        let fn_start = source
-            .find("fn update_containers(")
-            .expect("update_containers function must exist in update.rs");
-        let fn_body = &source[fn_start..];
-
-        let build_pos = fn_body.find("host_bridges_from_disk()");
-        let render_pos = fn_body
-            .find("render_compose(")
-            .expect("render_compose call must exist in update_containers");
-        assert!(
-            build_pos.is_some_and(|b| b < render_pos),
-            "update_containers must build host_bridges_from_disk() before render_compose"
-        );
-        let empty_default = format!("HostBridgesInfo::{}()", "default");
-        assert!(
-            !fn_body[..render_pos].contains(&empty_default),
-            "update_containers must not pass an empty HostBridgesInfo to render_compose"
-        );
-        let call = &fn_body[render_pos..];
-        let call_end = call
-            .find(';')
-            .expect("render_compose statement must end with ;");
-        assert!(
-            call[..call_end].contains("&host_bridges"),
-            "render_compose must receive &host_bridges, not an inline default"
         );
     }
 
@@ -1146,45 +935,73 @@ mod tests {
         );
     }
 
+    fn applied() -> Result<Applied, ApplyError> {
+        Ok(Applied {
+            applied: Vec::new(),
+            note: None,
+        })
+    }
+
+    fn mock() -> crate::runtime::LockedRuntime {
+        let dir = tempfile::tempdir().unwrap();
+        crate::runtime::mock_runtime::MockRuntimeBuilder::new()
+            .with_data_dir(dir.path())
+            .build()
+            .0
+    }
+
     #[test]
-    fn compose_down_marker_appears_before_validate_in_transaction() {
-        let source = include_str!("update.rs");
-        let fn_start = source
-            .find("fn apply_update_transaction_inner(")
-            .expect("apply_update_transaction_inner must exist");
-        let body = &source[fn_start..];
-        let down_pos = body
-            .find("compose_down(project)")
-            .expect("compose_down call must exist");
-        let validate_pos = body
-            .find("compose_validate_with_retry(")
-            .expect("compose_validate call must exist");
-        let recreate_pos = body
-            .find("compose_up_recreate(project)")
-            .expect("compose_up_recreate call must exist");
-        assert!(
-            down_pos < validate_pos && validate_pos < recreate_pos,
-            "compose_down must precede validate which must precede recreate"
+    fn the_snapshot_is_saved_before_the_apply_and_a_failed_snapshot_stops_it() {
+        let rt = mock();
+        let order = std::cell::RefCell::new(Vec::new());
+
+        recreate_after_snapshot(
+            &rt,
+            "snap-first",
+            || {
+                order.borrow_mut().push("snapshot");
+                Ok(())
+            },
+            |_| {
+                order.borrow_mut().push("apply");
+                applied()
+            },
+        )
+        .unwrap();
+        let failed = recreate_after_snapshot(
+            &rt,
+            "snap-first",
+            || Err(anyhow::anyhow!("disk full")),
+            |_| {
+                order.borrow_mut().push("apply again");
+                applied()
+            },
         );
-        let down_section = &body[down_pos..validate_pos];
-        assert!(
-            down_section.contains("ContainersTornDown"),
-            "compose_down must have ContainersTornDown marker"
-        );
-        let validate_section = &body[validate_pos..recreate_pos];
-        assert!(
-            validate_section.contains("ContainersTornDown"),
-            "compose_validate_with_retry must have ContainersTornDown marker"
-        );
-        let recreate_end = body[recreate_pos..]
-            .find('\n')
-            .map(|n| recreate_pos + n)
-            .unwrap_or(body.len());
-        let recreate_section =
-            &body[recreate_pos..recreate_end + 80.min(body.len() - recreate_end)];
-        assert!(
-            recreate_section.contains("ContainersTornDown"),
-            "compose_up_recreate must have ContainersTornDown marker"
-        );
+
+        assert!(failed.is_err());
+        assert_eq!(*order.borrow(), vec!["snapshot", "apply"]);
+    }
+
+    #[test]
+    fn a_failure_after_the_stop_is_marked_torn_down_and_an_earlier_one_is_not() {
+        let rt = mock();
+
+        let torn = recreate_after_snapshot(
+            &rt,
+            "marker",
+            || Ok(()),
+            |_| Err(ApplyError::TornDown(anyhow::anyhow!("recreate failed"))),
+        )
+        .unwrap_err();
+        let early = recreate_after_snapshot(
+            &rt,
+            "marker",
+            || Ok(()),
+            |_| Err(ApplyError::Prepare(anyhow::anyhow!("render failed"))),
+        )
+        .unwrap_err();
+
+        assert!(is_torn_down(&torn));
+        assert!(!is_torn_down(&early));
     }
 }

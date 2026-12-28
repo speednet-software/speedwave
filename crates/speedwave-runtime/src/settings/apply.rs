@@ -4,7 +4,10 @@ use std::path::Path;
 use super::applied::{self, AppliedState};
 use super::error::SettingsError;
 use super::plan::{self, Env, ProjectInputs, RuntimeProbe, StackProbe};
-use crate::compose::{self, Fingerprints, SecurityCheck, SecurityExpectedPaths};
+use crate::compose::{
+    self, Fingerprints, HostBridgesInfo, SecurityCheck, SecurityExpectedPaths, SecurityViolation,
+};
+use crate::os_prereqs::PrereqViolation;
 use crate::runtime::LockedRuntime;
 
 /// What an apply brings up.
@@ -18,6 +21,70 @@ pub enum Intent {
     Recreate,
     /// One service, recreated.
     Service(String),
+}
+
+/// Whether the stack is stopped before the new compose file is validated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stop {
+    /// Leave the running containers alone.
+    Never,
+    /// Stop them first; a failure to stop is an error.
+    Required,
+    /// Stop them first; a failure to stop is only logged.
+    BestEffort,
+}
+
+enum Source<'a> {
+    Render,
+    Provided(&'a str),
+}
+
+/// How to apply a project's settings.
+pub struct ApplyInput<'a> {
+    intent: Intent,
+    expected: Option<plan::PlanId>,
+    bridges: Option<&'a HostBridgesInfo>,
+    source: Source<'a>,
+    stop: Stop,
+}
+
+impl<'a> ApplyInput<'a> {
+    /// Renders the compose file from the settings and brings services up as the intent says.
+    pub fn new(intent: Intent) -> Self {
+        Self {
+            intent,
+            expected: None,
+            bridges: None,
+            source: Source::Render,
+            stop: Stop::Never,
+        }
+    }
+
+    /// Recreates every service from a compose file the caller already vouches for.
+    pub fn restoring(compose: &'a str) -> Self {
+        Self {
+            source: Source::Provided(compose),
+            ..Self::new(Intent::Recreate)
+        }
+    }
+
+    /// Refuses the apply when the plan no longer has this id.
+    pub fn expecting(mut self, id: plan::PlanId) -> Self {
+        self.expected = Some(id);
+        self
+    }
+
+    /// Uses these live host bridges instead of the ones found on disk.
+    pub fn with_bridges(mut self, bridges: &'a HostBridgesInfo) -> Self {
+        self.bridges = Some(bridges);
+        self
+    }
+
+    /// Stops the stack before the new compose file is validated.
+    pub fn stopping(mut self, stop: Stop) -> Self {
+        self.stop = stop;
+        self
+    }
 }
 
 /// Result of an apply.
@@ -38,9 +105,12 @@ pub enum ApplyError {
     /// The settings could not be read.
     #[error(transparent)]
     Settings(#[from] SettingsError),
+    /// The operating system does not meet a prerequisite, nothing was started.
+    #[error("{}", prereq_message(.0))]
+    Prereq(Vec<PrereqViolation>),
     /// The rendered compose broke an invariant, nothing was started.
-    #[error("compose nie przeszedł kontroli bezpieczeństwa:\n{}", .0.join("\n"))]
-    Security(Vec<String>),
+    #[error("{}", security_message(.0))]
+    Security(Vec<SecurityViolation>),
     /// A step before the start failed, nothing was started.
     #[error("{0:#}")]
     Prepare(anyhow::Error),
@@ -54,6 +124,30 @@ pub enum ApplyError {
         /// What the engine reported.
         source: anyhow::Error,
     },
+    /// A step failed after the stack was stopped, so nothing runs.
+    #[error("{0:#}")]
+    TornDown(anyhow::Error),
+}
+
+fn prereq_message(violations: &[PrereqViolation]) -> String {
+    let messages: Vec<String> = violations.iter().map(|v| v.to_string()).collect();
+    format!(
+        "{} {}",
+        crate::consts::SYSTEM_CHECK_FAILED_PREFIX,
+        messages.join("\n\n")
+    )
+}
+
+fn security_message(violations: &[SecurityViolation]) -> String {
+    let lines: Vec<String> = violations
+        .iter()
+        .map(|v| format!("[{}] {} -- {}", v.container, v.rule, v.message))
+        .collect();
+    format!(
+        "{}\n{}",
+        crate::consts::SYSTEM_CHECK_FAILED_PREFIX,
+        lines.join("\n")
+    )
 }
 
 /// Applies the changed settings of a project to its running stack.
@@ -62,33 +156,51 @@ pub fn apply(
     project: &str,
     expected: Option<plan::PlanId>,
 ) -> Result<Applied, ApplyError> {
-    apply_with(rt, project, &Intent::Converge, expected)
+    let mut input = ApplyInput::new(Intent::Converge);
+    input.expected = expected;
+    apply_with(rt, project, &input)
 }
 
-/// Applies a project's settings the way the intent says.
+/// Applies a project's settings the way the input says.
 pub fn apply_with(
     rt: &LockedRuntime,
     project: &str,
-    intent: &Intent,
-    expected: Option<plan::PlanId>,
+    input: &ApplyInput<'_>,
 ) -> Result<Applied, ApplyError> {
+    let data_dir = crate::consts::data_dir();
+    if let Source::Provided(compose) = input.source {
+        return within_lock(rt, project, |rt| {
+            run_provided(data_dir, rt, project, input, compose)
+        });
+    }
     let bundle = crate::bundle::load_current_bundle_manifest().map_err(ApplyError::Prepare)?;
     let build_root = crate::build::resolve_build_root().map_err(ApplyError::Prepare)?;
-    let bridges = compose::host_bridges_from_disk();
+    let disk_bridges;
+    let bridges = match input.bridges {
+        Some(bridges) => bridges,
+        None => {
+            disk_bridges = compose::host_bridges_from_disk();
+            &disk_bridges
+        }
+    };
     let env = Env {
-        data_dir: crate::consts::data_dir(),
-        bridges: &bridges,
+        data_dir,
+        bridges,
         bundle: &bundle,
     };
-    run_in(
-        &env,
-        &build_root,
-        rt,
-        project,
-        intent,
-        expected.as_ref(),
-        &RuntimeProbe(rt),
-    )
+    run_in(&env, &build_root, rt, project, input, &RuntimeProbe(rt))
+}
+
+fn within_lock<T>(
+    rt: &LockedRuntime,
+    project: &str,
+    run: impl FnOnce(&LockedRuntime) -> Result<T, ApplyError>,
+) -> Result<T, ApplyError> {
+    rt.transaction(project, |rt| run(rt).map_err(anyhow::Error::new))
+        .map_err(|error| match error.downcast::<ApplyError>() {
+            Ok(error) => error,
+            Err(error) => ApplyError::Prepare(error),
+        })
 }
 
 fn run_in(
@@ -96,17 +208,11 @@ fn run_in(
     build_root: &Path,
     rt: &LockedRuntime,
     project: &str,
-    intent: &Intent,
-    expected: Option<&plan::PlanId>,
+    input: &ApplyInput<'_>,
     probe: &dyn StackProbe,
 ) -> Result<Applied, ApplyError> {
-    rt.transaction(project, |rt| {
-        run_locked(env, build_root, rt, project, intent, expected, probe)
-            .map_err(anyhow::Error::new)
-    })
-    .map_err(|error| match error.downcast::<ApplyError>() {
-        Ok(error) => error,
-        Err(error) => ApplyError::Prepare(error),
+    within_lock(rt, project, |rt| {
+        run_locked(env, build_root, rt, project, input, probe)
     })
 }
 
@@ -115,34 +221,123 @@ fn run_locked(
     build_root: &Path,
     rt: &LockedRuntime,
     project: &str,
-    intent: &Intent,
-    expected: Option<&plan::PlanId>,
+    input: &ApplyInput<'_>,
     probe: &dyn StackProbe,
 ) -> Result<Applied, ApplyError> {
     let computed = plan::compute(env, project)?;
-    if expected.is_some_and(|expected| *expected != computed.id) {
+    if input
+        .expected
+        .as_ref()
+        .is_some_and(|expected| *expected != computed.id)
+    {
         return Err(ApplyError::PlanChanged);
     }
-    if *intent == Intent::Converge && !probe.runs(project) {
+    if input.intent == Intent::Converge && !probe.runs(project) {
         return Ok(Applied {
             applied: Vec::new(),
             note: Some(plan::NEXT_START.to_string()),
         });
     }
+    let prereqs = crate::os_prereqs::check_os_prereqs();
+    if !prereqs.is_empty() {
+        return Err(ApplyError::Prereq(prereqs));
+    }
     let inputs = plan::load_project(env.data_dir, project)?;
-    let rendered = render_checked(env, build_root, rt, project, &inputs)?;
-    save_validated(rt, env.data_dir, project, &rendered.yaml)?;
+    let rendered = render_checked(env, build_root, rt, project, &inputs, input.bridges)?;
+    let path =
+        compose::compose_output_path_in(env.data_dir, project).map_err(ApplyError::Prepare)?;
+    let previous = std::fs::read_to_string(&path).ok();
+    compose::save_compose_in(env.data_dir, project, &rendered.yaml).map_err(ApplyError::Prepare)?;
 
     let state = applied::read(env.data_dir, project)?.unwrap_or_default();
-    let targets = targets(intent, &rendered.fingerprints, &state)?;
-    let outcome = bring_up(rt, project, intent, &targets);
+    let targets = targets(&input.intent, &rendered.fingerprints, &state)?;
+    let stopped = stop_stack(rt, project, input.stop)?;
+    if let Err(error) = crate::runtime::compose_validate_with_retry(rt, project) {
+        if !stopped {
+            restore(&path, previous);
+        }
+        return Err(after_stop(ApplyError::Prepare(error), stopped));
+    }
+    let outcome = bring_up(rt, project, &input.intent, &targets);
+    let known = Known::Rendered(&rendered.fingerprints);
+    record(env.data_dir, project, known, state, outcome, stopped)
+}
+
+fn run_provided(
+    data_dir: &Path,
+    rt: &LockedRuntime,
+    project: &str,
+    input: &ApplyInput<'_>,
+    compose_yaml: &str,
+) -> Result<Applied, ApplyError> {
+    let services = compose_services(compose_yaml)?;
+    compose::save_compose_in(data_dir, project, compose_yaml).map_err(ApplyError::Prepare)?;
+    let state = applied::read(data_dir, project)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let targets = match &input.intent {
+        Intent::Service(name) if services.contains(name) => vec![name.clone()],
+        Intent::Service(name) => {
+            return Err(ApplyError::Prepare(anyhow::anyhow!(
+                "usługa '{name}' nie należy do projektu"
+            )))
+        }
+        _ => services.clone(),
+    };
+    let stopped = stop_stack(rt, project, input.stop)?;
+    if let Err(error) = crate::runtime::compose_validate_with_retry(rt, project) {
+        log::warn!("compose validate before the restore of '{project}' failed, going on: {error}");
+    }
+    let outcome = bring_up(rt, project, &input.intent, &targets);
     record(
-        env.data_dir,
+        data_dir,
         project,
-        &rendered.fingerprints,
+        Known::Provided(&services),
         state,
         outcome,
+        stopped,
     )
+}
+
+fn compose_services(compose_yaml: &str) -> Result<Vec<String>, ApplyError> {
+    let doc: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str(compose_yaml).map_err(|e| ApplyError::Prepare(e.into()))?;
+    let mut names: Vec<String> = doc
+        .get("services")
+        .and_then(|services| services.as_mapping())
+        .map(|services| {
+            services
+                .keys()
+                .filter_map(|key| key.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    Ok(names)
+}
+
+fn stop_stack(rt: &LockedRuntime, project: &str, stop: Stop) -> Result<bool, ApplyError> {
+    if stop == Stop::Never {
+        return Ok(false);
+    }
+    match rt.compose_down(project) {
+        Ok(()) => Ok(true),
+        Err(error) if stop == Stop::BestEffort => {
+            log::warn!("compose down of '{project}' failed, going on: {error}");
+            Ok(false)
+        }
+        Err(error) => Err(ApplyError::TornDown(error)),
+    }
+}
+
+fn after_stop(error: ApplyError, stopped: bool) -> ApplyError {
+    match error {
+        ApplyError::Prepare(_) | ApplyError::Up { .. } if stopped => {
+            ApplyError::TornDown(anyhow::Error::new(error))
+        }
+        other => other,
+    }
 }
 
 fn render_checked(
@@ -151,6 +346,7 @@ fn render_checked(
     rt: &LockedRuntime,
     project: &str,
     inputs: &ProjectInputs,
+    bridges: Option<&HostBridgesInfo>,
 ) -> Result<compose::Rendered, ApplyError> {
     crate::build::build_missing_images_locked_in(
         rt,
@@ -172,7 +368,7 @@ fn render_checked(
         &inputs.integrations,
         Some(rt),
         compose::RenderInputs {
-            bridges: env.bridges,
+            bridges: bridges.unwrap_or(env.bridges),
             bundle_manifest: env.bundle,
         },
     )
@@ -196,31 +392,9 @@ fn render_checked(
         env.data_dir,
     );
     if !violations.is_empty() {
-        return Err(ApplyError::Security(
-            violations
-                .iter()
-                .map(|v| format!("[{}] {} -- {}", v.container, v.rule, v.message))
-                .collect(),
-        ));
+        return Err(ApplyError::Security(violations));
     }
     Ok(rendered)
-}
-
-fn save_validated(
-    rt: &LockedRuntime,
-    data_dir: &Path,
-    project: &str,
-    yaml: &str,
-) -> Result<(), ApplyError> {
-    let path = compose::compose_output_path_in(data_dir, project).map_err(ApplyError::Prepare)?;
-    let previous = std::fs::read_to_string(&path).ok();
-    compose::save_compose_in(data_dir, project, yaml).map_err(ApplyError::Prepare)?;
-    let validated = crate::runtime::compose_validate_with_retry(rt, project);
-    if let Err(error) = validated {
-        restore(&path, previous);
-        return Err(ApplyError::Prepare(error));
-    }
-    Ok(())
 }
 
 fn restore(path: &Path, previous: Option<String>) {
@@ -349,26 +523,53 @@ fn merge(mut done: Vec<String>, outcome: UpOutcome) -> UpOutcome {
     }
 }
 
+enum Known<'a> {
+    Rendered(&'a Fingerprints),
+    Provided(&'a [String]),
+}
+
+impl Known<'_> {
+    fn contains(&self, service: &str) -> bool {
+        match self {
+            Known::Rendered(current) => current.contains_key(service),
+            Known::Provided(names) => names.iter().any(|name| name == service),
+        }
+    }
+
+    fn inputs(&self, service: &str) -> Option<&BTreeMap<String, String>> {
+        match self {
+            Known::Rendered(current) => current.get(service),
+            Known::Provided(_) => None,
+        }
+    }
+}
+
 fn record(
     data_dir: &Path,
     project: &str,
-    current: &Fingerprints,
+    known: Known<'_>,
     previous: AppliedState,
     outcome: UpOutcome,
+    stopped: bool,
 ) -> Result<Applied, ApplyError> {
     let mut services: Fingerprints = previous
         .services
         .into_iter()
-        .filter(|(name, _)| current.contains_key(name))
+        .filter(|(name, _)| known.contains(name))
         .collect();
     let mut failures: BTreeMap<String, String> = previous
         .failures
         .into_iter()
-        .filter(|(name, _)| current.contains_key(name))
+        .filter(|(name, _)| known.contains(name))
         .collect();
     for name in &outcome.done {
-        if let Some(inputs) = current.get(name) {
-            services.insert(name.clone(), inputs.clone());
+        match known.inputs(name) {
+            Some(inputs) => {
+                services.insert(name.clone(), inputs.clone());
+            }
+            None => {
+                services.remove(name);
+            }
         }
         failures.remove(name);
     }
@@ -378,17 +579,25 @@ fn record(
             failures.insert(name.clone(), reason.clone());
         }
     }
-    applied::write(data_dir, project, &AppliedState { services, failures })?;
+    let written = applied::write(data_dir, project, &AppliedState { services, failures });
+    if let (Err(error), Known::Provided(_)) = (&written, &known) {
+        log::warn!("applied.json of '{project}' was not updated after the restore: {error}");
+    } else {
+        written?;
+    }
     match outcome.error {
         None => Ok(Applied {
             applied: outcome.done,
             note: None,
         }),
-        Some(source) => Err(ApplyError::Up {
-            applied: outcome.done,
-            failed: outcome.failed,
-            source,
-        }),
+        Some(source) => Err(after_stop(
+            ApplyError::Up {
+                applied: outcome.done,
+                failed: outcome.failed,
+                source,
+            },
+            stopped,
+        )),
     }
 }
 
@@ -493,13 +702,23 @@ mod tests {
             expected: Option<&plan::PlanId>,
             running: bool,
         ) -> Result<Applied, ApplyError> {
+            let mut input = ApplyInput::new(intent.clone());
+            input.expected = expected.cloned();
+            self.run_input(rt, &input, running)
+        }
+
+        fn run_input(
+            &self,
+            rt: &LockedRuntime,
+            input: &ApplyInput<'_>,
+            running: bool,
+        ) -> Result<Applied, ApplyError> {
             run_in(
                 &self.env(),
                 self.build_root.path(),
                 rt,
                 &self.project,
-                intent,
-                expected,
+                input,
                 &Probe(running),
             )
         }
@@ -910,5 +1129,158 @@ mod tests {
         fixture.run(&rt, &Intent::Converge, None, true).unwrap();
 
         assert!(handles.lock_held_at_every_call());
+    }
+
+    #[test]
+    fn a_stopping_apply_stops_then_validates_then_recreates() {
+        let fixture = Fixture::new("apply-stop", &[]);
+        let (rt, handles) = fixture.runtime();
+        let input = ApplyInput::new(Intent::Recreate).stopping(Stop::Required);
+
+        fixture.run_input(&rt, &input, false).unwrap();
+
+        assert_eq!(
+            started(&handles),
+            vec!["down", "validate", "sweep", "recreate"]
+        );
+    }
+
+    #[test]
+    fn a_required_stop_that_fails_is_torn_down_and_nothing_is_recreated() {
+        let fixture = Fixture::new("apply-stop-fail", &[]);
+        let (rt, handles) = MockRuntimeBuilder::new()
+            .with_data_dir(fixture.data.path())
+            .with_image_exists_default(true)
+            .with_fail_on_down(&["apply-stop-fail"])
+            .build();
+        let input = ApplyInput::new(Intent::Recreate).stopping(Stop::Required);
+
+        let error = fixture.run_input(&rt, &input, false).unwrap_err();
+
+        assert!(matches!(error, ApplyError::TornDown(_)), "{error}");
+        assert!(handles.recreate_calls.lock().unwrap().is_empty());
+        assert!(handles.validate_calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_best_effort_stop_that_fails_goes_on() {
+        let fixture = Fixture::new("apply-stop-soft", &[]);
+        let (rt, handles) = MockRuntimeBuilder::new()
+            .with_data_dir(fixture.data.path())
+            .with_image_exists_default(true)
+            .with_fail_on_down(&["apply-stop-soft"])
+            .build();
+        let input = ApplyInput::new(Intent::Recreate).stopping(Stop::BestEffort);
+
+        fixture.run_input(&rt, &input, false).unwrap();
+
+        assert_eq!(
+            *handles.recreate_calls.lock().unwrap(),
+            vec!["apply-stop-soft"]
+        );
+    }
+
+    #[test]
+    fn a_failure_after_the_stop_is_torn_down() {
+        let fixture = Fixture::new("apply-after-stop", &[]);
+        let input = ApplyInput::new(Intent::Recreate).stopping(Stop::Required);
+        let (rt, _) = MockRuntimeBuilder::new()
+            .with_data_dir(fixture.data.path())
+            .with_image_exists_default(true)
+            .push_validate_result(Err("permission denied".to_string()))
+            .build();
+
+        let validate = fixture.run_input(&rt, &input, false).unwrap_err();
+
+        assert!(matches!(validate, ApplyError::TornDown(_)), "{validate}");
+
+        let (rt, handles) = MockRuntimeBuilder::new()
+            .with_data_dir(fixture.data.path())
+            .with_image_exists_default(true)
+            .with_fail_on_recreate(&["apply-after-stop"])
+            .build();
+
+        let recreate = fixture.run_input(&rt, &input, false).unwrap_err();
+
+        assert!(matches!(recreate, ApplyError::TornDown(_)), "{recreate}");
+        assert_eq!(handles.down_projects(), vec!["apply-after-stop"]);
+    }
+
+    const RESTORED: &str =
+        "version: '3'\nservices:\n  app:\n    image: nginx\n  web:\n    image: nginx\n";
+
+    #[test]
+    fn restoring_saves_the_given_compose_recreates_and_forgets_what_was_applied() {
+        let fixture = settled_stack("apply-restore-yaml", &[]);
+        let before = fixture.state().unwrap();
+        assert!(!before.services.is_empty());
+        let (rt, handles) = fixture.runtime();
+
+        let result = within_lock(&rt, &fixture.project, |rt| {
+            run_provided(
+                fixture.data.path(),
+                rt,
+                &fixture.project,
+                &ApplyInput::restoring(RESTORED),
+                RESTORED,
+            )
+        })
+        .unwrap();
+
+        assert_eq!(result.applied, vec!["app", "web"]);
+        assert_eq!(
+            std::fs::read_to_string(fixture.compose_file()).unwrap(),
+            RESTORED
+        );
+        assert_eq!(
+            *handles.recreate_calls.lock().unwrap(),
+            vec!["apply-restore-yaml"]
+        );
+        assert!(fixture.state().unwrap().services.is_empty());
+    }
+
+    #[test]
+    fn restoring_goes_on_when_the_engine_cannot_validate() {
+        let dir = tempfile::tempdir().unwrap();
+        let (rt, handles) = MockRuntimeBuilder::new()
+            .with_data_dir(dir.path())
+            .push_validate_result(Err("connection refused".to_string()))
+            .build();
+
+        within_lock(&rt, "restore-soft", |rt| {
+            run_provided(
+                dir.path(),
+                rt,
+                "restore-soft",
+                &ApplyInput::restoring(RESTORED),
+                RESTORED,
+            )
+        })
+        .unwrap();
+
+        assert_eq!(
+            *handles.recreate_calls.lock().unwrap(),
+            vec!["restore-soft"]
+        );
+    }
+
+    #[test]
+    fn an_unmet_os_prerequisite_refuses_before_any_engine_call() {
+        let fixture = Fixture::new("apply-prereq", &[]);
+        let (rt, handles) = fixture.runtime();
+        let _pinned = crate::os_prereqs::test_support::PinnedPrereqs::pin(vec![
+            crate::os_prereqs::PrereqViolation {
+                rule: crate::os_prereqs::PrereqRule::NotAvailable,
+                message: "no wsl".to_string(),
+                remediation: "install it",
+            },
+        ]);
+
+        let error = fixture.run(&rt, &Intent::Start, None, false).unwrap_err();
+
+        assert!(matches!(error, ApplyError::Prereq(_)), "{error}");
+        assert!(error.to_string().contains("no wsl"));
+        assert!(started(&handles).is_empty());
+        assert!(!fixture.compose_file().exists());
     }
 }

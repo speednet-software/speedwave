@@ -156,7 +156,7 @@ impl MockHandles {
         let calls = self.lock_held_calls.lock().unwrap();
         !calls.is_empty() && calls.iter().all(|(_, held)| *held)
     }
-    /// `build`, `validate`, `sweep`, `up`, `recreate` and `up_service` in the order they ran.
+    /// `build`, `down`, `validate`, `sweep`, `up`, `recreate` and `up_service` in the order they ran.
     pub fn start_events(&self) -> Vec<&'static str> {
         self.start_order.lock().unwrap().clone()
     }
@@ -684,6 +684,7 @@ impl ContainerRuntime for MockRuntime {
     }
 
     fn compose_down(&self, project: &str) -> anyhow::Result<()> {
+        self.handles.start_order.lock().unwrap().push("down");
         self.handles
             .down_calls
             .lock()

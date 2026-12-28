@@ -181,66 +181,42 @@ pub(crate) fn project_llm_is_unconfigured(project: &str) -> Result<bool, String>
     Ok(resolved.llm.is_unconfigured())
 }
 
-pub(crate) fn render_and_save_compose(project: &str) -> Result<(), String> {
+pub(crate) fn apply_to_stack(
+    rt: &speedwave_runtime::api::runtime::LockedRuntime,
+    project: &str,
+    intent: settings::Intent,
+    stop: settings::Stop,
+) -> Result<(), settings::ApplyError> {
+    prepare_for_apply(project).map_err(|e| settings::ApplyError::Prepare(anyhow::Error::msg(e)))?;
+    let bridges = crate::reconcile::current_bridges_info();
+    settings::apply_with(
+        rt,
+        project,
+        &settings::ApplyInput::new(intent)
+            .stopping(stop)
+            .with_bridges(&bridges),
+    )
+    .map(|_| ())
+}
+
+pub(crate) fn ensure_exec_healthy(
+    rt: &speedwave_runtime::api::runtime::LockedRuntime,
+    project: &str,
+    container: &str,
+) -> anyhow::Result<()> {
+    let bridges = crate::reconcile::current_bridges_info();
+    let recovery = settings::ApplyInput::new(settings::Intent::Recreate).with_bridges(&bridges);
+    speedwave_runtime::api::runtime::ensure_exec_healthy(rt, project, container, &recovery)
+}
+
+fn prepare_for_apply(project: &str) -> Result<(), String> {
     crate::secret_store_cmd::ensure_ready_for_start()?;
     crate::pii_ner_service::ensure_for_start(project);
     crate::browser::sync_with_active_project();
     let project_dir = registered_project_dir(project)?;
-
-    let project_path = std::path::Path::new(&project_dir);
-    speedwave_runtime::api::cloudstorage::check_project_readable_or_err(project_path)?;
-    let (resolved, integrations) =
-        config::resolve_project_config(project).map_err(|e| e.to_string())?;
-
-    let yaml = speedwave_runtime::api::compose::render_compose(
-        project,
+    speedwave_runtime::api::cloudstorage::check_project_readable_or_err(std::path::Path::new(
         &project_dir,
-        &resolved,
-        &integrations,
-        None,
-        &crate::reconcile::current_bridges_info(),
-    )
-    .map_err(|e| e.to_string())?;
-
-    let manifests = speedwave_runtime::api::plugin::list_installed_plugins().unwrap_or_else(|e| {
-        log::warn!("Failed to list installed plugins: {e}");
-        Vec::new()
-    });
-    let expected_paths =
-        speedwave_runtime::api::compose::SecurityExpectedPaths::compute(&project_dir)
-            .map_err(|e| e.to_string())?
-            .with_telemetry_locked(resolved.telemetry.any_locked);
-    let prereq_violations = speedwave_runtime::api::os_prereqs::check_os_prereqs();
-    if !prereq_violations.is_empty() {
-        return Err(format!(
-            "{} {}",
-            speedwave_runtime::api::consts::SYSTEM_CHECK_FAILED_PREFIX,
-            prereq_violations
-                .iter()
-                .map(|v| v.to_string())
-                .collect::<Vec<_>>()
-                .join("\n\n")
-        ));
-    }
-
-    speedwave_runtime::api::fs_security::ensure_data_dir_permissions()
-        .map_err(|e| e.to_string())?;
-    let violations = speedwave_runtime::api::compose::SecurityCheck::run(
-        &yaml,
-        project,
-        &manifests,
-        &expected_paths,
-    );
-    if !violations.is_empty() {
-        return Err(format!(
-            "{}\n{}",
-            speedwave_runtime::api::consts::SYSTEM_CHECK_FAILED_PREFIX,
-            format_security_violations(&violations)
-        ));
-    }
-
-    speedwave_runtime::api::compose::save_compose(project, &yaml).map_err(|e| e.to_string())?;
-    Ok(())
+    ))
 }
 
 fn registered_project_dir(project: &str) -> Result<String, String> {
@@ -250,16 +226,6 @@ fn registered_project_dir(project: &str) -> Result<String, String> {
         .require_project(project)
         .map(|p| p.dir.clone())
         .map_err(|e| e.to_string())
-}
-
-pub(crate) fn format_security_violations(
-    violations: &[speedwave_runtime::api::compose::SecurityViolation],
-) -> String {
-    violations
-        .iter()
-        .map(|v| format!("[{}] {} -- {}", v.container, v.rule, v.message))
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 #[tauri::command]
@@ -653,14 +619,12 @@ pub async fn recreate_project_containers(project: String) -> Result<(), String> 
             return Err(format!("Image build failed: {sanitized}"));
         }
 
-        use crate::types::IntoAnyhow;
-        rt.transaction(&project, |rt| -> anyhow::Result<()> {
-            let _ = rt.compose_down(&project);
-            render_and_save_compose(&project).into_anyhow()?;
-            speedwave_runtime::api::runtime::compose_validate_with_retry(rt, &project)?;
-            rt.compose_up_recreate(&project)?;
-            Ok(())
-        })
+        apply_to_stack(
+            &rt,
+            &project,
+            settings::Intent::Recreate,
+            settings::Stop::BestEffort,
+        )
         .map_err(|e| e.to_string())?;
 
         log::info!("finished recreating containers for project={project}");
@@ -2013,10 +1977,14 @@ pub async fn restart_llm_proxy(project: String) -> Result<(), String> {
         .settings
         .active_project;
     ensure_proxy_restart_for_active_project(active.as_deref(), &project)?;
-    render_and_save_compose(&project)?;
     let rt = speedwave_runtime::api::runtime::detect_runtime();
-    rt.compose_up_service(&project, "proxy")
-        .map_err(|e| e.to_string())
+    apply_to_stack(
+        &rt,
+        &project,
+        settings::Intent::Service("proxy".to_string()),
+        settings::Stop::Never,
+    )
+    .map_err(|e| e.to_string())
 }
 
 #[derive(Debug, Clone)]
