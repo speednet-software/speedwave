@@ -180,6 +180,8 @@ wire_enum!(
         TabNotOpenedByAgent => "TAB_NOT_OPENED_BY_AGENT",
         ActDisabled => "ACT_DISABLED",
         ActionFailed => "ACTION_FAILED",
+        ScreenshotOutdated => "SCREENSHOT_OUTDATED",
+        ScreenshotBlockedByBrowserPolicy => "SCREENSHOT_BLOCKED_BY_BROWSER_POLICY",
     }
 );
 
@@ -207,6 +209,7 @@ wire_enum!(
         SiteDenied => "site.denied",
         ConsentPending => "consent.pending",
         ActionStarted => "action.started",
+        ScreenshotsRequest => "screenshots.request",
     }
 );
 
@@ -324,6 +327,14 @@ wire_enum!(
     }
 );
 
+impl UserStep {
+    /// Whether the step is the person's own entry in a field.
+    pub fn is_field_step(self, kind: ActionKind) -> bool {
+        kind == ActionKind::Input
+            && matches!(self, Self::Password | Self::OneTimeCode | Self::Payment)
+    }
+}
+
 wire_enum!(
     /// Consent answer.
     ConsentAnswer {
@@ -360,6 +371,44 @@ wire_enum!(
 );
 
 wire_enum!(
+    /// Modifier of a click at a point.
+    Modifier {
+        Shift => "shift",
+    }
+);
+
+wire_enum!(
+    /// Key chord of the screenshot mode.
+    Chord {
+        Tab => "Tab",
+        ShiftTab => "Shift+Tab",
+        ShiftEnter => "Shift+Enter",
+        CtrlHome => "Ctrl+Home",
+        CtrlEnd => "Ctrl+End",
+        CtrlArrowUp => "Ctrl+ArrowUp",
+        CtrlArrowDown => "Ctrl+ArrowDown",
+        CtrlArrowLeft => "Ctrl+ArrowLeft",
+        CtrlArrowRight => "Ctrl+ArrowRight",
+        ShiftArrowUp => "Shift+ArrowUp",
+        ShiftArrowDown => "Shift+ArrowDown",
+        ShiftArrowLeft => "Shift+ArrowLeft",
+        ShiftArrowRight => "Shift+ArrowRight",
+        CtrlShiftArrowUp => "Ctrl+Shift+ArrowUp",
+        CtrlShiftArrowDown => "Ctrl+Shift+ArrowDown",
+        CtrlShiftArrowLeft => "Ctrl+Shift+ArrowLeft",
+        CtrlShiftArrowRight => "Ctrl+Shift+ArrowRight",
+        CtrlA => "Ctrl+A",
+        F2 => "F2",
+        CtrlZ => "Ctrl+Z",
+        CtrlY => "Ctrl+Y",
+        CtrlB => "Ctrl+B",
+        CtrlI => "Ctrl+I",
+        CtrlU => "Ctrl+U",
+        CtrlShift5 => "Ctrl+Shift+5",
+    }
+);
+
+wire_enum!(
     /// History step.
     HistoryStep {
         Back => "back",
@@ -375,6 +424,17 @@ wire_enum!(
         Navigated => "navigated",
         NewTab => "new_tab",
         Dialog => "dialog",
+    }
+);
+
+wire_enum!(
+    /// Form control state.
+    ControlState {
+        Checked => "checked",
+        Unchecked => "unchecked",
+        Mixed => "mixed",
+        Expanded => "expanded",
+        Collapsed => "collapsed",
     }
 );
 

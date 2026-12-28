@@ -1,12 +1,15 @@
 import { goTo, type BrowseContext } from "./browse.ts";
+import { chordEvent, keyCap, onMac, SHIFT_MODIFIER } from "./chords.ts";
 import type { Deadline } from "./deadline.ts";
-import { ISOLATED_WORLD, SELECT_CONTENTS, SELECT_OPTIONS, sendCommand, SNAPSHOT_PARAMS, TEXT_FINGERPRINT, type CdpTarget } from "./debugger.ts";
+import { SELECT_CONTENTS, SELECT_OPTIONS, sendCommand, SNAPSHOT_PARAMS, TEXT_FINGERPRINT, type CdpTarget } from "./debugger.ts";
 import { holdsText } from "./classify.ts";
 import { textFingerprintOf } from "./fingerprint.ts";
+import { emulateFocus } from "./focus-emulation.ts";
 import type { ActionTarget, Gathered } from "./action-target.ts";
-import { focusedNodes, type FocusHit } from "./focus.ts";
+import { focusedNodes, soleFocus, type FocusHit } from "./focus.ts";
 import type { FrameSessions } from "./frame-sessions.ts";
-import { selectedLabels } from "./gather.ts";
+import { callInWorld, WorldRefusal } from "./world.ts";
+import { controlStatesOf, selectedLabels } from "./gather.ts";
 import type { OpenDialog, PageWatch, Tracker } from "./page-watch.ts";
 import {
   AX_ROLE_PATTERN,
@@ -17,13 +20,20 @@ import {
   MAX_TARGET_NAME_CHARS,
   type ActionArgs,
   type ActionEffect,
+  type ControlState,
   type ErrorCode,
+  type Chord,
   type Key,
   type KeyTarget,
+  type Modifier,
   type OpResult,
 } from "./protocol.ts";
 import { redactSecrets } from "./secrets.ts";
-import { actionFailure, confirmRead, describeTab, event, notify } from "./session.ts";
+import { actionFailure, confirmRead, describeTab, event, notify, refusal, serialized } from "./session.ts";
+import { mainLoader } from "./screen-frame.ts";
+import { getSession } from "./state.ts";
+import { screenshotSites } from "./verdict.ts";
+import { asSnapshot, findNode, ownOrigin, ownsFrame } from "./snapshot.ts";
 import { childCaptures } from "./read-page.ts";
 import { extractPage } from "./text.ts";
 import { field, numberField, stringField } from "./unknown.ts";
@@ -40,6 +50,7 @@ interface Execution {
   allowsFrame(origin: string): boolean;
   frames: FrameSessions;
   highlighted: ActionTarget | null;
+  marker: ViewPoint | null;
   check(): Promise<Gathered | ErrorCode>;
 }
 
@@ -48,6 +59,13 @@ interface Detail {
   target: KeyTarget | null;
   length_before: number | null;
   length_after: number | null;
+  frame_origin: string | null;
+  control: { target: ActionTarget; before: ControlState[] } | null;
+}
+
+interface ViewPoint {
+  x: number;
+  y: number;
 }
 
 interface Point {
@@ -93,6 +111,27 @@ class Input {
   }
 }
 
+class FocusWatch {
+  private known: { hit: FocusHit; origin: string } | null = null;
+  private readonly run: Execution;
+
+  constructor(run: Execution) {
+    this.run = run;
+  }
+
+  async origin(expected: ActionTarget | null): Promise<string> {
+    const { tab, frames, browse } = this.run;
+    await frames.arm(tab.tabId, browse.deadline.left());
+    const hit = soleFocus(await focusedNodes(tab.tabId, frames, () => browse.deadline.left()));
+    if (hit === null || (expected !== null && !focusOn(hit, expected))) {
+      throw new Stop("TARGET_CHANGED");
+    }
+    const known = this.known !== null && sameFocus(this.known.hit, hit) ? this.known : { hit, origin: await documentOrigin(hit, browse.deadline) };
+    this.known = known;
+    return known.origin;
+  }
+}
+
 const SHOW_PAUSE_MS = 300;
 const SETTLE_MS = 300;
 const INSERT_SETTLE_MS = 50;
@@ -102,39 +141,32 @@ const WAIT_POLL_MS = 250;
 const HIGHLIGHT = { r: 10, g: 102, b: 194, a: 0.25 };
 const OUTLINE = { r: 10, g: 102, b: 194, a: 0.9 };
 const MARKER_SIZE = 12;
-const NO_DETAIL: Detail = { selected: null, target: null, length_before: null, length_after: null };
+const NO_DETAIL: Detail = { selected: null, target: null, length_before: null, length_after: null, frame_origin: null, control: null };
 const FALLBACK_ROLE = "generic";
-const KEY_CODES: Record<Key, { code: string; keyCode: number }> = {
-  ArrowUp: { code: "ArrowUp", keyCode: 38 },
-  ArrowDown: { code: "ArrowDown", keyCode: 40 },
-  ArrowLeft: { code: "ArrowLeft", keyCode: 37 },
-  ArrowRight: { code: "ArrowRight", keyCode: 39 },
-  Escape: { code: "Escape", keyCode: 27 },
-  PageUp: { code: "PageUp", keyCode: 33 },
-  PageDown: { code: "PageDown", keyCode: 34 },
-  Home: { code: "Home", keyCode: 36 },
-  End: { code: "End", keyCode: 35 },
-  Enter: { code: "Enter", keyCode: 13 },
-  Backspace: { code: "Backspace", keyCode: 8 },
-  Delete: { code: "Delete", keyCode: 46 },
-};
 
 export async function execute(run: Execution): Promise<OpResult> {
   const { action } = run;
   const tabTarget: CdpTarget = { tabId: run.tab.tabId };
   const deadline = run.browse.deadline;
   const pointer = "click" in action || "hover" in action;
-  const emulated = !("close_tab" in action) && (!run.showActions || "type" in action || "select" in action || "press_key" in action);
+  const emulated =
+    !("close_tab" in action) &&
+    !("dialog_respond" in action) &&
+    run.watch.dialog(run.tab.tabId) === null &&
+    (!run.showActions || "type" in action || "select" in action || "press_key" in action || "type_focus" in action || "press_chord" in action);
   const input = new Input(tabTarget, deadline);
+  let release: (() => Promise<void>) | null = null;
   try {
     if (run.showActions && !("wait" in action) && !("close_tab" in action)) {
       await sendCommand(tabTarget, "Page.bringToFront", {}, deadline.left());
       if (run.highlighted !== null) {
         await highlight(run.highlighted, pointer, deadline).catch(() => undefined);
+      } else if (run.marker !== null) {
+        await markPoint(tabTarget, run.marker, deadline).catch(() => undefined);
       }
     }
     if (emulated) {
-      await sendCommand(tabTarget, "Emulation.setFocusEmulationEnabled", { enabled: true }, deadline.left());
+      release = await emulateFocus(run.tab.tabId, deadline.left());
     }
     const fresh = await run.check();
     if (typeof fresh === "string") {
@@ -150,8 +182,9 @@ export async function execute(run: Execution): Promise<OpResult> {
     }
     return failure(input.failureCode(await actionFailure(run.sessionId, run.tab, error)));
   } finally {
-    if (emulated) {
-      await sendCommand(tabTarget, "Emulation.setFocusEmulationEnabled", { enabled: false }).catch(() => undefined);
+    const letGo = release?.();
+    if (run.watch.dialog(run.tab.tabId) === null) {
+      await letGo;
     }
   }
 }
@@ -175,6 +208,15 @@ async function perform(run: Execution, gathered: Gathered, input: Input): Promis
     if ("press_key" in action) {
       return pressKey(run, input, gathered, action.press_key);
     }
+    if ("click_point" in action) {
+      return clickPoint(input, tab, gathered, action.click_point);
+    }
+    if ("type_focus" in action) {
+      return typeFocus(run, input, gathered, action.type_focus.text);
+    }
+    if ("press_chord" in action) {
+      return pressChord(run, input, gathered, action.press_chord);
+    }
     if (target === null) {
       throw new Stop("NOT_ACTIONABLE");
     }
@@ -189,6 +231,9 @@ async function perform(run: Execution, gathered: Gathered, input: Input): Promis
     }
     if ("select" in action) {
       return select(run, input, target, action.select.values, tracker);
+    }
+    if (!("upload" in action)) {
+      throw new Stop("NOT_ACTIONABLE");
     }
     return upload(
       target,
@@ -221,7 +266,8 @@ async function withEffects(
     if (refused !== null || live.origin === null) {
       return failure(input.failureCode(refused ?? "TAB_NOT_IN_SESSION"));
     }
-    return actionResult(run.tab.ref, live.origin, effect, first.detail, null);
+    const after = effect === "none" ? await stateAfter(first.detail, deadline) : null;
+    return actionResult(run.tab.ref, live.origin, effect, first.detail, null, after);
   } finally {
     tracker.stop();
   }
@@ -234,9 +280,27 @@ async function watchDialogs(run: Execution, target: ActionTarget | null): Promis
   }
 }
 
-function actionResult(tab: string, origin: string, effect: ActionEffect, detail: Detail, dialog: OpenDialog | null): OpResult {
-  const { selected, target, length_before, length_after } = detail;
-  return { result: { tab, origin, effect, selected, dialog: dialog?.type ?? null, target, length_before, length_after }, error: null };
+async function stateAfter(detail: Detail, deadline: Deadline): Promise<ControlState[] | null> {
+  return detail.control === null ? null : controlStatesOf(detail.control.target, deadline.left()).catch(() => null);
+}
+
+function actionResult(tab: string, origin: string, effect: ActionEffect, detail: Detail, dialog: OpenDialog | null, after: ControlState[] | null = null): OpResult {
+  const { selected, target, length_before, length_after, frame_origin, control } = detail;
+  return {
+    result: {
+      tab,
+      origin,
+      effect,
+      selected,
+      dialog: dialog?.type ?? null,
+      target,
+      length_before,
+      length_after,
+      ...(frame_origin === null ? {} : { frame_origin }),
+      ...(control === null ? {} : { control: { before: control.before, after } }),
+    },
+    error: null,
+  };
 }
 
 async function highlight(target: ActionTarget, marker: boolean, deadline: Deadline): Promise<void> {
@@ -274,6 +338,31 @@ async function highlight(target: ActionTarget, marker: boolean, deadline: Deadli
   }
 }
 
+async function markPoint(tab: CdpTarget, at: ViewPoint, deadline: Deadline): Promise<void> {
+  await sendCommand(tab, "DOM.enable", {}, deadline.left());
+  try {
+    await sendCommand(tab, "Overlay.enable", {}, deadline.left());
+    await sendCommand(
+      tab,
+      "Overlay.highlightRect",
+      {
+        x: Math.round(at.x - MARKER_SIZE / 2),
+        y: Math.round(at.y - MARKER_SIZE / 2),
+        width: MARKER_SIZE,
+        height: MARKER_SIZE,
+        color: OUTLINE,
+        outlineColor: OUTLINE,
+      },
+      deadline.left(),
+    );
+    await sleep(SHOW_PAUSE_MS);
+  } finally {
+    await sendCommand(tab, "Overlay.hideHighlight", {}).catch(() => undefined);
+    await sendCommand(tab, "Overlay.disable", {}).catch(() => undefined);
+    await sendCommand(tab, "DOM.disable", {}).catch(() => undefined);
+  }
+}
+
 async function click(input: Input, target: ActionTarget, button: "left" | "right", count: number, deadline: Deadline): Promise<Detail> {
   const at = await aim(target, deadline);
   const mouse = (type: string, clickCount: number): Promise<void> => input.mouse(target.session, { type, x: at.x, y: at.y, button, clickCount });
@@ -284,7 +373,7 @@ async function click(input: Input, target: ActionTarget, button: "left" | "right
     }
     await mouse("mouseReleased", clickCount);
   }
-  return NO_DETAIL;
+  return { ...NO_DETAIL, control: target.control.length === 0 ? null : { target, before: target.control } };
 }
 
 async function hover(target: ActionTarget, deadline: Deadline): Promise<Detail> {
@@ -344,7 +433,7 @@ async function typeText(run: Execution, input: Input, target: ActionTarget, args
   const before = await fieldValue(target, deadline);
   const took = native ? null : await insertionCheck(target, before, replace ? text : null, deadline);
   if (replace) {
-    await callInWorld(target, SELECT_CONTENTS, null, deadline);
+    await callOnTarget(target, SELECT_CONTENTS, null, deadline);
   }
   if (replace && text === "") {
     await sendKey(input, "Delete");
@@ -395,7 +484,7 @@ function holdsOnlyFocus(hits: FocusHit[], target: ActionTarget | null): boolean 
     return hits.length === 0;
   }
   const [hit] = hits;
-  return hits.length === 1 && hit !== undefined && hit.node === target.node && hit.session.sessionId === target.session.sessionId;
+  return hits.length === 1 && hit !== undefined && focusOn(hit, target);
 }
 
 async function insertionCheck(
@@ -433,43 +522,18 @@ async function axNode(target: ActionTarget, deadline: Deadline): Promise<unknown
 }
 
 async function textFingerprint(target: ActionTarget, deadline: Deadline): Promise<string> {
-  const fingerprint = await callInWorld(target, TEXT_FINGERPRINT, null, deadline);
+  const fingerprint = await callOnTarget(target, TEXT_FINGERPRINT, null, deadline);
   if (typeof fingerprint !== "string") {
     throw new Stop("NOT_ACTIONABLE");
   }
   return fingerprint;
 }
 
-async function callInWorld(target: ActionTarget, functionDeclaration: string, argument: string[] | null, deadline: Deadline): Promise<unknown> {
-  const session = target.session;
-  const world = await sendCommand(
-    session,
-    "Page.createIsolatedWorld",
-    { frameId: target.frameId, worldName: ISOLATED_WORLD },
-    deadline.left(),
-  );
-  const executionContextId = numberField(world, "executionContextId");
-  if (executionContextId === null) {
-    throw new Stop("NOT_ACTIONABLE");
-  }
-  const resolved = await sendCommand(session, "DOM.resolveNode", { backendNodeId: target.node, executionContextId }, deadline.left());
-  const objectId = stringField(field(resolved, "object"), "objectId");
-  if (objectId === null) {
-    throw new Stop("NOT_ACTIONABLE");
-  }
+async function callOnTarget(target: ActionTarget, functionDeclaration: string, argument: string[] | null, deadline: Deadline): Promise<unknown> {
   try {
-    const answer = await sendCommand(
-      session,
-      "Runtime.callFunctionOn",
-      { objectId, functionDeclaration, arguments: argument === null ? [] : [{ value: argument }], returnByValue: true },
-      deadline.left(),
-    );
-    if (field(answer, "exceptionDetails") !== undefined) {
-      throw new Stop("NOT_ACTIONABLE");
-    }
-    return field(field(answer, "result"), "value");
-  } finally {
-    await sendCommand(session, "Runtime.releaseObject", { objectId }).catch(() => undefined);
+    return await callInWorld({ session: target.session, frameId: target.frameId, node: target.node }, functionDeclaration, argument, () => deadline.left());
+  } catch (error) {
+    throw error instanceof WorldRefusal ? new Stop("NOT_ACTIONABLE") : error;
   }
 }
 
@@ -511,7 +575,7 @@ function sameSet(selected: string[] | null, wanted: string[]): boolean {
 }
 
 async function selectInWorld(target: ActionTarget, values: string[], deadline: Deadline): Promise<void> {
-  if ((await callInWorld(target, SELECT_OPTIONS, values, deadline)) !== true) {
+  if ((await callOnTarget(target, SELECT_OPTIONS, values, deadline)) !== true) {
     throw new Stop("NOT_ACTIONABLE");
   }
 }
@@ -539,11 +603,11 @@ async function onlyFocusForKey(run: Execution, target: ActionTarget | null): Pro
 }
 
 async function sendKey(input: Input, key: Key): Promise<void> {
-  const { code, keyCode } = KEY_CODES[key];
+  const { code, keyCode, text } = keyCap(key);
   const down =
-    key === "Enter"
-      ? { type: "keyDown", key, code, windowsVirtualKeyCode: keyCode, text: "\r", unmodifiedText: "\r" }
-      : { type: "rawKeyDown", key, code, windowsVirtualKeyCode: keyCode };
+    text === undefined
+      ? { type: "rawKeyDown", key, code, windowsVirtualKeyCode: keyCode }
+      : { type: "keyDown", key, code, windowsVirtualKeyCode: keyCode, text, unmodifiedText: text };
   await input.send("Input.dispatchKeyEvent", down);
   await input.send("Input.dispatchKeyEvent", { type: "keyUp", key, code, windowsVirtualKeyCode: keyCode });
 }
@@ -553,6 +617,101 @@ function keyTarget(gathered: Gathered): KeyTarget {
     role: AX_ROLE_PATTERN.test(gathered.role) ? gathered.role : FALLBACK_ROLE,
     name: [...redactSecrets(gathered.name)].slice(0, MAX_TARGET_NAME_CHARS).join(""),
   };
+}
+
+async function clickPoint(input: Input, tab: SessionTab, gathered: Gathered, args: { click_count: number; modifiers: Modifier[] }): Promise<Detail> {
+  const at = gathered.point;
+  if (at === null) {
+    throw new Stop("NOT_ACTIONABLE");
+  }
+  const target: CdpTarget = { tabId: tab.tabId };
+  const modifiers = args.modifiers.includes("shift") ? SHIFT_MODIFIER : 0;
+  await input.mouse(target, { type: "mouseMoved", x: at.x, y: at.y, modifiers });
+  for (let clickCount = 1; clickCount <= args.click_count; clickCount++) {
+    await input.mouse(target, { type: "mousePressed", x: at.x, y: at.y, button: "left", clickCount, modifiers });
+    await input.mouse(target, { type: "mouseReleased", x: at.x, y: at.y, button: "left", clickCount, modifiers });
+  }
+  return screenDetail(gathered);
+}
+
+async function typeFocus(run: Execution, input: Input, gathered: Gathered, text: string): Promise<Detail> {
+  const target = gathered.target;
+  if (target === null) {
+    throw new Stop("NOT_ACTIONABLE");
+  }
+  const loader = await pageLoader(run);
+  const mac = onMac(navigator.userAgent);
+  const watch = new FocusWatch(run);
+  let origin = await watch.origin(target);
+  for (const character of text) {
+    await checkAlive(run, loader, origin);
+    if (character === "\n" || character === "\t") {
+      await (character === "\n" ? sendKey(input, "Enter") : sendChord(input, "Tab", mac));
+      origin = await watch.origin(target);
+    } else {
+      await input.send("Input.dispatchKeyEvent", { type: "keyDown", key: character, text: character, unmodifiedText: character });
+      await input.send("Input.dispatchKeyEvent", { type: "keyUp", key: character });
+    }
+  }
+  await watch.origin(target);
+  return screenDetail(gathered);
+}
+
+async function pressChord(run: Execution, input: Input, gathered: Gathered, args: { key: Chord; repeat: number }): Promise<Detail> {
+  const loader = await pageLoader(run);
+  const mac = onMac(navigator.userAgent);
+  const watch = new FocusWatch(run);
+  for (let time = 0; time < args.repeat; time++) {
+    await checkAlive(run, loader, await watch.origin(null));
+    await sendChord(input, args.key, mac);
+  }
+  await checkAlive(run, loader, await watch.origin(null));
+  return screenDetail(gathered);
+}
+
+function focusOn(hit: FocusHit, target: ActionTarget): boolean {
+  return hit.node === target.node && hit.frame === target.frameTarget;
+}
+
+function sameFocus(a: FocusHit, b: FocusHit): boolean {
+  return a.node === b.node && a.frame === b.frame && a.frameUrl === b.frameUrl;
+}
+
+async function documentOrigin(hit: FocusHit, deadline: Deadline): Promise<string> {
+  const snapshot = asSnapshot(await sendCommand(hit.session, "DOMSnapshot.captureSnapshot", SNAPSHOT_PARAMS, deadline.left()));
+  const at = findNode(snapshot, hit.node);
+  const origin = at === null || ownsFrame(snapshot, at) ? null : ownOrigin(snapshot, at.doc);
+  if (origin === null) {
+    throw new Stop("TARGET_CHANGED");
+  }
+  return origin;
+}
+
+async function sendChord(input: Input, chord: Chord, mac: boolean): Promise<void> {
+  const { text, ...key } = chordEvent(chord, mac);
+  await input.send("Input.dispatchKeyEvent", text === undefined ? { type: "rawKeyDown", ...key } : { type: "keyDown", ...key, text, unmodifiedText: text });
+  await input.send("Input.dispatchKeyEvent", { type: "keyUp", ...key });
+}
+
+async function pageLoader(run: Execution): Promise<string | null> {
+  return mainLoader(await sendCommand({ tabId: run.tab.tabId }, "Page.getFrameTree", {}, run.browse.deadline.left()));
+}
+
+async function checkAlive(run: Execution, loader: string | null, origin: string): Promise<void> {
+  const session = await serialized(getSession);
+  const gone = session?.id !== run.sessionId || !session.tabs.some((t) => t.ref === run.tab.ref);
+  const unflagged = gone || screenshotSites(session).includes(origin) ? null : "ACTION_BLOCKED_BY_POLICY";
+  const refused = gone ? "TAB_NOT_IN_SESSION" : (refusal(session, run.tab.ref) ?? unflagged);
+  if (refused !== null) {
+    throw new Stop(refused);
+  }
+  if (loader === null || (await pageLoader(run)) !== loader) {
+    throw new Stop("TARGET_CHANGED");
+  }
+}
+
+function screenDetail(gathered: Gathered): Detail {
+  return { ...NO_DETAIL, target: keyTarget(gathered), frame_origin: gathered.frameOrigin };
 }
 
 async function upload(target: ActionTarget, files: string[], deadline: Deadline): Promise<Detail> {

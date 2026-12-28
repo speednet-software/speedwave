@@ -34,6 +34,7 @@ const ICON_NAMES: readonly IconName[] = [
   'stop',
   'lock',
   'globe',
+  'screen',
 ];
 
 const SHAPE_SELECTORS = ['path', 'line', 'polygon', 'polyline', 'circle'];

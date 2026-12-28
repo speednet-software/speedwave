@@ -78,6 +78,7 @@ export const EVENT_KINDS = [
   "site.denied",
   "consent.pending",
   "action.started",
+  "screenshots.request",
 ] as const;
 export type EventKind = (typeof EVENT_KINDS)[number];
 
@@ -151,6 +152,8 @@ export const ERROR_CODES = [
   "TAB_NOT_OPENED_BY_AGENT",
   "ACT_DISABLED",
   "ACTION_FAILED",
+  "SCREENSHOT_OUTDATED",
+  "SCREENSHOT_BLOCKED_BY_BROWSER_POLICY",
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 
@@ -190,8 +193,12 @@ export const ACTIONS = [
   "upload",
   "navigate",
   "close_tab",
+  "click_point",
+  "type_focus",
+  "press_chord",
 ] as const;
 export type Action = (typeof ACTIONS)[number];
+const SCREEN_ACTIONS = ["click_point", "type_focus", "press_chord"] as const satisfies readonly Action[];
 export const ACTION_KINDS = ["read", "interact", "navigate", "input", "submit", "delete", "upload"] as const;
 export type ActionKind = (typeof ACTION_KINDS)[number];
 export const USER_STEPS = [
@@ -224,11 +231,44 @@ export const KEYS = [
   "Delete",
 ] as const;
 export type Key = (typeof KEYS)[number];
+export const CHORDS = [
+  "Tab",
+  "Shift+Tab",
+  "Shift+Enter",
+  "Ctrl+Home",
+  "Ctrl+End",
+  "Ctrl+ArrowUp",
+  "Ctrl+ArrowDown",
+  "Ctrl+ArrowLeft",
+  "Ctrl+ArrowRight",
+  "Shift+ArrowUp",
+  "Shift+ArrowDown",
+  "Shift+ArrowLeft",
+  "Shift+ArrowRight",
+  "Ctrl+Shift+ArrowUp",
+  "Ctrl+Shift+ArrowDown",
+  "Ctrl+Shift+ArrowLeft",
+  "Ctrl+Shift+ArrowRight",
+  "Ctrl+A",
+  "F2",
+  "Ctrl+Z",
+  "Ctrl+Y",
+  "Ctrl+B",
+  "Ctrl+I",
+  "Ctrl+U",
+  "Ctrl+Shift+5",
+] as const;
+export type Chord = (typeof CHORDS)[number];
+export const MODIFIERS = ["shift"] as const;
+export type Modifier = (typeof MODIFIERS)[number];
 export const HISTORY_STEPS = ["back", "forward", "reload"] as const;
 export type HistoryStep = (typeof HISTORY_STEPS)[number];
 export const ACTION_EFFECTS = ["none", "navigated", "new_tab", "dialog"] as const;
 export type ActionEffect = (typeof ACTION_EFFECTS)[number];
 export const DIALOG_KINDS = ["alert", "confirm", "prompt", "beforeunload"] as const;
+export const CONTROL_STATES = ["checked", "unchecked", "mixed", "expanded", "collapsed"] as const;
+export type ControlState = (typeof CONTROL_STATES)[number];
+export const MAX_CONTROL_STATES = 2;
 export type DialogKind = (typeof DIALOG_KINDS)[number];
 export const MAX_PAGE_TEXT_CHARS = 48_000;
 export const MAX_SKIPPED_FRAMES = 64;
@@ -239,6 +279,7 @@ export const MAX_PAGE_PATTERN_CHARS = 512;
 export const MAX_PAGE_URL_CHARS = 2048;
 export const CAPABILITY_LEVEL_BROWSE = "level.browse";
 export const CAPABILITY_LEVEL_ACT = "level.act";
+export const CAPABILITY_ACT_SCREENSHOTS = "act.screenshots";
 export const MAX_PREPARE_TTL_MS = 600_000;
 export const MAX_ACTION_TEXT_CHARS = 65_536;
 export const MAX_OPTION_CHARS = 512;
@@ -249,6 +290,8 @@ export const MAX_WAIT_MS = 60_000;
 export const MAX_UPLOAD_FILES = 10;
 export const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 export const MAX_HOST_PATH_CHARS = 4096;
+export const MAX_CHORD_REPEAT = 100;
+const SCREEN_AXIS_MAX = 0xffff;
 export const JPEG_IMAGE_PATTERN = /^_9j_[A-Za-z0-9_-]*$/;
 
 export interface Envelope {
@@ -298,6 +341,7 @@ export interface ScreenshotResult {
   width: number;
   height: number;
   masked: number;
+  frame_origins?: string[];
 }
 
 export interface TabResult {
@@ -323,6 +367,13 @@ interface ActionResult {
   target: KeyTarget | null;
   length_before: number | null;
   length_after: number | null;
+  frame_origin?: string;
+  control?: ControlChange;
+}
+
+export interface ControlChange {
+  before: ControlState[];
+  after: ControlState[] | null;
 }
 
 interface WaitResult {
@@ -344,6 +395,9 @@ export interface UploadFile {
   bytes: number;
 }
 
+export type ScreenPoint = [number, number];
+export type ScreenRegion = [number, number, number, number];
+
 export type ActionArgs =
   | { click: { element: string; button: MouseButton; click_count: number } }
   | { type: { element: string; text: string; replace: boolean } }
@@ -354,7 +408,14 @@ export type ActionArgs =
   | { dialog_respond: { accept: boolean; prompt_text: string | null } }
   | { upload: { element: string; files: UploadFile[] } }
   | { navigate: { url: string | null; link: string | null; history: HistoryStep | null } }
-  | { close_tab: Record<string, never> };
+  | { close_tab: Record<string, never> }
+  | { click_point: { coordinate: ScreenPoint; click_count: number; modifiers: Modifier[] } }
+  | { type_focus: { text: string } }
+  | { press_chord: { key: Chord; repeat: number } };
+
+export function worksFromScreenshot(action: ActionArgs): boolean {
+  return SCREEN_ACTIONS.some((name) => name in action);
+}
 
 interface PreparedReport {
   kind: ActionKind;
@@ -364,6 +425,7 @@ interface PreparedReport {
   destination_origin: string | null;
   basis_digest: string;
   action_digest: string;
+  step_field?: string;
 }
 
 export interface SitesPolicy {
@@ -409,7 +471,7 @@ export interface Bodies {
   "session.request": { project_label: string };
   "session.open": { project_label: string; level: Level; sites: SitesPolicy; consent: ConsentMode };
   "session.policy": { level: Level; sites: SitesPolicy; consent: ConsentMode };
-  "session.pages": { sensitive_pages: string[]; show_actions: boolean };
+  "session.pages": { sensitive_pages: string[]; show_actions: boolean; work_from_screenshots?: string[] };
   "session.stop": Record<string, never>;
   "site.request": { origin: string };
   "session.close": { reason: SessionCloseReason };
@@ -421,6 +483,8 @@ export interface Bodies {
     url: string | null;
     direction: ScrollDirection | null;
     new_site?: boolean;
+    coordinate?: ScreenPoint;
+    region?: ScreenRegion;
   };
   "op.result": { result: OpOutput | null; error: ErrorCode | null };
   "op.prepare": { prepare_id: string; tab: string; action: ActionArgs; ttl_ms: number };
@@ -674,18 +738,30 @@ const readPageResult = obj(
   },
   { frame_origins: arrayOf(origin, MAX_FRAME_ORIGINS) },
 );
-const screenshotResult = obj({ tab: idString, origin, image: jpegImage, width: u32, height: u32, masked: u32 });
+const screenshotResult = obj(
+  { tab: idString, origin, image: jpegImage, width: u32, height: u32, masked: u32 },
+  { frame_origins: arrayOf(origin, MAX_FRAME_ORIGINS) },
+);
 const tabResult = obj({ tab: idString, origin });
-const actionResult = obj({
-  tab: idString,
-  origin,
-  effect: oneOf(ACTION_EFFECTS),
-  selected: nullable(arrayOf(strMax(MAX_OPTION_CHARS), MAX_OPTIONS)),
-  dialog: nullable(oneOf(DIALOG_KINDS)),
-  target: nullable(obj({ role: pattern(AX_ROLE_PATTERN, "an accessibility role"), name: strMax(MAX_TARGET_NAME_CHARS) })),
-  length_before: nullable(u32),
-  length_after: nullable(u32),
-});
+const actionResult = obj(
+  {
+    tab: idString,
+    origin,
+    effect: oneOf(ACTION_EFFECTS),
+    selected: nullable(arrayOf(strMax(MAX_OPTION_CHARS), MAX_OPTIONS)),
+    dialog: nullable(oneOf(DIALOG_KINDS)),
+    target: nullable(obj({ role: pattern(AX_ROLE_PATTERN, "an accessibility role"), name: strMax(MAX_TARGET_NAME_CHARS) })),
+    length_before: nullable(u32),
+    length_after: nullable(u32),
+  },
+  {
+    frame_origin: origin,
+    control: obj({
+      before: arrayOf(oneOf(CONTROL_STATES), MAX_CONTROL_STATES),
+      after: nullable(arrayOf(oneOf(CONTROL_STATES), MAX_CONTROL_STATES)),
+    }),
+  },
+);
 const waitResult = obj({ tab: idString, met: bool });
 const closedTabResult = obj({ tab: idString });
 const linkRef = pattern(LINK_REF_PATTERN, "a link ref");
@@ -743,6 +819,16 @@ const OP_FIELDS: Record<Op, readonly (readonly string[])[]> = {
 };
 const OP_ARGUMENTS = ["tab", "cursor", "link", "url", "direction"] as const;
 
+const screenAxis = uint(SCREEN_AXIS_MAX);
+const screenPoint = arrayOf(screenAxis, 2, 2);
+const screenRegion: Check = (value, path) => {
+  arrayOf(screenAxis, 4, 4)(value, path);
+  const [x0 = 0, y0 = 0, x1 = 0, y1 = 0] = value as number[];
+  if (x1 <= x0 || y1 <= y0) {
+    badFrame(`${path} must end right of and below its start`);
+  }
+};
+
 const opCall: Check = (value, path) => {
   obj({
     op: oneOf(OPS),
@@ -751,8 +837,14 @@ const opCall: Check = (value, path) => {
     link: nullable(linkRef),
     url: nullable(pageUrl),
     direction: nullable(oneOf(SCROLL_DIRECTIONS)),
-  }, { new_site: bool })(value, path);
+  }, { new_site: bool, coordinate: screenPoint, region: screenRegion })(value, path);
   const body = value as JsonObject;
+  if (Object.hasOwn(body, "coordinate") && body["op"] !== "scroll") {
+    badFrame(`${path}.coordinate goes only with scroll`);
+  }
+  if (Object.hasOwn(body, "region") && body["op"] !== "screenshot") {
+    badFrame(`${path}.region goes only with screenshot`);
+  }
   const given = OP_ARGUMENTS.filter((key) => body[key] !== null).join(",");
   if (!OP_FIELDS[body["op"] as Op].some((fields) => fields.join(",") === given)) {
     badFrame(`${path} has arguments its op does not take`);
@@ -763,7 +855,7 @@ const opCall: Check = (value, path) => {
 };
 
 const TAB_ONLY_EVENTS: readonly EventKind[] = ["consent.pending", "action.started"];
-const SITE_EVENTS: readonly EventKind[] = ["site.approved", "site.denied"];
+const SITE_EVENTS: readonly EventKind[] = ["site.approved", "site.denied", "screenshots.request"];
 
 const eventBody: Check = (value, path) => {
   obj({
@@ -779,6 +871,9 @@ const eventBody: Check = (value, path) => {
   }
   if (SITE_EVENTS.includes(body["kind"] as EventKind) && (body["tab"] !== null || body["origin"] === null)) {
     badFrame(`${path} ${String(body["kind"])} carries an origin and no tab`);
+  }
+  if (body["kind"] === "screenshots.request" && body["blocker"] !== null) {
+    badFrame(`${path} screenshots.request carries no blocker`);
   }
   if (body["kind"] === "nav.navigated" && (body["tab"] === null || body["origin"] === null)) {
     badFrame(`${path} nav.navigated carries a tab and an origin`);
@@ -860,6 +955,9 @@ const ACTION_ARGS: Record<Action, Check> = {
   upload: uploadArgs,
   navigate: navigateArgs,
   close_tab: obj({}),
+  click_point: obj({ coordinate: screenPoint, click_count: uintIn(1, 2), modifiers: arrayOf(oneOf(MODIFIERS), 1) }),
+  type_focus: obj({ text: strIn(1, MAX_ACTION_TEXT_CHARS) }),
+  press_chord: obj({ key: oneOf(CHORDS), repeat: uintIn(1, MAX_CHORD_REPEAT) }),
 };
 
 const actionArgs: Check = (value, path) => {
@@ -873,15 +971,18 @@ const actionArgs: Check = (value, path) => {
 
 const digest = b64(32);
 
-const preparedReport = obj({
-  kind: oneOf(ACTION_KINDS),
-  user_step: nullable(oneOf(USER_STEPS)),
-  top_origin: origin,
-  frame_origin: origin,
-  destination_origin: nullable(origin),
-  basis_digest: digest,
-  action_digest: digest,
-});
+const preparedReport = obj(
+  {
+    kind: oneOf(ACTION_KINDS),
+    user_step: nullable(oneOf(USER_STEPS)),
+    top_origin: origin,
+    frame_origin: origin,
+    destination_origin: nullable(origin),
+    basis_digest: digest,
+    action_digest: digest,
+  },
+  { step_field: strMax(MAX_TARGET_NAME_CHARS) },
+);
 
 const opPrepared: Check = (value, path) => {
   obj({ prepare_id: idString, report: nullable(preparedReport), error: nullable(errorCode) })(value, path);
@@ -929,7 +1030,10 @@ const BODY_SCHEMAS: Record<FrameType, Check> = {
   "session.request": obj({ project_label: str }),
   "session.open": obj({ project_label: str, level: oneOf(LEVELS), sites: sitesPolicy, consent: oneOf(CONSENT_MODES) }),
   "session.policy": obj({ level: oneOf(LEVELS), sites: sitesPolicy, consent: oneOf(CONSENT_MODES) }),
-  "session.pages": obj({ sensitive_pages: arrayOf(pagePattern, MAX_SESSION_SENSITIVE_PAGES), show_actions: bool }),
+  "session.pages": obj(
+    { sensitive_pages: arrayOf(pagePattern, MAX_SESSION_SENSITIVE_PAGES), show_actions: bool },
+    { work_from_screenshots: arrayOf(origin, MAX_SITE_RULES) },
+  ),
   "session.stop": obj({}),
   "site.request": obj({ origin }),
   "session.close": obj({ reason: oneOf(SESSION_CLOSE_REASONS) }),

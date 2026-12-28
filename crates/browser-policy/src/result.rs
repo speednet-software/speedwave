@@ -59,6 +59,7 @@ mod tests {
             width: 1280,
             height: 720,
             masked: 3,
+            frame_origins: Vec::new(),
         };
         let result = screenshot_result(&shot).unwrap_or_else(|_| panic!("result"));
         let fields = json!({

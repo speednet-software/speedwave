@@ -165,3 +165,22 @@ test("lengths, sizes and file names read as the window shows them", () => {
   assert.equal(fileName("C:\\work\\a.txt"), "a.txt");
   assert.equal(fileName("plain"), "plain");
 });
+
+test("a point click asks to click the marked place and keeps the node's name out of the title", () => {
+  const point = (click_count: number, modifiers: "shift"[] = []): ActionArgs => ({ click_point: { coordinate: [10, 10], click_count, modifiers } });
+  assert.deepEqual(requestCopy(view(point(1), { name: "Grid" })), { verb: "Click the marked place", name: null });
+  assert.deepEqual(requestCopy(view(point(2))).verb, "Double-click the marked place");
+  assert.deepEqual(requestCopy(view(point(1, ["shift"]))).verb, "Shift-click the marked place");
+  assert.deepEqual(requestCopy(view(point(2, ["shift"]))).verb, "Shift-double-click the marked place");
+  assert.equal(actionDescription(view(point(1), { name: "Grid" })), 'Clicking a point in "Grid"');
+  assert.equal(actionDescription(view(point(2), { name: "" })), "Double-clicking a point of the page");
+});
+
+test("typing to the focus names the focused node, and a chord says how often it is pressed", () => {
+  assert.deepEqual(requestCopy(view({ type_focus: { text: "Jan\tKowalski" } }, { name: "" })), { verb: "type 12 characters in the focused field", name: null });
+  assert.deepEqual(requestCopy(view({ type_focus: { text: "7" } }, { name: "Cell B2" })), { verb: "type 1 character in", name: "Cell B2" });
+  assert.deepEqual(requestCopy(view({ press_chord: { key: "Ctrl+B", repeat: 1 } }, { name: "" })), { verb: "press Ctrl+B", name: null });
+  assert.deepEqual(requestCopy(view({ press_chord: { key: "Tab", repeat: 12 } }, { name: "Cell B2" })), { verb: "press Tab 12 times in", name: "Cell B2" });
+  assert.equal(actionDescription(view({ press_chord: { key: "Shift+ArrowDown", repeat: 3 } })), "Pressing Shift+ArrowDown 3 times");
+  assert.equal(actionDescription(view({ press_chord: { key: "F2", repeat: 1 } })), "Pressing F2");
+});

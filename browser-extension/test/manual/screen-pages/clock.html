@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Canvas clock</title>
+    <style>
+      body {
+        margin: 0;
+        font-family: system-ui, sans-serif;
+        background: #fff;
+        color: #111;
+      }
+      p {
+        margin: 12px 16px;
+      }
+    </style>
+  </head>
+  <body>
+    <p>The canvas draws the time and a frame count on every animation frame. Keep this tab behind another tab and compare the time on a screenshot with the clock of your computer.</p>
+    <canvas id="clock" width="640" height="200"></canvas>
+    <script>
+      const context = document.getElementById("clock").getContext("2d");
+      let frames = 0;
+      function draw() {
+        frames += 1;
+        const now = new Date();
+        const time = now.toLocaleTimeString("en-GB", { hour12: false }) + "." + String(now.getMilliseconds()).padStart(3, "0");
+        context.fillStyle = "#fff";
+        context.fillRect(0, 0, 640, 200);
+        context.fillStyle = "#111";
+        context.font = "56px monospace";
+        context.fillText(time, 16, 80);
+        context.font = "28px monospace";
+        context.fillText(`frame ${frames}, ${document.visibilityState}`, 16, 150);
+        requestAnimationFrame(draw);
+      }
+      requestAnimationFrame(draw);
+    </script>
+  </body>
+</html>
