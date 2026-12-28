@@ -1,43 +1,7 @@
-pub(crate) use speedwave_runtime::api::http_client::error_chain;
+pub(crate) use speedwave_runtime::api::http_client::{error_chain, read_body_limited};
 
 pub(crate) const MAX_RESPONSE_BODY_BYTES: usize =
     speedwave_runtime::api::consts::HTTP_MAX_RESPONSE_BODY_BYTES;
-
-pub(crate) async fn read_body_limited(
-    resp: reqwest::Response,
-    label: &str,
-) -> Result<Vec<u8>, String> {
-    if let Some(len) = resp.content_length() {
-        if len > MAX_RESPONSE_BODY_BYTES as u64 {
-            return Err(format!(
-                "{label} response too large ({len} bytes, limit {MAX_RESPONSE_BODY_BYTES})"
-            ));
-        }
-    }
-
-    let mut buf = Vec::with_capacity(
-        resp.content_length()
-            .map(|l| l as usize)
-            .unwrap_or(4096)
-            .min(MAX_RESPONSE_BODY_BYTES),
-    );
-
-    let mut stream = resp;
-    while let Some(chunk) = stream
-        .chunk()
-        .await
-        .map_err(|e| format!("Failed to read {label} response chunk: {e}"))?
-    {
-        if buf.len().saturating_add(chunk.len()) > MAX_RESPONSE_BODY_BYTES {
-            return Err(format!(
-                "{label} response too large (exceeded {MAX_RESPONSE_BODY_BYTES} byte limit)"
-            ));
-        }
-        buf.extend_from_slice(&chunk);
-    }
-
-    Ok(buf)
-}
 
 pub(crate) fn build_hardened_client(
     default_headers: Option<reqwest::header::HeaderMap>,

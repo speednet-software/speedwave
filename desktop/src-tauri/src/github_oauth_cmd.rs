@@ -1,10 +1,10 @@
 use crate::oauth_flow::{
-    self, emit_error, save_secret_credential, DeviceCodeInfo, DeviceCodeProvider, FlowRegistry,
-    PollStep, ProgressStatus,
+    self, emit_error, DeviceCodeInfo, DeviceCodeProvider, FlowRegistry, PollStep, ProgressStatus,
 };
 use crate::types::check_project;
 use serde::Deserialize;
 use speedwave_runtime::api::consts::{GITHUB_OAUTH_CLIENT_ID, GITHUB_OAUTH_SCOPES};
+use speedwave_runtime::api::oauth_login::save_secret_credential;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 

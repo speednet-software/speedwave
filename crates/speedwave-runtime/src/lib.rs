@@ -37,6 +37,7 @@ mod message_footer;
 mod mirror_relay;
 mod model_id;
 mod native_slash;
+mod oauth_login;
 mod oauth_persist;
 mod oauth_refresh;
 mod os_prereqs;
@@ -179,9 +180,9 @@ pub mod api {
             COMPOSE_PREFIX, CONTAINER_EXEC_PROBE_TIMEOUT, DATA_DIR, DATA_DIR_ENV,
             EXIT_CLEANUP_TIMEOUT_SECS, GITHUB_OAUTH_CLIENT_ID, GITHUB_OAUTH_SCOPES,
             HOST_GATEWAY_ALIAS, HTTP_MAX_RESPONSE_BODY_BYTES, HTTP_REQUEST_TIMEOUT,
-            LIMA_VZ_HOST_IP, MCP_OS_LOCK_FILE, MCP_OS_LOG_FILE, MIRROR_RELAY_GATEWAY_IP,
-            NODEJS_SUBDIR, OAUTH_SUBDIR, OPENROUTER_DEFAULT_MODEL, PII_MAX_RULES,
-            PII_NER_AUTH_HEADER, PII_NER_AUTH_TOKEN_FILE, PII_NER_LOCK_FILE,
+            LIMA_VZ_HOST_IP, MAX_CREDENTIAL_BYTES, MCP_OS_LOCK_FILE, MCP_OS_LOG_FILE,
+            MIRROR_RELAY_GATEWAY_IP, NODEJS_SUBDIR, OAUTH_SUBDIR, OPENROUTER_DEFAULT_MODEL,
+            PII_MAX_RULES, PII_NER_AUTH_HEADER, PII_NER_AUTH_TOKEN_FILE, PII_NER_LOCK_FILE,
             PLUGIN_INSTRUCTIONS_MAX_BYTES, PLUGIN_SETTINGS_MAX_BYTES, RESOURCES_MARKER,
             SHAREPOINT_OAUTH_SCOPES, SLACK_FEATURES, SLACK_FEATURES_FILE,
             SLACK_MESSAGE_FOOTER_FILE, SLACK_OAUTH_AUTHORIZE_URL, SLACK_OAUTH_BASE_SCOPES,
@@ -252,7 +253,7 @@ pub mod api {
     }
     /// Items of `http_client` that other crates use.
     pub mod http_client {
-        pub use crate::http_client::{build_hardened_client, error_chain};
+        pub use crate::http_client::{build_hardened_client, error_chain, read_body_limited};
     }
     /// Items of `http_debug_collator` that other crates use.
     pub mod http_debug_collator {
@@ -279,7 +280,10 @@ pub mod api {
     }
     /// Items of `message_footer` that other crates use.
     pub mod message_footer {
-        pub use crate::message_footer::{message_footer_state, set_message_footer};
+        pub use crate::message_footer::{
+            message_footer_state, set_message_footer, write_effective_file_for_sign_in,
+            write_effective_file_in,
+        };
     }
     /// Items of `mcp_os_process` that other crates use.
     pub mod mcp_os_process {
@@ -294,6 +298,14 @@ pub mod api {
     /// Items of `model_id` that other crates use.
     pub mod model_id {
         pub use crate::model_id::{normalize_observed, wire_model_id};
+    }
+    /// Items of `oauth_login` that other crates use.
+    pub mod oauth_login {
+        pub use crate::oauth_login::{
+            feature_statuses_in, features_in, granted_scopes_in, refusal_message, requested_scopes,
+            save_credential_file, save_secret_credential, write_features_file_in,
+            SlackFeatureStatus,
+        };
     }
     /// Items of `oauth_persist` that other crates use.
     pub mod oauth_persist {
@@ -353,13 +365,13 @@ pub mod api {
             list_verified_plugins, missing_required_credentials_in, oauth_seed_file_in,
             oauth_seed_keys_in, oauth_state_file, oauth_state_file_in, peek_plugin_manifest,
             plugin_credential_present_in, plugin_state_dir, read_oauth_seed_in, remove_plugin,
-            remove_plugin_secret_in, remove_plugin_secrets_in, resolve_oauth_endpoints,
-            token_dir_in, validate_credential_value, write_plugin_credentials_in,
-            write_settings_file, AuthFieldDef, AuthFieldValidation, HostBridgeCollisionPolicy,
-            HostBridgeManifest, HostBridgeOriginPolicy, HostBridgeRoleAuth, InstallOutcome,
-            OAuthAuthStyle, OAuthGrantType, OAuthRedirectHost, PluginListEntry, PluginManifest,
-            PluginManifestSummary, PluginOAuthSpec, TokenMount, VerificationStatus,
-            BRIDGE_TOKEN_FILENAME,
+            remove_plugin_secret_in, remove_plugin_secrets_in, require_verified_manifest,
+            resolve_oauth_endpoints, token_dir_in, validate_credential_value,
+            write_plugin_credentials_in, write_settings_file, AuthFieldDef, AuthFieldValidation,
+            HostBridgeCollisionPolicy, HostBridgeManifest, HostBridgeOriginPolicy,
+            HostBridgeRoleAuth, InstallOutcome, OAuthAuthStyle, OAuthGrantType, OAuthRedirectHost,
+            PluginListEntry, PluginManifest, PluginManifestSummary, PluginOAuthSpec, TokenMount,
+            VerificationStatus, BRIDGE_TOKEN_FILENAME,
         };
     }
     /// Items of `project` that other crates use.

@@ -451,7 +451,7 @@ pub fn save_plugin_credentials(
     check_project(&project)?;
     log::info!("saving plugin credentials for project={project} slug={slug}");
 
-    let manifest = require_verified_with_manifest(&slug)?;
+    let manifest = plugin::require_verified_manifest(&slug)?;
     save_plugin_credentials_in(consts::data_dir(), &project, &manifest, &credentials)?;
     crate::integrations_cmd::restage_container_secrets(&project);
     Ok(())
@@ -487,7 +487,7 @@ pub fn plugin_save_settings(
     check_project(&project)?;
     log::info!("saving plugin settings for project={project} slug={slug}");
 
-    let manifest = require_verified_with_manifest(&slug)?;
+    let manifest = plugin::require_verified_manifest(&slug)?;
 
     let serialised = serde_json::to_vec(&settings).map_err(|e| e.to_string())?;
     if serialised.len() > consts::PLUGIN_SETTINGS_MAX_BYTES {
@@ -515,28 +515,7 @@ pub fn plugin_save_settings(
 }
 
 fn require_verified(slug: &str) -> Result<(), String> {
-    require_verified_with_manifest(slug).map(|_| ())
-}
-
-pub(crate) fn require_verified_with_manifest(slug: &str) -> Result<plugin::PluginManifest, String> {
-    let entries = plugin::list_for_ui();
-    let entry = entries
-        .into_iter()
-        .find(|e| e.slug == slug)
-        .ok_or_else(|| format!("plugin '{}' not found", slug))?;
-    if entry.verification_status != plugin::VerificationStatus::Verified {
-        return Err(format!(
-            "plugin '{}' is not verified: {}",
-            slug,
-            entry
-                .verification_error
-                .as_deref()
-                .unwrap_or("verification failed")
-        ));
-    }
-    entry
-        .manifest
-        .ok_or_else(|| format!("plugin '{}' has no manifest", slug))
+    plugin::require_verified_manifest(slug).map(|_| ())
 }
 
 fn validate_settings_against_schema(
@@ -626,7 +605,7 @@ pub fn delete_plugin_credential_field(
     check_project(&project)?;
     log::info!("deleting plugin credential field key={key} for project={project} slug={slug}");
 
-    let manifest = require_verified_with_manifest(&slug)?;
+    let manifest = plugin::require_verified_manifest(&slug)?;
     delete_plugin_credential_field_in(consts::data_dir(), &project, &manifest, &key)?;
     crate::integrations_cmd::restage_container_secrets(&project);
     Ok(())

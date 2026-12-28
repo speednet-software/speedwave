@@ -1,6 +1,6 @@
 //! Outbound HTTP client shared by Desktop and the runtime.
 
-use crate::consts::HTTP_REQUEST_TIMEOUT;
+use crate::consts::{HTTP_MAX_RESPONSE_BODY_BYTES, HTTP_REQUEST_TIMEOUT};
 
 /// Outbound HTTP client that follows no redirect and has a request timeout.
 pub fn build_hardened_client(
@@ -17,6 +17,41 @@ pub fn build_hardened_client(
     builder
         .build()
         .map_err(|e| format!("Failed to build HTTP client: {e}"))
+}
+
+/// Reads a response body and fails once it exceeds the response size limit.
+pub async fn read_body_limited(resp: reqwest::Response, label: &str) -> Result<Vec<u8>, String> {
+    let limit = HTTP_MAX_RESPONSE_BODY_BYTES;
+    if let Some(len) = resp.content_length() {
+        if len > limit as u64 {
+            return Err(format!(
+                "{label} response too large ({len} bytes, limit {limit})"
+            ));
+        }
+    }
+
+    let mut buf = Vec::with_capacity(
+        resp.content_length()
+            .map(|l| l as usize)
+            .unwrap_or(4096)
+            .min(limit),
+    );
+
+    let mut stream = resp;
+    while let Some(chunk) = stream
+        .chunk()
+        .await
+        .map_err(|e| format!("Failed to read {label} response chunk: {e}"))?
+    {
+        if buf.len().saturating_add(chunk.len()) > limit {
+            return Err(format!(
+                "{label} response too large (exceeded {limit} byte limit)"
+            ));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+
+    Ok(buf)
 }
 
 /// `err` and every `source()` under it, joined with `: `.

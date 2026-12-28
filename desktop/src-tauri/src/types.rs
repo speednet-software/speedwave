@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-pub(crate) const MAX_CREDENTIAL_BYTES: usize = 4096;
+pub(crate) use speedwave_runtime::api::consts::MAX_CREDENTIAL_BYTES;
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct ProjectEntry {

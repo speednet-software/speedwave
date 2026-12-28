@@ -1,10 +1,9 @@
 use crate::oauth_flow::{self, FlowRegistry, ProgressStatus};
 use crate::oauth_loopback::{build_authorize_url, wait_for_callback, CallbackFailure};
-use crate::slack_features;
-use crate::slack_message_footer;
 use crate::types::check_project;
 use serde::Deserialize;
 use speedwave_runtime::api::consts::{self, SlackFeature};
+use speedwave_runtime::api::oauth_login as slack_features;
 use std::path::Path;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
@@ -455,7 +454,7 @@ fn persist_slack_tokens_in(
 
     let svc_dir = speedwave_runtime::api::plugin::token_dir_in(data_dir, project, "slack");
     slack_features::write_features_file_in(&svc_dir, &token.granted_scopes)?;
-    slack_message_footer::write_effective_file_for_sign_in(data_dir, project)?;
+    speedwave_runtime::api::message_footer::write_effective_file_for_sign_in(data_dir, project)?;
 
     speedwave_runtime::api::oauth_persist::write_oauth_state(
         data_dir,

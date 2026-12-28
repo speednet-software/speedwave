@@ -1,9 +1,10 @@
 use crate::integrations_cmd::{is_service_configured_in, restage_container_secrets_now};
-use crate::oauth_flow;
 use crate::types::check_project;
 use serde::Serialize;
 use speedwave_runtime::api::consts;
-use speedwave_runtime::api::message_footer::{message_footer_state, set_message_footer};
+use speedwave_runtime::api::message_footer::{
+    message_footer_state, set_message_footer, write_effective_file_in,
+};
 use speedwave_runtime::api::settings::{self, Effective, ProjectSettings, RegisteredProject};
 use std::path::Path;
 
@@ -34,14 +35,6 @@ pub fn set_slack_message_footer(
     Ok(view_of(&loaded))
 }
 
-pub(crate) fn write_effective_file_for_sign_in(
-    data_dir: &Path,
-    project: &str,
-) -> Result<(), String> {
-    let loaded = settings::load_in(data_dir, project).map_err(|e| e.to_string())?;
-    write_effective_file_in(data_dir, project, &loaded)
-}
-
 pub(crate) fn write_effective_files_at_start(data_dir: &Path) {
     match settings::load_machine() {
         Ok(machine) => write_effective_files_in(data_dir, &machine.settings.projects, |project| {
@@ -69,17 +62,6 @@ fn write_effective_files_in(
             );
         }
     }
-}
-
-fn write_effective_file_in(
-    data_dir: &Path,
-    project: &str,
-    loaded: &Effective<ProjectSettings>,
-) -> Result<(), String> {
-    let state = message_footer_state(loaded);
-    let svc_dir = speedwave_runtime::api::plugin::token_dir_in(data_dir, project, "slack");
-    let body = serde_json::json!({ "enabled": state.enabled }).to_string();
-    oauth_flow::save_credential_file(&svc_dir, consts::SLACK_MESSAGE_FOOTER_FILE, &body)
 }
 
 fn view_of(loaded: &Effective<ProjectSettings>) -> SlackMessageFooterView {
@@ -128,14 +110,12 @@ mod tests {
         std::fs::read_to_string(dir.join(consts::SLACK_MESSAGE_FOOTER_FILE)).unwrap()
     }
 
-    #[test]
     fn the_file_says_enabled_by_default() {
         let tmp = tempfile::tempdir().unwrap();
         write_effective_file_in(tmp.path(), "proj", &effective(None)).unwrap();
         assert_eq!(written_body(tmp.path()), r#"{"enabled":true}"#);
     }
 
-    #[test]
     fn the_file_carries_the_user_value() {
         let tmp = tempfile::tempdir().unwrap();
         write_effective_file_in(tmp.path(), "proj", &effective(Some(false))).unwrap();

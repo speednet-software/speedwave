@@ -45,7 +45,7 @@ pub async fn start_plugin_oauth(
     app: tauri::AppHandle,
 ) -> Result<PluginOAuthResult, String> {
     check_project(&project)?;
-    let manifest = crate::plugin_cmd::require_verified_with_manifest(&slug)?;
+    let manifest = speedwave_runtime::api::plugin::require_verified_manifest(&slug)?;
     let oauth = manifest
         .oauth
         .as_ref()
@@ -242,7 +242,7 @@ fn project_base_url_to_mount(
         return Ok(());
     };
     let dir = speedwave_runtime::api::plugin::token_dir_in(data_dir, project, slug);
-    oauth_flow::save_credential_file(&dir, field, value)
+    speedwave_runtime::api::oauth_login::save_credential_file(&dir, field, value)
 }
 
 async fn exchange_code(

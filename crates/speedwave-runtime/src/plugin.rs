@@ -1874,6 +1874,34 @@ pub fn list_for_ui() -> Vec<PluginListEntry> {
     }
 }
 
+/// Manifest of an installed plugin whose signature verified; an error names why it is refused.
+pub fn require_verified_manifest(slug: &str) -> Result<PluginManifest, String> {
+    verified_manifest_of(list_for_ui(), slug)
+}
+
+fn verified_manifest_of(
+    entries: Vec<PluginListEntry>,
+    slug: &str,
+) -> Result<PluginManifest, String> {
+    let entry = entries
+        .into_iter()
+        .find(|e| e.slug == slug)
+        .ok_or_else(|| format!("plugin '{}' not found", slug))?;
+    if entry.verification_status != VerificationStatus::Verified {
+        return Err(format!(
+            "plugin '{}' is not verified: {}",
+            slug,
+            entry
+                .verification_error
+                .as_deref()
+                .unwrap_or("verification failed")
+        ));
+    }
+    entry
+        .manifest
+        .ok_or_else(|| format!("plugin '{}' has no manifest", slug))
+}
+
 pub(crate) fn list_for_ui_from_dir(plugins_dir: &Path) -> Vec<PluginListEntry> {
     if !plugins_dir.exists() {
         return Vec::new();
@@ -4305,6 +4333,27 @@ mod tests {
         for (status, expected) in cases {
             assert_eq!(serde_json::to_string(&status).unwrap(), expected);
         }
+    }
+
+    #[test]
+    fn a_plugin_that_fails_verification_is_refused_with_the_reason() {
+        let _g = UnsignedBypassGuard::new();
+        let tmp = tempfile::tempdir().unwrap();
+        let plugins = tmp.path().join("plugins");
+        std::fs::create_dir_all(&plugins).unwrap();
+        make_dir_with_mismatched_slug(&plugins, "evil", "good");
+
+        let err = verified_manifest_of(list_for_ui_from_dir(&plugins), "evil").unwrap_err();
+
+        assert!(err.starts_with("plugin 'evil' is not verified: "), "{err}");
+    }
+
+    #[test]
+    fn a_plugin_that_is_not_installed_is_reported_as_not_found() {
+        assert_eq!(
+            verified_manifest_of(Vec::new(), "ghost").unwrap_err(),
+            "plugin 'ghost' not found"
+        );
     }
 
     #[test]
