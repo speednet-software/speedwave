@@ -642,7 +642,7 @@ fn bring_up(
     match intent {
         Intent::Start => UpOutcome::all(targets, rt.compose_up(project)),
         Intent::Recreate => UpOutcome::all(targets, rt.compose_up_recreate(project)),
-        Intent::Service(name) => UpOutcome::all(targets, rt.compose_up_service(project, name)),
+        Intent::Service(name) => UpOutcome::all(targets, rt.compose_up_any_service(project, name)),
         Intent::Converge | Intent::Selected(_) => converge(rt, project, targets, swept),
     }
 }
