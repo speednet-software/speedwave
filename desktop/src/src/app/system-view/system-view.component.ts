@@ -39,7 +39,6 @@ export class SystemViewComponent implements OnInit, OnDestroy {
   private readonly tauri = inject(TauriService);
   private readonly projectState = inject(ProjectStateService);
   private readonly store = inject(HealthStoreService);
-  /** Fields of the last applied change from the organization. */
   protected readonly mdmApplied = this.store.mdmApplied;
   private readonly cdr = inject(ChangeDetectorRef);
 

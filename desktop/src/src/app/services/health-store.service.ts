@@ -6,7 +6,6 @@ import type { HealthReport } from '../models/health';
 export class HealthStoreService {
   /** Latest health report; `null` until the first fetch lands. */
   readonly health = signal<HealthReport | null>(null);
-  /** Fields of the last applied change from the organization; empty until one lands or is dismissed. */
   readonly mdmApplied = signal<string[]>([]);
 
   /**
