@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use super::applied::{self, AppliedState, Verdict};
 use super::apply::{self, ApplyError, ApplyInput, Intent};
@@ -25,7 +26,15 @@ struct Hit {
 }
 
 static ANNOUNCED: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
-static FAILED: Mutex<BTreeMap<String, Fingerprints>> = Mutex::new(BTreeMap::new());
+const RETRY_PAUSE: Duration = Duration::from_secs(600);
+
+#[derive(Clone, Debug)]
+struct Failure {
+    fingerprints: Fingerprints,
+    at: Instant,
+}
+
+static FAILED: Mutex<BTreeMap<String, Failure>> = Mutex::new(BTreeMap::new());
 
 /// Applies the services whose settings the organization changed, while the stack runs.
 pub fn apply_managed_change(
@@ -34,7 +43,14 @@ pub fn apply_managed_change(
     bridges: Option<&HostBridgesInfo>,
 ) -> Result<ManagedApplied, ApplyError> {
     apply::in_current_env(bridges, |env, build_root| {
-        apply_in(env, build_root, rt, project, &RuntimeProbe(rt))
+        apply_in(
+            env,
+            build_root,
+            rt,
+            project,
+            &RuntimeProbe(rt),
+            Instant::now(),
+        )
     })
 }
 
@@ -44,15 +60,16 @@ fn apply_in(
     rt: &LockedRuntime,
     project: &str,
     probe: &dyn StackProbe,
+    now: Instant,
 ) -> Result<ManagedApplied, ApplyError> {
     let hits = detect(env, project)?;
     if hits.is_empty() {
         forget(project);
         Ok(ManagedApplied::default())
-    } else if !probe.runs(project) || failed_before(env, project) {
+    } else if !probe.runs(project) || paused(env, project, now) {
         Ok(ManagedApplied::default())
     } else {
-        apply_hits(env, build_root, rt, project, probe, &hits)
+        apply_hits(env, build_root, rt, project, probe, now, &hits)
     }
 }
 
@@ -62,13 +79,14 @@ fn apply_hits(
     rt: &LockedRuntime,
     project: &str,
     probe: &dyn StackProbe,
+    now: Instant,
     hits: &[Hit],
 ) -> Result<ManagedApplied, ApplyError> {
     announce(project, hits);
     let services: Vec<String> = hits.iter().map(|hit| hit.service.clone()).collect();
     let input = ApplyInput::new(Intent::Selected(services.clone()));
     let result = apply::run_in(env, build_root, rt, project, &input, probe);
-    note_result(env, project, &services, result.is_ok());
+    note_result(env, project, now, result.is_ok());
     result.map(|applied| {
         let done = outcome(hits, &applied.applied);
         if !done.services.is_empty() {
@@ -82,31 +100,30 @@ fn apply_hits(
     })
 }
 
-fn failed_before(env: &Env<'_>, project: &str) -> bool {
-    let failed = lock_failed().get(project).cloned();
-    failed.is_some_and(|failed| {
-        fingerprints_of(env, project, failed.keys().cloned().collect()).as_ref() == Some(&failed)
+fn paused(env: &Env<'_>, project: &str, now: Instant) -> bool {
+    let failure = lock_failed().get(project).cloned();
+    failure.is_some_and(|failure| {
+        now.saturating_duration_since(failure.at) < RETRY_PAUSE
+            && plan::current_fingerprints(env, project)
+                .is_ok_and(|current| current == failure.fingerprints)
     })
 }
 
-fn note_result(env: &Env<'_>, project: &str, services: &[String], succeeded: bool) {
-    let fingerprints = fingerprints_of(env, project, services.to_vec()).filter(|_| !succeeded);
+fn note_result(env: &Env<'_>, project: &str, now: Instant, succeeded: bool) {
+    let fingerprints = plan::current_fingerprints(env, project)
+        .ok()
+        .filter(|_| !succeeded);
     let mut failed = lock_failed();
     match fingerprints {
-        Some(fingerprints) => failed.insert(project.to_string(), fingerprints),
+        Some(fingerprints) => failed.insert(
+            project.to_string(),
+            Failure {
+                fingerprints,
+                at: now,
+            },
+        ),
         None => failed.remove(project),
     };
-}
-
-fn fingerprints_of(env: &Env<'_>, project: &str, services: Vec<String>) -> Option<Fingerprints> {
-    plan::current_fingerprints(env, project)
-        .ok()
-        .map(|current| {
-            current
-                .into_iter()
-                .filter(|(service, _)| services.contains(service))
-                .collect()
-        })
 }
 
 fn detect(env: &Env<'_>, project: &str) -> Result<Vec<Hit>, SettingsError> {
@@ -184,7 +201,7 @@ fn lock_announced() -> std::sync::MutexGuard<'static, BTreeMap<String, String>> 
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-fn lock_failed() -> std::sync::MutexGuard<'static, BTreeMap<String, Fingerprints>> {
+fn lock_failed() -> std::sync::MutexGuard<'static, BTreeMap<String, Failure>> {
     FAILED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -234,6 +251,7 @@ mod tests {
             &rt,
             &fixture.project,
             &Probe(running),
+            Instant::now(),
         )
         .unwrap();
         (done, handles)
@@ -252,6 +270,7 @@ mod tests {
     fn apply_with_runtime(
         fixture: &Fixture,
         rt: &LockedRuntime,
+        now: Instant,
     ) -> Result<ManagedApplied, ApplyError> {
         apply_in(
             &fixture.env(),
@@ -259,6 +278,7 @@ mod tests {
             rt,
             &fixture.project,
             &Probe(true),
+            now,
         )
     }
 
@@ -385,8 +405,10 @@ mod tests {
         fixture.organization = read_only_policy();
         let (rt, handles) = failing_runtime(&fixture);
 
-        let first = apply_with_runtime(&fixture, &rt);
-        let second = apply_with_runtime(&fixture, &rt);
+        let start = Instant::now();
+
+        let first = apply_with_runtime(&fixture, &rt, start);
+        let second = apply_with_runtime(&fixture, &rt, start);
 
         assert!(first.is_err());
         assert_eq!(second.unwrap(), ManagedApplied::default());
@@ -398,16 +420,51 @@ mod tests {
         let mut fixture = settled("mdm-retry-value", &[], policy_of("gdpr-art32"));
         fixture.organization = policy_of("strict");
         let (rt, handles) = failing_runtime(&fixture);
-        let first = apply_with_runtime(&fixture, &rt);
+        let first = apply_with_runtime(&fixture, &rt, Instant::now());
         let names = fixture.computed().changes;
         assert!(first.is_err());
         assert_eq!(recreated(&handles).len(), 1);
 
         fixture.organization = policy_of("eu-ai-act-art5");
-        let again = apply_with_runtime(&fixture, &rt);
+        let again = apply_with_runtime(&fixture, &rt, Instant::now());
 
         assert_eq!(fixture.computed().changes, names);
         assert!(again.is_err());
+        assert_eq!(recreated(&handles).len(), 2);
+    }
+
+    #[test]
+    fn a_failed_apply_is_tried_again_once_another_service_changes() {
+        let mut fixture = settled("mdm-retry-other", &["redmine"], Managed::default());
+        fixture.organization = read_only_policy();
+        let (rt, handles) = failing_runtime(&fixture);
+        let start = Instant::now();
+        let first = apply_with_runtime(&fixture, &rt, start);
+        assert!(first.is_err());
+        assert_eq!(recreated(&handles).len(), 1);
+
+        fixture.write_credential("redmine", "host_url", "https://one.example");
+        let again = apply_with_runtime(&fixture, &rt, start);
+
+        assert!(again.is_err());
+        assert_eq!(recreated(&handles).len(), 2);
+    }
+
+    #[test]
+    fn a_failed_apply_is_tried_again_after_the_pause_and_not_before() {
+        let mut fixture = settled("mdm-retry-time", &[], Managed::default());
+        fixture.organization = read_only_policy();
+        let (rt, handles) = failing_runtime(&fixture);
+        let start = Instant::now();
+        let first = apply_with_runtime(&fixture, &rt, start);
+        assert!(first.is_err());
+
+        let before = apply_with_runtime(&fixture, &rt, start + Duration::from_secs(599));
+        assert_eq!(before.unwrap(), ManagedApplied::default());
+        assert_eq!(recreated(&handles).len(), 1);
+
+        let after = apply_with_runtime(&fixture, &rt, start + Duration::from_secs(600));
+        assert!(after.is_err());
         assert_eq!(recreated(&handles).len(), 2);
     }
 }
