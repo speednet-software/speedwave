@@ -144,7 +144,7 @@ export async function requestBackendRestart(timeoutMs = RESTART_WAIT_MS): Promis
     };
     w.__e2eRecreate = { done: false, reason: null };
     w.__TAURI_INTERNALS__
-      .invoke('recreate_project_containers', { project: name })
+      .invoke('restart_project', { project: name })
       .then(() => {
         w.__e2eRecreate = { done: true, reason: null };
       })
@@ -161,7 +161,7 @@ export async function requestBackendRestart(timeoutMs = RESTART_WAIT_MS): Promis
     },
     {
       timeout: timeoutMs,
-      timeoutMsg: `recreate_project_containers did not finish after ${timeoutMs}ms`,
+      timeoutMsg: `restart_project did not finish after ${timeoutMs}ms`,
     }
   );
   if (run.reason !== null) throw new Error(`restart failed: ${run.reason}`);
