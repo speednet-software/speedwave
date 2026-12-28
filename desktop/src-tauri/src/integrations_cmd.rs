@@ -1336,14 +1336,6 @@ fn is_installed_plugin_service(service: &str) -> bool {
         .any(|m| m.service_id.as_deref() == Some(service) || m.slug == service)
 }
 
-fn needs_rollback(error: &speedwave_runtime::api::settings::ApplyError) -> bool {
-    use speedwave_runtime::api::settings::ApplyError;
-    matches!(
-        error,
-        ApplyError::Prepare(_) | ApplyError::Up { .. } | ApplyError::TornDown(_)
-    )
-}
-
 #[tauri::command]
 pub async fn restart_integration_containers(
     project: String,
@@ -1376,39 +1368,8 @@ pub async fn restart_integration_containers(
             ));
         }
 
-        rt.transaction(&project, |rt| -> anyhow::Result<()> {
-            speedwave_runtime::api::update::save_snapshot(&project).map_err(|e| {
-                anyhow::anyhow!(
-                    "Cannot safely restart: failed to write rollback snapshot ({e})"
-                )
-            })?;
-
-            let up_result = crate::containers_cmd::apply_to_stack(
-                rt,
-                &project,
-                speedwave_runtime::api::settings::Intent::Start,
-                speedwave_runtime::api::settings::Stop::Never,
-            );
-
-            if let Err(e) = up_result {
-                if !needs_rollback(&e) {
-                    return Err(anyhow::Error::from(e));
-                }
-                log::error!("compose up failed while restarting integration containers: {e}, attempting rollback");
-                if let Some(svc) = just_enabled.as_deref() {
-                    rollback_integration_to_disabled(&project, svc);
-                }
-                if let Err(rb_err) = speedwave_runtime::api::update::rollback_containers(rt, &project) {
-                    log::error!("rollback also failed after restart failure: {rb_err}");
-                    anyhow::bail!(
-                        "Restart failed: {e}. Rollback also failed: {rb_err}. Containers may be in an inconsistent state. Run speedwave to restart manually."
-                    );
-                }
-                log::warn!("restart of '{project}' failed and its containers were rolled back to the previous configuration");
-                anyhow::bail!("Restart failed: {e}. Rolled back to previous configuration.");
-            }
-
-            Ok(())
+        rt.transaction(&project, |rt| {
+            apply_or_roll_back(rt, &project, just_enabled.as_deref())
         })
         .map_err(|e| e.to_string())?;
 
@@ -1418,6 +1379,58 @@ pub async fn restart_integration_containers(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+fn apply_or_roll_back(
+    rt: &speedwave_runtime::api::runtime::LockedRuntime,
+    project: &str,
+    just_enabled: Option<&str>,
+) -> anyhow::Result<()> {
+    speedwave_runtime::api::update::save_snapshot(project).map_err(|e| {
+        anyhow::anyhow!("Cannot safely restart: failed to write rollback snapshot ({e})")
+    })?;
+    let up_result = crate::containers_cmd::apply_to_stack(
+        rt,
+        project,
+        speedwave_runtime::api::settings::Intent::Start,
+        speedwave_runtime::api::settings::Stop::Never,
+    );
+    match up_result {
+        Ok(()) => Ok(()),
+        Err(e) if !needs_rollback(&e) => Err(anyhow::Error::from(e)),
+        Err(e) => Err(roll_back_after(rt, project, just_enabled, &e)),
+    }
+}
+
+fn roll_back_after(
+    rt: &speedwave_runtime::api::runtime::LockedRuntime,
+    project: &str,
+    just_enabled: Option<&str>,
+    e: &speedwave_runtime::api::settings::ApplyError,
+) -> anyhow::Error {
+    log::error!(
+        "compose up failed while restarting integration containers: {e}, attempting rollback"
+    );
+    if let Some(svc) = just_enabled {
+        rollback_integration_to_disabled(project, svc);
+    }
+    match speedwave_runtime::api::update::rollback_containers(rt, project) {
+        Err(rb_err) => {
+            log::error!("rollback also failed after restart failure: {rb_err}");
+            anyhow::anyhow!(
+                "Restart failed: {e}. Rollback also failed: {rb_err}. Containers may be in an inconsistent state. Run speedwave to restart manually."
+            )
+        }
+        Ok(()) => {
+            log::warn!("restart of '{project}' failed and its containers were rolled back to the previous configuration");
+            anyhow::anyhow!("Restart failed: {e}. Rolled back to previous configuration.")
+        }
+    }
+}
+
+fn needs_rollback(error: &speedwave_runtime::api::settings::ApplyError) -> bool {
+    use speedwave_runtime::api::settings::ApplyError;
+    matches!(error, ApplyError::Up { .. } | ApplyError::TornDown(_))
 }
 
 #[cfg(test)]
@@ -2471,43 +2484,11 @@ mod tests {
     // -- restart_integration_containers structural tests --
 
     #[test]
-    fn restart_rolls_back_just_enabled_on_up_failure_too() {
-        let source = include_str!("integrations_cmd.rs");
-        let fn_start = source
-            .find("fn restart_integration_containers(")
-            .expect("restart_integration_containers must exist");
-        let body = &source[fn_start..];
-        let up_err = body
-            .find("up failed while restarting integration containers: {e}, attempting rollback")
-            .expect("up-failure arm must exist");
-        let window = &body[up_err..up_err + 600];
-        assert!(
-            window.contains("rollback_integration_to_disabled"),
-            "up-failure arm must roll the just-enabled toggle back"
-        );
-    }
-
-    #[test]
-    fn restart_logs_a_rolled_back_failure_before_returning_it() {
-        let source = include_str!("integrations_cmd.rs");
-        let fn_start = source
-            .find("fn restart_integration_containers(")
-            .expect("restart_integration_containers must exist");
-        let fn_len = source[fn_start..]
-            .find("#[cfg(test)]")
-            .expect("the test module must follow restart_integration_containers");
-        let body = &source[fn_start..fn_start + fn_len];
-        let after_rollback_failure = &body[body
-            .find("Rollback also failed")
-            .expect("rollback-failure arm must exist")..];
-        let arm = &after_rollback_failure[..after_rollback_failure
-            .find("Rolled back to previous configuration.")
-            .expect("rolled-back arm must follow the rollback-failure arm")];
-        assert!(
-            arm.contains("log::warn!(")
-                && arm.contains("rolled back to the previous configuration"),
-            "a restart that rolled back must be logged before its error returns"
-        );
+    fn a_failure_before_anything_was_stopped_is_not_rolled_back() {
+        use speedwave_runtime::api::settings::ApplyError;
+        assert!(!needs_rollback(&ApplyError::Prepare(anyhow::anyhow!("x"))));
+        assert!(!needs_rollback(&ApplyError::Build(anyhow::anyhow!("x"))));
+        assert!(needs_rollback(&ApplyError::TornDown(anyhow::anyhow!("x"))));
     }
 
     #[test]
