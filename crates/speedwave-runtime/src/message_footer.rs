@@ -33,13 +33,17 @@ fn set_message_footer_in(data_dir: &Path, project: &str, enabled: bool) -> Resul
             .slack_message_footer = Some(enabled);
     })
     .map(|_| ())
-    .map_err(|e| match e {
+    .map_err(footer_error)
+}
+
+fn footer_error(error: SettingsError) -> String {
+    match error {
         SettingsError::Locked { .. } => {
             "The Slack message footer is set by your organization and cannot be changed here."
                 .to_string()
         }
         other => other.to_string(),
-    })
+    }
 }
 
 #[cfg(test)]
@@ -80,6 +84,20 @@ mod tests {
         assert_eq!(state_of(tmp.path()), state(false, false));
         set_message_footer_in(tmp.path(), "proj", true).unwrap();
         assert_eq!(state_of(tmp.path()), state(true, false));
+    }
+
+    #[test]
+    fn a_locked_footer_is_reported_as_set_by_the_organization() {
+        let message = footer_error(SettingsError::Locked {
+            field: "integrations.slack_message_footer".into(),
+        });
+        assert!(message.contains("your organization"), "{message}");
+    }
+
+    #[test]
+    fn any_other_settings_error_is_reported_as_it_is() {
+        let error = SettingsError::UnknownProject("ghost".into());
+        assert_eq!(footer_error(error), "project 'ghost' is not registered");
     }
 
     #[test]

@@ -2758,6 +2758,50 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn persist_reconciles_models_against_the_settings_read_under_the_lock_not_the_prepared_snapshot(
+    ) {
+        let snapshot = local_model_settings("llama-old");
+        let mut under_the_lock = local_model_settings("llama-new");
+        let update = LlmConfigUpdate {
+            providers: Some(vec![speedwave_runtime::api::config::LlmProviderEntry {
+                id: "local".to_string(),
+                kind: speedwave_runtime::api::config::LlmProviderKind::Local,
+                base_url: Some("http://localhost:11434".to_string()),
+                model: None,
+                has_api_key: false,
+                context_tokens: None,
+                has_custom_headers: false,
+            }]),
+            active: Some(speedwave_runtime::api::config::LlmActive {
+                provider_id: "local".to_string(),
+                model: None,
+            }),
+            ..Default::default()
+        };
+        let limits = Limits::default();
+        let prepared = prepare_llm_update(update, Some("alpha"), Some(&snapshot), &limits)
+            .await
+            .unwrap();
+        let data_dir = tempfile::tempdir().unwrap();
+
+        persist_llm_update(
+            data_dir.path(),
+            "alpha",
+            &mut under_the_lock,
+            prepared,
+            &limits,
+        )
+        .unwrap();
+
+        let saved = llm_of(&under_the_lock);
+        assert_eq!(saved.providers[0].model.as_deref(), Some("llama-new"));
+        assert_eq!(
+            saved.active.as_ref().and_then(|a| a.model.as_deref()),
+            Some("llama-new")
+        );
+    }
+
     fn provider_key_exists(data_dir: &std::path::Path, project: &str, provider: &str) -> bool {
         speedwave_secret_store::secret_exists_in(
             data_dir,

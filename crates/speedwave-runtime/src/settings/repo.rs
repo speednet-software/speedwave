@@ -196,6 +196,15 @@ mod tests {
     }
 
     #[test]
+    fn a_repo_browser_entry_with_settings_leaves_nothing_of_the_browser_in_the_layer() {
+        let layer = layer_of(
+            r#"{"integrations": {"browser": {"enabled": true, "level": "browse", "screenshot": true}}}"#,
+        )
+        .unwrap();
+        assert_eq!(layer.pointer("/integrations/browser"), None);
+    }
+
+    #[test]
     fn the_repo_cannot_set_policy_effort_read_only_or_plugin_settings() {
         let layer = layer_of(
             r#"{"policy": {"policies": ["x"]}, "effort_pin": "high", "read_only": true,
