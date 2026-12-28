@@ -13,8 +13,8 @@ use crate::compose::{Fingerprints, HostBridgesInfo};
 use crate::config::{ResolvedClaudeConfig, ResolvedIntegrationsConfig};
 use crate::runtime::LockedRuntime;
 
-pub(super) const NEXT_START: &str = "zadziała przy następnym starcie";
-const FAILED_START: &str = "ostatni start nie powiódł się";
+pub(super) const NEXT_START: &str = "applies at the next start";
+const FAILED_START: &str = "the last start failed";
 
 /// Identity of a plan, a hash of its content.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -23,7 +23,7 @@ pub struct PlanId(String);
 /// Why a service needs a restart.
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 pub struct RestartNeeded {
-    /// Polish reason.
+    /// Reason.
     pub reason: String,
 }
 
@@ -41,7 +41,7 @@ pub struct ServicePlan {
 pub struct Change {
     /// Compose service name.
     pub service: String,
-    /// Polish name of the input.
+    /// Name of the input.
     pub input: String,
 }
 
@@ -141,7 +141,7 @@ pub(super) fn assemble(current: Fingerprints, state: Option<&AppliedState>) -> C
             (_, true) => Some(FAILED_START.to_string()),
             (Verdict::Same, false) => None,
             (Verdict::Missing, false) => Some(applied::MISSING_ENTRY.to_string()),
-            (Verdict::Changed(names), false) => Some(format!("zmieniono: {}", names.join(", "))),
+            (Verdict::Changed(names), false) => Some(format!("changed: {}", names.join(", "))),
         };
         if let Verdict::Changed(names) = verdict {
             changes.extend(names.into_iter().map(|input| Change {
@@ -417,7 +417,7 @@ mod tests {
 
     #[test]
     fn equal_fingerprints_need_no_restart() {
-        let current = prints(&[("claude", &[("polityka PII", "1")]), ("proxy", &[])]);
+        let current = prints(&[("claude", &[("PII policy", "1")]), ("proxy", &[])]);
 
         let plan = build(&current, Some(&current), true);
 
@@ -429,23 +429,23 @@ mod tests {
     #[test]
     fn a_changed_input_names_itself_for_its_service_only() {
         let applied = prints(&[
-            ("claude", &[("polityka PII", "1"), ("limity zasobów", "5")]),
-            ("proxy", &[("polityka PII", "1")]),
+            ("claude", &[("PII policy", "1"), ("resource limits", "5")]),
+            ("proxy", &[("PII policy", "1")]),
         ]);
         let current = prints(&[
-            ("claude", &[("polityka PII", "2"), ("limity zasobów", "5")]),
-            ("proxy", &[("polityka PII", "1")]),
+            ("claude", &[("PII policy", "2"), ("resource limits", "5")]),
+            ("proxy", &[("PII policy", "1")]),
         ]);
 
         let plan = build(&current, Some(&applied), true);
 
-        assert_eq!(reason_of(&plan, "claude"), Some("zmieniono: polityka PII"));
+        assert_eq!(reason_of(&plan, "claude"), Some("changed: PII policy"));
         assert_eq!(reason_of(&plan, "proxy"), None);
         assert_eq!(
             plan.changes,
             [Change {
                 service: "claude".into(),
-                input: "polityka PII".into()
+                input: "PII policy".into()
             }]
         );
     }
@@ -460,12 +460,12 @@ mod tests {
 
         assert_eq!(
             reason_of(&none, "claude"),
-            Some("brak wpisu w applied.json")
+            Some("no entry in applied.json")
         );
         assert_eq!(reason_of(&partial, "claude"), None);
         assert_eq!(
             reason_of(&partial, "proxy"),
-            Some("brak wpisu w applied.json")
+            Some("no entry in applied.json")
         );
     }
 
@@ -480,7 +480,7 @@ mod tests {
 
         assert_eq!(
             stopped.note.as_deref(),
-            Some("zadziała przy następnym starcie")
+            Some("applies at the next start")
         );
         assert_eq!(running.note, None);
         assert_eq!(unchanged.note, None);
@@ -501,7 +501,7 @@ mod tests {
                 .restart_needed
                 .as_ref()
                 .map(|r| r.reason.as_str()),
-            Some("ostatni start nie powiódł się")
+            Some("the last start failed")
         );
         assert_eq!(plan.services[0].restart_needed, None);
     }
@@ -516,7 +516,7 @@ mod tests {
 
         assert_eq!(
             json["services"][0]["restart_needed"]["reason"],
-            "zmieniono: a"
+            "changed: a"
         );
         assert!(json["services"][1]["restart_needed"].is_null());
     }

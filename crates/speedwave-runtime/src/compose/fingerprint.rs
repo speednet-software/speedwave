@@ -4,22 +4,22 @@ use std::collections::BTreeMap;
 
 pub(crate) type Fingerprints = BTreeMap<String, BTreeMap<String, String>>;
 
-pub(super) const PII_POLICY: &str = "polityka PII";
-pub(super) const ACCESS_MODE: &str = "tryb dostępu";
-pub(super) const PROXY_CONFIG: &str = "konfiguracja proxy";
-pub(super) const LLM_KEYS: &str = "klucze dostawców LLM";
-pub(super) const INTEGRATIONS: &str = "włączone integracje";
-pub(super) const GIT_HOSTS: &str = "serwery git";
-pub(super) const LLM_PROVIDER: &str = "dostawca LLM";
-pub(super) const CLAUDE_ENV: &str = "zmienne środowiskowe claude";
-pub(super) const TELEMETRY: &str = "polityka telemetrii";
-pub(super) const RESOURCES: &str = "limity zasobów";
-pub(super) const MCP_OS: &str = "adres procesu mcp-os";
-pub(super) const BROWSER: &str = "adres procesu przeglądarki";
-pub(super) const IMAGE: &str = "wersja obrazu";
-pub(super) const CREDENTIALS: &str = "poświadczenia";
-pub(super) const PLUGIN_PREFIX: &str = "wtyczka";
-pub(super) const BRIDGE_PREFIX: &str = "most hosta";
+pub(super) const PII_POLICY: &str = "PII policy";
+pub(super) const ACCESS_MODE: &str = "access mode";
+pub(super) const PROXY_CONFIG: &str = "proxy configuration";
+pub(super) const LLM_KEYS: &str = "LLM provider keys";
+pub(super) const INTEGRATIONS: &str = "enabled integrations";
+pub(super) const GIT_HOSTS: &str = "git hosts";
+pub(super) const LLM_PROVIDER: &str = "LLM provider";
+pub(super) const CLAUDE_ENV: &str = "claude environment variables";
+pub(super) const TELEMETRY: &str = "telemetry policy";
+pub(super) const RESOURCES: &str = "resource limits";
+pub(super) const MCP_OS: &str = "mcp-os process address";
+pub(super) const BROWSER: &str = "browser process address";
+pub(super) const IMAGE: &str = "image version";
+pub(super) const CREDENTIALS: &str = "credentials";
+pub(super) const PLUGIN_PREFIX: &str = "plugin";
+pub(super) const BRIDGE_PREFIX: &str = "host bridge";
 
 pub(super) struct SharedInput {
     pub(super) name: &'static str,
@@ -152,8 +152,8 @@ mod tests {
             values.add_owned(service, IMAGE, b"img-1");
         }
         values.add_owned(WORKER, CREDENTIALS, b"cred-1");
-        values.add_owned(CLAUDE_SERVICE, "wtyczka acme", b"tree-1");
-        values.add_owned(WORKER, "wtyczka acme", b"tree-1");
+        values.add_owned(CLAUDE_SERVICE, "plugin acme", b"tree-1");
+        values.add_owned(WORKER, "plugin acme", b"tree-1");
         values
     }
 
@@ -235,8 +235,8 @@ mod tests {
     fn a_plugin_tree_change_reaches_claude_and_the_plugin_worker() {
         let before = fingerprints(&synthetic(), "salt");
         let mut values = synthetic();
-        values.add_owned(CLAUDE_SERVICE, "wtyczka acme", b"tree-2");
-        values.add_owned(WORKER, "wtyczka acme", b"tree-2");
+        values.add_owned(CLAUDE_SERVICE, "plugin acme", b"tree-2");
+        values.add_owned(WORKER, "plugin acme", b"tree-2");
 
         let after = fingerprints(&values, "salt");
 
@@ -263,6 +263,6 @@ mod tests {
 
         let names: Vec<&str> = prints[WORKER].keys().map(String::as_str).collect();
 
-        assert_eq!(names, [CREDENTIALS, IMAGE, "wtyczka acme"]);
+        assert_eq!(names, [CREDENTIALS, IMAGE, "plugin acme"]);
     }
 }

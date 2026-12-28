@@ -15,7 +15,7 @@ function pendingWith(id: string, lastError: string | null = null): PendingChange
       id,
       stack_running: true,
       note: null,
-      services: [{ service: 'proxy', restart_needed: { reason: 'zmieniono: model' } }],
+      services: [{ service: 'proxy', restart_needed: { reason: 'changed: model' } }],
       changes: [{ service: 'proxy', input: 'model' }],
     },
     last_apply_error: lastError,
@@ -258,7 +258,7 @@ describe('PendingChangesService', () => {
         plan: {
           ...plan.plan,
           id: 'plan-2',
-          services: [{ service: 'claude', restart_needed: { reason: 'zmieniono: model' } }],
+          services: [{ service: 'claude', restart_needed: { reason: 'changed: model' } }],
         },
       };
       await service.refresh();

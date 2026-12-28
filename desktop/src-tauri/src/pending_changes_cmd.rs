@@ -309,7 +309,7 @@ mod tests {
         let service = ServicePlan {
             service: "proxy".to_string(),
             restart_needed: Some(RestartNeeded {
-                reason: "zmieniono: model".to_string(),
+                reason: "changed: model".to_string(),
             }),
         };
         let change = Change {
