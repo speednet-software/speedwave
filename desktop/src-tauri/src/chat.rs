@@ -3447,6 +3447,14 @@ pub(crate) mod test_support {
             self.control.clone()
         }
 
+        pub(crate) fn project_name_for_test(&self) -> &str {
+            &self.project_name
+        }
+
+        pub(crate) fn tab_id_for_test(&self) -> &str {
+            &self.tab_id
+        }
+
         pub(super) fn set_test_stdin_capture(&mut self) -> std::thread::JoinHandle<Vec<u8>> {
             let (stdin, capture) = test_capturing_stdin();
             self.shared_stdin = Some(Arc::new(Mutex::new(stdin)));

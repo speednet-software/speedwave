@@ -272,6 +272,22 @@ mod tests {
     }
 
     #[test]
+    fn a_fresh_session_carries_the_tab_identity_transcript_and_instance_of_its_entry() {
+        let reg = ChatSessions::default();
+        let entry = reg.prepare(TAB_A, "acme").unwrap();
+
+        let fresh = entry.fresh_session(TAB_B);
+
+        assert_eq!(fresh.project_name_for_test(), "acme");
+        assert_eq!(fresh.tab_id_for_test(), TAB_B);
+        assert!(Arc::ptr_eq(&fresh.transcript, &entry.transcript));
+        assert!(Arc::ptr_eq(
+            &fresh.instance_handle(),
+            &entry.session.lock().unwrap().instance_handle()
+        ));
+    }
+
+    #[test]
     fn a_tab_reports_the_instance_of_the_session_that_replaced_its_first_one() {
         let reg = ChatSessions::default();
         let entry = reg.prepare(TAB_A, "acme").unwrap();

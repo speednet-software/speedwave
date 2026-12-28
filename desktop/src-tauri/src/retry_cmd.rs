@@ -484,24 +484,6 @@ mod tests {
     }
 
     #[test]
-    fn the_retry_driver_replaces_the_session_with_the_same_tab_identity() {
-        let source = include_str!("retry_cmd.rs");
-        let stop_impl = source
-            .split("fn stop(&mut self) -> Result<(), String> {")
-            .nth(1)
-            .unwrap();
-        let body = &stop_impl[..stop_impl.find("fn start_with_retry").unwrap()];
-        assert!(
-            body.contains("self.entry.project") && body.contains("self.tab_id"),
-            "the replacement session must carry the tab's own project and tab id"
-        );
-        assert!(
-            body.contains("self.entry.transcript.clone()"),
-            "the replacement session must keep the tab's transcript slot"
-        );
-    }
-
-    #[test]
     fn the_retry_driver_gates_truncation_on_the_sibling_check() {
         let source = include_str!("retry_cmd.rs");
         let impl_block = source
