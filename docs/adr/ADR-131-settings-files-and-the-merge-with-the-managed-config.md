@@ -1,4 +1,4 @@
-# ADR-129: Settings files and the merge with the managed config
+# ADR-131: Settings files and the merge with the managed config
 
 > **Status:** Proposed
 > **Date:** 2026-12-27

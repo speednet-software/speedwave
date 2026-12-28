@@ -780,6 +780,12 @@
             "boolean",
             "null"
           ]
+        },
+        "work_from_screenshots": {
+          "type": [
+            "boolean",
+            "null"
+          ]
         }
       },
       "type": "object"
@@ -1077,6 +1083,10 @@
         "trusted": {
           "default": false,
           "description": "Trusted.",
+          "type": "boolean"
+        },
+        "work_from_screenshots": {
+          "description": "The agent works from screenshots.",
           "type": "boolean"
         }
       },

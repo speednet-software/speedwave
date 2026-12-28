@@ -1,7 +1,8 @@
 import { hostOf } from "../sw/origin.ts";
-import type { ConsentAnswer, ConsentMode, Level, SitesMode, UserStep } from "../sw/protocol.ts";
+import { screenshotSites } from "../sw/verdict.ts";
+import type { ConsentAnswer, ConsentMode, ErrorCode, Level, SitesMode, UserStep } from "../sw/protocol.ts";
 import { charCount } from "../shared/chars.ts";
-import { byAction, lengthText, plural, type PerAction } from "../shared/descriptions.ts";
+import { byAction, chordText, lengthText, plural, type PerAction } from "../shared/descriptions.ts";
 import type { ActionView, HistoryOutcome, LinkState, PendingConsent, SessionState, StopCause } from "../shared/types.ts";
 
 export type AgentState = "paused" | "waiting" | "step" | "working" | "idle";
@@ -140,6 +141,12 @@ const REQUEST_COPY: PerAction<RequestCopy> = {
   upload: (args, view) => named(view, `upload ${plural(args.files.length, "file")} to`, "an unnamed field"),
   navigate: (args) => ({ verb: navigateVerb(args.url, args.history), name: null }),
   close_tab: () => ({ verb: "close the tab", name: null }),
+  click_point: (args) => ({ verb: pointClick(args.click_count, args.modifiers.length > 0), name: null }),
+  type_focus: (args, view) => named(view, typeVerb(args.text, false), "the focused field"),
+  press_chord: (args, view) => {
+    const verb = `press ${chordText(args.key, args.repeat)}`;
+    return view.name === "" ? { verb, name: null } : { verb: `${verb} in`, name: view.name };
+  },
 };
 
 export type OutcomeTone = "ok" | "no" | "you" | "wait" | "fail";
@@ -183,6 +190,8 @@ const OUTCOME_TEXT: Partial<Record<HistoryOutcome, string>> = {
   CAPTURE_FAILED: "capture failed",
   SCREENSHOT_DISABLED: "screenshots off",
   SCREENSHOT_BLOCKED_BY_PII_POLICY: "screenshots off",
+  SCREENSHOT_BLOCKED_BY_BROWSER_POLICY: "screenshots blocked by Chrome policy",
+  SCREENSHOT_OUTDATED: "screenshot out of date",
   ACTION_BLOCKED_BY_POLICY: "not allowed at this level",
   BROWSE_DISABLED: "not allowed at this level",
   ACT_DISABLED: "not allowed at this level",
@@ -202,7 +211,7 @@ const OUTCOME_TONE: Partial<Record<HistoryOutcome, OutcomeTone>> = {
 const ANSWER_FLASH: Record<ConsentAnswer, string> = {
   deny: "Action denied.",
   once: "Action allowed once.",
-  task: "Allowed on this site until the task ends.",
+  task: "Allowed on this site for 15 minutes.",
 };
 
 const LEVEL_TEXT: Record<Level, string> = {
@@ -240,6 +249,9 @@ const ERROR_TEXT: Record<string, string> = {
   TIMEOUT: "Speedwave Desktop did not answer in time. Try again.",
 };
 
+const OUTDATED_CROP = "The page changed since the agent's screenshot. Deny, and the agent can take a new one.";
+const MISSING_CROP = "The marked place cannot be shown here. Deny, and the agent can try again.";
+
 export const FLASH_MS = 4000;
 
 export function linkText(state: LinkState): string {
@@ -258,6 +270,10 @@ export function connectionLabel(state: LinkState): string {
 export function sessionPills(session: Pick<SessionState, "level" | "consent" | "sites">): string[] {
   const consent = session.level === "act" ? [CONSENT_TEXT[session.consent]] : [];
   return [LEVEL_TEXT[session.level], ...consent, SITES_TEXT[session.sites.mode]];
+}
+
+export function screenshotPill(session: Pick<SessionState, "level" | "screenshotSites">): string | null {
+  return screenshotSites(session).length > 0 ? "works from screenshots" : null;
 }
 
 export function agentState(now: AgentActivity): AgentState {
@@ -352,6 +368,10 @@ export function siteFlash(allow: boolean): string {
   return allow ? "Site allowed." : "Site denied for this session.";
 }
 
+export function cropNotice(code: ErrorCode | null): string {
+  return code === "SCREENSHOT_OUTDATED" ? OUTDATED_CROP : MISSING_CROP;
+}
+
 export function stepReason(step: UserStep): string {
   return STEP_REASON[step];
 }
@@ -407,6 +427,11 @@ function navigateVerb(url: string | null, history: string | null): string {
     return `go ${history} to this address`;
   }
   return url === null ? "follow a link to this address" : "open this address";
+}
+
+function pointClick(clicks: number, shift: boolean): string {
+  const verb = `${shift ? "shift-" : ""}${clicks > 1 ? "double-click" : "click"} the marked place`;
+  return `${verb.charAt(0).toUpperCase()}${verb.slice(1)}`;
 }
 
 function named(view: ActionView, verb: string, unnamed: string): RequestCopy {

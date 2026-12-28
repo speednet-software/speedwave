@@ -55,6 +55,24 @@ function actionFields(action: ActionArgs): Uint8Array[] {
   if ("close_tab" in action) {
     return [lp("close_tab")];
   }
+  if ("click_point" in action) {
+    const a = action.click_point;
+    return [
+      lp("click_point"),
+      listHeader(a.coordinate.length),
+      ...a.coordinate.map((axis) => lp(String(axis))),
+      lpField(String(a.click_count)),
+      listHeader(a.modifiers.length),
+      ...a.modifiers.map((m) => lp(m)),
+    ];
+  }
+  if ("type_focus" in action) {
+    return [lp("type_focus"), lpField(action.type_focus.text)];
+  }
+  if ("press_chord" in action) {
+    const a = action.press_chord;
+    return [lp("press_chord"), lpField(a.key), lpField(String(a.repeat))];
+  }
   const unknown: never = action;
   throw new ProtocolError("INTERNAL", `unknown action of type ${typeof unknown}`);
 }

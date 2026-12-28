@@ -1,6 +1,6 @@
 # ADR-106: Git push from the container through the proxy
 
-> **Status:** Accepted; superseded in part by [ADR-130](ADR-130-settings-plan-and-apply.md): a git-host save no longer applies at once through `restart_llm_proxy`
+> **Status:** Accepted; superseded in part by [ADR-132](ADR-132-settings-plan-and-apply.md): a git-host save no longer applies at once through `restart_llm_proxy`
 > **Date:** 2026-11-03
 > **Context:** SPEED-532. Work in Speedwave had two sources of repository history: local git in the `claude` container and server-side commits made by the GitHub worker's `createOrUpdateFile` (Contents API). This ADR records that the integration stops creating commits and that the container gets a real git transport through the per-project proxy, with the integration token held by the proxy.
 

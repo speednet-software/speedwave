@@ -157,7 +157,7 @@ test("handshake fills ext.hello and an unpaired extension closes the connection 
   const hello = body(desktop, "ext.hello");
   assert.equal(hello["channel"], "dev");
   assert.equal(hello["pairing_id"], null);
-  assert.deepEqual(hello["capabilities"], ["level.browse", "level.act"]);
+  assert.deepEqual(hello["capabilities"], ["level.browse", "level.act", "act.screenshots"]);
   assert.deepEqual(hello["browser"], { brand: "Google Chrome", major: 159 });
   assert.deepEqual(hello["limits"], { max_frame_to_extension: 524288, max_frame_to_desktop: 8388608 });
   assert.match(String(hello["ext_install_id"]), /^[0-9a-f-]{36}$/);
@@ -1008,6 +1008,7 @@ function shotSnapshot(inputY: number, url = "https://example.com/page"): unknown
 
 function metrics(pageY = 0): unknown {
   return {
+    layoutViewport: { pageX: 0, pageY, clientWidth: 100, clientHeight: 50 },
     cssLayoutViewport: { pageX: 0, pageY, clientWidth: 100, clientHeight: 50 },
     cssVisualViewport: { offsetX: 0, offsetY: 0, pageX: 0, pageY, clientWidth: 100, clientHeight: 50, scale: 1, zoom: 1 },
   };
@@ -1097,7 +1098,7 @@ test("a page that scrolls, navigates or fails during the capture gives CAPTURE_F
   fake.cdp.set("Page.getLayoutMetrics", () => metrics());
   let snapshots = 0;
   fake.cdp.set("DOMSnapshot.captureSnapshot", () =>
-    shotSnapshot(10, ++snapshots === 1 ? "https://example.com/" : "https://other.example/"),
+    shotSnapshot(10, ++snapshots % 2 === 1 ? "https://example.com/" : "https://other.example/"),
   );
   assert.deepEqual(await result(desktop, desktop.call("s1", "screenshot", "t1")), { result: null, error: "CAPTURE_FAILED" });
   fake.cdp.set("DOMSnapshot.captureSnapshot", () => shotSnapshot(10));
@@ -1148,7 +1149,7 @@ test("screenshot of a tab outside the session gives TAB_NOT_IN_SESSION without t
 
 type ShotNode = [string, [number, number, number, number], number];
 
-function frameShot(url: string, frameId: string, nodes: ShotNode[]): unknown {
+function frameShot(url: string, frameId: string, nodes: ShotNode[], [scrollX, scrollY] = [0, 0]): unknown {
   const strings = [url, frameId, "#document", ...nodes.map(([name]) => name)];
   return {
     strings,
@@ -1156,13 +1157,14 @@ function frameShot(url: string, frameId: string, nodes: ShotNode[]): unknown {
       {
         documentURL: 0,
         frameId: 1,
-        scrollOffsetX: 0,
-        scrollOffsetY: 0,
+        scrollOffsetX: scrollX,
+        scrollOffsetY: scrollY,
         nodes: {
           parentIndex: [-1, ...nodes.map(() => 0)],
           nodeType: [9, ...nodes.map(() => 1)],
           nodeName: [2, ...nodes.map((_, i) => i + 3)],
           backendNodeId: [0, ...nodes.map(([, , id]) => id)],
+          attributes: [[], ...nodes.map(() => [])],
         },
         layout: { nodeIndex: nodes.map((_, i) => i + 1), bounds: nodes.map(([, box]) => box) },
       },
@@ -1179,8 +1181,8 @@ const SHOT_PAGE_INPUT = { x: 6, y: 6, width: 28, height: 18 };
 const SHOT_WHOLE_FRAME = { x: 36, y: 6, width: 58, height: 38 };
 const SHOT_FRAME_INPUT = { x: 43, y: 13, width: 18, height: 13 };
 
-async function frameShotSetup(level: "view" | "browse" | "act" = "act", denied: string[] = []): Promise<FakeDesktop> {
-  const desktop = level === "act" ? await actSession() : await browseSession({ level, sites: BROWSE.sites });
+async function frameShotSetup(level: "view" | "browse" | "act" = "act", denied: string[] = [], capabilities: string[] = []): Promise<FakeDesktop> {
+  const desktop = level === "act" ? await actSession(true, capabilities) : await browseSession({ level, sites: BROWSE.sites }, capabilities);
   const state = session();
   assert.ok(state !== null);
   fake.session.data.set("session", { ...state, denied });
@@ -1498,8 +1500,8 @@ test("a session tab that navigates to another origin leaves the session as an of
 
 const BROWSE = { level: "browse", sites: { mode: "list", rules: ["https://example.com", "*.example.org"] } } as const;
 
-async function browseSession(policy: SessionPolicy = BROWSE): Promise<FakeDesktop> {
-  const desktop = await pairedAndReady();
+async function browseSession(policy: SessionPolicy = BROWSE, capabilities: string[] = []): Promise<FakeDesktop> {
+  const desktop = await pairedAndReady({ capabilities });
   fake.addTab({ id: 7, active: true, url: "https://example.com/page", title: "Example page" });
   await controller.handlePanelRequest({ cmd: "add_tab", tabId: 7, projectLabel: "speedwave" });
   await waitFor(() => desktop.sessionRequests === 1);
@@ -1951,6 +1953,45 @@ test("a same-origin navigation keeps the tab and a navigation to a page without 
   tab.url = `https://${"a".repeat(293)}/page`;
   fake.onUpdated.fire(7, { status: "complete" });
   await waitFor(() => desktop.events.length === 3);
+  assert.deepEqual(desktop.events[2], { kind: "tab.removed", tab: "t1", origin: null, title: null, blocker: null });
+  assert.deepEqual(session()?.offered, [{ tabId: 7, origin: null }]);
+});
+
+function targetInfoReads(): number {
+  return fake.cdpCalls.filter((c) => c.method === "Target.getTargetInfo" && c.sessionId === undefined && c.tabId === 7).length;
+}
+
+test("a navigation during which Chrome reports an empty address keeps the tab once the address is back", async () => {
+  const desktop = await sessionWithTabs();
+  const tab = fake.tabs.get(7);
+  assert.ok(tab !== undefined);
+  tab.url = "";
+  setTimeout(() => {
+    tab.url = "https://example.com/next";
+  }, 150);
+  const before = targetInfoReads();
+  fake.onUpdated.fire(7, { status: "complete" });
+  await waitFor(() => targetInfoReads() > before + 1);
+  await serialized(async () => undefined);
+  assert.equal(desktop.events.length, 2);
+  assert.deepEqual(session()?.tabs.map((t) => [t.tabId, t.origin]), [
+    [7, "https://example.com"],
+    [8, "https://docs.example.org"],
+  ]);
+  assert.deepEqual(session()?.offered, []);
+});
+
+test("an address that stays empty past the re-reads takes the tab out of the session as offered", async () => {
+  const desktop = await sessionWithTabs();
+  const tab = fake.tabs.get(7);
+  assert.ok(tab !== undefined);
+  tab.url = "";
+  const before = targetInfoReads();
+  const started = Date.now();
+  fake.onUpdated.fire(7, { status: "complete" });
+  await waitFor(() => desktop.events.length === 3);
+  assert.ok(Date.now() - started < 1_500, `the departure took ${Date.now() - started} ms`);
+  assert.ok(targetInfoReads() - before > 2, String(targetInfoReads() - before));
   assert.deepEqual(desktop.events[2], { kind: "tab.removed", tab: "t1", origin: null, title: null, blocker: null });
   assert.deepEqual(session()?.offered, [{ tabId: 7, origin: null }]);
 });
@@ -3195,8 +3236,8 @@ test("scroll sends one mouse wheel of 80 % of the viewport at its centre and ans
   }
 });
 
-async function actSession(showActions = true): Promise<FakeDesktop> {
-  const desktop = await browseSession({ level: "act", sites: BROWSE.sites });
+async function actSession(showActions = true, capabilities: string[] = []): Promise<FakeDesktop> {
+  const desktop = await browseSession({ level: "act", sites: BROWSE.sites }, capabilities);
   desktop.send("session.pages", { sensitive_pages: [], show_actions: showActions }, { session: "s1" });
   await waitFor(() => session()?.sensitivePages !== null);
   return desktop;
@@ -3415,4 +3456,533 @@ test("read_page in a browse session keeps the stage 1 shape: no frame origins an
   assert.equal(read["text"], "[Docs](#e101)Save changes\n[Frame 1: https://docs.example.org]\nEmbedded");
   assert.ok(!("frame_origins" in read));
   assert.deepEqual(session()?.tabs[0]?.elements, []);
+});
+
+const SCREEN_PAGE_INPUT = { x: 6, y: 6, width: 28, height: 18 };
+const SCREEN_PAGE_CANVAS = { x: 36, y: 6, width: 58, height: 38 };
+
+function canvasPage(url = "https://example.com/page"): unknown {
+  return frameShot(url, "MAIN", [["INPUT", [10, 10, 20, 10], 1], ["CANVAS", [40, 10, 50, 30], 2]]);
+}
+
+function zoomedMetrics(zoom: number, pageX = 0, pageY = 0, clientWidth = 100, clientHeight = 50, deviceScale = 1): unknown {
+  const ratio = zoom * deviceScale;
+  return {
+    layoutViewport: { pageX: pageX * ratio, pageY: pageY * ratio, clientWidth: Math.round(clientWidth * ratio), clientHeight: Math.round(clientHeight * ratio) },
+    cssLayoutViewport: { pageX, pageY, clientWidth, clientHeight },
+    cssVisualViewport: { offsetX: 0, offsetY: 0, pageX, pageY, clientWidth, clientHeight, scale: 1, zoom },
+  };
+}
+
+interface ScreenOptions {
+  showActions?: boolean;
+  capabilities?: string[];
+}
+
+async function screenSession(sites: string[], options: ScreenOptions = {}): Promise<FakeDesktop> {
+  const desktop = await pairedAndReady({ capabilities: options.capabilities ?? ["act.screenshots"] });
+  fake.addTab({ id: 7, active: true, url: "https://example.com/page", title: "Example page" });
+  await controller.handlePanelRequest({ cmd: "add_tab", tabId: 7, projectLabel: "speedwave" });
+  await waitFor(() => desktop.sessionRequests === 1);
+  desktop.openSession("s1", "speedwave", null, { level: "act", sites: BROWSE.sites });
+  await waitFor(() => desktop.events.length === 1);
+  const flags = sites.length === 0 ? {} : { work_from_screenshots: sites };
+  desktop.send("session.pages", { sensitive_pages: [], show_actions: options.showActions ?? true, ...flags }, { session: "s1" });
+  await waitFor(() => session()?.sensitivePages !== null);
+  fake.cdp.set("DOMSnapshot.captureSnapshot", () => canvasPage());
+  fake.cdp.set("Page.getLayoutMetrics", () => metrics());
+  fake.cdp.set("Page.captureScreenshot", () => ({ data: SHOT_PNG }));
+  showDocument("visible");
+  return desktop;
+}
+
+function showDocument(state: "visible" | "hidden"): void {
+  fake.cdp.set("DOM.getNodeForLocation", () => ({ backendNodeId: 1, frameId: "MAIN" }));
+  fake.cdp.set("Page.createIsolatedWorld", () => ({ executionContextId: 5 }));
+  fake.cdp.set("DOM.resolveNode", () => ({ object: { type: "object", objectId: "doc-1" } }));
+  fake.cdp.set("Runtime.callFunctionOn", () => ({ result: { type: "string", value: state } }));
+}
+
+async function shoot(desktop: FakeDesktop, region?: [number, number, number, number]): Promise<Record<string, unknown>> {
+  return result(desktop, desktop.call("s1", "screenshot", "t1", null, region === undefined ? {} : { region }));
+}
+
+function shotResult(res: Record<string, unknown>): Record<string, unknown> {
+  assert.equal(res["error"], null, JSON.stringify(res));
+  return res["result"] as Record<string, unknown>;
+}
+
+for (const showActions of [true, false]) {
+  test(`a screenshot leaves the canvas and a plain form field of a page that works from screenshots unpainted, show_actions ${showActions}`, async () => {
+    const desktop = await screenSession(["https://example.com"], { showActions });
+    assert.equal(shotResult(await shoot(desktop))["masked"], 0);
+    assert.deepEqual(canvas.painted[0], []);
+  });
+}
+
+test("a password field a screenshot saw stays painted on the next screenshot after the page turned it into a text field", async () => {
+  const desktop = await screenSession(["https://example.com"]);
+  const field = (type: string): unknown =>
+    domSnapshot({ url: "https://example.com/settings", frameId: "MAIN", body: [["INPUT", { type, name: "secret", $id: 9, $box: "10,10,30,5" }]] });
+  fake.cdp.set("DOMSnapshot.captureSnapshot", () => field("password"));
+  assert.equal(shotResult(await shoot(desktop))["masked"], 1);
+  fake.cdp.set("DOMSnapshot.captureSnapshot", () => field("text"));
+  assert.equal(shotResult(await shoot(desktop))["masked"], 1);
+  assert.deepEqual(session()?.tabs[0]?.passwordFields, [":9"]);
+});
+
+async function sendPages(desktop: FakeDesktop, sites: string[], showActions = true): Promise<void> {
+  desktop.send("session.pages", { sensitive_pages: [], show_actions: showActions, work_from_screenshots: sites }, { session: "s1" });
+  await waitFor(() => session()?.screenshotSites.join() === sites.join() && session()?.showActions === showActions);
+}
+
+test("a screenshot paints the canvas of a page whose site does not work from screenshots", async () => {
+  const desktop = await screenSession([]);
+  for (const [sites, showActions] of [
+    [[], true],
+    [["https://docs.example.org"], true],
+    [["https://docs.example.org"], false],
+  ] as const) {
+    await sendPages(desktop, [...sites], showActions);
+    canvas.painted.length = 0;
+    shotResult(await shoot(desktop));
+    assert.deepEqual(canvas.painted[0], [SCREEN_PAGE_INPUT, SCREEN_PAGE_CANVAS], `${sites.join()} ${showActions}`);
+  }
+});
+
+for (const [zoom, scale] of [
+  [0.9, 1],
+  [1, 1],
+  [1.25, 1],
+  [0.9, 2],
+  [1, 2],
+  [1.25, 2],
+] as const) {
+  test(`at tab zoom ${zoom} and screen scale ${scale} the clip covers the visual viewport and the mask lands on the fields`, async () => {
+    const desktop = await screenSession([]);
+    const ratio = zoom * scale;
+    fake.cdp.set("Page.getLayoutMetrics", () => zoomedMetrics(zoom, 20, 40, 100, 50, scale));
+    fake.cdp.set("DOMSnapshot.captureSnapshot", () =>
+      frameShot("https://example.com/page", "MAIN", [["INPUT", [30 * ratio, 50 * ratio, 20 * ratio, 10 * ratio], 1]], [20 * ratio, 40 * ratio]),
+    );
+    canvas.width = Math.round(100 * zoom * scale);
+    canvas.height = Math.round(50 * zoom * scale);
+    shotResult(await shoot(desktop));
+    const clip = fake.cdpCalls.find((c) => c.method === "Page.captureScreenshot")?.params["clip"];
+    assert.deepEqual(clip, { x: 20 * zoom, y: 40 * zoom, width: 100 * zoom, height: 50 * zoom, scale: 1 });
+    const [perX, perY] = [canvas.width / 100, canvas.height / 50];
+    assert.deepEqual(canvas.painted[0], [
+      {
+        x: Math.floor(6 * perX),
+        y: Math.floor(6 * perY),
+        width: Math.ceil(34 * perX) - Math.floor(6 * perX),
+        height: Math.ceil(24 * perY) - Math.floor(6 * perY),
+      },
+    ]);
+  });
+}
+
+test("a screenshot whose layout metrics lack the device-pixel layout viewport is CAPTURE_FAILED and sends no image", async () => {
+  const desktop = await screenSession([]);
+  fake.cdp.set("Page.getLayoutMetrics", () => {
+    const { cssLayoutViewport, cssVisualViewport } = zoomedMetrics(1) as Record<string, unknown>;
+    return { cssLayoutViewport, cssVisualViewport };
+  });
+  assert.deepEqual(await shoot(desktop), { result: null, error: "CAPTURE_FAILED" });
+  assert.deepEqual(canvas.painted, []);
+});
+
+test("a screenshot is scaled down to at most 1568 px on the long side and 1568 tiles of 28 px", async () => {
+  const desktop = await screenSession([]);
+  for (const [full, sent] of [
+    [[3024, 1716], [1447, 821]],
+    [[1920, 993], [1506, 779]],
+    [[993, 1920], [779, 1506]],
+    [[4000, 200], [1568, 78]],
+    [[800, 600], [800, 600]],
+  ] as const) {
+    canvas.width = full[0];
+    canvas.height = full[1];
+    const res = shotResult(await shoot(desktop));
+    assert.deepEqual([res["width"], res["height"]], sent, full.join("x"));
+    assert.deepEqual(canvas.encoded.at(-1), { from: { x: 0, y: 0, width: full[0], height: full[1] }, to: { width: sent[0], height: sent[1] } });
+  }
+  assert.deepEqual(canvas.events.slice(0, 3), ["decode", "paint", "encode"]);
+});
+
+test("a screenshot lists the origins of the frames it shows unpainted", async () => {
+  const desktop = await frameShotSetup("act", [], ["act.screenshots"]);
+  assert.deepEqual(shotResult(await shoot(desktop))["frame_origins"], ["https://docs.example.org"]);
+});
+
+test("a Desktop that does not announce working from screenshots gets a screenshot without frame origins and stays linked", async () => {
+  const desktop = await frameShotSetup();
+  const shot = shotResult(await shoot(desktop));
+  assert.equal(shot["masked"], 2);
+  assert.ok(!("frame_origins" in shot));
+  assert.equal(status().state, "ready");
+});
+
+test("a screenshot lists no frame that it paints whole or that lies outside the viewport", async () => {
+  const declined = await frameShotSetup("act", ["https://docs.example.org"], ["act.screenshots"]);
+  assert.ok(!("frame_origins" in shotResult(await shoot(declined))));
+  fake.session.data.set("session", { ...session(), denied: [] });
+  fake.snapshots.set(7, frameShot("https://example.com/page", "MAIN", [["IFRAME", [40, 200, 50, 30], 50]]));
+  fake.cdp.set("DOM.getBoxModel", () => borderBox(40, 200, 50, 30));
+  assert.ok(!("frame_origins" in shotResult(await shoot(declined))));
+});
+
+test("a region of the last screenshot comes from a new capture at full resolution, enlarged to the image limits, and keeps the coordinate frame", async () => {
+  const desktop = await screenSession([]);
+  fake.cdp.set("Page.getLayoutMetrics", () => zoomedMetrics(1, 0, 0, 1568, 784));
+  canvas.width = 3136;
+  canvas.height = 1568;
+  const full = shotResult(await shoot(desktop));
+  assert.deepEqual([full["width"], full["height"]], [1568, 784]);
+  const region = shotResult(await shoot(desktop, [100, 50, 300, 150]));
+  assert.deepEqual([region["width"], region["height"]], [1568, 784]);
+  assert.deepEqual(canvas.encoded.at(-1), { from: { x: 200, y: 100, width: 400, height: 200 }, to: { width: 1568, height: 784 } });
+  assert.equal(fake.cdpCalls.filter((c) => c.method === "Page.captureScreenshot").length, 2);
+  assert.equal(canvas.painted.length, 2);
+  shotResult(await shoot(desktop, [1000, 600, 1568, 784]));
+  assert.deepEqual(canvas.encoded.at(-1), { from: { x: 2000, y: 1200, width: 1136, height: 368 }, to: { width: 1568, height: 508 } });
+  shotResult(await shoot(desktop, [0, 0, 1568, 784]));
+  assert.deepEqual(canvas.encoded.at(-1), { from: { x: 0, y: 0, width: 3136, height: 1568 }, to: { width: 1568, height: 784 } });
+  shotResult(await shoot(desktop, [0, 0, 560, 546]));
+  assert.deepEqual(canvas.encoded.at(-1), { from: { x: 0, y: 0, width: 1120, height: 1092 }, to: { width: 1120, height: 1092 } });
+});
+
+test("a region of a screenshot on a 1x screen is enlarged although the whole screenshot is not", async () => {
+  const desktop = await screenSession([]);
+  const full = shotResult(await shoot(desktop));
+  assert.deepEqual([full["width"], full["height"]], [100, 50]);
+  const region = shotResult(await shoot(desktop, [0, 0, 50, 25]));
+  assert.deepEqual([region["width"], region["height"]], [1568, 784]);
+  shotResult(await shoot(desktop, [10, 10, 11, 11]));
+  assert.deepEqual(canvas.encoded.at(-1), { from: { x: 10, y: 10, width: 1, height: 1 }, to: { width: 1092, height: 1092 } });
+});
+
+test("a region of a page that works from screenshots leaves the canvas and a plain field unpainted like the whole screenshot", async () => {
+  const desktop = await screenSession(["https://example.com"]);
+  shotResult(await shoot(desktop));
+  assert.equal(shotResult(await shoot(desktop, [0, 0, 100, 50]))["masked"], 0);
+  assert.deepEqual(canvas.painted, [[], []]);
+});
+
+test("a screenshot of a settings form on a page that works from screenshots shows the checkbox and text field and paints the token and password fields", async () => {
+  const desktop = await screenSession(["https://example.com"]);
+  fake.cdp.set("DOMSnapshot.captureSnapshot", () =>
+    domSnapshot({
+      url: "https://example.com/settings",
+      frameId: "MAIN",
+      body: [
+        ["INPUT", { type: "text", "aria-label": "Merge request title template", $id: 1, $box: "10,10,30,5" }],
+        ["INPUT", { type: "checkbox", "aria-label": "Squash commits", $id: 2, $box: "10,20,5,5", $checked: true }],
+        ["INPUT", { type: "text", "aria-label": "Trigger token", $id: 3, $box: "50,10,30,5", $value: "glpat-" + "abcdefghijklmnopqrstuvwxyz" }],
+        ["INPUT", { type: "password", "aria-label": "Current password", $id: 4, $box: "50,30,30,5" }],
+      ],
+    }),
+  );
+  assert.equal(shotResult(await shoot(desktop))["masked"], 2);
+  assert.deepEqual(canvas.painted[0], [
+    { x: 46, y: 6, width: 38, height: 13 },
+    { x: 46, y: 26, width: 38, height: 13 },
+  ]);
+  assert.doesNotMatch(JSON.stringify(desktop.received), /glpat/);
+  await sendPages(desktop, []);
+  canvas.painted.length = 0;
+  assert.equal(shotResult(await shoot(desktop))["masked"], 4);
+});
+
+test("a region without a screenshot of the tab, or outside its image, is refused before Chrome is touched", async () => {
+  const desktop = await screenSession([]);
+  const before = fake.cdpCalls.length;
+  assert.deepEqual(await shoot(desktop, [0, 0, 10, 10]), { result: null, error: "SCREENSHOT_OUTDATED" });
+  assert.deepEqual(fake.cdpCalls.slice(before).map((c) => c.method), []);
+  shotResult(await shoot(desktop));
+  const taken = fake.cdpCalls.length;
+  for (const region of [
+    [50, 20, 101, 40],
+    [50, 20, 60, 51],
+  ] as [number, number, number, number][]) {
+    assert.deepEqual(await shoot(desktop, region), { result: null, error: "SCREENSHOT_OUTDATED" }, region.join());
+  }
+  assert.equal(fake.cdpCalls.length, taken);
+  shotResult(await shoot(desktop, [0, 0, 100, 50]));
+});
+
+test("a change of the layout metrics since the last screenshot drops its coordinate frame", async () => {
+  const desktop = await screenSession([]);
+  shotResult(await shoot(desktop));
+  fake.cdp.set("Page.getLayoutMetrics", () => metrics(30));
+  assert.deepEqual(await shoot(desktop, [0, 0, 10, 10]), { result: null, error: "SCREENSHOT_OUTDATED" });
+  fake.cdp.set("Page.getLayoutMetrics", () => metrics());
+  assert.deepEqual(await shoot(desktop, [0, 0, 10, 10]), { result: null, error: "SCREENSHOT_OUTDATED" });
+  shotResult(await shoot(desktop));
+  shotResult(await shoot(desktop, [0, 0, 10, 10]));
+});
+
+test("another document in the tab since the last screenshot drops its coordinate frame even when the metrics stay the same", async () => {
+  const desktop = await screenSession([]);
+  for (const [name, change, undo] of [
+    ["address", () => fake.cdp.set("DOMSnapshot.captureSnapshot", () => canvasPage("https://example.com/other")), () => fake.cdp.set("DOMSnapshot.captureSnapshot", () => canvasPage())],
+    ["origin", () => fake.cdp.set("DOMSnapshot.captureSnapshot", () => canvasPage("https://docs.example.org/page")), () => fake.cdp.set("DOMSnapshot.captureSnapshot", () => canvasPage())],
+    ["loader", () => fake.frameTrees.set("7", { frameTree: { frame: { id: "main", loaderId: "L2" } } }), () => fake.frameTrees.delete("7")],
+  ] as const) {
+    shotResult(await shoot(desktop));
+    shotResult(await shoot(desktop, [0, 0, 10, 10]));
+    change();
+    assert.deepEqual(await shoot(desktop, [0, 0, 10, 10]), { result: null, error: "SCREENSHOT_OUTDATED" }, name);
+    undo();
+    assert.deepEqual(await shoot(desktop, [0, 0, 10, 10]), { result: null, error: "SCREENSHOT_OUTDATED" }, `${name} undone`);
+  }
+});
+
+test("a screenshot whose frame tree names no loader keeps no coordinate frame", async () => {
+  const desktop = await screenSession([]);
+  fake.frameTrees.set("7", { frameTree: { frame: { id: "main" } } });
+  shotResult(await shoot(desktop));
+  assert.deepEqual(await shoot(desktop, [0, 0, 10, 10]), { result: null, error: "SCREENSHOT_OUTDATED" });
+});
+
+test("the agent's own scroll drops the coordinate frame of the tab even when the metrics stay the same", async () => {
+  const desktop = await screenSession([]);
+  shotResult(await shoot(desktop));
+  assert.equal((await result(desktop, desktop.call("s1", "scroll", "t1", null, { direction: "down" })))["error"], null);
+  assert.deepEqual(await shoot(desktop, [0, 0, 10, 10]), { result: null, error: "SCREENSHOT_OUTDATED" });
+});
+
+function focusEmulation(): string[] {
+  return fake.cdpCalls.flatMap((c) => {
+    if (c.method === "Emulation.setFocusEmulationEnabled") {
+      return [`emulation ${String(c.params["enabled"])}`];
+    }
+    return c.method === "Page.captureScreenshot" || c.method === "Page.bringToFront" ? [c.method] : [];
+  });
+}
+
+test("a screenshot of an inactive tab of a page that works from screenshots is taken under focus emulation and leaves the person's active tab alone", async () => {
+  const desktop = await screenSession(["https://example.com"]);
+  fake.cdp.set("Emulation.setFocusEmulationEnabled", () => ({}));
+  const tab = fake.tabs.get(7);
+  assert.ok(tab !== undefined);
+  tab.active = false;
+  shotResult(await shoot(desktop));
+  assert.deepEqual(focusEmulation(), ["emulation true", "Page.captureScreenshot", "emulation false"]);
+  assert.equal(tab.active, false);
+  assert.equal(fake.cdpCalls.filter((c) => c.method === "Page.bringToFront").length, 0);
+});
+
+test("a screenshot of a page that works from screenshots in a minimised window is taken under focus emulation", async () => {
+  const desktop = await screenSession(["https://example.com"]);
+  fake.cdp.set("Emulation.setFocusEmulationEnabled", () => ({}));
+  fake.windows.set(1, { id: 1, state: "minimized" });
+  shotResult(await shoot(desktop));
+  assert.deepEqual(focusEmulation(), ["emulation true", "Page.captureScreenshot", "emulation false"]);
+  assert.equal(fake.windows.get(1)?.state, "minimized");
+});
+
+test("a screenshot of the active tab of a covered window, on a page that works from screenshots, is taken under focus emulation", async () => {
+  const desktop = await screenSession(["https://example.com"]);
+  fake.cdp.set("Emulation.setFocusEmulationEnabled", () => ({}));
+  showDocument("hidden");
+  shotResult(await shoot(desktop));
+  assert.deepEqual(focusEmulation(), ["Page.captureScreenshot", "emulation true", "Page.captureScreenshot", "emulation false"]);
+  assert.equal(fake.tabs.get(7)?.active, true);
+  const asked = fake.cdpCalls.find((c) => c.method === "Runtime.callFunctionOn");
+  assert.deepEqual(asked?.params["objectId"], "doc-1");
+});
+
+test("a covered window of a page that does not work from screenshots is captured as before", async () => {
+  const desktop = await screenSession(["https://docs.example.org"]);
+  showDocument("hidden");
+  shotResult(await shoot(desktop));
+  assert.deepEqual(focusEmulation(), ["Page.captureScreenshot"]);
+});
+
+test("a session where no site works from screenshots does not ask the page whether it is visible", async () => {
+  const desktop = await screenSession([]);
+  showDocument("hidden");
+  shotResult(await shoot(desktop));
+  assert.ok(!fake.cdpCalls.some((c) => c.method === "Runtime.callFunctionOn" || c.method === "Page.createIsolatedWorld"));
+});
+
+test("a background screenshot of a page that left the flagged site during the pause is TAB_NOT_VISIBLE and sends no image", async () => {
+  const desktop = await screenSession(["https://example.com"]);
+  fake.cdp.set("Emulation.setFocusEmulationEnabled", (call) => {
+    if (call.params["enabled"] === true) {
+      fake.cdp.set("DOMSnapshot.captureSnapshot", () => canvasPage("https://docs.example.org/page"));
+    }
+    return {};
+  });
+  const tab = fake.tabs.get(7);
+  assert.ok(tab !== undefined);
+  tab.active = false;
+  assert.deepEqual(await shoot(desktop), { result: null, error: "TAB_NOT_VISIBLE" });
+  assert.deepEqual(canvas.painted, []);
+});
+
+test("a visibility check that times out gives TIMEOUT instead of a capture in the background", async () => {
+  controller = testController({ cdpTimeoutMs: 50 });
+  const desktop = await screenSession(["https://example.com"]);
+  fake.cdp.set("Runtime.callFunctionOn", () => new Promise(() => undefined));
+  assert.deepEqual(await shoot(desktop), { result: null, error: "TIMEOUT" });
+  assert.ok(!fake.cdpCalls.some((c) => c.method === "Emulation.setFocusEmulationEnabled"));
+});
+
+test("a background screenshot waits a second under focus emulation before it captures", async () => {
+  const desktop = await screenSession(["https://example.com"]);
+  let on = 0;
+  let shot = 0;
+  fake.cdp.set("Emulation.setFocusEmulationEnabled", (call) => {
+    on = call.params["enabled"] === true ? Date.now() : on;
+    return {};
+  });
+  fake.cdp.set("Page.captureScreenshot", () => {
+    shot = Date.now();
+    return { data: SHOT_PNG };
+  });
+  const tab = fake.tabs.get(7);
+  assert.ok(tab !== undefined);
+  tab.active = false;
+  shotResult(await shoot(desktop));
+  assert.ok(shot - on >= 990, `${shot - on} ms`);
+});
+
+test("a view that changes once during the capture is captured again, and one that keeps changing is CAPTURE_FAILED after two tries", async () => {
+  const desktop = await screenSession([]);
+  let calls = 0;
+  fake.cdp.set("Page.getLayoutMetrics", () => metrics(++calls === 2 ? 40 : 0));
+  shotResult(await shoot(desktop));
+  assert.equal(fake.cdpCalls.filter((c) => c.method === "Page.captureScreenshot").length, 2);
+  const from = fake.cdpCalls.length;
+  fake.cdp.set("Page.getLayoutMetrics", () => metrics(++calls % 2 === 0 ? 40 : 0));
+  assert.deepEqual(await shoot(desktop), { result: null, error: "CAPTURE_FAILED" });
+  assert.equal(fake.cdpCalls.slice(from).filter((c) => c.method === "Page.captureScreenshot").length, 2);
+});
+
+test("a tab of a page that works from screenshots that leaves the front during the capture is captured again in the background", async () => {
+  const desktop = await screenSession(["https://example.com"]);
+  fake.cdp.set("Emulation.setFocusEmulationEnabled", () => ({}));
+  let shots = 0;
+  fake.cdp.set("Page.captureScreenshot", () => {
+    shots += 1;
+    const tab = fake.tabs.get(7);
+    assert.ok(tab !== undefined);
+    tab.active = false;
+    return { data: SHOT_PNG };
+  });
+  shotResult(await shoot(desktop));
+  assert.deepEqual(focusEmulation(), ["Page.captureScreenshot", "emulation true", "Page.captureScreenshot", "emulation false"]);
+  assert.equal(shots, 2);
+});
+
+test("a screenshot of a tab in front takes no focus emulation", async () => {
+  const desktop = await screenSession(["https://example.com"]);
+  shotResult(await shoot(desktop));
+  assert.deepEqual(focusEmulation(), ["Page.captureScreenshot"]);
+});
+
+test("a background screenshot whose focus emulation cannot be turned on is TAB_NOT_VISIBLE and captures nothing", async () => {
+  const desktop = await screenSession(["https://example.com"]);
+  fake.cdpErrors.set("7:Emulation.setFocusEmulationEnabled", { code: -32000, message: "gone" });
+  const tab = fake.tabs.get(7);
+  assert.ok(tab !== undefined);
+  tab.active = false;
+  assert.deepEqual(await shoot(desktop), { result: null, error: "TAB_NOT_VISIBLE" });
+  assert.ok(!focusEmulation().includes("Page.captureScreenshot"));
+});
+
+test("a background screenshot whose capture fails still turns focus emulation off", async () => {
+  const desktop = await screenSession(["https://example.com"]);
+  fake.cdp.set("Emulation.setFocusEmulationEnabled", () => ({}));
+  fake.cdpErrors.set("7:Page.captureScreenshot", { code: -32000, message: "boom" });
+  const tab = fake.tabs.get(7);
+  assert.ok(tab !== undefined);
+  tab.active = false;
+  assert.deepEqual(await shoot(desktop), { result: null, error: "CAPTURE_FAILED" });
+  assert.deepEqual(focusEmulation().at(-1), "emulation false");
+});
+
+test("a screenshot of an inactive tab whose page does not work from screenshots stays TAB_NOT_VISIBLE without focus emulation", async () => {
+  const desktop = await screenSession([]);
+  const tab = fake.tabs.get(7);
+  assert.ok(tab !== undefined);
+  tab.active = false;
+  for (const sites of [[], ["https://docs.example.org"]]) {
+    await sendPages(desktop, sites);
+    assert.deepEqual(await shoot(desktop), { result: null, error: "TAB_NOT_VISIBLE" }, sites.join());
+  }
+  assert.deepEqual(focusEmulation(), []);
+});
+
+test("a frame of a site that works from screenshots counts for a background screenshot of its tab", async () => {
+  const desktop = await frameShotSetup();
+  desktop.send("session.pages", { sensitive_pages: [], show_actions: true, work_from_screenshots: ["https://docs.example.org"] }, { session: "s1" });
+  await waitFor(() => session()?.screenshotSites.length === 1);
+  const tab = fake.tabs.get(7);
+  assert.ok(tab !== undefined);
+  tab.active = false;
+  fake.cdp.set("Emulation.setFocusEmulationEnabled", () => ({}));
+  shotResult(await shoot(desktop));
+  assert.deepEqual(focusEmulation(), ["emulation true", "Page.captureScreenshot", "emulation false"]);
+});
+
+test("a frame of a site that works from screenshots that the read rule does not let through, or an ad frame, does not count for a background screenshot of its tab", async () => {
+  const desktop = await frameShotSetup("act", ["https://docs.example.org"]);
+  await sendPages(desktop, ["https://docs.example.org"]);
+  const tab = fake.tabs.get(7);
+  assert.ok(tab !== undefined);
+  tab.active = false;
+  assert.deepEqual(await shoot(desktop), { result: null, error: "TAB_NOT_VISIBLE" }, "declined");
+  fake.session.data.set("session", { ...session(), denied: [] });
+  fake.frameTrees.set("S1", { frameTree: { frame: { id: "T-S1", adFrameStatus: { adFrameType: "root" } } } });
+  assert.deepEqual(await shoot(desktop), { result: null, error: "TAB_NOT_VISIBLE" }, "ad");
+  assert.deepEqual(focusEmulation(), []);
+});
+
+async function blockedCapture(desktop: FakeDesktop): Promise<Record<string, unknown>> {
+  fake.cdpErrors.set("7:Page.captureScreenshot", { code: -32000, message: "Screenshot capture is restricted by policy." });
+  return shoot(desktop);
+}
+
+test("a capture that the browser's policy blocks gives SCREENSHOT_BLOCKED_BY_BROWSER_POLICY, another capture error CAPTURE_FAILED", async () => {
+  const desktop = await screenSession([]);
+  assert.deepEqual(await blockedCapture(desktop), { result: null, error: "SCREENSHOT_BLOCKED_BY_BROWSER_POLICY" });
+  fake.cdpErrors.delete("7:Page.captureScreenshot");
+  fake.cdp.set("Page.captureScreenshot", () => {
+    throw new Error(JSON.stringify({ code: -32000, message: "Unable to capture screenshot" }));
+  });
+  assert.deepEqual(await shoot(desktop), { result: null, error: "CAPTURE_FAILED" });
+});
+
+test("a Desktop that does not announce working from screenshots gets CAPTURE_FAILED for a capture the browser's policy blocks", async () => {
+  const desktop = await screenSession([], { capabilities: [] });
+  assert.deepEqual(await blockedCapture(desktop), { result: null, error: "CAPTURE_FAILED" });
+  assert.equal(status().state, "ready");
+});
+
+function pinchedMetrics(): unknown {
+  const viewport = { pageX: 0, pageY: 0, clientWidth: 100, clientHeight: 50 };
+  return { layoutViewport: viewport, cssLayoutViewport: viewport, cssVisualViewport: { ...viewport, offsetX: 0, offsetY: 0, scale: 1.5, zoom: 1 } };
+}
+
+test("a pinch-zoomed page gets its screenshot while its site does not work from screenshots, and SCREENSHOT_OUTDATED once it does", async () => {
+  const desktop = await screenSession([]);
+  fake.cdp.set("Page.getLayoutMetrics", () => pinchedMetrics());
+  assert.equal(shotResult(await shoot(desktop))["width"], 100);
+  await sendPages(desktop, ["https://docs.example.org"]);
+  assert.equal(shotResult(await shoot(desktop))["width"], 100);
+  await sendPages(desktop, ["https://docs.example.org", "https://example.com"]);
+  assert.deepEqual(await shoot(desktop), { result: null, error: "SCREENSHOT_OUTDATED" });
+  await sendPages(desktop, []);
+  shotResult(await shoot(desktop));
+});
+
+test("a Desktop that does not announce working from screenshots gets CAPTURE_FAILED for an outdated screenshot and stays linked", async () => {
+  const desktop = await screenSession(["https://example.com"], { capabilities: [] });
+  assert.deepEqual(await shoot(desktop, [0, 0, 10, 10]), { result: null, error: "CAPTURE_FAILED" });
+  fake.cdp.set("Page.getLayoutMetrics", () => pinchedMetrics());
+  assert.deepEqual(await shoot(desktop), { result: null, error: "CAPTURE_FAILED" });
+  assert.equal(status().state, "ready");
 });

@@ -729,6 +729,10 @@
           "default": false,
           "description": "Trusted.",
           "type": "boolean"
+        },
+        "work_from_screenshots": {
+          "description": "The agent works from screenshots.",
+          "type": "boolean"
         }
       },
       "required": [

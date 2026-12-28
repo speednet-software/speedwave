@@ -41,6 +41,14 @@ export interface BrowserStatus {
 
 export const MAX_SITE_RULES = 100;
 
+export const BROWSER_SCREENSHOTS_REQUEST_EVENT = 'browser_screenshots_request';
+
+/** A request from the browser panel to work from screenshots on a site. */
+export interface BrowserScreenshotsRequest {
+  project: string;
+  origin: string;
+}
+
 /** What the agent may do in the browser. */
 export type BrowserLevel = 'view' | 'browse' | 'act';
 
@@ -58,6 +66,7 @@ export interface BrowserSiteRule {
   site: string;
   build_urls: boolean;
   trusted: boolean;
+  work_from_screenshots?: boolean;
 }
 
 /** Browser settings of a project. */
@@ -77,12 +86,14 @@ export interface BrowserOrganizationLimits {
   relaxed: boolean;
   trusted_sites: boolean;
   sensitive_pages: string[];
+  work_from_screenshots: boolean;
 }
 
 /** What the organization keeps the person from turning on. */
 export interface BrowserSettingsLocks {
   relaxed: boolean;
   trusted_sites: string[];
+  work_from_screenshots: string[];
 }
 
 /** An allowlist address stored as its origin. */
@@ -101,4 +112,5 @@ export interface BrowserSettingsView {
   locks: BrowserSettingsLocks;
   act_available: boolean;
   shortened_sites: BrowserShortenedSite[];
+  screenshot_sites: string[];
 }

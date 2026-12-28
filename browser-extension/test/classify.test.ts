@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   classify,
+  explain,
+  isFieldStep,
   type Classification,
   type FormContext,
   type FormField,
@@ -233,6 +235,8 @@ function field(name: string, extra: Partial<FormField> = {}): FormField {
     wasPassword: false,
     value: "",
     checked: null,
+    visible: true,
+    textEntry: true,
     ...extra,
   };
 }
@@ -628,4 +632,122 @@ test("every action on a credential, sensitive or CAPTCHA page is a user step, cl
     navigate: { url: "https://app.example.com/", link: null, history: null },
   };
   assert.equal(classify(input({ action: away, pageUrl: tokens, frameUrl: tokens })).userStep, null);
+});
+
+test("a point click is judged like a click, and on a password, code or card field it is the person's step", () => {
+  const point: ActionArgs = { click_point: { coordinate: [10, 10], click_count: 1, modifiers: [] } };
+  assert.deepEqual(classify(input({ action: point, target: node("Delete") })), EXPECTED.delete);
+  assert.deepEqual(classify(input({ action: point, target: node("", { role: "generic", tag: "canvas" }) })), EXPECTED.interact);
+  assert.deepEqual(classify(input({ action: point, target: node("Password", { role: "textbox", tag: "input", inputType: "password" }) })), {
+    kind: "input",
+    userStep: "password",
+  });
+});
+
+test("typing into the focus is judged as typing, and a line break in it also as Enter", () => {
+  const box = node("Reply", { role: "textbox", tag: "textarea" });
+  const typed = (text: string, extra: Partial<ClassifyInput> = {}): Classification =>
+    classify(input({ action: { type_focus: { text } }, target: box, ...extra }));
+  assert.deepEqual(typed("Jan\t1200"), { kind: "input", userStep: null });
+  assert.deepEqual(typed("Jan\n"), EXPECTED.submit);
+  assert.deepEqual(typed("Jan\n", { form: form([field("x")], { defaultButtonName: "Zapłać" }) }), EXPECTED.pay);
+  assert.deepEqual(typed("Jan", { target: node("Password", { role: "textbox", tag: "input", inputType: "password" }) }), {
+    kind: "input",
+    userStep: "password",
+  });
+  assert.deepEqual(classify(input({ action: { type_focus: { text: "Jan\n" } }, target: node("", { role: "generic", tag: "canvas" }) })), {
+    kind: "input",
+    userStep: null,
+  });
+});
+
+test("a chord is an interaction, Shift+Enter is judged as Enter", () => {
+  const box = node("Reply", { role: "textbox", tag: "textarea" });
+  assert.deepEqual(classify(input({ action: { press_chord: { key: "Ctrl+B", repeat: 1 } }, target: box })), EXPECTED.interact);
+  assert.deepEqual(classify(input({ action: { press_chord: { key: "Shift+Enter", repeat: 1 } }, target: box })), EXPECTED.submit);
+});
+
+test("only a password, code or card field step is a field step", () => {
+  for (const userStep of ["password", "one_time_code", "payment"] as const) {
+    assert.equal(isFieldStep({ kind: "input", userStep }), true, userStep);
+  }
+  for (const classification of [
+    { kind: "submit", userStep: "payment" },
+    { kind: "submit", userStep: "grant" },
+    { kind: "interact", userStep: "captcha" },
+    { kind: "input", userStep: "captcha" },
+    { kind: "input", userStep: "sensitive_page" },
+    { kind: "input", userStep: null },
+  ] as const) {
+    assert.equal(isFieldStep(classification), false, JSON.stringify(classification));
+  }
+});
+
+test("typing into a long settings form with one password field far away is plain input, and the form's submit still names that field", () => {
+  const typing: ActionArgs = { type: { element: "e1", text: "Draft: %{title}", replace: true } };
+  const template = node("Merge request title template", { role: "textbox", tag: "input", inputType: "text" });
+  const settings = form([
+    field("Merge request title template"),
+    field("Merge request description template", { inputType: null }),
+    field("Squash commit message template"),
+    field("Merge commit message template"),
+    field("Delete source branch", { inputType: "checkbox", textEntry: false, checked: true }),
+    field("Webhook secret token", { inputType: "password" }),
+  ]);
+  assert.deepEqual(explain(input({ action: typing, target: template, form: settings })), {
+    classification: { kind: "input", userStep: null },
+    stepField: null,
+  });
+  const save = node("Save changes", { submitsForm: true });
+  assert.deepEqual(explain(input({ target: save, form: settings })), {
+    classification: { kind: "submit", userStep: "password" },
+    stepField: "Webhook secret token",
+  });
+});
+
+test("a field that only its name calls a password, or a password field that is not shown, makes no sign-in form", () => {
+  const typing: ActionArgs = { type: { element: "e1", text: "x", replace: false } };
+  const box = node("Comment", { role: "textbox", tag: "input", inputType: "text" });
+  for (const other of [field("x", { attributes: "only_allow_merge_if_pipeline_passes pin" }), field("Password", { inputType: "password", visible: false })]) {
+    assert.deepEqual(classify(input({ action: typing, target: box, form: form([field("Comment"), other]) })), { kind: "input", userStep: null }, other.name);
+  }
+});
+
+test("typing into a sign-in form is the person's step and names the password field; so is an account name field of a longer form", () => {
+  const typing: ActionArgs = { type: { element: "e1", text: "anna", replace: false } };
+  const login = node("Username or email", { role: "textbox", tag: "input", inputType: "text" });
+  const signIn = form([field("Username or email"), field("Password", { inputType: "password", autocomplete: "current-password" }), field("Remember me", { inputType: "checkbox", textEntry: false })]);
+  assert.deepEqual(explain(input({ action: typing, target: login, form: signIn })), {
+    classification: { kind: "input", userStep: "password" },
+    stepField: "Password",
+  });
+  const shown = form([field("Login"), field("Shown password", { wasPassword: true })]);
+  assert.equal(explain(input({ action: typing, target: login, form: shown })).stepField, "Shown password");
+  const generated = form([field("Login"), field("x", { autocomplete: "new-password" })]);
+  assert.equal(classify(input({ action: typing, target: login, form: generated })).userStep, "password");
+  const profile = form([field("Name"), field("Surname"), field("Company"), field("Email", { inputType: "email" }), field("Confirm with your password", { inputType: "password" })]);
+  const email = node("Email", { role: "textbox", tag: "input", inputType: "email" });
+  assert.deepEqual(explain(input({ action: typing, target: email, form: profile })), {
+    classification: { kind: "input", userStep: "password" },
+    stepField: "Confirm with your password",
+  });
+  const user = node("Login", { role: "textbox", tag: "input", inputType: "text", autocomplete: "section-a username" });
+  assert.equal(classify(input({ action: typing, target: user, form: profile })).userStep, "password");
+  const company = node("Company", { role: "textbox", tag: "input", inputType: "text" });
+  assert.equal(classify(input({ action: typing, target: company, form: profile })).userStep, null);
+});
+
+test("the step field is the target's own label for its own field step, and none for a page step", () => {
+  const typing: ActionArgs = { type: { element: "e1", text: "x", replace: false } };
+  const code = node("Verification code", { role: "textbox", tag: "input", inputType: "text", autocomplete: "one-time-code" });
+  assert.deepEqual(explain(input({ action: typing, target: code })), {
+    classification: { kind: "input", userStep: "one_time_code" },
+    stepField: "Verification code",
+  });
+  const sensitive = "https://bank.example.com/transfer";
+  assert.deepEqual(explain(input({ action: typing, target: code, pageUrl: sensitive, frameUrl: sensitive, sensitivePages: ["bank.example.com/*"] })), {
+    classification: { kind: "input", userStep: "sensitive_page" },
+    stepField: null,
+  });
+  assert.equal(explain(input({ target: node("Save") })).stepField, null);
 });

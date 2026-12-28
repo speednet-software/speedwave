@@ -27,7 +27,14 @@ const SETTINGS: BrowserSettingsView = {
   settings: {
     level: 'browse',
     sites: 'ask',
-    allowlist: [{ site: 'https://example.com', build_urls: true, trusted: false }],
+    allowlist: [
+      {
+        site: 'https://example.com',
+        build_urls: true,
+        trusted: false,
+        work_from_screenshots: false,
+      },
+    ],
     screenshot: true,
     consent: 'careful',
     sensitive_pages: [],
@@ -36,10 +43,17 @@ const SETTINGS: BrowserSettingsView = {
   effective_level: 'view',
   read_only: 'project',
   pii_policy_active: true,
-  organization: { max_level: 'act', relaxed: true, trusted_sites: true, sensitive_pages: [] },
-  locks: { relaxed: false, trusted_sites: [] },
+  organization: {
+    max_level: 'act',
+    relaxed: true,
+    trusted_sites: true,
+    sensitive_pages: [],
+    work_from_screenshots: true,
+  },
+  locks: { relaxed: false, trusted_sites: [], work_from_screenshots: [] },
   act_available: false,
   shortened_sites: [],
+  screenshot_sites: [],
 };
 
 function status(overrides: Partial<BrowserStatus> = {}): BrowserStatus {

@@ -406,6 +406,8 @@ mod tests {
     #[test]
     fn browser_limits_that_loosen_are_an_error() {
         assert!(parsed(r#"{"limits": {"browser": {"relaxed": true}}}"#).is_err());
+        assert!(parsed(r#"{"limits": {"browser": {"work_from_screenshots": true}}}"#).is_err());
+        assert!(parsed(r#"{"limits": {"browser": {"work_from_screenshots": false}}}"#).is_ok());
     }
 
     #[test]

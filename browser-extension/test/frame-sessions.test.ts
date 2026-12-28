@@ -114,6 +114,19 @@ test("detachedFromTarget removes the session; forget and clear drop the tab's se
   assert.deepEqual(frames.list(8), []);
 });
 
+test("a session that detaches or is dropped takes the sessions of the frames it holds with it, at any depth", async () => {
+  fake.frameTargets.set(7, [frame("S1", null), frame("S2", "S1"), frame("S3", "S2"), frame("S4", null), frame("S5", "S4")]);
+  await frames.arm(7);
+  assert.equal(frames.list(7).length, 5);
+  fake.onEvent.fire({ tabId: 7 }, "Target.detachedFromTarget", { sessionId: "S1" });
+  assert.deepEqual(
+    frames.list(7).map((s) => s.sessionId),
+    ["S4", "S5"],
+  );
+  frames.drop(7, "S4");
+  assert.deepEqual(frames.list(7), []);
+});
+
 test("events outside the allowlist are dropped without reading their params", () => {
   const seen: CdpEvent[] = [];
   onCdpEvent((_, event) => seen.push(event));

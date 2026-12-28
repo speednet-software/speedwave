@@ -25,11 +25,15 @@ import {
   ACTION_KINDS,
   ACTIONS,
   BROWSER_BRAND_PATTERN,
+  CHORDS,
   CONSENT_ANSWERS,
+  CONTROL_STATES,
+  MAX_CONTROL_STATES,
   DIALOG_KINDS,
   HISTORY_STEPS,
   KEYS,
   MAX_ACTION_TEXT_CHARS,
+  MAX_CHORD_REPEAT,
   MAX_HOST_PATH_CHARS,
   MAX_PREPARE_TTL_MS,
   MAX_OPTION_CHARS,
@@ -39,6 +43,7 @@ import {
   MAX_WAIT_TEXT_CHARS,
   MAX_UPLOAD_FILES,
   MAX_WAIT_MS,
+  MODIFIERS,
   MOUSE_BUTTONS,
   parseBody,
   USER_STEPS,
@@ -74,9 +79,12 @@ import {
   CONSENT_MODES,
   SKIP_REASONS,
   TITLE_MAX_LENGTH,
+  type ActionKind,
   type AnyFrame,
+  type UserStep,
 } from "../src/sw/protocol.ts";
 import { actionDigest } from "../src/sw/action-digest.ts";
+import { isFieldStep } from "../src/sw/classify.ts";
 import { allows, denied } from "../src/sw/sites.ts";
 import { sameHmacKey } from "./support/keys.ts";
 import { ROOT } from "./support/source.ts";
@@ -131,7 +139,12 @@ interface DigestFixture {
   cases: { name: string; body: string; action_digest: string }[];
 }
 
+interface FieldStepFixture {
+  cases: { kind: ActionKind; user_step: UserStep | null; field_step: boolean }[];
+}
+
 const sites = readJson<SitesFixture>("fixtures/sites-v1.json");
+const fieldSteps = readJson<FieldStepFixture>("fixtures/field-steps-v1.json");
 const digests = readJson<DigestFixture>("fixtures/action-digest-v1.json");
 const vector = readJson<CryptoVector>("fixtures/crypto-v1.json");
 const validCases = readJson<ValidCase[]>("fixtures/frames-valid.json");
@@ -207,9 +220,12 @@ test("closed lists and patterns match the protocol schema", () => {
   assert.deepEqual([...CONSENT_ANSWERS], defs["ConsentAnswer"]?.enum);
   assert.deepEqual([...MOUSE_BUTTONS], defs["MouseButton"]?.enum);
   assert.deepEqual([...KEYS], defs["Key"]?.enum);
+  assert.deepEqual([...CHORDS], defs["Chord"]?.enum);
+  assert.deepEqual([...MODIFIERS], defs["Modifier"]?.enum);
   assert.deepEqual([...HISTORY_STEPS], defs["HistoryStep"]?.enum);
   assert.deepEqual([...ACTION_EFFECTS], defs["ActionEffect"]?.enum);
   assert.deepEqual([...DIALOG_KINDS], defs["DialogKind"]?.enum);
+  assert.deepEqual([...CONTROL_STATES], defs["ControlState"]?.enum);
   assert.equal(LINK_REF_PATTERN.source, new RegExp(defs["LinkRef"]?.pattern ?? "").source);
   assert.equal(JPEG_IMAGE_PATTERN.source, new RegExp(defs["JpegImage"]?.pattern ?? "").source);
   assert.equal(AX_ROLE_PATTERN.source, new RegExp(defs["AxRole"]?.pattern ?? "").source);
@@ -246,6 +262,13 @@ test("length limits match the protocol schema", () => {
   assert.equal(MAX_HOST_PATH_CHARS, defs["UploadFile"]?.properties?.["path"]?.maxLength);
   assert.equal(MAX_OPTIONS, defs["ActionOutput"]?.properties?.["selected"]?.maxItems);
   assert.equal(MAX_TARGET_NAME_CHARS, defs["KeyTarget"]?.properties?.["name"]?.maxLength);
+  assert.equal(MAX_TARGET_NAME_CHARS, defs["PreparedReport"]?.properties?.["step_field"]?.maxLength);
+  assert.equal(MAX_CONTROL_STATES, defs["ControlChange"]?.properties?.["before"]?.maxItems);
+  assert.equal(MAX_CONTROL_STATES, defs["ControlChange"]?.properties?.["after"]?.maxItems);
+  assert.equal(MAX_CHORD_REPEAT, defs["PressChordArgs"]?.properties?.["repeat"]?.maximum);
+  assert.equal(MAX_ACTION_TEXT_CHARS, defs["TypeFocusArgs"]?.properties?.["text"]?.maxLength);
+  assert.equal(MAX_FRAME_ORIGINS, defs["ScreenshotOutput"]?.properties?.["frame_origins"]?.maxItems);
+  assert.equal(MAX_SITE_RULES, defs["SessionPagesBody"]?.properties?.["work_from_screenshots"]?.maxItems);
 });
 
 test("the action digest of every case of the protocol digest fixture reproduces", async () => {
@@ -261,6 +284,13 @@ test("the action digest of every case of the protocol digest fixture reproduces"
   }
   const unique = new Set(digests.cases.map((c) => c.action_digest));
   assert.equal(unique.size, digests.cases.length);
+});
+
+test("the extension takes a step for the person's own field exactly where Desktop does", () => {
+  assert.equal(fieldSteps.cases.length, ACTION_KINDS.length * (USER_STEPS.length + 1));
+  for (const c of fieldSteps.cases) {
+    assert.equal(isFieldStep({ kind: c.kind, userStep: c.user_step }), c.field_step, `${c.kind} ${String(c.user_step)}`);
+  }
 });
 
 test("the prepared report and the commit of the valid fixtures carry the digest of the prepared typing", async () => {

@@ -115,6 +115,12 @@
   },
   {
     "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"session.pages\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"sensitive_pages\\\":[],\\\"show_actions\\\":true,\\\"work_from_screenshots\\\":[\\\"https://euc-excel.officeapps.live.com\\\",\\\"https://docs.google.com\\\"]}\",\"mac\":\"SRBtefr8eOF3ESsutyyjLQ14bD1BtOrsuHx9RSCTchA\"}",
+    "key": "k_d2e",
+    "name": "session.pages with sites that work from screenshots"
+  },
+  {
+    "direction": "desktop_to_extension",
     "frame": "{\"v\":1,\"type\":\"session.stop\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{}\",\"mac\":\"A9X9D-l8Qu4SiCb7VMf26f4kg5XkPSks-GxFxW_SdvU\"}",
     "key": "k_d2e",
     "name": "session.stop"
@@ -192,6 +198,18 @@
     "name": "op.call scroll"
   },
   {
+    "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"op.call\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"op\\\":\\\"scroll\\\",\\\"tab\\\":\\\"t1\\\",\\\"cursor\\\":null,\\\"link\\\":null,\\\"url\\\":null,\\\"direction\\\":\\\"down\\\",\\\"coordinate\\\":[812,433]}\",\"mac\":\"ljEou69g3lJIpragvLjbkRnfxLamQYbi1HWvMv1hz8A\"}",
+    "key": "k_d2e",
+    "name": "op.call scroll at a point"
+  },
+  {
+    "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"op.call\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"op\\\":\\\"screenshot\\\",\\\"tab\\\":\\\"t1\\\",\\\"cursor\\\":null,\\\"link\\\":null,\\\"url\\\":null,\\\"direction\\\":null,\\\"region\\\":[700,380,920,480]}\",\"mac\":\"KcKDGuEaAYTPMvrC14wpNvSjV1JbFuSokGkNCgkYrQk\"}",
+    "key": "k_d2e",
+    "name": "op.call screenshot of a region"
+  },
+  {
     "direction": "extension_to_desktop",
     "frame": "{\"v\":1,\"type\":\"op.result\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"result\\\":{\\\"tabs\\\":[{\\\"tab\\\":\\\"t1\\\",\\\"title\\\":\\\"Example\\\",\\\"origin\\\":\\\"https://example.com\\\"}]},\\\"error\\\":null}\",\"mac\":\"dJYbzbv9jSYby9ypJJCSNMP3Inikhcs9EcHpIVD656Y\"}",
     "key": "k_e2d",
@@ -220,6 +238,12 @@
     "frame": "{\"v\":1,\"type\":\"op.result\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"result\\\":{\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":\\\"https://example.com\\\",\\\"image\\\":\\\"_9j_2wBDAAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQH_wAALCAAIAAgBAREA_8QAFAABAAAAAAAAAAAAAAAAAAAAAP_EABQQAQAAAAAAAAAAAAAAAAAAAAD_2gAIAQEAAD8AP__Z\\\",\\\"width\\\":8,\\\"height\\\":8,\\\"masked\\\":1},\\\"error\\\":null}\",\"mac\":\"ItTlE5FQsRGq6rZYlr2DaxWsLgl4e1TbsNFsMzvpWhA\"}",
     "key": "k_e2d",
     "name": "op.result screenshot"
+  },
+  {
+    "direction": "extension_to_desktop",
+    "frame": "{\"v\":1,\"type\":\"op.result\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"result\\\":{\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":\\\"https://example.com\\\",\\\"image\\\":\\\"_9j_2wBDAAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQH_wAALCAAIAAgBAREA_8QAFAABAAAAAAAAAAAAAAAAAAAAAP_EABQQAQAAAAAAAAAAAAAAAAAAAAD_2gAIAQEAAD8AP__Z\\\",\\\"width\\\":8,\\\"height\\\":8,\\\"masked\\\":0,\\\"frame_origins\\\":[\\\"https://euc-excel.officeapps.live.com\\\"]},\\\"error\\\":null}\",\"mac\":\"s1UAFUfC_4xxDALPuoK8IvK5dOZG2waNqcrsxDFqfR8\"}",
+    "key": "k_e2d",
+    "name": "op.result screenshot with frame origins"
   },
   {
     "direction": "extension_to_desktop",
@@ -283,6 +307,12 @@
   },
   {
     "direction": "extension_to_desktop",
+    "frame": "{\"v\":1,\"type\":\"event\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"kind\\\":\\\"screenshots.request\\\",\\\"tab\\\":null,\\\"origin\\\":\\\"https://euc-excel.officeapps.live.com\\\",\\\"title\\\":null,\\\"blocker\\\":null}\",\"mac\":\"8Dwg6Qt-6hCeaxpj7sHu1oe2HtQCv264j1hAnxLLyGc\"}",
+    "key": "k_e2d",
+    "name": "event screenshots.request"
+  },
+  {
+    "direction": "extension_to_desktop",
     "frame": "{\"v\":1,\"type\":\"event\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"kind\\\":\\\"nav.navigated\\\",\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":\\\"https://example.com\\\",\\\"title\\\":null,\\\"blocker\\\":null}\",\"mac\":\"l6_PDWHxaFz-esQkpPBe5jBO9Acytdu481IDzgZ04-4\"}",
     "key": "k_e2d",
     "name": "event nav.navigated"
@@ -298,6 +328,12 @@
     "frame": "{\"v\":1,\"type\":\"op.prepared\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"report\\\":{\\\"kind\\\":\\\"input\\\",\\\"user_step\\\":\\\"password\\\",\\\"top_origin\\\":\\\"https://example.com\\\",\\\"frame_origin\\\":\\\"https://frame.example\\\",\\\"destination_origin\\\":null,\\\"basis_digest\\\":\\\"wcLDxMXGx8jJysvMzc7P0NHS09TV1tfY2drb3N3e3-A\\\",\\\"action_digest\\\":\\\"0LcQMkwYWBLE2muyqm1u7emoyc6tDRMfbuZGn-4RM9k\\\"},\\\"error\\\":null}\",\"mac\":\"LlfqtRImD7CjyBS1jGF_K_dnd5hPCXHLvQkTZmW4t5M\"}",
     "key": "k_e2d",
     "name": "op.prepared user step"
+  },
+  {
+    "direction": "extension_to_desktop",
+    "frame": "{\"v\":1,\"type\":\"op.prepared\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"report\\\":{\\\"kind\\\":\\\"input\\\",\\\"user_step\\\":\\\"password\\\",\\\"top_origin\\\":\\\"https://example.com\\\",\\\"frame_origin\\\":\\\"https://frame.example\\\",\\\"destination_origin\\\":null,\\\"basis_digest\\\":\\\"wcLDxMXGx8jJysvMzc7P0NHS09TV1tfY2drb3N3e3-A\\\",\\\"action_digest\\\":\\\"0LcQMkwYWBLE2muyqm1u7emoyc6tDRMfbuZGn-4RM9k\\\",\\\"step_field\\\":\\\"Password\\\"},\\\"error\\\":null}\",\"mac\":\"JSOWy6Bbs5Ub8j4AwMFcN35wHNTgbogYDU_SrMnXnOE\"}",
+    "key": "k_e2d",
+    "name": "op.prepared user step with its field"
   },
   {
     "direction": "extension_to_desktop",
@@ -337,9 +373,21 @@
   },
   {
     "direction": "extension_to_desktop",
+    "frame": "{\"v\":1,\"type\":\"op.result\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"result\\\":{\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":\\\"https://example.com\\\",\\\"effect\\\":\\\"none\\\",\\\"selected\\\":null,\\\"dialog\\\":null,\\\"target\\\":null,\\\"length_before\\\":null,\\\"length_after\\\":null,\\\"control\\\":{\\\"before\\\":[\\\"unchecked\\\"],\\\"after\\\":[\\\"checked\\\"]}},\\\"error\\\":null}\",\"mac\":\"yYqRt2Z5TR455YV3kSkAo7FzmEwaXPaN6v8y4c_OjJE\"}",
+    "key": "k_e2d",
+    "name": "op.result click on a checkbox"
+  },
+  {
+    "direction": "extension_to_desktop",
     "frame": "{\"v\":1,\"type\":\"op.result\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"result\\\":{\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":\\\"https://example.com\\\",\\\"effect\\\":\\\"none\\\",\\\"selected\\\":null,\\\"dialog\\\":null,\\\"target\\\":{\\\"role\\\":\\\"textbox\\\",\\\"name\\\":\\\"Notatki\\\"},\\\"length_before\\\":null,\\\"length_after\\\":null},\\\"error\\\":null}\",\"mac\":\"ttFFVOdUdhv3ZeSr--XbOakBiicTcirQhT21kl0_juo\"}",
     "key": "k_e2d",
     "name": "op.result press_key"
+  },
+  {
+    "direction": "extension_to_desktop",
+    "frame": "{\"v\":1,\"type\":\"op.result\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"result\\\":{\\\"tab\\\":\\\"t1\\\",\\\"origin\\\":\\\"https://example.com\\\",\\\"effect\\\":\\\"none\\\",\\\"selected\\\":null,\\\"dialog\\\":null,\\\"target\\\":{\\\"role\\\":\\\"canvas\\\",\\\"name\\\":\\\"\\\"},\\\"length_before\\\":null,\\\"length_after\\\":null,\\\"frame_origin\\\":\\\"https://euc-excel.officeapps.live.com\\\"},\\\"error\\\":null}\",\"mac\":\"atR-mPsEa_K7D5-CarFCc8mQ1A3pzApauSGiUhbIZ6Q\"}",
+    "key": "k_e2d",
+    "name": "op.result click_point"
   },
   {
     "direction": "extension_to_desktop",
@@ -532,5 +580,35 @@
     "frame": "{\"v\":1,\"type\":\"op.prepare\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"close_tab\\\":{}},\\\"ttl_ms\\\":600000}\",\"mac\":\"BsZiw4HVghU2AX0_8JuG03ekXGioRiArVTn_MZjeAgA\"}",
     "key": "k_d2e",
     "name": "op.prepare close_tab"
+  },
+  {
+    "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"op.prepare\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"click_point\\\":{\\\"coordinate\\\":[812,433],\\\"click_count\\\":1,\\\"modifiers\\\":[]}},\\\"ttl_ms\\\":600000}\",\"mac\":\"9jW0VohyVkezEltjcFTjtl6UCbobU1M5PFa8FXp3aCw\"}",
+    "key": "k_d2e",
+    "name": "op.prepare click_point"
+  },
+  {
+    "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"op.prepare\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"click_point\\\":{\\\"coordinate\\\":[0,1567],\\\"click_count\\\":2,\\\"modifiers\\\":[\\\"shift\\\"]}},\\\"ttl_ms\\\":600000}\",\"mac\":\"-oSbV7OxxpLM-FOsHAegAdvFYSa_-0HS8hKcZL0iqJw\"}",
+    "key": "k_d2e",
+    "name": "op.prepare click_point double with shift"
+  },
+  {
+    "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"op.prepare\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"type_focus\\\":{\\\"text\\\":\\\"Jan\\\\tKowalski\\\\t1200\\\\nŁódź\\\"}},\\\"ttl_ms\\\":600000}\",\"mac\":\"GGyf24iD_APZuCacsPwPDr4FKaEHERNfUJ68DkS82_I\"}",
+    "key": "k_d2e",
+    "name": "op.prepare type_focus"
+  },
+  {
+    "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"op.prepare\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"press_chord\\\":{\\\"key\\\":\\\"Ctrl+B\\\",\\\"repeat\\\":1}},\\\"ttl_ms\\\":600000}\",\"mac\":\"bxWyZGEPKZIufZjjp_OMHEOo8xkvcHU9qyAcMcAjpAQ\"}",
+    "key": "k_d2e",
+    "name": "op.prepare press_chord"
+  },
+  {
+    "direction": "desktop_to_extension",
+    "frame": "{\"v\":1,\"type\":\"op.prepare\",\"id\":\"f1\",\"re\":\"r1\",\"seq\":0,\"session\":\"s1\",\"body\":\"{\\\"prepare_id\\\":\\\"p1\\\",\\\"tab\\\":\\\"t1\\\",\\\"action\\\":{\\\"press_chord\\\":{\\\"key\\\":\\\"Ctrl+Shift+ArrowDown\\\",\\\"repeat\\\":100}},\\\"ttl_ms\\\":600000}\",\"mac\":\"FHSoTTTitmMPz9aLdVfRmlYRYJPq3irlHXAWh-yBfq4\"}",
+    "key": "k_d2e",
+    "name": "op.prepare press_chord repeated"
   }
 ]

@@ -21,7 +21,7 @@ use speedwave_browser_policy::{
     ProjectFile, ProjectPolicy, ReadOnlyCause, ScreenshotAccess, SettingsLocks, ShortenedSite,
     UploadRefusal, CALL_TIME,
 };
-use speedwave_browser_protocol::{ErrorCode, Origin, PairingId};
+use speedwave_browser_protocol::{ErrorCode, Origin, PairingId, Site};
 use speedwave_runtime::api::access_policy::read_only_state;
 use speedwave_runtime::api::config;
 use speedwave_runtime::api::consts;
@@ -64,6 +64,7 @@ pub(crate) struct BrowserSettingsView {
     locks: SettingsLocks,
     act_available: bool,
     shortened_sites: Vec<ShortenedSite>,
+    screenshot_sites: Vec<Site>,
 }
 
 struct BrowserService {
@@ -142,6 +143,12 @@ impl BrowserService {
                 policy_of: policy_of(),
                 approve_site: approve_site(),
                 consent_waiting: Arc::new(crate::notifications::notify_browser_consent),
+                screenshots_requested: Arc::new(|project: &str, origin: &Origin| {
+                    crate::notifications::notify_browser_screenshots_request(
+                        project,
+                        origin.as_str(),
+                    );
+                }),
                 stage_upload: stage_upload(data_dir),
                 call_time: CALL_TIME,
             },
@@ -390,8 +397,10 @@ fn settings_view(loaded: &Effective<ProjectSettings>, limits: &Limits) -> Browse
         integrations.access_of("browser") == AccessMode::ReadOnly,
     );
     let organization = organization_limits(limits);
+    let policy = limited_policy(&settings, read_only, &organization);
     BrowserSettingsView {
-        effective_level: limited_policy(&settings, read_only, &organization).level(),
+        effective_level: policy.level(),
+        screenshot_sites: policy.screenshot_sites().to_vec(),
         locks: organization.locks(&settings),
         settings,
         read_only,
@@ -687,6 +696,7 @@ mod tests {
                     site: "https://example.com".into(),
                     build_urls: true,
                     trusted: false,
+                    work_from_screenshots: false,
                 }],
                 screenshot: true,
                 ..BrowserSettings::default()
@@ -698,12 +708,14 @@ mod tests {
             locks: SettingsLocks {
                 relaxed: true,
                 trusted_sites: vec!["*.example.org".into()],
+                work_from_screenshots: vec!["*.example.org".into()],
             },
             act_available: true,
             shortened_sites: vec![ShortenedSite {
                 site: "https://example.com".into(),
                 path_dropped: true,
             }],
+            screenshot_sites: vec![Site::new("https://example.com").unwrap()],
         }
     }
 
@@ -770,9 +782,23 @@ mod tests {
             rust_fields(&view.settings),
             ts_interface_fields(TS, "BrowserSettings")
         );
-        assert_eq!(
-            rust_fields(&view.settings.allowlist[0]),
-            ts_interface_fields(TS, "BrowserSiteRule")
+        let flagged = speedwave_browser_policy::SiteRule {
+            work_from_screenshots: true,
+            ..view.settings.allowlist[0].clone()
+        };
+        let mut ts_rule: Vec<&str> = ts_interface_fields(TS, "BrowserSiteRule")
+            .into_iter()
+            .map(|f| f.trim_end_matches('?'))
+            .collect();
+        ts_rule.sort_unstable();
+        assert_eq!(rust_fields(&flagged), ts_rule);
+        let optional: Vec<&str> = ts_interface_fields(TS, "BrowserSiteRule")
+            .into_iter()
+            .filter(|f| f.ends_with('?'))
+            .collect();
+        assert_eq!(optional, ["work_from_screenshots?"]);
+        assert!(
+            !rust_fields(&view.settings.allowlist[0]).contains(&"work_from_screenshots".to_owned())
         );
         assert_eq!(
             rust_fields(&view.organization),
@@ -879,6 +905,7 @@ mod tests {
                 site: "https://www.r-gol.com/buty?x=1#a".into(),
                 build_urls: true,
                 trusted: false,
+                work_from_screenshots: false,
             }],
             ..BrowserSettings::default()
         };
@@ -905,6 +932,7 @@ mod tests {
                 site: "example.com/path".into(),
                 build_urls: false,
                 trusted: false,
+                work_from_screenshots: false,
             }],
             ..BrowserSettings::default()
         };
@@ -935,6 +963,52 @@ mod tests {
         let view = settings_view(&detector, &no_limits());
         assert!(view.pii_policy_active);
         assert!(!view.settings.screenshot);
+    }
+
+    #[test]
+    fn the_view_lists_the_sites_that_work_from_screenshots_only_while_the_mode_applies() {
+        let flagged = BrowserSettings {
+            level: BrowserLevel::Act,
+            screenshot: true,
+            allowlist: vec![speedwave_browser_policy::SiteRule {
+                site: "https://sheets.example.com".into(),
+                build_urls: true,
+                trusted: false,
+                work_from_screenshots: true,
+            }],
+            ..BrowserSettings::default()
+        };
+        let listed = |view: &BrowserSettingsView| -> Vec<String> {
+            view.screenshot_sites
+                .iter()
+                .map(|site| site.as_str().to_owned())
+                .collect()
+        };
+        let mut stored = loaded(false, &[]);
+        store_settings(&mut stored.settings, flagged.clone(), false).unwrap();
+        let on = settings_view(&stored, &no_limits());
+        assert_eq!(listed(&on), ["https://sheets.example.com"]);
+
+        let capped = limits(r#"{"browser":{"work_from_screenshots":false}}"#);
+        let organization = settings_view(&stored, &capped);
+        assert!(organization.settings.allowlist[0].work_from_screenshots);
+        assert!(listed(&organization).is_empty());
+
+        let mut read_only = loaded(true, &[]);
+        store_settings(&mut read_only.settings, flagged.clone(), false).unwrap();
+        assert!(listed(&settings_view(&read_only, &no_limits())).is_empty());
+
+        let mut guarded = loaded(false, &["strict"]);
+        store_settings(&mut guarded.settings, flagged.clone(), true).unwrap();
+        assert!(listed(&settings_view(&guarded, &no_limits())).is_empty());
+
+        let mut no_shots = loaded(false, &[]);
+        let off = BrowserSettings {
+            screenshot: false,
+            ..flagged
+        };
+        store_settings(&mut no_shots.settings, off, false).unwrap();
+        assert!(listed(&settings_view(&no_shots, &no_limits())).is_empty());
     }
 
     #[test]
