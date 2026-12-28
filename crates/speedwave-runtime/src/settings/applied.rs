@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -13,14 +13,14 @@ pub(super) const MISSING_ENTRY: &str = "brak wpisu w applied.json";
 struct AppliedFile {
     version: u32,
     services: Fingerprints,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    failures: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    failures: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct AppliedState {
     pub(super) services: Fingerprints,
-    pub(super) failures: BTreeMap<String, String>,
+    pub(super) failures: BTreeSet<String>,
 }
 
 pub(super) enum Verdict {
@@ -29,23 +29,40 @@ pub(super) enum Verdict {
     Missing,
 }
 
-pub(super) fn read(data_dir: &Path, project: &str) -> Result<Option<AppliedState>, SettingsError> {
+pub(super) fn read(data_dir: &Path, project: &str) -> Option<AppliedState> {
     let path = path(data_dir, project);
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        return Ok(None);
-    };
-    let file: AppliedFile =
-        serde_json::from_str(&text).map_err(|error| SettingsError::corrupt(&path, &error))?;
-    if file.version != FORMAT_VERSION {
-        return Err(SettingsError::invalid(
-            &path,
-            format!("unsupported version {}", file.version),
-        ));
+    match std::fs::read_to_string(&path) {
+        Ok(text) => parse(&path, &text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => {
+            log::warn!(
+                "{} cannot be read, treated as missing: {error}",
+                path.display()
+            );
+            None
+        }
     }
-    Ok(Some(AppliedState {
-        services: file.services,
-        failures: file.failures,
-    }))
+}
+
+fn parse(path: &Path, text: &str) -> Option<AppliedState> {
+    match serde_json::from_str::<AppliedFile>(text) {
+        Ok(file) if file.version == FORMAT_VERSION => Some(AppliedState {
+            services: file.services,
+            failures: file.failures,
+        }),
+        Ok(file) => {
+            log::warn!(
+                "{} has version {}, treated as missing",
+                path.display(),
+                file.version
+            );
+            None
+        }
+        Err(error) => {
+            log::warn!("{} is corrupt, treated as missing: {error}", path.display());
+            None
+        }
+    }
 }
 
 pub(super) fn write(
@@ -98,7 +115,7 @@ fn path(data_dir: &Path, project: &str) -> PathBuf {
 #[expect(clippy::unwrap_used, reason = "test code asserts via unwrap")]
 mod tests {
     use super::*;
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
 
     fn prints(entries: &[(&str, &[(&str, &str)])]) -> Fingerprints {
         entries
@@ -118,7 +135,7 @@ mod tests {
     fn state(services: Fingerprints) -> AppliedState {
         AppliedState {
             services,
-            failures: BTreeMap::new(),
+            failures: BTreeSet::new(),
         }
     }
 
@@ -127,12 +144,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let value = AppliedState {
             services: prints(&[("claude", &[("polityka PII", "aaaa")]), ("proxy", &[])]),
-            failures: BTreeMap::from([("proxy".to_string(), "boom".to_string())]),
+            failures: BTreeSet::from(["proxy".to_string()]),
         };
 
         write(dir.path(), "p", &value).unwrap();
 
-        assert_eq!(read(dir.path(), "p").unwrap(), Some(value));
+        assert_eq!(read(dir.path(), "p"), Some(value));
     }
 
     #[test]
@@ -166,7 +183,7 @@ mod tests {
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, r#"{"version":1,"services":{"claude":{}}}"#).unwrap();
 
-        let read = read(dir.path(), "p").unwrap().unwrap();
+        let read = read(dir.path(), "p").unwrap();
 
         assert!(read.failures.is_empty());
     }
@@ -190,26 +207,31 @@ mod tests {
     fn an_absent_file_reads_as_none() {
         let dir = tempfile::tempdir().unwrap();
 
-        assert_eq!(read(dir.path(), "p").unwrap(), None);
+        assert_eq!(read(dir.path(), "p"), None);
     }
 
     #[test]
-    fn a_corrupt_file_or_another_version_is_an_error() {
+    fn a_corrupt_unreadable_or_newer_file_reads_as_missing() {
         let dir = tempfile::tempdir().unwrap();
         let file = path(dir.path(), "p");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
 
         std::fs::write(&file, "{").unwrap();
-        assert!(matches!(
-            read(dir.path(), "p"),
-            Err(SettingsError::Corrupt { .. })
-        ));
+        assert_eq!(read(dir.path(), "p"), None);
 
         std::fs::write(&file, r#"{"version":9,"services":{}}"#).unwrap();
-        assert!(matches!(
-            read(dir.path(), "p"),
-            Err(SettingsError::Invalid { .. })
-        ));
+        assert_eq!(read(dir.path(), "p"), None);
+
+        std::fs::write(
+            &file,
+            r#"{"version":1,"services":{},"failures":{"proxy":"boom"}}"#,
+        )
+        .unwrap();
+        assert_eq!(read(dir.path(), "p"), None);
+
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert_eq!(read(dir.path(), "p"), None);
     }
 
     #[test]

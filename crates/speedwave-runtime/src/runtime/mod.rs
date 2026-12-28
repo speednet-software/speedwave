@@ -772,7 +772,7 @@ fn log_container_states(runtime: &LockedRuntime, project: &str, when: &str) {
     }
 }
 
-/// Probes a container until it can run an exec and recreates the stack through `recovery` when it cannot.
+/// Recovers the stack through `recovery` when the container cannot exec.
 pub fn ensure_exec_healthy(
     runtime: &LockedRuntime,
     project: &str,

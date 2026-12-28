@@ -5,7 +5,6 @@ use std::time::Duration;
 use speedwave_runtime::api::config;
 use speedwave_runtime::api::consts;
 use speedwave_runtime::api::oauth_refresh::{self, RefreshOutcome};
-use speedwave_runtime::api::plugin;
 use speedwave_runtime::api::runtime::{
     ensure_exec_healthy, project_claude_container_name, project_stack_runs, LockedRuntime,
 };
@@ -154,17 +153,40 @@ pub(super) fn bring_up(
     runtime: &LockedRuntime,
 ) -> anyhow::Result<Started> {
     let detector = SessionDetector::ensure_for_start(project, runtime);
-    let (resolved, integrations) = compose_inputs::resolve(project)?;
+    let (resolved, _integrations) = compose_inputs::resolve(project)?;
 
     let bundle_manifest = speedwave_runtime::api::bundle::load_current_bundle_manifest()?;
-    let enabled_imgs = speedwave_runtime::api::build::enabled_images(&integrations);
     let prior_state = speedwave_runtime::api::bundle::load_bundle_state();
-    let built = speedwave_runtime::api::build::build_missing_images_locked(
+    let after_build = |built: u32| {
+        sync_after_build(runtime, built, &prior_state, &bundle_manifest);
+        Ok(())
+    };
+    start_stack(runtime, &project.name, &after_build)?;
+
+    let container_name = project_claude_container_name(&project.name);
+    ensure_exec_healthy(
         runtime,
-        &enabled_imgs,
-        &bundle_manifest,
-    )
-    .map_err(|e| anyhow::anyhow!("container image build failed: {}", redact_err(&e)))?;
+        &project.name,
+        &container_name,
+        &ApplyInput::new(Intent::Recreate),
+    )?;
+
+    let paste_watcher = PasteWatcher::spawn(project.dir.clone());
+
+    Ok(Started {
+        container_name,
+        flags: resolved.flags,
+        _paste_watcher: paste_watcher,
+        detector,
+    })
+}
+
+fn sync_after_build(
+    runtime: &LockedRuntime,
+    built: u32,
+    prior_state: &speedwave_runtime::api::bundle::BundleState,
+    bundle_manifest: &speedwave_runtime::api::bundle::BundleManifest,
+) {
     if built > 0 {
         out!("Built {built} container image(s) for this app version");
         match speedwave_runtime::api::build::resolve_build_root() {
@@ -185,35 +207,18 @@ pub(super) fn bring_up(
             runtime,
             &prior_state.applied_image_hashes,
             prior_state.applied_bundle_id.as_deref(),
-            &bundle_manifest,
+            bundle_manifest,
         );
     }
-    let enabled_plugin_ids: Vec<&str> = integrations.enabled_plugin_service_ids();
-    plugin::ensure_plugin_images(runtime, &enabled_plugin_ids)
-        .map_err(|e| anyhow::anyhow!("plugin image build failed: {}", redact_err(&e)))?;
-
-    start_stack(runtime, &project.name)?;
-
-    let container_name = project_claude_container_name(&project.name);
-    ensure_exec_healthy(
-        runtime,
-        &project.name,
-        &container_name,
-        &ApplyInput::new(Intent::Recreate),
-    )?;
-
-    let paste_watcher = PasteWatcher::spawn(project.dir.clone());
-
-    Ok(Started {
-        container_name,
-        flags: resolved.flags,
-        _paste_watcher: paste_watcher,
-        detector,
-    })
 }
 
-fn start_stack(runtime: &LockedRuntime, project: &str) -> anyhow::Result<()> {
-    match settings::apply_with(runtime, project, &ApplyInput::new(Intent::Start)) {
+fn start_stack(
+    runtime: &LockedRuntime,
+    project: &str,
+    after_build: &dyn Fn(u32) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let input = ApplyInput::new(Intent::Start).after_images(after_build);
+    match settings::apply_with(runtime, project, &input) {
         Err(ApplyError::Prereq(violations)) => {
             err!("speedwave check FAILED -- containers NOT started\n");
             for v in &violations {
@@ -230,6 +235,10 @@ fn start_stack(runtime: &LockedRuntime, project: &str) -> anyhow::Result<()> {
             }
             std::process::exit(1);
         }
+        Err(ApplyError::Build(e)) => Err(anyhow::anyhow!(
+            "container image build failed: {}",
+            redact_err(&e)
+        )),
         other => other.map(|_| ()).map_err(anyhow::Error::from),
     }
 }

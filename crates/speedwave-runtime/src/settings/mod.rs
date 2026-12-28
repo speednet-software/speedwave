@@ -20,7 +20,7 @@ use serde_json::Value;
 pub use apply::{apply, apply_with, Applied, ApplyError, ApplyInput, Intent, Stop};
 pub use error::SettingsError;
 pub use legacy::LEGACY_CONFIG_FILE;
-pub use plan::{plan, Change, Plan, PlanId, RestartNeeded, ServicePlan};
+pub use plan::{plan, plan_with, Change, Plan, PlanId, RestartNeeded, ServicePlan};
 pub(crate) use schema::access_mode_schema;
 pub use schema::{machine_settings_schema, managed_config_schema, project_settings_schema};
 pub use types::{

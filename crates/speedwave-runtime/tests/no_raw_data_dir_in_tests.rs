@@ -134,7 +134,7 @@ fn has_allow_marker(line: &str, prev: Option<&&str>) -> bool {
 }
 
 const ALLOWLISTED_FILES: &[&str] = &[
-    "crates/speedwave-runtime/tests/apply_transaction_behaviour.rs",
+    "crates/speedwave-runtime/tests/prune_previous_bundle_behaviour.rs",
     "crates/speedwave-runtime/tests/data_dir_integration.rs",
     "crates/speedwave-runtime/tests/no_raw_data_dir_in_tests.rs",
 ];

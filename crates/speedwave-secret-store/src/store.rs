@@ -129,7 +129,7 @@ impl SecretStore {
             .map_err(|_| operation_failure("derive token"))
     }
 
-    /// Derives the HKDF token from the install key without creating it; `Ok(None)` when there is no key.
+    /// Derives a token, `None` when there is no key yet.
     pub fn derive_existing_token(
         &self,
         purpose: &str,
@@ -137,14 +137,13 @@ impl SecretStore {
         service: &str,
     ) -> Result<Option<Zeroizing<String>>, SecretStoreError> {
         let mut guard = self.lock_key();
-        let key = match self.key_if_present(&mut guard) {
-            Ok(key) => key,
-            Err(SecretStoreError::KeyMissing) => return Ok(None),
-            Err(e) => return Err(e),
-        };
-        speedwave_crypto::derive_token(key, purpose, project, service)
-            .map(|token| Some(Zeroizing::new(token)))
-            .map_err(|_| operation_failure("derive token"))
+        match self.key_if_present(&mut guard) {
+            Ok(key) => speedwave_crypto::derive_token(key, purpose, project, service)
+                .map(|token| Some(Zeroizing::new(token)))
+                .map_err(|_| operation_failure("derive token")),
+            Err(SecretStoreError::KeyMissing) => Ok(None),
+            Err(e) => Err(e),
+        }
     }
 
     /// Derives install-scoped bytes.

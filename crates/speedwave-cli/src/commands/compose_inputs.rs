@@ -7,8 +7,6 @@ use speedwave_runtime::api::runtime::LockedRuntime;
 use crate::project_command::ProjectContext;
 
 pub(super) struct ComposeInputs {
-    pub(super) resolved: ResolvedClaudeConfig,
-    pub(super) integrations: ResolvedIntegrationsConfig,
     pub(super) compose_yml: String,
     pub(super) manifests: Vec<PluginManifest>,
     pub(super) expected_paths: SecurityExpectedPaths,
@@ -60,8 +58,6 @@ pub(super) fn gather(
     let prereq_violations = os_prereqs::check_os_prereqs();
 
     Ok(ComposeInputs {
-        resolved,
-        integrations,
         compose_yml,
         manifests,
         expected_paths,

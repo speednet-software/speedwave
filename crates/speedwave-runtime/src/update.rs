@@ -3,7 +3,7 @@ use crate::bundle;
 use crate::compose::{self, SecurityCheck};
 use crate::config;
 use crate::consts;
-use crate::settings::{self, Applied, ApplyError, ApplyInput, Intent, Stop};
+use crate::settings::{self, ApplyError, ApplyInput, Intent, Stop};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -168,23 +168,35 @@ fn maybe_prune_previous_bundle_inner(
     );
 }
 
-fn recreate_after_snapshot(
-    runtime: &crate::runtime::LockedRuntime,
-    project: &str,
-    snapshot: impl FnOnce() -> anyhow::Result<()>,
-    apply: impl FnOnce(&crate::runtime::LockedRuntime) -> Result<Applied, ApplyError>,
-) -> anyhow::Result<()> {
-    runtime.transaction(project, |runtime| {
-        snapshot()?;
-        apply(runtime).map(|_| ()).map_err(torn_down_marker)
-    })
-}
-
-fn torn_down_marker(error: ApplyError) -> anyhow::Error {
+fn update_error(error: ApplyError) -> anyhow::Error {
     match error {
         ApplyError::TornDown(inner) => inner.context(ContainersTornDown),
+        ApplyError::Build(inner) => {
+            log::error!("image rebuild during update failed: {inner:#}");
+            anyhow::anyhow!(
+                "Image rebuild failed: {}. Containers are still running with the previous version.",
+                build::user_facing_engine_error(&inner)
+            )
+        }
         other => other.into(),
     }
+}
+
+fn sync_resources_and_snapshot(
+    runtime: &crate::runtime::LockedRuntime,
+    project: &str,
+) -> anyhow::Result<()> {
+    if other_projects_running(runtime, project) {
+        log::warn!(
+            "claude-resources sync skipped: another project is running; \
+             open Speedwave Desktop to finish applying the update"
+        );
+    } else {
+        let build_root = build::resolve_build_root()?;
+        bundle::sync_claude_resources(&build_root)
+            .map_err(|e| anyhow::anyhow!("claude-resources sync failed: {e}"))?;
+    }
+    save_snapshot(project)
 }
 
 fn restore_compose(
@@ -209,47 +221,19 @@ pub fn update_containers(
 ) -> anyhow::Result<ContainerUpdateResult> {
     validate_project_name(project)?;
 
-    let integrations = config::resolve_integrations(project)?;
-
     let new_manifest = bundle::load_current_bundle_manifest()?;
     let bundle_state = bundle::load_bundle_state();
 
-    let images_rebuilt = build::build_missing_images_locked(
-        runtime,
-        &build::enabled_images(&integrations),
-        &new_manifest,
-    )
-    .map_err(|e| {
-        log::error!("image rebuild during update failed: {e:#}");
-        anyhow::anyhow!(
-            "Image rebuild failed: {}. Containers are still running with the previous version.",
-            build::user_facing_engine_error(&e)
-        )
-    })?;
-
-    if other_projects_running(runtime, project) {
-        log::warn!(
-            "claude-resources sync skipped: another project is running; \
-             open Speedwave Desktop to finish applying the update"
-        );
-    } else {
-        let build_root = build::resolve_build_root()?;
-        bundle::sync_claude_resources(&build_root)
-            .map_err(|e| anyhow::anyhow!("claude-resources sync failed: {e}"))?;
-    }
-
-    recreate_after_snapshot(
+    let step = |_built: u32| sync_resources_and_snapshot(runtime, project);
+    let applied = settings::apply_with(
         runtime,
         project,
-        || save_snapshot(project),
-        |runtime| {
-            settings::apply_with(
-                runtime,
-                project,
-                &ApplyInput::new(Intent::Recreate).stopping(Stop::Required),
-            )
-        },
-    )?;
+        &ApplyInput::new(Intent::Recreate)
+            .stopping(Stop::Required)
+            .after_images(&step),
+    )
+    .map_err(update_error)?;
+    let images_rebuilt = applied.images_built;
 
     std::thread::sleep(std::time::Duration::from_secs(
         consts::CONTAINER_STABILIZATION_DELAY_SECS,
@@ -935,73 +919,22 @@ mod tests {
         );
     }
 
-    fn applied() -> Result<Applied, ApplyError> {
-        Ok(Applied {
-            applied: Vec::new(),
-            note: None,
-        })
-    }
-
-    fn mock() -> crate::runtime::LockedRuntime {
-        let dir = tempfile::tempdir().unwrap();
-        crate::runtime::mock_runtime::MockRuntimeBuilder::new()
-            .with_data_dir(dir.path())
-            .build()
-            .0
-    }
-
-    #[test]
-    fn the_snapshot_is_saved_before_the_apply_and_a_failed_snapshot_stops_it() {
-        let rt = mock();
-        let order = std::cell::RefCell::new(Vec::new());
-
-        recreate_after_snapshot(
-            &rt,
-            "snap-first",
-            || {
-                order.borrow_mut().push("snapshot");
-                Ok(())
-            },
-            |_| {
-                order.borrow_mut().push("apply");
-                applied()
-            },
-        )
-        .unwrap();
-        let failed = recreate_after_snapshot(
-            &rt,
-            "snap-first",
-            || Err(anyhow::anyhow!("disk full")),
-            |_| {
-                order.borrow_mut().push("apply again");
-                applied()
-            },
-        );
-
-        assert!(failed.is_err());
-        assert_eq!(*order.borrow(), vec!["snapshot", "apply"]);
-    }
-
     #[test]
     fn a_failure_after_the_stop_is_marked_torn_down_and_an_earlier_one_is_not() {
-        let rt = mock();
-
-        let torn = recreate_after_snapshot(
-            &rt,
-            "marker",
-            || Ok(()),
-            |_| Err(ApplyError::TornDown(anyhow::anyhow!("recreate failed"))),
-        )
-        .unwrap_err();
-        let early = recreate_after_snapshot(
-            &rt,
-            "marker",
-            || Ok(()),
-            |_| Err(ApplyError::Prepare(anyhow::anyhow!("render failed"))),
-        )
-        .unwrap_err();
+        let torn = update_error(ApplyError::TornDown(anyhow::anyhow!("recreate failed")));
+        let early = update_error(ApplyError::Prepare(anyhow::anyhow!("render failed")));
 
         assert!(is_torn_down(&torn));
         assert!(!is_torn_down(&early));
+    }
+
+    #[test]
+    fn a_build_failure_says_the_containers_still_run_the_previous_version() {
+        let error = update_error(ApplyError::Build(anyhow::anyhow!("no space left")));
+
+        assert!(error
+            .to_string()
+            .contains("Containers are still running with the previous version"));
+        assert!(!is_torn_down(&error));
     }
 }

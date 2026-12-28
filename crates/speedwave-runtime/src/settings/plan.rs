@@ -60,7 +60,6 @@ pub struct Plan {
     pub changes: Vec<Change>,
 }
 
-/// Tells whether a project's stack runs.
 pub(super) trait StackProbe {
     fn runs(&self, project: &str) -> bool;
 }
@@ -92,18 +91,23 @@ pub(super) struct Computed {
 }
 
 type Stamps = Vec<(PathBuf, Option<(SystemTime, u64)>)>;
-type Slot = Mutex<Option<(Stamps, Fingerprints)>>;
+type Key = (Stamps, String);
+type Slot = Mutex<Option<(Key, Fingerprints)>>;
 
 static MEMO: Mutex<BTreeMap<String, &'static Slot>> = Mutex::new(BTreeMap::new());
 
 /// Plans the settings of a project against what it last applied.
 pub fn plan(project: &str) -> Result<Plan, SettingsError> {
+    plan_with(project, &crate::compose::host_bridges_from_disk())
+}
+
+/// Plans the settings of a project with the given live host bridges.
+pub fn plan_with(project: &str, bridges: &HostBridgesInfo) -> Result<Plan, SettingsError> {
     let bundle = crate::bundle::load_current_bundle_manifest()
         .map_err(|error| SettingsError::invalid(Path::new(project), error))?;
-    let bridges = crate::compose::host_bridges_from_disk();
     let env = Env {
         data_dir: crate::consts::data_dir(),
-        bridges: &bridges,
+        bridges,
         bundle: &bundle,
     };
     plan_in(
@@ -123,7 +127,7 @@ pub(super) fn plan_in(
 
 pub(super) fn compute(env: &Env<'_>, project: &str) -> Result<Computed, SettingsError> {
     let current = current_fingerprints(env, project)?;
-    let state = applied::read(env.data_dir, project)?;
+    let state = applied::read(env.data_dir, project);
     Ok(assemble(current, state.as_ref()))
 }
 
@@ -131,13 +135,13 @@ pub(super) fn assemble(current: Fingerprints, state: Option<&AppliedState>) -> C
     let mut services = Vec::new();
     let mut changes = Vec::new();
     for (service, inputs) in &current {
-        let failure = state.and_then(|state| state.failures.get(service));
+        let failed = state.is_some_and(|state| state.failures.contains(service));
         let verdict = applied::verdict(state.map(|state| &state.services), service, inputs);
-        let reason = match (&verdict, failure) {
-            (_, Some(failure)) => Some(format!("{FAILED_START}: {failure}")),
-            (Verdict::Same, None) => None,
-            (Verdict::Missing, None) => Some(applied::MISSING_ENTRY.to_string()),
-            (Verdict::Changed(names), None) => Some(format!("zmieniono: {}", names.join(", "))),
+        let reason = match (&verdict, failed) {
+            (_, true) => Some(FAILED_START.to_string()),
+            (Verdict::Same, false) => None,
+            (Verdict::Missing, false) => Some(applied::MISSING_ENTRY.to_string()),
+            (Verdict::Changed(names), false) => Some(format!("zmieniono: {}", names.join(", "))),
         };
         if let Verdict::Changed(names) = verdict {
             changes.extend(names.into_iter().map(|input| Change {
@@ -150,7 +154,7 @@ pub(super) fn assemble(current: Fingerprints, state: Option<&AppliedState>) -> C
             restart_needed: reason.map(|reason| RestartNeeded { reason }),
         });
     }
-    let id = plan_id(&current, &services, &changes);
+    let id = plan_id(&services, &changes);
     Computed {
         services,
         changes,
@@ -175,9 +179,8 @@ impl Computed {
     }
 }
 
-fn plan_id(current: &Fingerprints, services: &[ServicePlan], changes: &[Change]) -> PlanId {
+fn plan_id(services: &[ServicePlan], changes: &[Change]) -> PlanId {
     let content = serde_json::json!({
-        "fingerprints": current,
         "services": services,
         "changes": changes,
     });
@@ -187,24 +190,45 @@ fn plan_id(current: &Fingerprints, services: &[ServicePlan], changes: &[Change])
 
 fn current_fingerprints(env: &Env<'_>, project: &str) -> Result<Fingerprints, SettingsError> {
     let slot = slot_of(project);
-    let stamps = watched_stamps(env.data_dir, project)?;
-    memoized(slot, stamps, || collect(env, project))
+    let key = (watched_stamps(env.data_dir, project)?, identity_of(env));
+    memoized(slot, key, || collect(env, project))
 }
 
 fn memoized<E>(
     slot: &Slot,
-    stamps: Stamps,
+    key: Key,
     compute: impl FnOnce() -> Result<Fingerprints, E>,
 ) -> Result<Fingerprints, E> {
     let mut held = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some((seen, value)) = held.as_ref() {
-        if *seen == stamps {
-            return Ok(value.clone());
+    let cached = held
+        .as_ref()
+        .filter(|(seen, _)| *seen == key)
+        .map(|(_, value)| value.clone());
+    match cached {
+        Some(value) => Ok(value),
+        None => compute().inspect(|value| {
+            *held = Some((key, value.clone()));
+        }),
+    }
+}
+
+fn identity_of(env: &Env<'_>) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(serde_json::to_string(env.bundle).unwrap_or_default());
+    for bridge in &env.bridges.bridges {
+        for part in [
+            bridge.plugin_slug.as_str(),
+            &bridge.port.to_string(),
+            &bridge.auth_token,
+            &bridge.url_env,
+            &bridge.token_env,
+        ] {
+            hasher.update(part);
+            hasher.update([0u8]);
         }
     }
-    let value = compute()?;
-    *held = Some((stamps, value.clone()));
-    Ok(value)
+    hasher.update(crate::resources::resolved_vm_memory_gib().to_le_bytes());
+    speedwave_crypto::hex_encode(&hasher.finalize())
 }
 
 fn slot_of(project: &str) -> &'static Slot {
@@ -257,6 +281,7 @@ fn watched_stamps(data_dir: &Path, project: &str) -> Result<Stamps, SettingsErro
             .join(speedwave_browser_protocol::BROWSER_SUBDIR)
             .join(crate::consts::BROWSER_MCP_LOCK_FILE),
         data_dir.join("secrets").join(project),
+        data_dir.join("secret-store.key"),
         crate::compose::resolve_tokens_dir_in(data_dir, project),
         crate::plugin::plugins_base_dir_in(data_dir),
     ];
@@ -288,13 +313,11 @@ fn stamp_tree(path: &Path, stamps: &mut Stamps) {
             .as_ref()
             .and_then(|m| Some((m.modified().ok()?, m.len()))),
     ));
-    if !metadata.is_some_and(|m| m.is_dir()) {
-        return;
-    }
-    let Ok(entries) = std::fs::read_dir(path) else {
-        return;
-    };
-    for entry in entries.flatten() {
+    let entries = metadata
+        .is_some_and(|m| m.is_dir())
+        .then(|| std::fs::read_dir(path).ok())
+        .flatten();
+    for entry in entries.into_iter().flatten().flatten() {
         stamp_tree(&entry.path(), stamps);
     }
 }
@@ -304,6 +327,7 @@ fn stamp_tree(path: &Path, stamps: &mut Stamps) {
 mod tests {
     use super::*;
     use std::cell::Cell;
+    use std::collections::BTreeSet;
 
     fn prints(entries: &[(&str, &[(&str, &str)])]) -> Fingerprints {
         entries
@@ -333,7 +357,7 @@ mod tests {
     fn build(current: &Fingerprints, applied: Option<&Fingerprints>, running: bool) -> Plan {
         let state = applied.map(|services| AppliedState {
             services: services.clone(),
-            failures: BTreeMap::new(),
+            failures: BTreeSet::new(),
         });
         assemble(current.clone(), state.as_ref()).into_plan(running)
     }
@@ -422,7 +446,7 @@ mod tests {
         let applied = prints(&[("claude", &[("a", "1")]), ("proxy", &[("a", "1")])]);
         let state = AppliedState {
             services: applied.clone(),
-            failures: BTreeMap::from([("proxy".to_string(), "boom".to_string())]),
+            failures: BTreeSet::from(["proxy".to_string()]),
         };
 
         let plan = assemble(applied, Some(&state)).into_plan(true);
@@ -432,7 +456,7 @@ mod tests {
                 .restart_needed
                 .as_ref()
                 .map(|r| r.reason.as_str()),
-            Some("ostatni start nie powiódł się: boom")
+            Some("ostatni start nie powiódł się")
         );
         assert_eq!(plan.services[0].restart_needed, None);
     }
@@ -453,15 +477,17 @@ mod tests {
     }
 
     #[test]
-    fn the_plan_id_is_stable_and_follows_the_content() {
-        let applied = prints(&[("claude", &[("a", "1")])]);
-        let current = prints(&[("claude", &[("a", "2")])]);
-        let moved = prints(&[("claude", &[("a", "3")])]);
+    fn the_plan_id_is_stable_and_follows_what_the_plan_shows() {
+        let applied = prints(&[("claude", &[("a", "1"), ("b", "1")])]);
+        let current = prints(&[("claude", &[("a", "2"), ("b", "1")])]);
+        let other_input = prints(&[("claude", &[("a", "1"), ("b", "2")])]);
+        let same_names_new_hash = prints(&[("claude", &[("a", "3"), ("b", "1")])]);
 
         let first = build(&current, Some(&applied), true).id;
 
         assert_eq!(first, build(&current, Some(&applied), true).id);
-        assert_ne!(first, build(&moved, Some(&applied), true).id);
+        assert_eq!(first, build(&same_names_new_hash, Some(&applied), true).id);
+        assert_ne!(first, build(&other_input, Some(&applied), true).id);
         assert_ne!(first, build(&current, Some(&current), true).id);
     }
 
@@ -489,8 +515,12 @@ mod tests {
             calls.set(calls.get() + 1);
             Ok(prints(&[("claude", &[])]))
         };
-        let stamp =
-            |len| -> Stamps { vec![(PathBuf::from("f"), Some((SystemTime::UNIX_EPOCH, len)))] };
+        let stamp = |len| -> Key {
+            (
+                vec![(PathBuf::from("f"), Some((SystemTime::UNIX_EPOCH, len)))],
+                String::new(),
+            )
+        };
 
         memoized(&slot, stamp(1), compute).unwrap();
         memoized(&slot, stamp(1), compute).unwrap();
@@ -498,12 +528,43 @@ mod tests {
 
         memoized(&slot, stamp(2), compute).unwrap();
         assert_eq!(calls.get(), 2);
+
+        memoized(&slot, (stamp(2).0, "bridges moved".to_string()), compute).unwrap();
+        assert_eq!(calls.get(), 3);
+    }
+
+    #[test]
+    fn the_identity_follows_bridges_bundle_and_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = BundleManifest::for_tests("one");
+        let other_bundle = BundleManifest::for_tests("two");
+        let empty = HostBridgesInfo::default();
+        let bridged = HostBridgesInfo {
+            bridges: vec![crate::compose::HostBridgeRegistration {
+                plugin_slug: "p".to_string(),
+                port: 1,
+                auth_token: "t".to_string(),
+                url_env: "U".to_string(),
+                token_env: "T".to_string(),
+            }],
+        };
+        let identity = |bridges: &HostBridgesInfo, bundle: &BundleManifest| {
+            identity_of(&Env {
+                data_dir: dir.path(),
+                bridges,
+                bundle,
+            })
+        };
+
+        assert_eq!(identity(&empty, &bundle), identity(&empty, &bundle));
+        assert_ne!(identity(&empty, &bundle), identity(&bridged, &bundle));
+        assert_ne!(identity(&empty, &bundle), identity(&empty, &other_bundle));
     }
 
     #[test]
     fn a_failed_computation_is_not_memoized() {
         let slot: Slot = Mutex::new(None);
-        let stamps: Stamps = vec![];
+        let stamps: Key = (vec![], String::new());
 
         let failed = memoized(&slot, stamps.clone(), || Err::<Fingerprints, _>("boom"));
         let calls = Cell::new(0);
