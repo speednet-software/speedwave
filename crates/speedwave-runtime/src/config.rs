@@ -2012,19 +2012,6 @@ mod tests {
     use crate::feature_flags::Feature;
     use crate::transcript_prompts::TranscriptPromptsError;
 
-    fn check_telemetry_policy(
-        user: Option<&TelemetryConfig>,
-        managed: Option<&ManagedTelemetryConfig>,
-    ) -> anyhow::Result<()> {
-        match telemetry_fault(user, managed) {
-            None => Ok(()),
-            Some(TelemetryFault::Organization(error)) => Err(error),
-            Some(TelemetryFault::Local) => Err(anyhow::anyhow!(
-                "invalid local telemetry configuration (no organization policy involved)"
-            )),
-        }
-    }
-
     fn resolve_inputs<'a>(
         data_dir: &'a Path,
         machine: &'a MachineSettings,
@@ -3341,16 +3328,15 @@ mod tests {
     }
 
     #[test]
-    fn the_telemetry_policy_check_names_an_organization_policy_without_an_endpoint_as_organization_policy(
-    ) {
+    fn an_organization_policy_without_an_endpoint_is_an_organization_fault() {
         let managed = ManagedTelemetryConfig {
             enabled: Some(true),
             ..Default::default()
         };
-        let error = check_telemetry_policy(None, Some(&managed)).unwrap_err();
-        assert!(!error
-            .to_string()
-            .contains("no organization policy involved"));
+        assert!(matches!(
+            telemetry_fault(None, Some(&managed)),
+            Some(TelemetryFault::Organization(_))
+        ));
     }
 
     #[test]
@@ -3364,10 +3350,10 @@ mod tests {
             enabled: Some(true),
             ..Default::default()
         };
-        let error = check_telemetry_policy(Some(&user), Some(&managed)).unwrap_err();
-        assert!(error
-            .to_string()
-            .contains("no organization policy involved"));
+        assert!(matches!(
+            telemetry_fault(Some(&user), Some(&managed)),
+            Some(TelemetryFault::Local)
+        ));
     }
 
     #[test]
@@ -3422,7 +3408,7 @@ mod tests {
     }
 
     #[test]
-    fn the_telemetry_policy_check_degrades_a_user_layer_invalid_endpoint() {
+    fn a_user_layer_invalid_endpoint_is_no_telemetry_fault() {
         for endpoint in ["http://198.18.0.10:4318", "https://169.254.169.254/"] {
             let user = TelemetryConfig {
                 enabled: Some(true),
@@ -3431,16 +3417,12 @@ mod tests {
                 ..Default::default()
             };
             assert!(resolve_telemetry(Some(&user), None).is_err());
-            assert!(
-                check_telemetry_policy(Some(&user), None).is_ok(),
-                "{endpoint}"
-            );
+            assert!(telemetry_fault(Some(&user), None).is_none(), "{endpoint}");
         }
     }
 
     #[test]
-    fn the_telemetry_policy_check_degrades_a_user_endpoint_when_the_organization_locks_an_unrelated_field(
-    ) {
+    fn a_user_endpoint_is_no_telemetry_fault_when_the_organization_locks_an_unrelated_field() {
         let user = TelemetryConfig {
             enabled: Some(true),
             endpoint: Some("http://198.19.0.1:4318".into()),
@@ -3450,17 +3432,17 @@ mod tests {
             log_user_prompts: Some(false),
             ..Default::default()
         };
-        assert!(check_telemetry_policy(Some(&user), Some(&managed)).is_ok());
+        assert!(telemetry_fault(Some(&user), Some(&managed)).is_none());
     }
 
     #[test]
-    fn the_telemetry_policy_check_fails_for_an_invalid_organization_endpoint() {
+    fn an_invalid_organization_endpoint_is_a_telemetry_fault() {
         let managed = ManagedTelemetryConfig {
             enabled: Some(true),
             endpoint: Some(bad_endpoint()),
             ..Default::default()
         };
-        assert!(check_telemetry_policy(None, Some(&managed)).is_err());
+        assert!(telemetry_fault(None, Some(&managed)).is_some());
         let user_on = TelemetryConfig {
             enabled: Some(true),
             ..Default::default()
@@ -3469,11 +3451,11 @@ mod tests {
             endpoint: Some(bad_endpoint()),
             ..Default::default()
         };
-        assert!(check_telemetry_policy(Some(&user_on), Some(&endpoint_only)).is_err());
+        assert!(telemetry_fault(Some(&user_on), Some(&endpoint_only)).is_some());
     }
 
     #[test]
-    fn the_telemetry_policy_check_fails_when_the_organization_forces_telemetry_on() {
+    fn a_telemetry_fault_stands_when_the_organization_forces_telemetry_on() {
         let managed = ManagedTelemetryConfig {
             enabled: Some(true),
             ..Default::default()
@@ -3483,42 +3465,42 @@ mod tests {
             endpoint: Some(bad_endpoint()),
             ..Default::default()
         };
-        assert!(check_telemetry_policy(Some(&user), Some(&managed)).is_err());
-        assert!(check_telemetry_policy(None, Some(&managed)).is_err());
+        assert!(telemetry_fault(Some(&user), Some(&managed)).is_some());
+        assert!(telemetry_fault(None, Some(&managed)).is_some());
     }
 
     #[test]
-    fn the_telemetry_policy_check_names_a_local_fault_as_not_organization_policy() {
+    fn a_fault_without_an_organization_policy_is_a_local_fault() {
         let user = TelemetryConfig {
             enabled: Some(true),
             ..Default::default()
         };
-        let error = check_telemetry_policy(Some(&user), None).unwrap_err();
-        assert!(error
-            .to_string()
-            .contains("no organization policy involved"));
+        assert!(matches!(
+            telemetry_fault(Some(&user), None),
+            Some(TelemetryFault::Local)
+        ));
     }
 
     #[test]
-    fn the_telemetry_policy_check_passes_for_valid_and_disabled_configs() {
-        assert!(check_telemetry_policy(None, None).is_ok());
+    fn valid_and_disabled_telemetry_configs_are_no_telemetry_fault() {
+        assert!(telemetry_fault(None, None).is_none());
         let valid = TelemetryConfig {
             enabled: Some(true),
             endpoint: Some("https://collector.example.com:4318".into()),
             export_metrics: Some(true),
             ..Default::default()
         };
-        assert!(check_telemetry_policy(Some(&valid), None).is_ok());
+        assert!(telemetry_fault(Some(&valid), None).is_none());
         let off_with_bad_endpoint = TelemetryConfig {
             enabled: Some(false),
             endpoint: Some(bad_endpoint()),
             ..Default::default()
         };
-        assert!(check_telemetry_policy(Some(&off_with_bad_endpoint), None).is_ok());
+        assert!(telemetry_fault(Some(&off_with_bad_endpoint), None).is_none());
     }
 
     #[test]
-    fn the_telemetry_policy_check_accepts_a_valid_organization_endpoint_over_an_invalid_user_one() {
+    fn a_valid_organization_endpoint_over_an_invalid_user_one_is_no_telemetry_fault() {
         let user = TelemetryConfig {
             enabled: Some(true),
             endpoint: Some(bad_endpoint()),
@@ -3530,7 +3512,7 @@ mod tests {
             export_metrics: Some(true),
             ..Default::default()
         };
-        assert!(check_telemetry_policy(Some(&user), Some(&managed)).is_ok());
+        assert!(telemetry_fault(Some(&user), Some(&managed)).is_none());
     }
 
     #[test]
