@@ -10,6 +10,7 @@ const sent: unknown[] = [];
 const env: SessionEnv = {
   link: {
     isReady: true,
+    announcesScreenshots: false,
     requestSession: async () => undefined,
     sendEvent: async (_session, body) => {
       sent.push(body);
@@ -28,6 +29,7 @@ function store(mode: "list" | "ask", rules: string[], extra: Partial<SessionStat
     sites: { mode, rules },
     sensitivePages: [],
     showActions: true,
+    screenshotSites: [],
     groupId: 1,
     nextRef: 2,
     tabs: [],

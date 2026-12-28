@@ -11,6 +11,8 @@ use crate::decide::{screenshot_access, ScreenshotAccess};
 
 pub(crate) const MAX_SENSITIVE_PAGES: usize = 100;
 
+type RuleConflict = fn(String) -> InvalidSettings;
+
 /// What the agent may do in the browser.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -51,6 +53,9 @@ pub struct SiteRule {
     /// Trusted.
     #[serde(default)]
     pub trusted: bool,
+    /// The agent works from screenshots.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub work_from_screenshots: bool,
 }
 
 /// An address of the allowlist stored as its origin.
@@ -125,6 +130,12 @@ pub enum InvalidSettings {
     RelaxedLockedByOrganization,
     /// A trusted site the organization does not allow.
     TrustedLockedByOrganization(String),
+    /// A wildcard that works from screenshots.
+    ScreenshotsOnWildcard(String),
+    /// A trusted site that works from screenshots.
+    ScreenshotsOnTrustedSite(String),
+    /// Working from screenshots the organization does not allow.
+    ScreenshotsLockedByOrganization(String),
 }
 
 impl fmt::Display for InvalidSettings {
@@ -190,6 +201,21 @@ impl fmt::Display for InvalidSettings {
                 "Your organization does not allow trusted sites, so \"{site}\" cannot be \
                  trusted."
             ),
+            Self::ScreenshotsOnWildcard(site) => write!(
+                f,
+                "\"{site}\" is a wildcard. The agent can work from screenshots only on an \
+                 exact site address."
+            ),
+            Self::ScreenshotsOnTrustedSite(site) => write!(
+                f,
+                "\"{site}\" is trusted. On a site where the agent works from screenshots it \
+                 asks before every change, so the site cannot be trusted as well."
+            ),
+            Self::ScreenshotsLockedByOrganization(site) => write!(
+                f,
+                "Your organization does not allow working from screenshots, so it cannot be \
+                 turned on for \"{site}\"."
+            ),
         }
     }
 }
@@ -243,6 +269,7 @@ impl BrowserSettings {
             site: origin.as_str().to_string(),
             build_urls: false,
             trusted: false,
+            work_from_screenshots: false,
         };
         let fits = self.sites == SitesMode::Ask
             && !allowed
@@ -257,6 +284,11 @@ impl BrowserSettings {
     /// These settings under the project's PII policy.
     pub fn under_pii_policy(mut self, active: bool) -> Self {
         self.screenshot = screenshot_access(self.screenshot, active) == ScreenshotAccess::Enabled;
+        if active {
+            for rule in &mut self.allowlist {
+                rule.work_from_screenshots = false;
+            }
+        }
         self
     }
 }
@@ -353,27 +385,49 @@ fn address_origin(text: &str) -> Option<ShortenedSite> {
 }
 
 pub(crate) fn check_rule(rule: &SiteRule) -> Result<Site, InvalidSettings> {
-    let named = |make: fn(String) -> InvalidSettings| make(rule.site.clone());
-    let site = Site::new(rule.site.as_str()).map_err(|_| named(InvalidSettings::InvalidSite))?;
-    let host = match site.wildcard_domain() {
-        Some(domain) => {
-            if psl::domain_str(domain).is_none() {
-                return Err(named(InvalidSettings::PublicSuffix));
-            }
-            if rule.build_urls {
-                return Err(named(InvalidSettings::BuildUrlsOnWildcard));
-            }
-            if rule.trusted {
-                return Err(named(InvalidSettings::TrustedOnWildcard));
-            }
-            format!("https://{domain}")
-        }
-        None => site.as_str().to_string(),
-    };
-    match Origin::new(host) {
-        Ok(origin) if !denied(&origin) => Ok(site),
-        _ => Err(named(InvalidSettings::DeniedSite)),
+    let site = Site::new(rule.site.as_str())
+        .map_err(|_| InvalidSettings::InvalidSite(rule.site.clone()))?;
+    match rule_conflict(rule, &site) {
+        Some(make) => Err(make(rule.site.clone())),
+        None => Ok(site),
     }
+}
+
+fn rule_conflict(rule: &SiteRule, site: &Site) -> Option<RuleConflict> {
+    let conflict: Option<RuleConflict> = match site.wildcard_domain() {
+        Some(domain) => wildcard_conflict(rule, domain),
+        None if rule.trusted && rule.work_from_screenshots => {
+            Some(InvalidSettings::ScreenshotsOnTrustedSite)
+        }
+        None => None,
+    };
+    conflict.or_else(|| denied_site(site).then_some(InvalidSettings::DeniedSite as RuleConflict))
+}
+
+fn wildcard_conflict(rule: &SiteRule, domain: &str) -> Option<RuleConflict> {
+    let conflicts: [(bool, RuleConflict); 4] = [
+        (
+            psl::domain_str(domain).is_none(),
+            InvalidSettings::PublicSuffix,
+        ),
+        (rule.build_urls, InvalidSettings::BuildUrlsOnWildcard),
+        (rule.trusted, InvalidSettings::TrustedOnWildcard),
+        (
+            rule.work_from_screenshots,
+            InvalidSettings::ScreenshotsOnWildcard,
+        ),
+    ];
+    conflicts
+        .into_iter()
+        .find_map(|(conflict, make)| conflict.then_some(make))
+}
+
+fn denied_site(site: &Site) -> bool {
+    let host = site.wildcard_domain().map_or_else(
+        || site.as_str().to_string(),
+        |domain| format!("https://{domain}"),
+    );
+    Origin::new(host).map_or(true, |origin| denied(&origin))
 }
 
 pub(crate) fn check_sensitive_pages(pages: &[SensitivePage]) -> Result<(), InvalidSettings> {
@@ -402,6 +456,7 @@ mod tests {
                     site: (*site).to_string(),
                     build_urls: false,
                     trusted: false,
+                    work_from_screenshots: false,
                 })
                 .collect(),
             ..BrowserSettings::default()
@@ -456,6 +511,7 @@ mod tests {
                 site: "*.example.com".into(),
                 build_urls: true,
                 trusted: false,
+                work_from_screenshots: false,
             }],
             screenshot: true,
             ..BrowserSettings::default()
@@ -493,6 +549,7 @@ mod tests {
                 site: site.into(),
                 build_urls,
                 trusted: false,
+                work_from_screenshots: false,
             }],
             ..BrowserSettings::default()
         }
@@ -596,6 +653,7 @@ mod tests {
                 site: "https://new.test".into(),
                 build_urls: false,
                 trusted: false,
+                work_from_screenshots: false,
             })
         );
         assert_eq!(settings.validate(), Ok(()));
@@ -852,6 +910,7 @@ mod tests {
                 site: site.into(),
                 build_urls: false,
                 trusted: true,
+                work_from_screenshots: false,
             }],
             ..BrowserSettings::default()
         }
@@ -866,6 +925,87 @@ mod tests {
             InvalidSettings::TrustedOnWildcard("*.example.com".into())
         );
         assert!(err.to_string().contains("only on an exact site address"));
+    }
+
+    fn from_screenshots(site: &str, trusted: bool) -> BrowserSettings {
+        BrowserSettings {
+            allowlist: vec![SiteRule {
+                site: site.into(),
+                build_urls: false,
+                trusted,
+                work_from_screenshots: true,
+            }],
+            ..BrowserSettings::default()
+        }
+    }
+
+    #[test]
+    fn a_stored_rule_without_the_screenshot_flag_loads_with_it_off() {
+        let parsed: BrowserSettings = serde_json::from_str(
+            r#"{"allowlist":[{"site":"https://a.example","build_urls":false,"trusted":true}]}"#,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert!(!parsed.allowlist[0].work_from_screenshots);
+        assert!(serde_json::from_str::<BrowserSettings>(
+            r#"{"allowlist":[{"site":"https://a.example","work_from_screenshots":"yes"}]}"#
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn the_screenshot_flag_is_written_only_when_on() {
+        let old_shape = r#"{"level":"browse","sites":"ask","allowlist":[{"site":"https://a.example","build_urls":false,"trusted":true}],"screenshot":false,"consent":"careful","sensitive_pages":[],"show_actions":true}"#;
+        let parsed: BrowserSettings =
+            serde_json::from_str(old_shape).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            serde_json::to_string(&parsed).unwrap_or_default(),
+            old_shape
+        );
+        assert_eq!(
+            serde_json::to_string(&from_screenshots("https://a.example", false).allowlist[0])
+                .unwrap_or_default(),
+            r#"{"site":"https://a.example","build_urls":false,"trusted":false,"work_from_screenshots":true}"#
+        );
+    }
+
+    #[test]
+    fn only_an_exact_site_that_is_not_trusted_works_from_screenshots() {
+        assert_eq!(
+            from_screenshots("https://euc-excel.officeapps.live.com", false).validate(),
+            Ok(())
+        );
+        let err = invalid(&from_screenshots("*.officeapps.live.com", false));
+        assert_eq!(
+            err,
+            InvalidSettings::ScreenshotsOnWildcard("*.officeapps.live.com".into())
+        );
+        assert_eq!(
+            err.to_string(),
+            "\"*.officeapps.live.com\" is a wildcard. The agent can work from screenshots \
+             only on an exact site address."
+        );
+        let err = invalid(&from_screenshots("https://docs.google.com", true));
+        assert_eq!(
+            err,
+            InvalidSettings::ScreenshotsOnTrustedSite("https://docs.google.com".into())
+        );
+        assert_eq!(
+            err.to_string(),
+            "\"https://docs.google.com\" is trusted. On a site where the agent works from \
+             screenshots it asks before every change, so the site cannot be trusted as well."
+        );
+    }
+
+    #[test]
+    fn a_pii_policy_turns_working_from_screenshots_off_and_an_approval_never_turns_it_on() {
+        let site = "https://euc-excel.officeapps.live.com";
+        let kept = from_screenshots(site, false).under_pii_policy(false);
+        assert!(kept.allowlist[0].work_from_screenshots);
+        let cleared = from_screenshots(site, false).under_pii_policy(true);
+        assert!(!cleared.allowlist[0].work_from_screenshots);
+        let mut settings = BrowserSettings::default();
+        assert!(settings.approve(&Origin::new(site).unwrap_or_else(|e| panic!("{e}"))));
+        assert!(!settings.allowlist[0].work_from_screenshots);
     }
 
     fn pages(patterns: &[&str]) -> BrowserSettings {

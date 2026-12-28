@@ -45,6 +45,8 @@ test("only the panel's commands are accepted as requests", () => {
   for (const answer of ["deny", "once", "task"]) {
     assert.equal(isPanelRequest({ cmd: "answer", consentId: "k1", digest: "d", answer }), true, answer);
   }
+  assert.equal(isPanelRequest({ cmd: "screenshots", origin: "https://euc-excel.officeapps.live.com", setUp: true }), true);
+  assert.equal(isPanelRequest({ cmd: "screenshots", origin: "https://example.com", setUp: false }), true);
   for (const request of [
     { cmd: "add_tab" },
     { cmd: "remove_tab" },
@@ -65,6 +67,10 @@ test("only the panel's commands are accepted as requests", () => {
     { cmd: "answer", consentId: "k1", answer: "once" },
     { cmd: "answer", consentId: 1, digest: "d", answer: "once" },
     { cmd: "answer", consentId: "k1", digest: null, answer: "deny" },
+    { cmd: "screenshots", origin: "https://example.com/sheet", setUp: true },
+    { cmd: "screenshots", origin: "https://example.com", setUp: "yes" },
+    { cmd: "screenshots", origin: "https://example.com" },
+    { cmd: "screenshots", setUp: true },
   ]) {
     assert.equal(isPanelRequest(request), false, JSON.stringify(request));
   }

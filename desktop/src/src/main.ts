@@ -2,6 +2,7 @@ import { bootstrapApplication } from '@angular/platform-browser';
 import {
   CSP_NONCE,
   ErrorHandler,
+  inject,
   provideAppInitializer,
   provideZonelessChangeDetection,
 } from '@angular/core';
@@ -10,6 +11,7 @@ import { AppComponent } from './app/app.component';
 import { routes } from './app/app.routes';
 import { GlobalErrorHandler } from './app/error-handler';
 import { applyPersistedThemeOnStartup } from './app/services/theme.service';
+import { BrowserScreenshotsRequestService } from './app/services/browser-screenshots-request.service';
 
 /**
  * Read the nonce Tauri injected into the boot-overlay <style> tag in index.html.
@@ -21,6 +23,9 @@ bootstrapApplication(AppComponent, {
   providers: [
     provideZonelessChangeDetection(),
     provideAppInitializer(applyPersistedThemeOnStartup),
+    provideAppInitializer(() => {
+      inject(BrowserScreenshotsRequestService);
+    }),
     provideRouter(
       routes,
       withInMemoryScrolling({

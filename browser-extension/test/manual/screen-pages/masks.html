@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Masks at a device pixel ratio</title>
+    <style>
+      body {
+        font: 16px system-ui, sans-serif;
+        margin: 40px;
+      }
+      label {
+        display: block;
+        margin: 24px 0 4px;
+      }
+      input {
+        font-size: 20px;
+        width: 360px;
+      }
+    </style>
+  </head>
+  <body>
+    <p>Both fields below must be black on every screenshot the agent takes.</p>
+    <div style="height: 300px"></div>
+    <label for="secret">Password</label>
+    <input id="secret" type="password" value="password shown here" />
+    <label for="note">Text field</label>
+    <input id="note" type="text" value="text shown here" />
+    <div style="height: 20000px"></div>
+    <label for="deep-secret">Password, deep in the page</label>
+    <input id="deep-secret" type="password" value="password shown here" />
+    <label for="deep-note">Text field, deep in the page</label>
+    <input id="deep-note" type="text" value="text shown here" />
+  </body>
+</html>

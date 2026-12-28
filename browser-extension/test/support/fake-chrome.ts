@@ -482,7 +482,7 @@ export function installFakeChrome(extensionId = "idfhaokoogcmdgjaippibfcflfaoafd
           return {};
         }
         if (method === "Page.getFrameTree") {
-          return structuredClone(frameTrees.get(target.sessionId ?? String(tabId)) ?? { frameTree: { frame: { id: "main" } } });
+          return structuredClone(frameTrees.get(target.sessionId ?? String(tabId)) ?? { frameTree: { frame: { id: "main", loaderId: "L" } } });
         }
         throw new Error(`unexpected CDP call ${method}`);
       },

@@ -96,7 +96,13 @@ export async function closeTab(tab: SessionTab): Promise<OpResult> {
   return { result: { tab: tab.ref }, error: null };
 }
 
-export async function scroll(sessionId: string, tab: SessionTab, body: Bodies["op.call"], context: BrowseContext): Promise<OpResult> {
+export async function scroll(
+  sessionId: string,
+  tab: SessionTab,
+  body: Bodies["op.call"],
+  context: BrowseContext,
+  at: { x: number; y: number } | null,
+): Promise<OpResult> {
   const { deadline } = context;
   try {
     await sendCommand({ tabId: tab.tabId }, "Page.enable", {}, deadline.left());
@@ -107,10 +113,11 @@ export async function scroll(sessionId: string, tab: SessionTab, body: Bodies["o
       return failure("TAB_UNAVAILABLE");
     }
     const delta = Math.round(height * SCROLL_SHARE) * (body.direction === "up" ? -1 : 1);
+    const point = at ?? { x: Math.round(width / 2), y: Math.round(height / 2) };
     await sendCommand(
       { tabId: tab.tabId },
       "Input.dispatchMouseEvent",
-      { type: "mouseWheel", x: Math.round(width / 2), y: Math.round(height / 2), deltaX: 0, deltaY: delta },
+      { type: "mouseWheel", x: point.x, y: point.y, deltaX: 0, deltaY: delta },
       deadline.left(),
     );
     const live = await describeTab(tab.tabId, deadline.left());

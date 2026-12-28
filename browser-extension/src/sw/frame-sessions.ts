@@ -28,7 +28,7 @@ export class FrameSessions {
 
   handle(tabId: number, event: CdpEvent): void {
     if (event.kind === "detached") {
-      this.tabs.get(tabId)?.delete(event.sessionId);
+      this.drop(tabId, event.sessionId);
       return;
     }
     if (event.kind !== "attached" || event.type !== "iframe") {
@@ -69,7 +69,12 @@ export class FrameSessions {
   }
 
   drop(tabId: number, sessionId: string): void {
-    this.tabs.get(tabId)?.delete(sessionId);
+    const sessions = this.tabs.get(tabId);
+    const gone = [sessionId];
+    for (let next = gone.pop(); next !== undefined; next = gone.pop()) {
+      sessions?.delete(next);
+      gone.push(...[...(sessions?.values() ?? [])].filter((child) => child.parent === next).map((child) => child.sessionId));
+    }
   }
 
   forget(tabId: number): void {
@@ -84,9 +89,14 @@ export class FrameSessions {
 }
 
 export async function adFrames(targets: CdpTarget[], timeoutMs: number | undefined): Promise<Set<string>> {
-  const trees = await Promise.all(
-    targets.map((target) => sendCommand(target, "Page.getFrameTree", {}, timeoutMs).catch(() => null)),
-  );
+  return adFramesIn(await frameTrees(targets, timeoutMs));
+}
+
+export function frameTrees(targets: CdpTarget[], timeoutMs: number | undefined): Promise<unknown[]> {
+  return Promise.all(targets.map((target) => sendCommand(target, "Page.getFrameTree", {}, timeoutMs).catch(() => null)));
+}
+
+export function adFramesIn(trees: unknown[]): Set<string> {
   return new Set(trees.flatMap(adFrameIds));
 }
 
