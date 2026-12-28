@@ -92,14 +92,14 @@ interface OperationSpec {
             data-testid="system-mdm-applied"
             role="status"
           >
-            <span>zmiana z MDM zastosowana: {{ mdmApplied().join(', ') }}</span>
+            <span>Organization settings applied: {{ mdmApplied().join(', ') }}</span>
             <button
               type="button"
               class="text-[var(--ink-mute)] hover:text-[var(--ink)]"
               data-testid="system-mdm-dismiss"
               (click)="dismissMdmApplied()"
             >
-              zamknij
+              Dismiss
             </button>
           </div>
         }

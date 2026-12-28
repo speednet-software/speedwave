@@ -79,11 +79,13 @@ describe('HealthViewComponent', () => {
 
   describe('change from the organization', () => {
     it('shows the fields of an applied change until it is dismissed', async () => {
-      await show(makeSystemHealth({ mdm_applied: ['tryb dostępu', 'telemetria'] }));
+      await show(makeSystemHealth({ mdm_applied: ['access mode', 'telemetry policy'] }));
 
       expect(text('system-mdm-applied')).toContain(
-        'zmiana z MDM zastosowana: tryb dostępu, telemetria'
+        'Organization settings applied: access mode, telemetry policy'
       );
+
+      expect(text('system-mdm-dismiss')).toBe('Dismiss');
 
       await click('system-mdm-dismiss');
 

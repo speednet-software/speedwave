@@ -94,7 +94,7 @@ describe('SystemHealthService', () => {
     it('keeps the fields of the report that carried them until dismissed', async () => {
       mockTauri.invokeHandler = async (cmd: string) =>
         cmd === 'get_system_health'
-          ? makeSystemHealth({ mdm_applied: ['tryb dostępu'] })
+          ? makeSystemHealth({ mdm_applied: ['access mode'] })
           : undefined;
       await service.refresh();
       mockTauri.invokeHandler = async (cmd: string) =>
@@ -102,7 +102,7 @@ describe('SystemHealthService', () => {
       await service.refresh();
 
       const store = TestBed.inject(HealthStoreService);
-      expect(store.mdmApplied()).toEqual(['tryb dostępu']);
+      expect(store.mdmApplied()).toEqual(['access mode']);
 
       store.dismissMdmApplied();
       expect(store.mdmApplied()).toEqual([]);

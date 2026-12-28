@@ -73,15 +73,20 @@ pub(crate) fn prepare(
 
 fn report_managed_change(runtime: &LockedRuntime, project: &str) {
     match apply_managed_change(runtime, project, None) {
-        Ok(applied) if !applied.fields.is_empty() => {
-            err!("zmiana z MDM zastosowana: {}", applied.fields.join(", "));
+        Ok(applied) => {
+            if let Some(notice) = managed_change_notice(&applied.fields) {
+                err!("{notice}");
+            }
         }
-        Ok(_) => {}
         Err(e) => err!(
             "Warning: the change from your organization could not be applied: {}",
             redact_err(&e)
         ),
     }
+}
+
+fn managed_change_notice(fields: &[String]) -> Option<String> {
+    (!fields.is_empty()).then(|| format!("Organization settings applied: {}", fields.join(", ")))
 }
 
 fn resolve_project(
@@ -212,6 +217,21 @@ mod tests {
             active_project: active.map(str::to_string),
             ..MachineSettings::default()
         }
+    }
+
+    #[test]
+    fn an_applied_change_from_the_organization_is_announced_with_its_fields() {
+        let fields = vec!["access mode".to_string(), "telemetry policy".to_string()];
+
+        assert_eq!(
+            managed_change_notice(&fields).as_deref(),
+            Some("Organization settings applied: access mode, telemetry policy")
+        );
+    }
+
+    #[test]
+    fn no_applied_field_means_no_announcement() {
+        assert_eq!(managed_change_notice(&[]), None);
     }
 
     #[test]
