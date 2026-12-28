@@ -2,16 +2,6 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) const MAX_CREDENTIAL_BYTES: usize = 4096;
 
-pub(crate) trait IntoAnyhow<T> {
-    fn into_anyhow(self) -> anyhow::Result<T>;
-}
-
-impl<T> IntoAnyhow<T> for Result<T, String> {
-    fn into_anyhow(self) -> anyhow::Result<T> {
-        self.map_err(|e| anyhow::anyhow!("{e}"))
-    }
-}
-
 #[derive(Serialize, Deserialize)]
 pub(crate) struct ProjectEntry {
     pub(crate) name: String,
