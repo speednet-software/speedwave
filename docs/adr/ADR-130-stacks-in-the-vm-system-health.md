@@ -1,4 +1,4 @@
-# ADR-129: Stacks in the VM and System Health
+# ADR-130: Stacks in the VM and System Health
 
 > **Status:** Proposed
 > **Date:** 2026-12-27
