@@ -138,11 +138,11 @@ pub(crate) fn load_machine_in(
     load_machine_with(data_dir, &managed::load(data_dir)?)
 }
 
-pub(crate) fn load_telemetry_in(data_dir: &Path) -> Result<TelemetryLayers, SettingsError> {
+fn load_telemetry_in(data_dir: &Path) -> Result<TelemetryLayers, SettingsError> {
     load_telemetry_with(data_dir, &managed::load(data_dir)?)
 }
 
-pub(crate) fn limits_in(data_dir: &Path) -> Result<Limits, SettingsError> {
+fn limits_in(data_dir: &Path) -> Result<Limits, SettingsError> {
     Ok(managed::load(data_dir)?.limits)
 }
 

@@ -1409,11 +1409,6 @@ impl std::fmt::Display for InvalidOtlpEndpoint {
 
 impl std::error::Error for InvalidOtlpEndpoint {}
 
-enum TelemetryFault {
-    Organization(anyhow::Error),
-    Local,
-}
-
 /// Resolves the telemetry of the user and organization layers.
 pub fn resolve_telemetry(
     user: Option<&TelemetryConfig>,
@@ -1754,9 +1749,7 @@ fn resolve_from(
         policy_file,
     } = inputs;
 
-    if let Some(TelemetryFault::Organization(error)) =
-        telemetry_fault(telemetry_user, telemetry_managed)
-    {
+    if let Some(error) = organization_telemetry_fault(telemetry_user, telemetry_managed) {
         anyhow::bail!(
             "{policy_file}: the organization telemetry policy cannot be applied: {error:#}. \
              Contact your administrator to correct the managed configuration."
@@ -1876,32 +1869,27 @@ fn resolve_from(
     Ok((claude, integrations))
 }
 
-fn telemetry_fault(
+fn organization_telemetry_fault(
     user: Option<&TelemetryConfig>,
     managed: Option<&ManagedTelemetryConfig>,
-) -> Option<TelemetryFault> {
+) -> Option<anyhow::Error> {
     resolve_telemetry(user, managed)
         .err()
-        .and_then(|error| classify_telemetry_fault(user, managed, error))
+        .and_then(|error| organization_fault_of(user, managed, error))
 }
 
-fn classify_telemetry_fault(
+fn organization_fault_of(
     user: Option<&TelemetryConfig>,
     managed: Option<&ManagedTelemetryConfig>,
     error: anyhow::Error,
-) -> Option<TelemetryFault> {
+) -> Option<anyhow::Error> {
     let endpoint = error.downcast_ref::<InvalidOtlpEndpoint>();
     let organization_endpoint = endpoint.is_some_and(|ep| ep.mdm_locked);
     let degrades =
         endpoint.is_some_and(|ep| !ep.mdm_locked) && managed.and_then(|m| m.enabled) != Some(true);
-    if degrades {
-        None
-    } else if organization_endpoint || (managed.is_some() && resolve_telemetry(user, None).is_ok())
-    {
-        Some(TelemetryFault::Organization(error))
-    } else {
-        Some(TelemetryFault::Local)
-    }
+    let organization =
+        organization_endpoint || (managed.is_some() && resolve_telemetry(user, None).is_ok());
+    (!degrades && organization).then_some(error)
 }
 
 fn apply_repo_model_suggestion(llm: &mut LlmConfig, suggestion: Option<String>) {
@@ -3333,14 +3321,11 @@ mod tests {
             enabled: Some(true),
             ..Default::default()
         };
-        assert!(matches!(
-            telemetry_fault(None, Some(&managed)),
-            Some(TelemetryFault::Organization(_))
-        ));
+        assert!(organization_telemetry_fault(None, Some(&managed)).is_some());
     }
 
     #[test]
-    fn an_invalid_user_endpoint_next_to_a_valid_organization_policy_is_a_local_fault() {
+    fn an_invalid_user_endpoint_next_to_a_valid_organization_policy_is_no_organization_fault() {
         let user = TelemetryConfig {
             enabled: Some(true),
             endpoint: Some(bad_endpoint()),
@@ -3350,10 +3335,7 @@ mod tests {
             enabled: Some(true),
             ..Default::default()
         };
-        assert!(matches!(
-            telemetry_fault(Some(&user), Some(&managed)),
-            Some(TelemetryFault::Local)
-        ));
+        assert!(organization_telemetry_fault(Some(&user), Some(&managed)).is_none());
     }
 
     #[test]
@@ -3408,7 +3390,7 @@ mod tests {
     }
 
     #[test]
-    fn a_user_layer_invalid_endpoint_is_no_telemetry_fault() {
+    fn a_user_layer_invalid_endpoint_is_no_organization_telemetry_fault() {
         for endpoint in ["http://198.18.0.10:4318", "https://169.254.169.254/"] {
             let user = TelemetryConfig {
                 enabled: Some(true),
@@ -3417,7 +3399,10 @@ mod tests {
                 ..Default::default()
             };
             assert!(resolve_telemetry(Some(&user), None).is_err());
-            assert!(telemetry_fault(Some(&user), None).is_none(), "{endpoint}");
+            assert!(
+                organization_telemetry_fault(Some(&user), None).is_none(),
+                "{endpoint}"
+            );
         }
     }
 
@@ -3432,17 +3417,17 @@ mod tests {
             log_user_prompts: Some(false),
             ..Default::default()
         };
-        assert!(telemetry_fault(Some(&user), Some(&managed)).is_none());
+        assert!(organization_telemetry_fault(Some(&user), Some(&managed)).is_none());
     }
 
     #[test]
-    fn an_invalid_organization_endpoint_is_a_telemetry_fault() {
+    fn an_invalid_organization_endpoint_is_an_organization_telemetry_fault() {
         let managed = ManagedTelemetryConfig {
             enabled: Some(true),
             endpoint: Some(bad_endpoint()),
             ..Default::default()
         };
-        assert!(telemetry_fault(None, Some(&managed)).is_some());
+        assert!(organization_telemetry_fault(None, Some(&managed)).is_some());
         let user_on = TelemetryConfig {
             enabled: Some(true),
             ..Default::default()
@@ -3451,11 +3436,12 @@ mod tests {
             endpoint: Some(bad_endpoint()),
             ..Default::default()
         };
-        assert!(telemetry_fault(Some(&user_on), Some(&endpoint_only)).is_some());
+        assert!(organization_telemetry_fault(Some(&user_on), Some(&endpoint_only)).is_some());
     }
 
     #[test]
-    fn a_telemetry_fault_stands_when_the_organization_forces_telemetry_on() {
+    fn forced_telemetry_without_an_endpoint_is_an_organization_fault_unless_the_user_endpoint_is_the_cause(
+    ) {
         let managed = ManagedTelemetryConfig {
             enabled: Some(true),
             ..Default::default()
@@ -3465,42 +3451,39 @@ mod tests {
             endpoint: Some(bad_endpoint()),
             ..Default::default()
         };
-        assert!(telemetry_fault(Some(&user), Some(&managed)).is_some());
-        assert!(telemetry_fault(None, Some(&managed)).is_some());
+        assert!(organization_telemetry_fault(Some(&user), Some(&managed)).is_none());
+        assert!(organization_telemetry_fault(None, Some(&managed)).is_some());
     }
 
     #[test]
-    fn a_fault_without_an_organization_policy_is_a_local_fault() {
+    fn a_fault_without_an_organization_policy_is_no_organization_fault() {
         let user = TelemetryConfig {
             enabled: Some(true),
             ..Default::default()
         };
-        assert!(matches!(
-            telemetry_fault(Some(&user), None),
-            Some(TelemetryFault::Local)
-        ));
+        assert!(organization_telemetry_fault(Some(&user), None).is_none());
     }
 
     #[test]
-    fn valid_and_disabled_telemetry_configs_are_no_telemetry_fault() {
-        assert!(telemetry_fault(None, None).is_none());
+    fn valid_and_disabled_telemetry_configs_are_no_organization_telemetry_fault() {
+        assert!(organization_telemetry_fault(None, None).is_none());
         let valid = TelemetryConfig {
             enabled: Some(true),
             endpoint: Some("https://collector.example.com:4318".into()),
             export_metrics: Some(true),
             ..Default::default()
         };
-        assert!(telemetry_fault(Some(&valid), None).is_none());
+        assert!(organization_telemetry_fault(Some(&valid), None).is_none());
         let off_with_bad_endpoint = TelemetryConfig {
             enabled: Some(false),
             endpoint: Some(bad_endpoint()),
             ..Default::default()
         };
-        assert!(telemetry_fault(Some(&off_with_bad_endpoint), None).is_none());
+        assert!(organization_telemetry_fault(Some(&off_with_bad_endpoint), None).is_none());
     }
 
     #[test]
-    fn a_valid_organization_endpoint_over_an_invalid_user_one_is_no_telemetry_fault() {
+    fn a_valid_organization_endpoint_over_an_invalid_user_one_is_no_organization_telemetry_fault() {
         let user = TelemetryConfig {
             enabled: Some(true),
             endpoint: Some(bad_endpoint()),
@@ -3512,7 +3495,7 @@ mod tests {
             export_metrics: Some(true),
             ..Default::default()
         };
-        assert!(telemetry_fault(Some(&user), Some(&managed)).is_none());
+        assert!(organization_telemetry_fault(Some(&user), Some(&managed)).is_none());
     }
 
     #[test]
