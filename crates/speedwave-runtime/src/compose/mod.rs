@@ -8816,7 +8816,7 @@ services:
         assert!(
             has_no_flicker,
             "CLAUDE_CODE_NO_FLICKER=1 must be in claude service environment \
-             (mitigates PTY backpressure by reducing ANSI frame size — see issue #451)"
+             (mitigates PTY backpressure by reducing ANSI frame size)"
         );
     }
 

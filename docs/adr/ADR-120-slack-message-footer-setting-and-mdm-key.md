@@ -1,6 +1,6 @@
 # ADR-120: Slack message footer setting and the `slack.message_footer` MDM key
 
-> **Status:** Accepted
+> **Status:** Superseded in part by [ADR-129](ADR-129-settings-files-and-the-merge-with-the-managed-config.md): the top-level `slack.message_footer` key of the managed config became `projects.integrations.slack_message_footer`
 > **Date:** 2026-12-07
 > **Context:** RM-86958. Messages the agent sends in Slack look like the user typed them. The Slack worker now adds a grey footer "Sent using Speedwave" under them. This ADR records where the on/off setting lives and how an organization forces it.
 

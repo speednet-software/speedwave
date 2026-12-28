@@ -24,3 +24,7 @@
 - `schemars` is a dependency of `speedwave-runtime` and `speedwave-browser-policy`; the browser types derive `JsonSchema`. `AccessMode` is described by a function in `settings/schema.rs` because `speedwave-access-policy` also builds in the proxy's own workspace.
 - Every caller of `SpeedwaveUserConfig` and `config.json` moves to the module in the change that introduces it; `config.json` is read only by the import.
 - ADR-076 is replaced in part: the file syntax and the per-block lock rules give way to the merge of decision 3 and the locks of decision 4. Its mount of `managed-settings.json` and its fail-closed start stay.
+- ADR-005 is replaced in part: the active project is recorded in `settings.json`, not in `config.json`.
+- ADR-108 is replaced in part: the managed `access` block gives way to `projects.integrations.<service>.access` and `projects.read_only` of decision 5.
+- ADR-120 is replaced in part: the top-level `slack.message_footer` key is `projects.integrations.slack_message_footer`.
+- ADR-121 is replaced in part: `llm_egress` moves under `limits`, and an unknown field inside `machine` or `projects` is an error where ADR-121 ignored it.
