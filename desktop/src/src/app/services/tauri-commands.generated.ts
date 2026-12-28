@@ -32,7 +32,6 @@ export type CommandName =
   | 'set_llm_provider_key'
   | 'set_provider_model'
   | 'clear_active_llm_provider'
-  | 'restart_llm_proxy'
   | 'get_secret_store_status'
   | 'reset_secret_store'
   | 'get_access_settings'
@@ -156,7 +155,8 @@ export type CommandName =
   | 'save_integration_credentials'
   | 'save_redmine_mappings'
   | 'delete_integration_credentials'
-  | 'restart_integration_containers'
+  | 'get_pending_changes'
+  | 'apply_pending_changes'
   | 'recreate_project_containers'
   | 'start_sharepoint_oauth'
   | 'cancel_sharepoint_oauth'
@@ -321,13 +321,6 @@ export function clearActiveLlmProvider<T = unknown>(
   ...rest: CommandRest
 ): Promise<T> {
   return tauri.invoke<T>('clear_active_llm_provider', ...rest);
-}
-
-export function restartLlmProxy<T = unknown>(
-  tauri: TauriInvoker,
-  ...rest: CommandRest
-): Promise<T> {
-  return tauri.invoke<T>('restart_llm_proxy', ...rest);
 }
 
 export function getSecretStoreStatus<T = unknown>(
@@ -1080,11 +1073,18 @@ export function deleteIntegrationCredentials<T = unknown>(
   return tauri.invoke<T>('delete_integration_credentials', ...rest);
 }
 
-export function restartIntegrationContainers<T = unknown>(
+export function getPendingChanges<T = unknown>(
   tauri: TauriInvoker,
   ...rest: CommandRest
 ): Promise<T> {
-  return tauri.invoke<T>('restart_integration_containers', ...rest);
+  return tauri.invoke<T>('get_pending_changes', ...rest);
+}
+
+export function applyPendingChanges<T = unknown>(
+  tauri: TauriInvoker,
+  ...rest: CommandRest
+): Promise<T> {
+  return tauri.invoke<T>('apply_pending_changes', ...rest);
 }
 
 export function recreateProjectContainers<T = unknown>(

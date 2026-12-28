@@ -187,16 +187,35 @@ pub(crate) fn apply_to_stack(
     intent: settings::Intent,
     stop: settings::Stop,
 ) -> Result<(), settings::ApplyError> {
-    prepare_for_apply(project).map_err(|e| settings::ApplyError::Prepare(anyhow::Error::msg(e)))?;
-    let bridges = crate::reconcile::current_bridges_info();
-    settings::apply_with(
+    apply_input(
         rt,
         project,
-        &settings::ApplyInput::new(intent)
-            .stopping(stop)
-            .with_bridges(&bridges),
+        settings::ApplyInput::new(intent).stopping(stop),
     )
     .map(|_| ())
+}
+
+pub(crate) fn apply_converging(
+    rt: &speedwave_runtime::api::runtime::LockedRuntime,
+    project: &str,
+    expected: Option<settings::PlanId>,
+) -> Result<settings::Applied, settings::ApplyError> {
+    let input = settings::ApplyInput::new(settings::Intent::Converge);
+    let input = match expected {
+        Some(plan) => input.expecting(plan),
+        None => input,
+    };
+    apply_input(rt, project, input)
+}
+
+fn apply_input(
+    rt: &speedwave_runtime::api::runtime::LockedRuntime,
+    project: &str,
+    input: settings::ApplyInput<'_>,
+) -> Result<settings::Applied, settings::ApplyError> {
+    prepare_for_apply(project).map_err(|e| settings::ApplyError::Prepare(anyhow::Error::msg(e)))?;
+    let bridges = crate::reconcile::current_bridges_info();
+    settings::apply_with(rt, project, &input.with_bridges(&bridges))
 }
 
 pub(crate) fn ensure_exec_healthy(
@@ -1956,37 +1975,6 @@ pub fn clear_active_llm_provider(project: Option<String>) -> Result<(), String> 
     })
 }
 
-fn ensure_proxy_restart_for_active_project(
-    active: Option<&str>,
-    project: &str,
-) -> Result<(), String> {
-    match active {
-        Some(active) if active == project => Ok(()),
-        Some(active) => Err(format!(
-            "the active project is now '{active}', not '{project}'; its proxy was not restarted"
-        )),
-        None => Err("No active project".to_string()),
-    }
-}
-
-#[tauri::command]
-pub async fn restart_llm_proxy(project: String) -> Result<(), String> {
-    check_project(&project)?;
-    let active = settings::load_machine()
-        .map_err(|e| e.to_string())?
-        .settings
-        .active_project;
-    ensure_proxy_restart_for_active_project(active.as_deref(), &project)?;
-    let rt = speedwave_runtime::api::runtime::detect_runtime();
-    apply_to_stack(
-        &rt,
-        &project,
-        settings::Intent::Service("proxy".to_string()),
-        settings::Stop::Never,
-    )
-    .map_err(|e| e.to_string())
-}
-
 #[derive(Debug, Clone)]
 enum CredentialAction {
     Keep,
@@ -2586,20 +2574,6 @@ mod tests {
 
         assert!(with.enabled_policies.contains(&"strict".to_string()));
         assert!(!without.enabled_policies.contains(&"strict".to_string()));
-    }
-
-    #[test]
-    fn a_proxy_restart_is_only_for_the_active_project() {
-        assert_eq!(
-            ensure_proxy_restart_for_active_project(Some("alpha"), "alpha"),
-            Ok(())
-        );
-        let other = ensure_proxy_restart_for_active_project(Some("beta"), "alpha").unwrap_err();
-        assert!(
-            other.contains("'beta'") && other.contains("'alpha'"),
-            "{other}"
-        );
-        assert!(ensure_proxy_restart_for_active_project(None, "alpha").is_err());
     }
 
     #[tokio::test]
