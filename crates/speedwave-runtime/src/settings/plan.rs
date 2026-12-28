@@ -213,6 +213,10 @@ fn memoized<E>(
 }
 
 fn identity_of(env: &Env<'_>) -> String {
+    identity_with(env, &crate::host_mcp_process::probe::is_pid_alive)
+}
+
+fn identity_with(env: &Env<'_>, alive: &dyn Fn(u32) -> bool) -> String {
     let mut hasher = Sha256::new();
     hasher.update(serde_json::to_string(env.bundle).unwrap_or_default());
     for bridge in &env.bridges.bridges {
@@ -228,7 +232,33 @@ fn identity_of(env: &Env<'_>) -> String {
         }
     }
     hasher.update(crate::resources::resolved_vm_memory_gib().to_le_bytes());
+    for alive in host_workers_alive(env.data_dir, alive) {
+        hasher.update([u8::from(alive)]);
+    }
     speedwave_crypto::hex_encode(&hasher.finalize())
+}
+
+fn host_workers_alive(data_dir: &Path, alive: &dyn Fn(u32) -> bool) -> Vec<bool> {
+    use crate::host_mcp_process::lock::{read, LockService};
+    [
+        (
+            data_dir.join(crate::consts::MCP_OS_LOCK_FILE),
+            LockService::McpOs,
+        ),
+        (
+            data_dir.join(crate::consts::PII_NER_LOCK_FILE),
+            LockService::PiiNer,
+        ),
+        (
+            data_dir
+                .join(speedwave_browser_protocol::BROWSER_SUBDIR)
+                .join(crate::consts::BROWSER_MCP_LOCK_FILE),
+            LockService::BrowserMcp,
+        ),
+    ]
+    .into_iter()
+    .map(|(path, service)| read(&path, service).is_some_and(|lock| alive(lock.pid)))
+    .collect()
 }
 
 fn slot_of(project: &str) -> &'static Slot {
@@ -284,6 +314,7 @@ fn watched_stamps(data_dir: &Path, project: &str) -> Result<Stamps, SettingsErro
         data_dir.join("secret-store.key"),
         crate::compose::resolve_tokens_dir_in(data_dir, project),
         crate::plugin::plugins_base_dir_in(data_dir),
+        crate::plugin::plugin_state_base_in(data_dir),
     ];
     if let Ok(Some(source)) = crate::managed_config::policy_source(data_dir) {
         roots.push(source.path);
@@ -559,6 +590,31 @@ mod tests {
         assert_eq!(identity(&empty, &bundle), identity(&empty, &bundle));
         assert_ne!(identity(&empty, &bundle), identity(&bridged, &bundle));
         assert_ne!(identity(&empty, &bundle), identity(&empty, &other_bundle));
+    }
+
+    #[test]
+    fn a_host_worker_that_dies_changes_the_identity() {
+        use crate::host_mcp_process::lock::{LockFile, LockService};
+        let dir = tempfile::tempdir().unwrap();
+        let lock = LockFile::new(LockService::McpOs, 4242, 5000, "t".to_string());
+        std::fs::write(
+            dir.path().join(crate::consts::MCP_OS_LOCK_FILE),
+            serde_json::to_vec(&lock).unwrap(),
+        )
+        .unwrap();
+        let bundle = BundleManifest::for_tests("one");
+        let bridges = HostBridgesInfo::default();
+        let env = Env {
+            data_dir: dir.path(),
+            bridges: &bridges,
+            bundle: &bundle,
+        };
+
+        let alive = identity_with(&env, &|_| true);
+        let dead = identity_with(&env, &|_| false);
+
+        assert_ne!(alive, dead);
+        assert_eq!(dead, identity_with(&env, &|pid| pid == 1));
     }
 
     #[test]

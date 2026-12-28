@@ -70,12 +70,6 @@ impl<'a> ApplyInput<'a> {
         }
     }
 
-    /// Refuses the apply when the plan no longer has this id.
-    pub fn expecting(mut self, id: plan::PlanId) -> Self {
-        self.expected = Some(id);
-        self
-    }
-
     /// Uses these live host bridges instead of the ones found on disk.
     pub fn with_bridges(mut self, bridges: &'a HostBridgesInfo) -> Self {
         self.bridges = Some(bridges);
@@ -273,10 +267,9 @@ fn start(
     check_prerequisites()?;
     let inputs = plan::load_project(env.data_dir, project)?;
     let state = applied::read(env.data_dir, project).unwrap_or_default();
-    let rendered = render_checked(env, project, &inputs)?;
-    let rendered_id = plan::assemble(rendered.fingerprints.clone(), Some(&state)).id;
-    check_expected(input.expected.as_ref(), &rendered_id)?;
+    let first = render_confirmed(env, project, &inputs, &state, input)?;
     let images_built = build_images(env, build_root, rt, &inputs, input)?;
+    let rendered = render_after_plugin_images(env, project, &inputs, &state, input, first)?;
     let targets = targets(&input.intent, &rendered.fingerprints, &state)?;
     let saved = SavedCompose::save(env.data_dir, project, &rendered.yaml)?;
     let stopped = stop_stack(rt, project, input.stop)?;
@@ -287,6 +280,33 @@ fn start(
         images_built,
         ..applied
     })
+}
+
+fn render_confirmed(
+    env: &Env<'_>,
+    project: &str,
+    inputs: &ProjectInputs,
+    state: &AppliedState,
+    input: &ApplyInput<'_>,
+) -> Result<compose::Rendered, ApplyError> {
+    let rendered = render_checked(env, project, inputs)?;
+    let id = plan::assemble(rendered.fingerprints.clone(), Some(state)).id;
+    check_expected(input.expected.as_ref(), &id).map(|()| rendered)
+}
+
+fn render_after_plugin_images(
+    env: &Env<'_>,
+    project: &str,
+    inputs: &ProjectInputs,
+    state: &AppliedState,
+    input: &ApplyInput<'_>,
+    first: compose::Rendered,
+) -> Result<compose::Rendered, ApplyError> {
+    if inputs.integrations.enabled_plugin_service_ids().is_empty() {
+        Ok(first)
+    } else {
+        render_confirmed(env, project, inputs, state, input)
+    }
 }
 
 fn check_prerequisites() -> Result<(), ApplyError> {
@@ -355,8 +375,12 @@ fn build_images(
         build_root,
     )
     .map_err(ApplyError::Build)?;
-    crate::plugin::ensure_plugin_images(rt, &inputs.integrations.enabled_plugin_service_ids())
-        .map_err(ApplyError::Build)?;
+    crate::plugin::ensure_plugin_images_in(
+        rt,
+        &inputs.integrations.enabled_plugin_service_ids(),
+        env.data_dir,
+    )
+    .map_err(ApplyError::Build)?;
     match input.images_ready {
         Some(step) => step(built).map_err(ApplyError::Prepare),
         None => Ok(()),
@@ -1430,6 +1454,93 @@ mod tests {
             std::fs::read_to_string(fixture.compose_file()).unwrap(),
             before
         );
+    }
+
+    fn install_plugin(fixture: &Fixture) {
+        let dir = crate::plugin::plugins_base_dir_in(fixture.data.path()).join("example-plugin");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("plugin.json"),
+            r#"{"name":"example-plugin","slug":"example-plugin","service_id":"example-plugin","version":"1.4.6","description":"test","port":4010}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.join("Containerfile"), "FROM scratch").unwrap();
+        super::super::update_in(fixture.data.path(), &fixture.project, |settings| {
+            let mut integrations = settings.integrations.take().unwrap_or_default();
+            integrations.set_plugin_enabled("example-plugin", true);
+            settings.integrations = Some(integrations);
+        })
+        .unwrap();
+    }
+
+    fn plugin_runtime(fixture: &Fixture, builds_fail: bool) -> (LockedRuntime, MockHandles) {
+        let builder = MockRuntimeBuilder::new()
+            .with_data_dir(fixture.data.path())
+            .with_image_exists_default(true)
+            .with_image_missing_substring("speedwave-mcp-example-plugin")
+            .with_image_exists("speedwave-mcp-example-plugin:1.4.6", true);
+        let builder = if builds_fail {
+            builder.with_all_builds_failing("no network")
+        } else {
+            builder
+        };
+        builder.build()
+    }
+
+    fn plugin_image_line(fixture: &Fixture) -> String {
+        std::fs::read_to_string(fixture.compose_file())
+            .unwrap()
+            .lines()
+            .find(|line| line.contains("image: speedwave-mcp-example-plugin:"))
+            .unwrap()
+            .trim()
+            .to_string()
+    }
+
+    #[test]
+    fn a_failed_plugin_build_starts_the_fallback_image_and_a_later_build_moves_to_the_new_one() {
+        let _unsigned = crate::signing::test_support::UnsignedBypassGuard::new();
+        let fixture = Fixture::new("apply-plugin-tag", &[]);
+        install_plugin(&fixture);
+
+        let (offline, _) = plugin_runtime(&fixture, true);
+        fixture.run(&offline, &Intent::Start, None, false).unwrap();
+
+        assert_eq!(
+            plugin_image_line(&fixture),
+            "image: speedwave-mcp-example-plugin:1.4.6"
+        );
+        let (online, _) = plugin_runtime(&fixture, false);
+        let result = fixture.run(&online, &Intent::Converge, None, true).unwrap();
+
+        assert!(result.applied.contains(&"mcp-example-plugin".to_string()));
+        assert!(
+            plugin_image_line(&fixture).starts_with("image: speedwave-mcp-example-plugin:1.4.6-")
+        );
+        let after = fixture.computed();
+        assert!(
+            after
+                .services
+                .iter()
+                .all(|entry| entry.restart_needed.is_none()),
+            "{:?}",
+            after.services
+        );
+    }
+
+    #[test]
+    fn a_successful_plugin_build_names_the_new_image_in_the_saved_compose() {
+        let _unsigned = crate::signing::test_support::UnsignedBypassGuard::new();
+        let fixture = Fixture::new("apply-plugin-new", &[]);
+        install_plugin(&fixture);
+        let (rt, handles) = plugin_runtime(&fixture, false);
+
+        fixture.run(&rt, &Intent::Start, None, false).unwrap();
+
+        assert!(
+            plugin_image_line(&fixture).starts_with("image: speedwave-mcp-example-plugin:1.4.6-")
+        );
+        assert!(handles.build_call_count() > 0);
     }
 
     const RESTORED: &str =

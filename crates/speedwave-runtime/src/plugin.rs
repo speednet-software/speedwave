@@ -409,6 +409,10 @@ pub(crate) fn plugin_claude_resources_dir(plugin_dir: &Path) -> PathBuf {
     plugin_dir.join("claude-resources")
 }
 
+pub(crate) fn plugin_state_base_in(data_dir: &Path) -> PathBuf {
+    plugin_state_base_for(&plugins_base_dir_in(data_dir))
+}
+
 fn plugin_state_base_for(plugins_dir: &Path) -> PathBuf {
     plugins_dir
         .parent()
@@ -2086,8 +2090,15 @@ pub fn ensure_plugin_images(
     runtime: &crate::runtime::LockedRuntime,
     enabled_service_ids: &[&str],
 ) -> anyhow::Result<()> {
-    let plugins_dir = plugins_base_dir()?;
-    ensure_plugin_images_from_dir(runtime, enabled_service_ids, &plugins_dir)
+    ensure_plugin_images_in(runtime, enabled_service_ids, crate::consts::data_dir())
+}
+
+pub(crate) fn ensure_plugin_images_in(
+    runtime: &crate::runtime::LockedRuntime,
+    enabled_service_ids: &[&str],
+    data_dir: &Path,
+) -> anyhow::Result<()> {
+    ensure_plugin_images_from_dir(runtime, enabled_service_ids, &plugins_base_dir_in(data_dir))
 }
 
 fn ensure_plugin_images_from_dir(
@@ -2412,7 +2423,7 @@ fn plugin_legacy_image_tag(manifest: &PluginManifest) -> String {
     format!("speedwave-mcp-{}:{base}", manifest.slug)
 }
 
-fn effective_plugin_image_tag(
+pub(crate) fn effective_plugin_image_tag(
     manifest: &PluginManifest,
     digest_hex: &str,
     plugin_dir: &Path,
