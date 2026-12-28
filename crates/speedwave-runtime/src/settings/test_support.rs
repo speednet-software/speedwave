@@ -20,7 +20,7 @@ impl StackProbe for Probe {
 
 pub(super) struct Fixture {
     pub(super) data: tempfile::TempDir,
-    pub(super) _project_dir: tempfile::TempDir,
+    _project_dir: tempfile::TempDir,
     pub(super) build_root: tempfile::TempDir,
     pub(super) project: String,
     pub(super) bundle: BundleManifest,
@@ -101,8 +101,7 @@ impl Fixture {
         expected: Option<&plan::PlanId>,
         running: bool,
     ) -> Result<Applied, ApplyError> {
-        let mut input = ApplyInput::new(intent.clone());
-        input.expected = expected.cloned();
+        let input = ApplyInput::new(intent.clone()).expecting(expected.cloned());
         self.run_input(rt, &input, running)
     }
 

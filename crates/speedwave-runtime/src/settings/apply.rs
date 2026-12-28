@@ -44,7 +44,7 @@ enum Source<'a> {
 /// How to apply a project's settings.
 pub struct ApplyInput<'a> {
     intent: Intent,
-    pub(super) expected: Option<plan::PlanId>,
+    expected: Option<plan::PlanId>,
     bridges: Option<&'a HostBridgesInfo>,
     source: Source<'a>,
     stop: Stop,
@@ -70,6 +70,12 @@ impl<'a> ApplyInput<'a> {
             source: Source::Provided(compose),
             ..Self::new(Intent::Recreate)
         }
+    }
+
+    /// Refuses to apply when the plan is not the one the caller saw.
+    pub(super) fn expecting(mut self, expected: Option<plan::PlanId>) -> Self {
+        self.expected = expected;
+        self
     }
 
     /// Uses these live host bridges instead of the ones found on disk.
@@ -168,8 +174,7 @@ pub fn apply(
     project: &str,
     expected: Option<plan::PlanId>,
 ) -> Result<Applied, ApplyError> {
-    let mut input = ApplyInput::new(Intent::Converge);
-    input.expected = expected;
+    let input = ApplyInput::new(Intent::Converge).expecting(expected);
     apply_with(rt, project, &input)
 }
 
@@ -304,9 +309,10 @@ fn start(
     let targets = targets(&input.intent, &rendered.fingerprints, &state)?;
     let influence = organization_influence(env, project, &rendered.fingerprints);
     let saved = SavedCompose::save(env.data_dir, project, &rendered.yaml)?;
+    let swept = swept_by_plain_up(&rendered, &state, &saved);
     let stopped = stop_stack(rt, project, input.stop)?;
     validate_rendered(rt, project, saved, stopped)?;
-    let outcome = bring_up(rt, project, &input.intent, &targets);
+    let outcome = bring_up(rt, project, &input.intent, &targets, &swept);
     let known = Known::Rendered(&rendered.fingerprints, influence.as_ref());
     record(env.data_dir, project, known, state, outcome, stopped).map(|applied| Applied {
         images_built,
@@ -442,6 +448,20 @@ impl SavedCompose {
         Ok(Self { path, previous })
     }
 
+    fn redefined(&self, yaml: &str) -> BTreeSet<String> {
+        let before = self.previous.as_deref().map(service_definitions);
+        service_definitions(yaml)
+            .into_iter()
+            .filter(|(name, definition)| {
+                before
+                    .as_ref()
+                    .and_then(|before| before.get(name))
+                    .is_none_or(|previous| previous != definition)
+            })
+            .map(|(name, _)| name)
+            .collect()
+    }
+
     fn restore(self) {
         let restored = match self.previous {
             Some(text) => speedwave_fs::write_restricted_file_atomic(&self.path, &text),
@@ -451,6 +471,30 @@ impl SavedCompose {
             log::warn!("could not restore the previous compose file: {error:#}");
         }
     }
+}
+
+fn service_definitions(yaml: &str) -> BTreeMap<String, serde_yaml_ng::Value> {
+    serde_yaml_ng::from_str::<serde_yaml_ng::Value>(yaml)
+        .ok()
+        .and_then(|doc| doc.get("services").and_then(|s| s.as_mapping()).cloned())
+        .map(|services| {
+            services
+                .into_iter()
+                .filter_map(|(name, definition)| Some((name.as_str()?.to_string(), definition)))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn swept_by_plain_up(
+    rendered: &compose::Rendered,
+    state: &AppliedState,
+    saved: &SavedCompose,
+) -> Vec<String> {
+    let redefined = saved.redefined(&rendered.yaml);
+    pending(&rendered.fingerprints, state, |service| {
+        redefined.contains(service)
+    })
 }
 
 fn validate_rendered(
@@ -481,7 +525,7 @@ fn run_provided(
     if let Err(error) = crate::runtime::compose_validate_with_retry(rt, project) {
         log::warn!("compose validate before the restore of '{project}' failed, going on: {error}");
     }
-    let outcome = bring_up(rt, project, &input.intent, &targets);
+    let outcome = bring_up(rt, project, &input.intent, &targets, &[]);
     record(
         data_dir,
         project,
@@ -609,29 +653,53 @@ impl UpOutcome {
             },
         }
     }
+
+    fn sweeping(targets: &[String], swept: &[String], result: anyhow::Result<()>) -> Self {
+        let mut outcome = Self::all(targets, result);
+        if outcome.error.is_none() {
+            let extra: Vec<String> = swept
+                .iter()
+                .filter(|name| !outcome.done.contains(name))
+                .cloned()
+                .collect();
+            outcome.done.extend(extra);
+        }
+        outcome
+    }
 }
 
-fn bring_up(rt: &LockedRuntime, project: &str, intent: &Intent, targets: &[String]) -> UpOutcome {
+fn bring_up(
+    rt: &LockedRuntime,
+    project: &str,
+    intent: &Intent,
+    targets: &[String],
+    swept: &[String],
+) -> UpOutcome {
     match intent {
         Intent::Start => UpOutcome::all(targets, rt.compose_up(project)),
         Intent::Recreate => UpOutcome::all(targets, rt.compose_up_recreate(project)),
         Intent::Service(name) => UpOutcome::all(targets, rt.compose_up_service(project, name)),
-        Intent::Converge | Intent::Selected(_) => converge(rt, project, targets),
+        Intent::Converge | Intent::Selected(_) => converge(rt, project, targets, swept),
     }
 }
 
-fn converge(rt: &LockedRuntime, project: &str, targets: &[String]) -> UpOutcome {
+fn converge(rt: &LockedRuntime, project: &str, targets: &[String], swept: &[String]) -> UpOutcome {
     let with_claude = targets
         .iter()
         .any(|name| name == crate::consts::CLAUDE_COMPOSE_SERVICE);
     match targets {
         [] => UpOutcome::all(targets, Ok(())),
-        _ if with_claude => UpOutcome::all(targets, rt.compose_up(project)),
-        _ => converge_by_service(rt, project, targets),
+        _ if with_claude => UpOutcome::sweeping(targets, swept, rt.compose_up(project)),
+        _ => converge_by_service(rt, project, targets, swept),
     }
 }
 
-fn converge_by_service(rt: &LockedRuntime, project: &str, targets: &[String]) -> UpOutcome {
+fn converge_by_service(
+    rt: &LockedRuntime,
+    project: &str,
+    targets: &[String],
+    swept: &[String],
+) -> UpOutcome {
     let (builtin, others): (Vec<String>, Vec<String>) = targets
         .iter()
         .cloned()
@@ -640,10 +708,11 @@ fn converge_by_service(rt: &LockedRuntime, project: &str, targets: &[String]) ->
     let remaining =
         |from: usize| -> Vec<String> { builtin[from..].iter().chain(&others).cloned().collect() };
     match stopped_at {
-        None => merge(done, up_together(rt, project, &others)),
-        Some((at, error)) if is_network_migration_pending(&error) => {
-            merge(done, UpOutcome::all(&remaining(at), rt.compose_up(project)))
-        }
+        None => merge(done, up_together(rt, project, &others, swept)),
+        Some((at, error)) if is_network_migration_pending(&error) => merge(
+            done,
+            UpOutcome::sweeping(&remaining(at), swept, rt.compose_up(project)),
+        ),
         Some((at, error)) => UpOutcome {
             done,
             failed: remaining(at),
@@ -671,13 +740,11 @@ fn up_in_turn(
     (done, stopped_at)
 }
 
-fn up_together(rt: &LockedRuntime, project: &str, names: &[String]) -> UpOutcome {
-    let result = if names.is_empty() {
-        Ok(())
-    } else {
-        rt.compose_up(project)
-    };
-    UpOutcome::all(names, result)
+fn up_together(rt: &LockedRuntime, project: &str, names: &[String], swept: &[String]) -> UpOutcome {
+    match names {
+        [] => UpOutcome::all(names, Ok(())),
+        _ => UpOutcome::sweeping(names, swept, rt.compose_up(project)),
+    }
 }
 
 fn is_network_migration_pending(error: &anyhow::Error) -> bool {
@@ -687,7 +754,12 @@ fn is_network_migration_pending(error: &anyhow::Error) -> bool {
 }
 
 fn merge(mut done: Vec<String>, outcome: UpOutcome) -> UpOutcome {
-    done.extend(outcome.done);
+    let extra: Vec<String> = outcome
+        .done
+        .into_iter()
+        .filter(|name| !done.contains(name))
+        .collect();
+    done.extend(extra);
     UpOutcome {
         done,
         failed: outcome.failed,
@@ -1118,7 +1190,7 @@ mod tests {
         let (rt, handles) = fixture.runtime();
         let targets = vec!["mcp-glpi".to_string(), "mcp-redmine".to_string()];
 
-        let outcome = converge(&rt, "apply-plugin", &targets);
+        let outcome = converge(&rt, "apply-plugin", &targets, &[]);
 
         assert_eq!(outcome.done, vec!["mcp-redmine", "mcp-glpi"]);
         assert!(outcome.error.is_none());
@@ -1602,5 +1674,35 @@ mod tests {
         assert!(error.to_string().contains("no wsl"));
         assert!(started(&handles).is_empty());
         assert!(!fixture.compose_file().exists());
+    }
+
+    #[test]
+    fn a_selected_claude_up_records_the_user_changes_the_plain_up_recreated_with_it() {
+        let fixture = Fixture::new("apply-claude-up", &["redmine"]);
+        let (rt, handles) = fixture.runtime();
+        fixture.run(&rt, &Intent::Converge, None, true).unwrap();
+        fixture.enable(&["redmine", "slack"]);
+        fixture.write_credential("redmine", "host_url", "https://one.example");
+
+        let result = fixture
+            .run(
+                &rt,
+                &Intent::Selected(vec!["claude".to_string()]),
+                None,
+                true,
+            )
+            .unwrap();
+
+        assert_eq!(handles.up_projects().len(), 2);
+        assert!(handles.up_service_calls.lock().unwrap().is_empty());
+        assert_eq!(
+            result.applied,
+            vec!["claude", "mcp-hub", "mcp-redmine", "mcp-slack"]
+        );
+        assert!(fixture
+            .computed()
+            .services
+            .iter()
+            .all(|plan| plan.restart_needed.is_none()));
     }
 }
