@@ -6,19 +6,24 @@ use speedwave_access_policy::AccessMode;
 use super::managed::ManagedFile;
 use super::types::{MachineSettings, ProjectSettings};
 
-/// JSON Schema of the machine settings file.
+/// Schema of the machine file.
 pub fn machine_settings_schema() -> Value {
     schema_of::<MachineSettings>()
 }
 
-/// JSON Schema of a project settings file.
+/// Schema of a project file.
 pub fn project_settings_schema() -> Value {
     schema_of::<ProjectSettings>()
 }
 
-/// JSON Schema of the managed-config file.
+/// Schema of the managed config.
 pub fn managed_config_schema() -> Value {
-    schema_of::<ManagedFile>()
+    let mut schema = schema_of::<ManagedFile>();
+    schema["title"] = Value::String(format!(
+        "Speedwave {}",
+        crate::consts::managed_config_file_name(None)
+    ));
+    schema
 }
 
 pub(crate) fn access_mode_schema(_generator: &mut SchemaGenerator) -> Schema {

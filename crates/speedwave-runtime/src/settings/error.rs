@@ -1,13 +1,13 @@
 /// Why a settings operation failed.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum SettingsError {
-    /// The edit changes a field the organization sets.
+    /// A locked field.
     #[error("{field} is set by your organization and cannot be changed")]
     Locked {
         /// Dotted path of the locked field.
         field: String,
     },
-    /// A settings file is not valid JSON or does not match its shape.
+    /// A corrupt file.
     #[error("{file} is not valid at line {line}, column {column}: {reason}")]
     Corrupt {
         /// Path of the file.
@@ -19,7 +19,7 @@ pub enum SettingsError {
         /// What the parser found.
         reason: String,
     },
-    /// A file or a merged result has a well-formed shape and a value that is not allowed.
+    /// A value that is not allowed.
     #[error("{file} is invalid: {reason}")]
     Invalid {
         /// Path of the file, or a description of the merged result.
@@ -27,13 +27,13 @@ pub enum SettingsError {
         /// What is wrong.
         reason: String,
     },
-    /// The edit goes beyond a browser limit of the organization.
+    /// A browser limit.
     #[error("{0}")]
     BrowserLimit(speedwave_browser_policy::InvalidSettings),
-    /// The project is not in the project registry.
+    /// An unknown project.
     #[error("project '{0}' is not registered")]
     UnknownProject(String),
-    /// A file could not be read, written or locked.
+    /// A file operation failed.
     #[error("{file}: {reason}")]
     Io {
         /// Path of the file.

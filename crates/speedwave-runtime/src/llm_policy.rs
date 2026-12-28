@@ -12,7 +12,7 @@ pub fn restrict_llm(llm: &mut LlmConfig, limits: &Limits) -> bool {
     restricted
 }
 
-/// Restricts the stored LLM config of a project to Anthropic under the policy.
+/// Restricts the LLM settings.
 pub fn restrict_settings(settings: &mut ProjectSettings, limits: &Limits) {
     if !limits.restricts_llm_to_anthropic() {
         return;

@@ -418,10 +418,11 @@ pub mod api {
     /// Items of `settings` that other crates use.
     pub mod settings {
         pub use crate::settings::{
-            import_legacy_config, limits, load, load_machine, load_user, machine_file_exists,
-            machine_settings_schema, managed_config_schema, project_settings_schema, update,
-            update_machine, Effective, Limits, Locks, MachineSettings, ProjectSettings,
-            RegisteredProject, Saved, SettingsError,
+            import_legacy_config, limits, load, load_machine, load_telemetry, load_user,
+            machine_file_exists, machine_settings_schema, managed_config_schema,
+            project_settings_schema, update, update_machine, Effective, Limits, Locks,
+            MachineSettings, ProjectSettings, RegisteredProject, Saved, SettingsError,
+            TelemetryLayers, LEGACY_CONFIG_FILE,
         };
     }
     /// Items of `slash` that other crates use.

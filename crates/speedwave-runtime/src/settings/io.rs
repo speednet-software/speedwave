@@ -5,18 +5,21 @@ use serde_json::Value;
 
 use super::error::SettingsError;
 
-const MACHINE_FILE: &str = "settings.json";
+const SETTINGS_FILE: &str = "settings.json";
 const PROJECTS_DIR: &str = "projects";
 const LOCK_EXTENSION: &str = "lock";
 
 pub(super) fn machine_path(data_dir: &Path) -> PathBuf {
-    data_dir.join(MACHINE_FILE)
+    data_dir.join(SETTINGS_FILE)
 }
 
 pub(super) fn project_path(data_dir: &Path, project: &str) -> Result<PathBuf, SettingsError> {
     speedwave_fs::validate_project_name(project)
         .map_err(|e| SettingsError::invalid(Path::new(project), e))?;
-    Ok(data_dir.join(PROJECTS_DIR).join(project).join(MACHINE_FILE))
+    Ok(data_dir
+        .join(PROJECTS_DIR)
+        .join(project)
+        .join(SETTINGS_FILE))
 }
 
 pub(super) fn read<T: DeserializeOwned + Default>(path: &Path) -> Result<T, SettingsError> {

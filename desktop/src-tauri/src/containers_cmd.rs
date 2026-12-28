@@ -1032,24 +1032,21 @@ fn compute_has_headers(
 
 #[tauri::command]
 pub fn get_telemetry_config() -> Result<TelemetryConfigResponse, String> {
-    let machine = settings::load_machine().map_err(|e| e.to_string())?;
-    let managed = machine.managed_telemetry().map_err(|e| e.to_string())?;
-    let telemetry = machine.settings.telemetry.as_ref();
+    let layers = settings::load_telemetry().map_err(|e| e.to_string())?;
     let resolved =
-        config::resolve_telemetry(telemetry, managed.as_ref()).map_err(|e| e.to_string())?;
-    let has_headers = compute_has_headers(telemetry, managed.as_ref());
+        config::resolve_telemetry(layers.user(), layers.managed()).map_err(|e| e.to_string())?;
+    let has_headers = compute_has_headers(layers.user(), layers.managed());
     Ok(build_telemetry_response(&resolved, has_headers))
 }
 
 #[tauri::command]
 pub fn update_telemetry_config(update: TelemetryConfigUpdate) -> Result<(), String> {
-    let machine = settings::load_machine().map_err(|e| e.to_string())?;
-    let managed = machine.managed_telemetry().map_err(|e| e.to_string())?;
-    let resolved = config::resolve_telemetry(machine.settings.telemetry.as_ref(), managed.as_ref())
-        .map_err(|e| e.to_string())?;
+    let layers = settings::load_telemetry().map_err(|e| e.to_string())?;
+    let managed = layers.managed();
+    let resolved = config::resolve_telemetry(layers.user(), managed).map_err(|e| e.to_string())?;
     crate::settings_edit::edit_machine(|stored| {
         let mut telemetry = stored.telemetry.take().unwrap_or_default();
-        telemetry_update_applied(&mut telemetry, update, &resolved, managed.as_ref())?;
+        telemetry_update_applied(&mut telemetry, update, &resolved, managed)?;
         stored.telemetry = Some(telemetry);
         Ok(())
     })

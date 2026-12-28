@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use speedwave_runtime::api::settings::machine_file_exists;
+use speedwave_runtime::api::settings::{machine_file_exists, LEGACY_CONFIG_FILE};
 
 use crate::Migration;
 
@@ -126,7 +126,7 @@ const LEGACY_PATHS: &[LegacyPath] = &[
         replaced_by: None,
     },
     LegacyPath {
-        pattern: "config.json",
+        pattern: LEGACY_CONFIG_FILE,
         reason: "user config of the single-file layout, now split into settings files",
         added_in: SETTINGS_ADDED_IN,
         replaced_by: Some(machine_file_exists),

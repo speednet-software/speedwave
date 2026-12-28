@@ -340,6 +340,7 @@
       "type": "object"
     },
     "Limits": {
+      "additionalProperties": false,
       "description": "Constraints of the organization that are not values of a settings field.",
       "properties": {
         "browser": {
@@ -1150,7 +1151,7 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "The file `managed-config.json`: values the organization forces and limits it sets.",
+  "description": "The managed configuration file: values the organization forces and limits it sets.",
   "properties": {
     "limits": {
       "anyOf": [

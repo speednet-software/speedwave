@@ -14,18 +14,20 @@ use serde::Serialize;
 use serde_json::Value;
 
 pub use error::SettingsError;
+pub use legacy::LEGACY_CONFIG_FILE;
 pub(crate) use schema::access_mode_schema;
 pub use schema::{machine_settings_schema, managed_config_schema, project_settings_schema};
 pub use types::{
     Effective, Limits, Locks, MachineSettings, ProjectSettings, RegisteredProject, Saved,
+    TelemetryLayers,
 };
 
-use crate::config::IntegrationsConfig;
+use crate::config::{IntegrationsConfig, ManagedTelemetryConfig, PiiPolicyUserConfig};
 use legacy::LegacyConfig;
 use managed::Managed;
 use merge::Merged;
 
-/// Edits the user's settings file of `project`.
+/// Edits a project file.
 pub fn update(
     project: &str,
     edit: impl FnOnce(&mut ProjectSettings),
@@ -33,37 +35,46 @@ pub fn update(
     update_in(crate::consts::data_dir(), project, edit)
 }
 
-/// Edits the user's machine settings file.
+/// Edits the machine file.
 pub fn update_machine(edit: impl FnOnce(&mut MachineSettings)) -> Result<Saved, SettingsError> {
     update_machine_in(crate::consts::data_dir(), edit)
 }
 
-/// Settings of `project` after the merge of all layers.
+/// Loads a project.
 pub fn load(project: &str) -> Result<Effective<ProjectSettings>, SettingsError> {
     load_in(crate::consts::data_dir(), project)
 }
 
-/// The user's settings file of `project`, unmerged.
+/// Loads a project file.
 pub fn load_user(project: &str) -> Result<ProjectSettings, SettingsError> {
     load_user_in(crate::consts::data_dir(), project)
 }
 
-/// Machine settings after the merge of all layers.
+/// Loads the machine settings.
 pub fn load_machine() -> Result<Effective<MachineSettings>, SettingsError> {
     load_machine_in(crate::consts::data_dir())
 }
 
-/// The limits of the organization.
+/// Loads the telemetry layers.
+pub fn load_telemetry() -> Result<TelemetryLayers, SettingsError> {
+    load_telemetry_in(crate::consts::data_dir())
+}
+
+pub(crate) fn load_telemetry_for_boot() -> Result<TelemetryLayers, SettingsError> {
+    load_telemetry_for_boot_in(crate::consts::data_dir())
+}
+
+/// Loads the limits.
 pub fn limits() -> Result<Limits, SettingsError> {
     limits_in(crate::consts::data_dir())
 }
 
-/// Whether the machine settings file exists in `data_dir`.
+/// Whether the machine file exists.
 pub fn machine_file_exists(data_dir: &Path) -> bool {
     io::exists(&io::machine_path(data_dir))
 }
 
-/// Writes the settings files from the legacy `config.json`.
+/// Imports the legacy config.
 pub fn import_legacy_config(data_dir: &Path) -> Result<Option<usize>, SettingsError> {
     let machine_path = io::machine_path(data_dir);
     io::locked(&machine_path, || {
@@ -115,31 +126,18 @@ pub(crate) fn load_machine_in(
     load_machine_with(data_dir, &managed::load(data_dir)?)
 }
 
+pub(crate) fn load_telemetry_in(data_dir: &Path) -> Result<TelemetryLayers, SettingsError> {
+    load_telemetry_with(data_dir, &managed::load(data_dir)?)
+}
+
+pub(crate) fn managed_pii_policy_in(
+    data_dir: &Path,
+) -> Result<Option<PiiPolicyUserConfig>, SettingsError> {
+    managed_pii_policy(&managed::load(data_dir)?, data_dir)
+}
+
 pub(crate) fn limits_in(data_dir: &Path) -> Result<Limits, SettingsError> {
     Ok(managed::load(data_dir)?.limits)
-}
-
-fn write_imported(data_dir: &Path, legacy: &LegacyConfig) -> Result<usize, SettingsError> {
-    let (machine, projects) = legacy::split(legacy);
-    let planned = projects
-        .iter()
-        .map(|(name, settings)| {
-            let path = io::project_path(data_dir, name)?;
-            to_layer(settings, &path).map(|layer| (path, layer))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    for (path, layer) in &planned {
-        io::write(path, layer)?;
-        io::protect_project_dir(path)?;
-    }
-    let machine_path = io::machine_path(data_dir);
-    io::write(&machine_path, &to_layer(&machine, &machine_path)?)?;
-    Ok(planned.len())
-}
-
-fn load_user_in(data_dir: &Path, project: &str) -> Result<ProjectSettings, SettingsError> {
-    registered_dir(data_dir, project)?;
-    io::read(&io::project_path(data_dir, project)?)
 }
 
 fn update_with(
@@ -258,6 +256,11 @@ fn load_layers(
         .map(|effective| (effective, repo_model))
 }
 
+fn load_user_in(data_dir: &Path, project: &str) -> Result<ProjectSettings, SettingsError> {
+    registered_dir(data_dir, project)?;
+    io::read(&io::project_path(data_dir, project)?)
+}
+
 fn load_machine_with(
     data_dir: &Path,
     managed: &Managed,
@@ -270,6 +273,83 @@ fn load_machine_with(
         merge::merge(&[&defaults, &user], managed.machine.as_ref()),
         &path,
     )
+}
+
+fn write_imported(data_dir: &Path, legacy: &LegacyConfig) -> Result<usize, SettingsError> {
+    let (machine, projects) = legacy::split(legacy);
+    let planned = projects
+        .iter()
+        .map(|(name, settings)| {
+            let path = io::project_path(data_dir, name)?;
+            to_layer(settings, &path).map(|layer| (path, layer))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    for (path, layer) in &planned {
+        io::write(path, layer)?;
+        io::protect_project_dir(path)?;
+    }
+    let machine_path = io::machine_path(data_dir);
+    io::write(&machine_path, &to_layer(&machine, &machine_path)?)?;
+    Ok(planned.len())
+}
+
+fn load_telemetry_with(
+    data_dir: &Path,
+    managed: &Managed,
+) -> Result<TelemetryLayers, SettingsError> {
+    let user: MachineSettings = io::read(&io::machine_path(data_dir))?;
+    Ok(TelemetryLayers::new(
+        user.telemetry,
+        managed_telemetry(data_dir, managed)?,
+    ))
+}
+
+fn load_telemetry_for_boot_in(data_dir: &Path) -> Result<TelemetryLayers, SettingsError> {
+    load_telemetry_for_boot_with(data_dir, &managed::load(data_dir)?)
+}
+
+fn load_telemetry_for_boot_with(
+    data_dir: &Path,
+    managed: &Managed,
+) -> Result<TelemetryLayers, SettingsError> {
+    let managed = managed_telemetry(data_dir, managed)?;
+    let user = match io::read::<MachineSettings>(&io::machine_path(data_dir)) {
+        Ok(machine) => machine.telemetry,
+        Err(error) => {
+            log::warn!("the boot check reads the user telemetry as empty: {error}");
+            None
+        }
+    };
+    Ok(TelemetryLayers::new(user, managed))
+}
+
+fn managed_telemetry(
+    data_dir: &Path,
+    managed: &Managed,
+) -> Result<Option<ManagedTelemetryConfig>, SettingsError> {
+    let path = io::machine_path(data_dir);
+    let defaults = to_layer(&MachineSettings::default(), &path)?;
+    effective::<MachineSettings>(merge::merge(&[&defaults], managed.machine.as_ref()), &path)?
+        .managed_telemetry()
+}
+
+fn managed_pii_policy(
+    managed: &Managed,
+    data_dir: &Path,
+) -> Result<Option<PiiPolicyUserConfig>, SettingsError> {
+    managed
+        .projects
+        .as_ref()
+        .and_then(|projects| projects.get("policy"))
+        .map(|policy| {
+            serde_json::from_value(policy.clone()).map_err(|e| {
+                SettingsError::invalid(
+                    Path::new(&crate::managed_config::policy_file_label(data_dir)),
+                    e,
+                )
+            })
+        })
+        .transpose()
 }
 
 fn registered_dir(data_dir: &Path, project: &str) -> Result<String, SettingsError> {
@@ -972,9 +1052,7 @@ mod tests {
         assert!(saved.changed);
     }
 
-    #[test]
-    fn the_telemetry_fields_the_organization_sets_are_the_managed_telemetry() {
-        let f = fixture();
+    fn user_telemetry(f: &Fixture) {
         update_machine_with(&f.data_dir, &Managed::default(), |m| {
             m.telemetry = Some(TelemetryConfig {
                 enabled: Some(true),
@@ -983,25 +1061,163 @@ mod tests {
             });
         })
         .unwrap();
+    }
+
+    #[test]
+    fn the_telemetry_fields_the_organization_sets_are_the_managed_telemetry() {
+        let f = fixture();
+        user_telemetry(&f);
         let org = managed(Some(json!({"telemetry": {"enabled": false}})), None);
 
-        let locked = load_machine_with(&f.data_dir, &org)
-            .unwrap()
-            .managed_telemetry()
-            .unwrap();
-        let free = load_machine_with(&f.data_dir, &Managed::default())
-            .unwrap()
-            .managed_telemetry()
-            .unwrap();
+        let locked = load_telemetry_with(&f.data_dir, &org).unwrap();
+        let free = load_telemetry_with(&f.data_dir, &Managed::default()).unwrap();
 
         assert_eq!(
-            locked,
-            Some(ManagedTelemetryConfig {
+            locked.managed(),
+            Some(&ManagedTelemetryConfig {
                 enabled: Some(false),
                 ..ManagedTelemetryConfig::default()
             })
         );
-        assert_eq!(free, None);
+        assert_eq!(free.managed(), None);
+    }
+
+    #[test]
+    fn the_user_telemetry_layer_does_not_carry_the_fields_the_organization_sets() {
+        let f = fixture();
+        user_telemetry(&f);
+        let org = managed(
+            Some(json!({"telemetry": {"enabled": false, "endpoint": "https://corp:4318"}})),
+            None,
+        );
+
+        let layers = load_telemetry_with(&f.data_dir, &org).unwrap();
+        let user = layers.user().unwrap();
+
+        assert_eq!(user.enabled, Some(true));
+        assert_eq!(user.endpoint.as_deref(), Some("https://user:4318"));
+    }
+
+    #[test]
+    fn the_user_telemetry_layer_is_empty_when_the_user_set_none() {
+        let f = fixture();
+        let org = managed(Some(json!({"telemetry": {"enabled": true}})), None);
+
+        let layers = load_telemetry_with(&f.data_dir, &org).unwrap();
+
+        assert!(layers.user().is_none());
+        assert_eq!(layers.managed().unwrap().enabled, Some(true));
+    }
+
+    #[test]
+    fn the_boot_telemetry_layers_keep_the_organization_policy_when_the_user_file_is_corrupt() {
+        let f = fixture();
+        std::fs::write(io::machine_path(&f.data_dir), "{ not json").unwrap();
+        assert!(load_telemetry_with(&f.data_dir, &Managed::default()).is_err());
+
+        let layers = load_telemetry_for_boot_with(
+            &f.data_dir,
+            &managed(Some(json!({"telemetry": {"enabled": true}})), None),
+        )
+        .unwrap();
+
+        assert!(layers.user().is_none());
+        assert_eq!(layers.managed().unwrap().enabled, Some(true));
+    }
+
+    #[test]
+    fn the_pii_policy_the_organization_sets_is_read_without_any_project() {
+        let f = fixture();
+        let org = managed(None, Some(json!({"policy": {"policies": ["gdpr-art32"]}})));
+
+        let policy = managed_pii_policy(&org, &f.data_dir).unwrap().unwrap();
+
+        assert_eq!(policy.policies, vec!["gdpr-art32".to_string()]);
+        assert!(managed_pii_policy(&Managed::default(), &f.data_dir)
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn a_repository_file_cannot_turn_the_browser_screenshots_on() {
+        let f = fixture();
+        std::fs::write(
+            f.project_dir.join(".speedwave.json"),
+            r#"{"integrations": {"browser": {"enabled": true, "level": "browse", "screenshot": true}}}"#,
+        )
+        .unwrap();
+
+        let loaded = load_with(&f.data_dir, &Managed::default(), "acme").unwrap();
+        let browser = loaded
+            .settings
+            .integrations
+            .as_ref()
+            .map(IntegrationsConfig::browser_settings)
+            .unwrap_or_default();
+
+        assert!(!browser.screenshot);
+    }
+
+    fn user_footer(f: &Fixture, enabled: bool) {
+        update_with(&f.data_dir, &Managed::default(), "acme", |s| {
+            s.integrations
+                .get_or_insert_with(Default::default)
+                .slack_message_footer = Some(enabled);
+        })
+        .unwrap();
+    }
+
+    fn footer_state(f: &Fixture, org: &Managed) -> crate::message_footer::MessageFooterState {
+        crate::message_footer::message_footer_state(&load_with(&f.data_dir, org, "acme").unwrap())
+    }
+
+    #[test]
+    fn the_organization_forces_the_slack_message_footer_on_or_off_over_the_user_value() {
+        let f = fixture();
+        let forced = |value: bool| {
+            managed(
+                None,
+                Some(json!({"integrations": {"slack_message_footer": value}})),
+            )
+        };
+
+        user_footer(&f, false);
+        let on = footer_state(&f, &forced(true));
+        user_footer(&f, true);
+        let off = footer_state(&f, &forced(false));
+
+        assert!(on.enabled && on.locked);
+        assert!(!off.enabled && off.locked);
+    }
+
+    #[test]
+    fn an_organization_policy_without_the_footer_key_leaves_the_user_value_unlocked() {
+        let f = fixture();
+        user_footer(&f, false);
+
+        let state = footer_state(&f, &managed(None, Some(json!({"read_only": true}))));
+
+        assert!(!state.enabled && !state.locked);
+    }
+
+    #[test]
+    fn the_user_cannot_change_the_slack_message_footer_the_organization_forces() {
+        let f = fixture();
+        user_footer(&f, true);
+        let org = managed(
+            None,
+            Some(json!({"integrations": {"slack_message_footer": true}})),
+        );
+
+        let error = update_with(&f.data_dir, &org, "acme", |s| {
+            s.integrations
+                .get_or_insert_with(Default::default)
+                .slack_message_footer = Some(false);
+        })
+        .unwrap_err();
+
+        assert!(matches!(error, SettingsError::Locked { .. }));
+        assert!(footer_state(&f, &Managed::default()).enabled);
     }
 
     #[test]

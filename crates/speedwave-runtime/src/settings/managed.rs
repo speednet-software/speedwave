@@ -8,7 +8,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
 use super::error::SettingsError;
-use super::schema::project_settings_schema;
+use super::schema::{machine_settings_schema, project_settings_schema};
 use super::types::{Limits, ProjectSettings};
 use crate::config::{ManagedTelemetryConfig, UiPrefsConfig};
 
@@ -17,8 +17,7 @@ const READ_ONLY_FIELD: &str = "read_only";
 
 #[derive(Deserialize, JsonSchema)]
 #[schemars(
-    title = "Speedwave managed-config.json",
-    description = "The file `managed-config.json`: values the organization forces and limits it sets."
+    description = "The managed configuration file: values the organization forces and limits it sets."
 )]
 pub(super) struct ManagedFile {
     #[schemars(
@@ -125,6 +124,7 @@ fn parse(
         .filter(|key| !KNOWN_KEYS.contains(&key.as_str()))
         .map(|key| format!("ignoring unknown key {key:?} in the managed config"))
         .collect();
+    check_known_machine_fields(raw.get("machine"), file)?;
     let machine = typed
         .machine
         .map(|machine| serde_json::to_value(machine).map_err(|e| SettingsError::invalid(file, e)))
@@ -149,6 +149,18 @@ fn parse(
         },
         warnings,
     ))
+}
+
+fn check_known_machine_fields(machine: Option<&Value>, file: &Path) -> Result<(), SettingsError> {
+    let schema = machine_settings_schema();
+    let unknown = machine.and_then(|layer| unknown_field(layer, &schema, &schema, "machine"));
+    match unknown {
+        Some(path) => Err(SettingsError::invalid(
+            file,
+            format!("unknown field {path}"),
+        )),
+        None => Ok(()),
+    }
 }
 
 fn check_known_fields(projects: Option<&Value>, file: &Path) -> Result<(), SettingsError> {
@@ -352,6 +364,13 @@ mod tests {
                 "idd",
             ),
             (r#"{"machine": {"telemetri": {}}}"#, "telemetri"),
+            (r#"{"machine": {"ui": {"keep_awak": false}}}"#, "keep_awak"),
+            (
+                r#"{"machine": {"ui": {"notifications": {"enabld": false}}}}"#,
+                "enabld",
+            ),
+            (r#"{"limits": {"browsr": {}}}"#, "browsr"),
+            (r#"{"limits": {"llm-egress": {}}}"#, "llm-egress"),
             (r#"{"machine": {"projects": []}}"#, "projects"),
             (r#"{"machine": {"active_project": "x"}}"#, "active_project"),
         ] {

@@ -10,7 +10,8 @@ use crate::config::{
     UiPrefsConfig,
 };
 
-const LEGACY_FILE: &str = "config.json";
+/// The legacy config file name.
+pub const LEGACY_CONFIG_FILE: &str = "config.json";
 
 #[derive(Deserialize, Default)]
 pub(super) struct LegacyConfig {
@@ -39,7 +40,7 @@ struct LegacyProject {
 }
 
 pub(super) fn read(data_dir: &Path) -> Result<Option<LegacyConfig>, SettingsError> {
-    let path = data_dir.join(LEGACY_FILE);
+    let path = data_dir.join(LEGACY_CONFIG_FILE);
     match std::fs::read_to_string(&path) {
         Ok(text) => serde_json::from_str(&text)
             .map(Some)

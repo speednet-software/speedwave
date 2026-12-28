@@ -42,6 +42,88 @@ pub struct MachineSettings {
     pub telemetry: Option<TelemetryConfig>,
 }
 
+impl MachineSettings {
+    /// Finds a registered project.
+    pub fn find_project(&self, name: &str) -> Option<&RegisteredProject> {
+        self.projects.iter().find(|project| project.name == name)
+    }
+
+    /// Finds a registered project or fails.
+    pub fn require_project(&self, name: &str) -> anyhow::Result<&RegisteredProject> {
+        self.find_project(name)
+            .ok_or_else(|| anyhow::anyhow!("project '{name}' is not registered"))
+    }
+
+    /// Whether the feature is on.
+    pub fn feature_enabled(&self, feature: Feature) -> bool {
+        self.ui
+            .as_ref()
+            .and_then(|u| u.features.as_ref())
+            .is_some_and(|f| f.enabled(feature))
+    }
+
+    /// Sets the feature flag.
+    pub fn set_feature_enabled(&mut self, feature: Feature, enabled: bool) {
+        self.ui
+            .get_or_insert_with(Default::default)
+            .features
+            .get_or_insert_with(Default::default)
+            .set(feature, enabled);
+    }
+
+    /// Every feature with its state.
+    pub fn feature_flags(&self) -> BTreeMap<&'static str, bool> {
+        Feature::ALL
+            .into_iter()
+            .map(|f| (f.key(), self.feature_enabled(f)))
+            .collect()
+    }
+
+    /// The notification switches.
+    pub fn notification_prefs(&self) -> NotificationPrefs {
+        self.ui
+            .as_ref()
+            .and_then(|u| u.notifications.as_ref())
+            .map(NotificationPrefs::from)
+            .unwrap_or_else(|| NotificationPrefs::from(&NotificationPrefsConfig::default()))
+    }
+
+    /// Sets the notification switches.
+    pub fn set_notification_prefs(&mut self, prefs: NotificationPrefs) {
+        self.ui.get_or_insert_with(Default::default).notifications = Some(prefs.into());
+    }
+
+    /// Whether keep-awake is on.
+    pub fn keep_awake_enabled(&self) -> bool {
+        self.ui.as_ref().and_then(|u| u.keep_awake).unwrap_or(true)
+    }
+
+    /// Sets keep-awake.
+    pub fn set_keep_awake(&mut self, enabled: bool) {
+        self.ui.get_or_insert_with(Default::default).keep_awake = Some(enabled);
+    }
+
+    /// The transcript prompts.
+    pub fn transcript_prompts(&self) -> Vec<TranscriptPrompt> {
+        self.ui
+            .as_ref()
+            .and_then(|u| u.transcript_prompts.clone())
+            .unwrap_or_default()
+    }
+
+    /// Sets the transcript prompts.
+    pub fn set_transcript_prompts(
+        &mut self,
+        prompts: Vec<TranscriptPrompt>,
+    ) -> Result<(), TranscriptPromptsError> {
+        let prompts = validated_transcript_prompts(prompts)?;
+        self.ui
+            .get_or_insert_with(Default::default)
+            .transcript_prompts = Some(prompts);
+        Ok(())
+    }
+}
+
 /// Settings of one project: `~/.speedwave/projects/<project>/settings.json`.
 #[derive(Serialize, Deserialize, Default, Clone, Debug, JsonSchema)]
 pub struct ProjectSettings {
@@ -63,23 +145,23 @@ pub struct ProjectSettings {
     pub read_only: bool,
 }
 
-/// What an edit changed on disk.
+/// The result of an edit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Saved {
-    /// The file differs from before the edit.
+    /// Whether the file changed.
     pub changed: bool,
 }
 
-/// Settings after the merge, with the fields the organization locks.
+/// Merged settings with their locks.
 #[derive(Debug, Clone)]
 pub struct Effective<T> {
     /// The merged settings.
     pub settings: T,
-    /// The fields the organization sets.
+    /// The locks.
     pub locks: Locks,
 }
 
-/// The fields of a settings file that the organization sets.
+/// The locked fields.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Locks(BTreeSet<String>);
 
@@ -88,7 +170,7 @@ impl Locks {
         Self(paths)
     }
 
-    /// Whether the organization sets `field`.
+    /// Whether `field` is locked.
     pub fn is_locked(&self, field: &str) -> bool {
         merge::first_overlap(field, &self.0).is_some()
     }
@@ -96,93 +178,12 @@ impl Locks {
 
 /// Constraints of the organization that are not values of a settings field.
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Limits {
     /// Limits of the browser integration.
     pub browser: Option<OrganizationLimits>,
     #[schemars(description = "Gateway for the Anthropic route.")]
     pub(crate) llm_egress: Option<LlmEgress>,
-}
-
-impl MachineSettings {
-    /// Looks up a registered project by name.
-    pub fn find_project(&self, name: &str) -> Option<&RegisteredProject> {
-        self.projects.iter().find(|project| project.name == name)
-    }
-
-    /// Looks up a registered project by name, or fails when it is not registered.
-    pub fn require_project(&self, name: &str) -> anyhow::Result<&RegisteredProject> {
-        self.find_project(name)
-            .ok_or_else(|| anyhow::anyhow!("project '{name}' is not registered"))
-    }
-
-    /// `true` when the user turned the feature on; a missing flag is off (top-level only).
-    pub fn feature_enabled(&self, feature: Feature) -> bool {
-        self.ui
-            .as_ref()
-            .and_then(|u| u.features.as_ref())
-            .is_some_and(|f| f.enabled(feature))
-    }
-
-    /// Stores the feature flag explicitly.
-    pub fn set_feature_enabled(&mut self, feature: Feature, enabled: bool) {
-        self.ui
-            .get_or_insert_with(Default::default)
-            .features
-            .get_or_insert_with(Default::default)
-            .set(feature, enabled);
-    }
-
-    /// Every registered feature with its state, keyed by config key (top-level only).
-    pub fn feature_flags(&self) -> BTreeMap<&'static str, bool> {
-        Feature::ALL
-            .into_iter()
-            .map(|f| (f.key(), self.feature_enabled(f)))
-            .collect()
-    }
-
-    /// Notification switches, every unset one resolved to on (top-level only).
-    pub fn notification_prefs(&self) -> NotificationPrefs {
-        self.ui
-            .as_ref()
-            .and_then(|u| u.notifications.as_ref())
-            .map(NotificationPrefs::from)
-            .unwrap_or_else(|| NotificationPrefs::from(&NotificationPrefsConfig::default()))
-    }
-
-    /// Stores every notification switch explicitly.
-    pub fn set_notification_prefs(&mut self, prefs: NotificationPrefs) {
-        self.ui.get_or_insert_with(Default::default).notifications = Some(prefs.into());
-    }
-
-    /// `true` unless the user turned off keeping the computer awake (top-level only).
-    pub fn keep_awake_enabled(&self) -> bool {
-        self.ui.as_ref().and_then(|u| u.keep_awake).unwrap_or(true)
-    }
-
-    /// Stores the keep-awake switch explicitly.
-    pub fn set_keep_awake(&mut self, enabled: bool) {
-        self.ui.get_or_insert_with(Default::default).keep_awake = Some(enabled);
-    }
-
-    /// The saved transcript prompts.
-    pub fn transcript_prompts(&self) -> Vec<TranscriptPrompt> {
-        self.ui
-            .as_ref()
-            .and_then(|u| u.transcript_prompts.clone())
-            .unwrap_or_default()
-    }
-
-    /// Replaces the transcript prompts.
-    pub fn set_transcript_prompts(
-        &mut self,
-        prompts: Vec<TranscriptPrompt>,
-    ) -> Result<(), TranscriptPromptsError> {
-        let prompts = validated_transcript_prompts(prompts)?;
-        self.ui
-            .get_or_insert_with(Default::default)
-            .transcript_prompts = Some(prompts);
-        Ok(())
-    }
 }
 
 impl Limits {
@@ -192,8 +193,9 @@ impl Limits {
 }
 
 impl Effective<MachineSettings> {
-    /// The telemetry fields the organization sets.
-    pub fn managed_telemetry(&self) -> Result<Option<ManagedTelemetryConfig>, SettingsError> {
+    pub(super) fn managed_telemetry(
+        &self,
+    ) -> Result<Option<ManagedTelemetryConfig>, SettingsError> {
         let invalid = |e: serde_json::Error| SettingsError::invalid(Path::new("telemetry"), e);
         let Some(telemetry) = &self.settings.telemetry else {
             return Ok(None);
@@ -218,12 +220,38 @@ impl Effective<MachineSettings> {
     }
 }
 
+/// The telemetry layers of the machine.
+#[derive(Debug, Clone, Default)]
+pub struct TelemetryLayers {
+    user: Option<TelemetryConfig>,
+    managed: Option<ManagedTelemetryConfig>,
+}
+
+impl TelemetryLayers {
+    pub(crate) fn new(
+        user: Option<TelemetryConfig>,
+        managed: Option<ManagedTelemetryConfig>,
+    ) -> Self {
+        Self { user, managed }
+    }
+
+    /// The user's telemetry.
+    pub fn user(&self) -> Option<&TelemetryConfig> {
+        self.user.as_ref()
+    }
+
+    /// The organization's telemetry.
+    pub fn managed(&self) -> Option<&ManagedTelemetryConfig> {
+        self.managed.as_ref()
+    }
+}
+
 impl Effective<ProjectSettings> {
     pub(crate) fn read_only_locked(&self) -> bool {
         self.locks.is_locked("read_only")
     }
 
-    /// Whether the organization sets the list of PII policies.
+    /// Whether the PII policies are locked.
     pub fn pii_policies_locked(&self) -> bool {
         self.locks.is_locked("policy.policies")
     }

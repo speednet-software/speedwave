@@ -48,7 +48,7 @@ A field present in `machine` or `projects` overrides the user's value and is loc
 
 A key at the top level that is not `machine`, `projects` or `limits` is ignored, and the log names it. This includes the keys of the earlier syntax (`telemetry`, `pii_policy`, `access`, `slack`, `browser`, `llm_egress` at the top level): a file in that syntax stops applying after the update, with no migration. Redeploy it in the syntax below.
 
-An unknown field inside `machine` or `projects`, at any depth, is an error that names the key and the file, so a misspelled field cannot leave a locked field open to the user. The keys of a map the user names (`claude.env`, `plugin_settings`, `integrations.plugins`) are not checked.
+An unknown field inside `machine`, `projects` or `limits`, at any depth, is an error that names the key and the file, so a misspelled field cannot leave a locked field open to the user. The keys of a map the user names (`claude.env`, `plugin_settings`, `integrations.plugins`) are not checked.
 
 ### Errors
 
