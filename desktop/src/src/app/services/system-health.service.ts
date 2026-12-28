@@ -46,6 +46,7 @@ export class SystemHealthService implements OnDestroy {
       if (!report || typeof report !== 'object' || !('vm' in report) || !('ide_bridge' in report)) {
         return;
       }
+      this.store.latchMdmApplied(report);
       const serialised = JSON.stringify(report);
       if (serialised === this.lastSerialised) return;
       this.lastSerialised = serialised;
