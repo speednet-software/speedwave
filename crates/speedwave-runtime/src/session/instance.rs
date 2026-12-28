@@ -6,6 +6,8 @@ use crate::consts;
 /// Lands in `/proc/<pid>/environ`, matched by [`kill_by_instance_command`].
 pub const SESSION_INSTANCE_ENV: &str = "SPW_SESSION_INSTANCE_ID";
 
+pub(crate) const DISCOVERY_MARKER_ENV: &str = "SPW_SESSION_DISCOVERY";
+
 /// argv prefix that runs the command under [`consts::SPEEDWAVE_EXEC_WRAPPER`] stamped with
 /// `id`. Prepend to the claude argv so the marker is inherited into the process environment
 /// and the claude secret files are loaded into it.
@@ -82,6 +84,7 @@ pub(crate) fn parse_instance_ids(output: &str) -> std::collections::BTreeSet<Str
 fn list_instances_script() -> String {
     format!(
         "for d in /proc/[0-9]*; do \
+grep -qa '{DISCOVERY_MARKER_ENV}=' \"$d/environ\" 2>/dev/null && continue; \
 tr '\\0' '\\n' < \"$d/environ\" 2>/dev/null | sed -n 's/^{SESSION_INSTANCE_ENV}=//p'; \
 done | sort -u"
     )
@@ -442,6 +445,21 @@ mod tests {
             parse_instance_ids(&output).into_iter().collect::<Vec<_>>(),
             vec!["aaa-111".to_string(), "bbb-222".to_string()]
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_scan_skips_a_slash_discovery_process() {
+        let proc_root = tempfile::tempdir().expect("a fake /proc");
+        plant_proc_entry(proc_root.path(), 11, "aaa-111");
+        let dir = proc_root.path().join("12");
+        std::fs::create_dir(&dir).expect("a discovery entry");
+        let environ = format!(
+            "{SESSION_INSTANCE_ENV}=ddd-444\0{DISCOVERY_MARKER_ENV}=1\0HOME=/home/speedwave\0"
+        );
+        std::fs::write(dir.join("environ"), environ).expect("the fake environ");
+
+        assert_eq!(list_instances_over(proc_root.path()), "aaa-111\n");
     }
 
     #[cfg(unix)]
