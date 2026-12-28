@@ -220,15 +220,15 @@ fn add_plugin_inputs(values: &mut InputValues, inputs: &ComposeInputs<'_>) {
             continue;
         }
         let name = format!("{} {}", fp::PLUGIN_PREFIX, manifest.slug);
-        let digest =
+        let tag =
             plugin::effective_plugin_image_tag(manifest, plugin.tree_digest_hex(), plugin.dir());
-        values.add_owned(CLAUDE_SERVICE, &name, digest.as_bytes());
+        values.add_owned(CLAUDE_SERVICE, &name, plugin.tree_digest_hex().as_bytes());
         let Some(service_id) = manifest.service_id.as_deref() else {
             continue;
         };
         let worker = plugin::derive_compose_name(service_id);
         values.add_service(&worker);
-        values.add_owned(&worker, &name, digest.as_bytes());
+        values.add_owned(&worker, &name, tag.as_bytes());
         if let Some(bridge) = inputs
             .request
             .bridges

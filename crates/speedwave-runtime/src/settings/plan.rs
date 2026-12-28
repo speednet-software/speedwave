@@ -238,8 +238,10 @@ fn identity_with(env: &Env<'_>, alive: &dyn Fn(u32) -> bool) -> String {
     speedwave_crypto::hex_encode(&hasher.finalize())
 }
 
-fn host_workers_alive(data_dir: &Path, alive: &dyn Fn(u32) -> bool) -> Vec<bool> {
-    use crate::host_mcp_process::lock::{read, LockService};
+fn host_worker_locks(
+    data_dir: &Path,
+) -> [(PathBuf, crate::host_mcp_process::lock::LockService); 3] {
+    use crate::host_mcp_process::lock::LockService;
     [
         (
             data_dir.join(crate::consts::MCP_OS_LOCK_FILE),
@@ -256,9 +258,15 @@ fn host_workers_alive(data_dir: &Path, alive: &dyn Fn(u32) -> bool) -> Vec<bool>
             LockService::BrowserMcp,
         ),
     ]
-    .into_iter()
-    .map(|(path, service)| read(&path, service).is_some_and(|lock| alive(lock.pid)))
-    .collect()
+}
+
+fn host_workers_alive(data_dir: &Path, alive: &dyn Fn(u32) -> bool) -> Vec<bool> {
+    host_worker_locks(data_dir)
+        .into_iter()
+        .map(|(path, service)| {
+            crate::host_mcp_process::lock::read(&path, service).is_some_and(|lock| alive(lock.pid))
+        })
+        .collect()
 }
 
 fn slot_of(project: &str) -> &'static Slot {
@@ -305,17 +313,13 @@ fn watched_stamps(data_dir: &Path, project: &str) -> Result<Stamps, SettingsErro
     let mut roots = vec![
         super::io::machine_path(data_dir),
         super::io::project_path(data_dir, project)?,
-        data_dir.join(crate::consts::MCP_OS_LOCK_FILE),
-        data_dir.join(crate::consts::PII_NER_LOCK_FILE),
-        data_dir
-            .join(speedwave_browser_protocol::BROWSER_SUBDIR)
-            .join(crate::consts::BROWSER_MCP_LOCK_FILE),
         data_dir.join("secrets").join(project),
         data_dir.join("secret-store.key"),
         crate::compose::resolve_tokens_dir_in(data_dir, project),
         crate::plugin::plugins_base_dir_in(data_dir),
         crate::plugin::plugin_state_base_in(data_dir),
     ];
+    roots.extend(host_worker_locks(data_dir).map(|(path, _)| path));
     if let Ok(Some(source)) = crate::managed_config::policy_source(data_dir) {
         roots.push(source.path);
     }

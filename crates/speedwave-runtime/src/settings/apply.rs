@@ -106,6 +106,9 @@ pub enum ApplyError {
     /// The settings changed since the plan the caller saw.
     #[error("ustawienia zmieniły się od czasu planu")]
     PlanChanged,
+    /// The plan differs after the image build, because of its outcome.
+    #[error("plan zmienił się po budowaniu obrazów (wynik budowania wtyczek)")]
+    PlanChangedByBuild,
     /// The settings could not be read.
     #[error(transparent)]
     Settings(#[from] SettingsError),
@@ -235,7 +238,11 @@ fn run_locked(
     probe: &dyn StackProbe,
 ) -> Result<Applied, ApplyError> {
     let computed = plan::compute(env, project)?;
-    check_expected(input.expected.as_ref(), &computed.id)?;
+    check_expected(
+        input.expected.as_ref(),
+        &computed.id,
+        ApplyError::PlanChanged,
+    )?;
     if input.intent == Intent::Converge && !probe.runs(project) {
         Ok(Applied {
             applied: Vec::new(),
@@ -250,9 +257,10 @@ fn run_locked(
 fn check_expected(
     expected: Option<&plan::PlanId>,
     current: &plan::PlanId,
+    changed: ApplyError,
 ) -> Result<(), ApplyError> {
     match expected {
-        Some(expected) if expected != current => Err(ApplyError::PlanChanged),
+        Some(expected) if expected != current => Err(changed),
         _ => Ok(()),
     }
 }
@@ -267,7 +275,14 @@ fn start(
     check_prerequisites()?;
     let inputs = plan::load_project(env.data_dir, project)?;
     let state = applied::read(env.data_dir, project).unwrap_or_default();
-    let first = render_confirmed(env, project, &inputs, &state, input)?;
+    let first = render_confirmed(
+        env,
+        project,
+        &inputs,
+        &state,
+        input,
+        ApplyError::PlanChanged,
+    )?;
     let images_built = build_images(env, build_root, rt, &inputs, input)?;
     let rendered = render_after_plugin_images(env, project, &inputs, &state, input, first)?;
     let targets = targets(&input.intent, &rendered.fingerprints, &state)?;
@@ -288,10 +303,11 @@ fn render_confirmed(
     inputs: &ProjectInputs,
     state: &AppliedState,
     input: &ApplyInput<'_>,
+    changed: ApplyError,
 ) -> Result<compose::Rendered, ApplyError> {
     let rendered = render_checked(env, project, inputs)?;
     let id = plan::assemble(rendered.fingerprints.clone(), Some(state)).id;
-    check_expected(input.expected.as_ref(), &id).map(|()| rendered)
+    check_expected(input.expected.as_ref(), &id, changed).map(|()| rendered)
 }
 
 fn render_after_plugin_images(
@@ -305,7 +321,14 @@ fn render_after_plugin_images(
     if inputs.integrations.enabled_plugin_service_ids().is_empty() {
         Ok(first)
     } else {
-        render_confirmed(env, project, inputs, state, input)
+        render_confirmed(
+            env,
+            project,
+            inputs,
+            state,
+            input,
+            ApplyError::PlanChangedByBuild,
+        )
     }
 }
 
@@ -1526,6 +1549,34 @@ mod tests {
             "{:?}",
             after.services
         );
+    }
+
+    #[test]
+    fn a_changed_plugin_tree_restarts_claude_but_not_a_worker_held_on_its_image() {
+        let _unsigned = crate::signing::test_support::UnsignedBypassGuard::new();
+        let fixture = Fixture::new("apply-plugin-claude", &[]);
+        install_plugin(&fixture);
+        let (rt, _) = plugin_runtime(&fixture, false);
+        fixture.run(&rt, &Intent::Start, None, false).unwrap();
+        let running = plugin_image_line(&fixture);
+        let tag = running.trim_start_matches("image: ");
+        let plugins = crate::plugin::plugins_base_dir_in(fixture.data.path());
+        crate::plugin::write_image_fallback_tag_for(&plugins, "example-plugin", tag).unwrap();
+        std::fs::write(
+            plugins.join("example-plugin").join("Containerfile"),
+            "FROM scratch\nLABEL changed=1",
+        )
+        .unwrap();
+
+        let plan = fixture.computed();
+
+        let pending: Vec<&str> = plan
+            .services
+            .iter()
+            .filter(|entry| entry.restart_needed.is_some())
+            .map(|entry| entry.service.as_str())
+            .collect();
+        assert_eq!(pending, vec!["claude"]);
     }
 
     #[test]
