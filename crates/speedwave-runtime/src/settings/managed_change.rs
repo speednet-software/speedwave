@@ -15,7 +15,7 @@ use crate::runtime::LockedRuntime;
 pub struct ManagedApplied {
     /// Services recreated on the new settings.
     pub services: Vec<String>,
-    /// Polish names of the inputs the organization changed.
+    /// Names of the inputs the organization changed.
     pub fields: Vec<String>,
 }
 
@@ -311,7 +311,7 @@ mod tests {
         let (done, handles) = apply_change(&fixture, true);
 
         assert_eq!(done.services, vec!["mcp-hub", "proxy"]);
-        assert_eq!(done.fields, vec!["tryb dostępu"]);
+        assert_eq!(done.fields, vec!["access mode"]);
         assert_eq!(recreated(&handles), vec!["mcp-hub", "proxy"]);
         assert_eq!(waiting(&fixture), vec!["mcp-redmine"]);
     }
@@ -350,7 +350,7 @@ mod tests {
         let (done, _) = apply_change(&fixture, true);
 
         assert_eq!(done.services, vec!["mcp-hub", "proxy"]);
-        assert_eq!(done.fields, vec!["tryb dostępu"]);
+        assert_eq!(done.fields, vec!["access mode"]);
     }
 
     #[test]
@@ -394,7 +394,7 @@ mod tests {
 
         assert_eq!(
             managed["mcp-hub"].iter().collect::<Vec<_>>(),
-            vec!["tryb dostępu"]
+            vec!["access mode"]
         );
         assert!(managed["claude"].is_empty());
     }

@@ -153,7 +153,7 @@ mod tests {
             failures: BTreeSet::from(["proxy".to_string()]),
             managed: BTreeMap::from([(
                 "claude".to_string(),
-                BTreeSet::from(["polityka PII".to_string()]),
+                BTreeSet::from(["PII policy".to_string()]),
             )]),
         };
 
