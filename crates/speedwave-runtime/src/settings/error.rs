@@ -12,9 +12,9 @@ pub enum SettingsError {
     Corrupt {
         /// Path of the file.
         file: String,
-        /// Line of the error, counted from 1.
+        /// Line.
         line: usize,
-        /// Column of the error, counted from 1.
+        /// Column.
         column: usize,
         /// What the parser found.
         reason: String,
@@ -22,7 +22,7 @@ pub enum SettingsError {
     /// A value that is not allowed.
     #[error("{file} is invalid: {reason}")]
     Invalid {
-        /// Path of the file, or a description of the merged result.
+        /// File.
         file: String,
         /// What is wrong.
         reason: String,

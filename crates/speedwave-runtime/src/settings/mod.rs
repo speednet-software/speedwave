@@ -7,6 +7,7 @@ mod repo;
 mod schema;
 mod types;
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use serde::de::DeserializeOwned;
@@ -277,8 +278,10 @@ fn load_machine_with(
 
 fn write_imported(data_dir: &Path, legacy: &LegacyConfig) -> Result<usize, SettingsError> {
     let (machine, projects) = legacy::split(legacy);
+    let mut seen = BTreeSet::new();
     let planned = projects
         .iter()
+        .filter(|(name, _)| seen.insert(name.as_str()))
         .map(|(name, settings)| {
             let path = io::project_path(data_dir, name)?;
             to_layer(settings, &path).map(|layer| (path, layer))
@@ -855,6 +858,22 @@ mod tests {
         assert_eq!(again, None);
         let acme: ProjectSettings = io::read(&acme).unwrap();
         assert_eq!(acme.effort_pin.as_deref(), Some("edited"));
+    }
+
+    #[test]
+    fn a_project_name_listed_twice_keeps_the_settings_of_its_first_entry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let entry = |pin: &str| json!({"name": "acme", "dir": "/work/acme", "effort_pin": pin});
+        write_legacy(
+            &data_dir,
+            &json!({"projects": [entry("high"), entry("low")]}),
+        );
+        let imported = import_legacy_config(&data_dir).unwrap();
+        assert_eq!(imported, Some(1));
+        let acme: ProjectSettings =
+            io::read(&io::project_path(&data_dir, "acme").unwrap()).unwrap();
+        assert_eq!(acme.effort_pin.as_deref(), Some("high"));
     }
 
     #[test]

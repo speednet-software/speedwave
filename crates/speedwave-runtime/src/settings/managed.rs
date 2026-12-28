@@ -430,6 +430,42 @@ mod tests {
     }
 
     #[test]
+    fn a_repeated_key_inside_llm_egress_fails_without_naming_a_value() {
+        let text = parsed(
+            r#"{"limits":{"llm_egress":{"anthropic_base_url":"https://gw.example/a","headers":{"X-A":"SENTINEL-997-first"},"headers":{"X-A":"SENTINEL-997-second"}}}}"#,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(text.contains("llm_egress"), "{text}");
+        assert!(!text.contains("SENTINEL-997"), "{text}");
+    }
+
+    #[test]
+    fn a_malformed_llm_egress_error_names_the_block_and_never_a_value() {
+        for field in [
+            r#""headers":"X-Auditor-Host-Token=SENTINEL-997-token""#,
+            r#""headers":{"X-Auditor-Host-Token":424242}"#,
+            r#""project_header":987654"#,
+        ] {
+            let body = format!(
+                r#"{{"limits":{{"llm_egress":{{"anthropic_base_url":"https://gw.example/a",{field}}}}}}}"#
+            );
+            let text = parsed(&body).unwrap_err().to_string();
+            assert!(text.contains("llm_egress"), "{text}");
+            for value in ["SENTINEL-997", "424242", "987654"] {
+                assert!(!text.contains(value), "{text}");
+            }
+        }
+        let text = parsed(r#"{"limits":{"llm_egress":{"anthropic_base_url":424242}}}"#)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            text.contains("llm_egress") && !text.contains("424242"),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn an_absent_file_forces_nothing() {
         let tmp = tempfile::tempdir().unwrap();
         let managed = read(&tmp.path().join("managed-config.json"), false).unwrap();

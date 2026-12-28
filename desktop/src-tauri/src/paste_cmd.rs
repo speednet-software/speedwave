@@ -413,8 +413,8 @@ fn resolve_project_dir(project: &str) -> Result<PathBuf, String> {
     let machine = settings::load_machine().map_err(|e| format!("settings load: {e}"))?;
     let entry = machine
         .settings
-        .find_project(project)
-        .ok_or_else(|| format!("project '{project}' not found"))?;
+        .require_project(project)
+        .map_err(|e| e.to_string())?;
     let dir = PathBuf::from(&entry.dir);
     if !dir.is_dir() {
         return Err(format!(

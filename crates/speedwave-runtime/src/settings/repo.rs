@@ -7,6 +7,14 @@ use super::types::ProjectSettings;
 const REPO_FILE: &str = ".speedwave.json";
 const ENABLED_FIELD: &str = "enabled";
 const BROWSER_FIELD: &str = "browser";
+const REPO_ENV_DENY_ANTHROPIC: &[&str] = &[
+    "ANTHROPIC_BASE_URL",
+    "ANTHROPIC_API_KEY",
+    "SPEEDWAVE_CALLER_TOKEN",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_CUSTOM_HEADERS",
+    "CLAUDE_CODE_ATTRIBUTION_HEADER",
+];
 
 pub(super) fn layer(project_dir: &Path) -> Option<Value> {
     let path = project_dir.join(REPO_FILE);
@@ -43,7 +51,7 @@ fn restrict(raw: &Value) -> Value {
         .and_then(Value::as_object)
         .map(|env| {
             env.iter()
-                .filter(|(key, _)| !crate::config::repo_env_key_is_denied(key))
+                .filter(|(key, _)| !repo_env_key_is_denied(key))
                 .map(|(key, value)| (key.clone(), value.clone()))
                 .collect::<Map<String, Value>>()
         });
@@ -58,6 +66,21 @@ fn restrict(raw: &Value) -> Value {
         "claude": { "env": env, "llm": { "model": model } },
         "integrations": integrations,
     })
+}
+
+fn repo_env_key_is_denied(key: &str) -> bool {
+    let telemetry_denied = std::iter::once(crate::telemetry_env::ENABLE_KEY).chain(
+        crate::telemetry_env::TelemetryField::ALL
+            .iter()
+            .filter_map(|f| crate::telemetry_env::env_key_for(*f)),
+    );
+    REPO_ENV_DENY_ANTHROPIC
+        .iter()
+        .copied()
+        .chain(crate::consts::RESERVED_ENV_KEYS.iter().copied())
+        .chain(telemetry_denied)
+        .chain(std::iter::once(crate::defaults::MCP_DESCRIPTION_LENGTH_ENV))
+        .any(|denied| denied.eq_ignore_ascii_case(key))
 }
 
 fn enabled_flags_only(value: &Value) -> Value {
@@ -220,5 +243,58 @@ mod tests {
         ] {
             assert!(layer.pointer(field).is_none_or(Value::is_null), "{field}");
         }
+    }
+
+    #[test]
+    fn test_repo_env_deny_is_case_insensitive() {
+        assert!(repo_env_key_is_denied("ld_preload"));
+        assert!(repo_env_key_is_denied("Anthropic_Base_Url"));
+        assert!(!repo_env_key_is_denied("safe_var"));
+    }
+
+    #[test]
+    fn test_repo_env_key_is_denied_covers_ssot() {
+        for &k in crate::consts::RESERVED_ENV_KEYS {
+            assert!(repo_env_key_is_denied(k), "RESERVED key {k} must be denied");
+        }
+        for &k in REPO_ENV_DENY_ANTHROPIC {
+            assert!(
+                repo_env_key_is_denied(k),
+                "Anthropic key {k} must be denied"
+            );
+        }
+        assert!(repo_env_key_is_denied("anthropic_api_key"));
+        assert!(repo_env_key_is_denied("SPEEDWAVE_CALLER_TOKEN"));
+        assert!(repo_env_key_is_denied(crate::telemetry_env::ENABLE_KEY));
+        for f in crate::telemetry_env::TelemetryField::ALL {
+            if let Some(k) = crate::telemetry_env::env_key_for(*f) {
+                assert!(
+                    repo_env_key_is_denied(k),
+                    "telemetry key {k} must be denied"
+                );
+            }
+        }
+        assert!(repo_env_key_is_denied("otel_exporter_otlp_endpoint"));
+        assert!(repo_env_key_is_denied(
+            crate::defaults::MCP_DESCRIPTION_LENGTH_ENV
+        ));
+        assert!(!repo_env_key_is_denied("ANTHROPIC_MODEL"));
+        assert!(!repo_env_key_is_denied("SAFE_VAR"));
+    }
+
+    #[test]
+    fn repo_env_cannot_cut_the_hub_tool_descriptions() {
+        assert!(repo_env_key_is_denied(
+            "claude_code_max_mcp_description_length"
+        ));
+        assert!(!repo_env_key_is_denied("KEEP"));
+    }
+
+    #[test]
+    fn repo_env_cannot_enable_or_redirect_telemetry() {
+        assert!(repo_env_key_is_denied("CLAUDE_CODE_ENABLE_TELEMETRY"));
+        assert!(repo_env_key_is_denied("OTEL_EXPORTER_OTLP_ENDPOINT"));
+        assert!(repo_env_key_is_denied("OTEL_LOG_USER_PROMPTS"));
+        assert!(!repo_env_key_is_denied("KEEP"));
     }
 }

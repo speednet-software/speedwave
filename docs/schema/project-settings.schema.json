@@ -745,7 +745,7 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "Settings of one project: `~/.speedwave/projects/<project>/settings.json`.",
+  "description": "Project settings.",
   "properties": {
     "claude": {
       "anyOf": [
@@ -759,7 +759,7 @@
       "description": "Claude container overrides."
     },
     "effort_pin": {
-      "description": "Persistent effort pin, one of the Claude Code effort levels.",
+      "description": "Effort pin.",
       "type": [
         "string",
         "null"

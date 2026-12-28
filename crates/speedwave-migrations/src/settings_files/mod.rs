@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use speedwave_runtime::api::settings::import_legacy_config;
+use speedwave_runtime::api::settings::{import_legacy_config, LEGACY_CONFIG_FILE};
 
 use crate::Migration;
 
@@ -13,7 +13,7 @@ fn migrate(data_dir: &Path, messages: &mut Vec<String>) -> Result<(), String> {
     let imported = import_legacy_config(data_dir).map_err(|e| e.to_string())?;
     if let Some(projects) = imported {
         messages.push(format!(
-            "settings files: {projects} project(s) moved from config.json into settings files"
+            "settings files: {projects} project(s) moved from {LEGACY_CONFIG_FILE} into settings files"
         ));
     }
     Ok(())

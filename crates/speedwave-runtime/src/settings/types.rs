@@ -26,7 +26,7 @@ pub struct RegisteredProject {
     pub dir: String,
 }
 
-/// Settings of the machine: `~/.speedwave/settings.json`.
+/// Machine settings.
 #[derive(Serialize, Deserialize, Default, Clone, Debug, JsonSchema)]
 pub struct MachineSettings {
     /// All registered projects.
@@ -51,7 +51,7 @@ impl MachineSettings {
     /// Finds a registered project or fails.
     pub fn require_project(&self, name: &str) -> anyhow::Result<&RegisteredProject> {
         self.find_project(name)
-            .ok_or_else(|| anyhow::anyhow!("project '{name}' is not registered"))
+            .ok_or_else(|| SettingsError::UnknownProject(name.to_string()).into())
     }
 
     /// Whether the feature is on.
@@ -124,7 +124,7 @@ impl MachineSettings {
     }
 }
 
-/// Settings of one project: `~/.speedwave/projects/<project>/settings.json`.
+/// Project settings.
 #[derive(Serialize, Deserialize, Default, Clone, Debug, JsonSchema)]
 pub struct ProjectSettings {
     /// Claude container overrides.
@@ -137,7 +137,7 @@ pub struct ProjectSettings {
     /// PII policy selection.
     #[serde(default)]
     pub policy: Option<PiiPolicyUserConfig>,
-    /// Persistent effort pin, one of the Claude Code effort levels.
+    /// Effort pin.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort_pin: Option<String>,
     /// Project-wide read-only mode.
@@ -159,37 +159,6 @@ pub struct Effective<T> {
     pub settings: T,
     /// The locks.
     pub locks: Locks,
-}
-
-/// The locked fields.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Locks(BTreeSet<String>);
-
-impl Locks {
-    pub(super) fn new(paths: BTreeSet<String>) -> Self {
-        Self(paths)
-    }
-
-    /// Whether `field` is locked.
-    pub fn is_locked(&self, field: &str) -> bool {
-        merge::first_overlap(field, &self.0).is_some()
-    }
-}
-
-/// Constraints of the organization that are not values of a settings field.
-#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Limits {
-    /// Limits of the browser integration.
-    pub browser: Option<OrganizationLimits>,
-    #[schemars(description = "Gateway for the Anthropic route.")]
-    pub(crate) llm_egress: Option<LlmEgress>,
-}
-
-impl Limits {
-    pub(crate) fn restricts_llm_to_anthropic(&self) -> bool {
-        self.llm_egress.is_some()
-    }
 }
 
 impl Effective<MachineSettings> {
@@ -220,6 +189,52 @@ impl Effective<MachineSettings> {
     }
 }
 
+impl Effective<ProjectSettings> {
+    pub(crate) fn read_only_locked(&self) -> bool {
+        self.locks.is_locked("read_only")
+    }
+
+    /// Whether the PII policies are locked.
+    pub fn pii_policies_locked(&self) -> bool {
+        self.locks.is_locked("policy.policies")
+    }
+
+    pub(crate) fn slack_message_footer_locked(&self) -> bool {
+        self.locks.is_locked("integrations.slack_message_footer")
+    }
+}
+
+/// The locked fields.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Locks(BTreeSet<String>);
+
+impl Locks {
+    pub(super) fn new(paths: BTreeSet<String>) -> Self {
+        Self(paths)
+    }
+
+    /// Whether `field` is locked.
+    pub fn is_locked(&self, field: &str) -> bool {
+        merge::first_overlap(field, &self.0).is_some()
+    }
+}
+
+/// Organization limits.
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Limits {
+    /// Limits of the browser integration.
+    pub browser: Option<OrganizationLimits>,
+    #[schemars(description = "Gateway for the Anthropic route.")]
+    pub(crate) llm_egress: Option<LlmEgress>,
+}
+
+impl Limits {
+    pub(crate) fn restricts_llm_to_anthropic(&self) -> bool {
+        self.llm_egress.is_some()
+    }
+}
+
 /// The telemetry layers of the machine.
 #[derive(Debug, Clone, Default)]
 pub struct TelemetryLayers {
@@ -228,7 +243,7 @@ pub struct TelemetryLayers {
 }
 
 impl TelemetryLayers {
-    pub(crate) fn new(
+    pub(super) fn new(
         user: Option<TelemetryConfig>,
         managed: Option<ManagedTelemetryConfig>,
     ) -> Self {
@@ -243,21 +258,6 @@ impl TelemetryLayers {
     /// The organization's telemetry.
     pub fn managed(&self) -> Option<&ManagedTelemetryConfig> {
         self.managed.as_ref()
-    }
-}
-
-impl Effective<ProjectSettings> {
-    pub(crate) fn read_only_locked(&self) -> bool {
-        self.locks.is_locked("read_only")
-    }
-
-    /// Whether the PII policies are locked.
-    pub fn pii_policies_locked(&self) -> bool {
-        self.locks.is_locked("policy.policies")
-    }
-
-    pub(crate) fn slack_message_footer_locked(&self) -> bool {
-        self.locks.is_locked("integrations.slack_message_footer")
     }
 }
 

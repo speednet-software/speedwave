@@ -247,9 +247,9 @@ fn registered_project_dir(project: &str) -> Result<String, String> {
     let machine = settings::load_machine().map_err(|e| e.to_string())?;
     machine
         .settings
-        .find_project(project)
+        .require_project(project)
         .map(|p| p.dir.clone())
-        .ok_or_else(|| format!("project '{}' not found", project))
+        .map_err(|e| e.to_string())
 }
 
 pub(crate) fn format_security_violations(

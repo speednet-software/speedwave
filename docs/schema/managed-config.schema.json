@@ -341,7 +341,7 @@
     },
     "Limits": {
       "additionalProperties": false,
-      "description": "Constraints of the organization that are not values of a settings field.",
+      "description": "Organization limits.",
       "properties": {
         "browser": {
           "anyOf": [
@@ -979,7 +979,7 @@
       "type": "object"
     },
     "ProjectSettings": {
-      "description": "Settings of one project: `~/.speedwave/projects/<project>/settings.json`.",
+      "description": "Project settings.",
       "properties": {
         "claude": {
           "anyOf": [
@@ -993,7 +993,7 @@
           "description": "Claude container overrides."
         },
         "effort_pin": {
-          "description": "Persistent effort pin, one of the Claude Code effort levels.",
+          "description": "Effort pin.",
           "type": [
             "string",
             "null"

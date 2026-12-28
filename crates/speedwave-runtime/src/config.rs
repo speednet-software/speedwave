@@ -1,6 +1,6 @@
 use crate::defaults;
 use crate::git_allowlist::GitForgeService;
-use crate::settings::{Limits, MachineSettings, ProjectSettings, TelemetryLayers};
+use crate::settings::{Limits, MachineSettings, ProjectSettings};
 use crate::transcript_prompts::TranscriptPrompt;
 use serde::{Deserialize, Serialize};
 use speedwave_access_policy::AccessMode;
@@ -1414,8 +1414,7 @@ enum TelemetryFault {
     Local(anyhow::Error),
 }
 
-/// Merges the user and MDM telemetry layers per-field (MDM wins + locks), then
-/// gates: `enabled=false` suppresses output, `enabled=true` w/o endpoint fails closed.
+/// Resolves the telemetry of the user and organization layers.
 pub fn resolve_telemetry(
     user: Option<&TelemetryConfig>,
     managed: Option<&ManagedTelemetryConfig>,
@@ -1665,7 +1664,8 @@ impl Default for ResolvedClaudeConfig {
 /// Checks the telemetry policy at boot.
 pub fn check_telemetry_policy_at_boot() -> anyhow::Result<()> {
     crate::settings::limits()?;
-    check_telemetry_policy(&crate::settings::load_telemetry_for_boot()?)
+    let layers = crate::settings::load_telemetry_for_boot()?;
+    check_telemetry_policy(layers.user(), layers.managed())
 }
 
 /// Resolves the config of a project.
@@ -1683,10 +1683,12 @@ pub(crate) fn resolve_project_config_in(
     let (settings, repo_model) = crate::settings::load_with_repo_model_in(data_dir, project)?;
     let limits = crate::settings::limits_in(data_dir)?;
     let policy_file = crate::managed_config::policy_file_label(data_dir);
+    let telemetry = crate::settings::load_telemetry_in(data_dir)?;
     resolve_from(ResolveInputs {
         data_dir,
         project,
-        telemetry: crate::settings::load_telemetry_in(data_dir)?,
+        telemetry_user: telemetry.user(),
+        telemetry_managed: telemetry.managed(),
         machine: &machine.settings,
         read_only_locked: settings.read_only_locked(),
         pii_policies_locked: settings.pii_policies_locked(),
@@ -1725,7 +1727,8 @@ struct ResolveInputs<'a> {
     project: &'a str,
     machine: &'a MachineSettings,
     settings: &'a ProjectSettings,
-    telemetry: TelemetryLayers,
+    telemetry_user: Option<&'a TelemetryConfig>,
+    telemetry_managed: Option<&'a ManagedTelemetryConfig>,
     read_only_locked: bool,
     pii_policies_locked: bool,
     repo_model: Option<String>,
@@ -1741,7 +1744,8 @@ fn resolve_from(
         project,
         machine,
         settings,
-        telemetry,
+        telemetry_user,
+        telemetry_managed,
         read_only_locked,
         pii_policies_locked,
         repo_model,
@@ -1749,7 +1753,9 @@ fn resolve_from(
         policy_file,
     } = inputs;
 
-    if let Some(TelemetryFault::Organization(error)) = telemetry_fault(&telemetry) {
+    if let Some(TelemetryFault::Organization(error)) =
+        telemetry_fault(telemetry_user, telemetry_managed)
+    {
         anyhow::bail!(
             "{policy_file}: the organization telemetry policy cannot be applied: {error:#}. \
              Contact your administrator to correct the managed configuration."
@@ -1759,7 +1765,7 @@ fn resolve_from(
     let mut env = defaults::base_env();
     let mut integrations = ResolvedIntegrationsConfig::default();
 
-    let resolved_tel = resolve_telemetry(telemetry.user(), telemetry.managed());
+    let resolved_tel = resolve_telemetry(telemetry_user, telemetry_managed);
     let tel_env = resolved_tel
         .as_ref()
         .ok()
@@ -1869,8 +1875,11 @@ fn resolve_from(
     Ok((claude, integrations))
 }
 
-fn check_telemetry_policy(layers: &TelemetryLayers) -> anyhow::Result<()> {
-    match telemetry_fault(layers) {
+fn check_telemetry_policy(
+    user: Option<&TelemetryConfig>,
+    managed: Option<&ManagedTelemetryConfig>,
+) -> anyhow::Result<()> {
+    match telemetry_fault(user, managed) {
         None => Ok(()),
         Some(TelemetryFault::Organization(error)) => Err(error),
         Some(TelemetryFault::Local(error)) => Err(anyhow::anyhow!(
@@ -1879,24 +1888,27 @@ fn check_telemetry_policy(layers: &TelemetryLayers) -> anyhow::Result<()> {
     }
 }
 
-fn telemetry_fault(layers: &TelemetryLayers) -> Option<TelemetryFault> {
-    resolve_telemetry(layers.user(), layers.managed())
+fn telemetry_fault(
+    user: Option<&TelemetryConfig>,
+    managed: Option<&ManagedTelemetryConfig>,
+) -> Option<TelemetryFault> {
+    resolve_telemetry(user, managed)
         .err()
-        .and_then(|error| classify_telemetry_fault(layers, error))
+        .and_then(|error| classify_telemetry_fault(user, managed, error))
 }
 
 fn classify_telemetry_fault(
-    layers: &TelemetryLayers,
+    user: Option<&TelemetryConfig>,
+    managed: Option<&ManagedTelemetryConfig>,
     error: anyhow::Error,
 ) -> Option<TelemetryFault> {
     let endpoint = error.downcast_ref::<InvalidOtlpEndpoint>();
     let organization_endpoint = endpoint.is_some_and(|ep| ep.mdm_locked);
-    let degrades = endpoint.is_some_and(|ep| !ep.mdm_locked)
-        && layers.managed().and_then(|m| m.enabled) != Some(true);
+    let degrades =
+        endpoint.is_some_and(|ep| !ep.mdm_locked) && managed.and_then(|m| m.enabled) != Some(true);
     if degrades {
         None
-    } else if organization_endpoint
-        || (layers.managed().is_some() && resolve_telemetry(layers.user(), None).is_ok())
+    } else if organization_endpoint || (managed.is_some() && resolve_telemetry(user, None).is_ok())
     {
         Some(TelemetryFault::Organization(error))
     } else {
@@ -2000,29 +2012,6 @@ fn apply_integrations_layer(result: &mut ResolvedIntegrationsConfig, layer: &Int
     }
 }
 
-const REPO_ENV_DENY_ANTHROPIC: &[&str] = &[
-    "ANTHROPIC_BASE_URL",
-    "ANTHROPIC_API_KEY",
-    "SPEEDWAVE_CALLER_TOKEN",
-    "ANTHROPIC_AUTH_TOKEN",
-    "ANTHROPIC_CUSTOM_HEADERS",
-    "CLAUDE_CODE_ATTRIBUTION_HEADER",
-];
-
-pub(crate) fn repo_env_key_is_denied(key: &str) -> bool {
-    let telemetry_denied = std::iter::once(crate::telemetry_env::ENABLE_KEY).chain(
-        crate::telemetry_env::TelemetryField::ALL
-            .iter()
-            .filter_map(|f| crate::telemetry_env::env_key_for(*f)),
-    );
-    REPO_ENV_DENY_ANTHROPIC
-        .iter()
-        .copied()
-        .chain(crate::consts::RESERVED_ENV_KEYS.iter().copied())
-        .chain(telemetry_denied)
-        .chain(std::iter::once(crate::defaults::MCP_DESCRIPTION_LENGTH_ENV))
-        .any(|denied| denied.eq_ignore_ascii_case(key))
-}
 #[cfg(test)]
 #[expect(
     clippy::unwrap_used,
@@ -2046,7 +2035,8 @@ mod tests {
             project: "test-project",
             machine,
             settings,
-            telemetry: layers(machine.telemetry.as_ref(), None),
+            telemetry_user: machine.telemetry.as_ref(),
+            telemetry_managed: None,
             read_only_locked: false,
             pii_policies_locked: false,
             repo_model: None,
@@ -2094,7 +2084,8 @@ mod tests {
         limits: &Limits,
     ) -> ResolvedClaudeConfig {
         resolve_from(ResolveInputs {
-            telemetry: layers(None, telemetry_policy.as_ref()),
+            telemetry_user: None,
+            telemetry_managed: telemetry_policy.as_ref(),
             read_only_locked,
             pii_policies_locked,
             ..resolve_inputs(data_dir, &MachineSettings::default(), settings, limits)
@@ -3287,13 +3278,6 @@ mod tests {
         assert!(err.downcast_ref::<InvalidOtlpEndpoint>().is_some());
     }
 
-    fn layers(
-        user: Option<&TelemetryConfig>,
-        managed: Option<&ManagedTelemetryConfig>,
-    ) -> TelemetryLayers {
-        TelemetryLayers::new(user.cloned(), managed.cloned())
-    }
-
     fn bad_endpoint() -> String {
         "http://198.18.0.10:4318".into()
     }
@@ -3307,7 +3291,8 @@ mod tests {
         };
         let tmp = tempfile::tempdir().unwrap();
         let error = resolve_from(ResolveInputs {
-            telemetry: layers(None, Some(&managed)),
+            telemetry_user: None,
+            telemetry_managed: Some(&managed),
             policy_file: "/Library/Speedwave/managed-config.json",
             ..resolve_inputs(
                 tmp.path(),
@@ -3336,7 +3321,8 @@ mod tests {
         };
         let tmp = tempfile::tempdir().unwrap();
         let error = resolve_from(ResolveInputs {
-            telemetry: layers(None, Some(&managed)),
+            telemetry_user: None,
+            telemetry_managed: Some(&managed),
             policy_file: "/Library/Speedwave/managed-config.json",
             ..resolve_inputs(
                 tmp.path(),
@@ -3359,7 +3345,7 @@ mod tests {
             enabled: Some(true),
             ..Default::default()
         };
-        let error = check_telemetry_policy(&layers(None, Some(&managed))).unwrap_err();
+        let error = check_telemetry_policy(None, Some(&managed)).unwrap_err();
         assert!(!error
             .to_string()
             .contains("no organization policy involved"));
@@ -3376,7 +3362,7 @@ mod tests {
             enabled: Some(true),
             ..Default::default()
         };
-        let error = check_telemetry_policy(&layers(Some(&user), Some(&managed))).unwrap_err();
+        let error = check_telemetry_policy(Some(&user), Some(&managed)).unwrap_err();
         assert!(error
             .to_string()
             .contains("no organization policy involved"));
@@ -3391,7 +3377,8 @@ mod tests {
         };
         let tmp = tempfile::tempdir().unwrap();
         let (claude, _) = resolve_from(ResolveInputs {
-            telemetry: layers(Some(&user), None),
+            telemetry_user: Some(&user),
+            telemetry_managed: None,
             ..resolve_inputs(
                 tmp.path(),
                 &MachineSettings::default(),
@@ -3419,7 +3406,8 @@ mod tests {
         };
         let tmp = tempfile::tempdir().unwrap();
         let (claude, _) = resolve_from(ResolveInputs {
-            telemetry: layers(None, Some(&managed)),
+            telemetry_user: None,
+            telemetry_managed: Some(&managed),
             ..resolve_inputs(
                 tmp.path(),
                 &MachineSettings::default(),
@@ -3442,7 +3430,7 @@ mod tests {
             };
             assert!(resolve_telemetry(Some(&user), None).is_err());
             assert!(
-                check_telemetry_policy(&layers(Some(&user), None)).is_ok(),
+                check_telemetry_policy(Some(&user), None).is_ok(),
                 "{endpoint}"
             );
         }
@@ -3459,7 +3447,7 @@ mod tests {
             log_user_prompts: Some(false),
             ..Default::default()
         };
-        assert!(check_telemetry_policy(&layers(Some(&user), Some(&managed))).is_ok());
+        assert!(check_telemetry_policy(Some(&user), Some(&managed)).is_ok());
     }
 
     #[test]
@@ -3469,7 +3457,7 @@ mod tests {
             endpoint: Some(bad_endpoint()),
             ..Default::default()
         };
-        assert!(check_telemetry_policy(&layers(None, Some(&managed))).is_err());
+        assert!(check_telemetry_policy(None, Some(&managed)).is_err());
         let user_on = TelemetryConfig {
             enabled: Some(true),
             ..Default::default()
@@ -3478,7 +3466,7 @@ mod tests {
             endpoint: Some(bad_endpoint()),
             ..Default::default()
         };
-        assert!(check_telemetry_policy(&layers(Some(&user_on), Some(&endpoint_only))).is_err());
+        assert!(check_telemetry_policy(Some(&user_on), Some(&endpoint_only)).is_err());
     }
 
     #[test]
@@ -3492,8 +3480,8 @@ mod tests {
             endpoint: Some(bad_endpoint()),
             ..Default::default()
         };
-        assert!(check_telemetry_policy(&layers(Some(&user), Some(&managed))).is_err());
-        assert!(check_telemetry_policy(&layers(None, Some(&managed))).is_err());
+        assert!(check_telemetry_policy(Some(&user), Some(&managed)).is_err());
+        assert!(check_telemetry_policy(None, Some(&managed)).is_err());
     }
 
     #[test]
@@ -3502,7 +3490,7 @@ mod tests {
             enabled: Some(true),
             ..Default::default()
         };
-        let error = check_telemetry_policy(&layers(Some(&user), None)).unwrap_err();
+        let error = check_telemetry_policy(Some(&user), None).unwrap_err();
         assert!(error
             .to_string()
             .contains("no organization policy involved"));
@@ -3510,20 +3498,20 @@ mod tests {
 
     #[test]
     fn the_boot_check_passes_for_valid_and_disabled_configs() {
-        assert!(check_telemetry_policy(&layers(None, None)).is_ok());
+        assert!(check_telemetry_policy(None, None).is_ok());
         let valid = TelemetryConfig {
             enabled: Some(true),
             endpoint: Some("https://collector.example.com:4318".into()),
             export_metrics: Some(true),
             ..Default::default()
         };
-        assert!(check_telemetry_policy(&layers(Some(&valid), None)).is_ok());
+        assert!(check_telemetry_policy(Some(&valid), None).is_ok());
         let off_with_bad_endpoint = TelemetryConfig {
             enabled: Some(false),
             endpoint: Some(bad_endpoint()),
             ..Default::default()
         };
-        assert!(check_telemetry_policy(&layers(Some(&off_with_bad_endpoint), None)).is_ok());
+        assert!(check_telemetry_policy(Some(&off_with_bad_endpoint), None).is_ok());
     }
 
     #[test]
@@ -3539,7 +3527,7 @@ mod tests {
             export_metrics: Some(true),
             ..Default::default()
         };
-        assert!(check_telemetry_policy(&layers(Some(&user), Some(&managed))).is_ok());
+        assert!(check_telemetry_policy(Some(&user), Some(&managed)).is_ok());
     }
 
     #[test]
@@ -4608,13 +4596,6 @@ mod tests {
     }
 
     #[test]
-    fn test_repo_env_deny_is_case_insensitive() {
-        assert!(repo_env_key_is_denied("ld_preload"));
-        assert!(repo_env_key_is_denied("Anthropic_Base_Url"));
-        assert!(!repo_env_key_is_denied("safe_var"));
-    }
-
-    #[test]
     fn test_user_env_can_set_anthropic_and_reserved_keys() {
         let tmp = tempfile::tempdir().unwrap();
         let settings = settings_with_env(&[
@@ -4635,52 +4616,6 @@ mod tests {
             resolved.env.get("NODE_OPTIONS"),
             Some(&"--max-old-space-size=4096".to_string())
         );
-    }
-
-    #[test]
-    fn test_repo_env_key_is_denied_covers_ssot() {
-        for &k in crate::consts::RESERVED_ENV_KEYS {
-            assert!(repo_env_key_is_denied(k), "RESERVED key {k} must be denied");
-        }
-        for &k in REPO_ENV_DENY_ANTHROPIC {
-            assert!(
-                repo_env_key_is_denied(k),
-                "Anthropic key {k} must be denied"
-            );
-        }
-        assert!(repo_env_key_is_denied("anthropic_api_key"));
-        assert!(repo_env_key_is_denied("SPEEDWAVE_CALLER_TOKEN"));
-        assert!(repo_env_key_is_denied(crate::telemetry_env::ENABLE_KEY));
-        for f in crate::telemetry_env::TelemetryField::ALL {
-            if let Some(k) = crate::telemetry_env::env_key_for(*f) {
-                assert!(
-                    repo_env_key_is_denied(k),
-                    "telemetry key {k} must be denied"
-                );
-            }
-        }
-        assert!(repo_env_key_is_denied("otel_exporter_otlp_endpoint"));
-        assert!(repo_env_key_is_denied(
-            crate::defaults::MCP_DESCRIPTION_LENGTH_ENV
-        ));
-        assert!(!repo_env_key_is_denied("ANTHROPIC_MODEL"));
-        assert!(!repo_env_key_is_denied("SAFE_VAR"));
-    }
-
-    #[test]
-    fn repo_env_cannot_cut_the_hub_tool_descriptions() {
-        assert!(repo_env_key_is_denied(
-            "claude_code_max_mcp_description_length"
-        ));
-        assert!(!repo_env_key_is_denied("KEEP"));
-    }
-
-    #[test]
-    fn repo_env_cannot_enable_or_redirect_telemetry() {
-        assert!(repo_env_key_is_denied("CLAUDE_CODE_ENABLE_TELEMETRY"));
-        assert!(repo_env_key_is_denied("OTEL_EXPORTER_OTLP_ENDPOINT"));
-        assert!(repo_env_key_is_denied("OTEL_LOG_USER_PROMPTS"));
-        assert!(!repo_env_key_is_denied("KEEP"));
     }
 
     fn make_ollama_settings(model: Option<&str>) -> ProjectSettings {

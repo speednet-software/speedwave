@@ -266,7 +266,7 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "Settings of the machine: `~/.speedwave/settings.json`.",
+  "description": "Machine settings.",
   "properties": {
     "active_project": {
       "description": "Name of the project Desktop has open.",
