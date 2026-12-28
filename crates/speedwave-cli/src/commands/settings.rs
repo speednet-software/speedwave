@@ -1,4 +1,4 @@
-use std::io::Read;
+use std::io::IsTerminal;
 
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -17,10 +17,12 @@ struct Shown {
 }
 
 pub(super) fn get(scope: &Scope, path: Option<&str>, json: bool) -> anyhow::Result<()> {
+    let schema = schema_of(scope_kind(scope));
     if let Some(path) = path {
-        settings_path::ensure_known(&schema_of(scope), path)?;
+        settings_path::ensure_known(&schema, path)?;
     }
     let (tree, locks) = effective(scope)?;
+    let tree = settings_path::hide_credentials(settings_path::prune_nulls(tree), &schema);
     let shown = show(tree, path, &|field| locks.is_locked(field), json)?;
     out_raw!("{}", shown.body);
     if !json && !shown.locked.is_empty() {
@@ -33,7 +35,10 @@ pub(super) fn get(scope: &Scope, path: Option<&str>, json: bool) -> anyhow::Resu
 }
 
 pub(super) fn set(scope: &Scope, path: &str, input: &SettingInput) -> anyhow::Result<()> {
-    let raw = raw_text(input, std::io::stdin().lock())?;
+    if matches!(input, SettingInput::Argument(_)) {
+        settings_path::ensure_argument_allowed(&schema_of(scope_kind(scope)), path)?;
+    }
+    let raw = raw_text(input, || read_stdin_value(path))?;
     change(scope, path, Some(settings_path::parse_value(&raw)))
 }
 
@@ -46,10 +51,18 @@ pub(super) fn schema(kind: SchemaKind) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn schema_of(scope: &Scope) -> Value {
+fn schema_of(kind: SchemaKind) -> Value {
+    match kind {
+        SchemaKind::Project => settings::project_settings_schema(),
+        SchemaKind::Machine => settings::machine_settings_schema(),
+        SchemaKind::Managed => settings::managed_config_schema(),
+    }
+}
+
+fn scope_kind(scope: &Scope) -> SchemaKind {
     match scope {
-        Scope::Project(_) => settings::project_settings_schema(),
-        Scope::Machine => settings::machine_settings_schema(),
+        Scope::Project(_) => SchemaKind::Project,
+        Scope::Machine => SchemaKind::Machine,
     }
 }
 
@@ -74,7 +87,6 @@ fn show(
         .map(settings_path::split)
         .transpose()?
         .unwrap_or_default();
-    let tree = settings_path::prune_nulls(tree);
     let selected = settings_path::lookup(&tree, &segments);
     let locked = settings_path::locked_leaves(selected, path.unwrap_or(""), is_locked);
     let body = if json {
@@ -85,10 +97,22 @@ fn show(
     Ok(Shown { body, locked })
 }
 
-fn raw_text(input: &SettingInput, stdin: impl Read) -> anyhow::Result<String> {
+fn raw_text(
+    input: &SettingInput,
+    read_stdin: impl FnOnce() -> anyhow::Result<String>,
+) -> anyhow::Result<String> {
     match input {
         SettingInput::Argument(text) => Ok(text.clone()),
-        SettingInput::Stdin => stdin_input::read_text(stdin),
+        SettingInput::Stdin => read_stdin(),
+    }
+}
+
+fn read_stdin_value(path: &str) -> anyhow::Result<String> {
+    let stdin = std::io::stdin();
+    if stdin.is_terminal() {
+        rpassword::prompt_password(format!("Value for {path}: ")).map_err(Into::into)
+    } else {
+        stdin_input::read_text(stdin.lock())
     }
 }
 
@@ -96,7 +120,7 @@ fn change(scope: &Scope, path: &str, value: Option<Value>) -> anyhow::Result<()>
     if matches!(scope, Scope::Machine) {
         settings_path::ensure_not_projects(path)?;
     }
-    settings_path::ensure_known(&schema_of(scope), path)?;
+    settings_path::ensure_known(&schema_of(scope_kind(scope)), path)?;
     let saved = save(scope, path, value)?;
     out!(
         "{}",
@@ -108,7 +132,7 @@ fn change(scope: &Scope, path: &str, value: Option<Value>) -> anyhow::Result<()>
     );
     match scope {
         Scope::Project(project) => print_pending(project),
-        Scope::Machine => out!("{MACHINE_NOTE}"),
+        Scope::Machine => err!("{MACHINE_NOTE}"),
     }
     Ok(())
 }
@@ -142,12 +166,7 @@ fn edit_in_place<T: Serialize + DeserializeOwned>(
 }
 
 fn schema_text(kind: SchemaKind) -> anyhow::Result<String> {
-    let schema = match kind {
-        SchemaKind::Project => settings::project_settings_schema(),
-        SchemaKind::Machine => settings::machine_settings_schema(),
-        SchemaKind::Managed => settings::managed_config_schema(),
-    };
-    Ok(serde_json::to_string_pretty(&schema)?)
+    Ok(serde_json::to_string_pretty(&schema_of(kind))?)
 }
 
 #[cfg(test)]
@@ -177,7 +196,13 @@ mod tests {
 
     #[test]
     fn without_a_path_the_whole_tree_is_printed_without_nulls() {
-        let shown = show(tree(), None, &nothing_locked, false).unwrap();
+        let shown = show(
+            settings_path::prune_nulls(tree()),
+            None,
+            &nothing_locked,
+            false,
+        )
+        .unwrap();
         let printed: Value = serde_json::from_str(&shown.body).unwrap();
         assert_eq!(
             printed,
@@ -189,9 +214,14 @@ mod tests {
     #[test]
     fn a_scalar_is_printed_bare_and_a_missing_value_as_not_set() {
         let text = |path| {
-            show(tree(), Some(path), &nothing_locked, false)
-                .unwrap()
-                .body
+            show(
+                settings_path::prune_nulls(tree()),
+                Some(path),
+                &nothing_locked,
+                false,
+            )
+            .unwrap()
+            .body
         };
         assert_eq!(text("effort_pin"), "high");
         assert_eq!(text("integrations.slack.enabled"), "true");
@@ -201,13 +231,25 @@ mod tests {
 
     #[test]
     fn an_object_is_printed_as_pretty_json() {
-        let shown = show(tree(), Some("integrations.slack"), &nothing_locked, false).unwrap();
+        let shown = show(
+            settings_path::prune_nulls(tree()),
+            Some("integrations.slack"),
+            &nothing_locked,
+            false,
+        )
+        .unwrap();
         assert_eq!(shown.body, "{\n  \"enabled\": true\n}");
     }
 
     #[test]
     fn json_mode_prints_the_value_and_the_locked_paths() {
-        let shown = show(tree(), Some("integrations"), &slack_locked, true).unwrap();
+        let shown = show(
+            settings_path::prune_nulls(tree()),
+            Some("integrations"),
+            &slack_locked,
+            true,
+        )
+        .unwrap();
         let printed: Value = serde_json::from_str(&shown.body).unwrap();
         assert_eq!(
             printed,
@@ -221,7 +263,13 @@ mod tests {
 
     #[test]
     fn json_mode_prints_null_for_a_missing_value() {
-        let shown = show(tree(), Some("claude.env"), &nothing_locked, true).unwrap();
+        let shown = show(
+            settings_path::prune_nulls(tree()),
+            Some("claude.env"),
+            &nothing_locked,
+            true,
+        )
+        .unwrap();
         let printed: Value = serde_json::from_str(&shown.body).unwrap();
         assert_eq!(printed, json!({"value": null, "locked": []}));
     }
@@ -229,13 +277,25 @@ mod tests {
     #[test]
     fn a_locked_missing_value_reports_its_own_path() {
         let locked = |field: &str| field == "claude.env";
-        let shown = show(tree(), Some("claude.env"), &locked, true).unwrap();
+        let shown = show(
+            settings_path::prune_nulls(tree()),
+            Some("claude.env"),
+            &locked,
+            true,
+        )
+        .unwrap();
         assert_eq!(shown.locked, vec!["claude.env"]);
     }
 
     #[test]
     fn a_malformed_path_is_an_error() {
-        assert!(show(tree(), Some("a..b"), &nothing_locked, false).is_err());
+        assert!(show(
+            settings_path::prune_nulls(tree()),
+            Some("a..b"),
+            &nothing_locked,
+            false
+        )
+        .is_err());
     }
 
     #[test]
@@ -256,15 +316,10 @@ mod tests {
     #[test]
     fn a_value_comes_from_the_argument_or_from_stdin() {
         let argument = SettingInput::Argument("true".to_string());
-        assert_eq!(raw_text(&argument, "ignored".as_bytes()).unwrap(), "true");
-        assert_eq!(
-            raw_text(&SettingInput::Stdin, "{\"a\":\"b\"}\n".as_bytes()).unwrap(),
-            "{\"a\":\"b\"}"
-        );
-        assert_eq!(
-            raw_text(&SettingInput::Stdin, "two words\r\n".as_bytes()).unwrap(),
-            "two words"
-        );
+        let unused = || -> anyhow::Result<String> { anyhow::bail!("stdin must not be read") };
+        assert_eq!(raw_text(&argument, unused).unwrap(), "true");
+        let piped = || Ok("two words".to_string());
+        assert_eq!(raw_text(&SettingInput::Stdin, piped).unwrap(), "two words");
     }
 
     #[test]

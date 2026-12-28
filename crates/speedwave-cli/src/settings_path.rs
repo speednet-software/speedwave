@@ -3,6 +3,10 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
+use crate::exit_code::UsageError;
+
+const HIDDEN: &str = "(hidden)";
+
 const CONSTRAINING_KEYWORDS: [&str; 9] = [
     "type",
     "properties",
@@ -68,6 +72,19 @@ pub(crate) fn ensure_known(schema: &Value, path: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+pub(crate) fn ensure_argument_allowed(schema: &Value, path: &str) -> anyhow::Result<()> {
+    if carries_credential(schema, path) {
+        return Err(anyhow::Error::new(UsageError::new(
+            "this setting carries a credential; pass it with --stdin",
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) fn hide_credentials(value: Value, schema: &Value) -> Value {
+    hidden_below(value, schema, "")
+}
+
 pub(crate) fn ensure_not_projects(path: &str) -> anyhow::Result<()> {
     let first = path.split('.').next().unwrap_or_default();
     anyhow::ensure!(
@@ -89,6 +106,32 @@ pub(crate) fn edited<T: Serialize + DeserializeOwned>(
         None => remove(&mut tree, &segments),
     }
     serde_json::from_value(tree).map_err(|error| anyhow!("invalid value for '{path}': {error}"))
+}
+
+fn hidden_below(value: Value, schema: &Value, path: &str) -> Value {
+    match value {
+        _ if carries_credential(schema, path) => Value::String(HIDDEN.to_string()),
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .map(|(key, child)| {
+                    let child = hidden_below(child, schema, &join(path, &key));
+                    (key, child)
+                })
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
+fn carries_credential(schema: &Value, path: &str) -> bool {
+    !path.is_empty()
+        && split(path).is_ok_and(|segments| {
+            reaches(schema, schema, &segments, &|node| {
+                node.get("description")
+                    .and_then(Value::as_str)
+                    .is_some_and(|text| text.to_lowercase().contains("secret"))
+            })
+        })
 }
 
 fn leaves_under(
@@ -122,11 +165,15 @@ pub(crate) fn split(path: &str) -> anyhow::Result<Vec<&str>> {
 }
 
 fn accepts(root: &Value, node: &Value, segments: &[&str]) -> bool {
+    reaches(root, node, segments, &|_| true)
+}
+
+fn reaches(root: &Value, node: &Value, segments: &[&str], at_end: &dyn Fn(&Value) -> bool) -> bool {
     match segments.split_first() {
-        None => true,
+        None => alternatives(root, node).into_iter().any(at_end),
         Some((segment, rest)) => alternatives(root, node)
             .into_iter()
-            .any(|alternative| child_accepts(root, alternative, segment, rest)),
+            .any(|alternative| child_reaches(root, alternative, segment, rest, at_end)),
     }
 }
 
@@ -147,13 +194,19 @@ fn alternatives<'a>(root: &'a Value, node: &'a Value) -> Vec<&'a Value> {
     all
 }
 
-fn child_accepts(root: &Value, node: &Value, segment: &str, rest: &[&str]) -> bool {
+fn child_reaches(
+    root: &Value,
+    node: &Value,
+    segment: &str,
+    rest: &[&str],
+    at_end: &dyn Fn(&Value) -> bool,
+) -> bool {
     let named = node.get("properties").and_then(|props| props.get(segment));
     match (named, node.get("additionalProperties")) {
-        (Some(child), _) => accepts(root, child, rest),
-        (None, Some(Value::Bool(true))) => true,
-        (None, Some(extra @ Value::Object(_))) => accepts(root, extra, rest),
-        _ => is_unconstrained(node),
+        (Some(child), _) => reaches(root, child, rest, at_end),
+        (None, Some(Value::Bool(true))) => at_end(&Value::Bool(true)),
+        (None, Some(extra @ Value::Object(_))) => reaches(root, extra, rest, at_end),
+        _ => is_unconstrained(node) && at_end(&Value::Bool(true)),
     }
 }
 
@@ -322,6 +375,53 @@ mod tests {
         let locked = |field: &str| field == "read_only";
         assert_eq!(locked_leaves(Some(&tree), "", &locked), vec!["read_only"]);
         assert!(locked_leaves(Some(&json!({})), "", &|_| true).is_empty());
+    }
+
+    #[test]
+    fn a_path_carries_a_credential_when_its_schema_description_says_secret() {
+        let schema = machine_settings_schema();
+        assert!(carries_credential(&schema, "telemetry.headers"));
+        assert!(!carries_credential(&schema, "telemetry.endpoint"));
+        assert!(!carries_credential(&schema, "telemetry"));
+        assert!(!carries_credential(&schema, "active_project"));
+        assert!(!carries_credential(&schema, "unknown.path"));
+        assert!(!carries_credential(&schema, ""));
+    }
+
+    #[test]
+    fn a_credential_given_as_an_argument_is_a_usage_error() {
+        let schema = machine_settings_schema();
+        let error = ensure_argument_allowed(&schema, "telemetry.headers").unwrap_err();
+        assert_eq!(crate::exit_code::exit_code(&error), 2);
+        assert!(error.to_string().contains("--stdin"), "{error}");
+        assert!(ensure_argument_allowed(&schema, "telemetry.endpoint").is_ok());
+        assert!(ensure_argument_allowed(&project_settings_schema(), "effort_pin").is_ok());
+    }
+
+    #[test]
+    fn hide_credentials_replaces_only_the_flagged_leaves() {
+        let schema = machine_settings_schema();
+        let tree = json!({
+            "active_project": "acme",
+            "telemetry": {"endpoint": "https://otel", "headers": "Authorization=Bearer x"}
+        });
+        assert_eq!(
+            hide_credentials(tree, &schema),
+            json!({
+                "active_project": "acme",
+                "telemetry": {"endpoint": "https://otel", "headers": "(hidden)"}
+            })
+        );
+    }
+
+    #[test]
+    fn a_hidden_leaf_stays_hidden_when_it_is_looked_up_by_its_path() {
+        let schema = machine_settings_schema();
+        let tree = hide_credentials(json!({"telemetry": {"headers": "k=v"}}), &schema);
+        assert_eq!(
+            lookup(&tree, &segments("telemetry.headers")),
+            Some(&json!("(hidden)"))
+        );
     }
 
     #[test]

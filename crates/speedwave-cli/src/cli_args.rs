@@ -8,6 +8,14 @@ The active project is the one selected in Speedwave Desktop; `--project <p>`
 overrides it. The working directory does not select the project.
 
 Most commands require Speedwave Desktop to be running.
+
+Exit codes:
+  0  success
+  1  error
+  2  usage error, or a startup refusal before the command runs (plugin verification failed, organization policy error)
+  3  field locked by the organization (MDM)
+  4  the plan changed before apply
+
 Full documentation: https://speedwave.dev/docs";
 
 pub(crate) fn parse_or_exit() -> CliAction {
@@ -548,6 +556,16 @@ mod tests {
             }
             assert!(text.contains("selected in Speedwave Desktop"), "{text}");
             assert!(text.contains("https://speedwave.dev/docs"), "{text}");
+            for line in [
+                "Exit codes:",
+                "0  success",
+                "1  error",
+                "startup refusal before the command runs",
+                "3  field locked by the organization (MDM)",
+                "4  the plan changed before apply",
+            ] {
+                assert!(text.contains(line), "{line} missing from: {text}");
+            }
         }
     }
 
