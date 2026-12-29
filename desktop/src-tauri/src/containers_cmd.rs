@@ -150,6 +150,7 @@ pub(crate) fn ensure_exec_healthy(
     project: &str,
     container: &str,
 ) -> anyhow::Result<()> {
+    let _registered = hold_project_for_apply(project).map_err(anyhow::Error::msg)?;
     let bridges = crate::reconcile::current_bridges_info();
     let recovery = settings::ApplyInput::new(settings::Intent::Recreate).with_bridges(&bridges);
     speedwave_runtime::api::runtime::ensure_exec_healthy(rt, project, container, &recovery)
@@ -505,14 +506,6 @@ pub async fn factory_reset(
         Err(e) => log::error!("factory reset wipe did not finish ({e}), restarting to recover"),
     }
     app.restart();
-}
-
-fn loaded_project(project: &str) -> Result<Option<Effective<ProjectSettings>>, String> {
-    match settings::load(project) {
-        Ok(loaded) => Ok(Some(loaded)),
-        Err(SettingsError::UnknownProject(_)) => Ok(None),
-        Err(e) => Err(e.to_string()),
-    }
 }
 
 #[tauri::command]
@@ -897,6 +890,14 @@ pub fn get_security_policy(project: String) -> Result<SecurityPolicyResponse, St
     let policies_locked = loaded.as_ref().is_some_and(|l| l.pii_policies_locked());
     let policy = loaded.and_then(|l| l.settings.policy);
     security_policy_response(policy.as_ref(), policies_locked)
+}
+
+fn loaded_project(project: &str) -> Result<Option<Effective<ProjectSettings>>, String> {
+    match settings::load(project) {
+        Ok(loaded) => Ok(Some(loaded)),
+        Err(SettingsError::UnknownProject(_)) => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 fn security_policy_response(
@@ -4117,8 +4118,35 @@ mod tests {
         assert_eq!(*removed.borrow(), vec!["alpha"]);
     }
 
+    static PROJECT_LIST_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn serialise_project_list_tests() -> std::sync::MutexGuard<'static, ()> {
+        PROJECT_LIST_TESTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    #[test]
+    fn an_exec_recovery_is_refused_while_a_project_removal_holds_the_list() {
+        let _serial = serialise_project_list_tests();
+        let (rt, handles) = MockRuntimeBuilder::new().build();
+        let removal = begin_project_list_change().unwrap();
+
+        let refused = ensure_exec_healthy(&rt, "alpha", "speedwave-alpha-claude").unwrap_err();
+
+        assert!(
+            refused
+                .to_string()
+                .contains("project change is in progress"),
+            "{refused}"
+        );
+        assert!(handles.down_projects().is_empty());
+        drop(removal);
+    }
+
     #[test]
     fn a_stack_apply_is_refused_while_a_project_removal_holds_the_list() {
+        let _serial = serialise_project_list_tests();
         let (rt, handles) = MockRuntimeBuilder::new().build();
         let removal = begin_project_list_change().unwrap();
 

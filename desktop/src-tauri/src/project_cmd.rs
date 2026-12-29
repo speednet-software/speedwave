@@ -29,8 +29,11 @@ pub(crate) fn set_default_project(name: String) -> Result<(), String> {
 
 static PROJECT_LIST_LOCK: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
 
-const PROJECT_LIST_BUSY_ERR: &str =
+const PROJECT_CHANGE_REFUSED_ERR: &str =
     "A stack start or another project change is in progress. Try again when it has finished.";
+
+const STACK_APPLY_REFUSED_ERR: &str =
+    "A project change is in progress. Try again when it has finished.";
 
 pub(crate) fn check_registered_project(name: &str) -> Result<(), String> {
     speedwave_runtime::api::project::check_registered(name).map_err(|e| e.to_string())
@@ -67,6 +70,18 @@ pub(crate) fn begin_project_list_change(
     begin_change_in(&PROJECT_LIST_LOCK)
 }
 
+async fn run_registered_in<T: Send + 'static>(
+    lock: &tokio::sync::RwLock<()>,
+    project: &str,
+    check: impl FnOnce(&str) -> Result<(), String>,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, String> {
+    let _registered = hold_registered_in(lock, project, check).await?;
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 async fn hold_registered_in<'a>(
     lock: &'a tokio::sync::RwLock<()>,
     project: &str,
@@ -83,27 +98,15 @@ fn hold_for_apply_in<'a>(
 ) -> Result<tokio::sync::RwLockReadGuard<'a, ()>, String> {
     let guard = lock
         .try_read()
-        .map_err(|_| PROJECT_LIST_BUSY_ERR.to_string())?;
+        .map_err(|_| STACK_APPLY_REFUSED_ERR.to_string())?;
     check(project).map(|()| guard)
-}
-
-async fn run_registered_in<T: Send + 'static>(
-    lock: &tokio::sync::RwLock<()>,
-    project: &str,
-    check: impl FnOnce(&str) -> Result<(), String>,
-    work: impl FnOnce() -> T + Send + 'static,
-) -> Result<T, String> {
-    let _registered = hold_registered_in(lock, project, check).await?;
-    tokio::task::spawn_blocking(work)
-        .await
-        .map_err(|e| e.to_string())
 }
 
 fn begin_change_in(
     lock: &tokio::sync::RwLock<()>,
 ) -> Result<tokio::sync::RwLockWriteGuard<'_, ()>, String> {
     lock.try_write()
-        .map_err(|_| PROJECT_LIST_BUSY_ERR.to_string())
+        .map_err(|_| PROJECT_CHANGE_REFUSED_ERR.to_string())
 }
 
 #[cfg(test)]
@@ -138,7 +141,10 @@ mod tests {
         let lock = tokio::sync::RwLock::new(());
         let start = hold_registered_in(&lock, "a", registered).await.unwrap();
 
-        assert_eq!(begin_change_in(&lock).unwrap_err(), PROJECT_LIST_BUSY_ERR);
+        assert_eq!(
+            begin_change_in(&lock).unwrap_err(),
+            PROJECT_CHANGE_REFUSED_ERR
+        );
 
         drop(start);
         assert!(begin_change_in(&lock).is_ok());
@@ -164,7 +170,7 @@ mod tests {
 
         let refused = hold_for_apply_in(&lock, "a", registered).unwrap_err();
 
-        assert_eq!(refused, PROJECT_LIST_BUSY_ERR);
+        assert_eq!(refused, STACK_APPLY_REFUSED_ERR);
         drop(change);
         assert!(hold_for_apply_in(&lock, "a", registered).is_ok());
     }
@@ -186,7 +192,10 @@ mod tests {
         let lock = tokio::sync::RwLock::new(());
         let apply = hold_for_apply_in(&lock, "a", registered).unwrap();
 
-        assert_eq!(begin_change_in(&lock).unwrap_err(), PROJECT_LIST_BUSY_ERR);
+        assert_eq!(
+            begin_change_in(&lock).unwrap_err(),
+            PROJECT_CHANGE_REFUSED_ERR
+        );
 
         drop(apply);
         assert!(begin_change_in(&lock).is_ok());
@@ -214,7 +223,7 @@ mod tests {
         let (started, refused) = tokio::join!(start, observe);
 
         assert_eq!(started.unwrap(), 7);
-        assert_eq!(refused, PROJECT_LIST_BUSY_ERR);
+        assert_eq!(refused, PROJECT_CHANGE_REFUSED_ERR);
         assert!(begin_change_in(&lock).is_ok());
     }
 
