@@ -150,6 +150,32 @@ describe('ChatStateService', () => {
       expect(service.activeTabProject()).toBe('test');
     });
 
+    describe('with no project registered', () => {
+      async function removeEveryProject(): Promise<void> {
+        TestBed.inject(ProjectStateService).defaultProject.set(null);
+        for (const id of Array.from(service.tabs().keys())) await service.requestCloseTab(id);
+        TestBed.tick();
+      }
+
+      it('opens no tab from the current project and says why', async () => {
+        await removeEveryProject();
+
+        expect(service.newTabBlockedReason()).toBe('Open a project first.');
+        await expect(service.openTabInCurrentProject()).rejects.toThrow('Open a project first.');
+        expect(service.tabs().size).toBe(0);
+      });
+
+      it('opens no tab to resume a conversation', async () => {
+        await removeEveryProject();
+        const spy = vi.spyOn(mockTauri, 'invoke');
+
+        await service.openConversation('sid-1');
+
+        expect(service.tabs().size).toBe(0);
+        expect(spy.mock.calls.some(([cmd]) => cmd === 'start_chat')).toBe(false);
+      });
+    });
+
     it('blocks a new tab at the limit and says why', async () => {
       while (service.canOpenTab()) await service.openTab('acme');
 
@@ -256,6 +282,42 @@ describe('ChatStateService', () => {
       await vi.waitFor(() =>
         expect(invokeSpy).toHaveBeenCalledWith('start_containers', { project: 'acme' })
       );
+    });
+
+    it('keeps the tabs of other projects answering while a new project stack starts', async () => {
+      const projectState = TestBed.inject(ProjectStateService);
+      projectState.setStatus('test', 'ready');
+      await service.init();
+      const first = service.activeTabId();
+      const pendingStart = createDeferred<undefined>();
+      const handler = mockTauri.invokeHandler;
+      mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === 'check_containers_running' && args?.['project'] === 'acme') return false;
+        if (cmd === 'start_containers' && args?.['project'] === 'acme') return pendingStart.promise;
+        return handler(cmd, args);
+      };
+      const invokeSpy = vi.spyOn(mockTauri, 'invoke');
+
+      const starting = await service.openTab('acme');
+      await vi.waitFor(() =>
+        expect(invokeSpy).toHaveBeenCalledWith('start_containers', { project: 'acme' })
+      );
+
+      expect(projectState.statusOf('acme')).not.toBe('ready');
+      expect(service.tabs().get(starting)?.newConversationBlockedReason()).toBe(
+        NEW_CONVERSATION_BUSY
+      );
+      service.activateTab(first);
+      await service.sendMessage('still working');
+      expect(invokeSpy).toHaveBeenCalledWith(
+        'send_message',
+        expect.objectContaining({ tabId: first })
+      );
+      expect(service.tabs().get(first)?.newConversationBlockedReason()).not.toBe(
+        NEW_CONVERSATION_BUSY
+      );
+
+      pendingStart.resolve(undefined);
     });
 
     it('closes the tabs of a removed project and keeps the others', async () => {
@@ -2079,6 +2141,24 @@ describe('ChatStateService', () => {
       TestBed.tick();
 
       expect(service.tabs().get(other)?.unseenEvent()).toBe('turn_finished');
+    });
+
+    it('opens the tab of another project from its notification and clears the mark in a focused window', async () => {
+      await twoTabs();
+      const other = await service.openTab('acme');
+      talk(other);
+      await service.openTab('resql');
+      window.dispatchEvent(new Event('focus'));
+      sessionEvent(other, 'turn_finished', 'acme');
+      TestBed.tick();
+      expect(service.tabs().get(other)?.unseenEvent()).toBe('turn_finished');
+
+      service.activateTab(other);
+      keepInView();
+
+      expect(service.activeTabId()).toBe(other);
+      expect(service.activeTabProject()).toBe('acme');
+      expect(service.tabs().get(other)?.unseenEvent()).toBeNull();
     });
 
     it('clears a mark once its tab is activated in a focused window, and only then', async () => {

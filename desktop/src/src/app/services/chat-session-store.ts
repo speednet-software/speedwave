@@ -175,7 +175,7 @@ export const NEW_CONVERSATION_FAILED =
 
 export const NEW_CONVERSATION_BUSY = 'The chat session is still starting. Try again in a moment.';
 
-const NEW_CONVERSATION_NO_PROJECT = 'Open a project first.';
+export const NEW_CONVERSATION_NO_PROJECT = 'Open a project first.';
 
 export const NEW_CONVERSATION_STREAMING =
   'The chat is still replying. Wait for it to finish, then try again.';

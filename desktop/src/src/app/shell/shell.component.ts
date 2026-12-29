@@ -365,7 +365,7 @@ export class ShellComponent implements OnInit, OnDestroy {
         return;
       case 't':
       case 'n':
-        if (this.chat.canOpenTab()) {
+        if (this.chat.newTabBlockedReason() === '') {
           event.preventDefault();
           if (event.shiftKey && key.toLowerCase() === 'n') {
             if (this.chatViewReady()) this.ui.requestNewTabMenu();

@@ -582,21 +582,22 @@ export class ProjectStateService {
    * @param auth - The auth status response from the backend.
    */
   applyAuthStatus(project: string, auth: AuthStatusResponse): void {
-    if (auth.oauth_sign_in === 'saved_unverified') return;
-    const next = authStatusToProjectStatus(auth);
-    const current = this.statusOf(project);
-    if (next === 'ready') {
-      if (current === 'auth_required' || current === 'no_provider') {
-        this.setStatus(project, 'ready');
-        this.notifyChange();
-        this.notifyReady(project);
-        this.notifySettled(project);
-      }
-      return;
+    if (auth.oauth_sign_in !== 'saved_unverified') {
+      this.applyVerifiedStatus(project, authStatusToProjectStatus(auth));
     }
-    if (current === 'ready' || current === next) return;
-    this.setStatus(project, next);
-    this.notifyChange();
+  }
+
+  private applyVerifiedStatus(project: string, next: ProjectStatus): void {
+    const current = this.statusOf(project);
+    if (next === 'ready' && (current === 'auth_required' || current === 'no_provider')) {
+      this.setStatus(project, 'ready');
+      this.notifyChange();
+      this.notifyReady(project);
+      this.notifySettled(project);
+    } else if (next !== 'ready' && current !== 'ready' && current !== next) {
+      this.setStatus(project, next);
+      this.notifyChange();
+    }
   }
 
   /**

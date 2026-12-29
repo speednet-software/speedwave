@@ -100,8 +100,8 @@ import { chatTabRow, type ChatTabRow } from './chat-tab-row';
     <button
       type="button"
       class="flex flex-shrink-0 items-center justify-center pl-3 pr-2 text-[var(--ink-mute)] hover:text-[var(--ink)] disabled:cursor-not-allowed disabled:opacity-40"
-      [disabled]="!chat.canOpenTab()"
-      [attr.title]="chat.canOpenTab() ? 'New tab in ' + currentProject() + ' (⌘N)' : maxTabsTooltip"
+      [disabled]="chat.newTabBlockedReason() !== ''"
+      [attr.title]="chat.newTabBlockedReason() || 'New tab in ' + currentProject() + ' (⌘N)'"
       data-testid="chat-tabs-new"
       [attr.aria-label]="'New tab in ' + currentProject()"
       (click)="chat.openTabInCurrentProject()"

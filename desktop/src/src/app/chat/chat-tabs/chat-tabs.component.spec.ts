@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { signal } from '@angular/core';
+import { computed, signal } from '@angular/core';
 import { By } from '@angular/platform-browser';
 import { CdkDrag, CdkDropList, type CdkDragDrop } from '@angular/cdk/drag-drop';
 import { ChatTabsComponent } from './chat-tabs.component';
@@ -64,6 +64,11 @@ class FakeChatState {
   readonly activeTabId = this._activeTabId.asReadonly();
   readonly activeTabProject = signal('acme');
   readonly canOpenTab = this._canOpenTab.asReadonly();
+  readonly hasProject = signal(true);
+  readonly newTabBlockedReason = computed(() => {
+    if (!this._canOpenTab()) return 'Maximum 10 tabs. Close a tab to open another.';
+    return this.hasProject() ? '' : 'Open a project first.';
+  });
 
   readonly openTab = vi.fn().mockResolvedValue('new-tab-id');
   readonly openTabInCurrentProject = vi.fn().mockResolvedValue('new-tab-id');
@@ -408,6 +413,21 @@ describe('ChatTabsComponent', () => {
     ) as HTMLButtonElement;
     expect(plus.disabled).toBe(true);
     expect(plus.title).toBe(`Maximum ${MAX_CHAT_TABS} tabs. Close a tab to open another.`);
+  });
+
+  it('disables the plus button with no project to open a tab in and says why', () => {
+    chat.setTabs([]);
+    chat.hasProject.set(false);
+    fixture.detectChanges();
+
+    const plus = fixture.nativeElement.querySelector(
+      '[data-testid="chat-tabs-new"]'
+    ) as HTMLButtonElement;
+    plus.click();
+
+    expect(plus.disabled).toBe(true);
+    expect(plus.title).toBe('Open a project first.');
+    expect(chat.openTabInCurrentProject).not.toHaveBeenCalled();
   });
 
   it('leaves the plus button enabled with a tooltip naming the project below the cap', () => {

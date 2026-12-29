@@ -20,6 +20,7 @@ import { WindowFocusService } from './window-focus.service';
 import {
   ChatSessionStore,
   MAX_CHAT_TABS,
+  NEW_CONVERSATION_NO_PROJECT,
   projectBlockedReason,
   type ChatStoreDeps,
   type ModelSelectionInput,
@@ -139,6 +140,13 @@ export class ChatStateService {
     this.projectState.statusOf(this.activeTabProject())
   );
   readonly canOpenTab: Signal<boolean> = computed(() => this._tabs().size < MAX_CHAT_TABS);
+  private readonly currentProject: Signal<string | null> = computed(
+    () => this.activeTabProject() ?? this.projectState.defaultProject()
+  );
+  readonly newTabBlockedReason: Signal<string> = computed(() => {
+    if (!this.canOpenTab()) return CHAT_TAB_LIMIT_NOTICE;
+    return this.currentProject() === null ? NEW_CONVERSATION_NO_PROJECT : '';
+  });
   private readonly _lastTitleChange = signal<ChatTitleChangedEvent | null>(null);
   readonly lastTitleChange: Signal<ChatTitleChangedEvent | null> =
     this._lastTitleChange.asReadonly();
@@ -249,9 +257,14 @@ export class ChatStateService {
     return store.tabId;
   }
 
-  /** Opens a tab. */
-  openTabInCurrentProject(): Promise<string> {
-    return this.openTab(this.activeTabProject() ?? this.projectState.defaultProject() ?? '');
+  /**
+   * Opens a tab in the active tab's project, or the default project when no tab is open.
+   * @returns The new tab's id.
+   */
+  async openTabInCurrentProject(): Promise<string> {
+    const project = this.currentProject();
+    if (project === null) throw new Error(NEW_CONVERSATION_NO_PROJECT);
+    return this.openTab(project);
   }
 
   private async openTabResuming(sessionId: string, project: string): Promise<void> {
@@ -426,14 +439,16 @@ export class ChatStateService {
       if (owner.sessionEnded()) {
         await owner.resumeConversation(sessionId);
       }
+    } else if (project === null) {
+      this.activeStore().reportError(NEW_CONVERSATION_NO_PROJECT);
     } else if (this.canOpenTab()) {
-      await this.openTabResuming(sessionId, project ?? '');
+      await this.openTabResuming(sessionId, project);
     } else {
       await this.resumeInPlace(sessionId, project);
     }
   }
 
-  private async resumeInPlace(sessionId: string, project: string | null): Promise<void> {
+  private async resumeInPlace(sessionId: string, project: string): Promise<void> {
     const active = this.activeStore();
     const target =
       active.project === project

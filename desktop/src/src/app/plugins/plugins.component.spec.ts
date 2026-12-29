@@ -384,6 +384,22 @@ describe('PluginsComponent', () => {
       };
     }
 
+    it('installs into the project the view shows, not the default project', async () => {
+      await component.ngOnInit();
+      projectState.defaultProject.set('test-project');
+      projectState.viewProject.set('resql');
+      openMock.mockResolvedValue('/tmp/example-plugin-1.0.0.zip');
+      mockTauri.invokeHandler = defaultInstallHandler();
+      const invokeSpy = vi.spyOn(mockTauri, 'invoke');
+
+      await component.installPlugin();
+
+      const installs = invokeSpy.mock.calls.filter(([cmd]) => cmd === 'install_plugin');
+      expect(installs).toEqual([
+        ['install_plugin', { zipPath: '/tmp/example-plugin-1.0.0.zip', project: 'resql' }],
+      ]);
+    });
+
     it('peeks the manifest then invokes install_plugin', async () => {
       await component.ngOnInit();
       openMock.mockResolvedValue('/tmp/example-plugin-1.0.0.zip');
@@ -395,7 +411,7 @@ describe('PluginsComponent', () => {
       });
       expect(invokeSpy).toHaveBeenCalledWith('install_plugin', {
         zipPath: '/tmp/example-plugin-1.0.0.zip',
-        project: component.activeProject,
+        project: 'test-project',
       });
       expect(component.success).toBe('Plugin installed');
       expect(refreshSpy).toHaveBeenCalledWith();

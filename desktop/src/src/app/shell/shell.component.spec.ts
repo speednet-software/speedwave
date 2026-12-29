@@ -57,6 +57,11 @@ class FakeChatState {
   readonly activeTabId = this._activeTabId.asReadonly();
   readonly canOpenTab = this._canOpenTab.asReadonly();
 
+  private readonly _hasProject = signal(true);
+  readonly newTabBlockedReason = computed(() =>
+    this._canOpenTab() && this._hasProject() ? '' : 'blocked'
+  );
+
   readonly openTab = vi.fn().mockResolvedValue('new-tab-id');
   readonly openTabInCurrentProject = vi.fn().mockResolvedValue('new-tab-id');
   readonly activeTabStatus = signal<ProjectStatus>('ready');
@@ -72,6 +77,9 @@ class FakeChatState {
   }
   setCanOpenTab(v: boolean): void {
     this._canOpenTab.set(v);
+  }
+  setHasProject(v: boolean): void {
+    this._hasProject.set(v);
   }
   setCloseRequest(id: string | null): void {
     this._closeRequest.set(id);
@@ -744,6 +752,14 @@ describe('ShellComponent', () => {
     it('is inert at the tab cap, and never prevents the default browser action', () => {
       chatState.setCanOpenTab(false);
       const event = pressCmdN();
+      expect(chatState.openTabInCurrentProject).not.toHaveBeenCalled();
+      expect(event.defaultPrevented).toBe(false);
+    });
+
+    it('opens nothing and leaves the default action alone when no project is registered', () => {
+      chatState.setHasProject(false);
+      const event = pressCmdN();
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 't', metaKey: true }));
       expect(chatState.openTabInCurrentProject).not.toHaveBeenCalled();
       expect(event.defaultPrevented).toBe(false);
     });
