@@ -126,6 +126,7 @@ fn apply_to_stack_holding<G>(
 ) -> Result<(), settings::ApplyError> {
     let _held = hold(project).map_err(prepare_error)?;
     prepare_for_apply(project).map_err(prepare_error)?;
+    start_bridges_with_stack(rt, project, &intent, start_stack_bridges);
     apply_prepared(
         rt,
         project,
@@ -142,11 +143,33 @@ fn apply_converging_holding<G>(
 ) -> Result<settings::Applied, settings::ApplyError> {
     let _held = hold(project).map_err(prepare_error)?;
     prepare_running_stack(project);
+    let intent = settings::Intent::Converge;
+    start_bridges_with_stack(rt, project, &intent, start_stack_bridges);
     apply_prepared(
         rt,
         project,
-        settings::ApplyInput::new(settings::Intent::Converge).expecting(expected),
+        settings::ApplyInput::new(intent).expecting(expected),
     )
+}
+
+fn start_bridges_with_stack(
+    rt: &speedwave_runtime::api::runtime::LockedRuntime,
+    project: &str,
+    intent: &settings::Intent,
+    start: impl FnOnce(&str),
+) {
+    let starts_stack = match intent {
+        settings::Intent::Start | settings::Intent::Recreate | settings::Intent::Service(_) => true,
+        settings::Intent::Converge | settings::Intent::Selected(_) => false,
+    };
+    if starts_stack || speedwave_runtime::api::runtime::project_stack_runs(rt, project) {
+        start(project);
+    }
+}
+
+pub(crate) fn start_stack_bridges(project: &str) {
+    crate::ide_bridges::ensure_for_stack_start(project);
+    crate::bridges::plugin_bridge_manager::ensure_for_stack_start(project);
 }
 
 fn apply_prepared(
@@ -154,8 +177,6 @@ fn apply_prepared(
     project: &str,
     input: settings::ApplyInput<'_>,
 ) -> Result<settings::Applied, settings::ApplyError> {
-    crate::ide_bridges::ensure_for_stack_start(project);
-    crate::bridges::plugin_bridge_manager::ensure_for_stack_start(project);
     let bridges = crate::reconcile::current_bridges_info(project);
     let applied = settings::apply_with(rt, project, &input.with_bridges(&bridges))?;
     crate::pending_changes_cmd::clear_last_apply_error(project);
@@ -4285,6 +4306,63 @@ mod tests {
             "{converged}"
         );
         assert!(handles.down_projects().is_empty());
+    }
+
+    fn projects_whose_bridges_start(
+        rt: &speedwave_runtime::api::runtime::LockedRuntime,
+        intent: settings::Intent,
+    ) -> Vec<String> {
+        let started = RefCell::new(Vec::new());
+        start_bridges_with_stack(rt, "alpha", &intent, |project| {
+            started.borrow_mut().push(project.to_string());
+        });
+        started.into_inner()
+    }
+
+    fn stopped_stack() -> speedwave_runtime::api::runtime::LockedRuntime {
+        MockRuntimeBuilder::new()
+            .push_exec_piped_failure("no such container")
+            .build()
+            .0
+    }
+
+    #[test]
+    fn converging_a_stopped_stack_starts_no_bridge() {
+        let started = projects_whose_bridges_start(&stopped_stack(), settings::Intent::Converge);
+
+        assert!(started.is_empty(), "{started:?}");
+    }
+
+    #[test]
+    fn applying_selected_services_of_a_stopped_stack_starts_no_bridge() {
+        let started = projects_whose_bridges_start(
+            &stopped_stack(),
+            settings::Intent::Selected(vec!["mcp-hub".to_string()]),
+        );
+
+        assert!(started.is_empty(), "{started:?}");
+    }
+
+    #[test]
+    fn converging_a_running_stack_starts_its_bridges() {
+        let (rt, _handles) = MockRuntimeBuilder::new().build();
+
+        let started = projects_whose_bridges_start(&rt, settings::Intent::Converge);
+
+        assert_eq!(started, vec!["alpha"]);
+    }
+
+    #[test]
+    fn every_intent_that_starts_a_stopped_stack_starts_its_bridges() {
+        for intent in [
+            settings::Intent::Start,
+            settings::Intent::Recreate,
+            settings::Intent::Service("claude".to_string()),
+        ] {
+            let started = projects_whose_bridges_start(&stopped_stack(), intent.clone());
+
+            assert_eq!(started, vec!["alpha"], "{intent:?}");
+        }
     }
 
     fn change_in_progress(_: &str) -> Result<(), String> {

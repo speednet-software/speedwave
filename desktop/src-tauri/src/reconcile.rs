@@ -795,6 +795,7 @@ struct HostAddresses {
 }
 
 struct StackHooks<'a> {
+    start_bridges: &'a dyn Fn(&str),
     host_addresses: &'a dyn Fn(&[String]) -> HostAddresses,
     ner_enabled: &'a dyn Fn(&str) -> bool,
     pending_services: &'a dyn Fn(&str) -> Vec<String>,
@@ -812,6 +813,7 @@ pub(crate) fn reconcile_compose_port(app_handle: &tauri::AppHandle) {
             return;
         }
         let hooks = StackHooks {
+            start_bridges: &start_bridges_of_running_stack,
             host_addresses: &current_host_addresses,
             ner_enabled: &speedwave_runtime::api::pii_policy::pii_ner_enabled_for_project,
             pending_services: &pending_host_address_services,
@@ -842,6 +844,9 @@ fn reconcile_stacks(
     if running.is_empty() {
         log::debug!("no stack running, skipping compose port reconcile");
     } else {
+        for project in &running {
+            (hooks.start_bridges)(project);
+        }
         let host = (hooks.host_addresses)(&running);
         for project in &running {
             if reconcile_stack(project, &host, hooks) {
@@ -904,6 +909,15 @@ fn reconcile_rendered_stack(
         }
     }
     applied
+}
+
+fn start_bridges_of_running_stack(project: &str) {
+    match crate::project_cmd::hold_project_for_apply(project) {
+        Ok(_registered) => crate::containers_cmd::start_stack_bridges(project),
+        Err(refusal) => {
+            log::debug!("bridges of the running stack '{project}' not started: {refusal}")
+        }
+    }
 }
 
 fn current_host_addresses(running: &[String]) -> HostAddresses {
@@ -1303,6 +1317,32 @@ mod tests {
         assert_eq!(applied, vec![("beta".to_string(), true)]);
     }
 
+    #[test]
+    fn the_bridges_of_every_running_stack_start_even_when_nothing_is_applied() {
+        let (rt, _handles) = MockRuntimeBuilder::new().build();
+        let tmp = tempfile::tempdir().unwrap();
+        write_compose(tmp.path(), "alpha", NO_OS_URL_COMPOSE);
+
+        let (reconciled, applied, bridges) =
+            reconcile_recording(&rt, tmp.path(), &["alpha", "beta"]);
+
+        assert!(reconciled.is_empty());
+        assert!(applied.is_empty());
+        assert_eq!(bridges, vec!["alpha", "beta"]);
+    }
+
+    #[test]
+    fn the_bridges_of_a_stack_that_does_not_run_are_not_started() {
+        let (rt, _handles) = MockRuntimeBuilder::new()
+            .push_exec_piped_failure("no such container")
+            .build();
+        let tmp = tempfile::tempdir().unwrap();
+
+        let (_, _, bridges) = reconcile_recording(&rt, tmp.path(), &["alpha", "beta"]);
+
+        assert_eq!(bridges, vec!["beta"]);
+    }
+
     fn write_compose(data_dir: &std::path::Path, project: &str, compose: &str) {
         let dir = data_dir.join("compose").join(project);
         std::fs::create_dir_all(&dir).unwrap();
@@ -1314,8 +1354,19 @@ mod tests {
         data_dir: &std::path::Path,
         projects: &[&str],
     ) -> (Vec<String>, Vec<(String, bool)>) {
+        let (reconciled, applied, _bridges) = reconcile_recording(rt, data_dir, projects);
+        (reconciled, applied)
+    }
+
+    fn reconcile_recording(
+        rt: &speedwave_runtime::api::runtime::LockedRuntime,
+        data_dir: &std::path::Path,
+        projects: &[&str],
+    ) -> (Vec<String>, Vec<(String, bool)>, Vec<String>) {
         let applied = std::cell::RefCell::new(Vec::new());
+        let bridges = std::cell::RefCell::new(Vec::new());
         let hooks = StackHooks {
+            start_bridges: &|project| bridges.borrow_mut().push(project.to_string()),
             host_addresses: &|_| HostAddresses {
                 data_dir: data_dir.to_path_buf(),
                 mcp_os_port: Some(54321),
@@ -1334,7 +1385,7 @@ mod tests {
         };
         let projects: Vec<String> = projects.iter().map(|p| p.to_string()).collect();
         let reconciled = reconcile_stacks(rt, &projects, &hooks);
-        (reconciled, applied.into_inner())
+        (reconciled, applied.into_inner(), bridges.into_inner())
     }
 
     fn extract_fn_body_braced<'a>(source: &'a str, fn_signature: &'static str) -> &'a str {
