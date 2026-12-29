@@ -14,7 +14,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 use tauri::Emitter;
 
-pub(crate) type SharedIdeBridge = Arc<Mutex<Option<ide_bridge::IdeBridge>>>;
+pub(crate) type SharedIdeBridge = Arc<Mutex<HashMap<String, ide_bridge::IdeBridge>>>;
 
 pub(crate) type SharedPluginBridges = Arc<Mutex<HashMap<String, PluginHostBridge>>>;
 
@@ -1068,16 +1068,7 @@ pub(crate) fn run_exit_cleanup(ctx: &ExitCleanupContext) -> Option<std::thread::
         };
         run_container_cleanup(&rt, &projects, speedwave_runtime::api::consts::data_dir());
 
-        match ide_bridge.lock() {
-            Ok(mut guard) => {
-                if let Some(mut bridge) = guard.take() {
-                    if let Err(e) = bridge.stop() {
-                        log::warn!("IDE Bridge stop error: {e}");
-                    }
-                }
-            }
-            Err(e) => log::warn!("IDE Bridge cleanup skipped, mutex poisoned: {e}"),
-        }
+        crate::ide_bridges::stop_all_ide_bridges(&ide_bridge);
         match plugin_bridges.lock() {
             Ok(mut map) => {
                 for (slug, mut bridge) in map.drain() {

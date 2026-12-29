@@ -365,9 +365,11 @@ pub(crate) fn remove_project_core(
 pub async fn remove_project(
     name: String,
     chat_state: tauri::State<'_, crate::chat_registry::SharedChatSessions>,
+    ide_bridge: tauri::State<'_, SharedIdeBridge>,
 ) -> Result<(), String> {
     let _list_change = begin_project_list_change()?;
     let registry = chat_state.inner().clone();
+    let ide_bridge = ide_bridge.inner().clone();
     tokio::task::spawn_blocking(move || {
         let rt = speedwave_runtime::api::runtime::detect_runtime();
         remove_project_core(
@@ -376,6 +378,7 @@ pub async fn remove_project(
             &check_registered_project,
             &|n| crate::chat_registry::close_project_chat_sessions(&registry, n),
             &|n| {
+                crate::ide_bridges::stop_project_ide_bridge(&ide_bridge, n);
                 speedwave_runtime::api::project::remove_project(n).map_err(|e| {
                     log::error!("failed to remove project: {e}");
                     e.to_string()
@@ -416,7 +419,7 @@ pub async fn start_containers(
 ) -> Result<(), String> {
     let _registered = hold_registered_project(&project).await?;
     crate::ensure_mcp_os_running(&mcp_os, &app);
-    crate::ensure_ide_bridge_running(&ide_bridge, &app);
+    crate::ide_bridges::ensure_ide_bridge_running(&ide_bridge, &app, &project);
     crate::session_refresh::start_sync(app.clone());
 
     tokio::task::spawn_blocking(move || {
@@ -502,13 +505,7 @@ pub async fn factory_reset(
     crate::WATCHDOG_STOP.store(true, std::sync::atomic::Ordering::Relaxed);
     crate::session_refresh::stop_sync();
 
-    if let Ok(mut guard) = ide_bridge.lock() {
-        if let Some(mut bridge) = guard.take() {
-            if let Err(e) = bridge.stop() {
-                log::warn!("failed to stop IDE Bridge during factory reset: {e}");
-            }
-        }
-    }
+    crate::ide_bridges::stop_all_ide_bridges(&ide_bridge);
 
     if let Ok(mut guard) = mcp_os.lock() {
         if let Some(mut proc) = guard.take() {

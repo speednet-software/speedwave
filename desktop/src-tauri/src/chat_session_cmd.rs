@@ -7,9 +7,11 @@ use crate::control_channel::{
     self, ContextUsage, ControlHandle, ControlQuery, ModelSwitchOutcome, PlanUsage,
     SessionInfoState,
 };
+use crate::reconcile::SharedIdeBridge;
 use crate::types::check_project;
-use crate::{containers_cmd, session_refresh};
+use crate::{containers_cmd, ide_bridges, session_refresh};
 use crate::{setup_wizard, MSG_NOT_AUTHENTICATED};
+use tauri::Manager;
 
 const MSG_SESSION_KEPT: &str = "the running chat session was kept";
 
@@ -38,6 +40,11 @@ fn start_session_inner(
         .map_err(kept_session_error)?;
 
     session_refresh::refresh_before_session(&app_handle, project);
+    ide_bridges::ensure_ide_bridge_running(
+        &app_handle.state::<SharedIdeBridge>(),
+        &app_handle,
+        project,
+    );
 
     containers_cmd::ensure_images_ready().map_err(kept_session_error)?;
 
