@@ -1,15 +1,46 @@
 use std::collections::HashMap;
+
 use std::fs;
+
 use std::io::{BufRead, BufReader};
+
 use std::path::{Path, PathBuf};
 
 use crate::history::{
     ConversationMessage, ConversationSummary, ConversationTranscript, MessageBlock, SubagentCall,
 };
+
 use serde::Deserialize;
+
 use speedwave_runtime::api::consts;
+
 use speedwave_runtime::api::harness::claude_code_tool;
+
 use speedwave_runtime::api::harness_session::{self, TurnOrigin, TurnUsage};
+
+const MAX_SCAN_LINES: usize = 50;
+
+const MAX_HEAD_LINE_BYTES: usize = 1024 * 1024;
+
+const TAIL_READ_BYTES: u64 = 64 * 1024;
+
+const LABEL_MAX_CHARS: usize = 200;
+
+const MAX_TRANSCRIPT_LINES: usize = 10_000;
+
+const LAST_SESSION_MODEL_SCAN_CAP: usize = 20;
+
+const COST_STATE_LINE: &str = "cost-state";
+
+const MAX_RESTORED_COST_USD: f64 = 1e9;
+
+const RESUME_SCAN_CHUNK_BYTES: usize = 64 * 1024;
+
+#[derive(Default)]
+struct TranscriptDedupe {
+    last_assistant_content: Option<String>,
+    calls: HashMap<String, (usize, usize)>,
+}
 
 impl TranscriptDedupe {
     fn admit(
@@ -60,6 +91,16 @@ impl TranscriptDedupe {
     }
 }
 
+#[derive(Default)]
+struct HeadTally {
+    last_timestamp: Option<String>,
+    preview: String,
+    message_count: usize,
+    user_message_count: usize,
+    previous: Option<ConversationMessage>,
+    dedupe: TranscriptDedupe,
+}
+
 impl HeadTally {
     fn record(&mut self, line: &str) {
         let Some((parsed, msg)) = counted_candidate(line) else {
@@ -93,11 +134,11 @@ impl HeadTally {
     }
 }
 
-fn counted_candidate(line: &str) -> Option<(serde_json::Value, ConversationMessage)> {
-    let parsed =
-        parse_jsonl_line(line).filter(|p| !crate::claude_history_lines::is_sidechain_event(p));
-    let msg = parsed.as_ref().and_then(parse_jsonl_entry);
-    parsed.zip(msg)
+#[derive(Default)]
+struct SessionTitles {
+    custom: Option<String>,
+    ai: Option<String>,
+    malformed: bool,
 }
 
 impl SessionTitles {
@@ -139,54 +180,158 @@ impl SessionTitles {
     }
 }
 
-fn scan_tail(path: &Path) -> std::io::Result<TailScan> {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut file = fs::File::open(path)?;
-    let len = file.metadata()?.len();
-    let start = len.saturating_sub(TAIL_READ_BYTES);
-    file.seek(SeekFrom::Start(start))?;
-    let mut buf = Vec::new();
-    file.read_to_end(&mut buf)?;
-    let tail = String::from_utf8_lossy(&buf);
-    let scan_from = if start > 0 { 1 } else { 0 };
-    let lines: Vec<&str> = tail.lines().skip(scan_from).collect();
-    let mut titles = SessionTitles::default();
-    for line in &lines {
-        titles.record(line);
+struct TailScan {
+    timestamp: Option<String>,
+    titles: SessionTitles,
+}
+
+struct SessionScan {
+    titles: SessionTitles,
+    head_saw_whole_file: bool,
+    tail_timestamp: Option<String>,
+}
+
+enum HeadLine {
+    Text(String),
+    TooLong,
+    End,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ResumeSnapshot {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub total_cost: Option<f64>,
+    pub model: Option<String>,
+    pub context_usage: Option<TurnUsage>,
+}
+
+impl ResumeSnapshot {
+    pub(crate) fn usage(&self) -> TurnUsage {
+        TurnUsage {
+            input_tokens: self.input_tokens,
+            output_tokens: self.output_tokens,
+            cache_read_tokens: self.cache_read_tokens,
+            cache_write_tokens: self.cache_write_tokens,
+        }
     }
-    let timestamp = lines.iter().rev().find_map(|line| {
-        serde_json::from_str::<serde_json::Value>(line)
-            .ok()?
-            .get("timestamp")?
-            .as_str()
-            .map(String::from)
-    });
-    Ok(TailScan { timestamp, titles })
-}
 
-#[derive(Default)]
-struct TranscriptDedupe {
-    last_assistant_content: Option<String>,
-    calls: HashMap<String, (usize, usize)>,
-}
+    pub(crate) fn for_harness(&self) -> harness_session::ResumeSnapshot {
+        harness_session::ResumeSnapshot {
+            usage: self.usage(),
+            total_cost: self.total_cost,
+            model: self.model.clone(),
+            context_usage: self.context_usage,
+        }
+    }
 
-fn truncate_preview(s: &str, max_chars: usize) -> String {
-    if s.chars().count() <= max_chars {
-        s.to_string()
-    } else {
-        let end: String = s.chars().take(max_chars).collect();
-        format!("{end}...")
+    fn with_usage(usage: TurnUsage) -> Self {
+        Self {
+            input_tokens: usage.input_tokens,
+            output_tokens: usage.output_tokens,
+            cache_read_tokens: usage.cache_read_tokens,
+            cache_write_tokens: usage.cache_write_tokens,
+            ..Self::default()
+        }
     }
 }
 
-#[derive(Default)]
-struct HeadTally {
-    last_timestamp: Option<String>,
-    preview: String,
-    message_count: usize,
-    user_message_count: usize,
-    previous: Option<ConversationMessage>,
-    dedupe: TranscriptDedupe,
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CostState {
+    session_id: String,
+    #[serde(rename = "totalCostUSD")]
+    total_cost_usd: f64,
+    #[serde(rename = "totalAPIDuration")]
+    total_api_duration: f64,
+    #[serde(rename = "totalAPIDurationWithoutRetries")]
+    total_api_duration_without_retries: f64,
+    total_tool_duration: f64,
+    total_lines_added: f64,
+    total_lines_removed: f64,
+    total_duration: f64,
+    start_time: f64,
+    model_usage: std::collections::BTreeMap<String, CostStateModelUsage>,
+    #[serde(
+        rename = "hasUnknownModelCost",
+        default,
+        deserialize_with = "zod_optional_not_nullable"
+    )]
+    _has_unknown_model_cost: Option<bool>,
+}
+
+impl CostState {
+    fn restores(&self, session_id: &str) -> bool {
+        self.session_id == session_id
+            && self.total_cost_usd <= MAX_RESTORED_COST_USD
+            && [
+                self.total_cost_usd,
+                self.total_api_duration,
+                self.total_api_duration_without_retries,
+                self.total_tool_duration,
+                self.total_lines_added,
+                self.total_lines_removed,
+                self.total_duration,
+                self.start_time,
+            ]
+            .into_iter()
+            .all(is_count)
+            && self
+                .model_usage
+                .iter()
+                .all(|(model, usage)| is_model_usage_key(model) && usage.is_valid())
+    }
+
+    fn usage(&self) -> TurnUsage {
+        let total = |count: fn(&CostStateModelUsage) -> f64| -> u64 {
+            self.model_usage.values().map(count).sum::<f64>().round() as u64
+        };
+        TurnUsage {
+            input_tokens: total(|u| u.input_tokens),
+            output_tokens: total(|u| u.output_tokens),
+            cache_read_tokens: total(|u| u.cache_read_input_tokens),
+            cache_write_tokens: total(|u| u.cache_creation_input_tokens),
+        }
+    }
+
+    fn dominant_model(&self) -> Option<&str> {
+        self.model_usage
+            .iter()
+            .max_by(|(_, a), (_, b)| a.output_tokens.total_cmp(&b.output_tokens))
+            .map(|(model, _)| model.as_str())
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CostStateModelUsage {
+    input_tokens: f64,
+    output_tokens: f64,
+    #[serde(default, deserialize_with = "zod_optional_not_nullable")]
+    thinking_tokens: Option<f64>,
+    cache_read_input_tokens: f64,
+    cache_creation_input_tokens: f64,
+    web_search_requests: f64,
+    #[serde(rename = "costUSD")]
+    cost_usd: f64,
+}
+
+impl CostStateModelUsage {
+    fn is_valid(&self) -> bool {
+        [
+            self.input_tokens,
+            self.output_tokens,
+            self.cache_read_input_tokens,
+            self.cache_creation_input_tokens,
+            self.web_search_requests,
+            self.cost_usd,
+        ]
+        .into_iter()
+        .chain(self.thinking_tokens)
+        .all(is_count)
+    }
 }
 
 pub fn list_conversations(project: &str) -> anyhow::Result<Vec<ConversationSummary>> {
@@ -202,6 +347,110 @@ pub(crate) fn list_conversations_impl(
         summarize_sessions(&dir)
     } else {
         Ok(Vec::new())
+    }
+}
+
+pub(crate) fn read_session_title(
+    project: &str,
+    session_id: &str,
+) -> std::io::Result<Option<String>> {
+    read_session_title_impl(consts::data_dir(), project, session_id)
+}
+
+pub(crate) fn get_conversation_impl(
+    data_dir: &Path,
+    project: &str,
+    session_id: &str,
+) -> anyhow::Result<ConversationTranscript> {
+    checked_session_id(session_id)?;
+
+    let path = sessions_dir_impl(data_dir, project).join(format!("{session_id}.jsonl"));
+    let file = fs::File::open(&path)
+        .map_err(|e| anyhow::anyhow!("cannot read session {session_id}: {e}"))?;
+
+    let reader = BufReader::new(file);
+    let mut messages: Vec<ConversationMessage> = Vec::new();
+    let mut dedupe = TranscriptDedupe::default();
+    for line in reader.lines().take(MAX_TRANSCRIPT_LINES) {
+        let line = line.map_err(|e| anyhow::anyhow!("io error reading session: {e}"))?;
+        if let Some(parsed) = parse_jsonl_line(&line) {
+            absorb_transcript_line(&parsed, &mut messages, &mut dedupe);
+        }
+    }
+
+    fold_history_control_chips(&mut messages);
+    fold_assistant_turns(&mut messages);
+    attach_subagent_calls(
+        &mut messages,
+        read_subagent_calls(&sessions_dir_impl(data_dir, project).join(session_id)),
+    );
+
+    Ok(ConversationTranscript {
+        session_id: session_id.to_string(),
+        messages,
+    })
+}
+
+pub fn get_project_memory(project: &str) -> anyhow::Result<String> {
+    get_project_memory_impl(consts::data_dir(), project)
+}
+
+pub(crate) fn delete_conversation_impl(
+    data_dir: &Path,
+    project: &str,
+    session_id: &str,
+) -> anyhow::Result<()> {
+    checked_session_id(session_id)?;
+    let path = sessions_dir_impl(data_dir, project).join(format!("{session_id}.jsonl"));
+    match fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(anyhow::anyhow!("cannot delete session {session_id}: {e}")),
+    }
+}
+
+pub fn compute_resume_snapshot(project: &str, session_id: &str) -> anyhow::Result<ResumeSnapshot> {
+    compute_resume_snapshot_impl(consts::data_dir(), project, session_id)
+}
+
+pub(crate) fn last_session_model_impl(
+    data_dir: &Path,
+    project: &str,
+    accept: impl Fn(&str) -> bool,
+) -> Option<String> {
+    let dir = sessions_dir_impl(data_dir, project);
+    let mut entries: Vec<(std::time::SystemTime, PathBuf)> = fs::read_dir(&dir)
+        .ok()?
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "jsonl"))
+        .map(|e| {
+            let modified = e
+                .metadata()
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::UNIX_EPOCH);
+            (modified, e.path())
+        })
+        .collect();
+    entries.sort_by(|a, b| b.0.cmp(&a.0));
+    entries
+        .into_iter()
+        .take(LAST_SESSION_MODEL_SCAN_CAP)
+        .find_map(|(_, path)| session_start_model(&path).filter(|m| accept(m)))
+}
+
+fn counted_candidate(line: &str) -> Option<(serde_json::Value, ConversationMessage)> {
+    let parsed =
+        parse_jsonl_line(line).filter(|p| !crate::claude_history_lines::is_sidechain_event(p));
+    let msg = parsed.as_ref().and_then(parse_jsonl_entry);
+    parsed.zip(msg)
+}
+
+fn truncate_preview(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        s.to_string()
+    } else {
+        let end: String = s.chars().take(max_chars).collect();
+        format!("{end}...")
     }
 }
 
@@ -278,13 +527,6 @@ fn session_summary(entry: std::io::Result<fs::DirEntry>) -> Option<(Conversation
     })
 }
 
-pub(crate) fn read_session_title(
-    project: &str,
-    session_id: &str,
-) -> std::io::Result<Option<String>> {
-    read_session_title_impl(consts::data_dir(), project, session_id)
-}
-
 fn read_session_title_impl(
     data_dir: &Path,
     project: &str,
@@ -354,16 +596,29 @@ fn scan_head_and_tail(
     })
 }
 
-const MAX_SCAN_LINES: usize = 50;
-const MAX_HEAD_LINE_BYTES: usize = 1024 * 1024;
-const TAIL_READ_BYTES: u64 = 64 * 1024;
-const LABEL_MAX_CHARS: usize = 200;
-
-#[derive(Default)]
-struct SessionTitles {
-    custom: Option<String>,
-    ai: Option<String>,
-    malformed: bool,
+fn scan_tail(path: &Path) -> std::io::Result<TailScan> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    let start = len.saturating_sub(TAIL_READ_BYTES);
+    file.seek(SeekFrom::Start(start))?;
+    let mut buf = Vec::new();
+    file.read_to_end(&mut buf)?;
+    let tail = String::from_utf8_lossy(&buf);
+    let scan_from = if start > 0 { 1 } else { 0 };
+    let lines: Vec<&str> = tail.lines().skip(scan_from).collect();
+    let mut titles = SessionTitles::default();
+    for line in &lines {
+        titles.record(line);
+    }
+    let timestamp = lines.iter().rev().find_map(|line| {
+        serde_json::from_str::<serde_json::Value>(line)
+            .ok()?
+            .get("timestamp")?
+            .as_str()
+            .map(String::from)
+    });
+    Ok(TailScan { timestamp, titles })
 }
 
 fn read_head_line(reader: &mut impl BufRead) -> std::io::Result<HeadLine> {
@@ -393,11 +648,6 @@ fn read_head_line(reader: &mut impl BufRead) -> std::io::Result<HeadLine> {
     Ok(line)
 }
 
-struct TailScan {
-    timestamp: Option<String>,
-    titles: SessionTitles,
-}
-
 fn discard_rest_of_line(reader: &mut impl BufRead) -> std::io::Result<()> {
     loop {
         let chunk = reader.fill_buf()?;
@@ -416,40 +666,6 @@ fn is_turn_origin_message(msg: &ConversationMessage) -> bool {
         msg.blocks.as_deref(),
         Some([MessageBlock::TurnOrigin { .. }])
     )
-}
-
-pub(crate) fn get_conversation_impl(
-    data_dir: &Path,
-    project: &str,
-    session_id: &str,
-) -> anyhow::Result<ConversationTranscript> {
-    checked_session_id(session_id)?;
-
-    let path = sessions_dir_impl(data_dir, project).join(format!("{session_id}.jsonl"));
-    let file = fs::File::open(&path)
-        .map_err(|e| anyhow::anyhow!("cannot read session {session_id}: {e}"))?;
-
-    let reader = BufReader::new(file);
-    let mut messages: Vec<ConversationMessage> = Vec::new();
-    let mut dedupe = TranscriptDedupe::default();
-    for line in reader.lines().take(MAX_TRANSCRIPT_LINES) {
-        let line = line.map_err(|e| anyhow::anyhow!("io error reading session: {e}"))?;
-        if let Some(parsed) = parse_jsonl_line(&line) {
-            absorb_transcript_line(&parsed, &mut messages, &mut dedupe);
-        }
-    }
-
-    fold_history_control_chips(&mut messages);
-    fold_assistant_turns(&mut messages);
-    attach_subagent_calls(
-        &mut messages,
-        read_subagent_calls(&sessions_dir_impl(data_dir, project).join(session_id)),
-    );
-
-    Ok(ConversationTranscript {
-        session_id: session_id.to_string(),
-        messages,
-    })
 }
 
 fn read_subagent_calls(session_dir: &Path) -> HashMap<String, Vec<SubagentCall>> {
@@ -633,8 +849,6 @@ fn self_started_turn_origin(parsed: &serde_json::Value) -> Option<TurnOrigin> {
         _ => None,
     }
 }
-
-const MAX_TRANSCRIPT_LINES: usize = 10_000;
 
 fn turn_origin_message(parsed: &serde_json::Value, origin: TurnOrigin) -> ConversationMessage {
     ConversationMessage {
@@ -876,18 +1090,6 @@ fn parse_result_message(parsed: &serde_json::Value) -> Option<ConversationMessag
     })
 }
 
-struct SessionScan {
-    titles: SessionTitles,
-    head_saw_whole_file: bool,
-    tail_timestamp: Option<String>,
-}
-
-enum HeadLine {
-    Text(String),
-    TooLong,
-    End,
-}
-
 fn attach_tool_results(
     parsed: &serde_json::Value,
     messages: &mut [ConversationMessage],
@@ -986,10 +1188,6 @@ fn assistant_flat_content(blocks: &[MessageBlock]) -> String {
     }
 }
 
-pub fn get_project_memory(project: &str) -> anyhow::Result<String> {
-    get_project_memory_impl(consts::data_dir(), project)
-}
-
 fn get_project_memory_impl(data_dir: &Path, project: &str) -> anyhow::Result<String> {
     let path = sessions_dir_impl(data_dir, project)
         .join("memory")
@@ -1001,79 +1199,6 @@ fn get_project_memory_impl(data_dir: &Path, project: &str) -> anyhow::Result<Str
     }
 }
 
-pub(crate) fn delete_conversation_impl(
-    data_dir: &Path,
-    project: &str,
-    session_id: &str,
-) -> anyhow::Result<()> {
-    checked_session_id(session_id)?;
-    let path = sessions_dir_impl(data_dir, project).join(format!("{session_id}.jsonl"));
-    match fs::remove_file(&path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(anyhow::anyhow!("cannot delete session {session_id}: {e}")),
-    }
-}
-
-impl ResumeSnapshot {
-    pub(crate) fn usage(&self) -> TurnUsage {
-        TurnUsage {
-            input_tokens: self.input_tokens,
-            output_tokens: self.output_tokens,
-            cache_read_tokens: self.cache_read_tokens,
-            cache_write_tokens: self.cache_write_tokens,
-        }
-    }
-
-    pub(crate) fn for_harness(&self) -> harness_session::ResumeSnapshot {
-        harness_session::ResumeSnapshot {
-            usage: self.usage(),
-            total_cost: self.total_cost,
-            model: self.model.clone(),
-            context_usage: self.context_usage,
-        }
-    }
-
-    fn with_usage(usage: TurnUsage) -> Self {
-        Self {
-            input_tokens: usage.input_tokens,
-            output_tokens: usage.output_tokens,
-            cache_read_tokens: usage.cache_read_tokens,
-            cache_write_tokens: usage.cache_write_tokens,
-            ..Self::default()
-        }
-    }
-}
-
-pub fn compute_resume_snapshot(project: &str, session_id: &str) -> anyhow::Result<ResumeSnapshot> {
-    compute_resume_snapshot_impl(consts::data_dir(), project, session_id)
-}
-
-pub(crate) fn last_session_model_impl(
-    data_dir: &Path,
-    project: &str,
-    accept: impl Fn(&str) -> bool,
-) -> Option<String> {
-    let dir = sessions_dir_impl(data_dir, project);
-    let mut entries: Vec<(std::time::SystemTime, PathBuf)> = fs::read_dir(&dir)
-        .ok()?
-        .flatten()
-        .filter(|e| e.path().extension().is_some_and(|x| x == "jsonl"))
-        .map(|e| {
-            let modified = e
-                .metadata()
-                .and_then(|m| m.modified())
-                .unwrap_or(std::time::UNIX_EPOCH);
-            (modified, e.path())
-        })
-        .collect();
-    entries.sort_by(|a, b| b.0.cmp(&a.0));
-    entries
-        .into_iter()
-        .take(LAST_SESSION_MODEL_SCAN_CAP)
-        .find_map(|(_, path)| session_start_model(&path).filter(|m| accept(m)))
-}
-
 fn session_start_model(path: &Path) -> Option<String> {
     let file = fs::File::open(path).ok()?;
     BufReader::new(file)
@@ -1082,17 +1207,6 @@ fn session_start_model(path: &Path) -> Option<String> {
         .map_while(Result::ok)
         .filter_map(|line| serde_json::from_str::<serde_json::Value>(&line).ok())
         .find_map(|parsed| start_model_of(&parsed))
-}
-
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct ResumeSnapshot {
-    pub input_tokens: u64,
-    pub output_tokens: u64,
-    pub cache_read_tokens: u64,
-    pub cache_write_tokens: u64,
-    pub total_cost: Option<f64>,
-    pub model: Option<String>,
-    pub context_usage: Option<TurnUsage>,
 }
 
 fn start_model_of(parsed: &serde_json::Value) -> Option<String> {
@@ -1116,7 +1230,16 @@ where
         .ok_or_else(|| serde::de::Error::custom("null in a field Claude Code allows only to omit"))
 }
 
-const LAST_SESSION_MODEL_SCAN_CAP: usize = 20;
+fn is_count(value: f64) -> bool {
+    value.is_finite() && value >= 0.0
+}
+
+fn is_model_usage_key(key: &str) -> bool {
+    !key.is_empty()
+        && !key
+            .chars()
+            .any(|c| c.is_control() || is_unicode_format_char(c))
+}
 
 fn is_unicode_format_char(c: char) -> bool {
     matches!(
@@ -1145,117 +1268,6 @@ fn is_unicode_format_char(c: char) -> bool {
     )
 }
 
-impl CostStateModelUsage {
-    fn is_valid(&self) -> bool {
-        [
-            self.input_tokens,
-            self.output_tokens,
-            self.cache_read_input_tokens,
-            self.cache_creation_input_tokens,
-            self.web_search_requests,
-            self.cost_usd,
-        ]
-        .into_iter()
-        .chain(self.thinking_tokens)
-        .all(is_count)
-    }
-}
-
-impl CostState {
-    fn restores(&self, session_id: &str) -> bool {
-        self.session_id == session_id
-            && self.total_cost_usd <= MAX_RESTORED_COST_USD
-            && [
-                self.total_cost_usd,
-                self.total_api_duration,
-                self.total_api_duration_without_retries,
-                self.total_tool_duration,
-                self.total_lines_added,
-                self.total_lines_removed,
-                self.total_duration,
-                self.start_time,
-            ]
-            .into_iter()
-            .all(is_count)
-            && self
-                .model_usage
-                .iter()
-                .all(|(model, usage)| is_model_usage_key(model) && usage.is_valid())
-    }
-
-    fn usage(&self) -> TurnUsage {
-        let total = |count: fn(&CostStateModelUsage) -> f64| -> u64 {
-            self.model_usage.values().map(count).sum::<f64>().round() as u64
-        };
-        TurnUsage {
-            input_tokens: total(|u| u.input_tokens),
-            output_tokens: total(|u| u.output_tokens),
-            cache_read_tokens: total(|u| u.cache_read_input_tokens),
-            cache_write_tokens: total(|u| u.cache_creation_input_tokens),
-        }
-    }
-
-    fn dominant_model(&self) -> Option<&str> {
-        self.model_usage
-            .iter()
-            .max_by(|(_, a), (_, b)| a.output_tokens.total_cmp(&b.output_tokens))
-            .map(|(model, _)| model.as_str())
-    }
-}
-
-const COST_STATE_LINE: &str = "cost-state";
-
-const MAX_RESTORED_COST_USD: f64 = 1e9;
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CostState {
-    session_id: String,
-    #[serde(rename = "totalCostUSD")]
-    total_cost_usd: f64,
-    #[serde(rename = "totalAPIDuration")]
-    total_api_duration: f64,
-    #[serde(rename = "totalAPIDurationWithoutRetries")]
-    total_api_duration_without_retries: f64,
-    total_tool_duration: f64,
-    total_lines_added: f64,
-    total_lines_removed: f64,
-    total_duration: f64,
-    start_time: f64,
-    model_usage: std::collections::BTreeMap<String, CostStateModelUsage>,
-    #[serde(
-        rename = "hasUnknownModelCost",
-        default,
-        deserialize_with = "zod_optional_not_nullable"
-    )]
-    _has_unknown_model_cost: Option<bool>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CostStateModelUsage {
-    input_tokens: f64,
-    output_tokens: f64,
-    #[serde(default, deserialize_with = "zod_optional_not_nullable")]
-    thinking_tokens: Option<f64>,
-    cache_read_input_tokens: f64,
-    cache_creation_input_tokens: f64,
-    web_search_requests: f64,
-    #[serde(rename = "costUSD")]
-    cost_usd: f64,
-}
-
-fn is_count(value: f64) -> bool {
-    value.is_finite() && value >= 0.0
-}
-
-fn is_model_usage_key(key: &str) -> bool {
-    !key.is_empty()
-        && !key
-            .chars()
-            .any(|c| c.is_control() || is_unicode_format_char(c))
-}
-
 fn compute_resume_snapshot_impl(
     data_dir: &Path,
     project: &str,
@@ -1270,7 +1282,7 @@ fn compute_resume_snapshot_impl(
     resume_snapshot_from_end(&mut file, session_id, RESUME_SCAN_CHUNK_BYTES)
 }
 
-fn sessions_dir_impl(data_dir: &Path, project: &str) -> PathBuf {
+pub(crate) fn sessions_dir_impl(data_dir: &Path, project: &str) -> PathBuf {
     let projects_dir =
         speedwave_runtime::api::claude_home::claude_config_dir(data_dir, project).join("projects");
     resolve_workspace_dir(&projects_dir)
@@ -1391,8 +1403,6 @@ fn resume_snapshot_from_end(
     snap.context_usage = context_usage;
     Ok(snap)
 }
-
-const RESUME_SCAN_CHUNK_BYTES: usize = 64 * 1024;
 
 fn restored_cost_state(parsed: &serde_json::Value, session_id: &str) -> Option<CostState> {
     CostState::deserialize(parsed)

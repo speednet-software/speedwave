@@ -2,16 +2,6 @@ use crate::parser::{option_to_vec, LogEntry, StreamParser};
 use crate::workflow_progress::{self, WorkflowTracker};
 use speedwave_harness_protocol::{AdapterMessage, TaskState, TurnOrigin};
 
-fn task_state_from_status(status: &str) -> Option<TaskState> {
-    match status {
-        "running" | "pending" => Some(TaskState::Running),
-        "completed" => Some(TaskState::Completed),
-        "failed" | "error" => Some(TaskState::Error),
-        "stopped" | "killed" | "cancelled" => Some(TaskState::Stopped),
-        _ => None,
-    }
-}
-
 pub(crate) struct TrackedTask {
     tool_id: String,
     kind: TaskKind,
@@ -238,5 +228,15 @@ impl StreamParser {
             });
             (error, log_entry)
         }
+    }
+}
+
+fn task_state_from_status(status: &str) -> Option<TaskState> {
+    match status {
+        "running" | "pending" => Some(TaskState::Running),
+        "completed" => Some(TaskState::Completed),
+        "failed" | "error" => Some(TaskState::Error),
+        "stopped" | "killed" | "cancelled" => Some(TaskState::Stopped),
+        _ => None,
     }
 }

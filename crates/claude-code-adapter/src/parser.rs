@@ -13,6 +13,7 @@ use std::collections::{HashMap, HashSet};
 
 const MAX_TOOL_RESULT_BYTES: usize = MAX_LINE_BYTES / 8;
 const TRUNCATION_MARK: &str = "... [truncated]";
+const MAX_TRACKED_UNKNOWN_TYPES: usize = 32;
 
 type CommandSource = Box<dyn Fn(&Value) -> Option<Vec<CommandInfo>> + Send>;
 
@@ -42,8 +43,6 @@ pub(crate) struct StreamParser {
     pub(crate) tracked_tasks: HashMap<String, TrackedTask>,
     pub(crate) command_source: Option<CommandSource>,
 }
-
-const MAX_TRACKED_UNKNOWN_TYPES: usize = 32;
 
 impl Default for StreamParser {
     fn default() -> Self {

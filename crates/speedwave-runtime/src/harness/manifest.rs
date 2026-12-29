@@ -289,10 +289,6 @@ fn validate_version_arg(name: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn is_path_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/')
-}
-
 fn validate_argv(field: &str, argv: &[String]) -> anyhow::Result<()> {
     let Some(program) = argv.first() else {
         anyhow::bail!("{field} must not be empty");
@@ -331,6 +327,10 @@ fn validate_relative_path(field: &str, path: &str) -> anyhow::Result<()> {
         anyhow::bail!("{field} '{path}' must be a relative path without '.', '..' or empty parts");
     }
     Ok(())
+}
+
+fn is_path_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/')
 }
 
 fn validate_distinct<T: std::hash::Hash + Eq>(field: &str, values: &[T]) -> anyhow::Result<()> {

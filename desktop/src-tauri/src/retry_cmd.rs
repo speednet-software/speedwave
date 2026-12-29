@@ -2,9 +2,11 @@
 //! `--resume-session-at` flag (ADR-046).
 
 use serde::{Deserialize, Serialize};
+
 use tauri::AppHandle;
 
 use crate::chat_registry::{self, SharedChatSessions, TabEntry};
+
 use speedwave_runtime::api::harness_session::{validate_message_id, validate_session_id};
 
 /// Errors surfaced to the frontend from `retry_last_turn`, serialised as a
@@ -31,6 +33,23 @@ impl std::fmt::Display for RetryError {
 }
 
 impl std::error::Error for RetryError {}
+
+pub(crate) trait SessionDriver {
+    fn stop(&mut self) -> Result<(), String>;
+    fn start_with_retry(
+        &mut self,
+        session_id: &str,
+        user_uuid: &str,
+        model: Option<&str>,
+    ) -> Result<(), String>;
+}
+
+struct ChatSessionDriver<'a> {
+    entry: TabEntry,
+    tab_id: String,
+    registry: SharedChatSessions,
+    app_handle: &'a AppHandle,
+}
 
 impl SessionDriver for ChatSessionDriver<'_> {
     fn stop(&mut self) -> Result<(), String> {
@@ -71,33 +90,6 @@ impl SessionDriver for ChatSessionDriver<'_> {
             )
             .map_err(|e| e.to_string())
     }
-}
-
-pub(crate) trait SessionDriver {
-    fn stop(&mut self) -> Result<(), String>;
-    fn start_with_retry(
-        &mut self,
-        session_id: &str,
-        user_uuid: &str,
-        model: Option<&str>,
-    ) -> Result<(), String>;
-}
-
-struct ChatSessionDriver<'a> {
-    entry: TabEntry,
-    tab_id: String,
-    registry: SharedChatSessions,
-    app_handle: &'a AppHandle,
-}
-
-fn tab_entry_for_retry(
-    registry: &SharedChatSessions,
-    tab_id: &str,
-) -> Result<TabEntry, RetryError> {
-    if chat_registry::validate_tab_id(tab_id).is_err() {
-        return Err(RetryError::SessionNotFound);
-    }
-    registry.entry(tab_id).ok_or(RetryError::SessionNotFound)
 }
 
 /// Tauri command — retry the last assistant turn in the given tab's session, rewinding
@@ -160,6 +152,16 @@ pub(crate) fn retry_last_turn_inner(
         .start_with_retry(session_id, user_uuid, model)
         .map_err(RetryError::ResumeFailed)?;
     Ok(())
+}
+
+fn tab_entry_for_retry(
+    registry: &SharedChatSessions,
+    tab_id: &str,
+) -> Result<TabEntry, RetryError> {
+    if chat_registry::validate_tab_id(tab_id).is_err() {
+        return Err(RetryError::SessionNotFound);
+    }
+    registry.entry(tab_id).ok_or(RetryError::SessionNotFound)
 }
 
 #[cfg(test)]

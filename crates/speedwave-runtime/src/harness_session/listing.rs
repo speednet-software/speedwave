@@ -127,13 +127,6 @@ fn lead_flight(state: &mut State, project: &str, generation: u64) -> Role {
     Role::Leader { flight, refresh }
 }
 
-fn unfinished() -> Listing {
-    Err(OperationError::new(
-        OperationFailure::Unavailable,
-        "the command listing did not finish",
-    ))
-}
-
 struct Leading<'a> {
     listings: &'a Listings,
     project: &'a str,
@@ -472,4 +465,11 @@ mod tests {
         assert!(handles.was_recreated());
         assert!(!cached(project));
     }
+}
+
+fn unfinished() -> Listing {
+    Err(OperationError::new(
+        OperationFailure::Unavailable,
+        "the command listing did not finish",
+    ))
 }

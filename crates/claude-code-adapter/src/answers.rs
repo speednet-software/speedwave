@@ -20,10 +20,6 @@ impl fmt::Display for AnswerError {
 
 impl std::error::Error for AnswerError {}
 
-fn refuse(message: impl Into<String>) -> AnswerError {
-    AnswerError(message.into())
-}
-
 #[derive(Debug, Clone)]
 pub(crate) struct PartialAnswers {
     request: ControlRequest,
@@ -184,6 +180,10 @@ pub(crate) fn user_message(blocks: &[WireContentBlock]) -> Value {
             "content": blocks,
         }
     })
+}
+
+fn refuse(message: impl Into<String>) -> AnswerError {
+    AnswerError(message.into())
 }
 
 #[cfg(test)]
