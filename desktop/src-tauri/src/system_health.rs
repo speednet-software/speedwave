@@ -5,6 +5,7 @@ use serde::Serialize;
 use speedwave_runtime::api::pii_ner_service::{DetectorHolder, DetectorRun, DetectorStatus};
 use speedwave_runtime::api::stacks::{ServiceReport, StackProject};
 
+use crate::bridges::plugin_bridge_registry::PluginBridgeSnapshot;
 use crate::health::{IdeBridgeHealth, McpOsHealth, VmHealth};
 
 pub(crate) type LastProjects = Arc<Mutex<Vec<ProjectHealth>>>;
@@ -47,6 +48,23 @@ pub(crate) struct PiiNerHealth {
     holder: Option<PiiNerHolder>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum BridgeState {
+    Listening,
+    Connected,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct BridgeHealth {
+    project: String,
+    bridge: String,
+    port: Option<u16>,
+    state: BridgeState,
+    error: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct HostHealth {
     pub(crate) pii_ner: PiiNerHealth,
@@ -60,6 +78,7 @@ pub(crate) struct SystemHealthReport {
     host: HostHealth,
     read_error: Option<String>,
     projects: Vec<ProjectHealth>,
+    bridges: Vec<BridgeHealth>,
     mdm_applied: Vec<String>,
 }
 
@@ -82,6 +101,7 @@ pub(crate) fn assemble(
     read: StackRead,
     chat_instances: impl Fn(&str) -> BTreeSet<String>,
     last: &LastProjects,
+    bridges: Vec<PluginBridgeSnapshot>,
 ) -> SystemHealthReport {
     let mut read_error = None;
     let projects = match read {
@@ -96,11 +116,13 @@ pub(crate) fn assemble(
         }
     };
     *lock(last) = projects.clone();
+    let bridges = bridge_rows(bridges, &projects);
     SystemHealthReport {
         vm,
         host,
         read_error,
         projects,
+        bridges,
         mdm_applied: Vec::new(),
     }
 }
@@ -120,6 +142,39 @@ pub(crate) fn pii_ner_health(status: DetectorStatus) -> PiiNerHealth {
             DetectorHolder::Process(pid) => PiiNerHolder::Cli { pid },
         }),
     }
+}
+
+fn bridge_rows(
+    snapshots: Vec<PluginBridgeSnapshot>,
+    projects: &[ProjectHealth],
+) -> Vec<BridgeHealth> {
+    let mut rows: Vec<BridgeHealth> = snapshots
+        .into_iter()
+        .map(|snapshot| BridgeHealth {
+            project: snapshot.key.project,
+            bridge: snapshot.key.slug,
+            port: snapshot.port,
+            state: match (&snapshot.error, snapshot.paired) {
+                (Some(_), _) => BridgeState::Failed,
+                (None, true) => BridgeState::Connected,
+                (None, false) => BridgeState::Listening,
+            },
+            error: snapshot.error,
+        })
+        .collect();
+    let position = |project: &str| {
+        projects
+            .iter()
+            .position(|known| known.name == project)
+            .unwrap_or(projects.len())
+    };
+    rows.sort_by(|a, b| {
+        position(&a.project)
+            .cmp(&position(&b.project))
+            .then_with(|| a.project.cmp(&b.project))
+            .then_with(|| a.bridge.cmp(&b.bridge))
+    });
+    rows
 }
 
 fn project_health(
@@ -219,6 +274,7 @@ mod tests {
             StackRead::Read(vec![stack("acme", Some(&["a", "x", "y"]))]),
             chat,
             &last,
+            vec![],
         );
 
         assert_eq!(
@@ -235,6 +291,7 @@ mod tests {
             StackRead::Read(vec![stack("acme", None)]),
             no_chat,
             &last_of(vec![]),
+            vec![],
         );
 
         assert_eq!(report.projects[0].sessions, None);
@@ -249,6 +306,7 @@ mod tests {
             StackRead::Read(vec![stack("acme", None)]),
             no_chat,
             &last,
+            vec![],
         );
 
         let report = assemble(
@@ -257,6 +315,7 @@ mod tests {
             StackRead::Failed("engine down".to_string()),
             no_chat,
             &last,
+            vec![],
         );
 
         assert_eq!(report.read_error.as_deref(), Some("engine down"));
@@ -268,7 +327,14 @@ mod tests {
     fn a_stopped_vm_has_no_projects_and_no_error() {
         let last = last_of(vec![known("acme")]);
 
-        let report = assemble(vm(false), host(), StackRead::VmStopped, no_chat, &last);
+        let report = assemble(
+            vm(false),
+            host(),
+            StackRead::VmStopped,
+            no_chat,
+            &last,
+            vec![],
+        );
 
         assert!(report.projects.is_empty());
         assert_eq!(report.read_error, None);
@@ -283,6 +349,7 @@ mod tests {
             StackRead::Read(vec![stack("acme", Some(&["x"]))]),
             no_chat,
             &last_of(vec![]),
+            vec![],
         );
 
         let json = serde_json::to_value(&report).unwrap();
@@ -338,7 +405,14 @@ mod tests {
     #[test]
     fn the_fields_of_an_applied_organization_change_travel_with_the_report() {
         let last = last_of(vec![]);
-        let report = assemble(vm(true), host(), StackRead::Read(vec![]), no_chat, &last);
+        let report = assemble(
+            vm(true),
+            host(),
+            StackRead::Read(vec![]),
+            no_chat,
+            &last,
+            vec![],
+        );
 
         let json = serde_json::to_value(&report).unwrap();
         assert_eq!(json["mdm_applied"], serde_json::json!([]));
@@ -346,5 +420,123 @@ mod tests {
         let json =
             serde_json::to_value(report.with_mdm_applied(vec!["access mode".to_string()])).unwrap();
         assert_eq!(json["mdm_applied"], serde_json::json!(["access mode"]));
+    }
+
+    fn snapshot(
+        project: &str,
+        slug: &str,
+        port: Option<u16>,
+        paired: bool,
+        error: Option<&str>,
+    ) -> PluginBridgeSnapshot {
+        PluginBridgeSnapshot {
+            key: crate::bridges::plugin_bridge_registry::PluginBridgeKey::new(project, slug),
+            port,
+            paired,
+            error: error.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn bridge_rows_follow_the_project_order_then_the_bridge_name() {
+        let last = last_of(vec![]);
+        let snapshots = vec![
+            snapshot("speedwave", "figma", Some(5), false, None),
+            snapshot("resql", "figma", Some(3), false, None),
+            snapshot("resql", "bridge-b", Some(4), false, None),
+            snapshot("ghost", "figma", Some(6), false, None),
+            snapshot("resql", "ide", Some(7), false, None),
+        ];
+
+        let report = assemble(
+            vm(true),
+            host(),
+            StackRead::Read(vec![stack("speedwave", None), stack("resql", None)]),
+            no_chat,
+            &last,
+            snapshots,
+        );
+
+        let order: Vec<(&str, &str)> = report
+            .bridges
+            .iter()
+            .map(|row| (row.project.as_str(), row.bridge.as_str()))
+            .collect();
+        assert_eq!(
+            order,
+            [
+                ("speedwave", "figma"),
+                ("resql", "bridge-b"),
+                ("resql", "figma"),
+                ("resql", "ide"),
+                ("ghost", "figma"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_bridge_row_is_listening_connected_or_failed_with_its_error() {
+        let snapshots = vec![
+            snapshot("resql", "a", Some(1), false, None),
+            snapshot("resql", "b", Some(2), true, None),
+            snapshot(
+                "resql",
+                "c",
+                None,
+                false,
+                Some("HostBridge 'c': bind on 127.0.0.1:0 failed"),
+            ),
+        ];
+
+        let report = assemble(
+            vm(true),
+            host(),
+            StackRead::Read(vec![stack("resql", None)]),
+            no_chat,
+            &last_of(vec![]),
+            snapshots,
+        );
+
+        let json = serde_json::to_value(&report).unwrap();
+        assert_eq!(
+            json["bridges"],
+            serde_json::json!([
+                {"project": "resql", "bridge": "a", "port": 1, "state": "listening", "error": null},
+                {"project": "resql", "bridge": "b", "port": 2, "state": "connected", "error": null},
+                {
+                    "project": "resql",
+                    "bridge": "c",
+                    "port": null,
+                    "state": "failed",
+                    "error": "HostBridge 'c': bind on 127.0.0.1:0 failed"
+                },
+            ])
+        );
+    }
+
+    #[test]
+    fn bridge_rows_match_ts_mirror() {
+        use crate::ts_mirror::{rust_fields, serde_names, ts_interface_fields, ts_union_members};
+        let ts = include_str!("../../src/src/app/models/health.ts");
+        let sample = BridgeHealth {
+            project: "resql".into(),
+            bridge: "figma".into(),
+            port: None,
+            state: BridgeState::Listening,
+            error: None,
+        };
+
+        assert_eq!(
+            rust_fields(&sample),
+            ts_interface_fields(ts, "BridgeHealth")
+        );
+        assert_eq!(
+            serde_names(&[
+                BridgeState::Listening,
+                BridgeState::Connected,
+                BridgeState::Failed
+            ]),
+            ts_union_members(ts, "BridgeState")
+        );
     }
 }

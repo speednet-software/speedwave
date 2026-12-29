@@ -1,15 +1,26 @@
 import {
   ChangeDetectionStrategy,
   Component,
-  OnInit,
   computed,
+  effect,
   inject,
   input,
   signal,
+  untracked,
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { PluginBridgeService } from '../../services/plugin-bridge.service';
 import { LoggerService } from '../../services/logger.service';
+import type { PluginBridgeCredentials } from '../../models/plugin';
+
+type BridgeUiState = 'error' | 'connected' | 'companion' | 'waiting';
+
+const BRIDGE_UI: Record<BridgeUiState, { color: string; label: string }> = {
+  error: { color: 'var(--red)', label: 'Error: could not open a port' },
+  connected: { color: 'var(--green)', label: 'connected' },
+  companion: { color: 'var(--accent)', label: 'companion connected, waiting for worker call' },
+  waiting: { color: 'var(--ink-mute)', label: 'waiting for connection' },
+};
 
 /** Bridge connection card for any plugin whose manifest declares host_bridge. */
 @Component({
@@ -29,7 +40,11 @@ import { LoggerService } from '../../services/logger.service';
         <span data-testid="bridge-status-label">{{ statusLabel() }}</span>
       </div>
 
-      @if (error()) {
+      @if (portError(); as portErr) {
+        <p class="mono mb-2 text-[12px] text-red-300" data-testid="bridge-port-error">
+          {{ portErr }}
+        </p>
+      } @else if (error()) {
         <p class="mono mb-2 text-[12px] text-red-300" data-testid="bridge-error">
           {{ error() }}
         </p>
@@ -43,7 +58,7 @@ import { LoggerService } from '../../services/logger.service';
           for="bridge-url-input"
           class="mono mb-1 block text-[10px] uppercase tracking-widest text-[var(--ink-mute)]"
         >
-          Connect URL
+          Address
         </label>
         <div class="mb-3 flex items-center gap-2">
           <input
@@ -59,9 +74,15 @@ import { LoggerService } from '../../services/logger.service';
             data-testid="bridge-url-copy"
             (click)="copy('url')"
           >
-            {{ copiedField() === 'url' ? 'copied' : 'copy' }}
+            {{ copiedField() === 'url' ? 'Copied' : 'Copy' }}
           </button>
         </div>
+        <p class="mb-1 text-[11.5px] text-[var(--ink-mute)]" data-testid="bridge-port-note">
+          Port assigned when the project starts; it changes after a restart.
+        </p>
+        <p class="mb-3 text-[11.5px] text-[var(--ink-mute)]" data-testid="bridge-repaste-note">
+          Paste this address into {{ displayName() }} again after Speedwave restarts.
+        </p>
 
         <label
           for="bridge-token-input"
@@ -92,7 +113,7 @@ import { LoggerService } from '../../services/logger.service';
             data-testid="bridge-token-copy"
             (click)="copy('token')"
           >
-            {{ copiedField() === 'token' ? 'copied' : 'copy' }}
+            {{ copiedField() === 'token' ? 'Copied' : 'Copy' }}
           </button>
         </div>
         @if (copyError()) {
@@ -104,7 +125,8 @@ import { LoggerService } from '../../services/logger.service';
     </section>
   `,
 })
-export class BridgeConnectionComponent implements OnInit {
+export class BridgeConnectionComponent {
+  readonly project = input.required<string>();
   readonly slug = input.required<string>();
 
   private readonly bridgeService = inject(PluginBridgeService);
@@ -117,35 +139,38 @@ export class BridgeConnectionComponent implements OnInit {
   readonly error = signal<string | null>(null);
   readonly copyError = signal<string | null>(null);
 
-  readonly status = computed(() => this.bridgeService.status(this.slug())());
+  readonly status = computed(() => this.bridgeService.status(this.project(), this.slug())());
 
-  readonly dotColor = computed(() => {
+  readonly portError = computed(() => {
     const s = this.status();
-    if (s?.running && s.paired) return 'var(--green)';
-    if (s?.running && s.partner_connected) return 'var(--accent)';
-    return 'var(--ink-mute)';
+    return s && !s.running && s.error ? s.error : null;
   });
 
-  readonly statusLabel = computed(() => {
+  readonly displayName = computed(() => {
     const s = this.status();
-    if (s?.running && s.paired) return 'connected';
-    if (s?.running && s.partner_connected) return 'companion connected, waiting for worker call';
-    return 'waiting for connection';
+    return s?.running ? s.display_name : this.slug();
   });
 
-  /** Loads the initial snapshot and credentials for the bound slug. */
-  async ngOnInit(): Promise<void> {
-    try {
-      await this.bridgeService.refresh(this.slug());
-      const creds = await this.bridgeService.credentials(this.slug());
-      this.url.set(creds.url);
-      this.token.set(creds.token);
-      this.error.set(null);
-    } catch (err) {
-      this.log.error(`BridgeConnectionComponent: load failed: ${String(err)}`);
-      const msg = err instanceof Error ? err.message : String(err);
-      this.error.set(`Bridge unavailable: ${msg}`);
-    }
+  readonly uiState = computed<BridgeUiState>(() => {
+    const s = this.status();
+    let state: BridgeUiState = 'waiting';
+    if (s && !s.running && s.error) state = 'error';
+    else if (s?.running && s.paired) state = 'connected';
+    else if (s?.running && s.partner_connected) state = 'companion';
+    return state;
+  });
+
+  readonly dotColor = computed(() => BRIDGE_UI[this.uiState()].color);
+
+  readonly statusLabel = computed(() => BRIDGE_UI[this.uiState()].label);
+
+  /** Loads the address and token whenever the project or the plugin changes. */
+  constructor() {
+    effect(() => {
+      const project = this.project();
+      const slug = this.slug();
+      untracked(() => void this.load(project, slug));
+    });
   }
 
   /**
@@ -174,4 +199,31 @@ export class BridgeConnectionComponent implements OnInit {
   toggleReveal(): void {
     this.tokenRevealed.update((v) => !v);
   }
+
+  private async load(project: string, slug: string): Promise<void> {
+    this.url.set(null);
+    this.token.set(null);
+    this.error.set(null);
+    try {
+      await this.bridgeService.refresh(project, slug);
+      const creds = this.portError() ? null : await this.bridgeService.credentials(project, slug);
+      if (this.isCurrent(project, slug)) this.show(creds);
+    } catch (err) {
+      this.log.error(`BridgeConnectionComponent: load failed: ${String(err)}`);
+      if (this.isCurrent(project, slug)) this.error.set(`Bridge unavailable: ${messageOf(err)}`);
+    }
+  }
+
+  private isCurrent(project: string, slug: string): boolean {
+    return this.project() === project && this.slug() === slug;
+  }
+
+  private show(creds: PluginBridgeCredentials | null): void {
+    this.url.set(creds?.url ?? null);
+    this.token.set(creds?.token ?? null);
+  }
+}
+
+function messageOf(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
 }

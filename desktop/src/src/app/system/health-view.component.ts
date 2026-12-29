@@ -14,7 +14,14 @@ import { projectSectionPath } from '../projects/project-sections';
 import { SystemHealthService } from '../services/system-health.service';
 import { IconComponent } from '../shared/icon.component';
 import { ModalOverlayComponent } from '../shell/modal-overlay/modal-overlay.component';
-import type { PiiNerState, ProjectHealth, ServiceHealth, ServiceState } from '../models/health';
+import type {
+  BridgeHealth,
+  BridgeState,
+  PiiNerState,
+  ProjectHealth,
+  ServiceHealth,
+  ServiceState,
+} from '../models/health';
 import {
   confirmationBody,
   elapsedSince,
@@ -48,6 +55,12 @@ const PII_COLOURS: Record<PiiNerState, string> = {
   failed: 'var(--red)',
   loading: 'var(--amber)',
   stopped: 'var(--ink-mute)',
+};
+
+const BRIDGE_COLOURS: Record<BridgeState, string> = {
+  connected: 'var(--green)',
+  listening: 'var(--amber)',
+  failed: 'var(--red)',
 };
 
 const STATE_LABELS: Record<ServiceState, string> = {
@@ -271,6 +284,60 @@ interface OperationSpec {
             </div>
           </div>
         </section>
+
+        @if (bridges().length > 0) {
+          <section aria-labelledby="health-bridges-title">
+            <h2
+              id="health-bridges-title"
+              class="mono mb-2 text-[11px] font-semibold uppercase tracking-widest text-[var(--ink-mute)]"
+            >
+              Bridges
+            </h2>
+            <div class="overflow-x-auto rounded border border-[var(--line)]">
+              <table class="w-full text-left text-[12.5px]" data-testid="health-bridges">
+                <thead class="mono bg-[var(--bg-1)] text-[11px] text-[var(--ink-mute)]">
+                  <tr>
+                    <th scope="col" class="px-3 py-2 font-medium">project</th>
+                    <th scope="col" class="px-3 py-2 font-medium">bridge</th>
+                    <th scope="col" class="px-3 py-2 font-medium">port</th>
+                    <th scope="col" class="px-3 py-2 font-medium">status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  @for (b of bridges(); track b.project + '/' + b.bridge) {
+                    <tr
+                      class="border-t border-[var(--line)]"
+                      [attr.data-testid]="'health-bridge-' + b.project + '-' + b.bridge"
+                    >
+                      <td class="px-3 py-2">{{ b.project }}</td>
+                      <td class="mono px-3 py-2">{{ b.bridge }}</td>
+                      <td class="mono px-3 py-2" data-testid="health-bridge-port">
+                        {{ b.port ?? '' }}
+                      </td>
+                      <td class="px-3 py-2">
+                        <span class="flex items-center gap-2">
+                          <span
+                            class="dot"
+                            [style.background]="bridgeColour(b)"
+                            aria-hidden="true"
+                          ></span>
+                          <span class="mono" data-testid="health-bridge-state">{{ b.state }}</span>
+                        </span>
+                        @if (b.state === 'failed' && b.error) {
+                          <span
+                            class="mono mt-0.5 block break-words text-[11.5px] text-[var(--ink-dim)]"
+                            data-testid="health-bridge-error"
+                            >{{ b.error }}</span
+                          >
+                        }
+                      </td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </div>
+          </section>
+        }
 
         <section aria-labelledby="health-projects-title">
           <h2
@@ -510,6 +577,8 @@ export class HealthViewComponent implements OnInit, OnDestroy {
       : projects.filter((p) => p.services.some(needsAttention));
   });
 
+  readonly bridges = computed<BridgeHealth[]>(() => this.report()?.bridges ?? []);
+
   readonly piiColour = computed(() => {
     const state = this.report()?.host.pii_ner.state;
     return state ? PII_COLOURS[state] : TONE_COLOURS.neutral;
@@ -588,6 +657,10 @@ export class HealthViewComponent implements OnInit, OnDestroy {
       [projectRuns(project), 'var(--green)'],
     ];
     return colours.find(([applies]) => applies)?.[1] ?? 'var(--ink-mute)';
+  }
+
+  protected bridgeColour(bridge: BridgeHealth): string {
+    return BRIDGE_COLOURS[bridge.state];
   }
 
   protected serviceColour(service: ServiceHealth): string {

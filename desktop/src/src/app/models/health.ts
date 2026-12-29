@@ -88,11 +88,24 @@ export interface HostHealth {
   ide_bridge: IdeBridgeHealth;
 }
 
+/** State of one host bridge of a project. */
+export type BridgeState = 'listening' | 'connected' | 'failed';
+
+/** One host bridge of one project, as the report lists it. */
+export interface BridgeHealth {
+  project: string;
+  bridge: string;
+  port: number | null;
+  state: BridgeState;
+  error: string | null;
+}
+
 /** Report of `get_system_health`: the VM, the host workers and every project stack. */
 export interface SystemHealthReport {
   vm: VmHealth;
   host: HostHealth;
   read_error: string | null;
   projects: ProjectHealth[];
+  bridges: BridgeHealth[];
   mdm_applied: string[];
 }

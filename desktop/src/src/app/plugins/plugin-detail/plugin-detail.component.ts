@@ -283,7 +283,7 @@ const NO_PLUGIN_MSG = 'Plugin not loaded: reopen the plugin and try again.';
             }
 
             @if (plugin.has_host_bridge) {
-              <app-bridge-connection [slug]="plugin.slug" />
+              <app-bridge-connection [project]="project()" [slug]="plugin.slug" />
             }
 
             <div
