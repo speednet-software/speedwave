@@ -148,6 +148,15 @@ fn hash(salt: &str, name: &str, value: &[u8]) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn llm_provider_input_matches_ts() {
+        let src = include_str!("../../../../desktop/src/src/app/models/pending-changes.ts");
+        assert!(
+            src.contains(&format!("LLM_PROVIDER_INPUT = '{LLM_PROVIDER}'")),
+            "models/pending-changes.ts::LLM_PROVIDER_INPUT must equal LLM_PROVIDER"
+        );
+    }
+
     const WORKER: &str = "mcp-slack";
 
     fn synthetic() -> InputValues {

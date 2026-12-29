@@ -13,25 +13,34 @@ import { MockTauriService, MOCK_BUNDLE_RECONCILE_DONE } from '../testing/mock-ta
 import { createDeferred } from '../testing/deferred';
 import { HealthStoreService } from './health-store.service';
 import type { SystemHealthReport } from '../models/health';
-import type { ApplyOutcome, PendingChanges } from '../models/pending-changes';
+import {
+  LLM_PROVIDER_INPUT,
+  type ApplyOutcome,
+  type PendingChanges,
+} from '../models/pending-changes';
 import { makeProject, makeService, makeSystemHealth } from '../testing/health-report';
 import { makeMockLogger } from '../testing/mock-logger';
 
 const APPLIED: ApplyOutcome = { status: 'applied', applied: ['claude'], note: null };
 const STALE: ApplyOutcome = { status: 'stale', applied: [], note: null };
 
-function planOf(running: boolean, claudeWaits: boolean, proxyWaits: boolean): PendingChanges {
-  const entry = (service: string, waits: boolean) => ({
-    service,
-    restart_needed: waits ? { reason: 'provider changed' } : null,
-  });
+function planOf(running: boolean, providerWaits: boolean): PendingChanges {
+  const changes = providerWaits
+    ? [
+        { service: 'claude', input: LLM_PROVIDER_INPUT },
+        { service: 'proxy', input: 'LLM provider keys' },
+      ]
+    : [];
   return {
     plan: {
       id: 'plan-1',
       stack_running: running,
       note: null,
-      services: [entry('claude', claudeWaits), entry('proxy', proxyWaits)],
-      changes: [],
+      services: [
+        { service: 'claude', restart_needed: providerWaits ? { reason: 'changed' } : null },
+        { service: 'proxy', restart_needed: providerWaits ? { reason: 'changed' } : null },
+      ],
+      changes,
     },
     last_apply_error: null,
   };
@@ -44,7 +53,7 @@ describe('ProjectStateService', () => {
   let pendingChanges: PendingChanges;
 
   beforeEach(() => {
-    pendingChanges = planOf(true, false, false);
+    pendingChanges = planOf(true, false);
     mockTauri = new MockTauriService();
     mockLogger = makeMockLogger();
     mockTauri.invokeHandler = async (cmd: string) => {
@@ -87,7 +96,7 @@ describe('ProjectStateService', () => {
 
   describe('chat status from the backend', () => {
     it('is apply_required at startup when the running claude lacks the saved provider', async () => {
-      pendingChanges = planOf(true, true, true);
+      pendingChanges = planOf(true, true);
 
       await service.init();
 
@@ -102,7 +111,7 @@ describe('ProjectStateService', () => {
 
     it('does not fire ready for a project that waits for apply after a switch', async () => {
       await service.init();
-      pendingChanges = planOf(true, true, true);
+      pendingChanges = planOf(true, true);
       const readyCb = vi.fn();
       service.onProjectReady(readyCb);
 
@@ -192,6 +201,7 @@ describe('ProjectStateService', () => {
 
     it('reaches ready for a non-anthropic provider with no anthropic auth (needs_anthropic_auth=false)', async () => {
       mockTauri.invokeHandler = async (cmd: string) => {
+        if (cmd === 'get_pending_changes') return pendingChanges;
         switch (cmd) {
           case 'list_projects':
             return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
@@ -282,6 +292,7 @@ describe('ProjectStateService', () => {
 
     it('sets checking then starting then ready when containers not running', async () => {
       mockTauri.invokeHandler = async (cmd: string) => {
+        if (cmd === 'get_pending_changes') return pendingChanges;
         switch (cmd) {
           case 'list_projects':
             return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
@@ -343,6 +354,7 @@ describe('ProjectStateService', () => {
     it('holds the overlay until every service of the project runs', async () => {
       let healthCalls = 0;
       mockTauri.invokeHandler = async (cmd: string) => {
+        if (cmd === 'get_pending_changes') return pendingChanges;
         switch (cmd) {
           case 'list_projects':
             return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
@@ -428,6 +440,7 @@ describe('ProjectStateService', () => {
     it('seeds the shared health store with the gate snapshot', async () => {
       const healthy = makeSystemHealth();
       mockTauri.invokeHandler = async (cmd: string) => {
+        if (cmd === 'get_pending_changes') return pendingChanges;
         switch (cmd) {
           case 'list_projects':
             return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
@@ -460,6 +473,7 @@ describe('ProjectStateService', () => {
     it('keeps polling through transient get_system_health failures', async () => {
       let healthCalls = 0;
       mockTauri.invokeHandler = async (cmd: string) => {
+        if (cmd === 'get_pending_changes') return pendingChanges;
         switch (cmd) {
           case 'list_projects':
             return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
@@ -706,6 +720,7 @@ describe('ProjectStateService', () => {
 
     it('project_switch_succeeded sets ready state', async () => {
       mockTauri.invokeHandler = async (cmd: string) => {
+        if (cmd === 'get_pending_changes') return pendingChanges;
         if (cmd === 'get_auth_status') {
           return {
             api_key_configured: false,
@@ -1061,6 +1076,7 @@ describe('ProjectStateService', () => {
 
     it('transitions to ready when OAuth is authenticated', async () => {
       mockTauri.invokeHandler = async (cmd: string) => {
+        if (cmd === 'get_pending_changes') return pendingChanges;
         switch (cmd) {
           case 'list_projects':
             return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
@@ -1087,6 +1103,7 @@ describe('ProjectStateService', () => {
 
     it('transitions to ready when API key is configured', async () => {
       mockTauri.invokeHandler = async (cmd: string) => {
+        if (cmd === 'get_pending_changes') return pendingChanges;
         switch (cmd) {
           case 'list_projects':
             return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
@@ -1135,6 +1152,7 @@ describe('ProjectStateService', () => {
     it('retryAuth transitions to ready when auth succeeds', async () => {
       let authed = false;
       mockTauri.invokeHandler = async (cmd: string) => {
+        if (cmd === 'get_pending_changes') return pendingChanges;
         switch (cmd) {
           case 'list_projects':
             return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
@@ -1471,6 +1489,7 @@ describe('ProjectStateService', () => {
 
     it('ensureContainersRunning honors status=ready despite provider_configured=false', async () => {
       mockTauri.invokeHandler = async (cmd: string) => {
+        if (cmd === 'get_pending_changes') return pendingChanges;
         switch (cmd) {
           case 'list_projects':
             return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
@@ -1644,7 +1663,7 @@ describe('ProjectStateService', () => {
 
       it('blocks the chat until apply when claude and proxy wait for the provider', async () => {
         service.status.set('no_provider');
-        pendingChanges = planOf(true, true, true);
+        pendingChanges = planOf(true, true);
         const readyCb = vi.fn();
         const settledCb = vi.fn();
         service.onProjectReady(readyCb);
@@ -1659,7 +1678,7 @@ describe('ProjectStateService', () => {
 
       it('blocks the chat after an Anthropic sign-in that waits for apply', async () => {
         service.status.set('auth_required');
-        pendingChanges = planOf(true, true, true);
+        pendingChanges = planOf(true, true);
 
         await service.applyAuthStatus({ ...READY_AUTH, oauth_sign_in: 'verified' });
 
@@ -1668,31 +1687,172 @@ describe('ProjectStateService', () => {
 
       it('opens the chat when the running claude already has the provider', async () => {
         service.status.set('no_provider');
-        pendingChanges = planOf(true, false, false);
+        pendingChanges = planOf(true, false);
 
         await service.applyAuthStatus(READY_AUTH);
 
         expect(service.status()).toBe('ready');
       });
 
-      it('does not block the chat for a change that touches only claude', async () => {
+      it('keeps the chat open for a git host change that touches claude and proxy', async () => {
         service.status.set('auth_required');
-        pendingChanges = planOf(true, true, false);
+        pendingChanges = planOf(true, false);
+        pendingChanges.plan.changes = [
+          { service: 'claude', input: 'git hosts' },
+          { service: 'proxy', input: 'git hosts' },
+        ];
 
         await service.applyAuthStatus(READY_AUTH);
 
         expect(service.status()).toBe('ready');
+      });
+
+      it('gives no composer while the stack is stopped, though the provider is saved', async () => {
+        service.status.set('no_provider');
+        pendingChanges = planOf(false, true);
+        const readyCb = vi.fn();
+        const failedCb = vi.fn();
+        service.onProjectReady(readyCb);
+        service.onProjectFailed(failedCb);
+
+        await service.applyAuthStatus(READY_AUTH);
+
+        expect(service.status()).toBe('error');
+        expect(service.error).toContain('Containers are not running');
+        expect(readyCb).not.toHaveBeenCalled();
+        expect(failedCb).toHaveBeenCalledTimes(1);
+      });
+
+      it('gives no composer at startup while the stack is stopped', async () => {
+        service.status.set('loading');
+        pendingChanges = planOf(false, false);
+
+        await service.retryAuth();
+
+        expect(service.status()).toBe('error');
+        expect(service.error).toContain('Containers are not running');
+      });
+
+      it('turns a failed pending changes read into an error with its message', async () => {
+        service.status.set('no_provider');
+        const base = mockTauri.invokeHandler;
+        mockTauri.invokeHandler = async (cmd: string, args) => {
+          if (cmd === 'get_pending_changes') throw new Error('settings unreadable');
+          return base(cmd, args);
+        };
+        const failedCb = vi.fn();
+        service.onProjectFailed(failedCb);
+
+        await service.applyAuthStatus(READY_AUTH);
+
+        expect(service.status()).toBe('error');
+        expect(service.error).toBe('settings unreadable');
+        expect(failedCb).toHaveBeenCalledWith('settings unreadable');
+      });
+
+      it('turns a failed pending changes read at startup into an error', async () => {
+        const base = mockTauri.invokeHandler;
+        mockTauri.invokeHandler = async (cmd: string, args) => {
+          if (cmd === 'get_pending_changes') throw new Error('settings unreadable');
+          return base(cmd, args);
+        };
+
+        await service.retryAuth();
+
+        expect(service.status()).toBe('error');
+        expect(service.error).toBe('settings unreadable');
+      });
+
+      it('ignores a result that lands after a newer status write', async () => {
+        service.status.set('no_provider');
+        const gate = createDeferred<PendingChanges>();
+        const base = mockTauri.invokeHandler;
+        mockTauri.invokeHandler = async (cmd: string, args) =>
+          cmd === 'get_pending_changes' ? gate.promise : base(cmd, args);
+        const readyCb = vi.fn();
+        service.onProjectReady(readyCb);
+
+        const pending = service.applyAuthStatus(READY_AUTH);
+        service.forceUnconfigured();
+        gate.resolve(planOf(true, false));
+        await pending;
+
+        expect(service.status()).toBe('no_provider');
+        expect(readyCb).not.toHaveBeenCalled();
+      });
+
+      describe('while waiting for Apply', () => {
+        beforeEach(async () => {
+          service.status.set('no_provider');
+          pendingChanges = planOf(true, true);
+          await service.applyAuthStatus(READY_AUTH);
+          expect(service.status()).toBe('apply_required');
+        });
+
+        it('opens the chat when a plan read shows the provider applied elsewhere', () => {
+          const readyCb = vi.fn();
+          service.onProjectReady(readyCb);
+
+          service.reconcileProviderApplied('test', planOf(true, false).plan);
+
+          expect(service.status()).toBe('ready');
+          expect(readyCb).toHaveBeenCalledTimes(1);
+        });
+
+        it('stays blocked when a plan read still lists the provider', () => {
+          service.reconcileProviderApplied('test', planOf(true, true).plan);
+
+          expect(service.status()).toBe('apply_required');
+        });
+
+        it('ignores a plan read of another project', () => {
+          service.reconcileProviderApplied('other', planOf(true, false).plan);
+
+          expect(service.status()).toBe('apply_required');
+        });
+
+        it('opens the chat when a finished bundle reconcile finds the provider applied', async () => {
+          pendingChanges = planOf(true, false);
+
+          mockTauri.dispatchEvent('bundle_reconcile_status', {
+            ...MOCK_BUNDLE_RECONCILE_DONE,
+            in_progress: false,
+          });
+
+          await vi.waitFor(() => expect(service.status()).toBe('ready'));
+        });
+
+        it('keeps the chat blocked while a bundle reconcile runs', async () => {
+          pendingChanges = planOf(true, false);
+          const reads = vi.spyOn(mockTauri, 'invoke');
+
+          mockTauri.dispatchEvent('bundle_reconcile_status', {
+            ...MOCK_BUNDLE_RECONCILE_DONE,
+            in_progress: true,
+          });
+
+          expect(service.status()).toBe('apply_required');
+          expect(reads).not.toHaveBeenCalledWith('get_pending_changes', expect.anything());
+        });
+
+        it('opens the chat when ensureContainersRunning finds the provider applied', async () => {
+          pendingChanges = planOf(true, false);
+
+          await service.ensureContainersRunning();
+
+          expect(service.status()).toBe('ready');
+        });
       });
 
       it('opens the chat after Apply once the backend shows the provider applied', async () => {
         service.status.set('no_provider');
-        pendingChanges = planOf(true, true, true);
+        pendingChanges = planOf(true, true);
         await service.applyAuthStatus(READY_AUTH);
         expect(service.status()).toBe('apply_required');
         const readyCb = vi.fn();
         service.onProjectReady(readyCb);
 
-        pendingChanges = planOf(true, false, false);
+        pendingChanges = planOf(true, false);
         await service.applyChanges('test', 'plan-1', true);
 
         expect(service.status()).toBe('ready');
@@ -1701,7 +1861,7 @@ describe('ProjectStateService', () => {
 
       it('stays blocked after Apply while the backend still shows the provider waiting', async () => {
         service.status.set('no_provider');
-        pendingChanges = planOf(true, true, true);
+        pendingChanges = planOf(true, true);
         await service.applyAuthStatus(READY_AUTH);
 
         await service.applyChanges('test', 'plan-1', true);
@@ -1711,7 +1871,7 @@ describe('ProjectStateService', () => {
 
       it('drops the result when a project switch started meanwhile', async () => {
         service.status.set('no_provider');
-        pendingChanges = planOf(true, true, true);
+        pendingChanges = planOf(true, true);
         const pending = service.applyAuthStatus(READY_AUTH);
         service.status.set('switching');
         mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
@@ -1909,6 +2069,7 @@ describe('ProjectStateService', () => {
     it('applyChanges clears a stale auth_required after switching to a no-auth provider', async () => {
       service.status.set('auth_required');
       mockTauri.invokeHandler = async (cmd: string) => {
+        if (cmd === 'get_pending_changes') return pendingChanges;
         if (cmd === 'get_auth_status')
           return {
             api_key_configured: false,
@@ -1922,6 +2083,27 @@ describe('ProjectStateService', () => {
       await service.applyChanges('test', null, true);
 
       expect(service.status()).toBe('ready');
+    });
+
+    it('applyChanges fires onProjectReady only when the status ends ready', async () => {
+      service.status.set('auth_required');
+      mockTauri.invokeHandler = async (cmd: string) => {
+        if (cmd === 'get_auth_status')
+          return {
+            api_key_configured: false,
+            oauth_authenticated: false,
+            needs_anthropic_auth: true,
+            provider_configured: true,
+          };
+        return cmd === 'apply_pending_changes' ? APPLIED : undefined;
+      };
+      const readyCallback = vi.fn();
+      service.onProjectReady(readyCallback);
+
+      await service.applyChanges('test', null, true);
+
+      expect(service.status()).toBe('auth_required');
+      expect(readyCallback).not.toHaveBeenCalled();
     });
 
     it('applyChanges logs (not console) when invalidate_slash_cache fails but still succeeds', async () => {
@@ -2375,6 +2557,7 @@ describe('ProjectStateService', () => {
   describe('health gate acceptance', () => {
     const gateWith = async (report: SystemHealthReport): Promise<void> => {
       mockTauri.invokeHandler = async (cmd: string) => {
+        if (cmd === 'get_pending_changes') return pendingChanges;
         switch (cmd) {
           case 'list_projects':
             return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };

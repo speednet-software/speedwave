@@ -7,7 +7,11 @@ import { LoggerService } from './logger.service';
 import { MockTauriService } from '../testing/mock-tauri.service';
 import { createDeferred } from '../testing/deferred';
 import { makeMockLogger } from '../testing/mock-logger';
-import type { ApplyOutcome, PendingChanges } from '../models/pending-changes';
+import {
+  LLM_PROVIDER_INPUT,
+  type ApplyOutcome,
+  type PendingChanges,
+} from '../models/pending-changes';
 
 function pendingWith(id: string, lastError: string | null = null): PendingChanges {
   return {
@@ -128,6 +132,30 @@ describe('PendingChangesService', () => {
       await service.refresh('other');
 
       expect(service.pending()).toBeNull();
+    });
+
+    it('opens the chat that waits for Apply when a read shows the provider applied elsewhere', async () => {
+      projectState.status.set('apply_required');
+      plan = { ...pendingWith('plan-2'), plan: { ...pendingWith('plan-2').plan, changes: [] } };
+
+      await service.refresh();
+
+      expect(projectState.status()).toBe('ready');
+    });
+
+    it('keeps the chat locked while a read still lists the provider change', async () => {
+      projectState.status.set('apply_required');
+      plan = {
+        ...pendingWith('plan-2'),
+        plan: {
+          ...pendingWith('plan-2').plan,
+          changes: [{ service: 'claude', input: LLM_PROVIDER_INPUT }],
+        },
+      };
+
+      await service.refresh();
+
+      expect(projectState.status()).toBe('apply_required');
     });
 
     it('ignores a read that finishes after a newer one for the same project', async () => {

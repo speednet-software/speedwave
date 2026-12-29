@@ -82,6 +82,7 @@ export class PendingChangesService {
       const value = await getPendingChanges<PendingChanges>(this.tauri, { project });
       if (read === this.reads && project === this.projectState.activeProject()) {
         this.heldSignal.set({ project, value });
+        this.projectState.reconcileProviderApplied(project, value.plan);
       }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
