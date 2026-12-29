@@ -20,7 +20,11 @@ import { ProjectSwitcherComponent } from '../project-switcher/project-switcher.c
 import { UpdateNotificationComponent } from '../update-notification/update-notification.component';
 import { ChatStateService } from '../services/chat-state.service';
 import { NotificationsService } from '../services/notifications.service';
-import { ProjectStateService, type ProjectStatus } from '../services/project-state.service';
+import {
+  ProjectStateService,
+  START_PROGRESS_LABEL,
+  type ProjectStatus,
+} from '../services/project-state.service';
 import { SecretStoreService } from '../services/secret-store.service';
 import { TabSwitcherService } from '../services/tab-switcher.service';
 import { TranscriptionService } from '../services/transcription.service';
@@ -40,6 +44,12 @@ const APP_BLOCKING: ReadonlySet<ProjectStatus> = new Set([
   'system_check',
   'check_failed',
 ]);
+const BLOCKING_STATUS_MESSAGE: Partial<Record<ProjectStatus, string>> = {
+  loading: 'Loading...',
+  system_check: 'Running system checks...',
+  ...START_PROGRESS_LABEL,
+  no_provider: 'No LLM provider selected.',
+};
 const TRANSCRIPTION_ENTRY_ID = 'meeting-transcription';
 const BROWSER_ENTRY_ID = 'browser';
 
@@ -241,22 +251,7 @@ export class ShellComponent implements OnInit, OnDestroy {
 
   /** Human-readable copy for the blocking overlay, keyed off projectState.status. */
   get statusMessage(): string {
-    switch (this.projectState.status()) {
-      case 'loading':
-        return 'Loading...';
-      case 'system_check':
-        return 'Running system checks...';
-      case 'checking':
-        return 'Checking containers...';
-      case 'starting':
-        return 'Starting containers...';
-      case 'rebuilding':
-        return 'Rebuilding container images...';
-      case 'no_provider':
-        return 'No LLM provider selected.';
-      default:
-        return '';
-    }
+    return BLOCKING_STATUS_MESSAGE[this.projectState.status()] ?? '';
   }
 
   /** Re-reads the secret store status whenever the active project changes. */

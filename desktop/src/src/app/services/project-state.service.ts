@@ -67,6 +67,12 @@ export interface ProjectStart {
   failedStep: ProjectStatus | null;
 }
 
+export const START_PROGRESS_LABEL: Partial<Record<ProjectStatus, string>> = {
+  checking: 'Checking containers...',
+  starting: 'Starting containers...',
+  rebuilding: 'Rebuilding container images...',
+};
+
 const NOT_STARTED: ProjectStart = { status: 'loading', error: '', failedStep: null };
 const CLEARED_FAILURE = {
   error: '',

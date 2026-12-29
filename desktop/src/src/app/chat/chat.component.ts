@@ -26,7 +26,11 @@ import {
 import { ChatStateService } from '../services/chat-state.service';
 import { PlanUsageService } from '../services/plan-usage.service';
 import { SpinIconComponent } from '../shared/spin-icon.component';
-import { ProjectStateService } from '../services/project-state.service';
+import {
+  ProjectStateService,
+  START_PROGRESS_LABEL,
+  type ProjectStatus,
+} from '../services/project-state.service';
 import { UiStateService } from '../services/ui-state.service';
 import { LoggerService } from '../services/logger.service';
 import type { ConversationSummary, ChatAttachment, StagedTranscript } from '../models/chat';
@@ -45,6 +49,12 @@ import { ConversationsSidebarComponent } from './conversations-sidebar/conversat
 import { ModalOverlayComponent } from '../shell/modal-overlay/modal-overlay.component';
 import { capitalizeLevel } from './composer/model-selector/effort-slider.component';
 import { onRequestCounter } from '../shared/request-counter';
+
+const START_FAILED_LABEL: Partial<Record<ProjectStatus, string>> = {
+  checking: 'checking containers failed',
+  starting: 'starting containers failed',
+  rebuilding: 'rebuilding images failed',
+};
 
 /** Chat component that handles message rendering, user input, and streaming responses from Claude. */
 @Component({
@@ -118,30 +128,13 @@ export class ChatComponent implements OnInit, OnDestroy {
     this.planUsage.lastSignal(this.chat.activeTabProject())
   );
 
-  protected readonly startProgress = computed(() => {
-    switch (this.chat.activeTabStatus()) {
-      case 'checking':
-        return 'Checking containers...';
-      case 'starting':
-        return 'Starting containers...';
-      case 'rebuilding':
-        return 'Rebuilding container images...';
-      default:
-        return 'Preparing the project...';
-    }
-  });
+  protected readonly startProgress = computed(
+    () => START_PROGRESS_LABEL[this.chat.activeTabStatus()] ?? 'Preparing the project...'
+  );
 
   protected readonly startFailedStep = computed(() => {
-    switch (this.chat.activeStore().projectStart().failedStep) {
-      case 'checking':
-        return 'checking containers failed';
-      case 'starting':
-        return 'starting containers failed';
-      case 'rebuilding':
-        return 'rebuilding images failed';
-      default:
-        return 'project start failed';
-    }
+    const step = this.chat.activeStore().projectStart().failedStep;
+    return (step && START_FAILED_LABEL[step]) || 'project start failed';
   });
 
   readonly contextOverflowOpen = signal(false);
