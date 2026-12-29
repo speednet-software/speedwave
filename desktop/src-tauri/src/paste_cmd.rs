@@ -1,6 +1,6 @@
 use serde::Serialize;
 use speedwave_runtime::api::consts::DATA_DIR;
-use speedwave_runtime::api::pastes::{open_pastes_dir, PASTES_DIR};
+use speedwave_runtime::api::pastes::{open_pastes_dir, PASTES_DIR, UPLOAD_PART_SUFFIX};
 use speedwave_runtime::api::pinned_dir::PinnedDir;
 use speedwave_runtime::api::settings;
 use std::collections::{BTreeMap, HashMap};
@@ -25,8 +25,6 @@ const IMAGE_EXTENSIONS: [(&str, &str); 4] = [
 ];
 
 const UPLOAD_ID_HEADER: &str = "x-upload-id";
-
-const UPLOAD_PART_SUFFIX: &str = ".part";
 
 const STALE_PART_AGE: Duration = Duration::from_secs(60 * 60);
 

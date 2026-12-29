@@ -6,6 +6,9 @@ use std::path::Path;
 /// Name of the paste directory under the project's `DATA_DIR`.
 pub const PASTES_DIR: &str = "pastes";
 
+/// Suffix of a Desktop upload that is not finished yet.
+pub const UPLOAD_PART_SUFFIX: &str = ".part";
+
 const GITIGNORE: &str = ".gitignore";
 
 const GITIGNORE_CONTENT: &[u8] = b"*\n";

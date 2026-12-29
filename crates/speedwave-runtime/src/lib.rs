@@ -330,7 +330,9 @@ pub mod api {
     }
     /// Items of `pastes` that other crates use.
     pub mod pastes {
-        pub use crate::pastes::{container_paste_path, open_pastes_dir, PASTES_DIR};
+        pub use crate::pastes::{
+            container_paste_path, open_pastes_dir, PASTES_DIR, UPLOAD_PART_SUFFIX,
+        };
     }
     /// Items of `pii_key` that other crates use.
     pub mod pii_key {
@@ -400,7 +402,9 @@ pub mod api {
     }
     /// Items of `resources` that other crates use.
     pub mod resources {
-        pub use crate::resources::{is_oom_exit, MAX_CHAT_TABS, OOM_MESSAGE};
+        pub use crate::resources::{
+            is_oom_exit, is_oom_exit_code, MAX_CHAT_TABS, OOM_EXIT_CODE, OOM_MESSAGE,
+        };
     }
     /// Items of `runtime` that other crates use.
     pub mod runtime {
