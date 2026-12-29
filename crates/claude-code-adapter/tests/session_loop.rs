@@ -898,6 +898,7 @@ impl log::Log for Capture {
 
     fn log(&self, record: &log::Record<'_>) {
         LOGGED.lock().unwrap().push(record.args().to_string());
+        let _ = writeln!(std::io::stderr(), "{}", record.args());
     }
 
     fn flush(&self) {}
@@ -963,4 +964,18 @@ fn a_turn_leaves_its_stream_entries_control_requests_and_http_summaries_in_the_l
     assert_eq!(http.len(), 1, "{http:?}");
     assert!(http[0].starts_with("http debug, → POST http://proxy/v1/messages"));
     assert!(logged_with("SENTINEL-997").is_empty());
+}
+
+#[test]
+fn a_turn_completes_while_the_logger_writes_to_the_process_stderr() {
+    capture_at_the_default_filter();
+    let fake = json!({ "turn": fixture("full_turn.ndjson") });
+    let mut session = Loop::start(fake, Timeouts::default());
+    session.start_session(None);
+    session.send(&text("go"));
+
+    let ended = session.next_matching(|m| matches!(m, AdapterMessage::TurnEnd { .. }));
+
+    assert!(matches!(ended, AdapterMessage::TurnEnd { .. }));
+    session.finish();
 }

@@ -7,7 +7,7 @@ const MAX_STDERR_LINE_BYTES: usize = 16 * 1024;
 
 pub(crate) fn spawn_forwarder(stderr: ChildStderr) {
     std::thread::spawn(move || {
-        let _ = forward(io::BufReader::new(stderr), io::stderr().lock());
+        let _ = forward(io::BufReader::new(stderr), io::stderr());
     });
 }
 
