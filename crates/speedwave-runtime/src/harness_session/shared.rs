@@ -66,6 +66,7 @@ pub(super) struct Shared {
     events: Sender<SessionEvent>,
     awaited: AtomicBool,
     turn_open: AtomicBool,
+    discarding: AtomicBool,
     stopping: AtomicBool,
     ended: Mutex<Option<ExitInfo>>,
     pub(super) gate: ModelGate,
@@ -91,6 +92,7 @@ impl Shared {
             events,
             awaited: AtomicBool::new(true),
             turn_open: AtomicBool::new(false),
+            discarding: AtomicBool::new(false),
             stopping: AtomicBool::new(false),
             ended: Mutex::new(None),
             gate: ModelGate::open(),
@@ -119,6 +121,7 @@ impl Shared {
     pub(super) fn awaiting_turn(&self) {
         self.awaited.store(true, Ordering::SeqCst);
         self.turn_open.store(true, Ordering::SeqCst);
+        self.discarding.store(false, Ordering::SeqCst);
     }
 
     pub(super) fn settle_model(&self) {
@@ -202,6 +205,18 @@ impl Shared {
     }
 
     fn on_stream(self: &Arc<Self>, event: StreamEvent) {
+        if event.starts_turn() {
+            self.turn_open.store(true, Ordering::SeqCst);
+            self.discarding.store(false, Ordering::SeqCst);
+        }
+        if self.discarding.load(Ordering::SeqCst) && event.belongs_to_a_turn() {
+            log::debug!("dropped an event of a turn that ended on an unreadable line");
+        } else {
+            self.accept(event);
+        }
+    }
+
+    fn accept(self: &Arc<Self>, event: StreamEvent) {
         self.awaited.store(!event.ends_awaiting(), Ordering::SeqCst);
         if event.ends_awaiting() {
             self.turn_open.store(false, Ordering::SeqCst);
@@ -291,6 +306,7 @@ impl Shared {
         let turn_ended = self.turn_open.swap(false, Ordering::SeqCst);
         let content = if turn_ended {
             self.awaited.store(false, Ordering::SeqCst);
+            self.discarding.store(true, Ordering::SeqCst);
             LINE_DROPPED_TURN_ENDED
         } else {
             LINE_DROPPED

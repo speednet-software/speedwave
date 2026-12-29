@@ -262,7 +262,56 @@ fn an_invalid_line_during_a_turn_ends_the_turn_with_a_visible_error() {
     let error = next_stream(&mut events);
     assert_eq!(error["chunk_type"], "Error");
     assert_eq!(error["data"]["turn_ended"], true);
+    session.stop();
+}
+
+#[test]
+fn an_invalid_line_during_a_turn_the_harness_started_ends_that_turn() {
+    let (session, mut events, mut adapter) = started(fast());
+    adapter.say(r#"{"type":"turn_started","origin":"scheduled"}"#);
+    assert_eq!(next_stream(&mut events)["chunk_type"], "TurnStarted");
+
+    adapter.say("not json, maybe the turn end");
+
+    let error = next_stream(&mut events);
+    assert_eq!(error["chunk_type"], "Error");
+    assert_eq!(error["data"]["turn_ended"], true);
+    session.stop();
+}
+
+#[test]
+fn the_rest_of_a_turn_that_ended_on_an_invalid_line_is_dropped_until_the_next_turn_starts() {
+    let (session, mut events, mut adapter) = started(fast());
+    session.send_message(&text("hello")).expect("sent");
+    assert!(matches!(adapter.hear(), CoreMessage::UserMessage { .. }));
+    adapter.say("not json, maybe the turn end");
+    assert_eq!(next_stream(&mut events)["data"]["turn_ended"], true);
+
     adapter.say(r#"{"type":"text","content":"late"}"#);
+    adapter.say(r#"{"type":"turn_end","total_cost":null,"usage":null}"#);
+    adapter.say(r#"{"type":"user_message_commit","uuid":"u-1"}"#);
+    assert_eq!(next_stream(&mut events)["chunk_type"], "UserMessageCommit");
+
+    adapter.say(r#"{"type":"turn_started","origin":"task_notification"}"#);
+    adapter.say(r#"{"type":"text","content":"next turn"}"#);
+    assert_eq!(next_stream(&mut events)["chunk_type"], "TurnStarted");
+    assert_eq!(next_stream(&mut events)["data"]["content"], "next turn");
+    session.stop();
+}
+
+#[test]
+fn a_message_the_person_sends_after_an_ended_turn_opens_the_next_one() {
+    let (session, mut events, mut adapter) = started(fast());
+    session.send_message(&text("hello")).expect("sent");
+    assert!(matches!(adapter.hear(), CoreMessage::UserMessage { .. }));
+    adapter.say("not json, maybe the turn end");
+    assert_eq!(next_stream(&mut events)["data"]["turn_ended"], true);
+
+    session.send_message(&text("again")).expect("sent");
+    assert!(matches!(adapter.hear(), CoreMessage::UserMessage { .. }));
+    adapter.say(r#"{"type":"text","content":"answer"}"#);
+
+    assert_eq!(next_stream(&mut events)["data"]["content"], "answer");
     session.stop();
 }
 

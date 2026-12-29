@@ -278,6 +278,22 @@ impl StreamEvent {
         }
     }
 
+    pub(super) fn starts_turn(&self) -> bool {
+        matches!(self, Self::TurnStarted { .. })
+    }
+
+    pub(super) fn belongs_to_a_turn(&self) -> bool {
+        !matches!(
+            self,
+            Self::SystemInit { .. }
+                | Self::RateLimit { .. }
+                | Self::UserMessageCommit { .. }
+                | Self::ControlChip { .. }
+                | Self::QueueDrained { .. }
+                | Self::TurnStarted { .. }
+        )
+    }
+
     pub(super) fn ends_awaiting(&self) -> bool {
         matches!(self, Self::Result { .. } | Self::Error { .. })
     }
