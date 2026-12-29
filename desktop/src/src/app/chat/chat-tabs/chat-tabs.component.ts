@@ -101,7 +101,7 @@ import { chatTabRow, type ChatTabRow } from './chat-tab-row';
       type="button"
       class="flex flex-shrink-0 items-center justify-center pl-3 pr-2 text-[var(--ink-mute)] hover:text-[var(--ink)] disabled:cursor-not-allowed disabled:opacity-40"
       [disabled]="chat.newTabBlockedReason() !== ''"
-      [attr.title]="chat.newTabBlockedReason() || 'New tab in ' + currentProject() + ' (⌘N)'"
+      [attr.title]="chat.newTabBlockedReason() || newTabLabel() + ' (⌘N)'"
       data-testid="chat-tabs-new"
       [attr.aria-label]="newTabLabel()"
       (click)="chat.openTabInCurrentProject()"
@@ -182,9 +182,10 @@ export class ChatTabsComponent {
   protected readonly menuTop = signal(0);
   protected readonly menuLeft = signal(0);
   protected readonly currentProject = this.chat.activeTabProject;
-  protected readonly newTabLabel = computed(() =>
-    this.currentProject() === null ? 'New tab' : `New tab in ${this.currentProject()}`
-  );
+  protected readonly newTabLabel = computed(() => {
+    const project = this.currentProject() ?? this.projectState.defaultProject();
+    return project === null ? 'New tab' : `New tab in ${project}`;
+  });
   protected readonly projectNames = computed(() => {
     const defaultProject = this.projectState.defaultProject();
     return this.projectState

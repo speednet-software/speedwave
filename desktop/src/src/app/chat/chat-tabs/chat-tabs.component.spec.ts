@@ -432,6 +432,19 @@ describe('ChatTabsComponent', () => {
     expect(chat.openTabInCurrentProject).not.toHaveBeenCalled();
   });
 
+  it('names the default project on the plus button when no tab is open', () => {
+    TestBed.inject(ProjectStateService).defaultProject.set('alpha');
+    chat.setTabs([]);
+    chat.activeTabProject.set(null);
+    fixture.detectChanges();
+
+    const plus = fixture.nativeElement.querySelector(
+      '[data-testid="chat-tabs-new"]'
+    ) as HTMLButtonElement;
+    expect(plus.title).toBe('New tab in alpha (⌘N)');
+    expect(plus.getAttribute('aria-label')).toBe('New tab in alpha');
+  });
+
   it('leaves the plus button enabled with a tooltip naming the project below the cap', () => {
     const store = new FakeStore();
     chat.setTabs([['t1', store]]);
