@@ -26,6 +26,10 @@ const ENV_VALUE_MAX_BYTES: usize = 512;
 
 const VERSION_ARG_MAX_BYTES: usize = 64;
 
+const CONTAINER_PROGRAM_DIR: &str = "/usr/local/bin/";
+
+const CONTAINER_SCRIPT_DIR: &str = "/usr/local/lib/speedwave-harness/";
+
 /// Manifest of a harness plugin: the data Speedwave needs to build, start, log in to and
 /// describe one agent harness.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -80,7 +84,7 @@ pub struct HarnessImage {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HarnessAdapter {
-    /// Argument vector; the first entry is an absolute path inside the harness container.
+    /// Argument vector; the first entry is a path under `/usr/local/bin/` in the harness container.
     pub command: Vec<String>,
 }
 
@@ -95,7 +99,7 @@ pub struct HarnessContainer {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HarnessInteractive {
-    /// Argument vector; the first entry is an absolute path inside the harness container.
+    /// Argument vector; the first entry is a path under `/usr/local/bin/` in the harness container.
     pub command: Vec<String>,
 }
 
@@ -164,7 +168,7 @@ pub struct HarnessCredentials {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HarnessLogin {
-    /// Argument vector; the first entry is an absolute path inside the harness container.
+    /// Argument vector; the first entry is a path under `/usr/local/bin/` in the harness container.
     pub command: Vec<String>,
 }
 
@@ -172,7 +176,7 @@ pub struct HarnessLogin {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HarnessAuthProbe {
-    /// Argument vector; the first entry is an absolute path inside the harness container.
+    /// Argument vector; the first entry is a path under `/usr/local/bin/` in the harness container.
     pub command: Vec<String>,
     /// Environment the harness needs for the probe to stay off the network.
     #[serde(default)]
@@ -203,8 +207,16 @@ impl HarnessManifest {
         validate_version_pin(&self.version_pin)?;
         self.validate_image()?;
         validate_argv("adapter.command", &self.adapter.command)?;
-        validate_container_path("container.prepare", &self.container.prepare)?;
-        validate_container_path("container.setup", &self.container.setup)?;
+        validate_container_path(
+            "container.prepare",
+            &self.container.prepare,
+            CONTAINER_SCRIPT_DIR,
+        )?;
+        validate_container_path(
+            "container.setup",
+            &self.container.setup,
+            CONTAINER_SCRIPT_DIR,
+        )?;
         validate_argv("interactive.command", &self.interactive.command)?;
         validate_distinct("wire_formats", &self.wire_formats)?;
         validate_distinct("model_access", &self.model_access)?;
@@ -289,7 +301,7 @@ fn validate_argv(field: &str, argv: &[String]) -> anyhow::Result<()> {
     if argv.len() > ARGV_MAX_ARGS {
         anyhow::bail!("{field} holds more than {ARGV_MAX_ARGS} arguments");
     }
-    validate_container_path(field, program)?;
+    validate_container_path(field, program, CONTAINER_PROGRAM_DIR)?;
     for arg in argv {
         if arg.is_empty() || arg.len() > ARG_MAX_BYTES || arg.chars().any(char::is_control) {
             anyhow::bail!(
@@ -300,11 +312,9 @@ fn validate_argv(field: &str, argv: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn validate_container_path(field: &str, path: &str) -> anyhow::Result<()> {
-    let Some(relative) = path.strip_prefix('/') else {
-        anyhow::bail!(
-            "{field} must start with an absolute path inside the container, got '{path}'"
-        );
+fn validate_container_path(field: &str, path: &str, dir: &str) -> anyhow::Result<()> {
+    let Some(relative) = path.strip_prefix(dir) else {
+        anyhow::bail!("{field} must be a path under {dir} inside the container, got '{path}'");
     };
     validate_relative_path(field, relative)
 }
@@ -637,13 +647,17 @@ mod tests {
     }
 
     #[test]
-    fn every_command_starts_with_an_absolute_container_path() {
+    fn every_command_starts_with_a_path_under_the_program_directory() {
         for section in ["adapter", "interactive", "login", "auth_probe"] {
             for program in [
                 "claude",
                 "./claude",
-                "/usr/../bin/claude",
-                "/usr/bin/cl aude",
+                "/usr/local/bin/../../../workspace/x",
+                "/usr/local/bin/cl aude",
+                "/usr/local/bin/",
+                "/usr/bin/claude",
+                "/workspace/claude",
+                "/tmp/claude",
             ] {
                 let error = error_of(|v| v[section]["command"][0] = json!(program));
                 assert!(error.contains("command"), "{section} {program}: {error}");
@@ -652,13 +666,17 @@ mod tests {
     }
 
     #[test]
-    fn the_container_scripts_are_absolute_container_paths() {
+    fn the_container_scripts_are_paths_under_the_harness_directory() {
         for field in ["prepare", "setup"] {
             for path in [
                 "setup.sh",
                 "./setup.sh",
-                "/usr/../setup.sh",
-                "/usr/set up.sh",
+                "/usr/local/lib/speedwave-harness/../../../../workspace/setup.sh",
+                "/usr/local/lib/speedwave-harness/set up.sh",
+                "/usr/local/lib/speedwave-harness/",
+                "/workspace/setup.sh",
+                "/usr/local/bin/setup.sh",
+                "/usr/local/lib/speedwave-harness-evil/setup.sh",
             ] {
                 let error = error_of(|v| v["container"][field] = json!(path));
                 assert!(
@@ -672,16 +690,24 @@ mod tests {
     #[test]
     fn a_command_argument_is_bounded_and_free_of_control_characters() {
         for section in ["adapter", "interactive", "login", "auth_probe"] {
-            assert!(error_of(|v| v[section]["command"][0] = json!("/bin/x\n")).contains("command"));
-            assert!(error_of(|v| v[section]["command"] = json!(["/bin/x", ""])).contains("command"));
             assert!(
-                error_of(|v| v[section]["command"] = json!(["/bin/x", "a\0b"])).contains("command")
+                error_of(|v| v[section]["command"][0] = json!("/usr/local/bin/x\n"))
+                    .contains("command")
+            );
+            assert!(
+                error_of(|v| v[section]["command"] = json!(["/usr/local/bin/x", ""]))
+                    .contains("command")
+            );
+            assert!(
+                error_of(|v| v[section]["command"] = json!(["/usr/local/bin/x", "a\0b"]))
+                    .contains("command")
             );
             let long = "a".repeat(ARG_MAX_BYTES + 1);
             assert!(
-                error_of(|v| v[section]["command"] = json!(["/bin/x", long])).contains("command")
+                error_of(|v| v[section]["command"] = json!(["/usr/local/bin/x", long]))
+                    .contains("command")
             );
-            let many: Vec<String> = std::iter::once("/bin/x".to_string())
+            let many: Vec<String> = std::iter::once("/usr/local/bin/x".to_string())
                 .chain((0..ARGV_MAX_ARGS).map(|i| format!("a{i}")))
                 .collect();
             assert!(error_of(|v| v[section]["command"] = json!(many)).contains("command"));
@@ -690,7 +716,7 @@ mod tests {
 
     #[test]
     fn a_command_at_the_limits_is_accepted() {
-        let at_limit: Vec<String> = std::iter::once("/bin/x".to_string())
+        let at_limit: Vec<String> = std::iter::once("/usr/local/bin/x".to_string())
             .chain((1..ARGV_MAX_ARGS).map(|_| "a".repeat(ARG_MAX_BYTES)))
             .collect();
         let mut value = bundled();
