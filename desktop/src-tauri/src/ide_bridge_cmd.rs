@@ -38,11 +38,10 @@ pub(crate) fn select_ide(
     if !health::is_ide_port_alive(port) {
         log::warn!(
             target: "ide_bridge",
-            "select_ide: port {} is not alive, refusing to persist",
-            port
+            "select_ide: port {port} is not a live IDE lock"
         );
         return Err(format!(
-            "IDE on port {} is not responding. Make sure the IDE is running.",
+            "IDE on port {} is not in the detected IDEs list",
             port
         ));
     }
