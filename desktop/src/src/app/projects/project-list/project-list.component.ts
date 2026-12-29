@@ -195,6 +195,16 @@ import { ProjectSquareComponent } from '../../project-switcher/project-square.co
       }
     </nav>
 
+    @if (listError()) {
+      <div
+        class="mono border-t border-[var(--line)] px-3 py-1.5 text-[10px] text-red-300"
+        role="alert"
+        data-testid="project-list-error"
+      >
+        {{ listError() }}
+      </div>
+    }
+
     <div class="border-t border-[var(--line)] p-2">
       <button
         type="button"
@@ -224,6 +234,7 @@ export class ProjectListComponent {
   protected readonly pendingRemoval = signal<string | null>(null);
   protected readonly removing = signal<string | null>(null);
   protected readonly error = signal<{ project: string; message: string } | null>(null);
+  protected readonly listError = signal('');
 
   private readonly projectState = inject(ProjectStateService);
   private readonly chat = inject(ChatStateService);
@@ -294,9 +305,11 @@ export class ProjectListComponent {
   }
 
   private async run(action: () => Promise<void>, what: string): Promise<void> {
+    this.listError.set('');
     try {
       await action();
     } catch (err) {
+      this.listError.set(`Could not ${what}: ${err instanceof Error ? err.message : String(err)}`);
       this.logger.error(`Failed to ${what}: ${String(err)}`);
     }
   }

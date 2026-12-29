@@ -136,6 +136,25 @@ describe('ProjectListComponent', () => {
       await settle();
 
       expect(names()).toEqual(['speedwave', 'resql', 'presale']);
+      expect(el('project-list-error')?.textContent?.trim()).toBe(
+        'Could not reorder the projects: project order must list every project'
+      );
+    });
+
+    it('clears the message once a later reorder succeeds', async () => {
+      let refuse = true;
+      mockTauri.invokeHandler = async (cmd: string) => {
+        if (cmd === 'reorder_projects' && refuse) throw new Error('refused');
+        return undefined;
+      };
+      drop(2, 0);
+      await settle();
+      refuse = false;
+
+      drop(2, 0);
+      await settle();
+
+      expect(el('project-list-error')).toBeNull();
     });
   });
 
@@ -156,6 +175,21 @@ describe('ProjectListComponent', () => {
       expect(projectState.defaultProject()).toBe('resql');
       expect(el('project-list-default-resql')).not.toBeNull();
       expect(el('project-list-make-default-speedwave')).not.toBeNull();
+    });
+
+    it('says so when the store refuses the new default project', async () => {
+      mockTauri.invokeHandler = async (cmd: string) => {
+        if (cmd === 'set_default_project') throw new Error('project is not registered');
+        return undefined;
+      };
+
+      el('project-list-make-default-resql')?.click();
+      await settle();
+
+      expect(el('project-list-error')?.textContent?.trim()).toBe(
+        'Could not set the default project: project is not registered'
+      );
+      expect(projectState.defaultProject()).toBe('speedwave');
     });
   });
 
