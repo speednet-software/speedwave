@@ -46,6 +46,7 @@ describe('ExperimentalSectionComponent', () => {
     expect(text).toContain('Shows the Telemetry section.');
     expect(text).toContain('Browser integration');
     expect(text).toContain('Shows the Browser view.');
+    expect(text).toContain('CLI file drop');
   });
 
   it('shows every switch off while every flag is off', () => {
@@ -53,6 +54,7 @@ describe('ExperimentalSectionComponent', () => {
     expect(box(el, 'office').checked).toBe(false);
     expect(box(el, 'telemetry_settings').checked).toBe(false);
     expect(box(el, 'browser').checked).toBe(false);
+    expect(box(el, 'cli_file_drop').checked).toBe(false);
   });
 
   it('shows the stored state of each flag', () => {
