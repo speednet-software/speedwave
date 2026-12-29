@@ -32,6 +32,7 @@ const PLUGINS_ENV: &str = "SPEEDWAVE_PLUGINS";
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(60);
 const NO_SESSION: &str = "no session is running";
 const UNDELIVERABLE: &str = "Speedwave could not pass this request to the core";
+const UNSENDABLE: &str = "Speedwave could not pass a message of Claude Code to the core";
 
 /// What the adapter needs to know about its surroundings.
 #[derive(Debug, Clone)]
@@ -165,6 +166,7 @@ struct Adapter<W: Write> {
     commands: CommandCache,
     session_id: Option<String>,
     interrupts: u64,
+    turn_open: bool,
 }
 
 impl<W: Write> Adapter<W> {
@@ -185,6 +187,7 @@ impl<W: Write> Adapter<W> {
             commands: CommandCache::default(),
             session_id: None,
             interrupts: 0,
+            turn_open: false,
         }
     }
 
@@ -271,7 +274,7 @@ impl<W: Write> Adapter<W> {
             ),
             CoreMessage::UserMessage { blocks } => {
                 self.typed_model.written(&blocks);
-                self.forward(&user_message(&blocks))
+                self.start_turn(&user_message(&blocks))
             }
             CoreMessage::InterruptTurn => {
                 self.interrupts += 1;
@@ -478,6 +481,16 @@ impl<W: Write> Adapter<W> {
     fn forward(&mut self, payload: &Value) -> io::Result<()> {
         match self.write_claude(payload) {
             Ok(()) => Ok(()),
+            Err(error) => self.fail(format!("could not write to claude: {error}")),
+        }
+    }
+
+    fn start_turn(&mut self, payload: &Value) -> io::Result<()> {
+        match self.write_claude(payload) {
+            Ok(()) => {
+                self.turn_open = true;
+                Ok(())
+            }
             Err(error) => self.fail(format!("could not write to claude: {error}")),
         }
     }
@@ -749,7 +762,21 @@ impl<W: Write> Adapter<W> {
     }
 
     fn send(&mut self, message: &AdapterMessage) -> io::Result<()> {
-        self.deliver(message).map(|_| ())
+        if !self.deliver(message)? {
+            self.report_unsendable()?;
+        }
+        Ok(())
+    }
+
+    fn report_unsendable(&mut self) -> io::Result<()> {
+        let turn_ended = std::mem::take(&mut self.turn_open);
+        self.deliver(&AdapterMessage::Error {
+            content: UNSENDABLE.to_string(),
+            turn_ended,
+            kind: None,
+            response_ids: Vec::new(),
+        })
+        .map(|_| ())
     }
 
     fn deliver(&mut self, message: &AdapterMessage) -> io::Result<bool> {
@@ -757,12 +784,25 @@ impl<W: Write> Adapter<W> {
             Ok(line) => {
                 self.out.write_all(line.as_bytes())?;
                 self.out.flush()?;
+                self.track_turn(message);
                 Ok(true)
             }
             Err(error) => {
-                log::warn!("dropped a message the protocol rejects: {error}");
+                log::warn!("the protocol rejects a message of the adapter: {error}");
                 Ok(false)
             }
+        }
+    }
+
+    fn track_turn(&mut self, message: &AdapterMessage) {
+        match message {
+            AdapterMessage::TurnStarted { .. } => self.turn_open = true,
+            AdapterMessage::TurnEnd { .. }
+            | AdapterMessage::Error {
+                turn_ended: true, ..
+            }
+            | AdapterMessage::SessionEnded { .. } => self.turn_open = false,
+            _ => {}
         }
     }
 }

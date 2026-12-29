@@ -11,7 +11,7 @@ use speedwave_claude_code_adapter::{run, Config, Timeouts};
 use speedwave_harness_protocol::{
     encode_core_line, AdapterMessage, AdapterReader, CommandKind, ControlError, ControlQuery,
     ControlResult, CoreMessage, Operation, OperationErrorCode, PermissionDecision, ResumeSnapshot,
-    TurnUsage, WireContentBlock, MAX_LINE_BYTES,
+    TurnUsage, WireContentBlock, MAX_LINE_BYTES, MAX_QUESTIONS,
 };
 use std::io::{pipe, BufRead, BufReader, PipeWriter, Write};
 use std::path::{Path, PathBuf};
@@ -716,5 +716,175 @@ fn an_exit_of_claude_is_reported_as_the_end_of_the_session_with_its_status() {
             signal: None,
         }
     );
+    session.finish();
+}
+
+const RESULT_LINE: &str = "{\"type\":\"result\",\"session_id\":\"550e8400-e29b-41d4-a716-446655440000\",\"total_cost_usd\":0.001,\"usage\":{\"input_tokens\":1,\"output_tokens\":1},\"is_error\":false,\"result\":\"\"}\n";
+
+fn turn_of(lines: &[String]) -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let turn = dir.path().join("turn.ndjson");
+    std::fs::write(&turn, lines.concat()).unwrap();
+    (dir, turn)
+}
+
+fn tool_result_line(tool_id: &str, content: &str) -> String {
+    format!(
+        "{}\n",
+        json!({"type": "user", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": tool_id, "content": content}
+        ]}})
+    )
+}
+
+fn control_request_line(request: Value) -> String {
+    format!(
+        "{}\n",
+        json!({"type": "control_request", "request_id": "req_1", "request": request})
+    )
+}
+
+fn denials(session: &Loop) -> Vec<Value> {
+    session
+        .recorded_stdin()
+        .into_iter()
+        .filter(|l| l["type"] == "control_response")
+        .collect()
+}
+
+#[test]
+fn a_tool_result_over_the_line_limit_arrives_cut_with_a_mark_and_the_turn_goes_on() {
+    let huge = "r".repeat(MAX_LINE_BYTES + 1);
+    let (_dir, turn) = turn_of(&[
+        tool_result_line("toolu_big", &huge),
+        RESULT_LINE.to_string(),
+    ]);
+    let mut session = Loop::start(json!({ "turn": turn }), Timeouts::default());
+    session.start_session(None);
+    session.send(&text("run it"));
+
+    let result = session.next_matching(|m| matches!(m, AdapterMessage::ToolResult { .. }));
+    let AdapterMessage::ToolResult {
+        tool_id, content, ..
+    } = result
+    else {
+        unreachable!()
+    };
+    assert_eq!(tool_id, "toolu_big");
+    assert!(content.len() < MAX_LINE_BYTES);
+    assert!(content.starts_with("rrrr"));
+    assert!(content.ends_with("[truncated]"));
+    session.next_matching(|m| matches!(m, AdapterMessage::TurnEnd { .. }));
+    session.finish();
+}
+
+#[test]
+fn a_tool_result_of_control_characters_that_the_line_limit_cannot_hold_is_still_delivered() {
+    let escaped_heavy = "\u{1}".repeat(MAX_LINE_BYTES / 2);
+    let (_dir, turn) = turn_of(&[
+        tool_result_line("toolu_ctl", &escaped_heavy),
+        RESULT_LINE.to_string(),
+    ]);
+    let mut session = Loop::start(json!({ "turn": turn }), Timeouts::default());
+    session.start_session(None);
+    session.send(&text("run it"));
+
+    let result = session.next_matching(|m| matches!(m, AdapterMessage::ToolResult { .. }));
+    assert!(matches!(
+        result,
+        AdapterMessage::ToolResult { content, .. } if content.ends_with("[truncated]")
+    ));
+    session.finish();
+}
+
+#[test]
+fn a_message_the_protocol_rejects_ends_the_open_turn_with_a_visible_error() {
+    let (_dir, turn) = turn_of(&[
+        tool_result_line(&"t".repeat(300), "done"),
+        RESULT_LINE.to_string(),
+    ]);
+    let mut session = Loop::start(json!({ "turn": turn }), Timeouts::default());
+    session.start_session(None);
+    session.send(&text("run it"));
+
+    let error = session.next_matching(|m| matches!(m, AdapterMessage::Error { .. }));
+    assert!(matches!(
+        error,
+        AdapterMessage::Error { turn_ended: true, content, .. } if content.contains("could not pass")
+    ));
+    session.finish();
+}
+
+#[test]
+fn a_permission_request_the_protocol_rejects_is_denied_to_claude() {
+    let (_dir, turn) = turn_of(&[control_request_line(json!({
+        "subtype": "can_use_tool",
+        "tool_name": "Bash",
+        "tool_use_id": "t".repeat(300),
+        "input": {"command": "ls"},
+    }))]);
+    let mut session = Loop::start(json!({ "turn": turn }), Timeouts::default());
+    session.start_session(None);
+    session.send(&text("run it"));
+    session.query("r-1", ControlQuery::Initialize);
+
+    let responses = denials(&session);
+    assert_eq!(responses.len(), 1);
+    assert_eq!(responses[0]["response"]["request_id"], "req_1");
+    assert_eq!(responses[0]["response"]["response"]["behavior"], "deny");
+    session.finish();
+}
+
+#[test]
+fn a_question_the_protocol_rejects_is_denied_to_claude() {
+    let (_dir, turn) = turn_of(&[control_request_line(json!({
+        "subtype": "can_use_tool",
+        "tool_name": "AskUserQuestion",
+        "tool_use_id": "t".repeat(300),
+        "input": {"question": "Allow?", "options": [{"label": "Yes"}]},
+    }))]);
+    let mut session = Loop::start(json!({ "turn": turn }), Timeouts::default());
+    session.start_session(None);
+    session.send(&text("ask me"));
+    session.query("r-1", ControlQuery::Initialize);
+
+    let responses = denials(&session);
+    assert_eq!(responses.len(), 1);
+    assert_eq!(responses[0]["response"]["response"]["behavior"], "deny");
+    session.finish();
+}
+
+#[test]
+fn more_questions_than_the_protocol_carries_are_cut_to_its_limit_and_all_of_them_get_answered() {
+    let questions: Vec<Value> = (0..MAX_QUESTIONS + 2)
+        .map(|n| json!({"question": format!("Question {n}?"), "options": [{"label": "Yes"}]}))
+        .collect();
+    let (_dir, turn) = turn_of(&[control_request_line(json!({
+        "subtype": "can_use_tool",
+        "tool_name": "AskUserQuestion",
+        "tool_use_id": "toolu_many",
+        "input": {"questions": questions},
+    }))]);
+    let mut session = Loop::start(json!({ "turn": turn }), Timeouts::default());
+    session.start_session(None);
+    session.send(&text("ask me"));
+
+    let asked = session.next_matching(|m| matches!(m, AdapterMessage::AskUserQuestion { .. }));
+    let AdapterMessage::AskUserQuestion { questions, .. } = asked else {
+        unreachable!()
+    };
+    assert_eq!(questions.len(), MAX_QUESTIONS);
+    for index in 0..MAX_QUESTIONS {
+        session.send(&CoreMessage::AnswerQuestion {
+            tool_id: "toolu_many".to_string(),
+            question_index: index,
+            answer: "Yes".to_string(),
+        });
+    }
+    session.query("r-1", ControlQuery::Initialize);
+
+    let responses = denials(&session);
+    assert_eq!(responses.len(), 1);
+    assert_eq!(responses[0]["response"]["response"]["behavior"], "allow");
     session.finish();
 }

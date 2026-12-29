@@ -7,9 +7,12 @@ use crate::turn_error::classify_turn_error;
 use crate::usage::turn_usage_from_jsonl;
 use serde_json::Value;
 use speedwave_harness_protocol::{
-    AdapterMessage, CommandInfo, TurnErrorKind, TurnOrigin, TurnUsage,
+    AdapterMessage, CommandInfo, TurnErrorKind, TurnOrigin, TurnUsage, MAX_LINE_BYTES,
 };
 use std::collections::{HashMap, HashSet};
+
+const MAX_TOOL_RESULT_BYTES: usize = MAX_LINE_BYTES / 8;
+const TRUNCATION_MARK: &str = "... [truncated]";
 
 type CommandSource = Box<dyn Fn(&Value) -> Option<Vec<CommandInfo>> + Send>;
 
@@ -384,7 +387,7 @@ fn tool_result_messages(blocks: &[serde_json::Value]) -> (Vec<AdapterMessage>, O
         log_lines.push(format!("result: {} error={}", tool_use_id, is_error));
         messages.push(AdapterMessage::ToolResult {
             tool_id: tool_use_id.to_string(),
-            content: tool_result_text(block),
+            content: capped(tool_result_text(block)),
             is_error,
         });
     }
@@ -393,6 +396,18 @@ fn tool_result_messages(blocks: &[serde_json::Value]) -> (Vec<AdapterMessage>, O
         message: log_lines.join("; "),
     });
     (messages, log_entry)
+}
+
+fn capped(mut text: String) -> String {
+    if text.len() > MAX_TOOL_RESULT_BYTES {
+        let mut end = MAX_TOOL_RESULT_BYTES - TRUNCATION_MARK.len();
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+        text.push_str(TRUNCATION_MARK);
+    }
+    text
 }
 
 #[cfg(test)]
