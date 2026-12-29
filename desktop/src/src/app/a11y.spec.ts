@@ -167,9 +167,28 @@ const VIEWS: readonly ViewUnderTest[] = [
   { name: 'SecretStoreNoticeComponent', component: SecretStoreNoticeComponent },
   { name: 'ChatComponent', component: ChatComponent },
   { name: 'SettingsComponent', component: SettingsComponent },
-  { name: 'IntegrationsComponent', component: IntegrationsComponent },
-  { name: 'PluginsComponent', component: PluginsComponent },
-  { name: 'PluginDetailComponent', component: PluginDetailComponent },
+  {
+    name: 'IntegrationsComponent',
+    component: IntegrationsComponent,
+    prepare: (fixture) => {
+      fixture.componentRef.setInput('project', 'test');
+    },
+  },
+  {
+    name: 'PluginsComponent',
+    component: PluginsComponent,
+    prepare: (fixture) => {
+      fixture.componentRef.setInput('project', 'test');
+    },
+  },
+  {
+    name: 'PluginDetailComponent',
+    component: PluginDetailComponent,
+    prepare: (fixture) => {
+      fixture.componentRef.setInput('project', 'test');
+      fixture.componentRef.setInput('slug', 'example-plugin');
+    },
+  },
   { name: 'SetupWizardComponent', component: SetupWizardComponent },
   {
     name: 'ErrorBlockComponent',

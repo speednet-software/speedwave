@@ -5,9 +5,10 @@ import {
   OnDestroy,
   OnInit,
   inject,
+  input,
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
-import { ActivatedRoute, Router } from '@angular/router';
+import { Router } from '@angular/router';
 import { TauriService } from '../../services/tauri.service';
 import {
   cancelPluginOauth,
@@ -38,7 +39,6 @@ import {
 import { PluginSettingsFormComponent } from '../plugin-settings-form/plugin-settings-form.component';
 import { PluginCredentialsFormComponent } from '../plugin-credentials-form/plugin-credentials-form.component';
 import { IntegrationAccessComponent } from '../../shared/integration-access/integration-access.component';
-import { ProjectPillComponent } from '../../project-switcher/project-pill.component';
 import { TooltipDirective } from '../../shared/tooltip.directive';
 import { parseMarkdownSync, pluginMarkdown } from '../../shared/markdown';
 import { MermaidSlotsDirective } from '../../shared/mermaid-slots.directive';
@@ -47,8 +47,7 @@ import { BridgeConnectionComponent } from '../bridge-connection/bridge-connectio
 /** Tabs available in the plugin-detail view. */
 export type PluginDetailTab = 'dashboard' | 'settings' | 'changelog' | 'logs';
 
-/** Shown when a mutation is attempted with no active project / loaded plugin. */
-const NO_PROJECT_MSG = 'No project selected: open or create a project first.';
+const NO_PLUGIN_MSG = 'Plugin not loaded: reopen the plugin and try again.';
 
 /** Detail page for a single plugin with Dashboard / Settings / Changelog / Logs tabs. */
 @Component({
@@ -57,7 +56,6 @@ const NO_PROJECT_MSG = 'No project selected: open or create a project first.';
     CommonModule,
     PluginSettingsFormComponent,
     PluginCredentialsFormComponent,
-    ProjectPillComponent,
     IntegrationAccessComponent,
     TooltipDirective,
     BridgeConnectionComponent,
@@ -66,7 +64,7 @@ const NO_PROJECT_MSG = 'No project selected: open or create a project first.';
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div
-      class="flex h-11 flex-shrink-0 items-center gap-3 border-b border-[var(--line)] bg-[var(--bg-1)] px-4 md:px-6"
+      class="mb-4 flex h-11 flex-shrink-0 items-center gap-3 border-b border-[var(--line)]"
       data-testid="detail-header"
     >
       <button
@@ -112,14 +110,12 @@ const NO_PROJECT_MSG = 'No project selected: open or create a project first.';
             data-testid="detail-toggle"
             (click)="onMasterToggle()"
           ></button>
-          <span class="hidden text-[var(--line-strong)] md:inline">·</span>
         }
-        <app-project-pill />
       </div>
     </div>
 
-    <div class="flex-1 overflow-y-auto p-4 md:p-6" data-testid="detail-body">
-      <div class="mx-auto max-w-3xl">
+    <div data-testid="detail-body">
+      <div>
         @if (error) {
           <div
             class="mb-4 rounded ring-1 ring-red-500/40 bg-red-500/[0.06] px-3 py-2 text-[12px] text-red-300"
@@ -206,13 +202,13 @@ const NO_PROJECT_MSG = 'No project selected: open or create a project first.';
                 </p>
               }
 
-              @if (activeProject && plugin.service_id) {
+              @if (plugin.service_id) {
                 <div
                   class="mb-4 rounded border border-[var(--line)] bg-[var(--bg-1)] p-4"
                   data-testid="plugin-access"
                 >
                   <app-integration-access
-                    [project]="activeProject"
+                    [project]="project()"
                     [service]="plugin.service_id"
                     [displayName]="plugin.name"
                   />
@@ -452,7 +448,7 @@ const NO_PROJECT_MSG = 'No project selected: open or create a project first.';
     </div>
   `,
   host: {
-    class: 'flex h-full flex-1 flex-col overflow-hidden bg-[var(--bg)] text-[var(--ink)]',
+    class: 'block',
   },
 })
 export class PluginDetailComponent implements OnInit, OnDestroy {
@@ -490,14 +486,14 @@ export class PluginDetailComponent implements OnInit, OnDestroy {
   /** Handle for the M9 auto-fade timeout on `success` — cancelled on new mutations. */
   private successFadeTimer: ReturnType<typeof setTimeout> | null = null;
 
-  private route = inject(ActivatedRoute);
   private router = inject(Router);
   private cdr = inject(ChangeDetectorRef);
   private tauri = inject(TauriService);
   private projectState = inject(ProjectStateService);
   private pendingChanges = inject(PendingChangesService);
   private log = inject(LoggerService);
-  protected activeProject: string | null = null;
+  readonly project = input.required<string>();
+  readonly slug = input.required<string>();
   private unsubProjectReady: (() => void) | null = null;
 
   /** Returns integration names that are not yet configured. */
@@ -555,11 +551,7 @@ export class PluginDetailComponent implements OnInit, OnDestroy {
 
   /** Loads plugin data, settings, and integration status from the backend. */
   async ngOnInit(): Promise<void> {
-    const slug = this.route.snapshot.paramMap.get('slug');
-    if (!slug) return;
-
-    await this.loadActiveProject();
-    if (!this.activeProject) return;
+    const slug = this.slug();
 
     await this.loadPlugin(slug);
     await this.loadSettings(slug);
@@ -568,15 +560,10 @@ export class PluginDetailComponent implements OnInit, OnDestroy {
 
     this.unlistenOAuth = await this.subscribePluginOAuthProgress(slug);
 
-    this.unsubProjectReady = this.projectState.onProjectReady(async () => {
-      await this.loadActiveProject();
-      const currentSlug = this.route.snapshot.paramMap.get('slug');
-      if (!currentSlug || !this.activeProject) {
-        this.router.navigate(['/plugins']);
-        return;
-      }
-      await this.loadPlugin(currentSlug);
-      await this.loadSettings(currentSlug);
+    this.unsubProjectReady = this.projectState.onProjectReady(async (ready) => {
+      if (ready !== this.project()) return;
+      await this.loadPlugin(slug);
+      await this.loadSettings(slug);
       await this.loadIntegrationStatuses();
       this.cdr.markForCheck();
     });
@@ -595,14 +582,14 @@ export class PluginDetailComponent implements OnInit, OnDestroy {
     this.cancelSuccessFade();
   }
 
-  /** Navigates back to the plugins list. */
+  /** Navigates back to the plugins of the project. */
   goBack(): void {
-    this.router.navigate(['/plugins']);
+    this.router.navigate(['/projects', this.project(), 'plugins']);
   }
 
   /** Navigates to the Integrations tab. */
   goToIntegrations(): void {
-    this.router.navigate(['/integrations']);
+    this.router.navigate(['/projects', this.project(), 'integrations']);
   }
 
   /** Navigates to the global Logs view. */
@@ -629,7 +616,7 @@ export class PluginDetailComponent implements OnInit, OnDestroy {
     try {
       await removePlugin(this.tauri, { slug: this.plugin.slug });
       void this.pendingChanges.refresh();
-      this.router.navigate(['/plugins']);
+      this.router.navigate(['/projects', this.project(), 'plugins']);
     } catch (e: unknown) {
       this.error = e instanceof Error ? e.message : String(e);
       this.removing = false;
@@ -640,7 +627,7 @@ export class PluginDetailComponent implements OnInit, OnDestroy {
 
   /** Click handler for the master toggle in the header. */
   async onMasterToggle(): Promise<void> {
-    if (!this.plugin || !this.activeProject) return;
+    if (!this.plugin) return;
     const previous = this.plugin.enabled;
     const next = !previous;
     this.plugin.enabled = next;
@@ -648,7 +635,7 @@ export class PluginDetailComponent implements OnInit, OnDestroy {
     const sid = this.plugin.service_id ?? this.plugin.slug;
     try {
       await setPluginEnabled<void>(this.tauri, {
-        project: this.activeProject,
+        project: this.project(),
         serviceId: sid,
         enabled: next,
       });
@@ -671,13 +658,13 @@ export class PluginDetailComponent implements OnInit, OnDestroy {
     mutate: (slug: string, project: string) => Promise<unknown>,
     successMsg: string
   ): Promise<boolean> {
-    if (!this.plugin || !this.activeProject) {
-      this.error = NO_PROJECT_MSG;
+    if (!this.plugin) {
+      this.error = NO_PLUGIN_MSG;
       this.cdr.markForCheck();
       return false;
     }
     const slug = this.plugin.slug;
-    const project = this.activeProject;
+    const project = this.project();
     this.error = '';
     this.success = '';
     this.cancelSuccessFade();
@@ -751,14 +738,14 @@ export class PluginDetailComponent implements OnInit, OnDestroy {
   /** Starts the plugin's authorization_code OAuth flow; client credentials must be pre-saved. */
   async handleStartPluginOAuth(): Promise<void> {
     const slug = this.plugin?.service_id ?? this.plugin?.slug;
-    if (!slug || !this.activeProject) return;
+    if (!slug) return;
     this.oauthStatus = 'starting';
     this.oauthStatusMessage = '';
     this.oauthRedirectUri = null;
     this.cdr.markForCheck();
     try {
       const result = await startPluginOauth<{ request_id: string }>(this.tauri, {
-        project: this.activeProject,
+        project: this.project(),
         slug,
       });
       this.activeOAuthRequestId = result.request_id;
@@ -856,15 +843,10 @@ export class PluginDetailComponent implements OnInit, OnDestroy {
     this.cdr.markForCheck();
   }
 
-  private loadActiveProject(): void {
-    this.activeProject = this.projectState.viewProject();
-  }
-
   private async loadPlugin(slug: string): Promise<void> {
-    if (!this.activeProject) return;
     try {
       const response = await getPlugins<PluginsResponse>(this.tauri, {
-        project: this.activeProject,
+        project: this.project(),
       });
       this.plugin = response.plugins.find((p) => p.slug === slug) ?? null;
       if (this.activeTab === 'changelog' && !this.changelogAvailable()) {
@@ -876,10 +858,9 @@ export class PluginDetailComponent implements OnInit, OnDestroy {
   }
 
   private async loadSettings(slug: string): Promise<void> {
-    if (!this.activeProject) return;
     try {
       this.settings = await pluginLoadSettings<Record<string, unknown>>(this.tauri, {
-        project: this.activeProject,
+        project: this.project(),
         slug,
       });
     } catch (e: unknown) {
@@ -888,11 +869,11 @@ export class PluginDetailComponent implements OnInit, OnDestroy {
   }
 
   private async loadIntegrationStatuses(): Promise<void> {
-    if (!this.activeProject || !this.plugin) return;
+    if (!this.plugin) return;
     if (this.plugin.requires_integrations.length === 0) return;
     try {
       const resp = await getIntegrations<IntegrationsResponse>(this.tauri, {
-        project: this.activeProject,
+        project: this.project(),
       });
       for (const integration of this.plugin.requires_integrations) {
         const svc = resp.services.find((s) => s.service === integration);

@@ -5,10 +5,11 @@ import {
   OnDestroy,
   OnInit,
   inject,
+  input,
   signal,
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
-import { Router } from '@angular/router';
+import { Router, RouterLink } from '@angular/router';
 import { TauriService } from '../services/tauri.service';
 import {
   deletePluginCredentials,
@@ -19,7 +20,6 @@ import {
   savePluginCredentials,
   setPluginEnabled,
 } from '../services/tauri-commands.generated';
-import { ProjectStateService } from '../services/project-state.service';
 import { PendingChangesService } from '../services/pending-changes.service';
 import {
   PluginInstallProgress,
@@ -27,7 +27,6 @@ import {
   PluginStatusEntry,
   PluginsResponse,
 } from '../models/plugin';
-import { ProjectPillComponent } from '../project-switcher/project-pill.component';
 import {
   ProgressStepsComponent,
   type SetupStep,
@@ -97,7 +96,7 @@ const RESOURCE_ONLY_INSTALL_STEPS: readonly SetupStep[] = [
 /** Manages installed plugins: list, install, remove, enable/disable, credentials. */
 @Component({
   selector: 'app-plugins',
-  imports: [CommonModule, ProjectPillComponent, ProgressStepsComponent],
+  imports: [CommonModule, RouterLink, ProgressStepsComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     @if (installing) {
@@ -123,30 +122,25 @@ const RESOURCE_ONLY_INSTALL_STEPS: readonly SetupStep[] = [
       </div>
     }
 
-    <div
-      class="flex h-11 flex-shrink-0 items-center gap-3 border-b border-[var(--line)] bg-[var(--bg-1)] px-4 md:px-6"
-      data-testid="plugins-header"
-    >
-      <h1 class="view-title view-title-page truncate text-[var(--ink)]" data-testid="plugins-title">
-        Installed plugins
-      </h1>
-      <div class="ml-auto flex flex-shrink-0 items-center gap-3">
+    <div data-testid="plugins-body">
+      <div class="mb-4 flex items-center gap-3" data-testid="plugins-header">
+        <h2
+          class="view-title view-title-section truncate text-[var(--ink)]"
+          data-testid="plugins-title"
+        >
+          Installed plugins
+        </h2>
         <button
           type="button"
-          class="mono hidden rounded border border-[var(--accent-dim)] bg-[var(--accent)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--on-accent)] hover:opacity-90 md:inline-flex"
+          class="mono ml-auto rounded border border-[var(--accent-dim)] bg-[var(--accent)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--on-accent)] hover:opacity-90"
           data-testid="plugins-install"
           [disabled]="installing"
           (click)="installPlugin()"
         >
           $ install plugin
         </button>
-        <span class="hidden text-[var(--line-strong)] md:inline">·</span>
-        <app-project-pill />
       </div>
-    </div>
-
-    <div class="flex-1 overflow-y-auto p-4 md:p-6" data-testid="plugins-body">
-      <div class="mx-auto max-w-3xl">
+      <div>
         @if (error) {
           <div
             class="mb-4 rounded ring-1 ring-red-500/40 bg-red-500/[0.06] px-3 py-2 text-[12px] text-red-300"
@@ -284,11 +278,21 @@ const RESOURCE_ONLY_INSTALL_STEPS: readonly SetupStep[] = [
             </table>
           </div>
         }
+        <p class="mt-4 text-[12px] text-[var(--ink-mute)]" data-testid="plugins-catalog-note">
+          Install or remove plugins for all projects in
+          <a
+            routerLink="/settings"
+            fragment="section-plugin-catalog"
+            class="mono text-[var(--accent)] hover:underline"
+            data-testid="plugins-catalog-link"
+            >Settings, Plugin catalog</a
+          >.
+        </p>
       </div>
     </div>
   `,
   host: {
-    class: 'flex h-full flex-1 flex-col overflow-hidden bg-[var(--bg)] text-[var(--ink)]',
+    class: 'block',
   },
 })
 export class PluginsComponent implements OnInit, OnDestroy {
@@ -297,7 +301,7 @@ export class PluginsComponent implements OnInit, OnDestroy {
   installing = false;
   error = '';
   success = '';
-  activeProject: string | null = null;
+  readonly project = input.required<string>();
 
   /** Steps rendered inside the install overlay; populated after peek. */
   readonly installSteps = signal<SetupStep[]>([]);
@@ -311,42 +315,24 @@ export class PluginsComponent implements OnInit, OnDestroy {
   private cdr = inject(ChangeDetectorRef);
   private router = inject(Router);
   private tauri = inject(TauriService);
-  private projectState = inject(ProjectStateService);
   private pendingChanges = inject(PendingChangesService);
-  private unsubProjectReady: (() => void) | null = null;
 
-  /** Loads the active project and plugins on init. */
+  /** Loads the plugins of the project on init. */
   async ngOnInit(): Promise<void> {
-    await this.loadActiveProject();
     await this.loadPlugins();
-    this.unsubProjectReady = this.projectState.onProjectSettled(async () => {
-      await this.loadActiveProject();
-      await this.loadPlugins();
-    });
   }
 
-  /** Cleans up project ready listener and install event listener. */
+  /** Cleans up the install event listener. */
   ngOnDestroy(): void {
-    if (this.unsubProjectReady) {
-      this.unsubProjectReady();
-      this.unsubProjectReady = null;
-    }
     this.unlistenInstall?.();
     this.unlistenInstall = null;
   }
 
-  /** Syncs the active project from ProjectStateService. */
-  loadActiveProject(): void {
-    this.activeProject = this.projectState.viewProject();
-    this.cdr.markForCheck();
-  }
-
   /** Fetches installed plugin entries from the backend. */
   async loadPlugins(): Promise<void> {
-    if (!this.activeProject) return;
     try {
       const response = await getPlugins<PluginsResponse>(this.tauri, {
-        project: this.activeProject,
+        project: this.project(),
       });
       this.plugins = response.plugins;
     } catch (e: unknown) {
@@ -414,7 +400,7 @@ export class PluginsComponent implements OnInit, OnDestroy {
    * @param slug - the plugin slug to navigate to
    */
   navigateToPlugin(slug: string): void {
-    this.router.navigate(['/plugins', slug]);
+    this.router.navigate(['/projects', this.project(), 'plugins', slug]);
   }
 
   /**
@@ -478,7 +464,7 @@ export class PluginsComponent implements OnInit, OnDestroy {
     try {
       const msg = await installPlugin<string>(this.tauri, {
         zipPath,
-        project: this.projectState.viewProject(),
+        project: this.project(),
       });
       this.success = msg;
       void this.pendingChanges.refresh();
@@ -556,7 +542,7 @@ export class PluginsComponent implements OnInit, OnDestroy {
     const sid = plugin.service_id ?? plugin.slug;
     try {
       await setPluginEnabled<void>(this.tauri, {
-        project: this.activeProject,
+        project: this.project(),
         serviceId: sid,
         enabled: next,
       });
@@ -580,7 +566,7 @@ export class PluginsComponent implements OnInit, OnDestroy {
     const sid = plugin.service_id ?? plugin.slug;
     try {
       await setPluginEnabled<void>(this.tauri, {
-        project: this.activeProject,
+        project: this.project(),
         serviceId: sid,
         enabled,
       });
@@ -607,7 +593,7 @@ export class PluginsComponent implements OnInit, OnDestroy {
     this.success = '';
     try {
       await savePluginCredentials(this.tauri, {
-        project: this.activeProject,
+        project: this.project(),
         slug: payload.plugin.slug,
         credentials: payload.credentials,
       });
@@ -618,7 +604,7 @@ export class PluginsComponent implements OnInit, OnDestroy {
       if (updated && updated.configured && !updated.enabled) {
         const sid = updated.service_id ?? updated.slug;
         await setPluginEnabled<void>(this.tauri, {
-          project: this.activeProject,
+          project: this.project(),
           serviceId: sid,
           enabled: true,
         });
@@ -641,7 +627,7 @@ export class PluginsComponent implements OnInit, OnDestroy {
     this.success = '';
     try {
       await deletePluginCredentials(this.tauri, {
-        project: this.activeProject,
+        project: this.project(),
         slug: plugin.slug,
       });
       void this.pendingChanges.refresh();
