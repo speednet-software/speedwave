@@ -1914,7 +1914,7 @@ pub fn list_for_ui() -> Vec<PluginListEntry> {
     }
 }
 
-/// Entry of the plugin that `key` names, by its `service_id` or its slug; only entries with a manifest match.
+/// Entry of the plugin named by `key`, a service id or a slug.
 pub fn entry_for_key<'a>(entries: &'a [PluginListEntry], key: &str) -> Option<&'a PluginListEntry> {
     entries.iter().find(|entry| {
         entry
@@ -1924,7 +1924,7 @@ pub fn entry_for_key<'a>(entries: &'a [PluginListEntry], key: &str) -> Option<&'
     })
 }
 
-/// Slug of the installed plugin that `key` names, by its `service_id` or its slug.
+/// Slug of the installed plugin named by `key`.
 pub fn slug_for_key(key: &str) -> Option<String> {
     entry_for_key(&list_for_ui(), key).map(|entry| entry.slug.clone())
 }

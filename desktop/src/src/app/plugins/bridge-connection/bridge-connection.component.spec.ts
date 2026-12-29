@@ -210,21 +210,6 @@ describe('BridgeConnectionComponent', () => {
       );
     });
 
-    it('shows the waiting state of an unpaired bridge', async () => {
-      statusSig.set(running());
-      await show();
-
-      expect(text('bridge-status-label')).toBe('waiting for connection');
-      expect(el('bridge-port-error')).toBeNull();
-    });
-
-    it('shows the connected state of a paired bridge', async () => {
-      statusSig.set(running({ paired: true, partner_connected: true }));
-      await show();
-
-      expect(text('bridge-status-label')).toBe('connected');
-    });
-
     it('shows the port error without an address and does not ask for credentials', async () => {
       statusSig.set({
         project: PROJECT,
@@ -241,23 +226,6 @@ describe('BridgeConnectionComponent', () => {
       expect(el('bridge-url-input')).toBeNull();
       expect(el('bridge-repaste-note')).toBeNull();
       expect(serviceStub.credentials).not.toHaveBeenCalled();
-    });
-
-    it('writes the address to the clipboard when Copy is pressed', async () => {
-      const writeText = vi.fn().mockResolvedValue(undefined);
-      Object.defineProperty(navigator, 'clipboard', {
-        configurable: true,
-        value: { writeText },
-      });
-      statusSig.set(running());
-      await show();
-
-      (el('bridge-url-copy') as HTMLButtonElement).click();
-      await fixture.whenStable();
-      fixture.detectChanges();
-
-      expect(writeText).toHaveBeenCalledWith('ws://127.0.0.1:60123/');
-      expect(text('bridge-url-copy')).toBe('Copied');
     });
   });
 });

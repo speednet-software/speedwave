@@ -120,7 +120,7 @@ pub struct HostBridgesInfo {
     pub bridges: Vec<HostBridgeRegistration>,
 }
 
-/// Off-Desktop [`HostBridgesInfo`] of one project from the lock of each running plugin bridge; no live lock, no registration.
+/// Bridge registrations of `project` read from live locks.
 pub fn host_bridges_from_disk(project: &str) -> HostBridgesInfo {
     host_bridges_from_disk_in(consts::data_dir(), project)
 }

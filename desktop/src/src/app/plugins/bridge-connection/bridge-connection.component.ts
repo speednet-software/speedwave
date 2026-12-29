@@ -224,10 +224,6 @@ export class BridgeConnectionComponent {
   }
 }
 
-/**
- * Message text of a thrown value.
- * @param err - The thrown value.
- */
 function messageOf(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
