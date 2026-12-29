@@ -222,7 +222,7 @@ fn render_new_project(
         let rt = runtime::detect_runtime();
         let rt_ref: Option<&runtime::LockedRuntime> =
             if rt.is_available() { Some(&rt) } else { None };
-        let host_bridges = compose::host_bridges_from_disk();
+        let host_bridges = compose::host_bridges_from_disk(name);
         compose::render_compose(
             name,
             canonical_str,

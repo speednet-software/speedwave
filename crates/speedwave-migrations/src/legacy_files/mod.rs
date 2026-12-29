@@ -11,6 +11,9 @@ pub(super) const MIGRATION: Migration = Migration {
 
 const ADDED_IN: &str = "v0.23.0";
 const SETTINGS_ADDED_IN: &str = "v0.24.0";
+const BRIDGES_ADDED_IN: &str = "v0.24.0";
+const PLUGIN_BRIDGE_DIR_SUFFIX: &str = "-bridge";
+const PLUGIN_BRIDGE_LOCKS_DIR: &str = "plugin-bridge";
 
 const PLACEHOLDERS: &[&str] = &["{project}", "{service}", "{plugin}"];
 
@@ -126,6 +129,12 @@ const LEGACY_PATHS: &[LegacyPath] = &[
         replaced_by: None,
     },
     LegacyPath {
+        pattern: "plugin-state/{plugin}/bridge-token",
+        reason: "plugin bridge token shared by all projects, now kept per project",
+        added_in: BRIDGES_ADDED_IN,
+        replaced_by: None,
+    },
+    LegacyPath {
         pattern: LEGACY_CONFIG_FILE,
         reason: "user config of the single-file layout, now split into settings files",
         added_in: SETTINGS_ADDED_IN,
@@ -159,7 +168,56 @@ impl Outcome {
 }
 
 fn remove_legacy_paths(data_dir: &Path, messages: &mut Vec<String>) -> Result<(), String> {
-    remove_paths(data_dir, LEGACY_PATHS, messages)
+    let listed = remove_paths(data_dir, LEGACY_PATHS, messages);
+    let bridge_dirs = remove_plugin_bridge_dirs(data_dir, messages);
+    listed.and(bridge_dirs)
+}
+
+fn remove_plugin_bridge_dirs(data_dir: &Path, messages: &mut Vec<String>) -> Result<(), String> {
+    let mut outcome = Outcome::default();
+    for slug in installed_plugin_slugs(data_dir, &mut outcome) {
+        let dir_name = format!("{slug}{PLUGIN_BRIDGE_DIR_SUFFIX}");
+        if dir_name != PLUGIN_BRIDGE_LOCKS_DIR {
+            remove_entry(&data_dir.join(dir_name), &mut outcome);
+        }
+    }
+    if outcome.removed > 0 {
+        let text = format!(
+            "removed {} lock directory(ies) of plugin bridges shared by all projects, now kept per project (listed since {BRIDGES_ADDED_IN})",
+            outcome.removed
+        );
+        note(messages, log::Level::Info, text);
+    }
+    if outcome.failed > 0 {
+        let text = format!(
+            "{} lock directory(ies) of plugin bridges could not be removed (error kinds {:?})",
+            outcome.failed, outcome.error_kinds
+        );
+        note(messages, log::Level::Warn, text);
+    }
+    match outcome.failed {
+        0 => Ok(()),
+        failed => Err(format!("{failed} legacy path(s) could not be removed")),
+    }
+}
+
+fn installed_plugin_slugs(data_dir: &Path, outcome: &mut Outcome) -> Vec<String> {
+    let mut slugs = Vec::new();
+    for parent in ["plugins", "plugin-state"] {
+        match std::fs::read_dir(data_dir.join(parent)) {
+            Ok(entries) => slugs.extend(
+                entries
+                    .flatten()
+                    .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+                    .filter_map(|entry| entry.file_name().to_str().map(str::to_string)),
+            ),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => outcome.fail(e.kind()),
+        }
+    }
+    slugs.sort();
+    slugs.dedup();
+    slugs
 }
 
 fn note(messages: &mut Vec<String>, level: log::Level, text: String) {
@@ -417,6 +475,13 @@ mod tests {
                 .join("other")
                 .join(".image_pending"),
         );
+        files.push(
+            data_dir
+                .join("plugin-state")
+                .join("figma")
+                .join("bridge-token"),
+        );
+        files.push(data_dir.join("figma-bridge").join("60123.lock"));
         files
     }
 
@@ -431,6 +496,20 @@ mod tests {
                 .join("plugin-state")
                 .join("glpi")
                 .join("image_pending"),
+            data_dir.join("plugins").join("figma").join("plugin.json"),
+            data_dir.join("ide-bridge").join("5000.lock"),
+            data_dir.join("browser-bridge").join("5001.lock"),
+            data_dir
+                .join("plugin-state")
+                .join("figma")
+                .join("projects")
+                .join("resql")
+                .join("bridge-token"),
+            data_dir
+                .join("plugin-bridge")
+                .join("resql")
+                .join("figma")
+                .join("53107.lock"),
         ];
         for project in ["alpha", "beta"] {
             let settings = data_dir.join("projects").join(project);
@@ -724,6 +803,43 @@ mod tests {
 
         assert!(remove_paths(tmp.path(), &custom("oauth/{project}/{service}.old")).is_ok());
         assert!(!suffixed.exists());
+    }
+
+    #[test]
+    fn a_plugin_bridge_lock_directory_is_removed_only_for_a_plugin_that_is_installed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path();
+        write(
+            &data_dir.join("plugins").join("figma").join("plugin.json"),
+            "x",
+        );
+        write(&data_dir.join("figma-bridge").join("60123.lock"), "x");
+        write(&data_dir.join("unknown-bridge").join("1.lock"), "x");
+
+        remove_legacy_paths(data_dir).unwrap();
+
+        assert!(!data_dir.join("figma-bridge").exists());
+        assert!(data_dir.join("unknown-bridge").join("1.lock").exists());
+    }
+
+    #[test]
+    fn a_plugin_named_plugin_keeps_the_directory_of_the_per_project_locks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path();
+        write(
+            &data_dir.join("plugins").join("plugin").join("plugin.json"),
+            "x",
+        );
+        let lock = data_dir
+            .join("plugin-bridge")
+            .join("resql")
+            .join("figma")
+            .join("1.lock");
+        write(&lock, "x");
+
+        remove_legacy_paths(data_dir).unwrap();
+
+        assert!(lock.exists());
     }
 
     #[test]

@@ -126,7 +126,7 @@ static WITHOUT_ORGANIZATION: Memo = Mutex::new(BTreeMap::new());
 
 /// Plans the settings of a project against what it last applied.
 pub fn plan(project: &str) -> Result<Plan, SettingsError> {
-    plan_with(project, &crate::compose::host_bridges_from_disk())
+    plan_with(project, &crate::compose::host_bridges_from_disk(project))
 }
 
 /// Plans the settings of a project with the given live host bridges.

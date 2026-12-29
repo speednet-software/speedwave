@@ -197,12 +197,13 @@ fn run_rendered(
     project: &str,
     input: &ApplyInput<'_>,
 ) -> Result<Applied, ApplyError> {
-    in_current_env(input.bridges, |env, build_root| {
+    in_current_env(project, input.bridges, |env, build_root| {
         run_in(env, build_root, rt, project, input, &RuntimeProbe(rt))
     })
 }
 
 pub(super) fn in_current_env<T>(
+    project: &str,
     bridges: Option<&HostBridgesInfo>,
     run: impl FnOnce(&Env<'_>, &Path) -> Result<T, ApplyError>,
 ) -> Result<T, ApplyError> {
@@ -210,7 +211,7 @@ pub(super) fn in_current_env<T>(
     let build_root = crate::build::resolve_build_root().map_err(ApplyError::Prepare)?;
     let disk_bridges = match bridges {
         Some(_) => HostBridgesInfo::default(),
-        None => compose::host_bridges_from_disk(),
+        None => compose::host_bridges_from_disk(project),
     };
     let env = Env {
         data_dir: crate::consts::data_dir(),
