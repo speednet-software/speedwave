@@ -1270,7 +1270,7 @@ fn compute_resume_snapshot_impl(
     resume_snapshot_from_end(&mut file, session_id, RESUME_SCAN_CHUNK_BYTES)
 }
 
-pub(crate) fn sessions_dir_impl(data_dir: &Path, project: &str) -> PathBuf {
+fn sessions_dir_impl(data_dir: &Path, project: &str) -> PathBuf {
     let projects_dir =
         speedwave_runtime::api::claude_home::claude_config_dir(data_dir, project).join("projects");
     resolve_workspace_dir(&projects_dir)

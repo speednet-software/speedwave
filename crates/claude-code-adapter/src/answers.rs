@@ -7,7 +7,7 @@ use std::fmt;
 
 const SUBTYPE_INTERRUPT: &str = "interrupt";
 
-pub(crate) const MAX_ASK_USER_WIRE_BYTES: usize = 64 * 1024;
+const MAX_ASK_USER_WIRE_BYTES: usize = 64 * 1024;
 
 #[derive(Debug)]
 pub(crate) struct AnswerError(String);

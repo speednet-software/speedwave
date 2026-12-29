@@ -186,7 +186,6 @@ struct Owner {
 struct Launched {
     model: Option<String>,
     effort: Option<String>,
-    settings: Option<String>,
 }
 
 /// A running conversation with a harness.
@@ -279,15 +278,9 @@ pub(super) fn connect(
     reaping: Option<Reaping>,
 ) -> Result<(HarnessSession, SessionEvents), OpenError> {
     let launched = match &plan.start {
-        CoreMessage::StartSession {
-            model,
-            effort,
-            launch_settings,
-            ..
-        } => Launched {
+        CoreMessage::StartSession { model, effort, .. } => Launched {
             model: model.clone(),
             effort: effort.clone(),
-            settings: launch_settings.clone(),
         },
         _ => Launched::default(),
     };
@@ -516,11 +509,6 @@ impl HarnessSession {
         &self.owner.shared
     }
 
-    /// The `--settings` value the session was started with, when there is one.
-    pub fn launch_settings(&self) -> Option<&str> {
-        self.owner.launched.settings.as_deref()
-    }
-
     /// The model the session was started with, when it was started with one.
     pub fn launch_model(&self) -> Option<&str> {
         self.owner.launched.model.as_deref()
@@ -656,11 +644,6 @@ impl HarnessSession {
             .map(PendingTitle)
     }
 
-    /// The commands the harness accepts.
-    pub fn list_commands(&self) -> Result<Vec<SlashCommand>, OperationError> {
-        self.commands(false)
-    }
-
     pub(super) fn commands(&self, refresh: bool) -> Result<Vec<SlashCommand>, OperationError> {
         let shared = self.shared();
         let pending =
@@ -713,21 +696,6 @@ impl HarnessSession {
             };
         }
         ended.unwrap_or(Ok(())).map(|()| collected)
-    }
-
-    /// The id of the conversation the harness runs, when there is one.
-    pub fn current_session_id(&self) -> Result<Option<String>, OperationError> {
-        let shared = self.shared();
-        let pending = shared.operation("current_session_id", |request_id| {
-            CoreMessage::CurrentSessionId { request_id }
-        })?;
-        match pending.next(shared.timeouts.current_session) {
-            Ok(Reply::Session(Some(id))) => validate_session_id(&id)
-                .map(|()| Some(id))
-                .map_err(|e| OperationError::new(OperationFailure::InvalidRequest, e)),
-            Ok(Reply::Session(None)) => Ok(None),
-            other => Err(operation_failure(other)),
-        }
     }
 
     /// Waits until a model switch Speedwave started has an answer, at most `limit`.

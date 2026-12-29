@@ -65,8 +65,7 @@ impl Adapter {
             | CoreMessage::SetEffort { request_id, .. }
             | CoreMessage::GenerateTitle { request_id, .. }
             | CoreMessage::ListCommands { request_id, .. }
-            | CoreMessage::ExportHistory { request_id, .. }
-            | CoreMessage::CurrentSessionId { request_id } => request_id,
+            | CoreMessage::ExportHistory { request_id, .. } => request_id,
             other => panic!("expected a request, got {other:?}"),
         }
     }
@@ -111,7 +110,6 @@ fn fast() -> Timeouts {
         generate_title: ms(100),
         list_commands: ms(500),
         export_history: ms(500),
-        current_session: ms(500),
         margin: ms(50),
         ready: ms(300),
     }
@@ -831,12 +829,12 @@ fn a_history_request_with_a_malformed_id_is_refused_before_the_adapter() {
 fn a_failed_operation_keeps_the_kind_and_the_adapters_text() {
     let (session, _events, mut adapter) = started(fast());
     let asking = session.clone();
-    let current = std::thread::spawn(move || asking.current_session_id());
+    let listing = std::thread::spawn(move || asking.commands(false));
     let request_id = adapter.hear_request_id();
     adapter.say(&format!(
-        r#"{{"type":"operation_failed","request_id":"{request_id}","operation":"current_session_id","error":{{"code":"no_session","message":"no session is running"}}}}"#
+        r#"{{"type":"operation_failed","request_id":"{request_id}","operation":"list_commands","error":{{"code":"no_session","message":"no session is running"}}}}"#
     ));
-    let error = current.join().expect("thread").expect_err("failed");
+    let error = listing.join().expect("thread").expect_err("failed");
     assert_eq!(error.kind(), OperationFailure::NoSession);
     assert_eq!(error.to_string(), "no session is running");
     session.stop();
@@ -932,10 +930,10 @@ fn a_listing_fails_with_the_adapters_reason_when_discovery_fails() {
 }
 
 #[test]
-fn the_commands_and_the_current_session_come_back_typed() {
+fn the_commands_come_back_typed() {
     let (session, _events, mut adapter) = started(fast());
     let asking = session.clone();
-    let commands = std::thread::spawn(move || asking.list_commands());
+    let commands = std::thread::spawn(move || asking.commands(false));
     let request_id = adapter.hear_request_id();
     adapter.say(&format!(
         r#"{{"type":"command_list","request_id":"{request_id}","commands":[{{"name":"help","description":null,"argument_hint":null,"kind":"builtin","plugin":null}}]}}"#
@@ -943,17 +941,6 @@ fn the_commands_and_the_current_session_come_back_typed() {
     let listed = commands.join().expect("thread").expect("commands");
     assert_eq!(listed[0].name, "help");
     assert_eq!(listed[0].kind, SlashKind::Builtin);
-
-    let asking = session.clone();
-    let current = std::thread::spawn(move || asking.current_session_id());
-    let request_id = adapter.hear_request_id();
-    adapter.say(&format!(
-        r#"{{"type":"current_session","request_id":"{request_id}","session_id":"550e8400-e29b-41d4-a716-446655440000"}}"#
-    ));
-    assert_eq!(
-        current.join().expect("thread").expect("an id").as_deref(),
-        Some("550e8400-e29b-41d4-a716-446655440000")
-    );
     session.stop();
 }
 

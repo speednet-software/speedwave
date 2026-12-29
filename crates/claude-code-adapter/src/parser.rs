@@ -236,7 +236,7 @@ impl StreamParser {
             .collect()
     }
 
-    pub(crate) fn reset(&mut self) {
+    fn reset(&mut self) {
         self.active_blocks.clear();
     }
 

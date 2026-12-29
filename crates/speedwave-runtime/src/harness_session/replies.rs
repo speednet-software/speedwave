@@ -13,7 +13,6 @@ pub(super) enum Reply {
         messages: Vec<HistoryMessage>,
         last: bool,
     },
-    Session(Option<String>),
     Failed(OperationError),
 }
 

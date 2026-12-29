@@ -41,28 +41,26 @@ impl HarnessPlugin {
         &self.manifest
     }
 
-    /// Name of the image Speedwave built for this plugin, without a tag.
-    pub fn image_name(&self) -> &str {
+    pub(crate) fn image_name(&self) -> &str {
         &self.image_name
     }
 
-    /// True when the trusted-harness list names both this plugin's slug and its image.
-    pub fn grants_subscription_route(&self) -> bool {
+    pub(crate) fn grants_subscription_route(&self) -> bool {
         trust::grants_subscription_route(&self.manifest.slug, &self.image_name)
     }
 
-    /// Accepts the session ids this harness writes.
-    pub fn validate_session_id(&self, id: &str) -> Result<(), String> {
+    pub(crate) fn validate_session_id(&self, id: &str) -> Result<(), String> {
         self.rules.validate_session_id(id)
     }
 
-    /// Accepts the model ids this harness takes at launch.
-    pub fn validate_model(&self, model: &str) -> Result<(), String> {
+    pub(crate) fn validate_model(&self, model: &str) -> Result<(), String> {
         self.rules.validate_model(model)
     }
 
-    /// The settings document that adds this harness's own rows to the model picker, if any.
-    pub fn picker_settings(&self, user_picker: Option<&serde_json::Value>) -> Option<String> {
+    pub(crate) fn picker_settings(
+        &self,
+        user_picker: Option<&serde_json::Value>,
+    ) -> Option<String> {
         self.rules.picker_settings(user_picker)
     }
 }

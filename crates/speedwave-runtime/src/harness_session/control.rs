@@ -13,7 +13,6 @@ const READY_TIMEOUT: Duration = Duration::from_secs(30);
 const ADAPTER_REPLY_MARGIN: Duration = Duration::from_secs(2);
 const LIST_COMMANDS_TIMEOUT: Duration = Duration::from_secs(60);
 const EXPORT_HISTORY_TIMEOUT: Duration = Duration::from_secs(30);
-const CURRENT_SESSION_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(super) const SUBTYPE_INITIALIZE: &str = "initialize";
 pub(super) const SUBTYPE_GET_USAGE: &str = "get_usage";
@@ -61,7 +60,6 @@ pub(super) struct Timeouts {
     pub(super) generate_title: Duration,
     pub(super) list_commands: Duration,
     pub(super) export_history: Duration,
-    pub(super) current_session: Duration,
     pub(super) margin: Duration,
     pub(super) ready: Duration,
 }
@@ -77,7 +75,6 @@ impl Default for Timeouts {
             generate_title: GENERATE_TITLE_TIMEOUT,
             list_commands: LIST_COMMANDS_TIMEOUT,
             export_history: EXPORT_HISTORY_TIMEOUT,
-            current_session: CURRENT_SESSION_TIMEOUT,
             margin: ADAPTER_REPLY_MARGIN,
             ready: READY_TIMEOUT,
         }

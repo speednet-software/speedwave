@@ -40,7 +40,7 @@ pub struct HarnessManifest {
     /// Display name shown in texts about the harness.
     pub name: String,
     /// Pinned harness version, a concrete `major.minor.patch`.
-    pub version_pin: String,
+    pub(crate) version_pin: String,
     /// How the harness image is built.
     pub image: HarnessImage,
     /// How the core starts the adapter process inside the harness container.
@@ -50,9 +50,9 @@ pub struct HarnessManifest {
     /// How the CLI starts the harness interactively.
     pub interactive: HarnessInteractive,
     /// Wire formats the harness calls the model with.
-    pub wire_formats: Vec<WireFormat>,
+    pub(crate) wire_formats: Vec<WireFormat>,
     /// Kinds of model access the harness works with.
-    pub model_access: Vec<ModelAccess>,
+    pub(crate) model_access: Vec<ModelAccess>,
     /// What the harness supports.
     pub capabilities: HarnessCapabilities,
     /// Configuration directory under the harness home, relative to it.
@@ -62,7 +62,7 @@ pub struct HarnessManifest {
     /// How a user logs in.
     pub login: HarnessLogin,
     /// How the core checks that the harness is logged in.
-    pub auth_probe: HarnessAuthProbe,
+    pub(crate) auth_probe: HarnessAuthProbe,
 }
 
 /// Build definition of a harness image.
@@ -70,13 +70,13 @@ pub struct HarnessManifest {
 #[serde(deny_unknown_fields)]
 pub struct HarnessImage {
     /// Build context directory, relative to the build root.
-    pub context_dir: String,
+    pub(crate) context_dir: String,
     /// Containerfile, relative to the build root.
-    pub containerfile: String,
+    pub(crate) containerfile: String,
     /// Name of the build argument that receives `version_pin`.
-    pub version_arg: String,
+    pub(crate) version_arg: String,
     /// Files that change the image content hash, relative to the build root.
-    pub hash_inputs: Vec<String>,
+    pub(crate) hash_inputs: Vec<String>,
 }
 
 /// Command that starts the adapter process.
@@ -126,10 +126,10 @@ pub enum ModelAccess {
 pub struct HarnessCapabilities {
     /// Control channel on the live session (session info, model list, usage, model switch).
     #[serde(default)]
-    pub control_channel: bool,
+    pub(crate) control_channel: bool,
     /// Resume a conversation from a chosen message.
     #[serde(default)]
-    pub resume_from_message: bool,
+    pub(crate) resume_from_message: bool,
     /// Subagents.
     #[serde(default)]
     pub subagents: bool,
@@ -138,16 +138,16 @@ pub struct HarnessCapabilities {
     pub workflow: bool,
     /// Questions to the user during a turn.
     #[serde(default)]
-    pub user_questions: bool,
+    pub(crate) user_questions: bool,
     /// Plan limits of the account.
     #[serde(default)]
-    pub plan_limits: bool,
+    pub(crate) plan_limits: bool,
     /// Integration with an IDE.
     #[serde(default)]
     pub ide: bool,
     /// Status line script.
     #[serde(default)]
-    pub statusline: bool,
+    pub(crate) statusline: bool,
     /// Slash commands.
     #[serde(default)]
     pub slash_commands: bool,
@@ -158,9 +158,9 @@ pub struct HarnessCapabilities {
 #[serde(deny_unknown_fields)]
 pub struct HarnessCredentials {
     /// File whose presence shows that a login happened.
-    pub login_proof: String,
+    pub(crate) login_proof: String,
     /// Files a logout removes.
-    pub logout_files: Vec<String>,
+    pub(crate) logout_files: Vec<String>,
 }
 
 /// Login command of a harness.

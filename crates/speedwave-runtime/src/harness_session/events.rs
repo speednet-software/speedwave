@@ -346,13 +346,6 @@ pub(super) fn classify(message: AdapterMessage) -> Incoming {
             request_id,
             reply: Reply::History { messages, last },
         },
-        AdapterMessage::CurrentSession {
-            request_id,
-            session_id,
-        } => Incoming::Reply {
-            request_id,
-            reply: Reply::Session(session_id),
-        },
         AdapterMessage::OperationFailed {
             request_id, error, ..
         } => Incoming::Reply {
