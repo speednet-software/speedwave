@@ -10,8 +10,6 @@ export interface PlanChange {
   input: string;
 }
 
-export const LLM_PROVIDER_INPUT = 'LLM provider';
-
 /** What applying the settings of a project would do. */
 export interface PendingPlan {
   id: string;
@@ -19,6 +17,7 @@ export interface PendingPlan {
   note: string | null;
   services: ServicePlan[];
   changes: PlanChange[];
+  provider_pending: boolean;
 }
 
 /** Pending plan and the last failed apply. */

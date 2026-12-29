@@ -7,17 +7,14 @@ import { LoggerService } from './logger.service';
 import { MockTauriService } from '../testing/mock-tauri.service';
 import { createDeferred } from '../testing/deferred';
 import { makeMockLogger } from '../testing/mock-logger';
-import {
-  LLM_PROVIDER_INPUT,
-  type ApplyOutcome,
-  type PendingChanges,
-} from '../models/pending-changes';
+import type { ApplyOutcome, PendingChanges } from '../models/pending-changes';
 
 function pendingWith(id: string, lastError: string | null = null): PendingChanges {
   return {
     plan: {
       id,
       stack_running: true,
+      provider_pending: false,
       note: null,
       services: [{ service: 'proxy', restart_needed: { reason: 'changed: model' } }],
       changes: [{ service: 'proxy', input: 'model' }],
@@ -149,7 +146,8 @@ describe('PendingChangesService', () => {
         ...pendingWith('plan-2'),
         plan: {
           ...pendingWith('plan-2').plan,
-          changes: [{ service: 'claude', input: LLM_PROVIDER_INPUT }],
+          changes: [{ service: 'claude', input: 'LLM provider' }],
+          provider_pending: true,
         },
       };
 

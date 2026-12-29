@@ -13,11 +13,7 @@ import { MockTauriService, MOCK_BUNDLE_RECONCILE_DONE } from '../testing/mock-ta
 import { createDeferred } from '../testing/deferred';
 import { HealthStoreService } from './health-store.service';
 import type { SystemHealthReport } from '../models/health';
-import {
-  LLM_PROVIDER_INPUT,
-  type ApplyOutcome,
-  type PendingChanges,
-} from '../models/pending-changes';
+import type { ApplyOutcome, PendingChanges } from '../models/pending-changes';
 import { makeProject, makeService, makeSystemHealth } from '../testing/health-report';
 import { makeMockLogger } from '../testing/mock-logger';
 
@@ -27,7 +23,7 @@ const STALE: ApplyOutcome = { status: 'stale', applied: [], note: null };
 function planOf(running: boolean, providerWaits: boolean): PendingChanges {
   const changes = providerWaits
     ? [
-        { service: 'claude', input: LLM_PROVIDER_INPUT },
+        { service: 'claude', input: 'LLM provider' },
         { service: 'proxy', input: 'LLM provider keys' },
       ]
     : [];
@@ -41,6 +37,7 @@ function planOf(running: boolean, providerWaits: boolean): PendingChanges {
         { service: 'proxy', restart_needed: providerWaits ? { reason: 'changed' } : null },
       ],
       changes,
+      provider_pending: providerWaits,
     },
     last_apply_error: null,
   };
@@ -916,8 +913,9 @@ describe('ProjectStateService', () => {
   });
 
   describe('dismissError', () => {
-    it('sets ready when containers are running', async () => {
+    it('derives the status again when containers are running', async () => {
       service.status.set('error');
+      service.activeProject.set('test');
       service.error = 'some error';
       await service.dismissError();
       expect(service.status()).toBe('ready');
@@ -936,16 +934,25 @@ describe('ProjectStateService', () => {
       expect(service.error).toContain('Containers are not running');
     });
 
-    it('dismisses on check failure', async () => {
+    it('keeps the error when the container check fails', async () => {
       mockTauri.invokeHandler = async (cmd: string) => {
         if (cmd === 'check_containers_running') throw new Error('timeout');
         return undefined;
       };
       service.status.set('error');
+      service.activeProject.set('test');
       service.error = 'some error';
       await service.dismissError();
-      expect(service.status()).toBe('ready');
-      expect(service.error).toBe('');
+      expect(service.status()).toBe('error');
+      expect(service.error).toBe('some error');
+    });
+
+    it('does not open the chat when the running containers lack the saved provider', async () => {
+      pendingChanges = planOf(true, true);
+      service.status.set('error');
+      service.activeProject.set('test');
+      await service.dismissError();
+      expect(service.status()).toBe('apply_required');
     });
   });
 
@@ -1335,6 +1342,7 @@ describe('ProjectStateService', () => {
     });
 
     it('applyAuthStatus sets ready when auth is valid', async () => {
+      service.activeProject.set('test');
       service.status.set('auth_required');
       await service.applyAuthStatus({
         api_key_configured: true,
@@ -1448,6 +1456,7 @@ describe('ProjectStateService', () => {
     });
 
     it('applyAuthStatus recovers no_provider to ready once a provider is configured', async () => {
+      service.activeProject.set('test');
       service.status.set('no_provider');
       await service.applyAuthStatus({
         api_key_configured: true,
@@ -1476,6 +1485,7 @@ describe('ProjectStateService', () => {
     });
 
     it('applyAuthStatus promotes no_provider to ready from a discriminant payload', async () => {
+      service.activeProject.set('test');
       service.status.set('no_provider');
       await service.applyAuthStatus({
         status: 'ready',
@@ -1623,6 +1633,7 @@ describe('ProjectStateService', () => {
     });
 
     it('applyAuthStatus promotes auth_required to ready with oauth_sign_in verified', async () => {
+      service.activeProject.set('test');
       service.status.set('auth_required');
       await service.applyAuthStatus({
         status: 'ready',
@@ -1781,6 +1792,132 @@ describe('ProjectStateService', () => {
         expect(readyCb).not.toHaveBeenCalled();
       });
 
+      describe('refreshReadiness after a provider save', () => {
+        beforeEach(() => {
+          service.status.set('no_provider');
+        });
+
+        it('moves no_provider to apply_required when the plan lists the provider', async () => {
+          pendingChanges = planOf(true, true);
+          const readyCb = vi.fn();
+          service.onProjectReady(readyCb);
+
+          await service.refreshReadiness('test');
+
+          expect(service.status()).toBe('apply_required');
+          expect(readyCb).not.toHaveBeenCalled();
+        });
+
+        it('moves no_provider to ready when the provider is already applied', async () => {
+          await service.refreshReadiness('test');
+
+          expect(service.status()).toBe('ready');
+        });
+
+        it('keeps the chat open for a pending git host change', async () => {
+          service.status.set('ready');
+          pendingChanges = planOf(true, false);
+          pendingChanges.plan.changes = [{ service: 'claude', input: 'git hosts' }];
+
+          await service.refreshReadiness('test');
+
+          expect(service.status()).toBe('ready');
+        });
+
+        it('locks a ready chat when a saved provider change waits for Apply', async () => {
+          service.status.set('ready');
+          pendingChanges = planOf(true, true);
+
+          await service.refreshReadiness('test');
+
+          expect(service.status()).toBe('apply_required');
+        });
+
+        it('turns a stopped stack into an error', async () => {
+          pendingChanges = planOf(false, true);
+
+          await service.refreshReadiness('test');
+
+          expect(service.status()).toBe('error');
+        });
+
+        it('turns a failed read into an error with its message', async () => {
+          const base = mockTauri.invokeHandler;
+          mockTauri.invokeHandler = async (cmd: string, args) => {
+            if (cmd === 'get_pending_changes') throw new Error('settings unreadable');
+            return base(cmd, args);
+          };
+
+          await service.refreshReadiness('test');
+
+          expect(service.status()).toBe('error');
+          expect(service.error).toBe('settings unreadable');
+        });
+
+        it('leaves a status alone while a switch or a start runs', async () => {
+          service.status.set('starting');
+          pendingChanges = planOf(true, true);
+
+          await service.refreshReadiness('test');
+
+          expect(service.status()).toBe('starting');
+        });
+
+        it('drops a result that lands after a newer status write', async () => {
+          const gate = createDeferred<PendingChanges>();
+          const base = mockTauri.invokeHandler;
+          mockTauri.invokeHandler = async (cmd: string, args) =>
+            cmd === 'get_pending_changes' ? gate.promise : base(cmd, args);
+
+          const pending = service.refreshReadiness('test');
+          service.forceUnconfigured();
+          gate.resolve(planOf(true, true));
+          await pending;
+
+          expect(service.status()).toBe('no_provider');
+        });
+
+        it('does nothing for an applyAuthStatus without an active project', async () => {
+          service.activeProject.set(null);
+
+          await service.applyAuthStatus(READY_AUTH);
+
+          expect(service.status()).toBe('no_provider');
+        });
+      });
+
+      describe('Apply while the chat waits on no_provider or apply_required', () => {
+        it('opens the chat once after Apply from no_provider', async () => {
+          service.status.set('no_provider');
+          const readyCb = vi.fn();
+          service.onProjectReady(readyCb);
+
+          await service.applyChanges('test', 'plan-1', true);
+
+          expect(service.status()).toBe('ready');
+          expect(readyCb).toHaveBeenCalledTimes(1);
+        });
+
+        it('opens the chat once and reads the plan once after Apply from apply_required', async () => {
+          pendingChanges = planOf(true, true);
+          service.status.set('no_provider');
+          await service.refreshReadiness('test');
+          expect(service.status()).toBe('apply_required');
+          pendingChanges = planOf(true, false);
+          const readyCb = vi.fn();
+          const settledCb = vi.fn();
+          service.onProjectReady(readyCb);
+          service.onProjectSettled(settledCb);
+          const reads = vi.spyOn(mockTauri, 'invoke');
+
+          await service.applyChanges('test', 'plan-1', true);
+
+          expect(readyCb).toHaveBeenCalledTimes(1);
+          expect(settledCb).toHaveBeenCalledTimes(1);
+          expect(reads.mock.calls.filter((c) => c[0] === 'get_pending_changes')).toHaveLength(1);
+        });
+      });
+
       describe('while waiting for Apply', () => {
         beforeEach(async () => {
           service.status.set('no_provider');
@@ -1793,20 +1930,34 @@ describe('ProjectStateService', () => {
           const readyCb = vi.fn();
           service.onProjectReady(readyCb);
 
-          service.reconcileProviderApplied('test', planOf(true, false).plan);
+          service.reconcileProviderApplied('test', planOf(true, false).plan, service.statusStamp());
 
           expect(service.status()).toBe('ready');
           expect(readyCb).toHaveBeenCalledTimes(1);
         });
 
         it('stays blocked when a plan read still lists the provider', () => {
-          service.reconcileProviderApplied('test', planOf(true, true).plan);
+          service.reconcileProviderApplied('test', planOf(true, true).plan, service.statusStamp());
+
+          expect(service.status()).toBe('apply_required');
+        });
+
+        it('ignores a plan read that began before a status write', () => {
+          const stamp = service.statusStamp();
+          service.forceUnconfigured();
+          service.status.set('apply_required');
+
+          service.reconcileProviderApplied('test', planOf(true, false).plan, stamp);
 
           expect(service.status()).toBe('apply_required');
         });
 
         it('ignores a plan read of another project', () => {
-          service.reconcileProviderApplied('other', planOf(true, false).plan);
+          service.reconcileProviderApplied(
+            'other',
+            planOf(true, false).plan,
+            service.statusStamp()
+          );
 
           expect(service.status()).toBe('apply_required');
         });

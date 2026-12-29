@@ -79,10 +79,11 @@ export class PendingChangesService {
 
   private async read(project: string, read: number): Promise<void> {
     try {
+      const stamp = this.projectState.statusStamp();
       const value = await getPendingChanges<PendingChanges>(this.tauri, { project });
       if (read === this.reads && project === this.projectState.activeProject()) {
         this.heldSignal.set({ project, value });
-        this.projectState.reconcileProviderApplied(project, value.plan);
+        this.projectState.reconcileProviderApplied(project, value.plan, stamp);
       }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);

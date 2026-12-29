@@ -103,6 +103,7 @@ const APPLIED_PLAN = {
   plan: {
     id: 'plan-1',
     stack_running: true,
+    provider_pending: false,
     note: null,
     services: [
       { service: 'claude', restart_needed: null },

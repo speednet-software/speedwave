@@ -7,7 +7,7 @@
  * reaches the sign-in stage against the already running stack.
  *
  * Runs after spec 17 on e2e-second (still no-provider there) and before 07.
- * Leaves e2e-second with Anthropic selected + containers up — only the
+ * Leaves e2e-second with Anthropic selected and containers up. Only the
  * project-agnostic factory reset runs afterwards.
  */
 
