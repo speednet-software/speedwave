@@ -15,6 +15,7 @@ import { TauriService } from './tauri.service';
 import { LoggerService } from './logger.service';
 import { SlashService } from '../chat/slash/slash.service';
 import { PlanUsageService } from './plan-usage.service';
+import { HarnessService } from './harness.service';
 import { MockTauriService, MOCK_BUNDLE_RECONCILE_DONE } from '../testing/mock-tauri.service';
 import { createDeferred, type Deferred } from '../testing/deferred';
 import { makeMockLogger } from '../testing/mock-logger';
@@ -518,7 +519,13 @@ describe('ChatStateService', () => {
         mockTauri.dispatchEvent('chat_stream', {
           tab_id: tab,
           chunk_type: 'SubagentActivity',
-          data: { parent_tool_id: 'a1', tool_id: 's1', tool_name: 'Bash', input_json: '{}' },
+          data: {
+            parent_tool_id: 'a1',
+            tool_id: 's1',
+            tool_name: 'Bash',
+            kind: 'bash',
+            input: { kind: 'bash', command: '' },
+          },
         });
         mockTauri.dispatchEvent('chat_stream', {
           tab_id: tab,
@@ -537,7 +544,8 @@ describe('ChatStateService', () => {
                     type: 'tool_use',
                     tool_id: 'a1',
                     tool_name: 'Agent',
-                    input_json: '{"run_in_background":true}',
+                    tool_kind: 'agent',
+                    input: { kind: 'agent', description: '', run_in_background: true },
                     status: 'done',
                     result: 'Async agent launched',
                     result_is_error: false,
@@ -573,7 +581,8 @@ describe('ChatStateService', () => {
                     type: 'tool_use',
                     tool_id: 'w1',
                     tool_name: 'Workflow',
-                    input_json: '{"name":"rec-wf2"}',
+                    tool_kind: 'workflow',
+                    input: { kind: 'workflow', title: 'rec-wf2', args: [] },
                     status: 'done',
                     result: 'Workflow launched in background',
                     result_is_error: false,
@@ -1885,7 +1894,9 @@ describe('ChatStateService', () => {
         model: 'my-ollama/llama4',
         reason: 'model not found',
       });
-      expect(service.modelSelectionError()).toBe(modelSwitchRefused('model not found'));
+      expect(service.modelSelectionError()).toBe(
+        modelSwitchRefused(TestBed.inject(HarnessService).name(), 'model not found')
+      );
     });
 
     it('routes the failure to the tab whose session was switched, never to the active tab', async () => {
@@ -1906,7 +1917,7 @@ describe('ChatStateService', () => {
 
       expect(service.modelSelectionError()).toBe('');
       expect(service.tabs().get(background)?.modelSelectionError()).toBe(
-        modelSwitchRefused('model not found')
+        modelSwitchRefused(TestBed.inject(HarnessService).name(), 'model not found')
       );
     });
 
@@ -2340,6 +2351,24 @@ describe('ChatStateService', () => {
 
     it('never asks for plan limits with an API key: there are none', async () => {
       useProvider('anthropic_api_key');
+
+      service.handleStreamChunk({ chunk_type: 'RateLimit', data: WARNING });
+      service.handleStreamChunk({
+        chunk_type: 'Result',
+        data: { session_id: 'abc', total_cost: 0.05 },
+      });
+      await settle();
+
+      expect(usageCalls).toBe(0);
+      expect(TestBed.inject(PlanUsageService).limits('test', NOW)).toBeNull();
+      expect(TestBed.inject(PlanUsageService).lastSignal('test')).toBeNull();
+    });
+
+    it('never asks for plan limits when the harness does not report them', async () => {
+      useProvider('anthropic_oauth');
+      vi.spyOn(TestBed.inject(HarnessService), 'reports').mockImplementation(
+        (capability) => capability !== 'plan_limits'
+      );
 
       service.handleStreamChunk({ chunk_type: 'RateLimit', data: WARNING });
       service.handleStreamChunk({
@@ -2901,6 +2930,19 @@ describe('ChatStateService', () => {
       expect(service.sessionStats?.context).toEqual(SNAPSHOT_1M);
       expect(service.sessionStats?.context_window_size).toBe(1_000_000);
       expect(service.sessionStats?.session_id).toBe('');
+    });
+
+    it('asks for no context usage when the harness has no control channel', async () => {
+      useKind('anthropic_oauth');
+      vi.spyOn(TestBed.inject(HarnessService), 'reports').mockImplementation(
+        (capability) => capability !== 'control_channel'
+      );
+
+      sessionReady();
+      await settle();
+
+      expect(contextCalls).toBe(0);
+      expect(service.sessionStats?.context).toBeUndefined();
     });
 
     it('also serves an API-key session: the context is not a plan limit', async () => {

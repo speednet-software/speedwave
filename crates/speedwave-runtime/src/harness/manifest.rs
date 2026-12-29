@@ -1,4 +1,4 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
 const MANIFEST_KIND: &str = "harness";
@@ -108,7 +108,7 @@ pub enum ModelAccess {
 }
 
 /// Capabilities a harness declares; the UI hides what a harness does not report.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HarnessCapabilities {
     /// Control channel on the live session (session info, model list, usage, model switch).

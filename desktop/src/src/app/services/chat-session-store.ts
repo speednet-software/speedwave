@@ -30,6 +30,7 @@ import { isTabWorking } from './tab-working';
 import { ProjectStateService } from './project-state.service';
 import { AnthropicModelsService } from './anthropic-models.service';
 import { ClaudeControlService } from './claude-control.service';
+import { HarnessService } from './harness.service';
 import { PlanUsageService } from './plan-usage.service';
 import { LoggerService } from './logger.service';
 import { DEFAULT_ALIAS } from './model-picker.service';
@@ -89,6 +90,7 @@ import {
   type SessionStats,
   type StreamChunk,
   type ToolUseBlock,
+  type NormalizedToolInput,
   type AskUserQuestionBlock,
   type AskUserQuestionItem,
   type ProjectList,
@@ -201,11 +203,12 @@ export const MODEL_SWITCH_UNCONFIRMED =
   'The session did not confirm the model switch in time. The model is kept for the next sessions of this tab and may still apply to this one.';
 
 /**
- * The composer error for a model switch Claude Code refused; the session keeps its model.
- * @param reason - Claude Code's own error text.
+ * The composer error for a model switch the harness refused; the session keeps its model.
+ * @param harness - Display name of the harness.
+ * @param reason - The harness's own error text.
  */
-export function modelSwitchRefused(reason: string): string {
-  return `Claude Code did not switch the model, so this session keeps its model: ${reason}`;
+export function modelSwitchRefused(harness: string, reason: string): string {
+  return `${harness} did not switch the model, so this session keeps its model: ${reason}`;
 }
 
 /**
@@ -303,6 +306,7 @@ export interface ChatStoreDeps {
   anthropicModels: AnthropicModelsService;
   control: ClaudeControlService;
   planUsage: PlanUsageService;
+  harness: HarnessService;
   clipboard: Clipboard;
   log: LoggerService;
   slash: SlashService;
@@ -836,7 +840,7 @@ export class ChatSessionStore {
 
   private takeBackRefusedPick(pick: ModelPick, reason: string): void {
     if (!this.isNewestModelPick(pick)) return;
-    this._modelSelectionError.set(modelSwitchRefused(reason));
+    this._modelSelectionError.set(modelSwitchRefused(this.deps.harness.name(), reason));
     const confirmed = this._confirmedModel;
     if (this._pickedModel() !== pick.sel.catalogId) return;
     this._pickedModel.set(
@@ -1105,8 +1109,14 @@ export class ChatSessionStore {
     if (this._activeKind === null) await this.refreshLlmConfigCache();
     const project = this.deps.projectState.activeProject();
     if (!project) return;
-    if (this._activeKind === 'anthropic_oauth') void this.deps.planUsage.refresh(project);
-    if (this._activeKind && isAnthropicKind(this._activeKind)) {
+    if (this._activeKind === 'anthropic_oauth' && this.deps.harness.reports('plan_limits')) {
+      void this.deps.planUsage.refresh(project);
+    }
+    if (
+      this._activeKind &&
+      isAnthropicKind(this._activeKind) &&
+      this.deps.harness.reports('control_channel')
+    ) {
       void this.refreshContextUsage(project);
     }
   }
@@ -1139,7 +1149,11 @@ export class ChatSessionStore {
   private async recordRateLimit(info: RateLimitInfo): Promise<void> {
     if (this._activeKind === null) await this.refreshLlmConfigCache();
     const project = this.deps.projectState.activeProject();
-    if (project && this._activeKind === 'anthropic_oauth') {
+    if (
+      project &&
+      this._activeKind === 'anthropic_oauth' &&
+      this.deps.harness.reports('plan_limits')
+    ) {
       this.deps.planUsage.recordSignal(project, info);
     }
   }
@@ -1804,7 +1818,8 @@ export class ChatSessionStore {
           type: 'tool_use',
           tool_id: chunk.data.tool_id,
           tool_name: chunk.data.tool_name,
-          input_json: '',
+          tool_kind: chunk.data.kind,
+          input: { kind: 'generic', raw_json: '' },
           status: 'running',
         };
         this._currentBlocks = [...this._currentBlocks, { type: 'tool_use', tool: newTool }];
@@ -1821,18 +1836,22 @@ export class ChatSessionStore {
 
       case 'ToolInputComplete': {
         const streamed = findToolBlock(this._currentBlocks, chunk.data.tool_id);
-        if (!streamed || jsonParseError(streamed.input_json) === null) break;
-        if (!isNoArgumentTool(streamed.input_json, chunk.data.input_json)) {
+        if (!streamed) break;
+        const streamedJson = streamedInputJson(streamed.input);
+        if (
+          jsonParseError(streamedJson) !== null &&
+          !isNoArgumentTool(streamedJson, chunk.data.input)
+        ) {
           this.deps.log.warn(
             `Tool input for "${streamed.tool_name}" (${streamed.tool_id}) was incomplete after ` +
-              `streaming (${streamed.input_json.length} chars); replaced with the complete input ` +
-              `from the assistant message (${chunk.data.input_json.length} chars)`
+              `streaming (${streamedJson.length} chars); replaced with the complete input ` +
+              `from the assistant message`
           );
         }
         this._currentBlocks = replaceToolInput(
           this._currentBlocks,
           chunk.data.tool_id,
-          chunk.data.input_json
+          chunk.data.input
         );
         break;
       }
@@ -1840,12 +1859,13 @@ export class ChatSessionStore {
       case 'ToolResult': {
         this._currentBlocks = completeToolBlock(this._currentBlocks, chunk.data);
         const finished = findToolBlock(this._currentBlocks, chunk.data.tool_id);
-        const parseError = finished ? jsonParseError(finished.input_json) : null;
+        const finishedJson = finished ? streamedInputJson(finished.input) : '';
+        const parseError = finished?.input.kind === 'generic' ? jsonParseError(finishedJson) : null;
         if (finished && parseError !== null) {
           this.deps.log.warn(
             `Failed to parse tool input for "${finished.tool_name}" (${finished.tool_id}, ` +
-              `${finished.input_json.length} chars, ${parseError}, ` +
-              `ends with closing bracket: ${/[}\]]$/.test(finished.input_json.trimEnd())})`
+              `${finishedJson.length} chars, ${parseError}, ` +
+              `ends with closing bracket: ${/[}\]]$/.test(finishedJson.trimEnd())})`
           );
         }
         break;
@@ -2009,9 +2029,9 @@ export class ChatSessionStore {
         break;
 
       case 'SubagentActivity': {
-        const { parent_tool_id, tool_id, tool_name, input_json } = chunk.data;
+        const { parent_tool_id, tool_id, tool_name, kind, input } = chunk.data;
         this._subagentRuns.update((runs) =>
-          withAgentActivity(runs, parent_tool_id, { tool_id, tool_name, input_json })
+          withAgentActivity(runs, parent_tool_id, { tool_id, tool_name, kind, input })
         );
         return;
       }
@@ -2685,7 +2705,7 @@ export class ChatSessionStore {
    */
   reportModelSwitchFailed(model: string, reason: string): void {
     this.deps.log.warn(`[chat-state] the session was not switched to ${model}: ${reason}`);
-    this._modelSelectionError.set(modelSwitchRefused(reason));
+    this._modelSelectionError.set(modelSwitchRefused(this.deps.harness.name(), reason));
   }
 
   /**
@@ -2733,15 +2753,18 @@ function updateToolBlock(
 }
 
 function updateToolInput(blocks: MessageBlock[], toolId: string, delta: string): MessageBlock[] {
-  return updateToolBlock(blocks, toolId, (t) => ({ ...t, input_json: t.input_json + delta }));
+  return updateToolBlock(blocks, toolId, (t) => ({
+    ...t,
+    input: { kind: 'generic', raw_json: streamedInputJson(t.input) + delta },
+  }));
 }
 
 function replaceToolInput(
   blocks: MessageBlock[],
   toolId: string,
-  inputJson: string
+  input: NormalizedToolInput
 ): MessageBlock[] {
-  return updateToolBlock(blocks, toolId, (t) => ({ ...t, input_json: inputJson }));
+  return updateToolBlock(blocks, toolId, (t) => ({ ...t, input }));
 }
 
 function interruptRunningTools(blocks: MessageBlock[]): MessageBlock[] {
@@ -2751,7 +2774,8 @@ function interruptRunningTools(blocks: MessageBlock[]): MessageBlock[] {
       type: 'tool_use',
       tool_id: b.tool.tool_id,
       tool_name: b.tool.tool_name,
-      input_json: b.tool.input_json,
+      tool_kind: b.tool.tool_kind,
+      input: b.tool.input,
       status: 'error',
       result: 'Interrupted',
       result_is_error: true,
@@ -2776,8 +2800,15 @@ function jsonParseError(input: string): string | null {
   }
 }
 
-function isNoArgumentTool(streamed: string, complete: string): boolean {
-  return streamed === '' && complete === '{}';
+function streamedInputJson(input: NormalizedToolInput): string {
+  return input.kind === 'generic' ? input.raw_json : '';
+}
+
+function isNoArgumentTool(streamed: string, complete: NormalizedToolInput): boolean {
+  if (streamed !== '') return false;
+  return (
+    complete.kind === 'task_list' || (complete.kind === 'generic' && complete.raw_json === '{}')
+  );
 }
 
 function findRetryAnchorIn(
@@ -2847,7 +2878,7 @@ function completeToolBlock(
 }
 
 function finishedTool(
-  tool: Pick<ToolUseBlock, 'tool_id' | 'tool_name' | 'input_json'>,
+  tool: Pick<ToolUseBlock, 'tool_id' | 'tool_name' | 'tool_kind' | 'input'>,
   result: string,
   isError: boolean
 ): ToolUseBlock {
@@ -2855,7 +2886,8 @@ function finishedTool(
     type: 'tool_use' as const,
     tool_id: tool.tool_id,
     tool_name: tool.tool_name,
-    input_json: tool.input_json,
+    tool_kind: tool.tool_kind,
+    input: tool.input,
   };
   return isError
     ? { ...base, status: 'error', result, result_is_error: true }
@@ -3005,7 +3037,8 @@ export function stateBlocksToMessageBlocks(blocks: readonly MessageBlockState[])
           type: 'tool_use' as const,
           tool_id: b.tool_id,
           tool_name: b.tool_name,
-          input_json: b.input,
+          tool_kind: b.tool_kind,
+          input: b.input,
         };
         const tool: ToolUseBlock =
           b.result === null
@@ -3095,7 +3128,8 @@ export function messageBlocksToState(blocks: readonly MessageBlock[]): MessageBl
           kind: 'tool_use',
           tool_id: t.tool_id,
           tool_name: t.tool_name,
-          input: t.input_json,
+          tool_kind: t.tool_kind,
+          input: t.input,
           result: t.status === 'done' || t.status === 'error' ? t.result : null,
           is_error: t.status === 'error',
         });
@@ -3204,7 +3238,8 @@ function historyBlockToMessageBlock(block: HistoryMessageBlock): MessageBlock {
           {
             tool_id: block.tool_id,
             tool_name: block.tool_name,
-            input_json: block.input,
+            tool_kind: block.tool_kind,
+            input: block.input,
           },
           block.result ?? '',
           block.is_error

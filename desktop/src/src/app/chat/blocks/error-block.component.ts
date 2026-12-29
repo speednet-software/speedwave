@@ -1,6 +1,7 @@
 import { ChangeDetectionStrategy, Component, computed, inject, input, output } from '@angular/core';
 import { Router } from '@angular/router';
 import type { ErrorBlockKind } from '../../models/chat';
+import { HarnessService } from '../../services/harness.service';
 
 /** Visual shape for an error block — drives which Tailwind classes get applied. */
 type ErrorShape = 'red-timeline' | 'gray-timeline' | 'amber-timeline';
@@ -38,7 +39,7 @@ const ERROR_META: Record<
     shape: 'red-timeline',
     label: '⚠ response_stalled',
     explanation:
-      'The API stopped sending the response and Claude Code stopped waiting for it. The content above may be incomplete. Retry the message.',
+      'The API stopped sending the response and {harness} stopped waiting for it. The content above may be incomplete. Retry the message.',
   },
   host_slept: {
     shape: 'red-timeline',
@@ -112,6 +113,7 @@ export class ErrorBlockComponent {
   readonly actioned = output<void>();
 
   private readonly router = inject(Router);
+  private readonly harness = inject(HarnessService);
 
   /** Resolved kind, never `undefined` — used by every downstream computed. */
   private readonly resolvedKind = computed<ErrorBlockKind>(() => this.kind() ?? 'generic');
@@ -143,7 +145,9 @@ export class ErrorBlockComponent {
   readonly actionLabel = computed<string>(() => this.meta().action ?? '');
 
   /** Second line under the content explaining the cause; absent hides the line entirely. */
-  readonly explanation = computed<string | undefined>(() => this.meta().explanation);
+  readonly explanation = computed<string | undefined>(() =>
+    this.meta().explanation?.replace('{harness}', this.harness.name())
+  );
 
   /** Tailwind classes for the wrapper border + foreground colour. */
   readonly wrapperClass = computed<string>(() => {

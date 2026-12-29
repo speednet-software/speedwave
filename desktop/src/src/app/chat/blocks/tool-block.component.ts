@@ -7,7 +7,6 @@ import {
   input,
 } from '@angular/core';
 import type { NormalizedToolInput, ToolUseBlock } from '../../models/chat';
-import { ToolNormalizerService } from '../../services/tool-normalizer.service';
 import { DiffViewComponent } from './diff-view.component';
 import { SpinIconComponent } from '../../shared/spin-icon.component';
 import { taskStatusColor, taskStatusGlyph } from '../task-plan/task-status';
@@ -364,7 +363,6 @@ export class ToolBlockComponent {
   readonly workflow = input<WorkflowView | null>(null);
   readonly collapsedDefault = input(true);
 
-  private readonly normalizer = inject(ToolNormalizerService);
   private readonly cdr = inject(ChangeDetectorRef);
 
   /** Deterministic counter for ARIA id pairing; avoids DOM collisions without Math.random. */
@@ -376,17 +374,8 @@ export class ToolBlockComponent {
   /** User-toggle state keyed by tool_id; survives status transitions. */
   private readonly overrides: Record<string, boolean> = {};
 
-  /** Name + input compared by value, so a rebuilt-but-equal block does not re-normalize. */
-  private readonly inputKey = computed(
-    () => [this.tool().tool_name, this.tool().input_json] as const,
-    { equal: (a, b) => a[0] === b[0] && a[1] === b[1] }
-  );
-
-  /** Returns the normalized tool input — recomputes only when name or input_json changes. */
-  readonly normalized = computed<NormalizedToolInput>(() => {
-    const [toolName, inputJson] = this.inputKey();
-    return this.normalizer.normalize(toolName, inputJson);
-  });
+  /** The tool input the core normalized for display. */
+  readonly normalized = computed<NormalizedToolInput>(() => this.tool().input);
 
   /** Whether this tool's body is currently hidden. */
   isCollapsed(): boolean {

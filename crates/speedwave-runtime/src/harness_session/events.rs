@@ -2,8 +2,9 @@ use super::command::SlashCommand;
 use super::permission::PermissionAsk;
 use super::replies::Reply;
 use crate::stream::{AskUserOption, AskUserQuestionItem, TurnErrorKind};
+use serde::de::Error as _;
 use serde::ser::Error as _;
-use serde::{Serialize, Serializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 use speedwave_harness_protocol as protocol;
 use speedwave_harness_protocol::{
@@ -18,7 +19,7 @@ const FRONT_KEYS: [(&str, &str); 3] = [
 ];
 
 /// Tool input the adapter normalized, serialized the way the front reads it.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolInput(NormalizedToolInput);
 
 impl ToolInput {
@@ -26,6 +27,15 @@ impl ToolInput {
     pub fn normalized(&self) -> &NormalizedToolInput {
         &self.0
     }
+}
+
+/// Kind and input of a tool call that a Claude Code transcript file recorded.
+pub fn claude_code_tool(tool_name: &str, input_json: &str) -> (ToolKind, ToolInput) {
+    let input = speedwave_claude_code_adapter::normalize_tool_input(tool_name, input_json);
+    (
+        speedwave_claude_code_adapter::tool_kind(tool_name),
+        ToolInput(input),
+    )
 }
 
 impl From<NormalizedToolInput> for ToolInput {
@@ -42,17 +52,40 @@ impl Serialize for ToolInput {
     }
 }
 
+impl<'de> Deserialize<'de> for ToolInput {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut value = Value::deserialize(deserializer)?;
+        snake_case_front_keys(&mut value);
+        serde_json::from_value(value)
+            .map(Self)
+            .map_err(D::Error::custom)
+    }
+}
+
 fn camel_case_front_keys(value: &mut Value) {
+    rename_front_keys(value, |(snake, camel)| (snake, camel));
+}
+
+fn snake_case_front_keys(value: &mut Value) {
+    rename_front_keys(value, |(snake, camel)| (camel, snake));
+}
+
+type KeyPair = (&'static str, &'static str);
+
+fn rename_front_keys(value: &mut Value, direction: fn(KeyPair) -> KeyPair) {
     let Value::Object(map) = value else {
         return;
     };
-    for (from, to) in FRONT_KEYS {
+    for pair in FRONT_KEYS {
+        let (from, to) = direction(pair);
         if let Some(moved) = map.remove(from) {
             map.insert(to.to_string(), moved);
         }
     }
     if let Some(Value::Array(todos)) = map.get_mut("todos") {
-        todos.iter_mut().for_each(camel_case_front_keys);
+        todos
+            .iter_mut()
+            .for_each(|todo| rename_front_keys(todo, direction));
     }
 }
 

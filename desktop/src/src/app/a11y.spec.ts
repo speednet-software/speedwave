@@ -222,7 +222,8 @@ const VIEWS: readonly ViewUnderTest[] = [
         type: 'tool_use',
         tool_id: 'tool-1',
         tool_name: 'Read',
-        input_json: '{}',
+        tool_kind: 'read',
+        input: { kind: 'read', file_path: '' },
         status: 'running',
       });
     },

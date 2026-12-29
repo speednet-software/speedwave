@@ -3,6 +3,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Router } from '@angular/router';
 import { ErrorBlockComponent } from './error-block.component';
 import type { ErrorBlockKind } from '../../models/chat';
+import { HarnessService } from '../../services/harness.service';
 
 describe('ErrorBlockComponent', () => {
   let component: ErrorBlockComponent;
@@ -13,7 +14,10 @@ describe('ErrorBlockComponent', () => {
     navigate = vi.fn();
     await TestBed.configureTestingModule({
       imports: [ErrorBlockComponent],
-      providers: [{ provide: Router, useValue: { navigate } }],
+      providers: [
+        { provide: Router, useValue: { navigate } },
+        { provide: HarnessService, useValue: { name: () => 'Codex' } },
+      ],
     }).compileComponents();
 
     fixture = TestBed.createComponent(ErrorBlockComponent);
@@ -199,7 +203,7 @@ describe('ErrorBlockComponent', () => {
       ],
       [
         'response_stalled',
-        'The API stopped sending the response and Claude Code stopped waiting for it. The content above may be incomplete. Retry the message.',
+        'The API stopped sending the response and Codex stopped waiting for it. The content above may be incomplete. Retry the message.',
       ],
       [
         'host_slept',

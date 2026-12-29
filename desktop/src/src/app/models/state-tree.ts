@@ -38,7 +38,7 @@ export interface EntryMetaState {
   response_ids?: string[];
 }
 
-import type { AskUserQuestionItem } from './chat';
+import type { AskUserQuestionItem, NormalizedToolInput, ToolKind } from './chat';
 
 /**
  * One question inside an `ask_user` block; mirrors Rust `AskUserQuestionItem` (SSOT in `models/chat.ts`).
@@ -49,7 +49,8 @@ export type AskUserQuestionStateItem = Readonly<AskUserQuestionItem>;
 export interface ToolUseState {
   tool_id: string;
   tool_name: string;
-  input: string;
+  tool_kind: ToolKind;
+  input: NormalizedToolInput;
   result: string | null;
   is_error: boolean;
 }

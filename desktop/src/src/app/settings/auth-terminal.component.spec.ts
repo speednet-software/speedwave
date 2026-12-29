@@ -14,6 +14,21 @@ describe('AuthTerminalComponent', () => {
   let mockTauri: MockTauriService;
   let mockLogger: ReturnType<typeof makeMockLogger>;
 
+  const HARNESS_INFO = {
+    name: 'Codex',
+    capabilities: {
+      control_channel: true,
+      resume_from_message: true,
+      subagents: true,
+      workflow: true,
+      user_questions: true,
+      plan_limits: true,
+      ide: true,
+      statusline: true,
+      slash_commands: true,
+    },
+  };
+
   const SAMPLE_COMMAND = "'/Users/test/.local/bin/speedwave' login --project 'test-project'";
 
   beforeEach(async () => {
@@ -25,6 +40,7 @@ describe('AuthTerminalComponent', () => {
       if (cmd === 'get_auth_status') return { oauth_authenticated: false };
       if (cmd === 'get_auth_command') return SAMPLE_COMMAND;
       if (cmd === 'get_platform') return 'macos';
+      if (cmd === 'get_harness_info') return HARNESS_INFO;
       return undefined;
     };
 
@@ -60,6 +76,14 @@ describe('AuthTerminalComponent', () => {
 
   it('creates the component', () => {
     expect(component).toBeTruthy();
+  });
+
+  it('names the harness of the manifest where it says who keeps the credentials', async () => {
+    fixture.detectChanges();
+    await vi.advanceTimersByTimeAsync(0);
+    fixture.detectChanges();
+    const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
+    expect(text).toContain('Codex saves your credentials inside the container');
   });
 
   it('fetches command on init', async () => {

@@ -838,3 +838,30 @@ fn the_tool_input_keeps_its_snake_case_wire_form_for_the_adapter_side_and_camel_
     assert!(shown.get("active_form").is_none());
     assert_eq!(shown["kind"], "task_create");
 }
+
+#[test]
+fn the_tool_input_reads_back_what_it_serialized_for_the_front() {
+    let input: speedwave_harness_protocol::NormalizedToolInput = serde_json::from_value(
+        serde_json::json!({"kind":"todo_write","todos":[{"content":"c","status":"s","active_form":"Doing"}]}),
+    )
+    .expect("valid input");
+    let shown = serde_json::to_value(ToolInput::from(input.clone())).expect("serializable");
+    assert_eq!(shown["todos"][0]["activeForm"], "Doing");
+
+    let read: ToolInput = serde_json::from_value(shown).expect("readable");
+
+    assert_eq!(read.normalized(), &input);
+}
+
+#[test]
+fn a_claude_code_transcript_call_gets_its_kind_and_normalized_input() {
+    let (kind, input) = claude_code_tool("Bash", r#"{"command":"ls"}"#);
+
+    assert_eq!(kind, ToolKind::Bash);
+    assert_eq!(
+        input.normalized(),
+        &NormalizedToolInput::Bash {
+            command: "ls".to_string()
+        }
+    );
+}

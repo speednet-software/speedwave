@@ -1,10 +1,9 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach } from 'vitest';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ToolBlockComponent } from './tool-block.component';
-import { ToolNormalizerService } from '../../services/tool-normalizer.service';
 import { LoggerService } from '../../services/logger.service';
 import { makeMockLogger } from '../../testing/mock-logger';
-import type { ToolUseBlock } from '../../models/chat';
+import type { NormalizedToolInput, ToolUseBlock } from '../../models/chat';
 import type { AgentView } from '../agents/agents';
 import {
   NO_WORKFLOW_RUNS,
@@ -28,11 +27,16 @@ describe('ToolBlockComponent', () => {
    */
   function makeTool(overrides: Record<string, unknown> = {}): ToolUseBlock {
     const id = `t${++toolIdCounter}`;
+    const input: NormalizedToolInput = (overrides['input'] as NormalizedToolInput | undefined) ?? {
+      kind: 'read',
+      file_path: '/src/main.rs',
+    };
     const base = {
       type: 'tool_use' as const,
       tool_id: id,
       tool_name: 'Read',
-      input_json: '{"file_path":"/src/main.rs"}',
+      tool_kind: input.kind,
+      input,
     };
     if (overrides['status'] === 'running') {
       return { ...base, status: 'running', ...overrides } as ToolUseBlock;
@@ -61,7 +65,7 @@ describe('ToolBlockComponent', () => {
     mockLogger = makeMockLogger();
     await TestBed.configureTestingModule({
       imports: [ToolBlockComponent],
-      providers: [ToolNormalizerService, { provide: LoggerService, useValue: mockLogger }],
+      providers: [{ provide: LoggerService, useValue: mockLogger }],
     }).compileComponents();
 
     fixture = TestBed.createComponent(ToolBlockComponent);
@@ -207,7 +211,7 @@ describe('ToolBlockComponent', () => {
 
   describe('per-tool body templates', () => {
     it('renders bash terminal output when expanded', () => {
-      setTool(makeTool({ tool_name: 'Bash', input_json: '{"command":"ls -la"}' }));
+      setTool(makeTool({ tool_name: 'Bash', input: { kind: 'bash', command: 'ls -la' } }));
       fixture.detectChanges();
       component.toggleCollapsed();
       fixture.detectChanges();
@@ -234,7 +238,7 @@ describe('ToolBlockComponent', () => {
       setTool(
         makeTool({
           tool_name: 'Edit',
-          input_json: '{"file_path":"/a.ts","old_string":"foo","new_string":"bar"}',
+          input: { kind: 'edit', file_path: '/a.ts', old_string: 'foo', new_string: 'bar' },
         })
       );
       fixture.detectChanges();
@@ -251,7 +255,7 @@ describe('ToolBlockComponent', () => {
       setTool(
         makeTool({
           tool_name: 'Write',
-          input_json: '{"file_path":"/x.ts","content":"hello\\nworld"}',
+          input: { kind: 'write', file_path: '/x.ts', content: 'hello\nworld' },
         })
       );
       fixture.detectChanges();
@@ -268,13 +272,14 @@ describe('ToolBlockComponent', () => {
       setTool(
         makeTool({
           tool_name: 'TodoWrite',
-          input_json: JSON.stringify({
+          input: {
+            kind: 'todo_write',
             todos: [
               { content: 'first', status: 'completed' },
               { content: 'second', status: 'in_progress', activeForm: 'second-active' },
               { content: 'third', status: 'pending' },
             ],
-          }),
+          },
         })
       );
       fixture.detectChanges();
@@ -292,7 +297,9 @@ describe('ToolBlockComponent', () => {
     });
 
     it('renders Glob pattern', () => {
-      setTool(makeTool({ tool_name: 'Glob', input_json: '{"pattern":"**/*.ts","path":"src"}' }));
+      setTool(
+        makeTool({ tool_name: 'Glob', input: { kind: 'glob', pattern: '**/*.ts', path: 'src' } })
+      );
       fixture.detectChanges();
       component.toggleCollapsed();
       fixture.detectChanges();
@@ -302,7 +309,9 @@ describe('ToolBlockComponent', () => {
     });
 
     it('renders Grep with include filter', () => {
-      setTool(makeTool({ tool_name: 'Grep', input_json: '{"pattern":"TODO","include":"*.rs"}' }));
+      setTool(
+        makeTool({ tool_name: 'Grep', input: { kind: 'grep', pattern: 'TODO', include: '*.rs' } })
+      );
       fixture.detectChanges();
       component.toggleCollapsed();
       fixture.detectChanges();
@@ -313,7 +322,9 @@ describe('ToolBlockComponent', () => {
     });
 
     it('renders WebSearch query', () => {
-      setTool(makeTool({ tool_name: 'WebSearch', input_json: '{"query":"lima vm"}' }));
+      setTool(
+        makeTool({ tool_name: 'WebSearch', input: { kind: 'web_search', query: 'lima vm' } })
+      );
       fixture.detectChanges();
       component.toggleCollapsed();
       fixture.detectChanges();
@@ -323,7 +334,12 @@ describe('ToolBlockComponent', () => {
     });
 
     it('renders WebFetch url', () => {
-      setTool(makeTool({ tool_name: 'WebFetch', input_json: '{"url":"https://example.com"}' }));
+      setTool(
+        makeTool({
+          tool_name: 'WebFetch',
+          input: { kind: 'web_fetch', url: 'https://example.com' },
+        })
+      );
       fixture.detectChanges();
       component.toggleCollapsed();
       fixture.detectChanges();
@@ -335,7 +351,12 @@ describe('ToolBlockComponent', () => {
     });
 
     it('renders Agent description', () => {
-      setTool(makeTool({ tool_name: 'Agent', input_json: '{"description":"explore the code"}' }));
+      setTool(
+        makeTool({
+          tool_name: 'Agent',
+          input: { kind: 'agent', description: 'explore the code' },
+        })
+      );
       fixture.detectChanges();
       component.toggleCollapsed();
       fixture.detectChanges();
@@ -347,8 +368,8 @@ describe('ToolBlockComponent', () => {
     });
 
     describe('Workflow', () => {
-      function openWorkflow(input: Record<string, unknown>, extra: Record<string, unknown> = {}) {
-        setTool(makeTool({ tool_name: 'Workflow', input_json: JSON.stringify(input), ...extra }));
+      function openWorkflow(input: NormalizedToolInput, extra: Record<string, unknown> = {}) {
+        setTool(makeTool({ tool_name: 'Workflow', input, ...extra }));
         fixture.detectChanges();
         component.toggleCollapsed();
         fixture.detectChanges();
@@ -357,9 +378,13 @@ describe('ToolBlockComponent', () => {
 
       it('shows name in the header and args as a list', () => {
         const el = openWorkflow({
-          name: 'release',
+          kind: 'workflow',
+          title: 'release',
           description: 'Ship it',
-          args: { env: 'prod', retries: 3 },
+          args: [
+            { key: 'env', value: 'prod' },
+            { key: 'retries', value: '3' },
+          ],
         });
         expect(el.querySelector('[data-testid="tool-summary"]')?.textContent?.trim()).toBe(
           'release'
@@ -374,7 +399,12 @@ describe('ToolBlockComponent', () => {
       });
 
       it('takes the header from meta in the script and collapses the script', () => {
-        const el = openWorkflow({ script: "export const meta = { name: 'from-meta' }\nrun()" });
+        const el = openWorkflow({
+          kind: 'workflow',
+          title: 'from-meta',
+          args: [],
+          script: "export const meta = { name: 'from-meta' }\nrun()",
+        });
         expect(el.querySelector('[data-testid="tool-summary"]')?.textContent?.trim()).toBe(
           'from-meta'
         );
@@ -385,7 +415,12 @@ describe('ToolBlockComponent', () => {
       });
 
       it('uses the literal workflow header without a name or meta', () => {
-        const el = openWorkflow({ scriptPath: 'wf/a.js' });
+        const el = openWorkflow({
+          kind: 'workflow',
+          title: 'workflow',
+          args: [],
+          scriptPath: 'wf/a.js',
+        });
         expect(el.querySelector('[data-testid="tool-summary"]')?.textContent?.trim()).toBe(
           'workflow'
         );
@@ -395,14 +430,17 @@ describe('ToolBlockComponent', () => {
       });
 
       it('shows the result text', () => {
-        const el = openWorkflow({ name: 'release' }, { result: 'started task t-1' });
+        const el = openWorkflow(
+          { kind: 'workflow', title: 'release', args: [] },
+          { result: 'started task t-1' }
+        );
         expect(el.querySelector('[data-testid="result-content"]')?.textContent).toContain(
           'started task t-1'
         );
       });
 
       it('renders the generic block for an unknown input shape', () => {
-        const el = openWorkflow({ other: 'shape' });
+        const el = openWorkflow({ kind: 'generic', raw_json: '{"other":"shape"}' });
         expect(el.querySelector('[data-testid="code-block"]')?.textContent).toContain(
           '{"other":"shape"}'
         );
@@ -411,7 +449,12 @@ describe('ToolBlockComponent', () => {
     });
 
     it('falls back to generic code-block for unknown tools', () => {
-      setTool(makeTool({ tool_name: 'CustomTool', input_json: '{"custom":"data"}' }));
+      setTool(
+        makeTool({
+          tool_name: 'CustomTool',
+          input: { kind: 'generic', raw_json: '{"custom":"data"}' },
+        })
+      );
       fixture.detectChanges();
       component.toggleCollapsed();
       fixture.detectChanges();
@@ -423,7 +466,9 @@ describe('ToolBlockComponent', () => {
     });
 
     it('falls back to generic on malformed JSON without throwing', () => {
-      setTool(makeTool({ tool_name: 'Bash', input_json: '{not valid json' }));
+      setTool(
+        makeTool({ tool_name: 'Bash', input: { kind: 'generic', raw_json: '{not valid json' } })
+      );
       fixture.detectChanges();
       component.toggleCollapsed();
       fixture.detectChanges();
@@ -434,8 +479,8 @@ describe('ToolBlockComponent', () => {
       );
     });
 
-    it('tolerates empty input_json', () => {
-      setTool(makeTool({ tool_name: 'Read', input_json: '{}' }));
+    it('tolerates a read input without a path', () => {
+      setTool(makeTool({ tool_name: 'Read', input: { kind: 'read', file_path: '' } }));
       fixture.detectChanges();
       component.toggleCollapsed();
       fixture.detectChanges();
@@ -608,32 +653,23 @@ describe('ToolBlockComponent', () => {
     });
   });
 
-  describe('normalized caching', () => {
-    it('returns a stable reference until input_json changes', () => {
+  describe('normalized input', () => {
+    it('returns a stable reference until the input changes', () => {
       setTool(makeTool());
       const first = component.normalized();
       const second = component.normalized();
       expect(first).toBe(second);
     });
 
-    it('recomputes when input_json changes', () => {
-      setTool(makeTool({ input_json: '{"file_path":"/a.ts"}' }));
+    it('follows the input of the block', () => {
+      setTool(makeTool({ input: { kind: 'read', file_path: '/a.ts' } }));
       const first = component.normalized();
 
-      setTool({ ...component.tool(), input_json: '{"file_path":"/b.ts"}' });
+      setTool({ ...component.tool(), input: { kind: 'read', file_path: '/b.ts' } });
       const second = component.normalized();
 
       expect(first).not.toBe(second);
-    });
-
-    it('normalizes partial input_json as generic while the tool is running', () => {
-      const normalizer = TestBed.inject(ToolNormalizerService);
-      const spy = vi.spyOn(normalizer, 'normalize');
-
-      setTool(makeTool({ status: 'running', input_json: '{"command":"ls -' }));
-      expect(component.normalized()).toEqual({ kind: 'generic', raw_json: '{"command":"ls -' });
-      expect(spy).toHaveBeenCalledWith('Read', '{"command":"ls -');
-      expect(mockLogger.warn).not.toHaveBeenCalled();
+      expect(second).toEqual({ kind: 'read', file_path: '/b.ts' });
     });
 
     it('keeps the normalized reference when the block is rebuilt with equal fields', () => {
@@ -645,17 +681,15 @@ describe('ToolBlockComponent', () => {
     });
 
     it('re-setting an unparseable done block with fresh objects never logs', () => {
-      const spy = vi.spyOn(TestBed.inject(ToolNormalizerService), 'normalize');
       const tool = makeTool({
         status: 'done',
         tool_name: 'SendMessage',
-        input_json: '{"to": "ab97"',
+        input: { kind: 'generic', raw_json: '{"to": "ab97"' },
       });
       for (let i = 0; i < 25; i += 1) {
         setTool({ ...tool });
         expect(component.normalized()).toEqual({ kind: 'generic', raw_json: '{"to": "ab97"' });
       }
-      expect(spy).toHaveBeenCalledTimes(1);
       expect(mockLogger.warn).not.toHaveBeenCalled();
       expect(mockLogger.error).not.toHaveBeenCalled();
     });
@@ -663,28 +697,30 @@ describe('ToolBlockComponent', () => {
 
   describe('headerSummary', () => {
     it('uses file_path for read/write/edit', () => {
-      setTool(makeTool({ tool_name: 'Write', input_json: '{"file_path":"/x.ts","content":"c"}' }));
+      setTool(
+        makeTool({ tool_name: 'Write', input: { kind: 'write', file_path: '/x.ts', content: 'c' } })
+      );
       expect(component.headerSummary()).toBe('/x.ts');
 
       setTool(
         makeTool({
           tool_name: 'Edit',
-          input_json: '{"file_path":"/y.ts","old_string":"a","new_string":"b"}',
+          input: { kind: 'edit', file_path: '/y.ts', old_string: 'a', new_string: 'b' },
         })
       );
       expect(component.headerSummary()).toBe('/y.ts');
     });
 
     it('uses pattern for glob/grep', () => {
-      setTool(makeTool({ tool_name: 'Glob', input_json: '{"pattern":"**/*.ts"}' }));
+      setTool(makeTool({ tool_name: 'Glob', input: { kind: 'glob', pattern: '**/*.ts' } }));
       expect(component.headerSummary()).toBe('**/*.ts');
 
-      setTool(makeTool({ tool_name: 'Grep', input_json: '{"pattern":"foo"}' }));
+      setTool(makeTool({ tool_name: 'Grep', input: { kind: 'grep', pattern: 'foo' } }));
       expect(component.headerSummary()).toBe('foo');
     });
 
     it('prefixes bash commands with $', () => {
-      setTool(makeTool({ tool_name: 'Bash', input_json: '{"command":"ls -la"}' }));
+      setTool(makeTool({ tool_name: 'Bash', input: { kind: 'bash', command: 'ls -la' } }));
       expect(component.headerSummary()).toBe('$ ls -la');
     });
 
@@ -692,7 +728,7 @@ describe('ToolBlockComponent', () => {
       setTool(
         makeTool({
           tool_name: 'TodoWrite',
-          input_json: '{"todos":[{"content":"a","status":"pending"}]}',
+          input: { kind: 'todo_write', todos: [{ content: 'a', status: 'pending' }] },
         })
       );
       expect(component.headerSummary()).toBe('1 task');
@@ -702,40 +738,58 @@ describe('ToolBlockComponent', () => {
       setTool(
         makeTool({
           tool_name: 'TodoWrite',
-          input_json:
-            '{"todos":[{"content":"a","status":"pending"},{"content":"b","status":"pending"}]}',
+          input: {
+            kind: 'todo_write',
+            todos: [
+              { content: 'a', status: 'pending' },
+              { content: 'b', status: 'pending' },
+            ],
+          },
         })
       );
       expect(component.headerSummary()).toBe('2 tasks');
     });
 
     it('returns an empty string for generic (unknown) tools', () => {
-      setTool(makeTool({ tool_name: 'Unknown', input_json: '{}' }));
+      setTool(makeTool({ tool_name: 'Unknown', input: { kind: 'generic', raw_json: '{}' } }));
       expect(component.headerSummary()).toBe('');
     });
 
     it('shows the subject of a TaskCreate row', () => {
-      setTool(makeTool({ tool_name: 'TaskCreate', input_json: '{"subject":"Write the fold"}' }));
+      setTool(
+        makeTool({
+          tool_name: 'TaskCreate',
+          input: { kind: 'task_create', subject: 'Write the fold', description: '' },
+        })
+      );
       expect(component.headerSummary()).toBe('Write the fold');
     });
 
     it('shows the id and new status of a TaskUpdate row', () => {
       setTool(
-        makeTool({ tool_name: 'TaskUpdate', input_json: '{"taskId":"3","status":"completed"}' })
+        makeTool({
+          tool_name: 'TaskUpdate',
+          input: { kind: 'task_update', task_id: '3', status: 'completed' },
+        })
       );
       expect(component.headerSummary()).toBe('#3 → completed');
     });
 
     it('shows the id and new subject of a TaskUpdate row without a status', () => {
-      setTool(makeTool({ tool_name: 'TaskUpdate', input_json: '{"taskId":"3","subject":"Ship"}' }));
+      setTool(
+        makeTool({
+          tool_name: 'TaskUpdate',
+          input: { kind: 'task_update', task_id: '3', subject: 'Ship' },
+        })
+      );
       expect(component.headerSummary()).toBe('#3 → Ship');
     });
 
     it('shows the id of a TaskGet row and nothing for TaskList', () => {
-      setTool(makeTool({ tool_name: 'TaskGet', input_json: '{"taskId":"2"}' }));
+      setTool(makeTool({ tool_name: 'TaskGet', input: { kind: 'task_get', task_id: '2' } }));
       expect(component.headerSummary()).toBe('#2');
 
-      setTool(makeTool({ tool_name: 'TaskList', input_json: '{}' }));
+      setTool(makeTool({ tool_name: 'TaskList', input: { kind: 'task_list' } }));
       expect(component.headerSummary()).toBe('');
     });
   });
@@ -745,7 +799,11 @@ describe('ToolBlockComponent', () => {
       setTool(
         makeTool({
           tool_name: 'TaskCreate',
-          input_json: '{"subject":"Write the fold","description":"Pure function over tool calls"}',
+          input: {
+            kind: 'task_create',
+            subject: 'Write the fold',
+            description: 'Pure function over tool calls',
+          },
         })
       );
       component.toggleCollapsed();
@@ -758,12 +816,13 @@ describe('ToolBlockComponent', () => {
     });
 
     it('renders no raw JSON for TaskUpdate, TaskList and TaskGet', () => {
-      for (const [tool_name, input_json] of [
-        ['TaskUpdate', '{"taskId":"1","status":"completed"}'],
-        ['TaskList', '{}'],
-        ['TaskGet', '{"taskId":"1"}'],
-      ]) {
-        setTool(makeTool({ tool_id: tool_name, tool_name, input_json }));
+      const inputs: [string, NormalizedToolInput][] = [
+        ['TaskUpdate', { kind: 'task_update', task_id: '1', status: 'completed' }],
+        ['TaskList', { kind: 'task_list' }],
+        ['TaskGet', { kind: 'task_get', task_id: '1' }],
+      ];
+      for (const [tool_name, input] of inputs) {
+        setTool(makeTool({ tool_id: tool_name, tool_name, input }));
         component.toggleCollapsed();
         fixture.detectChanges();
         const el = fixture.nativeElement as HTMLElement;
@@ -794,7 +853,7 @@ describe('ToolBlockComponent', () => {
       setTool(
         makeTool({
           tool_name: 'Agent',
-          input_json: '{"description":"Explore code","subagent_type":"Explore"}',
+          input: { kind: 'agent', description: 'Explore code', subagent_type: 'Explore' },
           ...tool,
         })
       );
@@ -917,7 +976,7 @@ describe('ToolBlockComponent', () => {
         status
       );
       return foldWorkflows(
-        [{ tool_id: 'w1', tool_name: 'Workflow', result: 'launched', is_error: false }],
+        [{ tool_id: 'w1', tool_kind: 'workflow', result: 'launched', is_error: false }],
         runs
       ).get('w1')!;
     }
@@ -926,7 +985,7 @@ describe('ToolBlockComponent', () => {
       setTool(
         makeTool({
           tool_name: 'Workflow',
-          input_json: JSON.stringify({ name: 'rec-wf2' }),
+          input: { kind: 'workflow', title: 'rec-wf2', args: [] },
           result: 'Workflow launched in background',
         })
       );

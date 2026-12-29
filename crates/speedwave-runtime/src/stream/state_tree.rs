@@ -1,3 +1,4 @@
+use crate::harness_session::{ToolInput, ToolKind};
 use serde::{Deserialize, Serialize};
 
 /// One-slot queued message waiting for the active turn to finish (ADR-045).
@@ -25,15 +26,16 @@ pub enum MessageBlock {
         /// Accumulated thinking content.
         content: String,
     },
-    /// Tool invocation. The UI normalizes `kind` to a renderer.
+    /// Tool invocation. The UI renders it by `tool_kind`.
     ToolUse {
         /// Tool-use id from the stream event.
         tool_id: String,
-        /// Tool name as reported by Claude (e.g. `Bash`, `Read`).
+        /// Tool name as the harness reports it.
         tool_name: String,
-        /// Current accumulated input JSON (may be partial during streaming).
-        #[serde(default)]
-        input: String,
+        /// Kind of the tool, a label for the UI.
+        tool_kind: ToolKind,
+        /// Input normalized by the harness adapter.
+        input: ToolInput,
         /// Final tool result body when available.
         #[serde(default)]
         result: Option<String>,
@@ -115,6 +117,7 @@ pub struct AskUserOption {
 #[expect(clippy::unwrap_used, reason = "test code asserts via unwrap")]
 mod tests {
     use super::*;
+    use crate::harness_session::NormalizedToolInput;
     use serde_json::json;
 
     #[test]
@@ -129,7 +132,10 @@ mod tests {
             MessageBlock::ToolUse {
                 tool_id: "t1".into(),
                 tool_name: "Bash".into(),
-                input: "{\"cmd\":\"ls\"}".into(),
+                tool_kind: ToolKind::Bash,
+                input: ToolInput::from(NormalizedToolInput::Bash {
+                    command: "ls".into(),
+                }),
                 result: Some("/".into()),
                 is_error: false,
             },
@@ -233,17 +239,15 @@ mod tests {
         let blocks: Vec<MessageBlock> = serde_json::from_value(json!([{
             "kind": "tool_use",
             "tool_id": "t1",
-            "tool_name": "Read"
+            "tool_name": "Read",
+            "tool_kind": "read",
+            "input": {"kind": "read", "file_path": "/a"}
         }]))
         .unwrap();
         match &blocks[0] {
             MessageBlock::ToolUse {
-                input,
-                result,
-                is_error,
-                ..
+                result, is_error, ..
             } => {
-                assert!(input.is_empty());
                 assert!(result.is_none());
                 assert!(!*is_error);
             }

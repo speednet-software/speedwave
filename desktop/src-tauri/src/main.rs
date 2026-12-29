@@ -24,6 +24,7 @@ mod e2e_support;
 mod git_cmd;
 mod git_repositories_cmd;
 mod gitlab_connection_cmd;
+mod harness_cmd;
 mod health;
 mod history;
 mod history_cmd;
@@ -74,7 +75,6 @@ mod slack_message_footer;
 mod slack_oauth_cmd;
 mod slash_cmd;
 mod system_settings_cmd;
-mod tool_input_json;
 mod transcription_cmd;
 mod tray;
 #[cfg(test)]
@@ -1038,6 +1038,7 @@ fn main() {
             transcription_cmd::list_transcription_models,
             transcription_cmd::download_transcription_model,
             transcription_cmd::delete_transcription_model,
+            harness_cmd::get_harness_info,
             history_cmd::list_conversations,
             history_cmd::get_conversation,
             history_cmd::delete_conversation,

@@ -8,7 +8,7 @@ use crate::history::{
 };
 use serde::Deserialize;
 use speedwave_runtime::api::consts;
-use speedwave_runtime::api::harness_session::{self, TurnOrigin, TurnUsage};
+use speedwave_runtime::api::harness_session::{self, claude_code_tool, TurnOrigin, TurnUsage};
 
 pub(crate) fn sessions_dir_impl(data_dir: &Path, project: &str) -> PathBuf {
     let projects_dir =
@@ -484,10 +484,12 @@ fn parse_assistant_message(parsed: &serde_json::Value) -> Option<ConversationMes
             }
             "tool_use" => {
                 if let Some(name) = block["name"].as_str() {
+                    let (tool_kind, input) = claude_code_tool(name, &block["input"].to_string());
                     rich_blocks.push(MessageBlock::ToolUse {
                         tool_id: block["id"].as_str().unwrap_or_default().to_string(),
                         tool_name: name.to_string(),
-                        input: block["input"].to_string(),
+                        tool_kind,
+                        input,
                         result: None,
                         is_error: false,
                         activities: Vec::new(),
@@ -1481,6 +1483,7 @@ fn resume_snapshot_from_end(
 )]
 mod tests {
     use super::*;
+    use speedwave_runtime::api::harness_session::{NormalizedToolInput, ToolInput, ToolKind};
 
     #[test]
     fn a_resume_snapshot_reaches_the_harness_with_its_totals_and_context() {
@@ -4087,7 +4090,10 @@ mod tests {
             vec![SubagentCall {
                 tool_id: "toolu_sub".to_string(),
                 tool_name: "Bash".to_string(),
-                input_json: r#"{"command":"ls"}"#.to_string(),
+                kind: ToolKind::Bash,
+                input: ToolInput::from(NormalizedToolInput::Bash {
+                    command: "ls".to_string(),
+                }),
             }]
         );
     }
@@ -4179,12 +4185,21 @@ mod tests {
         assert_eq!(transcript.messages[1].content, "and now continue");
     }
 
+    fn read_input() -> ToolInput {
+        ToolInput::from(NormalizedToolInput::Read {
+            file_path: "/a".to_string(),
+            offset: None,
+            limit: None,
+        })
+    }
+
     #[test]
     fn history_tool_use_has_the_live_tool_use_fields() {
         let history = serde_json::to_value(MessageBlock::ToolUse {
             tool_id: "toolu_1".to_string(),
             tool_name: "Read".to_string(),
-            input: "{}".to_string(),
+            tool_kind: ToolKind::Read,
+            input: read_input(),
             result: None,
             is_error: false,
             activities: Vec::new(),
@@ -4194,7 +4209,8 @@ mod tests {
             speedwave_runtime::api::stream::state_tree::MessageBlock::ToolUse {
                 tool_id: "toolu_1".to_string(),
                 tool_name: "Read".to_string(),
-                input: "{}".to_string(),
+                tool_kind: ToolKind::Read,
+                input: read_input(),
                 result: None,
                 is_error: false,
             },

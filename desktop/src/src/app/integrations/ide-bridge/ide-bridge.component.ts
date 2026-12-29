@@ -15,6 +15,7 @@ import {
   selectIde,
 } from '../../services/tauri-commands.generated';
 import { LoggerService } from '../../services/logger.service';
+import { HarnessService } from '../../services/harness.service';
 import { DetectedIde } from '../../models/health';
 
 /** Manages IDE Bridge detection, connection, and event display. */
@@ -51,7 +52,7 @@ import { DetectedIde } from '../../models/health';
             @if (availableIdes.length === 0) {
               <tr>
                 <td colspan="3" class="px-3 py-3 text-[var(--ink-mute)]" data-testid="no-data">
-                  No IDE detected — open Cursor or VS Code with the Claude Code extension.
+                  No IDE detected — open Cursor or VS Code with the {{ harness.name() }} extension.
                 </td>
               </tr>
             } @else {
@@ -124,6 +125,7 @@ export class IdeBridgeComponent implements OnInit, OnDestroy {
   /** Whether the event banner is fading out. */
   eventFading = false;
 
+  protected harness = inject(HarnessService);
   private cdr = inject(ChangeDetectorRef);
   private tauri = inject(TauriService);
   private log = inject(LoggerService);

@@ -1,5 +1,4 @@
 use crate::pii_display::DisplayPolicy;
-use crate::tool_input_json::tool_input_json;
 use serde::Serialize;
 use speedwave_runtime::api::harness_session::StreamEvent;
 use tauri::Emitter;
@@ -232,7 +231,7 @@ fn detokenize_chunk(chunk: StreamEvent, policy: &DisplayPolicy) -> StreamEvent {
 pub(crate) struct TabStreamChunk<'a> {
     pub(crate) tab_id: &'a str,
     #[serde(flatten)]
-    pub(crate) chunk: serde_json::Value,
+    pub(crate) chunk: StreamEvent,
 }
 
 pub(crate) fn emit_chunk(
@@ -241,45 +240,10 @@ pub(crate) fn emit_chunk(
     event: StreamEvent,
     policy: &DisplayPolicy,
 ) {
-    let chunk = match front_chunk(sanitize_chunk(detokenize_chunk(event, policy))) {
-        Ok(chunk) => chunk,
-        Err(e) => {
-            log::warn!("dropped a chat stream event that could not be serialized: {e}");
-            return;
-        }
-    };
+    let chunk = sanitize_chunk(detokenize_chunk(event, policy));
     if let Err(e) = app_handle.emit("chat_stream", TabStreamChunk { tab_id, chunk }) {
         log::warn!("failed to emit chat_stream event: {e}");
     }
-}
-
-pub(crate) fn front_chunk(event: StreamEvent) -> serde_json::Result<serde_json::Value> {
-    let mut value = serde_json::to_value(&event)?;
-    let input_json = match &event {
-        StreamEvent::ToolInputComplete { input, .. }
-        | StreamEvent::SubagentActivity { input, .. } => Some(tool_input_json(input.normalized())),
-        _ => None,
-    };
-    let names_kind = matches!(
-        event,
-        StreamEvent::ToolStart { .. } | StreamEvent::SubagentActivity { .. }
-    );
-    if let Some(data) = value
-        .get_mut("data")
-        .and_then(serde_json::Value::as_object_mut)
-    {
-        if names_kind {
-            data.remove("kind");
-        }
-        if let Some(input_json) = input_json {
-            data.remove("input");
-            data.insert(
-                "input_json".to_string(),
-                serde_json::Value::String(input_json),
-            );
-        }
-    }
-    Ok(value)
 }
 
 #[cfg(test)]
@@ -306,10 +270,9 @@ mod tests {
     fn tab_stream_chunk_serializes_tab_id_beside_the_tagged_chunk() {
         let wrapped = TabStreamChunk {
             tab_id: "550e8400-e29b-41d4-a716-446655440000",
-            chunk: front_chunk(StreamEvent::Text {
+            chunk: StreamEvent::Text {
                 content: "hi".to_string(),
-            })
-            .unwrap(),
+            },
         };
         let v = serde_json::to_value(&wrapped).unwrap();
         assert_eq!(v["tab_id"], "550e8400-e29b-41d4-a716-446655440000");
@@ -326,10 +289,9 @@ mod tests {
         );
         let wrapped = TabStreamChunk {
             tab_id: "550e8400-e29b-41d4-a716-446655440000",
-            chunk: front_chunk(StreamEvent::Text {
+            chunk: StreamEvent::Text {
                 content: "hi".to_string(),
-            })
-            .unwrap(),
+            },
         };
         let v = serde_json::to_value(&wrapped).unwrap();
         let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
@@ -1095,67 +1057,73 @@ mod tests {
             kind: ToolKind::Read,
             input: generic_input("{}"),
         };
-        let v = front_chunk(chunk).unwrap();
+        let v = serde_json::to_value(chunk).unwrap();
         assert_eq!(v["chunk_type"], "SubagentActivity");
-        let mut keys: Vec<&str> = v["data"]
-            .as_object()
-            .unwrap()
-            .keys()
-            .map(String::as_str)
-            .collect();
-        keys.sort_unstable();
+        let keys = crate::ts_mirror::rust_fields(&v["data"]);
         assert_eq!(
             keys,
-            ["input_json", "parent_tool_id", "tool_id", "tool_name"]
+            ["input", "kind", "parent_tool_id", "tool_id", "tool_name"]
         );
         let marker = "chunk_type: 'SubagentActivity';";
         let start = ts
             .find(marker)
             .expect("models/chat.ts must declare SubagentActivity");
         let body = &ts[start..start + ts[start..].find("};").unwrap()];
-        for key in keys {
+        for key in ["parent_tool_id", "tool_id", "tool_name"] {
             assert!(
                 body.contains(&format!("{key}: string")),
                 "SubagentActivity.{key} missing in models/chat.ts"
             );
         }
+        assert!(body.contains("kind: ToolKind"));
+        assert!(body.contains("input: NormalizedToolInput"));
     }
 
     #[test]
-    fn a_tool_input_reaches_the_front_as_the_input_json_string_it_reads() {
+    fn a_tool_input_reaches_the_front_normalized_with_the_keys_it_reads() {
         let event = StreamEvent::ToolInputComplete {
             tool_id: "t1".into(),
-            input: ToolInput::from(NormalizedToolInput::Bash {
-                command: "ls -la".into(),
+            input: ToolInput::from(NormalizedToolInput::TaskCreate {
+                subject: "s".into(),
+                description: "d".into(),
+                active_form: Some("Doing".into()),
             }),
         };
 
-        let v = front_chunk(event).unwrap();
+        let v = serde_json::to_value(event).unwrap();
 
         assert_eq!(
             v,
             serde_json::json!({
                 "chunk_type": "ToolInputComplete",
-                "data": {"tool_id": "t1", "input_json": "{\"command\":\"ls -la\"}"}
+                "data": {
+                    "tool_id": "t1",
+                    "input": {
+                        "kind": "task_create",
+                        "subject": "s",
+                        "description": "d",
+                        "activeForm": "Doing"
+                    }
+                }
             })
         );
     }
 
     #[test]
-    fn a_tool_start_reaches_the_front_without_the_kind_it_does_not_read() {
+    fn a_tool_start_reaches_the_front_with_the_kind_it_renders_by() {
         let event = StreamEvent::ToolStart {
             tool_id: "t1".into(),
             tool_name: "Bash".into(),
             kind: ToolKind::Bash,
         };
 
-        let v = front_chunk(event).unwrap();
+        let v = serde_json::to_value(event).unwrap();
 
         assert_eq!(
             v,
             serde_json::json!({
                 "chunk_type": "ToolStart",
-                "data": {"tool_id": "t1", "tool_name": "Bash"}
+                "data": {"tool_id": "t1", "tool_name": "Bash", "kind": "bash"}
             })
         );
     }
@@ -1176,7 +1144,7 @@ mod tests {
             response_ids: Vec::new(),
         };
 
-        let v = front_chunk(event).unwrap();
+        let v = serde_json::to_value(event).unwrap();
 
         assert_eq!(v["data"]["session_id"], "");
     }
@@ -1188,8 +1156,132 @@ mod tests {
         };
 
         assert_eq!(
-            serde_json::to_string(&front_chunk(event).unwrap()).unwrap(),
+            serde_json::to_string(&event).unwrap(),
             r#"{"chunk_type":"TurnStarted","data":{"origin":"task_notification"}}"#
         );
+    }
+
+    const TOOL_KINDS: [ToolKind; 16] = [
+        ToolKind::Bash,
+        ToolKind::Read,
+        ToolKind::Edit,
+        ToolKind::Write,
+        ToolKind::Glob,
+        ToolKind::Grep,
+        ToolKind::TodoWrite,
+        ToolKind::TaskCreate,
+        ToolKind::TaskUpdate,
+        ToolKind::TaskList,
+        ToolKind::TaskGet,
+        ToolKind::WebSearch,
+        ToolKind::WebFetch,
+        ToolKind::Agent,
+        ToolKind::Workflow,
+        ToolKind::Generic,
+    ];
+
+    #[test]
+    fn tool_kind_set_matches_ts_mirror() {
+        let ts: &'static str = include_str!("../../src/src/app/models/chat.ts");
+
+        let rust = crate::ts_mirror::serde_names(&TOOL_KINDS);
+
+        assert_eq!(rust, crate::ts_mirror::ts_union_members(ts, "ToolKind"));
+    }
+
+    #[test]
+    fn every_tool_input_kind_reaches_the_front_with_fields_the_ts_type_declares() {
+        use speedwave_runtime::api::harness_session::{TodoItem, WorkflowArg};
+        let ts = include_str!("../../src/src/app/models/chat.ts");
+        let start = ts
+            .find("export type NormalizedToolInput =")
+            .expect("models/chat.ts must declare NormalizedToolInput");
+        let union = &ts[start..start + ts[start..].find("\n\n").unwrap()];
+        let some = |text: &str| Some(text.to_string());
+        let text = |text: &str| text.to_string();
+        let inputs = vec![
+            NormalizedToolInput::Bash { command: text("c") },
+            NormalizedToolInput::Read {
+                file_path: text("p"),
+                offset: Some(1),
+                limit: Some(2),
+            },
+            NormalizedToolInput::Edit {
+                file_path: text("p"),
+                old_string: text("o"),
+                new_string: text("n"),
+            },
+            NormalizedToolInput::Write {
+                file_path: text("p"),
+                content: text("c"),
+            },
+            NormalizedToolInput::Glob {
+                pattern: text("g"),
+                path: some("p"),
+            },
+            NormalizedToolInput::Grep {
+                pattern: text("g"),
+                path: some("p"),
+                include: some("i"),
+            },
+            NormalizedToolInput::TodoWrite {
+                todos: vec![TodoItem {
+                    content: text("c"),
+                    status: text("s"),
+                    active_form: some("a"),
+                }],
+            },
+            NormalizedToolInput::TaskCreate {
+                subject: text("s"),
+                description: text("d"),
+                active_form: some("a"),
+            },
+            NormalizedToolInput::TaskUpdate {
+                task_id: text("1"),
+                status: some("s"),
+                subject: some("s"),
+                active_form: some("a"),
+            },
+            NormalizedToolInput::TaskList,
+            NormalizedToolInput::TaskGet { task_id: text("1") },
+            NormalizedToolInput::WebSearch { query: text("q") },
+            NormalizedToolInput::WebFetch { url: text("u") },
+            NormalizedToolInput::Agent {
+                description: text("d"),
+                subagent_type: some("t"),
+                run_in_background: Some(true),
+            },
+            NormalizedToolInput::Workflow {
+                title: text("t"),
+                description: some("d"),
+                args: vec![WorkflowArg {
+                    key: text("k"),
+                    value: text("v"),
+                }],
+                script: some("s"),
+                script_path: some("p"),
+                resume_from_run_id: some("r"),
+            },
+            NormalizedToolInput::Generic {
+                raw_json: text("{}"),
+            },
+        ];
+        assert_eq!(inputs.len(), TOOL_KINDS.len());
+
+        for input in inputs {
+            let shown = serde_json::to_value(ToolInput::from(input)).unwrap();
+            let kind = shown["kind"].as_str().unwrap();
+            let member = union
+                .split("kind: '")
+                .find(|member| member.starts_with(&format!("{kind}'")))
+                .unwrap_or_else(|| panic!("NormalizedToolInput must declare kind `{kind}`"));
+            let member = member.split("\n  | ").next().unwrap();
+            for key in shown.as_object().unwrap().keys().filter(|k| *k != "kind") {
+                assert!(
+                    member.contains(&format!("{key}?:")) || member.contains(&format!("{key}:")),
+                    "NormalizedToolInput `{kind}` must declare `{key}` in models/chat.ts"
+                );
+            }
+        }
     }
 }

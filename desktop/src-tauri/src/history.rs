@@ -1,12 +1,11 @@
 use crate::claude_history;
-use crate::tool_input_json::tool_input_json;
 use serde::{Deserialize, Serialize};
 use speedwave_runtime::api::chat_history::{
     ChatHistory, Conversation, ConversationSummary as StoredSummary, HistoryError,
 };
 use speedwave_runtime::api::consts;
 use speedwave_runtime::api::harness_session::{
-    HistoryBlock, HistoryMessage, HistoryRole, TurnOrigin, TurnUsage,
+    HistoryBlock, HistoryMessage, HistoryRole, ToolInput, ToolKind, TurnOrigin, TurnUsage,
 };
 use std::path::Path;
 
@@ -14,7 +13,8 @@ use std::path::Path;
 pub(crate) struct SubagentCall {
     pub(crate) tool_id: String,
     pub(crate) tool_name: String,
-    pub(crate) input_json: String,
+    pub(crate) kind: ToolKind,
+    pub(crate) input: ToolInput,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -37,7 +37,8 @@ pub enum MessageBlock {
     ToolUse {
         tool_id: String,
         tool_name: String,
-        input: String,
+        tool_kind: ToolKind,
+        input: ToolInput,
         result: Option<String>,
         is_error: bool,
         #[serde(default)]
@@ -190,15 +191,16 @@ fn front_block(block: HistoryBlock) -> MessageBlock {
         HistoryBlock::ToolUse {
             tool_id,
             tool_name,
+            kind,
             input,
             result,
             is_error,
             activities,
-            ..
         } => MessageBlock::ToolUse {
             tool_id,
             tool_name,
-            input: tool_input_json(&input),
+            tool_kind: kind,
+            input: ToolInput::from(input),
             result,
             is_error,
             activities: activities
@@ -206,7 +208,8 @@ fn front_block(block: HistoryBlock) -> MessageBlock {
                 .map(|call| SubagentCall {
                     tool_id: call.tool_id,
                     tool_name: call.tool_name,
-                    input_json: tool_input_json(&call.input),
+                    kind: call.kind,
+                    input: ToolInput::from(call.input),
                 })
                 .collect(),
         },
@@ -347,13 +350,15 @@ mod tests {
                 "type": "tool_use",
                 "tool_id": "t1",
                 "tool_name": "Bash",
-                "input": "{\"command\":\"ls\"}",
+                "tool_kind": "bash",
+                "input": {"kind": "bash", "command": "ls"},
                 "result": "a",
                 "is_error": false,
                 "activities": [{
                     "tool_id": "t2",
                     "tool_name": "Task",
-                    "input_json": "{\"command\":\"pwd\"}"
+                    "kind": "bash",
+                    "input": {"kind": "bash", "command": "pwd"}
                 }]
             })
         );
@@ -361,6 +366,51 @@ mod tests {
             assistant["blocks"][2],
             json!({"type": "control_chip", "command": "model", "argument": "opus"})
         );
+    }
+
+    #[test]
+    fn a_stored_and_a_legacy_conversation_give_the_front_the_same_tool_calls() {
+        let stored_dir = tempfile::tempdir().unwrap();
+        let legacy_dir = tempfile::tempdir().unwrap();
+        let stored_block = HistoryBlock::ToolUse {
+            tool_id: "t1".to_string(),
+            tool_name: "TaskCreate".to_string(),
+            kind: ToolKind::TaskCreate,
+            input: NormalizedToolInput::TaskCreate {
+                subject: "s".to_string(),
+                description: "d".to_string(),
+                active_form: Some("Doing".to_string()),
+            },
+            result: None,
+            is_error: false,
+            activities: Vec::new(),
+        };
+        let mut stored = message(HistoryRole::Assistant, "", "2026-12-01T10:00:05.000Z");
+        stored.blocks = Some(vec![stored_block]);
+        store(stored_dir.path(), KEPT, vec![stored]);
+        let sessions = claude_history::sessions_dir_impl(legacy_dir.path(), "demo");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let line = json!({
+            "type": "assistant",
+            "message": {"role": "assistant", "content": [{
+                "type": "tool_use",
+                "id": "t1",
+                "name": "TaskCreate",
+                "input": {"subject": "s", "description": "d", "activeForm": "Doing"}
+            }]},
+            "timestamp": "2026-12-01T10:00:05.000Z"
+        });
+        std::fs::write(sessions.join(format!("{KEPT}.jsonl")), line.to_string()).unwrap();
+
+        let from_store = get_conversation_in(stored_dir.path(), "demo", KEPT).unwrap();
+        let from_legacy = get_conversation_in(legacy_dir.path(), "demo", KEPT).unwrap();
+
+        let tool_call = |transcript: &ConversationTranscript| {
+            let value = serde_json::to_value(transcript).unwrap();
+            value["messages"][0]["blocks"][0].clone()
+        };
+        assert_eq!(tool_call(&from_store), tool_call(&from_legacy));
+        assert_eq!(tool_call(&from_store)["input"]["activeForm"], "Doing");
     }
 
     #[test]
@@ -488,7 +538,8 @@ mod tests {
         let call = SubagentCall {
             tool_id: String::new(),
             tool_name: String::new(),
-            input_json: String::new(),
+            kind: ToolKind::TaskList,
+            input: ToolInput::from(NormalizedToolInput::TaskList),
         };
         assert_eq!(
             crate::ts_mirror::rust_fields(&call),
@@ -502,7 +553,8 @@ mod tests {
         let block = MessageBlock::ToolUse {
             tool_id: "toolu_1".to_string(),
             tool_name: "Read".to_string(),
-            input: "{}".to_string(),
+            tool_kind: ToolKind::TaskList,
+            input: ToolInput::from(NormalizedToolInput::TaskList),
             result: None,
             is_error: false,
             activities: Vec::new(),
@@ -542,7 +594,8 @@ mod tests {
             MessageBlock::ToolUse {
                 tool_id: String::new(),
                 tool_name: String::new(),
-                input: String::new(),
+                tool_kind: ToolKind::TaskList,
+                input: ToolInput::from(NormalizedToolInput::TaskList),
                 result: None,
                 is_error: false,
                 activities: Vec::new(),

@@ -784,6 +784,10 @@ export function deleteTranscriptionModel<T = unknown>(
   return tauri.invoke<T>('delete_transcription_model', ...rest);
 }
 
+export function getHarnessInfo<T = unknown>(tauri: TauriInvoker, ...rest: CommandRest): Promise<T> {
+  return tauri.invoke<T>('get_harness_info', ...rest);
+}
+
 export function listConversations<T = unknown>(
   tauri: TauriInvoker,
   ...rest: CommandRest

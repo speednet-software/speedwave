@@ -11,7 +11,7 @@ mod types;
 
 pub use command::{SlashCommand, SlashKind};
 pub use control::{ControlError, ControlQuery, ModelSwitchOutcome, MODEL_SETTLE_WAIT};
-pub use events::{StreamEvent, ToolInput};
+pub use events::{claude_code_tool, StreamEvent, ToolInput};
 pub use launch::{
     validate_launch_model, validate_message_id, validate_session_id, MAX_MODEL_ID_LEN,
 };

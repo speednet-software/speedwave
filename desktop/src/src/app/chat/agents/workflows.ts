@@ -9,7 +9,7 @@ export interface WorkflowRun {
   agents: readonly WorkflowAgent[];
 }
 
-/** Workflow runs keyed by the tool-use id of the `Workflow` call that started them. */
+/** Workflow runs keyed by the tool-use id of the workflow call that started them. */
 export type WorkflowRuns = ReadonlyMap<string, WorkflowRun>;
 
 /** One workflow agent as the tool block shows it. */
@@ -36,15 +36,13 @@ export interface WorkflowView {
   phases: readonly WorkflowPhaseView[];
 }
 
-type WorkflowCall = Pick<ToolUseState, 'tool_id' | 'tool_name' | 'result' | 'is_error'>;
+type WorkflowCall = Pick<ToolUseState, 'tool_id' | 'tool_kind' | 'result' | 'is_error'>;
 
 const NO_RUN: WorkflowRun = { state: null, phases: [], agents: [] };
 
 export const NO_WORKFLOW_RUNS: WorkflowRuns = new Map();
 
 export const NO_WORKFLOW_VIEWS: ReadonlyMap<string, WorkflowView> = new Map();
-
-const WORKFLOW_TOOL = 'Workflow';
 
 /**
  * Records the status of a workflow.
@@ -136,7 +134,7 @@ function phaseViews(
 }
 
 /**
- * Folds the session's `Workflow` calls and workflow runs into what each block shows.
+ * Folds the session's workflow calls and workflow runs into what each block shows.
  * @param calls - Tool calls in transcript order.
  * @param runs - What the session reported about each workflow.
  */
@@ -147,7 +145,7 @@ export function foldWorkflows(
   const views = new Map<string, WorkflowView>();
   for (const call of calls) {
     const run = runs.get(call.tool_id);
-    if (call.tool_name !== WORKFLOW_TOOL || run === undefined) continue;
+    if (call.tool_kind !== 'workflow' || run === undefined) continue;
     views.set(call.tool_id, {
       status: statusOf(call, run),
       phaseCounter: phaseCounter(run.phases, run.agents),

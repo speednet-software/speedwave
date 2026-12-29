@@ -271,7 +271,7 @@ describe('ChatComponent', () => {
     it('adds tool_use block to currentBlocks', () => {
       chatState.handleStreamChunk({
         chunk_type: 'ToolStart',
-        data: { tool_id: 't1', tool_name: 'Read' },
+        data: { tool_id: 't1', tool_name: 'Read', kind: 'read' },
       });
 
       expect(chatState.currentBlocks).toHaveLength(1);
@@ -1764,7 +1764,8 @@ describe('ChatComponent', () => {
             type: 'tool_use' as const,
             tool_id: 't1',
             tool_name: 'Read',
-            input_json: '{}',
+            tool_kind: 'read' as const,
+            input: { kind: 'read' as const, file_path: '' },
             status: 'done' as const,
             result: 'ok',
             result_is_error: false as const,
@@ -1884,7 +1885,8 @@ describe('ChatComponent', () => {
           type: 'tool_use' as const,
           tool_id: 't9',
           tool_name: 'Bash',
-          input_json: '{}',
+          tool_kind: 'bash' as const,
+          input: { kind: 'bash' as const, command: '' },
           status: 'error' as const,
           result: 'boom',
           result_is_error: true as const,

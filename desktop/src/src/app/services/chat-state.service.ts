@@ -13,6 +13,7 @@ import { closeChatTab, resetChatTabs, tabOwningTranscript } from './tauri-comman
 import { ProjectStateService } from './project-state.service';
 import { AnthropicModelsService } from './anthropic-models.service';
 import { ClaudeControlService } from './claude-control.service';
+import { HarnessService } from './harness.service';
 import { PlanUsageService } from './plan-usage.service';
 import { LoggerService } from './logger.service';
 import { SlashService } from '../chat/slash/slash.service';
@@ -98,6 +99,7 @@ export class ChatStateService {
   private anthropicModels = inject(AnthropicModelsService);
   private control = inject(ClaudeControlService);
   private planUsage = inject(PlanUsageService);
+  private harness = inject(HarnessService);
   private clipboard = inject(Clipboard);
   private log = inject(LoggerService);
   private windowFocus = inject(WindowFocusService);
@@ -151,6 +153,7 @@ export class ChatStateService {
       anthropicModels: this.anthropicModels,
       control: this.control,
       planUsage: this.planUsage,
+      harness: this.harness,
       clipboard: this.clipboard,
       log: this.log,
       slash: this.slash,
