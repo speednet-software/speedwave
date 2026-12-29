@@ -19,9 +19,8 @@
 - With the flag off nothing changes: the same `Command::status()` with the inherited terminal.
 - The CLI crate depends on `portable-pty` 0.9, `crossterm` 0.29 (`windows` feature only), `shlex` 2.0 and `speedwave-fs`, and on `windows-sys` 0.101 on Windows, the version of `speedwave-runtime`.
 - The copy runs on the input thread, so the keyboard waits until a large file is copied.
-- A text paste of an absolute path to an existing file is copied like a drop, because a bracketed paste cannot tell them apart; the CLI never sweeps the files it copies.
+- A text paste of an absolute path to an existing file is copied like a drop, because a bracketed paste cannot tell them apart; the file is copied into the project without a size or location limit and the CLI never sweeps the files it copies.
 - The pastes directory has a third writer, the CLI session; the contract of `open_pastes_dir` is unchanged.
-- A paste of a path to an existing file copies that file into the project without a size or location limit.
 - A paste whose end marker never arrives holds the input until it does: there is no timeout.
 - An exit by signal is reported by `portable-pty` as code 1 with a signal name[^5], so only exit code 137 raises the out-of-memory message in this mode.
 
