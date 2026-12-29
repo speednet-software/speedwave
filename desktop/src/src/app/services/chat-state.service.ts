@@ -654,9 +654,14 @@ export class ChatStateService {
       this._restorePending = true;
       this.restoreWhenReady(saved);
     }
-    if (this._restorePending) return this.ensureListeners();
-    this._savingCards.set(true);
-    return this.activeStore().init();
+    let started: Promise<void>;
+    if (this._restorePending) {
+      started = this.ensureListeners();
+    } else {
+      this._savingCards.set(true);
+      started = this.activeStore().init();
+    }
+    return started;
   }
 
   private async bootTabs(): Promise<OpenCards | null> {
@@ -669,24 +674,25 @@ export class ChatStateService {
   }
 
   private async loadSavedCards(): Promise<OpenCards | null> {
+    let loaded: OpenCards | null = null;
     try {
       const saved = await loadOpenCards<OpenCards | undefined>(this.tauri);
-      return saved && saved.cards.length > 0 ? saved : null;
+      if (saved && saved.cards.length > 0) loaded = saved;
     } catch (err) {
       this.log.warn(`[chat-state] init: load_open_cards invoke failed: ${String(err)}`);
-      return null;
     }
+    return loaded;
   }
 
   private restoreWhenReady(saved: OpenCards): void {
     if (this.projectState.status() === 'ready') {
       void this.restoreCards(saved);
-      return;
+    } else {
+      const unsubscribe = this.projectState.onProjectReady(() => {
+        unsubscribe();
+        void this.restoreCards(saved);
+      });
     }
-    const unsubscribe = this.projectState.onProjectReady(() => {
-      unsubscribe();
-      void this.restoreCards(saved);
-    });
   }
 
   private async restoreCards(saved: OpenCards): Promise<void> {
@@ -714,11 +720,19 @@ export class ChatStateService {
     });
     if (stores.length === 0) {
       await this.activeStore().init();
-      return;
+    } else {
+      await this.restoreStores(stores, cards, saved.active_card_id);
     }
+  }
+
+  private async restoreStores(
+    stores: readonly ChatSessionStore[],
+    cards: readonly OpenCard[],
+    activeCardId: string | null
+  ): Promise<void> {
     for (const store of this._tabs().values()) store.dispose();
     this._tabs.set(new Map(stores.map((store) => [store.tabId, store])));
-    const active = stores.find((store) => store.tabId === saved.active_card_id) ?? stores[0];
+    const active = stores.find((store) => store.tabId === activeCardId) ?? stores[0];
     this.setActiveTab(active.tabId);
 
     const resumeOrder = [active, ...stores.filter((store) => store !== active)];
@@ -731,13 +745,13 @@ export class ChatStateService {
   private async restoreCard(store: ChatSessionStore, card: OpenCard): Promise<void> {
     if (card.session_id === null) {
       await store.init();
-      return;
-    }
-    const resumed = await store.resumeConversation(card.session_id);
-    if (resumed && card.turn_in_progress) store.markTurnCutOff();
-    if (!resumed && this._tabs().has(store.tabId)) {
-      this.log.warn('[chat-state] restore: skipped a card whose session could not be resumed');
-      await this.closeTab(store.tabId);
+    } else {
+      const resumed = await store.resumeConversation(card.session_id);
+      if (resumed && card.turn_in_progress) store.markTurnCutOff();
+      if (!resumed && this._tabs().has(store.tabId)) {
+        this.log.warn('[chat-state] restore: skipped a card whose session could not be resumed');
+        await this.closeTab(store.tabId);
+      }
     }
   }
 
