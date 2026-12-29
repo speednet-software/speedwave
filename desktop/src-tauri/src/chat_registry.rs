@@ -104,7 +104,7 @@ impl ChatSessions {
         self.lock_tabs().drain().map(|(_, e)| e).collect()
     }
 
-    pub(crate) fn drain_project(&self, project: &str) -> Vec<TabEntry> {
+    fn drain_project(&self, project: &str) -> Vec<TabEntry> {
         let mut tabs = self.lock_tabs();
         let ids: Vec<String> = tabs
             .iter()

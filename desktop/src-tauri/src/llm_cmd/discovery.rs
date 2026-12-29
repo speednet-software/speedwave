@@ -739,10 +739,6 @@ pub struct DiscoverLlmModelsArgs {
     pub project: Option<String>,
 }
 
-fn credential_project(args: &DiscoverLlmModelsArgs) -> Option<&str> {
-    args.project.as_deref()
-}
-
 async fn discover_via_vm_then_host<H: ProbeTransport>(
     provider: &str,
     base_url: &str,
@@ -818,7 +814,7 @@ async fn discover_llm_models_in(
         args.api_key.is_some(),
         args.custom_headers.is_some(),
     );
-    let project = credential_project(&args);
+    let project = args.project.as_deref();
     let bearer =
         resolve_transient_credential(args.api_key.as_ref(), &args.provider, project, "api_key");
     let headers = resolve_transient_credential(
@@ -1952,25 +1948,6 @@ mod tests {
     fn resolve_credential_some_empty_string_means_no_auth() {
         let r = resolve_transient_credential(Some(&Some(String::new())), "local", None, "api_key");
         assert_eq!(r, None, "Some(Some(\"\")) means no auth");
-    }
-
-    fn discover_args_for_project(provider: &str, project: Option<&str>) -> DiscoverLlmModelsArgs {
-        DiscoverLlmModelsArgs {
-            provider: provider.to_string(),
-            base_url: String::new(),
-            api_key: None,
-            custom_headers: None,
-            project: project.map(str::to_string),
-        }
-    }
-
-    #[test]
-    fn a_probe_reads_the_stored_credentials_of_the_forms_project_only() {
-        let named = discover_args_for_project("local", Some("beta"));
-        let unnamed = discover_args_for_project("local", None);
-
-        assert_eq!(credential_project(&named), Some("beta"));
-        assert_eq!(credential_project(&unnamed), None);
     }
 
     #[test]
