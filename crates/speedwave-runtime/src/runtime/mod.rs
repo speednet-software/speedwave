@@ -48,6 +48,7 @@ where
     f()
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 fn stats_args(ids: &[String]) -> Vec<&str> {
     let mut args = vec![
         "stats",

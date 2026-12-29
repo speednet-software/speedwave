@@ -413,15 +413,7 @@ impl ContainerRuntime for LimaRuntime {
 
     fn engine_stats(&self, ids: &[String]) -> anyhow::Result<String> {
         self.require_running()?;
-        let mut args = vec![
-            "stats",
-            "--no-stream",
-            "--no-trunc",
-            "--format",
-            "{{json .}}",
-        ];
-        args.extend(ids.iter().map(String::as_str));
-        self.nerdctl_bounded(&args)
+        self.nerdctl_bounded(&super::stats_args(ids))
     }
 
     fn vm_meminfo(&self) -> anyhow::Result<String> {

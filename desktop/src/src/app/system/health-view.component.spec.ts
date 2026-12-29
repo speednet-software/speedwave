@@ -963,6 +963,36 @@ describe('HealthViewComponent', () => {
       });
     });
 
+    describe('whole stack read failed with projects from the last read', () => {
+      it('keeps the services, shows their memory as unknown and counts no memory warning', async () => {
+        const report = withMemory(
+          { read_error: 'nerdctl ps timed out', vm_used: null, vm_allocated: null },
+          [
+            projectWith('test', {
+              services: [makeService('claude'), makeService('mcp-hub')],
+            }),
+          ]
+        );
+        await show({ ...report, read_error: 'nerdctl ps timed out' });
+
+        expect(text('health-service-test-claude')).toContain('memory unknown');
+        expect(text('health-service-test-mcp-hub')).toContain('memory unknown');
+        expect(text('health-summary-text')).toBe('The containers could not be read');
+        expect(el('health-memory-warning')).toBeNull();
+      });
+
+      it('says the containers could not be read even when a service still carries a hot reading', async () => {
+        const report = withMemory({}, [
+          projectWith('test', {
+            services: [makeService('claude', { memory: { used: 99, limit: 100 } })],
+          }),
+        ]);
+        await show({ ...report, read_error: 'nerdctl ps timed out' });
+
+        expect(text('health-summary-text')).toBe('The containers could not be read');
+      });
+    });
+
     describe('VM stopped', () => {
       it('shows the panel with host RAM and no VM figures', async () => {
         const stopped = withMemory(

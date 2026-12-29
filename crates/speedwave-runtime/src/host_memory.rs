@@ -28,8 +28,26 @@ pub(crate) fn host_total_bytes() -> Option<u64> {
 }
 
 #[cfg(windows)]
-#[expect(unsafe_code, reason = "GlobalMemoryStatusEx FFI boundary")]
 pub(crate) fn host_total_bytes() -> Option<u64> {
+    installed_bytes().or_else(usable_physical_bytes)
+}
+
+#[cfg(windows)]
+#[expect(
+    unsafe_code,
+    reason = "GetPhysicallyInstalledSystemMemory FFI boundary"
+)]
+fn installed_bytes() -> Option<u64> {
+    use windows_sys::Win32::System::SystemInformation::GetPhysicallyInstalledSystemMemory;
+    let mut kilobytes: u64 = 0;
+    // SAFETY: `kilobytes` is a valid, writable u64 for the call's output parameter.
+    let succeeded = unsafe { GetPhysicallyInstalledSystemMemory(&mut kilobytes) } != 0;
+    (succeeded && kilobytes > 0).then(|| kilobytes * 1024)
+}
+
+#[cfg(windows)]
+#[expect(unsafe_code, reason = "GlobalMemoryStatusEx FFI boundary")]
+fn usable_physical_bytes() -> Option<u64> {
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     let mut status = MEMORYSTATUSEX {
         dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
@@ -98,7 +116,7 @@ fn parse_tasklist_resident(output: &str) -> Option<u64> {
         .filter_map(|line| line.trim_end_matches('"').rsplit("\",\"").next())
         .filter_map(|memory| {
             let digits: String = memory.chars().filter(char::is_ascii_digit).collect();
-            digits.parse::<u64>().ok()
+            digits.parse::<u64>().ok().filter(|kib| *kib > 0)
         })
         .map(|kib| kib * 1024)
         .collect();
@@ -128,6 +146,10 @@ mod tests {
         assert_eq!(parse_tasklist_resident(two), Some(150 * 1024));
         assert_eq!(parse_tasklist_resident(none), None);
         assert_eq!(parse_tasklist_resident(""), None);
+        assert_eq!(
+            parse_tasklist_resident("\"vmmem\",\"1\",\"Services\",\"0\",\"0 K\"\r\n"),
+            None
+        );
     }
 
     #[cfg(unix)]

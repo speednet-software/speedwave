@@ -114,7 +114,14 @@ pub(crate) fn assemble(
                 ..VmMemory::default()
             };
             read_error = Some(error);
-            (lock(last).clone(), vm_memory)
+            (
+                lock(last)
+                    .iter()
+                    .cloned()
+                    .map(ProjectHealth::without_memory)
+                    .collect(),
+                vm_memory,
+            )
         }
     };
     *lock(last) = projects.clone();
@@ -125,6 +132,19 @@ pub(crate) fn assemble(
         read_error,
         projects,
         mdm_applied: Vec::new(),
+    }
+}
+
+impl ProjectHealth {
+    fn without_memory(self) -> Self {
+        Self {
+            services: self
+                .services
+                .into_iter()
+                .map(ServiceReport::without_memory)
+                .collect(),
+            ..self
+        }
     }
 }
 
@@ -517,5 +537,42 @@ mod tests {
         assert_eq!(json["memory"]["vm_used"], serde_json::Value::Null);
         assert_eq!(json["memory"]["vm_allocated"], serde_json::Value::Null);
         assert_eq!(json["memory"]["host_total"], 34359738368u64);
+    }
+
+    fn running_service_using(used: u64) -> ServiceReport {
+        serde_json::from_value(serde_json::json!({
+            "name": "claude",
+            "state": "running",
+            "exit_code": null,
+            "started_at": null,
+            "finished_at": null,
+            "restart_needed": null,
+            "memory": {"used": used, "limit": 2 * used},
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_failed_stack_read_reuses_the_last_services_with_their_memory_unknown() {
+        let previous = ProjectHealth {
+            services: vec![running_service_using(1 << 30)],
+            ..known("acme")
+        };
+        let last = last_of(vec![previous]);
+
+        let json = serde_json::to_value(assemble(
+            vm(true),
+            host(),
+            no_host_memory(),
+            StackRead::Failed("engine down".into()),
+            no_chat,
+            &last,
+        ))
+        .unwrap();
+
+        let service = &json["projects"][0]["services"][0];
+        assert_eq!(service["name"], "claude");
+        assert_eq!(service["state"], "running");
+        assert_eq!(service["memory"], serde_json::Value::Null);
     }
 }

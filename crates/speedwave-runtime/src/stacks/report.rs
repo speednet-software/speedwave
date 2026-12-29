@@ -1,7 +1,7 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum ServiceState {
     Running,
@@ -10,20 +10,20 @@ pub(super) enum ServiceState {
     NotCreated,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct ServiceMemory {
     pub(super) used: u64,
     pub(super) limit: u64,
 }
 
 /// A pending restart.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RestartNeeded {
     reason: String,
 }
 
 /// One service of a project.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServiceReport {
     pub(super) name: String,
     pub(super) state: ServiceState,
@@ -67,6 +67,16 @@ pub struct StackSnapshot {
     pub projects: Vec<StackProject>,
     /// The VM memory.
     pub memory: VmMemory,
+}
+
+impl ServiceReport {
+    /// The same report with its memory unknown.
+    pub fn without_memory(self) -> Self {
+        Self {
+            memory: None,
+            ..self
+        }
+    }
 }
 
 impl StackProject {

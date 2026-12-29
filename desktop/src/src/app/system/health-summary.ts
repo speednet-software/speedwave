@@ -56,8 +56,8 @@ export function healthSummary(report: SystemHealthReport): HealthSummary {
   ].filter((part) => part !== '');
   const cases: [boolean, HealthSummary][] = [
     [waiting.length > 0, { text: waiting.join(', '), tone: exited > 0 ? 'failed' : 'attention' }],
-    [memoryWarnings.length > 0, { text: memoryWarnings.join(', '), tone: 'attention' }],
     [report.read_error !== null, { text: 'The containers could not be read', tone: 'attention' }],
+    [memoryWarnings.length > 0, { text: memoryWarnings.join(', '), tone: 'attention' }],
     [!report.vm.running, { text: 'The VM is stopped', tone: 'neutral' }],
     [
       report.projects.length === 0,

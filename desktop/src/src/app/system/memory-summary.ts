@@ -34,31 +34,6 @@ interface MemoryPanel {
 }
 
 /**
- * Whether a service nears its memory limit.
- * @param service - Service of a project stack.
- */
-export function serviceMemoryHot(service: ServiceHealth): boolean {
-  const memory = service.memory;
-  return memory !== null && memory.limit > 0 && memory.used / memory.limit >= SERVICE_WARNING_RATIO;
-}
-
-/**
- * Whether the VM nears its memory allocation.
- * @param report - Latest system health report.
- */
-export function vmMemoryHot(report: SystemHealthReport): boolean {
-  const { vm_used: used, vm_allocated: allocated, read_error: failure } = report.memory;
-  return (
-    report.vm.running &&
-    failure === null &&
-    used !== null &&
-    allocated !== null &&
-    allocated > 0 &&
-    used / allocated >= VM_WARNING_RATIO
-  );
-}
-
-/**
  * What the memory column of a service row shows.
  * @param service - Service of a project stack.
  */
@@ -76,6 +51,15 @@ export function serviceMemoryCell(service: ServiceHealth): ServiceMemoryCell {
         hot: serviceMemoryHot(service),
       }
     : { kind: 'note', text: idle };
+}
+
+/**
+ * Whether a service nears its memory limit.
+ * @param service - Service of a project stack.
+ */
+export function serviceMemoryHot(service: ServiceHealth): boolean {
+  const memory = service.memory;
+  return memory !== null && memory.limit > 0 && memory.used / memory.limit >= SERVICE_WARNING_RATIO;
 }
 
 /**
@@ -113,6 +97,22 @@ export function memoryPanel(
 }
 
 /**
+ * Whether the VM nears its memory allocation.
+ * @param report - Latest system health report.
+ */
+export function vmMemoryHot(report: SystemHealthReport): boolean {
+  const { vm_used: used, vm_allocated: allocated, read_error: failure } = report.memory;
+  return (
+    report.vm.running &&
+    failure === null &&
+    used !== null &&
+    allocated !== null &&
+    allocated > 0 &&
+    used / allocated >= VM_WARNING_RATIO
+  );
+}
+
+/**
  * Type, allocation and use of the VM for its row in the Host section.
  * @param report - Latest system health report.
  */
@@ -145,12 +145,10 @@ function projectMemoryBytes(project: ProjectHealth): number | null {
 }
 
 function panelTitle(report: SystemHealthReport): string {
-  const { vm_used: used, vm_allocated: allocated, read_error: failure } = report.memory;
+  const { vm_used: used, vm_allocated: allocated } = report.memory;
   let title = 'Memory usage unavailable';
   if (!report.vm.running) {
     title = 'The VM is not running';
-  } else if (failure !== null) {
-    title = 'Memory usage unavailable';
   } else if (used !== null && allocated !== null) {
     title = `${formatBytes(used)} of ${formatBytes(allocated)} used in the VM`;
   } else if (used !== null) {

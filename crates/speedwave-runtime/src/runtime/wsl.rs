@@ -450,7 +450,7 @@ fn vm_process_resident_bytes() -> Option<u64> {
         .find_map(|image| crate::host_memory::resident_bytes_of_image(image))
 }
 
-#[cfg(not(windows))]
+#[cfg(all(test, not(windows)))]
 fn vm_process_resident_bytes() -> Option<u64> {
     None
 }
@@ -547,15 +547,7 @@ impl ContainerRuntime for WslRuntime {
     }
 
     fn engine_stats(&self, ids: &[String]) -> anyhow::Result<String> {
-        let mut args = vec![
-            "stats",
-            "--no-stream",
-            "--no-trunc",
-            "--format",
-            "{{json .}}",
-        ];
-        args.extend(ids.iter().map(String::as_str));
-        self.nerdctl_bounded(&args)
+        self.nerdctl_bounded(&super::stats_args(ids))
     }
 
     fn vm_meminfo(&self) -> anyhow::Result<String> {
