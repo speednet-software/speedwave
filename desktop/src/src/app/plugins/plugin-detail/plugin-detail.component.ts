@@ -115,336 +115,330 @@ const NO_PLUGIN_MSG = 'Plugin not loaded: reopen the plugin and try again.';
     </div>
 
     <div data-testid="detail-body">
-      <div>
-        @if (error) {
-          <div
-            class="mb-4 rounded ring-1 ring-red-500/40 bg-red-500/[0.06] px-3 py-2 text-[12px] text-red-300"
-            data-testid="detail-error"
-            role="alert"
-          >
-            {{ error }}
-          </div>
-        }
-        @if (success) {
-          <div
-            class="mb-4 rounded ring-1 ring-[rgba(52,211,153,0.4)] bg-[rgba(52,211,153,0.06)] px-3 py-2 text-[12px] text-[var(--green)]"
-            data-testid="detail-success"
-            role="status"
-          >
-            {{ success }}
-          </div>
-        }
+      @if (error) {
+        <div
+          class="mb-4 rounded ring-1 ring-red-500/40 bg-red-500/[0.06] px-3 py-2 text-[12px] text-red-300"
+          data-testid="detail-error"
+          role="alert"
+        >
+          {{ error }}
+        </div>
+      }
+      @if (success) {
+        <div
+          class="mb-4 rounded ring-1 ring-[rgba(52,211,153,0.4)] bg-[rgba(52,211,153,0.06)] px-3 py-2 text-[12px] text-[var(--green)]"
+          data-testid="detail-success"
+          role="status"
+        >
+          {{ success }}
+        </div>
+      }
 
-        @if (!plugin) {
-          <p class="mono text-[12px] text-[var(--ink-mute)]" data-testid="plugin-not-found">
-            Plugin not found.
-          </p>
-        } @else {
-          <div
-            class="mono mb-4 flex items-center gap-4 overflow-x-auto whitespace-nowrap border-b border-[var(--line)] text-[12px] sm:gap-5"
-            role="tablist"
-            data-testid="tab-bar"
-          >
-            @for (tab of visibleTabs(); track tab) {
-              <button
-                type="button"
-                role="tab"
-                class="border-b-2 px-1 pb-2"
-                [style.borderBottomColor]="activeTab === tab ? 'var(--accent)' : 'transparent'"
-                [style.color]="activeTab === tab ? 'var(--ink)' : 'var(--ink-mute)'"
-                [attr.aria-selected]="activeTab === tab"
-                [attr.data-testid]="'tab-' + tab"
-                (click)="selectTab(tab)"
+      @if (!plugin) {
+        <p class="mono text-[12px] text-[var(--ink-mute)]" data-testid="plugin-not-found">
+          Plugin not found.
+        </p>
+      } @else {
+        <div
+          class="mono mb-4 flex items-center gap-4 overflow-x-auto whitespace-nowrap border-b border-[var(--line)] text-[12px] sm:gap-5"
+          role="tablist"
+          data-testid="tab-bar"
+        >
+          @for (tab of visibleTabs(); track tab) {
+            <button
+              type="button"
+              role="tab"
+              class="border-b-2 px-1 pb-2"
+              [style.borderBottomColor]="activeTab === tab ? 'var(--accent)' : 'transparent'"
+              [style.color]="activeTab === tab ? 'var(--ink)' : 'var(--ink-mute)'"
+              [attr.aria-selected]="activeTab === tab"
+              [attr.data-testid]="'tab-' + tab"
+              (click)="selectTab(tab)"
+            >
+              {{ tab }}
+            </button>
+          }
+        </div>
+
+        @if (activeTab === 'dashboard') {
+          <div data-testid="dashboard-content">
+            <p
+              class="mb-4 text-[13px] leading-relaxed text-[var(--ink-dim)]"
+              data-testid="plugin-description"
+            >
+              {{ plugin.description }}
+            </p>
+
+            @if (plugin.instructions && plugin.verification_status === 'verified') {
+              <details
+                class="mb-4 rounded border border-[var(--line)] bg-[var(--bg-1)]"
+                data-testid="plugin-instructions-details"
+                [attr.open]="plugin.configured ? null : ''"
               >
-                {{ tab }}
-              </button>
+                <summary
+                  class="mono flex cursor-pointer items-center gap-2 px-4 py-2.5 text-[10px] uppercase tracking-widest text-[var(--ink-mute)] hover:text-[var(--ink-dim)]"
+                  data-testid="plugin-instructions-toggle"
+                >
+                  Setup &amp; usage
+                </summary>
+                <div
+                  class="prose-sw border-t border-[var(--line)] px-4 py-3 text-[13px] leading-relaxed"
+                  data-testid="plugin-instructions"
+                  [innerHTML]="renderedInstructions()"
+                  [appMermaidSlots]="renderedInstructions()"
+                ></div>
+              </details>
             }
-          </div>
-
-          @if (activeTab === 'dashboard') {
-            <div data-testid="dashboard-content">
+            @if (plugin.verification_status !== 'verified' && plugin.verification_error) {
               <p
-                class="mb-4 text-[13px] leading-relaxed text-[var(--ink-dim)]"
-                data-testid="plugin-description"
+                class="mb-4 rounded border border-red-500/30 bg-red-500/[0.04] px-4 py-3 text-[12px] leading-relaxed text-red-300"
+                data-testid="plugin-verification-error"
               >
-                {{ plugin.description }}
+                <strong class="mono mr-1 uppercase tracking-widest text-[10px]"
+                  >{{ plugin.verification_status }}:</strong
+                >
+                {{ plugin.verification_error }}
               </p>
+            }
 
-              @if (plugin.instructions && plugin.verification_status === 'verified') {
-                <details
-                  class="mb-4 rounded border border-[var(--line)] bg-[var(--bg-1)]"
-                  data-testid="plugin-instructions-details"
-                  [attr.open]="plugin.configured ? null : ''"
-                >
-                  <summary
-                    class="mono flex cursor-pointer items-center gap-2 px-4 py-2.5 text-[10px] uppercase tracking-widest text-[var(--ink-mute)] hover:text-[var(--ink-dim)]"
-                    data-testid="plugin-instructions-toggle"
-                  >
-                    Setup &amp; usage
-                  </summary>
-                  <div
-                    class="prose-sw border-t border-[var(--line)] px-4 py-3 text-[13px] leading-relaxed"
-                    data-testid="plugin-instructions"
-                    [innerHTML]="renderedInstructions()"
-                    [appMermaidSlots]="renderedInstructions()"
-                  ></div>
-                </details>
-              }
-              @if (plugin.verification_status !== 'verified' && plugin.verification_error) {
-                <p
-                  class="mb-4 rounded border border-red-500/30 bg-red-500/[0.04] px-4 py-3 text-[12px] leading-relaxed text-red-300"
-                  data-testid="plugin-verification-error"
-                >
-                  <strong class="mono mr-1 uppercase tracking-widest text-[10px]"
-                    >{{ plugin.verification_status }}:</strong
-                  >
-                  {{ plugin.verification_error }}
-                </p>
-              }
+            @if (plugin.service_id) {
+              <div
+                class="mb-4 rounded border border-[var(--line)] bg-[var(--bg-1)] p-4"
+                data-testid="plugin-access"
+              >
+                <app-integration-access
+                  [project]="project()"
+                  [service]="plugin.service_id"
+                  [displayName]="plugin.name"
+                />
+              </div>
+            }
 
-              @if (plugin.service_id) {
-                <div
-                  class="mb-4 rounded border border-[var(--line)] bg-[var(--bg-1)] p-4"
-                  data-testid="plugin-access"
-                >
-                  <app-integration-access
-                    [project]="project()"
-                    [service]="plugin.service_id"
-                    [displayName]="plugin.name"
-                  />
+            <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
+              <div
+                class="rounded border border-[var(--line)] bg-[var(--bg-1)] p-4"
+                data-testid="status-card"
+              >
+                <div class="mono text-[10px] uppercase tracking-widest text-[var(--ink-mute)]">
+                  status
                 </div>
-              }
-
-              <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
                 <div
-                  class="rounded border border-[var(--line)] bg-[var(--bg-1)] p-4"
-                  data-testid="status-card"
+                  class="mt-1 flex items-center gap-2 text-[15px]"
+                  [style.color]="plugin.enabled ? 'var(--green)' : 'var(--ink-mute)'"
+                  data-testid="status-line"
                 >
-                  <div class="mono text-[10px] uppercase tracking-widest text-[var(--ink-mute)]">
-                    status
-                  </div>
-                  <div
-                    class="mt-1 flex items-center gap-2 text-[15px]"
-                    [style.color]="plugin.enabled ? 'var(--green)' : 'var(--ink-mute)'"
-                    data-testid="status-line"
-                  >
-                    <span
-                      class="dot"
-                      [style.background]="plugin.enabled ? 'var(--green)' : 'var(--ink-mute)'"
-                    ></span>
-                    {{ plugin.enabled ? 'running' : 'disabled' }}
-                  </div>
-                  <div
-                    class="mono mt-2 text-[11px] text-[var(--ink-mute)]"
-                    data-testid="status-detail"
-                  >
-                    {{ statusDetail() }}
-                  </div>
+                  <span
+                    class="dot"
+                    [style.background]="plugin.enabled ? 'var(--green)' : 'var(--ink-mute)'"
+                  ></span>
+                  {{ plugin.enabled ? 'running' : 'disabled' }}
+                </div>
+                <div
+                  class="mono mt-2 text-[11px] text-[var(--ink-mute)]"
+                  data-testid="status-detail"
+                >
+                  {{ statusDetail() }}
                 </div>
               </div>
+            </div>
 
-              @if (plugin.requires_integrations.length > 0) {
-                <div class="mt-4" data-testid="integration-requirements">
-                  <h3
-                    class="mono mb-2 text-[10px] uppercase tracking-widest text-[var(--ink-mute)]"
+            @if (plugin.requires_integrations.length > 0) {
+              <div class="mt-4" data-testid="integration-requirements">
+                <h3 class="mono mb-2 text-[10px] uppercase tracking-widest text-[var(--ink-mute)]">
+                  Required integrations
+                </h3>
+                @for (integration of plugin.requires_integrations; track integration) {
+                  <div
+                    class="mono mb-2 flex items-center gap-2 rounded border px-3 py-2 text-[12px]"
+                    [style.borderColor]="
+                      integrationStatuses.get(integration)
+                        ? 'rgba(52, 211, 153, 0.4)'
+                        : 'rgba(239, 68, 68, 0.4)'
+                    "
+                    [style.color]="
+                      integrationStatuses.get(integration) ? 'var(--green)' : 'var(--accent)'
+                    "
+                    [attr.data-testid]="'integration-status-' + integration"
                   >
-                    Required integrations
-                  </h3>
-                  @for (integration of plugin.requires_integrations; track integration) {
-                    <div
-                      class="mono mb-2 flex items-center gap-2 rounded border px-3 py-2 text-[12px]"
-                      [style.borderColor]="
-                        integrationStatuses.get(integration)
-                          ? 'rgba(52, 211, 153, 0.4)'
-                          : 'rgba(239, 68, 68, 0.4)'
-                      "
-                      [style.color]="
-                        integrationStatuses.get(integration) ? 'var(--green)' : 'var(--accent)'
-                      "
-                      [attr.data-testid]="'integration-status-' + integration"
-                    >
-                      @if (integrationStatuses.get(integration)) {
-                        <span aria-hidden="true">✓</span>
-                        {{ integration }} — Connected
-                      } @else {
-                        <span aria-hidden="true">!</span>
-                        {{ integration }} — Not configured
-                      }
-                    </div>
-                  }
-                  @if (missingIntegrations.length > 0) {
-                    <button
-                      type="button"
-                      class="mono mt-2 rounded border border-[var(--accent-dim)] bg-[var(--accent)] px-3 py-1 text-[11px] font-medium text-[var(--on-accent)]"
-                      data-testid="btn-go-integrations"
-                      (click)="goToIntegrations()"
-                    >
-                      Configure integrations →
-                    </button>
-                  }
+                    @if (integrationStatuses.get(integration)) {
+                      <span aria-hidden="true">✓</span>
+                      {{ integration }} — Connected
+                    } @else {
+                      <span aria-hidden="true">!</span>
+                      {{ integration }} — Not configured
+                    }
+                  </div>
+                }
+                @if (missingIntegrations.length > 0) {
+                  <button
+                    type="button"
+                    class="mono mt-2 rounded border border-[var(--accent-dim)] bg-[var(--accent)] px-3 py-1 text-[11px] font-medium text-[var(--on-accent)]"
+                    data-testid="btn-go-integrations"
+                    (click)="goToIntegrations()"
+                  >
+                    Configure integrations →
+                  </button>
+                }
+              </div>
+            }
+
+            @if (plugin.has_host_bridge) {
+              <app-bridge-connection [slug]="plugin.slug" />
+            }
+
+            <div
+              class="mt-8 rounded border border-red-500/30 bg-red-500/[0.04] p-4"
+              data-testid="danger-zone"
+            >
+              <h3 class="mono mb-2 text-[12px] font-semibold text-red-300">danger zone</h3>
+              <p class="mb-3 text-[12px] leading-relaxed text-[var(--ink-dim)]">
+                Uninstalling removes the plugin from
+                <code class="mono">~/.speedwave/plugins/{{ plugin.slug }}/</code>, deletes its
+                per-project credentials, and disables it in your config. Containers will be
+                recreated on the next project restart.
+              </p>
+              @if (confirmingRemove) {
+                <div class="flex items-center gap-3">
+                  <span class="mono text-[12px] text-red-300" data-testid="uninstall-confirm-prompt"
+                    >Are you sure?</span
+                  >
+                  <button
+                    type="button"
+                    class="mono rounded border border-red-500/40 bg-red-500/[0.08] px-3 py-1 text-[11px] font-medium text-red-300 hover:bg-red-500/[0.12] disabled:opacity-50"
+                    data-testid="uninstall-confirm-btn"
+                    [disabled]="removing"
+                    (click)="onConfirmUninstall()"
+                  >
+                    $ yes, uninstall
+                  </button>
+                  <button
+                    type="button"
+                    class="mono rounded border border-[var(--line-strong)] bg-[var(--bg-2)] px-3 py-1 text-[11px] text-[var(--ink-mute)] hover:text-[var(--ink)] disabled:opacity-50"
+                    data-testid="uninstall-cancel-btn"
+                    [disabled]="removing"
+                    (click)="confirmingRemove = false"
+                  >
+                    cancel
+                  </button>
                 </div>
+              } @else {
+                <button
+                  type="button"
+                  class="mono rounded border border-red-500/40 bg-transparent px-3 py-1 text-[11px] font-medium text-red-300 hover:bg-red-500/[0.08]"
+                  data-testid="uninstall-btn"
+                  (click)="confirmingRemove = true"
+                >
+                  $ uninstall plugin
+                </button>
               }
+            </div>
+          </div>
+        }
 
-              @if (plugin.has_host_bridge) {
-                <app-bridge-connection [slug]="plugin.slug" />
-              }
-
-              <div
-                class="mt-8 rounded border border-red-500/30 bg-red-500/[0.04] p-4"
-                data-testid="danger-zone"
-              >
-                <h3 class="mono mb-2 text-[12px] font-semibold text-red-300">danger zone</h3>
-                <p class="mb-3 text-[12px] leading-relaxed text-[var(--ink-dim)]">
-                  Uninstalling removes the plugin from
-                  <code class="mono">~/.speedwave/plugins/{{ plugin.slug }}/</code>, deletes its
-                  per-project credentials, and disables it in your config. Containers will be
-                  recreated on the next project restart.
-                </p>
-                @if (confirmingRemove) {
-                  <div class="flex items-center gap-3">
-                    <span
-                      class="mono text-[12px] text-red-300"
-                      data-testid="uninstall-confirm-prompt"
-                      >Are you sure?</span
+        @if (activeTab === 'settings') {
+          <div data-testid="settings-content">
+            @if (plugin.auth_fields.length > 0 && plugin.verification_status === 'verified') {
+              <section class="mb-8" data-testid="credentials-section">
+                <h3 class="mono mb-3 text-[14px] text-[var(--ink)]">Credentials</h3>
+                <app-plugin-credentials-form
+                  [authFields]="plugin.auth_fields"
+                  [configuredFields]="plugin.configured_fields"
+                  [currentValues]="plugin.current_values"
+                  [inFlight]="saving"
+                  [providerLabel]="plugin.name"
+                  [oauthConfigured]="plugin.configured"
+                  [oauthStatus]="oauthStatus"
+                  [oauthRedirectUri]="oauthRedirectUri"
+                  [oauthStatusMessage]="oauthStatusMessage"
+                  (save)="onSaveCredentials($event)"
+                  (clear)="confirmingReset = true"
+                  (clearField)="onClearField($event)"
+                  (authorizeOauth)="handleStartPluginOAuth()"
+                  (cancelOauth)="handleCancelPluginOAuth()"
+                />
+                @if (confirmingReset) {
+                  <div class="mt-4 flex items-center gap-3">
+                    <span class="mono text-[12px] text-red-300" data-testid="reset-confirm-prompt"
+                      >Delete all stored credentials? They cannot be recovered.</span
                     >
                     <button
                       type="button"
                       class="mono rounded border border-red-500/40 bg-red-500/[0.08] px-3 py-1 text-[11px] font-medium text-red-300 hover:bg-red-500/[0.12] disabled:opacity-50"
-                      data-testid="uninstall-confirm-btn"
-                      [disabled]="removing"
-                      (click)="onConfirmUninstall()"
+                      data-testid="reset-confirm-btn"
+                      [disabled]="resetting"
+                      (click)="onResetCredentials()"
                     >
-                      $ yes, uninstall
+                      $ yes, reset
                     </button>
                     <button
                       type="button"
                       class="mono rounded border border-[var(--line-strong)] bg-[var(--bg-2)] px-3 py-1 text-[11px] text-[var(--ink-mute)] hover:text-[var(--ink)] disabled:opacity-50"
-                      data-testid="uninstall-cancel-btn"
-                      [disabled]="removing"
-                      (click)="confirmingRemove = false"
+                      data-testid="reset-cancel-btn"
+                      [disabled]="resetting"
+                      (click)="confirmingReset = false"
                     >
                       cancel
                     </button>
                   </div>
-                } @else {
-                  <button
-                    type="button"
-                    class="mono rounded border border-red-500/40 bg-transparent px-3 py-1 text-[11px] font-medium text-red-300 hover:bg-red-500/[0.08]"
-                    data-testid="uninstall-btn"
-                    (click)="confirmingRemove = true"
-                  >
-                    $ uninstall plugin
-                  </button>
                 }
-              </div>
-            </div>
-          }
+              </section>
+            }
 
-          @if (activeTab === 'settings') {
-            <div data-testid="settings-content">
-              @if (plugin.auth_fields.length > 0 && plugin.verification_status === 'verified') {
-                <section class="mb-8" data-testid="credentials-section">
-                  <h3 class="mono mb-3 text-[14px] text-[var(--ink)]">Credentials</h3>
-                  <app-plugin-credentials-form
-                    [authFields]="plugin.auth_fields"
-                    [configuredFields]="plugin.configured_fields"
-                    [currentValues]="plugin.current_values"
-                    [inFlight]="saving"
-                    [providerLabel]="plugin.name"
-                    [oauthConfigured]="plugin.configured"
-                    [oauthStatus]="oauthStatus"
-                    [oauthRedirectUri]="oauthRedirectUri"
-                    [oauthStatusMessage]="oauthStatusMessage"
-                    (save)="onSaveCredentials($event)"
-                    (clear)="confirmingReset = true"
-                    (clearField)="onClearField($event)"
-                    (authorizeOauth)="handleStartPluginOAuth()"
-                    (cancelOauth)="handleCancelPluginOAuth()"
-                  />
-                  @if (confirmingReset) {
-                    <div class="mt-4 flex items-center gap-3">
-                      <span class="mono text-[12px] text-red-300" data-testid="reset-confirm-prompt"
-                        >Delete all stored credentials? They cannot be recovered.</span
-                      >
-                      <button
-                        type="button"
-                        class="mono rounded border border-red-500/40 bg-red-500/[0.08] px-3 py-1 text-[11px] font-medium text-red-300 hover:bg-red-500/[0.12] disabled:opacity-50"
-                        data-testid="reset-confirm-btn"
-                        [disabled]="resetting"
-                        (click)="onResetCredentials()"
-                      >
-                        $ yes, reset
-                      </button>
-                      <button
-                        type="button"
-                        class="mono rounded border border-[var(--line-strong)] bg-[var(--bg-2)] px-3 py-1 text-[11px] text-[var(--ink-mute)] hover:text-[var(--ink)] disabled:opacity-50"
-                        data-testid="reset-cancel-btn"
-                        [disabled]="resetting"
-                        (click)="confirmingReset = false"
-                      >
-                        cancel
-                      </button>
-                    </div>
-                  }
-                </section>
-              }
+            @if (plugin.settings_schema) {
+              <section data-testid="schema-settings-section">
+                <h3 class="mono mb-3 text-[14px] text-[var(--ink)]">Settings</h3>
+                <app-plugin-settings-form
+                  [schema]="plugin.settings_schema"
+                  [values]="settings"
+                  (save)="onSaveSettings($event)"
+                />
+              </section>
+            }
 
-              @if (plugin.settings_schema) {
-                <section data-testid="schema-settings-section">
-                  <h3 class="mono mb-3 text-[14px] text-[var(--ink)]">Settings</h3>
-                  <app-plugin-settings-form
-                    [schema]="plugin.settings_schema"
-                    [values]="settings"
-                    (save)="onSaveSettings($event)"
-                  />
-                </section>
-              }
-
-              @if (
-                (plugin.auth_fields.length === 0 || plugin.verification_status !== 'verified') &&
-                !plugin.settings_schema
-              ) {
-                <p class="mono text-[12px] text-[var(--ink-mute)]" data-testid="no-settings-msg">
-                  This plugin exposes no credentials or settings.
-                </p>
-              }
-            </div>
-          }
-
-          @if (activeTab === 'changelog') {
-            <div data-testid="changelog-content">
-              @if (changelogAvailable()) {
-                <div
-                  class="prose-sw text-[13px] leading-relaxed"
-                  data-testid="plugin-changelog"
-                  [innerHTML]="renderedChangelog()"
-                  [appMermaidSlots]="renderedChangelog()"
-                ></div>
-              } @else {
-                <p class="mono text-[12px] text-[var(--ink-mute)]" data-testid="no-changelog-msg">
-                  No changelog available.
-                </p>
-              }
-            </div>
-          }
-
-          @if (activeTab === 'logs') {
-            <div data-testid="logs-content">
-              <p class="mono text-[12px] text-[var(--ink-mute)]" data-testid="logs-link-hint">
-                Per-plugin logs stream from the global Logs view.
-                <button
-                  type="button"
-                  class="mono text-[var(--accent)] hover:underline"
-                  data-testid="logs-link"
-                  (click)="goToLogs()"
-                >
-                  Open logs →
-                </button>
+            @if (
+              (plugin.auth_fields.length === 0 || plugin.verification_status !== 'verified') &&
+              !plugin.settings_schema
+            ) {
+              <p class="mono text-[12px] text-[var(--ink-mute)]" data-testid="no-settings-msg">
+                This plugin exposes no credentials or settings.
               </p>
-            </div>
-          }
+            }
+          </div>
         }
-      </div>
+
+        @if (activeTab === 'changelog') {
+          <div data-testid="changelog-content">
+            @if (changelogAvailable()) {
+              <div
+                class="prose-sw text-[13px] leading-relaxed"
+                data-testid="plugin-changelog"
+                [innerHTML]="renderedChangelog()"
+                [appMermaidSlots]="renderedChangelog()"
+              ></div>
+            } @else {
+              <p class="mono text-[12px] text-[var(--ink-mute)]" data-testid="no-changelog-msg">
+                No changelog available.
+              </p>
+            }
+          </div>
+        }
+
+        @if (activeTab === 'logs') {
+          <div data-testid="logs-content">
+            <p class="mono text-[12px] text-[var(--ink-mute)]" data-testid="logs-link-hint">
+              Per-plugin logs stream from the global Logs view.
+              <button
+                type="button"
+                class="mono text-[var(--accent)] hover:underline"
+                data-testid="logs-link"
+                (click)="goToLogs()"
+              >
+                Open logs →
+              </button>
+            </p>
+          </div>
+        }
+      }
     </div>
   `,
   host: {

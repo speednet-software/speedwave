@@ -140,155 +140,151 @@ const RESOURCE_ONLY_INSTALL_STEPS: readonly SetupStep[] = [
           $ install plugin
         </button>
       </div>
-      <div>
-        @if (error) {
-          <div
-            class="mb-4 rounded ring-1 ring-red-500/40 bg-red-500/[0.06] px-3 py-2 text-[12px] text-red-300"
-            data-testid="plugins-error"
-            role="alert"
-          >
-            {{ error }}
-          </div>
-        }
-        @if (success) {
-          <div
-            class="mb-4 rounded ring-1 ring-[rgba(52,211,153,0.4)] bg-[rgba(52,211,153,0.06)] px-3 py-2 text-[12px] text-[var(--green)]"
-            data-testid="plugins-success"
-            role="status"
-          >
-            {{ success }}
-          </div>
-        }
+      @if (error) {
+        <div
+          class="mb-4 rounded ring-1 ring-red-500/40 bg-red-500/[0.06] px-3 py-2 text-[12px] text-red-300"
+          data-testid="plugins-error"
+          role="alert"
+        >
+          {{ error }}
+        </div>
+      }
+      @if (success) {
+        <div
+          class="mb-4 rounded ring-1 ring-[rgba(52,211,153,0.4)] bg-[rgba(52,211,153,0.06)] px-3 py-2 text-[12px] text-[var(--green)]"
+          data-testid="plugins-success"
+          role="status"
+        >
+          {{ success }}
+        </div>
+      }
 
-        @if (plugins.length === 0) {
-          <p
-            class="mono py-10 text-center text-[12px] text-[var(--ink-mute)]"
-            data-testid="empty-state"
-          >
-            No plugins installed. Click "$ install plugin" to add one.
-          </p>
-        } @else {
-          <div
-            class="overflow-hidden rounded border border-[var(--line)]"
-            data-testid="plugins-table-wrapper"
-          >
-            <table class="w-full text-[13px]" data-testid="plugins-table">
-              <caption class="sr-only">
-                Installed plugins
-              </caption>
-              <thead
-                class="mono border-b border-[var(--line)] bg-[var(--bg-1)] text-[10px] uppercase tracking-widest text-[var(--ink-mute)]"
-              >
-                <tr>
-                  <th class="px-4 py-2 text-left font-normal" scope="col">plugin</th>
-                  <th class="px-4 py-2 text-left font-normal" scope="col">type</th>
-                  <th class="hidden px-4 py-2 text-left font-normal md:table-cell" scope="col">
-                    ver
-                  </th>
-                  <th class="hidden px-4 py-2 text-left font-normal md:table-cell" scope="col">
-                    tools
-                  </th>
-                  <th class="hidden px-4 py-2 text-left font-normal lg:table-cell" scope="col">
-                    signed
-                  </th>
-                  <th class="px-4 py-2 text-right font-normal" scope="col">on</th>
-                </tr>
-              </thead>
-              <tbody class="divide-y divide-[var(--line)]">
-                @for (plugin of plugins; track plugin.slug; let idx = $index) {
-                  <tr
-                    class="hover-bg cursor-pointer"
-                    [attr.data-testid]="'plugins-row-' + plugin.slug"
-                    (click)="navigateToPlugin(plugin.slug)"
-                    (keydown.enter)="navigateToPlugin(plugin.slug)"
-                    tabindex="0"
-                    role="link"
-                    [attr.aria-label]="'Open ' + plugin.name"
-                  >
-                    <td class="px-4 py-2.5">
-                      <div class="flex items-center gap-2">
-                        <span [style.color]="dotColour(idx)" aria-hidden="true">●</span>
-                        <div>
-                          <div class="text-[var(--ink)]" data-testid="plugins-row-name">
-                            {{ plugin.name }}
-                          </div>
-                          <div
-                            class="mono text-[10px] text-[var(--ink-mute)]"
-                            data-testid="plugins-row-tagline"
-                          >
-                            {{ plugin.description }}
-                          </div>
+      @if (plugins.length === 0) {
+        <p
+          class="mono py-10 text-center text-[12px] text-[var(--ink-mute)]"
+          data-testid="empty-state"
+        >
+          No plugins installed. Click "$ install plugin" to add one.
+        </p>
+      } @else {
+        <div
+          class="overflow-hidden rounded border border-[var(--line)]"
+          data-testid="plugins-table-wrapper"
+        >
+          <table class="w-full text-[13px]" data-testid="plugins-table">
+            <caption class="sr-only">
+              Installed plugins
+            </caption>
+            <thead
+              class="mono border-b border-[var(--line)] bg-[var(--bg-1)] text-[10px] uppercase tracking-widest text-[var(--ink-mute)]"
+            >
+              <tr>
+                <th class="px-4 py-2 text-left font-normal" scope="col">plugin</th>
+                <th class="px-4 py-2 text-left font-normal" scope="col">type</th>
+                <th class="hidden px-4 py-2 text-left font-normal md:table-cell" scope="col">
+                  ver
+                </th>
+                <th class="hidden px-4 py-2 text-left font-normal md:table-cell" scope="col">
+                  tools
+                </th>
+                <th class="hidden px-4 py-2 text-left font-normal lg:table-cell" scope="col">
+                  signed
+                </th>
+                <th class="px-4 py-2 text-right font-normal" scope="col">on</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-[var(--line)]">
+              @for (plugin of plugins; track plugin.slug; let idx = $index) {
+                <tr
+                  class="hover-bg cursor-pointer"
+                  [attr.data-testid]="'plugins-row-' + plugin.slug"
+                  (click)="navigateToPlugin(plugin.slug)"
+                  (keydown.enter)="navigateToPlugin(plugin.slug)"
+                  tabindex="0"
+                  role="link"
+                  [attr.aria-label]="'Open ' + plugin.name"
+                >
+                  <td class="px-4 py-2.5">
+                    <div class="flex items-center gap-2">
+                      <span [style.color]="dotColour(idx)" aria-hidden="true">●</span>
+                      <div>
+                        <div class="text-[var(--ink)]" data-testid="plugins-row-name">
+                          {{ plugin.name }}
+                        </div>
+                        <div
+                          class="mono text-[10px] text-[var(--ink-mute)]"
+                          data-testid="plugins-row-tagline"
+                        >
+                          {{ plugin.description }}
                         </div>
                       </div>
-                    </td>
-                    <td class="px-4 py-2.5">
-                      @if (plugin.service_id) {
-                        <span class="pill teal" data-testid="plugins-row-type">mcp</span>
-                      } @else {
-                        <span class="pill" data-testid="plugins-row-type">resource</span>
-                      }
-                    </td>
-                    <td
-                      class="mono hidden px-4 py-2.5 text-[var(--ink-mute)] md:table-cell"
-                      data-testid="plugins-row-ver"
-                    >
-                      v{{ plugin.version }}
-                    </td>
-                    <td
-                      class="mono hidden px-4 py-2.5 text-[var(--ink-dim)] md:table-cell"
-                      data-testid="plugins-row-tools"
-                    >
-                      {{ toolsLabelFor(plugin) }}
-                    </td>
-                    <td class="hidden px-4 py-2.5 lg:table-cell">
-                      @if (isVerified(plugin)) {
-                        <span class="pill green" data-testid="plugins-row-signed">✓ ed25519</span>
-                      } @else {
-                        <span
-                          class="pill red"
-                          [attr.title]="
-                            plugin.verification_error || verificationStatusLabel(plugin)
-                          "
-                          [attr.data-testid]="'plugins-row-unverified-' + plugin.slug"
-                          >⚠ {{ verificationStatusLabel(plugin) }}</span
-                        >
-                      }
-                    </td>
-                    <td class="px-4 py-2.5 text-right">
-                      <button
-                        type="button"
-                        class="toggle ml-auto"
-                        [class.on]="plugin.enabled"
-                        [attr.aria-pressed]="plugin.enabled"
-                        [attr.aria-label]="(plugin.enabled ? 'Disable ' : 'Enable ') + plugin.name"
-                        [attr.data-testid]="'plugins-row-toggle-' + plugin.slug"
-                        [disabled]="!isVerified(plugin)"
-                        [attr.title]="
-                          isVerified(plugin)
-                            ? null
-                            : 'Plugin cannot be enabled: ' +
-                              (plugin.verification_error || verificationStatusLabel(plugin))
-                        "
-                        (click)="onRowToggle(plugin, $event)"
-                      ></button>
-                    </td>
-                  </tr>
-                }
-              </tbody>
-            </table>
-          </div>
-        }
-        <p class="mt-4 text-[12px] text-[var(--ink-mute)]" data-testid="plugins-catalog-note">
-          Install or remove plugins for all projects in
-          <a
-            routerLink="/settings"
-            fragment="section-plugin-catalog"
-            class="mono text-[var(--accent)] hover:underline"
-            data-testid="plugins-catalog-link"
-            >Settings, Plugin catalog</a
-          >.
-        </p>
-      </div>
+                    </div>
+                  </td>
+                  <td class="px-4 py-2.5">
+                    @if (plugin.service_id) {
+                      <span class="pill teal" data-testid="plugins-row-type">mcp</span>
+                    } @else {
+                      <span class="pill" data-testid="plugins-row-type">resource</span>
+                    }
+                  </td>
+                  <td
+                    class="mono hidden px-4 py-2.5 text-[var(--ink-mute)] md:table-cell"
+                    data-testid="plugins-row-ver"
+                  >
+                    v{{ plugin.version }}
+                  </td>
+                  <td
+                    class="mono hidden px-4 py-2.5 text-[var(--ink-dim)] md:table-cell"
+                    data-testid="plugins-row-tools"
+                  >
+                    {{ toolsLabelFor(plugin) }}
+                  </td>
+                  <td class="hidden px-4 py-2.5 lg:table-cell">
+                    @if (isVerified(plugin)) {
+                      <span class="pill green" data-testid="plugins-row-signed">✓ ed25519</span>
+                    } @else {
+                      <span
+                        class="pill red"
+                        [attr.title]="plugin.verification_error || verificationStatusLabel(plugin)"
+                        [attr.data-testid]="'plugins-row-unverified-' + plugin.slug"
+                        >⚠ {{ verificationStatusLabel(plugin) }}</span
+                      >
+                    }
+                  </td>
+                  <td class="px-4 py-2.5 text-right">
+                    <button
+                      type="button"
+                      class="toggle ml-auto"
+                      [class.on]="plugin.enabled"
+                      [attr.aria-pressed]="plugin.enabled"
+                      [attr.aria-label]="(plugin.enabled ? 'Disable ' : 'Enable ') + plugin.name"
+                      [attr.data-testid]="'plugins-row-toggle-' + plugin.slug"
+                      [disabled]="!isVerified(plugin)"
+                      [attr.title]="
+                        isVerified(plugin)
+                          ? null
+                          : 'Plugin cannot be enabled: ' +
+                            (plugin.verification_error || verificationStatusLabel(plugin))
+                      "
+                      (click)="onRowToggle(plugin, $event)"
+                    ></button>
+                  </td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </div>
+      }
+      <p class="mt-4 text-[12px] text-[var(--ink-mute)]" data-testid="plugins-catalog-note">
+        Install or remove plugins for all projects in
+        <a
+          routerLink="/settings"
+          fragment="section-plugin-catalog"
+          class="mono text-[var(--accent)] hover:underline"
+          data-testid="plugins-catalog-link"
+          >Settings, Plugin catalog</a
+        >.
+      </p>
     </div>
   `,
   host: {

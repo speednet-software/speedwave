@@ -118,10 +118,7 @@ const KEY_TARGETS = new Map<string, (index: number, count: number) => number>([
           {{ diagnosticsExporting() ? 'exporting…' : 'Export diagnostics' }}
         </button>
         @if (!project()) {
-          <span
-            class="mono hidden text-[11px] text-[var(--ink-mute)] lg:inline"
-            data-testid="logs-export-hint"
-          >
+          <span class="mono text-[11px] text-[var(--ink-mute)]" data-testid="logs-export-hint">
             Choose a project to export diagnostics
           </span>
         }
