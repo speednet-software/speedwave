@@ -3,7 +3,8 @@ use super::{browser, oauth_compat};
 use speedwave_secret_store::SecretStore;
 use std::path::{Path, PathBuf};
 
-pub(super) fn ide_lock_dir(data_dir: &Path, project: &str) -> PathBuf {
+/// Directory of the IDE bridge lock files of one project.
+pub fn ide_lock_dir(data_dir: &Path, project: &str) -> PathBuf {
     ide_lock_root(data_dir).join(project)
 }
 

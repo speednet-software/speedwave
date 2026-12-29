@@ -12,6 +12,7 @@ fn cleanup_project_dirs_in(project: &str, data_dir: &Path) {
         "proxy",
         "snapshots",
         "usage",
+        "ide-bridge",
         crate::consts::OAUTH_SUBDIR,
         "projects",
     ] {
@@ -1121,6 +1122,27 @@ mod tests {
             !data_dir.join("usage").join("first").exists(),
             "usage/first must be removed on project removal"
         );
+    }
+
+    #[test]
+    fn remove_project_removes_only_its_own_ide_lock_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        add_two(tmp.path(), &data_dir);
+        for project in ["first", "second"] {
+            let lock_dir = data_dir.join("ide-bridge").join(project);
+            std::fs::create_dir_all(&lock_dir).unwrap();
+            std::fs::write(lock_dir.join("4711.lock"), b"{}").unwrap();
+        }
+
+        remove_project_with_data_dir("first", &data_dir).unwrap();
+
+        assert!(!data_dir.join("ide-bridge").join("first").exists());
+        assert!(data_dir
+            .join("ide-bridge")
+            .join("second")
+            .join("4711.lock")
+            .exists());
     }
 
     #[test]
