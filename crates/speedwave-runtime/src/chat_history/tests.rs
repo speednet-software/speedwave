@@ -890,3 +890,41 @@ fn a_header_is_not_read_from_a_file_that_is_not_a_regular_one() {
 
     outcome.unwrap();
 }
+
+#[cfg(unix)]
+#[test]
+fn a_fifo_in_the_history_directory_is_not_opened() {
+    let dir = tempfile::tempdir().unwrap();
+    let history = history(&dir);
+    let recorder = history.begin_session(start(None), Box::new(FakeExporter::default()));
+    record_turn(&recorder, FIRST, "question", "answer text", "r1");
+    drop(recorder);
+    let path = dir
+        .path()
+        .join(crate::consts::CHAT_HISTORY_SUBDIR)
+        .join("demo")
+        .join(format!("{FIRST}.jsonl"));
+    std::fs::remove_file(&path).unwrap();
+    rustix::fs::mknodat(
+        rustix::fs::CWD,
+        &path,
+        rustix::fs::FileType::Fifo,
+        rustix::fs::Mode::from_raw_mode(0o600),
+        0,
+    )
+    .unwrap();
+    let (done, finished) = std::sync::mpsc::channel();
+
+    std::thread::spawn(move || {
+        let outcome = (
+            history.check_resume(FIRST, CLAUDE).is_ok(),
+            history.read(FIRST).is_err(),
+        );
+        let _ = done.send(outcome);
+    });
+
+    let outcome = finished
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the read blocked on the FIFO");
+    assert_eq!(outcome, (true, true));
+}

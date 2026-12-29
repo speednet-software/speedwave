@@ -359,6 +359,26 @@ pub fn sweep_stale_atomic_write_temp_files(dir: &Path) -> usize {
 pub fn read_regular_file_no_follow(path: &Path) -> Result<Option<String>, String> {
     use std::io::Read;
 
+    open_regular_file_no_follow(path)?
+        .map(|mut file| {
+            let mut buf = String::new();
+            file.read_to_string(&mut buf)
+                .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+            Ok(buf)
+        })
+        .transpose()
+}
+
+pub fn open_regular_file_no_follow(path: &Path) -> Result<Option<std::fs::File>, String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_file() => open_without_following(path),
+        Ok(_) => Err(format!("not a regular file: {}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("cannot stat {}: {e}", path.display())),
+    }
+}
+
+fn open_without_following(path: &Path) -> Result<Option<std::fs::File>, String> {
     let mut opts = std::fs::OpenOptions::new();
     opts.read(true);
     #[cfg(unix)]
@@ -373,30 +393,27 @@ pub fn read_regular_file_no_follow(path: &Path) -> Result<Option<String>, String
         use std::os::windows::fs::OpenOptionsExt;
         opts.custom_flags(0x0020_0000);
     }
-    let mut file = match opts.open(path) {
-        Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("cannot open {}: {e}", path.display())),
-    };
+    match opts.open(path) {
+        Ok(file) => confirm_regular(file, path).map(Some),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("cannot open {}: {e}", path.display())),
+    }
+}
+
+fn confirm_regular(file: std::fs::File, path: &Path) -> Result<std::fs::File, String> {
     let meta = file
         .metadata()
         .map_err(|e| format!("cannot stat {}: {e}", path.display()))?;
-    #[cfg(windows)]
-    {
-        if meta.file_type().is_symlink() {
-            return Err(format!(
-                "cannot open {}: refusing symlink/junction",
-                path.display()
-            ));
-        }
+    if cfg!(windows) && meta.file_type().is_symlink() {
+        Err(format!(
+            "cannot open {}: refusing symlink/junction",
+            path.display()
+        ))
+    } else if meta.file_type().is_file() {
+        Ok(file)
+    } else {
+        Err(format!("not a regular file: {}", path.display()))
     }
-    if !meta.file_type().is_file() {
-        return Err(format!("not a regular file: {}", path.display()));
-    }
-    let mut buf = String::new();
-    file.read_to_string(&mut buf)
-        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    Ok(Some(buf))
 }
 
 /// `0o600` on Unix) and its parent dir if missing. SSOT lock primitive — callers
