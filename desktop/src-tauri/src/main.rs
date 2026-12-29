@@ -705,7 +705,7 @@ fn main() {
 
                 session_refresh::start_sync(app.handle().clone());
             } else {
-                log::info!("setup not started, deferring IDE Bridge / mcp-os / token refresh / link_cli until setup completes");
+                log::info!("setup not started, deferring mcp-os / token refresh / link_cli until setup completes");
             }
 
             let handle = updater::spawn_auto_check(app.handle().clone());
