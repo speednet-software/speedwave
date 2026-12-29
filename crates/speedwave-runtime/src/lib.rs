@@ -250,9 +250,7 @@ pub mod api {
     pub mod harness {
         pub use crate::harness::{
             check_signed_in, claude_code, claude_code_tool, claude_code_version, needs_login,
-            probe_signed_in, HarnessAdapter, HarnessAuthProbe, HarnessCapabilities,
-            HarnessCredentials, HarnessImage, HarnessInteractive, HarnessLogin, HarnessManifest,
-            HarnessPlugin, Interactive, ModelAccess, WireFormat,
+            probe_signed_in, HarnessCapabilities, HarnessManifest, HarnessPlugin, Interactive,
         };
     }
     /// Items of `host_listener` that other crates use.

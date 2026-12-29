@@ -7,14 +7,7 @@ import type { HarnessCapabilities, HarnessInfo } from '../models/harness';
 
 const ALL: HarnessCapabilities = {
   control_channel: true,
-  resume_from_message: true,
-  subagents: true,
-  workflow: true,
-  user_questions: true,
   plan_limits: true,
-  ide: true,
-  statusline: true,
-  slash_commands: true,
 };
 
 describe('HarnessService', () => {
@@ -56,7 +49,6 @@ describe('HarnessService', () => {
 
     expect(service.reports('plan_limits')).toBe(false);
     expect(service.reports('control_channel')).toBe(false);
-    expect(service.reports('subagents')).toBe(true);
   });
 
   it('keeps elements in place and names the harness neutrally until the backend answers', () => {

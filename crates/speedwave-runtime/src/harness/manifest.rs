@@ -42,13 +42,13 @@ pub struct HarnessManifest {
     /// Pinned harness version, a concrete `major.minor.patch`.
     pub(crate) version_pin: String,
     /// How the harness image is built.
-    pub image: HarnessImage,
+    pub(crate) image: HarnessImage,
     /// How the core starts the adapter process inside the harness container.
-    pub adapter: HarnessAdapter,
+    pub(crate) adapter: HarnessAdapter,
     /// How the harness container prepares its configuration at start.
-    pub container: HarnessContainer,
+    pub(crate) container: HarnessContainer,
     /// How the CLI starts the harness interactively.
-    pub interactive: HarnessInteractive,
+    pub(crate) interactive: HarnessInteractive,
     /// Wire formats the harness calls the model with.
     pub(crate) wire_formats: Vec<WireFormat>,
     /// Kinds of model access the harness works with.
@@ -56,11 +56,11 @@ pub struct HarnessManifest {
     /// What the harness supports.
     pub capabilities: HarnessCapabilities,
     /// Configuration directory under the harness home, relative to it.
-    pub config_dir: String,
+    pub(crate) config_dir: String,
     /// Files that prove a login and files a logout removes.
-    pub credentials: HarnessCredentials,
+    pub(crate) credentials: HarnessCredentials,
     /// How a user logs in.
-    pub login: HarnessLogin,
+    pub(crate) login: HarnessLogin,
     /// How the core checks that the harness is logged in.
     pub(crate) auth_probe: HarnessAuthProbe,
 }
@@ -68,7 +68,7 @@ pub struct HarnessManifest {
 /// Build definition of a harness image.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct HarnessImage {
+pub(crate) struct HarnessImage {
     /// Build context directory, relative to the build root.
     pub(crate) context_dir: String,
     /// Containerfile, relative to the build root.
@@ -82,29 +82,29 @@ pub struct HarnessImage {
 /// Command that starts the adapter process.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct HarnessAdapter {
+pub(crate) struct HarnessAdapter {
     /// Argument vector; the first entry is a path under `/usr/local/bin/` in the harness container.
-    pub command: Vec<String>,
+    pub(crate) command: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct HarnessContainer {
-    pub prepare: String,
-    pub setup: String,
+pub(crate) struct HarnessContainer {
+    pub(crate) prepare: String,
+    pub(crate) setup: String,
 }
 
 /// Command that starts the harness for an interactive terminal session.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct HarnessInteractive {
+pub(crate) struct HarnessInteractive {
     /// Argument vector; the first entry is a path under `/usr/local/bin/` in the harness container.
-    pub command: Vec<String>,
+    pub(crate) command: Vec<String>,
 }
 
 /// Wire format of a harness's calls to the model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
-pub enum WireFormat {
+pub(crate) enum WireFormat {
     /// Anthropic Messages API, the only format the proxy translates and inspects.
     #[serde(rename = "anthropic-messages")]
     AnthropicMessages,
@@ -113,7 +113,7 @@ pub enum WireFormat {
 /// Kind of model access a harness works with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ModelAccess {
+pub(crate) enum ModelAccess {
     /// Subscription of the model producer, signed in inside the harness.
     ProducerSubscription,
     /// API key held by the core.
@@ -124,39 +124,16 @@ pub enum ModelAccess {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HarnessCapabilities {
-    /// Control channel on the live session (session info, model list, usage, model switch).
     #[serde(default)]
-    pub(crate) control_channel: bool,
-    /// Resume a conversation from a chosen message.
+    control_channel: bool,
     #[serde(default)]
-    pub(crate) resume_from_message: bool,
-    /// Subagents.
-    #[serde(default)]
-    pub subagents: bool,
-    /// Workflows.
-    #[serde(default)]
-    pub workflow: bool,
-    /// Questions to the user during a turn.
-    #[serde(default)]
-    pub(crate) user_questions: bool,
-    /// Plan limits of the account.
-    #[serde(default)]
-    pub(crate) plan_limits: bool,
-    /// Integration with an IDE.
-    #[serde(default)]
-    pub ide: bool,
-    /// Status line script.
-    #[serde(default)]
-    pub(crate) statusline: bool,
-    /// Slash commands.
-    #[serde(default)]
-    pub slash_commands: bool,
+    plan_limits: bool,
 }
 
 /// Credential files of a harness, relative to its home directory.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct HarnessCredentials {
+pub(crate) struct HarnessCredentials {
     /// File whose presence shows that a login happened.
     pub(crate) login_proof: String,
     /// Files a logout removes.
@@ -166,20 +143,20 @@ pub struct HarnessCredentials {
 /// Login command of a harness.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct HarnessLogin {
+pub(crate) struct HarnessLogin {
     /// Argument vector; the first entry is a path under `/usr/local/bin/` in the harness container.
-    pub command: Vec<String>,
+    pub(crate) command: Vec<String>,
 }
 
 /// Auth probe of a harness, run offline inside its container.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct HarnessAuthProbe {
+pub(crate) struct HarnessAuthProbe {
     /// Argument vector; the first entry is a path under `/usr/local/bin/` in the harness container.
-    pub command: Vec<String>,
+    pub(crate) command: Vec<String>,
     /// Environment the harness needs for the probe to stay off the network.
     #[serde(default)]
-    pub env: BTreeMap<String, String>,
+    pub(crate) env: BTreeMap<String, String>,
 }
 
 pub(super) fn parse_harness_manifest(json: &str) -> anyhow::Result<HarnessManifest> {
@@ -438,8 +415,7 @@ mod tests {
         let manifest = parse(&value).unwrap();
 
         assert!(manifest.capabilities.control_channel);
-        assert!(!manifest.capabilities.subagents);
-        assert!(!manifest.capabilities.slash_commands);
+        assert!(!manifest.capabilities.plan_limits);
     }
 
     #[test]

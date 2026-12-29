@@ -18,14 +18,7 @@ describe('AuthTerminalComponent', () => {
     name: 'Codex',
     capabilities: {
       control_channel: true,
-      resume_from_message: true,
-      subagents: true,
-      workflow: true,
-      user_questions: true,
       plan_limits: true,
-      ide: true,
-      statusline: true,
-      slash_commands: true,
     },
   };
 

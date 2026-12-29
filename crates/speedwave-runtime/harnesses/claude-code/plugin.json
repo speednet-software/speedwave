@@ -36,14 +36,7 @@
   "model_access": ["producer_subscription", "api_key"],
   "capabilities": {
     "control_channel": true,
-    "resume_from_message": true,
-    "subagents": true,
-    "workflow": true,
-    "user_questions": true,
-    "plan_limits": true,
-    "ide": true,
-    "statusline": true,
-    "slash_commands": true
+    "plan_limits": true
   },
   "config_dir": ".claude",
   "credentials": {
