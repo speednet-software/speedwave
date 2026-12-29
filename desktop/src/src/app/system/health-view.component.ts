@@ -281,6 +281,11 @@ interface OperationSpec {
                   <span>{{ row.bridge }}</span>
                   <span>{{ row.port === null ? '-' : ':' + row.port }}</span>
                   <span [style.color]="bridgeStateColour(row.state)">{{ row.state }}</span>
+                  @if (row.state === 'failed' && row.error) {
+                    <span class="break-words text-[var(--ink-dim)]" data-testid="bridge-error">{{
+                      row.error
+                    }}</span>
+                  }
                   @if (row.state === 'listening' && hasDetectedIde()) {
                     <a
                       routerLink="/integrations"

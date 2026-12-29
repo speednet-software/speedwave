@@ -651,6 +651,20 @@ describe('HealthViewComponent', () => {
       expect(text('health-bridge-count')).toBe('1/2 connected');
     });
 
+    it('shows the error of a failed bridge and none for a connected one', async () => {
+      report = makeSystemHealth({
+        bridges: [
+          bridge('resql', 52811, 'connected'),
+          { ...bridge('gamma', null, 'failed'), error: 'address already in use' },
+        ],
+      });
+      await show();
+
+      const rows = fixture.nativeElement.querySelectorAll('[data-testid="health-bridge-row"]');
+      expect(rows[0].textContent).not.toContain('address already in use');
+      expect(rows[1].textContent).toContain('address already in use');
+    });
+
     it('offers no connect link while no window is detected', async () => {
       report = makeSystemHealth({ bridges: [bridge('beta', 52812, 'listening')] });
       await show();
