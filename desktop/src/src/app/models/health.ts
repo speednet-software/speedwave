@@ -57,6 +57,12 @@ export interface RestartNeeded {
   reason: string;
 }
 
+/** Memory a running container uses and may use, in bytes. */
+export interface ServiceMemory {
+  used: number;
+  limit: number;
+}
+
 /** One service of a project stack. */
 export interface ServiceHealth {
   name: string;
@@ -65,6 +71,7 @@ export interface ServiceHealth {
   started_at: string | null;
   finished_at: string | null;
   restart_needed: RestartNeeded | null;
+  memory: ServiceMemory | null;
 }
 
 /** Sessions that run in a project's `claude` container. */
@@ -88,10 +95,22 @@ export interface HostHealth {
   ide_bridge: IdeBridgeHealth;
 }
 
+/** Memory of the host, the VM and the Speedwave processes, in bytes; `null` when unknown. */
+export interface MemoryHealth {
+  host_total: number | null;
+  vm_allocated: number | null;
+  vm_used: number | null;
+  vm_host_resident: number | null;
+  desktop_resident: number | null;
+  mcp_os_resident: number | null;
+  read_error: string | null;
+}
+
 /** Report of `get_system_health`: the VM, the host workers and every project stack. */
 export interface SystemHealthReport {
   vm: VmHealth;
   host: HostHealth;
+  memory: MemoryHealth;
   read_error: string | null;
   projects: ProjectHealth[];
   mdm_applied: string[];

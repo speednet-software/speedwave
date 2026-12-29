@@ -198,6 +198,18 @@ impl LockedRuntime {
         self.inner.inspect_containers(ids)
     }
 
+    pub(crate) fn engine_stats(&self, ids: &[String]) -> anyhow::Result<String> {
+        self.inner.engine_stats(ids)
+    }
+
+    pub(crate) fn vm_meminfo(&self) -> anyhow::Result<String> {
+        self.inner.vm_meminfo()
+    }
+
+    pub(crate) fn vm_host_footprint(&self) -> anyhow::Result<super::VmHostFootprint> {
+        self.inner.vm_host_footprint()
+    }
+
     pub(crate) fn compose_stop(&self, project: &str) -> anyhow::Result<()> {
         with_acquired(project, || self.inner.compose_stop(project))
     }

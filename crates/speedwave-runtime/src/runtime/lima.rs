@@ -409,6 +409,33 @@ impl ContainerRuntime for LimaRuntime {
         self.nerdctl_bounded(&args)
     }
 
+    fn engine_stats(&self, ids: &[String]) -> anyhow::Result<String> {
+        self.require_running()?;
+        let mut args = vec![
+            "stats",
+            "--no-stream",
+            "--no-trunc",
+            "--format",
+            "{{json .}}",
+        ];
+        args.extend(ids.iter().map(String::as_str));
+        self.nerdctl_bounded(&args)
+    }
+
+    fn vm_meminfo(&self) -> anyhow::Result<String> {
+        self.require_running()?;
+        self.run_root_sh("cat /proc/meminfo")
+    }
+
+    fn vm_host_footprint(&self) -> anyhow::Result<super::VmHostFootprint> {
+        let listing = self.read_vm_listing(VM_FOOTPRINT_FORMAT)?;
+        let (allocated, pids) = listed_footprint(&listing);
+        Ok(super::VmHostFootprint {
+            allocated,
+            resident: crate::host_memory::resident_bytes_of_all(&pids),
+        })
+    }
+
     fn compose_stop(&self, project: &str) -> anyhow::Result<()> {
         self.require_running()?;
         let compose_file = self.compose_file_path(project)?;
@@ -993,6 +1020,23 @@ pub(crate) fn start_vm_unless_torn_down(
             .store(true, std::sync::atomic::Ordering::SeqCst);
     }
     started
+}
+
+const VM_FOOTPRINT_FORMAT: &str = "{{.Memory}} {{.HostAgentPID}} {{.DriverPID}}";
+
+fn listed_footprint(listing: &str) -> (Option<u64>, Vec<u32>) {
+    let mut fields = listing.split_whitespace();
+    let allocated = fields
+        .next()
+        .and_then(|memory| memory.parse::<u64>().ok())
+        .filter(|bytes| *bytes > 0);
+    let mut pids: Vec<u32> = fields
+        .filter_map(|pid| pid.parse::<u32>().ok())
+        .filter(|pid| *pid > 0)
+        .collect();
+    pids.sort_unstable();
+    pids.dedup();
+    (allocated, pids)
 }
 
 fn unreadable_vm_status(vm: &str, cause: &anyhow::Error) -> anyhow::Error {
@@ -1663,6 +1707,84 @@ mod tests {
                 template,
             ]
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn engine_stats_asks_nerdctl_once_for_the_given_containers_without_streaming() {
+        let (recorded, runner) = make_recording_runner();
+        let rt = LimaRuntime::with_runner(runner);
+
+        rt.engine_stats(&["a1".to_string(), "b2".to_string()])
+            .unwrap();
+
+        let commands = recorded.lock().unwrap();
+        assert_eq!(commands.len(), 1);
+        let script = commands[0].split_once("sudo sh -c ").unwrap().1;
+        assert_eq!(
+            crate::runtime::test_support::args_seen_by_fake_nerdctl(script),
+            vec![
+                "stats",
+                "--no-stream",
+                "--no-trunc",
+                "--format",
+                "{{json .}}",
+                "a1",
+                "b2"
+            ]
+        );
+    }
+
+    #[test]
+    fn vm_meminfo_reads_proc_meminfo_inside_the_vm() {
+        let vm = consts::lima_vm_name();
+        let runner = MockRunner::new()
+            .with_response(
+                &format!("limactl list --format {{{{.Status}}}} {vm}"),
+                "Running",
+            )
+            .with_response(
+                &format!("limactl shell {vm} -- sudo sh -c cat /proc/meminfo"),
+                "MemTotal: 1 kB\n",
+            );
+        let rt = LimaRuntime::with_runner(Box::new(runner));
+
+        assert_eq!(rt.vm_meminfo().unwrap(), "MemTotal: 1 kB\n");
+    }
+
+    #[test]
+    fn the_listing_of_an_instance_gives_its_memory_and_the_processes_that_run_it() {
+        assert_eq!(
+            listed_footprint("17179869184 4242 0"),
+            (Some(17_179_869_184), vec![4242])
+        );
+        assert_eq!(
+            listed_footprint("17179869184 4242 4242"),
+            (Some(17_179_869_184), vec![4242])
+        );
+        assert_eq!(
+            listed_footprint("17179869184 5151 4242"),
+            (Some(17_179_869_184), vec![4242, 5151])
+        );
+        assert_eq!(listed_footprint("0 0 0"), (None, vec![]));
+        assert_eq!(listed_footprint("<no value>"), (None, vec![]));
+    }
+
+    #[test]
+    fn the_footprint_of_a_vm_is_its_configured_memory_and_what_its_process_holds_on_the_host() {
+        let vm = consts::lima_vm_name();
+        let own_pid = std::process::id();
+        let runner = MockRunner::new().with_response(
+            &format!("limactl list --format {VM_FOOTPRINT_FORMAT} {vm}"),
+            &format!("8589934592 {own_pid} 0"),
+        );
+        let rt = LimaRuntime::with_runner(Box::new(runner));
+
+        let footprint = rt.vm_host_footprint().unwrap();
+
+        assert_eq!(footprint.allocated, Some(8_589_934_592));
+        #[cfg(unix)]
+        assert!(footprint.resident.is_some_and(|bytes| bytes > 0));
     }
 
     #[test]

@@ -3,7 +3,7 @@
     reason = "test-support builder/mock: unwrap on locked test fixtures is sound"
 )]
 
-use super::{ContainerRuntime, LockedRuntime, VmExecOutput};
+use super::{ContainerRuntime, LockedRuntime, VmExecOutput, VmHostFootprint};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::process::Command;
@@ -64,6 +64,8 @@ pub struct MockHandles {
     stop_calls: Arc<Mutex<Vec<String>>>,
     stop_container_calls: Arc<Mutex<Vec<String>>>,
     pub(crate) inspect_calls: Arc<Mutex<Vec<Vec<String>>>>,
+    pub(crate) stats_calls: Arc<Mutex<Vec<Vec<String>>>>,
+    pub(crate) meminfo_reads: Arc<AtomicUsize>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -189,6 +191,11 @@ pub struct MockRuntimeBuilder {
     engine_ps_output: String,
     engine_ps_error: Option<String>,
     inspect_error: Option<String>,
+    engine_stats_output: String,
+    engine_stats_error: Option<String>,
+    vm_meminfo: String,
+    vm_meminfo_error: Option<String>,
+    vm_footprint: VmHostFootprint,
     stop_error: Option<String>,
     logs_response: String,
     logs_error: Option<String>,
@@ -275,6 +282,11 @@ impl MockRuntimeBuilder {
             engine_ps_output: String::new(),
             engine_ps_error: None,
             inspect_error: None,
+            engine_stats_output: String::new(),
+            engine_stats_error: None,
+            vm_meminfo: "MemTotal: 16777216 kB\nMemAvailable: 8388608 kB\n".to_string(),
+            vm_meminfo_error: None,
+            vm_footprint: VmHostFootprint::default(),
             stop_error: None,
             logs_response: String::new(),
             logs_error: None,
@@ -411,6 +423,54 @@ impl MockRuntimeBuilder {
     #[cfg(test)]
     pub(crate) fn with_inspect_error(mut self, msg: &str) -> Self {
         self.inspect_error = Some(msg.to_string());
+        self
+    }
+    #[cfg(test)]
+    pub(crate) fn with_container_memory(
+        mut self,
+        project: &str,
+        service: &str,
+        mem_usage: &str,
+    ) -> Self {
+        let row = serde_json::json!({
+            "Name": format!("speedwave_{project}_{service}"),
+            "ID": format!("{project}-{service}"),
+            "MemUsage": mem_usage,
+        });
+        self.engine_stats_output.push_str(&row.to_string());
+        self.engine_stats_output.push('\n');
+        self
+    }
+    #[cfg(test)]
+    pub(crate) fn with_engine_stats_output(mut self, output: &str) -> Self {
+        self.engine_stats_output = output.to_string();
+        self
+    }
+    #[cfg(test)]
+    pub(crate) fn with_engine_stats_error(mut self, msg: &str) -> Self {
+        self.engine_stats_error = Some(msg.to_string());
+        self
+    }
+    #[cfg(test)]
+    pub(crate) fn with_vm_meminfo(mut self, text: &str) -> Self {
+        self.vm_meminfo = text.to_string();
+        self
+    }
+    #[cfg(test)]
+    pub(crate) fn with_vm_meminfo_error(mut self, msg: &str) -> Self {
+        self.vm_meminfo_error = Some(msg.to_string());
+        self
+    }
+    #[cfg(test)]
+    pub(crate) fn with_vm_footprint(
+        mut self,
+        allocated: Option<u64>,
+        resident: Option<u64>,
+    ) -> Self {
+        self.vm_footprint = VmHostFootprint {
+            allocated,
+            resident,
+        };
         self
     }
     #[cfg(test)]
@@ -615,6 +675,11 @@ impl MockRuntimeBuilder {
             engine_ps_output: self.engine_ps_output,
             engine_ps_error: self.engine_ps_error,
             inspect_error: self.inspect_error,
+            engine_stats_output: self.engine_stats_output,
+            engine_stats_error: self.engine_stats_error,
+            vm_meminfo: self.vm_meminfo,
+            vm_meminfo_error: self.vm_meminfo_error,
+            vm_footprint: self.vm_footprint,
             stop_error: self.stop_error,
             logs_response: self.logs_response,
             logs_error: self.logs_error,
@@ -676,6 +741,11 @@ struct MockRuntime {
     engine_ps_output: String,
     engine_ps_error: Option<String>,
     inspect_error: Option<String>,
+    engine_stats_output: String,
+    engine_stats_error: Option<String>,
+    vm_meminfo: String,
+    vm_meminfo_error: Option<String>,
+    vm_footprint: VmHostFootprint,
     stop_error: Option<String>,
     logs_response: String,
     logs_error: Option<String>,
@@ -782,6 +852,36 @@ impl ContainerRuntime for MockRuntime {
             anyhow::bail!("{err}");
         }
         Ok(String::new())
+    }
+
+    fn engine_stats(&self, ids: &[String]) -> anyhow::Result<String> {
+        self.handles.stats_calls.lock().unwrap().push(ids.to_vec());
+        if let Some(err) = &self.engine_stats_error {
+            anyhow::bail!("{err}");
+        }
+        let rows: Vec<&str> = self
+            .engine_stats_output
+            .lines()
+            .filter(|line| {
+                serde_json::from_str::<serde_json::Value>(line)
+                    .ok()
+                    .and_then(|row| row["ID"].as_str().map(|id| ids.iter().any(|i| i == id)))
+                    .unwrap_or(true)
+            })
+            .collect();
+        Ok(rows.join("\n"))
+    }
+
+    fn vm_meminfo(&self) -> anyhow::Result<String> {
+        self.handles.meminfo_reads.fetch_add(1, Ordering::SeqCst);
+        if let Some(err) = &self.vm_meminfo_error {
+            anyhow::bail!("{err}");
+        }
+        Ok(self.vm_meminfo.clone())
+    }
+
+    fn vm_host_footprint(&self) -> anyhow::Result<VmHostFootprint> {
+        Ok(self.vm_footprint)
     }
 
     fn compose_stop(&self, project: &str) -> anyhow::Result<()> {

@@ -24,6 +24,7 @@ mod git_allowlist;
 mod gitlab_connection_test;
 mod host_listener;
 mod host_mcp_process;
+mod host_memory;
 mod http_client;
 mod http_debug_collator;
 mod llm_egress;
@@ -245,6 +246,10 @@ pub mod api {
             bind_with_retry, constant_time_eq, load_or_create_persistent_token,
         };
     }
+    /// Items of `host_memory` that other crates use.
+    pub mod host_memory {
+        pub use crate::host_memory::{read_host_memory, HostMemory};
+    }
     /// Items of `host_mcp_process` that other crates use.
     pub mod host_mcp_process {
         pub use crate::host_mcp_process::{is_pid_alive, HostMcpProcess, WorkerSpec};
@@ -456,7 +461,8 @@ pub mod api {
     /// Stack reads and operations.
     pub mod stacks {
         pub use crate::stacks::{
-            running_projects, RestartNeeded, ServiceReport, StackError, StackProject, Stacks,
+            running_projects, RestartNeeded, ServiceReport, StackError, StackProject,
+            StackSnapshot, Stacks, VmMemory,
         };
     }
     /// Items of `stream` that other crates use.
