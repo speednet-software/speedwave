@@ -1,21 +1,10 @@
-import {
-  ChangeDetectionStrategy,
-  Component,
-  computed,
-  effect,
-  inject,
-  input,
-  signal,
-} from '@angular/core';
+import { ChangeDetectionStrategy, Component, effect, inject, input, signal } from '@angular/core';
 import { RouterLink } from '@angular/router';
-import { ChatStateService } from '../../services/chat-state.service';
 import { PendingChangesService } from '../../services/pending-changes.service';
-import { ProjectStateService } from '../../services/project-state.service';
 import { IntegrationsComponent } from '../../integrations/integrations.component';
 import { IdeBridgeComponent } from '../../integrations/ide-bridge/ide-bridge.component';
 import { PluginsComponent } from '../../plugins/plugins.component';
 import { PluginDetailComponent } from '../../plugins/plugin-detail/plugin-detail.component';
-import { ProjectSquareComponent } from '../../project-switcher/project-square.component';
 import { RecreateOnDirective } from '../../shared/recreate-on.directive';
 import { AccessSectionComponent } from '../../settings/access-section/access-section.component';
 import { LlmProviderComponent } from '../../settings/llm-provider/llm-provider.component';
@@ -23,7 +12,7 @@ import { SecuritySectionComponent } from '../../settings/security-section/securi
 import { ProjectGeneralComponent } from '../project-general/project-general.component';
 import { PROJECT_SECTIONS, type ProjectSection } from '../project-sections';
 
-/** Settings of one project: context bar, subsection tabs and the shown subsection. */
+/** Settings of one project: subsection tabs and the shown subsection. */
 @Component({
   selector: 'app-project-settings',
   imports: [
@@ -35,7 +24,6 @@ import { PROJECT_SECTIONS, type ProjectSection } from '../project-sections';
     PluginDetailComponent,
     PluginsComponent,
     ProjectGeneralComponent,
-    ProjectSquareComponent,
     RecreateOnDirective,
     SecuritySectionComponent,
   ],
@@ -43,21 +31,6 @@ import { PROJECT_SECTIONS, type ProjectSection } from '../project-sections';
   host: { class: 'block min-w-0 flex-1 overflow-y-auto p-4 md:p-6' },
   template: `
     <div class="mx-auto max-w-3xl">
-      <div
-        class="mb-4 flex flex-wrap items-center gap-x-2.5 gap-y-1.5 rounded border border-[var(--line)] bg-[var(--bg-1)] px-3 py-2 text-[12px] text-[var(--ink-dim)]"
-        data-testid="project-context"
-      >
-        <app-project-square [name]="project()" />
-        <span>
-          Settings of <b class="mono font-medium text-[var(--ink)]">{{ project() }}</b>
-          @if (isDefault()) {
-            <span class="pill" data-testid="project-context-default">default</span>
-          }
-          <span data-testid="project-context-tabs">{{ tabsSentence() }}</span>
-          Changing them does not change chat tabs of other projects.
-        </span>
-      </div>
-
       <div
         class="mb-4 flex gap-0.5 overflow-x-auto border-b border-[var(--line)]"
         role="tablist"
@@ -130,23 +103,7 @@ export class ProjectSettingsComponent {
   protected readonly sections = PROJECT_SECTIONS;
   protected readonly error = signal('');
 
-  private readonly projectState = inject(ProjectStateService);
-  private readonly chat = inject(ChatStateService);
   private readonly pendingChanges = inject(PendingChangesService);
-
-  protected readonly isDefault = computed(
-    () => this.projectState.defaultProject() === this.project()
-  );
-  protected readonly tabsSentence = computed(() => {
-    const tabs = this.chat.tabCounts().get(this.project()) ?? 0;
-    let sentence = 'No chat tabs are open in this project.';
-    if (tabs > 0) {
-      const noun = tabs === 1 ? 'tab' : 'tabs';
-      const verb = tabs === 1 ? 'keeps' : 'keep';
-      sentence = `${tabs} chat ${noun} of ${this.project()} ${verb} running.`;
-    }
-    return sentence;
-  });
 
   constructor() {
     effect((onCleanup) => {

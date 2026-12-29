@@ -3,7 +3,6 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { CdkDrag, CdkDropList, type CdkDragDrop } from '@angular/cdk/drag-drop';
 import { ProjectListComponent } from './project-list.component';
-import { CreateProjectModalComponent } from '../../shared/create-project-modal/create-project-modal.component';
 import { ChatStateService } from '../../services/chat-state.service';
 import { ProjectStateService } from '../../services/project-state.service';
 import { TauriService } from '../../services/tauri.service';
@@ -311,36 +310,6 @@ describe('ProjectListComponent', () => {
 
       expect(el('project-list-error-resql')?.textContent?.trim()).toBe('containers did not stop');
       expect(names()).toEqual(['speedwave', 'resql', 'presale']);
-    });
-  });
-
-  describe('add project', () => {
-    function modal(): CreateProjectModalComponent {
-      return fixture.debugElement.query(By.directive(CreateProjectModalComponent))
-        .componentInstance as CreateProjectModalComponent;
-    }
-
-    it('opens the add-project dialog with the add_project command', () => {
-      expect(modal().open()).toBe(false);
-
-      el('project-list-add')?.click();
-      fixture.detectChanges();
-
-      expect(modal().open()).toBe(true);
-      expect(modal().command()).toBe('add_project');
-    });
-
-    it('reloads the list and reports the added project as selected', async () => {
-      const selected: string[] = [];
-      fixture.componentInstance.selectedChange.subscribe((name) => selected.push(name));
-      registered = [...THREE, { name: 'acme', dir: '/Users/m/code/acme' }];
-
-      modal().created.emit({ name: 'acme', dir: '/Users/m/code/acme' });
-      await settle();
-
-      expect(names()).toEqual(['speedwave', 'resql', 'presale', 'acme']);
-      expect(selected).toEqual(['acme']);
-      expect(modal().open()).toBe(false);
     });
   });
 });

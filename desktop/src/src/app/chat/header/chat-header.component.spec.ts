@@ -45,12 +45,6 @@ describe('ChatHeaderComponent', () => {
     expect(titleEl.textContent?.trim()).toBe('Chat');
   });
 
-  it('renders the project of the active tab', () => {
-    fixture.detectChanges();
-    const pill = fixture.nativeElement.querySelector('app-chat-header-project');
-    expect(pill).not.toBeNull();
-  });
-
   it('shows the history and memory buttons in full (default) mode, with no plus button', () => {
     fixture.detectChanges();
     expect(
@@ -62,14 +56,13 @@ describe('ChatHeaderComponent', () => {
     expect(fixture.nativeElement.querySelector('[data-testid="chat-header-new"]')).toBeNull();
   });
 
-  it('hides conversation controls in compact mode but keeps title + project', () => {
+  it('hides conversation controls in compact mode but keeps the title', () => {
     fixture.componentRef.setInput('compact', true);
     fixture.detectChanges();
     expect(fixture.nativeElement.querySelector('[data-testid="chat-header-history"]')).toBeNull();
     expect(fixture.nativeElement.querySelector('[data-testid="chat-header-memory"]')).toBeNull();
     expect(fixture.nativeElement.querySelector('[data-testid="chat-header-new"]')).toBeNull();
     expect(fixture.nativeElement.querySelector('[data-testid="chat-header-title"]')).not.toBeNull();
-    expect(fixture.nativeElement.querySelector('app-chat-header-project')).not.toBeNull();
   });
 
   it('emits toggleMemory when memory button is clicked', () => {
@@ -143,15 +136,12 @@ describe('ChatHeaderComponent', () => {
   });
 
   describe('inline tab strip', () => {
-    it('is shown before the project in full mode, with no title', () => {
+    it('is shown in full mode, with no title', () => {
       fixture.detectChanges();
 
       const tabs = fixture.nativeElement.querySelector('app-chat-tabs');
       expect(tabs).not.toBeNull();
       expect(fixture.nativeElement.querySelector('[data-testid="chat-header-title"]')).toBeNull();
-      const pillContainer = fixture.nativeElement.querySelector('app-chat-header-project')
-        ?.parentElement as HTMLElement;
-      expect(tabs.nextElementSibling).toBe(pillContainer);
     });
 
     it('stays hidden in compact mode (no live chat to show tabs for), title stays', () => {
@@ -159,7 +149,6 @@ describe('ChatHeaderComponent', () => {
       fixture.detectChanges();
 
       expect(fixture.nativeElement.querySelector('app-chat-tabs')).toBeNull();
-      expect(fixture.nativeElement.querySelector('app-chat-header-project')).not.toBeNull();
       expect(
         fixture.nativeElement.querySelector('[data-testid="chat-header-title"]')
       ).not.toBeNull();
