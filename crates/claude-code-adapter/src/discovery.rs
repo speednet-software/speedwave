@@ -49,6 +49,7 @@ fn discover(plan: &Discovery) -> Discovered {
 }
 
 fn open_claude(plan: &Discovery) -> Result<(Child, ChildStdout), OperationError> {
+    // SSOT-allow: the adapter is a standalone crate in the harness container and cannot use the runtime's spawn helpers.
     let mut child = Command::new(&plan.binary)
         .args(DISCOVERY_ARGS)
         .current_dir(&plan.project_dir)

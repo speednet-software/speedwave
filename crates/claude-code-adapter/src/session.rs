@@ -422,6 +422,7 @@ impl<W: Write> Adapter<W> {
         }
         let args = claude_args(launch)
             .map_err(|error| format!("refused to start the session: {error}"))?;
+        // SSOT-allow: the adapter is a standalone crate in the harness container and cannot use the runtime's spawn helpers.
         let mut child = Command::new(&self.config.claude_binary)
             .args(args)
             .current_dir(working_dir)
