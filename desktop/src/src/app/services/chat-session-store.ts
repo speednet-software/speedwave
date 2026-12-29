@@ -1173,7 +1173,6 @@ export class ChatSessionStore {
 
   readonly isStreamingFromState: Signal<boolean> = computed(() => this._state().is_streaming);
 
-  /** The session and the running turn of this tab, as saved for the next start. */
   readonly card: Signal<CardState> = computed(
     () => ({
       sessionId: this.lastKnownSessionIdSignal(),
