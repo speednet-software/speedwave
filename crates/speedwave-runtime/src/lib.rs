@@ -439,7 +439,7 @@ pub mod api {
         pub use crate::settings::{
             apply, apply_managed_change, apply_with, import_legacy_config, limits, load, load_in,
             load_machine, load_telemetry, load_user, machine_file_exists, machine_settings_schema,
-            managed_config_schema, plan, plan_with, project_settings_schema, update,
+            managed_config_schema, plan, plan_with, project_settings_schema, update, update_in,
             update_machine, Applied, ApplyError, ApplyInput, Change, Effective, Intent, Limits,
             Locks, MachineSettings, ManagedApplied, Plan, PlanId, ProjectSettings,
             RegisteredProject, RestartNeeded, Saved, ServicePlan, SettingsError, Stop,

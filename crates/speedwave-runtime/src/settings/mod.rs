@@ -96,7 +96,8 @@ pub fn import_legacy_config(data_dir: &Path) -> Result<Option<usize>, SettingsEr
     })
 }
 
-pub(crate) fn update_in(
+/// Updates a project in an explicit data directory.
+pub fn update_in(
     data_dir: &Path,
     project: &str,
     edit: impl FnOnce(&mut ProjectSettings),
