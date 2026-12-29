@@ -6,8 +6,6 @@ import {
   inject,
   input,
   signal,
-  untracked,
-  viewChild,
 } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { ChatStateService } from '../../services/chat-state.service';
@@ -135,8 +133,6 @@ export class ProjectSettingsComponent {
   private readonly projectState = inject(ProjectStateService);
   private readonly chat = inject(ChatStateService);
   private readonly pendingChanges = inject(PendingChangesService);
-  private readonly integrations = viewChild(IntegrationsComponent);
-  private shownProject: string | null = null;
 
   protected readonly isDefault = computed(
     () => this.projectState.defaultProject() === this.project()
@@ -157,15 +153,6 @@ export class ProjectSettingsComponent {
       const project = this.project();
       this.pendingChanges.follow(project);
       onCleanup(() => this.pendingChanges.unfollow(project));
-    });
-    effect(() => {
-      const project = this.project();
-      untracked(() => {
-        if (this.shownProject !== null && this.shownProject !== project) {
-          void this.integrations()?.cancelOAuthOfLeftProject();
-        }
-        this.shownProject = project;
-      });
     });
   }
 }

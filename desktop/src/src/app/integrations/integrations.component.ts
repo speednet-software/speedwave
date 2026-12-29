@@ -558,6 +558,10 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
 
   /** Cleans up event listeners. */
   ngOnDestroy(): void {
+    if (this.activeOAuthRequestId || this.oauthStatus === 'starting') {
+      void this.handleCancelOAuth();
+      this.slackFeatureError.set('');
+    }
     if (this.unlistenOAuth) {
       this.unlistenOAuth();
       this.unlistenOAuth = null;
@@ -569,14 +573,6 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
     if (this.unlistenSlackOAuth) {
       this.unlistenSlackOAuth();
       this.unlistenSlackOAuth = null;
-    }
-  }
-
-  /** Cancels the running OAuth flow, if any, once the view shows another project. */
-  async cancelOAuthOfLeftProject(): Promise<void> {
-    if (this.activeOAuthRequestId || this.oauthStatus === 'starting') {
-      await this.handleCancelOAuth();
-      this.slackFeatureError.set('');
     }
   }
 

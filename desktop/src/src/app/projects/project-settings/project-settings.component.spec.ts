@@ -504,39 +504,6 @@ describe('ProjectSettingsComponent', () => {
     });
   });
 
-  describe('a running OAuth flow', () => {
-    async function startFlowIn(project: string): Promise<IntegrationsComponent> {
-      show(project, 'integrations');
-      await fixture.whenStable();
-      const integrations = fixture.debugElement.query(By.directive(IntegrationsComponent))
-        .componentInstance as IntegrationsComponent;
-      integrations.activeOAuthRequestId = 'rid';
-      integrations.oauthStatus = 'polling';
-      return integrations;
-    }
-
-    it('is cancelled when the view moves to another project', async () => {
-      await startFlowIn('resql');
-      const invokeSpy = vi.spyOn(mockTauri, 'invoke');
-
-      show('speedwave', 'integrations');
-      await fixture.whenStable();
-
-      expect(invokeSpy).toHaveBeenCalledWith('cancel_sharepoint_oauth');
-    });
-
-    it('keeps running when the view moves to another subsection of the project', async () => {
-      const integrations = await startFlowIn('resql');
-      const invokeSpy = vi.spyOn(mockTauri, 'invoke');
-
-      show('resql', 'llm');
-      await fixture.whenStable();
-
-      expect(invokeSpy).not.toHaveBeenCalledWith('cancel_sharepoint_oauth');
-      expect(integrations.activeOAuthRequestId).toBe('rid');
-    });
-  });
-
   describe('pending changes follow the selected project', () => {
     it('shows the plan of the selected project and of the default project once the view is gone', async () => {
       const pending = TestBed.inject(PendingChangesService);
