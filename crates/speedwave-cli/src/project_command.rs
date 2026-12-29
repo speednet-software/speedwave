@@ -211,14 +211,6 @@ mod tests {
         }
     }
 
-    fn config_with(projects: Vec<RegisteredProject>, default: Option<&str>) -> MachineSettings {
-        MachineSettings {
-            projects,
-            default_project: default.map(str::to_string),
-            ..MachineSettings::default()
-        }
-    }
-
     #[test]
     fn an_applied_change_from_the_organization_is_announced_with_its_fields() {
         let fields = vec!["access mode".to_string(), "telemetry policy".to_string()];
@@ -714,5 +706,13 @@ mod tests {
         })
         .unwrap();
         assert!(prepared.take_runtime_if_running().is_none());
+    }
+
+    fn config_with(projects: Vec<RegisteredProject>, default: Option<&str>) -> MachineSettings {
+        MachineSettings {
+            projects,
+            default_project: default.map(str::to_string),
+            ..MachineSettings::default()
+        }
     }
 }

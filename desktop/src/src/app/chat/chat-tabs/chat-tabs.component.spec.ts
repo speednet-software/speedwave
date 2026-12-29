@@ -871,18 +871,6 @@ describe('ChatTabsComponent', () => {
   });
 
   describe('new tab menu', () => {
-    function arrow(): HTMLButtonElement {
-      return fixture.nativeElement.querySelector(
-        '[data-testid="chat-tabs-new-menu"]'
-      ) as HTMLButtonElement;
-    }
-
-    function items(): HTMLElement[] {
-      return Array.from(
-        fixture.nativeElement.querySelectorAll('[data-testid="chat-tabs-menu-item"]')
-      );
-    }
-
     beforeEach(() => {
       const state = TestBed.inject(ProjectStateService);
       state.projects.set([
@@ -935,5 +923,17 @@ describe('ChatTabsComponent', () => {
       fixture.detectChanges();
       expect(items()).toHaveLength(0);
     });
+
+    function items(): HTMLElement[] {
+      return Array.from(
+        fixture.nativeElement.querySelectorAll('[data-testid="chat-tabs-menu-item"]')
+      );
+    }
+
+    function arrow(): HTMLButtonElement {
+      return fixture.nativeElement.querySelector(
+        '[data-testid="chat-tabs-new-menu"]'
+      ) as HTMLButtonElement;
+    }
   });
 });

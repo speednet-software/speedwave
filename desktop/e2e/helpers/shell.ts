@@ -48,13 +48,6 @@ function readBarUi(): Promise<BarUi> {
   }));
 }
 
-async function defaultProjectName(): Promise<string> {
-  const projects = await invokeOr<{ default_project: string | null } | null>(null, 'list_projects');
-  const project = projects?.default_project;
-  if (!project) throw new Error('no default project');
-  return project;
-}
-
 export async function applyPendingChangesAndWait(timeoutMs = RESTART_WAIT_MS): Promise<void> {
   if ((await applyOnce(timeoutMs)) === 'stale') {
     await waitForRefreshedBar();
@@ -165,4 +158,11 @@ export async function requestBackendRestart(timeoutMs = RESTART_WAIT_MS): Promis
     }
   );
   if (run.reason !== null) throw new Error(`restart failed: ${run.reason}`);
+}
+
+async function defaultProjectName(): Promise<string> {
+  const projects = await invokeOr<{ default_project: string | null } | null>(null, 'list_projects');
+  const project = projects?.default_project;
+  if (!project) throw new Error('no default project');
+  return project;
 }

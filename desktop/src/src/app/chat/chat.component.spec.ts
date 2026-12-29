@@ -83,13 +83,6 @@ describe('ChatComponent', () => {
     chatState.isStreaming = false;
   });
 
-  function setProject(name: string | null): void {
-    projectState.defaultProject.set(name);
-    projectState.bootProject.set(name);
-    projectState.viewProject.set(name);
-    TestBed.tick();
-  }
-
   it('does not mount its own pending changes bar', async () => {
     fixture.detectChanges();
     await fixture.whenStable();
@@ -2644,4 +2637,11 @@ describe('ChatComponent', () => {
       expect(resetSpy).toHaveBeenCalled();
     });
   });
+
+  function setProject(name: string | null): void {
+    projectState.defaultProject.set(name);
+    projectState.bootProject.set(name);
+    projectState.viewProject.set(name);
+    TestBed.tick();
+  }
 });

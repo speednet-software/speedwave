@@ -772,17 +772,6 @@ describe('ShellComponent', () => {
   });
 
   describe('Cmd+Shift+N new-tab menu shortcut', () => {
-    function pressCmdShiftN(): KeyboardEvent {
-      const event = new KeyboardEvent('keydown', {
-        key: 'n',
-        metaKey: true,
-        shiftKey: true,
-        cancelable: true,
-      });
-      document.dispatchEvent(event);
-      return event;
-    }
-
     it('asks the tab strip to open its project menu in the ready chat view', async () => {
       await TestBed.inject(Router).navigate(['/chat']);
       fixture.detectChanges();
@@ -794,6 +783,17 @@ describe('ShellComponent', () => {
       expect(ui.newTabMenuRequested()).not.toBe(before);
       expect(chatState.openTabInCurrentProject).not.toHaveBeenCalled();
     });
+
+    function pressCmdShiftN(): KeyboardEvent {
+      const event = new KeyboardEvent('keydown', {
+        key: 'n',
+        metaKey: true,
+        shiftKey: true,
+        cancelable: true,
+      });
+      document.dispatchEvent(event);
+      return event;
+    }
   });
 
   describe('Cmd+R / Ctrl+R restart-conversation shortcut', () => {

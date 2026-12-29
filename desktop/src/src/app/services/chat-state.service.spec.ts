@@ -91,12 +91,6 @@ describe('ChatStateService', () => {
   });
 
   describe('tabs of several projects', () => {
-    async function openTwoProjects(): Promise<{ a: string; b: string }> {
-      const a = await service.openTab('acme');
-      const b = await service.openTab('resql');
-      return { a, b };
-    }
-
     it('gives each tab the project it was opened in', async () => {
       const { a, b } = await openTwoProjects();
 
@@ -151,12 +145,6 @@ describe('ChatStateService', () => {
     });
 
     describe('with no project registered', () => {
-      async function removeEveryProject(): Promise<void> {
-        TestBed.inject(ProjectStateService).defaultProject.set(null);
-        for (const id of Array.from(service.tabs().keys())) await service.requestCloseTab(id);
-        TestBed.tick();
-      }
-
       it('opens no tab from the current project and says why', async () => {
         await removeEveryProject();
 
@@ -174,6 +162,12 @@ describe('ChatStateService', () => {
         expect(service.tabs().size).toBe(0);
         expect(spy.mock.calls.some(([cmd]) => cmd === 'start_chat')).toBe(false);
       });
+
+      async function removeEveryProject(): Promise<void> {
+        TestBed.inject(ProjectStateService).defaultProject.set(null);
+        for (const id of Array.from(service.tabs().keys())) await service.requestCloseTab(id);
+        TestBed.tick();
+      }
     });
 
     it('blocks a new tab at the limit and says why', async () => {
@@ -333,6 +327,12 @@ describe('ChatStateService', () => {
 
       expect(service.tabs().has(a)).toBe(true);
     });
+
+    async function openTwoProjects(): Promise<{ a: string; b: string }> {
+      const a = await service.openTab('acme');
+      const b = await service.openTab('resql');
+      return { a, b };
+    }
   });
 
   describe('setupStreamListener error handling', () => {
@@ -1770,19 +1770,6 @@ describe('ChatStateService', () => {
       });
 
       describe('with tabs of two projects', () => {
-        async function twoProjects() {
-          const projectState = TestBed.inject(ProjectStateService);
-          await projectState.init();
-          projectState.viewProject.set('test');
-          await service.init();
-          const acme = service.activeTabId();
-          const other = await service.openTab('resql');
-          service.activateTab(acme);
-          const acmeStore = service.tabs().get(acme)!;
-          const otherStore = service.tabs().get(other)!;
-          return { projectState, acmeStore, otherStore };
-        }
-
         it('restart-complete of one project leaves the tabs of the other project alone', async () => {
           const { projectState, acmeStore, otherStore } = await twoProjects();
           const third = await service.openTab(acmeStore.project);
@@ -1844,6 +1831,19 @@ describe('ChatStateService', () => {
           expect(otherResume).toHaveBeenCalledTimes(1);
           expect(acmeResume).not.toHaveBeenCalled();
         });
+
+        async function twoProjects() {
+          const projectState = TestBed.inject(ProjectStateService);
+          await projectState.init();
+          projectState.viewProject.set('test');
+          await service.init();
+          const acme = service.activeTabId();
+          const other = await service.openTab('resql');
+          service.activateTab(acme);
+          const acmeStore = service.tabs().get(acme)!;
+          const otherStore = service.tabs().get(other)!;
+          return { projectState, acmeStore, otherStore };
+        }
       });
     });
   });

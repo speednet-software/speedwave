@@ -35,10 +35,6 @@ const PROJECT_CHANGE_REFUSED_ERR: &str =
 const STACK_APPLY_REFUSED_ERR: &str =
     "A project change is in progress. Try again when it has finished.";
 
-pub(crate) fn check_registered_project(name: &str) -> Result<(), String> {
-    speedwave_runtime::api::project::check_registered(name).map_err(|e| e.to_string())
-}
-
 pub(crate) fn registered_project_names_or_empty() -> Vec<String> {
     speedwave_runtime::api::project::registered_project_names().unwrap_or_else(|_| {
         log::warn!("the registered projects could not be read, continuing with none");
@@ -63,6 +59,10 @@ pub(crate) async fn run_in_registered_project<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, String> {
     run_registered_in(&PROJECT_LIST_LOCK, project, check_registered_project, work).await
+}
+
+pub(crate) fn check_registered_project(name: &str) -> Result<(), String> {
+    speedwave_runtime::api::project::check_registered(name).map_err(|e| e.to_string())
 }
 
 pub(crate) fn begin_project_list_change(
@@ -114,10 +114,6 @@ fn begin_change_in(
 mod tests {
     use super::*;
     use std::time::Duration;
-
-    fn registered(_: &str) -> Result<(), String> {
-        Ok(())
-    }
 
     #[tokio::test]
     async fn a_start_waits_for_a_running_project_list_change() {
@@ -225,6 +221,10 @@ mod tests {
         assert_eq!(started.unwrap(), 7);
         assert_eq!(refused, PROJECT_CHANGE_REFUSED_ERR);
         assert!(begin_change_in(&lock).is_ok());
+    }
+
+    fn registered(_: &str) -> Result<(), String> {
+        Ok(())
     }
 
     #[tokio::test]

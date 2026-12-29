@@ -64,26 +64,6 @@ mod tests {
 
     const MACHINE_FILE: &str = "settings.json";
 
-    fn write_machine(data_dir: &Path, machine: &Value) {
-        std::fs::write(data_dir.join(MACHINE_FILE), machine.to_string()).unwrap();
-    }
-
-    fn read_machine(data_dir: &Path) -> Value {
-        serde_json::from_str(&std::fs::read_to_string(data_dir.join(MACHINE_FILE)).unwrap())
-            .unwrap()
-    }
-
-    fn run(data_dir: &Path) -> Result<(), String> {
-        migrate(data_dir, &mut Vec::new())
-    }
-
-    fn projects() -> Value {
-        json!([
-            {"name": "speedwave", "dir": "/work/speedwave"},
-            {"name": "resql", "dir": "/work/resql"},
-        ])
-    }
-
     #[test]
     fn an_active_project_that_is_registered_becomes_the_default_project() {
         let tmp = tempfile::tempdir().unwrap();
@@ -133,6 +113,11 @@ mod tests {
         );
     }
 
+    fn read_machine(data_dir: &Path) -> Value {
+        serde_json::from_str(&std::fs::read_to_string(data_dir.join(MACHINE_FILE)).unwrap())
+            .unwrap()
+    }
+
     #[test]
     fn a_second_run_leaves_the_file_as_the_first_run_wrote_it() {
         let tmp = tempfile::tempdir().unwrap();
@@ -146,6 +131,17 @@ mod tests {
         assert_eq!(run(tmp.path()), Ok(()));
 
         assert_eq!(std::fs::read(tmp.path().join(MACHINE_FILE)).unwrap(), first);
+    }
+
+    fn write_machine(data_dir: &Path, machine: &Value) {
+        std::fs::write(data_dir.join(MACHINE_FILE), machine.to_string()).unwrap();
+    }
+
+    fn projects() -> Value {
+        json!([
+            {"name": "speedwave", "dir": "/work/speedwave"},
+            {"name": "resql", "dir": "/work/resql"},
+        ])
     }
 
     #[test]
@@ -171,5 +167,9 @@ mod tests {
         let error = run(tmp.path()).unwrap_err();
 
         assert_eq!(error, "cannot rewrite settings.json");
+    }
+
+    fn run(data_dir: &Path) -> Result<(), String> {
+        migrate(data_dir, &mut Vec::new())
     }
 }

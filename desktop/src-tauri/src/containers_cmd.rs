@@ -2265,23 +2265,6 @@ mod tests {
         }
     }
 
-    fn two_registered_projects() -> tempfile::TempDir {
-        let tmp = tempfile::tempdir().unwrap();
-        for name in ["alpha", "beta"] {
-            speedwave_runtime::api::settings::register_project_in(
-                tmp.path(),
-                name,
-                &format!("/tmp/{name}"),
-            )
-            .unwrap();
-        }
-        tmp
-    }
-
-    fn stored_in(data_dir: &std::path::Path, project: &str) -> ProjectSettings {
-        settings::load_in(data_dir, project).unwrap().settings
-    }
-
     #[tokio::test]
     async fn an_llm_save_lands_in_the_project_of_the_update_only() {
         let tmp = two_registered_projects();
@@ -2345,14 +2328,6 @@ mod tests {
             .is_none());
     }
 
-    fn strict_policy_update() -> SecurityPolicyUpdate {
-        SecurityPolicyUpdate {
-            policies: vec!["strict".to_string()],
-            custom_policies: Vec::new(),
-            pii_ner_enabled: false,
-        }
-    }
-
     #[test]
     fn a_security_policy_save_lands_in_the_named_project_only() {
         let tmp = two_registered_projects();
@@ -2374,6 +2349,31 @@ mod tests {
         assert!(err.contains("nope"), "{err}");
         assert!(stored_in(tmp.path(), "alpha").policy.is_none());
         assert!(stored_in(tmp.path(), "beta").policy.is_none());
+    }
+
+    fn two_registered_projects() -> tempfile::TempDir {
+        let tmp = tempfile::tempdir().unwrap();
+        for name in ["alpha", "beta"] {
+            speedwave_runtime::api::settings::register_project_in(
+                tmp.path(),
+                name,
+                &format!("/tmp/{name}"),
+            )
+            .unwrap();
+        }
+        tmp
+    }
+
+    fn strict_policy_update() -> SecurityPolicyUpdate {
+        SecurityPolicyUpdate {
+            policies: vec!["strict".to_string()],
+            custom_policies: Vec::new(),
+            pii_ner_enabled: false,
+        }
+    }
+
+    fn stored_in(data_dir: &std::path::Path, project: &str) -> ProjectSettings {
+        settings::load_in(data_dir, project).unwrap().settings
     }
 
     #[tokio::test]
@@ -4151,10 +4151,6 @@ mod tests {
         assert_eq!(*removed.borrow(), vec!["alpha"]);
     }
 
-    fn change_in_progress(_: &str) -> Result<(), String> {
-        Err("A project change is in progress. Try again when it has finished.".to_string())
-    }
-
     #[test]
     fn a_healthy_container_is_probed_while_a_project_change_runs() {
         let (rt, handles) = MockRuntimeBuilder::new().build();
@@ -4214,6 +4210,10 @@ mod tests {
             "{converged}"
         );
         assert!(handles.down_projects().is_empty());
+    }
+
+    fn change_in_progress(_: &str) -> Result<(), String> {
+        Err("A project change is in progress. Try again when it has finished.".to_string())
     }
 
     #[test]

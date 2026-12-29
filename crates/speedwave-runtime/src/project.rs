@@ -427,21 +427,6 @@ mod tests {
         assert!(data_dir.join("compose").join("myproject").is_dir());
     }
 
-    fn register(data_dir: &Path, default: Option<&str>, projects: &[(&str, &str)]) {
-        std::fs::create_dir_all(data_dir).unwrap();
-        update_machine_in(data_dir, |machine| {
-            machine.projects = projects
-                .iter()
-                .map(|(name, dir)| RegisteredProject {
-                    name: name.to_string(),
-                    dir: dir.to_string(),
-                })
-                .collect();
-            machine.default_project = default.map(str::to_string);
-        })
-        .unwrap();
-    }
-
     fn registry(data_dir: &Path) -> MachineSettings {
         load_machine_in(data_dir).unwrap().settings
     }
@@ -1201,22 +1186,6 @@ mod tests {
         assert!(registry(&data_dir).find_project("real").is_some());
     }
 
-    fn add_two(tmp: &Path, data_dir: &Path) {
-        std::fs::create_dir_all(data_dir).unwrap();
-        for name in ["first", "second"] {
-            let dir = tmp.join(name);
-            std::fs::create_dir_all(&dir).unwrap();
-            let canonical = std::fs::canonicalize(&dir).unwrap();
-            add_project_with_validated_dir(
-                name,
-                canonical.clone(),
-                canonical.to_string_lossy().to_string(),
-                data_dir,
-            )
-            .unwrap();
-        }
-    }
-
     #[test]
     fn add_project_sets_the_default_project_only_when_there_is_none() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1250,6 +1219,21 @@ mod tests {
             registry(&data_dir).default_project.as_deref(),
             Some("fresh")
         );
+    }
+
+    fn register(data_dir: &Path, default: Option<&str>, projects: &[(&str, &str)]) {
+        std::fs::create_dir_all(data_dir).unwrap();
+        update_machine_in(data_dir, |machine| {
+            machine.projects = projects
+                .iter()
+                .map(|(name, dir)| RegisteredProject {
+                    name: name.to_string(),
+                    dir: dir.to_string(),
+                })
+                .collect();
+            machine.default_project = default.map(str::to_string);
+        })
+        .unwrap();
     }
 
     #[test]
@@ -1342,6 +1326,22 @@ mod tests {
             registry(&data_dir).default_project.as_deref(),
             Some("first")
         );
+    }
+
+    fn add_two(tmp: &Path, data_dir: &Path) {
+        std::fs::create_dir_all(data_dir).unwrap();
+        for name in ["first", "second"] {
+            let dir = tmp.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            let canonical = std::fs::canonicalize(&dir).unwrap();
+            add_project_with_validated_dir(
+                name,
+                canonical.clone(),
+                canonical.to_string_lossy().to_string(),
+                data_dir,
+            )
+            .unwrap();
+        }
     }
 
     #[cfg(unix)]

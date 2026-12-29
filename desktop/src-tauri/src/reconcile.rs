@@ -1296,40 +1296,6 @@ mod tests {
     const STALE_OS_URL_COMPOSE: &str = "services:\n  mcp-hub:\n    environment:\n      - WORKER_OS_URL=http://host.docker.internal:1111\n";
     const NO_OS_URL_COMPOSE: &str = "services:\n  mcp-hub:\n    environment:\n      - PORT=4000\n";
 
-    fn write_compose(data_dir: &std::path::Path, project: &str, compose: &str) {
-        let dir = data_dir.join("compose").join(project);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("compose.yml"), compose).unwrap();
-    }
-
-    fn reconcile_with_os_port(
-        rt: &speedwave_runtime::api::runtime::LockedRuntime,
-        data_dir: &std::path::Path,
-        projects: &[&str],
-    ) -> (Vec<String>, Vec<(String, bool)>) {
-        let applied = std::cell::RefCell::new(Vec::new());
-        let hooks = StackHooks {
-            host_addresses: &|_| HostAddresses {
-                data_dir: data_dir.to_path_buf(),
-                mcp_os_port: Some(54321),
-                ner_port: None,
-                browser_port: None,
-            },
-            ner_enabled: &|_| false,
-            pending_services: &|_| Vec::new(),
-            apply: &|project, intent| {
-                applied.borrow_mut().push((
-                    project.to_string(),
-                    matches!(intent, settings::Intent::Recreate),
-                ));
-                true
-            },
-        };
-        let projects: Vec<String> = projects.iter().map(|p| p.to_string()).collect();
-        let reconciled = reconcile_stacks(rt, &projects, &hooks);
-        (reconciled, applied.into_inner())
-    }
-
     #[test]
     fn every_running_stack_with_a_stale_mcp_os_address_is_recreated() {
         let (rt, _handles) = MockRuntimeBuilder::new().build();
@@ -1372,6 +1338,40 @@ mod tests {
 
         assert_eq!(reconciled, vec!["beta"]);
         assert_eq!(applied, vec![("beta".to_string(), true)]);
+    }
+
+    fn write_compose(data_dir: &std::path::Path, project: &str, compose: &str) {
+        let dir = data_dir.join("compose").join(project);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("compose.yml"), compose).unwrap();
+    }
+
+    fn reconcile_with_os_port(
+        rt: &speedwave_runtime::api::runtime::LockedRuntime,
+        data_dir: &std::path::Path,
+        projects: &[&str],
+    ) -> (Vec<String>, Vec<(String, bool)>) {
+        let applied = std::cell::RefCell::new(Vec::new());
+        let hooks = StackHooks {
+            host_addresses: &|_| HostAddresses {
+                data_dir: data_dir.to_path_buf(),
+                mcp_os_port: Some(54321),
+                ner_port: None,
+                browser_port: None,
+            },
+            ner_enabled: &|_| false,
+            pending_services: &|_| Vec::new(),
+            apply: &|project, intent| {
+                applied.borrow_mut().push((
+                    project.to_string(),
+                    matches!(intent, settings::Intent::Recreate),
+                ));
+                true
+            },
+        };
+        let projects: Vec<String> = projects.iter().map(|p| p.to_string()).collect();
+        let reconciled = reconcile_stacks(rt, &projects, &hooks);
+        (reconciled, applied.into_inner())
     }
 
     fn extract_fn_body_braced<'a>(source: &'a str, fn_signature: &'static str) -> &'a str {

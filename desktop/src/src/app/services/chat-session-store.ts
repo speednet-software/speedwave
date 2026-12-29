@@ -243,19 +243,6 @@ export function isNotAuthenticatedError(msg: string): boolean {
   return msg.includes('not authenticated');
 }
 
-/**
- * Why the project cannot take a new chat session ('' when it can).
- * @param projectState - The project lifecycle state.
- * @param project - The project the new session would start in.
- */
-export function projectBlockedReason(
-  projectState: ProjectStateService,
-  project: string | null
-): string {
-  if (!project) return NEW_CONVERSATION_NO_PROJECT;
-  return projectState.statusOf(project) === 'ready' ? '' : NEW_CONVERSATION_BUSY;
-}
-
 /** Composer model-selector pick handed to `applyModelSelection` (Task 16 contract). */
 export interface ModelSelectionInput {
   catalogId: string;
@@ -772,14 +759,6 @@ export class ChatSessionStore {
     if (pick.routed && !(await this.rerenderContainersForModel(pick))) return;
     if (this.chatBusy() || this.hasLiveSession()) return;
     await this.respawnIdleSession(pick.routed && this.isNewestModelPick(pick) ? pick.wireId : null);
-  }
-
-  private async outlastRestart(): Promise<void> {
-    let restart = this.deps.projectState.restartInFlightOf(this.project);
-    while (restart) {
-      await restart;
-      restart = this.deps.projectState.restartInFlightOf(this.project);
-    }
   }
 
   private switchLiveModel(pick: ModelPick): Promise<void> {
@@ -2487,6 +2466,14 @@ export class ChatSessionStore {
     return false;
   }
 
+  private async outlastRestart(): Promise<void> {
+    let restart = this.deps.projectState.restartInFlightOf(this.project);
+    while (restart) {
+      await restart;
+      restart = this.deps.projectState.restartInFlightOf(this.project);
+    }
+  }
+
   private releaseForReadySession(): void {
     const generation = this._sessionGeneration;
     void this.takePendingPicks().finally(() => {
@@ -2657,6 +2644,19 @@ export class ChatSessionStore {
     this.deps.slash.clearSession(this.tabId);
     this.composerAttachments.dispose();
   }
+}
+
+/**
+ * Why the project cannot take a new chat session ('' when it can).
+ * @param projectState - The project lifecycle state.
+ * @param project - The project the new session would start in.
+ */
+export function projectBlockedReason(
+  projectState: ProjectStateService,
+  project: string | null
+): string {
+  if (!project) return NEW_CONVERSATION_NO_PROJECT;
+  return projectState.statusOf(project) === 'ready' ? '' : NEW_CONVERSATION_BUSY;
 }
 
 function appendOrCreateTextBlock(blocks: MessageBlock[], content: string): MessageBlock[] {

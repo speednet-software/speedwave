@@ -3030,14 +3030,6 @@ networks:
         &rest[..end]
     }
 
-    fn recovery_failure() -> anyhow::Error {
-        anyhow::anyhow!("snapshotter")
-    }
-
-    fn is_recovery_failure(e: &anyhow::Error) -> bool {
-        e.to_string() == "snapshotter"
-    }
-
     #[test]
     fn a_failed_snapshotter_recovery_restarts_the_engine_and_builds_again() {
         let builds = std::cell::Cell::new(0u32);
@@ -3091,6 +3083,14 @@ networks:
         .unwrap_err();
 
         assert_eq!(err.to_string(), "snapshotter");
+    }
+
+    fn recovery_failure() -> anyhow::Error {
+        anyhow::anyhow!("snapshotter")
+    }
+
+    fn is_recovery_failure(e: &anyhow::Error) -> bool {
+        e.to_string() == "snapshotter"
     }
 
     #[test]

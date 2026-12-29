@@ -264,14 +264,6 @@ export class ProjectStateService {
     };
   }
 
-  private async notifyRestartBegin(project: string): Promise<void> {
-    for (const cb of this.restartBeginListeners) {
-      try {
-        await cb(project);
-      } catch {}
-    }
-  }
-
   /**
    * Registers a callback invoked when a project's start fails.
    * @param cb - The callback to invoke with the error string and the project.
@@ -396,6 +388,72 @@ export class ProjectStateService {
     await this.ensureContainersRunning(project);
   }
 
+  /** Overridable in tests; production values come from the module constants. */
+  healthGatePollMs = HEALTH_GATE_POLL_MS;
+  healthGateTimeoutMs = HEALTH_GATE_TIMEOUT_MS;
+
+  /**
+   * Chooses the project the views outside the chat show.
+   * @param name - The project name.
+   */
+  setViewProject(name: string): void {
+    if (this.viewProject() === name) return;
+    this.viewProject.set(name);
+    this.notifyChange();
+    this.notifySettled(name);
+  }
+
+  /**
+   * Marks a project as the default.
+   * @param name - The project name.
+   */
+  async makeDefault(name: string): Promise<void> {
+    await setDefaultProject(this.tauri, { name });
+    this.defaultProject.set(name);
+    this.notifyChange();
+  }
+
+  /**
+   * Applies the pending changes of a project.
+   * @param project - the project to apply
+   * @param expected - the plan id the user saw, or `null` for whatever is pending
+   * @param recreatesClaude - whether the plan recreates the claude container
+   */
+  async applyChanges(
+    project: string | null,
+    expected: string | null,
+    recreatesClaude: boolean
+  ): Promise<ApplyChangesOutcome> {
+    if (project === null || this.restarting) return 'skipped';
+    this.restarting = true;
+    this.restartProject = project;
+    this.restartError = '';
+    this.notifyChange();
+    const run = this.runApply(project, expected, recreatesClaude);
+    const done = run.then(
+      () => undefined,
+      () => undefined
+    );
+    this.restartInFlight = done;
+    try {
+      return await run;
+    } finally {
+      if (this.restartInFlight === done) this.restartInFlight = null;
+    }
+  }
+
+  private async runApply(
+    project: string,
+    expected: string | null,
+    recreatesClaude: boolean
+  ): Promise<ApplyChangesOutcome> {
+    if (recreatesClaude) await this.notifyRestartBegin(project);
+    const attempt = await this.attemptApply(project, expected);
+    this.restarting = false;
+    await this.settleApply(project, attempt, recreatesClaude);
+    return attempt.outcome;
+  }
+
   private async settleApply(
     project: string,
     attempt: ApplyAttempt,
@@ -446,10 +504,6 @@ export class ProjectStateService {
     }
   }
 
-  /** Overridable in tests; production values come from the module constants. */
-  healthGatePollMs = HEALTH_GATE_POLL_MS;
-  healthGateTimeoutMs = HEALTH_GATE_TIMEOUT_MS;
-
   /**
    * Runs the restart-complete listeners.
    * @param project - The project name.
@@ -458,25 +512,58 @@ export class ProjectStateService {
     for (const cb of this.restartListeners) cb(project);
   }
 
-  /**
-   * Chooses the project the views outside the chat show.
-   * @param name - The project name.
-   */
-  setViewProject(name: string): void {
-    if (this.viewProject() === name) return;
-    this.viewProject.set(name);
-    this.notifyChange();
-    this.notifySettled(name);
+  private async notifyRestartBegin(project: string): Promise<void> {
+    for (const cb of this.restartBeginListeners) {
+      try {
+        await cb(project);
+      } catch {}
+    }
+  }
+
+  private async attemptApply(project: string, expected: string | null): Promise<ApplyAttempt> {
+    let attempt: ApplyAttempt = { outcome: 'failed', applied: [], error: '' };
+    try {
+      const result = await applyPendingChanges<ApplyOutcome>(this.tauri, { project, expected });
+      if (result.status === 'stale') {
+        attempt = { outcome: 'stale', applied: [], error: '' };
+      } else {
+        attempt = { outcome: 'applied', applied: result.applied, error: '' };
+        await this.invalidateSlash(project);
+      }
+    } catch (e: unknown) {
+      attempt.error = e instanceof Error ? e.message : String(e);
+    }
+    return attempt;
+  }
+
+  private async invalidateSlash(project: string): Promise<void> {
+    try {
+      await invalidateSlashCache(this.tauri, { projectId: project });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.log.warn(`[ProjectStateService] invalidate_slash_cache failed: ${msg}`);
+    }
   }
 
   /**
-   * Marks a project as the default.
+   * The ONLY way to add projects from the frontend.
    * @param name - The project name.
+   * @param dir - The project directory path.
    */
-  async makeDefault(name: string): Promise<void> {
-    await setDefaultProject(this.tauri, { name });
-    this.defaultProject.set(name);
-    this.notifyChange();
+  async addProject(name: string, dir: string): Promise<void> {
+    await addProject(this.tauri, { name, dir });
+    await this.reloadProjects();
+  }
+
+  /**
+   * The ONLY way to remove projects from the frontend.
+   * @param name - The project to remove.
+   */
+  async removeProject(name: string): Promise<void> {
+    await removeProject(this.tauri, { name });
+    await this.reloadProjects();
+    for (const cb of this.removedListeners) cb(name);
+    this.notifySettled(null);
   }
 
   /** Reads the project list and the default project again. */
@@ -490,6 +577,15 @@ export class ProjectStateService {
         this.viewProject.set(refreshed.default_project);
       }
       this.notifyChange();
+    } catch {}
+  }
+
+  private async setupListeners(): Promise<void> {
+    try {
+      await this.tauri.listen<BundleReconcileStatus>('bundle_reconcile_status', (event) => {
+        for (const project of this.starts().keys())
+          this.followBundleReconcile(project, event.payload);
+      });
     } catch {}
   }
 
@@ -512,6 +608,20 @@ export class ProjectStateService {
     } else if (current === 'rebuilding') {
       void this.ensureContainersRunning(project);
     }
+  }
+
+  /**
+   * Marks the start of a project as failed.
+   * @param project - The project name.
+   * @param message - The error text.
+   */
+  failStart(project: string, message: string): void {
+    this.writeStart(project, {
+      ...this.startOf(project),
+      status: 'error',
+      error: message,
+      failedStep: this.stepBeingRun(project),
+    });
   }
 
   /**
@@ -563,23 +673,22 @@ export class ProjectStateService {
     this.announceStartResult(project);
   }
 
-  private async passSystemCheck(project: string): Promise<boolean> {
-    if (this.systemChecked) return true;
-    this.setStatus(project, 'system_check');
-    this.notifyChange();
-    try {
-      await runSystemCheck(this.tauri);
-      this.systemChecked = true;
-    } catch (err) {
-      this.writeStart(project, {
-        ...this.startOf(project),
-        status: 'check_failed',
-        error: String(err),
-        failedStep: 'system_check',
-      });
-      this.notifyChange();
+  private async waitForSystemHealthy(project: string): Promise<void> {
+    const deadline = Date.now() + this.healthGateTimeoutMs;
+    let last: SystemHealthReport | null = null;
+    for (;;) {
+      try {
+        const report = await getSystemHealth<SystemHealthReport | undefined>(this.tauri, {});
+        if (!report) return;
+        this.healthStore.health.set(report);
+        if (projectServicesRunning(report, project)) return;
+        last = report;
+      } catch {}
+      if (Date.now() >= deadline) {
+        throw new Error(unhealthySummary(last, project));
+      }
+      await new Promise((resolve) => setTimeout(resolve, this.healthGatePollMs));
     }
-    return this.systemChecked;
   }
 
   private recordStartFailure(project: string, msg: string): void {
@@ -603,120 +712,28 @@ export class ProjectStateService {
     }
   }
 
-  private announceStartResult(project: string): void {
-    const status = this.statusOf(project);
-    if (status === 'ready') {
-      this.notifyReady(project);
-      this.notifySettled(project);
-    } else if (status === 'error' || status === 'check_failed') {
-      this.notifyFailed(this.startOf(project).error, project);
-      this.notifySettled(project);
-    } else if (status === 'auth_required') {
-      this.notifySettled(project);
-    }
-  }
-
-  /**
-   * Applies the pending changes of a project.
-   * @param project - the project to apply
-   * @param expected - the plan id the user saw, or `null` for whatever is pending
-   * @param recreatesClaude - whether the plan recreates the claude container
-   */
-  async applyChanges(
-    project: string | null,
-    expected: string | null,
-    recreatesClaude: boolean
-  ): Promise<ApplyChangesOutcome> {
-    if (project === null || this.restarting) return 'skipped';
-    this.restarting = true;
-    this.restartProject = project;
-    this.restartError = '';
-    this.notifyChange();
-    const run = this.runApply(project, expected, recreatesClaude);
-    const done = run.then(
-      () => undefined,
-      () => undefined
-    );
-    this.restartInFlight = done;
-    try {
-      return await run;
-    } finally {
-      if (this.restartInFlight === done) this.restartInFlight = null;
-    }
-  }
-
-  private async runApply(
-    project: string,
-    expected: string | null,
-    recreatesClaude: boolean
-  ): Promise<ApplyChangesOutcome> {
-    if (recreatesClaude) await this.notifyRestartBegin(project);
-    const attempt = await this.attemptApply(project, expected);
-    this.restarting = false;
-    await this.settleApply(project, attempt, recreatesClaude);
-    return attempt.outcome;
-  }
-
-  private async attemptApply(project: string, expected: string | null): Promise<ApplyAttempt> {
-    let attempt: ApplyAttempt = { outcome: 'failed', applied: [], error: '' };
-    try {
-      const result = await applyPendingChanges<ApplyOutcome>(this.tauri, { project, expected });
-      if (result.status === 'stale') {
-        attempt = { outcome: 'stale', applied: [], error: '' };
-      } else {
-        attempt = { outcome: 'applied', applied: result.applied, error: '' };
-        await this.invalidateSlash(project);
-      }
-    } catch (e: unknown) {
-      attempt.error = e instanceof Error ? e.message : String(e);
-    }
-    return attempt;
-  }
-
-  private async waitForSystemHealthy(project: string): Promise<void> {
-    const deadline = Date.now() + this.healthGateTimeoutMs;
-    let last: SystemHealthReport | null = null;
-    for (;;) {
-      try {
-        const report = await getSystemHealth<SystemHealthReport | undefined>(this.tauri, {});
-        if (!report) return;
-        this.healthStore.health.set(report);
-        if (projectServicesRunning(report, project)) return;
-        last = report;
-      } catch {}
-      if (Date.now() >= deadline) {
-        throw new Error(unhealthySummary(last, project));
-      }
-      await new Promise((resolve) => setTimeout(resolve, this.healthGatePollMs));
-    }
-  }
-
-  /**
-   * Marks the start of a project as failed.
-   * @param project - The project name.
-   * @param message - The error text.
-   */
-  failStart(project: string, message: string): void {
-    this.writeStart(project, {
-      ...this.startOf(project),
-      status: 'error',
-      error: message,
-      failedStep: this.stepBeingRun(project),
-    });
-  }
-
-  private async invalidateSlash(project: string): Promise<void> {
-    try {
-      await invalidateSlashCache(this.tauri, { projectId: project });
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      this.log.warn(`[ProjectStateService] invalidate_slash_cache failed: ${msg}`);
-    }
-  }
-
   private stepBeingRun(project: string): ProjectStatus | null {
     const { status, failedStep } = this.startOf(project);
     return status === 'error' || status === 'check_failed' ? failedStep : status;
+  }
+
+  private async passSystemCheck(project: string): Promise<boolean> {
+    if (this.systemChecked) return true;
+    this.setStatus(project, 'system_check');
+    this.notifyChange();
+    try {
+      await runSystemCheck(this.tauri);
+      this.systemChecked = true;
+    } catch (err) {
+      this.writeStart(project, {
+        ...this.startOf(project),
+        status: 'check_failed',
+        error: String(err),
+        failedStep: 'system_check',
+      });
+      this.notifyChange();
+    }
+    return this.systemChecked;
   }
 
   /**
@@ -734,40 +751,23 @@ export class ProjectStateService {
     });
   }
 
-  /**
-   * The ONLY way to add projects from the frontend.
-   * @param name - The project name.
-   * @param dir - The project directory path.
-   */
-  async addProject(name: string, dir: string): Promise<void> {
-    await addProject(this.tauri, { name, dir });
-    await this.reloadProjects();
-  }
-
   private writeStart(project: string, next: ProjectStart): void {
     const map = new Map(this.starts());
     map.set(project, next);
     this.starts.set(map);
   }
 
-  /**
-   * The ONLY way to remove projects from the frontend.
-   * @param name - The project to remove.
-   */
-  async removeProject(name: string): Promise<void> {
-    await removeProject(this.tauri, { name });
-    await this.reloadProjects();
-    for (const cb of this.removedListeners) cb(name);
-    this.notifySettled(null);
-  }
-
-  private async setupListeners(): Promise<void> {
-    try {
-      await this.tauri.listen<BundleReconcileStatus>('bundle_reconcile_status', (event) => {
-        for (const project of this.starts().keys())
-          this.followBundleReconcile(project, event.payload);
-      });
-    } catch {}
+  private announceStartResult(project: string): void {
+    const status = this.statusOf(project);
+    if (status === 'ready') {
+      this.notifyReady(project);
+      this.notifySettled(project);
+    } else if (status === 'error' || status === 'check_failed') {
+      this.notifyFailed(this.startOf(project).error, project);
+      this.notifySettled(project);
+    } else if (status === 'auth_required') {
+      this.notifySettled(project);
+    }
   }
 
   /**

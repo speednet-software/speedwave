@@ -194,14 +194,6 @@ export class ChatStateService {
     });
   }
 
-  private openInitialTab(project: string): ChatSessionStore {
-    const store = this.makeStore(project);
-    store.setResumeDecider(this._resumeDecider);
-    this._tabs.set(new Map([[store.tabId, store]]));
-    this.setActiveTab(store.tabId);
-    return store;
-  }
-
   private async backendOwnerOf(sessionId: string): Promise<ChatSessionStore | undefined> {
     if (this._tabs().size < 2) return undefined;
     try {
@@ -211,35 +203,6 @@ export class ChatStateService {
       this.log.debug(`[chat-state] tab_owning_transcript failed: ${String(err)}`);
       return undefined;
     }
-  }
-
-  /**
-   * Opens a tab in the active tab's project, or the default project when no tab is open.
-   * @returns The new tab's id.
-   */
-  async openTabInCurrentProject(): Promise<string> {
-    const project = this.currentProject();
-    return project === null
-      ? Promise.reject(new Error(NEW_CONVERSATION_NO_PROJECT))
-      : this.openTab(project);
-  }
-
-  /**
-   * Opens a tab in a project.
-   * @param project - The project the tab belongs to for its whole life.
-   * @returns The new tab's id.
-   */
-  async openTab(project: string): Promise<string> {
-    if (this._closingTabs.size > 0) await this.closingTabsSettled();
-    if (!this.canOpenTab()) {
-      throw new Error(CHAT_TAB_LIMIT_NOTICE);
-    }
-    const store = this.makeStore(project);
-    store.setResumeDecider(this._resumeDecider);
-    this.addStore(store);
-    await store.init();
-    this.setActiveTab(store.tabId);
-    return store.tabId;
   }
 
   /**
@@ -612,6 +575,14 @@ export class ChatStateService {
     return this.activeStore().init();
   }
 
+  private openInitialTab(project: string): ChatSessionStore {
+    const store = this.makeStore(project);
+    store.setResumeDecider(this._resumeDecider);
+    this._tabs.set(new Map([[store.tabId, store]]));
+    this.setActiveTab(store.tabId);
+    return store;
+  }
+
   /**
    * Opens a new tab for a new chat.
    * @returns Id of the tab that holds the new chat.
@@ -620,6 +591,35 @@ export class ChatStateService {
     const blocked = this.newChatBlockedReason();
     if (blocked) throw new Error(blocked);
     return this.openTabInCurrentProject();
+  }
+
+  /**
+   * Opens a tab in the active tab's project, or the default project when no tab is open.
+   * @returns The new tab's id.
+   */
+  async openTabInCurrentProject(): Promise<string> {
+    const project = this.currentProject();
+    return project === null
+      ? Promise.reject(new Error(NEW_CONVERSATION_NO_PROJECT))
+      : this.openTab(project);
+  }
+
+  /**
+   * Opens a tab in a project.
+   * @param project - The project the tab belongs to for its whole life.
+   * @returns The new tab's id.
+   */
+  async openTab(project: string): Promise<string> {
+    if (this._closingTabs.size > 0) await this.closingTabsSettled();
+    if (!this.canOpenTab()) {
+      throw new Error(CHAT_TAB_LIMIT_NOTICE);
+    }
+    const store = this.makeStore(project);
+    store.setResumeDecider(this._resumeDecider);
+    this.addStore(store);
+    await store.init();
+    this.setActiveTab(store.tabId);
+    return store.tabId;
   }
 
   /**
