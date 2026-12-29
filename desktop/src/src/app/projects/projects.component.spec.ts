@@ -119,7 +119,6 @@ describe('ProjectsComponent', () => {
     expect(settings().project()).toBe('resql');
     expect(Array.from(chat.tabs().values()).map((store) => store.project)).toEqual(tabsBefore);
     expect(projectState.defaultProject()).toBe('speedwave');
-    expect(projectState.viewProject()).toBeNull();
     expect(invokeSpy).not.toHaveBeenCalledWith('set_default_project', expect.anything());
   });
 

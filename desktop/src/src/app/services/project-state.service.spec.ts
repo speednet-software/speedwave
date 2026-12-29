@@ -81,38 +81,9 @@ describe('ProjectStateService', () => {
       await service.init();
 
       expect(service.defaultProject()).toBe('resql');
-      expect(service.viewProject()).toBe('resql');
     });
 
-    it('setViewProject changes only the viewed project and notifies the settled listeners', async () => {
-      await service.init();
-      const settled = vi.fn();
-      service.onProjectSettled(settled);
-      const ready = vi.fn();
-      service.onProjectReady(ready);
-      const invoked = vi.spyOn(mockTauri, 'invoke');
-
-      service.setViewProject('other');
-
-      expect(service.viewProject()).toBe('other');
-      expect(service.defaultProject()).toBe('test');
-      expect(service.bootProject()).toBe('test');
-      expect(settled).toHaveBeenCalledWith('other');
-      expect(ready).not.toHaveBeenCalled();
-      expect(invoked).not.toHaveBeenCalled();
-    });
-
-    it('setViewProject to the viewed project does nothing', async () => {
-      await service.init();
-      const settled = vi.fn();
-      service.onProjectSettled(settled);
-
-      service.setViewProject('test');
-
-      expect(settled).not.toHaveBeenCalled();
-    });
-
-    it('makeDefault stores the default through set_default_project and leaves the view alone', async () => {
+    it('makeDefault stores the default through set_default_project', async () => {
       await service.init();
       const invoked = vi.spyOn(mockTauri, 'invoke');
       const changed = vi.fn();
@@ -122,7 +93,6 @@ describe('ProjectStateService', () => {
 
       expect(invoked).toHaveBeenCalledWith('set_default_project', { name: 'other' });
       expect(service.defaultProject()).toBe('other');
-      expect(service.viewProject()).toBe('test');
       expect(changed).toHaveBeenCalled();
     });
 
@@ -276,7 +246,6 @@ describe('ProjectStateService', () => {
       await service.init();
 
       expect(service.defaultProject()).toBe('test');
-      expect(service.viewProject()).toBe('test');
       expect(service.status()).toBe('ready');
     });
 

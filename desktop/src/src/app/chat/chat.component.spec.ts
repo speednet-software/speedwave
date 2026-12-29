@@ -2658,7 +2658,6 @@ describe('ChatComponent', () => {
   function setProject(name: string | null): void {
     projectState.defaultProject.set(name);
     projectState.bootProject.set(name);
-    projectState.viewProject.set(name);
     TestBed.tick();
   }
 });

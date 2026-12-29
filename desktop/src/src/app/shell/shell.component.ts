@@ -16,7 +16,6 @@ import { NavigationEnd, Router, RouterOutlet } from '@angular/router';
 import type { UnlistenFn } from '@tauri-apps/api/event';
 import type { Subscription } from 'rxjs';
 import { filter } from 'rxjs/operators';
-import { ProjectSwitcherComponent } from '../project-switcher/project-switcher.component';
 import { UpdateNotificationComponent } from '../update-notification/update-notification.component';
 import { ChatStateService } from '../services/chat-state.service';
 import { NotificationsService } from '../services/notifications.service';
@@ -61,7 +60,6 @@ const BROWSER_ENTRY_ID = 'browser';
   selector: 'app-shell',
   imports: [
     RouterOutlet,
-    ProjectSwitcherComponent,
     UpdateNotificationComponent,
     NavRailComponent,
     ModalOverlayComponent,
@@ -153,9 +151,6 @@ const BROWSER_ENTRY_ID = 'browser';
           </main>
         </div>
       </div>
-
-      <!-- Project switcher dropdown — anchored to viewport, toggled by chat header / palette. -->
-      <app-project-switcher />
 
       <!-- Command palette modal — ⌘K opens, ESC (handled in shell) closes. -->
       <app-command-palette />
@@ -250,7 +245,7 @@ export class ShellComponent implements OnInit, OnDestroy {
   /** Re-reads the secret store status whenever the active project changes. */
   constructor() {
     effect(() => {
-      if (this.projectState.viewProject() === null) return;
+      if (this.projectState.defaultProject() === null) return;
       untracked(() => {
         void this.secretStore.refresh();
       });
@@ -279,16 +274,8 @@ export class ShellComponent implements OnInit, OnDestroy {
     const key = event.key;
 
     if (key === 'Escape') {
-      let consumed = false;
       if (this.ui.paletteOpen()) {
         this.ui.closePalette();
-        consumed = true;
-      }
-      if (this.ui.projectSwitcherOpen()) {
-        this.ui.closeProjectSwitcher();
-        consumed = true;
-      }
-      if (consumed) {
         event.preventDefault();
       }
       return;
@@ -437,7 +424,6 @@ export class ShellComponent implements OnInit, OnDestroy {
       !event.altKey &&
       this.chatViewReady() &&
       !this.ui.paletteOpen() &&
-      !this.ui.projectSwitcherOpen() &&
       this.dialogs.openDialogs.length === 0 &&
       this.document.querySelector('[aria-modal="true"], .cdk-overlay-backdrop-showing') === null
     );

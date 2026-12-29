@@ -100,8 +100,8 @@ describe('PluginsComponent', () => {
     }).compileComponents();
 
     projectState = TestBed.inject(ProjectStateService);
-    projectState.viewProject.set('test-project');
-    projectState.setStatus(projectState.viewProject() ?? '', 'ready');
+    projectState.defaultProject.set('test-project');
+    projectState.setStatus(projectState.defaultProject() ?? '', 'ready');
     refreshSpy = vi.spyOn(TestBed.inject(PendingChangesService), 'refresh').mockResolvedValue();
 
     fixture = TestBed.createComponent(PluginsComponent);
@@ -680,7 +680,6 @@ describe('PluginsComponent', () => {
       expect(title.textContent).toContain('Installed plugins');
       expect(title.classList.contains('view-title')).toBe(true);
       expect(fixture.nativeElement.querySelector('[data-testid="plugins-install"]')).not.toBeNull();
-      expect(fixture.nativeElement.querySelector('app-project-pill')).toBeNull();
     });
 
     it('renders one table row per plugin with name, type pill, version, and signed pill', async () => {

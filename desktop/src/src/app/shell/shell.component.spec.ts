@@ -173,8 +173,6 @@ describe('ShellComponent', () => {
     await vi.waitFor(() =>
       expect(mockTauri.listenHandlers['notification_activated']).toBeDefined()
     );
-    projectState.viewProject.set('test');
-
     mockTauri.dispatchEvent('notification_activated', { project: 'test', tab_id: 't1' });
 
     await vi.waitFor(() => expect(chatState.activateTab).toHaveBeenCalledWith('t1'));
@@ -185,11 +183,6 @@ describe('ShellComponent', () => {
 
   it('should render update-notification', () => {
     const el = fixture.nativeElement.querySelector('app-update-notification');
-    expect(el).toBeTruthy();
-  });
-
-  it('should render project-switcher', () => {
-    const el = fixture.nativeElement.querySelector('app-project-switcher');
     expect(el).toBeTruthy();
   });
 
@@ -224,19 +217,19 @@ describe('ShellComponent', () => {
     expect(dialog.textContent).toContain('test: slack');
   });
 
-  it('re-reads the secret store status when the active project changes', async () => {
+  it('re-reads the secret store status when the default project changes', async () => {
     let reads = 0;
     const previous = mockTauri.invokeHandler;
     mockTauri.invokeHandler = async (cmd, args) => {
       if (cmd === 'get_secret_store_status') reads += 1;
       return previous(cmd, args);
     };
-    projectState.viewProject.set('first');
+    projectState.defaultProject.set('first');
     fixture.detectChanges();
     await vi.waitFor(() => expect(reads).toBeGreaterThan(0));
     const before = reads;
 
-    projectState.viewProject.set('second');
+    projectState.defaultProject.set('second');
     fixture.detectChanges();
 
     await vi.waitFor(() => expect(reads).toBeGreaterThan(before));
@@ -486,7 +479,7 @@ describe('ShellComponent', () => {
               last_apply_error: null,
             }
           : previous(cmd, args);
-      projectState.viewProject.set('test');
+      projectState.defaultProject.set('test');
       await TestBed.inject(PendingChangesService).refresh('test');
       fixture.detectChanges();
     }
@@ -1140,10 +1133,6 @@ describe('ShellComponent', () => {
       ],
       ['an overlay backdrop shows', () => document.body.appendChild(overlayBackdrop())],
       ['the command palette is open', () => TestBed.inject(UiStateService).togglePalette()],
-      [
-        'the project switcher is open',
-        () => TestBed.inject(UiStateService).toggleProjectSwitcher(),
-      ],
       [
         'the project is not ready',
         () => {

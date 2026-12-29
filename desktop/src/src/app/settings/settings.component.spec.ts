@@ -254,13 +254,7 @@ describe('SettingsComponent', () => {
       expect(title.classList.contains('view-title')).toBe(true);
     });
 
-    it('renders no project button in the header', () => {
-      fixture.detectChanges();
-      const pill = fixture.nativeElement.querySelector('app-project-pill');
-      expect(pill).toBeNull();
-    });
-
-    it('does not render the legacy Project info section (project info now lives in the project-pill tooltip)', () => {
+    it('does not render the legacy Project info section', () => {
       fixture.detectChanges();
       const section = fixture.nativeElement.querySelector(
         '[data-testid="settings-section-project"]'

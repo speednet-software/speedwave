@@ -175,10 +175,10 @@ describe('CommandPaletteComponent', () => {
       expect(q('[data-testid="palette-item-action-toggle-sidebar"]')).not.toBeNull();
     });
 
-    it('renders dynamic projects section excluding the active project', () => {
+    it('renders a projects section with every project', () => {
       const section = q('[data-testid="palette-section-projects"]');
       expect(section).not.toBeNull();
-      expect(q('[data-testid="palette-item-project-speedwave"]')).toBeNull();
+      expect(q('[data-testid="palette-item-project-speedwave"]')).not.toBeNull();
       expect(q('[data-testid="palette-item-project-speedwave-plugins"]')).not.toBeNull();
       expect(q('[data-testid="palette-item-project-experiments"]')).not.toBeNull();
     });
@@ -307,12 +307,12 @@ describe('CommandPaletteComponent', () => {
       expect(ui.sidebarOpen()).toBe(!before);
     });
 
-    it('clicking a project row shows that project in the views', async () => {
-      const spy = vi.spyOn(projectState, 'setViewProject');
+    it('clicking a project row opens that project in the Projects view', async () => {
+      const spy = vi.spyOn(router, 'navigateByUrl').mockResolvedValue(true);
       const btn = q('[data-testid="palette-item-project-experiments"]') as HTMLElement;
       btn.click();
       await fixture.whenStable();
-      expect(spy).toHaveBeenCalledWith('experiments');
+      expect(spy).toHaveBeenCalledWith('/projects/experiments/general');
       expect(ui.paletteOpen()).toBe(false);
       spy.mockRestore();
     });
@@ -339,7 +339,7 @@ describe('CommandPaletteComponent', () => {
       fixture.detectChanges();
 
       expect(q('[data-testid="palette-item-project-beta"]')).not.toBeNull();
-      expect(q('[data-testid="palette-item-project-alpha"]')).toBeNull();
+      expect(q('[data-testid="palette-item-project-alpha"]')).not.toBeNull();
     });
   });
 });

@@ -115,7 +115,7 @@ export class PendingChangesBarComponent {
 
   constructor() {
     effect(() => {
-      const project = this.projectState.viewProject();
+      const project = this.projectState.defaultProject();
       untracked(() => void this.pendingChanges.refresh(project));
     });
   }

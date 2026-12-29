@@ -132,7 +132,6 @@ export function authStatusToProjectStatus(auth: AuthStatusResponse): AuthReadine
 @Injectable({ providedIn: 'root' })
 export class ProjectStateService {
   readonly defaultProject = signal<string | null>(null);
-  readonly viewProject = signal<string | null>(null);
   readonly projects = signal<readonly ProjectEntry[]>([]);
   readonly bootProject = signal<string | null>(null);
   private readonly starts = signal<ReadonlyMap<string, ProjectStart>>(new Map());
@@ -313,7 +312,6 @@ export class ProjectStateService {
       const result = await listProjects<ProjectList>(this.tauri);
       this.projects.set(result.projects);
       this.defaultProject.set(result.default_project);
-      this.viewProject.set(result.default_project);
       this.bootProject.set(result.default_project);
 
       const bundleStatus = await getBundleReconcileState<BundleReconcileStatus>(this.tauri);
@@ -398,17 +396,6 @@ export class ProjectStateService {
   /** Overridable in tests; production values come from the module constants. */
   healthGatePollMs = HEALTH_GATE_POLL_MS;
   healthGateTimeoutMs = HEALTH_GATE_TIMEOUT_MS;
-
-  /**
-   * Chooses the project the views outside the chat show.
-   * @param name - The project name.
-   */
-  setViewProject(name: string): void {
-    if (this.viewProject() === name) return;
-    this.viewProject.set(name);
-    this.notifyChange();
-    this.notifySettled(name);
-  }
 
   /**
    * Marks a project as the default.
@@ -590,10 +577,6 @@ export class ProjectStateService {
       const refreshed = await listProjects<ProjectList>(this.tauri);
       this.projects.set(refreshed.projects);
       this.defaultProject.set(refreshed.default_project);
-      const viewed = this.viewProject();
-      if (viewed === null || !refreshed.projects.some((p) => p.name === viewed)) {
-        this.viewProject.set(refreshed.default_project);
-      }
       this.notifyChange();
     } catch {}
   }

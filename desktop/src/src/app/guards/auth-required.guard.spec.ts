@@ -24,14 +24,14 @@ describe('authRequiredGuard', () => {
   });
 
   it('should allow access when status is ready', () => {
-    projectState.viewProject.set('test');
+    projectState.defaultProject.set('test');
     projectState.setStatus('test', 'ready');
     const result = TestBed.runInInjectionContext(() => authRequiredGuard({} as never, {} as never));
     expect(result).toBe(true);
   });
 
   it('should redirect to /settings when status is auth_required', () => {
-    projectState.viewProject.set('test');
+    projectState.defaultProject.set('test');
     projectState.setStatus('test', 'auth_required');
     const result = TestBed.runInInjectionContext(() => authRequiredGuard({} as never, {} as never));
     expect(result).toBeInstanceOf(UrlTree);
@@ -39,7 +39,7 @@ describe('authRequiredGuard', () => {
   });
 
   it('should allow access (fail-open) during transient states', () => {
-    projectState.viewProject.set('test');
+    projectState.defaultProject.set('test');
     projectState.setStatus('test', 'loading');
     const result = TestBed.runInInjectionContext(() => authRequiredGuard({} as never, {} as never));
     expect(result).toBe(true);

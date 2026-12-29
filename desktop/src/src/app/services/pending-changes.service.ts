@@ -13,7 +13,7 @@ interface HeldPlan {
   value: PendingChanges;
 }
 
-/** Pending changes of the active project. */
+/** Pending changes of the default project. */
 @Injectable({ providedIn: 'root' })
 export class PendingChangesService {
   private readonly tauri = inject(TauriService);
@@ -26,17 +26,17 @@ export class PendingChangesService {
 
   readonly pending = computed(() => {
     const held = this.heldSignal();
-    return held !== null && held.project === this.projectState.viewProject() ? held.value : null;
+    return held !== null && held.project === this.projectState.defaultProject() ? held.value : null;
   });
   readonly staleNotice = computed(() => {
     const project = this.staleProject();
-    return project !== null && project === this.projectState.viewProject()
+    return project !== null && project === this.projectState.defaultProject()
       ? STALE_PLAN_NOTICE
       : null;
   });
   readonly applying = computed(() => this.projectState.restarting);
   readonly canApply = computed(() => {
-    const status = this.projectState.statusOf(this.projectState.viewProject());
+    const status = this.projectState.statusOf(this.projectState.defaultProject());
     return (
       this.pending()?.plan.stack_running === true &&
       !this.projectState.restarting &&
@@ -51,10 +51,10 @@ export class PendingChangesService {
 
   /**
    * Reads the plan of a project again.
-   * @param project - the project to read, the active project when omitted
+   * @param project - the project to read, the default project when omitted
    */
-  async refresh(project: string | null = this.projectState.viewProject()): Promise<void> {
-    if (project !== this.projectState.viewProject()) return;
+  async refresh(project: string | null = this.projectState.defaultProject()): Promise<void> {
+    if (project !== this.projectState.defaultProject()) return;
     const read = ++this.reads;
     this.staleProject.set(null);
     if (project === null) {
@@ -66,7 +66,7 @@ export class PendingChangesService {
 
   /** Applies the plan on screen. */
   async apply(): Promise<void> {
-    const project = this.projectState.viewProject();
+    const project = this.projectState.defaultProject();
     const plan = this.pending()?.plan;
     if (project === null || !plan || !this.canApply()) return;
     this.staleProject.set(null);
@@ -77,7 +77,7 @@ export class PendingChangesService {
   private async read(project: string, read: number): Promise<void> {
     try {
       const value = await getPendingChanges<PendingChanges>(this.tauri, { project });
-      if (read === this.reads && project === this.projectState.viewProject()) {
+      if (read === this.reads && project === this.projectState.defaultProject()) {
         this.heldSignal.set({ project, value });
       }
     } catch (err: unknown) {

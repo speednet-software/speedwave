@@ -235,20 +235,17 @@ export class CommandPaletteComponent implements OnDestroy {
   /** Static + dynamic project items, filtered by the query. */
   readonly filteredItems = computed<readonly PaletteItem[]>(() => {
     const projects = this.projectState.projects();
-    const active = this.projectState.viewProject();
-    const projectItems: readonly PaletteItem[] = projects
-      .filter((p) => p.name !== active)
-      .map<PaletteItem>((project) => ({
-        id: `project-${project.name}`,
-        section: 'projects',
-        glyph: '◇',
-        glyphColor: 'violet',
-        label: `switch to ${project.name}`,
-        action: () => {
-          this.projectState.setViewProject(project.name);
-          this.ui.closePalette();
-        },
-      }));
+    const projectItems: readonly PaletteItem[] = projects.map<PaletteItem>((project) => ({
+      id: `project-${project.name}`,
+      section: 'projects',
+      glyph: '◇',
+      glyphColor: 'violet',
+      label: `open ${project.name}`,
+      action: () => {
+        this.router.navigateByUrl(projectSectionPath(project.name, 'general'));
+        this.ui.closePalette();
+      },
+    }));
 
     const all: readonly PaletteItem[] = [...this.staticItems(), ...projectItems];
     const needle = this.query().trim().toLowerCase();

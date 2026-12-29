@@ -555,11 +555,6 @@ export class ChatComponent implements OnInit, OnDestroy {
     void this.projectState.retry(this.chat.activeTabProject());
   }
 
-  protected showTabProject(): void {
-    const project = this.chat.activeTabProject();
-    if (project) this.projectState.setViewProject(project);
-  }
-
   protected closeActiveTab(): void {
     void this.chat.requestCloseTab(this.chat.activeTabId());
   }

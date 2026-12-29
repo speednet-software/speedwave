@@ -155,8 +155,8 @@ describe('PluginDetailComponent', () => {
     });
 
     const projectState = TestBed.inject(ProjectStateService);
-    projectState.viewProject.set('test-project');
-    projectState.setStatus(projectState.viewProject() ?? '', 'ready');
+    projectState.defaultProject.set('test-project');
+    projectState.setStatus(projectState.defaultProject() ?? '', 'ready');
     refreshSpy = vi.spyOn(TestBed.inject(PendingChangesService), 'refresh').mockResolvedValue();
 
     const fixture = TestBed.createComponent(PluginDetailComponent);
@@ -1021,7 +1021,7 @@ describe('PluginDetailComponent', () => {
       const { component, fixture } = setup();
       await initAndDetect(component, fixture);
       const projectState = TestBed.inject(ProjectStateService);
-      projectState.setStatus(projectState.viewProject() ?? '', 'ready');
+      projectState.setStatus(projectState.defaultProject() ?? '', 'ready');
 
       await component.onConfirmUninstall();
 
@@ -1165,7 +1165,7 @@ describe('PluginDetailComponent', () => {
       });
 
       const projectState = TestBed.inject(ProjectStateService);
-      projectState.viewProject.set('test-project');
+      projectState.defaultProject.set('test-project');
       refreshSpy = vi.spyOn(TestBed.inject(PendingChangesService), 'refresh').mockResolvedValue();
 
       const fixture = TestBed.createComponent(PluginDetailComponent);
@@ -1224,8 +1224,8 @@ describe('PluginDetailComponent', () => {
         ],
       });
       const projectState = TestBed.inject(ProjectStateService);
-      projectState.viewProject.set('test-project');
-      projectState.setStatus(projectState.viewProject() ?? '', 'ready');
+      projectState.defaultProject.set('test-project');
+      projectState.setStatus(projectState.defaultProject() ?? '', 'ready');
 
       const fixture = TestBed.createComponent(PluginDetailComponent);
       fixture.componentRef.setInput('project', 'test-project');
@@ -1296,7 +1296,7 @@ describe('PluginDetailComponent', () => {
       const { component, fixture } = setupWithAuth();
       await initAndDetect(component, fixture);
       const projectState = TestBed.inject(ProjectStateService);
-      projectState.setStatus(projectState.viewProject() ?? '', 'ready');
+      projectState.setStatus(projectState.defaultProject() ?? '', 'ready');
 
       await component.onSaveCredentials({ credentials: { example_pat: 'tok_X' } });
 
@@ -1386,7 +1386,7 @@ describe('PluginDetailComponent', () => {
       const { component, fixture } = setupWithAuth();
       await initAndDetect(component, fixture);
       const projectState = TestBed.inject(ProjectStateService);
-      projectState.setStatus(projectState.viewProject() ?? '', 'ready');
+      projectState.setStatus(projectState.defaultProject() ?? '', 'ready');
 
       await component.onResetCredentials();
 
@@ -1470,7 +1470,7 @@ describe('PluginDetailComponent', () => {
         ],
       });
       const projectState = TestBed.inject(ProjectStateService);
-      projectState.viewProject.set('test-project');
+      projectState.defaultProject.set('test-project');
       const fixture = TestBed.createComponent(PluginDetailComponent);
       fixture.componentRef.setInput('project', 'test-project');
       fixture.componentRef.setInput('slug', 'example-plugin');
@@ -1523,7 +1523,7 @@ describe('PluginDetailComponent', () => {
         ],
       });
       const projectState = TestBed.inject(ProjectStateService);
-      projectState.viewProject.set('test-project');
+      projectState.defaultProject.set('test-project');
       const fixture = TestBed.createComponent(PluginDetailComponent);
       fixture.componentRef.setInput('project', 'test-project');
       fixture.componentRef.setInput('slug', 'example-plugin');
@@ -1568,8 +1568,8 @@ describe('PluginDetailComponent', () => {
         ],
       });
       const projectState = TestBed.inject(ProjectStateService);
-      projectState.viewProject.set('test-project');
-      projectState.setStatus(projectState.viewProject() ?? '', 'ready');
+      projectState.defaultProject.set('test-project');
+      projectState.setStatus(projectState.defaultProject() ?? '', 'ready');
 
       const fixture = TestBed.createComponent(PluginDetailComponent);
       fixture.componentRef.setInput('project', 'test-project');
