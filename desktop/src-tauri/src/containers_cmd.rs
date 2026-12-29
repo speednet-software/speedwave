@@ -175,12 +175,6 @@ pub(crate) fn switch_project_core(
     result
 }
 
-pub(crate) fn project_llm_is_unconfigured(project: &str) -> Result<bool, String> {
-    let (resolved, _integrations) =
-        config::resolve_project_config(project).map_err(|e| e.to_string())?;
-    Ok(resolved.llm.is_unconfigured())
-}
-
 pub(crate) fn apply_to_stack(
     rt: &speedwave_runtime::api::runtime::LockedRuntime,
     project: &str,
@@ -421,10 +415,6 @@ pub async fn add_project(
                 {
                     return Err(format!("Image build failed: {sanitized}"));
                 }
-                if project_llm_is_unconfigured(proj)? {
-                    log::info!("'{proj}' has no LLM provider — skipping container start");
-                    return Ok(());
-                }
                 sync_host_services_for_start(proj);
                 log::info!("starting containers for project={proj}");
                 setup_wizard::start_containers(proj).map_err(|e| {
@@ -574,19 +564,6 @@ pub async fn start_containers(
         setup_wizard::start_containers(&project).map_err(|e| {
             log::error!("failed to start containers: {e:#}");
             speedwave_runtime::api::build::user_facing_engine_error(&e)
-        })
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
-pub async fn defer_container_start(project: String) -> Result<(), String> {
-    tokio::task::spawn_blocking(move || {
-        check_project(&project)?;
-        setup_wizard::defer_container_start(&project).map_err(|e| {
-            log::error!("failed to defer container start: {e}");
-            e.to_string()
         })
     })
     .await
@@ -4464,25 +4441,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn add_project_checks_no_provider_before_start() {
-        let source = include_str!("containers_cmd.rs");
-        let fn_start = source
-            .find("pub async fn add_project(")
-            .expect("add_project must exist");
-        let body = &source[fn_start..];
-        let check_pos = body
-            .find("project_llm_is_unconfigured(proj)")
-            .expect("add_project closure must pre-check for a missing provider");
-        let start_pos = body
-            .find("start_containers(proj)")
-            .expect("add_project closure must call start_containers");
-        assert!(
-            check_pos < start_pos,
-            "no-provider check must precede start_containers"
-        );
-    }
-
     fn add_project_recreate(
         proj: &str,
         rt: &speedwave_runtime::api::runtime::LockedRuntime,
@@ -4548,31 +4506,6 @@ mod tests {
         }
         assert_eq!(handles.down_projects(), vec!["new"]);
         assert!(handles.up_projects().is_empty());
-    }
-
-    #[test]
-    fn add_project_skips_start_when_no_provider_configured() {
-        let (rt, handles) = stopped_stack().build();
-        let resolved = config::ResolvedClaudeConfig::default();
-        let recreate = |_proj: &str, _rt: &speedwave_runtime::api::runtime::LockedRuntime| {
-            if resolved.llm.is_unconfigured() {
-                return Ok(());
-            }
-            panic!("test project must be unconfigured");
-        };
-        let result = run_switch(&rt, "alpha", &recreate);
-        match result {
-            SwitchResult::Succeeded => {}
-            SwitchResult::Failed { error, .. } => panic!("expected Succeeded, got: {error}"),
-        }
-        assert!(
-            handles.down_projects().is_empty(),
-            "no-provider path must never attempt teardown"
-        );
-        assert!(
-            handles.up_projects().is_empty(),
-            "no-provider path must never attempt compose_up"
-        );
     }
 
     fn recreate_must_not_run(
