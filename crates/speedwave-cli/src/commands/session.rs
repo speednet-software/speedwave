@@ -1,4 +1,6 @@
 use std::collections::HashSet;
+use std::io::IsTerminal;
+use std::process::{Command, ExitStatus};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -15,9 +17,10 @@ use super::compose_inputs;
 use super::pii_ner::SessionDetector;
 use crate::paste_watcher::PasteWatcher;
 use crate::project_command::ProjectContext;
-use crate::{cli_logger, redact_err, terminal_restore};
+use crate::{cli_logger, pty_session, redact_err, terminal_restore};
 
 const START_REFRESH_TIMEOUT: Duration = Duration::from_secs(5);
+const OOM_EXIT_CODE: i32 = 137;
 
 pub(super) struct Started {
     pub(super) container_name: String,
@@ -126,9 +129,10 @@ pub(super) fn run(
     let exec_cmd: Vec<&str> = exec_argv.iter().map(String::as_str).collect();
     reconnect_warnings.hold();
     let terminal = cli_logger::hand_over_terminal();
-    let status_result = runtime
-        .container_exec(&started.container_name, &exec_cmd)
-        .status();
+    let exit_result = run_exec(
+        runtime.container_exec(&started.container_name, &exec_cmd),
+        &project,
+    );
     terminal_restore::sanitize_host_terminal();
     drop(terminal);
     reap_instance(&runtime, &started.container_name, &instance_id);
@@ -136,10 +140,9 @@ pub(super) fn run(
     for message in reconnect_warnings.release() {
         err!("{message}");
     }
-    let status = status_result?;
+    let exit = exit_result?;
 
-    let is_oom = speedwave_runtime::api::resources::is_oom_exit(&status);
-    if is_oom {
+    if exit.oom {
         err!("{}", speedwave_runtime::api::resources::OOM_MESSAGE);
     }
     let cli = consts::derive_cli_binary_name_from(consts::data_dir());
@@ -147,9 +150,47 @@ pub(super) fn run(
         "{}",
         resume_hint(&cli, &project.name, session_id.as_deref())
     );
-    let code = status.code().unwrap_or(if is_oom { 137 } else { 1 });
+    let code = exit.code.unwrap_or(if exit.oom { 137 } else { 1 });
     started.release_detector_at_exit();
     std::process::exit(code)
+}
+
+struct SessionExit {
+    code: Option<i32>,
+    oom: bool,
+}
+
+impl SessionExit {
+    fn of_status(status: &ExitStatus) -> Self {
+        Self {
+            code: status.code(),
+            oom: speedwave_runtime::api::resources::is_oom_exit(status),
+        }
+    }
+
+    fn of_code(code: u32) -> Self {
+        let code = code as i32;
+        Self {
+            code: Some(code),
+            oom: code == OOM_EXIT_CODE,
+        }
+    }
+}
+
+fn run_exec(mut command: Command, project: &ProjectContext) -> anyhow::Result<SessionExit> {
+    let under_pty = project.cli_file_drop && stdio_is_terminal();
+    if under_pty {
+        pty_session::run(&command, &project.dir).map(SessionExit::of_code)
+    } else {
+        command
+            .status()
+            .map(|status| SessionExit::of_status(&status))
+            .map_err(anyhow::Error::from)
+    }
+}
+
+fn stdio_is_terminal() -> bool {
+    std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
 }
 
 fn take_current_session_id(project: &str, instance_id: &str) -> Option<String> {
@@ -387,10 +428,28 @@ mod tests {
             .ends_with("--project acme no-such-service"));
     }
 
+    #[test]
+    fn a_session_exit_by_code_137_is_an_oom_candidate_and_keeps_its_code() {
+        let killed = SessionExit::of_code(137);
+        let failed = SessionExit::of_code(2);
+
+        assert_eq!((killed.code, killed.oom), (Some(137), true));
+        assert_eq!((failed.code, failed.oom), (Some(2), false));
+    }
+
+    #[test]
+    fn a_windows_status_above_i32_max_keeps_its_bits() {
+        assert_eq!(
+            SessionExit::of_code(0xC000_013A).code,
+            Some(0xC000_013Au32 as i32)
+        );
+    }
+
     fn project_context(name: &str, dir: &std::path::Path) -> ProjectContext {
         ProjectContext {
             name: name.to_string(),
             dir: dir.to_path_buf(),
+            cli_file_drop: false,
         }
     }
 

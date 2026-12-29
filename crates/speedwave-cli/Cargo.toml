@@ -35,9 +35,13 @@ env_logger = "0.11"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 arboard = { version = "3.6", default-features = false, features = ["image-data"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
+portable-pty = "0.9"
+crossterm = { version = "0.29", default-features = false, features = ["windows"] }
+shlex = "1.3"
 
 [target.'cfg(windows)'.dependencies]
 anstyle-query = "1.1"
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Console"] }
 
 [dev-dependencies]
 speedwave-runtime = { path = "../speedwave-runtime", features = ["test-support"] }

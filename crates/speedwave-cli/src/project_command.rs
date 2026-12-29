@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use speedwave_runtime::api::consts;
+use speedwave_runtime::api::feature_flags::Feature;
 use speedwave_runtime::api::runtime::{detect_runtime, LockedRuntime};
 use speedwave_runtime::api::session::CliSessionGuard;
 use speedwave_runtime::api::settings::{apply_managed_change, MachineSettings};
@@ -15,6 +16,7 @@ use crate::redact_err;
 pub(crate) struct ProjectContext {
     pub(crate) name: String,
     pub(crate) dir: PathBuf,
+    pub(crate) cli_file_drop: bool,
 }
 
 pub(crate) struct Prepared {
@@ -101,7 +103,12 @@ fn resolve_project(
     let dir = project_dir(&machine, &name)?;
     cli_logger::attach_file(&consts::cli_log_path_under(data_dir, &name));
     ensure_secret_store_ready(data_dir, &name);
-    Ok(ProjectContext { name, dir })
+    let cli_file_drop = machine.feature_enabled(Feature::CliFileDrop);
+    Ok(ProjectContext {
+        name,
+        dir,
+        cli_file_drop,
+    })
 }
 
 fn ensure_secret_store_ready(data_dir: &Path, project: &str) {
@@ -417,6 +424,24 @@ mod tests {
         assert_eq!(project.dir, PathBuf::from("/projects/beta"));
         assert!(cli_log_exists(data.path(), "beta"));
         assert!(!cli_log_exists(data.path(), "alpha"));
+    }
+
+    #[test]
+    fn prepare_carries_the_file_drop_flag_of_the_machine_settings() {
+        let off = tempfile::tempdir().unwrap();
+        let on = tempfile::tempdir().unwrap();
+        let mut enabled = config_with(vec![proj("alpha")], None);
+        enabled.set_feature_enabled(Feature::CliFileDrop, true);
+
+        let project_off = prepared_project(
+            &CliAction::Logout(None),
+            off.path(),
+            config_with(vec![proj("alpha")], None),
+        );
+        let project_on = prepared_project(&CliAction::Logout(None), on.path(), enabled);
+
+        assert!(!project_off.cli_file_drop);
+        assert!(project_on.cli_file_drop);
     }
 
     #[test]
