@@ -404,8 +404,11 @@ fn remove_project_and_bridge_state(
 ) -> Result<(), String> {
     stop_bridges(name);
     let removed = remove_project(name);
-    if removed.is_ok() && remove_bridge_state(name).is_err() {
-        log::warn!("the bridge state of a removed project was not removed completely");
+    if removed.is_ok() {
+        if remove_bridge_state(name).is_err() {
+            log::warn!("the bridge state of a removed project was not removed completely");
+        }
+        stop_bridges(name);
     }
     removed
 }
@@ -4123,7 +4126,8 @@ mod tests {
     }
 
     #[test]
-    fn a_removed_project_stops_its_bridges_before_it_is_removed_and_loses_their_state_after() {
+    fn a_removed_project_stops_its_bridges_before_and_after_it_is_removed_and_loses_their_state_between(
+    ) {
         let calls = RefCell::new(Vec::<&str>::new());
 
         let result = remove_project_and_bridge_state(
@@ -4140,7 +4144,7 @@ mod tests {
         );
 
         assert!(result.is_ok());
-        assert_eq!(*calls.borrow(), ["stop", "remove", "state"]);
+        assert_eq!(*calls.borrow(), ["stop", "remove", "state", "stop"]);
     }
 
     #[test]

@@ -66,7 +66,7 @@ impl PluginBridges {
         }
     }
 
-    pub(crate) fn is_running(&self, key: &PluginBridgeKey) -> bool {
+    fn is_running(&self, key: &PluginBridgeKey) -> bool {
         self.running.contains_key(key)
     }
 
@@ -271,6 +271,30 @@ mod tests {
         assert_eq!(of_plugin.len(), 2);
         assert!(plugin.is_running(&key("reg-resql", "other")));
         assert_eq!(registry().take_all().len(), 3);
+    }
+
+    #[test]
+    #[serial_test::parallel(host_addressing)]
+    fn a_pair_is_accepted_again_with_a_snapshot_taken_after_its_stop() {
+        let mut bridges = PluginBridges::default();
+        let stale = bridges.stops();
+        bridges.take_pair(&key("reg-again", "figma"));
+        let fresh = bridges.stops();
+
+        let rejected = bridges.register_running(
+            key("reg-again", "figma"),
+            bridge("reg-again", "figma"),
+            &stale,
+        );
+        let accepted = bridges.register_running(
+            key("reg-again", "figma"),
+            bridge("reg-again", "figma"),
+            &fresh,
+        );
+
+        assert!(rejected.is_some());
+        assert!(accepted.is_none());
+        assert!(bridges.is_running(&key("reg-again", "figma")));
     }
 
     #[test]

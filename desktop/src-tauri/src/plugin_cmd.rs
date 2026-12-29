@@ -327,6 +327,7 @@ pub fn remove_plugin(slug: String) -> Result<(), String> {
         remove_plugin_data_in(consts::data_dir(), project_name, &service_id)?;
     }
 
+    crate::bridges::plugin_bridge_manager::stop_for(&slug);
     Ok(())
 }
 

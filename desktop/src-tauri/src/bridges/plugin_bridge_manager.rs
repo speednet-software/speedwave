@@ -1,7 +1,8 @@
 use std::sync::{Arc, OnceLock};
 
 use speedwave_runtime::api::config::ResolvedIntegrationsConfig;
-use speedwave_runtime::api::plugin::{HostBridgeManifest, PluginManifest};
+use speedwave_runtime::api::plugin::{self, HostBridgeManifest, PluginManifest};
+use speedwave_runtime::api::project;
 use tauri::{AppHandle, Emitter};
 
 use crate::bridges::plugin_bridge_registry::{PluginBridgeKey, PluginBridges, StopCounts};
@@ -167,13 +168,27 @@ fn register_running(
     seen: &StopCounts,
 ) {
     let rejected = match registry.lock() {
-        Ok(mut bridges) => bridges.register_running(key, bridge, seen),
+        Ok(mut bridges) => bridges.register_running(key.clone(), bridge, seen),
         Err(_) => {
             log::error!("plugin bridge not registered, registry mutex poisoned; dropping bridge");
             None
         }
     };
-    drop(rejected);
+    if let Some(bridge) = rejected {
+        drop(bridge);
+        discard_state_of_removed_pair(&key);
+    }
+}
+
+fn discard_state_of_removed_pair(key: &PluginBridgeKey) {
+    let plugin_removed = plugin::slug_for_key(&key.slug).is_none();
+    let project_removed = project::registered_project_names()
+        .is_ok_and(|names| !names.iter().any(|name| name == &key.project));
+    if (plugin_removed || project_removed)
+        && plugin::remove_bridge_state(&key.project, &key.slug).is_err()
+    {
+        log::warn!("the state of a rejected plugin bridge was not removed completely");
+    }
 }
 
 fn register_failure(
@@ -386,6 +401,24 @@ mod tests {
         ensure_pairs("mgr-removed", &wanted, &registry, &seen, &sink);
 
         assert_eq!(port_of(&registry, "mgr-removed", "figma"), None);
+    }
+
+    #[test]
+    #[serial_test::parallel(host_addressing)]
+    fn a_pair_stopped_after_its_start_read_the_plugins_leaves_no_bridge_and_no_state() {
+        let figma = manifest("figma", true);
+        let key = PluginBridgeKey::new("mgr-removal", "figma");
+        let registry = registry();
+        let (sink, _) = sink();
+        let seen = stops_of(&registry);
+        let bridge = spawn_one(&key, figma.host_bridge.clone().unwrap(), &sink).unwrap();
+
+        stop_in(&registry, |bridges| bridges.take_plugin("figma"));
+        register_running(&registry, key.clone(), bridge, &seen);
+
+        assert_eq!(port_of(&registry, "mgr-removal", "figma"), None);
+        let storage = plugin::bridge_storage("mgr-removal", "figma").unwrap();
+        assert!(!storage.token_path().exists());
     }
 
     #[test]
