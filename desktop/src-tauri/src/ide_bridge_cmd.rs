@@ -27,14 +27,50 @@ pub(crate) fn list_available_ides(project: String) -> Result<Vec<health::Detecte
 }
 
 #[tauri::command]
-pub(crate) fn select_ide(
+pub(crate) async fn select_ide(
     project: String,
     ide_name: String,
     port: u16,
     take_over: bool,
-    state: tauri::State<SharedIdeBridge>,
+    state: tauri::State<'_, SharedIdeBridge>,
 ) -> Result<(), String> {
     check_project(&project)?;
+    let bridges = state.inner().clone();
+    let owner = project.clone();
+    crate::project_cmd::run_in_registered_project(&owner, move || {
+        select_ide_held(&bridges, &project, ide_name, port, take_over)
+    })
+    .await?
+}
+
+#[tauri::command]
+pub(crate) fn get_selected_ide(project: String) -> Result<Option<SelectedIde>, String> {
+    check_project(&project)?;
+    let stored = settings::load_user(&project).map_err(|e| e.to_string())?;
+    Ok(stored.selected_ide)
+}
+
+#[tauri::command]
+pub(crate) async fn disconnect_ide(
+    project: String,
+    state: tauri::State<'_, SharedIdeBridge>,
+) -> Result<(), String> {
+    check_project(&project)?;
+    let bridges = state.inner().clone();
+    let owner = project.clone();
+    crate::project_cmd::run_in_registered_project(&owner, move || {
+        disconnect_ide_held(&bridges, &project)
+    })
+    .await?
+}
+
+fn select_ide_held(
+    state: &SharedIdeBridge,
+    project: &str,
+    ide_name: String,
+    port: u16,
+    take_over: bool,
+) -> Result<(), String> {
     if !health::is_ide_port_alive(port) {
         log::warn!(
             target: "ide_bridge",
@@ -56,39 +92,27 @@ pub(crate) fn select_ide(
     let released = match select_ide_in(
         speedwave_runtime::api::consts::data_dir(),
         &machine,
-        &project,
+        project,
         selected,
         take_over,
     ) {
         Ok(released) => released,
         Err(e) => {
-            follow_stored_selection(&state, &project);
+            follow_stored_selection(state, project);
             return Err(e);
         }
     };
     if let Some(previous) = released {
         log::info!(target: "ide_bridge", "select_ide: the IDE on port {port} moved away from project={previous}");
-        ide_bridges::clear_upstream(&state, &previous)?;
+        ide_bridges::clear_upstream(state, &previous)?;
     }
-    ide_bridges::set_upstream(&state, &project, ide_name, port)
+    ide_bridges::set_upstream(state, project, ide_name, port)
 }
 
-#[tauri::command]
-pub(crate) fn get_selected_ide(project: String) -> Result<Option<SelectedIde>, String> {
-    check_project(&project)?;
-    let stored = settings::load_user(&project).map_err(|e| e.to_string())?;
-    Ok(stored.selected_ide)
-}
-
-#[tauri::command]
-pub(crate) fn disconnect_ide(
-    project: String,
-    state: tauri::State<SharedIdeBridge>,
-) -> Result<(), String> {
-    check_project(&project)?;
+fn disconnect_ide_held(state: &SharedIdeBridge, project: &str) -> Result<(), String> {
     log::info!(target: "ide_bridge", "disconnect_ide: clearing upstream of project={project}");
-    store_selection_in(speedwave_runtime::api::consts::data_dir(), &project, None)?;
-    ide_bridges::clear_upstream(&state, &project)
+    store_selection_in(speedwave_runtime::api::consts::data_dir(), project, None)?;
+    ide_bridges::clear_upstream(state, project)
 }
 
 fn select_ide_in(

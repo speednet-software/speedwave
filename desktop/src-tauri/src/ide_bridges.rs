@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 
 use crate::bridges::ide_bridge::IdeBridge;
@@ -11,9 +12,28 @@ use tauri::Manager;
 
 static APP_HANDLE: OnceLock<tauri::AppHandle> = OnceLock::new();
 
+static NEXT_START: AtomicU64 = AtomicU64::new(0);
+
 pub(crate) enum BridgeSlot {
+    Starting(u64),
     Running(Box<IdeBridge>),
     Failed(String),
+}
+
+struct StartClaim<'a> {
+    ide_bridge: &'a SharedIdeBridge,
+    project: &'a str,
+    id: u64,
+}
+
+impl Drop for StartClaim<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut bridges) = self.ide_bridge.lock() {
+            if holds_claim(&bridges, self.project, self.id) {
+                bridges.remove(self.project);
+            }
+        }
+    }
 }
 
 pub(crate) fn remember_app_handle(app_handle: &tauri::AppHandle) {
@@ -113,16 +133,17 @@ fn ensure_running_in(
 ) {
     if let Err(e) = check_project(project) {
         log::error!("IDE Bridge not started for an invalid project name: {e}");
-    } else if !is_running(ide_bridge, project) {
+    } else if let Some(claim) = claim_start(ide_bridge, project) {
         let started = start(project).map_err(|e| format!("{e:#}"));
         if let Err(error) = &started {
             log::error!("IDE Bridge start error for project={project}: {error}");
         }
         match ide_bridge.lock() {
             Ok(mut bridges) => {
-                if let Some(mut surplus) = place(&mut bridges, project, started, connect) {
+                if let Some(mut stopped) = place(&mut bridges, project, claim.id, started, connect)
+                {
                     drop(bridges);
-                    stop(&mut surplus, project);
+                    stop(&mut stopped, project);
                 }
             }
             Err(e) => log::error!("IDE Bridge mutex poisoned: {e}"),
@@ -130,12 +151,23 @@ fn ensure_running_in(
     }
 }
 
-fn is_running(ide_bridge: &SharedIdeBridge, project: &str) -> bool {
+fn claim_start<'a>(ide_bridge: &'a SharedIdeBridge, project: &'a str) -> Option<StartClaim<'a>> {
     match ide_bridge.lock() {
-        Ok(bridges) => matches!(bridges.get(project), Some(BridgeSlot::Running(_))),
+        Ok(mut bridges) => match bridges.get(project) {
+            Some(BridgeSlot::Running(_) | BridgeSlot::Starting(_)) => None,
+            Some(BridgeSlot::Failed(_)) | None => {
+                let id = NEXT_START.fetch_add(1, Ordering::Relaxed);
+                bridges.insert(project.to_string(), BridgeSlot::Starting(id));
+                Some(StartClaim {
+                    ide_bridge,
+                    project,
+                    id,
+                })
+            }
+        },
         Err(e) => {
             log::error!("IDE Bridge mutex poisoned: {e}");
-            true
+            None
         }
     }
 }
@@ -143,23 +175,28 @@ fn is_running(ide_bridge: &SharedIdeBridge, project: &str) -> bool {
 fn place(
     bridges: &mut HashMap<String, BridgeSlot>,
     project: &str,
+    claim: u64,
     started: Result<IdeBridge, String>,
     connect: impl FnOnce(&IdeBridge),
 ) -> Option<IdeBridge> {
-    let running = matches!(bridges.get(project), Some(BridgeSlot::Running(_)));
+    let claimed = holds_claim(bridges, project, claim);
     match started {
-        Ok(bridge) if running => Some(bridge),
-        Ok(bridge) => {
+        Ok(bridge) if claimed => {
             connect(&bridge);
             bridges.insert(project.to_string(), BridgeSlot::Running(Box::new(bridge)));
             None
         }
-        Err(_) if running => None,
-        Err(error) => {
+        Ok(bridge) => Some(bridge),
+        Err(error) if claimed => {
             bridges.insert(project.to_string(), BridgeSlot::Failed(error));
             None
         }
+        Err(_) => None,
     }
+}
+
+fn holds_claim(bridges: &HashMap<String, BridgeSlot>, project: &str, claim: u64) -> bool {
+    matches!(bridges.get(project), Some(BridgeSlot::Starting(id)) if *id == claim)
 }
 
 fn snapshots_of(
@@ -177,6 +214,7 @@ fn snapshots_of(
             BridgeSlot::Failed(error) => {
                 failures.insert(project.clone(), error.clone());
             }
+            BridgeSlot::Starting(_) => {}
         }
     }
     (running, failures)
@@ -302,23 +340,138 @@ mod tests {
 
     #[test]
     #[serial_test::parallel(host_addressing)]
-    fn a_start_that_loses_the_race_for_a_project_is_stopped_and_leaves_the_winner() {
+    fn a_second_start_during_a_start_starts_no_bridge_and_writes_no_lock_file() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let bridges = SharedIdeBridge::default();
+        let mut second_starts = 0;
+        let mut locks_during_the_start = Vec::new();
+
+        start_without_selection(&bridges, "resql", |project| {
+            let first = started_bridge(project, data_dir.path());
+            start_without_selection(&bridges, project, |project| {
+                second_starts += 1;
+                Ok(started_bridge(project, data_dir.path()))
+            });
+            locks_during_the_start = lock_files(data_dir.path(), project);
+            Ok(first)
+        });
+
+        let running = running_port(&bridges, "resql").unwrap();
+        assert_eq!(second_starts, 0);
+        assert_eq!(locks_during_the_start, vec![format!("{running}.lock")]);
+        assert_eq!(
+            lock_files(data_dir.path(), "resql"),
+            vec![format!("{running}.lock")]
+        );
+    }
+
+    #[test]
+    #[serial_test::parallel(host_addressing)]
+    fn a_stop_during_a_start_discards_the_started_bridge() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let bridges = SharedIdeBridge::default();
+        let connects = std::cell::Cell::new(0);
+
+        ensure_running_in(
+            &bridges,
+            "resql",
+            |project| {
+                let late = started_bridge(project, data_dir.path());
+                stop_project_ide_bridge(&bridges, project);
+                Ok(late)
+            },
+            |_| connects.set(connects.get() + 1),
+        );
+
+        assert!(bridges.lock().unwrap().is_empty());
+        assert!(lock_files(data_dir.path(), "resql").is_empty());
+        assert_eq!(connects.get(), 0);
+    }
+
+    #[test]
+    #[serial_test::parallel(host_addressing)]
+    fn a_stop_of_every_bridge_during_a_start_discards_the_started_bridge() {
         let data_dir = tempfile::tempdir().unwrap();
         let bridges = SharedIdeBridge::default();
 
         start_without_selection(&bridges, "resql", |project| {
             let late = started_bridge(project, data_dir.path());
-            start_without_selection(&bridges, project, |project| {
-                Ok(started_bridge(project, data_dir.path()))
-            });
+            stop_all_ide_bridges(&bridges);
             Ok(late)
         });
 
-        let winner = running_port(&bridges, "resql").unwrap();
+        assert!(bridges.lock().unwrap().is_empty());
+        assert!(lock_files(data_dir.path(), "resql").is_empty());
+    }
+
+    #[test]
+    #[serial_test::parallel(host_addressing)]
+    fn a_start_stopped_midway_leaves_the_bridge_of_the_start_that_followed_the_stop() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let bridges = SharedIdeBridge::default();
+        let mut follower = None;
+
+        start_without_selection(&bridges, "resql", |project| {
+            let late = started_bridge(project, data_dir.path());
+            stop_project_ide_bridge(&bridges, project);
+            start_without_selection(&bridges, project, |project| {
+                Ok(started_bridge(project, data_dir.path()))
+            });
+            follower = running_port(&bridges, project);
+            Ok(late)
+        });
+
+        assert!(follower.is_some());
+        assert_eq!(running_port(&bridges, "resql"), follower);
         assert_eq!(
             lock_files(data_dir.path(), "resql"),
-            vec![format!("{winner}.lock")]
+            vec![format!("{}.lock", follower.unwrap())]
         );
+    }
+
+    #[test]
+    fn a_failed_start_stopped_midway_leaves_no_failure() {
+        let bridges = SharedIdeBridge::default();
+
+        start_without_selection(&bridges, "resql", |project| {
+            stop_project_ide_bridge(&bridges, project);
+            anyhow::bail!("address in use")
+        });
+
+        assert!(bridges.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    #[serial_test::parallel(host_addressing)]
+    fn a_start_that_panics_does_not_block_the_next_start() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let bridges = SharedIdeBridge::default();
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            start_without_selection(&bridges, "resql", |_| panic!("start panicked"));
+        }));
+
+        start_without_selection(&bridges, "resql", |project| {
+            Ok(started_bridge(project, data_dir.path()))
+        });
+
+        assert!(panicked.is_err());
+        assert!(running_port(&bridges, "resql").is_some());
+    }
+
+    #[test]
+    #[serial_test::parallel(host_addressing)]
+    fn a_bridge_that_is_starting_is_no_row_of_system_health() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let bridges = SharedIdeBridge::default();
+        let mut rows_during_the_start = (1, 1);
+
+        start_without_selection(&bridges, "resql", |project| {
+            let (running, failures) = snapshots_of(&bridges.lock().unwrap());
+            rows_during_the_start = (running.len(), failures.len());
+            Ok(started_bridge(project, data_dir.path()))
+        });
+
+        assert_eq!(rows_during_the_start, (0, 0));
     }
 
     #[test]
@@ -382,29 +535,6 @@ mod tests {
 
         assert_eq!(*seen.borrow(), vec![("new", true)]);
         assert!(running_port(&bridges, "resql").is_some());
-    }
-
-    #[test]
-    #[serial_test::parallel(host_addressing)]
-    fn a_start_that_loses_the_race_does_not_connect_an_upstream() {
-        let data_dir = tempfile::tempdir().unwrap();
-        let bridges = SharedIdeBridge::default();
-        let connects = std::cell::Cell::new(0);
-
-        ensure_running_in(
-            &bridges,
-            "resql",
-            |project| {
-                let late = started_bridge(project, data_dir.path());
-                start_without_selection(&bridges, project, |project| {
-                    Ok(started_bridge(project, data_dir.path()))
-                });
-                Ok(late)
-            },
-            |_| connects.set(connects.get() + 1),
-        );
-
-        assert_eq!(connects.get(), 0);
     }
 
     #[test]
