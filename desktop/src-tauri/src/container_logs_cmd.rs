@@ -317,10 +317,18 @@ async fn all_projects_logs(tail: u32) -> Result<String, String> {
 }
 
 fn valid_project_names(names: Vec<String>) -> Vec<String> {
-    names
+    let total = names.len();
+    let valid: Vec<String> = names
         .into_iter()
         .filter(|name| check_project(name).is_ok())
-        .collect()
+        .collect();
+    if valid.len() < total {
+        log::warn!(
+            "skipped {} registered project name(s) that are not valid",
+            total - valid.len()
+        );
+    }
+    valid
 }
 
 fn read_shared_sources(
