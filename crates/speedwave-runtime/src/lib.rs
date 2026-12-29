@@ -176,11 +176,10 @@ pub mod api {
             data_dir_from_cli_exe, derive_cli_binary_name_from, find_mcp_service,
             find_slack_feature, installed_cli_filename, lima_vm_name,
             strip_compose_container_prefix, wsl_distro_name, FieldStorage, SlackFeature,
-            BROWSER_MCP_LOCK_FILE, BUNDLE_RESOURCES_ENV, CLAUDE_BINARY,
-            CLAUDE_DISABLE_NONESSENTIAL_TRAFFIC_ENV, CLAUDE_HOME_SUBDIR,
-            CLAUDE_OFFLINE_HTTPS_PROXY, CLI_BINARY, CLI_BIN_SUBDIR, CLOUDSTORAGE_TCC_PREFIX,
-            COMPOSE_PREFIX, CONTAINER_EXEC_PROBE_TIMEOUT, DATA_DIR, DATA_DIR_ENV,
-            EXIT_CLEANUP_TIMEOUT_SECS, GITHUB_OAUTH_CLIENT_ID, GITHUB_OAUTH_SCOPES,
+            BROWSER_MCP_LOCK_FILE, BUNDLE_RESOURCES_ENV, CLAUDE_DISABLE_NONESSENTIAL_TRAFFIC_ENV,
+            CLAUDE_HOME_SUBDIR, CLAUDE_OFFLINE_HTTPS_PROXY, CLI_BINARY, CLI_BIN_SUBDIR,
+            CLOUDSTORAGE_TCC_PREFIX, COMPOSE_PREFIX, CONTAINER_EXEC_PROBE_TIMEOUT, DATA_DIR,
+            DATA_DIR_ENV, EXIT_CLEANUP_TIMEOUT_SECS, GITHUB_OAUTH_CLIENT_ID, GITHUB_OAUTH_SCOPES,
             HOST_GATEWAY_ALIAS, HTTP_MAX_RESPONSE_BODY_BYTES, HTTP_REQUEST_TIMEOUT,
             LIMA_VZ_HOST_IP, MAX_CREDENTIAL_BYTES, MCP_OS_LOCK_FILE, MCP_OS_LOG_FILE,
             MIRROR_RELAY_GATEWAY_IP, NODEJS_SUBDIR, OAUTH_SUBDIR, OPENROUTER_DEFAULT_MODEL,
@@ -242,9 +241,10 @@ pub mod api {
     /// Items of `harness` that other crates use.
     pub mod harness {
         pub use crate::harness::{
-            claude_code, claude_code_version, HarnessAdapter, HarnessAuthProbe,
-            HarnessCapabilities, HarnessCredentials, HarnessImage, HarnessInteractive,
-            HarnessLogin, HarnessManifest, HarnessPlugin, ModelAccess, WireFormat,
+            check_signed_in, claude_code, claude_code_version, needs_login, probe_signed_in,
+            HarnessAdapter, HarnessAuthProbe, HarnessCapabilities, HarnessCredentials,
+            HarnessImage, HarnessInteractive, HarnessLogin, HarnessManifest, HarnessPlugin,
+            Interactive, ModelAccess, WireFormat,
         };
     }
     /// Items of `host_listener` that other crates use.

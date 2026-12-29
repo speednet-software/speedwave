@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use speedwave_runtime::api::config;
-use speedwave_runtime::api::consts;
+use speedwave_runtime::api::harness::{self, Interactive};
 use speedwave_runtime::api::oauth_refresh::{self, RefreshOutcome};
 use speedwave_runtime::api::runtime::{
     ensure_exec_healthy, project_claude_container_name, project_stack_runs, LockedRuntime,
@@ -113,19 +113,15 @@ pub(super) fn run(project: ProjectContext, runtime: LockedRuntime) -> anyhow::Re
         }
     });
 
-    let instance_id = speedwave_runtime::api::session::new_instance_id();
-    let mut tail = vec![consts::CLAUDE_BINARY.to_string()];
-    tail.extend(started.flags.iter().cloned());
-    let exec_argv = stamped_exec_argv(&instance_id, tail);
-    let exec_cmd: Vec<&str> = exec_argv.iter().map(String::as_str).collect();
+    require_sign_in(&project.name, &runtime)?;
+
+    let interactive = Interactive::session(harness::claude_code(), &started.flags);
     reconnect_warnings.hold();
     let terminal = cli_logger::hand_over_terminal();
-    let status_result = runtime
-        .container_exec(&started.container_name, &exec_cmd)
-        .status();
+    let status_result = interactive.run(&runtime, &started.container_name);
     terminal_restore::sanitize_host_terminal();
     drop(terminal);
-    reap_instance(&runtime, &started.container_name, &instance_id);
+    reap_instance(&interactive, &runtime, &started.container_name);
     for message in reconnect_warnings.release() {
         err!("{message}");
     }
@@ -138,6 +134,18 @@ pub(super) fn run(project: ProjectContext, runtime: LockedRuntime) -> anyhow::Re
     let code = status.code().unwrap_or(if is_oom { 137 } else { 1 });
     started.release_detector_at_exit();
     std::process::exit(code)
+}
+
+fn require_sign_in(project: &str, runtime: &LockedRuntime) -> anyhow::Result<()> {
+    let plugin = harness::claude_code();
+    let signed_in = harness::check_signed_in(plugin, runtime, project, |_, _| Ok(()))?;
+    if !signed_in {
+        anyhow::bail!(
+            "{} is not signed in. Sign in with: speedwave login --project {project}",
+            plugin.manifest().name
+        );
+    }
+    Ok(())
 }
 
 fn attach_to_running_stack(
@@ -252,23 +260,21 @@ fn start_stack(
     }
 }
 
-pub(super) fn stamped_exec_argv(instance_id: &str, tail: Vec<String>) -> Vec<String> {
-    let mut argv = speedwave_runtime::api::session::instance_env_argv(instance_id);
-    argv.extend(tail);
-    argv
-}
-
-pub(super) fn reap_instance(runtime: &LockedRuntime, container: &str, instance_id: &str) {
-    if let Some(warning) = reap_warning(runtime, container, instance_id) {
+pub(super) fn reap_instance(interactive: &Interactive, runtime: &LockedRuntime, container: &str) {
+    if let Some(warning) = reap_warning(interactive, runtime, container) {
         err!("{warning}");
     }
 }
 
-fn reap_warning(runtime: &LockedRuntime, container: &str, instance_id: &str) -> Option<String> {
-    let e =
-        speedwave_runtime::api::session::reap_instance(runtime, container, instance_id).err()?;
+fn reap_warning(
+    interactive: &Interactive,
+    runtime: &LockedRuntime,
+    container: &str,
+) -> Option<String> {
+    let e = interactive.reap(runtime, container).err()?;
     Some(format!(
-        "Warning: Claude Code may still be running in '{container}': {}",
+        "Warning: {} may still be running in '{container}': {}",
+        interactive.harness_name(),
         redact_err(&e)
     ))
 }
@@ -397,35 +403,8 @@ mod tests {
         assert!(handles.up_projects().is_empty());
     }
 
-    #[test]
-    fn stamped_exec_argv_places_claude_after_instance_marker() {
-        let argv = stamped_exec_argv(
-            "id-1",
-            vec![consts::CLAUDE_BINARY.to_string(), "--flag".to_string()],
-        );
-        assert_eq!(argv[0], consts::SPEEDWAVE_EXEC_WRAPPER);
-        assert_eq!(
-            argv[1],
-            format!(
-                "{}=id-1",
-                speedwave_runtime::api::session::SESSION_INSTANCE_ENV
-            )
-        );
-        assert_eq!(argv[2], "/usr/local/bin/claude");
-        assert_eq!(argv[3], "--flag");
-    }
-
-    #[test]
-    fn test_exec_cmd_includes_resolved_flags() {
-        use speedwave_runtime::api::defaults;
-        let mut tail = vec![consts::CLAUDE_BINARY.to_string()];
-        tail.extend(defaults::DEFAULT_FLAGS.iter().map(|f| f.to_string()));
-        let argv = stamped_exec_argv("id-2", tail);
-        assert!(argv.contains(&consts::CLAUDE_BINARY.to_string()));
-        assert!(argv.contains(&"--dangerously-skip-permissions".to_string()));
-        assert!(argv.contains(&"--mcp-config".to_string()));
-        assert!(argv.contains(&defaults::MCP_CONFIG_PATH.to_string()));
-        assert!(argv.contains(&"--strict-mcp-config".to_string()));
+    fn session() -> Interactive {
+        Interactive::session(harness::claude_code(), &[])
     }
 
     #[test]
@@ -436,7 +415,7 @@ mod tests {
                 .push_exec_piped_failure("container is not responding")
                 .build();
 
-        let warning = reap_warning(&runtime, container, "abc-123").expect("a warning");
+        let warning = reap_warning(&session(), &runtime, container).expect("a warning");
 
         assert!(
             warning.starts_with(&format!(
@@ -464,7 +443,7 @@ mod tests {
                     .push_exec_piped_failure(stderr)
                     .build();
 
-            let warning = reap_warning(&runtime, container, "abc-123");
+            let warning = reap_warning(&session(), &runtime, container);
 
             assert_eq!(warning, None, "{stderr}");
             assert_eq!(handles.exec_calls.lock().unwrap().len(), 1, "{stderr}");
@@ -476,14 +455,9 @@ mod tests {
         let (runtime, handles) =
             speedwave_runtime::api::runtime::mock_runtime::MockRuntimeBuilder::new().build();
 
-        let warning = reap_warning(&runtime, "cli-reap-ok_claude", "abc-123");
+        let warning = reap_warning(&session(), &runtime, "cli-reap-ok_claude");
 
         assert_eq!(warning, None);
-        let calls = handles.exec_calls.lock().unwrap();
-        assert_eq!(calls.len(), 1);
-        assert_eq!(
-            calls[0].argv,
-            speedwave_runtime::api::session::kill_by_instance_command("abc-123")
-        );
+        assert_eq!(handles.exec_calls.lock().unwrap().len(), 1);
     }
 }

@@ -119,8 +119,10 @@ pub(super) fn assemble(request: &SessionRequest, inputs: LaunchInputs) -> Result
         }) => (Some(session_id.clone()), at_message.clone()),
         None => (None, None),
     };
-    let resume_snapshot: Option<Box<ResumeSnapshot>> =
-        request.resume.as_ref().and(request.resume_snapshot.clone().map(Box::new));
+    let resume_snapshot: Option<Box<ResumeSnapshot>> = request
+        .resume
+        .as_ref()
+        .and(request.resume_snapshot.clone().map(Box::new));
     let start = CoreMessage::StartSession {
         model,
         effort: launch_effort_level(inputs.effort_pin.as_deref()),

@@ -74,8 +74,6 @@ pub(crate) const AUDIT_HUB_FILE: &str = "audit-hub.jsonl";
 pub(crate) const CLAUDE_SESSION_LOG_FILE: &str = "claude-session.log";
 pub(crate) const CLI_LOG_FILE: &str = "cli.log";
 const ENTRYPOINT_LOG_FILE: &str = ".speedwave-entrypoint.log";
-/// Path to the Claude Code binary inside the container.
-pub const CLAUDE_BINARY: &str = speedwave_claude_code_adapter::CLAUDE_BINARY;
 /// Path inside the container to the wrapper that loads the claude secret files into the
 /// environment and then runs `env` with its arguments (`containers/speedwave-exec.sh`).
 pub const SPEEDWAVE_EXEC_WRAPPER: &str = "/usr/local/bin/speedwave-exec";

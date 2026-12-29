@@ -1,6 +1,6 @@
-use speedwave_runtime::api::compose;
 use speedwave_runtime::api::config;
 use speedwave_runtime::api::consts;
+use speedwave_runtime::api::harness::{self, Interactive};
 use speedwave_runtime::api::runtime::LockedRuntime;
 use speedwave_runtime::api::settings::{self, ProjectSettings};
 
@@ -29,22 +29,12 @@ pub(super) fn run(project: ProjectContext, runtime: LockedRuntime) -> anyhow::Re
     let mut started = session::bring_up(&project, &runtime)?;
 
     err!("{}", login_instructions());
-    let instance_id = speedwave_runtime::api::session::new_instance_id();
-    let cmd = session::stamped_exec_argv(
-        &instance_id,
-        build_login_exec_cmd(
-            compose::PROXY_BASE_URL,
-            compose::anthropic_login_unset_keys(),
-        ),
-    );
-    let cmd_ref: Vec<&str> = cmd.iter().map(String::as_str).collect();
+    let interactive = Interactive::login(harness::claude_code());
     let terminal = cli_logger::hand_over_terminal();
-    let status_result = runtime
-        .container_exec(&started.container_name, &cmd_ref)
-        .status();
+    let status_result = interactive.run(&runtime, &started.container_name);
     terminal_restore::sanitize_host_terminal();
     drop(terminal);
-    session::reap_instance(&runtime, &started.container_name, &instance_id);
+    session::reap_instance(&interactive, &runtime, &started.container_name);
     started.release_detector_at_exit();
     let status = status_result?;
     std::process::exit(
@@ -98,15 +88,6 @@ fn framed(lines: &[String]) -> String {
     format!("┌{rule}┐\n{body}└{rule}┘")
 }
 
-fn build_login_exec_cmd(base_url: &str, unset_keys: &[&str]) -> Vec<String> {
-    let script = format!(
-        "unset {}; export ANTHROPIC_BASE_URL={base_url}; exec {} auth login --claudeai",
-        unset_keys.join(" "),
-        consts::CLAUDE_BINARY,
-    );
-    vec!["sh".to_string(), "-lc".to_string(), script]
-}
-
 #[cfg(test)]
 #[expect(
     clippy::unwrap_used,
@@ -143,45 +124,6 @@ mod tests {
         let boxed = login_instructions();
         let widest = boxed.lines().map(|row| row.chars().count()).max();
         assert!(widest.is_some_and(|w| w <= 80), "{boxed}");
-    }
-
-    #[test]
-    fn build_login_exec_cmd_unsets_and_execs_auth_login() {
-        let cmd = build_login_exec_cmd(
-            "http://proxy:4000",
-            &["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_MODEL"],
-        );
-        assert_eq!(cmd[0], "sh");
-        assert_eq!(cmd[1], "-lc");
-        let script = &cmd[2];
-        assert!(
-            script.contains("unset ANTHROPIC_AUTH_TOKEN ANTHROPIC_MODEL"),
-            "{script}"
-        );
-        assert!(
-            script.contains("export ANTHROPIC_BASE_URL=http://proxy:4000"),
-            "{script}"
-        );
-        let exec_pos = script.find("exec ").expect("exec present");
-        let unset_pos = script.find("unset ").unwrap();
-        assert!(unset_pos < exec_pos, "unset must precede exec: {script}");
-        assert!(
-            script.contains(&format!("{} auth login --claudeai", consts::CLAUDE_BINARY)),
-            "auth login subcommand: {script}"
-        );
-    }
-
-    #[test]
-    fn build_login_exec_cmd_uses_runtime_ssot_unset_list() {
-        let cmd = build_login_exec_cmd(
-            compose::PROXY_BASE_URL,
-            compose::anthropic_login_unset_keys(),
-        );
-        let script = &cmd[2];
-        for key in compose::anthropic_login_unset_keys() {
-            assert!(script.contains(key), "unset list missing `{key}`: {script}");
-        }
-        assert!(script.contains(compose::PROXY_BASE_URL), "{script}");
     }
 
     fn settings_with(claude: Option<config::ClaudeOverrides>) -> ProjectSettings {

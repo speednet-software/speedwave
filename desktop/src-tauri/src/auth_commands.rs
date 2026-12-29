@@ -256,7 +256,10 @@ pub async fn get_auth_status(project: String) -> Result<AuthStatusResponse, Stri
         );
         let mut project_settings = settings::load_user(&project).unwrap_or_default();
         crate::llm_cmd::restrict_to_llm_policy(&mut project_settings)?;
-        let needs_anthropic_auth = setup_wizard::project_needs_anthropic_auth(&project_settings);
+        let needs_anthropic_auth = speedwave_runtime::api::harness::needs_login(
+            speedwave_runtime::api::harness::claude_code(),
+            &project_settings,
+        );
         let verdict = if needs_anthropic_auth {
             cached_sign_in_verdict(&project)?
         } else {
@@ -578,7 +581,7 @@ mod tests {
             .expect("shell_escape_single_quoted must exist after get_auth_status");
         let fn_body = &source[fn_start..fn_end];
         assert!(
-            fn_body.contains("project_needs_anthropic_auth"),
+            fn_body.contains("needs_login("),
             "get_auth_status must derive needs_anthropic_auth from the predicate"
         );
         assert!(
@@ -850,7 +853,10 @@ mod tests {
             ..Default::default()
         };
 
-        let needs_anthropic_auth = setup_wizard::project_needs_anthropic_auth(&user_config);
+        let needs_anthropic_auth = speedwave_runtime::api::harness::needs_login(
+            speedwave_runtime::api::harness::claude_code(),
+            &user_config,
+        );
         assert!(needs_anthropic_auth, "legacy v1 anthropic needs OAuth");
 
         let migrated = migrated_llm_for(

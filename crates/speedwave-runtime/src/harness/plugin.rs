@@ -86,14 +86,6 @@ mod tests {
     }
 
     #[test]
-    fn the_interactive_command_starts_the_binary_the_cli_runs_today() {
-        assert_eq!(
-            claude_code().manifest().interactive.command,
-            [crate::consts::CLAUDE_BINARY]
-        );
-    }
-
-    #[test]
     fn the_bundled_version_pin_is_the_one_the_image_build_receives() {
         let image = &claude_code().manifest().image;
         let def = crate::build::IMAGES

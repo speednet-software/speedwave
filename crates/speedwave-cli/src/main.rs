@@ -474,11 +474,6 @@ mod tests {
     }
 
     #[test]
-    fn test_claude_binary_path_is_usr_local_bin() {
-        assert_eq!(consts::CLAUDE_BINARY, "/usr/local/bin/claude");
-    }
-
-    #[test]
     fn update_cache_round_trip() {
         let dir = std::env::temp_dir().join("speedwave-test-cache");
         let _ = std::fs::create_dir_all(&dir);
