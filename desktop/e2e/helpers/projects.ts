@@ -13,16 +13,14 @@ export async function projectRegistered(slug: string): Promise<boolean> {
   return projects?.projects.some((p) => p.name === slug) ?? false;
 }
 
-/** Opens the project switcher, looking up the pill and the dropdown on every attempt. */
-export async function openProjectSwitcher(
-  timeoutMsg = 'project-switcher-dropdown never opened'
-): Promise<void> {
-  const dropdownOpen = () => $('[data-testid="project-switcher-dropdown"]').isExisting();
+/** Opens the Projects view, looking up the nav entry and the project list on every attempt. */
+export async function openProjects(timeoutMsg = 'project-list never opened'): Promise<void> {
+  const listOpen = () => $('[data-testid="project-list"]').isExisting();
   await browser.waitUntil(
     async () => {
-      if (await dropdownOpen()) return true;
-      await (await $('[data-testid="project-pill"]')).click();
-      return await dropdownOpen();
+      if (await listOpen()) return true;
+      await (await $('[data-testid="nav-projects"]')).click();
+      return await listOpen();
     },
     { timeout: 30_000, interval: 500, timeoutMsg }
   );
@@ -30,13 +28,12 @@ export async function openProjectSwitcher(
 
 export async function makeDefaultProject(slug: string, timeoutMs = 180_000): Promise<void> {
   await waitForShellReady();
-  await openProjectSwitcher();
+  await openProjects();
   if ((await defaultProjectSlug()) !== slug) {
-    const makeDefault = await $(`[data-testid="project-switcher-make-default-${slug}"]`);
+    const makeDefault = await $(`[data-testid="project-list-make-default-${slug}"]`);
     await makeDefault.waitForClickable({ timeout: 10_000 });
     await makeDefault.click();
   }
-  await (await $(`[data-testid="project-switcher-item-${slug}"]`)).click();
   await browser.waitUntil(async () => (await defaultProjectSlug()) === slug, {
     timeout: timeoutMs,
     timeoutMsg: `default_project did not become ${slug}`,

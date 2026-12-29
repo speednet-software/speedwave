@@ -20,7 +20,7 @@ import {
   type AnthropicCatalogEntry,
 } from '../helpers/anthropic-catalog';
 import {
-  openSettings,
+  openLlmSettings,
   openChat,
   configureLocalProvider,
   configureOpenRouter,
@@ -346,7 +346,7 @@ describe('Slash Popover + Model/Effort Selector', function () {
     this.timeout(RESTART_WAIT_MS + 120_000);
     if (localLlmUnreachable()) this.skip();
     const local = requireLocalLlm();
-    await openSettings();
+    await openLlmSettings();
     await configureLocalProvider(local.baseUrl, local.apiKey);
     await applyPendingChangesAndWait();
     await openChat();
@@ -355,7 +355,7 @@ describe('Slash Popover + Model/Effort Selector', function () {
     const badgeText = await (await $('[data-testid="composer-model-badge"]')).getText();
     expect(badgeText.trim()).toBe(local.model);
 
-    await openSettings();
+    await openLlmSettings();
     await configureOpenRouter(requireOpenrouterKey());
     await applyPendingChangesAndWait();
     await openChat();
@@ -364,7 +364,7 @@ describe('Slash Popover + Model/Effort Selector', function () {
   it('OpenRouter: a provider save leaves a routable model before the first message', async function () {
     this.retries(FLAKY_STEP_RETRIES);
     this.timeout(2 * RESTART_WAIT_MS + 60_000);
-    await openSettings();
+    await openLlmSettings();
     await configureOpenRouter(requireOpenrouterKey());
     const applyBtn = await $('[data-testid="pending-changes-apply"]');
     const restartRequested = await applyBtn.waitForExist({ timeout: 10_000 }).then(

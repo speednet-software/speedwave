@@ -19,7 +19,7 @@ describe('IntegrationAccessComponent', () => {
   let pendingChanges: {
     refresh: ReturnType<typeof vi.fn>;
   };
-  let router: { navigate: ReturnType<typeof vi.fn> };
+  let router: { navigateByUrl: ReturnType<typeof vi.fn> };
   let calls: { cmd: string; args?: Record<string, unknown> }[];
   let responses: Record<string, () => Promise<unknown>>;
 
@@ -60,7 +60,7 @@ describe('IntegrationAccessComponent', () => {
       if (!handler) throw new Error(`unexpected ${cmd}`);
       return handler();
     };
-    router = { navigate: vi.fn().mockResolvedValue(true) };
+    router = { navigateByUrl: vi.fn().mockResolvedValue(true) };
     pendingChanges = {
       refresh: vi.fn(),
     };
@@ -179,11 +179,11 @@ describe('IntegrationAccessComponent', () => {
     expect(toggle().checked).toBe(false);
     expect(toggle().disabled).toBe(false);
     expect(el('integration-access-status')?.textContent).toContain(
-      'Currently read-only, from the project setting in Settings.'
+      'Currently read-only, from the project setting in Security and PII.'
     );
   });
 
-  it('opens the switch in Settings from the status link', async () => {
+  it('opens the Security and PII subsection of the project from the status link', async () => {
     responses['get_integration_access'] = async () => view({ global_read_only: true });
     await create();
 
@@ -191,10 +191,10 @@ describe('IntegrationAccessComponent', () => {
     el('integration-access-settings-link')?.dispatchEvent(click);
 
     expect(el('integration-access-settings-link')?.getAttribute('href')).toBe(
-      '/settings#section-access'
+      '/projects/proj/security'
     );
     expect(click.defaultPrevented).toBe(true);
-    expect(router.navigate).toHaveBeenCalledWith(['/settings'], { fragment: 'section-access' });
+    expect(router.navigateByUrl).toHaveBeenCalledWith('/projects/proj/security');
   });
 
   it('names the organization and offers no link when MDM forces the project setting', async () => {

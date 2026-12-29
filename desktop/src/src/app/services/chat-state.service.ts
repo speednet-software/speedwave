@@ -123,6 +123,13 @@ export class ChatStateService {
 
   /** Every open chat tab keyed by its tab id. */
   readonly tabs: Signal<ReadonlyMap<string, ChatSessionStore>> = this._tabs.asReadonly();
+  readonly tabCounts: Signal<ReadonlyMap<string, number>> = computed(() => {
+    const counts = new Map<string, number>();
+    for (const store of this._tabs().values()) {
+      counts.set(store.project, (counts.get(store.project) ?? 0) + 1);
+    }
+    return counts;
+  });
   readonly closeRequest: Signal<string | null> = computed(() => {
     const id = this._closeRequest();
     return id !== null && this._tabs().has(id) ? id : null;

@@ -49,6 +49,7 @@ import { ConversationsSidebarComponent } from './conversations-sidebar/conversat
 import { ModalOverlayComponent } from '../shell/modal-overlay/modal-overlay.component';
 import { capitalizeLevel } from './composer/model-selector/effort-slider.component';
 import { onRequestCounter } from '../shared/request-counter';
+import { projectSectionPath } from '../projects/project-sections';
 
 const START_FAILED_LABEL: Partial<Record<ProjectStatus, string>> = {
   checking: 'checking containers failed',
@@ -128,6 +129,12 @@ export class ChatComponent implements OnInit, OnDestroy {
     this.planUsage.lastSignal(this.chat.activeTabProject())
   );
 
+  protected readonly llmPath = computed(() =>
+    projectSectionPath(this.chat.activeTabProject(), 'llm')
+  );
+  protected readonly integrationsPath = computed(() =>
+    projectSectionPath(this.chat.activeTabProject(), 'integrations')
+  );
   protected readonly startProgress = computed(
     () => START_PROGRESS_LABEL[this.chat.activeTabStatus()] ?? 'Preparing the project...'
   );
@@ -326,7 +333,7 @@ export class ChatComponent implements OnInit, OnDestroy {
 
     this.unsubAuthWatch = this.projectState.onChange(() => {
       if (this.chat.activeTabStatus() === 'auth_required' && !this.chat.sessionAuthFailed()) {
-        this.router.navigate(['/settings']);
+        void this.router.navigateByUrl(this.llmPath());
       }
     });
 
@@ -549,11 +556,6 @@ export class ChatComponent implements OnInit, OnDestroy {
 
   protected retryStart(): void {
     void this.projectState.retry(this.chat.activeTabProject());
-  }
-
-  protected showTabProject(): void {
-    const project = this.chat.activeTabProject();
-    if (project) this.projectState.setViewProject(project);
   }
 
   protected closeActiveTab(): void {

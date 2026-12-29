@@ -1,13 +1,13 @@
 import { ChangeDetectionStrategy, Component, inject } from '@angular/core';
 import { ProjectStateService } from '../services/project-state.service';
-import { ProjectPillComponent } from '../project-switcher/project-pill.component';
+import { ProjectSquareComponent } from '../project-switcher/project-square.component';
 import { BrowserIntegrationComponent } from '../integrations/browser-integration/browser-integration.component';
 import { RecreateOnDirective } from '../shared/recreate-on.directive';
 
-/** Browser page: the browser integration of the active project. */
+/** Browser page: the browser integration of the default project. */
 @Component({
   selector: 'app-browser-view',
-  imports: [ProjectPillComponent, BrowserIntegrationComponent, RecreateOnDirective],
+  imports: [ProjectSquareComponent, BrowserIntegrationComponent, RecreateOnDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'flex h-full min-w-0 flex-1' },
   template: `
@@ -24,14 +24,20 @@ import { RecreateOnDirective } from '../shared/recreate-on.directive';
             The agent works in your browser (Chrome, Edge or Brave), in the tabs you share with it.
           </p>
         </div>
-        <div class="flex flex-shrink-0 items-center gap-3 pt-1">
-          <app-project-pill />
-        </div>
+        @if (projectState.defaultProject(); as project) {
+          <div
+            class="mono flex flex-shrink-0 items-center gap-1.5 pt-1 text-[11px] text-[var(--ink)]"
+            data-testid="browser-project"
+          >
+            <app-project-square [name]="project" />
+            <span>{{ project }}</span>
+          </div>
+        }
       </header>
       <div class="min-w-0 flex-1 overflow-y-auto" data-testid="browser-view-body">
         <app-browser-integration
-          *appRecreateOn="projectState.viewProject()"
-          [project]="projectState.viewProject()"
+          *appRecreateOn="projectState.defaultProject()"
+          [project]="projectState.defaultProject()"
         />
       </div>
     </section>

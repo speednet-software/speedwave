@@ -4,7 +4,6 @@ import {
   Component,
   OnInit,
   inject,
-  input,
   output,
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
@@ -129,8 +128,6 @@ import {
   `,
 })
 export class UpdateSectionComponent implements OnInit {
-  readonly activeProject = input<string | null>(null);
-
   readonly errorOccurred = output<string>();
 
   protected readonly channels = UPDATE_CHANNELS;

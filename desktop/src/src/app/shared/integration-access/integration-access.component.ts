@@ -17,7 +17,8 @@ import {
   setIntegrationAccessMode,
 } from '../../services/tauri-commands.generated';
 import { PendingChangesService } from '../../services/pending-changes.service';
-import { AccessMode, IntegrationAccessView, READ_ONLY_SECTION_ID } from '../../models/access';
+import { AccessMode, IntegrationAccessView } from '../../models/access';
+import { projectSectionPath } from '../../projects/project-sections';
 import { BROWSER_SERVICE, PLAYWRIGHT_SERVICE, isGitForge } from '../../models/integration';
 import { errorText } from '../error-text';
 import { ToggleComponent } from '../toggle.component';
@@ -44,11 +45,11 @@ import { ToggleComponent } from '../toggle.component';
               } @else {
                 Currently read-only, from the project setting in
                 <a
-                  [href]="'/settings#' + settingsSection"
-                  (click)="openSettings($event)"
+                  [href]="securityPath()"
+                  (click)="openSecurity($event)"
                   class="text-inherit underline decoration-current/40 underline-offset-2 hover:decoration-current focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-current"
                   data-testid="integration-access-settings-link"
-                  >Settings</a
+                  >Security and PII</a
                 >.
               }
             </div>
@@ -83,7 +84,7 @@ export class IntegrationAccessComponent {
   readonly displayName = input('');
   readonly saved = output<void>();
 
-  protected readonly settingsSection = READ_ONLY_SECTION_ID;
+  protected readonly securityPath = computed(() => projectSectionPath(this.project(), 'security'));
   protected readonly view = signal<IntegrationAccessView | null>(null);
   protected readonly busy = signal(false);
   protected readonly error = signal('');
@@ -124,9 +125,9 @@ export class IntegrationAccessComponent {
     });
   }
 
-  protected openSettings(event: Event): void {
+  protected openSecurity(event: Event): void {
     event.preventDefault();
-    void this.router.navigate(['/settings'], { fragment: this.settingsSection });
+    void this.router.navigateByUrl(this.securityPath());
   }
 
   protected async onToggle(event: Event): Promise<void> {

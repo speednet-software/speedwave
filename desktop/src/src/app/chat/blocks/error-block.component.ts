@@ -1,6 +1,8 @@
 import { ChangeDetectionStrategy, Component, computed, inject, input, output } from '@angular/core';
 import { Router } from '@angular/router';
 import type { ErrorBlockKind } from '../../models/chat';
+import { projectSectionPath } from '../../projects/project-sections';
+import { ChatStateService } from '../../services/chat-state.service';
 
 /** Visual shape for an error block — drives which Tailwind classes get applied. */
 type ErrorShape = 'red-timeline' | 'gray-timeline' | 'amber-timeline';
@@ -112,6 +114,7 @@ export class ErrorBlockComponent {
   readonly actioned = output<void>();
 
   private readonly router = inject(Router);
+  private readonly chat = inject(ChatStateService);
 
   /** Resolved kind, never `undefined` — used by every downstream computed. */
   private readonly resolvedKind = computed<ErrorBlockKind>(() => this.kind() ?? 'generic');
@@ -165,7 +168,9 @@ export class ErrorBlockComponent {
 
   /** Forwards the user's click on the inline action button to the parent. */
   onAction(): void {
-    if (this.resolvedKind() === 'auth_required') void this.router.navigate(['/settings']);
+    if (this.resolvedKind() === 'auth_required') {
+      void this.router.navigateByUrl(projectSectionPath(this.chat.activeTabProject(), 'llm'));
+    }
     this.actioned.emit();
   }
 }

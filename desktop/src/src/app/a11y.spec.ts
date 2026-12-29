@@ -93,7 +93,7 @@ function buildMockTauri(): MockTauriService {
       case 'get_auth_status':
         return { api_key_configured: false, oauth_authenticated: false };
       case 'get_integrations':
-        return { services: [] };
+        return { services: [], os: [] };
       case 'get_plugins':
         return { plugins: [] };
       case 'get_wizard_progress':
@@ -167,9 +167,28 @@ const VIEWS: readonly ViewUnderTest[] = [
   { name: 'SecretStoreNoticeComponent', component: SecretStoreNoticeComponent },
   { name: 'ChatComponent', component: ChatComponent },
   { name: 'SettingsComponent', component: SettingsComponent },
-  { name: 'IntegrationsComponent', component: IntegrationsComponent },
-  { name: 'PluginsComponent', component: PluginsComponent },
-  { name: 'PluginDetailComponent', component: PluginDetailComponent },
+  {
+    name: 'IntegrationsComponent',
+    component: IntegrationsComponent,
+    prepare: (fixture) => {
+      fixture.componentRef.setInput('project', 'test');
+    },
+  },
+  {
+    name: 'PluginsComponent',
+    component: PluginsComponent,
+    prepare: (fixture) => {
+      fixture.componentRef.setInput('project', 'test');
+    },
+  },
+  {
+    name: 'PluginDetailComponent',
+    component: PluginDetailComponent,
+    prepare: (fixture) => {
+      fixture.componentRef.setInput('project', 'test');
+      fixture.componentRef.setInput('slug', 'example-plugin');
+    },
+  },
   { name: 'SetupWizardComponent', component: SetupWizardComponent },
   {
     name: 'ErrorBlockComponent',

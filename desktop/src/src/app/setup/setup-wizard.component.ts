@@ -29,6 +29,7 @@ import {
   CreateProjectModalComponent,
   type CreatedProject,
 } from '../shared/create-project-modal/create-project-modal.component';
+import { projectSectionPath } from '../projects/project-sections';
 import { LogoComponent } from '../shared/logo.component';
 
 /** Maximum number of pipeline steps. */
@@ -310,7 +311,12 @@ export class SetupWizardComponent {
     this.phase.set('complete');
     this.cdr.markForCheck();
     setTimeout(
-      () => this.zone.run(() => this.router.navigate(['/settings'], { replaceUrl: true })),
+      () =>
+        this.zone.run(() =>
+          this.router.navigateByUrl(projectSectionPath(this.projectName(), 'llm'), {
+            replaceUrl: true,
+          })
+        ),
       1500
     );
   }

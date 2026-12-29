@@ -27,6 +27,11 @@ pub(crate) fn set_default_project(name: String) -> Result<(), String> {
     Ok(())
 }
 
+#[tauri::command]
+pub(crate) fn reorder_projects(names: Vec<String>) -> Result<(), String> {
+    speedwave_runtime::api::project::reorder_projects(&names).map_err(|e| e.to_string())
+}
+
 static PROJECT_LIST_LOCK: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
 
 const PROJECT_CHANGE_REFUSED_ERR: &str =
