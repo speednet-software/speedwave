@@ -3,7 +3,11 @@ use super::{browser, oauth_compat};
 use speedwave_secret_store::SecretStore;
 use std::path::{Path, PathBuf};
 
-pub(super) fn ide_lock_dir(data_dir: &Path) -> PathBuf {
+pub(super) fn ide_lock_dir(data_dir: &Path, project: &str) -> PathBuf {
+    ide_lock_root(data_dir).join(project)
+}
+
+fn ide_lock_root(data_dir: &Path) -> PathBuf {
     data_dir.join("ide-bridge")
 }
 
@@ -25,7 +29,8 @@ pub(super) fn host(
     let (data_dir, project) = (request.data_dir, request.project);
 
     std::fs::create_dir_all(crate::claude_home::claude_config_dir(data_dir, project).join("ide"))?;
-    ensure_owner_only(&ide_lock_dir(data_dir))?;
+    ensure_owner_only(&ide_lock_root(data_dir))?;
+    ensure_owner_only(&ide_lock_dir(data_dir, project))?;
     ensure_owner_only(&proxy_usage_dir(data_dir, project))?;
     speedwave_fs::ensure_owner_only_dir(&crate::audit::audit_dir_in(data_dir, project))?;
 

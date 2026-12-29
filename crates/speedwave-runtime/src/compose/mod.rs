@@ -341,7 +341,7 @@ fn render_text(
 
     yaml = yaml.replace(
         "${IDE_LOCK_DIR}",
-        &to_engine_path(&prepare::ide_lock_dir(data_dir))?,
+        &to_engine_path(&prepare::ide_lock_dir(data_dir, project_name))?,
     );
     yaml = yaml.replace(
         "${PROXY_USAGE_DIR}",
@@ -8602,9 +8602,13 @@ services:
             &HostBridgesInfo::default(),
         )
         .unwrap();
+        let expected = format!(
+            "{}:/home/speedwave/.claude/ide:ro",
+            to_engine_path(&data_dir.path().join("ide-bridge").join("test-project")).unwrap()
+        );
         assert!(
-            yaml.contains("/home/speedwave/.claude/ide:ro"),
-            "Rendered compose must contain ide-bridge mount: /home/speedwave/.claude/ide:ro\nGot:\n{}",
+            yaml.contains(&expected),
+            "Rendered compose must contain the project's ide-bridge mount: {expected}\nGot:\n{}",
             yaml.lines()
                 .filter(|l| l.contains("ide"))
                 .collect::<Vec<_>>()
@@ -8640,6 +8644,11 @@ services:
             |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!(
             mode_of(&data_dir.path().join("ide-bridge")),
+            0o700,
+            "the ide-bridge directory must be owner-only"
+        );
+        assert_eq!(
+            mode_of(&data_dir.path().join("ide-bridge").join("test-project")),
             0o700,
             "ide_lock_dir must be owner-only"
         );

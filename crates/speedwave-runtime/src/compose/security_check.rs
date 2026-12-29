@@ -8,12 +8,15 @@ use crate::plugin::{self, PluginManifest};
 use strum::EnumProperty;
 
 use super::container_user;
+use super::prepare::ide_lock_dir;
 use super::secret_slots::{
     claude_secrets_mount, expected_slot_mounts, hub_policy_mount, hub_secrets_mount,
     is_under_secrets_root, proxy_config_mount, proxy_git_mount, proxy_policy_mount,
     proxy_tokens_mount, worker_auth_mount, worker_tokens_mount, CLAUDE_SECRETS_TARGET, HUB_SERVICE,
     PROXY_SERVICE, WORKER_AUTH_TARGET,
 };
+
+const IDE_LOCK_TARGET: &str = "/home/speedwave/.claude/ide";
 
 /// Expected engine paths for security validation.
 /// Single source of truth — used by both render_compose() and SecurityCheck.
@@ -1955,9 +1958,8 @@ impl SecurityCheck {
         let managed_target = format!("/etc/claude-code/{}", crate::consts::MANAGED_SETTINGS_FILE);
         let claude_home_suffix = format!("/{}/{project}", crate::consts::CLAUDE_HOME_SUBDIR);
         let usage_suffix = format!("/usage/{project}/proxy");
-        let fixed_targets: [(&str, &str, &str); 4] = [
+        let fixed_targets: [(&str, &str, &str); 3] = [
             ("/home/speedwave", claude_home_suffix.as_str(), "rw"),
-            ("/home/speedwave/.claude/ide", "/ide-bridge", "ro"),
             ("/speedwave/resources", "/claude-resources", "ro"),
             ("/usage", usage_suffix.as_str(), "ro"),
         ];
@@ -2032,6 +2034,10 @@ impl SecurityCheck {
             if target == managed_target {
                 continue;
             }
+            if target == IDE_LOCK_TARGET {
+                violations.extend(Self::check_ide_lock_mount(s, host, mode, data_dir, project));
+                continue;
+            }
             if let Some((_, suffix, want_mode)) =
                 fixed_targets.iter().find(|(t, _, _)| target == *t)
             {
@@ -2079,6 +2085,36 @@ impl SecurityCheck {
                     "claude must have exactly one {CLAUDE_SECRETS_TARGET} mount, found {secrets_matches}"
                 ),
                 remediation: "Re-render compose; the secrets slot mount is unconditional.",
+            });
+        }
+        violations
+    }
+
+    fn check_ide_lock_mount(
+        mount: &str,
+        host: &str,
+        mode: Option<&str>,
+        data_dir: &std::path::Path,
+        project: &str,
+    ) -> Vec<SecurityViolation> {
+        let mut violations = Vec::new();
+        let expected = to_engine_path(&ide_lock_dir(data_dir, project)).ok();
+        if expected.as_deref() != Some(host) {
+            violations.push(SecurityViolation {
+                container: "claude".into(),
+                rule: SecurityRule::ClaudeWorkspaceMount,
+                message: format!(
+                    "claude {IDE_LOCK_TARGET} mount source '{host}' is not the IDE lock directory of project '{project}'"
+                ),
+                remediation: "Re-render compose; claude mounts only the IDE lock directory of its own project.",
+            });
+        }
+        if mode != Some("ro") {
+            violations.push(SecurityViolation {
+                container: "claude".into(),
+                rule: SecurityRule::ClaudeWorkspaceMount,
+                message: format!("claude {IDE_LOCK_TARGET} mount must be :ro, got: {mount}"),
+                remediation: "Re-render compose; the template fixes this mount's mode.",
             });
         }
         violations
@@ -3162,17 +3198,80 @@ mod tests {
         );
     }
 
+    fn ide_lock_source(data_dir: &std::path::Path, project: &str) -> String {
+        to_engine_path(&ide_lock_dir(data_dir, project)).unwrap()
+    }
+
+    fn ide_mount_violations(source: &str, mode: &str) -> Vec<SecurityViolation> {
+        let data_dir = std::path::Path::new("/host/.speedwave");
+        let yaml = format!(
+            "services:\n  claude:\n    volumes:\n      \
+             - {source}:/home/speedwave/.claude/ide:{mode}\n"
+        );
+        let doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(&yaml).unwrap();
+        let expected = SecurityExpectedPaths::from_raw("/proj");
+        SecurityCheck::check_claude_workspace_mount(&doc, &expected, data_dir, "resql")
+            .into_iter()
+            .filter(|v| v.message.contains("/home/speedwave/.claude/ide"))
+            .collect()
+    }
+
+    #[test]
+    fn the_ide_lock_directory_of_the_project_mounted_read_only_passes() {
+        let source = ide_lock_source(std::path::Path::new("/host/.speedwave"), "resql");
+        assert!(ide_mount_violations(&source, "ro").is_empty());
+    }
+
+    #[test]
+    fn the_shared_ide_lock_directory_is_rejected_with_the_project_in_the_message() {
+        let source = to_engine_path(std::path::Path::new("/host/.speedwave/ide-bridge")).unwrap();
+
+        let v = ide_mount_violations(&source, "ro");
+
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert_eq!(v[0].rule, SecurityRule::ClaudeWorkspaceMount);
+        assert_eq!(
+            v[0].message,
+            format!(
+                "claude /home/speedwave/.claude/ide mount source '{source}' is not the IDE lock directory of project 'resql'"
+            )
+        );
+    }
+
+    #[test]
+    fn the_ide_lock_directory_of_another_project_is_rejected() {
+        let source = ide_lock_source(std::path::Path::new("/host/.speedwave"), "beta");
+
+        let v = ide_mount_violations(&source, "ro");
+
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(v[0]
+            .message
+            .contains("is not the IDE lock directory of project 'resql'"));
+    }
+
+    #[test]
+    fn the_ide_lock_directory_of_the_project_mounted_read_write_is_rejected() {
+        let source = ide_lock_source(std::path::Path::new("/host/.speedwave"), "resql");
+
+        let v = ide_mount_violations(&source, "rw");
+
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(v[0].message.contains("must be :ro"));
+    }
+
     #[test]
     fn claude_full_renderer_volume_set_passes() {
         let data_dir = std::path::Path::new("/host/.speedwave");
         let managed = managed_source(data_dir, "p");
         let plugin_resources = plugin_resources_source(data_dir, "figma");
+        let ide_lock = ide_lock_source(data_dir, "p");
         let yaml = format!(
             "services:\n  claude:\n    volumes:\n      \
              - /host/.speedwave/claude-home/p:/home/speedwave:rw\n      \
              - /proj:/workspace\n      \
              - /host/.speedwave/claude-resources:/speedwave/resources:ro\n      \
-             - /host/.speedwave/ide-bridge:/home/speedwave/.claude/ide:ro\n      \
+             - {ide_lock}:/home/speedwave/.claude/ide:ro\n      \
              - /host/.speedwave/usage/p/proxy:/usage:ro\n      \
              - {CLAUDE_SECRETS_MOUNT}\n      \
              - {managed}:/etc/claude-code/managed-settings.json:ro\n      \
