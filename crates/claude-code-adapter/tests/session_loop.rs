@@ -7,7 +7,7 @@
 )]
 
 use serde_json::{json, Value};
-use speedwave_claude_code_adapter::{run, Config, Timeouts};
+use speedwave_claude_code_adapter::{run, Config, Timeouts, DEFAULT_LOG_FILTER};
 use speedwave_harness_protocol::{
     encode_core_line, AdapterMessage, AdapterReader, CommandKind, ControlError, ControlQuery,
     ControlResult, CoreMessage, Operation, OperationErrorCode, PermissionDecision, ResumeSnapshot,
@@ -16,6 +16,7 @@ use speedwave_harness_protocol::{
 use std::io::{pipe, BufRead, BufReader, PipeWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
+use std::sync::{Mutex, Once};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -884,4 +885,82 @@ fn more_questions_than_the_protocol_carries_are_cut_to_its_limit_and_all_of_them
     assert_eq!(responses.len(), 1);
     assert_eq!(responses[0]["response"]["response"]["behavior"], "allow");
     session.finish();
+}
+
+static LOGGED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+struct Capture;
+
+impl log::Log for Capture {
+    fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        LOGGED.lock().unwrap().push(record.args().to_string());
+    }
+
+    fn flush(&self) {}
+}
+
+fn capture_at_the_default_filter() {
+    static INIT: Once = Once::new();
+    INIT.call_once(|| {
+        log::set_logger(&Capture).unwrap();
+        log::set_max_level(DEFAULT_LOG_FILTER.parse::<log::LevelFilter>().unwrap());
+    });
+}
+
+fn logged_with(marker: &str) -> Vec<String> {
+    LOGGED
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|line| line.contains(marker))
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn a_turn_leaves_its_stream_entries_control_requests_and_http_summaries_in_the_log_without_content()
+{
+    const SENTINEL: &str = "SENTINEL-997-session";
+    capture_at_the_default_filter();
+    let (_dir, turn) = turn_of(&[
+        format!(
+            "{}\n",
+            json!({"type":"stream_event","event":{"type":"content_block_start","index":0,
+                "content_block":{"type":"tool_use","id":"toolu_log1","name":"Bash","input":{"command":SENTINEL}}}})
+        ),
+        control_request_line(json!({
+            "subtype": "can_use_tool", "tool_name": "Bash", "tool_use_id": "toolu_log1",
+            "input": {"command": SENTINEL},
+        })),
+        "[log_ab12] sending request {\n".to_string(),
+        "  method: \"post\",\n".to_string(),
+        format!("  url: \"http://proxy/v1/messages?q={SENTINEL}\",\n"),
+        format!("  body: \"{SENTINEL}\",\n"),
+        "}\n".to_string(),
+        RESULT_LINE.to_string(),
+    ]);
+    let mut session = Loop::start(json!({ "turn": turn }), Timeouts::default());
+    session.start_session(None);
+    session.send(&text("go"));
+
+    session.next_matching(|m| matches!(m, AdapterMessage::TurnEnd { .. }));
+    session.finish();
+
+    let lines = logged_with("toolu_log1");
+    assert!(
+        lines.contains(&"TOOL event, start: Bash (toolu_log1)".to_string()),
+        "{lines:?}"
+    );
+    assert!(
+        lines.contains(&"control request Bash (toolu_log1)".to_string()),
+        "{lines:?}"
+    );
+    let http = logged_with("[log_ab12]");
+    assert_eq!(http.len(), 1, "{http:?}");
+    assert!(http[0].starts_with("http debug, → POST http://proxy/v1/messages"));
+    assert!(logged_with("SENTINEL-997").is_empty());
 }

@@ -19,6 +19,12 @@ pub(crate) struct ControlRequest {
     pub safety_check: Option<String>,
 }
 
+impl ControlRequest {
+    pub(crate) fn log_line(&self) -> String {
+        format!("control request {} ({})", self.tool_name, self.tool_use_id)
+    }
+}
+
 pub(crate) fn try_parse_control_request(parsed: &Value) -> Option<ControlRequest> {
     if parsed["type"].as_str() != Some("control_request") {
         return None;

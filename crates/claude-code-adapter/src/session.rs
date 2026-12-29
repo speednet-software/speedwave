@@ -7,6 +7,7 @@ use crate::discovery::{spawn_discovery, CommandCache, Discovered, Discovery, Loo
 use crate::export::history_chunks;
 use crate::flags::{CLAUDE_BINARY, CONTAINER_PROJECT_DIR};
 use crate::history::read_conversation;
+use crate::http_debug_collator::Collator;
 use crate::model_command::TypedModelCommand;
 use crate::parser::StreamParser;
 use crate::stderr::spawn_forwarder;
@@ -23,6 +24,8 @@ use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitSta
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
+/// The log filter of the adapter binary when `RUST_LOG` is not set.
+pub const DEFAULT_LOG_FILTER: &str = "info";
 const CLAUDE_LINE_LIMIT: usize = 64 * 1024 * 1024;
 const IDLE_WAIT: Duration = Duration::from_secs(3600);
 const DEFAULT_HOME: &str = "/home/speedwave";
@@ -159,6 +162,7 @@ struct Adapter<W: Write> {
     live: Option<Live>,
     generation: u64,
     parser: StreamParser,
+    collator: Collator,
     typed_model: TypedModelCommand,
     pending: PendingControls,
     questions: HashMap<String, PartialAnswers>,
@@ -180,6 +184,7 @@ impl<W: Write> Adapter<W> {
             live: None,
             generation: 0,
             parser: StreamParser::new(),
+            collator: Collator::default(),
             typed_model: TypedModelCommand::default(),
             pending,
             questions: HashMap::new(),
@@ -454,6 +459,7 @@ impl<W: Write> Adapter<W> {
         spawn_claude_reader(spawned.stdout, self.generation, self.events.clone());
         spawn_forwarder(spawned.stderr);
         self.parser = self.new_parser();
+        self.collator = Collator::default();
         self.typed_model = TypedModelCommand::default();
         if let Some(snapshot) = snapshot {
             self.parser.restore_session_snapshot(
@@ -650,10 +656,8 @@ impl<W: Write> Adapter<W> {
             return Ok(());
         };
         let Ok(parsed) = serde_json::from_str::<Value>(&text) else {
-            log::debug!(
-                "skipped a stream-json line that is not JSON ({} bytes)",
-                text.len()
-            );
+            let summaries = self.collator.push(text);
+            log_http_debug(&summaries);
             return Ok(());
         };
         if is_control_response(&parsed) {
@@ -672,7 +676,10 @@ impl<W: Write> Adapter<W> {
         }
         let (messages, entry) = self.parser.parse_line(parsed);
         if let Some(entry) = entry {
-            log::debug!("{}: {}", entry.prefix, entry.message);
+            log::info!("{} event, {}", entry.prefix, entry.message);
+            if matches!(entry.prefix, "RESULT" | "SYSTEM" | "RATE_LIMIT") {
+                log_http_debug(&self.collator.flush_all_pending_responses());
+            }
         }
         for message in &messages {
             self.remember(message);
@@ -704,6 +711,7 @@ impl<W: Write> Adapter<W> {
     }
 
     fn handle_control_request(&mut self, request: ControlRequest) -> io::Result<()> {
+        log::info!("{}", request.log_line());
         let Some(message) = control_request_message(&request) else {
             return Ok(());
         };
@@ -740,6 +748,7 @@ impl<W: Write> Adapter<W> {
     }
 
     fn handle_claude_exit(&mut self) -> io::Result<()> {
+        log_http_debug(&self.collator.flush());
         let status = self.live.take().map(|mut live| {
             drop(live.stdin);
             live.child.wait()
@@ -841,6 +850,12 @@ fn spawn_claude_reader(stdout: ChildStdout, generation: u64, events: Sender<Even
         }
         let _ = events.send(Event::ClaudeClosed { generation });
     });
+}
+
+fn log_http_debug(summaries: &[String]) {
+    for summary in summaries {
+        log::info!("http debug, {summary}");
+    }
 }
 
 fn exit_parts(status: Option<io::Result<ExitStatus>>) -> (Option<i32>, Option<i32>) {

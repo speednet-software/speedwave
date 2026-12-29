@@ -254,3 +254,26 @@ fn a_request_without_its_ids_is_not_a_control_request() {
         json!({"type": "control_request", "request_id": "r", "request": {"tool_name": "Bash"}});
     assert!(try_parse_control_request(&line).is_none());
 }
+
+#[test]
+fn the_log_line_of_a_control_request_carries_the_tool_and_its_id_and_no_content() {
+    const SENTINEL: &str = "SENTINEL-997-control";
+    let request = try_parse_control_request(&json!({
+        "type": "control_request",
+        "request_id": "req_1",
+        "request": {
+            "subtype": "can_use_tool",
+            "tool_name": "Write",
+            "tool_use_id": "toolu_77",
+            "input": {"file_path": format!("/tmp/{SENTINEL}"), "content": SENTINEL},
+            "decision_reason_type": "safetyCheck",
+            "decision_reason": SENTINEL,
+        },
+    }))
+    .unwrap();
+
+    let line = request.log_line();
+
+    assert_eq!(line, "control request Write (toolu_77)");
+    assert!(!line.contains("SENTINEL-997"));
+}

@@ -9,6 +9,7 @@ mod discovery;
 mod export;
 mod flags;
 mod history;
+mod http_debug_collator;
 mod lines;
 mod model_command;
 mod model_tracker;
@@ -25,6 +26,6 @@ mod workflow_progress;
 
 pub use control::Timeouts;
 pub use flags::{CONTAINER_PROJECT_DIR, DEFAULT_FLAGS, MCP_CONFIG_PATH};
-pub use session::{run, Config};
+pub use session::{run, Config, DEFAULT_LOG_FILTER};
 pub use session_id::{check_session_id, SessionIdError};
 pub use tool_input::{normalize_tool_input, tool_kind};
