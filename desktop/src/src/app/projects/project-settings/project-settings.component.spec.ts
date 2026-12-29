@@ -503,4 +503,24 @@ describe('ProjectSettingsComponent', () => {
       expect(recreationWarnings).toEqual([]);
     });
   });
+
+  describe('pending changes follow the selected project', () => {
+    it('shows the plan of the selected project and of the default project once the view is gone', async () => {
+      const pending = TestBed.inject(PendingChangesService);
+      expect(pending.shown()).toBe('speedwave');
+
+      show('resql', 'general');
+      await fixture.whenStable();
+      expect(pending.shown()).toBe('resql');
+
+      show('speedwave', 'general');
+      await fixture.whenStable();
+      expect(pending.shown()).toBe('speedwave');
+
+      show('resql', 'general');
+      await fixture.whenStable();
+      fixture.destroy();
+      expect(pending.shown()).toBe('speedwave');
+    });
+  });
 });

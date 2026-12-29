@@ -55,6 +55,39 @@ describe('PendingChangesService', () => {
     service = TestBed.inject(PendingChangesService);
   });
 
+  describe('following a project', () => {
+    it('reads and applies the plan of the followed project instead of the default one', async () => {
+      const spy = vi.spyOn(mockTauri, 'invoke');
+      projectState.projects.set([
+        { name: 'test', dir: '/tmp/test' },
+        { name: 'other', dir: '/tmp/other' },
+      ]);
+      projectState.setStatus('other', 'ready');
+
+      service.follow('other');
+      await service.refresh();
+
+      expect(service.shown()).toBe('other');
+      expect(spy).toHaveBeenCalledWith('get_pending_changes', { project: 'other' });
+      expect(service.pending()).toEqual(plan);
+      expect(service.canApply()).toBe(true);
+    });
+
+    it('goes back to the default project when the followed project is released', () => {
+      service.follow('other');
+      service.unfollow('other');
+
+      expect(service.shown()).toBe('test');
+    });
+
+    it('ignores the release of a project that is not followed', () => {
+      service.follow('other');
+      service.unfollow('third');
+
+      expect(service.shown()).toBe('other');
+    });
+  });
+
   describe('refresh', () => {
     it('reads the plan of the active project', async () => {
       const spy = vi.spyOn(mockTauri, 'invoke');

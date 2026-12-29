@@ -1,6 +1,15 @@
-import { ChangeDetectionStrategy, Component, computed, inject, input, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  effect,
+  inject,
+  input,
+  signal,
+} from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { ChatStateService } from '../../services/chat-state.service';
+import { PendingChangesService } from '../../services/pending-changes.service';
 import { ProjectStateService } from '../../services/project-state.service';
 import { IntegrationsComponent } from '../../integrations/integrations.component';
 import { IdeBridgeComponent } from '../../integrations/ide-bridge/ide-bridge.component';
@@ -123,6 +132,15 @@ export class ProjectSettingsComponent {
 
   private readonly projectState = inject(ProjectStateService);
   private readonly chat = inject(ChatStateService);
+  private readonly pendingChanges = inject(PendingChangesService);
+
+  constructor() {
+    effect((onCleanup) => {
+      const project = this.project();
+      this.pendingChanges.follow(project);
+      onCleanup(() => this.pendingChanges.unfollow(project));
+    });
+  }
 
   protected readonly isDefault = computed(
     () => this.projectState.defaultProject() === this.project()
