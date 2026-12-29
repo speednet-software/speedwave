@@ -115,6 +115,7 @@ export type CommandName =
   | 'resume_conversation'
   | 'list_projects'
   | 'set_default_project'
+  | 'reorder_projects'
   | 'add_project'
   | 'remove_project'
   | 'get_system_health'
@@ -828,6 +829,13 @@ export function setDefaultProject<T = unknown>(
   ...rest: CommandRest
 ): Promise<T> {
   return tauri.invoke<T>('set_default_project', ...rest);
+}
+
+export function reorderProjects<T = unknown>(
+  tauri: TauriInvoker,
+  ...rest: CommandRest
+): Promise<T> {
+  return tauri.invoke<T>('reorder_projects', ...rest);
 }
 
 export function addProject<T = unknown>(tauri: TauriInvoker, ...rest: CommandRest): Promise<T> {

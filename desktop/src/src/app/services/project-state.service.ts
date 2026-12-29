@@ -10,6 +10,7 @@ import {
   invalidateSlashCache,
   listProjects,
   removeProject,
+  reorderProjects,
   retryBundleReconcile,
   runSystemCheck,
   setDefaultProject,
@@ -416,6 +417,17 @@ export class ProjectStateService {
   async makeDefault(name: string): Promise<void> {
     await setDefaultProject(this.tauri, { name });
     this.defaultProject.set(name);
+    this.notifyChange();
+  }
+
+  /**
+   * Stores the order of the registered projects.
+   * @param names - Every registered project name, once, in the new order.
+   */
+  async reorder(names: readonly string[]): Promise<void> {
+    await reorderProjects(this.tauri, { names });
+    const byName = new Map(this.projects().map((p) => [p.name, p]));
+    this.projects.set(names.flatMap((name) => byName.get(name) ?? []));
     this.notifyChange();
   }
 

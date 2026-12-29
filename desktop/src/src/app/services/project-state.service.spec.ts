@@ -126,6 +126,44 @@ describe('ProjectStateService', () => {
       expect(changed).toHaveBeenCalled();
     });
 
+    it('reorder stores the order through reorder_projects and lists the projects in it', async () => {
+      const handler = mockTauri.invokeHandler;
+      mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) =>
+        cmd === 'list_projects'
+          ? {
+              projects: [
+                { name: 'test', dir: '/tmp/test' },
+                { name: 'other', dir: '/tmp/other' },
+              ],
+              default_project: 'test',
+            }
+          : handler(cmd, args);
+      await service.init();
+      const invoked = vi.spyOn(mockTauri, 'invoke');
+      const changed = vi.fn();
+      service.onChange(changed);
+
+      await service.reorder(['other', 'test']);
+
+      expect(invoked).toHaveBeenCalledWith('reorder_projects', { names: ['other', 'test'] });
+      expect(service.projects().map((p) => p.name)).toEqual(['other', 'test']);
+      expect(changed).toHaveBeenCalled();
+    });
+
+    it('reorder leaves the list as it was when the command fails', async () => {
+      await service.init();
+      const before = service.projects();
+      const handler = mockTauri.invokeHandler;
+      mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === 'reorder_projects') throw new Error('order is stale');
+        return handler(cmd, args);
+      };
+
+      await expect(service.reorder(['missing'])).rejects.toThrow('order is stale');
+
+      expect(service.projects()).toBe(before);
+    });
+
     it('makeDefault leaves the default as it was when the command fails', async () => {
       await service.init();
       const handler = mockTauri.invokeHandler;
