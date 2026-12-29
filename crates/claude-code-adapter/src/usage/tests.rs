@@ -1,3 +1,5 @@
+#![expect(clippy::unwrap_used, reason = "test assertions may unwrap freely")]
+
 use super::*;
 use serde_json::json;
 

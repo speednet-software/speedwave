@@ -923,8 +923,6 @@ fn a_fifo_in_the_history_directory_is_not_opened() {
         let _ = done.send(outcome);
     });
 
-    let outcome = finished
-        .recv_timeout(std::time::Duration::from_secs(10))
-        .expect("the read blocked on the FIFO");
-    assert_eq!(outcome, (true, true));
+    let outcome = finished.recv_timeout(std::time::Duration::from_secs(10));
+    assert_eq!(outcome, Ok((true, true)), "the read blocked on the FIFO");
 }
