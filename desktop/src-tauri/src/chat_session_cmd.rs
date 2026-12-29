@@ -116,10 +116,10 @@ pub(crate) async fn start_chat(
 ) -> Result<(), String> {
     check_project(&project)?;
     chat_registry::validate_tab_id(&tab_id)?;
-    let _registered = crate::project_cmd::hold_registered_project(&project).await?;
     log::info!("starting chat for project={project}");
     let registry = state.inner().clone();
-    tokio::task::spawn_blocking(move || {
+    let owner = project.clone();
+    crate::project_cmd::run_in_registered_project(&owner, move || {
         start_session_inner(
             &project,
             &tab_id,
@@ -129,8 +129,7 @@ pub(crate) async fn start_chat(
             app_handle,
         )
     })
-    .await
-    .map_err(|e| e.to_string())?
+    .await?
 }
 
 #[tauri::command]
@@ -147,7 +146,8 @@ pub(crate) async fn resume_conversation(
     chat_registry::validate_tab_id(&tab_id)?;
     log::info!("resuming conversation for project={project}");
     let registry = state.inner().clone();
-    tokio::task::spawn_blocking(move || {
+    let owner = project.clone();
+    crate::project_cmd::run_in_registered_project(&owner, move || {
         start_session_inner(
             &project,
             &tab_id,
@@ -157,8 +157,7 @@ pub(crate) async fn resume_conversation(
             app_handle,
         )
     })
-    .await
-    .map_err(|e| e.to_string())?
+    .await?
 }
 
 fn close_chat_tab_inner(registry: &SharedChatSessions, tab_id: &str) -> Result<(), String> {
@@ -841,16 +840,6 @@ mod tests {
     }
 
     #[test]
-    fn start_chat_uses_spawn_blocking() {
-        let source = include_str!("chat_session_cmd.rs");
-        let body = extract_fn_body(source, "async fn start_chat(");
-        assert!(
-            body.contains("spawn_blocking"),
-            "start_chat must use spawn_blocking to avoid blocking the main thread"
-        );
-    }
-
-    #[test]
     fn send_message_uses_spawn_blocking() {
         let source = include_str!("chat_session_cmd.rs");
         let body = extract_fn_body(source, "async fn send_message(");
@@ -936,25 +925,6 @@ mod tests {
     }
 
     #[test]
-    fn start_chat_validates_project_before_spawn_blocking() {
-        let source = include_str!("chat_session_cmd.rs");
-        let body = extract_fn_body(source, "async fn start_chat(");
-        let check_pos = body
-            .find("check_project")
-            .expect("start_chat must call check_project");
-        let tab_pos = body
-            .find("validate_tab_id")
-            .expect("start_chat must validate the tab id");
-        let spawn_pos = body
-            .find("spawn_blocking")
-            .expect("start_chat must use spawn_blocking");
-        assert!(
-            check_pos < spawn_pos && tab_pos < spawn_pos,
-            "check_project and validate_tab_id must come BEFORE spawn_blocking for fail-fast validation"
-        );
-    }
-
-    #[test]
     fn send_message_validates_length_before_spawn_blocking() {
         let source = include_str!("chat_session_cmd.rs");
         let body = extract_fn_body(source, "async fn send_message(");
@@ -1031,16 +1001,6 @@ mod tests {
         assert!(
             tab_pos < spawn_pos,
             "the tab must resolve BEFORE spawn_blocking for fail-fast validation"
-        );
-    }
-
-    #[test]
-    fn start_chat_handles_join_error() {
-        let source = include_str!("chat_session_cmd.rs");
-        let body = extract_fn_body(source, "async fn start_chat(");
-        assert!(
-            body.contains(".await") && body.contains("map_err(|e| e.to_string())"),
-            "start_chat must handle JoinError from spawn_blocking via .await.map_err"
         );
     }
 

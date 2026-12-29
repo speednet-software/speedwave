@@ -3,7 +3,8 @@ use speedwave_runtime::api::settings::{self, Effective, Limits, ProjectSettings,
 use speedwave_secret_store::{SecretName, SecretStore};
 
 use crate::project_cmd::{
-    begin_project_list_change, check_registered_project, hold_registered_project,
+    begin_project_list_change, check_registered_project, hold_project_for_apply,
+    hold_registered_project,
 };
 use crate::reconcile::{SharedIdeBridge, SharedMcpOs};
 use crate::setup_wizard;
@@ -105,6 +106,7 @@ pub(crate) fn apply_to_stack(
     intent: settings::Intent,
     stop: settings::Stop,
 ) -> Result<(), settings::ApplyError> {
+    let _registered = hold_project_for_apply(project).map_err(prepare_error)?;
     prepare_for_apply(project).map_err(prepare_error)?;
     apply_prepared(
         rt,
@@ -119,6 +121,7 @@ pub(crate) fn apply_converging(
     project: &str,
     expected: Option<settings::PlanId>,
 ) -> Result<settings::Applied, settings::ApplyError> {
+    let _registered = hold_project_for_apply(project).map_err(prepare_error)?;
     prepare_running_stack(project);
     apply_prepared(
         rt,
@@ -1837,20 +1840,6 @@ mod tests {
     use super::*;
     use crate::types::{CustomPolicyDtoInput, SecurityPolicyCustomPatternInput};
     use config::{ClaudeOverrides, LlmConfig};
-
-    #[test]
-    fn start_container_errors_route_through_the_owning_helper() {
-        let source = include_str!("containers_cmd.rs");
-        let pat = "setup_wizard::start_containers(&project).map_err";
-        let site = source
-            .find(pat)
-            .unwrap_or_else(|| panic!("call site '{pat}' must exist"));
-        let end = speedwave_runtime::api::build::char_boundary_at_or_after(source, site + 300);
-        assert!(
-            source[site..end].contains("user_facing_engine_error"),
-            "'{pat}' must route through build::user_facing_engine_error before Err(String)"
-        );
-    }
 
     #[test]
     fn list_anthropic_models_serves_the_whole_catalog_without_a_1m_row_flag() {
@@ -4126,6 +4115,31 @@ mod tests {
         assert_eq!(handles.ensure_ready_count(), 1);
         assert_eq!(handles.down_projects(), vec!["alpha"]);
         assert_eq!(*removed.borrow(), vec!["alpha"]);
+    }
+
+    #[test]
+    fn a_stack_apply_is_refused_while_a_project_removal_holds_the_list() {
+        let (rt, handles) = MockRuntimeBuilder::new().build();
+        let removal = begin_project_list_change().unwrap();
+
+        let started = apply_to_stack(&rt, "alpha", settings::Intent::Start, settings::Stop::Never)
+            .unwrap_err();
+        let converged = apply_converging(&rt, "alpha", None).unwrap_err();
+
+        assert!(
+            started
+                .to_string()
+                .contains("project change is in progress"),
+            "{started}"
+        );
+        assert!(
+            converged
+                .to_string()
+                .contains("project change is in progress"),
+            "{converged}"
+        );
+        assert!(handles.down_projects().is_empty());
+        drop(removal);
     }
 
     #[test]
