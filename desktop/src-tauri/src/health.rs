@@ -174,9 +174,10 @@ fn annotate_for_project(
 }
 
 fn folder_covers_project(folder: &str, project_dir: &str, case_insensitive: bool) -> bool {
+    let named = !folder.trim().is_empty();
     let folder = comparable_path(folder, case_insensitive);
     let project_dir = comparable_path(project_dir, case_insensitive);
-    project_dir == folder || project_dir.starts_with(&format!("{folder}/"))
+    named && (project_dir == folder || project_dir.starts_with(&format!("{folder}/")))
 }
 
 fn comparable_path(path: &str, case_insensitive: bool) -> String {
@@ -1189,6 +1190,13 @@ mod tests {
             "/users/m/code/resql",
             false
         ));
+    }
+
+    #[test]
+    fn an_empty_or_blank_workspace_folder_covers_no_project() {
+        assert!(!suggested_for("", "/Users/m/code/resql", false));
+        assert!(!suggested_for("  ", "/Users/m/code/resql", false));
+        assert!(!suggested_for("", "/Users/m/code/resql", true));
     }
 
     #[test]
