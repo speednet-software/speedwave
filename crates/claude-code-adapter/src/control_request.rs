@@ -61,7 +61,7 @@ pub(crate) fn control_request_message(request: &ControlRequest) -> Option<Adapte
 }
 
 /// The questions of an `AskUserQuestion` request, at most `MAX_QUESTIONS`, each with at most `MAX_OPTIONS` options.
-pub(crate) fn parse_ask_user_questions(request: &ControlRequest) -> Vec<Question> {
+fn parse_ask_user_questions(request: &ControlRequest) -> Vec<Question> {
     let parsed = &request.input;
 
     let raw_questions: Vec<Value> = if let Some(arr) = parsed["questions"].as_array() {

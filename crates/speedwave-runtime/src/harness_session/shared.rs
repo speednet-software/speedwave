@@ -104,7 +104,7 @@ impl Shared {
         let _ = self.events.send(event);
     }
 
-    pub(super) fn is_stopping(&self) -> bool {
+    fn is_stopping(&self) -> bool {
         self.stopping.load(Ordering::SeqCst)
     }
 
@@ -137,7 +137,7 @@ impl Shared {
             .map_err(|e| SessionError::Write(e.to_string()))
     }
 
-    pub(super) fn not_running(&self) -> SessionError {
+    fn not_running(&self) -> SessionError {
         match *lock(&self.ended) {
             Some(exit) => SessionError::Ended(describe_exit(exit)),
             None => SessionError::NotRunning,

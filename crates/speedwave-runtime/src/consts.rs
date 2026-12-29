@@ -1062,13 +1062,13 @@ pub(crate) const RESERVED_ENV_KEYS: &[&str] = &[
     "ENV",
 ];
 
-pub(crate) const SPEEDWAVE_OWNED_ENV_KEYS: &[&str] = &[
+const SPEEDWAVE_OWNED_ENV_KEYS: &[&str] = &[
     "CLAUDE_VERSION",
     "MCP_HUB_PORT",
     "CLAUDE_CODE_IDE_HOST_OVERRIDE",
 ];
 
-pub(crate) const SPEEDWAVE_OWNED_ENV_PREFIXES: &[&str] = &["SPEEDWAVE_", "SPW_"];
+const SPEEDWAVE_OWNED_ENV_PREFIXES: &[&str] = &["SPEEDWAVE_", "SPW_"];
 
 pub(crate) fn is_speedwave_owned_env_key(key: &str) -> bool {
     let upper = key.to_ascii_uppercase();

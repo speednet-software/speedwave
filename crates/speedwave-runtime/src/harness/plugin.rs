@@ -70,7 +70,7 @@ static CLAUDE_CODE: LazyLock<HarnessPlugin> =
         Ok(manifest) => HarnessPlugin::new(
             manifest,
             crate::build::IMAGE_CLAUDE,
-            &claude_code_rules::RULES,
+            claude_code_rules::rules(),
         ),
         Err(e) => panic!("the bundled Claude Code plugin manifest is invalid: {e:#}"),
     });
@@ -90,7 +90,7 @@ pub(crate) mod test_support {
     use super::*;
 
     pub(crate) fn plugin(manifest: HarnessManifest, image_name: &str) -> HarnessPlugin {
-        HarnessPlugin::new(manifest, image_name, &claude_code_rules::RULES)
+        HarnessPlugin::new(manifest, image_name, claude_code_rules::rules())
     }
 }
 

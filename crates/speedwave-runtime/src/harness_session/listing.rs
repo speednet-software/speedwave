@@ -31,7 +31,7 @@ pub fn invalidate_commands(project: &str) {
 }
 
 #[derive(Default)]
-pub(super) struct Listings {
+struct Listings {
     state: Mutex<State>,
 }
 

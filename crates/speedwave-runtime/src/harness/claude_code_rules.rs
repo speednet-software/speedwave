@@ -6,9 +6,13 @@ use speedwave_claude_code_adapter::{check_session_id, normalize_tool_input, tool
 use speedwave_harness_protocol::{NormalizedToolInput, ToolKind, MAX_MODEL_LEN};
 
 #[derive(Debug)]
-pub(super) struct ClaudeCodeRules;
+struct ClaudeCodeRules;
 
-pub(super) static RULES: ClaudeCodeRules = ClaudeCodeRules;
+static RULES: ClaudeCodeRules = ClaudeCodeRules;
+
+pub(super) fn rules() -> &'static dyn HarnessRules {
+    &RULES
+}
 
 impl HarnessRules for ClaudeCodeRules {
     fn validate_session_id(&self, id: &str) -> Result<(), String> {
