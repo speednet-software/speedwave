@@ -5,26 +5,7 @@ pub fn is_bare_slash(text: &str) -> bool {
     text.trim() == "/"
 }
 
-/// Parses a control command into `(command, argument)`.
-pub fn parse_control_command(text: &str) -> Option<(&str, &str)> {
-    let trimmed = text.trim();
-    parse_rename(trimmed).or_else(|| parse_single_token(trimmed))
-}
-
-fn parse_rename(trimmed: &str) -> Option<(&str, &str)> {
-    let name = trimmed.strip_prefix("/rename ")?.trim();
-    (!name.is_empty()).then_some(("rename", name))
-}
-
-fn parse_single_token(trimmed: &str) -> Option<(&str, &str)> {
-    let (command, argument) = trimmed
-        .strip_prefix("/model ")
-        .map(|arg| ("model", arg))
-        .or_else(|| trimmed.strip_prefix("/effort ").map(|arg| ("effort", arg)))?;
-    let argument = argument.trim_start();
-    let single_token = !argument.is_empty() && !argument.contains(char::is_whitespace);
-    single_token.then_some((command, argument))
-}
+pub use speedwave_harness_protocol::parse_control_command;
 
 #[cfg(test)]
 #[expect(
@@ -87,73 +68,6 @@ mod tests {
     }
 
     #[test]
-    fn parse_control_command_matches_model_with_argument() {
-        assert_eq!(
-            parse_control_command("/model claude-sonnet-5"),
-            Some(("model", "claude-sonnet-5"))
-        );
-    }
-
-    #[test]
-    fn parse_control_command_matches_effort_with_argument() {
-        assert_eq!(
-            parse_control_command("/effort high"),
-            Some(("effort", "high"))
-        );
-    }
-
-    #[test]
-    fn parse_control_command_trims_surrounding_whitespace() {
-        assert_eq!(
-            parse_control_command("  /model opus-4-8  "),
-            Some(("model", "opus-4-8"))
-        );
-    }
-
-    #[test]
-    fn parse_control_command_accepts_unicode_argument() {
-        assert_eq!(
-            parse_control_command("/model modèle-🌊"),
-            Some(("model", "modèle-🌊"))
-        );
-    }
-
-    #[test]
-    fn parse_control_command_rejects_extra_spaces_mid_argument() {
-        assert_eq!(parse_control_command("/model claude sonnet"), None);
-    }
-
-    #[test]
-    fn parse_control_command_rejects_multi_word_argument_generally() {
-        assert_eq!(parse_control_command("/effort very high please"), None);
-    }
-
-    #[test]
-    fn parse_control_command_rejects_unknown_command_name() {
-        assert_eq!(parse_control_command("/modelx claude-sonnet-5"), None);
-        assert_eq!(parse_control_command("/effortx high"), None);
-    }
-
-    #[test]
-    fn parse_control_command_rejects_missing_argument() {
-        assert_eq!(parse_control_command("/model"), None);
-        assert_eq!(parse_control_command("/model "), None);
-    }
-
-    #[test]
-    fn parse_control_command_rejects_plain_text_and_other_commands() {
-        assert_eq!(parse_control_command("hello there"), None);
-        assert_eq!(parse_control_command("/clear"), None);
-        assert_eq!(parse_control_command("/help"), None);
-    }
-
-    #[test]
-    fn parse_control_command_rejects_empty_and_bare_slash() {
-        assert_eq!(parse_control_command(""), None);
-        assert_eq!(parse_control_command("/"), None);
-    }
-
-    #[test]
     fn parse_control_command_matches_ts_is_control_shaped() {
         let src = include_str!("../../../desktop/src/src/app/chat/slash/slash.service.ts");
         let re = regex::Regex::new(
@@ -180,28 +94,6 @@ mod tests {
             body_re.is_match(src),
             "slash.service.ts::isControlShaped must test both patterns against text.trim()"
         );
-    }
-
-    #[test]
-    fn parse_control_command_accepts_a_multi_word_rename() {
-        assert_eq!(
-            parse_control_command("/rename Auth fix"),
-            Some(("rename", "Auth fix"))
-        );
-        assert_eq!(
-            parse_control_command("  /rename   Poprawka logowania w auth.rs  "),
-            Some(("rename", "Poprawka logowania w auth.rs"))
-        );
-        assert_eq!(parse_control_command("/rename \tx"), Some(("rename", "x")));
-    }
-
-    #[test]
-    fn parse_control_command_rejects_a_bare_rename_and_the_name_alias() {
-        assert_eq!(parse_control_command("/rename"), None);
-        assert_eq!(parse_control_command("/rename   "), None);
-        assert_eq!(parse_control_command("/rename\tAuth fix"), None);
-        assert_eq!(parse_control_command("/name Auth fix"), None);
-        assert_eq!(parse_control_command("/renamed Auth fix"), None);
     }
 
     #[derive(Deserialize)]

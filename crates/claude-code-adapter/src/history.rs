@@ -5,8 +5,8 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 use speedwave_harness_protocol::{
-    HistoryBlock, HistoryMessage, HistoryRole, OperationError, OperationErrorCode, SubagentCall,
-    TurnOrigin, TurnUsage,
+    parse_control_command, HistoryBlock, HistoryMessage, HistoryRole, OperationError,
+    OperationErrorCode, SubagentCall, TurnOrigin, TurnUsage,
 };
 
 use crate::lines::{is_sidechain_event, subagent_calls, tool_result_text};
@@ -573,26 +573,6 @@ fn is_control_chip_user(msg: &HistoryMessage) -> bool {
 
 fn is_synthetic_chip_reply(msg: &HistoryMessage) -> bool {
     msg.role == HistoryRole::Assistant && msg.model.as_deref() == Some(SYNTHETIC_MODEL)
-}
-
-fn parse_control_command(text: &str) -> Option<(&str, &str)> {
-    let trimmed = text.trim();
-    parse_rename(trimmed).or_else(|| parse_single_token(trimmed))
-}
-
-fn parse_rename(trimmed: &str) -> Option<(&str, &str)> {
-    let name = trimmed.strip_prefix("/rename ")?.trim();
-    (!name.is_empty()).then_some(("rename", name))
-}
-
-fn parse_single_token(trimmed: &str) -> Option<(&str, &str)> {
-    let (command, argument) = trimmed
-        .strip_prefix("/model ")
-        .map(|arg| ("model", arg))
-        .or_else(|| trimmed.strip_prefix("/effort ").map(|arg| ("effort", arg)))?;
-    let argument = argument.trim_start();
-    let single_token = !argument.is_empty() && !argument.contains(char::is_whitespace);
-    single_token.then_some((command, argument))
 }
 
 fn fold_assistant_turns(messages: &mut Vec<HistoryMessage>) {

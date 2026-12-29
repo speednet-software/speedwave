@@ -1,6 +1,6 @@
 use crate::commands::CommandCatalog;
 use speedwave_harness_protocol::{
-    read_line, CommandInfo, Line, OperationError, OperationErrorCode,
+    read_line, CommandInfo, Line, OperationError, OperationErrorCode, DISCOVERY_MARKER_ENV,
 };
 use std::io::BufReader;
 use std::path::PathBuf;
@@ -8,7 +8,6 @@ use std::process::{ChildStdout, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-const DISCOVERY_MARKER_ENV: &str = "SPW_SESSION_DISCOVERY";
 const OFFLINE_BASE_URL: &str = "http://127.0.0.1:1";
 const OUTPUT_LINE_LIMIT: usize = 8 * 1024 * 1024;
 const FOUND_FRESH_FOR: Duration = Duration::from_secs(10 * 60);
@@ -46,6 +45,7 @@ enum Reading {
 }
 
 fn discover(plan: &Discovery) -> Discovered {
+    // SSOT-allow: runs on Linux inside the harness container as a standalone crate, so it cannot use the host-side binary:: helpers of speedwave-runtime.
     let spawned = Command::new(&plan.binary)
         .args(DISCOVERY_ARGS)
         .current_dir(&plan.project_dir)

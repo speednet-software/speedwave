@@ -1,12 +1,11 @@
 use std::time::Duration;
 
 use crate::consts;
+use speedwave_harness_protocol::DISCOVERY_MARKER_ENV;
 
 /// Env var carrying the per-spawn instance id into the container process.
 /// Lands in `/proc/<pid>/environ`, matched by [`kill_by_instance_command`].
 pub const SESSION_INSTANCE_ENV: &str = "SPW_SESSION_INSTANCE_ID";
-
-pub(crate) const DISCOVERY_MARKER_ENV: &str = "SPW_SESSION_DISCOVERY";
 
 /// argv prefix that runs the command under [`consts::SPEEDWAVE_EXEC_WRAPPER`] stamped with
 /// `id`. Prepend to the claude argv so the marker is inherited into the process environment

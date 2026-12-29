@@ -1,5 +1,8 @@
 /// Protocol version this build speaks.
 pub const PROTOCOL_VERSION: u32 = 1;
+/// Environment variable the adapter sets on a discovery run of the harness, so that the core
+/// does not take that process for a user session.
+pub const DISCOVERY_MARKER_ENV: &str = "SPW_SESSION_DISCOVERY";
 /// Longest line in either direction, in bytes, without the line break.
 pub const MAX_LINE_BYTES: usize = 8 * 1024 * 1024;
 /// Longest identifier (tool, request, message, session), in bytes.
