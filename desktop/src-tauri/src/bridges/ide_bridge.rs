@@ -278,42 +278,6 @@ impl IdeBridge {
         Self::with_lock_dir(project, lock_dir)
     }
 
-    fn with_lock_dir(project: &str, lock_dir: PathBuf) -> anyhow::Result<Self> {
-        let config = HostBridgeConfig::builder(&bridge_name(project))
-            .endpoint(AuthScheme::Header(IDE_BRIDGE_AUTH_HEADER))
-            .origin_policy(OriginPolicy::RejectIfPresent)
-            .subprotocol(SubprotocolPolicy { accepted: &["mcp"] })
-            .container_facing_lock(true)
-            .lock_dir(lock_dir)
-            .lock_body(|ctx: LockBodyContext<'_>| {
-                let lock = IdeLockFile {
-                    pid: 1,
-                    workspace_folders: vec!["/workspace".to_string()],
-                    ide_name: IDE_BRIDGE_DISPLAY_NAME.to_string(),
-                    transport: "ws".to_string(),
-                    running_in_windows: cfg!(windows),
-                    auth_token: ctx.auth_token.to_string(),
-                };
-                serde_json::to_value(&lock).unwrap_or(serde_json::Value::Null)
-            })
-            .build()?;
-
-        let inner = HostBridge::new(config)?;
-        let tcp_port = inner.port();
-        let lock_file_path = inner.lock_file_path();
-        let auth = Arc::new(Mutex::new(AuthState::new(inner.auth_token())));
-        let (upstream_changed_tx, _) = tokio::sync::broadcast::channel(4);
-        Ok(Self {
-            inner: Some(inner),
-            tcp_port,
-            lock_file_path,
-            _auth: auth,
-            upstream: Arc::new(Mutex::new(None)),
-            upstream_changed_tx,
-            event_cb: None,
-        })
-    }
-
     pub fn port(&self) -> u16 {
         self.tcp_port
     }
@@ -405,6 +369,42 @@ impl IdeBridge {
             }
         }
         Ok(())
+    }
+
+    fn with_lock_dir(project: &str, lock_dir: PathBuf) -> anyhow::Result<Self> {
+        let config = HostBridgeConfig::builder(&bridge_name(project))
+            .endpoint(AuthScheme::Header(IDE_BRIDGE_AUTH_HEADER))
+            .origin_policy(OriginPolicy::RejectIfPresent)
+            .subprotocol(SubprotocolPolicy { accepted: &["mcp"] })
+            .container_facing_lock(true)
+            .lock_dir(lock_dir)
+            .lock_body(|ctx: LockBodyContext<'_>| {
+                let lock = IdeLockFile {
+                    pid: 1,
+                    workspace_folders: vec!["/workspace".to_string()],
+                    ide_name: IDE_BRIDGE_DISPLAY_NAME.to_string(),
+                    transport: "ws".to_string(),
+                    running_in_windows: cfg!(windows),
+                    auth_token: ctx.auth_token.to_string(),
+                };
+                serde_json::to_value(&lock).unwrap_or(serde_json::Value::Null)
+            })
+            .build()?;
+
+        let inner = HostBridge::new(config)?;
+        let tcp_port = inner.port();
+        let lock_file_path = inner.lock_file_path();
+        let auth = Arc::new(Mutex::new(AuthState::new(inner.auth_token())));
+        let (upstream_changed_tx, _) = tokio::sync::broadcast::channel(4);
+        Ok(Self {
+            inner: Some(inner),
+            tcp_port,
+            lock_file_path,
+            _auth: auth,
+            upstream: Arc::new(Mutex::new(None)),
+            upstream_changed_tx,
+            event_cb: None,
+        })
     }
 }
 
