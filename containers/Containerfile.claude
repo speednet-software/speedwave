@@ -21,6 +21,7 @@ RUN printf '%s\n' \
         python3-pip \
         python3-venv \
         tzdata \
+        tzdata-legacy \
         wget \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends -t trixie-backports git \
     && rm -rf /var/lib/apt/lists/*
