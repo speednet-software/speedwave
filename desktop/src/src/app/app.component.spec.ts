@@ -30,7 +30,6 @@ describe('AppComponent', () => {
   it('should not render shell elements', () => {
     expect(fixture.nativeElement.querySelector('.app-header')).toBeFalsy();
     expect(fixture.nativeElement.querySelector('.app-nav')).toBeFalsy();
-    expect(fixture.nativeElement.querySelector('app-project-switcher')).toBeFalsy();
     expect(fixture.nativeElement.querySelector('app-update-notification')).toBeFalsy();
   });
 });

@@ -83,7 +83,6 @@ describe('ChatStateService', () => {
     const initialProjectState = TestBed.inject(ProjectStateService);
     initialProjectState.defaultProject.set('test');
     initialProjectState.bootProject.set('test');
-    initialProjectState.viewProject.set('test');
     TestBed.tick();
 
     service._setState({ messages: [], currentBlocks: [], sessionStats: null });
@@ -126,6 +125,15 @@ describe('ChatStateService', () => {
 
       expect(service.tabs().get(a)?.sessionStats?.session_id).toBe('sid-acme');
       expect(service.tabs().get(b)?.sessionStats).toBeNull();
+    });
+
+    it('counts the open tabs of each project', async () => {
+      await openTwoProjects();
+      await service.openTab('resql');
+
+      expect(service.tabCounts().get('acme')).toBe(1);
+      expect(service.tabCounts().get('resql')).toBe(2);
+      expect(service.tabCounts().get('other')).toBeUndefined();
     });
 
     it('opens a new tab in the project of the active tab', async () => {
@@ -211,19 +219,6 @@ describe('ChatStateService', () => {
 
       expect(service.canOpenTab()).toBe(true);
       expect(service.newChatBlockedReason()).toBe('');
-    });
-
-    it('choosing another project in a view outside the chat changes no tab and no default project', async () => {
-      const projectState = TestBed.inject(ProjectStateService);
-      await openTwoProjects();
-      const tabsBefore = Array.from(service.tabs(), ([id, store]) => [id, store.project]);
-      const activeBefore = service.activeTabId();
-
-      projectState.setViewProject('acme');
-
-      expect(Array.from(service.tabs(), ([id, store]) => [id, store.project])).toEqual(tabsBefore);
-      expect(service.activeTabId()).toBe(activeBefore);
-      expect(projectState.defaultProject()).toBe('test');
     });
 
     it('opens the replacement tab of a removed default project in the first remaining project', async () => {
@@ -539,7 +534,6 @@ describe('ChatStateService', () => {
         });
 
         const projectState = TestBed.inject(ProjectStateService);
-        projectState.viewProject.set('test');
         projectState.setStatus('test', 'ready');
         invokeSpy.mockClear();
         await store2.startChatSession();
@@ -883,7 +877,6 @@ describe('ChatStateService', () => {
 
       beforeEach(() => {
         const projectState = TestBed.inject(ProjectStateService);
-        projectState.viewProject.set('test');
         projectState.setStatus('test', 'ready');
       });
 
@@ -1428,7 +1421,6 @@ describe('ChatStateService', () => {
       });
 
       it('branch 1: reconnects an owning tab whose backend session already ended, instead of only reactivating it', async () => {
-        TestBed.inject(ProjectStateService).viewProject.set('test');
         const tab1 = service.activeTabId();
         const tab2 = await service.openTabInCurrentProject();
         const store2 = service.tabs().get(tab2)!;
@@ -1456,7 +1448,6 @@ describe('ChatStateService', () => {
       });
 
       it('branch 1: activates the tab the backend registry names as the transcript owner when the frontend ids do not match', async () => {
-        TestBed.inject(ProjectStateService).viewProject.set('test');
         const tab1 = service.activeTabId();
         const tab2 = await service.openTabInCurrentProject();
         service.activateTab(tab1);
@@ -1479,7 +1470,6 @@ describe('ChatStateService', () => {
       });
 
       it('branch 1: a backend owner that is no longer an open tab falls through to a new resuming tab', async () => {
-        TestBed.inject(ProjectStateService).viewProject.set('test');
         await service.openTabInCurrentProject();
         mockTauri.invokeHandler = async (cmd: string) => {
           if (cmd === 'tab_owning_transcript') return 'closed-tab-id';
@@ -1498,7 +1488,6 @@ describe('ChatStateService', () => {
       });
 
       it('single tab: never asks the backend for the transcript owner', async () => {
-        TestBed.inject(ProjectStateService).viewProject.set('test');
         mockTauri.invokeHandler = async (cmd: string) => {
           if (cmd === 'get_conversation') return { session_id: 'solo', messages: [] };
           return undefined;
@@ -1524,7 +1513,6 @@ describe('ChatStateService', () => {
       });
 
       it('a busy sole tab opens a new tab and resumes there, because the tab bar is visible', async () => {
-        TestBed.inject(ProjectStateService).viewProject.set('test');
         const tab1 = service.activeTabId();
         const active = service.tabs().get(tab1)!;
         active.isStreaming = true;
@@ -1546,7 +1534,6 @@ describe('ChatStateService', () => {
       });
 
       it('pristine active tab: opens a new tab and resumes there instead of reusing the pristine tab', async () => {
-        TestBed.inject(ProjectStateService).viewProject.set('test');
         const tab1 = service.activeTabId();
         expect(service.hasConversation()).toBe(false);
         mockTauri.invokeHandler = async (cmd: string) => {
@@ -1567,7 +1554,6 @@ describe('ChatStateService', () => {
       });
 
       it('busy active tab: with 2+ tabs already open, opens a new resuming tab under the cap', async () => {
-        TestBed.inject(ProjectStateService).viewProject.set('test');
         const tab2 = await service.openTabInCurrentProject();
         expect(service.tabs().size).toBe(2);
         const active = service.tabs().get(tab2)!;
@@ -1590,7 +1576,6 @@ describe('ChatStateService', () => {
       });
 
       it('busy active tab: applies the remembered resume decider to the freshly opened resuming tab', async () => {
-        TestBed.inject(ProjectStateService).viewProject.set('test');
         const decider = vi.fn(() => Promise.resolve('fresh' as const));
         service.setResumeDecider(decider);
         const tab2 = await service.openTabInCurrentProject();
@@ -1612,7 +1597,6 @@ describe('ChatStateService', () => {
       });
 
       it('at cap: resumes into the active tab in place, even while busy', async () => {
-        TestBed.inject(ProjectStateService).viewProject.set('test');
         const tab1 = service.activeTabId();
         const active = service.tabs().get(tab1)!;
         active.isStreaming = true;
@@ -1717,7 +1701,6 @@ describe('ChatStateService', () => {
       it('flags a background tab with a session as sessionEnded and resumes only the active tab', async () => {
         const projectState = TestBed.inject(ProjectStateService);
         await projectState.init();
-        projectState.viewProject.set('test');
         await service.init();
         const tab1 = service.activeTabId();
         const tab2 = await service.openTabInCurrentProject();
@@ -1734,7 +1717,6 @@ describe('ChatStateService', () => {
       it('does not flag a fresh never-used background tab', async () => {
         const projectState = TestBed.inject(ProjectStateService);
         await projectState.init();
-        projectState.viewProject.set('test');
         await service.init();
         const tab1 = service.activeTabId();
         const tab2 = await service.openTabInCurrentProject();
@@ -1751,7 +1733,6 @@ describe('ChatStateService', () => {
       it('clears the stream state of a flagged streaming background tab', async () => {
         const projectState = TestBed.inject(ProjectStateService);
         await projectState.init();
-        projectState.viewProject.set('test');
         await service.init();
         const tab1 = service.activeTabId();
         const tab2 = await service.openTabInCurrentProject();
@@ -1835,7 +1816,6 @@ describe('ChatStateService', () => {
         async function twoProjects() {
           const projectState = TestBed.inject(ProjectStateService);
           await projectState.init();
-          projectState.viewProject.set('test');
           await service.init();
           const acme = service.activeTabId();
           const other = await service.openTab('resql');
@@ -1873,7 +1853,6 @@ describe('ChatStateService', () => {
     };
 
     function liveConversation(apply: () => Promise<unknown> = async () => undefined): void {
-      TestBed.inject(ProjectStateService).viewProject.set('test');
       TestBed.inject(ProjectStateService).setStatus('test', 'ready');
       mockTauri.invokeHandler = async (cmd: string) =>
         cmd === 'apply_chat_effort' ? apply() : undefined;
@@ -1988,7 +1967,6 @@ describe('ChatStateService', () => {
     it('a switch the backend sent on its own and Claude Code refused shows in the composer of its tab', async () => {
       const projectState = TestBed.inject(ProjectStateService);
       await projectState.init();
-      projectState.viewProject.set('test');
       await service.init();
 
       mockTauri.dispatchEvent(CLAUDE_MODEL_SWITCH_FAILED_EVENT, {
@@ -2003,7 +1981,6 @@ describe('ChatStateService', () => {
     it('routes the failure to the tab whose session was switched, never to the active tab', async () => {
       const projectState = TestBed.inject(ProjectStateService);
       await projectState.init();
-      projectState.viewProject.set('test');
       await service.init();
       const background = service.activeTabId();
       const active = await service.openTabInCurrentProject();
@@ -2025,7 +2002,6 @@ describe('ChatStateService', () => {
     it('ignores a failure addressed to a tab that no longer exists', async () => {
       const projectState = TestBed.inject(ProjectStateService);
       await projectState.init();
-      projectState.viewProject.set('test');
       await service.init();
 
       mockTauri.dispatchEvent(CLAUDE_MODEL_SWITCH_FAILED_EVENT, {
@@ -2051,7 +2027,6 @@ describe('ChatStateService', () => {
     async function twoTabs(): Promise<{ background: string; active: string }> {
       const projectState = TestBed.inject(ProjectStateService);
       await projectState.init();
-      projectState.viewProject.set('test');
       await service.init();
       const background = service.activeTabId();
       const active = await service.openTabInCurrentProject();
@@ -2192,7 +2167,6 @@ describe('ChatStateService', () => {
     it('gives no mark to a tab that never held a conversation', async () => {
       const projectState = TestBed.inject(ProjectStateService);
       await projectState.init();
-      projectState.viewProject.set('test');
       await service.init();
       const empty = service.activeTabId();
       await service.openTabInCurrentProject();
@@ -2208,7 +2182,6 @@ describe('ChatStateService', () => {
     async function twoTabs(): Promise<{ first: string; second: string }> {
       const projectState = TestBed.inject(ProjectStateService);
       await projectState.init();
-      projectState.viewProject.set('test');
       await service.init();
       const first = service.activeTabId();
       const second = await service.openTabInCurrentProject();
@@ -2328,7 +2301,6 @@ describe('ChatStateService', () => {
 
     beforeEach(() => {
       usageCalls = 0;
-      TestBed.inject(ProjectStateService).viewProject.set('test');
     });
 
     it('reads the limits as soon as the session answers initialize', async () => {
@@ -2679,7 +2651,6 @@ describe('ChatStateService', () => {
               active: { provider_id: 'anthropic' },
             }
           : base(cmd, args);
-      TestBed.inject(ProjectStateService).viewProject.set('test');
       await service.init();
       await service.refreshLlmConfigCache();
       service.isStreaming = true;
@@ -2955,7 +2926,6 @@ describe('ChatStateService', () => {
     beforeEach(() => {
       snapshot = SNAPSHOT_1M;
       contextCalls = 0;
-      TestBed.inject(ProjectStateService).viewProject.set('test');
     });
 
     it('shows used and max before the first turn of a fresh session', async () => {
@@ -3152,7 +3122,6 @@ describe('ChatStateService', () => {
     beforeEach(async () => {
       projectState = TestBed.inject(ProjectStateService);
       await projectState.init();
-      projectState.viewProject.set('test');
       await service.init();
     });
 
@@ -3639,7 +3608,6 @@ describe('ChatStateService', () => {
     beforeEach(async () => {
       projectState = TestBed.inject(ProjectStateService);
       await projectState.init();
-      projectState.viewProject.set('test');
       await service.init();
       await new Promise((r) => setTimeout(r, 0));
       calls = [];

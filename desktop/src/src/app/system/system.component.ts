@@ -1,10 +1,10 @@
 import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
 import { TauriService } from '../services/tauri.service';
 import { exportDiagnostics } from '../services/tauri-commands.generated';
-import { ProjectStateService } from '../services/project-state.service';
 import { SystemHealthService } from '../services/system-health.service';
-import { ProjectPillComponent } from '../project-switcher/project-pill.component';
+import { ProjectFilterComponent } from '../project-switcher/project-filter.component';
 import { ModalOverlayComponent } from '../shell/modal-overlay/modal-overlay.component';
+import { RecreateOnDirective } from '../shared/recreate-on.directive';
 import { TooltipDirective } from '../shared/tooltip.directive';
 import { HealthViewComponent } from './health-view.component';
 import { LogsViewComponent } from '../logs-view/logs-view.component';
@@ -42,7 +42,8 @@ const KEY_TARGETS = new Map<string, (index: number, count: number) => number>([
     HealthViewComponent,
     LogsViewComponent,
     ModalOverlayComponent,
-    ProjectPillComponent,
+    ProjectFilterComponent,
+    RecreateOnDirective,
     TooltipDirective,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -109,14 +110,19 @@ const KEY_TARGETS = new Map<string, (index: number, count: number) => number>([
           type="button"
           class="mono flex-shrink-0 self-center rounded border border-[var(--line-strong)] bg-[var(--bg-2)] px-2 py-1 text-[11px] text-[var(--ink)] hover:bg-[var(--bg-3)] disabled:opacity-40 disabled:cursor-not-allowed"
           data-testid="logs-export"
-          [disabled]="diagnosticsExporting() || !projectState.viewProject()"
+          [disabled]="diagnosticsExporting() || !project()"
           (click)="exportDiagnostics()"
           appTooltip="Collects app logs, container logs, and system info from the chosen time window into a sanitized ZIP (no tokens or secrets)."
           placement="bottom"
         >
           {{ diagnosticsExporting() ? 'exporting…' : 'Export diagnostics' }}
         </button>
-        <app-project-pill />
+        @if (!project()) {
+          <span class="mono text-[11px] text-[var(--ink-mute)]" data-testid="logs-export-hint">
+            Choose a project to export diagnostics
+          </span>
+        }
+        <app-project-filter [(selected)]="project" />
       </div>
     </div>
 
@@ -144,7 +150,11 @@ const KEY_TARGETS = new Map<string, (index: number, count: number) => number>([
       @if (tab() === 'health') {
         <app-health-view class="flex-1 overflow-y-auto" />
       } @else {
-        <app-logs-view class="flex min-h-0 flex-1 flex-col overflow-hidden" />
+        <app-logs-view
+          *appRecreateOn="project()"
+          class="flex min-h-0 flex-1 flex-col overflow-hidden"
+          [project]="project()"
+        />
       }
     </div>
 
@@ -170,13 +180,13 @@ const KEY_TARGETS = new Map<string, (index: number, count: number) => number>([
   },
 })
 export class SystemComponent {
-  protected readonly projectState = inject(ProjectStateService);
   private readonly tauri = inject(TauriService);
   private readonly systemHealth = inject(SystemHealthService);
 
   protected readonly tabs = TABS;
   protected readonly exportWindows = EXPORT_WINDOWS;
   readonly tab = signal<SystemTab>('health');
+  protected readonly project = signal<string | null>(null);
   readonly attention = computed(() => attentionCount(this.systemHealth.health()));
   readonly exportWindow = signal<ExportWindow>(DEFAULT_EXPORT_WINDOW);
   readonly diagnosticsExporting = signal(false);
@@ -199,7 +209,7 @@ export class SystemComponent {
   }
 
   protected async exportDiagnostics(): Promise<void> {
-    const project = this.projectState.viewProject();
+    const project = this.project();
     if (!project) return;
     this.diagnosticsExporting.set(true);
     this.diagnosticsPath.set('');

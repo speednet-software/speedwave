@@ -6,6 +6,7 @@ use speedwave_runtime::api::settings::{self, MachineSettings};
 use speedwave_runtime::api::stacks::{StackProject, Stacks};
 use tauri::State;
 
+use crate::bridges::plugin_bridge_registry::PluginBridgeSnapshot;
 use crate::chat_registry::SharedChatSessions;
 use crate::health::HealthMonitor;
 use crate::reconcile::{SharedIdeBridge, SharedMcpOs};
@@ -44,13 +45,21 @@ pub(crate) async fn get_system_health(
             read,
             |project| chats.instance_ids_of_project(project),
             &last,
+            plugin_bridge_snapshots(),
         );
         report
-            .with_bridges(crate::ide_bridges::ide_bridge_rows(&ide_bridge))
+            .with_ide_bridges(crate::ide_bridges::ide_bridge_rows(&ide_bridge))
             .with_mdm_applied(apply_managed_changes(&configured))
     })
     .await
     .map_err(|e| e.to_string())
+}
+
+fn plugin_bridge_snapshots() -> Vec<PluginBridgeSnapshot> {
+    crate::reconcile::global_plugin_bridges()
+        .and_then(|bridges| bridges.lock().ok())
+        .map(|bridges| bridges.snapshots())
+        .unwrap_or_default()
 }
 
 #[tauri::command]
@@ -190,7 +199,7 @@ fn apply_managed_change_now(project: &str) -> Vec<String> {
 }
 
 fn apply_managed_change_held(project: &str) -> Vec<String> {
-    let bridges = crate::reconcile::current_bridges_info();
+    let bridges = crate::reconcile::current_bridges_info(project);
     let result =
         settings::apply_managed_change(&runtime::detect_runtime(), project, Some(&bridges));
     let failure = result.as_ref().err().map(ToString::to_string);

@@ -1,0 +1,160 @@
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
+import { Router, provideRouter } from '@angular/router';
+import { RouterTestingHarness } from '@angular/router/testing';
+import { ProjectsComponent } from './projects.component';
+import { ProjectListComponent } from './project-list/project-list.component';
+import { ProjectSettingsComponent } from './project-settings/project-settings.component';
+import { projectSectionGuard, projectPluginGuard } from '../guards/projects-route.guard';
+import { ChatStateService } from '../services/chat-state.service';
+import { ProjectStateService } from '../services/project-state.service';
+import { TauriService } from '../services/tauri.service';
+import { MockTauriService } from '../testing/mock-tauri.service';
+
+vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn() }));
+
+describe('ProjectsComponent', () => {
+  let harness: RouterTestingHarness;
+  let router: Router;
+  let mockTauri: MockTauriService;
+  let projectState: ProjectStateService;
+
+  beforeEach(async () => {
+    mockTauri = new MockTauriService();
+    mockTauri.invokeHandler = async (cmd: string) =>
+      cmd === 'list_available_ides' ? [] : undefined;
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: TauriService, useValue: mockTauri },
+        provideRouter([
+          { path: 'projects', component: ProjectsComponent },
+          {
+            path: 'projects/:project/plugins/:slug',
+            canActivate: [projectPluginGuard],
+            component: ProjectsComponent,
+          },
+          {
+            path: 'projects/:project/:section',
+            canActivate: [projectSectionGuard],
+            component: ProjectsComponent,
+          },
+        ]),
+      ],
+    });
+    projectState = TestBed.inject(ProjectStateService);
+    projectState.projects.set([
+      { name: 'speedwave', dir: '/Users/m/code/speedwave' },
+      { name: 'resql', dir: '/Users/m/code/resql' },
+    ]);
+    projectState.defaultProject.set('speedwave');
+    router = TestBed.inject(Router);
+    harness = await RouterTestingHarness.create();
+  });
+
+  async function open(url: string): Promise<ProjectsComponent> {
+    return harness.navigateByUrl(url, ProjectsComponent);
+  }
+
+  function settings(): ProjectSettingsComponent {
+    return harness.fixture.debugElement.query(By.directive(ProjectSettingsComponent))
+      .componentInstance as ProjectSettingsComponent;
+  }
+
+  function list(): ProjectListComponent {
+    return harness.fixture.debugElement.query(By.directive(ProjectListComponent))
+      .componentInstance as ProjectListComponent;
+  }
+
+  it('opens on the default project, General', async () => {
+    await open('/projects');
+    harness.detectChanges();
+
+    expect(settings().project()).toBe('speedwave');
+    expect(settings().section()).toBe('general');
+    expect(list().selected()).toBe('speedwave');
+  });
+
+  it('shows the project and subsection of the route', async () => {
+    await open('/projects/resql/ide');
+    harness.detectChanges();
+
+    expect(settings().project()).toBe('resql');
+    expect(settings().section()).toBe('ide');
+    expect(list().selected()).toBe('resql');
+  });
+
+  it('shows the plugin of the route in the Plugins subsection', async () => {
+    await open('/projects/resql/plugins/figma');
+    harness.detectChanges();
+
+    expect(settings().project()).toBe('resql');
+    expect(settings().section()).toBe('plugins');
+    expect(settings().slug()).toBe('figma');
+  });
+
+  it('selecting a project in the list changes the route and keeps the subsection', async () => {
+    await open('/projects/speedwave/ide');
+    harness.detectChanges();
+
+    list().selectedChange.emit('resql');
+    await harness.fixture.whenStable();
+    harness.detectChanges();
+
+    expect(router.url).toBe('/projects/resql/ide');
+    expect(settings().project()).toBe('resql');
+  });
+
+  it('selecting a project leaves the chat tabs and the default project as they are', async () => {
+    const chat = TestBed.inject(ChatStateService);
+    await chat.openTab('speedwave');
+    await chat.openTab('speedwave');
+    await open('/projects');
+    harness.detectChanges();
+    const invokeSpy = vi.spyOn(mockTauri, 'invoke');
+    const tabsBefore = Array.from(chat.tabs().values()).map((store) => store.project);
+
+    list().selectedChange.emit('resql');
+    await harness.fixture.whenStable();
+    harness.detectChanges();
+
+    expect(settings().project()).toBe('resql');
+    expect(Array.from(chat.tabs().values()).map((store) => store.project)).toEqual(tabsBefore);
+    expect(projectState.defaultProject()).toBe('speedwave');
+    expect(invokeSpy).not.toHaveBeenCalledWith('set_default_project', expect.anything());
+  });
+
+  it('follows the default project while the route names none', async () => {
+    await open('/projects');
+    projectState.defaultProject.set('resql');
+    harness.detectChanges();
+
+    expect(settings().project()).toBe('resql');
+  });
+
+  it('leaves for /projects when the project of the route is removed', async () => {
+    await open('/projects/resql/general');
+    harness.detectChanges();
+
+    projectState.projects.set([{ name: 'speedwave', dir: '/Users/m/code/speedwave' }]);
+    harness.detectChanges();
+    await harness.fixture.whenStable();
+
+    expect(router.url).toBe('/projects');
+    harness.detectChanges();
+    expect(settings().project()).toBe('speedwave');
+  });
+
+  it('shows an empty state without projects', async () => {
+    projectState.projects.set([]);
+    projectState.defaultProject.set(null);
+
+    await open('/projects');
+    harness.detectChanges();
+
+    expect(
+      harness.routeNativeElement?.querySelector('[data-testid="projects-empty"]')
+    ).not.toBeNull();
+    expect(harness.fixture.debugElement.query(By.directive(ProjectSettingsComponent))).toBeNull();
+  });
+});

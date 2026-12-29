@@ -48,6 +48,7 @@ mod pii_policy;
 mod pinned_dir;
 mod pkce;
 mod plugin;
+mod plugin_bridge;
 mod project;
 mod prompts;
 mod provision;
@@ -365,26 +366,29 @@ pub mod api {
     pub mod plugin {
         pub use crate::plugin::{
             audit_all, audit_failure_fix, blocks_plugin_readiness, ensure_plugin_images,
-            install_plugin, is_valid_slug, list_for_ui, list_installed_from_dir,
+            entry_for_key, install_plugin, is_valid_slug, list_for_ui, list_installed_from_dir,
             list_installed_plugins, list_verified_plugins, missing_required_credentials_in,
             oauth_seed_file_in, oauth_seed_keys_in, oauth_state_file, oauth_state_file_in,
-            peek_plugin_manifest, plugin_credential_present_in, plugin_state_dir,
-            read_oauth_seed_in, remove_plugin, remove_plugin_oauth_data_in,
-            remove_plugin_secret_in, remove_plugin_secrets_in, require_verified_manifest,
-            resolve_oauth_endpoints, save_plugin_credentials_in, set_plugin_enabled, token_dir_in,
-            validate_credential_field, validate_credential_value, write_settings_file,
-            AuthFieldDef, AuthFieldValidation, HostBridgeCollisionPolicy, HostBridgeManifest,
-            HostBridgeOriginPolicy, HostBridgeRoleAuth, InstallOutcome, OAuthAuthStyle,
-            OAuthGrantType, OAuthRedirectHost, PluginListEntry, PluginManifest,
-            PluginManifestSummary, PluginOAuthSpec, TokenMount, VerificationStatus,
-            BRIDGE_TOKEN_FILENAME,
+            peek_plugin_manifest, plugin_credential_present_in, read_oauth_seed_in, remove_plugin,
+            remove_plugin_oauth_data_in, remove_plugin_secret_in, remove_plugin_secrets_in,
+            require_verified_manifest, resolve_oauth_endpoints, save_plugin_credentials_in,
+            set_plugin_enabled, slug_for_key, token_dir_in, validate_credential_field,
+            validate_credential_value, write_settings_file, AuthFieldDef, AuthFieldValidation,
+            HostBridgeCollisionPolicy, HostBridgeManifest, HostBridgeOriginPolicy,
+            HostBridgeRoleAuth, InstallOutcome, OAuthAuthStyle, OAuthGrantType, OAuthRedirectHost,
+            PluginListEntry, PluginManifest, PluginManifestSummary, PluginOAuthSpec, TokenMount,
+            VerificationStatus,
+        };
+        pub use crate::plugin_bridge::{
+            bridge_storage, lock_body, remove_bridge_state, remove_project_bridge_state,
+            BridgeStorage,
         };
     }
     /// Items of `project` that other crates use.
     pub mod project {
         pub use crate::project::{
             add_project, check_registered, registered_project_names, remove_project,
-            set_default_project,
+            reorder_projects, set_default_project,
         };
     }
     /// Items of `provision` that other crates use.

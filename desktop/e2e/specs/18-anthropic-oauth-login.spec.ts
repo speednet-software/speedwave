@@ -17,7 +17,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 
 import { makeDefaultProject, defaultProjectSlug, containersRunning } from '../helpers/projects';
-import { openSettings } from '../helpers/llm';
+import { openLlmSettings } from '../helpers/llm';
 
 const NO_LLM_PROJECT = 'e2e-second';
 
@@ -42,7 +42,7 @@ describe('Anthropic OAuth Login (no-provider first start)', function () {
 
   it('renders the OAuth terminal card before any provider is saved', async function () {
     this.timeout(60_000);
-    await openSettings();
+    await openLlmSettings();
 
     const anthropicCard = await $('[data-testid="settings-llm-provider-anthropic"]');
     await anthropicCard.waitForExist({ timeout: 15_000 });

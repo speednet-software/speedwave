@@ -25,9 +25,8 @@ import {
   BrowserSitesMode,
   MAX_SITE_RULES,
 } from '../../models/browser';
-import { READ_ONLY_SECTION_ID } from '../../models/access';
-import { SECURITY_SECTION_ID } from '../../models/security-policy';
 import { BROWSER_SERVICE } from '../../models/integration';
+import { projectSectionPath } from '../../projects/project-sections';
 import { errorText } from '../../shared/error-text';
 import { IconComponent } from '../../shared/icon.component';
 import { ToggleComponent } from '../../shared/toggle.component';
@@ -291,8 +290,8 @@ const NOT_COVERED: readonly { title: string; items: readonly string[] }[] = [
               @if (current.read_only === 'project') {
                 <span
                   >Read-only is on (<a
-                    [href]="'/settings#' + settingsSection"
-                    (click)="openSettings($event, settingsSection)"
+                    [href]="securityPath()"
+                    (click)="openSecurity($event)"
                     class="text-inherit underline decoration-current/40 underline-offset-2 hover:decoration-current focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-current"
                     data-testid="browser-level-settings-link"
                     >for this project</a
@@ -809,8 +808,8 @@ const NOT_COVERED: readonly { title: string; items: readonly string[] }[] = [
                 >
                   Screenshots are off while this project's PII policy is on. Change it in
                   <a
-                    [href]="'/settings#' + securitySection"
-                    (click)="openSettings($event, securitySection)"
+                    [href]="securityPath()"
+                    (click)="openSecurity($event)"
                     class="text-inherit underline decoration-current/40 underline-offset-2 hover:decoration-current focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-current"
                     data-testid="browser-screenshot-pii-link"
                     >Security settings</a
@@ -1141,8 +1140,7 @@ export class BrowserSettingsComponent {
   protected readonly sitesModes = SITES_MODES;
   protected readonly notCovered = NOT_COVERED;
   protected readonly browserService = BROWSER_SERVICE;
-  protected readonly settingsSection = READ_ONLY_SECTION_ID;
-  protected readonly securitySection = SECURITY_SECTION_ID;
+  protected readonly securityPath = computed(() => projectSectionPath(this.project(), 'security'));
   protected readonly view = signal<BrowserSettingsView | null>(null);
   protected readonly busy = signal(false);
   protected readonly error = signal('');
@@ -1259,9 +1257,9 @@ export class BrowserSettingsComponent {
     return READ_ONLY_REASONS[cause];
   }
 
-  protected openSettings(event: Event, section: string): void {
+  protected openSecurity(event: Event): void {
     event.preventDefault();
-    void this.router.navigate(['/settings'], { fragment: section });
+    void this.router.navigateByUrl(this.securityPath());
   }
 
   protected aboveOrganization(level: BrowserLevel): boolean {

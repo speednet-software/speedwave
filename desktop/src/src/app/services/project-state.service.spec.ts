@@ -81,38 +81,9 @@ describe('ProjectStateService', () => {
       await service.init();
 
       expect(service.defaultProject()).toBe('resql');
-      expect(service.viewProject()).toBe('resql');
     });
 
-    it('setViewProject changes only the viewed project and notifies the settled listeners', async () => {
-      await service.init();
-      const settled = vi.fn();
-      service.onProjectSettled(settled);
-      const ready = vi.fn();
-      service.onProjectReady(ready);
-      const invoked = vi.spyOn(mockTauri, 'invoke');
-
-      service.setViewProject('other');
-
-      expect(service.viewProject()).toBe('other');
-      expect(service.defaultProject()).toBe('test');
-      expect(service.bootProject()).toBe('test');
-      expect(settled).toHaveBeenCalledWith('other');
-      expect(ready).not.toHaveBeenCalled();
-      expect(invoked).not.toHaveBeenCalled();
-    });
-
-    it('setViewProject to the viewed project does nothing', async () => {
-      await service.init();
-      const settled = vi.fn();
-      service.onProjectSettled(settled);
-
-      service.setViewProject('test');
-
-      expect(settled).not.toHaveBeenCalled();
-    });
-
-    it('makeDefault stores the default through set_default_project and leaves the view alone', async () => {
+    it('makeDefault stores the default through set_default_project', async () => {
       await service.init();
       const invoked = vi.spyOn(mockTauri, 'invoke');
       const changed = vi.fn();
@@ -122,8 +93,45 @@ describe('ProjectStateService', () => {
 
       expect(invoked).toHaveBeenCalledWith('set_default_project', { name: 'other' });
       expect(service.defaultProject()).toBe('other');
-      expect(service.viewProject()).toBe('test');
       expect(changed).toHaveBeenCalled();
+    });
+
+    it('reorder stores the order through reorder_projects and lists the projects in it', async () => {
+      const handler = mockTauri.invokeHandler;
+      mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) =>
+        cmd === 'list_projects'
+          ? {
+              projects: [
+                { name: 'test', dir: '/tmp/test' },
+                { name: 'other', dir: '/tmp/other' },
+              ],
+              default_project: 'test',
+            }
+          : handler(cmd, args);
+      await service.init();
+      const invoked = vi.spyOn(mockTauri, 'invoke');
+      const changed = vi.fn();
+      service.onChange(changed);
+
+      await service.reorder(['other', 'test']);
+
+      expect(invoked).toHaveBeenCalledWith('reorder_projects', { names: ['other', 'test'] });
+      expect(service.projects().map((p) => p.name)).toEqual(['other', 'test']);
+      expect(changed).toHaveBeenCalled();
+    });
+
+    it('reorder leaves the list as it was when the command fails', async () => {
+      await service.init();
+      const before = service.projects();
+      const handler = mockTauri.invokeHandler;
+      mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === 'reorder_projects') throw new Error('order is stale');
+        return handler(cmd, args);
+      };
+
+      await expect(service.reorder(['missing'])).rejects.toThrow('order is stale');
+
+      expect(service.projects()).toBe(before);
     });
 
     it('makeDefault leaves the default as it was when the command fails', async () => {
@@ -238,7 +246,6 @@ describe('ProjectStateService', () => {
       await service.init();
 
       expect(service.defaultProject()).toBe('test');
-      expect(service.viewProject()).toBe('test');
       expect(service.status()).toBe('ready');
     });
 

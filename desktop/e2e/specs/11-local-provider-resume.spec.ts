@@ -1,7 +1,7 @@
 import { makeDefaultProject, defaultProjectSlug } from '../helpers/projects';
 import { applyPendingChangesAndWait, RESTART_WAIT_MS } from '../helpers/shell';
 import {
-  openSettings,
+  openLlmSettings,
   openChat,
   openUsage,
   configureLocalProvider,
@@ -41,7 +41,7 @@ describe('Local Provider + Resume', function () {
   it('switches the provider to the local server (full restart)', async function () {
     this.timeout(RESTART_WAIT_MS + 60_000);
     const local = requireLocalLlm();
-    await openSettings();
+    await openLlmSettings();
     await configureLocalProvider(local.baseUrl, local.apiKey);
     await applyPendingChangesAndWait();
     await openChat();
@@ -102,7 +102,7 @@ describe('Local Provider + Resume', function () {
 
   it('switches back to OpenRouter (provider change works both ways)', async function () {
     this.timeout(2 * RESTART_WAIT_MS + 60_000);
-    await openSettings();
+    await openLlmSettings();
     await configureOpenRouter(requireOpenrouterKey());
     expect(await storedProviderModel('openrouter')).toBe(requireOpenrouterModel());
     await applyPendingChangesAndWait();

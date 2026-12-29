@@ -1,6 +1,6 @@
 import { mockDialogOpen, clearDialogMock } from '../helpers/dialog-mock';
 import {
-  openSettings,
+  openLlmSettings,
   openChat,
   configureOpenRouter,
   requireOpenrouterKey,
@@ -177,13 +177,13 @@ describe('Setup Wizard — Full Flow', function () {
 
     await browser.execute(() => (window.location.href = '/settings'));
 
-    const projectPill = await $('[data-testid="project-pill"]');
-    await projectPill.waitForExist({ timeout: 15_000 });
+    const projectsNav = await $('[data-testid="nav-projects"]');
+    await projectsNav.waitForExist({ timeout: 15_000 });
   });
 
   it('should configure an OpenRouter provider so containers can start', async function () {
     this.timeout(RESTART_WAIT_MS + 180_000);
-    await openSettings();
+    await openLlmSettings();
     await configureOpenRouter(requireOpenrouterKey());
     await waitForShellReady(150_000);
     await openChat();

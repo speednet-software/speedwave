@@ -176,8 +176,8 @@ impl HostBridgeConfigBuilder {
         self
     }
 
-    pub fn lock_dir(mut self, path: PathBuf) -> Self {
-        self.lock_dir = Some(path);
+    pub fn lock_dir(mut self, dir: PathBuf) -> Self {
+        self.lock_dir = Some(dir);
         self
     }
 
@@ -368,7 +368,6 @@ pub struct HostBridge {
 
 #[derive(Default, Debug)]
 pub struct HostBridgeNewOptions {
-    pub preferred_port: Option<u16>,
     pub persistent_token_path: Option<PathBuf>,
 }
 
@@ -382,12 +381,11 @@ impl HostBridge {
         opts: HostBridgeNewOptions,
     ) -> anyhow::Result<Self> {
         let (listener, bind_mode) = if config.host_only {
-            let (listener, mode) = bind_host_only(&config.name, |ip| {
-                std::net::TcpListener::bind((ip, opts.preferred_port.unwrap_or(0)))
-            })?;
+            let (listener, mode) =
+                bind_host_only(&config.name, |ip| std::net::TcpListener::bind((ip, 0)))?;
             (listener, Some(mode))
         } else {
-            (bind_with_retry(&config.name, opts.preferred_port)?, None)
+            (bind_with_retry(&config.name, None)?, None)
         };
         let local_addr = listener.local_addr()?;
         let port = local_addr.port();
@@ -1835,43 +1833,6 @@ mod tests {
         assert!(dbg.contains("REDACTED"));
     }
 
-    fn reserve_free_port() -> (std::net::TcpListener, u16) {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = l.local_addr().unwrap().port();
-        (l, port)
-    }
-
-    #[test]
-    #[serial_test::parallel(host_addressing)]
-    fn new_with_preferred_port_uses_it_when_free() {
-        let (guard, port) = reserve_free_port();
-        drop(guard);
-        let opts = HostBridgeNewOptions {
-            preferred_port: Some(port),
-            persistent_token_path: None,
-        };
-        let bridge = HostBridge::new_with_options(endpoint_config("ide"), opts).unwrap();
-        assert_eq!(bridge.port(), port);
-    }
-
-    #[test]
-    #[serial_test::parallel(host_addressing)]
-    fn new_with_preferred_port_fails_when_busy() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let opts = HostBridgeNewOptions {
-            preferred_port: Some(port),
-            persistent_token_path: None,
-        };
-        let err = HostBridge::new_with_options(endpoint_config("ide"), opts)
-            .expect_err("busy preferred_port must fail");
-        let msg = format!("{err:#}");
-        assert!(
-            msg.contains(&format!("preferred_port {port} unavailable")),
-            "expected port-busy error, got: {msg}"
-        );
-    }
-
     #[test]
     #[serial_test::parallel(host_addressing)]
     fn new_with_persistent_token_creates_file_first_run() {
@@ -1880,9 +1841,8 @@ mod tests {
             .path()
             .join("plugin-state")
             .join("xyz")
-            .join(crate::bridges::plugin_host_bridge::BRIDGE_TOKEN_FILENAME);
+            .join("bridge-token");
         let opts = HostBridgeNewOptions {
-            preferred_port: None,
             persistent_token_path: Some(token_path.clone()),
         };
         let bridge = HostBridge::new_with_options(endpoint_config("ide"), opts).unwrap();
@@ -1905,16 +1865,14 @@ mod tests {
             .path()
             .join("plugin-state")
             .join("xyz")
-            .join(crate::bridges::plugin_host_bridge::BRIDGE_TOKEN_FILENAME);
+            .join("bridge-token");
         let opts = HostBridgeNewOptions {
-            preferred_port: None,
             persistent_token_path: Some(token_path.clone()),
         };
         let first = HostBridge::new_with_options(endpoint_config("ide"), opts).unwrap();
         let first_token = first.auth_token();
         drop(first);
         let opts2 = HostBridgeNewOptions {
-            preferred_port: None,
             persistent_token_path: Some(token_path),
         };
         let second = HostBridge::new_with_options(endpoint_config("ide"), opts2).unwrap();
@@ -1927,10 +1885,9 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let token_dir = tmp.path().join("plugin-state").join("xyz");
         std::fs::create_dir_all(&token_dir).unwrap();
-        let token_path = token_dir.join(crate::bridges::plugin_host_bridge::BRIDGE_TOKEN_FILENAME);
+        let token_path = token_dir.join("bridge-token");
         std::fs::write(&token_path, "not-a-uuid\n").unwrap();
         let opts = HostBridgeNewOptions {
-            preferred_port: None,
             persistent_token_path: Some(token_path.clone()),
         };
         let bridge = HostBridge::new_with_options(endpoint_config("ide"), opts).unwrap();
@@ -2637,6 +2594,29 @@ mod tests {
         assert!(lock_path.exists(), "lock file present after start");
         bridge.stop().unwrap();
         assert!(!lock_path.exists(), "lock file removed after stop");
+    }
+
+    #[test]
+    #[serial_test::parallel(host_addressing)]
+    fn a_configured_lock_dir_holds_the_lock_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lock_dir = tmp.path().join("plugin-bridge").join("resql").join("figma");
+        let cfg = HostBridgeConfig::builder("figma")
+            .endpoint(AuthScheme::Header("x-test-auth"))
+            .origin_policy(OriginPolicy::RejectIfPresent)
+            .lock_dir(lock_dir.clone())
+            .lock_body(|ctx| serde_json::json!({ "port": ctx.port }))
+            .build()
+            .unwrap();
+        let mut bridge = HostBridge::new(cfg).unwrap();
+        let handler: ConnectionHandler = Arc::new(|_, _| Box::pin(async {}));
+
+        bridge.start_endpoint(handler).unwrap();
+
+        assert_eq!(bridge.lock_file_path().parent(), Some(lock_dir.as_path()));
+        assert!(bridge.lock_file_path().exists());
+        bridge.stop().unwrap();
+        assert!(!bridge.lock_file_path().exists());
     }
 
     #[cfg(unix)]

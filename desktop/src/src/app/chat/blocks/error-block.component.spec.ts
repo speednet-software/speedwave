@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Router } from '@angular/router';
 import { ErrorBlockComponent } from './error-block.component';
+import { ChatStateService } from '../../services/chat-state.service';
 import type { ErrorBlockKind } from '../../models/chat';
 
 describe('ErrorBlockComponent', () => {
@@ -13,7 +14,10 @@ describe('ErrorBlockComponent', () => {
     navigate = vi.fn();
     await TestBed.configureTestingModule({
       imports: [ErrorBlockComponent],
-      providers: [{ provide: Router, useValue: { navigate } }],
+      providers: [
+        { provide: Router, useValue: { navigateByUrl: navigate } },
+        { provide: ChatStateService, useValue: { activeTabProject: () => 'acme' } },
+      ],
     }).compileComponents();
 
     fixture = TestBed.createComponent(ErrorBlockComponent);
@@ -131,10 +135,10 @@ describe('ErrorBlockComponent', () => {
     expect(spy).toHaveBeenCalledTimes(1);
   });
 
-  it('state: the auth_required action opens settings', () => {
+  it('state: the auth_required action opens the LLM provider of the tab project', () => {
     setInputs('auth', 'auth_required');
     (el().querySelector('[data-testid="error-action"]') as HTMLButtonElement).click();
-    expect(navigate).toHaveBeenCalledWith(['/settings']);
+    expect(navigate).toHaveBeenCalledWith('/projects/acme/llm');
   });
 
   it('state: other actionable variants do not navigate', () => {

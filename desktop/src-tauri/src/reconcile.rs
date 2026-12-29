@@ -1,8 +1,8 @@
-use crate::bridges::plugin_host_bridge::PluginHostBridge;
+use crate::bridges::plugin_bridge_registry::PluginBridges;
 use crate::types::BundleReconcileStatus;
 use speedwave_runtime::api::compose::{
     browser_url_state, ner_url_state, recorded_pii_ner_service_in, worker_os_url_state,
-    HostBridgeRegistration, HostBridgesInfo, RenderedUrlState,
+    HostBridgesInfo, RenderedUrlState,
 };
 use speedwave_runtime::api::mcp_os_process;
 use speedwave_runtime::api::settings::{self, MachineSettings, ProjectSettings, RegisteredProject};
@@ -15,7 +15,7 @@ use tauri::Emitter;
 
 pub(crate) type SharedIdeBridge = Arc<Mutex<HashMap<String, crate::ide_bridges::BridgeSlot>>>;
 
-pub(crate) type SharedPluginBridges = Arc<Mutex<HashMap<String, PluginHostBridge>>>;
+pub(crate) type SharedPluginBridges = Arc<Mutex<PluginBridges>>;
 
 static GLOBAL_PLUGIN_BRIDGES: OnceLock<SharedPluginBridges> = OnceLock::new();
 
@@ -27,27 +27,11 @@ pub(crate) fn global_plugin_bridges() -> Option<&'static SharedPluginBridges> {
     GLOBAL_PLUGIN_BRIDGES.get()
 }
 
-pub(crate) fn current_bridges_info() -> HostBridgesInfo {
-    let registrations = global_plugin_bridges()
+pub(crate) fn current_bridges_info(project: &str) -> HostBridgesInfo {
+    let bridges = global_plugin_bridges()
         .and_then(|handle| handle.lock().ok())
-        .map(|guard| {
-            guard
-                .iter()
-                .map(|(slug, bridge)| {
-                    let info = bridge.compose_info();
-                    HostBridgeRegistration {
-                        plugin_slug: slug.clone(),
-                        port: info.port,
-                        auth_token: info.auth_token,
-                        url_env: bridge.manifest().url_env.clone(),
-                        token_env: bridge.manifest().token_env.clone(),
-                    }
-                })
-                .collect()
-        })
+        .map(|guard| guard.registrations(project))
         .unwrap_or_default();
-    let mut bridges: Vec<HostBridgeRegistration> = registrations;
-    bridges.sort_by(|a, b| a.plugin_slug.cmp(&b.plugin_slug));
     HostBridgesInfo { bridges }
 }
 
@@ -948,7 +932,7 @@ fn running_mcp_os_port() -> Option<u16> {
 }
 
 fn pending_host_address_services(project: &str) -> Vec<String> {
-    match settings::plan_with(project, &current_bridges_info()) {
+    match settings::plan_with(project, &current_bridges_info(project)) {
         Ok(plan) => plan.host_address_services(),
         Err(e) => {
             log::warn!("settings plan unavailable, skipping host address reconcile: {e}");
@@ -1069,10 +1053,10 @@ pub(crate) fn run_exit_cleanup(ctx: &ExitCleanupContext) -> Option<std::thread::
 
         crate::ide_bridges::stop_all_ide_bridges(&ide_bridge);
         match plugin_bridges.lock() {
-            Ok(mut map) => {
-                for (slug, mut bridge) in map.drain() {
-                    if let Err(e) = bridge.stop() {
-                        log::warn!("plugin bridge '{slug}' stop error: {e}");
+            Ok(mut bridges) => {
+                for (_, mut bridge) in bridges.take_all() {
+                    if bridge.stop().is_err() {
+                        log::warn!("plugin bridge stop failed");
                     }
                 }
             }

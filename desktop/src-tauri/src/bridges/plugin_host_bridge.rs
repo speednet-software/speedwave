@@ -4,7 +4,8 @@ use std::time::Duration;
 
 use serde::Serialize;
 use speedwave_runtime::api::plugin::{
-    HostBridgeCollisionPolicy, HostBridgeManifest, HostBridgeOriginPolicy, HostBridgeRoleAuth,
+    bridge_storage, lock_body, HostBridgeCollisionPolicy, HostBridgeManifest,
+    HostBridgeOriginPolicy, HostBridgeRoleAuth,
 };
 
 use super::host_bridge::{
@@ -14,18 +15,6 @@ use super::host_bridge::{
 
 const DEFAULT_PENDING_SLOT_TIMEOUT: Duration = Duration::from_secs(300);
 const DEFAULT_MAX_FRAME_BYTES: usize = 1024 * 1024;
-pub use speedwave_runtime::api::plugin::BRIDGE_TOKEN_FILENAME;
-
-#[derive(Serialize)]
-struct PluginBridgeLockFile {
-    pid: u32,
-    port: u16,
-    #[serde(rename = "ideName")]
-    ide_name: String,
-    transport: &'static str,
-    #[serde(rename = "authToken")]
-    auth_token: String,
-}
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -61,10 +50,11 @@ pub struct PluginHostBridge {
 }
 
 impl PluginHostBridge {
-    pub fn new(slug: &str, manifest: HostBridgeManifest) -> anyhow::Result<Self> {
+    pub fn new(project: &str, slug: &str, manifest: HostBridgeManifest) -> anyhow::Result<Self> {
         if manifest.roles.is_empty() {
             anyhow::bail!("plugin '{slug}': host_bridge.roles must not be empty");
         }
+        let storage = bridge_storage(project, slug)?;
         let roles = translate_roles(&manifest.roles);
         let origin_policy = translate_origin_policy(&manifest.origin_policy);
         let collision_policy = translate_collision_policy(&manifest.collision_policy);
@@ -84,23 +74,12 @@ impl PluginHostBridge {
             .origin_policy(origin_policy)
             .subprotocol(SubprotocolPolicy { accepted: &[] })
             .max_frame_bytes(max_frame_bytes)
-            .lock_body(move |ctx| {
-                let lock = PluginBridgeLockFile {
-                    pid: std::process::id(),
-                    port: ctx.port,
-                    ide_name: display_name.clone(),
-                    transport: "ws",
-                    auth_token: ctx.auth_token.to_string(),
-                };
-                serde_json::to_value(&lock).unwrap_or(serde_json::Value::Null)
-            })
+            .lock_dir(storage.lock_dir().to_path_buf())
+            .lock_body(move |ctx| lock_body(ctx.port, ctx.auth_token, &display_name))
             .build()?;
 
         let opts = HostBridgeNewOptions {
-            preferred_port: manifest.preferred_port,
-            persistent_token_path: manifest.persistent_token.then(|| {
-                speedwave_runtime::api::plugin::plugin_state_dir(slug).join(BRIDGE_TOKEN_FILENAME)
-            }),
+            persistent_token_path: Some(storage.token_path().to_path_buf()),
         };
         Ok(Self {
             manifest,
@@ -308,9 +287,27 @@ mod tests {
 
     fn start_bridge() -> (PluginHostBridge, tempfile::TempDir) {
         let tmp = tempfile::tempdir().unwrap();
-        let mut bridge = PluginHostBridge::new("testplugin", fixture_manifest()).unwrap();
-        bridge.start().unwrap();
+        let bridge = start_bridge_of("fixture-project");
         (bridge, tmp)
+    }
+
+    fn start_bridge_of(project: &str) -> PluginHostBridge {
+        let mut bridge = PluginHostBridge::new(project, "testplugin", fixture_manifest()).unwrap();
+        bridge.start().unwrap();
+        bridge
+    }
+
+    fn connect_worker(port: u16, token: &str) -> bool {
+        tokio_rt().block_on(async {
+            let mut req = format!("ws://127.0.0.1:{port}/")
+                .into_client_request()
+                .unwrap();
+            req.headers_mut().insert(
+                "x-test-worker-auth",
+                http::HeaderValue::from_str(token).unwrap(),
+            );
+            tokio_tungstenite::connect_async(req).await.is_ok()
+        })
     }
 
     fn tokio_rt() -> tokio::runtime::Runtime {
@@ -324,8 +321,70 @@ mod tests {
     fn new_rejects_empty_roles() {
         let mut m = fixture_manifest();
         m.roles.clear();
-        let err = PluginHostBridge::new("x", m).err().unwrap().to_string();
+        let err = PluginHostBridge::new("fixture-project", "x", m)
+            .err()
+            .unwrap()
+            .to_string();
         assert!(err.contains("roles must not be empty"));
+    }
+
+    #[test]
+    fn new_rejects_a_project_or_plugin_name_that_is_not_a_name() {
+        for (project, slug) in [("../escape", "testplugin"), ("resql", "../escape")] {
+            assert!(PluginHostBridge::new(project, slug, fixture_manifest()).is_err());
+        }
+    }
+
+    #[test]
+    #[serial_test::parallel(host_addressing)]
+    fn two_projects_get_their_own_bridge_port_and_token_for_one_plugin() {
+        let resql = start_bridge_of("two-resql");
+        let speedwave = start_bridge_of("two-speedwave");
+
+        assert_ne!(resql.port(), speedwave.port());
+        assert_ne!(resql.auth_token(), speedwave.auth_token());
+        assert!(connect_worker(resql.port(), &resql.auth_token()));
+        assert!(connect_worker(speedwave.port(), &speedwave.auth_token()));
+        assert!(!connect_worker(resql.port(), &speedwave.auth_token()));
+    }
+
+    #[test]
+    #[serial_test::parallel(host_addressing)]
+    fn the_token_of_a_project_and_plugin_survives_a_new_bridge() {
+        let first = start_bridge_of("persist-resql");
+        let token = first.auth_token();
+        drop(first);
+
+        let second = start_bridge_of("persist-resql");
+
+        assert_eq!(second.auth_token(), token);
+    }
+
+    #[test]
+    #[serial_test::parallel(host_addressing)]
+    fn the_lock_file_sits_in_the_directory_of_the_project_and_plugin() {
+        let bridge = start_bridge_of("lockdir-resql");
+
+        assert_eq!(
+            bridge.inner.lock_file_path().parent(),
+            Some(
+                bridge_storage("lockdir-resql", "testplugin")
+                    .unwrap()
+                    .lock_dir()
+            )
+        );
+    }
+
+    #[test]
+    #[serial_test::parallel(host_addressing)]
+    fn the_manifest_port_is_ignored() {
+        let mut manifest = fixture_manifest();
+        manifest.preferred_port = Some(60123);
+        manifest.persistent_token = true;
+        let mut bridge = PluginHostBridge::new("ignored-port", "testplugin", manifest).unwrap();
+        bridge.start().unwrap();
+
+        assert_ne!(bridge.port(), 60123);
     }
 
     #[test]
@@ -402,5 +461,8 @@ mod tests {
                 .unwrap();
         assert_eq!(body["ideName"], "Test Bridge");
         assert_eq!(body["transport"], "ws");
+        assert!(body["pid"].is_u64());
+        assert_eq!(body["port"], bridge.port());
+        assert_eq!(body["authToken"], bridge.auth_token());
     }
 }

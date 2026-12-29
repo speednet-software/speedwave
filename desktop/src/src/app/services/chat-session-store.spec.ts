@@ -1711,7 +1711,6 @@ describe('ChatSessionStore', () => {
 
   describe('a typed /model command', () => {
     it('sets the tab model and persists the project default via restore_model_pin', async () => {
-      TestBed.inject(ProjectStateService).viewProject.set('test');
       mockTauri.invokeHandler = async () => undefined;
       const spy = vi.spyOn(mockTauri, 'invoke');
 
@@ -1725,7 +1724,6 @@ describe('ChatSessionStore', () => {
     });
 
     it('typing /model default sets the tab model to the alias and clears the project pin', async () => {
-      TestBed.inject(ProjectStateService).viewProject.set('test');
       mockTauri.invokeHandler = async () => undefined;
       const spy = vi.spyOn(mockTauri, 'invoke');
 
@@ -1736,7 +1734,6 @@ describe('ChatSessionStore', () => {
     });
 
     it('a typed /model the backend rejects leaves the tab model unchanged', async () => {
-      TestBed.inject(ProjectStateService).viewProject.set('test');
       mockTauri.invokeHandler = async (cmd: string) =>
         cmd === 'restore_model_pin'
           ? Promise.reject(new Error('settings.json is locked'))
@@ -1752,7 +1749,6 @@ describe('ChatSessionStore', () => {
     });
 
     it('a typed /model the backend accepts sets the tab model', async () => {
-      TestBed.inject(ProjectStateService).viewProject.set('test');
       mockTauri.invokeHandler = async () => undefined;
 
       await store.sendMessage({ text: '/model opus', attachments: [] });
@@ -2338,7 +2334,6 @@ describe('ChatSessionStore', () => {
     });
 
     it('footer total comes from get_conversation_cost (single aggregator), not a frontend sum', async () => {
-      TestBed.inject(ProjectStateService).viewProject.set('test');
       let aggregatorTotal = 0.2;
       const spy = vi.spyOn(mockTauri, 'invoke');
       spy.mockImplementation(async (cmd: string) => {
@@ -2366,7 +2361,6 @@ describe('ChatSessionStore', () => {
     });
 
     it('sends all conversation response_ids (both turns) to get_conversation_cost', async () => {
-      TestBed.inject(ProjectStateService).viewProject.set('test');
       let sentIds: string[] = [];
       const spy = vi.spyOn(mockTauri, 'invoke');
       spy.mockImplementation(async (cmd: string, args?: unknown) => {
@@ -2394,7 +2388,6 @@ describe('ChatSessionStore', () => {
     });
 
     it('sends every response of a turn with tools to get_conversation_cost', async () => {
-      TestBed.inject(ProjectStateService).viewProject.set('test');
       let sentIds: string[] = [];
       const spy = vi.spyOn(mockTauri, 'invoke');
       spy.mockImplementation(async (cmd: string, args?: unknown) => {
@@ -2421,7 +2414,6 @@ describe('ChatSessionStore', () => {
     });
 
     it('a turn that ended in an error still counts its responses in get_conversation_cost', async () => {
-      TestBed.inject(ProjectStateService).viewProject.set('test');
       let sentIds: string[] = [];
       const spy = vi.spyOn(mockTauri, 'invoke');
       spy.mockImplementation(async (cmd: string, args?: unknown) => {
@@ -2448,7 +2440,6 @@ describe('ChatSessionStore', () => {
     });
 
     it('a resumed turn counts every response of that turn in get_conversation_cost', async () => {
-      TestBed.inject(ProjectStateService).viewProject.set('test');
       let sentIds: string[] = [];
       const spy = vi.spyOn(mockTauri, 'invoke');
       spy.mockImplementation(async (cmd: string, args?: unknown) => {
@@ -2485,7 +2476,6 @@ describe('ChatSessionStore', () => {
     });
 
     it('lagging proxy append (get_usage_for_response null) keeps live CC and skips get_conversation_cost', async () => {
-      TestBed.inject(ProjectStateService).viewProject.set('test');
       const spy = vi.spyOn(mockTauri, 'invoke');
       spy.mockImplementation(async (cmd: string) => {
         if (cmd === 'get_usage_for_response') return null;
@@ -2503,7 +2493,6 @@ describe('ChatSessionStore', () => {
     });
 
     it('reconcile hides the per-message cost when the proxy SSOT is free/null', async () => {
-      TestBed.inject(ProjectStateService).viewProject.set('test');
       vi.spyOn(mockTauri, 'invoke').mockImplementation(async (cmd: string) => {
         if (cmd === 'get_usage_for_response') return { cost_usd: null, cost_source: 'free' };
         return undefined;
@@ -2519,7 +2508,6 @@ describe('ChatSessionStore', () => {
     });
 
     it('subscription (null aggregator total) yields null footer ("—"), not CC estimate', async () => {
-      TestBed.inject(ProjectStateService).viewProject.set('test');
       const spy = vi.spyOn(mockTauri, 'invoke');
       spy.mockImplementation(async (cmd: string) => {
         if (cmd === 'get_usage_for_response')
@@ -2537,7 +2525,6 @@ describe('ChatSessionStore', () => {
     });
 
     it('local provider suppresses the live CC cost preview (no $0.00x flicker)', async () => {
-      TestBed.inject(ProjectStateService).viewProject.set('test');
       vi.spyOn(mockTauri, 'invoke').mockResolvedValue(undefined);
       (store as unknown as { _currentProvider: string | null })._currentProvider = 'local';
       store.handleStreamChunk({ chunk_type: 'Text', data: { content: 'a' } });
@@ -2554,7 +2541,6 @@ describe('ChatSessionStore', () => {
     it('re-reconciles a deferred OpenRouter cost once /generation prices it later', async () => {
       vi.useFakeTimers();
       try {
-        TestBed.inject(ProjectStateService).viewProject.set('test');
         let priced = false;
         vi.spyOn(mockTauri, 'invoke').mockImplementation(async (cmd: string) => {
           if (cmd === 'get_usage_for_response') {
@@ -2599,7 +2585,6 @@ describe('ChatSessionStore', () => {
     it('deferred reconcile keeps the visible preview cost instead of blanking it', async () => {
       vi.useFakeTimers();
       try {
-        TestBed.inject(ProjectStateService).viewProject.set('test');
         let priced = false;
         vi.spyOn(mockTauri, 'invoke').mockImplementation(async (cmd: string) => {
           if (cmd === 'get_usage_for_response') {
@@ -2638,7 +2623,6 @@ describe('ChatSessionStore', () => {
     it('picks up an OpenRouter cost that /generation prices only after ~30s', async () => {
       vi.useFakeTimers();
       try {
-        TestBed.inject(ProjectStateService).viewProject.set('test');
         let elapsed = 0;
         vi.spyOn(mockTauri, 'invoke').mockImplementation(async (cmd: string) => {
           if (cmd === 'get_usage_for_response') {
@@ -2679,7 +2663,6 @@ describe('ChatSessionStore', () => {
     it('picks up an OpenRouter cost that /generation prices only after ~2.5 min', async () => {
       vi.useFakeTimers();
       try {
-        TestBed.inject(ProjectStateService).viewProject.set('test');
         let elapsed = 0;
         vi.spyOn(mockTauri, 'invoke').mockImplementation(async (cmd: string) => {
           if (cmd === 'get_usage_for_response') {
@@ -2733,7 +2716,6 @@ describe('ChatSessionStore', () => {
       it('reconciles the footer a deferred cost left unpriced after its retries ran out', async () => {
         vi.useFakeTimers();
         try {
-          TestBed.inject(ProjectStateService).viewProject.set('test');
           const state = { priced: false, usageCalls: 0 };
           vi.spyOn(mockTauri, 'invoke').mockImplementation(pricedLater(state));
           await store.init();
@@ -2764,7 +2746,6 @@ describe('ChatSessionStore', () => {
       });
 
       it('asks for no cost while a turn still streams', async () => {
-        TestBed.inject(ProjectStateService).viewProject.set('test');
         const state = { priced: true, usageCalls: 0 };
         vi.spyOn(mockTauri, 'invoke').mockImplementation(pricedLater(state));
         await store.init();
@@ -2788,7 +2769,6 @@ describe('ChatSessionStore', () => {
       });
 
       it('asks for nothing in a conversation without an assistant reply', async () => {
-        TestBed.inject(ProjectStateService).viewProject.set('test');
         const state = { priced: true, usageCalls: 0 };
         vi.spyOn(mockTauri, 'invoke').mockImplementation(pricedLater(state));
         await store.init();
@@ -2802,7 +2782,6 @@ describe('ChatSessionStore', () => {
     it('stops re-reconciling a deferred turn once a newer turn supersedes it', async () => {
       vi.useFakeTimers();
       try {
-        TestBed.inject(ProjectStateService).viewProject.set('test');
         let calls = 0;
         vi.spyOn(mockTauri, 'invoke').mockImplementation(async (cmd: string) => {
           if (cmd === 'get_usage_for_response') {
@@ -3143,7 +3122,6 @@ describe('ChatSessionStore', () => {
     });
 
     it('a reset during an in-flight resume discards its transcript and starts fresh', async () => {
-      TestBed.inject(ProjectStateService).viewProject.set('test');
       let resolveTranscript: ((t: ConversationTranscript) => void) | null = null;
       mockTauri.invokeHandler = async (cmd: string) => {
         if (cmd === 'get_conversation')
@@ -3171,7 +3149,6 @@ describe('ChatSessionStore', () => {
     });
 
     it('an undisturbed resume still loads its transcript and seeds the session id', async () => {
-      TestBed.inject(ProjectStateService).viewProject.set('test');
       mockTauri.invokeHandler = async (cmd: string) => {
         if (cmd === 'get_conversation')
           return {
@@ -3247,7 +3224,6 @@ describe('ChatSessionStore', () => {
     });
 
     it('applyEffortSelection mid-stream queues the pick and applies it after the turn', async () => {
-      TestBed.inject(ProjectStateService).viewProject.set('test');
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
       store.handleStreamChunk({
         chunk_type: 'SystemInit',
@@ -3271,7 +3247,6 @@ describe('ChatSessionStore', () => {
     });
 
     it('applyEffortSelection in a conversation writes the pin, then applies it as a control request with no /effort input', async () => {
-      TestBed.inject(ProjectStateService).viewProject.set('test');
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
       store.handleStreamChunk({
         chunk_type: 'SystemInit',
@@ -3314,7 +3289,6 @@ describe('ChatSessionStore', () => {
     it('applyEffortSelection without a live session respawns the idle pre-first-turn process', async () => {
       const projectState = TestBed.inject(ProjectStateService);
       await projectState.init();
-      projectState.viewProject.set('test');
       await store.init();
       await new Promise((r) => setTimeout(r, 0));
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
@@ -3335,7 +3309,6 @@ describe('ChatSessionStore', () => {
     it('applyEffortSelection in a chat with neither a session id nor a conversation respawns it', async () => {
       const projectState = TestBed.inject(ProjectStateService);
       await projectState.init();
-      projectState.viewProject.set('test');
       projectState.setStatus('test', 'ready');
       expect(store.hasConversation()).toBe(false);
       expect(store.lastKnownSessionId).toBeNull();
@@ -3351,7 +3324,6 @@ describe('ChatSessionStore', () => {
     it('applyEffortSelection on a session with an id but no conversation yet applies it without a respawn', async () => {
       const projectState = TestBed.inject(ProjectStateService);
       await projectState.init();
-      projectState.viewProject.set('test');
       projectState.setStatus('test', 'ready');
       store.handleStreamChunk({
         chunk_type: 'SystemInit',
@@ -3371,7 +3343,6 @@ describe('ChatSessionStore', () => {
     });
 
     it('applyEffortSelection while the first turn streams before any session id queues it for the turn end', async () => {
-      TestBed.inject(ProjectStateService).viewProject.set('test');
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
       store.isStreaming = true;
 
@@ -3396,7 +3367,6 @@ describe('ChatSessionStore', () => {
       const LIVE = 'sess-live';
 
       function liveConversation(apply: () => Promise<unknown> = async () => undefined): void {
-        TestBed.inject(ProjectStateService).viewProject.set('test');
         TestBed.inject(ProjectStateService).setStatus('test', 'ready');
         mockTauri.invokeHandler = async (cmd: string) =>
           cmd === 'apply_chat_effort' ? apply() : undefined;
@@ -3831,7 +3801,6 @@ describe('ChatSessionStore', () => {
         starting: Promise<void>;
       } {
         const projectState = TestBed.inject(ProjectStateService);
-        projectState.viewProject.set('test');
         projectState.setStatus('test', 'ready');
         const started = createDeferred<void>();
         mockTauri.invokeHandler = async (cmd: string) => {
@@ -4639,7 +4608,6 @@ describe('ChatSessionStore', () => {
       });
 
       function failedFirstSend(): void {
-        TestBed.inject(ProjectStateService).viewProject.set('test');
         TestBed.inject(ProjectStateService).setStatus('test', 'ready');
         store._setState({
           messages: [
@@ -5038,7 +5006,6 @@ describe('ChatSessionStore', () => {
       });
 
       it('sends a pick released at a turn end even before the session reported its id', async () => {
-        TestBed.inject(ProjectStateService).viewProject.set('test');
         store.isStreaming = true;
         const invokeSpy = vi.spyOn(mockTauri, 'invoke');
 
@@ -5054,7 +5021,6 @@ describe('ChatSessionStore', () => {
       });
 
       it('applies a pick made during a resume as soon as the resume completes', async () => {
-        TestBed.inject(ProjectStateService).viewProject.set('test');
         const resumed = createDeferred<void>();
         mockTauri.invokeHandler = async (cmd: string) => {
           if (cmd === 'resume_conversation') return resumed.promise;
@@ -5172,7 +5138,6 @@ describe('ChatSessionStore', () => {
     it('an idle model-pick respawn claims init() so a remount starts no second session', async () => {
       const projectState = TestBed.inject(ProjectStateService);
       await projectState.init();
-      projectState.viewProject.set('test');
       projectState.setStatus('test', 'ready');
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
 
@@ -5193,7 +5158,6 @@ describe('ChatSessionStore', () => {
     it('an idle effort-pick respawn claims init() so a remount starts no second session', async () => {
       const projectState = TestBed.inject(ProjectStateService);
       await projectState.init();
-      projectState.viewProject.set('test');
       projectState.setStatus('test', 'ready');
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
 
@@ -5205,7 +5169,6 @@ describe('ChatSessionStore', () => {
     });
 
     it('picking the Default row sends the default alias and clears the project pin once confirmed', async () => {
-      TestBed.inject(ProjectStateService).viewProject.set('test');
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
       store.handleStreamChunk({
         chunk_type: 'SystemInit',
@@ -5270,7 +5233,6 @@ describe('ChatSessionStore', () => {
     });
 
     it('a confirmed live pick sets the tab model and persists the project default via set_model_pin', async () => {
-      TestBed.inject(ProjectStateService).viewProject.set('test');
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
       store.handleStreamChunk({
         chunk_type: 'SystemInit',
@@ -5301,7 +5263,6 @@ describe('ChatSessionStore', () => {
     });
 
     it('an unconfirmed Default-row pick records the tab override and clears the project pin', async () => {
-      TestBed.inject(ProjectStateService).viewProject.set('test');
       mockTauri.invokeHandler = async (cmd: string) =>
         cmd === 'switch_chat_model' ? { outcome: 'unconfirmed' } : undefined;
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
@@ -5331,7 +5292,6 @@ describe('ChatSessionStore', () => {
         if (cmd === 'set_model_pin') throw new Error('unknown Anthropic model');
         return original(cmd, args);
       };
-      TestBed.inject(ProjectStateService).viewProject.set('test');
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
       store.handleStreamChunk({
         chunk_type: 'SystemInit',
@@ -5414,7 +5374,6 @@ describe('ChatSessionStore', () => {
     });
 
     it('resumeConversation clears a queued mid-stream pick so a later SystemInit/Result sends no /model', async () => {
-      TestBed.inject(ProjectStateService).viewProject.set('test');
       mockTauri.invokeHandler = async () => undefined;
       store.handleStreamChunk({
         chunk_type: 'SystemInit',
@@ -5499,7 +5458,6 @@ describe('ChatSessionStore', () => {
     });
 
     it('re-reconciles the last assistant turn from the proxy SSOT on reload', async () => {
-      TestBed.inject(ProjectStateService).viewProject.set('test');
       vi.spyOn(mockTauri, 'invoke').mockImplementation(async (cmd: string) => {
         if (cmd === 'get_usage_for_response') {
           return { cost_usd: 0.0858, cost_source: 'actual' };
@@ -5982,7 +5940,6 @@ describe('ChatSessionStore', () => {
   describe('auth error routing', () => {
     it('surfaces auth error as auth_required status', async () => {
       const projectState = TestBed.inject(ProjectStateService);
-      projectState.viewProject.set('test');
       projectState.setStatus('test', 'ready');
 
       mockTauri.invokeHandler = async (cmd: string) => {
@@ -5998,7 +5955,6 @@ describe('ChatSessionStore', () => {
 
     it('routes auth error in sendMessage retry to auth_required', async () => {
       const projectState = TestBed.inject(ProjectStateService);
-      projectState.viewProject.set('test');
       projectState.setStatus('test', 'ready');
 
       let callCount = 0;
@@ -7708,7 +7664,6 @@ describe('ChatSessionStore', () => {
 
     beforeEach(() => {
       projectState = TestBed.inject(ProjectStateService);
-      projectState.viewProject.set('test');
       projectState.setStatus('test', 'ready');
       store.isStreaming = true;
     });
@@ -7907,7 +7862,6 @@ describe('ChatSessionStore', () => {
 
   describe('resumeConversation transcript failure', () => {
     it('keeps the session live and shows a notice when get_conversation fails but resume succeeds', async () => {
-      TestBed.inject(ProjectStateService).viewProject.set('test');
       const calls: string[] = [];
       mockTauri.invokeHandler = async (cmd: string) => {
         calls.push(cmd);
@@ -7929,7 +7883,6 @@ describe('ChatSessionStore', () => {
     });
 
     it('shows no notice when the transcript loads successfully', async () => {
-      TestBed.inject(ProjectStateService).viewProject.set('test');
       mockTauri.invokeHandler = async (cmd: string) => {
         if (cmd === 'get_conversation') {
           return {
@@ -8564,7 +8517,6 @@ describe('ChatSessionStore', () => {
 
   describe('applyModelSelection', () => {
     it('a switch that answers after a new conversation started adds no chip to it', async () => {
-      TestBed.inject(ProjectStateService).viewProject.set('test');
       const base = mockTauri.invokeHandler;
       let answer: (() => void) | null = null;
       mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
@@ -8589,7 +8541,6 @@ describe('ChatSessionStore', () => {
     });
 
     it('a switch the session refuses shows the error and adds no chip', async () => {
-      TestBed.inject(ProjectStateService).viewProject.set('test');
       const base = mockTauri.invokeHandler;
       mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
         if (cmd === 'switch_chat_model') {
@@ -8609,7 +8560,6 @@ describe('ChatSessionStore', () => {
     });
 
     it('switches a live session with set_model: the chip shows at once and no turn starts', async () => {
-      TestBed.inject(ProjectStateService).viewProject.set('test');
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
       store.handleStreamChunk({
         chunk_type: 'SystemInit',
@@ -8648,7 +8598,6 @@ describe('ChatSessionStore', () => {
     }
 
     it('does not send the wire command when setProviderModel rejects', async () => {
-      TestBed.inject(ProjectStateService).viewProject.set('test');
       const anthropicModels = TestBed.inject(AnthropicModelsService);
       vi.spyOn(anthropicModels, 'setProviderModel').mockRejectedValue(new Error('locked config'));
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
@@ -8708,7 +8657,6 @@ describe('ChatSessionStore', () => {
     });
 
     it('a still-session-less streaming pick waits unsaved, respawns nothing, and at the turn end switches, then saves the pin', async () => {
-      TestBed.inject(ProjectStateService).viewProject.set('test');
       store.isStreaming = true;
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
 
@@ -8867,7 +8815,6 @@ describe('ChatSessionStore', () => {
     it('an idle pre-first-turn anthropic pick respawns this tab with the picked model', async () => {
       const projectState = TestBed.inject(ProjectStateService);
       await projectState.init();
-      projectState.viewProject.set('test');
       await store.init();
       await new Promise((r) => setTimeout(r, 0));
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
@@ -8901,7 +8848,6 @@ describe('ChatSessionStore', () => {
     });
 
     it('a later resume in this tab still carries the tab model override', async () => {
-      TestBed.inject(ProjectStateService).viewProject.set('test');
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
 
       await store.applyModelSelection({
@@ -8926,7 +8872,6 @@ describe('ChatSessionStore', () => {
     it('a no-session routed pick re-renders the compose and respawns, so the next turn runs on it', async () => {
       const projectState = TestBed.inject(ProjectStateService);
       await projectState.init();
-      projectState.viewProject.set('test');
       await store.init();
       await new Promise((r) => setTimeout(r, 0));
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
@@ -8960,7 +8905,6 @@ describe('ChatSessionStore', () => {
     it('surfaces a failed re-render for a routed pick and leaves the session unspawned', async () => {
       const projectState = TestBed.inject(ProjectStateService);
       await projectState.init();
-      projectState.viewProject.set('test');
       await store.init();
       await new Promise((r) => setTimeout(r, 0));
       mockTauri.invokeHandler = async (cmd: string) => {
@@ -8986,7 +8930,6 @@ describe('ChatSessionStore', () => {
     it('tells the user to pick again when a restart is already running', async () => {
       const projectState = TestBed.inject(ProjectStateService);
       await projectState.init();
-      projectState.viewProject.set('test');
       await store.init();
       await new Promise((r) => setTimeout(r, 0));
       projectState.restartProject = 'test';
@@ -9015,7 +8958,6 @@ describe('ChatSessionStore', () => {
     });
 
     it('a mid-stream routed pick on a live session queues the wire switch and leaves containers alone', async () => {
-      TestBed.inject(ProjectStateService).viewProject.set('test');
       const anthropicModels = TestBed.inject(AnthropicModelsService);
       vi.spyOn(anthropicModels, 'setProviderModel').mockResolvedValue(undefined);
       store.handleStreamChunk({
@@ -9042,7 +8984,6 @@ describe('ChatSessionStore', () => {
     });
 
     it('a still-session-less streaming routed pick leaves the running turn alone, and at its end switches, then writes through', async () => {
-      TestBed.inject(ProjectStateService).viewProject.set('test');
       store.isStreaming = true;
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
 
@@ -9100,7 +9041,6 @@ describe('ChatSessionStore', () => {
       beforeEach(async () => {
         const projectState = TestBed.inject(ProjectStateService);
         await projectState.init();
-        projectState.viewProject.set('test');
         await store.init();
         await new Promise((r) => setTimeout(r, 0));
         calls = [];

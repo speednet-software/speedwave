@@ -2,7 +2,6 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { TestBed } from '@angular/core/testing';
 import { SystemHealthService, HEALTH_REFRESH_INTERVAL_MS } from './system-health.service';
 import { TauriService } from './tauri.service';
-import { ProjectStateService } from './project-state.service';
 import { LoggerService } from './logger.service';
 import { HealthStoreService } from './health-store.service';
 import { PendingChangesService } from './pending-changes.service';
@@ -14,7 +13,6 @@ import { makeProject, makeService, makeSystemHealth } from '../testing/health-re
 describe('SystemHealthService', () => {
   let service: SystemHealthService;
   let mockTauri: MockTauriService;
-  let projectState: ProjectStateService;
   let mockLogger: ReturnType<typeof makeMockLogger>;
 
   beforeEach(() => {
@@ -34,8 +32,6 @@ describe('SystemHealthService', () => {
       ],
     });
 
-    projectState = TestBed.inject(ProjectStateService);
-    projectState.viewProject.set('test');
     service = TestBed.inject(SystemHealthService);
   });
 

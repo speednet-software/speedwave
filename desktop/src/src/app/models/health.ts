@@ -26,18 +26,6 @@ export interface DetectedIde {
   used_by: string | null;
 }
 
-/** State of one host bridge of a project. */
-export type BridgeState = 'connected' | 'listening' | 'failed';
-
-/** One host bridge of a project. */
-export interface BridgeHealth {
-  project: string;
-  bridge: string;
-  port: number | null;
-  state: BridgeState;
-  error: string | null;
-}
-
 /** State of the PII NER detector as the host sees it. */
 export type PiiNerState = 'stopped' | 'running' | 'loading' | 'ready' | 'failed';
 
@@ -88,6 +76,18 @@ export interface HostHealth {
   pii_ner: PiiNerHealth;
   mcp_os: McpOsHealth;
   detected_ides: DetectedIde[];
+}
+
+/** State of one host bridge of a project. */
+export type BridgeState = 'listening' | 'connected' | 'failed';
+
+/** One host bridge of one project, as the report lists it. */
+export interface BridgeHealth {
+  project: string;
+  bridge: string;
+  port: number | null;
+  state: BridgeState;
+  error: string | null;
 }
 
 /** Report of `get_system_health`: the VM, the host workers and every project stack. */
