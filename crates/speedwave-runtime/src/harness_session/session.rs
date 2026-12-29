@@ -1,0 +1,628 @@
+use super::command::SlashCommand;
+use super::control::{
+    ControlError, ControlQuery, ModelSwitchOutcome, Timeouts, SUBTYPE_APPLY_FLAG_SETTINGS,
+    SUBTYPE_GENERATE_SESSION_TITLE, SUBTYPE_SET_MODEL,
+};
+use super::launch::{assemble, read_inputs, validate_session_id, Plan};
+use super::picker::{parse_session_info, SessionInfo};
+use super::replies::{Reply, WaitError};
+use super::shared::{lock, ExitInfo, PendingTitle, Shared};
+use super::types::SessionEvents;
+use super::types::{OpenError, OperationError, OperationFailure, SessionError, SessionEvent};
+use crate::log_file;
+use serde_json::Value;
+use speedwave_harness_protocol::{
+    AdapterMessage, AdapterReader, CoreMessage, HistoryMessage, Line, LineError, ResumeSnapshot,
+    WireContentBlock, MAX_ANSWER_BYTES, MAX_LINE_BYTES, MAX_USER_MESSAGE_BYTES,
+};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+const EXIT_WAIT: Duration = Duration::from_secs(5);
+const JOIN_GRACE: Duration = Duration::from_millis(200);
+const POLL: Duration = Duration::from_millis(25);
+
+/// Id of the harness process of the session in the container, shared with whoever has to reap
+/// it when the application ends.
+#[derive(Clone, Default)]
+pub struct InstanceSlot(Arc<Mutex<Option<String>>>);
+
+impl InstanceSlot {
+    /// The id of the instance in the container, when one runs.
+    pub fn current(&self) -> Option<String> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn set(&self, id: String) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(id);
+    }
+
+    fn take(&self) -> Option<String> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+}
+
+/// A conversation to resume.
+#[derive(Debug, Clone)]
+pub struct Resume {
+    /// Harness session id.
+    pub session_id: String,
+    /// Id of the message to resume from; the conversation after it is dropped.
+    pub at_message: Option<String>,
+}
+
+/// What a session needs to start.
+pub struct SessionRequest {
+    /// Name of the Speedwave project.
+    pub project: String,
+    /// Model chosen for this tab, over the project's pin.
+    pub model_override: Option<String>,
+    /// Conversation to resume.
+    pub resume: Option<Resume>,
+    /// Totals of the conversation to resume, read from its transcript.
+    pub resume_snapshot: Option<ResumeSnapshot>,
+    /// Where the adapter's own log lines go.
+    pub log: Option<std::fs::File>,
+    /// The slot the id of the instance in the container is kept in.
+    pub instance: InstanceSlot,
+}
+
+pub(super) trait Process: Send {
+    fn kill(&mut self);
+    fn wait(&mut self, limit: Duration) -> bool;
+}
+
+struct ChildProcess(std::process::Child);
+
+impl Process for ChildProcess {
+    fn kill(&mut self) {
+        if let Err(e) = self.0.kill() {
+            log::debug!("the harness adapter process was already gone: {e}");
+        }
+    }
+
+    fn wait(&mut self, limit: Duration) -> bool {
+        let started = Instant::now();
+        loop {
+            match self.0.try_wait() {
+                Ok(Some(_)) | Err(_) => return true,
+                Ok(None) if started.elapsed() >= limit => return false,
+                Ok(None) => std::thread::sleep(POLL),
+            }
+        }
+    }
+}
+
+pub(super) struct Transport {
+    pub(super) writer: Box<dyn Write + Send>,
+    pub(super) reader: Box<dyn Read + Send>,
+    pub(super) stderr: Option<Box<dyn Read + Send>>,
+    pub(super) process: Box<dyn Process>,
+}
+
+pub(super) struct Reaping {
+    container: String,
+    instance: InstanceSlot,
+    reap: fn(&str, &str),
+}
+
+struct Owner {
+    shared: Arc<Shared>,
+    process: Mutex<Option<Box<dyn Process>>>,
+    threads: Mutex<Vec<JoinHandle<()>>>,
+    reaping: Option<Reaping>,
+    launch_settings: Option<String>,
+    stopped: AtomicBool,
+}
+
+/// A running conversation with a harness.
+#[derive(Clone)]
+pub struct HarnessSession {
+    owner: Arc<Owner>,
+}
+
+/// Starts the adapter of the harness in the container of the project and the session in it.
+pub fn open(
+    runtime: &crate::runtime::LockedRuntime,
+    request: SessionRequest,
+) -> Result<(HarnessSession, SessionEvents), OpenError> {
+    let plan = assemble(&request, read_inputs(&request.project)?)?;
+    launch(runtime, request, plan, Timeouts::default(), reap_in_engine)
+}
+
+pub(super) fn launch(
+    runtime: &crate::runtime::LockedRuntime,
+    request: SessionRequest,
+    plan: Plan,
+    timeouts: Timeouts,
+    reap: fn(&str, &str),
+) -> Result<(HarnessSession, SessionEvents), OpenError> {
+    let reaping = Reaping {
+        container: crate::runtime::project_claude_container_name(&request.project),
+        instance: request.instance.clone(),
+        reap,
+    };
+    let transport = spawn(runtime, &reaping, &request)?;
+    connect(transport, plan, timeouts, request.log, Some(reaping))
+}
+
+fn spawn(
+    runtime: &crate::runtime::LockedRuntime,
+    reaping: &Reaping,
+    _request: &SessionRequest,
+) -> Result<Transport, OpenError> {
+    let spawn_error = |e: &dyn std::fmt::Display| OpenError::Spawn(e.to_string());
+    if let Some(old) = reaping.instance.take() {
+        if let Err(e) = crate::session::reap_instance(runtime, &reaping.container, &old) {
+            log::warn!("could not reap the previous instance {old}: {e}");
+        }
+    }
+    crate::session::reap_unconfirmed(runtime, &reaping.container).map_err(|e| spawn_error(&e))?;
+    let instance_id = crate::session::new_instance_id();
+    let mut argv = crate::session::instance_env_argv(&instance_id);
+    argv.extend(
+        crate::harness::claude_code()
+            .manifest()
+            .adapter
+            .command
+            .iter()
+            .cloned(),
+    );
+    let argv_refs: Vec<&str> = argv.iter().map(String::as_str).collect();
+    let mut command = runtime
+        .container_exec_piped(&reaping.container, &argv_refs)
+        .map_err(|e| spawn_error(&e))?;
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| spawn_error(&e))?;
+    reaping.instance.set(instance_id);
+    let stdin = child.stdin.take();
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let (Some(writer), Some(reader)) = (stdin, stdout) else {
+        let mut process = ChildProcess(child);
+        process.kill();
+        return Err(OpenError::Spawn(
+            "the adapter process has no standard input or output".to_string(),
+        ));
+    };
+    Ok(Transport {
+        writer: Box::new(writer),
+        reader: Box::new(reader),
+        stderr: stderr.map(|s| Box::new(s) as Box<dyn Read + Send>),
+        process: Box::new(ChildProcess(child)),
+    })
+}
+
+pub(super) fn connect(
+    transport: Transport,
+    plan: Plan,
+    timeouts: Timeouts,
+    log: Option<std::fs::File>,
+    reaping: Option<Reaping>,
+) -> Result<(HarnessSession, SessionEvents), OpenError> {
+    let (event_tx, event_rx) = mpsc::channel();
+    let launch_settings = match &plan.start {
+        CoreMessage::StartSession {
+            launch_settings, ..
+        } => launch_settings.clone(),
+        _ => None,
+    };
+    let shared = Arc::new(Shared::new(
+        transport.writer,
+        event_tx,
+        plan.provider,
+        timeouts,
+    ));
+    let (ready_tx, ready_rx) = mpsc::channel();
+    let mut threads = vec![spawn_reader(
+        Arc::clone(&shared),
+        transport.reader,
+        ready_tx,
+    )];
+    if let Some(stderr) = transport.stderr {
+        threads.push(spawn_stderr_drain(stderr, log));
+    }
+    let owner = Arc::new(Owner {
+        shared: Arc::clone(&shared),
+        process: Mutex::new(Some(transport.process)),
+        threads: Mutex::new(threads),
+        reaping,
+        launch_settings,
+        stopped: AtomicBool::new(false),
+    });
+    let session = HarnessSession { owner };
+    let ready = match ready_rx.recv_timeout(timeouts.ready) {
+        Ok(result) => result,
+        Err(mpsc::RecvTimeoutError::Timeout) => Err(OpenError::ReadyTimeout(timeouts.ready)),
+        Err(mpsc::RecvTimeoutError::Disconnected) => Err(OpenError::EndedBeforeReady),
+    };
+    if let Err(e) = ready {
+        session.stop();
+        return Err(e);
+    }
+    if let Err(e) = shared.write(&plan.start) {
+        session.stop();
+        return Err(OpenError::Start(e));
+    }
+    if let Some(model) = plan.spawn_impose {
+        shared.gate.close();
+        if !shared.impose(&model, true) {
+            shared.gate.release();
+        }
+    }
+    Ok((session, SessionEvents::new(event_rx)))
+}
+
+fn spawn_reader(
+    shared: Arc<Shared>,
+    reader: Box<dyn Read + Send>,
+    ready: mpsc::Sender<Result<(), OpenError>>,
+) -> JoinHandle<()> {
+    std::thread::spawn(move || read_loop(&shared, BufReader::new(reader), &ready))
+}
+
+fn read_loop(
+    shared: &Arc<Shared>,
+    mut reader: impl BufRead,
+    ready: &mpsc::Sender<Result<(), OpenError>>,
+) {
+    let mut adapter = AdapterReader::new();
+    let mut announced = false;
+    loop {
+        let line = match speedwave_harness_protocol::read_line(&mut reader, MAX_LINE_BYTES) {
+            Ok(Some(Line::Text(text))) => adapter.accept(&text),
+            Ok(Some(Line::TooLong(len))) => Err(LineError::TooLong { len }),
+            Ok(None) | Err(_) => {
+                if announced {
+                    shared.end(ExitInfo {
+                        exit_code: None,
+                        signal: None,
+                    });
+                } else {
+                    let _ = ready.send(Err(OpenError::EndedBeforeReady));
+                }
+                return;
+            }
+        };
+        match line {
+            Ok(AdapterMessage::Ready { .. }) if !announced => {
+                announced = true;
+                let _ = ready.send(Ok(()));
+            }
+            Ok(message) => shared.on_message(message),
+            Err(error) if announced => shared.bad_line(&error),
+            Err(error) => {
+                let _ = ready.send(Err(open_error(error)));
+                return;
+            }
+        }
+    }
+}
+
+fn open_error(error: LineError) -> OpenError {
+    match error {
+        LineError::UnsupportedVersion(version) => OpenError::UnsupportedVersion(version),
+        other => OpenError::Handshake(other.to_string()),
+    }
+}
+
+fn spawn_stderr_drain(
+    stderr: Box<dyn Read + Send>,
+    mut log: Option<std::fs::File>,
+) -> JoinHandle<()> {
+    std::thread::spawn(move || {
+        for line in BufReader::new(stderr).lines() {
+            let Ok(line) = line else {
+                return;
+            };
+            log_file::write_log_line(&mut log, "ADAPTER", &line);
+        }
+    })
+}
+
+impl HarnessSession {
+    fn shared(&self) -> &Arc<Shared> {
+        &self.owner.shared
+    }
+
+    /// The `--settings` value the session was started with, when there is one.
+    pub fn launch_settings(&self) -> Option<&str> {
+        self.owner.launch_settings.as_deref()
+    }
+
+    /// Sends a user message.
+    pub fn send_message(&self, blocks: &[WireContentBlock]) -> Result<(), SessionError> {
+        let text = joined_text(blocks);
+        check_message(&text)?;
+        let shared = self.shared();
+        shared.ensure_running()?;
+        if parsed_command(&text).is_some_and(|(command, _)| command == "model") {
+            shared.settle_model();
+        }
+        shared.awaiting_turn();
+        shared.write(&CoreMessage::UserMessage {
+            blocks: blocks.to_vec(),
+        })?;
+        if let Some(chip) = control_chip(&text) {
+            shared.emit(SessionEvent::Stream(Box::new(chip)));
+        }
+        Ok(())
+    }
+
+    /// Sends a message the person queued while the agent worked, then reports it as sent.
+    pub fn send_queued_message(&self, session_id: &str, text: &str) -> Result<(), SessionError> {
+        let blocks = [WireContentBlock::Text {
+            text: text.to_string(),
+        }];
+        self.send_message(&blocks)?;
+        self.shared().emit(SessionEvent::Stream(Box::new(
+            super::events::StreamEvent::QueueDrained {
+                session_id: session_id.to_string(),
+                text: text.to_string(),
+            },
+        )));
+        Ok(())
+    }
+
+    /// Interrupts the turn in progress.
+    pub fn interrupt(&self) -> Result<(), SessionError> {
+        self.shared().write(&CoreMessage::InterruptTurn)
+    }
+
+    /// Answers one question of an `AskUserQuestion` event.
+    pub fn answer_question(
+        &self,
+        tool_id: &str,
+        question_index: usize,
+        answer: &str,
+    ) -> Result<(), SessionError> {
+        if answer.len() > MAX_ANSWER_BYTES {
+            return Err(SessionError::AnswerTooLong {
+                limit: MAX_ANSWER_BYTES,
+            });
+        }
+        let shared = self.shared();
+        shared.ensure_running()?;
+        shared.write(&CoreMessage::AnswerQuestion {
+            tool_id: tool_id.to_string(),
+            question_index,
+            answer: answer.to_string(),
+        })
+    }
+
+    /// Asks the harness a question about the session.
+    pub fn query(&self, query: ControlQuery) -> Result<Value, ControlError> {
+        let shared = self.shared();
+        shared
+            .begin_control(
+                query.subtype(),
+                shared.timeouts.of_query(query),
+                |request_id| CoreMessage::ControlQuery {
+                    request_id,
+                    query: query.wire(),
+                },
+            )?
+            .wait()
+    }
+
+    /// Asks the harness for the models and the account of the session.
+    pub fn session_info(&self) -> Result<SessionInfo, ControlError> {
+        parse_session_info(&self.query(ControlQuery::Initialize)?)
+    }
+
+    /// Switches the model of the session.
+    pub fn switch_model(&self, model: &str) -> Result<ModelSwitchOutcome, ControlError> {
+        let shared = self.shared();
+        shared.settle_model();
+        let pending =
+            shared.begin_control(SUBTYPE_SET_MODEL, shared.timeouts.set_model, |request_id| {
+                CoreMessage::SetModel {
+                    request_id,
+                    model: model.to_string(),
+                }
+            })?;
+        ModelSwitchOutcome::of(pending.wait())
+    }
+
+    /// Applies an effort level to the session.
+    pub fn apply_effort(&self, level: &str) -> Result<(), ControlError> {
+        let shared = self.shared();
+        shared
+            .begin_control(
+                SUBTYPE_APPLY_FLAG_SETTINGS,
+                shared.timeouts.apply_effort,
+                |request_id| CoreMessage::SetEffort {
+                    request_id,
+                    level: level.to_string(),
+                },
+            )?
+            .wait()
+            .map(|_| ())
+    }
+
+    /// Starts generating a title for the conversation from a description of it.
+    pub fn generate_title(&self, description: &str) -> Result<PendingTitle, ControlError> {
+        let shared = self.shared();
+        shared
+            .begin_control(
+                SUBTYPE_GENERATE_SESSION_TITLE,
+                shared.timeouts.generate_title,
+                |request_id| CoreMessage::GenerateTitle {
+                    request_id,
+                    description: description.to_string(),
+                },
+            )
+            .map(PendingTitle)
+    }
+
+    /// The commands the harness accepts.
+    pub fn list_commands(&self) -> Result<Vec<SlashCommand>, OperationError> {
+        let shared = self.shared();
+        let pending = shared.operation("list_commands", |request_id| {
+            CoreMessage::ListCommands { request_id }
+        })?;
+        match pending.next(shared.timeouts.list_commands) {
+            Ok(Reply::Commands(commands)) => {
+                Ok(commands.into_iter().map(SlashCommand::from).collect())
+            }
+            other => Err(operation_failure(other)),
+        }
+    }
+
+    /// The messages of a stored conversation.
+    pub fn export_history(&self, session_id: &str) -> Result<Vec<HistoryMessage>, OperationError> {
+        validate_session_id(session_id)
+            .map_err(|e| OperationError::new(OperationFailure::InvalidRequest, e))?;
+        let shared = self.shared();
+        let pending =
+            shared.operation("export_history", |request_id| CoreMessage::ExportHistory {
+                request_id,
+                session_id: session_id.to_string(),
+            })?;
+        let mut collected = Vec::new();
+        loop {
+            match pending.next(shared.timeouts.export_history) {
+                Ok(Reply::History { messages, last }) => {
+                    collected.extend(messages);
+                    if last {
+                        return Ok(collected);
+                    }
+                }
+                other => return Err(operation_failure(other)),
+            }
+        }
+    }
+
+    /// The id of the conversation the harness runs, when there is one.
+    pub fn current_session_id(&self) -> Result<Option<String>, OperationError> {
+        let shared = self.shared();
+        let pending = shared.operation("current_session_id", |request_id| {
+            CoreMessage::CurrentSessionId { request_id }
+        })?;
+        match pending.next(shared.timeouts.current_session) {
+            Ok(Reply::Session(Some(id))) => validate_session_id(&id)
+                .map(|()| Some(id))
+                .map_err(|e| OperationError::new(OperationFailure::InvalidRequest, e)),
+            Ok(Reply::Session(None)) => Ok(None),
+            other => Err(operation_failure(other)),
+        }
+    }
+
+    /// Waits until a model switch Speedwave started has an answer, at most `limit`.
+    pub fn wait_until_settled(&self, limit: Duration) -> bool {
+        self.shared().gate.wait(limit)
+    }
+
+    /// Ends the session and the harness process.
+    pub fn stop(&self) {
+        self.owner.stop();
+    }
+}
+
+impl Owner {
+    fn stop(&self) {
+        if self.stopped.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        self.shared.mark_stopping();
+        self.shared.close_writer();
+        self.shared.replies.close();
+        if let Some(reaping) = &self.reaping {
+            if let Some(id) = reaping.instance.take() {
+                (reaping.reap)(&reaping.container, &id);
+            }
+        }
+        if let Some(mut process) = lock(&self.process).take() {
+            process.kill();
+            if !process.wait(EXIT_WAIT) {
+                log::warn!("the harness adapter process did not exit within {EXIT_WAIT:?}");
+            }
+        }
+        self.join_threads();
+        self.shared.end(ExitInfo {
+            exit_code: None,
+            signal: None,
+        });
+    }
+
+    fn join_threads(&self) {
+        let threads: Vec<JoinHandle<()>> = lock(&self.threads).drain(..).collect();
+        let started = Instant::now();
+        for thread in threads {
+            while !thread.is_finished() && started.elapsed() < JOIN_GRACE {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if thread.is_finished() {
+                let _ = thread.join();
+            }
+        }
+    }
+}
+
+impl Drop for Owner {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn reap_in_engine(container: &str, id: &str) {
+    let runtime = crate::runtime::detect_runtime();
+    if let Err(e) = crate::session::reap_instance(&runtime, container, id) {
+        log::error!("could not reap instance {id} in {container}: {e}");
+    }
+}
+
+fn joined_text(blocks: &[WireContentBlock]) -> String {
+    blocks
+        .iter()
+        .map(|WireContentBlock::Text { text }| text.as_str())
+        .collect()
+}
+
+fn check_message(text: &str) -> Result<(), SessionError> {
+    if text.trim().is_empty() || crate::slash::is_bare_slash(text) {
+        return Err(SessionError::EmptyMessage);
+    }
+    if text.len() > MAX_USER_MESSAGE_BYTES {
+        return Err(SessionError::MessageTooLarge {
+            bytes: text.len(),
+            limit: MAX_USER_MESSAGE_BYTES,
+        });
+    }
+    Ok(())
+}
+
+fn parsed_command(text: &str) -> Option<(&str, &str)> {
+    crate::slash::parse_control_command(text)
+}
+
+fn control_chip(text: &str) -> Option<super::events::StreamEvent> {
+    parsed_command(text).map(
+        |(command, argument)| super::events::StreamEvent::ControlChip {
+            command: command.to_string(),
+            argument: argument.to_string(),
+            uuid: None,
+        },
+    )
+}
+
+fn operation_failure(outcome: Result<Reply, WaitError>) -> OperationError {
+    match outcome {
+        Ok(Reply::Failed(error)) => OperationError::from_wire(error),
+        Ok(_) => OperationError::unexpected(),
+        Err(WaitError::Closed) => OperationError::ended(),
+        Err(WaitError::TimedOut) => OperationError::timed_out(),
+    }
+}

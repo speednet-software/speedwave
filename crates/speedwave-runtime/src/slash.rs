@@ -7,6 +7,8 @@ use std::process::Stdio;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+pub use crate::harness_session::{SlashCommand, SlashKind};
+
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(60);
 
 const CACHE_STALENESS: Duration = Duration::from_secs(10 * 60);
@@ -19,40 +21,6 @@ const FRONTMATTER_READ_LIMIT: u64 = 64 * 1024;
 pub enum DiscoverySource {
     Init,
     Unavailable,
-}
-
-/// Classification of a slash command, used by the UI to render an
-/// appropriate badge ("skill", "cmd", "plugin:<name>", "agent", "built-in").
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum SlashKind {
-    /// Built into Claude Code itself (`/help`, `/clear`, `/compact`, etc.).
-    Builtin,
-    /// A skill exposed via `.claude/skills/<name>/SKILL.md`.
-    Skill,
-    /// A command defined via `.claude/commands/<name>.md`.
-    Command,
-    /// A plugin-provided command or skill (prefixed in the command name).
-    Plugin,
-    /// A named subagent exposed through Claude Code.
-    Agent,
-}
-
-/// One entry in the slash popover.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SlashCommand {
-    /// Command name exactly as Claude Code accepts it, without the leading
-    /// slash.
-    pub name: String,
-    /// Human-readable one-liner, enriched from the command's on-disk
-    /// frontmatter when possible.
-    pub description: Option<String>,
-    /// Hint shown after the command name when the user presses Tab or
-    /// selects the entry (e.g. `[file]`).
-    pub argument_hint: Option<String>,
-    /// Classification used by the UI to render the badge.
-    pub kind: SlashKind,
-    /// Owning plugin name when `kind == Plugin`.
-    pub plugin: Option<String>,
 }
 
 /// Full result returned by `discover_slash_commands`.
@@ -150,7 +118,7 @@ fn discover_slash_commands_with_timeout(
     }
 
     let generation = cache_generation(&project.name);
-    let container = claude_container_name(&project.name);
+    let container = crate::runtime::project_claude_container_name(&project.name);
     let outcome = lead_discovery(&project.name, || {
         run_discovery_with_timeout(runtime, &container, timeout).map_err(|e| e.to_string())
     });
@@ -916,15 +884,6 @@ fn parse_frontmatter(contents: &str) -> Option<SlashFrontmatter> {
         yaml.push('\n');
     }
     None
-}
-
-fn claude_container_name(project: &str) -> String {
-    format!(
-        "{}_{}_{}",
-        consts::compose_prefix(),
-        project,
-        consts::CLAUDE_COMPOSE_SERVICE
-    )
 }
 
 #[cfg(test)]

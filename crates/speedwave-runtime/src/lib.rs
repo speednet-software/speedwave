@@ -23,6 +23,7 @@ mod fs_security;
 mod git_allowlist;
 mod gitlab_connection_test;
 mod harness;
+mod harness_session;
 mod host_listener;
 mod host_mcp_process;
 mod http_client;
@@ -406,6 +407,10 @@ pub mod api {
         pub use crate::provision::{
             ensure_wsl_distro_metadata, ensure_wslconfig_vpn_compat, init_vm_windows,
         };
+    }
+    /// Items of `harness_session` that other crates use.
+    pub mod harness_session {
+        pub use crate::harness_session::*;
     }
     /// Items of `resources` that other crates use.
     pub mod resources {

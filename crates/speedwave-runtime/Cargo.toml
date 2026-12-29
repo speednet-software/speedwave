@@ -28,6 +28,7 @@ speedwave-browser-protocol = { path = "../browser-protocol" }
 speedwave-claude-code-adapter = { path = "../claude-code-adapter" }
 speedwave-crypto = { path = "../speedwave-crypto" }
 speedwave-fs = { path = "../speedwave-fs" }
+speedwave-harness-protocol = { path = "../harness-protocol" }
 speedwave-pii-engine = { path = "../pii-engine" }
 speedwave-pii-ner = { path = "../pii-ner" }
 speedwave-secret-store = { path = "../speedwave-secret-store" }

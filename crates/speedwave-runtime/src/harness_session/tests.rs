@@ -1,0 +1,809 @@
+#![expect(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test assertions may unwrap, expect and panic freely"
+)]
+
+use super::control::Timeouts;
+use super::launch::{
+    assemble, soft_impose_target, validate_launch_model, LaunchInputs, Plan, Provider,
+};
+use super::session::{connect, launch, Process, Resume, SessionRequest, Transport};
+use super::*;
+use crate::config::LlmProviderKind;
+use speedwave_harness_protocol::{
+    decode_core_line, read_line, CoreMessage, Line, PermissionDecision, MAX_LINE_BYTES,
+    PROTOCOL_VERSION,
+};
+use std::io::{BufReader, Write};
+use std::time::Duration;
+
+struct NoProcess;
+
+impl Process for NoProcess {
+    fn kill(&mut self) {}
+
+    fn wait(&mut self, _limit: Duration) -> bool {
+        true
+    }
+}
+
+struct Adapter {
+    from_core: BufReader<std::io::PipeReader>,
+    to_core: Option<std::io::PipeWriter>,
+}
+
+impl Adapter {
+    fn say(&mut self, line: &str) {
+        let out = self.to_core.as_mut().expect("the adapter is connected");
+        out.write_all(line.as_bytes()).expect("write to the core");
+        out.write_all(b"\n").expect("write to the core");
+    }
+
+    fn say_ready(&mut self) {
+        self.say(&format!(
+            r#"{{"type":"ready","protocol_version":{PROTOCOL_VERSION}}}"#
+        ));
+    }
+
+    fn hang_up(&mut self) {
+        self.to_core = None;
+    }
+
+    fn hear(&mut self) -> CoreMessage {
+        match read_line(&mut self.from_core, MAX_LINE_BYTES) {
+            Ok(Some(Line::Text(text))) => decode_core_line(&text).expect("a valid core line"),
+            other => panic!("expected a line from the core, got {other:?}"),
+        }
+    }
+
+    fn hear_request_id(&mut self) -> String {
+        match self.hear() {
+            CoreMessage::ControlQuery { request_id, .. }
+            | CoreMessage::SetModel { request_id, .. }
+            | CoreMessage::SetEffort { request_id, .. }
+            | CoreMessage::GenerateTitle { request_id, .. }
+            | CoreMessage::ListCommands { request_id }
+            | CoreMessage::ExportHistory { request_id, .. }
+            | CoreMessage::CurrentSessionId { request_id } => request_id,
+            other => panic!("expected a request, got {other:?}"),
+        }
+    }
+}
+
+fn plan() -> Plan {
+    Plan {
+        start: CoreMessage::StartSession {
+            model: None,
+            effort: None,
+            resume_session_id: None,
+            resume_at_message: None,
+            working_dir: "/workspace".to_string(),
+            launch_args: Vec::new(),
+            launch_settings: None,
+            resume_snapshot: None,
+        },
+        provider: provider(LlmProviderKind::AnthropicOauth),
+        spawn_impose: None,
+    }
+}
+
+fn provider(kind: LlmProviderKind) -> Provider {
+    Provider {
+        kind,
+        entry_id: "anthropic".to_string(),
+        entry_model: None,
+    }
+}
+
+fn ms(n: u64) -> Duration {
+    Duration::from_millis(n)
+}
+
+fn fast() -> Timeouts {
+    Timeouts {
+        initialize: ms(100),
+        usage: ms(100),
+        context_usage: ms(100),
+        set_model: ms(100),
+        apply_effort: ms(100),
+        generate_title: ms(100),
+        list_commands: ms(500),
+        export_history: ms(500),
+        current_session: ms(500),
+        margin: ms(50),
+        ready: ms(300),
+    }
+}
+
+fn wire(timeouts: Timeouts) -> (Transport, Adapter) {
+    let (core_in, core_writes) = std::io::pipe().expect("pipe");
+    let (core_reads, adapter_writes) = std::io::pipe().expect("pipe");
+    let transport = Transport {
+        writer: Box::new(core_writes),
+        reader: Box::new(core_reads),
+        stderr: None,
+        process: Box::new(NoProcess),
+    };
+    let _ = timeouts;
+    (
+        transport,
+        Adapter {
+            from_core: BufReader::new(core_in),
+            to_core: Some(adapter_writes),
+        },
+    )
+}
+
+fn started(timeouts: Timeouts) -> (HarnessSession, SessionEvents, Adapter) {
+    let (transport, mut adapter) = wire(timeouts);
+    adapter.say_ready();
+    let (session, events) =
+        connect(transport, plan(), timeouts, None, None).expect("the session starts");
+    assert!(matches!(adapter.hear(), CoreMessage::StartSession { .. }));
+    (session, events, adapter)
+}
+
+fn next(events: &mut SessionEvents) -> SessionEvent {
+    events
+        .recv_timeout(Duration::from_secs(5))
+        .expect("an event")
+}
+
+fn next_stream(events: &mut SessionEvents) -> serde_json::Value {
+    match next(events) {
+        SessionEvent::Stream(event) => serde_json::to_value(event).expect("serializable"),
+        other => panic!("expected a stream event, got {other:?}"),
+    }
+}
+
+fn text(s: &str) -> Vec<WireContentBlock> {
+    vec![WireContentBlock::Text {
+        text: s.to_string(),
+    }]
+}
+
+#[test]
+fn the_session_waits_for_ready_and_then_sends_the_start() {
+    let (transport, mut adapter) = wire(fast());
+    adapter.say_ready();
+    let (session, _events) = connect(transport, plan(), fast(), None, None).expect("starts");
+    match adapter.hear() {
+        CoreMessage::StartSession { working_dir, .. } => assert_eq!(working_dir, "/workspace"),
+        other => panic!("expected the start, got {other:?}"),
+    }
+    session.stop();
+}
+
+#[test]
+fn an_unknown_protocol_version_ends_the_start_with_a_message_naming_both_versions() {
+    let (transport, mut adapter) = wire(fast());
+    adapter.say(r#"{"type":"ready","protocol_version":999}"#);
+    let Err(error) = connect(transport, plan(), fast(), None, None) else {
+        panic!("the start must fail");
+    };
+    assert!(matches!(error, OpenError::UnsupportedVersion(_)));
+    let shown = error.to_string();
+    assert!(shown.contains("999"), "{shown}");
+    assert!(shown.contains(&PROTOCOL_VERSION.to_string()), "{shown}");
+}
+
+#[test]
+fn a_first_message_that_is_not_ready_ends_the_start() {
+    let (transport, mut adapter) = wire(fast());
+    adapter.say(r#"{"type":"text","content":"hi"}"#);
+    let Err(error) = connect(transport, plan(), fast(), None, None) else {
+        panic!("the start must fail");
+    };
+    assert!(matches!(error, OpenError::Handshake(_)), "{error}");
+}
+
+#[test]
+fn an_adapter_that_closes_its_output_before_ready_ends_the_start() {
+    let (transport, mut adapter) = wire(fast());
+    adapter.hang_up();
+    let Err(error) = connect(transport, plan(), fast(), None, None) else {
+        panic!("the start must fail");
+    };
+    assert!(matches!(error, OpenError::EndedBeforeReady), "{error}");
+}
+
+#[test]
+fn a_silent_adapter_ends_the_start_after_the_ready_wait() {
+    let (transport, _adapter) = wire(fast());
+    let Err(error) = connect(transport, plan(), fast(), None, None) else {
+        panic!("the start must fail");
+    };
+    assert!(matches!(error, OpenError::ReadyTimeout(_)), "{error}");
+}
+
+#[test]
+fn an_invalid_line_gives_an_error_event_without_its_content_and_the_session_goes_on() {
+    let (session, mut events, mut adapter) = started(fast());
+    adapter.say("secret-customer-text is not json");
+    adapter.say(r#"{"type":"text","content":"after"}"#);
+
+    let error = next_stream(&mut events);
+    assert_eq!(error["chunk_type"], "Error");
+    assert!(
+        !error.to_string().contains("secret-customer-text"),
+        "{error}"
+    );
+    assert!(error["data"].get("turn_ended").is_none());
+    let after = next_stream(&mut events);
+    assert_eq!(after["data"]["content"], "after");
+    session.stop();
+}
+
+#[test]
+fn an_oversize_line_is_dropped_with_an_error_event_and_the_next_line_is_read() {
+    let (session, mut events, mut adapter) = started(fast());
+    let mut out = adapter.to_core.take().expect("connected");
+    let writer = std::thread::spawn(move || {
+        let big = vec![b'a'; MAX_LINE_BYTES + 10];
+        out.write_all(&big).expect("write");
+        out.write_all(b"\n{\"type\":\"text\",\"content\":\"next\"}\n")
+            .expect("write");
+        out
+    });
+
+    assert_eq!(next_stream(&mut events)["chunk_type"], "Error");
+    assert_eq!(next_stream(&mut events)["data"]["content"], "next");
+    session.stop();
+    drop(writer.join().expect("writer thread"));
+}
+
+#[test]
+fn events_reach_the_front_in_the_shape_of_the_stream_chunks() {
+    let (session, mut events, mut adapter) = started(fast());
+    adapter.say(r#"{"type":"tool_start","tool_id":"t1","tool_name":"Bash","kind":"bash"}"#);
+    adapter.say(
+        r#"{"type":"tool_input_complete","tool_id":"t2","input":{"kind":"todo_write","todos":[{"content":"c","status":"pending","active_form":"Doing"}]}}"#,
+    );
+    adapter.say(r#"{"type":"turn_end","total_cost":0.5,"usage":null}"#);
+    adapter.say(
+        r#"{"type":"error","content":"bad","turn_ended":true,"kind":"authentication_failed"}"#,
+    );
+
+    let start = next_stream(&mut events);
+    assert_eq!(
+        start,
+        serde_json::json!({"chunk_type":"ToolStart","data":{"tool_id":"t1","tool_name":"Bash","kind":"bash"}})
+    );
+    let input = next_stream(&mut events);
+    assert_eq!(input["chunk_type"], "ToolInputComplete");
+    assert_eq!(input["data"]["input"]["todos"][0]["activeForm"], "Doing");
+    assert!(input["data"]["input"]["todos"][0]
+        .get("active_form")
+        .is_none());
+    let result = next_stream(&mut events);
+    assert_eq!(result["chunk_type"], "Result");
+    assert_eq!(result["data"]["session_id"], "");
+    assert_eq!(result["data"]["total_cost"], 0.5);
+    let error = next_stream(&mut events);
+    assert_eq!(error["data"]["turn_ended"], true);
+    assert_eq!(error["data"]["kind"], "authentication_failed");
+    session.stop();
+}
+
+#[test]
+fn a_command_list_in_the_session_init_keeps_the_names_the_front_reads() {
+    let (session, mut events, mut adapter) = started(fast());
+    adapter.say(
+        r#"{"type":"session_init","model":"m","session_id":"s1","slash_commands":[{"name":"deploy","description":"d","argument_hint":null,"kind":"skill","plugin":null}]}"#,
+    );
+    let init = next_stream(&mut events);
+    assert_eq!(init["chunk_type"], "SystemInit");
+    assert_eq!(init["data"]["slash_commands"][0]["kind"], "Skill");
+    assert_eq!(init["data"]["slash_commands"][0]["name"], "deploy");
+    session.stop();
+}
+
+#[test]
+fn a_control_query_round_trips_through_the_adapter() {
+    let (session, _events, mut adapter) = started(fast());
+    let asking = session.clone();
+    let query = std::thread::spawn(move || asking.query(ControlQuery::Usage));
+    let request_id = adapter.hear_request_id();
+    adapter.say(&format!(
+        r#"{{"type":"control_reply","request_id":"{request_id}","result":{{"status":"success","value":{{"five_hour":1}}}}}}"#
+    ));
+    let value = query.join().expect("thread").expect("an answer");
+    assert_eq!(value["five_hour"], 1);
+    session.stop();
+}
+
+#[test]
+fn a_control_query_nobody_answers_times_out_with_todays_text() {
+    let (session, _events, mut adapter) = started(fast());
+    let error = session
+        .query(ControlQuery::Initialize)
+        .expect_err("no answer");
+    let _ = adapter.hear_request_id();
+    assert_eq!(
+        error.to_string(),
+        "control request 'initialize' got no response within 100 ms"
+    );
+    session.stop();
+}
+
+#[test]
+fn a_failure_the_adapter_reports_keeps_its_class_and_text() {
+    let (session, _events, mut adapter) = started(fast());
+    let asking = session.clone();
+    let switch = std::thread::spawn(move || asking.switch_model("claude-x"));
+    let request_id = adapter.hear_request_id();
+    adapter.say(&format!(
+        r#"{{"type":"control_reply","request_id":"{request_id}","result":{{"status":"failure","error":{{"class":"rejected","message":"unknown model"}}}}}}"#
+    ));
+    let outcome = switch.join().expect("thread").expect("an outcome");
+    assert_eq!(
+        outcome,
+        ModelSwitchOutcome::Refused {
+            reason: "unknown model".to_string()
+        }
+    );
+    session.stop();
+}
+
+#[test]
+fn a_timeout_the_adapter_reports_is_an_unconfirmed_model_switch() {
+    let (session, _events, mut adapter) = started(fast());
+    let asking = session.clone();
+    let switch = std::thread::spawn(move || asking.switch_model("claude-x"));
+    let request_id = adapter.hear_request_id();
+    adapter.say(&format!(
+        r#"{{"type":"control_reply","request_id":"{request_id}","result":{{"status":"failure","error":{{"class":"timeout","subtype":"set_model","timeout_ms":20000}}}}}}"#
+    ));
+    assert_eq!(
+        switch.join().expect("thread").expect("an outcome"),
+        ModelSwitchOutcome::Unconfirmed
+    );
+    session.stop();
+}
+
+#[test]
+fn the_end_of_the_session_releases_a_waiting_control_query() {
+    let (session, mut events, mut adapter) = started(fast());
+    let asking = session.clone();
+    let query = std::thread::spawn(move || asking.query(ControlQuery::ContextUsage));
+    let _ = adapter.hear_request_id();
+    adapter.say(r#"{"type":"session_ended","exit_code":3}"#);
+
+    let error = query.join().expect("thread").expect_err("ended");
+    assert_eq!(error, ControlError::SessionEnded);
+    assert_eq!(
+        error.to_string(),
+        "chat session ended before the control response"
+    );
+    assert_eq!(next_stream(&mut events)["chunk_type"], "Error");
+    match next(&mut events) {
+        SessionEvent::Ended(end) => {
+            assert_eq!(end.exit_code, Some(3));
+            assert!(end.error_surfaced);
+            assert!(!end.stop_requested);
+        }
+        other => panic!("expected the end, got {other:?}"),
+    }
+    let refused = session.send_message(&text("hi")).expect_err("ended");
+    assert_eq!(refused.to_string(), "session exited (exit status: 3)");
+}
+
+#[test]
+fn an_end_between_turns_surfaces_no_error() {
+    let (_session, mut events, mut adapter) = started(fast());
+    adapter.say(r#"{"type":"turn_end","total_cost":null,"usage":null}"#);
+    assert_eq!(next_stream(&mut events)["chunk_type"], "Result");
+    adapter.say(r#"{"type":"session_ended","signal":15}"#);
+    match next(&mut events) {
+        SessionEvent::Ended(end) => assert!(!end.error_surfaced),
+        other => panic!("expected the end, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_requested_stop_ends_the_events_without_an_error() {
+    let (session, mut events, _adapter) = started(fast());
+    session.stop();
+    match next(&mut events) {
+        SessionEvent::Ended(end) => {
+            assert!(end.stop_requested);
+            assert!(!end.error_surfaced);
+        }
+        other => panic!("expected the end, got {other:?}"),
+    }
+    assert!(events.recv().is_none());
+}
+
+#[test]
+fn an_oom_kill_is_reported_with_the_memory_message() {
+    let (session, mut events, mut adapter) = started(fast());
+    adapter.say(r#"{"type":"session_ended","exit_code":137}"#);
+    let _ = next(&mut events);
+    let _ = next(&mut events);
+    let refused = session.send_message(&text("hi")).expect_err("ended");
+    assert_eq!(refused.to_string(), crate::resources::OOM_MESSAGE);
+}
+
+fn permission_request(held: Option<&str>) -> String {
+    let held = held
+        .map(|reason| format!(r#","held_reason":"{reason}""#))
+        .unwrap_or_default();
+    format!(
+        r#"{{"type":"permission_request","request_id":"p1","tool_id":"t1","tool_name":"Bash","kind":"bash","input":{{"kind":"bash","command":"ls"}}{held}}}"#
+    )
+}
+
+#[test]
+fn a_permission_request_is_allowed() {
+    let (session, _events, mut adapter) = started(fast());
+    adapter.say(&permission_request(None));
+    assert_eq!(
+        adapter.hear(),
+        CoreMessage::AnswerPermission {
+            request_id: "p1".to_string(),
+            decision: PermissionDecision::Allow,
+        }
+    );
+    session.stop();
+}
+
+#[test]
+fn a_call_the_safety_check_holds_is_declined_with_its_reason() {
+    let (session, _events, mut adapter) = started(fast());
+    adapter.say(&permission_request(Some("path is outside the project")));
+    match adapter.hear() {
+        CoreMessage::AnswerPermission {
+            decision: PermissionDecision::Deny { message },
+            ..
+        } => {
+            assert!(message.contains("declines every call"), "{message}");
+            assert!(
+                message.ends_with("Claude Code's reason: path is outside the project"),
+                "{message}"
+            );
+        }
+        other => panic!("expected a denial, got {other:?}"),
+    }
+    session.stop();
+}
+
+#[test]
+fn a_message_goes_out_as_blocks_and_a_control_command_shows_its_chip() {
+    let (session, mut events, mut adapter) = started(fast());
+    session.send_message(&text("/model sonnet")).expect("sent");
+    assert_eq!(
+        adapter.hear(),
+        CoreMessage::UserMessage {
+            blocks: text("/model sonnet")
+        }
+    );
+    let chip = next_stream(&mut events);
+    assert_eq!(chip["chunk_type"], "ControlChip");
+    assert_eq!(chip["data"]["command"], "model");
+    assert_eq!(chip["data"]["argument"], "sonnet");
+    session.stop();
+}
+
+#[test]
+fn a_queued_message_shows_its_chip_and_then_the_drain() {
+    let (session, mut events, mut adapter) = started(fast());
+    session
+        .send_queued_message("s1", "/effort high")
+        .expect("sent");
+    let _ = adapter.hear();
+    assert_eq!(next_stream(&mut events)["chunk_type"], "ControlChip");
+    let drained = next_stream(&mut events);
+    assert_eq!(drained["chunk_type"], "QueueDrained");
+    assert_eq!(drained["data"]["text"], "/effort high");
+    session.stop();
+}
+
+#[test]
+fn empty_and_oversize_messages_and_answers_are_refused_before_the_adapter() {
+    let (session, _events, _adapter) = started(fast());
+    assert_eq!(
+        session
+            .send_message(&text("  "))
+            .expect_err("blank")
+            .to_string(),
+        "empty message"
+    );
+    assert_eq!(
+        session
+            .send_message(&text("/"))
+            .expect_err("bare slash")
+            .to_string(),
+        "empty message"
+    );
+    let big = "a".repeat(speedwave_harness_protocol::MAX_USER_MESSAGE_BYTES + 1);
+    assert_eq!(
+        session
+            .send_message(&text(&big))
+            .expect_err("big")
+            .to_string(),
+        format!(
+            "user message too large: {} bytes exceeds 1000000 byte limit",
+            big.len()
+        )
+    );
+    let long = "a".repeat(12 * 1024 + 1);
+    assert_eq!(
+        session
+            .answer_question("t", 0, &long)
+            .expect_err("long")
+            .to_string(),
+        "answer too long (max 12288 bytes)"
+    );
+    session.stop();
+}
+
+#[test]
+fn an_answer_and_an_interrupt_reach_the_adapter() {
+    let (session, _events, mut adapter) = started(fast());
+    session.answer_question("t1", 1, "yes").expect("sent");
+    session.interrupt().expect("sent");
+    assert_eq!(
+        adapter.hear(),
+        CoreMessage::AnswerQuestion {
+            tool_id: "t1".to_string(),
+            question_index: 1,
+            answer: "yes".to_string(),
+        }
+    );
+    assert_eq!(adapter.hear(), CoreMessage::InterruptTurn);
+    session.stop();
+}
+
+#[test]
+fn the_history_of_a_session_is_collected_from_its_chunks() {
+    let (session, _events, mut adapter) = started(fast());
+    let id = "550e8400-e29b-41d4-a716-446655440000";
+    let asking = session.clone();
+    let export = std::thread::spawn(move || asking.export_history(id));
+    let request_id = adapter.hear_request_id();
+    for (content, last) in [("one", false), ("two", true)] {
+        adapter.say(&format!(
+            r#"{{"type":"history_chunk","request_id":"{request_id}","messages":[{{"role":"user","content":"{content}","timestamp":null}}],"last":{last}}}"#
+        ));
+    }
+    let messages = export.join().expect("thread").expect("the history");
+    let contents: Vec<&str> = messages.iter().map(|m| m.content.as_str()).collect();
+    assert_eq!(contents, ["one", "two"]);
+    session.stop();
+}
+
+#[test]
+fn a_history_request_with_a_malformed_id_is_refused_before_the_adapter() {
+    let (session, _events, _adapter) = started(fast());
+    let error = session.export_history("../etc").expect_err("refused");
+    assert_eq!(error.kind(), OperationFailure::InvalidRequest);
+    assert_eq!(
+        error.to_string(),
+        "invalid session id: expected UUID format"
+    );
+    session.stop();
+}
+
+#[test]
+fn a_failed_operation_keeps_the_kind_and_the_adapters_text() {
+    let (session, _events, mut adapter) = started(fast());
+    let asking = session.clone();
+    let current = std::thread::spawn(move || asking.current_session_id());
+    let request_id = adapter.hear_request_id();
+    adapter.say(&format!(
+        r#"{{"type":"operation_failed","request_id":"{request_id}","operation":"current_session_id","error":{{"code":"no_session","message":"no session is running"}}}}"#
+    ));
+    let error = current.join().expect("thread").expect_err("failed");
+    assert_eq!(error.kind(), OperationFailure::NoSession);
+    assert_eq!(error.to_string(), "no session is running");
+    session.stop();
+}
+
+#[test]
+fn the_commands_and_the_current_session_come_back_typed() {
+    let (session, _events, mut adapter) = started(fast());
+    let asking = session.clone();
+    let commands = std::thread::spawn(move || asking.list_commands());
+    let request_id = adapter.hear_request_id();
+    adapter.say(&format!(
+        r#"{{"type":"command_list","request_id":"{request_id}","commands":[{{"name":"help","description":null,"argument_hint":null,"kind":"builtin","plugin":null}}]}}"#
+    ));
+    let listed = commands.join().expect("thread").expect("commands");
+    assert_eq!(listed[0].name, "help");
+    assert_eq!(listed[0].kind, SlashKind::Builtin);
+
+    let asking = session.clone();
+    let current = std::thread::spawn(move || asking.current_session_id());
+    let request_id = adapter.hear_request_id();
+    adapter.say(&format!(
+        r#"{{"type":"current_session","request_id":"{request_id}","session_id":"550e8400-e29b-41d4-a716-446655440000"}}"#
+    ));
+    assert_eq!(
+        current.join().expect("thread").expect("an id").as_deref(),
+        Some("550e8400-e29b-41d4-a716-446655440000")
+    );
+    session.stop();
+}
+
+#[test]
+fn the_model_a_provider_needs_is_imposed_after_the_session_init_and_a_failure_is_reported() {
+    let (transport, mut adapter) = wire(fast());
+    adapter.say_ready();
+    let mut plan = plan();
+    plan.provider = Provider {
+        kind: LlmProviderKind::Local,
+        entry_id: "local-1".to_string(),
+        entry_model: Some("qwen".to_string()),
+    };
+    let (session, mut events) = connect(transport, plan, fast(), None, None).expect("starts");
+    let _ = adapter.hear();
+    adapter.say(r#"{"type":"session_init","model":"something-else"}"#);
+
+    assert_eq!(next_stream(&mut events)["chunk_type"], "SystemInit");
+    match adapter.hear() {
+        CoreMessage::SetModel { request_id, model } => {
+            assert!(model.contains("qwen"), "{model}");
+            adapter.say(&format!(
+                r#"{{"type":"control_reply","request_id":"{request_id}","result":{{"status":"failure","error":{{"class":"rejected","message":"no such model"}}}}}}"#
+            ));
+        }
+        other => panic!("expected set_model, got {other:?}"),
+    }
+    match next(&mut events) {
+        SessionEvent::ModelSwitchFailed { reason, .. } => assert_eq!(reason, "no such model"),
+        other => panic!("expected the failure, got {other:?}"),
+    }
+    session.stop();
+}
+
+#[test]
+fn opening_a_session_runs_the_adapter_in_the_project_container_under_the_exec_wrapper() {
+    let (runtime, handles) = crate::runtime::mock_runtime::MockRuntimeBuilder::new().build();
+    let request = SessionRequest {
+        project: "acme".to_string(),
+        model_override: None,
+        resume: None,
+        resume_snapshot: None,
+        log: None,
+        instance: InstanceSlot::default(),
+    };
+    let instance = request.instance.clone();
+
+    let Err(error) = launch(&runtime, request, plan(), fast(), |_, _| {}) else {
+        panic!("the mock adapter exits at once");
+    };
+
+    assert!(matches!(error, OpenError::EndedBeforeReady), "{error}");
+    let calls = handles.exec_calls.lock().expect("calls").clone();
+    let call = calls.last().expect("the adapter was started");
+    assert_eq!(
+        call.container,
+        crate::runtime::project_claude_container_name("acme")
+    );
+    assert_eq!(call.argv[0], crate::consts::SPEEDWAVE_EXEC_WRAPPER);
+    assert!(call.argv[1].starts_with("SPW_SESSION_INSTANCE_ID="));
+    let adapter = &crate::harness::claude_code().manifest().adapter.command;
+    assert_eq!(&call.argv[2..], adapter.as_slice());
+    assert_eq!(instance.current(), None);
+}
+
+fn inputs() -> LaunchInputs {
+    LaunchInputs {
+        flags: crate::defaults::DEFAULT_FLAGS
+            .iter()
+            .map(|f| f.to_string())
+            .chain(["--extra".to_string()])
+            .collect(),
+        provider: provider(LlmProviderKind::AnthropicOauth),
+        model_pin: Some("opus".to_string()),
+        model_picker: None,
+        effort_pin: Some("high".to_string()),
+        rendered_model: None,
+    }
+}
+
+fn request() -> SessionRequest {
+    SessionRequest {
+        project: "acme".to_string(),
+        model_override: None,
+        resume: None,
+        resume_snapshot: None,
+        log: None,
+        instance: InstanceSlot::default(),
+    }
+}
+
+fn start_of(plan: Plan) -> serde_json::Value {
+    serde_json::to_value(plan.start).expect("serializable")
+}
+
+#[test]
+fn the_launch_carries_the_pins_and_only_the_flags_the_adapter_does_not_own() {
+    let start = start_of(assemble(&request(), inputs()).expect("a plan"));
+    assert_eq!(start["model"], "opus");
+    assert_eq!(start["effort"], "high");
+    assert_eq!(start["working_dir"], "/workspace");
+    assert_eq!(start["launch_args"], serde_json::json!(["--extra"]));
+}
+
+#[test]
+fn a_tab_model_beats_the_pin_and_a_bad_one_is_refused() {
+    let mut chosen = request();
+    chosen.model_override = Some("sonnet".to_string());
+    assert_eq!(
+        start_of(assemble(&chosen, inputs()).expect("a plan"))["model"],
+        "sonnet"
+    );
+    chosen.model_override = Some("not a model".to_string());
+    let Err(error) = assemble(&chosen, inputs()) else {
+        panic!("refused");
+    };
+    assert_eq!(
+        error.to_string(),
+        "not an Anthropic model id or alias: not a model"
+    );
+}
+
+#[test]
+fn another_provider_gets_no_model_effort_pin_is_checked_and_the_resume_ids_are_validated() {
+    let mut other = inputs();
+    other.provider = provider(LlmProviderKind::Local);
+    other.effort_pin = Some("turbo".to_string());
+    let start = start_of(assemble(&request(), other).expect("a plan"));
+    assert!(start.get("model").is_none());
+    assert!(start.get("effort").is_none());
+
+    let mut resuming = request();
+    resuming.resume = Some(Resume {
+        session_id: "550e8400-e29b-41d4-a716-446655440000".to_string(),
+        at_message: Some("bad id!".to_string()),
+    });
+    let Err(error) = assemble(&resuming, inputs()) else {
+        panic!("refused");
+    };
+    assert!(error
+        .to_string()
+        .contains("retry uuid contains invalid character"));
+    resuming.resume = Some(Resume {
+        session_id: "../x".to_string(),
+        at_message: None,
+    });
+    assert!(assemble(&resuming, inputs()).is_err());
+}
+
+#[test]
+fn a_provider_without_its_model_gets_it_imposed_only_when_the_observed_one_differs() {
+    let kind = LlmProviderKind::Local;
+    let wanted = soft_impose_target(kind, "local-1", Some("qwen"), "other").expect("a target");
+    assert!(wanted.contains("qwen"));
+    assert_eq!(
+        soft_impose_target(kind, "local-1", Some("qwen"), &wanted),
+        None
+    );
+    assert_eq!(
+        soft_impose_target(LlmProviderKind::AnthropicOauth, "anthropic", Some("x"), "y"),
+        None
+    );
+}
+
+#[test]
+fn launch_models_are_aliases_or_claude_wire_ids() {
+    assert!(validate_launch_model("opus").is_ok());
+    assert!(validate_launch_model("claude-opus-4-8[1m]").is_ok());
+    assert!(validate_launch_model("").is_err());
+    assert!(validate_launch_model(&"a".repeat(129)).is_err());
+}
+
+#[test]
+fn the_tool_input_keeps_its_snake_case_wire_form_for_the_adapter_side_and_camel_case_for_the_front()
+{
+    let input: speedwave_harness_protocol::NormalizedToolInput = serde_json::from_value(
+        serde_json::json!({"kind":"task_create","subject":"s","description":"d","active_form":"Doing"}),
+    )
+    .expect("valid input");
+    let shown = serde_json::to_value(ToolInput::from(input)).expect("serializable");
+    assert_eq!(shown["activeForm"], "Doing");
+    assert!(shown.get("active_form").is_none());
+    assert_eq!(shown["kind"], "task_create");
+}

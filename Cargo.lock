@@ -6583,6 +6583,7 @@ dependencies = [
  "speedwave-claude-code-adapter",
  "speedwave-crypto",
  "speedwave-fs",
+ "speedwave-harness-protocol",
  "speedwave-pii-engine",
  "speedwave-pii-ner",
  "speedwave-secret-store",

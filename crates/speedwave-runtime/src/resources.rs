@@ -113,17 +113,23 @@ pub(crate) fn desired_vm_cpus(host_cores: u32) -> u32 {
 /// Returns `true` if the exit status likely indicates an OOM kill: code 137 or
 /// signal 9. Heuristic only (also from host-side `kill -9`); see ADR-068.
 pub fn is_oom_exit(status: &ExitStatus) -> bool {
-    if status.code() == Some(137) {
-        return true;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::ExitStatusExt;
-        if status.signal() == Some(9) {
-            return true;
-        }
-    }
-    false
+    is_oom_status(status.code(), exit_signal(status))
+}
+
+/// Same heuristic as [`is_oom_exit`] for an exit code and a signal number already read.
+pub(crate) fn is_oom_status(code: Option<i32>, signal: Option<i32>) -> bool {
+    code == Some(137) || signal == Some(9)
+}
+
+#[cfg(unix)]
+fn exit_signal(status: &ExitStatus) -> Option<i32> {
+    use std::os::unix::process::ExitStatusExt;
+    status.signal()
+}
+
+#[cfg(not(unix))]
+fn exit_signal(_status: &ExitStatus) -> Option<i32> {
+    None
 }
 
 /// User-facing message for exit 137 / SIGKILL, shared between CLI and Desktop.
