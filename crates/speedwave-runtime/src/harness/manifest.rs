@@ -84,15 +84,10 @@ pub struct HarnessAdapter {
     pub command: Vec<String>,
 }
 
-/// What the harness container runs at start, after the neutral steps of the entrypoint.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HarnessContainer {
-    /// Absolute path inside the harness container of the script the entrypoint sources before it
-    /// exports the secrets and sets up the git transport.
     pub prepare: String,
-    /// Absolute path inside the harness container of the setup script the entrypoint sources after
-    /// the secrets and the git transport.
     pub setup: String,
 }
 

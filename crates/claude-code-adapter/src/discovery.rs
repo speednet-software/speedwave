@@ -49,7 +49,6 @@ fn discover(plan: &Discovery) -> Discovered {
 }
 
 fn open_claude(plan: &Discovery) -> Result<(Child, ChildStdout), OperationError> {
-    // SSOT-allow: runs on Linux inside the harness container as a standalone crate, so it cannot use the host-side binary:: helpers of speedwave-runtime.
     let mut child = Command::new(&plan.binary)
         .args(DISCOVERY_ARGS)
         .current_dir(&plan.project_dir)

@@ -27,36 +27,21 @@ const RESERVED_FLAGS: &[&str] = &[
     "--settings",
 ];
 
-/// What the core asked for when it started the session.
 #[derive(Debug, Default, Clone, Copy)]
 pub(crate) struct Launch<'a> {
-    /// Model for `--model`.
     pub model: Option<&'a str>,
-    /// Level for `--effort`.
     pub effort: Option<&'a str>,
-    /// Session for `--resume`.
     pub resume_session_id: Option<&'a str>,
-    /// Message for `--resume-session-at`.
     pub resume_at_message: Option<&'a str>,
-    /// Arguments that follow the default flags.
     pub extra_flags: &'a [String],
-    /// Value of `--settings`.
     pub settings: Option<&'a str>,
 }
 
-/// Why a launch is refused before `claude` starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LaunchRefused {
-    /// A value that follows a flag starts with a dash.
-    FlagLikeValue {
-        /// Name of the launch field.
-        field: &'static str,
-    },
-    /// The extra arguments start with something other than a flag.
+    FlagLikeValue { field: &'static str },
     ArgsNotStartingWithFlag,
-    /// The extra arguments set a flag the adapter sets from its own fields.
     ReservedFlag,
-    /// The settings are not a JSON object.
     SettingsNotObject,
 }
 
@@ -73,7 +58,6 @@ impl fmt::Display for LaunchRefused {
 
 impl std::error::Error for LaunchRefused {}
 
-/// Arguments of the `claude` process for one session, without the binary.
 pub(crate) fn claude_args(launch: &Launch<'_>) -> Result<Vec<String>, LaunchRefused> {
     check_launch(launch)?;
     let mut args: Vec<String> = FIXED_ARGS.iter().map(|a| a.to_string()).collect();

@@ -1,4 +1,3 @@
-/// Path of the Claude Code binary inside the harness container.
 pub(crate) const CLAUDE_BINARY: &str = "/usr/local/bin/claude";
 
 /// Working directory of the project inside the harness container.

@@ -336,7 +336,6 @@ impl Shared {
     }
 }
 
-/// A control request that waits for its answer.
 pub(super) struct PendingControl {
     pending: Pending,
     subtype: &'static str,
@@ -345,7 +344,6 @@ pub(super) struct PendingControl {
 }
 
 impl PendingControl {
-    /// Waits for the answer, as long as the harness is allowed to take.
     pub(super) fn wait(self) -> Result<Value, ControlError> {
         match self.pending.next(self.timeout + self.margin) {
             Ok(Reply::Control(result)) => control_outcome(result),

@@ -2,8 +2,6 @@ use crate::defaults::{resolve_model_alias, AnthropicModelInfo, ANTHROPIC_MODELS}
 
 const FABLE_SLOGAN: &str = "Most capable for your hardest and longest-running tasks";
 
-/// The `--settings` JSON that adds the latest Fable to the model picker of an Anthropic session,
-/// or `None` when the user's own picker settings already decide it.
 pub(super) fn picker_settings_arg(user_picker: Option<&serde_json::Value>) -> Option<String> {
     let fable = catalog_entry(&resolve_model_alias("fable"))?;
     let mut picker = match user_picker.and_then(serde_json::Value::as_object) {

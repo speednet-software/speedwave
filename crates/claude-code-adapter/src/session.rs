@@ -418,7 +418,6 @@ impl<W: Write> Adapter<W> {
         }
         let args = claude_args(launch)
             .map_err(|error| format!("refused to start the session: {error}"))?;
-        // SSOT-allow: see discovery.rs, standalone adapter crate in the harness container.
         let mut child = Command::new(&self.config.claude_binary)
             .args(args)
             .current_dir(working_dir)

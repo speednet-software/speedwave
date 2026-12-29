@@ -185,7 +185,6 @@ pub fn anthropic_wire_model_id(catalog_id: &str, plan: AnthropicPlan) -> String 
 pub const DEFAULT_MODEL_ALIAS: &str = "default";
 
 /// Claude Code's built-in `--model` aliases, in the order Claude Code's docs list them;
-/// the settings.json foreign-model guard of the Claude Code setup script mirrors this list.
 pub const CLAUDE_CODE_MODEL_ALIASES: &[&str] = &[
     DEFAULT_MODEL_ALIAS,
     "best",

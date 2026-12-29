@@ -10,22 +10,15 @@ pub(crate) const ASK_USER_TOOL_NAME: &str = "AskUserQuestion";
 
 const SAFETY_CHECK: &str = "safetyCheck";
 
-/// A `control_request` line: Claude Code asks the host to decide on a tool call.
 #[derive(Debug, Clone)]
 pub(crate) struct ControlRequest {
-    /// Id the answer carries.
     pub request_id: String,
-    /// Tool the request is about.
     pub tool_name: String,
-    /// Input of the tool call.
     pub input: Value,
-    /// Tool call id.
     pub tool_use_id: String,
-    /// Reason of Claude Code's safety check, when it holds the call.
     pub safety_check: Option<String>,
 }
 
-/// Reads a `control_request` line, `None` for any other line or a request without its ids.
 pub(crate) fn try_parse_control_request(parsed: &Value) -> Option<ControlRequest> {
     if parsed["type"].as_str() != Some("control_request") {
         return None;
@@ -52,8 +45,6 @@ pub(crate) fn try_parse_control_request(parsed: &Value) -> Option<ControlRequest
     })
 }
 
-/// The protocol message for a control request: the question event for `AskUserQuestion`, a permission request for every other tool.
-/// `None` when an `AskUserQuestion` has no usable question.
 pub(crate) fn control_request_message(request: &ControlRequest) -> Option<AdapterMessage> {
     if request.tool_name == ASK_USER_TOOL_NAME {
         ask_user_message(request)
@@ -75,7 +66,6 @@ fn ask_user_message(request: &ControlRequest) -> Option<AdapterMessage> {
     })
 }
 
-/// The questions of an `AskUserQuestion` request, at most `MAX_QUESTIONS`, each with at most `MAX_OPTIONS` options.
 fn parse_ask_user_questions(request: &ControlRequest) -> Vec<Question> {
     let parsed = &request.input;
 

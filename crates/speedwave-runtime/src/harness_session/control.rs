@@ -51,8 +51,6 @@ impl ControlQuery {
     }
 }
 
-/// How long the core waits for the answer to each operation, on top of the time the adapter
-/// itself allows.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Timeouts {
     pub(super) initialize: Duration,

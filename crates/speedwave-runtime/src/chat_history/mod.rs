@@ -193,7 +193,6 @@ impl ChatHistory {
     }
 
     /// Refuses to resume a conversation that another harness recorded than `active_harness`.
-    /// A conversation the history does not hold was stored by the first harness, Claude Code.
     pub fn check_resume(&self, session_id: &str, active_harness: &str) -> Result<(), HistoryError> {
         let recorded = match self.meta_of_checked(session_id)? {
             Some(meta) => meta.harness,
@@ -225,8 +224,6 @@ impl ChatHistory {
     }
 
     /// Imports conversations the harness stored before Speedwave kept its own history, once each:
-    /// a conversation the history holds is left alone, so a repeated or interrupted import
-    /// continues where it stopped. Stops when `keep_going` says no or the harness stops answering.
     pub fn import_legacy(
         &self,
         harness: &str,

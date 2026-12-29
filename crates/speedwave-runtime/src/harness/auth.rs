@@ -9,7 +9,6 @@ use crate::runtime::LockedRuntime;
 use crate::settings::ProjectSettings;
 
 /// True when no login is needed for the project's provider, or the harness is signed in.
-/// `ensure_healthy` runs before the probe, only when the probe runs.
 pub fn check_signed_in(
     plugin: &HarnessPlugin,
     runtime: &LockedRuntime,
@@ -46,7 +45,6 @@ pub fn probe_signed_in(
     Ok(output.status.success())
 }
 
-/// Like [`needs_login`] for the stored settings of `project` under the machine's LLM policy.
 fn project_needs_login(plugin: &HarnessPlugin, project: &str) -> anyhow::Result<bool> {
     let mut settings = crate::settings::load_user(project).unwrap_or_else(|e| {
         log::warn!("failed to load the project settings, defaulting to the subscription path: {e}");

@@ -116,7 +116,6 @@ pub fn is_oom_exit(status: &ExitStatus) -> bool {
     is_oom_status(status.code(), exit_signal(status))
 }
 
-/// Same heuristic as [`is_oom_exit`] for an exit code and a signal number already read.
 pub(crate) fn is_oom_status(code: Option<i32>, signal: Option<i32>) -> bool {
     code == Some(137) || signal == Some(9)
 }

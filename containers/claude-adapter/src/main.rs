@@ -1,5 +1,3 @@
-//! Binary of the Claude Code adapter.
-
 use speedwave_claude_code_adapter::{run, Config};
 use std::io::{stdin, stdout, BufReader};
 use std::process::ExitCode;
