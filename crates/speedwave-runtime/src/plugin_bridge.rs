@@ -55,7 +55,7 @@ pub fn lock_body(port: u16, auth_token: &str, display_name: &str) -> serde_json:
     lock_body_of(std::process::id(), port, auth_token, display_name)
 }
 
-/// Deletes the bridge state of a removed project, every directory it can.
+/// Deletes the bridge state of a project.
 pub fn remove_project_bridge_state(project: &str) -> anyhow::Result<()> {
     remove_project_bridge_state_in(consts::data_dir(), project)
 }

@@ -19,6 +19,8 @@ impl PluginBridgeKey {
     }
 }
 
+pub(crate) type TakenBridge = (PluginBridgeKey, PluginHostBridge);
+
 pub(crate) enum PluginBridgeLookup<'a> {
     Running(&'a PluginHostBridge),
     Failed(&'a str),
@@ -102,23 +104,23 @@ impl PluginBridges {
         }
     }
 
-    pub(crate) fn take_pair(&mut self, key: &PluginBridgeKey) -> Option<PluginHostBridge> {
+    pub(crate) fn take_pair(&mut self, key: &PluginBridgeKey) -> Option<TakenBridge> {
         *self.stops.pairs.entry(key.clone()).or_insert(0) += 1;
         self.failed.remove(key);
-        self.running.remove(key)
+        self.running.remove_entry(key)
     }
 
-    pub(crate) fn take_project(&mut self, project: &str) -> Vec<PluginHostBridge> {
+    pub(crate) fn take_project(&mut self, project: &str) -> Vec<TakenBridge> {
         *self.stops.projects.entry(project.to_string()).or_insert(0) += 1;
         self.take_where(|key| key.project == project)
     }
 
-    pub(crate) fn take_plugin(&mut self, slug: &str) -> Vec<PluginHostBridge> {
+    pub(crate) fn take_plugin(&mut self, slug: &str) -> Vec<TakenBridge> {
         *self.stops.plugins.entry(slug.to_string()).or_insert(0) += 1;
         self.take_where(|key| key.slug == slug)
     }
 
-    pub(crate) fn take_all(&mut self) -> Vec<PluginHostBridge> {
+    pub(crate) fn take_all(&mut self) -> Vec<TakenBridge> {
         self.stops.all += 1;
         self.take_where(|_| true)
     }
@@ -162,7 +164,7 @@ impl PluginBridges {
         running.chain(failed).collect()
     }
 
-    fn take_where(&mut self, matches: impl Fn(&PluginBridgeKey) -> bool) -> Vec<PluginHostBridge> {
+    fn take_where(&mut self, matches: impl Fn(&PluginBridgeKey) -> bool) -> Vec<TakenBridge> {
         self.failed.retain(|key, _| !matches(key));
         let keys: Vec<PluginBridgeKey> = self
             .running
@@ -171,7 +173,7 @@ impl PluginBridges {
             .cloned()
             .collect();
         keys.iter()
-            .filter_map(|key| self.running.remove(key))
+            .filter_map(|key| self.running.remove_entry(key))
             .collect()
     }
 }
@@ -271,6 +273,26 @@ mod tests {
         assert_eq!(of_plugin.len(), 2);
         assert!(plugin.is_running(&key("reg-resql", "other")));
         assert_eq!(registry().take_all().len(), 3);
+    }
+
+    #[test]
+    #[serial_test::parallel(host_addressing)]
+    fn a_taken_bridge_comes_with_the_key_of_its_pair() {
+        let mut bridges = registry();
+
+        let (pair_key, _) = bridges.take_pair(&key("reg-resql", "other")).unwrap();
+        let mut plugin_keys: Vec<PluginBridgeKey> = bridges
+            .take_plugin("figma")
+            .into_iter()
+            .map(|(taken_key, _)| taken_key)
+            .collect();
+        plugin_keys.sort_by(|a, b| a.project.cmp(&b.project));
+
+        assert_eq!(pair_key, key("reg-resql", "other"));
+        assert_eq!(
+            plugin_keys,
+            [key("reg-resql", "figma"), key("reg-speedwave", "figma")]
+        );
     }
 
     #[test]

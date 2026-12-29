@@ -23,7 +23,7 @@ export class PluginBridgeService implements OnDestroy {
   private pendingListen: Promise<void> | null = null;
 
   /**
-   * Reactive status for a plugin's bridge in one project. `null` until first refresh.
+   * Reactive status of one bridge, `null` until the first refresh.
    * @param project - Project the bridge belongs to.
    * @param slug - Plugin slug to track.
    */
@@ -93,29 +93,27 @@ export class PluginBridgeService implements OnDestroy {
 
   private applyEvent(payload: BridgeEventPayload): void {
     const sig = this.statuses.get(JSON.stringify([payload.project, payload.slug]));
+    const current = sig?.() ?? null;
     if (!sig) {
       this.log.warn(
         `PluginBridgeService: dropped ${payload.kind} for unknown slug ${payload.slug} of project ${payload.project}`
       );
-      return;
-    }
-    const current = sig();
-    if (!current || !current.running) return;
-    switch (payload.kind) {
-      case 'paired':
-        sig.set({ ...current, paired: true, partner_connected: true });
-        return;
-      case 'slot_occupied':
-        sig.set({ ...current, partner_connected: true });
-        return;
-      case 'disconnected':
-        sig.set({ ...current, paired: false, partner_connected: false });
-        return;
-      default:
-        this.log.warn(
-          `PluginBridgeService: bridge ${payload.slug} of project ${payload.project} ${payload.kind}`
-        );
-        return;
+    } else if (current?.running) {
+      switch (payload.kind) {
+        case 'paired':
+          sig.set({ ...current, paired: true, partner_connected: true });
+          break;
+        case 'slot_occupied':
+          sig.set({ ...current, partner_connected: true });
+          break;
+        case 'disconnected':
+          sig.set({ ...current, paired: false, partner_connected: false });
+          break;
+        default:
+          this.log.warn(
+            `PluginBridgeService: bridge ${payload.slug} of project ${payload.project} ${payload.kind}`
+          );
+      }
     }
   }
 }

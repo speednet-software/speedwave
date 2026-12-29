@@ -5,7 +5,9 @@ use speedwave_runtime::api::plugin::{self, HostBridgeManifest, PluginManifest};
 use speedwave_runtime::api::project;
 use tauri::{AppHandle, Emitter};
 
-use crate::bridges::plugin_bridge_registry::{PluginBridgeKey, PluginBridges, StopCounts};
+use crate::bridges::plugin_bridge_registry::{
+    PluginBridgeKey, PluginBridges, StopCounts, TakenBridge,
+};
 use crate::bridges::plugin_host_bridge::{PluginBridgeEvent, PluginHostBridge};
 use crate::reconcile::{global_plugin_bridges, SharedPluginBridges};
 
@@ -181,13 +183,17 @@ fn register_running(
 }
 
 fn discard_state_of_removed_pair(key: &PluginBridgeKey) {
-    let plugin_removed = plugin::slug_for_key(&key.slug).is_none();
-    let project_removed = project::registered_project_names()
-        .is_ok_and(|names| !names.iter().any(|name| name == &key.project));
-    if (plugin_removed || project_removed)
+    let plugin_installed = plugin::slug_for_key(&key.slug).is_some();
+    let project_registered = project::registered_project_names()
+        .map_or(true, |names| names.iter().any(|name| name == &key.project));
+    discard_state_if_gone(key, plugin_installed, project_registered);
+}
+
+fn discard_state_if_gone(key: &PluginBridgeKey, plugin_installed: bool, project_registered: bool) {
+    if (!plugin_installed || !project_registered)
         && plugin::remove_bridge_state(&key.project, &key.slug).is_err()
     {
-        log::warn!("the state of a rejected plugin bridge was not removed completely");
+        log::warn!("the state of a stopped plugin bridge was not removed completely");
     }
 }
 
@@ -202,13 +208,16 @@ fn register_failure(
         key.slug,
         key.project
     );
+    if plugin::remove_bridge_state(&key.project, &key.slug).is_err() {
+        log::warn!("the state of a plugin bridge that did not start was not removed completely");
+    }
     match registry.lock() {
         Ok(mut bridges) => bridges.record_failure(key, error, seen),
         Err(_) => log::error!("plugin bridge failure not recorded, registry mutex poisoned"),
     }
 }
 
-fn stop_taken(take: impl FnOnce(&mut PluginBridges) -> Vec<PluginHostBridge>) {
+fn stop_taken(take: impl FnOnce(&mut PluginBridges) -> Vec<TakenBridge>) {
     match global_plugin_bridges() {
         Some(registry) => stop_in(registry, take),
         None => log::warn!("plugin bridge stop skipped: no registry"),
@@ -217,18 +226,21 @@ fn stop_taken(take: impl FnOnce(&mut PluginBridges) -> Vec<PluginHostBridge>) {
 
 fn stop_in(
     registry: &SharedPluginBridges,
-    take: impl FnOnce(&mut PluginBridges) -> Vec<PluginHostBridge>,
+    take: impl FnOnce(&mut PluginBridges) -> Vec<TakenBridge>,
 ) {
     match registry.lock().map(|mut bridges| take(&mut bridges)) {
-        Ok(taken) => taken.into_iter().for_each(stop_logged),
+        Ok(taken) => taken
+            .into_iter()
+            .for_each(|(key, bridge)| stop_logged(&key, bridge)),
         Err(_) => log::warn!("plugin bridge stop skipped, registry mutex poisoned"),
     }
 }
 
-fn stop_logged(mut bridge: PluginHostBridge) {
+fn stop_logged(key: &PluginBridgeKey, mut bridge: PluginHostBridge) {
     if bridge.stop().is_err() {
         log::warn!("plugin bridge stop failed");
     }
+    discard_state_of_removed_pair(key);
 }
 
 fn log_and_emit_event(sink: &EventSink, key: &PluginBridgeKey, evt: PluginBridgeEvent) {
@@ -418,6 +430,67 @@ mod tests {
 
         assert_eq!(port_of(&registry, "mgr-removal", "figma"), None);
         let storage = plugin::bridge_storage("mgr-removal", "figma").unwrap();
+        assert!(!storage.token_path().exists());
+    }
+
+    #[test]
+    #[serial_test::parallel(host_addressing)]
+    fn a_bridge_stopped_for_a_removed_plugin_leaves_no_token() {
+        let figma = manifest("figma", true);
+        let key = PluginBridgeKey::new("mgr-gone-plugin", "figma");
+        let registry = registry();
+        let (sink, _) = sink();
+        let seen = stops_of(&registry);
+        let bridge = spawn_one(&key, figma.host_bridge.clone().unwrap(), &sink).unwrap();
+        register_running(&registry, key.clone(), bridge, &seen);
+        let storage = plugin::bridge_storage("mgr-gone-plugin", "figma").unwrap();
+        assert!(storage.token_path().exists());
+
+        stop_in(&registry, |bridges| bridges.take_plugin("figma"));
+
+        assert_eq!(port_of(&registry, "mgr-gone-plugin", "figma"), None);
+        assert!(!storage.token_path().exists());
+    }
+
+    #[test]
+    #[serial_test::parallel(host_addressing)]
+    fn the_state_of_a_pair_stays_while_its_plugin_and_project_exist() {
+        let figma = manifest("figma", true);
+        let key = PluginBridgeKey::new("mgr-kept", "figma");
+        let (sink, _) = sink();
+        let mut bridge = spawn_one(&key, figma.host_bridge.clone().unwrap(), &sink).unwrap();
+        bridge.stop().unwrap();
+        let storage = plugin::bridge_storage("mgr-kept", "figma").unwrap();
+
+        discard_state_if_gone(&key, true, true);
+        let kept = storage.token_path().exists();
+        discard_state_if_gone(&key, false, true);
+
+        assert!(kept);
+        assert!(!storage.token_path().exists());
+    }
+
+    #[test]
+    #[serial_test::parallel(host_addressing)]
+    fn a_pair_whose_start_fails_after_its_token_was_written_leaves_no_token() {
+        let figma = manifest("figma", true);
+        let wanted = [wanted_of("figma", &figma)];
+        let registry = registry();
+        let storage = plugin::bridge_storage("mgr-start-fails", "figma").unwrap();
+        let blocker = storage.lock_dir().parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(blocker.parent().unwrap()).unwrap();
+        std::fs::write(&blocker, b"not a directory").unwrap();
+
+        ensure("mgr-start-fails", &wanted, &registry);
+
+        std::fs::remove_file(&blocker).unwrap();
+        assert!(matches!(
+            registry
+                .lock()
+                .unwrap()
+                .lookup(&PluginBridgeKey::new("mgr-start-fails", "figma")),
+            PluginBridgeLookup::Failed(_)
+        ));
         assert!(!storage.token_path().exists());
     }
 

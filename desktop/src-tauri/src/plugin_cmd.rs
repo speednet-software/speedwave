@@ -307,6 +307,7 @@ pub fn remove_plugin(slug: String) -> Result<(), String> {
     let rt_ref: Option<&speedwave_runtime::api::runtime::LockedRuntime> =
         if rt.is_available() { Some(&rt) } else { None };
     plugin::remove_plugin(&slug, rt_ref).map_err(|e| e.to_string())?;
+    crate::bridges::plugin_bridge_manager::stop_for(&slug);
 
     let project_names: Vec<String> = settings::load_machine()
         .map_err(|e| e.to_string())?
@@ -327,7 +328,6 @@ pub fn remove_plugin(slug: String) -> Result<(), String> {
         remove_plugin_data_in(consts::data_dir(), project_name, &service_id)?;
     }
 
-    crate::bridges::plugin_bridge_manager::stop_for(&slug);
     Ok(())
 }
 

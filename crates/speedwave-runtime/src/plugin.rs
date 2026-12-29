@@ -296,8 +296,7 @@ impl PluginManifest {
     }
 }
 
-/// Host-bridge declaration in `plugin.json`. Desktop spawns a `HostBridge` per project that
-/// enables the plugin, from these fields; `compose::apply_plugins_from_verified` injects `{url_env}`/`{token_env}`.
+/// Host-bridge declaration in `plugin.json`.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct HostBridgeManifest {
     /// Env var name for the bridge URL injected into the container worker.
@@ -321,10 +320,10 @@ pub struct HostBridgeManifest {
     pub pending_slot_timeout_secs: Option<u64>,
     /// Display name written into the lock file's `ideName` field.
     pub display_name: String,
-    /// Read for older manifests and ignored: the kernel assigns the port at every start.
+    /// Ignored, kept so older manifests load.
     #[serde(default)]
     pub preferred_port: Option<u16>,
-    /// Read for older manifests and ignored: the token is kept per project and plugin.
+    /// Ignored, kept so older manifests load.
     #[serde(default)]
     pub persistent_token: bool,
 }

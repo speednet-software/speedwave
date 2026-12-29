@@ -1063,7 +1063,7 @@ pub(crate) fn run_exit_cleanup(ctx: &ExitCleanupContext) -> Option<std::thread::
         }
         match plugin_bridges.lock() {
             Ok(mut bridges) => {
-                for mut bridge in bridges.take_all() {
+                for (_, mut bridge) in bridges.take_all() {
                     if bridge.stop().is_err() {
                         log::warn!("plugin bridge stop failed");
                     }
