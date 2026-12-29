@@ -1805,6 +1805,7 @@ mod tests {
 
         assert_eq!(
             bridge.lock_file_path().parent(),
+            // SSOT-allow: asserts the production default of the lock directory, nothing is written there
             Some(consts::data_dir().join("ide-bridge").as_path())
         );
     }
