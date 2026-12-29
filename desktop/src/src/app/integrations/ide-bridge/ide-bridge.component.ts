@@ -235,7 +235,7 @@ export class IdeBridgeComponent implements OnInit, OnDestroy {
     });
   }
 
-  /** Starts polling and subscribes to bridge events of this project. */
+  /** Starts polling and listening. */
   ngOnInit(): void {
     void this.systemHealth.ensurePolling();
     this.ideIntervalId = setInterval(() => void this.pollIdes(), POLL_INTERVAL_MS);
@@ -248,7 +248,7 @@ export class IdeBridgeComponent implements OnInit, OnDestroy {
       .catch(() => {});
   }
 
-  /** Cleans up the polling interval, the event fade timer and the event listener. */
+  /** Stops polling and listening. */
   ngOnDestroy(): void {
     if (this.ideIntervalId !== null) {
       clearInterval(this.ideIntervalId);
