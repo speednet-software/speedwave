@@ -1,4 +1,3 @@
-use crate::bridges::ide_bridge;
 use crate::bridges::plugin_host_bridge::PluginHostBridge;
 use crate::types::BundleReconcileStatus;
 use speedwave_runtime::api::compose::{
@@ -14,7 +13,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 use tauri::Emitter;
 
-pub(crate) type SharedIdeBridge = Arc<Mutex<HashMap<String, ide_bridge::IdeBridge>>>;
+pub(crate) type SharedIdeBridge = Arc<Mutex<HashMap<String, crate::ide_bridges::BridgeSlot>>>;
 
 pub(crate) type SharedPluginBridges = Arc<Mutex<HashMap<String, PluginHostBridge>>>;
 

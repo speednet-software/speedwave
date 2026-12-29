@@ -270,13 +270,10 @@ pub struct IdeBridge {
 }
 
 impl IdeBridge {
-    pub fn new(project: &str) -> anyhow::Result<Self> {
+    pub fn new(project: &str, data_dir: &std::path::Path) -> anyhow::Result<Self> {
         Self::with_lock_dir(
             project,
-            speedwave_runtime::api::compose::ide_lock_dir(
-                speedwave_runtime::api::consts::data_dir(),
-                project,
-            ),
+            speedwave_runtime::api::compose::ide_lock_dir(data_dir, project),
         )
     }
 
@@ -1127,7 +1124,8 @@ mod tests {
     #[test]
     #[serial_test::parallel(host_addressing)]
     fn test_ide_bridge_new_returns_valid_instance() {
-        let bridge = IdeBridge::new("resql").unwrap();
+        let data_dir = tempfile::tempdir().unwrap();
+        let bridge = IdeBridge::new("resql", data_dir.path()).unwrap();
         assert!(bridge.tcp_port > 0, "TCP port should be assigned");
         assert_eq!(
             bridge
