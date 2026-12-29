@@ -1,5 +1,5 @@
 use crate::settings::{self, MachineSettings, RegisteredProject};
-use crate::{compose, config, runtime, validation};
+use crate::{bundle, compose, config, runtime, validation};
 use std::path::Path;
 
 fn cleanup_project_dirs_in(project: &str, data_dir: &Path) {
@@ -146,7 +146,7 @@ fn add_project_with_validated_dir(
 
     let previous_active = register_project(name, &canonical, &canonical_str, data_dir)?;
     let committed = render_new_project(name, &canonical_str, data_dir)
-        .and_then(|yaml| commit_new_project(name, yaml.as_deref(), data_dir));
+        .and_then(|yaml| commit_new_project(name, &yaml, data_dir));
     if committed.is_err() {
         if let Err(e) = unregister_project(name, previous_active, data_dir) {
             log::warn!("add_project: failed to roll back the registration of '{name}': {e}");
@@ -218,40 +218,29 @@ fn unregister_project(
     .map(|_| ())
 }
 
-fn render_new_project(
-    name: &str,
-    canonical_str: &str,
-    data_dir: &Path,
-) -> anyhow::Result<Option<String>> {
+fn render_new_project(name: &str, canonical_str: &str, data_dir: &Path) -> anyhow::Result<String> {
     let (resolved, integrations) = config::resolve_project_config_in(data_dir, name)?;
-    if resolved.llm.is_unconfigured() {
-        Ok(None)
-    } else {
-        let rt = runtime::detect_runtime();
-        let rt_ref: Option<&runtime::LockedRuntime> =
-            if rt.is_available() { Some(&rt) } else { None };
-        let host_bridges = compose::host_bridges_from_disk();
-        compose::render_compose(
-            name,
-            canonical_str,
-            &resolved,
-            &integrations,
-            rt_ref,
-            &host_bridges,
-        )
-        .map(Some)
-    }
+    let rt = runtime::detect_runtime();
+    let rt_ref: Option<&runtime::LockedRuntime> = if rt.is_available() { Some(&rt) } else { None };
+    let host_bridges = compose::host_bridges_from_disk();
+    let bundle_manifest = bundle::load_current_bundle_manifest()?;
+    compose::render_compose_in(
+        data_dir,
+        name,
+        canonical_str,
+        &resolved,
+        &integrations,
+        rt_ref,
+        compose::RenderInputs {
+            bridges: &host_bridges,
+            bundle_manifest: &bundle_manifest,
+        },
+    )
 }
 
-fn commit_new_project(
-    name: &str,
-    compose_yaml: Option<&str>,
-    data_dir: &Path,
-) -> anyhow::Result<()> {
-    init_project_dirs_in(name, data_dir).and_then(|()| match compose_yaml {
-        Some(yaml) => save_compose_in(name, yaml, data_dir),
-        None => Ok(()),
-    })
+fn commit_new_project(name: &str, compose_yaml: &str, data_dir: &Path) -> anyhow::Result<()> {
+    init_project_dirs_in(name, data_dir)
+        .and_then(|()| save_compose_in(name, compose_yaml, data_dir))
 }
 
 /// Sentinel prefix on the error message when the caller tried to remove the active project.
@@ -381,7 +370,7 @@ mod tests {
     }
 
     #[test]
-    fn add_project_succeeds_without_llm_provider_and_defers_compose() {
+    fn add_project_without_llm_provider_renders_compose() {
         let tmp = tempfile::tempdir().unwrap();
         let data_dir = tmp.path().join("data");
         std::fs::create_dir_all(&data_dir).unwrap();
@@ -398,14 +387,13 @@ mod tests {
         assert!(machine.find_project("myproject").is_some());
         assert_eq!(machine.active_project.as_deref(), Some("myproject"));
         assert!(
-            !data_dir
+            data_dir
                 .join("compose")
                 .join("myproject")
                 .join("compose.yml")
-                .exists(),
-            "compose.yml must not be written before a provider is chosen"
+                .is_file(),
+            "compose.yml must be written without a provider"
         );
-        assert!(data_dir.join("compose").join("myproject").is_dir());
     }
 
     fn register(data_dir: &Path, active: Option<&str>, projects: &[(&str, &str)]) {
@@ -444,7 +432,7 @@ mod tests {
             &data_dir,
         )
         .unwrap();
-        commit_new_project("newproj", Some("services: {}\n"), &data_dir).unwrap();
+        commit_new_project("newproj", "services: {}\n", &data_dir).unwrap();
 
         assert_eq!(previous_active.as_deref(), Some("existing"));
         let machine = registry(&data_dir);
@@ -995,8 +983,8 @@ mod tests {
             .join("luke-helm")
             .join("compose.yml");
         assert!(
-            !compose_path.exists(),
-            "compose.yml must not be written before a provider is chosen, found {compose_path:?}"
+            compose_path.is_file(),
+            "compose.yml must be written without a provider, missing {compose_path:?}"
         );
 
         assert!(data_dir.join("compose").join("luke-helm").is_dir());

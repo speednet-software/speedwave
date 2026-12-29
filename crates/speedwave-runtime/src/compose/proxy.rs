@@ -292,6 +292,9 @@ fn render_proxy_config_full(
     git_forges: &[GitForge],
     anthropic: AnthropicEndpoint,
 ) -> String {
+    if llm.is_unconfigured() {
+        return serialize_proxy_config(Vec::new(), ner, git_forges);
+    }
     let mut routes = Vec::new();
 
     let anthropic_kind = match llm.active_provider().map(|p| p.kind) {
@@ -361,6 +364,14 @@ fn render_proxy_config_full(
         }
     }
 
+    serialize_proxy_config(routes, ner, git_forges)
+}
+
+fn serialize_proxy_config(
+    routes: Vec<RenderRoute>,
+    ner: Option<&super::pii_ner::NerRenderConfig>,
+    git_forges: &[GitForge],
+) -> String {
     serde_json::to_string(&RenderConfig {
         routes,
         ner,
@@ -419,6 +430,13 @@ mod tests {
             has_api_key: false,
             context_tokens: None,
             has_custom_headers: false,
+        }
+    }
+
+    fn active_of(provider_id: &str) -> LlmActive {
+        LlmActive {
+            provider_id: provider_id.into(),
+            model: None,
         }
     }
 
@@ -670,6 +688,7 @@ mod tests {
                 has_api_key: true,
                 ..entry("my-or", LlmProviderKind::OpenRouter)
             }],
+            active: Some(active_of("my-or")),
             ..Default::default()
         };
         let json = render_proxy_config(&llm);
@@ -696,6 +715,19 @@ mod tests {
     }
 
     #[test]
+    fn a_project_without_an_active_provider_renders_no_route() {
+        let mut logged_out = full_provider_mix();
+        logged_out.active = None;
+        let dangling = LlmConfig {
+            active: Some(active_of("ghost")),
+            ..full_provider_mix()
+        };
+        for llm in [LlmConfig::default(), logged_out, dangling] {
+            assert_eq!(render_proxy_config(&llm), r#"{"routes":[]}"#);
+        }
+    }
+
+    #[test]
     fn local_route_carries_kind_and_id() {
         let out = render_proxy_config(&full_provider_mix());
         assert!(out.contains(
@@ -714,6 +746,7 @@ mod tests {
                     base_url: Some(stored.into()),
                     ..entry("local", LlmProviderKind::Local)
                 }],
+                active: Some(active_of("local")),
                 ..Default::default()
             };
             let json = render_proxy_config(&llm);
@@ -731,6 +764,7 @@ mod tests {
                 base_url: Some("http://host.docker.internal:9000/v1".into()),
                 ..entry("local", LlmProviderKind::Local)
             }],
+            active: Some(active_of("local")),
             ..Default::default()
         };
         let out = render_proxy_config(&llm);
@@ -754,6 +788,7 @@ mod tests {
                     ..entry("anthropic-key", LlmProviderKind::AnthropicApiKey)
                 },
             ],
+            active: Some(active_of("openrouter")),
             ..Default::default()
         };
         let json = render_proxy_config(&llm);
@@ -767,6 +802,7 @@ mod tests {
     fn render_oauth_only_has_anthropic_passthrough_only() {
         let llm = LlmConfig {
             providers: vec![entry("anthropic", LlmProviderKind::AnthropicOauth)],
+            active: Some(active_of("anthropic")),
             ..Default::default()
         };
         let json = render_proxy_config(&llm);
@@ -1265,6 +1301,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let llm = LlmConfig {
             providers: vec![entry("local", LlmProviderKind::Local)],
+            active: Some(active_of("local")),
             ..Default::default()
         };
         let content = rendered_content(dir.path(), &llm, &[]);
@@ -1296,6 +1333,7 @@ mod tests {
                 has_api_key: true,
                 ..entry("openrouter", LlmProviderKind::OpenRouter)
             }],
+            active: Some(active_of("openrouter")),
             ..Default::default()
         };
         let content2 = rendered_content(dir.path(), &llm2, &[]);
@@ -1349,6 +1387,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let llm = LlmConfig {
             providers: vec![entry("local", LlmProviderKind::Local)],
+            active: Some(active_of("local")),
             ..Default::default()
         };
         let content = rendered_content(dir.path(), &llm, &[]);
@@ -1427,7 +1466,7 @@ mod tests {
                 has_api_key: true,
                 ..entry("local", LlmProviderKind::Local)
             }],
-            active: None,
+            active: Some(active_of("local")),
             ..LlmConfig::default()
         };
         write_llm_provider_key_in(dir.path(), "proj", "local", "sk-real").unwrap();

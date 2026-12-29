@@ -255,6 +255,26 @@ fn reject_routed_mid_conversation_system(
     )
 }
 
+const NO_PROVIDER_MESSAGE: &str =
+    "No LLM provider selected. Choose one in Speedwave Desktop → Settings → LLM providers.";
+
+fn reject_without_provider(cfg: &Config) -> Option<Response> {
+    if !cfg.routes.is_empty() {
+        return None;
+    }
+    log::info!("proxy req: no LLM provider is selected, answering 400 locally");
+    Some(
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "type": "error",
+                "error": {"type": "invalid_request_error", "message": NO_PROVIDER_MESSAGE}
+            })),
+        )
+            .into_response(),
+    )
+}
+
 /// Cap on a logged upstream connection error: long enough for reqwest's full source chain.
 const MAX_LOGGED_UPSTREAM_ERROR: usize = 600;
 
@@ -298,6 +318,10 @@ pub async fn messages(State(cfg): State<Arc<Config>>, headers: HeaderMap, body: 
                 .into_response();
         }
     };
+
+    if let Some(rejection) = reject_without_provider(&cfg) {
+        return rejection;
+    }
 
     if let Some(rejection) = reject_routed_mid_conversation_system(&cfg, &parsed) {
         return rejection;
