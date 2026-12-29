@@ -1,5 +1,6 @@
 use crate::history::SubagentCall;
-use speedwave_runtime::api::harness_session::{claude_code_tool, TurnUsage};
+use speedwave_runtime::api::harness::claude_code_tool;
+use speedwave_runtime::api::harness_session::TurnUsage;
 
 const USAGE_INPUT_TOKENS: &str = "input_tokens";
 const USAGE_OUTPUT_TOKENS: &str = "output_tokens";
@@ -27,7 +28,7 @@ pub(crate) fn subagent_calls(parsed: &serde_json::Value) -> Vec<SubagentCall> {
                 tool_id: tool_id.to_string(),
                 tool_name: tool_name.to_string(),
                 kind,
-                input,
+                input: input.into(),
             })
         })
         .collect()

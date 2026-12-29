@@ -8,7 +8,8 @@ use crate::history::{
 };
 use serde::Deserialize;
 use speedwave_runtime::api::consts;
-use speedwave_runtime::api::harness_session::{self, claude_code_tool, TurnOrigin, TurnUsage};
+use speedwave_runtime::api::harness::claude_code_tool;
+use speedwave_runtime::api::harness_session::{self, TurnOrigin, TurnUsage};
 
 pub(crate) fn sessions_dir_impl(data_dir: &Path, project: &str) -> PathBuf {
     let projects_dir =
@@ -489,7 +490,7 @@ fn parse_assistant_message(parsed: &serde_json::Value) -> Option<ConversationMes
                         tool_id: block["id"].as_str().unwrap_or_default().to_string(),
                         tool_name: name.to_string(),
                         tool_kind,
-                        input,
+                        input: input.into(),
                         result: None,
                         is_error: false,
                         activities: Vec::new(),

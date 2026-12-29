@@ -5,8 +5,7 @@
 
 use super::control::{generated_title, Timeouts};
 use super::launch::{
-    assemble, soft_impose_target, validate_launch_model, validate_message_id, validate_session_id,
-    LaunchInputs, Plan, Provider,
+    assemble, soft_impose_target, validate_message_id, LaunchInputs, Plan, Provider,
 };
 use super::session::{connect, launch, list_over, Process, Resume, SessionRequest, Transport};
 use super::*;
@@ -1073,21 +1072,6 @@ fn a_generated_title_is_the_trimmed_title_of_the_answer_and_nothing_else() {
 }
 
 #[test]
-fn a_session_id_is_a_lowercase_uuid() {
-    assert!(validate_session_id("550e8400-e29b-41d4-a716-446655440000").is_ok());
-    for refused in [
-        "",
-        "550E8400-e29b-41d4-a716-446655440000",
-        "../../etc/passwd",
-        "550e8400-e29b-41d4-a716",
-        "550e8400-e29b-41d4-a716-44665544000g",
-        "550e8400-e29b-41d4-a716-4466554400001",
-    ] {
-        assert!(validate_session_id(refused).is_err(), "{refused:?}");
-    }
-}
-
-#[test]
 fn a_message_id_to_resume_from_is_a_short_word_of_letters_digits_dash_and_underscore() {
     assert!(validate_message_id("550e8400-e29b-41d4-a716-446655440000").is_ok());
     assert!(validate_message_id("msg_01AbC-x").is_ok());
@@ -1095,23 +1079,6 @@ fn a_message_id_to_resume_from_is_a_short_word_of_letters_digits_dash_and_unders
         assert!(validate_message_id(refused).is_err(), "{refused:?}");
     }
     assert!(validate_message_id(&"a".repeat(129)).is_err());
-}
-
-#[test]
-fn launch_models_are_aliases_or_claude_wire_ids() {
-    assert!(validate_launch_model("opus").is_ok());
-    assert!(validate_launch_model("claude-opus-4-8[1m]").is_ok());
-    assert!(validate_launch_model("").is_err());
-    assert!(validate_launch_model(&"a".repeat(129)).is_err());
-    for refused in [
-        "gpt-5",
-        "llama3.3",
-        "claude-a b",
-        "claude-a\nb",
-        "openrouter/z-ai/glm-5.2",
-    ] {
-        assert!(validate_launch_model(refused).is_err(), "{refused:?}");
-    }
 }
 
 #[test]
@@ -1139,17 +1106,4 @@ fn the_tool_input_reads_back_what_it_serialized_for_the_front() {
     let read: ToolInput = serde_json::from_value(shown).expect("readable");
 
     assert_eq!(read.normalized(), &input);
-}
-
-#[test]
-fn a_claude_code_transcript_call_gets_its_kind_and_normalized_input() {
-    let (kind, input) = claude_code_tool("Bash", r#"{"command":"ls"}"#);
-
-    assert_eq!(kind, ToolKind::Bash);
-    assert_eq!(
-        input.normalized(),
-        &NormalizedToolInput::Bash {
-            command: "ls".to_string()
-        }
-    );
 }

@@ -437,7 +437,7 @@ mod tests {
 
     #[test]
     fn a_harness_declaring_the_claude_code_slug_gets_no_subscription_route() {
-        let impostor = crate::harness::HarnessPlugin::new(
+        let impostor = crate::harness::test_support::plugin(
             crate::harness::claude_code().manifest().clone(),
             "speedwave-harness-claude-code",
         );
@@ -466,7 +466,7 @@ mod tests {
     fn a_harness_that_speaks_no_wire_format_of_the_proxy_gets_no_routes() {
         let mut manifest = crate::harness::claude_code().manifest().clone();
         manifest.wire_formats.clear();
-        let silent = crate::harness::HarnessPlugin::new(manifest, crate::build::IMAGE_CLAUDE);
+        let silent = crate::harness::test_support::plugin(manifest, crate::build::IMAGE_CLAUDE);
 
         let rendered = render_proxy_config_full(
             &full_provider_mix(),

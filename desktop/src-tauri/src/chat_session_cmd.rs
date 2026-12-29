@@ -399,10 +399,10 @@ fn validate_model_pick(model: &str) -> Result<(), String> {
     if model.is_empty() {
         return Err("model must not be empty".to_string());
     }
-    if model.len() > harness_session::MAX_MODEL_ID_LEN {
+    if model.len() > harness_session::MAX_MODEL_LEN {
         return Err(format!(
             "model id is longer than {} bytes",
-            harness_session::MAX_MODEL_ID_LEN
+            harness_session::MAX_MODEL_LEN
         ));
     }
     if model.chars().any(|c| c.is_whitespace() || c.is_control()) {
@@ -1316,7 +1316,7 @@ mod tests {
         ] {
             assert_eq!(validate_model_pick(good), Ok(()), "{good}");
         }
-        let too_long = "m".repeat(harness_session::MAX_MODEL_ID_LEN + 1);
+        let too_long = "m".repeat(harness_session::MAX_MODEL_LEN + 1);
         for bad in [
             "",
             " claude-haiku-4-5",

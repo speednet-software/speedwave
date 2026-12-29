@@ -202,7 +202,8 @@ mod tests {
     fn a_harness_without_the_subscription_route_needs_no_login() {
         let mut manifest = claude_code().manifest().clone();
         manifest.model_access = vec![ModelAccess::ApiKey];
-        let plugin = HarnessPlugin::new(manifest, "speedwave-harness-claude-code");
+        let plugin =
+            crate::harness::test_support::plugin(manifest, "speedwave-harness-claude-code");
         let settings = with_active_kind(LlmProviderKind::AnthropicOauth, "p1");
 
         assert!(!needs_login(&plugin, &settings));

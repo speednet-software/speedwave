@@ -10,6 +10,7 @@ use speedwave_harness_protocol::{
 };
 
 use crate::lines::{is_sidechain_event, subagent_calls, tool_result_text};
+use crate::session_id::check_session_id;
 use crate::tool_input::{normalize_tool_input, tool_kind};
 use crate::usage::turn_usage_from_jsonl;
 
@@ -100,23 +101,7 @@ pub(crate) fn read_conversation(
 }
 
 fn validate_session_id(id: &str) -> Result<(), HistoryError> {
-    let parts: Vec<&str> = id.split('-').collect();
-    if parts.len() != 5 {
-        return Err(invalid_session_id());
-    }
-    let expected_lens = [8, 4, 4, 4, 12];
-    for (part, &expected_len) in parts.iter().zip(&expected_lens) {
-        if part.len() != expected_len {
-            return Err(invalid_session_id());
-        }
-        if !part
-            .chars()
-            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
-        {
-            return Err(invalid_session_id());
-        }
-    }
-    Ok(())
+    check_session_id(id).map_err(|_| invalid_session_id())
 }
 
 fn invalid_session_id() -> HistoryError {

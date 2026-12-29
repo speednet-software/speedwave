@@ -249,10 +249,10 @@ pub mod api {
     /// Items of `harness` that other crates use.
     pub mod harness {
         pub use crate::harness::{
-            check_signed_in, claude_code, claude_code_version, needs_login, probe_signed_in,
-            HarnessAdapter, HarnessAuthProbe, HarnessCapabilities, HarnessCredentials,
-            HarnessImage, HarnessInteractive, HarnessLogin, HarnessManifest, HarnessPlugin,
-            Interactive, ModelAccess, WireFormat,
+            check_signed_in, claude_code, claude_code_tool, claude_code_version, needs_login,
+            probe_signed_in, HarnessAdapter, HarnessAuthProbe, HarnessCapabilities,
+            HarnessCredentials, HarnessImage, HarnessInteractive, HarnessLogin, HarnessManifest,
+            HarnessPlugin, Interactive, ModelAccess, WireFormat,
         };
     }
     /// Items of `host_listener` that other crates use.
@@ -412,7 +412,16 @@ pub mod api {
     }
     /// Items of `harness_session` that other crates use.
     pub mod harness_session {
-        pub use crate::harness_session::*;
+        pub use crate::harness_session::{
+            invalidate_commands, list_commands_without_session, open, validate_message_id,
+            validate_session_id, AccountInfo, ControlError, ControlQuery, HarnessSession,
+            HistoryBlock, HistoryMessage, HistoryRole, InstanceSlot, ModelRow, ModelSwitchOutcome,
+            NormalizedToolInput, OpenError, OperationError, OperationFailure, PendingTitle, Resume,
+            ResumeSnapshot, SessionEnd, SessionError, SessionEvent, SessionEvents, SessionInfo,
+            SessionRequest, SlashCommand, SlashKind, StreamEvent, SubagentCall, TaskState,
+            ToolInput, ToolKind, TurnOrigin, TurnUsage, WireContentBlock, WorkflowAgent,
+            WorkflowPhase, MAX_MODEL_LEN, MODEL_SETTLE_WAIT,
+        };
     }
     /// Items of `resources` that other crates use.
     pub mod resources {

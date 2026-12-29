@@ -1,3 +1,4 @@
+use super::claude_code_rules;
 use super::manifest::{parse_harness_manifest, HarnessManifest};
 use super::trust;
 use std::sync::LazyLock;
@@ -11,13 +12,25 @@ pub(super) const CLAUDE_CODE_MANIFEST: &str =
 pub struct HarnessPlugin {
     manifest: HarnessManifest,
     image_name: String,
+    rules: &'static dyn HarnessRules,
+}
+
+pub(super) trait HarnessRules: std::fmt::Debug + Sync {
+    fn validate_session_id(&self, id: &str) -> Result<(), String>;
+    fn validate_model(&self, model: &str) -> Result<(), String>;
+    fn picker_settings(&self, user_picker: Option<&serde_json::Value>) -> Option<String>;
 }
 
 impl HarnessPlugin {
-    pub(crate) fn new(manifest: HarnessManifest, image_name: impl Into<String>) -> Self {
+    fn new(
+        manifest: HarnessManifest,
+        image_name: impl Into<String>,
+        rules: &'static dyn HarnessRules,
+    ) -> Self {
         Self {
             manifest,
             image_name: image_name.into(),
+            rules,
         }
     }
 
@@ -35,11 +48,30 @@ impl HarnessPlugin {
     pub fn grants_subscription_route(&self) -> bool {
         trust::grants_subscription_route(&self.manifest.slug, &self.image_name)
     }
+
+    /// Accepts the session ids this harness writes.
+    pub fn validate_session_id(&self, id: &str) -> Result<(), String> {
+        self.rules.validate_session_id(id)
+    }
+
+    /// Accepts the model ids this harness takes at launch.
+    pub fn validate_model(&self, model: &str) -> Result<(), String> {
+        self.rules.validate_model(model)
+    }
+
+    /// The settings document that adds this harness's own rows to the model picker, if any.
+    pub fn picker_settings(&self, user_picker: Option<&serde_json::Value>) -> Option<String> {
+        self.rules.picker_settings(user_picker)
+    }
 }
 
 static CLAUDE_CODE: LazyLock<HarnessPlugin> =
     LazyLock::new(|| match parse_harness_manifest(CLAUDE_CODE_MANIFEST) {
-        Ok(manifest) => HarnessPlugin::new(manifest, crate::build::IMAGE_CLAUDE),
+        Ok(manifest) => HarnessPlugin::new(
+            manifest,
+            crate::build::IMAGE_CLAUDE,
+            &claude_code_rules::RULES,
+        ),
         Err(e) => panic!("the bundled Claude Code plugin manifest is invalid: {e:#}"),
     });
 
@@ -51,6 +83,15 @@ pub fn claude_code() -> &'static HarnessPlugin {
 /// The pinned Claude Code version, the single source of the pin.
 pub fn claude_code_version() -> &'static str {
     &claude_code().manifest.version_pin
+}
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::*;
+
+    pub(crate) fn plugin(manifest: HarnessManifest, image_name: &str) -> HarnessPlugin {
+        HarnessPlugin::new(manifest, image_name, &claude_code_rules::RULES)
+    }
 }
 
 #[cfg(test)]
@@ -76,7 +117,7 @@ mod tests {
 
     #[test]
     fn a_plugin_declaring_the_claude_code_slug_gets_no_subscription_route() {
-        let impostor = HarnessPlugin::new(
+        let impostor = test_support::plugin(
             claude_code().manifest().clone(),
             "speedwave-harness-claude-code",
         );

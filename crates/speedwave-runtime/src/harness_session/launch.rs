@@ -1,15 +1,10 @@
 use super::session::{Resume, SessionRequest};
 use super::OpenError;
 use crate::config::{self, LlmProviderKind};
-use crate::defaults::{
-    CLAUDE_CODE_MODEL_ALIASES, DEFAULT_FLAGS, DEFAULT_MODEL_ALIAS, EFFORT_LEVELS,
-    ONE_MILLION_SUFFIX,
-};
+use crate::defaults::{DEFAULT_FLAGS, DEFAULT_MODEL_ALIAS, EFFORT_LEVELS};
+use crate::harness::claude_code;
 use speedwave_claude_code_adapter::CONTAINER_PROJECT_DIR;
 use speedwave_harness_protocol::{CoreMessage, ResumeSnapshot};
-
-/// Longest model id a session takes, in bytes.
-pub const MAX_MODEL_ID_LEN: usize = 128;
 
 const MAX_MESSAGE_ID_LEN: usize = 128;
 
@@ -102,7 +97,7 @@ pub(super) fn assemble(request: &SessionRequest, inputs: LaunchInputs) -> Result
         None
     };
     let launch_settings = is_anthropic
-        .then(|| super::picker::picker_settings_arg(inputs.model_picker.as_ref()))
+        .then(|| claude_code().picker_settings(inputs.model_picker.as_ref()))
         .flatten();
     let spawn_impose = inputs.rendered_model.as_deref().and_then(|rendered| {
         soft_impose_target(
@@ -178,56 +173,20 @@ fn launch_effort_level(effort_pin: Option<&str>) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Accepts the model ids Claude Code takes at launch: its aliases and `claude-` wire ids.
-pub fn validate_launch_model(model: &str) -> Result<(), String> {
-    if model.is_empty() {
-        return Err("model id must not be empty".to_string());
-    }
-    if model.len() > MAX_MODEL_ID_LEN {
-        return Err(format!("model id too long (max {MAX_MODEL_ID_LEN} chars)"));
-    }
-    let base = model.strip_suffix(ONE_MILLION_SUFFIX).unwrap_or(model);
-    let alias = CLAUDE_CODE_MODEL_ALIASES.contains(&base);
-    let claude_shaped = base.starts_with("claude-")
-        && base
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.');
-    if !alias && !claude_shaped {
-        return Err(format!("not an Anthropic model id or alias: {model}"));
-    }
-    Ok(())
-}
-
 fn launch_model_id(pin: Option<&str>, model_override: Option<&str>) -> Result<String, String> {
-    if let Some(model) = model_override {
-        validate_launch_model(model)?;
-        return Ok(model.to_string());
+    let harness = claude_code();
+    match model_override {
+        Some(model) => harness.validate_model(model).map(|()| model.to_string()),
+        None => Ok(pin
+            .filter(|m| harness.validate_model(m).is_ok())
+            .map(str::to_string)
+            .unwrap_or_else(|| DEFAULT_MODEL_ALIAS.to_string())),
     }
-    Ok(pin
-        .filter(|m| validate_launch_model(m).is_ok())
-        .map(str::to_string)
-        .unwrap_or_else(|| DEFAULT_MODEL_ALIAS.to_string()))
 }
 
-/// Accepts a harness session id of the shape Claude Code writes: a lowercase UUID.
+/// Accepts a session id of the harness.
 pub fn validate_session_id(id: &str) -> Result<(), String> {
-    let parts: Vec<&str> = id.split('-').collect();
-    if parts.len() != 5 {
-        return Err("invalid session id: expected UUID format".to_string());
-    }
-    let expected_lens = [8, 4, 4, 4, 12];
-    for (part, &expected_len) in parts.iter().zip(&expected_lens) {
-        if part.len() != expected_len {
-            return Err("invalid session id: wrong segment length".to_string());
-        }
-        if !part
-            .chars()
-            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
-        {
-            return Err("invalid session id: non-hex or uppercase character".to_string());
-        }
-    }
-    Ok(())
+    claude_code().validate_session_id(id)
 }
 
 /// Accepts the id of a message to resume from.

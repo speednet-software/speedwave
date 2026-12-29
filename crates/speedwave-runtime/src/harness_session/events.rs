@@ -29,15 +29,6 @@ impl ToolInput {
     }
 }
 
-/// Kind and input of a tool call that a Claude Code transcript file recorded.
-pub fn claude_code_tool(tool_name: &str, input_json: &str) -> (ToolKind, ToolInput) {
-    let input = speedwave_claude_code_adapter::normalize_tool_input(tool_name, input_json);
-    (
-        speedwave_claude_code_adapter::tool_kind(tool_name),
-        ToolInput(input),
-    )
-}
-
 impl From<NormalizedToolInput> for ToolInput {
     fn from(input: NormalizedToolInput) -> Self {
         Self(input)
