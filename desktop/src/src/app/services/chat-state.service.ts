@@ -214,6 +214,17 @@ export class ChatStateService {
   }
 
   /**
+   * Opens a tab in the active tab's project, or the default project when no tab is open.
+   * @returns The new tab's id.
+   */
+  async openTabInCurrentProject(): Promise<string> {
+    const project = this.currentProject();
+    return project === null
+      ? Promise.reject(new Error(NEW_CONVERSATION_NO_PROJECT))
+      : this.openTab(project);
+  }
+
+  /**
    * Opens a tab in a project.
    * @param project - The project the tab belongs to for its whole life.
    * @returns The new tab's id.
@@ -229,32 +240,6 @@ export class ChatStateService {
     await store.init();
     this.setActiveTab(store.tabId);
     return store.tabId;
-  }
-
-  /**
-   * Opens a tab in the active tab's project, or the default project when no tab is open.
-   * @returns The new tab's id.
-   */
-  async openTabInCurrentProject(): Promise<string> {
-    const project = this.currentProject();
-    return project === null
-      ? Promise.reject(new Error(NEW_CONVERSATION_NO_PROJECT))
-      : this.openTab(project);
-  }
-
-  private async openTabResuming(sessionId: string, project: string): Promise<void> {
-    const store = this.makeStore(project);
-    store.setResumeDecider(this._resumeDecider);
-    this.addStore(store);
-    await this.ensureListeners();
-    await store.resumeConversation(sessionId);
-    this.setActiveTab(store.tabId);
-  }
-
-  private addStore(store: ChatSessionStore): void {
-    const map = new Map(this._tabs());
-    map.set(store.tabId, store);
-    this._tabs.set(map);
   }
 
   /**
@@ -321,20 +306,6 @@ export class ChatStateService {
       await teardown;
       await fresh.init();
     }
-  }
-
-  private setActiveTab(tabId: string): void {
-    this._activeTabId.set(tabId);
-    this.slash.setActiveSession(tabId);
-    const open = this._tabs();
-    this._recentTabIds = [
-      tabId,
-      ...this._recentTabIds.filter((id) => id !== tabId && open.has(id)),
-    ];
-  }
-
-  private makeStore(project: string): ChatSessionStore {
-    return new ChatSessionStore(crypto.randomUUID(), project, this.deps);
   }
 
   private async teardownTab(store: ChatSessionStore): Promise<void> {
@@ -416,54 +387,6 @@ export class ChatStateService {
    */
   setChatViewOpen(open: boolean): void {
     this._chatViewOpen.set(open);
-  }
-
-  /**
-   * Resumes a conversation.
-   * @param sessionId - Session UUID to resume.
-   * @param project - Project whose conversation list the session was chosen from.
-   */
-  async openConversation(
-    sessionId: string,
-    project: string | null = this.activeTabProject()
-  ): Promise<void> {
-    if (this._closingTabs.size > 0) await this.closingTabsSettled();
-    const owner = this.findTabOwning(sessionId) ?? (await this.backendOwnerOf(sessionId));
-    if (owner) {
-      this.activateTab(owner.tabId);
-      if (owner.sessionEnded()) {
-        await owner.resumeConversation(sessionId);
-      }
-    } else if (project === null) {
-      this.activeStore().reportError(NEW_CONVERSATION_NO_PROJECT);
-    } else if (this.canOpenTab()) {
-      await this.openTabResuming(sessionId, project);
-    } else {
-      await this.resumeInPlace(sessionId, project);
-    }
-  }
-
-  private findTabOwning(sessionId: string): ChatSessionStore | undefined {
-    for (const store of this._tabs().values()) {
-      if (store.lastKnownSessionId === sessionId || store.optimisticSessionId === sessionId) {
-        return store;
-      }
-    }
-    return undefined;
-  }
-
-  private async resumeInPlace(sessionId: string, project: string): Promise<void> {
-    const active = this.activeStore();
-    const target =
-      active.project === project
-        ? active
-        : Array.from(this._tabs().values()).find((store) => store.project === project);
-    if (target === undefined) {
-      active.reportError(CHAT_TAB_LIMIT_NOTICE);
-    } else {
-      this.activateTab(target.tabId);
-      await target.resumeConversation(sessionId);
-    }
   }
 
   /** Stable per-tab id sent on every session-scoped Tauri command; the active tab's id. */
@@ -797,6 +720,83 @@ export class ChatStateService {
    */
   resumeConversation(sessionId: string, project?: string | null): Promise<void> {
     return this.openConversation(sessionId, project);
+  }
+
+  /**
+   * Resumes a conversation.
+   * @param sessionId - Session UUID to resume.
+   * @param project - Project whose conversation list the session was chosen from.
+   */
+  async openConversation(
+    sessionId: string,
+    project: string | null = this.activeTabProject()
+  ): Promise<void> {
+    if (this._closingTabs.size > 0) await this.closingTabsSettled();
+    const owner = this.findTabOwning(sessionId) ?? (await this.backendOwnerOf(sessionId));
+    if (owner) {
+      this.activateTab(owner.tabId);
+      if (owner.sessionEnded()) {
+        await owner.resumeConversation(sessionId);
+      }
+    } else if (project === null) {
+      this.activeStore().reportError(NEW_CONVERSATION_NO_PROJECT);
+    } else if (this.canOpenTab()) {
+      await this.openTabResuming(sessionId, project);
+    } else {
+      await this.resumeInPlace(sessionId, project);
+    }
+  }
+
+  private async openTabResuming(sessionId: string, project: string): Promise<void> {
+    const store = this.makeStore(project);
+    store.setResumeDecider(this._resumeDecider);
+    this.addStore(store);
+    await this.ensureListeners();
+    await store.resumeConversation(sessionId);
+    this.setActiveTab(store.tabId);
+  }
+
+  private findTabOwning(sessionId: string): ChatSessionStore | undefined {
+    for (const store of this._tabs().values()) {
+      if (store.lastKnownSessionId === sessionId || store.optimisticSessionId === sessionId) {
+        return store;
+      }
+    }
+    return undefined;
+  }
+
+  private async resumeInPlace(sessionId: string, project: string): Promise<void> {
+    const active = this.activeStore();
+    const target =
+      active.project === project
+        ? active
+        : Array.from(this._tabs().values()).find((store) => store.project === project);
+    if (target === undefined) {
+      active.reportError(CHAT_TAB_LIMIT_NOTICE);
+    } else {
+      this.activateTab(target.tabId);
+      await target.resumeConversation(sessionId);
+    }
+  }
+
+  private addStore(store: ChatSessionStore): void {
+    const map = new Map(this._tabs());
+    map.set(store.tabId, store);
+    this._tabs.set(map);
+  }
+
+  private setActiveTab(tabId: string): void {
+    this._activeTabId.set(tabId);
+    this.slash.setActiveSession(tabId);
+    const open = this._tabs();
+    this._recentTabIds = [
+      tabId,
+      ...this._recentTabIds.filter((id) => id !== tabId && open.has(id)),
+    ];
+  }
+
+  private makeStore(project: string): ChatSessionStore {
+    return new ChatSessionStore(crypto.randomUUID(), project, this.deps);
   }
 
   /** Re-reads `get_llm_config()` and updates the chat fallback-chain cache. */
