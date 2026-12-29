@@ -140,8 +140,9 @@ fn get_conversation_in(
 }
 
 fn delete_conversation_in(data_dir: &Path, project: &str, session_id: &str) -> anyhow::Result<()> {
+    claude_history::delete_conversation_impl(data_dir, project, session_id)?;
     ChatHistory::open(data_dir, project)?.delete(session_id)?;
-    claude_history::delete_conversation_impl(data_dir, project, session_id)
+    Ok(())
 }
 
 fn front_summary(summary: StoredSummary) -> ConversationSummary {
@@ -510,6 +511,27 @@ mod tests {
             .unwrap()
             .is_empty());
         assert!(get_conversation_in(dir.path(), "demo", SHARED).is_err());
+    }
+
+    #[test]
+    fn a_stored_copy_stays_when_the_harness_file_cannot_be_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        store(
+            dir.path(),
+            SHARED,
+            vec![message(
+                HistoryRole::User,
+                "stored copy",
+                "2026-12-02T10:00:00.000Z",
+            )],
+        );
+        let blocked =
+            claude_history::sessions_dir_impl(dir.path(), "demo").join(format!("{SHARED}.jsonl"));
+        std::fs::create_dir_all(blocked.join("inner")).unwrap();
+
+        assert!(delete_conversation_in(dir.path(), "demo", SHARED).is_err());
+
+        assert_eq!(list_conversations_in(dir.path(), "demo").unwrap().len(), 1);
     }
 
     #[test]
