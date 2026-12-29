@@ -708,9 +708,6 @@ fn main() {
             slack_message_footer::write_effective_files_at_start(
                 speedwave_runtime::api::consts::data_dir(),
             );
-            speedwave_runtime::api::session::remove_stale_session_id_files(
-                speedwave_runtime::api::consts::data_dir(),
-            );
 
             if setup_started {
                 init_and_start_ide_bridge(&ide_bridge, app.handle());

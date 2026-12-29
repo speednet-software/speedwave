@@ -115,8 +115,6 @@ fn run() -> anyhow::Result<()> {
         }
     }
 
-    speedwave_runtime::api::session::remove_stale_session_id_files(consts::data_dir());
-
     maybe_print_update_hint();
 
     if command_needs(&action).plugin_audit {
