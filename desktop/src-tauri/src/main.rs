@@ -1067,6 +1067,7 @@ fn main() {
             chat_session_cmd::resume_conversation,
             project_cmd::list_projects,
             project_cmd::set_default_project,
+            project_cmd::reorder_projects,
             containers_cmd::add_project,
             containers_cmd::remove_project,
             system_health_cmd::get_system_health,

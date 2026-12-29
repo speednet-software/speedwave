@@ -266,6 +266,11 @@ pub fn set_default_project(name: &str) -> anyhow::Result<()> {
     set_default_project_in(name, crate::consts::data_dir())
 }
 
+/// Stores the registered projects in the given order.
+pub fn reorder_projects(names: &[String]) -> anyhow::Result<()> {
+    reorder_projects_in(names, crate::consts::data_dir())
+}
+
 fn remove_project_with_data_dir(name: &str, data_dir: &Path) -> anyhow::Result<()> {
     validation::validate_project_name(name)?;
 
@@ -307,6 +312,34 @@ fn set_default_project_in(name: &str, data_dir: &Path) -> anyhow::Result<()> {
         };
     })?;
     chosen
+}
+
+fn reorder_projects_in(names: &[String], data_dir: &Path) -> anyhow::Result<()> {
+    let mut reordered = Ok(());
+    settings::update_machine_in(data_dir, |machine| {
+        reordered = ordered_projects(&machine.projects, names).map(|projects| {
+            machine.projects = projects;
+        });
+    })?;
+    reordered
+}
+
+fn ordered_projects(
+    registered: &[RegisteredProject],
+    names: &[String],
+) -> anyhow::Result<Vec<RegisteredProject>> {
+    let ordered: Vec<RegisteredProject> = names
+        .iter()
+        .filter_map(|name| registered.iter().find(|p| &p.name == name).cloned())
+        .collect();
+    let distinct: std::collections::HashSet<&String> = names.iter().collect();
+    if ordered.len() != names.len()
+        || distinct.len() != names.len()
+        || names.len() != registered.len()
+    {
+        anyhow::bail!("project order must list every registered project exactly once");
+    }
+    Ok(ordered)
 }
 
 fn registered_position(machine: &MachineSettings, name: &str) -> anyhow::Result<usize> {
@@ -1326,6 +1359,94 @@ mod tests {
             registry(&data_dir).default_project.as_deref(),
             Some("first")
         );
+    }
+
+    const ORDER_ERROR: &str = "project order must list every registered project exactly once";
+
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|n| n.to_string()).collect()
+    }
+
+    fn three_projects(data_dir: &Path) {
+        register(
+            data_dir,
+            Some("beta"),
+            &[
+                ("alpha", "/work/alpha"),
+                ("beta", "/work/beta"),
+                ("gamma", "/work/gamma"),
+            ],
+        );
+    }
+
+    #[test]
+    fn reorder_projects_stores_the_given_order_and_keeps_dirs_and_default() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        three_projects(&data_dir);
+
+        reorder_projects_in(&names(&["gamma", "alpha", "beta"]), &data_dir).unwrap();
+
+        let machine = registry(&data_dir);
+        let stored: Vec<(&str, &str)> = machine
+            .projects
+            .iter()
+            .map(|p| (p.name.as_str(), p.dir.as_str()))
+            .collect();
+        assert_eq!(
+            stored,
+            vec![
+                ("gamma", "/work/gamma"),
+                ("alpha", "/work/alpha"),
+                ("beta", "/work/beta")
+            ]
+        );
+        assert_eq!(machine.default_project.as_deref(), Some("beta"));
+    }
+
+    #[test]
+    fn reorder_projects_rejects_a_list_that_misses_a_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        three_projects(&data_dir);
+        let before = registry(&data_dir).projects;
+
+        let error = reorder_projects_in(&names(&["gamma", "alpha"]), &data_dir)
+            .unwrap_err()
+            .to_string();
+
+        assert_eq!(error, ORDER_ERROR);
+        assert_eq!(registry(&data_dir).projects, before);
+    }
+
+    #[test]
+    fn reorder_projects_rejects_a_duplicate_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        three_projects(&data_dir);
+        let before = registry(&data_dir).projects;
+
+        let error = reorder_projects_in(&names(&["gamma", "gamma", "alpha"]), &data_dir)
+            .unwrap_err()
+            .to_string();
+
+        assert_eq!(error, ORDER_ERROR);
+        assert_eq!(registry(&data_dir).projects, before);
+    }
+
+    #[test]
+    fn reorder_projects_rejects_an_unregistered_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        three_projects(&data_dir);
+        let before = registry(&data_dir).projects;
+
+        let error = reorder_projects_in(&names(&["gamma", "alpha", "other"]), &data_dir)
+            .unwrap_err()
+            .to_string();
+
+        assert_eq!(error, ORDER_ERROR);
+        assert_eq!(registry(&data_dir).projects, before);
     }
 
     fn add_two(tmp: &Path, data_dir: &Path) {

@@ -3,6 +3,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { HealthViewComponent } from './health-view.component';
 import { TauriService } from '../services/tauri.service';
+import { ProjectStateService } from '../services/project-state.service';
 import { MockTauriService } from '../testing/mock-tauri.service';
 import {
   makeProject,
@@ -597,6 +598,23 @@ describe('HealthViewComponent', () => {
       expect(text('health-bridge')).toContain('disconnected');
       expect(text('health-bridge')).toContain('1 detected');
       expect(el('bridge-connect-link')).not.toBeNull();
+    });
+
+    it('links the connect hint to the IDE subsection of the default project', async () => {
+      TestBed.inject(ProjectStateService).defaultProject.set('speedwave');
+      report = makeSystemHealth();
+      report.host.ide_bridge.detected_ides = [{ ide_name: 'cursor', port: 49820, ws_url: null }];
+      await show(report);
+
+      expect(el('bridge-connect-link')?.getAttribute('href')).toBe('/projects/speedwave/ide');
+    });
+
+    it('links the connect hint to the Projects view while no default project is known', async () => {
+      report = makeSystemHealth();
+      report.host.ide_bridge.detected_ides = [{ ide_name: 'cursor', port: 49820, ws_url: null }];
+      await show(report);
+
+      expect(el('bridge-connect-link')?.getAttribute('href')).toBe('/projects');
     });
 
     it('shows a connected IDE with its port', async () => {

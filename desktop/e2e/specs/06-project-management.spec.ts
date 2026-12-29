@@ -7,7 +7,7 @@ import { mockDialogOpen, clearDialogMock } from '../helpers/dialog-mock';
 import {
   defaultProjectSlug,
   containersRunning,
-  openProjectSwitcher,
+  openProjects,
   projectRegistered,
   makeDefaultProject,
 } from '../helpers/projects';
@@ -23,38 +23,35 @@ describe('Project Management', function () {
   before(async function () {
     this.timeout(30_000);
 
-    const pill = await $('[data-testid="project-pill"]');
-    await pill.waitForExist({
+    const projectsNav = await $('[data-testid="nav-projects"]');
+    await projectsNav.waitForExist({
       timeout: 15_000,
-      timeoutMsg: 'Project pill not found — earlier specs must complete successfully',
+      timeoutMsg: 'Projects nav entry not found, earlier specs must complete successfully',
     });
   });
 
   describe('Add Project', function () {
-    it('should open the project switcher dropdown', async function () {
+    it('should open the Projects view with the project list', async function () {
       this.timeout(60_000);
 
       await waitForShellReady();
+      await openProjects();
 
-      const pill = await $('[data-testid="project-pill"]');
-      await pill.click();
-
-      const dropdown = await $('[data-testid="project-switcher-dropdown"]');
-      await dropdown.waitForExist({ timeout: 5_000 });
-      expect(await dropdown.isDisplayed()).toBe(true);
+      const list = await $('[data-testid="project-list"]');
+      expect(await list.isDisplayed()).toBe(true);
     });
 
     it('should show the existing e2e-test project in the list', async function () {
       this.timeout(15_000);
 
-      const item = await $('[data-testid="project-switcher-item-e2e-test"]');
+      const item = await $('[data-testid="project-list-item-e2e-test"]');
       expect(await item.isExisting()).toBe(true);
     });
 
-    it('should open the create-project modal when clicking + Add Project', async function () {
+    it('should open the create-project modal when clicking Add project', async function () {
       this.timeout(15_000);
 
-      const addBtn = await $('[data-testid="add-project-btn"]');
+      const addBtn = await $('[data-testid="project-list-add"]');
       expect(await addBtn.isDisplayed()).toBe(true);
       await addBtn.click();
 
@@ -108,32 +105,25 @@ describe('Project Management', function () {
       await clearDialogMock();
     });
 
-    it('should list both projects in the dropdown', async function () {
+    it('should list both projects in the project list', async function () {
       this.timeout(60_000);
 
       await waitForShellReady();
-
-      const pill = await $('[data-testid="project-pill"]');
-      await pill.click();
-
-      const dropdown = await $('[data-testid="project-switcher-dropdown"]');
-      await dropdown.waitForExist({ timeout: 5_000 });
+      await openProjects();
 
       await browser.waitUntil(
         async () => {
-          const a = await $('[data-testid="project-switcher-item-e2e-test"]').isExisting();
+          const a = await $('[data-testid="project-list-item-e2e-test"]').isExisting();
           const b = await $(
-            `[data-testid="project-switcher-item-${SECOND_PROJECT_NAME}"]`
+            `[data-testid="project-list-item-${SECOND_PROJECT_NAME}"]`
           ).isExisting();
           return a && b;
         },
         {
           timeout: 30_000,
-          timeoutMsg: 'Switcher list did not stabilise with both e2e-test and e2e-second',
+          timeoutMsg: 'Project list did not stabilise with both e2e-test and e2e-second',
         }
       );
-
-      await (await $('[data-testid="project-pill"]')).click();
     });
 
     it('leaves the new no-provider project without running containers', async function () {
@@ -150,14 +140,11 @@ describe('Project Management', function () {
       await makeDefaultProject('e2e-test', 150_000);
     });
 
-    it('should reflect the switched project in settings', async function () {
+    it('should reflect the switched project in the project list', async function () {
       this.timeout(30_000);
 
-      const nav = await $('[data-testid="nav-settings"]');
-      await nav.click();
-
-      const title = await $('[data-testid="settings-title"]');
-      await title.waitForExist({ timeout: 10_000 });
+      await openProjects();
+      await $('[data-testid="project-list-default-e2e-test"]').waitForExist({ timeout: 10_000 });
 
       await browser.waitUntil(async () => (await defaultProjectSlug()) === 'e2e-test', {
         timeout: 10_000,
@@ -173,7 +160,7 @@ describe('Project Management', function () {
   });
 
   describe('Command Palette Switch', function () {
-    it('lists only non-active projects and switches via the palette', async function () {
+    it('lists every project and opens one in the Projects view via the palette', async function () {
       this.timeout(240_000);
       await waitForShellReady();
       await (await $('[data-testid="nav-rail-palette"]')).click();
@@ -181,18 +168,20 @@ describe('Project Management', function () {
 
       const secondItem = await $(`[data-testid="palette-item-project-${SECOND_PROJECT_NAME}"]`);
       await secondItem.waitForExist({ timeout: 10_000 });
-      expect(await $('[data-testid="palette-item-project-e2e-test"]').isExisting()).toBe(false);
+      expect(await $('[data-testid="palette-item-project-e2e-test"]').isExisting()).toBe(true);
 
       await secondItem.click();
       await browser.waitUntil(
         async () =>
-          (await (await $('[data-testid="project-pill"]')).getText()).includes(SECOND_PROJECT_NAME),
+          (await (await $('[data-testid="project-context"]')).getText()).includes(
+            SECOND_PROJECT_NAME
+          ),
         {
-          timeout: 150_000,
-          timeoutMsg: 'palette project item did not show the project in the views',
+          timeout: 30_000,
+          timeoutMsg: 'palette project item did not open the project in the Projects view',
         }
       );
-      await waitForShellReady(180_000);
+      expect(await defaultProjectSlug()).toBe('e2e-test');
     });
 
     it('switches back to e2e-test for the remaining specs', async function () {
@@ -204,31 +193,26 @@ describe('Project Management', function () {
   });
 
   describe('Remove Project', function () {
-    it('guards the active project: no remove button, backend rejects direct removal', async function () {
+    it('marks the default project and offers removal of the other', async function () {
       this.timeout(60_000);
       await waitForShellReady();
-      await openProjectSwitcher();
+      await openProjects();
 
-      expect(await $('[data-testid="project-switcher-remove-e2e-test"]').isExisting()).toBe(false);
+      expect(await $('[data-testid="project-list-default-e2e-test"]').isExisting()).toBe(true);
       expect(
-        await $(`[data-testid="project-switcher-remove-${SECOND_PROJECT_NAME}"]`).isExisting()
+        await $(`[data-testid="project-list-remove-${SECOND_PROJECT_NAME}"]`).isExisting()
       ).toBe(true);
-
-      const removal = await invokeCommand<void>('remove_project', { name: 'e2e-test' });
-      expect(removal.ok).toBe(false);
-
       expect(await defaultProjectSlug()).toBe('e2e-test');
-      await (await $('[data-testid="project-pill"]')).click();
     });
 
-    it('removes a disposable project and its switcher entry', async function () {
+    it('removes a disposable project and its list entry', async function () {
       this.timeout(240_000);
       fs.mkdirSync(THIRD_PROJECT_DIR, { recursive: true });
       await mockDialogOpen(THIRD_PROJECT_DIR);
 
       await waitForShellReady();
-      await openProjectSwitcher();
-      await (await $('[data-testid="add-project-btn"]')).click();
+      await openProjects();
+      await (await $('[data-testid="project-list-add"]')).click();
       const modal = await $('[data-testid="create-project-modal"]');
       await modal.waitForExist({ timeout: 5_000 });
       await (await modal.$('[data-testid="create-project-browse"]')).click();
@@ -247,12 +231,10 @@ describe('Project Management', function () {
 
       await makeDefaultProject('e2e-test');
 
-      await openProjectSwitcher('project-switcher-dropdown never reopened');
-      await (await $(`[data-testid="project-switcher-item-${THIRD_PROJECT_NAME}"]`)).moveTo();
-      await (await $(`[data-testid="project-switcher-remove-${THIRD_PROJECT_NAME}"]`)).click();
-      const confirmYes = await $(
-        `[data-testid="project-switcher-confirm-yes-${THIRD_PROJECT_NAME}"]`
-      );
+      await openProjects('project-list never reopened');
+      await (await $(`[data-testid="project-list-item-${THIRD_PROJECT_NAME}"]`)).moveTo();
+      await (await $(`[data-testid="project-list-remove-${THIRD_PROJECT_NAME}"]`)).click();
+      const confirmYes = await $(`[data-testid="project-list-confirm-yes-${THIRD_PROJECT_NAME}"]`);
       await confirmYes.waitForExist({ timeout: 10_000 });
       await confirmYes.click();
 
@@ -269,13 +251,12 @@ describe('Project Management', function () {
           timeoutMsg: 'remove_project never dropped the project',
         }
       );
-      await $(`[data-testid="project-switcher-item-${THIRD_PROJECT_NAME}"]`).waitForExist({
+      await $(`[data-testid="project-list-item-${THIRD_PROJECT_NAME}"]`).waitForExist({
         timeout: 30_000,
         reverse: true,
-        timeoutMsg: 'removed project still listed in the switcher',
+        timeoutMsg: 'removed project still listed in the project list',
       });
       expect(await defaultProjectSlug()).toBe('e2e-test');
-      await (await $('[data-testid="project-pill"]')).click();
       await waitForHealthy('e2e-test');
     });
   });

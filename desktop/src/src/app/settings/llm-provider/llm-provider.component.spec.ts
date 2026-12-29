@@ -408,7 +408,6 @@ describe('LlmProviderComponent', () => {
 
   it('refreshes the pending changes of the project the form saved, not the active one', async () => {
     fixture.componentRef.setInput('activeProject', 'proj-from-input');
-    TestBed.inject(ProjectStateService).viewProject.set('other-project');
 
     component.provider.set('anthropic');
     component.model.set('');
@@ -940,7 +939,6 @@ describe('LlmProviderComponent', () => {
       return undefined;
     };
     fixture.componentRef.setInput('activeProject', 'proj');
-    TestBed.inject(ProjectStateService).viewProject.set('proj');
     const projectState = TestBed.inject(ProjectStateService);
     projectState.bootProject.set('proj');
     projectState.setStatus('proj', 'ready');
@@ -972,7 +970,6 @@ describe('LlmProviderComponent', () => {
         : undefined;
     fixture.componentRef.setInput('activeProject', 'proj');
     const projectState = TestBed.inject(ProjectStateService);
-    projectState.viewProject.set('other-project');
     projectState.setStatus('other-project', 'ready');
     projectState.setStatus('proj', 'ready');
 
@@ -1051,7 +1048,6 @@ describe('LlmProviderComponent', () => {
       return prev(cmd, args);
     };
     fixture.componentRef.setInput('activeProject', 'proj');
-    TestBed.inject(ProjectStateService).viewProject.set('proj');
     component.provider.set('anthropic');
     component.selectedTarget.set('anthropic');
 
@@ -3142,7 +3138,6 @@ describe('LlmProviderComponent', () => {
     const projectState = TestBed.inject(ProjectStateService);
     const applySpy = vi.spyOn(projectState, 'applyAuthStatus');
     fixture.componentRef.setInput('activeProject', 'proj');
-    TestBed.inject(ProjectStateService).viewProject.set('proj');
     fixture.detectChanges();
     await flushMicrotasks();
 
@@ -3277,7 +3272,6 @@ describe('LlmProviderComponent', () => {
       return undefined;
     };
     const projectState = TestBed.inject(ProjectStateService);
-    projectState.viewProject.set('proj');
     projectState.bootProject.set('proj');
     projectState.setStatus('proj', 'no_provider');
     fixture.componentRef.setInput('activeProject', 'proj');
@@ -3454,7 +3448,6 @@ describe('LlmProviderComponent', () => {
 
     fixture.componentRef.setInput('activeProject', 'a');
     fixture.detectChanges();
-    projectState.viewProject.set('b');
     fixture.componentRef.setInput('activeProject', 'b');
     fixture.detectChanges();
 
@@ -3555,7 +3548,6 @@ describe('LlmProviderComponent', () => {
     fixture.componentRef.setInput('activeProject', 'proj');
     const watcher = fixture.debugElement.injector.get(OauthCompletionWatcher);
     const projectState = TestBed.inject(ProjectStateService);
-    projectState.viewProject.set('proj');
     const applySpy = vi.spyOn(projectState, 'applyAuthStatus');
     const status: AuthStatusResponse = {
       api_key_configured: false,

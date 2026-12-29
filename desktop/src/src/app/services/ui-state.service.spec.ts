@@ -22,10 +22,6 @@ describe('UiStateService', () => {
     it('paletteOpen defaults to false', () => {
       expect(service.paletteOpen()).toBe(false);
     });
-
-    it('projectSwitcherOpen defaults to false', () => {
-      expect(service.projectSwitcherOpen()).toBe(false);
-    });
   });
 
   describe('toggleSidebar', () => {
@@ -117,30 +113,6 @@ describe('UiStateService', () => {
     });
   });
 
-  describe('toggleProjectSwitcher', () => {
-    it('flips projectSwitcherOpen from false to true', () => {
-      service.toggleProjectSwitcher();
-      expect(service.projectSwitcherOpen()).toBe(true);
-    });
-
-    it('flips projectSwitcherOpen from true back to false', () => {
-      service.toggleProjectSwitcher();
-      service.toggleProjectSwitcher();
-      expect(service.projectSwitcherOpen()).toBe(false);
-    });
-
-    it('places the dropdown 4 px under the anchor it was opened from', () => {
-      service.toggleProjectSwitcher(120);
-      expect(service.projectSwitcherTop()).toBe(124);
-    });
-
-    it('keeps the last position when toggled without an anchor', () => {
-      service.toggleProjectSwitcher(120);
-      service.toggleProjectSwitcher();
-      expect(service.projectSwitcherTop()).toBe(124);
-    });
-  });
-
   describe('closePalette', () => {
     it('sets paletteOpen to false when open', () => {
       service.togglePalette();
@@ -151,19 +123,6 @@ describe('UiStateService', () => {
     it('leaves paletteOpen false when already closed', () => {
       service.closePalette();
       expect(service.paletteOpen()).toBe(false);
-    });
-  });
-
-  describe('closeProjectSwitcher', () => {
-    it('sets projectSwitcherOpen to false when open', () => {
-      service.toggleProjectSwitcher();
-      service.closeProjectSwitcher();
-      expect(service.projectSwitcherOpen()).toBe(false);
-    });
-
-    it('leaves projectSwitcherOpen false when already closed', () => {
-      service.closeProjectSwitcher();
-      expect(service.projectSwitcherOpen()).toBe(false);
     });
   });
 

@@ -104,7 +104,7 @@ describe('SetupWizardComponent', () => {
 
   it('should navigate with replaceUrl on completion', async () => {
     vi.useFakeTimers();
-    const navigateSpy = vi.spyOn(router, 'navigate').mockResolvedValue(true);
+    const navigateSpy = vi.spyOn(router, 'navigateByUrl').mockResolvedValue(true);
 
     await component.startSetup();
     await component.onProjectCreated({ name: 'test-proj', dir: '/tmp/test' });
@@ -113,7 +113,7 @@ describe('SetupWizardComponent', () => {
 
     vi.advanceTimersByTime(1500);
 
-    expect(navigateSpy).toHaveBeenCalledWith(['/settings'], { replaceUrl: true });
+    expect(navigateSpy).toHaveBeenCalledWith('/projects/test-proj/llm', { replaceUrl: true });
     vi.useRealTimers();
   });
 

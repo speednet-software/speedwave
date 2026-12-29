@@ -10,6 +10,7 @@ import {
   invalidateSlashCache,
   listProjects,
   removeProject,
+  reorderProjects,
   retryBundleReconcile,
   runSystemCheck,
   setDefaultProject,
@@ -131,11 +132,12 @@ export function authStatusToProjectStatus(auth: AuthStatusResponse): AuthReadine
 @Injectable({ providedIn: 'root' })
 export class ProjectStateService {
   readonly defaultProject = signal<string | null>(null);
-  readonly viewProject = signal<string | null>(null);
   readonly projects = signal<readonly ProjectEntry[]>([]);
   readonly bootProject = signal<string | null>(null);
   private readonly starts = signal<ReadonlyMap<string, ProjectStart>>(new Map());
   readonly status = computed(() => this.statusOf(this.bootProject()));
+  private markLoaded: () => void = () => undefined;
+  private readonly loaded = new Promise<void>((resolve) => (this.markLoaded = resolve));
   private readonly restartingSignal = signal(false);
   /** Whether a container restart runs (signal read). */
   get restarting(): boolean {
@@ -303,6 +305,12 @@ export class ProjectStateService {
     };
   }
 
+  /** Resolves once the project list is read, reading it first when nothing has. */
+  async whenLoaded(): Promise<void> {
+    void this.init();
+    await this.loaded;
+  }
+
   /** Loads the projects and starts the default project. */
   async init(): Promise<void> {
     if (this.initialized) return;
@@ -312,8 +320,8 @@ export class ProjectStateService {
       const result = await listProjects<ProjectList>(this.tauri);
       this.projects.set(result.projects);
       this.defaultProject.set(result.default_project);
-      this.viewProject.set(result.default_project);
       this.bootProject.set(result.default_project);
+      this.markLoaded();
 
       const bundleStatus = await getBundleReconcileState<BundleReconcileStatus>(this.tauri);
       if (bundleStatus.in_progress && result.default_project) {
@@ -323,6 +331,7 @@ export class ProjectStateService {
         await this.ensureContainersRunning();
       }
     } catch (err) {
+      this.markLoaded();
       if (!this.tauri.isRunningInTauri()) {
         return;
       }
@@ -399,23 +408,23 @@ export class ProjectStateService {
   healthGateTimeoutMs = HEALTH_GATE_TIMEOUT_MS;
 
   /**
-   * Chooses the project the views outside the chat show.
-   * @param name - The project name.
-   */
-  setViewProject(name: string): void {
-    if (this.viewProject() === name) return;
-    this.viewProject.set(name);
-    this.notifyChange();
-    this.notifySettled(name);
-  }
-
-  /**
    * Marks a project as the default.
    * @param name - The project name.
    */
   async makeDefault(name: string): Promise<void> {
     await setDefaultProject(this.tauri, { name });
     this.defaultProject.set(name);
+    this.notifyChange();
+  }
+
+  /**
+   * Stores the order of the registered projects.
+   * @param names - Every registered project name, once, in the new order.
+   */
+  async reorder(names: readonly string[]): Promise<void> {
+    await reorderProjects(this.tauri, { names });
+    const byName = new Map(this.projects().map((p) => [p.name, p]));
+    this.projects.set(names.flatMap((name) => byName.get(name) ?? []));
     this.notifyChange();
   }
 
@@ -578,10 +587,6 @@ export class ProjectStateService {
       const refreshed = await listProjects<ProjectList>(this.tauri);
       this.projects.set(refreshed.projects);
       this.defaultProject.set(refreshed.default_project);
-      const viewed = this.viewProject();
-      if (viewed === null || !refreshed.projects.some((p) => p.name === viewed)) {
-        this.viewProject.set(refreshed.default_project);
-      }
       this.notifyChange();
     } catch {}
   }

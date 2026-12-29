@@ -388,7 +388,7 @@ pub mod api {
     pub mod project {
         pub use crate::project::{
             add_project, check_registered, registered_project_names, remove_project,
-            set_default_project,
+            reorder_projects, set_default_project,
         };
     }
     /// Items of `provision` that other crates use.

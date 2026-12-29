@@ -20,6 +20,7 @@ import { checkForUpdate } from '../../services/tauri-commands.generated';
 import { ProjectStateService } from '../../services/project-state.service';
 import { UiStateService } from '../../services/ui-state.service';
 import { FeatureFlagsService } from '../../services/feature-flags.service';
+import { projectSectionPath } from '../../projects/project-sections';
 
 /** Section heading rendered above a contiguous run of items. */
 type ItemSection = 'navigate' | 'actions' | 'projects';
@@ -171,8 +172,7 @@ export class CommandPaletteComponent implements OnDestroy {
   private readonly staticItems = computed<readonly PaletteItem[]>(() => {
     const navigate: readonly PaletteItem[] = [
       this.navItem('chat', 'go to chat', '⌘1', 'accent', '/chat'),
-      this.navItem('integrations', 'go to integrations', '⌘2', 'teal', '/integrations'),
-      this.navItem('plugins', 'go to plugins', '⌘3', 'violet', '/plugins'),
+      this.navItem('projects', 'go to projects', '⌘2', 'teal', '/projects'),
       ...(this.flags.enabled('browser')
         ? [this.navItem('browser', 'go to browser', '⌘6', 'teal', '/browser')]
         : []),
@@ -199,7 +199,9 @@ export class CommandPaletteComponent implements OnDestroy {
         glyphColor: 'accent',
         label: 'install plugin...',
         action: () => {
-          this.router.navigateByUrl('/plugins');
+          this.router.navigateByUrl(
+            projectSectionPath(this.projectState.defaultProject(), 'plugins')
+          );
           this.ui.closePalette();
         },
       },
@@ -233,20 +235,17 @@ export class CommandPaletteComponent implements OnDestroy {
   /** Static + dynamic project items, filtered by the query. */
   readonly filteredItems = computed<readonly PaletteItem[]>(() => {
     const projects = this.projectState.projects();
-    const active = this.projectState.viewProject();
-    const projectItems: readonly PaletteItem[] = projects
-      .filter((p) => p.name !== active)
-      .map<PaletteItem>((project) => ({
-        id: `project-${project.name}`,
-        section: 'projects',
-        glyph: '◇',
-        glyphColor: 'violet',
-        label: `switch to ${project.name}`,
-        action: () => {
-          this.projectState.setViewProject(project.name);
-          this.ui.closePalette();
-        },
-      }));
+    const projectItems: readonly PaletteItem[] = projects.map<PaletteItem>((project) => ({
+      id: `project-${project.name}`,
+      section: 'projects',
+      glyph: '◇',
+      glyphColor: 'violet',
+      label: `open ${project.name}`,
+      action: () => {
+        this.router.navigateByUrl(projectSectionPath(project.name, 'general'));
+        this.ui.closePalette();
+      },
+    }));
 
     const all: readonly PaletteItem[] = [...this.staticItems(), ...projectItems];
     const needle = this.query().trim().toLowerCase();

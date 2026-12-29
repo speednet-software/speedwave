@@ -7,7 +7,6 @@ import {
   untracked,
 } from '@angular/core';
 import { PendingChangesService } from '../../services/pending-changes.service';
-import { ProjectStateService } from '../../services/project-state.service';
 import type { PendingChanges } from '../../models/pending-changes';
 
 interface PendingRow {
@@ -95,7 +94,6 @@ interface PendingRow {
 })
 export class PendingChangesBarComponent {
   private readonly pendingChanges = inject(PendingChangesService);
-  private readonly projectState = inject(ProjectStateService);
 
   protected readonly applying = this.pendingChanges.applying;
   protected readonly canApply = this.pendingChanges.canApply;
@@ -115,7 +113,7 @@ export class PendingChangesBarComponent {
 
   constructor() {
     effect(() => {
-      const project = this.projectState.viewProject();
+      const project = this.pendingChanges.shown();
       untracked(() => void this.pendingChanges.refresh(project));
     });
   }
