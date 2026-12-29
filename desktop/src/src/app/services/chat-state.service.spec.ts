@@ -1458,12 +1458,12 @@ describe('ChatStateService', () => {
 
     describe('restart-complete flags background tabs', () => {
       type RestartInternal = {
-        notifyRestartBegin(): Promise<void>;
+        notifyRestartBegin(project: string): Promise<void>;
       };
 
       async function fireRestart(projectState: ProjectStateService): Promise<void> {
-        await (projectState as unknown as RestartInternal).notifyRestartBegin();
-        projectState.notifyRestartComplete();
+        await (projectState as unknown as RestartInternal).notifyRestartBegin('test');
+        projectState.notifyRestartComplete('test');
         await new Promise((r) => setTimeout(r, 0));
       }
 
@@ -1520,6 +1520,83 @@ describe('ChatStateService', () => {
         expect(store2.isStreaming).toBe(false);
         expect(store2.currentBlocks).toEqual([]);
         expect(store2.messages.at(-1)?.blocks).toEqual([{ type: 'text', content: 'partial' }]);
+      });
+
+      describe('with tabs of two projects', () => {
+        async function twoProjects() {
+          const projectState = TestBed.inject(ProjectStateService);
+          await projectState.init();
+          projectState.viewProject.set('test');
+          await service.init();
+          const acme = service.activeTabId();
+          const other = await service.openTab('resql');
+          service.activateTab(acme);
+          const acmeStore = service.tabs().get(acme)!;
+          const otherStore = service.tabs().get(other)!;
+          return { projectState, acmeStore, otherStore };
+        }
+
+        it('restart-complete of one project leaves the tabs of the other project alone', async () => {
+          const { projectState, acmeStore, otherStore } = await twoProjects();
+          const third = await service.openTab(acmeStore.project);
+          const thirdStore = service.tabs().get(third)!;
+          service.activateTab(acmeStore.tabId);
+          thirdStore.seedSessionId('same-project-bg');
+          otherStore.seedSessionId('other-project-bg');
+
+          projectState.notifyRestartComplete(acmeStore.project);
+          await new Promise((r) => setTimeout(r, 0));
+
+          expect(thirdStore.sessionEnded()).toBe(true);
+          expect(otherStore.sessionEnded()).toBe(false);
+        });
+
+        it('restart-complete resumes the active tab only when it belongs to the restarted project', async () => {
+          const { projectState, acmeStore, otherStore } = await twoProjects();
+          const acmeResume = vi.spyOn(acmeStore, 'decideResumeAfterRestart');
+          const otherResume = vi.spyOn(otherStore, 'decideResumeAfterRestart');
+
+          projectState.notifyRestartComplete(otherStore.project);
+          await new Promise((r) => setTimeout(r, 0));
+
+          expect(acmeResume).not.toHaveBeenCalled();
+          expect(otherResume).not.toHaveBeenCalled();
+
+          projectState.notifyRestartComplete(acmeStore.project);
+          await new Promise((r) => setTimeout(r, 0));
+
+          expect(acmeResume).toHaveBeenCalledTimes(1);
+        });
+
+        it('restart-begin interrupts every tab of the restarted project, including background ones', async () => {
+          const { projectState, acmeStore, otherStore } = await twoProjects();
+          const third = await service.openTab(acmeStore.project);
+          const thirdStore = service.tabs().get(third)!;
+          const acmeInterrupt = vi.spyOn(acmeStore, 'interruptForRestart');
+          const thirdInterrupt = vi.spyOn(thirdStore, 'interruptForRestart');
+          const otherInterrupt = vi.spyOn(otherStore, 'interruptForRestart');
+
+          await (projectState as unknown as RestartInternal).notifyRestartBegin(acmeStore.project);
+
+          expect(acmeInterrupt).toHaveBeenCalledTimes(1);
+          expect(thirdInterrupt).toHaveBeenCalledTimes(1);
+          expect(otherInterrupt).not.toHaveBeenCalled();
+        });
+
+        it('an abandoned restart resumes the tabs of its project and no others', async () => {
+          const { projectState, acmeStore, otherStore } = await twoProjects();
+          const acmeResume = vi.spyOn(acmeStore, 'resumeAfterAbandonedRestart');
+          const otherResume = vi.spyOn(otherStore, 'resumeAfterAbandonedRestart');
+
+          for (const cb of (
+            projectState as unknown as { restartAbandonedListeners: Array<(p: string) => void> }
+          ).restartAbandonedListeners) {
+            cb(otherStore.project);
+          }
+
+          expect(otherResume).toHaveBeenCalledTimes(1);
+          expect(acmeResume).not.toHaveBeenCalled();
+        });
       });
     });
   });
@@ -1624,9 +1701,9 @@ describe('ChatStateService', () => {
 
       await (
         TestBed.inject(ProjectStateService) as unknown as {
-          notifyRestartBegin(): Promise<void>;
+          notifyRestartBegin(project: string): Promise<void>;
         }
-      ).notifyRestartBegin();
+      ).notifyRestartBegin('test');
       await new Promise((r) => setTimeout(r, 0));
 
       expect(indexOfCall(invokeSpy.mock.calls, (cmd) => cmd === 'stop_chat')).toBeGreaterThan(-1);
@@ -2778,7 +2855,7 @@ describe('ChatStateService', () => {
 
   describe('resume on restart', () => {
     type RestartInternal = {
-      notifyRestartBegin(): Promise<void>;
+      notifyRestartBegin(project: string): Promise<void>;
       notifyReady(): void;
     };
     type TokensInternal = {
@@ -2787,8 +2864,8 @@ describe('ChatStateService', () => {
     };
 
     async function fireRestart(projectState: ProjectStateService): Promise<void> {
-      await (projectState as unknown as RestartInternal).notifyRestartBegin();
-      projectState.notifyRestartComplete();
+      await (projectState as unknown as RestartInternal).notifyRestartBegin('test');
+      projectState.notifyRestartComplete('test');
       await new Promise((r) => setTimeout(r, 0));
     }
 
@@ -3126,7 +3203,7 @@ describe('ChatStateService', () => {
       expect(projectState.restarting).toBe(false);
       expect(service.sessionAwaitedFromState()).toBe(false);
 
-      projectState.notifyRestartComplete();
+      projectState.notifyRestartComplete('test');
       expect(service.sessionAwaitedFromState()).toBe(true);
       config.resolve({ provider: 'anthropic', context_tokens: 8192 });
       await vi.waitFor(() => expect(decider).toHaveBeenCalledTimes(1));
@@ -3169,10 +3246,24 @@ describe('ChatStateService', () => {
       expect(calls).not.toContain('resume_conversation');
     });
 
+    it('does not resume on a bare ready (project switch, no restart-complete)', async () => {
+      service.seedSessionId('sess-5');
+      const calls: string[] = [];
+      mockTauri.invokeHandler = async (cmd: string) => {
+        calls.push(cmd);
+        return undefined;
+      };
+
+      (projectState as unknown as RestartInternal).notifyReady();
+      await new Promise((r) => setTimeout(r, 0));
+
+      expect(calls).not.toContain('resume_conversation');
+    });
+
     it('interrupts a streaming turn on restart-begin', async () => {
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
       service.isStreaming = true;
-      await (projectState as unknown as RestartInternal).notifyRestartBegin();
+      await (projectState as unknown as RestartInternal).notifyRestartBegin('test');
       expect(invokeSpy).toHaveBeenCalledWith('stop_chat', { tabId: service.tabId });
       expect(service.isStreaming).toBe(false);
     });
@@ -3180,7 +3271,7 @@ describe('ChatStateService', () => {
     it('does not interrupt on restart-begin when not streaming', async () => {
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
       service.isStreaming = false;
-      await (projectState as unknown as RestartInternal).notifyRestartBegin();
+      await (projectState as unknown as RestartInternal).notifyRestartBegin('test');
       expect(invokeSpy.mock.calls.map(([cmd]) => cmd)).not.toContain('stop_chat');
     });
 

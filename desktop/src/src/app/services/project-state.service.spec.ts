@@ -65,6 +65,144 @@ describe('ProjectStateService', () => {
     service.bootProject.set('test');
   });
 
+  describe('default and viewed project', () => {
+    it('reads the default project from list_projects and views it', async () => {
+      mockTauri.invokeHandler = async (cmd: string) =>
+        cmd === 'list_projects'
+          ? {
+              projects: [
+                { name: 'acme', dir: '/tmp/acme' },
+                { name: 'resql', dir: '/tmp/resql' },
+              ],
+              default_project: 'resql',
+            }
+          : undefined;
+
+      await service.init();
+
+      expect(service.defaultProject()).toBe('resql');
+      expect(service.viewProject()).toBe('resql');
+    });
+
+    it('setViewProject changes only the viewed project and notifies the settled listeners', async () => {
+      await service.init();
+      const settled = vi.fn();
+      service.onProjectSettled(settled);
+      const ready = vi.fn();
+      service.onProjectReady(ready);
+      const invoked = vi.spyOn(mockTauri, 'invoke');
+
+      service.setViewProject('other');
+
+      expect(service.viewProject()).toBe('other');
+      expect(service.defaultProject()).toBe('test');
+      expect(service.bootProject()).toBe('test');
+      expect(settled).toHaveBeenCalledWith('other');
+      expect(ready).not.toHaveBeenCalled();
+      expect(invoked).not.toHaveBeenCalled();
+    });
+
+    it('setViewProject to the viewed project does nothing', async () => {
+      await service.init();
+      const settled = vi.fn();
+      service.onProjectSettled(settled);
+
+      service.setViewProject('test');
+
+      expect(settled).not.toHaveBeenCalled();
+    });
+
+    it('makeDefault stores the default through set_default_project and leaves the view alone', async () => {
+      await service.init();
+      const invoked = vi.spyOn(mockTauri, 'invoke');
+      const changed = vi.fn();
+      service.onChange(changed);
+
+      await service.makeDefault('other');
+
+      expect(invoked).toHaveBeenCalledWith('set_default_project', { name: 'other' });
+      expect(service.defaultProject()).toBe('other');
+      expect(service.viewProject()).toBe('test');
+      expect(changed).toHaveBeenCalled();
+    });
+
+    it('makeDefault leaves the default as it was when the command fails', async () => {
+      await service.init();
+      const handler = mockTauri.invokeHandler;
+      mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === 'set_default_project') throw new Error('no such project');
+        return handler(cmd, args);
+      };
+
+      await expect(service.makeDefault('missing')).rejects.toThrow('no such project');
+
+      expect(service.defaultProject()).toBe('test');
+    });
+  });
+
+  describe('per-project start state', () => {
+    it('a project nothing started is loading', () => {
+      expect(service.statusOf('never')).toBe('loading');
+      expect(service.statusOf(null)).toBe('loading');
+    });
+
+    it('keeps the status of each project apart', () => {
+      service.setStatus('acme', 'starting');
+      service.setStatus('resql', 'ready');
+
+      expect(service.statusOf('acme')).toBe('starting');
+      expect(service.statusOf('resql')).toBe('ready');
+    });
+
+    it('records a failure per project with the step it failed at and clears it on a new status', () => {
+      service.setStatus('acme', 'starting');
+      service.failStart('acme', 'boom');
+      service.setStatus('resql', 'ready');
+
+      expect(service.statusOf('acme')).toBe('error');
+      expect(service.startOf('acme')).toMatchObject({ error: 'boom', failedStep: 'starting' });
+      expect(service.startOf('resql').error).toBe('');
+
+      service.setStatus('acme', 'loading');
+
+      expect(service.startOf('acme').error).toBe('');
+    });
+
+    it('the shell status follows the boot project only', () => {
+      service.bootProject.set('acme');
+      service.setStatus('acme', 'system_check');
+      service.setStatus('resql', 'ready');
+
+      expect(service.status()).toBe('system_check');
+    });
+
+    it('a restart is tied to the project it runs for', async () => {
+      await service.init();
+      const seen: boolean[] = [];
+      service.onRestartBegin(async (project) => {
+        seen.push(service.restartsOf(project), service.restartsOf('other'));
+      });
+
+      await service.applyChanges('test', null, true);
+
+      expect(seen).toEqual([true, false]);
+      expect(service.restartsOf('test')).toBe(false);
+    });
+
+    it('restart listeners receive the restarted project', async () => {
+      await service.init();
+      const begun = vi.fn(async () => undefined);
+      const completed = vi.fn();
+      service.onRestartBegin(begun);
+      service.onRestartComplete(completed);
+
+      await service.applyChanges('test', null, true);
+
+      expect(begun).toHaveBeenCalledWith('test');
+      expect(completed).toHaveBeenCalledWith('test');
+    });
+  });
+
   describe('init', () => {
     it('loads active project and sets status to ready', async () => {
       await service.init();

@@ -777,10 +777,10 @@ export class ChatSessionStore {
   }
 
   private async outlastRestart(): Promise<void> {
-    let restart = this.deps.projectState.restartInFlight;
+    let restart = this.deps.projectState.restartInFlightOf(this.project);
     while (restart) {
       await restart;
-      restart = this.deps.projectState.restartInFlight;
+      restart = this.deps.projectState.restartInFlightOf(this.project);
     }
   }
 
@@ -1163,7 +1163,7 @@ export class ChatSessionStore {
   readonly sessionAwaitedFromState: Signal<boolean> = computed(
     () =>
       this.sessionStartInFlightFromState() ||
-      this.deps.projectState.restarting ||
+      this.deps.projectState.restartsOf(this.project) ||
       this.firstStartDueSignal() ||
       this.restartResumesSignal() > 0
   );
@@ -1701,7 +1701,7 @@ export class ChatSessionStore {
    * synchronously to re-enable input, then fires the backend stop in background.
    */
   async stopConversation(): Promise<void> {
-    if ((await this.interruptTurn()) && !this.deps.projectState.restartInFlight) {
+    if ((await this.interruptTurn()) && !this.deps.projectState.restartInFlightOf(this.project)) {
       this.releasePendingPicks();
     }
   }
@@ -2389,10 +2389,10 @@ export class ChatSessionStore {
     if (this._disposed || this._resumeInProgress) return false;
     this._resumeInProgress = true;
     const project = this.project;
-    if (this.deps.projectState.restartInFlight) await this.outlastRestart();
+    if (this.deps.projectState.restartInFlightOf(this.project)) await this.outlastRestart();
     if (this.isStreaming) {
       await this.interruptTurn();
-      if (this.deps.projectState.restartInFlight) await this.outlastRestart();
+      if (this.deps.projectState.restartInFlightOf(this.project)) await this.outlastRestart();
     }
     const prior = this.captureConversationView();
     const wasEnded = this._sessionEnded();

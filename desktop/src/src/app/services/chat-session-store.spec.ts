@@ -194,6 +194,18 @@ describe('ChatSessionStore', () => {
       await store.init();
       expect(store.sessionAwaitedFromState()).toBe(false);
     });
+
+    it('is true while a container restart runs on a ready project', () => {
+      const projectState = TestBed.inject(ProjectStateService);
+      projectState.setStatus('test', 'ready');
+
+      projectState.restartProject = 'test';
+      projectState.restarting = true;
+      expect(store.sessionAwaitedFromState()).toBe(true);
+
+      projectState.restarting = false;
+      expect(store.sessionAwaitedFromState()).toBe(false);
+    });
   });
 
   describe('unseen marks', () => {
@@ -886,6 +898,7 @@ describe('ChatSessionStore', () => {
       await projectState.init();
       const pendingRestart = createDeferred();
       const pendingResume = createDeferred();
+      projectState.restartProject = 'test';
       projectState.restartInFlight = pendingRestart.promise;
       const calls: string[] = [];
       mockTauri.invokeHandler = async (cmd: string) => {
@@ -1182,6 +1195,7 @@ describe('ChatSessionStore', () => {
       const projectState = TestBed.inject(ProjectStateService);
       await projectState.init();
       const pendingRestart = createDeferred();
+      projectState.restartProject = 'test';
       projectState.restartInFlight = pendingRestart.promise;
       const calls: string[] = [];
       mockTauri.invokeHandler = async (cmd: string) => {
@@ -1416,6 +1430,23 @@ describe('ChatSessionStore', () => {
       expect((errorBlock as { type: 'error'; content: string }).content).toContain(
         'Failed to restart session'
       );
+    });
+
+    it('skips retry when no active project on restart', async () => {
+      mockTauri.invokeHandler = async (cmd: string) => {
+        if (cmd === 'send_message') throw new Error('no active session');
+        if (cmd === 'list_projects') {
+          return { projects: [], default_project: null };
+        }
+        return undefined;
+      };
+
+      await store.sendMessage('Hello');
+
+      expect(store.isStreaming).toBe(false);
+      expect(store.messages).toHaveLength(2);
+      const errorBlock = store.messages[1].blocks[0];
+      expect(errorBlock.type).toBe('error');
     });
   });
 
@@ -4919,6 +4950,29 @@ describe('ChatSessionStore', () => {
             model: 'claude-haiku-4-5',
           });
         });
+
+        it('a New chat made while a live switch waits for Claude Code starts once the switch is saved', async () => {
+          liveConversation();
+          await Promise.resolve();
+          const answer = createDeferred<ModelSwitchOutcome>();
+          overrideInvoke('switch_chat_model', () => answer.promise);
+          const invokeSpy = vi.spyOn(mockTauri, 'invoke');
+          const pick = store.applyModelSelection(haikuPick);
+          await vi.waitFor(() => {
+            expect(indexOfCall(invokeSpy.mock.calls, switchedModel)).toBeGreaterThan(-1);
+          });
+
+          store.resetForNewConversation();
+          await store.init();
+          expect(indexOfCall(invokeSpy.mock.calls, (cmd) => cmd === 'start_chat')).toBe(-1);
+          answer.resolve({ outcome: 'confirmed' });
+          await pick;
+
+          await vi.waitFor(() => {
+            expect(launchModelOf(invokeSpy.mock.calls, 'start_chat')).toBe('claude-haiku-4-5');
+          });
+          expect(store.messagesFromState().some((m) => m.blocks[0]?.type === 'chip')).toBe(false);
+        });
       });
 
       it('sends picks one at a time, in pick order, and drops one superseded while it waits', async () => {
@@ -5284,6 +5338,29 @@ describe('ChatSessionStore', () => {
 
       expect(store.modelSelectionError()).toBe('unknown Anthropic model');
       expect(store.tabModel()).toBe('claude-opus-5[1m]');
+    });
+
+    it('applyModelSelection during a streaming turn queues the switch instead of silently dropping it', async () => {
+      const invokeSpy = vi.spyOn(mockTauri, 'invoke');
+      store.handleStreamChunk({
+        chunk_type: 'SystemInit',
+        data: { model: 'claude-opus-4-8', session_id: 'sess-live' },
+      });
+      await Promise.resolve();
+      invokeSpy.mockClear();
+      store.isStreaming = true;
+
+      await store.applyModelSelection({
+        catalogId: 'claude-haiku-4-5',
+        wireId: 'claude-haiku-4-5',
+        providerId: 'anthropic',
+        kind: 'anthropic_oauth',
+        isDefault: false,
+        contextTokens: null,
+      });
+      const modelSend = invokeSpy.mock.calls.find(([cmd]) => cmd === 'switch_chat_model');
+      expect(modelSend).toBeUndefined();
+      expect(store.pendingModelOverride()).toBe('claude-haiku-4-5');
     });
 
     it('resetForNewConversation clears a queued mid-stream pick so it cannot leak into the fresh session', async () => {
@@ -7685,6 +7762,17 @@ describe('ChatSessionStore', () => {
       expect(store.authFailed()).toBe(true);
     });
 
+    it('lets the input back once the project is signed in again', async () => {
+      answerWith(AUTH_REQUIRED_STATUS);
+      store.handleStreamChunk(AUTH_ERROR);
+      await vi.waitFor(() => expect(store.authFailed()).toBe(true));
+      await vi.waitFor(() => expect(invoked).toContain('close_chat_tab'));
+
+      store.releaseAuthFailure();
+
+      expect(store.authFailed()).toBe(false);
+    });
+
     it('resumes the known session once the sign-in is back', async () => {
       answerWith(AUTH_REQUIRED_STATUS);
       store.seedSessionId('sess-1');
@@ -8089,6 +8177,23 @@ describe('ChatSessionStore', () => {
       expect(spy.mock.calls.filter((c) => c[0] === 'start_chat').length).toBe(1);
     });
 
+    it('keeps the conversation and names the cause when the project is not ready', async () => {
+      const projectState = TestBed.inject(ProjectStateService);
+      await projectState.init();
+      mockTauri.invokeHandler = readyHandler(() => undefined);
+      withOldMessage();
+      projectState.setStatus('test', 'starting');
+      const spy = vi.spyOn(mockTauri, 'invoke');
+
+      await startFresh();
+
+      expect(store.messages.length).toBe(2);
+      expect(errorTexts()).toEqual([
+        `Could not start a new conversation: ${NEW_CONVERSATION_BUSY}`,
+      ]);
+      expect(spy.mock.calls.filter((c) => c[0] === 'start_chat').length).toBe(0);
+    });
+
     it('refuses while a resume owns the session', async () => {
       const projectState = TestBed.inject(ProjectStateService);
       await projectState.init();
@@ -8365,6 +8470,55 @@ describe('ChatSessionStore', () => {
     it('round-trips a turn_origin block through the state tree', () => {
       const blocks = [{ type: 'turn_origin' as const, origin: 'task_notification' as const }];
       expect(stateBlocksToMessageBlocks(messageBlocksToState(blocks))).toEqual(blocks);
+    });
+
+    it('writes a live routed pick through only after Claude Code accepted the switch', async () => {
+      const anthropicModels = TestBed.inject(AnthropicModelsService);
+      const invokeSpy = vi.spyOn(mockTauri, 'invoke');
+      const calls: string[] = [];
+      let resolveSet!: () => void;
+      vi.spyOn(anthropicModels, 'setProviderModel').mockImplementation(
+        () =>
+          new Promise<void>((r) => {
+            calls.push('setProviderModel-start');
+            resolveSet = () => {
+              calls.push('setProviderModel-resolved');
+              r();
+            };
+          })
+      );
+      const handler = mockTauri.invokeHandler;
+      mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === 'switch_chat_model') calls.push('switch_chat_model');
+        return handler(cmd, args);
+      };
+      store.handleStreamChunk({
+        chunk_type: 'SystemInit',
+        data: { model: 'my-or/anthropic/claude-sonnet-5', session_id: 'sess-1' },
+      });
+
+      const pending = store.applyModelSelection({
+        catalogId: 'anthropic/claude-haiku-4-5',
+        wireId: 'my-or/anthropic/claude-haiku-4-5',
+        providerId: 'my-or',
+        kind: 'open_router',
+        isDefault: false,
+        contextTokens: null,
+      });
+      await vi.waitFor(() =>
+        expect(calls).toEqual(['switch_chat_model', 'setProviderModel-start'])
+      );
+      resolveSet();
+      await pending;
+      expect(calls).toEqual([
+        'switch_chat_model',
+        'setProviderModel-start',
+        'setProviderModel-resolved',
+      ]);
+      expect(invokeSpy).not.toHaveBeenCalledWith('set_model_pin', expect.anything());
+      expect(invokeSpy.mock.calls.filter(([cmd]) => cmd === 'apply_pending_changes')).toHaveLength(
+        0
+      );
     });
   });
 
@@ -8795,6 +8949,7 @@ describe('ChatSessionStore', () => {
       projectState.viewProject.set('test');
       await store.init();
       await new Promise((r) => setTimeout(r, 0));
+      projectState.restartProject = 'test';
       projectState.restarting = true;
       projectState.restartError = 'a failure from an older restart';
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');

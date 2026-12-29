@@ -49,9 +49,9 @@ function readBarUi(): Promise<BarUi> {
 }
 
 async function activeProjectName(): Promise<string> {
-  const projects = await invokeOr<{ active_project: string | null } | null>(null, 'list_projects');
-  const project = projects?.active_project;
-  if (!project) throw new Error('no active project');
+  const projects = await invokeOr<{ default_project: string | null } | null>(null, 'list_projects');
+  const project = projects?.default_project;
+  if (!project) throw new Error('no default project');
   return project;
 }
 

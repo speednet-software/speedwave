@@ -144,7 +144,24 @@ export class ProjectStateService {
     this.restartingSignal.set(v);
   }
   restartInFlight: Promise<void> | null = null;
+  restartProject: string | null = null;
   restartError = '';
+
+  /**
+   * Whether a container restart of this project runs.
+   * @param project - The project to ask about.
+   */
+  restartsOf(project: string): boolean {
+    return this.restarting && this.restartProject === project;
+  }
+
+  /**
+   * The container restart of this project that is still settling, if any.
+   * @param project - The project to ask about.
+   */
+  restartInFlightOf(project: string): Promise<void> | null {
+    return this.restartProject === project ? this.restartInFlight : null;
+  }
 
   /** Error text of the project the app started with. */
   get error(): string {
@@ -173,10 +190,10 @@ export class ProjectStateService {
   private healthStore = inject(HealthStoreService);
   private changeListeners: Array<() => void> = [];
   private readyListeners: Array<(project: string) => void> = [];
-  private restartListeners: Array<() => void> = [];
-  private restartBeginListeners: Array<() => Promise<void>> = [];
-  private restartFailedListeners: Array<() => void> = [];
-  private restartAbandonedListeners: Array<() => void> = [];
+  private restartListeners: Array<(project: string) => void> = [];
+  private restartBeginListeners: Array<(project: string) => Promise<void>> = [];
+  private restartFailedListeners: Array<(project: string) => void> = [];
+  private restartAbandonedListeners: Array<(project: string) => void> = [];
   private failedListeners: Array<(error: string, project: string) => void> = [];
   private settledListeners: Array<(project: string | null) => void> = [];
   private removedListeners: Array<(project: string) => void> = [];
@@ -262,25 +279,28 @@ export class ProjectStateService {
   /**
    * Fires on container-restart completion (distinct from plain ready) so the chat layer resumes
    * the live session across a model switch. Returns unsubscribe.
-   * @param cb - The callback to invoke on restart completion.
+   * @param cb - The callback to invoke with the restarted project on restart completion.
    */
-  onRestartComplete(cb: () => void): () => void {
+  onRestartComplete(cb: (project: string) => void): () => void {
     this.restartListeners.push(cb);
     return () => {
       this.restartListeners = this.restartListeners.filter((l) => l !== cb);
     };
   }
 
-  /** Fires the restart-complete listeners (test seam + restart path). */
-  notifyRestartComplete(): void {
-    for (const cb of this.restartListeners) cb();
+  /**
+   * Fires the restart-complete listeners (test seam + restart path).
+   * @param project - The project whose containers were restarted.
+   */
+  notifyRestartComplete(project: string): void {
+    for (const cb of this.restartListeners) cb(project);
   }
 
   /**
    * Subscribe to fire (and be awaited) BEFORE a container restart begins.
    * @param cb - Listener invoked before restart; unsubscribe via the returned function.
    */
-  onRestartBegin(cb: () => Promise<void>): () => void {
+  onRestartBegin(cb: (project: string) => Promise<void>): () => void {
     this.restartBeginListeners.push(cb);
     return () => {
       this.restartBeginListeners = this.restartBeginListeners.filter((l) => l !== cb);
@@ -291,7 +311,7 @@ export class ProjectStateService {
    * Subscribe to a container restart that began and failed, so work held for it can go on.
    * @param cb - Listener invoked after the failure; unsubscribe via the returned function.
    */
-  onRestartFailed(cb: () => void): () => void {
+  onRestartFailed(cb: (project: string) => void): () => void {
     this.restartFailedListeners.push(cb);
     return () => {
       this.restartFailedListeners = this.restartFailedListeners.filter((l) => l !== cb);
@@ -302,18 +322,21 @@ export class ProjectStateService {
    * Subscribe to a restart that began but left the claude container as it was, so an interrupted turn can resume.
    * @param cb - Listener invoked when the restart ended without recreating claude; unsubscribe via the returned function.
    */
-  onRestartAbandoned(cb: () => void): () => void {
+  onRestartAbandoned(cb: (project: string) => void): () => void {
     this.restartAbandonedListeners.push(cb);
     return () => {
       this.restartAbandonedListeners = this.restartAbandonedListeners.filter((l) => l !== cb);
     };
   }
 
-  /** Awaits all begin-callbacks; a failing pre-restart hook must not block the restart. */
-  private async notifyRestartBegin(): Promise<void> {
+  /**
+   * Awaits all begin-callbacks; a failing pre-restart hook must not block the restart.
+   * @param project - The project about to restart.
+   */
+  private async notifyRestartBegin(project: string): Promise<void> {
     for (const cb of this.restartBeginListeners) {
       try {
-        await cb();
+        await cb(project);
       } catch {}
     }
   }
@@ -626,6 +649,7 @@ export class ProjectStateService {
   ): Promise<ApplyChangesOutcome> {
     if (project === null || this.restarting) return 'skipped';
     this.restarting = true;
+    this.restartProject = project;
     this.restartError = '';
     this.notifyChange();
     const run = this.runApply(project, expected, recreatesClaude);
@@ -646,7 +670,7 @@ export class ProjectStateService {
     expected: string | null,
     recreatesClaude: boolean
   ): Promise<ApplyChangesOutcome> {
-    if (recreatesClaude) await this.notifyRestartBegin();
+    if (recreatesClaude) await this.notifyRestartBegin(project);
     const attempt = await this.attemptApply(project, expected);
     this.restarting = false;
     await this.settleApply(project, attempt, recreatesClaude);
@@ -681,13 +705,13 @@ export class ProjectStateService {
       if (this.statusOf(project) === 'auth_required') await this.retryAuth(project);
       this.notifyReady(project);
       this.notifySettled(project);
-      if (recreated) this.notifyRestartComplete();
+      if (recreated) this.notifyRestartComplete(project);
     }
     if (attempt.outcome !== 'applied') {
-      for (const cb of this.restartFailedListeners) cb();
+      for (const cb of this.restartFailedListeners) cb(project);
     }
     if (interrupted && !recreated && attempt.outcome !== 'failed') {
-      for (const cb of this.restartAbandonedListeners) cb();
+      for (const cb of this.restartAbandonedListeners) cb(project);
     }
   }
 

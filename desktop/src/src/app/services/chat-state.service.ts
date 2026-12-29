@@ -793,25 +793,30 @@ export class ChatStateService {
   }
 
   private setupRestartResumeListeners(): void {
-    this.projectState.onRestartBegin(async () => {
-      await this.activeStore().interruptForRestart();
+    this.projectState.onRestartBegin(async (project) => {
+      await Promise.all(this.storesOf(project).map((store) => store.interruptForRestart()));
     });
-    this.projectState.onRestartFailed(() => {
-      for (const store of this._tabs().values()) store.releasePicksAfterFailedRestart();
+    this.projectState.onRestartFailed((project) => {
+      for (const store of this.storesOf(project)) store.releasePicksAfterFailedRestart();
     });
-    this.projectState.onRestartAbandoned(() => {
-      void this.activeStore().resumeAfterAbandonedRestart();
+    this.projectState.onRestartAbandoned((project) => {
+      for (const store of this.storesOf(project)) void store.resumeAfterAbandonedRestart();
     });
-    this.projectState.onRestartComplete(() => {
+    this.projectState.onRestartComplete((project) => {
       const activeTabId = this._activeTabId();
-      for (const [tabId, store] of this._tabs()) {
-        if (tabId === activeTabId) continue;
+      for (const store of this.storesOf(project)) {
+        if (store.tabId === activeTabId) continue;
         if (store.lastKnownSessionId !== null || store.optimisticSessionId !== null) {
           store.markSessionEnded();
         }
       }
-      void this.activeStore().decideResumeAfterRestart();
+      const active = this._tabs().get(activeTabId);
+      if (active?.project === project) void active.decideResumeAfterRestart();
     });
+  }
+
+  private storesOf(project: string): ChatSessionStore[] {
+    return Array.from(this._tabs().values()).filter((store) => store.project === project);
   }
 
   private async setupModelSwitchListener(): Promise<void> {

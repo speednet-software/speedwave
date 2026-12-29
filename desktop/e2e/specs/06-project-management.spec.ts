@@ -3,9 +3,9 @@
  *
  * Verifies adding a second project via the project switcher and
  * switching between projects. Also verifies container health after
- * each operation (covering both add_project and switch_project
+ * each operation (covering both add_project and set_default_project
  * backend code paths). Runs after setup and navigation specs
- * have completed — the app is on the shell with 'e2e-test' active.
+ * have completed — the app is on the shell with 'e2e-test' as the default project.
  *
  * The second project directory must exist before the test runs.
  * The e2e runner (Makefile / e2e-vm.sh) creates it. All assertions
@@ -22,6 +22,7 @@ import {
   activeProjectSlug,
   containersRunning,
   openProjectSwitcher,
+  projectRegistered,
   switchToProject,
 } from '../helpers/projects';
 import { FLAKY_STEP_RETRIES, waitForShellReady } from '../helpers/shell';
@@ -110,11 +111,11 @@ describe('Project Management', function () {
             const errorText = await errorBanner.getText();
             throw new Error(`Add project failed with error: ${errorText}`);
           }
-          return (await activeProjectSlug()) === SECOND_PROJECT_NAME;
+          return await projectRegistered(SECOND_PROJECT_NAME);
         },
         {
           timeout: 150_000,
-          timeoutMsg: `active_project did not become '${SECOND_PROJECT_NAME}' — add_project did not complete`,
+          timeoutMsg: `list_projects did not hold '${SECOND_PROJECT_NAME}', add_project did not complete`,
         }
       );
 
@@ -151,7 +152,6 @@ describe('Project Management', function () {
 
     it('leaves the new no-provider project without running containers', async function () {
       this.timeout(30_000);
-      expect(await activeProjectSlug()).toBe(SECOND_PROJECT_NAME);
       expect(await containersRunning(SECOND_PROJECT_NAME)).toBe(false);
     });
   });
@@ -165,12 +165,13 @@ describe('Project Management', function () {
 
       await openProjectSwitcher();
 
-      const firstProject = await $('[data-testid="project-switcher-item-e2e-test"]');
-      await firstProject.click();
+      const makeDefault = await $('[data-testid="project-switcher-make-default-e2e-test"]');
+      if (await makeDefault.isExisting()) await makeDefault.click();
+      await (await $('[data-testid="project-switcher-item-e2e-test"]')).click();
 
       await browser.waitUntil(async () => (await activeProjectSlug()) === 'e2e-test', {
         timeout: 150_000,
-        timeoutMsg: 'active_project did not become e2e-test — switch_project did not complete',
+        timeoutMsg: 'default_project did not become e2e-test',
       });
     });
 
@@ -185,7 +186,7 @@ describe('Project Management', function () {
 
       await browser.waitUntil(async () => (await activeProjectSlug()) === 'e2e-test', {
         timeout: 10_000,
-        timeoutMsg: 'list_projects active_project did not stabilise on e2e-test',
+        timeoutMsg: 'list_projects default_project did not stabilise on e2e-test',
       });
     });
 
@@ -208,10 +209,14 @@ describe('Project Management', function () {
       expect(await $('[data-testid="palette-item-project-e2e-test"]').isExisting()).toBe(false);
 
       await secondItem.click();
-      await browser.waitUntil(async () => (await activeProjectSlug()) === SECOND_PROJECT_NAME, {
-        timeout: 150_000,
-        timeoutMsg: 'palette project item did not switch the active project',
-      });
+      await browser.waitUntil(
+        async () =>
+          (await (await $('[data-testid="project-pill"]')).getText()).includes(SECOND_PROJECT_NAME),
+        {
+          timeout: 150_000,
+          timeoutMsg: 'palette project item did not show the project in the views',
+        }
+      );
       await waitForShellReady(180_000);
     });
 
