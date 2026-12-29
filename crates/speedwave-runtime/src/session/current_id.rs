@@ -1,11 +1,13 @@
-use std::fs::DirEntry;
-use std::path::{Path, PathBuf};
+use std::io::Read;
+use std::path::Path;
 use std::time::Duration;
 
 use crate::consts::CLAUDE_HOME_SUBDIR;
+use crate::pinned_dir::PinnedDir;
 
 const SESSION_ID_DIR: &str = ".speedwave-session-ids";
 const MAX_INSTANCE_ID_LEN: usize = 64;
+const MAX_ID_FILE_LEN: usize = 64;
 const STALE_AFTER: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// True when `id` is a lowercase hyphenated UUID, the only form of a Claude Code session id.
@@ -19,18 +21,16 @@ pub fn read_current_session_id(
     project: &str,
     instance_id: &str,
 ) -> Option<String> {
-    let path = instance_file(data_dir, project, instance_id)?;
-    let content = speedwave_fs::read_regular_file_no_follow(&path)
-        .ok()
-        .flatten()?;
+    let dir = open_instance_dir(data_dir, project, instance_id)?;
+    let content = read_capped(&dir, instance_id)?;
     let id = content.trim_end_matches('\n');
     is_session_id(id).then(|| id.to_string())
 }
 
 /// Removes the session id file of a finished instance; a missing file is not an error.
 pub fn remove_current_session_id(data_dir: &Path, project: &str, instance_id: &str) {
-    if let Some(path) = instance_file(data_dir, project, instance_id) {
-        remove_file_quietly(&path);
+    if let Some(dir) = open_instance_dir(data_dir, project, instance_id) {
+        remove_file_quietly(&dir, instance_id);
     }
 }
 
@@ -39,14 +39,20 @@ pub fn remove_stale_session_id_files(data_dir: &Path) {
     remove_session_id_files_older_than(data_dir, STALE_AFTER);
 }
 
-fn instance_file(data_dir: &Path, project: &str, instance_id: &str) -> Option<PathBuf> {
-    let safe =
-        speedwave_fs::validate_project_name(project).is_ok() && is_safe_instance_id(instance_id);
-    safe.then(|| {
-        crate::claude_home::claude_home_dir(data_dir, project)
-            .join(SESSION_ID_DIR)
-            .join(instance_id)
-    })
+fn open_instance_dir(data_dir: &Path, project: &str, instance_id: &str) -> Option<PinnedDir> {
+    is_safe_instance_id(instance_id)
+        .then(|| open_session_dir(data_dir, project))
+        .flatten()
+}
+
+fn open_session_dir(data_dir: &Path, project: &str) -> Option<PinnedDir> {
+    speedwave_fs::validate_project_name(project).ok()?;
+    PinnedDir::open_existing_beneath(
+        &crate::claude_home::claude_home_dir(data_dir, project),
+        &[SESSION_ID_DIR],
+    )
+    .inspect_err(|_| log::debug!("session id directory not opened"))
+    .ok()
 }
 
 fn is_safe_instance_id(instance_id: &str) -> bool {
@@ -56,41 +62,52 @@ fn is_safe_instance_id(instance_id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+fn read_capped(dir: &PinnedDir, name: &str) -> Option<String> {
+    let file = dir.open_regular_file(name).ok().flatten()?;
+    let mut bytes = Vec::new();
+    file.take(MAX_ID_FILE_LEN as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    let text = String::from_utf8(bytes).ok()?;
+    (text.len() <= MAX_ID_FILE_LEN).then_some(text)
+}
+
 fn remove_session_id_files_older_than(data_dir: &Path, max_age: Duration) {
     let Ok(projects) = std::fs::read_dir(data_dir.join(CLAUDE_HOME_SUBDIR)) else {
         return;
     };
     for project in projects.flatten() {
-        remove_stale_in(&project.path().join(SESSION_ID_DIR), max_age);
-    }
-}
-
-fn remove_stale_in(dir: &Path, max_age: Duration) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        if is_stale_file(&entry, max_age) {
-            remove_file_quietly(&entry.path());
+        let name = project.file_name().to_string_lossy().into_owned();
+        if let Some(dir) = open_session_dir(data_dir, &name) {
+            remove_stale_in(&dir, max_age);
         }
     }
 }
 
-fn is_stale_file(entry: &DirEntry, max_age: Duration) -> bool {
-    entry
-        .metadata()
+fn remove_stale_in(dir: &PinnedDir, max_age: Duration) {
+    let Ok(names) = dir.file_names() else {
+        return;
+    };
+    for name in names {
+        if is_stale_file(dir, &name, max_age) {
+            remove_file_quietly(dir, &name);
+        }
+    }
+}
+
+fn is_stale_file(dir: &PinnedDir, name: &str, max_age: Duration) -> bool {
+    dir.open_regular_file(name)
         .ok()
-        .filter(|meta| meta.is_file())
+        .flatten()
+        .and_then(|file| file.metadata().ok())
         .and_then(|meta| meta.modified().ok())
         .and_then(|modified| modified.elapsed().ok())
         .is_some_and(|age| age > max_age)
 }
 
-fn remove_file_quietly(path: &Path) {
-    if let Err(e) = std::fs::remove_file(path) {
-        if e.kind() != std::io::ErrorKind::NotFound {
-            log::debug!("session id file not removed: {:?}", e.kind());
-        }
+fn remove_file_quietly(dir: &PinnedDir, name: &str) {
+    if dir.remove_file(name).is_err() {
+        log::debug!("session id file not removed");
     }
 }
 
@@ -203,6 +220,67 @@ mod tests {
         std::os::unix::fs::symlink(&target, session_dir.join(INSTANCE)).unwrap();
 
         assert_eq!(read(dir.path()), None);
+    }
+
+    #[test]
+    fn a_file_longer_than_an_id_gives_no_session_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut content = ID.as_bytes().to_vec();
+        content.extend(std::iter::repeat_n(b'\n', 1_000_000));
+        write_instance_file(dir.path(), "proj", INSTANCE, &content);
+
+        assert_eq!(read(dir.path()), None);
+    }
+
+    #[cfg(unix)]
+    fn plant_session_dir_symlink(data_dir: &Path, project: &str, target: &Path) {
+        let home = crate::claude_home::claude_home_dir(data_dir, project);
+        std::fs::create_dir_all(&home).unwrap();
+        std::os::unix::fs::symlink(target, home.join(SESSION_ID_DIR)).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_session_id_directory_is_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join(INSTANCE), ID).unwrap();
+        plant_session_dir_symlink(dir.path(), "proj", &outside);
+
+        assert_eq!(read(dir.path()), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_session_id_directory_is_not_removed_from() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join(INSTANCE), ID).unwrap();
+        plant_session_dir_symlink(dir.path(), "proj", &outside);
+
+        remove_current_session_id(dir.path(), "proj", INSTANCE);
+
+        assert!(outside.join(INSTANCE).is_file());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_stale_sweep_does_not_follow_a_symlinked_session_id_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("config.json"), "{}").unwrap();
+        age(
+            &outside.join("config.json"),
+            STALE_AFTER + Duration::from_secs(60),
+        );
+        plant_session_dir_symlink(dir.path(), "proj", &outside);
+
+        remove_stale_session_id_files(dir.path());
+
+        assert!(outside.join("config.json").is_file());
     }
 
     #[test]
