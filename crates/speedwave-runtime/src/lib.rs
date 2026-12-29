@@ -380,7 +380,8 @@ pub mod api {
             VerificationStatus,
         };
         pub use crate::plugin_bridge::{
-            bridge_storage, remove_project_bridge_state, BridgeStorage,
+            bridge_storage, lock_body, remove_bridge_state, remove_project_bridge_state,
+            BridgeStorage,
         };
     }
     /// Items of `project` that other crates use.

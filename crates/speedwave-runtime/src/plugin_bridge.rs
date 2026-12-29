@@ -1,7 +1,7 @@
 use crate::consts;
 use crate::host_mcp_process::probe::{host_bind_address_for_probe, is_pid_alive, probe_tcp};
 use crate::plugin::plugin_state_base_in;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use speedwave_fs::{validate_project_name, validate_slug};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -10,7 +10,7 @@ const TOKEN_FILENAME: &str = "bridge-token";
 const STATE_PROJECTS_DIR: &str = "projects";
 const LOCK_DIR: &str = "plugin-bridge";
 
-/// Validated storage of one plugin's host bridge in one project.
+/// Storage of one plugin bridge in one project.
 #[derive(Debug)]
 pub struct BridgeStorage {
     token_path: PathBuf,
@@ -18,12 +18,12 @@ pub struct BridgeStorage {
 }
 
 impl BridgeStorage {
-    /// File that persists the auth token of the bridge.
+    /// File of the persisted auth token.
     pub fn token_path(&self) -> &Path {
         &self.token_path
     }
 
-    /// Directory that holds the lock file of the bridge.
+    /// Directory of the lock file.
     pub fn lock_dir(&self) -> &Path {
         &self.lock_dir
     }
@@ -34,23 +34,35 @@ pub(crate) struct LiveBridge {
     pub(crate) auth_token: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct BridgeLock {
     pid: u32,
     port: u16,
+    #[serde(rename = "ideName")]
+    ide_name: String,
+    transport: String,
     #[serde(rename = "authToken")]
     auth_token: String,
 }
 
-/// Storage of the host bridge of `slug` in `project`; an invalid project or plugin name is an error.
+/// Storage of the bridge of `slug` in `project`.
 pub fn bridge_storage(project: &str, slug: &str) -> anyhow::Result<BridgeStorage> {
     bridge_storage_in(consts::data_dir(), project, slug)
 }
 
-/// Deletes the host-bridge state and lock directories of a removed project, every one it can; the
-/// error counts the directories that stayed.
+/// Body of the lock file of a running bridge of this process.
+pub fn lock_body(port: u16, auth_token: &str, display_name: &str) -> serde_json::Value {
+    lock_body_of(std::process::id(), port, auth_token, display_name)
+}
+
+/// Deletes the bridge state of a removed project, every directory it can.
 pub fn remove_project_bridge_state(project: &str) -> anyhow::Result<()> {
     remove_project_bridge_state_in(consts::data_dir(), project)
+}
+
+/// Deletes the state and lock directories of one bridge.
+pub fn remove_bridge_state(project: &str, slug: &str) -> anyhow::Result<()> {
+    remove_bridge_state_in(consts::data_dir(), project, slug)
 }
 
 pub(crate) fn live_bridge(data_dir: &Path, project: &str, slug: &str) -> Option<LiveBridge> {
@@ -76,6 +88,17 @@ fn bridge_storage_in(data_dir: &Path, project: &str, slug: &str) -> anyhow::Resu
         token_path: state_dir.join(TOKEN_FILENAME),
         lock_dir: data_dir.join(LOCK_DIR).join(project).join(slug),
     })
+}
+
+fn lock_body_of(pid: u32, port: u16, auth_token: &str, display_name: &str) -> serde_json::Value {
+    let lock = BridgeLock {
+        pid,
+        port,
+        ide_name: display_name.to_string(),
+        transport: "ws".to_string(),
+        auth_token: auth_token.to_string(),
+    };
+    serde_json::to_value(&lock).unwrap_or(serde_json::Value::Null)
 }
 
 fn live_bridge_in(
@@ -109,9 +132,26 @@ fn read_lock(path: &Path) -> Option<BridgeLock> {
     lock.filter(|lock| lock.port != 0 && !lock.auth_token.is_empty())
 }
 
+fn remove_bridge_state_in(data_dir: &Path, project: &str, slug: &str) -> anyhow::Result<()> {
+    let storage = bridge_storage_in(data_dir, project, slug)?;
+    let dirs: Vec<PathBuf> = storage
+        .token_path()
+        .parent()
+        .into_iter()
+        .chain(std::iter::once(storage.lock_dir()))
+        .filter(|dir| is_real_dir(dir))
+        .map(Path::to_path_buf)
+        .collect();
+    ensure_removed(&dirs, 0)
+}
+
 fn remove_project_bridge_state_in(data_dir: &Path, project: &str) -> anyhow::Result<()> {
     validate_project_name(project)?;
     let (dirs, unreadable) = project_bridge_dirs(data_dir, project);
+    ensure_removed(&dirs, unreadable)
+}
+
+fn ensure_removed(dirs: &[PathBuf], unreadable: usize) -> anyhow::Result<()> {
     let stayed = dirs
         .iter()
         .filter(|dir| std::fs::remove_dir_all(dir).is_err())
@@ -172,9 +212,7 @@ mod tests {
     }
 
     fn lock_body(pid: u32, port: u16, token: &str) -> String {
-        format!(
-            r#"{{"pid":{pid},"port":{port},"ideName":"Fixture","transport":"ws","authToken":"{token}"}}"#
-        )
+        lock_body_of(pid, port, token, "Fixture").to_string()
     }
 
     fn listener() -> (TcpListener, u16) {
@@ -251,6 +289,19 @@ mod tests {
             (speedwave_port, "tok-speedwave")
         );
         assert!(live("presale").is_none());
+    }
+
+    #[test]
+    fn the_lock_body_a_bridge_writes_is_the_one_the_reader_accepts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (_listener, port) = listener();
+        let body = super::lock_body(port, "tok", "Figma");
+        write_lock(tmp.path(), "1.lock", &body.to_string());
+
+        let bridge = live_bridge_in(tmp.path(), LOOPBACK, |pid| pid == std::process::id()).unwrap();
+
+        assert_eq!((bridge.port, bridge.auth_token.as_str()), (port, "tok"));
+        assert_eq!(body["ideName"], "Figma");
     }
 
     #[test]
@@ -342,6 +393,30 @@ mod tests {
             assert!(!state_exists(tmp.path(), "resql", slug));
             assert!(state_exists(tmp.path(), "speedwave", slug));
         }
+    }
+
+    #[test]
+    fn removing_one_bridge_deletes_its_token_and_lock_and_keeps_the_others() {
+        let tmp = tempfile::tempdir().unwrap();
+        plant_state(tmp.path(), "resql", "figma");
+        plant_state(tmp.path(), "resql", "other");
+        plant_state(tmp.path(), "speedwave", "figma");
+
+        remove_bridge_state_in(tmp.path(), "resql", "figma").unwrap();
+
+        assert!(!state_exists(tmp.path(), "resql", "figma"));
+        assert!(state_exists(tmp.path(), "resql", "other"));
+        assert!(state_exists(tmp.path(), "speedwave", "figma"));
+    }
+
+    #[test]
+    fn removing_one_bridge_that_has_no_state_succeeds_and_refuses_a_bad_name() {
+        let tmp = tempfile::tempdir().unwrap();
+
+        remove_bridge_state_in(tmp.path(), "resql", "figma").unwrap();
+
+        assert!(remove_bridge_state_in(tmp.path(), "../x", "figma").is_err());
+        assert!(remove_bridge_state_in(tmp.path(), "resql", "../x").is_err());
     }
 
     #[test]

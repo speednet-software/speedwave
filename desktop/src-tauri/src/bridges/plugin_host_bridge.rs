@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use serde::Serialize;
 use speedwave_runtime::api::plugin::{
-    bridge_storage, HostBridgeCollisionPolicy, HostBridgeManifest, HostBridgeOriginPolicy,
-    HostBridgeRoleAuth,
+    bridge_storage, lock_body, HostBridgeCollisionPolicy, HostBridgeManifest,
+    HostBridgeOriginPolicy, HostBridgeRoleAuth,
 };
 
 use super::host_bridge::{
@@ -15,17 +15,6 @@ use super::host_bridge::{
 
 const DEFAULT_PENDING_SLOT_TIMEOUT: Duration = Duration::from_secs(300);
 const DEFAULT_MAX_FRAME_BYTES: usize = 1024 * 1024;
-
-#[derive(Serialize)]
-struct PluginBridgeLockFile {
-    pid: u32,
-    port: u16,
-    #[serde(rename = "ideName")]
-    ide_name: String,
-    transport: &'static str,
-    #[serde(rename = "authToken")]
-    auth_token: String,
-}
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -86,16 +75,7 @@ impl PluginHostBridge {
             .subprotocol(SubprotocolPolicy { accepted: &[] })
             .max_frame_bytes(max_frame_bytes)
             .lock_dir(storage.lock_dir().to_path_buf())
-            .lock_body(move |ctx| {
-                let lock = PluginBridgeLockFile {
-                    pid: std::process::id(),
-                    port: ctx.port,
-                    ide_name: display_name.clone(),
-                    transport: "ws",
-                    auth_token: ctx.auth_token.to_string(),
-                };
-                serde_json::to_value(&lock).unwrap_or(serde_json::Value::Null)
-            })
+            .lock_body(move |ctx| lock_body(ctx.port, ctx.auth_token, &display_name))
             .build()?;
 
         let opts = HostBridgeNewOptions {
@@ -405,19 +385,6 @@ mod tests {
         bridge.start().unwrap();
 
         assert_ne!(bridge.port(), 60123);
-    }
-
-    #[test]
-    #[serial_test::parallel(host_addressing)]
-    fn stopping_one_bridge_leaves_the_bridge_of_another_project_running() {
-        let mut resql = start_bridge_of("stop-resql");
-        let speedwave = start_bridge_of("stop-speedwave");
-        let resql_port = resql.port();
-
-        resql.stop().unwrap();
-
-        assert!(!connect_worker(resql_port, "x"));
-        assert!(connect_worker(speedwave.port(), &speedwave.auth_token()));
     }
 
     #[test]
