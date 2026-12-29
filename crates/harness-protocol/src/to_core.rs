@@ -161,23 +161,6 @@ pub enum AdapterMessage {
         /// Message id.
         uuid: String,
     },
-    /// A command the harness handled itself.
-    ControlChip {
-        /// Command.
-        command: String,
-        /// Argument.
-        argument: String,
-        /// Message id.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        uuid: Option<String>,
-    },
-    /// A queued message was sent.
-    QueueDrained {
-        /// Harness session id.
-        session_id: String,
-        /// Text of the message.
-        text: String,
-    },
     /// A turn started.
     TurnStarted {
         /// Who started it.

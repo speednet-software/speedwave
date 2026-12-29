@@ -513,61 +513,6 @@
         },
         {
           "additionalProperties": false,
-          "description": "A command the harness handled itself.",
-          "properties": {
-            "argument": {
-              "description": "Argument.",
-              "type": "string"
-            },
-            "command": {
-              "description": "Command.",
-              "type": "string"
-            },
-            "type": {
-              "const": "control_chip",
-              "type": "string"
-            },
-            "uuid": {
-              "description": "Message id.",
-              "type": [
-                "string",
-                "null"
-              ]
-            }
-          },
-          "required": [
-            "type",
-            "command",
-            "argument"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "A queued message was sent.",
-          "properties": {
-            "session_id": {
-              "description": "Harness session id.",
-              "type": "string"
-            },
-            "text": {
-              "description": "Text of the message.",
-              "type": "string"
-            },
-            "type": {
-              "const": "queue_drained",
-              "type": "string"
-            }
-          },
-          "required": [
-            "type",
-            "session_id",
-            "text"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
           "description": "A turn started.",
           "properties": {
             "origin": {

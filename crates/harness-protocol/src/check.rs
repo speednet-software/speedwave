@@ -75,7 +75,6 @@ pub(crate) fn check_adapter(message: &AdapterMessage) -> Checked {
         AdapterMessage::TurnEnd { session_id, .. } => session_id
             .as_deref()
             .map_or(Ok(()), |s| id("session_id", s)),
-        AdapterMessage::QueueDrained { session_id, .. } => id("session_id", session_id),
         AdapterMessage::AskUserQuestion {
             tool_id, questions, ..
         } => {
@@ -163,7 +162,6 @@ pub(crate) fn check_adapter(message: &AdapterMessage) -> Checked {
         | AdapterMessage::Error { .. }
         | AdapterMessage::ModelCommandRefused { .. }
         | AdapterMessage::RateLimit { .. }
-        | AdapterMessage::ControlChip { .. }
         | AdapterMessage::TurnStarted { .. } => Ok(()),
     }
 }

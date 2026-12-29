@@ -457,18 +457,6 @@ fn stream_event(message: AdapterMessage) -> Option<StreamEvent> {
             is_using_overage,
         }),
         AdapterMessage::UserMessageCommit { uuid } => Some(StreamEvent::UserMessageCommit { uuid }),
-        AdapterMessage::ControlChip {
-            command,
-            argument,
-            uuid,
-        } => Some(StreamEvent::ControlChip {
-            command,
-            argument,
-            uuid,
-        }),
-        AdapterMessage::QueueDrained { session_id, text } => {
-            Some(StreamEvent::QueueDrained { session_id, text })
-        }
         AdapterMessage::TurnStarted { origin } => Some(StreamEvent::TurnStarted { origin }),
         AdapterMessage::SubagentActivity {
             parent_tool_id,

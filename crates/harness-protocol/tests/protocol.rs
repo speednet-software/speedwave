@@ -78,8 +78,6 @@ fn adapter_samples() -> Vec<Value> {
             "is_using_overage": null
         }),
         json!({"type": "user_message_commit", "uuid": "u-2"}),
-        json!({"type": "control_chip", "command": "effort", "argument": "high", "uuid": "u-3"}),
-        json!({"type": "queue_drained", "session_id": "s-1", "text": "next"}),
         json!({"type": "turn_started", "origin": "task_notification"}),
         json!({
             "type": "subagent_activity",
@@ -397,6 +395,23 @@ fn a_core_line_is_not_an_adapter_line() {
         decode_core_line(&text),
         Err(LineError::Malformed { .. })
     ));
+}
+
+#[test]
+fn an_adapter_cannot_send_what_only_the_core_creates() {
+    let core_events = [
+        json!({"type": "control_chip", "command": "effort", "argument": "high"}),
+        json!({"type": "queue_drained", "session_id": "s-1", "text": "a user message"}),
+    ];
+    for event in core_events {
+        assert!(
+            matches!(
+                decode_adapter_line(&line(&event)),
+                Err(LineError::Malformed { .. })
+            ),
+            "{event}"
+        );
+    }
 }
 
 #[test]

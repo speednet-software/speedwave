@@ -2238,20 +2238,6 @@ fn parse_system_init_keeps_the_list_when_the_model_is_missing() {
 }
 
 #[test]
-fn stream_chunk_control_chip_omits_uuid_when_none() {
-    let chunk = AdapterMessage::ControlChip {
-        command: "effort".to_string(),
-        argument: "high".to_string(),
-        uuid: None,
-    };
-    let json = serde_json::to_string(&chunk).unwrap();
-    assert!(
-        !json.contains("uuid"),
-        "None uuid must be omitted, got: {json}"
-    );
-}
-
-#[test]
 fn parse_system_init_produces_log_entry() {
     let mut parser = StreamParser::new();
     let line = r#"{"type":"system","subtype":"init","model":"claude-opus-4-6"}"#;
