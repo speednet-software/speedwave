@@ -1,6 +1,6 @@
 # ADR-005: Two Interfaces — CLI and Desktop
 
-> **Status:** Superseded in part by [ADR-131](ADR-131-settings-files-and-the-merge-with-the-managed-config.md): the active project is recorded in `settings.json`; by [ADR-134](ADR-134-chat-tab-project-and-default-project.md): the active project is now the default project (`default_project`), and Desktop has no project switch; and by [ADR-133](ADR-133-cli-is-a-full-client-without-desktop.md): the CLI scope
+> **Status:** Superseded in part by [ADR-131](ADR-131-settings-files-and-the-merge-with-the-managed-config.md): the active project is recorded in `settings.json`; by [ADR-135](ADR-135-chat-tab-project-and-default-project.md): the active project is now the default project (`default_project`), and Desktop has no project switch; and by [ADR-133](ADR-133-cli-is-a-full-client-without-desktop.md): the CLI scope
 > **Context:** Speedwave needs to serve both terminal-first developers and chat-first users without duplicating any container-orchestration logic.
 
 ## Decision
@@ -16,7 +16,7 @@ Speedwave ships two separate front-ends — a terminal CLI (`speedwave`) and a D
 
 ## How project context is resolved
 
-The CLI bare-run form (and `update`/`login`/`logout`) targets the active project recorded in `~/.speedwave/config.json` (the Desktop project switcher's `active_project`; since ADR-134 it targets the `default_project` of `settings.json`), overridable with `--project <name>`. The working directory is not consulted. The precedence rules live in the CLI guide's Project Resolution section at <https://speedwave.dev/docs>.
+The CLI bare-run form (and `update`/`login`/`logout`) targets the active project recorded in `~/.speedwave/config.json` (the Desktop project switcher's `active_project`; since ADR-135 it targets the `default_project` of `settings.json`), overridable with `--project <name>`. The working directory is not consulted. The precedence rules live in the CLI guide's Project Resolution section at <https://speedwave.dev/docs>.
 
 ## CLI scope and subcommands
 

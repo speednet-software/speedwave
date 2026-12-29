@@ -2,7 +2,7 @@
 
 > **Status:** Proposed
 > **Date:** 2026-12-29
-> **Context:** Desktop ran one IDE bridge for the whole app, with one lock directory (`<data_dir>/ide-bridge/`) mounted into every project's `claude` container and one selected IDE in `settings.json`. Several project stacks run at once (ADR-111, ADR-130) and a chat tab belongs to one project (ADR-134), so every `claude` container saw the same bridge and the same IDE window, and a project could not have its own IDE. This ADR amends ADR-007 and ADR-014, which describe a single bridge and a single lock directory; their text is unchanged.
+> **Context:** Desktop ran one IDE bridge for the whole app, with one lock directory (`<data_dir>/ide-bridge/`) mounted into every project's `claude` container and one selected IDE in `settings.json`. Several project stacks run at once (ADR-111, ADR-130) and a chat tab belongs to one project (ADR-135), so every `claude` container saw the same bridge and the same IDE window, and a project could not have its own IDE. This ADR amends ADR-007 and ADR-014, which describe a single bridge and a single lock directory; their text is unchanged.
 
 ## Decision
 

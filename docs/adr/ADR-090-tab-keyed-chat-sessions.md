@@ -42,7 +42,7 @@ The diagnostics registry (`crates/speedwave-runtime/src/diagnostic_sources.rs::S
 
 ### 7. Project switch clears the whole registry; the frontend restarts its own session
 
-> **Superseded by [ADR-134](ADR-134-chat-tab-project-and-default-project.md):** there is no project switch. A tab keeps the project it was opened in, and `remove_project` closes only the tabs of the removed project. The text below is the decision as it was made.
+> **Superseded by [ADR-135](ADR-135-chat-tab-project-and-default-project.md):** there is no project switch. A tab keeps the project it was opened in, and `remove_project` closes only the tabs of the removed project. The text below is the decision as it was made.
 
 The old singleton had `rebind_chat`, which pointed the same `ChatSession` at a new project in place. That does not generalize to N tabs: some tabs might belong to the project being left, and rebinding would attach them to a project their UI state does not reflect. `rebind_chat` is deleted. `project_cmd.rs::clear_chat_sessions` instead drains every tab from the registry (`ChatSessions::drain_all`) and stops each session's process, tolerating a poisoned lock the same way the single-session path used to. The frontend is responsible for starting fresh: `chat-state.service.ts` sets `_sawSwitching` when project state goes to `switching`, and starts a new chat session only on the next `ready` transition it observes with that flag set (`setupProjectStateListeners`), so a stale `ready` from before the switch cannot trigger a spurious start.
 

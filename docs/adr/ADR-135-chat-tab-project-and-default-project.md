@@ -1,4 +1,4 @@
-# ADR-134: A chat tab belongs to one project; the app has a default project, not an active one
+# ADR-135: A chat tab belongs to one project; the app has a default project, not an active one
 
 > **Status:** Proposed
 > **Date:** 2026-12-29
