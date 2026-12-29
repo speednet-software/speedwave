@@ -3,6 +3,11 @@ import { setupCompleteGuard } from './guards/setup-complete.guard';
 import { setupNotCompleteGuard } from './guards/setup-not-complete.guard';
 import { settingsUnsavedChangesGuard } from './guards/settings-unsaved-changes.guard';
 import { browserFlagGuard } from './guards/browser-flag.guard';
+import {
+  defaultProjectRedirectGuard,
+  projectPluginGuard,
+  projectSectionGuard,
+} from './guards/projects-route.guard';
 
 export const routes: Routes = [
   {
@@ -22,20 +27,39 @@ export const routes: Routes = [
         loadComponent: () => import('./chat/chat.component').then((m) => m.ChatComponent),
       },
       {
-        path: 'integrations',
+        path: 'projects',
         loadComponent: () =>
-          import('./integrations/integrations.component').then((m) => m.IntegrationsComponent),
+          import('./projects/projects.component').then((m) => m.ProjectsComponent),
+      },
+      {
+        path: 'projects/:project/plugins/:slug',
+        canActivate: [projectPluginGuard],
+        loadComponent: () =>
+          import('./projects/projects.component').then((m) => m.ProjectsComponent),
+      },
+      {
+        path: 'projects/:project/:section',
+        canActivate: [projectSectionGuard],
+        loadComponent: () =>
+          import('./projects/projects.component').then((m) => m.ProjectsComponent),
+      },
+      {
+        path: 'integrations',
+        canActivate: [defaultProjectRedirectGuard],
+        data: { section: 'integrations' },
+        children: [],
       },
       {
         path: 'plugins',
-        loadComponent: () => import('./plugins/plugins.component').then((m) => m.PluginsComponent),
+        canActivate: [defaultProjectRedirectGuard],
+        data: { section: 'plugins' },
+        children: [],
       },
       {
         path: 'plugins/:slug',
-        loadComponent: () =>
-          import('./plugins/plugin-detail/plugin-detail.component').then(
-            (m) => m.PluginDetailComponent
-          ),
+        canActivate: [defaultProjectRedirectGuard],
+        data: { section: 'plugins' },
+        children: [],
       },
       {
         path: 'meeting-transcription',

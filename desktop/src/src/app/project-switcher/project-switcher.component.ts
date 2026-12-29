@@ -300,7 +300,7 @@ export class ProjectSwitcherComponent {
    * @param name - The project name.
    */
   openTabCount(name: string): number {
-    return Array.from(this.chat.tabs().values()).filter((store) => store.project === name).length;
+    return this.chat.tabCounts().get(name) ?? 0;
   }
 
   /**

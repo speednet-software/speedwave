@@ -1,10 +1,15 @@
-import { describe, it, expect } from 'vitest';
-import { Route } from '@angular/router';
+import { describe, it, expect, beforeEach } from 'vitest';
+import { Component } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
+import { Route, Router, provideRouter } from '@angular/router';
+import { RouterTestingHarness } from '@angular/router/testing';
 
 import { routes } from './app.routes';
 import { settingsUnsavedChangesGuard } from './guards/settings-unsaved-changes.guard';
 import { browserFlagGuard } from './guards/browser-flag.guard';
 import { BrowserViewComponent } from './browser-view/browser-view.component';
+import { ProjectsComponent } from './projects/projects.component';
+import { ProjectStateService } from './services/project-state.service';
 
 describe('app routes', () => {
   function shellChild(path: string): Route | undefined {
@@ -27,5 +32,92 @@ describe('app routes', () => {
     const route = shellChild('browser');
     expect(route?.canActivate).toEqual([browserFlagGuard]);
     expect(await route?.loadComponent?.()).toBe(BrowserViewComponent);
+  });
+
+  it('the projects routes load the Projects view', async () => {
+    for (const path of [
+      'projects',
+      'projects/:project/:section',
+      'projects/:project/plugins/:slug',
+    ]) {
+      expect(await shellChild(path)?.loadComponent?.()).toBe(ProjectsComponent);
+    }
+  });
+});
+
+@Component({ template: '' })
+class StubViewComponent {}
+
+describe('project route redirects', () => {
+  let harness: RouterTestingHarness;
+  let router: Router;
+
+  beforeEach(async () => {
+    const shell = routes.find((r) => r.path === '');
+    const children = (shell?.children ?? []).map((route) =>
+      route.loadComponent ? { ...route, loadComponent: () => StubViewComponent } : route
+    );
+    TestBed.configureTestingModule({ providers: [provideRouter([{ path: '', children }])] });
+    const projectState = TestBed.inject(ProjectStateService);
+    projectState.projects.set([
+      { name: 'speedwave', dir: '/Users/m/code/speedwave' },
+      { name: 'resql', dir: '/Users/m/code/resql' },
+    ]);
+    projectState.defaultProject.set('speedwave');
+    router = TestBed.inject(Router);
+    harness = await RouterTestingHarness.create();
+  });
+
+  async function open(url: string): Promise<string> {
+    await harness.navigateByUrl(url);
+    return router.url;
+  }
+
+  it('sends /integrations to the integrations of the default project', async () => {
+    expect(await open('/integrations')).toBe('/projects/speedwave/integrations');
+  });
+
+  it('sends /plugins to the plugins of the default project', async () => {
+    expect(await open('/plugins')).toBe('/projects/speedwave/plugins');
+  });
+
+  it('sends /plugins/figma to the plugin of the default project', async () => {
+    expect(await open('/plugins/figma')).toBe('/projects/speedwave/plugins/figma');
+  });
+
+  it('follows another default project', async () => {
+    TestBed.inject(ProjectStateService).defaultProject.set('resql');
+
+    expect(await open('/integrations')).toBe('/projects/resql/integrations');
+  });
+
+  it('sends the old routes to the Projects view while no default project is known', async () => {
+    TestBed.inject(ProjectStateService).defaultProject.set(null);
+
+    expect(await open('/plugins/figma')).toBe('/projects');
+  });
+
+  it('opens /projects as it is', async () => {
+    expect(await open('/projects')).toBe('/projects');
+  });
+
+  it('opens a subsection of a registered project as it is', async () => {
+    expect(await open('/projects/resql/security')).toBe('/projects/resql/security');
+  });
+
+  it('sends an unknown subsection to General', async () => {
+    expect(await open('/projects/resql/billing')).toBe('/projects/resql/general');
+  });
+
+  it('sends an unknown project to /projects', async () => {
+    expect(await open('/projects/nope/llm')).toBe('/projects');
+  });
+
+  it('opens the plugin of a registered project as it is', async () => {
+    expect(await open('/projects/resql/plugins/figma')).toBe('/projects/resql/plugins/figma');
+  });
+
+  it('sends the plugin of an unknown project to /projects', async () => {
+    expect(await open('/projects/nope/plugins/figma')).toBe('/projects');
   });
 });

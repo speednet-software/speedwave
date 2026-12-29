@@ -128,6 +128,15 @@ describe('ChatStateService', () => {
       expect(service.tabs().get(b)?.sessionStats).toBeNull();
     });
 
+    it('counts the open tabs of each project', async () => {
+      await openTwoProjects();
+      await service.openTab('resql');
+
+      expect(service.tabCounts().get('acme')).toBe(1);
+      expect(service.tabCounts().get('resql')).toBe(2);
+      expect(service.tabCounts().get('other')).toBeUndefined();
+    });
+
     it('opens a new tab in the project of the active tab', async () => {
       await openTwoProjects();
 
