@@ -20,7 +20,7 @@ const HEADER_ALLOWANCE: usize = 4096;
 
 const LABEL_MAX_CHARS: usize = 200;
 
-const TRUNCATION_MARK: &str = "... [truncated]";
+pub(super) const TRUNCATION_MARK: &str = "... [truncated]";
 
 const STRING_CAPS: [usize; 5] = [256 * 1024, 64 * 1024, 16 * 1024, 4 * 1024, 1024];
 

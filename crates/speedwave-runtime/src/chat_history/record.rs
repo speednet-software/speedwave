@@ -1,4 +1,4 @@
-use super::store::{clip, Change, Store};
+use super::store::{clip, Change, Store, MAX_FILE_BYTES, MAX_LINE_BYTES, TRUNCATION_MARK};
 use crate::harness_session::StreamEvent;
 use chrono::{SecondsFormat, Utc};
 use speedwave_harness_protocol::{
@@ -25,6 +25,7 @@ struct Inner {
     title: Option<String>,
     disabled: bool,
     ready: Vec<HistoryMessage>,
+    ready_bytes: usize,
     turn: Turn,
 }
 
@@ -45,6 +46,7 @@ impl Recorder {
                 title: None,
                 disabled,
                 ready: Vec::new(),
+                ready_bytes: 0,
                 turn: Turn::default(),
             })),
         }
@@ -75,7 +77,9 @@ impl Recorder {
             .last()
             .is_some_and(|m| m.role == HistoryRole::User && !m.content.is_empty());
         if last_is_text {
-            inner.ready.pop();
+            if let Some(message) = inner.ready.pop() {
+                inner.ready_bytes = inner.ready_bytes.saturating_sub(message_bytes(&message));
+            }
         }
     }
 
@@ -168,7 +172,7 @@ impl Inner {
                 uuid,
             } => {
                 self.close_turn(None);
-                self.ready.push(user_message(
+                self.queue(user_message(
                     String::new(),
                     vec![HistoryBlock::ControlChip {
                         command: command.clone(),
@@ -180,7 +184,7 @@ impl Inner {
             StreamEvent::QueueDrained { text, .. } => self.user_message(text),
             StreamEvent::TurnStarted { origin } if *origin != TurnOrigin::User => {
                 self.close_turn(None);
-                self.ready.push(user_message(
+                self.queue(user_message(
                     String::new(),
                     vec![HistoryBlock::TurnOrigin { origin: *origin }],
                     None,
@@ -197,13 +201,20 @@ impl Inner {
 
     fn user_message(&mut self, text: &str) {
         self.close_turn(None);
-        self.ready.push(user_message(
+        self.queue(user_message(
             text.to_string(),
             vec![HistoryBlock::Text {
                 content: text.to_string(),
             }],
             None,
         ));
+    }
+
+    fn queue(&mut self, message: HistoryMessage) {
+        if !self.disabled {
+            self.ready_bytes = self.ready_bytes.saturating_add(message_bytes(&message));
+            self.ready.push(message);
+        }
     }
 
     fn commit_user_message(&mut self, uuid: &str) {
@@ -235,7 +246,7 @@ impl Inner {
             .and_then(|e| e.model.clone())
             .or_else(|| self.model.clone());
         if let Some(message) = self.turn.take_message(end, model) {
-            self.ready.push(message);
+            self.queue(message);
         }
     }
 
@@ -244,14 +255,16 @@ impl Inner {
             return;
         }
         let Some(id) = self.session_id.clone() else {
-            if self.ready.len() > MAX_PENDING_MESSAGES {
+            if self.ready.len() > MAX_PENDING_MESSAGES || self.ready_bytes > MAX_FILE_BYTES {
                 log::warn!("chat history has no session id after many messages, recording stopped");
                 self.disabled = true;
                 self.ready.clear();
+                self.ready_bytes = 0;
             }
             return;
         };
         let batch = std::mem::take(&mut self.ready);
+        self.ready_bytes = 0;
         let count = batch.len();
         let written = self.store.update(&id, |stored| {
             if !stored.exists {
@@ -309,24 +322,53 @@ struct TurnEnd {
 struct Turn {
     blocks: Vec<HistoryBlock>,
     response_ids: Vec<String>,
+    bytes: usize,
 }
 
 impl Turn {
+    fn admit(&mut self, text: &str) -> String {
+        let room = MAX_LINE_BYTES.saturating_sub(self.bytes);
+        if text.len() <= room {
+            self.bytes += text.len();
+            text.to_string()
+        } else if room == 0 {
+            String::new()
+        } else {
+            let mut end = room.saturating_sub(TRUNCATION_MARK.len());
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            self.bytes = MAX_LINE_BYTES;
+            format!("{}{TRUNCATION_MARK}", &text[..end])
+        }
+    }
+
+    fn admit_input(&mut self, input: &NormalizedToolInput) -> bool {
+        let size = serde_json::to_string(input).map_or(MAX_LINE_BYTES, |json| json.len());
+        let fits = self.bytes.saturating_add(size) <= MAX_LINE_BYTES;
+        if fits {
+            self.bytes += size;
+        }
+        fits
+    }
+
     fn push_text(&mut self, content: &str) {
-        match self.blocks.last_mut() {
-            Some(HistoryBlock::Text { content: open }) => open.push_str(content),
-            _ => self.blocks.push(HistoryBlock::Text {
-                content: content.to_string(),
-            }),
+        let kept = self.admit(content);
+        if !kept.is_empty() {
+            match self.blocks.last_mut() {
+                Some(HistoryBlock::Text { content: open }) => open.push_str(&kept),
+                _ => self.blocks.push(HistoryBlock::Text { content: kept }),
+            }
         }
     }
 
     fn push_thinking(&mut self, content: &str) {
-        match self.blocks.last_mut() {
-            Some(HistoryBlock::Thinking { content: open }) => open.push_str(content),
-            _ => self.blocks.push(HistoryBlock::Thinking {
-                content: content.to_string(),
-            }),
+        let kept = self.admit(content);
+        if !kept.is_empty() {
+            match self.blocks.last_mut() {
+                Some(HistoryBlock::Thinking { content: open }) => open.push_str(&kept),
+                _ => self.blocks.push(HistoryBlock::Thinking { content: kept }),
+            }
         }
     }
 
@@ -348,25 +390,34 @@ impl Turn {
     }
 
     fn complete_tool(&mut self, tool_id: &str, complete: &NormalizedToolInput) {
-        if let Some(HistoryBlock::ToolUse { kind, input, .. }) = self.tool_mut(tool_id) {
-            *kind = complete.kind();
-            *input = complete.clone();
+        if self.tool_mut(tool_id).is_some() && self.admit_input(complete) {
+            if let Some(HistoryBlock::ToolUse { kind, input, .. }) = self.tool_mut(tool_id) {
+                *kind = complete.kind();
+                *input = complete.clone();
+            }
         }
     }
 
     fn finish_tool(&mut self, tool_id: &str, content: &str, failed: bool) {
+        let kept = self.admit(content);
         if let Some(HistoryBlock::ToolUse {
             result, is_error, ..
         }) = self.tool_mut(tool_id)
         {
-            *result = Some(content.to_string());
+            *result = Some(kept);
             *is_error = failed;
         }
     }
 
     fn add_activity(&mut self, parent_tool_id: &str, call: SubagentCall) {
-        if let Some(HistoryBlock::ToolUse { activities, .. }) = self.tool_mut(parent_tool_id) {
-            if activities.len() < MAX_ACTIVITIES_PER_TOOL {
+        let listed = match self.tool_mut(parent_tool_id) {
+            Some(HistoryBlock::ToolUse { activities, .. }) => {
+                activities.len() < MAX_ACTIVITIES_PER_TOOL
+            }
+            _ => false,
+        };
+        if listed && self.admit_input(&call.input) {
+            if let Some(HistoryBlock::ToolUse { activities, .. }) = self.tool_mut(parent_tool_id) {
                 activities.push(call);
             }
         }
@@ -393,6 +444,7 @@ impl Turn {
     ) -> Option<HistoryMessage> {
         let blocks = std::mem::take(&mut self.blocks);
         let response_ids = std::mem::take(&mut self.response_ids);
+        self.bytes = 0;
         if blocks.is_empty() {
             return None;
         }
@@ -427,6 +479,10 @@ fn user_message(
     }
 }
 
+fn message_bytes(message: &HistoryMessage) -> usize {
+    serde_json::to_string(message).map_or(0, |json| json.len())
+}
+
 fn flat_content(blocks: &[HistoryBlock]) -> String {
     let parts: Vec<String> = blocks
         .iter()
@@ -446,3 +502,6 @@ fn flat_content(blocks: &[HistoryBlock]) -> String {
 fn now() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
 }
+
+#[cfg(test)]
+mod tests;
