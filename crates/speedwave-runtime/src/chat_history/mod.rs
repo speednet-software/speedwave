@@ -223,7 +223,7 @@ impl ChatHistory {
         Recorder::new(store, start.harness, Some(resume.session_id), !prepared)
     }
 
-    /// Imports conversations the harness stored before Speedwave kept its own history, once each:
+    /// Imports the conversations the harness stored before Speedwave kept its own history.
     pub fn import_legacy(
         &self,
         harness: &str,
