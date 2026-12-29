@@ -337,7 +337,10 @@ impl<W: Write> Adapter<W> {
                 request_id,
                 decision,
             } => self.answer_permission(&request_id, &decision),
-            CoreMessage::ListCommands { request_id } => self.list_commands(request_id),
+            CoreMessage::ListCommands {
+                request_id,
+                refresh,
+            } => self.list_commands(request_id, refresh),
             CoreMessage::ExportHistory {
                 request_id,
                 session_id,
@@ -346,8 +349,11 @@ impl<W: Write> Adapter<W> {
         }
     }
 
-    fn list_commands(&mut self, request_id: String) -> io::Result<()> {
-        match self.commands.request(request_id.clone(), Instant::now()) {
+    fn list_commands(&mut self, request_id: String, refresh: bool) -> io::Result<()> {
+        match self
+            .commands
+            .request(request_id.clone(), Instant::now(), refresh)
+        {
             Lookup::Answer(result) => self.answer_commands(request_id, result),
             Lookup::Wait { start: true } => {
                 self.start_discovery();

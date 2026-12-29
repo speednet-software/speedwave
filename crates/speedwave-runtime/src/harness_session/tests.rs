@@ -9,7 +9,7 @@ use super::launch::{
     assemble, soft_impose_target, validate_launch_model, validate_message_id, validate_session_id,
     LaunchInputs, Plan, Provider,
 };
-use super::session::{connect, launch, Process, Resume, SessionRequest, Transport};
+use super::session::{connect, launch, list_over, Process, Resume, SessionRequest, Transport};
 use super::*;
 use crate::config::LlmProviderKind;
 use speedwave_harness_protocol::{
@@ -64,7 +64,7 @@ impl Adapter {
             | CoreMessage::SetModel { request_id, .. }
             | CoreMessage::SetEffort { request_id, .. }
             | CoreMessage::GenerateTitle { request_id, .. }
-            | CoreMessage::ListCommands { request_id }
+            | CoreMessage::ListCommands { request_id, .. }
             | CoreMessage::ExportHistory { request_id, .. }
             | CoreMessage::CurrentSessionId { request_id } => request_id,
             other => panic!("expected a request, got {other:?}"),
@@ -754,6 +754,95 @@ fn a_failed_operation_keeps_the_kind_and_the_adapters_text() {
     assert_eq!(error.kind(), OperationFailure::NoSession);
     assert_eq!(error.to_string(), "no session is running");
     session.stop();
+}
+
+const COMMAND_LIST: &str = r#"{"type":"command_list","request_id":"REQ","commands":[{"name":"review","description":null,"argument_hint":null,"kind":"skill","plugin":null}]}"#;
+
+fn answer_listing(adapter: &mut Adapter, request_id: &str) {
+    adapter.say(&COMMAND_LIST.replace("REQ", request_id));
+}
+
+#[test]
+fn commands_are_listed_by_an_adapter_that_never_got_a_session_start() {
+    let (transport, mut adapter) = wire(fast());
+    adapter.say_ready();
+    let listing = std::thread::spawn(move || list_over(transport, fast(), None, false));
+
+    match adapter.hear() {
+        CoreMessage::ListCommands {
+            request_id,
+            refresh,
+        } => {
+            assert!(!refresh);
+            answer_listing(&mut adapter, &request_id);
+        }
+        other => panic!("expected the listing request before anything else, got {other:?}"),
+    }
+
+    let commands = listing.join().expect("thread").expect("the commands");
+    assert_eq!(commands.len(), 1);
+    assert_eq!(commands[0].name, "review");
+}
+
+#[test]
+fn a_refreshing_listing_carries_the_flag_to_the_adapter() {
+    let (transport, mut adapter) = wire(fast());
+    adapter.say_ready();
+    let listing = std::thread::spawn(move || list_over(transport, fast(), None, true));
+
+    match adapter.hear() {
+        CoreMessage::ListCommands {
+            request_id,
+            refresh,
+        } => {
+            assert!(refresh);
+            answer_listing(&mut adapter, &request_id);
+        }
+        other => panic!("expected the listing request, got {other:?}"),
+    }
+
+    listing.join().expect("thread").expect("the commands");
+}
+
+#[test]
+fn commands_are_listed_while_a_chat_session_is_in_the_middle_of_a_turn() {
+    let (session, _events, mut busy_adapter) = started(fast());
+    session.send_message(&text("hello")).expect("sent");
+    assert!(matches!(
+        busy_adapter.hear(),
+        CoreMessage::UserMessage { .. }
+    ));
+    let (transport, mut adapter) = wire(fast());
+    adapter.say_ready();
+    let listing = std::thread::spawn(move || list_over(transport, fast(), None, false));
+
+    let request_id = adapter.hear_request_id();
+    answer_listing(&mut adapter, &request_id);
+
+    assert_eq!(
+        listing.join().expect("thread").expect("the commands")[0].name,
+        "review"
+    );
+    session.stop();
+}
+
+#[test]
+fn a_listing_fails_with_the_adapters_reason_when_discovery_fails() {
+    let (transport, mut adapter) = wire(fast());
+    adapter.say_ready();
+    let listing = std::thread::spawn(move || list_over(transport, fast(), None, false));
+    let request_id = adapter.hear_request_id();
+
+    adapter.say(&format!(
+        r#"{{"type":"operation_failed","request_id":"{request_id}","operation":"list_commands","error":{{"code":"unavailable","message":"claude exited without output (exit status 3)"}}}}"#
+    ));
+
+    let error = listing.join().expect("thread").expect_err("failed");
+    assert_eq!(error.kind(), OperationFailure::Unavailable);
+    assert_eq!(
+        error.to_string(),
+        "claude exited without output (exit status 3)"
+    );
 }
 
 #[test]

@@ -173,6 +173,12 @@ impl OperationError {
         }
     }
 
+    /// An error of `kind` with `message`, for tests of code that handles failed operations.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn for_test(kind: OperationFailure, message: impl Into<String>) -> Self {
+        Self::new(kind, message)
+    }
+
     pub(super) fn from_wire(error: WireOperationError) -> Self {
         let kind = match error.code {
             OperationErrorCode::InvalidRequest => OperationFailure::InvalidRequest,

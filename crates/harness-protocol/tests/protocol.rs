@@ -191,6 +191,7 @@ fn core_samples() -> Vec<Value> {
         json!({"type": "control_query", "request_id": "r-7", "query": "context_usage"}),
         json!({"type": "generate_title", "request_id": "r-8", "description": "fix the build"}),
         json!({"type": "list_commands", "request_id": "r-9"}),
+        json!({"type": "list_commands", "request_id": "r-9", "refresh": true}),
         json!({"type": "export_history", "request_id": "r-10", "session_id": "s-1"}),
         json!({"type": "current_session_id", "request_id": "r-11"}),
     ]

@@ -1,7 +1,6 @@
-use crate::chat_registry::SharedChatSessions;
 use crate::types::check_project;
 use serde::Serialize;
-use speedwave_runtime::api::harness_session::SlashCommand;
+use speedwave_runtime::api::harness_session::{self, OperationError, SlashCommand};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub(crate) enum DiscoverySource {
@@ -26,7 +25,7 @@ impl SlashDiscovery {
         }
     }
 
-    fn from_session(commands: Vec<SlashCommand>) -> Self {
+    fn listed(commands: Vec<SlashCommand>) -> Self {
         Self {
             commands,
             source: DiscoverySource::Init,
@@ -36,28 +35,22 @@ impl SlashDiscovery {
 }
 
 #[tauri::command]
-pub(crate) async fn list_slash_commands(
-    project_id: String,
-    state: tauri::State<'_, SharedChatSessions>,
-) -> Result<SlashDiscovery, String> {
+pub(crate) async fn list_slash_commands(project_id: String) -> Result<SlashDiscovery, String> {
     check_project(&project_id)?;
-    let registry = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || discover(&registry, &project_id))
-        .await
-        .map_err(|e| format!("slash discovery task failed: {e}"))
+    tauri::async_runtime::spawn_blocking(move || {
+        let rt = speedwave_runtime::api::runtime::detect_runtime();
+        discovery_of(harness_session::list_commands_without_session(
+            &rt,
+            &project_id,
+        ))
+    })
+    .await
+    .map_err(|e| format!("slash discovery task failed: {e}"))
 }
 
-fn discover(registry: &SharedChatSessions, project: &str) -> SlashDiscovery {
-    let Some(session_arc) = registry.any_for_project(project) else {
-        return SlashDiscovery::unavailable("no chat session for this project");
-    };
-    let harness = match session_arc.try_lock() {
-        Ok(session) => session.harness(),
-        Err(_) => return SlashDiscovery::unavailable("chat session is busy"),
-    };
-    match harness.map(|session| session.list_commands()) {
-        Ok(Ok(commands)) => SlashDiscovery::from_session(commands),
-        Ok(Err(e)) => SlashDiscovery::unavailable(e.to_string()),
+fn discovery_of(listed: Result<Vec<SlashCommand>, OperationError>) -> SlashDiscovery {
+    match listed {
+        Ok(commands) => SlashDiscovery::listed(commands),
         Err(e) => SlashDiscovery::unavailable(e.to_string()),
     }
 }
@@ -65,6 +58,7 @@ fn discover(registry: &SharedChatSessions, project: &str) -> SlashDiscovery {
 #[tauri::command]
 pub(crate) fn invalidate_slash_cache(project_id: String) -> Result<(), String> {
     check_project(&project_id)?;
+    harness_session::invalidate_commands(&project_id);
     Ok(())
 }
 
@@ -72,7 +66,7 @@ pub(crate) fn invalidate_slash_cache(project_id: String) -> Result<(), String> {
 #[expect(clippy::unwrap_used, reason = "test assertions may unwrap freely")]
 mod tests {
     use super::*;
-    use crate::chat_registry::test_support::registry_with;
+    use speedwave_runtime::api::harness_session::OperationFailure;
 
     #[test]
     fn invalidate_slash_cache_rejects_invalid_project() {
@@ -87,32 +81,33 @@ mod tests {
     }
 
     #[test]
-    fn a_project_without_a_chat_session_has_no_discovery() {
-        let (registry, _entry) = registry_with("acme");
+    fn a_listing_becomes_a_discovery_of_the_front() {
+        let discovery = discovery_of(Ok(Vec::new()));
 
-        let discovery = discover(&registry, "globex");
+        assert_eq!(discovery.source, DiscoverySource::Init);
+        assert!(discovery.reason.is_none());
+    }
+
+    #[test]
+    fn a_failed_listing_keeps_its_reason_in_the_unavailable_discovery() {
+        let failure = OperationError::for_test(
+            OperationFailure::Unavailable,
+            "claude exited without output",
+        );
+
+        let discovery = discovery_of(Err(failure));
 
         assert_eq!(discovery.source, DiscoverySource::Unavailable);
         assert!(discovery.commands.is_empty());
         assert_eq!(
             discovery.reason.as_deref(),
-            Some("no chat session for this project")
+            Some("claude exited without output")
         );
     }
 
     #[test]
-    fn a_tab_that_was_never_started_has_no_discovery() {
-        let (registry, _entry) = registry_with("acme");
-
-        let discovery = discover(&registry, "acme");
-
-        assert_eq!(discovery.source, DiscoverySource::Unavailable);
-        assert_eq!(discovery.reason.as_deref(), Some("no active session"));
-    }
-
-    #[test]
     fn a_discovery_is_serialized_as_the_front_reads_it() {
-        let found = SlashDiscovery::from_session(Vec::new());
+        let found = SlashDiscovery::listed(Vec::new());
         let missing = SlashDiscovery::unavailable("why");
 
         assert_eq!(

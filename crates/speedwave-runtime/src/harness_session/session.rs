@@ -3,12 +3,13 @@ use super::control::{
     ControlError, ControlQuery, ModelSwitchOutcome, Timeouts, SUBTYPE_APPLY_FLAG_SETTINGS,
     SUBTYPE_GENERATE_SESSION_TITLE, SUBTYPE_SET_MODEL,
 };
-use super::launch::{assemble, read_inputs, validate_session_id, Plan};
+use super::launch::{assemble, read_inputs, validate_session_id, Plan, Provider};
 use super::picker::{parse_session_info, SessionInfo};
 use super::replies::{Reply, WaitError};
 use super::shared::{lock, ExitInfo, PendingTitle, Shared};
 use super::types::SessionEvents;
 use super::types::{OpenError, OperationError, OperationFailure, SessionError, SessionEvent};
+use crate::config::LlmProviderKind;
 use crate::log_file;
 use serde_json::Value;
 use speedwave_harness_protocol::{
@@ -168,14 +169,55 @@ pub(super) fn launch(
         instance: request.instance.clone(),
         reap,
     };
-    let transport = spawn(runtime, &reaping, &request)?;
+    let transport = spawn(runtime, &reaping)?;
     connect(transport, plan, timeouts, request.log, Some(reaping))
+}
+
+pub(super) fn list_in_short_lived_adapter(
+    runtime: &crate::runtime::LockedRuntime,
+    project: &str,
+    refresh: bool,
+) -> Result<Vec<SlashCommand>, OperationError> {
+    let unavailable = |e: &dyn std::fmt::Display| {
+        OperationError::new(OperationFailure::Unavailable, e.to_string())
+    };
+    let reaping = Reaping {
+        container: crate::runtime::project_claude_container_name(project),
+        instance: InstanceSlot::default(),
+        reap: reap_in_engine,
+    };
+    let transport = spawn(runtime, &reaping).map_err(|e| unavailable(&e))?;
+    list_over(transport, Timeouts::default(), Some(reaping), refresh)
+}
+
+pub(super) fn list_over(
+    transport: Transport,
+    timeouts: Timeouts,
+    reaping: Option<Reaping>,
+    refresh: bool,
+) -> Result<Vec<SlashCommand>, OperationError> {
+    let provider = Provider {
+        kind: LlmProviderKind::AnthropicOauth,
+        entry_id: String::new(),
+        entry_model: None,
+    };
+    let (session, _events) = attach(
+        transport,
+        provider,
+        timeouts,
+        None,
+        reaping,
+        Launched::default(),
+    )
+    .map_err(|e| OperationError::new(OperationFailure::Unavailable, e.to_string()))?;
+    let listed = session.commands(refresh);
+    session.stop();
+    listed
 }
 
 fn spawn(
     runtime: &crate::runtime::LockedRuntime,
     reaping: &Reaping,
-    _request: &SessionRequest,
 ) -> Result<Transport, OpenError> {
     let spawn_error = |e: &dyn std::fmt::Display| OpenError::Spawn(e.to_string());
     if let Some(old) = reaping.instance.take() {
@@ -230,7 +272,6 @@ pub(super) fn connect(
     log: Option<std::fs::File>,
     reaping: Option<Reaping>,
 ) -> Result<(HarnessSession, SessionEvents), OpenError> {
-    let (event_tx, event_rx) = mpsc::channel();
     let launched = match &plan.start {
         CoreMessage::StartSession {
             model,
@@ -244,12 +285,31 @@ pub(super) fn connect(
         },
         _ => Launched::default(),
     };
-    let shared = Arc::new(Shared::new(
-        transport.writer,
-        event_tx,
-        plan.provider,
-        timeouts,
-    ));
+    let (session, events) = attach(transport, plan.provider, timeouts, log, reaping, launched)?;
+    let shared = session.shared();
+    if let Err(e) = shared.write(&plan.start) {
+        session.stop();
+        return Err(OpenError::Start(e));
+    }
+    if let Some(model) = plan.spawn_impose {
+        shared.gate.close();
+        if !shared.impose(&model, true) {
+            shared.gate.release();
+        }
+    }
+    Ok((session, events))
+}
+
+fn attach(
+    transport: Transport,
+    provider: Provider,
+    timeouts: Timeouts,
+    log: Option<std::fs::File>,
+    reaping: Option<Reaping>,
+    launched: Launched,
+) -> Result<(HarnessSession, SessionEvents), OpenError> {
+    let (event_tx, event_rx) = mpsc::channel();
+    let shared = Arc::new(Shared::new(transport.writer, event_tx, provider, timeouts));
     let (ready_tx, ready_rx) = mpsc::channel();
     let mut threads = vec![spawn_reader(
         Arc::clone(&shared),
@@ -276,16 +336,6 @@ pub(super) fn connect(
     if let Err(e) = ready {
         session.stop();
         return Err(e);
-    }
-    if let Err(e) = shared.write(&plan.start) {
-        session.stop();
-        return Err(OpenError::Start(e));
-    }
-    if let Some(model) = plan.spawn_impose {
-        shared.gate.close();
-        if !shared.impose(&model, true) {
-            shared.gate.release();
-        }
     }
     Ok((session, SessionEvents::new(event_rx)))
 }
@@ -530,10 +580,16 @@ impl HarnessSession {
 
     /// The commands the harness accepts.
     pub fn list_commands(&self) -> Result<Vec<SlashCommand>, OperationError> {
+        self.commands(false)
+    }
+
+    pub(super) fn commands(&self, refresh: bool) -> Result<Vec<SlashCommand>, OperationError> {
         let shared = self.shared();
-        let pending = shared.operation("list_commands", |request_id| {
-            CoreMessage::ListCommands { request_id }
-        })?;
+        let pending =
+            shared.operation("list_commands", |request_id| CoreMessage::ListCommands {
+                request_id,
+                refresh,
+            })?;
         match pending.next(shared.timeouts.list_commands) {
             Ok(Reply::Commands(commands)) => {
                 Ok(commands.into_iter().map(SlashCommand::from).collect())

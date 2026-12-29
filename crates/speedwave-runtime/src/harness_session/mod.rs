@@ -2,6 +2,7 @@ mod command;
 mod control;
 mod events;
 mod launch;
+mod listing;
 mod permission;
 mod picker;
 mod replies;
@@ -15,6 +16,7 @@ pub use events::{claude_code_tool, StreamEvent, ToolInput};
 pub use launch::{
     validate_launch_model, validate_message_id, validate_session_id, MAX_MODEL_ID_LEN,
 };
+pub use listing::{invalidate_commands, list_commands_without_session};
 pub use picker::{picker_settings_arg, AccountInfo, ModelRow, SessionInfo};
 pub use session::{open, HarnessSession, InstanceSlot, Resume, SessionRequest};
 pub use shared::{PendingControl, PendingTitle};

@@ -259,7 +259,7 @@ pub(crate) fn check_core(message: &CoreMessage) -> Checked {
         CoreMessage::AnswerPermission { request_id, .. }
         | CoreMessage::ControlQuery { request_id, .. }
         | CoreMessage::GenerateTitle { request_id, .. }
-        | CoreMessage::ListCommands { request_id }
+        | CoreMessage::ListCommands { request_id, .. }
         | CoreMessage::CurrentSessionId { request_id } => id("request_id", request_id),
         CoreMessage::ExportHistory {
             request_id,

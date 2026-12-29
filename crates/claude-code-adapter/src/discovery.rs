@@ -151,8 +151,8 @@ pub(crate) enum Lookup {
 }
 
 impl CommandCache {
-    pub(crate) fn request(&mut self, request_id: String, now: Instant) -> Lookup {
-        if let Some(entry) = self.entry.as_ref().filter(|e| e.is_fresh(now)) {
+    pub(crate) fn request(&mut self, request_id: String, now: Instant, refresh: bool) -> Lookup {
+        if let Some(entry) = self.entry.as_ref().filter(|e| !refresh && e.is_fresh(now)) {
             return Lookup::Answer(entry.result.clone());
         }
         self.waiting.push(request_id);

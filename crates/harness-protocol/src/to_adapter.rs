@@ -102,6 +102,9 @@ pub enum CoreMessage {
     ListCommands {
         /// Request id the reply carries.
         request_id: String,
+        /// True to bypass the adapter's cache of an earlier listing.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        refresh: bool,
     },
     /// Asks for the conversation of a session.
     ExportHistory {

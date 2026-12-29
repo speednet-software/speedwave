@@ -1374,6 +1374,10 @@
           "additionalProperties": false,
           "description": "Asks for the commands the harness accepts.",
           "properties": {
+            "refresh": {
+              "description": "True to bypass the adapter's cache of an earlier listing.",
+              "type": "boolean"
+            },
             "request_id": {
               "description": "Request id the reply carries.",
               "type": "string"

@@ -146,8 +146,13 @@ impl Loop {
     }
 
     fn list_commands(&mut self, request_id: &str) -> AdapterMessage {
+        self.list_commands_with(request_id, false)
+    }
+
+    fn list_commands_with(&mut self, request_id: &str, refresh: bool) -> AdapterMessage {
         self.send(&CoreMessage::ListCommands {
             request_id: request_id.to_string(),
+            refresh,
         });
         let wanted = request_id.to_string();
         self.next_matching(|m| match m {
@@ -588,15 +593,31 @@ fn concurrent_list_requests_share_one_discovery() {
     let mut session = Loop::start(fake, Timeouts::default());
     session.send(&CoreMessage::ListCommands {
         request_id: "r-1".to_string(),
+        refresh: false,
     });
     session.send(&CoreMessage::ListCommands {
         request_id: "r-2".to_string(),
+        refresh: false,
     });
 
     for _ in 0..2 {
         session.next_matching(|m| matches!(m, AdapterMessage::CommandList { .. }));
     }
     assert_eq!(session.discovery_runs().len(), 1);
+    session.finish();
+}
+
+#[test]
+fn a_refresh_request_runs_the_discovery_again_where_a_plain_one_is_cached() {
+    let fake = json!({ "discovery": { "init": discovery_init(&[]) } });
+    let mut session = Loop::start(fake, Timeouts::default());
+
+    session.list_commands("r-1");
+    session.list_commands("r-2");
+    assert_eq!(session.discovery_runs().len(), 1);
+    session.list_commands_with("r-3", true);
+
+    assert_eq!(session.discovery_runs().len(), 2);
     session.finish();
 }
 
