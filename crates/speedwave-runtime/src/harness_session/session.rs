@@ -736,7 +736,7 @@ fn check_message(text: &str) -> Result<(), SessionError> {
 }
 
 fn parsed_command(text: &str) -> Option<(&str, &str)> {
-    crate::slash::parse_control_command(text)
+    speedwave_harness_protocol::parse_control_command(text)
 }
 
 fn control_chip(text: &str) -> Option<super::events::StreamEvent> {

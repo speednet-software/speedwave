@@ -5,8 +5,6 @@ pub fn is_bare_slash(text: &str) -> bool {
     text.trim() == "/"
 }
 
-pub use speedwave_harness_protocol::parse_control_command;
-
 #[cfg(test)]
 #[expect(
     clippy::unwrap_used,
@@ -16,6 +14,7 @@ pub use speedwave_harness_protocol::parse_control_command;
 mod tests {
     use super::*;
     use serde::Deserialize;
+    use speedwave_harness_protocol::parse_control_command;
 
     #[test]
     fn is_bare_slash_matches_lone_slash_with_surrounding_whitespace() {

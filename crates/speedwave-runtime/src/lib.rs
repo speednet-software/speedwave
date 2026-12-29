@@ -473,7 +473,8 @@ pub mod api {
     }
     /// Items of `slash` that other crates use.
     pub mod slash {
-        pub use crate::slash::{is_bare_slash, parse_control_command};
+        pub use crate::slash::is_bare_slash;
+        pub use speedwave_harness_protocol::parse_control_command;
     }
     /// Stack reads and operations.
     pub mod stacks {
