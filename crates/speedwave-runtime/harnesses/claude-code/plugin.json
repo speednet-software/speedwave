@@ -26,6 +26,7 @@
     "command": ["/usr/local/bin/speedwave-claude-adapter"]
   },
   "container": {
+    "prepare": "/usr/local/lib/speedwave-harness/prepare.sh",
     "setup": "/usr/local/lib/speedwave-harness/setup.sh"
   },
   "interactive": {

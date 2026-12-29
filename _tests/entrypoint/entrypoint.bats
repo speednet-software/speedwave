@@ -2,6 +2,7 @@
 
 ENTRYPOINT="$BATS_TEST_DIRNAME/../../containers/entrypoint.sh"
 CLAUDE_CODE_MANIFEST="$BATS_TEST_DIRNAME/../../crates/speedwave-runtime/harnesses/claude-code/plugin.json"
+HARNESS_PREPARE="$BATS_TEST_DIRNAME/../../crates/speedwave-runtime/harnesses/claude-code/container/prepare.sh"
 HARNESS_SETUP="$BATS_TEST_DIRNAME/../../crates/speedwave-runtime/harnesses/claude-code/container/setup.sh"
 SETTINGS_TEMPLATE="$BATS_TEST_DIRNAME/../../containers/claude-resources/settings.json"
 
@@ -17,6 +18,7 @@ setup() {
     export SPEEDWAVE_RESOURCES="$RESOURCES_DIR"
 
     export CLAUDE_VERSION="$PINNED_VERSION"
+    export SPEEDWAVE_HARNESS_PREPARE="$HARNESS_PREPARE"
     export SPEEDWAVE_HARNESS_SETUP="$HARNESS_SETUP"
 
     REAL_JQ="$(command -v jq || true)"
@@ -80,6 +82,34 @@ teardown() {
     [[ "$output" == *"SPEEDWAVE_HARNESS_SETUP"* ]]
 }
 
+@test "fails when SPEEDWAVE_HARNESS_PREPARE is not set" {
+    unset SPEEDWAVE_HARNESS_PREPARE
+    run bash "$ENTRYPOINT" true
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"SPEEDWAVE_HARNESS_PREPARE"* ]]
+}
+
+@test "runs the prepare script before the secrets and the setup script after them" {
+    local library="$TEST_HOME/secret-env.sh"
+    local prepare_stub="$TEST_HOME/stub-prepare.sh"
+    local setup_stub="$TEST_HOME/stub-setup.sh"
+    local patched="$TEST_HOME/entrypoint.sh"
+    unset SPEEDWAVE_CALLER_TOKEN
+    mkdir -p "$TEST_HOME/secrets"
+    printf 'caller-token-1' > "$TEST_HOME/secrets/caller-token"
+    cp "$BATS_TEST_DIRNAME/../../containers/speedwave-secret-env.sh" "$library"
+    sed "s|/usr/local/bin/speedwave-secret-env.sh|${library}|" "$ENTRYPOINT" > "$patched"
+    printf 'echo "prepare: caller=[${SPEEDWAVE_CALLER_TOKEN-unset}] bashrc=[$(test -e "$HOME/.bashrc" && echo yes || echo no)]"\n' > "$prepare_stub"
+    printf 'echo "setup: caller=[${SPEEDWAVE_CALLER_TOKEN-unset}] bashrc=[$(test -e "$HOME/.bashrc" && echo yes || echo no)]"\n' > "$setup_stub"
+
+    SPEEDWAVE_SECRETS_DIR="$TEST_HOME/secrets" SPEEDWAVE_HARNESS_PREPARE="$prepare_stub" \
+        SPEEDWAVE_HARNESS_SETUP="$setup_stub" run bash "$patched" true
+
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"prepare: caller=[unset] bashrc=[no]"* ]]
+    [[ "$output" == *"setup: caller=[caller-token-1] bashrc=[yes]"* ]]
+}
+
 @test "sources the setup script named by SPEEDWAVE_HARNESS_SETUP before running its command" {
     local setup_stub="$TEST_HOME/stub-setup.sh"
     printf 'echo "setup ran with resources ${SPEEDWAVE_RESOURCES} and hub port ${MCP_HUB_PORT}"\n' > "$setup_stub"
@@ -128,7 +158,7 @@ EOF
 
     local patched
     patched="$(mktemp)"
-    sed "s|/usr/local/bin/install-claude.sh|${STUBS_DIR}/install-claude.sh|g" "$HARNESS_SETUP" > "$patched"
+    sed "s|/usr/local/bin/install-claude.sh|${STUBS_DIR}/install-claude.sh|g" "$HARNESS_PREPARE" > "$patched"
 
     cat > "$STUBS_DIR/install-claude.sh" << EOF
 #!/bin/bash
@@ -143,7 +173,7 @@ chmod +x "${STUBS_DIR}/claude"
 EOF
     chmod +x "$STUBS_DIR/install-claude.sh"
 
-    CLAUDE_VERSION="$PINNED_VERSION" SPEEDWAVE_HARNESS_SETUP="$patched" run bash "$ENTRYPOINT" true 2>/dev/null || true
+    CLAUDE_VERSION="$PINNED_VERSION" SPEEDWAVE_HARNESS_PREPARE="$patched" run bash "$ENTRYPOINT" true 2>/dev/null || true
 
     [[ -s "$version_file" ]]
     grep -q "$PINNED_VERSION" "$version_file"
@@ -276,9 +306,9 @@ EOF
 
     local patched
     patched="$(mktemp)"
-    sed "s|/usr/local/bin/claude|${fake_usr_local}/claude|g" "$HARNESS_SETUP" > "$patched"
+    sed "s|/usr/local/bin/claude|${fake_usr_local}/claude|g" "$HARNESS_PREPARE" > "$patched"
 
-    SPEEDWAVE_HARNESS_SETUP="$patched" run bash "$ENTRYPOINT" true
+    SPEEDWAVE_HARNESS_PREPARE="$patched" run bash "$ENTRYPOINT" true
     [ "$status" -eq 0 ]
     [ -L "$HOME/.local/bin/claude" ]
     [ "$(readlink "$HOME/.local/bin/claude")" = "${fake_usr_local}/claude" ]
@@ -1084,6 +1114,7 @@ PY
     [ "$status" -eq 0 ]
     [ -f "$CLAUDE_READY_MARKER" ]
     [[ "$output" == *"did not respond"* ]]
+    [[ "$output" == *"the harness will start without tools"* ]]
     rm -f "$patched"
 }
 

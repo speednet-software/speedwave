@@ -44,6 +44,12 @@ export PATH="/usr/local/bin:${HOME}/.local/bin:${PATH}"
 
 SPEEDWAVE_RESOURCES="${SPEEDWAVE_RESOURCES:-/speedwave/resources}"
 
+SPEEDWAVE_HARNESS_PREPARE="${SPEEDWAVE_HARNESS_PREPARE:?SPEEDWAVE_HARNESS_PREPARE env var is required}"
+SPEEDWAVE_HARNESS_SETUP="${SPEEDWAVE_HARNESS_SETUP:?SPEEDWAVE_HARNESS_SETUP env var is required}"
+
+# shellcheck source=/dev/null
+. "${SPEEDWAVE_HARNESS_PREPARE}"
+
 if ! grep -q '\.local/bin' "${HOME}/.bashrc" 2>/dev/null; then
     echo 'export PATH="$HOME/.local/bin:$PATH"' >> "${HOME}/.bashrc"
 fi
@@ -54,7 +60,6 @@ fi
 
 MCP_HUB_PORT="${MCP_HUB_PORT:-4000}"
 
-SPEEDWAVE_HARNESS_SETUP="${SPEEDWAVE_HARNESS_SETUP:?SPEEDWAVE_HARNESS_SETUP env var is required}"
 # shellcheck source=/dev/null
 . "${SPEEDWAVE_HARNESS_SETUP}"
 
@@ -68,7 +73,7 @@ if [ -z "${SPEEDWAVE_SKIP_HUB_WAIT:-}" ]; then
             attempts=$((attempts - 1))
             sleep 1
         done
-        echo "WARNING: MCP hub at ${host}:${port} did not respond within 30s — Claude will start without tools." >&2
+        echo "WARNING: MCP hub at ${host}:${port} did not respond within 30s — the harness will start without tools." >&2
         _diag WARN HUB "hub did not respond within 30s"
         return 1
     }

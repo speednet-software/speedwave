@@ -77,7 +77,11 @@ pub struct HarnessAdapter {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HarnessContainer {
-    /// Absolute path inside the harness container of the setup script the entrypoint sources.
+    /// Absolute path inside the harness container of the script the entrypoint sources before it
+    /// exports the secrets and sets up the git transport.
+    pub prepare: String,
+    /// Absolute path inside the harness container of the setup script the entrypoint sources after
+    /// the secrets and the git transport.
     pub setup: String,
 }
 
@@ -193,6 +197,7 @@ impl HarnessManifest {
         validate_version_pin(&self.version_pin)?;
         self.validate_image()?;
         validate_argv("adapter.command", &self.adapter.command)?;
+        validate_container_path("container.prepare", &self.container.prepare)?;
         validate_container_path("container.setup", &self.container.setup)?;
         validate_argv("interactive.command", &self.interactive.command)?;
         validate_distinct("wire_formats", &self.wire_formats)?;
@@ -397,6 +402,7 @@ mod tests {
             ("image", "version_arg"),
             ("image", "hash_inputs"),
             ("adapter", "command"),
+            ("container", "prepare"),
             ("container", "setup"),
             ("interactive", "command"),
             ("credentials", "login_proof"),
@@ -437,6 +443,7 @@ mod tests {
             ("/image/version_arg", json!("")),
             ("/image/hash_inputs", json!([])),
             ("/adapter/command", json!([])),
+            ("/container/prepare", json!("")),
             ("/container/setup", json!("")),
             ("/interactive/command", json!([])),
             ("/wire_formats", json!([])),
@@ -643,15 +650,20 @@ mod tests {
     }
 
     #[test]
-    fn the_setup_script_is_an_absolute_container_path() {
-        for path in [
-            "setup.sh",
-            "./setup.sh",
-            "/usr/../setup.sh",
-            "/usr/set up.sh",
-        ] {
-            let error = error_of(|v| v["container"]["setup"] = json!(path));
-            assert!(error.contains("container.setup"), "{path}: {error}");
+    fn the_container_scripts_are_absolute_container_paths() {
+        for field in ["prepare", "setup"] {
+            for path in [
+                "setup.sh",
+                "./setup.sh",
+                "/usr/../setup.sh",
+                "/usr/set up.sh",
+            ] {
+                let error = error_of(|v| v["container"][field] = json!(path));
+                assert!(
+                    error.contains(&format!("container.{field}")),
+                    "{field} {path}: {error}"
+                );
+            }
         }
     }
 

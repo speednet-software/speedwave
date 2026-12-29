@@ -329,6 +329,10 @@ fn render_text(
     yaml = yaml.replace("${NETWORK_NAME}", &network_name);
     yaml = yaml.replace("${CLAUDE_VERSION}", crate::harness::claude_code_version());
     yaml = yaml.replace(
+        "${HARNESS_PREPARE}",
+        &crate::harness::claude_code().manifest().container.prepare,
+    );
+    yaml = yaml.replace(
         "${HARNESS_SETUP}",
         &crate::harness::claude_code().manifest().container.setup,
     );
@@ -4298,11 +4302,18 @@ services:
             .and_then(|e| e.as_sequence())
             .expect("claude service must have environment");
 
-        let expected = format!(
-            "SPEEDWAVE_HARNESS_SETUP={}",
-            crate::harness::claude_code().manifest().container.setup
-        );
-        assert!(claude_env.iter().any(|v| v.as_str() == Some(&expected)));
+        for expected in [
+            format!(
+                "SPEEDWAVE_HARNESS_PREPARE={}",
+                crate::harness::claude_code().manifest().container.prepare
+            ),
+            format!(
+                "SPEEDWAVE_HARNESS_SETUP={}",
+                crate::harness::claude_code().manifest().container.setup
+            ),
+        ] {
+            assert!(claude_env.iter().any(|v| v.as_str() == Some(&expected)));
+        }
     }
 
     #[test]
