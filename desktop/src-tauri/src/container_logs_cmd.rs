@@ -289,8 +289,9 @@ async fn project_logs(project: String, tail: u32) -> Result<String, String> {
 }
 
 async fn all_projects_logs(tail: u32) -> Result<String, String> {
-    let projects =
-        speedwave_runtime::api::project::registered_project_names().map_err(|e| e.to_string())?;
+    let projects = valid_project_names(
+        speedwave_runtime::api::project::registered_project_names().map_err(|e| e.to_string())?,
+    );
     let mut composes = Vec::with_capacity(projects.len());
     for project in &projects {
         composes.push(
@@ -313,6 +314,13 @@ async fn all_projects_logs(tail: u32) -> Result<String, String> {
     })
     .await
     .map_err(|e| e.to_string())
+}
+
+fn valid_project_names(names: Vec<String>) -> Vec<String> {
+    names
+        .into_iter()
+        .filter(|name| check_project(name).is_ok())
+        .collect()
 }
 
 fn read_shared_sources(
@@ -1057,6 +1065,18 @@ mod tests {
             })
             .collect();
         merge_all_log_sources(shared, per_project)
+    }
+
+    #[test]
+    fn all_projects_logs_skip_registered_names_that_are_not_valid_projects() {
+        let names = vec![
+            "resql".to_string(),
+            "../escape".to_string(),
+            String::new(),
+            "speedwave".to_string(),
+        ];
+
+        assert_eq!(valid_project_names(names), vec!["resql", "speedwave"]);
     }
 
     #[test]
