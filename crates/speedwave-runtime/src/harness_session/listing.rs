@@ -196,6 +196,13 @@ impl Entry {
     }
 }
 
+fn unfinished() -> Listing {
+    Err(OperationError::new(
+        OperationFailure::Unavailable,
+        "the command listing did not finish",
+    ))
+}
+
 #[cfg(test)]
 #[expect(
     clippy::unwrap_used,
@@ -465,11 +472,4 @@ mod tests {
         assert!(handles.was_recreated());
         assert!(!cached(project));
     }
-}
-
-fn unfinished() -> Listing {
-    Err(OperationError::new(
-        OperationFailure::Unavailable,
-        "the command listing did not finish",
-    ))
 }
