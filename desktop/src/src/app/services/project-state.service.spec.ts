@@ -140,6 +140,36 @@ describe('ProjectStateService', () => {
     });
   });
 
+  describe('listeners', () => {
+    it('onChange runs on a change and no longer after it is unsubscribed', async () => {
+      await service.init();
+      const kept = vi.fn();
+      const dropped = vi.fn();
+      service.onChange(kept);
+      const unsubscribe = service.onChange(dropped);
+      unsubscribe();
+
+      await service.makeDefault('other');
+
+      expect(kept).toHaveBeenCalledTimes(1);
+      expect(dropped).not.toHaveBeenCalled();
+    });
+
+    it('onProjectReady runs when a project becomes ready and no longer after it is unsubscribed', async () => {
+      await service.init();
+      const kept = vi.fn();
+      const dropped = vi.fn();
+      service.onProjectReady(kept);
+      const unsubscribe = service.onProjectReady(dropped);
+      unsubscribe();
+
+      await service.ensureContainersRunning('test');
+
+      expect(kept).toHaveBeenCalledWith('test');
+      expect(dropped).not.toHaveBeenCalled();
+    });
+  });
+
   describe('per-project start state', () => {
     it('a project nothing started is loading', () => {
       expect(service.statusOf('never')).toBe('loading');
@@ -228,6 +258,24 @@ describe('ProjectStateService', () => {
       await service.init();
 
       expect(service.status()).toBe('loading');
+    });
+
+    it('registers listeners even when invoke fails', async () => {
+      mockTauri.invokeHandler = async () => {
+        throw new Error('not in Tauri');
+      };
+      await service.init();
+      service.setStatus('test', 'ready');
+
+      mockTauri.dispatchEvent('bundle_reconcile_status', {
+        phase: 'images_built',
+        in_progress: true,
+        last_error: null,
+        pending_running_projects: [],
+        applied_bundle_id: null,
+      });
+
+      expect(service.statusOf('test')).toBe('rebuilding');
     });
 
     it('sets status=error and logs when invoke fails INSIDE Tauri', async () => {
@@ -409,6 +457,41 @@ describe('ProjectStateService', () => {
 
       expect(service.status()).toBe('error');
       expect(service.error).toContain('connection refused');
+    });
+
+    it('ensureStarted starts the stack of a project nothing started through start_containers', async () => {
+      const handler = mockTauri.invokeHandler;
+      mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) =>
+        cmd === 'check_containers_running' && args?.['project'] === 'other'
+          ? false
+          : handler(cmd, args);
+      await service.init();
+      const invoked = vi.spyOn(mockTauri, 'invoke');
+
+      await service.ensureStarted('other');
+
+      expect(invoked).toHaveBeenCalledWith('start_containers', { project: 'other' });
+      expect(service.statusOf('other')).toBe('ready');
+    });
+
+    it('ensureStarted records a failed start for that project and leaves the others alone', async () => {
+      const handler = mockTauri.invokeHandler;
+      mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
+        if (args?.['project'] !== 'other') return handler(cmd, args);
+        if (cmd === 'check_containers_running') return false;
+        if (cmd === 'start_containers') throw new Error('engine down');
+        return handler(cmd, args);
+      };
+      await service.init();
+      const failed = vi.fn();
+      service.onProjectFailed(failed);
+
+      await service.ensureStarted('other');
+
+      expect(service.statusOf('other')).toBe('error');
+      expect(service.startOf('other').error).toContain('engine down');
+      expect(failed).toHaveBeenCalledWith(expect.stringContaining('engine down'), 'other');
+      expect(service.statusOf('test')).toBe('ready');
     });
 
     it('does nothing without a boot project', async () => {

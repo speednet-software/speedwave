@@ -102,8 +102,9 @@ function tabTooltip(
     tooltip = truncated ? `${UNSEEN_LABELS[unseen]}: ${truncated}` : UNSEEN_LABELS[unseen];
   }
   const state = failed ? 'Project failed to start' : starting ? 'Project starting' : null;
-  if (!state) return tooltip;
-  return tooltip ? `${tooltip}. ${state}` : state;
+  let result = tooltip;
+  if (state) result = tooltip ? `${tooltip}. ${state}` : state;
+  return result;
 }
 
 function tabAriaLabel(

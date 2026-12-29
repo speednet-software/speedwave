@@ -158,6 +158,62 @@ describe('ChatStateService', () => {
       await expect(service.openTab('resql')).rejects.toThrow();
     });
 
+    it('app start opens exactly one tab, in the default project', async () => {
+      const projectState = TestBed.inject(ProjectStateService);
+      await projectState.init();
+      TestBed.tick();
+
+      expect(service.tabs().size).toBe(1);
+      expect(service.activeTabProject()).toBe(projectState.defaultProject());
+    });
+
+    it('closing one tab at the limit opens the new-tab controls again', async () => {
+      const projectState = TestBed.inject(ProjectStateService);
+      projectState.setStatus('acme', 'ready');
+      let last = '';
+      while (service.canOpenTab()) last = await service.openTab('acme');
+      expect(service.newChatBlockedReason()).toBe(NEW_CHAT_TAB_LIMIT);
+
+      await service.requestCloseTab(last);
+
+      expect(service.canOpenTab()).toBe(true);
+      expect(service.newChatBlockedReason()).toBe('');
+    });
+
+    it('choosing another project in a view outside the chat changes no tab and no default project', async () => {
+      const projectState = TestBed.inject(ProjectStateService);
+      await openTwoProjects();
+      const tabsBefore = Array.from(service.tabs(), ([id, store]) => [id, store.project]);
+      const activeBefore = service.activeTabId();
+
+      projectState.setViewProject('acme');
+
+      expect(Array.from(service.tabs(), ([id, store]) => [id, store.project])).toEqual(tabsBefore);
+      expect(service.activeTabId()).toBe(activeBefore);
+      expect(projectState.defaultProject()).toBe('test');
+    });
+
+    it('opens the replacement tab of a removed default project in the first remaining project', async () => {
+      const projectState = TestBed.inject(ProjectStateService);
+      await service.openTab('test');
+      mockTauri.invokeHandler = async (cmd: string) =>
+        cmd === 'list_projects'
+          ? {
+              projects: [
+                { name: 'acme', dir: '/tmp/a' },
+                { name: 'resql', dir: '/tmp/r' },
+              ],
+              default_project: 'acme',
+            }
+          : undefined;
+
+      await projectState.removeProject('test');
+      await vi.waitFor(() => expect(service.activeTabProject()).toBe('acme'));
+
+      expect(service.tabs().size).toBe(1);
+      expect(projectState.defaultProject()).toBe('acme');
+    });
+
     it('closes the tabs of a removed project and keeps the others', async () => {
       const { a, b } = await openTwoProjects();
       await service.init();
@@ -1042,6 +1098,38 @@ describe('ChatStateService', () => {
         expect(service.tabs().has(tab1)).toBe(false);
       });
 
+      it('yields no request once its tab is gone', async () => {
+        const acme = await service.openTab('acme');
+        service.tabs().get(acme)!.isStreaming = true;
+        await service.requestCloseTab(acme);
+        expect(service.closeRequest()).toBe(acme);
+        mockTauri.invokeHandler = async (cmd: string) =>
+          cmd === 'list_projects'
+            ? { projects: [{ name: 'test', dir: '/tmp/test' }], default_project: 'test' }
+            : undefined;
+
+        await TestBed.inject(ProjectStateService).removeProject('acme');
+        await vi.waitFor(() => expect(service.tabs().has(acme)).toBe(false));
+
+        expect(service.closeRequest()).toBeNull();
+      });
+
+      it('resumeConversation on a store of a closed tab is a no-op', async () => {
+        const acme = await service.openTab('acme');
+        const closed = service.tabs().get(acme)!;
+        await service.requestCloseTab(acme);
+        const calls: string[] = [];
+        mockTauri.invokeHandler = async (cmd: string) => {
+          calls.push(cmd);
+          return undefined;
+        };
+
+        await closed.resumeConversation('sess-x');
+
+        expect(calls).not.toContain('resume_conversation');
+        expect(calls).not.toContain('get_conversation');
+      });
+
       it('does nothing on confirmation without a pending request', async () => {
         const invokeSpy = vi.spyOn(mockTauri, 'invoke');
 
@@ -1440,6 +1528,42 @@ describe('ChatStateService', () => {
         expect(invokeSpy).toHaveBeenCalledWith(
           'resume_conversation',
           expect.objectContaining({ sessionId: 'cap-resume', tabId: tab1 })
+        );
+      });
+
+      it('opens the resuming tab in the project of the list the session came from', async () => {
+        const acme = await service.openTab('acme');
+        const resql = await service.openTab('resql');
+        mockTauri.invokeHandler = async (cmd: string) =>
+          cmd === 'get_conversation' ? { session_id: 'from-acme-list', messages: [] } : undefined;
+        const invokeSpy = vi.spyOn(mockTauri, 'invoke');
+        expect(service.activeTabId()).toBe(resql);
+
+        await service.openConversation('from-acme-list', 'acme');
+
+        const resumed = service.tabs().get(service.activeTabId())!;
+        expect(resumed.project).toBe('acme');
+        expect(service.activeTabId()).not.toBe(acme);
+        expect(invokeSpy).toHaveBeenCalledWith(
+          'resume_conversation',
+          expect.objectContaining({ sessionId: 'from-acme-list', project: 'acme' })
+        );
+      });
+
+      it('at cap: resumes in a tab of the list project, not in the active tab of another project', async () => {
+        const acme = await service.openTab('acme');
+        while (service.canOpenTab()) await service.openTab('resql');
+        expect(service.activeTabProject()).toBe('resql');
+        mockTauri.invokeHandler = async (cmd: string) =>
+          cmd === 'get_conversation' ? { session_id: 'cap-acme', messages: [] } : undefined;
+        const invokeSpy = vi.spyOn(mockTauri, 'invoke');
+
+        await service.openConversation('cap-acme', 'acme');
+
+        expect(service.activeTabId()).toBe(acme);
+        expect(invokeSpy).toHaveBeenCalledWith(
+          'resume_conversation',
+          expect.objectContaining({ sessionId: 'cap-acme', tabId: acme })
         );
       });
 

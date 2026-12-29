@@ -289,7 +289,7 @@ export class CommandPaletteComponent implements OnDestroy {
     });
   }
 
-  /** Releases any open dialog ref. */
+  /** Closes the open dialog. */
   ngOnDestroy(): void {
     this.closeDialog();
   }

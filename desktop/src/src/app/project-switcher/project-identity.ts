@@ -1,9 +1,8 @@
 const PALETTE_SIZE = 8;
 
 /**
- * Two lowercase letters naming a project: the first letters of the first two parts of the name
- * (split on `-`, `_`, `.` and space), or the first two letters of a one-part name.
- * @param name - Project name.
+ * Two-letter initials of a project name.
+ * @param name - The project name.
  */
 export function projectInitials(name: string): string {
   const parts = name.split(/[-_. ]+/).filter((part) => part !== '');
@@ -12,9 +11,8 @@ export function projectInitials(name: string): string {
 }
 
 /**
- * Colour token of a project: a hash of its name picks one of the eight palette slots, so the
- * colour does not depend on the order of the project list.
- * @param name - Project name.
+ * Colour token of a project.
+ * @param name - The project name.
  */
 export function projectSwatch(name: string): string {
   let hash = 0;

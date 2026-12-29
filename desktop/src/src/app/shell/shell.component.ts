@@ -365,12 +365,13 @@ export class ShellComponent implements OnInit, OnDestroy {
         return;
       case 't':
       case 'n':
-        if (!this.chat.canOpenTab()) return;
-        event.preventDefault();
-        if (event.shiftKey && key.toLowerCase() === 'n') {
-          if (this.chatViewReady()) this.ui.requestNewTabMenu();
-        } else {
-          void this.chat.openTabInCurrentProject();
+        if (this.chat.canOpenTab()) {
+          event.preventDefault();
+          if (event.shiftKey && key.toLowerCase() === 'n') {
+            if (this.chatViewReady()) this.ui.requestNewTabMenu();
+          } else {
+            void this.chat.openTabInCurrentProject();
+          }
         }
         return;
       case 'w':

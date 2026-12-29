@@ -1,7 +1,7 @@
 import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
 import { projectInitials, projectSwatch } from './project-identity';
 
-/** Square with the initials and the colour of a project. */
+/** Square with the initials and colour of a project. */
 @Component({
   selector: 'app-project-square',
   changeDetection: ChangeDetectionStrategy.OnPush,

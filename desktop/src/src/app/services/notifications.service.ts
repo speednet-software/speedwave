@@ -59,7 +59,7 @@ export class NotificationsService {
   }
 
   /**
-   * Routes every clicked notification to its chat tab, whichever project the tab belongs to.
+   * Routes every clicked notification to its chat tab.
    * @returns Stops listening.
    */
   listenForActivation(): Promise<UnlistenFn> {

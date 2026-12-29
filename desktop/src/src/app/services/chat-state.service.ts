@@ -86,6 +86,8 @@ export {
 
 export const NEW_CHAT_TAB_LIMIT = 'Close a chat tab to open a new one.';
 
+export const CHAT_TAB_LIMIT_NOTICE = `Maximum ${MAX_CHAT_TABS} tabs. Close a tab to open another.`;
+
 export const CHAT_TAB_CLOSED = 'That chat tab was closed. Try again.';
 
 const UNSEEN_MARK_DWELL_MS = 500;
@@ -132,11 +134,9 @@ export class ChatStateService {
   readonly activeStore: Signal<ChatSessionStore> = computed(
     () => this._tabs().get(this._activeTabId()) ?? this.noTab
   );
-  /** Project of the active tab; null while no tab is open. */
   readonly activeTabProject: Signal<string | null> = computed(
     () => this.activeStore().project || null
   );
-  /** Start status of the active tab's project. */
   readonly activeTabStatus: Signal<ProjectStatus> = computed(() =>
     this.projectState.statusOf(this.activeTabProject())
   );
@@ -234,7 +234,7 @@ export class ChatStateService {
   }
 
   /**
-   * Creates a new tab in a project, eagerly starts its backend session, and activates it.
+   * Opens a tab in a project.
    * @param project - The project the tab belongs to for its whole life.
    * @returns The new tab's id.
    */
@@ -251,10 +251,7 @@ export class ChatStateService {
     return store.tabId;
   }
 
-  /**
-   * Opens a tab in the project of the active tab, else in the default project.
-   * @returns The new tab's id.
-   */
+  /** Opens a tab in the project of the active tab. */
   openTabInCurrentProject(): Promise<string> {
     return this.openTab(this.activeTabProject() ?? this.projectState.defaultProject() ?? '');
   }
@@ -292,6 +289,7 @@ export class ChatStateService {
   private async closeTab(tabId: string): Promise<void> {
     const store = this._tabs().get(tabId);
     if (!store) return;
+    if (this._closeRequest() === tabId) this._closeRequest.set(null);
     const ids = Array.from(this._tabs().keys());
     const remaining = new Map(this._tabs());
     remaining.delete(tabId);
@@ -402,11 +400,14 @@ export class ChatStateService {
   }
 
   /**
-   * Resumes a conversation: the tab owning it is activated (and reconnected if its session ended);
-   * otherwise a new tab opens under the cap, and at the cap the active tab resumes in place.
+   * Resumes a conversation.
    * @param sessionId - Session UUID to resume.
+   * @param project - Project whose conversation list the session was chosen from.
    */
-  async openConversation(sessionId: string): Promise<void> {
+  async openConversation(
+    sessionId: string,
+    project: string | null = this.activeTabProject()
+  ): Promise<void> {
     if (this._closingTabs.size > 0) await this.closingTabsSettled();
     const owner = this.findTabOwning(sessionId) ?? (await this.backendOwnerOf(sessionId));
     if (owner) {
@@ -414,13 +415,22 @@ export class ChatStateService {
       if (owner.sessionEnded()) {
         await owner.resumeConversation(sessionId);
       }
-      return;
+    } else if (this.canOpenTab()) {
+      await this.openTabResuming(sessionId, project ?? '');
+    } else {
+      await this.resumeInPlace(sessionId, project);
     }
-    if (this.canOpenTab()) {
-      await this.openTabResuming(sessionId, this.activeTabProject() ?? '');
-      return;
-    }
-    await this.activeStore().resumeConversation(sessionId);
+  }
+
+  private async resumeInPlace(sessionId: string, project: string | null): Promise<void> {
+    const active = this.activeStore();
+    const target =
+      active.project === project
+        ? active
+        : Array.from(this._tabs().values()).find((store) => store.project === project);
+    if (target === undefined) throw new Error(NEW_CHAT_TAB_LIMIT);
+    this.activateTab(target.tabId);
+    await target.resumeConversation(sessionId);
   }
 
   /** Stable per-tab id sent on every session-scoped Tauri command; the active tab's id. */
@@ -751,9 +761,10 @@ export class ChatStateService {
    * Service-level (not component-level) so it works whether or not a ChatComponent is mounted.
    * Alias for {@link openConversation}.
    * @param sessionId - session UUID to resume.
+   * @param project - Project whose conversation list the session was chosen from.
    */
-  resumeConversation(sessionId: string): Promise<void> {
-    return this.openConversation(sessionId);
+  resumeConversation(sessionId: string, project?: string | null): Promise<void> {
+    return this.openConversation(sessionId, project);
   }
 
   /** Re-reads `get_llm_config()` and updates the chat fallback-chain cache. */

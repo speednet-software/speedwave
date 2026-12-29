@@ -263,6 +263,7 @@ describe('ChatComponent', () => {
       projectState.failStart('acme', 'Start failed');
       fixture.detectChanges();
       const view = vi.spyOn(projectState, 'setViewProject');
+      vi.spyOn(TestBed.inject(Router), 'navigateByUrl').mockResolvedValue(true);
 
       fixture.nativeElement.querySelector('[data-testid="chat-start-integrations"]').click();
 

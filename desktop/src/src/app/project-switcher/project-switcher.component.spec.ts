@@ -390,6 +390,24 @@ describe('ProjectSwitcherComponent', () => {
       ).not.toBeNull();
     });
 
+    it('confirmRemove() shows the backend error under the row and logs it', async () => {
+      mockTauri.invokeHandler = async (cmd: string) => {
+        if (cmd === 'remove_project') throw new Error("Project 'beta' not found");
+        return undefined;
+      };
+
+      await component.confirmRemove('beta');
+      fixture.detectChanges();
+
+      const inline = fixture.nativeElement.querySelector(
+        '[data-testid="project-switcher-remove-error-beta"]'
+      );
+      expect(inline?.textContent).toContain("Project 'beta' not found");
+      expect(mockLogError).toHaveBeenCalledWith(
+        "Failed to remove project: Project 'beta' not found"
+      );
+    });
+
     it('clears pendingDeleteName and removeError when the dropdown closes', () => {
       component.requestRemove('beta');
       component.removeError.set({ msg: 'boom', project: 'beta' });

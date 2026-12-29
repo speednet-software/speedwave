@@ -75,6 +75,7 @@ import { onRequestCounter } from '../shared/request-counter';
 })
 export class ChatComponent implements OnInit, OnDestroy {
   conversations: readonly ConversationSummary[] = [];
+  conversationsProject: string | null = null;
   historyLoading = false;
   historyError = '';
   projectMemory = '';
@@ -498,13 +499,11 @@ export class ChatComponent implements OnInit, OnDestroy {
     this.cdr.markForCheck();
     try {
       const project = this.chat.activeTabProject();
-      if (!project) {
-        this.conversations = [];
-        return;
-      }
-      this.conversations = await listConversations<ConversationSummary[]>(this.tauri, {
-        project,
-      });
+      const listed = project
+        ? await listConversations<ConversationSummary[]>(this.tauri, { project })
+        : [];
+      this.conversations = listed;
+      this.conversationsProject = project;
     } catch (err) {
       this.log.error(`[chat] loadConversations failed: ${String(err)}`);
       this.historyError = `Failed to load conversations: ${err}`;
@@ -518,11 +517,15 @@ export class ChatComponent implements OnInit, OnDestroy {
   /**
    * Delegates to the service, which owns resume so it keeps working even if this component unmounts mid-resume.
    * @param sessionId - session UUID to resume.
+   * @param project - project whose conversation list the session was chosen from.
    */
-  async resumeConversation(sessionId: string): Promise<void> {
+  async resumeConversation(
+    sessionId: string,
+    project: string | null = this.chat.activeTabProject()
+  ): Promise<void> {
     this.ui.closeSidebar();
     this.closeWorkSteps();
-    await this.chat.resumeConversation(sessionId);
+    await this.chat.resumeConversation(sessionId, project);
     this.cdr.markForCheck();
   }
 
@@ -551,18 +554,15 @@ export class ChatComponent implements OnInit, OnDestroy {
     }
   }
 
-  /** Starts the stack of the active tab's project again after a failed start. */
   protected retryStart(): void {
     void this.projectState.retry(this.chat.activeTabProject());
   }
 
-  /** Points the screens outside the chat at the project of the active tab. */
   protected showTabProject(): void {
     const project = this.chat.activeTabProject();
     if (project) this.projectState.setViewProject(project);
   }
 
-  /** Closes the active tab. */
   protected closeActiveTab(): void {
     void this.chat.requestCloseTab(this.chat.activeTabId());
   }

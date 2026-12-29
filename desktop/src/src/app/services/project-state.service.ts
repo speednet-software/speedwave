@@ -57,7 +57,7 @@ export type ProjectStatus =
   | 'ready'
   | 'error';
 
-/** Start state of one project's stack: where it is, and what stopped it. */
+/** Start state of one project. */
 export interface ProjectStart {
   status: ProjectStatus;
   error: string;
@@ -121,7 +121,7 @@ export function authStatusToProjectStatus(auth: AuthStatusResponse): AuthReadine
   return 'auth_required';
 }
 
-/** SSOT for the start state of every project's stack, the project lists and the container lifecycle. */
+/** Start state, project lists and container lifecycle. */
 @Injectable({ providedIn: 'root' })
 export class ProjectStateService {
   readonly defaultProject = signal<string | null>(null);
@@ -129,7 +129,6 @@ export class ProjectStateService {
   readonly projects = signal<readonly ProjectEntry[]>([]);
   readonly bootProject = signal<string | null>(null);
   private readonly starts = signal<ReadonlyMap<string, ProjectStart>>(new Map());
-  /** Start status of the project the app started with; the blocking overlay of the shell follows it. */
   readonly status = computed(() => this.statusOf(this.bootProject()));
   private readonly restartingSignal = signal(false);
   /** Whether a container restart runs (signal read). */
@@ -156,29 +155,29 @@ export class ProjectStateService {
   }
 
   /**
-   * The container restart of this project that is still settling, if any.
-   * @param project - The project to ask about.
+   * The restart of a project that is still settling.
+   * @param project - The project name.
    */
   restartInFlightOf(project: string): Promise<void> | null {
     return this.restartProject === project ? this.restartInFlight : null;
   }
 
-  /** Error text of the project the app started with. */
+  /** Error text of the boot project. */
   get error(): string {
     return this.startOf(this.bootProject()).error;
   }
 
-  /** Structured kind of the start error of the project the app started with. */
+  /** Error kind of the boot project. */
   get errorKind(): ProjectStart['errorKind'] {
     return this.startOf(this.bootProject()).errorKind;
   }
 
-  /** CloudStorage provider display name when `errorKind` is set. */
+  /** CloudStorage provider of the boot project failure. */
   get failureProvider(): string | undefined {
     return this.startOf(this.bootProject()).failureProvider;
   }
 
-  /** Absolute path to the project directory that triggered the CloudStorage failure. */
+  /** Project directory of the boot project failure. */
   get failureProjectDir(): string | undefined {
     return this.startOf(this.bootProject()).failureProjectDir;
   }
@@ -199,7 +198,7 @@ export class ProjectStateService {
   private removedListeners: Array<(project: string) => void> = [];
 
   /**
-   * Start state of a project; a project nothing started yet is `loading`.
+   * Start state of a project.
    * @param project - The project name.
    */
   startOf(project: string | null): ProjectStart {
@@ -207,7 +206,7 @@ export class ProjectStateService {
   }
 
   /**
-   * Start status of a project (signal read).
+   * Start status of a project.
    * @param project - The project name.
    */
   statusOf(project: string | null): ProjectStatus {
@@ -215,7 +214,7 @@ export class ProjectStateService {
   }
 
   /**
-   * Sets the start status of a project and clears its error when the status is not `error`.
+   * Sets the start status of a project.
    * @param project - The project name.
    * @param status - The new status.
    */
@@ -230,7 +229,7 @@ export class ProjectStateService {
   }
 
   /**
-   * Marks a project's start as failed with the step it failed at.
+   * Marks the start of a project as failed.
    * @param project - The project name.
    * @param message - The error text.
    */
@@ -266,7 +265,7 @@ export class ProjectStateService {
   }
 
   /**
-   * Registers a callback invoked when a project becomes ready. Returns unsubscribe.
+   * Registers a callback invoked when a project becomes ready.
    * @param cb - The callback to invoke with the project that is ready.
    */
   onProjectReady(cb: (project: string) => void): () => void {
@@ -289,8 +288,8 @@ export class ProjectStateService {
   }
 
   /**
-   * Fires the restart-complete listeners (test seam + restart path).
-   * @param project - The project whose containers were restarted.
+   * Runs the restart-complete listeners.
+   * @param project - The project name.
    */
   notifyRestartComplete(project: string): void {
     for (const cb of this.restartListeners) cb(project);
@@ -329,10 +328,6 @@ export class ProjectStateService {
     };
   }
 
-  /**
-   * Awaits all begin-callbacks; a failing pre-restart hook must not block the restart.
-   * @param project - The project about to restart.
-   */
   private async notifyRestartBegin(project: string): Promise<void> {
     for (const cb of this.restartBeginListeners) {
       try {
@@ -342,7 +337,7 @@ export class ProjectStateService {
   }
 
   /**
-   * Registers a callback invoked when a project's start fails. Returns unsubscribe.
+   * Registers a callback invoked when a project's start fails.
    * @param cb - The callback to invoke with the error string and the project.
    */
   onProjectFailed(cb: (error: string, project: string) => void): () => void {
@@ -353,8 +348,7 @@ export class ProjectStateService {
   }
 
   /**
-   * Registers a callback invoked when a project's start ends, a project is removed or the project a
-   * view shows changes. Returns unsubscribe.
+   * Registers a callback invoked when a project settles.
    * @param cb - The callback to invoke on settled.
    */
   onProjectSettled(cb: (project: string | null) => void): () => void {
@@ -365,8 +359,8 @@ export class ProjectStateService {
   }
 
   /**
-   * Registers a callback invoked after a project was removed. Returns unsubscribe.
-   * @param cb - The callback to invoke with the name of the removed project.
+   * Registers a listener for a removed project.
+   * @param cb - The listener.
    */
   onProjectRemoved(cb: (project: string) => void): () => void {
     this.removedListeners.push(cb);
@@ -375,7 +369,7 @@ export class ProjectStateService {
     };
   }
 
-  /** Idempotent init: registers Tauri listeners, loads the projects and starts the default project. */
+  /** Loads the projects and starts the default project. */
   async init(): Promise<void> {
     if (this.initialized) return;
     this.initialized = true;
@@ -405,7 +399,7 @@ export class ProjectStateService {
     }
   }
 
-  /** Reads the project list and the default project again, after an add, a removal or a default change. */
+  /** Reads the project list and the default project again. */
   async reloadProjects(): Promise<void> {
     try {
       const refreshed = await listProjects<ProjectList>(this.tauri);
@@ -419,12 +413,11 @@ export class ProjectStateService {
     } catch {}
   }
 
-  /** Latch: exactly one container flow at a time per project (status alone is event-mutable). */
   private readonly ensureInFlight = new Set<string>();
 
   /**
-   * Starts the stack of a project that nothing started yet; a started, starting or failed project is left alone.
-   * @param project - The project a chat tab opens in.
+   * Starts a project that nothing started yet.
+   * @param project - The project name.
    */
   async ensureStarted(project: string): Promise<void> {
     if (this.statusOf(project) !== 'loading' || project === this.bootProject()) return;
@@ -432,8 +425,8 @@ export class ProjectStateService {
   }
 
   /**
-   * Checks OS prereqs, then verifies the containers of a project run, starting them if not.
-   * @param project - The project to start; the one the app started with when omitted.
+   * Brings the containers of a project up.
+   * @param project - The project name.
    */
   async ensureContainersRunning(project: string | null = this.bootProject()): Promise<void> {
     const status = project === null ? null : this.statusOf(project);
@@ -455,10 +448,6 @@ export class ProjectStateService {
     }
   }
 
-  /**
-   * Body of `ensureContainersRunning`; only the latched wrapper may call it.
-   * @param project - The project to bring up.
-   */
   private async ensureContainersRunningInner(project: string): Promise<void> {
     if (!(await this.passSystemCheck(project))) return;
 
@@ -560,8 +549,8 @@ export class ProjectStateService {
   }
 
   /**
-   * Re-checks Claude auth status after the user completes authentication.
-   * @param project - The project to check.
+   * Checks the auth status of a project again.
+   * @param project - The project name.
    */
   async retryAuth(project: string): Promise<void> {
     try {
@@ -611,8 +600,8 @@ export class ProjectStateService {
   }
 
   /**
-   * Force-sets status to no_provider, skipping the never-downgrade guard.
-   * @param project - The project that lost its provider.
+   * Marks a project as having no provider.
+   * @param project - The project name.
    */
   forceUnconfigured(project: string): void {
     this.setStatus(project, 'no_provider');
@@ -725,7 +714,7 @@ export class ProjectStateService {
   }
 
   /**
-   * Chooses the project the views outside the chat show; changes no tab and no default project.
+   * Chooses the project the views outside the chat show.
    * @param name - The project name.
    */
   setViewProject(name: string): void {
@@ -736,7 +725,7 @@ export class ProjectStateService {
   }
 
   /**
-   * Marks a project as the one new sessions and the CLI use when none is named.
+   * Marks a project as the default.
    * @param name - The project name.
    */
   async makeDefault(name: string): Promise<void> {
@@ -761,8 +750,8 @@ export class ProjectStateService {
    */
   async removeProject(name: string): Promise<void> {
     await removeProject(this.tauri, { name });
-    for (const cb of this.removedListeners) cb(name);
     await this.reloadProjects();
+    for (const cb of this.removedListeners) cb(name);
     this.notifySettled(null);
   }
 

@@ -81,14 +81,14 @@ describe('SettingsComponent', () => {
     expect(fixture.nativeElement.querySelector('app-pending-changes-bar')).toBeNull();
   });
 
-  it('activeProject starts as null', () => {
-    expect(component.activeProject()).toBeNull();
+  it('viewProject starts as null', () => {
+    expect(component.viewProject()).toBeNull();
   });
 
-  it('activeProject reflects the project state service signal', () => {
+  it('viewProject reflects the project state service signal', () => {
     const projectState = TestBed.inject(ProjectStateService);
     projectState.viewProject.set('test-project');
-    expect(component.activeProject()).toBe('test-project');
+    expect(component.viewProject()).toBe('test-project');
   });
 
   it('renders the system-health link in the header (mockup-aligned)', async () => {

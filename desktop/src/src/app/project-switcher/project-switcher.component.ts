@@ -8,7 +8,7 @@ import {
   signal,
 } from '@angular/core';
 import { LoggerService } from '../services/logger.service';
-import { ChatStateService, MAX_CHAT_TABS } from '../services/chat-state.service';
+import { CHAT_TAB_LIMIT_NOTICE, ChatStateService } from '../services/chat-state.service';
 import { ProjectStateService } from '../services/project-state.service';
 import { UiStateService } from '../services/ui-state.service';
 import type { ProjectEntry } from '../models/update';
@@ -21,10 +21,7 @@ import { SpinIconComponent } from '../shared/spin-icon.component';
 import { TooltipDirective } from '../shared/tooltip.directive';
 import { ProjectSquareComponent } from './project-square.component';
 
-/**
- * Project menu of the views outside the chat — toggled from the view pill / command palette; visibility is
- * wired to {@link UiStateService.projectSwitcherOpen}. `showAddForm` tracks the inline "Add project" form's own collapse state.
- */
+/** Project menu of the views outside the chat. */
 @Component({
   selector: 'app-project-switcher',
   imports: [
@@ -223,7 +220,6 @@ import { ProjectSquareComponent } from './project-square.component';
   `,
 })
 export class ProjectSwitcherComponent {
-  /** Message shown in the dropdown after a project was added and no tab could open for it. */
   readonly addNotice = signal<string>('');
 
   /** Whether the shared create-project modal is currently visible. */
@@ -276,7 +272,7 @@ export class ProjectSwitcherComponent {
   }
 
   /**
-   * Shows a project in the views outside the chat and closes the dropdown; no tab and no default project changes.
+   * Shows a project in the views outside the chat.
    * @param name - The name of the project to show.
    */
   viewProject(name: string): void {
@@ -287,8 +283,8 @@ export class ProjectSwitcherComponent {
   }
 
   /**
-   * Marks a project as the default one.
-   * @param name - The name of the project to make the default.
+   * Makes a project the default.
+   * @param name - The project name.
    */
   async makeDefault(name: string): Promise<void> {
     try {
@@ -300,7 +296,7 @@ export class ProjectSwitcherComponent {
   }
 
   /**
-   * Number of open chat tabs of a project.
+   * Counts the open tabs of a project.
    * @param name - The project name.
    */
   openTabCount(name: string): number {
@@ -308,7 +304,7 @@ export class ProjectSwitcherComponent {
   }
 
   /**
-   * Resumes UI flow once the create-project modal has registered a new project: opens a tab in it.
+   * Opens a tab in a project that was just added.
    * @param created - The project that was registered.
    */
   async onProjectAdded(created: CreatedProject): Promise<void> {
@@ -319,7 +315,7 @@ export class ProjectSwitcherComponent {
       this.addNotice.set('');
       await this.chat.openTab(created.name);
     } else {
-      this.addNotice.set(`Maximum ${MAX_CHAT_TABS} tabs. Close a tab to open another.`);
+      this.addNotice.set(CHAT_TAB_LIMIT_NOTICE);
       this.ui.toggleProjectSwitcher();
     }
     this.cdr.markForCheck();

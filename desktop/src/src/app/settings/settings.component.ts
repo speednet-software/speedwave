@@ -128,8 +128,8 @@ const MODE_CARDS: readonly ModeCard[] = THEME_MODES.map((id) => ({
         }
 
         <app-llm-provider
-          *appRecreateOn="activeProject()"
-          [activeProject]="activeProject()"
+          *appRecreateOn="viewProject()"
+          [activeProject]="viewProject()"
           (providerChange)="llmProvider = $event"
           (errorOccurred)="error = $event"
         />
@@ -202,8 +202,8 @@ const MODE_CARDS: readonly ModeCard[] = THEME_MODES.map((id) => ({
         <app-sleep-section (errorOccurred)="error = $event" />
 
         <app-access-section
-          *appRecreateOn="activeProject()"
-          [project]="activeProject()"
+          *appRecreateOn="viewProject()"
+          [project]="viewProject()"
           (errorOccurred)="error = $event"
         />
 
@@ -214,12 +214,12 @@ const MODE_CARDS: readonly ModeCard[] = THEME_MODES.map((id) => ({
         }
 
         <app-security-section
-          *appRecreateOn="activeProject()"
-          [project]="activeProject()"
+          *appRecreateOn="viewProject()"
+          [project]="viewProject()"
           (errorOccurred)="error = $event"
         />
 
-        <app-update-section [activeProject]="activeProject()" (errorOccurred)="error = $event" />
+        <app-update-section [activeProject]="viewProject()" (errorOccurred)="error = $event" />
 
         <app-experimental-section (errorOccurred)="error = $event" />
 
@@ -251,7 +251,7 @@ const MODE_CARDS: readonly ModeCard[] = THEME_MODES.map((id) => ({
   `,
 })
 export class SettingsComponent implements OnInit, OnDestroy {
-  readonly activeProject = computed(() => this.projectState.viewProject());
+  readonly viewProject = computed(() => this.projectState.viewProject());
   error = '';
   llmProvider = 'anthropic';
 

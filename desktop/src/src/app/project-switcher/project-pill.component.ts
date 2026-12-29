@@ -4,7 +4,7 @@ import { UiStateService } from '../services/ui-state.service';
 import { IconComponent } from '../shared/icon.component';
 import { ProjectSquareComponent } from './project-square.component';
 
-/** Header button of the views outside the chat: shows the project the view reads and opens the project menu. */
+/** Pill that shows the viewed project. */
 @Component({
   selector: 'app-project-pill',
   imports: [IconComponent, ProjectSquareComponent],

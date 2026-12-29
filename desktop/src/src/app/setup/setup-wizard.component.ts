@@ -198,7 +198,7 @@ export class SetupWizardComponent {
 
   /** Existing projects fetched at setup start; empty on fresh install. */
   private existingProjects: Array<{ name: string; dir: string }> = [];
-  private activeProject: string | null = null;
+  private defaultProject: string | null = null;
 
   /** Detect host platform and customize step descriptions. */
   constructor() {
@@ -272,10 +272,10 @@ export class SetupWizardComponent {
         default_project: string | null;
       }>(this.tauri);
       this.existingProjects = result.projects;
-      this.activeProject = result.default_project;
+      this.defaultProject = result.default_project;
     } catch {
       this.existingProjects = [];
-      this.activeProject = null;
+      this.defaultProject = null;
     }
     await this.runFromStep(0);
   }
@@ -287,7 +287,7 @@ export class SetupWizardComponent {
 
       if (i === 2) {
         if (this.existingProjects.length > 0) {
-          const active = this.existingProjects.find((p) => p.name === this.activeProject);
+          const active = this.existingProjects.find((p) => p.name === this.defaultProject);
           const selected = active ?? this.existingProjects[0];
           this.projectName.set(selected.name);
           this.projectDir.set(selected.dir);

@@ -2,7 +2,7 @@ import { ChangeDetectionStrategy, Component, inject } from '@angular/core';
 import { ProjectSquareComponent } from '../../project-switcher/project-square.component';
 import { ChatStateService } from '../../services/chat-state.service';
 
-/** Project of the active chat tab, read-only: a tab never changes its project. */
+/** Project mark of the chat header. */
 @Component({
   selector: 'app-chat-header-project',
   imports: [ProjectSquareComponent],

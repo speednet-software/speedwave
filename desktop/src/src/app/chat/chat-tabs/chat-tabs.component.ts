@@ -13,7 +13,7 @@ import {
   type Signal,
 } from '@angular/core';
 import { ProjectSquareComponent } from '../../project-switcher/project-square.component';
-import { ChatStateService, MAX_CHAT_TABS } from '../../services/chat-state.service';
+import { CHAT_TAB_LIMIT_NOTICE, ChatStateService } from '../../services/chat-state.service';
 import { ProjectAccessService } from '../../services/project-access.service';
 import { ProjectStateService } from '../../services/project-state.service';
 import { UiStateService } from '../../services/ui-state.service';
@@ -170,7 +170,7 @@ import { chatTabRow, type ChatTabRow } from './chat-tab-row';
 })
 export class ChatTabsComponent {
   protected readonly chat = inject(ChatStateService);
-  protected readonly maxTabsTooltip = `Maximum ${MAX_CHAT_TABS} tabs. Close a tab to open another.`;
+  protected readonly maxTabsTooltip = CHAT_TAB_LIMIT_NOTICE;
   private readonly projectState = inject(ProjectStateService);
   private readonly access = inject(ProjectAccessService);
   private readonly ui = inject(UiStateService);
@@ -193,7 +193,6 @@ export class ChatTabsComponent {
     () => `${this.chat.activeTabId()}:${this.chat.tabs().size}`
   );
 
-  /** Scrolls the active tab into view whenever the active tab or the tab count changes, and opens the project list on a request. */
   constructor() {
     afterRenderEffect(() => {
       this.revealKey();

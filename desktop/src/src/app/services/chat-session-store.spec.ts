@@ -11,7 +11,9 @@ import {
   NEW_CONVERSATION_AUTH,
   NEW_CONVERSATION_BUSY,
   NEW_CONVERSATION_FAILED,
+  NEW_CONVERSATION_NO_PROJECT,
   NEW_CONVERSATION_STREAMING,
+  projectBlockedReason,
   historyFitsTarget,
   isNotAuthenticatedError,
   mapContextOverflowError,
@@ -3521,6 +3523,18 @@ describe('ChatSessionStore', () => {
         });
         expect(store.deferredEffort()).toBeNull();
         expect(store.lastKnownSessionId).toBe(LIVE);
+      });
+
+      it('Restart now does nothing while the project is not ready', async () => {
+        liveConversation(rejected('no active session'));
+        await Promise.resolve();
+        await store.applyEffortSelection('max');
+        TestBed.inject(ProjectStateService).setStatus('test', 'starting');
+        const invokeSpy = vi.spyOn(mockTauri, 'invoke');
+
+        await store.restartForDeferredEffort();
+
+        expect(indexOfCall(invokeSpy.mock.calls, restarted)).toBe(-1);
       });
 
       it('Restart now does nothing while a turn streams', async () => {
@@ -7939,6 +7953,33 @@ describe('ChatSessionStore', () => {
       const blocks = store.messages.flatMap((m) => m.blocks);
       expect(blocks.some((b) => b.type === 'error')).toBe(false);
       expect(store.sessionStats?.session_id).toBe('sess-ok');
+    });
+  });
+
+  describe('the project a new conversation needs', () => {
+    it('asks for a project when the tab has none', () => {
+      const projectState = TestBed.inject(ProjectStateService);
+
+      expect(projectBlockedReason(projectState, null)).toBe(NEW_CONVERSATION_NO_PROJECT);
+      expect(projectBlockedReason(projectState, '')).toBe(NEW_CONVERSATION_NO_PROJECT);
+    });
+
+    it('tells a store without a project to open one instead of asking it to wait', async () => {
+      const projectState = TestBed.inject(ProjectStateService);
+      await projectState.init();
+      const projectless = new ChatSessionStore('projectless-tab', '', {
+        tauri: mockTauri,
+        projectState,
+        anthropicModels: TestBed.inject(AnthropicModelsService),
+        control: TestBed.inject(ClaudeControlService),
+        planUsage: TestBed.inject(PlanUsageService),
+        clipboard: TestBed.inject(Clipboard),
+        log: mockLogger,
+        slash: TestBed.inject(SlashService),
+        ensureListeners: () => Promise.resolve(),
+      });
+
+      expect(projectless.newConversationBlockedReason()).toBe(NEW_CONVERSATION_NO_PROJECT);
     });
   });
 

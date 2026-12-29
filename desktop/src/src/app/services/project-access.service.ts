@@ -4,7 +4,7 @@ import { LoggerService } from './logger.service';
 import { getAccessSettings } from './tauri-commands.generated';
 import { TauriService } from './tauri.service';
 
-/** Whether each project is in read-only mode, for the marks of the chat tabs. */
+/** Read-only state of the projects. */
 @Injectable({ providedIn: 'root' })
 export class ProjectAccessService {
   private readonly tauri = inject(TauriService);
@@ -12,7 +12,7 @@ export class ProjectAccessService {
   private readonly readOnly = signal<ReadonlyMap<string, boolean>>(new Map());
 
   /**
-   * Whether a project is read-only; false until its settings were read.
+   * Whether a project is read-only.
    * @param project - The project name.
    */
   isReadOnly(project: string): boolean {
@@ -33,7 +33,7 @@ export class ProjectAccessService {
   }
 
   /**
-   * Stores the read-only mode a save just returned.
+   * Stores the read-only state of a project.
    * @param project - The project name.
    * @param readOnly - Whether the project is read-only.
    */
