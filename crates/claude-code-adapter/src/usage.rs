@@ -121,3 +121,6 @@ fn model_usage_count(value: &serde_json::Value) -> Option<u64> {
             .map(|n| n.round() as u64)
     })
 }
+
+#[cfg(test)]
+mod tests;

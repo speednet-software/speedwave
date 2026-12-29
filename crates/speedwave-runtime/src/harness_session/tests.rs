@@ -4,9 +4,10 @@
     reason = "test assertions may unwrap, expect and panic freely"
 )]
 
-use super::control::Timeouts;
+use super::control::{generated_title, Timeouts};
 use super::launch::{
-    assemble, soft_impose_target, validate_launch_model, LaunchInputs, Plan, Provider,
+    assemble, soft_impose_target, validate_launch_model, validate_message_id, validate_session_id,
+    LaunchInputs, Plan, Provider,
 };
 use super::session::{connect, launch, Process, Resume, SessionRequest, Transport};
 use super::*;
@@ -819,11 +820,86 @@ fn a_provider_without_its_model_gets_it_imposed_only_when_the_observed_one_diffe
 }
 
 #[test]
+fn the_soft_impose_target_is_the_configured_wire_id_and_only_for_a_mismatch_of_a_routed_provider() {
+    for kind in [LlmProviderKind::Local, LlmProviderKind::OpenRouter] {
+        let wanted = soft_impose_target(kind, "p-1", Some("qwen"), "other").expect("a target");
+        assert_eq!(wanted, "p-1/qwen");
+        assert_eq!(soft_impose_target(kind, "p-1", Some("qwen"), &wanted), None);
+        assert_eq!(
+            soft_impose_target(kind, "p-1", Some("p-1/qwen"), "qwen"),
+            None
+        );
+        assert_eq!(
+            soft_impose_target(kind, "p-1", Some("p-1/qwen"), "other").as_deref(),
+            Some("p-1/qwen")
+        );
+        assert_eq!(soft_impose_target(kind, "p-1", None, "other"), None);
+    }
+    for kind in [
+        LlmProviderKind::AnthropicOauth,
+        LlmProviderKind::AnthropicApiKey,
+    ] {
+        assert_eq!(soft_impose_target(kind, "a", Some("x"), "y"), None);
+    }
+}
+
+#[test]
+fn a_generated_title_is_the_trimmed_title_of_the_answer_and_nothing_else() {
+    assert_eq!(
+        generated_title(&serde_json::json!({"title": "  Auth login fix "})).as_deref(),
+        Some("Auth login fix")
+    );
+    for answer in [
+        serde_json::json!({}),
+        serde_json::json!({"title": ""}),
+        serde_json::json!({"title": "   "}),
+        serde_json::json!({"title": 7}),
+        serde_json::json!(null),
+    ] {
+        assert_eq!(generated_title(&answer), None, "{answer}");
+    }
+}
+
+#[test]
+fn a_session_id_is_a_lowercase_uuid() {
+    assert!(validate_session_id("550e8400-e29b-41d4-a716-446655440000").is_ok());
+    for refused in [
+        "",
+        "550E8400-e29b-41d4-a716-446655440000",
+        "../../etc/passwd",
+        "550e8400-e29b-41d4-a716",
+        "550e8400-e29b-41d4-a716-44665544000g",
+        "550e8400-e29b-41d4-a716-4466554400001",
+    ] {
+        assert!(validate_session_id(refused).is_err(), "{refused:?}");
+    }
+}
+
+#[test]
+fn a_message_id_to_resume_from_is_a_short_word_of_letters_digits_dash_and_underscore() {
+    assert!(validate_message_id("550e8400-e29b-41d4-a716-446655440000").is_ok());
+    assert!(validate_message_id("msg_01AbC-x").is_ok());
+    for refused in ["", "a;b", "a b", "../x", "a$(id)", "a\nb"] {
+        assert!(validate_message_id(refused).is_err(), "{refused:?}");
+    }
+    assert!(validate_message_id(&"a".repeat(129)).is_err());
+}
+
+#[test]
 fn launch_models_are_aliases_or_claude_wire_ids() {
     assert!(validate_launch_model("opus").is_ok());
     assert!(validate_launch_model("claude-opus-4-8[1m]").is_ok());
     assert!(validate_launch_model("").is_err());
     assert!(validate_launch_model(&"a".repeat(129)).is_err());
+    for refused in [
+        "gpt-5",
+        "llama3.3",
+        "claude-a b",
+        "claude-a\nb",
+        "openrouter/z-ai/glm-5.2",
+    ] {
+        assert!(validate_launch_model(refused).is_err(), "{refused:?}");
+    }
 }
 
 #[test]
