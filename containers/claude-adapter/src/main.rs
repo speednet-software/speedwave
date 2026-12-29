@@ -1,3 +1,5 @@
+//! Binary of the Claude Code adapter.
+
 use env_logger::{Builder, Env};
 use speedwave_claude_code_adapter::{run, Config};
 use std::io::{stdin, stdout, BufReader};
