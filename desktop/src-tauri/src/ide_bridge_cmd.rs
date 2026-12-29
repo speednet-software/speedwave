@@ -53,13 +53,19 @@ pub(crate) fn select_ide(
         ide_name: ide_name.clone(),
         port,
     };
-    let released = select_ide_in(
+    let released = match select_ide_in(
         speedwave_runtime::api::consts::data_dir(),
         &machine,
         &project,
         selected,
         take_over,
-    )?;
+    ) {
+        Ok(released) => released,
+        Err(e) => {
+            follow_stored_selection(&state, &project);
+            return Err(e);
+        }
+    };
     if let Some(previous) = released {
         log::info!(target: "ide_bridge", "select_ide: the IDE on port {port} moved away from project={previous}");
         ide_bridges::clear_upstream(&state, &previous)?;
@@ -109,6 +115,21 @@ fn select_ide_in(
             }
             Err(e)
         }
+    }
+}
+
+fn follow_stored_selection(state: &SharedIdeBridge, project: &str) {
+    let applied = match settings::load_user(project) {
+        Ok(stored) => match stored.selected_ide {
+            Some(selected) => {
+                ide_bridges::set_upstream(state, project, selected.ide_name, selected.port)
+            }
+            None => ide_bridges::clear_upstream(state, project),
+        },
+        Err(e) => Err(e.to_string()),
+    };
+    if let Err(e) = applied {
+        log::warn!(target: "ide_bridge", "select_ide: restoring the upstream of project={project} failed: {e}");
     }
 }
 
