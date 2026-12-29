@@ -352,6 +352,36 @@
         },
         {
           "additionalProperties": false,
+          "description": "The harness process ended; the turn in progress, if any, ended with it.",
+          "properties": {
+            "exit_code": {
+              "description": "Exit code of the process, absent when a signal ended it or the status is unknown.",
+              "format": "int32",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "signal": {
+              "description": "Number of the signal that ended the process, absent when it exited by itself.",
+              "format": "int32",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "session_ended",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "The harness session started.",
           "properties": {
             "model": {
@@ -793,6 +823,35 @@
             "request_id"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A command list, history export or current session id request failed.",
+          "properties": {
+            "error": {
+              "$ref": "#/$defs/OperationError",
+              "description": "Why it failed."
+            },
+            "operation": {
+              "$ref": "#/$defs/Operation",
+              "description": "Operation that failed."
+            },
+            "request_id": {
+              "description": "Request id of the operation.",
+              "type": "string"
+            },
+            "type": {
+              "const": "operation_failed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "operation",
+            "error"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -1039,6 +1098,20 @@
           "properties": {
             "effort": {
               "description": "Effort level to start with.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "launch_args": {
+              "description": "Extra arguments for the harness process, opaque to the protocol.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "launch_settings": {
+              "description": "Settings document for the harness process as JSON text, opaque to the protocol.",
               "type": [
                 "string",
                 "null"
@@ -2020,6 +2093,80 @@
         }
       ]
     },
+    "Operation": {
+      "description": "An operation that answers with its own reply type and can fail.",
+      "oneOf": [
+        {
+          "const": "list_commands",
+          "description": "`list_commands`.",
+          "type": "string"
+        },
+        {
+          "const": "export_history",
+          "description": "`export_history`.",
+          "type": "string"
+        },
+        {
+          "const": "current_session_id",
+          "description": "`current_session_id`.",
+          "type": "string"
+        }
+      ]
+    },
+    "OperationError": {
+      "additionalProperties": false,
+      "description": "A failed operation: a code to branch on and a short message for the log.",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/OperationErrorCode",
+          "description": "What went wrong."
+        },
+        "message": {
+          "description": "A short description without user content.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "type": "object"
+    },
+    "OperationErrorCode": {
+      "description": "Why an operation failed.",
+      "oneOf": [
+        {
+          "const": "invalid_request",
+          "description": "The request has a value the harness cannot use.",
+          "type": "string"
+        },
+        {
+          "const": "no_session",
+          "description": "The operation needs a session and none was started.",
+          "type": "string"
+        },
+        {
+          "const": "not_found",
+          "description": "What the request names does not exist.",
+          "type": "string"
+        },
+        {
+          "const": "unreadable",
+          "description": "What the request names exists and could not be read.",
+          "type": "string"
+        },
+        {
+          "const": "timeout",
+          "description": "The harness did not answer in time.",
+          "type": "string"
+        },
+        {
+          "const": "unavailable",
+          "description": "The harness could not do it.",
+          "type": "string"
+        }
+      ]
+    },
     "PermissionDecision": {
       "description": "The core's decision on a tool call.",
       "oneOf": [
@@ -2527,8 +2674,12 @@
     "max_answer_bytes": 12288,
     "max_commands": 4096,
     "max_effort_len": 32,
+    "max_error_message_bytes": 1024,
     "max_history_messages": 500,
     "max_id_len": 256,
+    "max_launch_arg_bytes": 16384,
+    "max_launch_args": 64,
+    "max_launch_settings_bytes": 65536,
     "max_line_bytes": 8388608,
     "max_model_len": 128,
     "max_options": 64,

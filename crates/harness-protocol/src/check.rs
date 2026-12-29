@@ -1,9 +1,10 @@
 use std::fmt;
 
 use crate::consts::{
-    MAX_ANSWER_BYTES, MAX_COMMANDS, MAX_EFFORT_LEN, MAX_HISTORY_MESSAGES, MAX_ID_LEN,
-    MAX_MODEL_LEN, MAX_OPTIONS, MAX_QUESTIONS, MAX_USER_BLOCKS, MAX_USER_MESSAGE_BYTES,
-    MAX_WORKFLOW_ENTRIES, MAX_WORKING_DIR_LEN,
+    MAX_ANSWER_BYTES, MAX_COMMANDS, MAX_EFFORT_LEN, MAX_ERROR_MESSAGE_BYTES, MAX_HISTORY_MESSAGES,
+    MAX_ID_LEN, MAX_LAUNCH_ARGS, MAX_LAUNCH_ARG_BYTES, MAX_LAUNCH_SETTINGS_BYTES, MAX_MODEL_LEN,
+    MAX_OPTIONS, MAX_QUESTIONS, MAX_USER_BLOCKS, MAX_USER_MESSAGE_BYTES, MAX_WORKFLOW_ENTRIES,
+    MAX_WORKING_DIR_LEN,
 };
 use crate::payload::WireContentBlock;
 use crate::to_adapter::CoreMessage;
@@ -146,7 +147,22 @@ pub(crate) fn check_adapter(message: &AdapterMessage) -> Checked {
                 .as_deref()
                 .map_or(Ok(()), |s| id("session_id", s))
         }
+        AdapterMessage::OperationFailed {
+            request_id, error, ..
+        } => {
+            id("request_id", request_id)?;
+            if error.message.len() > MAX_ERROR_MESSAGE_BYTES {
+                return Err(violation(
+                    "message",
+                    Reason::TooLong {
+                        max: MAX_ERROR_MESSAGE_BYTES,
+                    },
+                ));
+            }
+            Ok(())
+        }
         AdapterMessage::Ready { .. }
+        | AdapterMessage::SessionEnded { .. }
         | AdapterMessage::Text { .. }
         | AdapterMessage::Thinking { .. }
         | AdapterMessage::Error { .. }
@@ -164,6 +180,8 @@ pub(crate) fn check_core(message: &CoreMessage) -> Checked {
             resume_session_id,
             resume_at_message,
             working_dir,
+            launch_args,
+            launch_settings,
         } => {
             model
                 .as_deref()
@@ -180,7 +198,14 @@ pub(crate) fn check_core(message: &CoreMessage) -> Checked {
             if resume_at_message.is_some() && resume_session_id.is_none() {
                 return Err(violation("resume_at_message", Reason::Inconsistent));
             }
-            text("working_dir", working_dir, MAX_WORKING_DIR_LEN)
+            text("working_dir", working_dir, MAX_WORKING_DIR_LEN)?;
+            count("launch_args", launch_args.len(), MAX_LAUNCH_ARGS)?;
+            launch_args
+                .iter()
+                .try_for_each(|a| argument("launch_args", a, MAX_LAUNCH_ARG_BYTES))?;
+            launch_settings.as_deref().map_or(Ok(()), |s| {
+                argument("launch_settings", s, MAX_LAUNCH_SETTINGS_BYTES)
+            })
         }
         CoreMessage::UserMessage { blocks } => {
             count("blocks", blocks.len(), MAX_USER_BLOCKS)?;
@@ -275,6 +300,14 @@ fn text(field: &'static str, value: &str, max: usize) -> Checked {
     }
     if value.len() > max {
         return Err(violation(field, Reason::TooLong { max }));
+    }
+    Ok(())
+}
+
+fn argument(field: &'static str, value: &str, max: usize) -> Checked {
+    text(field, value, max)?;
+    if value.contains('\0') {
+        return Err(violation(field, Reason::BadCharacter));
     }
     Ok(())
 }

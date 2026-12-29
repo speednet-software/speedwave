@@ -37,6 +37,12 @@ pub enum CoreMessage {
         resume_at_message: Option<String>,
         /// Working directory in the harness container.
         working_dir: String,
+        /// Extra arguments for the harness process, opaque to the protocol.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        launch_args: Vec<String>,
+        /// Settings document for the harness process as JSON text, opaque to the protocol.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        launch_settings: Option<String>,
     },
     /// A message from the person.
     UserMessage {

@@ -26,3 +26,11 @@ pub const MAX_COMMANDS: usize = 4096;
 pub const MAX_HISTORY_MESSAGES: usize = 500;
 /// Most phases or agents in one workflow progress event.
 pub const MAX_WORKFLOW_ENTRIES: usize = 256;
+/// Most extra arguments for the harness process in one session start.
+pub const MAX_LAUNCH_ARGS: usize = 64;
+/// Longest extra argument for the harness process, in bytes.
+pub const MAX_LAUNCH_ARG_BYTES: usize = 16 * 1024;
+/// Longest settings document for the harness process, in bytes.
+pub const MAX_LAUNCH_SETTINGS_BYTES: usize = 64 * 1024;
+/// Longest error message of a failed operation, in bytes.
+pub const MAX_ERROR_MESSAGE_BYTES: usize = 1024;

@@ -10,7 +10,8 @@ use std::collections::BTreeSet;
 use serde_json::{json, Value};
 use speedwave_harness_protocol::{
     decode_adapter_line, decode_core_line, encode_adapter_line, encode_core_line, protocol_schema,
-    AdapterReader, LineError, NormalizedToolInput, Reason, ToolKind, MAX_ID_LEN, MAX_LINE_BYTES,
+    AdapterReader, LineError, NormalizedToolInput, Reason, ToolKind, MAX_ERROR_MESSAGE_BYTES,
+    MAX_ID_LEN, MAX_LAUNCH_ARGS, MAX_LAUNCH_ARG_BYTES, MAX_LAUNCH_SETTINGS_BYTES, MAX_LINE_BYTES,
     MAX_USER_MESSAGE_BYTES, PROTOCOL_VERSION,
 };
 
@@ -138,6 +139,15 @@ fn adapter_samples() -> Vec<Value> {
             }]
         }),
         json!({"type": "current_session", "request_id": "r-10", "session_id": null}),
+        json!({"type": "session_ended", "exit_code": 1}),
+        json!({"type": "session_ended", "signal": 9}),
+        json!({"type": "session_ended"}),
+        json!({
+            "type": "operation_failed",
+            "request_id": "r-11",
+            "operation": "export_history",
+            "error": {"code": "not_found", "message": "no such session"}
+        }),
     ]
 }
 
@@ -152,6 +162,12 @@ fn core_samples() -> Vec<Value> {
             "working_dir": "/workspace"
         }),
         json!({"type": "start_session", "working_dir": "/workspace"}),
+        json!({
+            "type": "start_session",
+            "working_dir": "/workspace",
+            "launch_args": ["--append-system-prompt", "a text"],
+            "launch_settings": "{\"modelPicker\":{}}"
+        }),
         json!({"type": "user_message", "blocks": [{"type": "text", "text": "hi"}]}),
         json!({"type": "interrupt_turn"}),
         json!({"type": "set_model", "request_id": "r-1", "model": "local/llama-3.1-70b"}),
@@ -450,6 +466,76 @@ fn a_resume_from_a_message_needs_a_session_to_resume() {
     assert!(matches!(
         decode_core_line(&line(&empty_dir)),
         Err(LineError::Invalid(v)) if v.field == "working_dir"
+    ));
+}
+
+#[test]
+fn launch_options_are_limited_in_count_size_and_content() {
+    let start = |extra: Value| {
+        let mut message = json!({"type": "start_session", "working_dir": "/w"});
+        message
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        decode_core_line(&line(&message))
+    };
+    let field = |result: Result<_, LineError>| match result {
+        Err(LineError::Invalid(v)) => (v.field, v.reason),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        field(start(
+            json!({"launch_args": vec!["--x"; MAX_LAUNCH_ARGS + 1]})
+        )),
+        (
+            "launch_args",
+            Reason::TooMany {
+                max: MAX_LAUNCH_ARGS
+            }
+        )
+    );
+    assert_eq!(
+        field(start(
+            json!({"launch_args": ["a".repeat(MAX_LAUNCH_ARG_BYTES + 1)]})
+        )),
+        (
+            "launch_args",
+            Reason::TooLong {
+                max: MAX_LAUNCH_ARG_BYTES
+            }
+        )
+    );
+    assert_eq!(
+        field(start(json!({"launch_args": [""]}))),
+        ("launch_args", Reason::Empty)
+    );
+    assert_eq!(
+        field(start(json!({"launch_args": ["a\u{0}b"]}))),
+        ("launch_args", Reason::BadCharacter)
+    );
+    assert_eq!(
+        field(start(
+            json!({"launch_settings": "x".repeat(MAX_LAUNCH_SETTINGS_BYTES + 1)})
+        )),
+        (
+            "launch_settings",
+            Reason::TooLong {
+                max: MAX_LAUNCH_SETTINGS_BYTES
+            }
+        )
+    );
+    assert!(start(json!({"launch_args": vec!["--x"; MAX_LAUNCH_ARGS]})).is_ok());
+}
+
+#[test]
+fn a_failure_message_is_limited() {
+    let message = json!({
+        "type": "operation_failed", "request_id": "r", "operation": "list_commands",
+        "error": {"code": "timeout", "message": "x".repeat(MAX_ERROR_MESSAGE_BYTES + 1)}
+    });
+    assert!(matches!(
+        decode_adapter_line(&line(&message)),
+        Err(LineError::Invalid(v)) if v.field == "message"
     ));
 }
 

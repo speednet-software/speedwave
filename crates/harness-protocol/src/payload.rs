@@ -269,3 +269,43 @@ pub enum WireContentBlock {
         text: String,
     },
 }
+
+/// An operation that answers with its own reply type and can fail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Operation {
+    /// `list_commands`.
+    ListCommands,
+    /// `export_history`.
+    ExportHistory,
+    /// `current_session_id`.
+    CurrentSessionId,
+}
+
+/// Why an operation failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OperationErrorCode {
+    /// The request has a value the harness cannot use.
+    InvalidRequest,
+    /// The operation needs a session and none was started.
+    NoSession,
+    /// What the request names does not exist.
+    NotFound,
+    /// What the request names exists and could not be read.
+    Unreadable,
+    /// The harness did not answer in time.
+    Timeout,
+    /// The harness could not do it.
+    Unavailable,
+}
+
+/// A failed operation: a code to branch on and a short message for the log.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OperationError {
+    /// What went wrong.
+    pub code: OperationErrorCode,
+    /// A short description without user content.
+    pub message: String,
+}

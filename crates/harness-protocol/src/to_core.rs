@@ -3,8 +3,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::control::ControlResult;
 use crate::payload::{
-    CommandInfo, HistoryMessage, Question, TaskState, TurnErrorKind, TurnOrigin, TurnUsage,
-    UsageInfo, WorkflowAgent, WorkflowPhase,
+    CommandInfo, HistoryMessage, Operation, OperationError, Question, TaskState, TurnErrorKind,
+    TurnOrigin, TurnUsage, UsageInfo, WorkflowAgent, WorkflowPhase,
 };
 use crate::tool::{NormalizedToolInput, ToolKind};
 
@@ -115,6 +115,15 @@ pub enum AdapterMessage {
         /// Provider response ids of the turn.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         response_ids: Vec<String>,
+    },
+    /// The harness process ended; the turn in progress, if any, ended with it.
+    SessionEnded {
+        /// Exit code of the process, absent when a signal ended it or the status is unknown.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exit_code: Option<i32>,
+        /// Number of the signal that ended the process, absent when it exited by itself.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        signal: Option<i32>,
     },
     /// The harness session started.
     SessionInit {
@@ -245,5 +254,14 @@ pub enum AdapterMessage {
         request_id: String,
         /// Harness session id, when there is one.
         session_id: Option<String>,
+    },
+    /// A command list, history export or current session id request failed.
+    OperationFailed {
+        /// Request id of the operation.
+        request_id: String,
+        /// Operation that failed.
+        operation: Operation,
+        /// Why it failed.
+        error: OperationError,
     },
 }

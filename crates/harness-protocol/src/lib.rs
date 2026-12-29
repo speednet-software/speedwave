@@ -13,9 +13,10 @@ mod version;
 
 pub use check::{Reason, Violation};
 pub use consts::{
-    MAX_ANSWER_BYTES, MAX_COMMANDS, MAX_EFFORT_LEN, MAX_HISTORY_MESSAGES, MAX_ID_LEN,
-    MAX_LINE_BYTES, MAX_MODEL_LEN, MAX_OPTIONS, MAX_QUESTIONS, MAX_USER_BLOCKS,
-    MAX_USER_MESSAGE_BYTES, MAX_WORKFLOW_ENTRIES, MAX_WORKING_DIR_LEN, PROTOCOL_VERSION,
+    MAX_ANSWER_BYTES, MAX_COMMANDS, MAX_EFFORT_LEN, MAX_ERROR_MESSAGE_BYTES, MAX_HISTORY_MESSAGES,
+    MAX_ID_LEN, MAX_LAUNCH_ARGS, MAX_LAUNCH_ARG_BYTES, MAX_LAUNCH_SETTINGS_BYTES, MAX_LINE_BYTES,
+    MAX_MODEL_LEN, MAX_OPTIONS, MAX_QUESTIONS, MAX_USER_BLOCKS, MAX_USER_MESSAGE_BYTES,
+    MAX_WORKFLOW_ENTRIES, MAX_WORKING_DIR_LEN, PROTOCOL_VERSION,
 };
 pub use control::{ControlError, ControlQuery, ControlResult};
 pub use line::{
@@ -23,9 +24,9 @@ pub use line::{
     LineError,
 };
 pub use payload::{
-    CommandInfo, CommandKind, HistoryBlock, HistoryMessage, HistoryRole, Question, QuestionOption,
-    SubagentCall, TaskState, TurnErrorKind, TurnOrigin, TurnUsage, UsageInfo, WireContentBlock,
-    WorkflowAgent, WorkflowPhase,
+    CommandInfo, CommandKind, HistoryBlock, HistoryMessage, HistoryRole, Operation, OperationError,
+    OperationErrorCode, Question, QuestionOption, SubagentCall, TaskState, TurnErrorKind,
+    TurnOrigin, TurnUsage, UsageInfo, WireContentBlock, WorkflowAgent, WorkflowPhase,
 };
 pub use schema::protocol_schema;
 pub use to_adapter::{CoreMessage, PermissionDecision};
