@@ -12,16 +12,16 @@ permissions:
 
 jobs:
   build:
-    runs-on: ${{ github.event_name == 'pull_request' && github.base_ref == 'dev' && 'ubuntu-latest' || inputs.platform }}
+    runs-on: ${{ github.event_name == 'pull_request' && !startsWith(github.base_ref, 'release/') && 'ubuntu-latest' || inputs.platform }}
     timeout-minutes: 75
     env:
-      DESKTOP_BUILD: ${{ github.event_name != 'pull_request' || github.base_ref != 'dev' }}
+      DESKTOP_BUILD: ${{ github.event_name != 'pull_request' || startsWith(github.base_ref, 'release/') }}
       BUILD_ARGS: ${{ inputs.platform == 'macos-latest' && '--target aarch64-apple-darwin' || '' }}
     steps:
-      - name: Skip the desktop build on a pull request to dev (it runs in the merge queue)
+      - name: Skip the desktop build on a pull request outside release branches (it runs in the merge queue)
         if: env.DESKTOP_BUILD != 'true'
         shell: bash
-        run: echo "::notice::The desktop build runs in the merge queue, not on a pull request to dev (SPEED-782)."
+        run: echo "::notice::The desktop build runs in the merge queue, not on a pull request outside release branches."
 
       - if: env.DESKTOP_BUILD == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
