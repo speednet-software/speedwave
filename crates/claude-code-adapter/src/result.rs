@@ -63,8 +63,11 @@ impl StreamParser {
             );
         }
 
-        let session_id = parsed["session_id"].as_str().unwrap_or("").to_string();
-        if session_id.is_empty() {
+        let session_id = parsed["session_id"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        if session_id.is_none() {
             log::warn!("result message missing 'session_id'");
         }
 

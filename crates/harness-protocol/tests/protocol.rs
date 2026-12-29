@@ -61,6 +61,7 @@ fn adapter_samples() -> Vec<Value> {
             "response_ids": ["msg_1"]
         }),
         json!({"type": "turn_end", "session_id": "s-1", "total_cost": null, "usage": null}),
+        json!({"type": "turn_end", "total_cost": null, "usage": null}),
         json!({"type": "ask_user_question", "tool_id": "toolu_2", "questions": [question()], "current_index": 0}),
         json!({"type": "error", "content": "boom"}),
         json!({"type": "error", "content": "login", "turn_ended": true, "kind": "authentication_failed", "response_ids": ["msg_2"]}),

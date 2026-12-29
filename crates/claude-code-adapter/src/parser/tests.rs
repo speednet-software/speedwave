@@ -1024,6 +1024,16 @@ fn parse_user_tool_result_with_array_content() {
 }
 
 #[test]
+fn a_result_without_a_session_id_still_ends_the_turn() {
+    let mut parser = StreamParser::new();
+    let line = r#"{"type":"result","session_id":"","is_error":false,"result":"done"}"#;
+    match parse_line_str(&mut parser, line).unwrap() {
+        AdapterMessage::TurnEnd { session_id, .. } => assert_eq!(session_id, None),
+        other => panic!("expected a turn end, got {other:?}"),
+    }
+}
+
+#[test]
 fn parse_result_extracts_cost_and_usage() {
     let mut parser = StreamParser::new();
     let line = r#"{"type":"result","session_id":"550e8400-e29b-41d4-a716-446655440000","total_cost_usd":0.015,"usage":{"input_tokens":500,"output_tokens":100,"cache_read_tokens":50},"is_error":false,"result":""}"#;
@@ -1038,7 +1048,10 @@ fn parse_result_extracts_cost_and_usage() {
             assistant_uuid,
             ..
         } => {
-            assert_eq!(session_id, "550e8400-e29b-41d4-a716-446655440000");
+            assert_eq!(
+                session_id.as_deref(),
+                Some("550e8400-e29b-41d4-a716-446655440000")
+            );
             assert_eq!(total_cost, Some(0.015));
             let u = usage.unwrap();
             assert_eq!(u.input_tokens, 500);
@@ -2513,7 +2526,10 @@ fn full_turn_fixture_produces_expected_chunk_sequence() {
             result_text,
             ..
         } => {
-            assert_eq!(session_id, "550e8400-e29b-41d4-a716-446655440000");
+            assert_eq!(
+                session_id.as_deref(),
+                Some("550e8400-e29b-41d4-a716-446655440000")
+            );
             assert_eq!(total_cost, &Some(0.003));
             let u = usage.as_ref().unwrap();
             assert_eq!(u.input_tokens, 100);
@@ -2722,10 +2738,7 @@ fn result_with_missing_session_id_still_emits_result() {
     let chunk = parse_line_str(&mut parser, line).unwrap();
     match chunk {
         AdapterMessage::TurnEnd { session_id, .. } => {
-            assert_eq!(
-                session_id, "",
-                "missing session_id should default to empty string"
-            );
+            assert_eq!(session_id, None, "a missing session_id stays absent");
         }
         other => panic!("expected Result, got {other:?}"),
     }
@@ -2776,7 +2789,7 @@ fn control_request_turn_fixture_produces_expected_chunks() {
     }
     match &chunks[3] {
         AdapterMessage::TurnEnd { session_id, .. } => {
-            assert_eq!(session_id, "ctrl-session-001");
+            assert_eq!(session_id.as_deref(), Some("ctrl-session-001"));
         }
         other => panic!("chunk 3: expected Result, got {other:?}"),
     }
@@ -2964,7 +2977,10 @@ fn slash_command_fixture_produces_result_with_text() {
             session_id,
             ..
         } => {
-            assert_eq!(session_id, "550e8400-e29b-41d4-a716-446655440000");
+            assert_eq!(
+                session_id.as_deref(),
+                Some("550e8400-e29b-41d4-a716-446655440000")
+            );
             assert!(
                 result_text.is_some(),
                 "slash command should have result_text"

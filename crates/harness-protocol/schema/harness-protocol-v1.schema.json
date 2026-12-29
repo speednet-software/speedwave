@@ -221,8 +221,11 @@
               ]
             },
             "session_id": {
-              "description": "Harness session id.",
-              "type": "string"
+              "description": "Harness session id, absent when the harness reported none.",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "total_cost": {
               "description": "Cost of the session so far.",
@@ -268,8 +271,7 @@
             }
           },
           "required": [
-            "type",
-            "session_id"
+            "type"
           ],
           "type": "object"
         },

@@ -68,8 +68,10 @@ pub(crate) fn check_adapter(message: &AdapterMessage) -> Checked {
         | AdapterMessage::ToolInputComplete { tool_id, .. }
         | AdapterMessage::ToolResult { tool_id, .. }
         | AdapterMessage::TaskStatus { tool_id, .. } => id("tool_id", tool_id),
-        AdapterMessage::TurnEnd { session_id, .. }
-        | AdapterMessage::QueueDrained { session_id, .. } => id("session_id", session_id),
+        AdapterMessage::TurnEnd { session_id, .. } => session_id
+            .as_deref()
+            .map_or(Ok(()), |s| id("session_id", s)),
+        AdapterMessage::QueueDrained { session_id, .. } => id("session_id", session_id),
         AdapterMessage::AskUserQuestion {
             tool_id, questions, ..
         } => {

@@ -61,8 +61,9 @@ pub enum AdapterMessage {
     },
     /// The turn ended.
     TurnEnd {
-        /// Harness session id.
-        session_id: String,
+        /// Harness session id, absent when the harness reported none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
         /// Cost of the session so far.
         total_cost: Option<f64>,
         /// Token counts of the last response.
