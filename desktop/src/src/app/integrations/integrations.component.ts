@@ -4,11 +4,13 @@ import {
   Component,
   OnDestroy,
   OnInit,
+  computed,
   effect,
   inject,
   input,
   signal,
 } from '@angular/core';
+import { RouterLink } from '@angular/router';
 import { TauriService } from '../services/tauri.service';
 import {
   cancelGithubOauth,
@@ -71,6 +73,7 @@ function dotColourFor(svc: IntegrationStatusEntry, index: number): string {
 @Component({
   selector: 'app-integrations',
   imports: [
+    RouterLink,
     ServiceCardComponent,
     RedmineConfigComponent,
     GitRepositoriesComponent,
@@ -402,6 +405,31 @@ function dotColourFor(svc: IntegrationStatusEntry, index: number): string {
           </div>
         </section>
       }
+
+      @if (browserEnabled()) {
+        <section class="mt-6" data-testid="integrations-browser">
+          <h2
+            class="view-title view-title-section mb-3 text-[var(--ink)]"
+            data-testid="integrations-browser-title"
+          >
+            Browser
+          </h2>
+          <div class="overflow-hidden rounded border border-[var(--line)]">
+            <div class="flex items-center gap-3 px-4 py-2.5" data-testid="integrations-browser-row">
+              <span class="mono text-[13px] text-[var(--ink)]">Browser</span>
+              <span class="mono text-[11px] text-[var(--ink-mute)]"
+                >Tabs you share with the agent, in your own browser</span
+              >
+              <a
+                class="mono ml-auto text-[11px] text-[var(--accent)] hover:underline"
+                routerLink="/browser"
+                data-testid="integrations-browser-link"
+                >Open Browser</a
+              >
+            </div>
+          </div>
+        </section>
+      }
     </div>
   `,
   host: {
@@ -450,6 +478,7 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
   private flags = inject(FeatureFlagsService);
 
   protected readonly isGitForge = isGitForge;
+  protected readonly browserEnabled = computed(() => this.flags.enabled('browser'));
 
   /** Reloads the list when the Office flag changes. */
   constructor() {

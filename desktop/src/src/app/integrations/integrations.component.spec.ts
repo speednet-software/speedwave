@@ -190,8 +190,8 @@ describe('IntegrationsComponent', () => {
     }).compileComponents();
 
     projectState = TestBed.inject(ProjectStateService);
-    projectState.viewProject.set('test-project');
-    projectState.setStatus(projectState.viewProject() ?? '', 'ready');
+    projectState.defaultProject.set('test-project');
+    projectState.setStatus(projectState.defaultProject() ?? '', 'ready');
     refreshSpy = vi.spyOn(TestBed.inject(PendingChangesService), 'refresh').mockResolvedValue();
 
     fixture = TestBed.createComponent(IntegrationsComponent);
@@ -897,13 +897,38 @@ describe('IntegrationsComponent', () => {
     });
   });
 
-  describe('terminal-minimal restyle', () => {
-    it('renders neither a project pill nor the IDE bridge', async () => {
+  describe('Browser row', () => {
+    it('links to the Browser view when the browser feature is on', async () => {
+      flags.setFlag('browser', true);
       await component.ngOnInit();
       fixture.changeDetectorRef.markForCheck();
       fixture.detectChanges();
 
-      expect(fixture.nativeElement.querySelector('app-project-pill')).toBeNull();
+      const link = fixture.nativeElement.querySelector(
+        '[data-testid="integrations-browser-row"] [data-testid="integrations-browser-link"]'
+      ) as HTMLAnchorElement | null;
+      expect(link).not.toBeNull();
+      expect(link?.getAttribute('href')).toBe('/browser');
+    });
+
+    it('is absent when the browser feature is off', async () => {
+      flags.setFlag('browser', false);
+      await component.ngOnInit();
+      fixture.changeDetectorRef.markForCheck();
+      fixture.detectChanges();
+
+      expect(
+        fixture.nativeElement.querySelector('[data-testid="integrations-browser"]')
+      ).toBeNull();
+    });
+  });
+
+  describe('terminal-minimal restyle', () => {
+    it('renders no IDE bridge', async () => {
+      await component.ngOnInit();
+      fixture.changeDetectorRef.markForCheck();
+      fixture.detectChanges();
+
       expect(fixture.nativeElement.querySelector('app-ide-bridge')).toBeNull();
     });
 
