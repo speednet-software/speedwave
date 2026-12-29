@@ -8257,6 +8257,7 @@ name = "speedwave-claude-code-adapter"
 version = "0.0.0"
 dependencies = [
  "log",
+ "regex",
  "serde",
  "serde_json",
  "serde_yaml_ng",
