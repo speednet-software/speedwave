@@ -16,7 +16,7 @@ pub use events::{StreamEvent, ToolInput};
 pub use launch::{validate_message_id, validate_session_id};
 pub use listing::{invalidate_commands, list_commands_without_session};
 pub use picker::{AccountInfo, ModelRow, SessionInfo};
-pub use session::{open, HarnessSession, InstanceSlot, Resume, SessionRequest};
+pub use session::{open, HarnessSession, InstanceSlot, Resume, SessionLog, SessionRequest};
 pub use shared::PendingTitle;
 pub use speedwave_harness_protocol::{
     HistoryBlock, HistoryMessage, HistoryRole, NormalizedToolInput, ResumeSnapshot, SubagentCall,

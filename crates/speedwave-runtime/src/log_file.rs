@@ -19,6 +19,12 @@ pub fn open_log_file(path: &Path) -> Option<std::fs::File> {
     }
 }
 
+/// The log prefix of a stream of one chat tab: `<stream>:<first 8 characters of the tab id>`.
+pub fn tab_tag(tab_id: &str, stream: &str) -> String {
+    let short = tab_id.get(..8).unwrap_or(tab_id);
+    format!("{stream}:{short}")
+}
+
 /// Write `<ISO> [prefix: ]line` to the log (errors silently ignored); unbracketed ISO so
 /// `/logs`'s `ISO_TIME_RE` matches. `line` passes through `log_sanitizer::sanitize` first.
 pub fn write_log_line(file: &mut Option<std::fs::File>, prefix: &str, line: &str) {
@@ -86,6 +92,15 @@ mod tests {
                 "log file must be chmod 600"
             );
         }
+    }
+
+    #[test]
+    fn tab_tag_carries_the_stream_and_the_tab_prefix() {
+        assert_eq!(
+            tab_tag("550e8400-e29b-41d4-a716-446655440000", "ADAPTER"),
+            "ADAPTER:550e8400"
+        );
+        assert_eq!(tab_tag("ab", "SESSION"), "SESSION:ab");
     }
 
     #[test]

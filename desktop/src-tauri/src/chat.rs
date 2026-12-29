@@ -9,7 +9,8 @@ use crate::session_info::{
 use speedwave_runtime::api::chat_history::{ChatHistory, Recorder, ResumeFrom, SessionStart};
 use speedwave_runtime::api::harness_session::{
     self, ControlError, HarnessSession, InstanceSlot, Resume, SessionEnd, SessionEvent,
-    SessionEvents, SessionInfo, SessionRequest, StreamEvent, WireContentBlock, MODEL_SETTLE_WAIT,
+    SessionEvents, SessionInfo, SessionLog, SessionRequest, StreamEvent, WireContentBlock,
+    MODEL_SETTLE_WAIT,
 };
 use speedwave_runtime::api::{config, consts, harness, runtime};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -184,7 +185,8 @@ impl ChatSession {
                 at_message: resume_at_uuid.map(str::to_string),
             }),
             resume_snapshot: resume_session_id.and_then(|id| self.resume_snapshot(id)),
-            log: speedwave_runtime::api::log_file::open_log_file(&session_log_path),
+            log: speedwave_runtime::api::log_file::open_log_file(&session_log_path)
+                .map(|file| SessionLog::new(file, &self.tab_id)),
             instance: self.instance.clone(),
         };
         let (session, events) = harness_session::open(&rt, request)?;
@@ -348,7 +350,7 @@ impl ChatSession {
             let mut file = speedwave_runtime::api::log_file::open_log_file(&log_path);
             speedwave_runtime::api::log_file::write_log_line(
                 &mut file,
-                &log_tag(&self.tab_id, "SESSION"),
+                &speedwave_runtime::api::log_file::tab_tag(&self.tab_id, "SESSION"),
                 "stopped",
             );
         }
@@ -366,7 +368,7 @@ impl ChatSession {
         let mut file = speedwave_runtime::api::log_file::open_log_file(&path);
         speedwave_runtime::api::log_file::write_log_line(
             &mut file,
-            &log_tag(&self.tab_id, "SESSION"),
+            &speedwave_runtime::api::log_file::tab_tag(&self.tab_id, "SESSION"),
             "started",
         );
         path
@@ -645,11 +647,6 @@ fn end_session_info(slot: &Mutex<SessionInfoState>, emit: Option<&SessionInfoEmi
     if let Some(emit) = emit.filter(|_| reported) {
         emit(SessionInfoState::Unavailable);
     }
-}
-
-fn log_tag(tab_id: &str, stream: &str) -> String {
-    let short = tab_id.get(..8).unwrap_or(tab_id);
-    format!("{stream}:{short}")
 }
 
 fn turn_end_notification(event: &StreamEvent) -> Option<Notification> {
@@ -993,15 +990,6 @@ mod tests {
             Some(Notification::SessionError)
         );
         assert_eq!(unless_next_turn_started(None, false), None);
-    }
-
-    #[test]
-    fn log_tag_carries_the_stream_and_the_tab_prefix() {
-        assert_eq!(
-            log_tag("550e8400-e29b-41d4-a716-446655440000", "STDERR"),
-            "STDERR:550e8400"
-        );
-        assert_eq!(log_tag("ab", "SESSION"), "SESSION:ab");
     }
 
     #[test]

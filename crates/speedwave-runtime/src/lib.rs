@@ -282,7 +282,7 @@ pub mod api {
     }
     /// Items of `log_file` that other crates use.
     pub mod log_file {
-        pub use crate::log_file::{open_log_file, truncate_if_oversized, write_log_line};
+        pub use crate::log_file::{open_log_file, tab_tag, truncate_if_oversized, write_log_line};
     }
     /// Items of `log_sanitizer` that other crates use.
     pub mod log_sanitizer {
@@ -418,7 +418,7 @@ pub mod api {
             HistoryBlock, HistoryMessage, HistoryRole, InstanceSlot, ModelRow, ModelSwitchOutcome,
             NormalizedToolInput, OpenError, OperationError, OperationFailure, PendingTitle, Resume,
             ResumeSnapshot, SessionEnd, SessionError, SessionEvent, SessionEvents, SessionInfo,
-            SessionRequest, SlashCommand, SlashKind, StreamEvent, SubagentCall, TaskState,
+            SessionLog, SessionRequest, SlashCommand, SlashKind, StreamEvent, SubagentCall, TaskState,
             ToolInput, ToolKind, TurnOrigin, TurnUsage, WireContentBlock, WorkflowAgent,
             WorkflowPhase, MAX_MODEL_LEN, MODEL_SETTLE_WAIT,
         };

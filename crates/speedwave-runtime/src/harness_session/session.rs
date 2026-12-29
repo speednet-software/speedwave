@@ -93,6 +93,26 @@ pub struct Resume {
     pub at_message: Option<String>,
 }
 
+/// The session log of a chat tab: the file and the tag its lines carry.
+pub struct SessionLog {
+    file: Option<std::fs::File>,
+    tag: String,
+}
+
+impl SessionLog {
+    /// A log that writes to `file`, its lines tagged with the tab `tab_id`.
+    pub fn new(file: std::fs::File, tab_id: &str) -> Self {
+        Self {
+            file: Some(file),
+            tag: log_file::tab_tag(tab_id, "ADAPTER"),
+        }
+    }
+
+    pub(super) fn write(&mut self, line: &str) {
+        log_file::write_log_line(&mut self.file, &self.tag, line);
+    }
+}
+
 /// What a session needs to start.
 pub struct SessionRequest {
     /// Name of the Speedwave project.
@@ -104,7 +124,7 @@ pub struct SessionRequest {
     /// Totals of the conversation to resume, read from its transcript.
     pub resume_snapshot: Option<ResumeSnapshot>,
     /// Where the adapter's own log lines go.
-    pub log: Option<std::fs::File>,
+    pub log: Option<SessionLog>,
     /// The slot the id of the instance in the container is kept in.
     pub instance: InstanceSlot,
 }
@@ -244,7 +264,7 @@ pub(super) fn connect(
     transport: Transport,
     plan: Plan,
     timeouts: Timeouts,
-    log: Option<std::fs::File>,
+    log: Option<SessionLog>,
     reaping: Option<Reaping>,
 ) -> Result<(HarnessSession, SessionEvents), OpenError> {
     let launched = match &plan.start {
@@ -283,7 +303,7 @@ fn attach(
     transport: Transport,
     provider: Provider,
     timeouts: Timeouts,
-    log: Option<std::fs::File>,
+    log: Option<SessionLog>,
     reaping: Option<Reaping>,
     launched: Launched,
 ) -> Result<(HarnessSession, SessionEvents), OpenError> {
@@ -382,16 +402,15 @@ fn open_error(error: LineError) -> OpenError {
     }
 }
 
-fn spawn_stderr_drain(
-    stderr: Box<dyn Read + Send>,
-    mut log: Option<std::fs::File>,
-) -> JoinHandle<()> {
+fn spawn_stderr_drain(stderr: Box<dyn Read + Send>, mut log: Option<SessionLog>) -> JoinHandle<()> {
     std::thread::spawn(move || {
         let mut reader = BufReader::new(stderr);
         let mut line = Vec::new();
         while next_stderr_line(&mut reader, &mut line) {
             let text = String::from_utf8_lossy(&line);
-            log_file::write_log_line(&mut log, "ADAPTER", text.trim_end_matches(['\n', '\r']));
+            if let Some(log) = log.as_mut() {
+                log.write(text.trim_end_matches(['\n', '\r']));
+            }
         }
     })
 }

@@ -7,7 +7,9 @@ use super::control::{generated_title, Timeouts};
 use super::launch::{
     assemble, soft_impose_target, validate_message_id, LaunchInputs, Plan, Provider,
 };
-use super::session::{connect, launch, list_over, Process, Resume, SessionRequest, Transport};
+use super::session::{
+    connect, launch, list_over, Process, Resume, SessionLog, SessionRequest, Transport,
+};
 use super::*;
 use crate::config::LlmProviderKind;
 use speedwave_harness_protocol::{
@@ -755,7 +757,10 @@ fn chunks_that_trickle_in_do_not_extend_the_export_timeout() {
 fn an_adapter_stderr_line_without_an_end_is_cut_in_the_log() {
     let tmp = tempfile::tempdir().expect("dir");
     let log_path = tmp.path().join("adapter.log");
-    let log = std::fs::File::create(&log_path).expect("log");
+    let log = SessionLog::new(
+        std::fs::File::create(&log_path).expect("log"),
+        "550e8400-e29b-41d4-a716-446655440000",
+    );
     let (mut transport, mut adapter) = wire(fast());
     let mut noise = vec![b'z'; 5 * 1024 * 1024];
     noise.extend_from_slice(b"\nafter\n");
@@ -770,8 +775,44 @@ fn an_adapter_stderr_line_without_an_end_is_cut_in_the_log() {
         content = std::fs::read_to_string(&log_path).expect("log text");
     }
     session.stop();
-    assert!(content.contains("ADAPTER: after"));
+    assert!(content.contains("ADAPTER:550e8400: after"));
     assert!(content.lines().all(|line| line.len() < 20 * 1024));
+}
+
+#[test]
+fn two_tabs_on_one_log_file_keep_the_lines_of_each_under_its_own_tag() {
+    let tmp = tempfile::tempdir().expect("dir");
+    let log_path = tmp.path().join("adapter.log");
+    let mut sessions = Vec::new();
+    for (tab, line) in [
+        ("aaaaaaaa-0000-0000-0000-000000000000", "from the first"),
+        ("bbbbbbbb-1111-1111-1111-111111111111", "from the second"),
+    ] {
+        let log = SessionLog::new(crate::log_file::open_log_file(&log_path).expect("log"), tab);
+        let (mut transport, mut adapter) = wire(fast());
+        transport.stderr = Some(Box::new(std::io::Cursor::new(format!("{line}\n"))));
+        adapter.say_ready();
+        let (session, _events) =
+            connect(transport, plan(), fast(), Some(log), None).expect("the session starts");
+        sessions.push((session, adapter));
+    }
+    let started_at = std::time::Instant::now();
+    let mut content = String::new();
+    while content.lines().count() < 2 && started_at.elapsed() <= Duration::from_secs(5) {
+        std::thread::sleep(ms(20));
+        content = std::fs::read_to_string(&log_path).expect("log text");
+    }
+    for (session, _adapter) in &sessions {
+        session.stop();
+    }
+    assert!(
+        content.contains("ADAPTER:aaaaaaaa: from the first"),
+        "{content}"
+    );
+    assert!(
+        content.contains("ADAPTER:bbbbbbbb: from the second"),
+        "{content}"
+    );
 }
 
 #[test]
