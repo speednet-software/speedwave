@@ -7,7 +7,7 @@
 
 ## Decision
 
-The IDE Bridge is a host-side TCP listener, one per project. Claude connects to it over WebSocket through the canonical gateway alias `host.docker.internal`, which each platform resolves to its own gateway IP.[^1] There is one mechanism, not three — the only per-platform difference is the IP that the alias resolves to (Lima's user-mode network on macOS,[^2] the WSL2 adapter IP on Windows).
+The IDE Bridge is a single host-side TCP listener. Claude connects to it over WebSocket through the canonical gateway alias `host.docker.internal`, which each platform resolves to its own gateway IP.[^1] There is one mechanism, not three — the only per-platform difference is the IP that the alias resolves to (Lima's user-mode network on macOS,[^2] the WSL2 adapter IP on Windows).
 
 ## Why
 
@@ -19,7 +19,7 @@ The IDE Bridge is a host-side TCP listener, one per project. Claude connects to 
 
 1. The bridge binds a random host port via `bind_with_retry()` using `compose::host_bind_address()` (retries once on `EADDRNOTAVAIL` after invalidating the cached adapter IP).
 2. `render_compose()` injects `CLAUDE_CODE_IDE_HOST_OVERRIDE` into the Claude container, set to the gateway alias, so Claude Code's hardcoded `ws://127.0.0.1` is overridden.
-3. A lock file is written to `~/.speedwave/ide-bridge/<project>/<port>.lock` on the host and mounted read-only into the container at `~/.claude/ide/`.
+3. A lock file is written to `~/.speedwave/ide-bridge/<port>.lock` on the host and mounted read-only into the container at `~/.claude/ide/`.
 4. Claude Code reads the lock file, derives the port from the filename, and connects to `ws://<gateway-alias>:<port>`, which the per-platform NAT routes to the host listener.
 
 The lock-file body carries `pid: 1` (the host PID is meaningless in the container PID namespace, so init — always alive — is used for Claude Code's `kill -0` liveness check), `ideName: "Speedwave"`, `transport: "ws"`, `runningInWindows`, `workspaceFolders`, and a per-session `authToken`. There is no `port`/`wsUrl` field — the port comes from the filename.
