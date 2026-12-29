@@ -53,7 +53,7 @@ The runtime exposes two loaders. `list_verified_plugins` returns `Vec<VerifiedPl
 
 ### Mutable state outside the signed tree
 
-Per-plugin mutable state lives at `~/.speedwave/plugin-state/<slug>/`, not under `~/.speedwave/plugins/<slug>/`. State today: `image_pending` (signal that the next launch should retry an image build) and the host-bridge `bridge-token` (persisted auth token of one plugin bridge in one project, at `plugin-state/<slug>/projects/<project>/bridge-token`; [ADR-063](ADR-063-host-bridge-generic.md)). Reads tolerate the legacy in-tree marker during a migration window so plugins installed before this ADR keep building; new writes always go to `plugin-state/`.
+Per-plugin mutable state lives at `~/.speedwave/plugin-state/<slug>/`, not under `~/.speedwave/plugins/<slug>/`. State today: `image_pending` (signal that the next launch should retry an image build) and the host-bridge `bridge-token` (persisted auth token that off-Desktop compose renders read back — [ADR-074](ADR-074-cli-host-bridge-reconstruction.md)). Reads tolerate the legacy in-tree marker during a migration window so plugins installed before this ADR keep building; new writes always go to `plugin-state/`.
 
 ### Atomic install
 
@@ -116,6 +116,10 @@ Tauri commands that mutate plugin state (`set_plugin_enabled` for enable, `save_
 **On-disk cache (`.verified` marker).** Rejected — the marker would have to live outside the signed tree (per the same constraint that motivated `plugin-state/`), and persistence across restarts buys little compared to the security cost (additional path the cache trusts).
 
 **Signed plugins shipped as zips and never extracted.** Rejected — the bind-mount model requires file paths into the host filesystem (claude-resources, plugins/<slug>/Containerfile build context). Mount-from-zip would require a FUSE layer that breaks the OWASP container hardening.
+
+## Amendment (2026-12-29): the bridge token is per project
+
+The host-bridge `bridge-token` named under mutable state above is stored per project and plugin at `plugin-state/<slug>/projects/<project>/bridge-token` ([ADR-063](ADR-063-host-bridge-generic.md)). It still lives outside the signed tree.
 
 ## Footnotes
 
