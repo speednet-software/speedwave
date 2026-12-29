@@ -57,7 +57,7 @@ The browser integration's journal (`<data_dir>/browser/journal/` and `<data_dir>
 
 ## Claude Code HTTP debug output
 
-`ANTHROPIC_LOG=debug` output of Claude Code reaches the session log only as the adapter's stderr lines (`ADAPTER` tag); the core has no collator for it. Never log a raw debug block.
+`ANTHROPIC_LOG=debug` output of Claude Code reaches the session log as `ADAPTER` lines: the adapter forwards each stderr line of Claude Code (a line over 16 KiB becomes a note with its size), and the core writes each adapter stderr line, cut at 16 KiB, through `log_sanitizer::sanitize`. No collator groups or summarizes a block, so every line of a debug block is logged as Claude Code wrote it, after the sanitizer. Never log a raw debug block yourself.
 
 ## Export window
 
