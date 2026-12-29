@@ -129,4 +129,80 @@ describe('BridgeConnectionComponent', () => {
     expect(cmp.url()).toBe('ws://127.0.0.1:60123/');
     expect(cmp.token()).toBe('uuid-token');
   });
+
+  describe('rendered card', () => {
+    const el = (id: string): HTMLElement | null =>
+      fixture.nativeElement.querySelector(`[data-testid="${id}"]`);
+    const text = (id: string): string => el(id)?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+
+    async function show(): Promise<void> {
+      fixture.detectChanges();
+      await new Promise((resolve) => setTimeout(resolve));
+      fixture.detectChanges();
+    }
+
+    it('shows the address of the project bridge with a Copy button and the two notes', async () => {
+      statusSig.set(running());
+      await show();
+
+      expect((el('bridge-url-input') as HTMLInputElement).value).toBe('ws://127.0.0.1:60123/');
+      expect(text('bridge-url-copy')).toBe('Copy');
+      expect(text('bridge-port-note')).toBe(
+        'Port assigned when the project starts; it changes after a restart.'
+      );
+      expect(text('bridge-repaste-note')).toBe(
+        'Paste this address into Example Plugin Bridge again after Speedwave restarts.'
+      );
+    });
+
+    it('shows the waiting state of an unpaired bridge', async () => {
+      statusSig.set(running());
+      await show();
+
+      expect(text('bridge-status-label')).toBe('waiting for connection');
+      expect(el('bridge-port-error')).toBeNull();
+    });
+
+    it('shows the connected state of a paired bridge', async () => {
+      statusSig.set(running({ paired: true, partner_connected: true }));
+      await show();
+
+      expect(text('bridge-status-label')).toBe('connected');
+    });
+
+    it('shows the port error without an address and does not ask for credentials', async () => {
+      statusSig.set({
+        project: PROJECT,
+        slug: SLUG,
+        running: false,
+        error: "HostBridge 'example-plugin': bind on 127.0.0.1:0 failed",
+      });
+      await show();
+
+      expect(text('bridge-status-label')).toBe('Error: could not open a port');
+      expect(text('bridge-port-error')).toBe(
+        "HostBridge 'example-plugin': bind on 127.0.0.1:0 failed"
+      );
+      expect(el('bridge-url-input')).toBeNull();
+      expect(el('bridge-repaste-note')).toBeNull();
+      expect(serviceStub.credentials).not.toHaveBeenCalled();
+    });
+
+    it('writes the address to the clipboard when Copy is pressed', async () => {
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText },
+      });
+      statusSig.set(running());
+      await show();
+
+      (el('bridge-url-copy') as HTMLButtonElement).click();
+      await fixture.whenStable();
+      fixture.detectChanges();
+
+      expect(writeText).toHaveBeenCalledWith('ws://127.0.0.1:60123/');
+      expect(text('bridge-url-copy')).toBe('Copied');
+    });
+  });
 });

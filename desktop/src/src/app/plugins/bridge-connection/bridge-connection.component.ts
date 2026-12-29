@@ -29,7 +29,11 @@ import { LoggerService } from '../../services/logger.service';
         <span data-testid="bridge-status-label">{{ statusLabel() }}</span>
       </div>
 
-      @if (error()) {
+      @if (portError(); as portErr) {
+        <p class="mono mb-2 text-[12px] text-red-300" data-testid="bridge-port-error">
+          {{ portErr }}
+        </p>
+      } @else if (error()) {
         <p class="mono mb-2 text-[12px] text-red-300" data-testid="bridge-error">
           {{ error() }}
         </p>
@@ -43,7 +47,7 @@ import { LoggerService } from '../../services/logger.service';
           for="bridge-url-input"
           class="mono mb-1 block text-[10px] uppercase tracking-widest text-[var(--ink-mute)]"
         >
-          Connect URL
+          Address
         </label>
         <div class="mb-3 flex items-center gap-2">
           <input
@@ -59,9 +63,15 @@ import { LoggerService } from '../../services/logger.service';
             data-testid="bridge-url-copy"
             (click)="copy('url')"
           >
-            {{ copiedField() === 'url' ? 'copied' : 'copy' }}
+            {{ copiedField() === 'url' ? 'Copied' : 'Copy' }}
           </button>
         </div>
+        <p class="mb-1 text-[11.5px] text-[var(--ink-mute)]" data-testid="bridge-port-note">
+          Port assigned when the project starts; it changes after a restart.
+        </p>
+        <p class="mb-3 text-[11.5px] text-[var(--ink-mute)]" data-testid="bridge-repaste-note">
+          Paste this address into {{ displayName() }} again after Speedwave restarts.
+        </p>
 
         <label
           for="bridge-token-input"
@@ -92,7 +102,7 @@ import { LoggerService } from '../../services/logger.service';
             data-testid="bridge-token-copy"
             (click)="copy('token')"
           >
-            {{ copiedField() === 'token' ? 'copied' : 'copy' }}
+            {{ copiedField() === 'token' ? 'Copied' : 'Copy' }}
           </button>
         </div>
         @if (copyError()) {
@@ -120,8 +130,19 @@ export class BridgeConnectionComponent implements OnInit {
 
   readonly status = computed(() => this.bridgeService.status(this.project(), this.slug())());
 
+  readonly portError = computed(() => {
+    const s = this.status();
+    return s && !s.running && s.error ? s.error : null;
+  });
+
+  readonly displayName = computed(() => {
+    const s = this.status();
+    return s?.running ? s.display_name : this.slug();
+  });
+
   readonly dotColor = computed(() => {
     const s = this.status();
+    if (s && !s.running && s.error) return 'var(--red)';
     if (s?.running && s.paired) return 'var(--green)';
     if (s?.running && s.partner_connected) return 'var(--accent)';
     return 'var(--ink-mute)';
@@ -129,6 +150,7 @@ export class BridgeConnectionComponent implements OnInit {
 
   readonly statusLabel = computed(() => {
     const s = this.status();
+    if (s && !s.running && s.error) return 'Error: could not open a port';
     if (s?.running && s.paired) return 'connected';
     if (s?.running && s.partner_connected) return 'companion connected, waiting for worker call';
     return 'waiting for connection';
@@ -138,9 +160,11 @@ export class BridgeConnectionComponent implements OnInit {
   async ngOnInit(): Promise<void> {
     try {
       await this.bridgeService.refresh(this.project(), this.slug());
-      const creds = await this.bridgeService.credentials(this.project(), this.slug());
-      this.url.set(creds.url);
-      this.token.set(creds.token);
+      if (!this.portError()) {
+        const creds = await this.bridgeService.credentials(this.project(), this.slug());
+        this.url.set(creds.url);
+        this.token.set(creds.token);
+      }
       this.error.set(null);
     } catch (err) {
       this.log.error(`BridgeConnectionComponent: load failed: ${String(err)}`);

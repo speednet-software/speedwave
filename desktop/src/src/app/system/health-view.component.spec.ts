@@ -612,6 +612,59 @@ describe('HealthViewComponent', () => {
     });
   });
 
+  describe('bridges table', () => {
+    const cells = (id: string): string[] =>
+      Array.from(el(id)?.querySelectorAll('td') ?? []).map((td) => td.textContent?.trim() ?? '');
+
+    it('lists a row per project and bridge with port and state', async () => {
+      await show(
+        makeSystemHealth({
+          bridges: [
+            { project: 'resql', bridge: 'figma', port: 53107, state: 'connected', error: null },
+            { project: 'speedwave', bridge: 'figma', port: 53111, state: 'listening', error: null },
+          ],
+        })
+      );
+
+      expect(cells('health-bridge-resql-figma')).toEqual(['resql', 'figma', '53107', 'connected']);
+      expect(cells('health-bridge-speedwave-figma')).toEqual([
+        'speedwave',
+        'figma',
+        '53111',
+        'listening',
+      ]);
+    });
+
+    it('shows a failed bridge without a port and with its error', async () => {
+      await show(
+        makeSystemHealth({
+          bridges: [
+            {
+              project: 'presale',
+              bridge: 'figma',
+              port: null,
+              state: 'failed',
+              error: "HostBridge 'figma': bind on 127.0.0.1:0 failed",
+            },
+          ],
+        })
+      );
+
+      const row = el('health-bridge-presale-figma') as HTMLElement;
+      expect(row.querySelector('[data-testid="health-bridge-port"]')?.textContent?.trim()).toBe('');
+      expect(text('health-bridge-presale-figma')).toContain('failed');
+      expect(text('health-bridge-presale-figma')).toContain(
+        "HostBridge 'figma': bind on 127.0.0.1:0 failed"
+      );
+    });
+
+    it('omits the table when no bridge exists', async () => {
+      await show(makeSystemHealth({ bridges: [] }));
+
+      expect(el('health-bridges')).toBeNull();
+    });
+  });
+
   describe('filter', () => {
     const attentionReport = (): SystemHealthReport =>
       makeSystemHealth({
