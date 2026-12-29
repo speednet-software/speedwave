@@ -27,7 +27,6 @@ mod harness_session;
 mod host_listener;
 mod host_mcp_process;
 mod http_client;
-mod http_debug_collator;
 mod llm_egress;
 mod llm_policy;
 mod log_file;
@@ -38,7 +37,6 @@ mod mcp_os_process;
 mod message_footer;
 mod mirror_relay;
 mod model_id;
-mod native_slash;
 mod oauth_login;
 mod oauth_persist;
 mod oauth_refresh;
@@ -267,10 +265,6 @@ pub mod api {
     pub mod http_client {
         pub use crate::http_client::{build_hardened_client, error_chain, read_body_limited};
     }
-    /// Items of `http_debug_collator` that other crates use.
-    pub mod http_debug_collator {
-        pub use crate::http_debug_collator::Collator;
-    }
     /// Items of `llm_policy` that other crates use.
     pub mod llm_policy {
         pub use crate::llm_policy::{
@@ -462,10 +456,7 @@ pub mod api {
     }
     /// Items of `slash` that other crates use.
     pub mod slash {
-        pub use crate::slash::{
-            discover_slash_commands, invalidate_cache, is_bare_slash, parse_control_command,
-            ProjectHandle, SessionSlash, SlashCommand, SlashDiscovery, SlashKind,
-        };
+        pub use crate::slash::{is_bare_slash, parse_control_command};
     }
     /// Stack reads and operations.
     pub mod stacks {
@@ -476,7 +467,7 @@ pub mod api {
     /// Items of `stream` that other crates use.
     pub mod stream {
         pub use crate::stream::{
-            classify_turn_error, AskUserOption, AskUserQuestionItem, QueuedMessage, TurnErrorKind,
+            AskUserOption, AskUserQuestionItem, QueuedMessage, TurnErrorKind,
             MAX_ASK_USER_QUESTIONS, MAX_ASK_USER_WIRE_BYTES,
         };
         /// Items of `stream::state_tree` that other crates use.

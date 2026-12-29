@@ -10,6 +10,7 @@ mod export;
 mod flags;
 mod history;
 mod lines;
+mod model_command;
 mod model_tracker;
 mod parser;
 mod result;

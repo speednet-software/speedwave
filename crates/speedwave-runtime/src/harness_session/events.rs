@@ -401,6 +401,10 @@ fn stream_event(message: AdapterMessage) -> Option<StreamEvent> {
             kind: kind.map(error_kind),
             response_ids,
         },
+        AdapterMessage::ModelCommandRefused { reason } => {
+            log::warn!("the harness did not switch the model for a typed /model command");
+            StreamEvent::error(reason)
+        }
         AdapterMessage::SessionInit {
             model,
             session_id,

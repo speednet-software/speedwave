@@ -166,6 +166,7 @@ pub(crate) fn check_adapter(message: &AdapterMessage) -> Checked {
         | AdapterMessage::Text { .. }
         | AdapterMessage::Thinking { .. }
         | AdapterMessage::Error { .. }
+        | AdapterMessage::ModelCommandRefused { .. }
         | AdapterMessage::RateLimit { .. }
         | AdapterMessage::ControlChip { .. }
         | AdapterMessage::TurnStarted { .. } => Ok(()),

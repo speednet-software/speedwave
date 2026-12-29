@@ -7,11 +7,3 @@ pub enum TurnErrorKind {
     /// The provider rejected the credentials.
     AuthenticationFailed,
 }
-
-/// Maps the `error` code of an `assistant` message to a kind.
-pub fn classify_turn_error(code: &str) -> Option<TurnErrorKind> {
-    match code {
-        "authentication_failed" => Some(TurnErrorKind::AuthenticationFailed),
-        _ => None,
-    }
-}

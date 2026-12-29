@@ -280,6 +280,23 @@ fn a_user_message_goes_to_claude_and_the_turn_comes_back() {
 }
 
 #[test]
+fn a_typed_model_command_that_claude_answers_with_a_synthetic_reply_is_reported_as_refused() {
+    let fake = json!({ "turn": fixture("model_refusal_turn.ndjson") });
+    let mut session = Loop::start(fake, Timeouts::default());
+    session.start_session(None);
+    session.send(&text("/model nonsense"));
+
+    let refused =
+        session.next_matching(|m| matches!(m, AdapterMessage::ModelCommandRefused { .. }));
+
+    assert!(matches!(
+        refused,
+        AdapterMessage::ModelCommandRefused { reason } if reason.contains("issue with the selected model")
+    ));
+    session.finish();
+}
+
+#[test]
 fn a_control_query_is_answered_and_an_unanswered_one_times_out() {
     let fake = json!({ "silent": ["get_usage"] });
     let mut session = Loop::start(fake, fast_timeouts());

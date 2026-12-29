@@ -112,9 +112,7 @@ impl LockedRuntime {
     pub fn compose_up(&self, project: &str) -> anyhow::Result<()> {
         with_acquired(project, || {
             self.start_isolated(project, TokenRotation::WhenSessionStopped, || {
-                let result = self.inner.compose_up(project);
-                crate::slash::invalidate_cache(project);
-                result
+                self.inner.compose_up(project)
             })
         })
     }
@@ -129,9 +127,7 @@ impl LockedRuntime {
     pub fn compose_up_recreate(&self, project: &str) -> anyhow::Result<()> {
         with_acquired(project, || {
             self.start_isolated(project, TokenRotation::Rotate, || {
-                let result = self.inner.compose_up_recreate(project);
-                crate::slash::invalidate_cache(project);
-                result
+                self.inner.compose_up_recreate(project)
             })
         })
     }
@@ -164,11 +160,7 @@ impl LockedRuntime {
                 return Err(anyhow::Error::new(super::NetworkMigrationPending));
             }
             self.release_dead_ip_reservations(project);
-            let result = self.inner.compose_up_service(project, service);
-            if service == crate::consts::CLAUDE_COMPOSE_SERVICE {
-                crate::slash::invalidate_cache(project);
-            }
-            result
+            self.inner.compose_up_service(project, service)
         })
     }
 
@@ -371,9 +363,7 @@ impl LockedRuntime {
             "project {project} still has the compose-created networks {legacy:?} of a release \
              before the isolated pre-create; recreating every container so none stays on them"
         );
-        let result = self.inner.compose_up_recreate(project);
-        crate::slash::invalidate_cache(project);
-        result?;
+        self.inner.compose_up_recreate(project)?;
         for name in &legacy {
             self.inner.remove_network(name).map_err(|e| {
                 e.context(format!(

@@ -176,6 +176,23 @@ fn the_session_waits_for_ready_and_then_sends_the_start() {
 }
 
 #[test]
+fn a_session_reports_the_model_and_the_effort_it_was_started_with() {
+    let (transport, mut adapter) = wire(fast());
+    adapter.say_ready();
+    let mut launched = plan();
+    if let CoreMessage::StartSession { model, effort, .. } = &mut launched.start {
+        *model = Some("opus".to_string());
+        *effort = Some("high".to_string());
+    }
+
+    let (session, _events) = connect(transport, launched, fast(), None, None).expect("starts");
+
+    assert_eq!(session.launch_model(), Some("opus"));
+    assert_eq!(session.launch_effort(), Some("high"));
+    session.stop();
+}
+
+#[test]
 fn an_unknown_protocol_version_ends_the_start_with_a_message_naming_both_versions() {
     let (transport, mut adapter) = wire(fast());
     adapter.say(r#"{"type":"ready","protocol_version":999}"#);
@@ -283,6 +300,20 @@ fn events_reach_the_front_in_the_shape_of_the_stream_chunks() {
     let error = next_stream(&mut events);
     assert_eq!(error["data"]["turn_ended"], true);
     assert_eq!(error["data"]["kind"], "authentication_failed");
+    session.stop();
+}
+
+#[test]
+fn a_refused_typed_model_command_reaches_the_front_as_an_error_that_does_not_end_the_turn() {
+    let (session, mut events, mut adapter) = started(fast());
+    adapter.say(r#"{"type":"model_command_refused","reason":"no such model"}"#);
+
+    let error = next_stream(&mut events);
+
+    assert_eq!(
+        error,
+        serde_json::json!({"chunk_type":"Error","data":{"content":"no such model"}})
+    );
     session.stop();
 }
 

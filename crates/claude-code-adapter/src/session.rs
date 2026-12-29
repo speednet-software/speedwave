@@ -7,6 +7,7 @@ use crate::discovery::{spawn_discovery, CommandCache, Discovered, Discovery, Loo
 use crate::export::history_chunks;
 use crate::flags::{CLAUDE_BINARY, CONTAINER_PROJECT_DIR};
 use crate::history::read_conversation;
+use crate::model_command::TypedModelCommand;
 use crate::parser::StreamParser;
 use serde_json::Value;
 use speedwave_harness_protocol::{
@@ -192,6 +193,7 @@ struct Adapter<W: Write> {
     live: Option<Live>,
     generation: u64,
     parser: StreamParser,
+    typed_model: TypedModelCommand,
     pending: PendingControls,
     questions: HashMap<String, PartialAnswers>,
     permissions: HashMap<String, ControlRequest>,
@@ -211,6 +213,7 @@ impl<W: Write> Adapter<W> {
             live: None,
             generation: 0,
             parser: StreamParser::new(),
+            typed_model: TypedModelCommand::default(),
             pending,
             questions: HashMap::new(),
             permissions: HashMap::new(),
@@ -303,7 +306,10 @@ impl<W: Write> Adapter<W> {
                 &working_dir,
                 resume_snapshot,
             ),
-            CoreMessage::UserMessage { blocks } => self.forward(&user_message(&blocks)),
+            CoreMessage::UserMessage { blocks } => {
+                self.typed_model.written(&blocks);
+                self.forward(&user_message(&blocks))
+            }
             CoreMessage::InterruptTurn => {
                 self.interrupts += 1;
                 let id = format!("req_interrupt_{}", self.interrupts);
@@ -460,6 +466,7 @@ impl<W: Write> Adapter<W> {
         spawn_claude_reader(stdout, self.generation, self.events.clone());
         spawn_claude_stderr_drain(stderr);
         self.parser = self.new_parser();
+        self.typed_model = TypedModelCommand::default();
         if let Some(snapshot) = snapshot {
             self.parser.restore_session_snapshot(
                 snapshot.usage,
@@ -613,6 +620,10 @@ impl<W: Write> Adapter<W> {
         }
         if let Some(request) = try_parse_control_request(&parsed) {
             return self.handle_control_request(request);
+        }
+        if let Some(reason) = self.typed_model.refusal(&parsed) {
+            log::warn!("Claude Code did not switch the model for a typed /model command");
+            self.send(&AdapterMessage::ModelCommandRefused { reason })?;
         }
         let (messages, entry) = self.parser.parse_line(&parsed);
         if let Some(entry) = entry {

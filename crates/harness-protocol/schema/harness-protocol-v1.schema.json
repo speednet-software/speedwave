@@ -352,6 +352,25 @@
         },
         {
           "additionalProperties": false,
+          "description": "The harness did not switch the model for a `/model` command the person typed.",
+          "properties": {
+            "reason": {
+              "description": "What the harness answered instead.",
+              "type": "string"
+            },
+            "type": {
+              "const": "model_command_refused",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "The harness process ended; the turn in progress, if any, ended with it.",
           "properties": {
             "exit_code": {

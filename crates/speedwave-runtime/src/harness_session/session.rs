@@ -41,6 +41,14 @@ impl InstanceSlot {
             .clone()
     }
 
+    /// A slot that holds the instance `id`, for tests of code that reads slots.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn holding_for_test(id: &str) -> Self {
+        let slot = Self::default();
+        slot.set(id.to_string());
+        slot
+    }
+
     fn set(&self, id: String) {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(id);
     }
@@ -119,8 +127,15 @@ struct Owner {
     process: Mutex<Option<Box<dyn Process>>>,
     threads: Mutex<Vec<JoinHandle<()>>>,
     reaping: Option<Reaping>,
-    launch_settings: Option<String>,
+    launched: Launched,
     stopped: AtomicBool,
+}
+
+#[derive(Default)]
+struct Launched {
+    model: Option<String>,
+    effort: Option<String>,
+    settings: Option<String>,
 }
 
 /// A running conversation with a harness.
@@ -213,11 +228,18 @@ pub(super) fn connect(
     reaping: Option<Reaping>,
 ) -> Result<(HarnessSession, SessionEvents), OpenError> {
     let (event_tx, event_rx) = mpsc::channel();
-    let launch_settings = match &plan.start {
+    let launched = match &plan.start {
         CoreMessage::StartSession {
-            launch_settings, ..
-        } => launch_settings.clone(),
-        _ => None,
+            model,
+            effort,
+            launch_settings,
+            ..
+        } => Launched {
+            model: model.clone(),
+            effort: effort.clone(),
+            settings: launch_settings.clone(),
+        },
+        _ => Launched::default(),
     };
     let shared = Arc::new(Shared::new(
         transport.writer,
@@ -239,7 +261,7 @@ pub(super) fn connect(
         process: Mutex::new(Some(transport.process)),
         threads: Mutex::new(threads),
         reaping,
-        launch_settings,
+        launched,
         stopped: AtomicBool::new(false),
     });
     let session = HarnessSession { owner };
@@ -339,7 +361,17 @@ impl HarnessSession {
 
     /// The `--settings` value the session was started with, when there is one.
     pub fn launch_settings(&self) -> Option<&str> {
-        self.owner.launch_settings.as_deref()
+        self.owner.launched.settings.as_deref()
+    }
+
+    /// The model the session was started with, when it was started with one.
+    pub fn launch_model(&self) -> Option<&str> {
+        self.owner.launched.model.as_deref()
+    }
+
+    /// The effort level the session was started with, when it was started with one.
+    pub fn launch_effort(&self) -> Option<&str> {
+        self.owner.launched.effort.as_deref()
     }
 
     /// Sends a user message.

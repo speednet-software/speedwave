@@ -116,6 +116,11 @@ pub enum AdapterMessage {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         response_ids: Vec<String>,
     },
+    /// The harness did not switch the model for a `/model` command the person typed.
+    ModelCommandRefused {
+        /// What the harness answered instead.
+        reason: String,
+    },
     /// The harness process ended; the turn in progress, if any, ended with it.
     SessionEnded {
         /// Exit code of the process, absent when a signal ended it or the status is unknown.
