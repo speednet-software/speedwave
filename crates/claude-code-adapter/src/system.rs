@@ -81,25 +81,28 @@ impl StreamParser {
 
     fn task_started(&mut self, task_id: &str, parsed: &serde_json::Value) -> Vec<AdapterMessage> {
         let kind = match parsed["task_type"].as_str() {
-            Some("local_agent") => TaskKind::Agent,
-            Some("local_workflow") => TaskKind::Workflow(WorkflowTracker::default()),
-            _ => return Vec::new(),
+            Some("local_agent") => Some(TaskKind::Agent),
+            Some("local_workflow") => Some(TaskKind::Workflow(WorkflowTracker::default())),
+            _ => None,
         };
-        let Some(tool_id) = parsed["tool_use_id"].as_str().filter(|s| !s.is_empty()) else {
-            return Vec::new();
-        };
-        self.tracked_tasks.insert(
-            task_id.to_string(),
-            TrackedTask {
-                tool_id: tool_id.to_string(),
-                kind,
-            },
-        );
-        vec![AdapterMessage::TaskStatus {
-            tool_id: tool_id.to_string(),
-            status: TaskState::Running,
-            summary: String::new(),
-        }]
+        let tool_id = parsed["tool_use_id"].as_str().filter(|s| !s.is_empty());
+        match (kind, tool_id) {
+            (Some(kind), Some(tool_id)) => {
+                self.tracked_tasks.insert(
+                    task_id.to_string(),
+                    TrackedTask {
+                        tool_id: tool_id.to_string(),
+                        kind,
+                    },
+                );
+                vec![AdapterMessage::TaskStatus {
+                    tool_id: tool_id.to_string(),
+                    status: TaskState::Running,
+                    summary: String::new(),
+                }]
+            }
+            _ => Vec::new(),
+        }
     }
 
     fn task_ended(
@@ -130,52 +133,66 @@ impl StreamParser {
     }
 
     fn task_progress(&mut self, task_id: &str, parsed: &serde_json::Value) -> Vec<AdapterMessage> {
-        let Some(TrackedTask {
-            tool_id,
-            kind: TaskKind::Workflow(workflow),
-        }) = self.tracked_tasks.get_mut(task_id)
-        else {
-            return Vec::new();
-        };
-        let Some((phases, agents)) = workflow_progress::parse(parsed) else {
-            return Vec::new();
-        };
-        workflow.replace(phases, agents);
-        vec![workflow.message(tool_id)]
+        match (
+            self.tracked_tasks.get_mut(task_id),
+            workflow_progress::parse(parsed),
+        ) {
+            (
+                Some(TrackedTask {
+                    tool_id,
+                    kind: TaskKind::Workflow(workflow),
+                }),
+                Some((phases, agents)),
+            ) => {
+                workflow.replace(phases, agents);
+                vec![workflow.message(tool_id)]
+            }
+            _ => Vec::new(),
+        }
     }
 
     pub(crate) fn parse_system_message(
         &mut self,
         parsed: &serde_json::Value,
     ) -> (Option<AdapterMessage>, Option<LogEntry>) {
-        if parsed["subtype"].as_str() == Some("init") {
-            let session_id = parsed["session_id"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(String::from);
-            let slash_commands = self
-                .command_source
-                .as_ref()
-                .and_then(|source| source(parsed));
-            if let Some(model) = parsed["model"].as_str() {
-                if !model.is_empty() {
-                    self.model_tracker.observe_init(model);
-                    let log_entry = Some(LogEntry {
+        let init = (parsed["subtype"].as_str() == Some("init"))
+            .then(|| self.parse_init(parsed))
+            .flatten();
+        match init {
+            Some(init) => init,
+            None => self.parse_notice(parsed),
+        }
+    }
+
+    fn parse_init(
+        &mut self,
+        parsed: &serde_json::Value,
+    ) -> Option<(Option<AdapterMessage>, Option<LogEntry>)> {
+        let session_id = parsed["session_id"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        let slash_commands = self
+            .command_source
+            .as_ref()
+            .and_then(|source| source(parsed));
+        match parsed["model"].as_str().filter(|m| !m.is_empty()) {
+            Some(model) => {
+                self.model_tracker.observe_init(model);
+                Some((
+                    Some(AdapterMessage::SessionInit {
+                        model: model.to_string(),
+                        session_id,
+                        slash_commands,
+                    }),
+                    Some(LogEntry {
                         prefix: "SYSTEM",
                         message: format!("init: model={model}"),
-                    });
-                    return (
-                        Some(AdapterMessage::SessionInit {
-                            model: model.to_string(),
-                            session_id,
-                            slash_commands,
-                        }),
-                        log_entry,
-                    );
-                }
+                    }),
+                ))
             }
-            if session_id.is_some() {
-                return (
+            None => session_id.is_some().then(|| {
+                (
                     Some(AdapterMessage::SessionInit {
                         model: String::new(),
                         session_id,
@@ -185,45 +202,41 @@ impl StreamParser {
                         prefix: "SYSTEM",
                         message: "init".to_string(),
                     }),
-                );
-            }
+                )
+            }),
         }
+    }
 
+    fn parse_notice(
+        &self,
+        parsed: &serde_json::Value,
+    ) -> (Option<AdapterMessage>, Option<LogEntry>) {
         let message = parsed["message"]
             .as_str()
             .or_else(|| parsed["content"].as_str())
             .unwrap_or("");
 
         if message.is_empty() {
-            return (None, None);
-        }
-
-        let matched_pattern = Self::ACTIONABLE_PATTERNS
-            .iter()
-            .find(|p| message.contains(**p));
-        let log_entry = Some(LogEntry {
-            prefix: "SYSTEM",
-            message: format!(
-                "message: {} chars, actionable pattern: {}",
-                message.chars().count(),
-                matched_pattern.unwrap_or(&"none")
-            ),
-        });
-
-        let is_actionable = matched_pattern.is_some();
-
-        if is_actionable {
-            (
-                Some(AdapterMessage::Error {
-                    content: message.to_string(),
-                    turn_ended: false,
-                    kind: None,
-                    response_ids: Vec::new(),
-                }),
-                log_entry,
-            )
+            (None, None)
         } else {
-            (None, log_entry)
+            let matched_pattern = Self::ACTIONABLE_PATTERNS
+                .iter()
+                .find(|p| message.contains(**p));
+            let log_entry = Some(LogEntry {
+                prefix: "SYSTEM",
+                message: format!(
+                    "message: {} chars, actionable pattern: {}",
+                    message.chars().count(),
+                    matched_pattern.unwrap_or(&"none")
+                ),
+            });
+            let error = matched_pattern.map(|_| AdapterMessage::Error {
+                content: message.to_string(),
+                turn_ended: false,
+                kind: None,
+                response_ids: Vec::new(),
+            });
+            (error, log_entry)
         }
     }
 }

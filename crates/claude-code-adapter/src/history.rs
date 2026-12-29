@@ -121,37 +121,36 @@ fn invalid_session_id() -> HistoryError {
 
 fn resolve_workspace_dir(projects_dir: &Path) -> PathBuf {
     let default = projects_dir.join("-workspace");
-    if default.is_dir() {
-        return default;
+    if default.is_dir() || !projects_dir.is_dir() {
+        default
+    } else {
+        only_or_newest_project_dir(projects_dir).unwrap_or(default)
     }
-    if !projects_dir.is_dir() {
-        return default;
-    }
-    let Ok(entries) = fs::read_dir(projects_dir) else {
-        return default;
-    };
-    let mut candidates: Vec<PathBuf> = entries
+}
+
+fn only_or_newest_project_dir(projects_dir: &Path) -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = fs::read_dir(projects_dir)
+        .ok()?
         .filter_map(|e| e.ok())
         .map(|e| e.path())
         .filter(|p| p.is_dir())
         .collect();
-    if candidates.len() == 1 {
-        log::info!("workspace dir fallback: using the only subdir of the projects dir");
-        return candidates.remove(0);
+    match candidates.len() {
+        0 => None,
+        1 => {
+            log::info!("workspace dir fallback: using the only subdir of the projects dir");
+            Some(candidates.remove(0))
+        }
+        count => {
+            candidates.sort_by(|a, b| {
+                let ma = a.metadata().and_then(|m| m.modified()).ok();
+                let mb = b.metadata().and_then(|m| m.modified()).ok();
+                mb.cmp(&ma).then_with(|| a.cmp(b))
+            });
+            log::warn!("multiple project dirs found count={count}, using the newest");
+            Some(candidates.remove(0))
+        }
     }
-    if candidates.len() > 1 {
-        candidates.sort_by(|a, b| {
-            let ma = a.metadata().and_then(|m| m.modified()).ok();
-            let mb = b.metadata().and_then(|m| m.modified()).ok();
-            mb.cmp(&ma).then_with(|| a.cmp(b))
-        });
-        log::warn!(
-            "multiple project dirs found count={}, using the newest",
-            candidates.len()
-        );
-        return candidates.remove(0);
-    }
-    default
 }
 
 fn attach_tool_results(
@@ -212,25 +211,26 @@ impl TranscriptDedupe {
                 })
                 .collect()
         };
-        if msg.role == HistoryRole::Assistant {
-            let has_new_call = tool_ids.iter().any(|(_, id)| !self.calls.contains_key(*id));
-            let repeats_previous = self
-                .last_assistant_content
-                .as_ref()
-                .is_some_and(|prev| prev.contains(&msg.content));
-            if !has_new_call && repeats_previous {
-                return false;
+        let repeated = msg.role == HistoryRole::Assistant && self.repeats(&tool_ids, msg);
+        if !repeated {
+            self.last_assistant_content =
+                (msg.role == HistoryRole::Assistant).then(|| msg.content.clone());
+            for (index, tool_id) in tool_ids {
+                self.calls
+                    .entry(tool_id.to_string())
+                    .or_insert((position, index));
             }
-            self.last_assistant_content = Some(msg.content.clone());
-        } else {
-            self.last_assistant_content = None;
         }
-        for (index, tool_id) in tool_ids {
-            self.calls
-                .entry(tool_id.to_string())
-                .or_insert((position, index));
-        }
-        true
+        !repeated
+    }
+
+    fn repeats(&self, tool_ids: &[(usize, &str)], msg: &HistoryMessage) -> bool {
+        let has_new_call = tool_ids.iter().any(|(_, id)| !self.calls.contains_key(*id));
+        let repeats_previous = self
+            .last_assistant_content
+            .as_ref()
+            .is_some_and(|prev| prev.contains(&msg.content));
+        !has_new_call && repeats_previous
     }
 }
 

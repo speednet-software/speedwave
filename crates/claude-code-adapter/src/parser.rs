@@ -48,6 +48,8 @@ impl Default for StreamParser {
     }
 }
 
+type StreamOutput = (Option<AdapterMessage>, Option<LogEntry>);
+
 impl StreamParser {
     pub(crate) fn new() -> Self {
         Self {
@@ -238,141 +240,88 @@ impl StreamParser {
         &mut self,
         event: &serde_json::Value,
     ) -> (Option<AdapterMessage>, Option<LogEntry>) {
-        let event_type = event["type"].as_str().unwrap_or("");
-
-        match event_type {
-            "content_block_start" => {
-                let index = match event["index"].as_u64() {
-                    Some(i) => i,
-                    None => return (None, None),
-                };
-                let block = &event["content_block"];
-                let block_type = block["type"].as_str().unwrap_or("");
-
-                match block_type {
-                    "tool_use" => {
-                        let id = match block["id"].as_str() {
-                            Some(s) if !s.is_empty() => s.to_string(),
-                            _ => {
-                                log::warn!("content_block_start tool_use block missing 'id' field");
-                                return (None, None);
-                            }
-                        };
-                        let name = match block["name"].as_str() {
-                            Some(s) if !s.is_empty() => s.to_string(),
-                            _ => {
-                                log::warn!(
-                                    "content_block_start tool_use block missing 'name' field"
-                                );
-                                return (None, None);
-                            }
-                        };
-                        let log_entry = Some(LogEntry {
-                            prefix: "TOOL",
-                            message: format!("start: {} ({})", name, id),
-                        });
-                        self.active_blocks.insert(index, (id.clone(), name.clone()));
-                        if name == ASK_USER_TOOL_NAME {
-                            (None, log_entry)
-                        } else {
-                            (
-                                Some(AdapterMessage::ToolStart {
-                                    tool_id: id,
-                                    kind: tool_kind(&name),
-                                    tool_name: name,
-                                }),
-                                log_entry,
-                            )
-                        }
-                    }
-                    "thinking" => (
-                        Some(AdapterMessage::Thinking {
-                            content: String::new(),
-                        }),
-                        None,
-                    ),
-                    _ => (None, None),
-                }
-            }
-
-            "content_block_delta" => {
-                let delta = &event["delta"];
-                let delta_type = delta["type"].as_str().unwrap_or("");
-
-                match delta_type {
-                    "text_delta" => {
-                        let text = match delta["text"].as_str() {
-                            Some(t) => t,
-                            None => return (None, None),
-                        };
-                        (
-                            Some(AdapterMessage::Text {
-                                content: text.to_string(),
-                            }),
-                            None,
-                        )
-                    }
-                    "thinking_delta" => {
-                        let thinking = match delta["thinking"].as_str() {
-                            Some(t) => t,
-                            None => return (None, None),
-                        };
-                        (
-                            Some(AdapterMessage::Thinking {
-                                content: thinking.to_string(),
-                            }),
-                            None,
-                        )
-                    }
-                    "input_json_delta" => {
-                        let index = match event["index"].as_u64() {
-                            Some(i) => i,
-                            None => return (None, None),
-                        };
-                        let partial = match delta["partial_json"].as_str() {
-                            Some(p) => p,
-                            None => return (None, None),
-                        };
-                        let (tool_id, tool_name) = match self.active_blocks.get(&index) {
-                            Some(t) => t,
-                            None => return (None, None),
-                        };
-                        if tool_name == ASK_USER_TOOL_NAME {
-                            (None, None)
-                        } else {
-                            (
-                                Some(AdapterMessage::ToolInputDelta {
-                                    tool_id: tool_id.clone(),
-                                    partial_json: partial.to_string(),
-                                }),
-                                None,
-                            )
-                        }
-                    }
-                    _ => (None, None),
-                }
-            }
-
-            "content_block_stop" => {
-                if let Some(index) = event["index"].as_u64() {
-                    if let Some((tool_id, tool_name)) = self.active_blocks.remove(&index) {
-                        let log_entry = Some(LogEntry {
-                            prefix: "TOOL",
-                            message: format!("stop: {} ({})", tool_name, tool_id),
-                        });
-                        return (None, log_entry);
-                    }
-                }
-                (None, None)
-            }
-
+        let parsed = match event["type"].as_str().unwrap_or("") {
+            "content_block_start" => self.block_start(event),
+            "content_block_delta" => self.block_delta(event),
+            "content_block_stop" => self.block_stop(event),
             "message_start" | "message_stop" => {
                 self.reset();
-                (None, None)
+                None
             }
+            _ => None,
+        };
+        parsed.unwrap_or((None, None))
+    }
 
-            _ => (None, None),
+    fn block_start(&mut self, event: &serde_json::Value) -> Option<StreamOutput> {
+        let index = event["index"].as_u64()?;
+        let block = &event["content_block"];
+        match block["type"].as_str().unwrap_or("") {
+            "tool_use" => self.tool_use_start(index, block),
+            "thinking" => Some((
+                Some(AdapterMessage::Thinking {
+                    content: String::new(),
+                }),
+                None,
+            )),
+            _ => None,
         }
+    }
+
+    fn tool_use_start(&mut self, index: u64, block: &serde_json::Value) -> Option<StreamOutput> {
+        let id = non_empty_field(block, "id")?;
+        let name = non_empty_field(block, "name")?;
+        let log_entry = Some(LogEntry {
+            prefix: "TOOL",
+            message: format!("start: {} ({})", name, id),
+        });
+        self.active_blocks.insert(index, (id.clone(), name.clone()));
+        let message = (name != ASK_USER_TOOL_NAME).then(|| AdapterMessage::ToolStart {
+            tool_id: id,
+            kind: tool_kind(&name),
+            tool_name: name,
+        });
+        Some((message, log_entry))
+    }
+
+    fn block_delta(&self, event: &serde_json::Value) -> Option<StreamOutput> {
+        let delta = &event["delta"];
+        match delta["type"].as_str().unwrap_or("") {
+            "text_delta" => Some((
+                Some(AdapterMessage::Text {
+                    content: delta["text"].as_str()?.to_string(),
+                }),
+                None,
+            )),
+            "thinking_delta" => Some((
+                Some(AdapterMessage::Thinking {
+                    content: delta["thinking"].as_str()?.to_string(),
+                }),
+                None,
+            )),
+            "input_json_delta" => {
+                let index = event["index"].as_u64()?;
+                let partial = delta["partial_json"].as_str()?;
+                let (tool_id, tool_name) = self.active_blocks.get(&index)?;
+                let message =
+                    (tool_name != ASK_USER_TOOL_NAME).then(|| AdapterMessage::ToolInputDelta {
+                        tool_id: tool_id.clone(),
+                        partial_json: partial.to_string(),
+                    });
+                Some((message, None))
+            }
+            _ => None,
+        }
+    }
+
+    fn block_stop(&mut self, event: &serde_json::Value) -> Option<StreamOutput> {
+        let index = event["index"].as_u64()?;
+        let (tool_id, tool_name) = self.active_blocks.remove(&index)?;
+        let log_entry = Some(LogEntry {
+            prefix: "TOOL",
+            message: format!("stop: {} ({})", tool_name, tool_id),
+        });
+        Some((None, log_entry))
     }
 
     fn parse_user_message(
@@ -380,70 +329,70 @@ impl StreamParser {
         parsed: &serde_json::Value,
     ) -> (Vec<AdapterMessage>, Option<LogEntry>) {
         let message = &parsed["message"];
-        let content = &message["content"];
-        let blocks = match content.as_array() {
-            Some(b) => b,
-            None => return (Vec::new(), None),
-        };
-
-        let mut has_text = false;
-        let mut has_tool_result = false;
-        for block in blocks {
-            match block["type"].as_str().unwrap_or("") {
-                "text" => has_text = true,
-                "tool_result" => has_tool_result = true,
-                _ => {}
-            }
+        match message["content"].as_array() {
+            Some(blocks) => self
+                .user_commit(message, blocks)
+                .unwrap_or_else(|| tool_result_messages(blocks)),
+            None => (Vec::new(), None),
         }
-
-        if has_text && !has_tool_result {
-            if let Some(id) = message["id"].as_str() {
-                if !id.is_empty() && !self.committed_user_uuids.contains(id) {
-                    self.committed_user_uuids.insert(id.to_string());
-                    return (
-                        vec![AdapterMessage::UserMessageCommit {
-                            uuid: id.to_string(),
-                        }],
-                        Some(LogEntry {
-                            prefix: "USER",
-                            message: format!("commit uuid={id}"),
-                        }),
-                    );
-                }
-            }
-        }
-
-        let mut messages = Vec::new();
-        let mut log_lines = Vec::new();
-        for block in blocks {
-            let block_type = block["type"].as_str().unwrap_or("");
-            if block_type != "tool_result" {
-                continue;
-            }
-            let tool_use_id = match block["tool_use_id"].as_str() {
-                Some(s) if !s.is_empty() => s.to_string(),
-                _ => {
-                    log::warn!("user message tool_result block missing 'tool_use_id'");
-                    continue;
-                }
-            };
-            let is_error = block["is_error"].as_bool().unwrap_or(false);
-
-            let result_content = tool_result_text(block);
-
-            log_lines.push(format!("result: {} error={}", tool_use_id, is_error));
-            messages.push(AdapterMessage::ToolResult {
-                tool_id: tool_use_id,
-                content: result_content,
-                is_error,
-            });
-        }
-        let log_entry = (!log_lines.is_empty()).then(|| LogEntry {
-            prefix: "TOOL",
-            message: log_lines.join("; "),
-        });
-        (messages, log_entry)
     }
+
+    fn user_commit(
+        &mut self,
+        message: &serde_json::Value,
+        blocks: &[serde_json::Value],
+    ) -> Option<(Vec<AdapterMessage>, Option<LogEntry>)> {
+        let has_block = |kind: &str| blocks.iter().any(|b| b["type"].as_str() == Some(kind));
+        let id = message["id"].as_str().filter(|id| !id.is_empty())?;
+        let commits = has_block("text") && !has_block("tool_result");
+        if commits && self.committed_user_uuids.insert(id.to_string()) {
+            Some((
+                vec![AdapterMessage::UserMessageCommit {
+                    uuid: id.to_string(),
+                }],
+                Some(LogEntry {
+                    prefix: "USER",
+                    message: format!("commit uuid={id}"),
+                }),
+            ))
+        } else {
+            None
+        }
+    }
+}
+
+fn non_empty_field(block: &serde_json::Value, key: &str) -> Option<String> {
+    let value = block[key].as_str().filter(|s| !s.is_empty());
+    if value.is_none() {
+        log::warn!("content_block_start tool_use block missing '{key}' field");
+    }
+    value.map(str::to_string)
+}
+
+fn tool_result_messages(blocks: &[serde_json::Value]) -> (Vec<AdapterMessage>, Option<LogEntry>) {
+    let mut messages = Vec::new();
+    let mut log_lines = Vec::new();
+    for block in blocks {
+        if block["type"].as_str().unwrap_or("") != "tool_result" {
+            continue;
+        }
+        let Some(tool_use_id) = block["tool_use_id"].as_str().filter(|s| !s.is_empty()) else {
+            log::warn!("user message tool_result block missing 'tool_use_id'");
+            continue;
+        };
+        let is_error = block["is_error"].as_bool().unwrap_or(false);
+        log_lines.push(format!("result: {} error={}", tool_use_id, is_error));
+        messages.push(AdapterMessage::ToolResult {
+            tool_id: tool_use_id.to_string(),
+            content: tool_result_text(block),
+            is_error,
+        });
+    }
+    let log_entry = (!log_lines.is_empty()).then(|| LogEntry {
+        prefix: "TOOL",
+        message: log_lines.join("; "),
+    });
+    (messages, log_entry)
 }
 
 #[cfg(test)]
