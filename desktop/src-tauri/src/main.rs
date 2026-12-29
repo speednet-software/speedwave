@@ -9,6 +9,7 @@ mod auth_commands;
 mod bridges;
 mod browser;
 mod chat;
+mod chat_cards_cmd;
 mod chat_registry;
 mod chat_session_cmd;
 mod clipboard_bridge;
@@ -707,6 +708,9 @@ fn main() {
             slack_message_footer::write_effective_files_at_start(
                 speedwave_runtime::api::consts::data_dir(),
             );
+            speedwave_runtime::api::session::remove_stale_session_id_files(
+                speedwave_runtime::api::consts::data_dir(),
+            );
 
             if setup_started {
                 init_and_start_ide_bridge(&ide_bridge, app.handle());
@@ -1001,6 +1005,8 @@ fn main() {
             chat_session_cmd::stop_chat,
             chat_session_cmd::close_chat_tab,
             chat_session_cmd::reset_chat_tabs,
+            chat_cards_cmd::save_open_cards,
+            chat_cards_cmd::load_open_cards,
             chat_session_cmd::get_chat_session_info,
             chat_session_cmd::switch_chat_model,
             chat_session_cmd::apply_chat_effort,
