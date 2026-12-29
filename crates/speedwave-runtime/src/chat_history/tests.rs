@@ -814,3 +814,46 @@ fn a_message_that_did_not_reach_the_harness_can_be_taken_back() {
         .collect();
     assert_eq!(contents, ["sent", "reply"]);
 }
+
+#[cfg(unix)]
+#[test]
+fn a_header_is_not_read_from_a_file_that_is_not_a_regular_one() {
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let history = history(&dir);
+    let recorder = history.begin_session(
+        SessionStart {
+            harness: "other".to_string(),
+            resume: None,
+        },
+        Box::new(FakeExporter::default()),
+    );
+    record_turn(&recorder, FIRST, "question", "answer text", "r1");
+    drop(recorder);
+    let path = dir
+        .path()
+        .join(crate::consts::CHAT_HISTORY_SUBDIR)
+        .join("demo")
+        .join(format!("{FIRST}.jsonl"));
+    let content = std::fs::read(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    rustix::fs::mknodat(
+        rustix::fs::CWD,
+        &path,
+        rustix::fs::FileType::Fifo,
+        rustix::fs::Mode::from_raw_mode(0o600),
+        0,
+    )
+    .unwrap();
+    let feeder_path = path.clone();
+    std::thread::spawn(move || {
+        while let Ok(mut fifo) = std::fs::OpenOptions::new().write(true).open(&feeder_path) {
+            let _ = fifo.write_all(&content);
+        }
+    });
+
+    let outcome = history.check_resume(FIRST, CLAUDE);
+    std::fs::remove_file(&path).unwrap();
+
+    outcome.unwrap();
+}

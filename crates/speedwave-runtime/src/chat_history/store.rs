@@ -229,7 +229,9 @@ impl Store {
     }
 
     pub(super) fn header(&self, id: &str) -> Option<Meta> {
-        let file = std::fs::File::open(self.path(id)).ok()?;
+        let file = std::fs::File::open(self.path(id))
+            .ok()
+            .filter(is_regular_file)?;
         let mut reader = BufReader::new(file);
         match next_line(&mut reader).ok()?? {
             RawLine::Text(text) => match parse_line(&text)? {
@@ -346,8 +348,12 @@ fn read_file(path: &Path, id: &str) -> Result<Option<Stored>, HistoryError> {
     }
 }
 
+fn is_regular_file(file: &std::fs::File) -> bool {
+    file.metadata().is_ok_and(|m| m.is_file())
+}
+
 fn read_open_file(file: std::fs::File, id: &str) -> Result<Stored, HistoryError> {
-    if !file.metadata().is_ok_and(|m| m.is_file()) {
+    if !is_regular_file(&file) {
         return Err(HistoryError::Io("not a regular file".to_string()));
     }
     let limit = (MAX_FILE_BYTES + MAX_LINE_BYTES) as u64;
