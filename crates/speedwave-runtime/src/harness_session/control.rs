@@ -15,8 +15,8 @@ const LIST_COMMANDS_TIMEOUT: Duration = Duration::from_secs(60);
 const EXPORT_HISTORY_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(super) const SUBTYPE_INITIALIZE: &str = "initialize";
-pub(super) const SUBTYPE_GET_USAGE: &str = "get_usage";
-pub(super) const SUBTYPE_GET_CONTEXT_USAGE: &str = "get_context_usage";
+const SUBTYPE_GET_USAGE: &str = "get_usage";
+const SUBTYPE_GET_CONTEXT_USAGE: &str = "get_context_usage";
 pub(super) const SUBTYPE_SET_MODEL: &str = "set_model";
 pub(super) const SUBTYPE_APPLY_FLAG_SETTINGS: &str = "apply_flag_settings";
 pub(super) const SUBTYPE_GENERATE_SESSION_TITLE: &str = "generate_session_title";

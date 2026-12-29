@@ -48,7 +48,7 @@ pub(super) struct Meta {
     #[serde(default)]
     pub(super) message_count: usize,
     #[serde(default)]
-    pub(super) user_message_count: usize,
+    user_message_count: usize,
     #[serde(default)]
     pub(super) timestamp: Option<String>,
 }
