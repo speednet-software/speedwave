@@ -261,10 +261,9 @@
               Retry
             </button>
             <a
-              routerLink="/integrations"
+              [routerLink]="integrationsPath()"
               class="mono text-[var(--accent)] hover:underline"
               data-testid="chat-start-integrations"
-              (click)="showTabProject()"
               >project integrations</a
             >
             <a

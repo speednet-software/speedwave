@@ -49,6 +49,7 @@ import { ConversationsSidebarComponent } from './conversations-sidebar/conversat
 import { ModalOverlayComponent } from '../shell/modal-overlay/modal-overlay.component';
 import { capitalizeLevel } from './composer/model-selector/effort-slider.component';
 import { onRequestCounter } from '../shared/request-counter';
+import { projectSectionPath } from '../projects/project-sections';
 
 const START_FAILED_LABEL: Partial<Record<ProjectStatus, string>> = {
   checking: 'checking containers failed',
@@ -128,6 +129,9 @@ export class ChatComponent implements OnInit, OnDestroy {
     this.planUsage.lastSignal(this.chat.activeTabProject())
   );
 
+  protected readonly integrationsPath = computed(() =>
+    projectSectionPath(this.chat.activeTabProject(), 'integrations')
+  );
   protected readonly startProgress = computed(
     () => START_PROGRESS_LABEL[this.chat.activeTabStatus()] ?? 'Preparing the project...'
   );

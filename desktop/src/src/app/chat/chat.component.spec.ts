@@ -271,15 +271,13 @@ describe('ChatComponent', () => {
       expect(close).toHaveBeenCalledWith(chatState.activeTabId());
     });
 
-    it('points the project views at the tab project from the integrations link', () => {
+    it('links the integrations of the tab project from the start failure', () => {
       projectState.failStart('acme', 'Start failed');
       fixture.detectChanges();
-      const view = vi.spyOn(projectState, 'setViewProject');
-      vi.spyOn(TestBed.inject(Router), 'navigateByUrl').mockResolvedValue(true);
 
-      fixture.nativeElement.querySelector('[data-testid="chat-start-integrations"]').click();
+      const link = fixture.nativeElement.querySelector('[data-testid="chat-start-integrations"]');
 
-      expect(view).toHaveBeenCalledWith('acme');
+      expect(link.getAttribute('href')).toBe('/projects/acme/integrations');
     });
   });
 

@@ -54,8 +54,7 @@ describe('CommandPaletteComponent', () => {
         CommandPaletteComponent,
         RouterModule.forRoot([
           { path: 'chat', component: CommandPaletteComponent },
-          { path: 'integrations', component: CommandPaletteComponent },
-          { path: 'plugins', component: CommandPaletteComponent },
+          { path: 'projects', component: CommandPaletteComponent },
           { path: 'browser', component: CommandPaletteComponent },
           { path: 'settings', component: CommandPaletteComponent },
           { path: 'logs', component: CommandPaletteComponent },
@@ -118,18 +117,19 @@ describe('CommandPaletteComponent', () => {
       fixture.detectChanges();
     });
 
-    it('renders the navigate section header and 5 routes', () => {
+    it('renders the navigate section header and 4 routes', () => {
       const section = q('[data-testid="palette-section-navigate"]');
       expect(section).not.toBeNull();
       expect(section?.textContent).toContain('navigate');
       expect(q('[data-testid="palette-item-nav-chat"]')).not.toBeNull();
-      expect(q('[data-testid="palette-item-nav-integrations"]')).not.toBeNull();
-      expect(q('[data-testid="palette-item-nav-plugins"]')).not.toBeNull();
+      expect(q('[data-testid="palette-item-nav-projects"]')).not.toBeNull();
+      expect(q('[data-testid="palette-item-nav-integrations"]')).toBeNull();
+      expect(q('[data-testid="palette-item-nav-plugins"]')).toBeNull();
       expect(q('[data-testid="palette-item-nav-settings"]')).not.toBeNull();
       expect(q('[data-testid="palette-item-nav-logs"]')).not.toBeNull();
     });
 
-    it('lists go to browser only while the browser flag is on, after plugins', () => {
+    it('lists go to browser only while the browser flag is on, after projects', () => {
       expect(q('[data-testid="palette-item-nav-browser"]')).toBeNull();
       flags.setFlag('browser', true);
       fixture.detectChanges();
@@ -138,8 +138,7 @@ describe('CommandPaletteComponent', () => {
       );
       expect(ids).toEqual([
         'palette-item-nav-chat',
-        'palette-item-nav-integrations',
-        'palette-item-nav-plugins',
+        'palette-item-nav-projects',
         'palette-item-nav-browser',
         'palette-item-nav-settings',
         'palette-item-nav-logs',
@@ -249,7 +248,7 @@ describe('CommandPaletteComponent', () => {
 
     it('enter invokes the active item', async () => {
       const input = q('[data-testid="palette-input"]') as HTMLInputElement;
-      component.activeIndex.set(3);
+      component.activeIndex.set(2);
       const navSpy = vi.spyOn(router, 'navigateByUrl').mockResolvedValue(true);
       input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
       await fixture.whenStable();
@@ -281,10 +280,21 @@ describe('CommandPaletteComponent', () => {
 
     it('clicking a nav item routes to the target URL and closes the palette', async () => {
       const navSpy = vi.spyOn(router, 'navigateByUrl').mockResolvedValue(true);
-      const btn = q('[data-testid="palette-item-nav-integrations"]') as HTMLElement;
+      const btn = q('[data-testid="palette-item-nav-projects"]') as HTMLElement;
       btn.click();
       await fixture.whenStable();
-      expect(navSpy).toHaveBeenCalledWith('/integrations');
+      expect(navSpy).toHaveBeenCalledWith('/projects');
+      expect(ui.paletteOpen()).toBe(false);
+      navSpy.mockRestore();
+    });
+
+    it('clicking "install plugin..." opens the plugins of the default project', async () => {
+      const navSpy = vi.spyOn(router, 'navigateByUrl').mockResolvedValue(true);
+      projectState.defaultProject.set('speedwave-plugins');
+      const btn = q('[data-testid="palette-item-action-install-plugin"]') as HTMLElement;
+      btn.click();
+      await fixture.whenStable();
+      expect(navSpy).toHaveBeenCalledWith('/projects/speedwave-plugins/plugins');
       expect(ui.paletteOpen()).toBe(false);
       navSpy.mockRestore();
     });

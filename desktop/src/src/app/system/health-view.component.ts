@@ -9,6 +9,8 @@ import {
 } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { HealthStoreService } from '../services/health-store.service';
+import { ProjectStateService } from '../services/project-state.service';
+import { projectSectionPath } from '../projects/project-sections';
 import { SystemHealthService } from '../services/system-health.service';
 import { IconComponent } from '../shared/icon.component';
 import { ModalOverlayComponent } from '../shell/modal-overlay/modal-overlay.component';
@@ -259,8 +261,7 @@ interface OperationSpec {
                 {{ bridgeDetail() }}
                 @if (bridgeShowConnectLink()) {
                   <a
-                    routerLink="/integrations"
-                    fragment="ide-bridge"
+                    [routerLink]="bridgePath()"
                     class="ml-1 text-[var(--accent)] hover:underline"
                     data-testid="bridge-connect-link"
                     >connect</a
@@ -472,6 +473,7 @@ interface OperationSpec {
 export class HealthViewComponent implements OnInit, OnDestroy {
   private readonly systemHealth = inject(SystemHealthService);
   private readonly store = inject(HealthStoreService);
+  private readonly projectState = inject(ProjectStateService);
 
   readonly report = this.systemHealth.health;
   protected readonly mdmApplied = this.store.mdmApplied;
@@ -483,6 +485,10 @@ export class HealthViewComponent implements OnInit, OnDestroy {
   private readonly busy = signal<ReadonlySet<string>>(new Set());
   private readonly now = signal(Date.now());
   private tick: ReturnType<typeof setInterval> | null = null;
+
+  protected readonly bridgePath = computed(() =>
+    projectSectionPath(this.projectState.defaultProject(), 'ide')
+  );
 
   readonly summary = computed(() => {
     const report = this.report();

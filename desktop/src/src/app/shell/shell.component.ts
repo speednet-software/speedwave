@@ -185,18 +185,11 @@ export class ShellComponent implements OnInit, OnDestroy {
   private readonly entryCatalog: readonly NavRailEntry[] = [
     { id: 'chat', label: 'Chat', route: '/chat', iconName: 'message-circle', shortcut: '⌘1' },
     {
-      id: 'integrations',
-      label: 'Integrations',
-      route: '/integrations',
-      iconName: 'code',
+      id: 'projects',
+      label: 'Projects',
+      route: '/projects',
+      iconName: 'folder',
       shortcut: '⌘2',
-    },
-    {
-      id: 'plugins',
-      label: 'Plugins',
-      route: '/plugins',
-      iconName: 'cube',
-      shortcut: '⌘3',
     },
     {
       id: TRANSCRIPTION_ENTRY_ID,
@@ -318,11 +311,7 @@ export class ShellComponent implements OnInit, OnDestroy {
         return;
       case '2':
         event.preventDefault();
-        void this.router.navigateByUrl('/integrations');
-        return;
-      case '3':
-        event.preventDefault();
-        void this.router.navigateByUrl('/plugins');
+        void this.router.navigateByUrl('/projects');
         return;
       case '4':
         event.preventDefault();

@@ -135,8 +135,7 @@ describe('ShellComponent', () => {
         OpenModalOverlayStubComponent,
         RouterModule.forRoot([
           { path: 'chat', component: RouteStubComponent },
-          { path: 'integrations', component: RouteStubComponent },
-          { path: 'plugins', component: RouteStubComponent },
+          { path: 'projects', component: RouteStubComponent },
           { path: 'settings', component: RouteStubComponent },
           { path: 'logs', component: RouteStubComponent },
         ]),
@@ -379,8 +378,7 @@ describe('ShellComponent', () => {
     const ids = links.map((a) => a.getAttribute('data-testid'));
     expect(ids).toEqual([
       'nav-chat',
-      'nav-integrations',
-      'nav-plugins',
+      'nav-projects',
       'nav-meeting-transcription',
       'nav-usage',
       'nav-settings',
@@ -401,8 +399,7 @@ describe('ShellComponent', () => {
     const ids = links.map((a) => a.getAttribute('data-testid'));
     expect(ids).toEqual([
       'nav-chat',
-      'nav-integrations',
-      'nav-plugins',
+      'nav-projects',
       'nav-meeting-transcription',
       'nav-usage',
       'nav-settings',
@@ -422,7 +419,7 @@ describe('ShellComponent', () => {
     expect(fixture.nativeElement.querySelector('[data-testid="nav-chat"]')).not.toBeNull();
   });
 
-  it('lists the meeting-transcription nav entry between Plugins and Usage', () => {
+  it('lists the meeting-transcription nav entry between Projects and Usage', () => {
     fixture.detectChanges();
 
     const nav = fixture.nativeElement.querySelector('[data-testid="nav-rail"]');
@@ -431,8 +428,7 @@ describe('ShellComponent', () => {
     );
     expect(ids).toEqual([
       'nav-chat',
-      'nav-integrations',
-      'nav-plugins',
+      'nav-projects',
       'nav-meeting-transcription',
       'nav-usage',
       'nav-settings',
@@ -454,8 +450,7 @@ describe('ShellComponent', () => {
     fixture.detectChanges();
     expect(navIds()).toEqual([
       'nav-chat',
-      'nav-integrations',
-      'nav-plugins',
+      'nav-projects',
       'nav-meeting-transcription',
       'nav-usage',
       'nav-browser',
@@ -670,6 +665,31 @@ describe('ShellComponent', () => {
       const before = theme.theme();
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 't', metaKey: true }));
       expect(theme.theme()).toBe(before);
+    });
+  });
+
+  describe('Cmd+2 and Cmd+3 shortcuts', () => {
+    function press(key: string): KeyboardEvent {
+      const event = new KeyboardEvent('keydown', { key, metaKey: true, cancelable: true });
+      document.dispatchEvent(event);
+      return event;
+    }
+
+    it('opens the Projects view on Cmd+2', () => {
+      const nav = vi.spyOn(TestBed.inject(Router), 'navigateByUrl').mockResolvedValue(true);
+
+      expect(press('2').defaultPrevented).toBe(true);
+
+      expect(nav).toHaveBeenCalledTimes(1);
+      expect(nav).toHaveBeenCalledWith('/projects');
+    });
+
+    it('leaves Cmd+3 unassigned', () => {
+      const nav = vi.spyOn(TestBed.inject(Router), 'navigateByUrl').mockResolvedValue(true);
+
+      expect(press('3').defaultPrevented).toBe(false);
+
+      expect(nav).not.toHaveBeenCalled();
     });
   });
 
