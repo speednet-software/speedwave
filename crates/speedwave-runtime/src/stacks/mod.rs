@@ -4,8 +4,8 @@ mod report;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) mod test_support;
 
-use crate::config::SpeedwaveUserConfig;
 use crate::runtime::{ContainerRuntime, LockedRuntime};
+use crate::settings::MachineSettings;
 use parse::{ConfiguredStack, Timing};
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
@@ -21,7 +21,7 @@ const SESSION_SCAN_TIMEOUT: Duration = Duration::from_secs(3);
 /// Reads and operates project stacks.
 pub struct Stacks<'a> {
     runtime: &'a LockedRuntime,
-    config: &'a SpeedwaveUserConfig,
+    machine: &'a MachineSettings,
     data_dir: &'a Path,
 }
 
@@ -39,19 +39,19 @@ pub(crate) fn list_containers(engine: &dyn ContainerRuntime) -> anyhow::Result<E
 }
 
 impl<'a> Stacks<'a> {
-    /// Binds the runtime and config.
-    pub fn new(runtime: &'a LockedRuntime, config: &'a SpeedwaveUserConfig) -> Self {
-        Self::in_data_dir(runtime, config, crate::consts::data_dir())
+    /// Binds the runtime and the machine settings.
+    pub fn new(runtime: &'a LockedRuntime, machine: &'a MachineSettings) -> Self {
+        Self::in_data_dir(runtime, machine, crate::consts::data_dir())
     }
 
     fn in_data_dir(
         runtime: &'a LockedRuntime,
-        config: &'a SpeedwaveUserConfig,
+        machine: &'a MachineSettings,
         data_dir: &'a Path,
     ) -> Self {
         Self {
             runtime,
-            config,
+            machine,
             data_dir,
         }
     }
@@ -70,7 +70,7 @@ impl<'a> Stacks<'a> {
     }
 
     fn configured(&self) -> Vec<ConfiguredStack> {
-        self.config
+        self.machine
             .projects
             .iter()
             .map(|entry| ConfiguredStack {
@@ -80,9 +80,16 @@ impl<'a> Stacks<'a> {
             .collect()
     }
 
-    fn expected_services(&self, entry: &crate::config::ProjectUserEntry) -> Vec<String> {
-        let integrations =
-            crate::config::resolve_integrations(Path::new(&entry.dir), self.config, &entry.name);
+    fn expected_services(&self, entry: &crate::settings::RegisteredProject) -> Vec<String> {
+        let integrations = crate::config::resolve_project_config_in(self.data_dir, &entry.name)
+            .map(|(_, integrations)| integrations)
+            .unwrap_or_else(|e| {
+                log::warn!(
+                    "the integrations of '{}' could not be resolved, none counts as enabled: {e:#}",
+                    entry.name
+                );
+                Default::default()
+            });
         let mut services: Vec<String> = crate::consts::BUILT_IN_SERVICES
             .iter()
             .filter(|service| {
@@ -184,7 +191,7 @@ mod tests {
     #[test]
     fn the_times_of_every_container_come_from_one_inspect_call() {
         let data = tempfile::tempdir().unwrap();
-        let config = config_with(&["acme"], false);
+        let config = config_with(data.path(), &["acme"]);
         let (rt, handles) = MockRuntimeBuilder::new()
             .with_stack_container("acme", "claude", "Up")
             .with_stack_container("acme", "proxy", "Up")
@@ -202,7 +209,7 @@ mod tests {
     #[test]
     fn an_engine_without_containers_is_not_inspected() {
         let data = tempfile::tempdir().unwrap();
-        let config = config_with(&["acme"], false);
+        let config = config_with(data.path(), &["acme"]);
         let (rt, handles) = MockRuntimeBuilder::new().build();
 
         Stacks::in_data_dir(&rt, &config, data.path())
@@ -215,12 +222,9 @@ mod tests {
     #[test]
     fn the_expected_set_follows_the_enabled_integrations() {
         let data = tempfile::tempdir().unwrap();
-        let config = config_with(&["acme"], false);
-        let integrations = crate::config::resolve_integrations(
-            std::path::Path::new("/tmp/stacks-test-project"),
-            &config,
-            "acme",
-        );
+        let config = config_with(data.path(), &["acme"]);
+        let (_, integrations) =
+            crate::config::resolve_project_config_in(data.path(), "acme").unwrap();
         let (rt, _handles) = MockRuntimeBuilder::new().build();
 
         let projects = Stacks::in_data_dir(&rt, &config, data.path())
@@ -245,7 +249,7 @@ mod tests {
     fn a_plugin_service_of_the_rendered_compose_is_expected_too() {
         let data = tempfile::tempdir().unwrap();
         write_compose(data.path(), "acme", &["claude", "mcp-weather"]);
-        let config = config_with(&["acme"], false);
+        let config = config_with(data.path(), &["acme"]);
         let (rt, _handles) = MockRuntimeBuilder::new().build();
 
         let projects = Stacks::in_data_dir(&rt, &config, data.path())
@@ -261,7 +265,7 @@ mod tests {
     #[test]
     fn a_failed_listing_is_an_error_and_never_an_empty_report() {
         let data = tempfile::tempdir().unwrap();
-        let config = config_with(&["acme"], false);
+        let config = config_with(data.path(), &["acme"]);
         let (rt, _handles) = MockRuntimeBuilder::new()
             .with_engine_ps_error("engine unreachable")
             .build();
@@ -276,7 +280,7 @@ mod tests {
     #[test]
     fn unreadable_inspect_output_keeps_the_states_and_drops_only_the_times() {
         let data = tempfile::tempdir().unwrap();
-        let config = config_with(&["acme"], false);
+        let config = config_with(data.path(), &["acme"]);
         let (rt, _handles) = MockRuntimeBuilder::new()
             .with_stack_container("acme", "claude", "Up")
             .with_inspect_error("no such container")
@@ -294,7 +298,7 @@ mod tests {
     #[test]
     fn sessions_are_the_instance_ids_found_in_the_running_claude_container() {
         let data = tempfile::tempdir().unwrap();
-        let config = config_with(&["acme"], false);
+        let config = config_with(data.path(), &["acme"]);
         let (rt, handles) = MockRuntimeBuilder::new()
             .with_stack_container("acme", "claude", "Up")
             .with_exec_piped_script("1f0e-aa\n77c2-bb\n")
@@ -320,7 +324,7 @@ mod tests {
     #[test]
     fn a_session_scan_that_hangs_gives_no_count_and_keeps_the_rest_of_the_report() {
         let data = tempfile::tempdir().unwrap();
-        let config = config_with(&["acme"], false);
+        let config = config_with(data.path(), &["acme"]);
         let (rt, _handles) = MockRuntimeBuilder::new()
             .with_stack_container("acme", "claude", "Up")
             .with_stack_container("acme", "proxy", "Up")
@@ -341,7 +345,7 @@ mod tests {
     #[test]
     fn a_stack_without_a_running_claude_container_has_no_session_count() {
         let data = tempfile::tempdir().unwrap();
-        let config = config_with(&["acme"], false);
+        let config = config_with(data.path(), &["acme"]);
         let (rt, handles) = MockRuntimeBuilder::new()
             .with_stack_container("acme", "claude", "Exited (0) 1 minute ago")
             .with_stack_container("acme", "proxy", "Up")
@@ -358,7 +362,7 @@ mod tests {
     #[test]
     fn a_failed_scan_leaves_the_session_count_unknown() {
         let data = tempfile::tempdir().unwrap();
-        let config = config_with(&["acme"], false);
+        let config = config_with(data.path(), &["acme"]);
         let (rt, _handles) = MockRuntimeBuilder::new()
             .with_stack_container("acme", "claude", "Up")
             .push_exec_piped_failure("container is not responding")
@@ -375,7 +379,7 @@ mod tests {
     #[test]
     fn reading_does_not_wait_for_the_project_lock() {
         let data = tempfile::tempdir().unwrap();
-        let config = config_with(&["acme"], false);
+        let config = config_with(data.path(), &["acme"]);
         let (rt, _handles) = MockRuntimeBuilder::new()
             .with_stack_container("acme", "claude", "Up")
             .build();

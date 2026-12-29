@@ -8,7 +8,7 @@ const NAME_CHARS: std::ops::RangeInclusive<usize> = 1..=60;
 const TEXT_CHARS: std::ops::RangeInclusive<usize> = 1..=10_000;
 
 /// A named chat prompt.
-#[derive(Serialize, Deserialize, Clone, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, schemars::JsonSchema)]
 pub struct TranscriptPrompt {
     /// The prompt's name.
     pub name: String,

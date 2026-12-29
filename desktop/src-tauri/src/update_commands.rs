@@ -1,7 +1,8 @@
 use crate::reconcile;
 use crate::types::BundleReconcileStatus;
 use crate::updater;
-use speedwave_runtime::api::{bundle, config};
+use speedwave_runtime::api::bundle;
+use speedwave_runtime::api::settings;
 
 #[tauri::command]
 pub(crate) async fn check_for_update(
@@ -28,16 +29,18 @@ pub(crate) async fn install_update_and_reconcile(
         })?;
 
     let running_projects = tokio::task::spawn_blocking(|| {
-        let user_config = match config::load_user_config() {
-            Ok(config) => config,
+        let registered = match settings::load_machine() {
+            Ok(loaded) => loaded.settings.projects,
             Err(e) => {
-                log::warn!("failed to load user config, assuming no configured projects: {e}");
-                config::SpeedwaveUserConfig::default()
+                log::warn!(
+                    "failed to load the machine settings, assuming no configured projects: {e}"
+                );
+                Vec::new()
             }
         };
         let rt = speedwave_runtime::api::runtime::detect_runtime();
         let running_projects = if rt.is_available() {
-            reconcile::list_running_projects(&rt, &user_config)?
+            reconcile::list_running_projects(&rt, &registered)?
         } else {
             Vec::new()
         };

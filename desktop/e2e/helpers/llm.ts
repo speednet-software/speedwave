@@ -1,4 +1,4 @@
-import { RESTART_WAIT_MS, confirmRestartAndWait, requestBackendRestart } from './shell';
+import { applyPendingChangesAndWait, requestBackendRestart, waitForChatApply } from './shell';
 import { activeTabId, chatSpawn, waitForReadySession } from './spawn-args';
 import { invokeOr } from './tauri-invoke';
 
@@ -154,7 +154,7 @@ async function storedAnthropic(): Promise<{ kind: string | null; active: boolean
 
 async function restartAfterKeyChange(keyChanged: boolean): Promise<void> {
   if (keyChanged && (await storedAnthropic()).active) {
-    await confirmRestartAndWait();
+    await applyPendingChangesAndWait();
   } else {
     await requestBackendRestart();
   }
@@ -271,13 +271,7 @@ export async function pickComposerModel(catalogId: string): Promise<void> {
 export async function useCheapOpenRouterModel(): Promise<void> {
   const model = requireOpenrouterModel();
   await pickComposerModel(model);
-  const overlay = await $('[data-testid="restart-overlay"]');
-  await overlay.waitForExist({ timeout: 15_000 }).catch(() => undefined);
-  await overlay.waitForExist({
-    timeout: RESTART_WAIT_MS,
-    reverse: true,
-    timeoutMsg: `restart-overlay still visible after ${RESTART_WAIT_MS}ms: the re-render for ${model} never finished`,
-  });
+  await waitForChatApply();
   await browser.waitUntil(
     async () =>
       (await (await $('[data-testid="composer-model-badge"]')).getText()).trim() === model,

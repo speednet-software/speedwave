@@ -8,6 +8,7 @@ import {
   signal,
 } from '@angular/core';
 import { RouterLink } from '@angular/router';
+import { HealthStoreService } from '../services/health-store.service';
 import { SystemHealthService } from '../services/system-health.service';
 import { IconComponent } from '../shared/icon.component';
 import { ModalOverlayComponent } from '../shell/modal-overlay/modal-overlay.component';
@@ -85,6 +86,24 @@ interface OperationSpec {
   template: `
     <div class="mx-auto flex max-w-[1040px] flex-col gap-5 px-4 py-5 md:px-6">
       @if (report(); as r) {
+        @if (mdmApplied().length > 0) {
+          <div
+            class="flex items-center justify-between gap-3 rounded border border-[var(--line)] bg-[var(--bg-1)] px-3 py-2 text-[12px] mono"
+            data-testid="system-mdm-applied"
+            role="status"
+          >
+            <span>Organization settings applied: {{ mdmApplied().join(', ') }}</span>
+            <button
+              type="button"
+              class="text-[var(--ink-mute)] hover:text-[var(--ink)]"
+              data-testid="system-mdm-dismiss"
+              (click)="dismissMdmApplied()"
+            >
+              Dismiss
+            </button>
+          </div>
+        }
+
         @if (r.read_error) {
           <div
             class="flex flex-wrap items-start gap-3 rounded border border-red-500/40 bg-red-500/[0.06] px-3 py-2.5 text-[12.5px]"
@@ -452,8 +471,10 @@ interface OperationSpec {
 })
 export class HealthViewComponent implements OnInit, OnDestroy {
   private readonly systemHealth = inject(SystemHealthService);
+  private readonly store = inject(HealthStoreService);
 
   readonly report = this.systemHealth.health;
+  protected readonly mdmApplied = this.store.mdmApplied;
   readonly filter = signal<HealthFilter>('all');
   readonly actionError = signal('');
   readonly pending = signal<PendingOperation | null>(null);
@@ -578,6 +599,10 @@ export class HealthViewComponent implements OnInit, OnDestroy {
     const elapsed = service.state === 'not_created' ? '' : elapsedSince(at, this.now());
     const detail = running ? `up ${elapsed}` : `${elapsed} ago`;
     return elapsed ? detail : '';
+  }
+
+  protected dismissMdmApplied(): void {
+    this.store.dismissMdmApplied();
   }
 
   protected retry(): void {

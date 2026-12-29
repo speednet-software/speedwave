@@ -1,6 +1,7 @@
 use crate::types::check_project;
 use speedwave_runtime::api::config;
 use speedwave_runtime::api::runtime;
+use speedwave_runtime::api::settings;
 use speedwave_runtime::api::slash;
 use std::path::PathBuf;
 
@@ -22,17 +23,18 @@ pub(crate) async fn list_slash_commands(
 }
 
 pub(crate) fn project_handle(project_id: &str) -> Result<slash::ProjectHandle, String> {
-    let user_config = config::load_user_config().map_err(|e| e.to_string())?;
-    let project_entry = user_config
+    let machine = settings::load_machine().map_err(|e| e.to_string())?;
+    let project_entry = machine
+        .settings
         .require_project(project_id)
         .map_err(|e| e.to_string())?;
     let project_dir = PathBuf::from(&project_entry.dir);
-    let enabled_plugins =
-        config::resolve_integrations(&project_dir, &user_config, &project_entry.name)
-            .enabled_plugin_service_ids()
-            .into_iter()
-            .map(String::from)
-            .collect();
+    let enabled_plugins = config::resolve_integrations(&project_entry.name)
+        .map_err(|e| e.to_string())?
+        .enabled_plugin_service_ids()
+        .into_iter()
+        .map(String::from)
+        .collect();
     Ok(slash::ProjectHandle::new(&project_entry.name, project_dir)
         .with_enabled_plugins(enabled_plugins))
 }

@@ -1,3 +1,4 @@
+use schemars::JsonSchema;
 use serde::de::IgnoredAny;
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -17,17 +18,20 @@ const RESERVED_HEADER_NAMES: [&str; 12] = [
     "x-api-key",
 ];
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
+#[schemars(rename = "LlmEgress")]
 struct RawLlmEgress {
     anthropic_base_url: String,
     #[serde(default)]
     headers: BTreeMap<String, String>,
     project_header: Option<String>,
     #[serde(flatten)]
+    #[schemars(skip)]
     ignored: BTreeMap<String, IgnoredAny>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, JsonSchema)]
+#[schemars(with = "RawLlmEgress")]
 pub(crate) struct LlmEgress {
     base_url: String,
     headers: BTreeMap<String, String>,

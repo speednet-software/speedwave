@@ -3,12 +3,13 @@ use crate::control_channel::{ModelRow, SessionInfo, SessionInfoState};
 use crate::types::check_project;
 use serde::Serialize;
 use speedwave_runtime::api::claude_settings;
-use speedwave_runtime::api::config::{self, LlmProviderKind};
+use speedwave_runtime::api::config::LlmProviderKind;
 use speedwave_runtime::api::defaults::{
     anthropic_wire_model_id, canonical_anthropic_model_id, resolve_model_alias, AnthropicModelInfo,
     AnthropicPlan, OneMillionContext, ANTHROPIC_MODELS, DEFAULT_MODEL_ALIAS, EFFORT_LEVELS,
     ONE_MILLION_SUFFIX,
 };
+use speedwave_runtime::api::settings::{self, ProjectSettings};
 use std::path::Path;
 
 const FABLE_SLOGAN: &str = "Most capable for your hardest and longest-running tasks";
@@ -309,11 +310,11 @@ pub(crate) fn session_info_for(
 }
 
 pub(crate) fn picker_for(
-    user_config: &config::SpeedwaveUserConfig,
+    project_settings: &ProjectSettings,
     registry: &SharedChatSessions,
     project: &str,
 ) -> Result<Option<ModelPicker>, String> {
-    let summary = crate::containers_cmd::active_provider_summary_from(user_config, project)?;
+    let summary = crate::containers_cmd::active_provider_summary_from(project_settings)?;
     if !summary.kind.is_anthropic() {
         return Err("the model picker rows exist for Anthropic providers only".to_string());
     }
@@ -328,9 +329,11 @@ pub(crate) fn list_model_picker(
     state: tauri::State<'_, SharedChatSessions>,
 ) -> Result<Option<ModelPicker>, String> {
     check_project(&project)?;
-    let mut user_config = config::load_user_config().map_err(|e| e.to_string())?;
-    crate::llm_cmd::restrict_to_llm_policy(&mut user_config)?;
-    picker_for(&user_config, state.inner(), &project)
+    let mut project_settings = settings::load(&project)
+        .map_err(|e| e.to_string())?
+        .settings;
+    crate::llm_cmd::restrict_to_llm_policy(&mut project_settings)?;
+    picker_for(&project_settings, state.inner(), &project)
 }
 
 #[cfg(test)]
@@ -343,6 +346,7 @@ mod tests {
     use super::*;
     use crate::control_channel::test_support::FIXTURE;
     use crate::control_channel::{parse_session_info, AccountInfo};
+    use speedwave_runtime::api::config;
 
     fn fixture_info(run: &str) -> SessionInfo {
         let fixture: serde_json::Value = serde_json::from_str(FIXTURE).expect("fixture");
@@ -1179,38 +1183,29 @@ mod tests {
         );
     }
 
-    fn anthropic_oauth_config(project: &str) -> config::SpeedwaveUserConfig {
-        config::SpeedwaveUserConfig {
-            projects: vec![config::ProjectUserEntry {
-                name: project.to_string(),
-                dir: "/tmp/proj".to_string(),
-                claude: Some(config::ClaudeOverrides {
-                    env: None,
-                    settings: None,
-                    llm: Some(config::LlmConfig {
-                        schema_version: Some(config::LLM_SCHEMA_VERSION),
-                        providers: vec![config::LlmProviderEntry {
-                            id: config::ANTHROPIC_PROVIDER_ID.to_string(),
-                            kind: LlmProviderKind::AnthropicOauth,
-                            base_url: None,
-                            model: None,
-                            has_api_key: false,
-                            context_tokens: None,
-                            has_custom_headers: false,
-                        }],
-                        active: Some(config::LlmActive {
-                            provider_id: config::ANTHROPIC_PROVIDER_ID.to_string(),
-                            model: None,
-                        }),
-                        ..Default::default()
+    fn anthropic_oauth_config() -> ProjectSettings {
+        ProjectSettings {
+            claude: Some(config::ClaudeOverrides {
+                env: None,
+                settings: None,
+                llm: Some(config::LlmConfig {
+                    schema_version: Some(config::LLM_SCHEMA_VERSION),
+                    providers: vec![config::LlmProviderEntry {
+                        id: config::ANTHROPIC_PROVIDER_ID.to_string(),
+                        kind: LlmProviderKind::AnthropicOauth,
+                        base_url: None,
+                        model: None,
+                        has_api_key: false,
+                        context_tokens: None,
+                        has_custom_headers: false,
+                    }],
+                    active: Some(config::LlmActive {
+                        provider_id: config::ANTHROPIC_PROVIDER_ID.to_string(),
+                        model: None,
                     }),
+                    ..Default::default()
                 }),
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
+            }),
             ..Default::default()
         }
     }
@@ -1221,7 +1216,7 @@ mod tests {
 
     #[test]
     fn picker_offers_no_rows_until_the_session_reports_its_models() {
-        let cfg = anthropic_oauth_config("proj");
+        let cfg = anthropic_oauth_config();
         let (registry, entry) = idle_registry("proj");
 
         assert_eq!(picker_for(&cfg, &registry, "proj").unwrap(), None);
@@ -1234,7 +1229,7 @@ mod tests {
 
     #[test]
     fn picker_offers_no_rows_for_a_project_without_a_tab() {
-        let cfg = anthropic_oauth_config("proj");
+        let cfg = anthropic_oauth_config();
         let registry: SharedChatSessions =
             std::sync::Arc::new(crate::chat_registry::ChatSessions::default());
         assert_eq!(picker_for(&cfg, &registry, "proj").unwrap(), None);
@@ -1242,14 +1237,8 @@ mod tests {
 
     #[test]
     fn picker_rows_exist_for_anthropic_providers_only() {
-        let mut cfg = anthropic_oauth_config("proj");
-        let llm = cfg.projects[0]
-            .claude
-            .as_mut()
-            .unwrap()
-            .llm
-            .as_mut()
-            .unwrap();
+        let mut cfg = anthropic_oauth_config();
+        let llm = cfg.claude.as_mut().unwrap().llm.as_mut().unwrap();
         llm.providers[0].kind = LlmProviderKind::Local;
         llm.providers[0].base_url = Some("http://host.docker.internal:11434".to_string());
 

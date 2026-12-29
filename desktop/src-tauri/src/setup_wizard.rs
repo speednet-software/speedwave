@@ -1,6 +1,5 @@
 use serde::{Deserialize, Serialize};
-use speedwave_runtime::api::runtime::ensure_exec_healthy;
-use speedwave_runtime::api::{binary, build, bundle, compose, config, consts, project, runtime};
+use speedwave_runtime::api::{binary, build, bundle, consts, project, runtime};
 use std::path::PathBuf;
 
 #[derive(Serialize, Deserialize, Default, Clone, Debug)]
@@ -149,24 +148,7 @@ pub fn is_setup_complete() -> bool {
 pub fn build_images() -> anyhow::Result<()> {
     let rt = runtime::detect_runtime();
     rt.ensure_ready()?;
-    let active_integrations = {
-        let user_config = match config::load_user_config() {
-            Ok(c) => c,
-            Err(e) => {
-                log::warn!("failed to load config, using defaults: {e}");
-                config::SpeedwaveUserConfig::default()
-            }
-        };
-        match user_config.active_project.as_deref() {
-            Some(name) => match user_config.find_project(name) {
-                Some(p) => {
-                    config::resolve_integrations(std::path::Path::new(&p.dir), &user_config, name)
-                }
-                None => config::ResolvedIntegrationsConfig::default(),
-            },
-            None => config::ResolvedIntegrationsConfig::default(),
-        }
-    };
+    let active_integrations = crate::reconcile::active_project_integrations();
     match build::build_enabled_images(&rt, &active_integrations) {
         Ok(_) => {}
         Err(e)
@@ -212,47 +194,16 @@ pub fn start_containers(project: &str) -> anyhow::Result<()> {
     rt.ensure_ready()?;
     log::info!("runtime ready, rendering compose");
 
-    let user_config = config::load_user_config()?;
-    let project_dir = &user_config.require_project(project)?.dir;
-    let project_path = std::path::Path::new(project_dir);
-    let resolved = config::resolve_claude_config(project_path, &user_config, project);
-    let integrations = config::resolve_integrations(project_path, &user_config, project);
-    let yaml = compose::render_compose(
+    crate::containers_cmd::apply_to_stack(
+        &rt,
         project,
-        project_dir,
-        &resolved,
-        &integrations,
-        Some(&rt),
-        &crate::reconcile::current_bridges_info(),
+        speedwave_runtime::api::settings::Intent::Start,
+        speedwave_runtime::api::settings::Stop::Never,
     )?;
-
-    let manifests = speedwave_runtime::api::plugin::list_installed_plugins().unwrap_or_else(|e| {
-        log::warn!("Failed to list installed plugins: {e}");
-        Vec::new()
-    });
-    let expected_paths = compose::SecurityExpectedPaths::compute(project_dir)?
-        .with_telemetry_locked(resolved.telemetry.any_locked);
-    speedwave_runtime::api::fs_security::ensure_data_dir_permissions()?;
-    let violations = compose::SecurityCheck::run(&yaml, project, &manifests, &expected_paths);
-    if !violations.is_empty() {
-        anyhow::bail!(
-            "{}\n{}",
-            speedwave_runtime::api::consts::SYSTEM_CHECK_FAILED_PREFIX,
-            crate::containers_cmd::format_security_violations(&violations)
-        );
-    }
-
-    rt.transaction(project, |rt| -> anyhow::Result<()> {
-        compose::save_compose(project, &yaml)?;
-        log::info!("starting containers via idempotent compose_up");
-        speedwave_runtime::api::runtime::compose_validate_with_retry(rt, project)?;
-        rt.compose_up(project)?;
-        Ok(())
-    })?;
     log::info!("containers started, verifying health");
 
     let claude_container = crate::chat::claude_container_name(project);
-    runtime::ensure_exec_healthy(&rt, project, &claude_container)?;
+    crate::containers_cmd::ensure_exec_healthy(&rt, project, &claude_container)?;
 
     let mut state = SetupState::load();
     state.containers_started = true;
@@ -277,25 +228,23 @@ fn defer_container_start_gated(project: &str, llm_unconfigured: bool) -> anyhow:
     Ok(())
 }
 
-pub(crate) fn lookup_project_provider<'a>(
-    user_config: &'a speedwave_runtime::api::config::SpeedwaveUserConfig,
-    project: &str,
-) -> Option<&'a str> {
-    user_config
-        .find_project(project)
-        .and_then(|p| p.claude.as_ref())
+pub(crate) fn lookup_project_provider(
+    project_settings: &speedwave_runtime::api::settings::ProjectSettings,
+) -> Option<&str> {
+    project_settings
+        .claude
+        .as_ref()
         .and_then(|c| c.llm.as_ref())
         .and_then(|l| l.provider.as_deref())
 }
 
 pub(crate) fn project_needs_anthropic_auth(
-    user_config: &speedwave_runtime::api::config::SpeedwaveUserConfig,
-    project: &str,
+    project_settings: &speedwave_runtime::api::settings::ProjectSettings,
 ) -> bool {
     use speedwave_runtime::api::config::LlmProviderKind;
-    let llm = user_config
-        .find_project(project)
-        .and_then(|p| p.claude.as_ref())
+    let llm = project_settings
+        .claude
+        .as_ref()
         .and_then(|c| c.llm.as_ref());
     if let Some(llm) = llm {
         if !llm.providers.is_empty() {
@@ -309,7 +258,7 @@ pub(crate) fn project_needs_anthropic_auth(
             return false;
         }
     }
-    match lookup_project_provider(user_config, project) {
+    match lookup_project_provider(project_settings) {
         Some(provider) => !speedwave_runtime::api::config::is_local_provider(Some(provider)),
         None => false,
     }
@@ -332,7 +281,7 @@ fn auth_status_exec_argv() -> Vec<String> {
 fn probe_claude_sign_in(rt: &runtime::LockedRuntime, project: &str) -> anyhow::Result<bool> {
     let container_name = crate::chat::claude_container_name(project);
     log::info!("checking Claude auth in container {container_name}");
-    ensure_exec_healthy(rt, project, &container_name)?;
+    crate::containers_cmd::ensure_exec_healthy(rt, project, &container_name)?;
     log::info!("container {container_name} healthy, checking auth");
     let argv = auth_status_exec_argv();
     let argv_refs: Vec<&str> = argv.iter().map(String::as_str).collect();
@@ -346,12 +295,13 @@ fn probe_claude_sign_in(rt: &runtime::LockedRuntime, project: &str) -> anyhow::R
 }
 
 pub fn check_claude_auth(project: &str) -> anyhow::Result<bool> {
-    let mut user_config = speedwave_runtime::api::config::load_user_config().unwrap_or_else(|e| {
-        log::warn!("failed to load user config, defaulting to anthropic path: {e}");
-        speedwave_runtime::api::config::SpeedwaveUserConfig::default()
-    });
-    crate::llm_cmd::restrict_to_llm_policy(&mut user_config).map_err(anyhow::Error::msg)?;
-    if !project_needs_anthropic_auth(&user_config, project) {
+    let mut project_settings =
+        speedwave_runtime::api::settings::load_user(project).unwrap_or_else(|e| {
+            log::warn!("failed to load the project settings, defaulting to anthropic path: {e}");
+            speedwave_runtime::api::settings::ProjectSettings::default()
+        });
+    crate::llm_cmd::restrict_to_llm_policy(&mut project_settings).map_err(anyhow::Error::msg)?;
+    if !project_needs_anthropic_auth(&project_settings) {
         log::info!("non-OAuth provider — skipping Anthropic OAuth check");
         return Ok(true);
     }
@@ -971,10 +921,10 @@ fn link_cli_from(
 )]
 mod tests {
     use super::*;
-    use speedwave_runtime::api::config::{
-        ClaudeOverrides, LlmConfig, ProjectUserEntry, SpeedwaveUserConfig,
-    };
+    use speedwave_runtime::api::compose;
+    use speedwave_runtime::api::config::{ClaudeOverrides, LlmConfig};
     use speedwave_runtime::api::runtime::decode_wsl_output;
+    use speedwave_runtime::api::settings::ProjectSettings;
 
     impl SetupState {
         fn current_step(&self) -> u8 {
@@ -1087,10 +1037,8 @@ mod tests {
         );
     }
 
-    fn project_with_provider(name: &str, provider: Option<&str>) -> ProjectUserEntry {
-        ProjectUserEntry {
-            name: name.to_string(),
-            dir: String::new(),
+    fn project_with_provider(provider: Option<&str>) -> ProjectSettings {
+        ProjectSettings {
             claude: Some(ClaudeOverrides {
                 env: None,
                 settings: None,
@@ -1099,99 +1047,52 @@ mod tests {
                     ..Default::default()
                 }),
             }),
-            integrations: None,
-            plugin_settings: None,
-            policy: None,
-            effort_pin: None,
-            read_only: false,
+            ..Default::default()
         }
     }
 
     #[test]
     fn lookup_provider_returns_ollama() {
-        let cfg = SpeedwaveUserConfig {
-            projects: vec![project_with_provider("proj", Some("ollama"))],
-            ..Default::default()
-        };
-        assert_eq!(lookup_project_provider(&cfg, "proj"), Some("ollama"));
+        let cfg = project_with_provider(Some("ollama"));
+        assert_eq!(lookup_project_provider(&cfg), Some("ollama"));
     }
 
     #[test]
     fn lookup_provider_returns_lmstudio() {
-        let cfg = SpeedwaveUserConfig {
-            projects: vec![project_with_provider("proj", Some("lmstudio"))],
-            ..Default::default()
-        };
-        assert_eq!(lookup_project_provider(&cfg, "proj"), Some("lmstudio"));
+        let cfg = project_with_provider(Some("lmstudio"));
+        assert_eq!(lookup_project_provider(&cfg), Some("lmstudio"));
     }
 
     #[test]
     fn lookup_provider_returns_llamacpp() {
-        let cfg = SpeedwaveUserConfig {
-            projects: vec![project_with_provider("proj", Some("llamacpp"))],
-            ..Default::default()
-        };
-        assert_eq!(lookup_project_provider(&cfg, "proj"), Some("llamacpp"));
+        let cfg = project_with_provider(Some("llamacpp"));
+        assert_eq!(lookup_project_provider(&cfg), Some("llamacpp"));
     }
 
     #[test]
     fn lookup_provider_returns_anthropic() {
-        let cfg = SpeedwaveUserConfig {
-            projects: vec![project_with_provider("proj", Some("anthropic"))],
-            ..Default::default()
-        };
-        assert_eq!(lookup_project_provider(&cfg, "proj"), Some("anthropic"));
-    }
-
-    #[test]
-    fn lookup_provider_returns_none_when_project_missing() {
-        let cfg = SpeedwaveUserConfig::default();
-        assert_eq!(lookup_project_provider(&cfg, "missing"), None);
+        let cfg = project_with_provider(Some("anthropic"));
+        assert_eq!(lookup_project_provider(&cfg), Some("anthropic"));
     }
 
     #[test]
     fn lookup_provider_returns_none_when_claude_section_missing() {
-        let cfg = SpeedwaveUserConfig {
-            projects: vec![ProjectUserEntry {
-                name: "proj".to_string(),
-                dir: String::new(),
-                claude: None,
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
-            ..Default::default()
-        };
-        assert_eq!(lookup_project_provider(&cfg, "proj"), None);
+        assert_eq!(lookup_project_provider(&ProjectSettings::default()), None);
     }
 
     #[test]
     fn lookup_provider_returns_none_when_llm_section_missing() {
-        let cfg = SpeedwaveUserConfig {
-            projects: vec![ProjectUserEntry {
-                name: "proj".to_string(),
-                dir: String::new(),
-                claude: Some(ClaudeOverrides::default()),
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
+        let cfg = ProjectSettings {
+            claude: Some(ClaudeOverrides::default()),
             ..Default::default()
         };
-        assert_eq!(lookup_project_provider(&cfg, "proj"), None);
+        assert_eq!(lookup_project_provider(&cfg), None);
     }
 
     #[test]
     fn lookup_provider_returns_none_when_provider_field_missing() {
-        let cfg = SpeedwaveUserConfig {
-            projects: vec![project_with_provider("proj", None)],
-            ..Default::default()
-        };
-        assert_eq!(lookup_project_provider(&cfg, "proj"), None);
+        let cfg = project_with_provider(None);
+        assert_eq!(lookup_project_provider(&cfg), None);
     }
 
     #[test]
@@ -1326,13 +1227,10 @@ mod tests {
     }
 
     fn project_with_v2_kind(
-        name: &str,
         kind: speedwave_runtime::api::config::LlmProviderKind,
-    ) -> ProjectUserEntry {
+    ) -> ProjectSettings {
         use speedwave_runtime::api::config::{LlmActive, LlmProviderEntry};
-        ProjectUserEntry {
-            name: name.to_string(),
-            dir: String::new(),
+        ProjectSettings {
             claude: Some(ClaudeOverrides {
                 env: None,
                 settings: None,
@@ -1354,11 +1252,7 @@ mod tests {
                     ..Default::default()
                 }),
             }),
-            integrations: None,
-            plugin_settings: None,
-            policy: None,
-            effort_pin: None,
-            read_only: false,
+            ..Default::default()
         }
     }
 
@@ -1371,12 +1265,9 @@ mod tests {
             (K::Local, false),
             (K::OpenRouter, false),
         ] {
-            let cfg = SpeedwaveUserConfig {
-                projects: vec![project_with_v2_kind("proj", kind)],
-                ..Default::default()
-            };
+            let cfg = project_with_v2_kind(kind);
             assert_eq!(
-                project_needs_anthropic_auth(&cfg, "proj"),
+                project_needs_anthropic_auth(&cfg),
                 expected,
                 "kind {kind:?}"
             );
@@ -1391,29 +1282,21 @@ mod tests {
             (Some("anthropic"), true),
             (None, false),
         ] {
-            let cfg = SpeedwaveUserConfig {
-                projects: vec![project_with_provider("proj", provider)],
-                ..Default::default()
-            };
+            let cfg = project_with_provider(provider);
             assert_eq!(
-                project_needs_anthropic_auth(&cfg, "proj"),
+                project_needs_anthropic_auth(&cfg),
                 expected,
                 "legacy provider {provider:?}"
             );
         }
-        assert!(!project_needs_anthropic_auth(
-            &SpeedwaveUserConfig::default(),
-            "missing"
-        ));
+        assert!(!project_needs_anthropic_auth(&ProjectSettings::default()));
     }
 
     #[test]
     fn needs_anthropic_auth_dangling_active_does_not_force_oauth() {
         use speedwave_runtime::api::config::LlmActive;
-        let mut entry = project_with_v2_kind(
-            "proj",
-            speedwave_runtime::api::config::LlmProviderKind::OpenRouter,
-        );
+        let mut entry =
+            project_with_v2_kind(speedwave_runtime::api::config::LlmProviderKind::OpenRouter);
         if let Some(c) = entry.claude.as_mut() {
             if let Some(l) = c.llm.as_mut() {
                 l.active = Some(LlmActive {
@@ -1422,30 +1305,13 @@ mod tests {
                 });
             }
         }
-        let cfg = SpeedwaveUserConfig {
-            projects: vec![entry],
-            ..Default::default()
-        };
-        assert!(!project_needs_anthropic_auth(&cfg, "proj"));
+        let cfg = entry;
+        assert!(!project_needs_anthropic_auth(&cfg));
     }
 
     #[test]
     fn needs_anthropic_auth_fresh_project_does_not_force_oauth() {
-        let entry = ProjectUserEntry {
-            name: "fresh".to_string(),
-            dir: String::new(),
-            claude: None,
-            integrations: None,
-            plugin_settings: None,
-            policy: None,
-            effort_pin: None,
-            read_only: false,
-        };
-        let cfg = SpeedwaveUserConfig {
-            projects: vec![entry],
-            ..Default::default()
-        };
-        assert!(!project_needs_anthropic_auth(&cfg, "fresh"));
+        assert!(!project_needs_anthropic_auth(&ProjectSettings::default()));
     }
 
     #[test]
@@ -3194,35 +3060,6 @@ networks:
     }
 
     #[test]
-    fn start_containers_probes_exec_after_compose_up() {
-        let source = include_str!("setup_wizard.rs");
-        let body = extract_fn_body(source, "pub fn start_containers(");
-
-        assert!(
-            !body.contains("compose_up_recreate"),
-            "start must use idempotent compose_up (ADR-072), not force-recreate"
-        );
-        let up_pos = body
-            .find("rt.compose_up(project)")
-            .expect("start_containers must call compose_up");
-        let probe_pos = body
-            .find("ensure_exec_healthy")
-            .expect("start_containers must call ensure_exec_healthy");
-        let state_pos = body
-            .find("containers_started = true")
-            .expect("start_containers must set containers_started = true");
-
-        assert!(
-            up_pos < probe_pos,
-            "ensure_exec_healthy must come AFTER compose_up"
-        );
-        assert!(
-            probe_pos < state_pos,
-            "ensure_exec_healthy must come BEFORE containers_started = true"
-        );
-    }
-
-    #[test]
     fn start_containers_checks_no_provider_before_ensure_ready() {
         let source = include_str!("setup_wizard.rs");
         let body = extract_fn_body(source, "pub fn start_containers(");
@@ -3235,22 +3072,6 @@ networks:
         assert!(
             check_pos < ready_pos,
             "no-provider check must precede ensure_ready/render_compose"
-        );
-    }
-
-    #[test]
-    fn build_images_warns_on_config_load_failure() {
-        let source = include_str!("setup_wizard.rs");
-        let snippet = "log::warn!(\"failed to load config";
-        assert!(
-            source.contains(snippet),
-            "build_images must log::warn before defaulting on config load error, \
-             not swallow it silently"
-        );
-        let forbidden = format!("config::load_user_config().{}", "unwrap_or_default()");
-        assert!(
-            !source.contains(&forbidden),
-            "config parse errors must not be silently defaulted"
         );
     }
 

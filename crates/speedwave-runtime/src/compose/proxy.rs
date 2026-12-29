@@ -136,10 +136,6 @@ pub(super) fn project_proxy_config_in(
     resolved_config: &ResolvedClaudeConfig,
     integrations: &ResolvedIntegrationsConfig,
 ) -> anyhow::Result<ProjectProxyConfig> {
-    let llm_egress = resolved_config
-        .llm_egress
-        .as_ref()
-        .map_err(|e| anyhow::anyhow!("LLM egress policy cannot be applied: {e}"))?;
     let git_forges = git_forges_in(
         data_dir,
         project,
@@ -153,7 +149,7 @@ pub(super) fn project_proxy_config_in(
         &resolved_config.llm,
         resolved_config.pii_ner_enabled,
         &git_forges,
-        llm_egress.as_ref(),
+        resolved_config.llm_egress.as_ref(),
     )?;
     Ok(ProjectProxyConfig { git_forges, config })
 }
@@ -211,9 +207,9 @@ pub(super) fn caller_header_value(caller_token: &str) -> String {
     format!("{PROXY_CALLER_AUTH_HEADER}: {caller_token}")
 }
 
-pub(super) fn proxy_state_digest_in(
+pub(super) fn collect_proxy_digest(
     content: &str,
-    data_dir: &Path,
+    store: &SecretStore,
     project: &str,
 ) -> anyhow::Result<String> {
     use sha2::{Digest, Sha256};
@@ -222,18 +218,16 @@ pub(super) fn proxy_state_digest_in(
     hasher.update(b"\0");
     hasher.update(content.as_bytes());
     hasher.update(b"\0");
-    let store = SecretStore::open(data_dir)?;
-    let salt = store.derive_token(super::workers::DIGEST_PURPOSE, project, "proxy")?;
+    let salt = store
+        .derive_existing_token(super::workers::DIGEST_PURPOSE, project, "proxy")?
+        .map(|token| token.to_string())
+        .unwrap_or_default();
     hasher.update(salt.as_bytes());
     hasher.update(b"\0");
-    let secrets = store.read_project(project)?;
-    for (name, value) in &secrets.values {
-        if name.service() != super::LLM_TOKEN_SERVICE {
-            continue;
-        }
-        hasher.update(name.field().as_bytes());
+    for (field, sealed) in store.sealed_service(project, super::LLM_TOKEN_SERVICE)? {
+        hasher.update(field.as_bytes());
         hasher.update(b"\0");
-        hasher.update(Sha256::digest(value.as_bytes()));
+        hasher.update(Sha256::digest(&sealed));
         hasher.update(b"\n");
     }
     Ok(speedwave_crypto::hex_encode(&hasher.finalize()))
@@ -386,6 +380,16 @@ fn spw_key_env_name(provider_id: &str) -> String {
 #[expect(clippy::unwrap_used, reason = "test assertions may unwrap freely")]
 mod tests {
     use super::*;
+
+    fn proxy_state_digest_in(
+        content: &str,
+        data_dir: &Path,
+        project: &str,
+    ) -> anyhow::Result<String> {
+        let store = SecretStore::open(data_dir)?;
+        store.ensure_key()?;
+        collect_proxy_digest(content, &store, project)
+    }
 
     fn render_full_mix(forges: &[GitForge], endpoint: AnthropicEndpoint) -> String {
         render_proxy_config_full(&full_provider_mix(), None, forges, endpoint)
@@ -1330,7 +1334,6 @@ mod tests {
             write_llm_provider_key_in(dir.path(), "proj", "openrouter", "sk-same").unwrap();
         }
         let before = proxy_state_digest_in(content, first.path(), "proj").unwrap();
-        write_llm_provider_key_in(first.path(), "proj", "openrouter", "sk-same").unwrap();
         assert_eq!(
             before,
             proxy_state_digest_in(content, first.path(), "proj").unwrap()

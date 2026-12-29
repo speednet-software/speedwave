@@ -94,7 +94,7 @@ export function newerVersionNoticeText(version: string): string {
   return `A newer version v${version} is available`;
 }
 
-/** A configured project entry from ~/.speedwave/config.json. */
+/** A registered project entry. */
 export interface ProjectEntry {
   name: string;
   dir: string;

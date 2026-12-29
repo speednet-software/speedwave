@@ -4,6 +4,8 @@ import { SystemHealthService, HEALTH_REFRESH_INTERVAL_MS } from './system-health
 import { TauriService } from './tauri.service';
 import { ProjectStateService } from './project-state.service';
 import { LoggerService } from './logger.service';
+import { HealthStoreService } from './health-store.service';
+import { PendingChangesService } from './pending-changes.service';
 import { MockTauriService } from '../testing/mock-tauri.service';
 import type { SystemHealthReport } from '../models/health';
 import { makeMockLogger } from '../testing/mock-logger';
@@ -88,6 +90,25 @@ describe('SystemHealthService', () => {
     });
   });
 
+  describe('applied change from the organization', () => {
+    it('keeps the fields of the report that carried them until dismissed', async () => {
+      mockTauri.invokeHandler = async (cmd: string) =>
+        cmd === 'get_system_health'
+          ? makeSystemHealth({ mdm_applied: ['access mode'] })
+          : undefined;
+      await service.refresh();
+      mockTauri.invokeHandler = async (cmd: string) =>
+        cmd === 'get_system_health' ? makeSystemHealth() : undefined;
+      await service.refresh();
+
+      const store = TestBed.inject(HealthStoreService);
+      expect(store.mdmApplied()).toEqual(['access mode']);
+
+      store.dismissMdmApplied();
+      expect(store.mdmApplied()).toEqual([]);
+    });
+  });
+
   describe('report shape guard', () => {
     it('ignores a malformed report missing the vm/host keys', async () => {
       mockTauri.invokeHandler = async (cmd: string) =>
@@ -153,6 +174,26 @@ describe('SystemHealthService', () => {
       await service.restartService('test', 'claude');
 
       expect(service.health()?.projects[0].services).toHaveLength(1);
+    });
+
+    it('reads the pending changes of the project again after an operation', async () => {
+      const refresh = vi.spyOn(TestBed.inject(PendingChangesService), 'refresh');
+
+      await service.restartProject('test');
+
+      expect(refresh).toHaveBeenCalledWith('test');
+    });
+
+    it('reads the pending changes again also when the operation fails', async () => {
+      mockTauri.invokeHandler = async (cmd: string) => {
+        if (cmd === 'restart_project') throw new Error('engine down');
+        return cmd === 'get_system_health' ? makeSystemHealth() : undefined;
+      };
+      const refresh = vi.spyOn(TestBed.inject(PendingChangesService), 'refresh');
+
+      await expect(service.restartProject('test')).rejects.toThrow('engine down');
+
+      expect(refresh).toHaveBeenCalledWith('test');
     });
 
     it('refreshes the report and rethrows when an operation fails', async () => {

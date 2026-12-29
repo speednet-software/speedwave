@@ -22,26 +22,35 @@ An administrator can force any subset of the telemetry settings by deploying a `
 - macOS: `/Library/Application Support/Speedwave/managed-config.json`
 - Windows: `%ProgramData%\Speedwave\managed-config.json`
 
-**Presence is the lock:** any field the file sets becomes read-only for the user (shown as "managed by your organization"). Omit a field to leave it user-editable. A malformed file is a hard error, so Speedwave fails closed rather than silently ignoring the policy.
+The telemetry fields go under `machine.telemetry`, the part of the file that sets fields of the machine `settings.json`. See [Settings files](settings.md) for the other parts of the file.
 
-The policy is validated once, at startup. An invalid `managed-config.json` (bad JSON, an unknown field inside a block such as `telemetry`, or `enabled: true` without a valid endpoint) blocks Speedwave from starting: the app shows a native "Organization policy error" dialog (the CLI prints the error and exits non-zero) and does not open until an administrator corrects the file. A bad push therefore blocks every user on that machine, so validate the file before deploying it.
+**Presence is the lock:** any field the file sets becomes read-only for the user (shown as "managed by your organization") and overrides the value in the user's machine `settings.json`. Omit a field to leave it user-editable. A key at the top level of the file other than `machine`, `projects` and `limits` is ignored with a log warning; a file in the earlier syntax (with `telemetry` at the top level) therefore enforces nothing until it is redeployed in the syntax below.
+
+There is no check at startup. The policy is validated when the settings are loaded:
+
+- A `managed-config.json` that is not valid JSON, has a value of the wrong type or has an unknown field inside `machine.telemetry` makes every settings read fail with an error that names the file and the position. Speedwave fails closed: it does not fall back to the user's values or to defaults.
+- A file that is valid but cannot be resolved into a telemetry configuration (for example `enabled: true` without a valid endpoint, or an endpoint that URL validation rejects) is logged as an error, and telemetry runs disabled for that run. The rest of Speedwave starts.
+
+A bad push of a malformed file therefore stops project start on every machine it reaches, so validate the file against `docs/schema/managed-config.schema.json` before deploying it.
 
 ### Example: force a corporate collector, disable content logging
 
 ```json
 {
-  "telemetry": {
-    "enabled": true,
-    "endpoint": "https://otel.corp.example.com:4318",
-    "protocol": "http/protobuf",
-    "export_metrics": true,
-    "export_logs": true,
-    "headers": "Authorization=Bearer corp-collector-token",
-    "log_user_prompts": false,
-    "log_assistant_responses": false,
-    "log_tool_details": false,
-    "log_raw_api_bodies": false,
-    "log_tool_names": false
+  "machine": {
+    "telemetry": {
+      "enabled": true,
+      "endpoint": "https://otel.corp.example.com:4318",
+      "protocol": "http/protobuf",
+      "export_metrics": true,
+      "export_logs": true,
+      "headers": "Authorization=Bearer corp-collector-token",
+      "log_user_prompts": false,
+      "log_assistant_responses": false,
+      "log_tool_details": false,
+      "log_raw_api_bodies": false,
+      "log_tool_names": false
+    }
   }
 }
 ```
@@ -50,8 +59,10 @@ The policy is validated once, at startup. An invalid `managed-config.json` (bad 
 
 ```json
 {
-  "telemetry": {
-    "enabled": false
+  "machine": {
+    "telemetry": {
+      "enabled": false
+    }
   }
 }
 ```
@@ -60,7 +71,7 @@ With the kill-switch the whole Telemetry section collapses to a locked banner (`
 
 ### Fields
 
-Every field is optional; omit it to leave it user-editable.
+Every field of `machine.telemetry` is optional; omit it to leave it user-editable.
 
 | Field                                                                                      | Meaning                                         |
 | ------------------------------------------------------------------------------------------ | ----------------------------------------------- |

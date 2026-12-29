@@ -17,7 +17,6 @@ pub(crate) fn str_to_engine_path(path: &str) -> anyhow::Result<String> {
 }
 
 /// Strips the `\\?\` extended-length prefix from `<drive>:\` paths (SSOT).
-/// `canonicalize` adds it; non-engine consumers (config.json, UI) choke on it.
 pub fn strip_extended_length_prefix(path: &str) -> &str {
     let b = path.as_bytes();
     if b.len() >= 7

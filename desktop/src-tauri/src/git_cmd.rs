@@ -1,11 +1,11 @@
 use std::path::Path;
 
-use speedwave_runtime::api::config;
+use speedwave_runtime::api::settings;
 
 #[tauri::command]
 pub(crate) fn get_git_branch(project: String) -> Result<Option<String>, String> {
-    let user_config = config::load_user_config().map_err(|e| e.to_string())?;
-    let Some(entry) = user_config.find_project(&project) else {
+    let machine = settings::load_machine().map_err(|e| e.to_string())?;
+    let Some(entry) = machine.settings.find_project(&project) else {
         return Ok(None);
     };
     Ok(read_branch(Path::new(&entry.dir)))

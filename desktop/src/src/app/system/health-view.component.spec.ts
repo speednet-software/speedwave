@@ -77,6 +77,28 @@ describe('HealthViewComponent', () => {
     });
   });
 
+  describe('change from the organization', () => {
+    it('shows the fields of an applied change until it is dismissed', async () => {
+      await show(makeSystemHealth({ mdm_applied: ['access mode', 'telemetry policy'] }));
+
+      expect(text('system-mdm-applied')).toContain(
+        'Organization settings applied: access mode, telemetry policy'
+      );
+
+      expect(text('system-mdm-dismiss')).toBe('Dismiss');
+
+      await click('system-mdm-dismiss');
+
+      expect(el('system-mdm-applied')).toBeNull();
+    });
+
+    it('shows no notice when the report carries no applied change', async () => {
+      await show();
+
+      expect(el('system-mdm-applied')).toBeNull();
+    });
+  });
+
   describe('summary', () => {
     it('says everything runs and counts running projects and containers', async () => {
       await show(makeSystemHealth({ projects: [projectWith('a'), projectWith('b')] }));

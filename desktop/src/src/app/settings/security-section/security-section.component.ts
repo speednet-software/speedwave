@@ -21,6 +21,7 @@ import {
   updateSecurityPolicy,
 } from '../../services/tauri-commands.generated';
 import { ProjectStateService } from '../../services/project-state.service';
+import { PendingChangesService } from '../../services/pending-changes.service';
 import { SettingsDirtyService } from '../settings-dirty.service';
 import { eventChecked, eventValue } from '../../shared/dom-event';
 import type {
@@ -452,6 +453,7 @@ export class SecuritySectionComponent implements OnInit, OnDestroy {
   private readonly tauri = inject(TauriService);
   private readonly cdr = inject(ChangeDetectorRef);
   private readonly projectState = inject(ProjectStateService);
+  private readonly pendingChanges = inject(PendingChangesService);
   private readonly dirtyRegistry = inject(SettingsDirtyService);
   private unsubProjectReady: (() => void) | null = null;
 
@@ -944,7 +946,7 @@ export class SecuritySectionComponent implements OnInit, OnDestroy {
       if (this.error()) {
         this.saveError.set(this.error());
       } else {
-        this.projectState.requestRestartFor(project);
+        void this.pendingChanges.refresh(project);
         this.saved.set(true);
         setTimeout(() => {
           this.saved.set(false);

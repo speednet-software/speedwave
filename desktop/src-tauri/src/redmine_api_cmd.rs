@@ -375,7 +375,7 @@ async fn fetch_enum_endpoint<T: serde::de::DeserializeOwned>(
 #[expect(clippy::unwrap_used, reason = "test assertions use unwrap")]
 mod tests {
     use super::*;
-    use crate::http_util::MAX_RESPONSE_BODY_BYTES;
+    use speedwave_runtime::api::consts::HTTP_MAX_RESPONSE_BODY_BYTES as MAX_RESPONSE_BODY_BYTES;
 
     #[test]
     fn validate_url_allows_https_redmine() {

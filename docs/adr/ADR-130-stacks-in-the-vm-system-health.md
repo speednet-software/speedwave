@@ -17,4 +17,6 @@
 9. **The exit 137 message stops naming memory first.** `resources.rs::OOM_MESSAGE` lists a stop from System Health, a host process restart and running out of memory without ranking them.
 10. **A compose log line of another project names its project.** `get_all_logs` takes `also_projects`; the compose lines of those projects read `<project>.<service> | ...` and the active project's keep the plain service name. Each project is read with its own timeout and in-flight guard, so a project that is slow or failing drops only its own lines for that poll (a busy marker stands in for it).
 
+11. **Starting goes through `settings::apply_with` (ADR-132), replacing the `prepare` closure of decision 5.** Restart of a service, start and restart of a project call `containers_cmd::apply_to_stack` with `Intent::Service(name)`, `Intent::Start` and `Intent::Recreate`, so the render, `SecurityCheck::run()`, the secrets staging and `applied.json` stay in one place; `Stacks` keeps the stops and the checks that a project and a service exist. The report carries `mdm_applied`, the inputs `settings::apply_managed_change` applied for the configured projects while it was read.
+
 Not decided here: a `restart:` policy, health checks, `up --wait` and OOM labels stay out.

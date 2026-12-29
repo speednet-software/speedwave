@@ -1,24 +1,13 @@
 #[cfg(test)]
-use crate::config::{ProjectUserEntry, SpeedwaveUserConfig};
+use crate::settings::MachineSettings;
 
 #[cfg(test)]
-pub(super) fn config_with(names: &[&str], read_only: bool) -> SpeedwaveUserConfig {
-    SpeedwaveUserConfig {
-        projects: names
-            .iter()
-            .map(|name| ProjectUserEntry {
-                name: name.to_string(),
-                dir: "/tmp/stacks-test-project".to_string(),
-                claude: None,
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only,
-            })
-            .collect(),
-        ..Default::default()
+#[expect(clippy::unwrap_used, reason = "test support")]
+pub(super) fn config_with(data_dir: &std::path::Path, names: &[&str]) -> MachineSettings {
+    for name in names {
+        crate::settings::register_project_in(data_dir, name, "/tmp/stacks-test-project").unwrap();
     }
+    crate::settings::load_machine_in(data_dir).unwrap().settings
 }
 
 #[cfg(test)]

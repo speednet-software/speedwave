@@ -10,63 +10,58 @@ use super::{
 use crate::config::ResolvedIntegrationsConfig;
 use crate::consts;
 use crate::plugin;
-use speedwave_secret_store::{ProjectSecrets, SecretStore};
+use speedwave_secret_store::SecretStore;
+use std::collections::BTreeMap;
 
 const BEARER_PURPOSE: &str = "bearer";
 pub(super) const DIGEST_PURPOSE: &str = "digest";
 
-pub(crate) fn apply_credentials_digests_in(
-    data_dir: &std::path::Path,
-    yaml: &str,
-    project_name: &str,
-    plugin_manifests: &[plugin::PluginManifest],
-) -> anyhow::Result<String> {
-    let tokens_root = super::resolve_tokens_dir_in(data_dir, project_name);
-    let store = SecretStore::open(data_dir)?;
-    let secrets = store.read_project(project_name)?;
-    let salt = store.derive_token(DIGEST_PURPOSE, project_name, "credentials")?;
-    apply_credentials_digests(
-        yaml,
-        project_name,
-        &tokens_root,
-        &secrets,
-        &salt,
-        plugin_manifests,
-    )
-}
-
-fn apply_credentials_digests(
-    yaml: &str,
+pub(super) fn collect_credentials_digests(
+    store: &SecretStore,
     project: &str,
     tokens_root: &std::path::Path,
-    secrets: &ProjectSecrets,
-    salt: &str,
+    workers: &[String],
     plugin_manifests: &[plugin::PluginManifest],
-) -> anyhow::Result<String> {
-    let mut doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(yaml)?;
-    let service_names: Vec<String> = doc
-        .get("services")
-        .and_then(|s| s.as_mapping())
-        .map(|m| {
-            m.keys()
-                .filter_map(|k| k.as_str())
-                .filter(|n| n.starts_with("mcp-") && *n != "mcp-hub")
-                .map(str::to_string)
-                .collect()
-        })
+) -> anyhow::Result<BTreeMap<String, String>> {
+    let salt = store
+        .derive_existing_token(DIGEST_PURPOSE, project, "credentials")?
+        .map(|token| token.to_string())
         .unwrap_or_default();
-    for name in service_names {
-        let key = name.strip_prefix("mcp-").unwrap_or(&name);
-        let credentials = worker_credentials(&name, plugin_manifests);
-        match credentials_digest(&credentials, project, &tokens_root.join(key), secrets, salt) {
+    let mut digests = BTreeMap::new();
+    for name in workers {
+        let key = name.strip_prefix("mcp-").unwrap_or(name);
+        let credentials = worker_credentials(name, plugin_manifests);
+        match credentials_digest(&credentials, project, &tokens_root.join(key), store, &salt) {
             Ok(Some(digest)) => {
-                add_service_env_var(&mut doc, &name, "SPW_CREDENTIALS_DIGEST", &digest)?;
+                digests.insert(name.clone(), digest);
             }
             Ok(None) => {}
             Err(e) => {
                 log::warn!("credentials_digest for '{name}' failed, skipping: {e}");
             }
         }
+    }
+    Ok(digests)
+}
+
+pub(super) fn apply_credentials_digests(
+    yaml: &str,
+    digests: &BTreeMap<String, String>,
+) -> anyhow::Result<String> {
+    let mut doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(yaml)?;
+    let present: Vec<String> = doc
+        .get("services")
+        .and_then(|s| s.as_mapping())
+        .map(|m| {
+            m.keys()
+                .filter_map(|k| k.as_str())
+                .filter(|n| digests.contains_key(*n))
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    for name in present {
+        add_service_env_var(&mut doc, &name, "SPW_CREDENTIALS_DIGEST", &digests[&name])?;
     }
     Ok(serde_yaml_ng::to_string(&doc)?)
 }
@@ -92,7 +87,7 @@ fn worker_credentials(
 }
 
 const VOLATILE_CREDENTIAL_FILES: &[&str] = &[
-    "access_token",
+    super::secret_payload::ACCESS_TOKEN_FIELD,
     crate::consts::SLACK_FEATURES_FILE,
     crate::consts::SLACK_MESSAGE_FOOTER_FILE,
     crate::consts::OAUTH_REFRESH_STATUS_FILE,
@@ -107,13 +102,11 @@ fn credentials_digest(
     credentials: &WorkerCredentials,
     project: &str,
     token_dir: &std::path::Path,
-    secrets: &ProjectSecrets,
+    store: &SecretStore,
     salt: &str,
 ) -> anyhow::Result<Option<String>> {
     use sha2::{Digest, Sha256};
-    let Some(files) = credentials.files(project, token_dir, secrets)? else {
-        return Ok(None);
-    };
+    let files = credentials.sealed_files(project, token_dir, store)?;
     let mut hasher = Sha256::new();
     hasher.update(salt.as_bytes());
     hasher.update([0u8]);
@@ -135,14 +128,28 @@ fn credentials_digest(
     Ok(Some(hex))
 }
 
-pub(crate) fn apply_worker_auth_tokens_in(
-    data_dir: &std::path::Path,
+pub(super) fn collect_plugin_bearers(
+    store: &SecretStore,
+    project: &str,
+    integrations: &ResolvedIntegrationsConfig,
+    installed_plugins: &[plugin::PluginManifest],
+) -> anyhow::Result<BTreeMap<String, String>> {
+    let mut bearers = BTreeMap::new();
+    for worker in enabled_plugin_workers(integrations, installed_plugins) {
+        if let Some(token) = existing_worker_bearer(store, project, worker.service_id)? {
+            bearers.insert(worker.service_id.to_string(), token);
+        }
+    }
+    Ok(bearers)
+}
+
+pub(super) fn apply_worker_auth_tokens(
     yaml: &str,
     project_name: &str,
     integrations: &ResolvedIntegrationsConfig,
     installed_plugins: &[plugin::PluginManifest],
+    plugin_bearers: &BTreeMap<String, String>,
 ) -> anyhow::Result<String> {
-    let store = SecretStore::open(data_dir)?;
     let mut doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(yaml)?;
 
     for svc in enabled_builtin_workers(integrations) {
@@ -160,12 +167,14 @@ pub(crate) fn apply_worker_auth_tokens_in(
     }
 
     for worker in enabled_plugin_workers(integrations, installed_plugins) {
-        let token = derived_worker_bearer(&store, project_name, worker.service_id)?;
+        let token = plugin_bearers.get(worker.service_id).ok_or_else(|| {
+            anyhow::anyhow!("no bearer was collected for plugin '{}'", worker.service_id)
+        })?;
         add_service_env_var(
             &mut doc,
             &worker.compose_name,
             &worker_bearer_env_name(worker.service_id),
-            &token,
+            token,
         )?;
     }
 
@@ -181,6 +190,16 @@ pub(super) fn worker_bearer_env_name(token_key: &str) -> String {
 
 pub(super) fn worker_bearer_file_name(token_key: &str) -> String {
     format!("{token_key}-auth-token")
+}
+
+fn existing_worker_bearer(
+    store: &SecretStore,
+    project: &str,
+    token_key: &str,
+) -> anyhow::Result<Option<String>> {
+    Ok(store
+        .derive_existing_token(BEARER_PURPOSE, project, token_key)?
+        .map(|token| token.to_string()))
 }
 
 pub(super) fn derived_worker_bearer(
@@ -333,7 +352,7 @@ pub(super) fn running_mcp_os_in(data_dir: &std::path::Path) -> Option<(u16, Stri
     )
 }
 
-fn running_host_worker(
+pub(super) fn running_host_worker(
     label: &str,
     token_mount_path: &std::path::Path,
     lock_path: &std::path::Path,
@@ -354,15 +373,13 @@ fn running_host_worker(
     (!token.is_empty()).then_some((port, token))
 }
 
-pub(crate) fn apply_worker_config(
+pub(super) fn wire_host_worker(
     yaml: &str,
     label: &str,
-    token_mount_path: &std::path::Path,
-    lock_path: &std::path::Path,
-    service: crate::host_mcp_process::lock::LockService,
+    port: Option<u16>,
     env_var: &str,
 ) -> anyhow::Result<String> {
-    let Some((port, _)) = running_host_worker(label, token_mount_path, lock_path, service) else {
+    let Some(port) = port else {
         return Ok(yaml.to_string());
     };
     let url = worker_gateway_url(port);
@@ -486,22 +503,25 @@ mod credentials_digest_tests {
         root: &std::path::Path,
         manifests: &[plugin::PluginManifest],
     ) -> anyhow::Result<String> {
-        let secrets = SecretStore::open(root)
+        let store = SecretStore::open(root).unwrap();
+        store.ensure_key().unwrap();
+        let workers: Vec<String> = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(yaml).unwrap()
+            ["services"]
+            .as_mapping()
             .unwrap()
-            .read_project(PROJECT)
-            .unwrap();
-        let salt = SecretStore::open(root)
-            .unwrap()
-            .derive_token(DIGEST_PURPOSE, PROJECT, "credentials")
-            .unwrap();
-        apply_credentials_digests(
-            yaml,
+            .keys()
+            .filter_map(|key| key.as_str())
+            .filter(|name| name.starts_with("mcp-") && *name != "mcp-hub")
+            .map(str::to_string)
+            .collect();
+        let collected = collect_credentials_digests(
+            &store,
             PROJECT,
             &root.join("tokens"),
-            &secrets,
-            &salt,
+            &workers,
             manifests,
-        )
+        )?;
+        apply_credentials_digests(yaml, &collected)
     }
 
     fn digests(yaml: &str, root: &std::path::Path) -> String {
@@ -586,7 +606,6 @@ mod credentials_digest_tests {
         let second = tempfile::tempdir().unwrap();
         put_secret(first.path(), "github", "token", "same");
         let before = digests(YAML, first.path());
-        put_secret(first.path(), "github", "token", "same");
         let after = digests(YAML, first.path());
         assert_eq!(env_of(&before, "mcp-github"), env_of(&after, "mcp-github"));
 
@@ -677,16 +696,19 @@ mod credentials_digest_tests {
     }
 
     #[test]
-    fn an_unreadable_secret_skips_that_worker_only() {
+    fn an_unreadable_secret_still_has_a_digest_that_follows_its_bytes() {
         let tmp = tempfile::tempdir().unwrap();
         put_secret(tmp.path(), "github", "token", "ghp-secret");
         put_file(tmp.path(), "slack", "team_id", "T1");
-        std::fs::write(tmp.path().join("secrets/p/github.token.enc"), "garbage\n").unwrap();
+        let sealed = tmp.path().join("secrets/p/github.token.enc");
+        let before = digests(YAML, tmp.path());
+        std::fs::write(&sealed, "garbage\n").unwrap();
 
-        let out = digests(YAML, tmp.path());
+        let after = digests(YAML, tmp.path());
 
-        assert!(env_of(&out, "mcp-github").is_none());
-        assert!(env_of(&out, "mcp-slack").is_some());
+        assert_ne!(env_of(&before, "mcp-github"), env_of(&after, "mcp-github"));
+        assert!(env_of(&after, "mcp-github").is_some());
+        assert_eq!(env_of(&before, "mcp-slack"), env_of(&after, "mcp-slack"));
     }
 
     #[test]

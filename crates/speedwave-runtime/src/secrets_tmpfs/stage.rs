@@ -21,7 +21,7 @@ pub(crate) fn stage_project(
     project: &str,
     token_source: CallerTokenSource,
 ) -> anyhow::Result<()> {
-    let settings = crate::config::load_project_settings(data_dir, project)?;
+    let settings = crate::config::resolve_project_in(data_dir, project)?;
     let caller_token = token_for_staging(runtime, project, token_source)?;
     let payload = crate::compose::secret_payload::collect_project_payload_in(
         data_dir,

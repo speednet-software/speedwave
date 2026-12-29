@@ -50,6 +50,8 @@
   "ignoreIssues": {
     // false positive: the Rust mirror test browser/mod.rs::status_matches_ts_mirror reads these types by their `export interface` declaration (ts_mirror.rs), which Knip does not read
     "desktop/src/src/app/models/browser.ts": ["types"],
+    // false positive: the Rust mirror test pending_changes_cmd.rs::payloads_match_ts_mirror reads these types by their `export interface` declaration (ts_mirror.rs), which Knip does not read
+    "desktop/src/src/app/models/pending-changes.ts": ["types"],
     // debt: files with no importer in production code
     "crates/pii-engine-wasm/smoke/smoke.mjs": ["files"],
     "desktop/src/src/app/guards/auth-required.guard.ts": ["files"],

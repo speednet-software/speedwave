@@ -54,7 +54,8 @@ export function cleanRemoveErrorMessage(msg: string): string {
         (click)="ui.closeProjectSwitcher()"
       ></div>
       <div
-        class="fixed right-2 top-12 z-[1001] w-[calc(100vw-1rem)] max-w-xs sm:right-4 sm:top-14 sm:w-72"
+        class="fixed right-2 z-[1001] w-[calc(100vw-1rem)] max-w-xs sm:right-4 sm:w-72"
+        [style.top.px]="ui.projectSwitcherTop()"
         data-testid="project-switcher-dropdown"
         role="dialog"
         aria-label="Switch project"

@@ -60,6 +60,14 @@ pub(crate) struct SystemHealthReport {
     host: HostHealth,
     read_error: Option<String>,
     projects: Vec<ProjectHealth>,
+    mdm_applied: Vec<String>,
+}
+
+impl SystemHealthReport {
+    pub(crate) fn with_mdm_applied(mut self, fields: Vec<String>) -> Self {
+        self.mdm_applied = fields;
+        self
+    }
 }
 
 pub(crate) enum StackRead {
@@ -93,6 +101,7 @@ pub(crate) fn assemble(
         host,
         read_error,
         projects,
+        mdm_applied: Vec::new(),
     }
 }
 
@@ -324,5 +333,18 @@ mod tests {
 
         assert_eq!(health.holder, None);
         assert_eq!(health.port, None);
+    }
+
+    #[test]
+    fn the_fields_of_an_applied_organization_change_travel_with_the_report() {
+        let last = last_of(vec![]);
+        let report = assemble(vm(true), host(), StackRead::Read(vec![]), no_chat, &last);
+
+        let json = serde_json::to_value(&report).unwrap();
+        assert_eq!(json["mdm_applied"], serde_json::json!([]));
+
+        let json =
+            serde_json::to_value(report.with_mdm_applied(vec!["access mode".to_string()])).unwrap();
+        assert_eq!(json["mdm_applied"], serde_json::json!(["access mode"]));
     }
 }

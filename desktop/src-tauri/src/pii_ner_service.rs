@@ -33,9 +33,7 @@ fn ensure_with(
     demand: impl Fn(&speedwave_runtime::api::runtime::LockedRuntime, &str) -> Demand,
 ) {
     if let Some(host) = DETECTOR.get() {
-        let wanted = speedwave_runtime::api::config::load_user_config()
-            .is_ok_and(|config| project_wants_ner(&config, project));
-        if wanted {
+        if project_wants_ner(project) {
             let runtime = speedwave_runtime::api::runtime::detect_runtime();
             if let Err(e) = host.ensure(|| demand(&runtime, project)) {
                 log::error!("PII NER detector not available for '{project}': {e:#}");

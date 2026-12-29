@@ -23,12 +23,12 @@ import {
   getDefaultBaseUrl,
   getLlmConfig,
   getOpenrouterDefaultModel,
-  restartLlmProxy,
   saveApiKey,
   setLlmProviderKey,
   updateLlmConfig,
 } from '../../services/tauri-commands.generated';
 import { ProjectStateService } from '../../services/project-state.service';
+import { PendingChangesService } from '../../services/pending-changes.service';
 import { ChatStateService } from '../../services/chat-state.service';
 import { LoggerService } from '../../services/logger.service';
 import { SettingsDirtyService } from '../settings-dirty.service';
@@ -52,7 +52,6 @@ import {
 } from '../../models/llm';
 
 interface ApiKeyChange {
-  needs_restart: boolean;
   restage_error: string | null;
 }
 
@@ -621,8 +620,6 @@ export class LlmProviderComponent implements OnInit, OnDestroy {
 
   selectedTarget = signal<ProviderTarget>('anthropic');
 
-  private loadedActiveKey = '';
-
   private loadedConfigSnapshot = signal('');
 
   private loadedAuthSnapshot = signal('');
@@ -664,6 +661,7 @@ export class LlmProviderComponent implements OnInit, OnDestroy {
   private destroyRef = inject(DestroyRef);
   private tauri = inject(TauriService);
   private projectState = inject(ProjectStateService);
+  private pendingChanges = inject(PendingChangesService);
   private readonly dirtyRegistry = inject(SettingsDirtyService);
 
   /** Reloads the Anthropic auth status whenever the active project changes. */
@@ -1053,7 +1051,7 @@ export class LlmProviderComponent implements OnInit, OnDestroy {
     if (this.projectState.isSettledOn(project)) this.projectState.applyAuthStatus(status);
   }
 
-  /** Saves the Anthropic API key, which also records the `anthropic_api_key` kind, and asks for the restart the backend reports. */
+  /** Saves the Anthropic API key, which also records the `anthropic_api_key` kind. */
   async saveAnthropicApiKey(): Promise<void> {
     const project = this.activeProject();
     const apiKey = this.anthropicApiKeyInput();
@@ -1080,7 +1078,7 @@ export class LlmProviderComponent implements OnInit, OnDestroy {
     this.cdr.markForCheck();
   }
 
-  /** Removes the stored Anthropic API key, which restores the `anthropic_oauth` kind, and asks for the restart the backend reports. */
+  /** Removes the stored Anthropic API key, which restores the `anthropic_oauth` kind. */
   async deleteAnthropicApiKey(): Promise<void> {
     const project = this.activeProject();
     if (!project) return;
@@ -1097,8 +1095,7 @@ export class LlmProviderComponent implements OnInit, OnDestroy {
   private async applyAnthropicKeyChange(project: string, change: ApiKeyChange): Promise<void> {
     await this.loadAuthStatus();
     if (change.restage_error) this.errorOccurred.emit(change.restage_error);
-    if (!change.needs_restart) return;
-    this.projectState.requestRestartFor(project);
+    void this.pendingChanges.refresh(project);
     await this.loadConfig();
   }
 
@@ -1118,7 +1115,7 @@ export class LlmProviderComponent implements OnInit, OnDestroy {
         this.selectedTarget.set('anthropic');
         this.provider.set('anthropic');
         await this.saveInFlight;
-        await this.saveConfig(true);
+        await this.saveConfig();
       }
     } finally {
       this.oauthDoneInFlight = false;
@@ -1309,17 +1306,6 @@ export class LlmProviderComponent implements OnInit, OnDestroy {
     };
   }
 
-  private computeActiveKey(
-    providerId: string,
-    model: string | null | undefined,
-    providers: LlmProviderEntry[]
-  ): string {
-    const entry = providers.find((p) => p.id === providerId);
-    const kind = entry?.kind ?? '';
-    const customHeaders = entry?.has_custom_headers ? '1' : '0';
-    return `${providerId}|${model ?? ''}|${kind}|${customHeaders}`;
-  }
-
   private needsConnectionProbe(
     fp: string,
     savedFp: string,
@@ -1333,20 +1319,16 @@ export class LlmProviderComponent implements OnInit, OnDestroy {
 
   /**
    * Single-flight wrapper: a save already in flight is returned as-is, never started twice.
-   * A concurrent call while one is in flight ignores its own `forceRestart` and rides the
-   * in-flight save's — acceptable because the UI disables Save while saving, so only the
-   * guard (always default `forceRestart`) can race a user-initiated save.
-   * @param forceRestart - forces a full restart even if `active` is unchanged, so a running container can't stay routed to a stale provider
    */
-  async saveConfig(forceRestart = false): Promise<void> {
+  async saveConfig(): Promise<void> {
     if (this.saveInFlight) return this.saveInFlight;
-    this.saveInFlight = this.doSaveConfig(forceRestart).finally(() => {
+    this.saveInFlight = this.doSaveConfig().finally(() => {
       this.saveInFlight = null;
     });
     return this.saveInFlight;
   }
 
-  private async doSaveConfig(forceRestart = false): Promise<void> {
+  private async doSaveConfig(): Promise<void> {
     const project = this.activeProject();
     const provider = this.provider();
     const localIsActive = this.effectiveTarget() === 'local';
@@ -1475,13 +1457,8 @@ export class LlmProviderComponent implements OnInit, OnDestroy {
       }
       void this.chatState.refreshLlmConfigCacheAll();
       if (!this.destroyRef.destroyed) this.providerChange.emit(provider);
-      const activeKey = this.computeActiveKey(active.provider_id, active.model, update.providers);
-      await this.applySavedConfig(
-        project,
-        forceRestart || restageError !== null || activeKey !== this.loadedActiveKey
-      );
+      void this.pendingChanges.refresh(project);
       if (restageError !== null) this.errorOccurred.emit(restageError);
-      this.loadedActiveKey = activeKey;
       this.snapshotSavedForm();
       setTimeout(() => {
         this.saved.set(false);
@@ -1494,28 +1471,6 @@ export class LlmProviderComponent implements OnInit, OnDestroy {
     }
     this.saving.set(false);
     this.cdr.markForCheck();
-  }
-
-  private async applySavedConfig(project: string | null, needsFullRestart: boolean): Promise<void> {
-    if (
-      needsFullRestart ||
-      !project ||
-      !this.projectState.isSettledOn(project) ||
-      this.projectState.status() !== 'ready'
-    ) {
-      this.projectState.requestRestartFor(project);
-      return;
-    }
-    try {
-      await restartLlmProxy(this.tauri, { project });
-    } catch (e: unknown) {
-      this.log.warn(
-        `restart_llm_proxy failed, falling back to full restart: ${
-          e instanceof Error ? e.message : String(e)
-        }`
-      );
-      this.projectState.requestRestartFor(project);
-    }
   }
 
   private async loadConfig(): Promise<void> {
@@ -1607,12 +1562,6 @@ export class LlmProviderComponent implements OnInit, OnDestroy {
         this.selectedTarget.set(provider === 'anthropic' ? 'anthropic' : 'local');
       }
       this.extraProviders.set([...this.extraProviders()]);
-      const loadedProviderId = config.active?.provider_id ?? this.selectedTarget();
-      this.loadedActiveKey = this.computeActiveKey(
-        loadedProviderId,
-        config.active?.model ?? config.model ?? null,
-        config.providers ?? []
-      );
       this.providerChange.emit(provider);
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e);

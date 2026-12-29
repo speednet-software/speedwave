@@ -286,6 +286,9 @@ pub const HTTP_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_
 /// Maximum outbound HTTP response body size (5 MiB) to prevent OOM from rogue servers.
 pub const HTTP_MAX_RESPONSE_BODY_BYTES: usize = 5 * 1024 * 1024;
 
+/// Longest credential value, in bytes.
+pub const MAX_CREDENTIAL_BYTES: usize = 4096;
+
 pub(crate) const CONTAINER_STABILIZATION_DELAY_SECS: u64 = 3;
 
 #[cfg(any(target_os = "windows", test))]
@@ -1013,8 +1016,7 @@ pub(crate) const PLUGIN_DEFAULT_MEM: &str = "128m";
 pub(crate) const PLUGIN_DEFAULT_CPU: &str = "2.0";
 pub(crate) const PLUGIN_DEFAULT_TMPFS: &str = "512m";
 
-/// Byte cap for a plugin's `settings_schema` and per-plugin settings payload
-/// (both inline in `user_config.json`). 64 KiB bounds the shared config file.
+/// Byte cap of plugin settings.
 pub const PLUGIN_SETTINGS_MAX_BYTES: usize = 64 * 1024;
 
 /// Byte cap for a manifest's `instructions` field (long-form Markdown shown on
@@ -2332,7 +2334,7 @@ mod tests {
                 home
             ),
             None,
-            "the pre-SPEED-533 filename no longer names this instance"
+            "the earlier filename no longer names this instance"
         );
         assert_eq!(
             data_dir_from_cli_exe(true, std::path::Path::new("/tmp/speedwave.exe"), home),

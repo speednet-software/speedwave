@@ -1,6 +1,12 @@
-use speedwave_runtime::api::config;
+use std::collections::HashMap;
+
+use speedwave_runtime::api::consts;
 use speedwave_runtime::api::plugin;
 use speedwave_runtime::api::runtime::LockedRuntime;
+
+use super::pending::print_pending;
+use super::restage::{restage_failure, stage_secrets};
+use super::secret::read_value;
 
 pub(super) fn install(path: &str, runtime: Option<&LockedRuntime>) -> anyhow::Result<()> {
     let outcome = plugin::install_plugin(std::path::Path::new(path), runtime, &mut |_| {})?;
@@ -76,6 +82,7 @@ pub(super) fn enable(service_id: &str, project: &str) -> anyhow::Result<()> {
         service_id,
         project
     );
+    print_pending(project);
     Ok(())
 }
 
@@ -90,10 +97,28 @@ pub(super) fn disable(service_id: &str, project: &str) -> anyhow::Result<()> {
         service_id,
         project
     );
+    print_pending(project);
     Ok(())
 }
 
-fn find_entry<'a>(
+pub(super) fn credential_set(
+    project: &str,
+    slug: &str,
+    field: &str,
+    runtime: Option<&LockedRuntime>,
+) -> anyhow::Result<()> {
+    let manifest = plugin::require_verified_manifest(slug).map_err(anyhow::Error::msg)?;
+    let values = HashMap::from([(field.to_string(), read_value()?)]);
+    plugin::save_plugin_credentials_in(consts::data_dir(), project, &manifest, &values)?;
+    log::info!("saved plugin credential for project={project} slug={slug} field={field}");
+    stage_secrets(project, runtime)
+        .map_err(|error| restage_failure("credential", "saved", &error))?;
+    out!("Credential saved.");
+    print_pending(project);
+    Ok(())
+}
+
+pub(super) fn find_entry<'a>(
     entries: &'a [plugin::PluginListEntry],
     service_id: &str,
 ) -> anyhow::Result<&'a plugin::PluginListEntry> {
@@ -120,15 +145,6 @@ fn display_name(entry: &plugin::PluginListEntry, service_id: &str) -> String {
 }
 
 fn set_enabled(service_id: &str, project: &str, enabled: bool) -> anyhow::Result<()> {
-    config::with_config_lock(|| {
-        let mut user_config = config::load_user_config()?;
-        let cfg_entry = user_config
-            .projects
-            .iter_mut()
-            .find(|p| p.name == project)
-            .ok_or_else(|| anyhow::anyhow!("project '{}' not found in config", project))?;
-        let integrations = cfg_entry.integrations.get_or_insert_with(Default::default);
-        integrations.set_plugin_enabled(service_id, enabled);
-        config::save_user_config(&user_config)
-    })
+    plugin::set_plugin_enabled(project, service_id, enabled)?;
+    Ok(())
 }

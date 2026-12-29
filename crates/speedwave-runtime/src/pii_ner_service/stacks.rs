@@ -1,8 +1,8 @@
 use std::path::Path;
 
 use super::demand::{Demand, StackNer};
-use crate::config::SpeedwaveUserConfig;
 use crate::runtime::LockedRuntime;
+use crate::settings::MachineSettings;
 
 pub(super) fn demand_for_running_stacks(runtime: &LockedRuntime) -> Demand {
     demand_of_running(runtime, |running| {
@@ -25,29 +25,31 @@ pub fn demand_for_attach(runtime: &LockedRuntime, project: &str) -> Demand {
 }
 
 fn demand_of_running(runtime: &LockedRuntime, demand: impl FnOnce(&[String]) -> Demand) -> Demand {
-    match crate::config::load_user_config() {
-        Ok(config) => demand(&running_ner_projects(runtime, &config)),
+    match crate::settings::load_machine() {
+        Ok(machine) => demand(&running_ner_projects(runtime, &machine.settings)),
         Err(e) => {
-            log::warn!("PII NER demand not evaluated, user config unreadable: {e}");
+            log::warn!("PII NER demand not evaluated, settings unreadable: {e}");
             Demand::None
         }
     }
 }
 
 /// Whether the project has a PII NER policy and an LLM provider.
-pub fn project_wants_ner(config: &SpeedwaveUserConfig, project: &str) -> bool {
-    config.find_project(project).is_some_and(|entry| {
-        let (resolved, _) =
-            crate::config::resolve_project_config(Path::new(&entry.dir), config, project);
-        resolved.pii_ner_enabled && !resolved.llm.is_unconfigured()
-    })
+pub fn project_wants_ner(project: &str) -> bool {
+    crate::config::resolve_project_config(project).map_or_else(
+        |e| {
+            log::warn!("PII NER demand of '{project}' not evaluated: {e:#}");
+            false
+        },
+        |(resolved, _)| resolved.pii_ner_enabled && !resolved.llm.is_unconfigured(),
+    )
 }
 
-fn running_ner_projects(runtime: &LockedRuntime, config: &SpeedwaveUserConfig) -> Vec<String> {
-    let wanting: Vec<String> = config
+fn running_ner_projects(runtime: &LockedRuntime, machine: &MachineSettings) -> Vec<String> {
+    let wanting: Vec<String> = machine
         .projects
         .iter()
-        .filter(|entry| project_wants_ner(config, &entry.name))
+        .filter(|entry| project_wants_ner(&entry.name))
         .map(|entry| entry.name.clone())
         .collect();
     if wanting.is_empty() || !runtime.is_available() {

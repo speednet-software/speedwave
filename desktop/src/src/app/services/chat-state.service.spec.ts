@@ -23,6 +23,8 @@ import { CHAT_SESSION_EVENT, type ChatSessionEventKind } from '../models/notific
 import { CHAT_TITLE_CHANGED_EVENT } from '../models/chat';
 import { DEFAULT_CONTEXT_TOKENS } from '../models/llm';
 
+const APPLIED = { status: 'applied', applied: ['claude'], note: null };
+
 describe('ChatStateService', () => {
   let service: ChatStateService;
   let mockTauri: MockTauriService;
@@ -63,6 +65,8 @@ describe('ChatStateService', () => {
           return undefined;
         case 'send_message':
           return undefined;
+        case 'apply_pending_changes':
+          return { status: 'applied', applied: ['claude'], note: null };
         default:
           return undefined;
       }
@@ -244,7 +248,7 @@ describe('ChatStateService', () => {
       await new Promise((r) => setTimeout(r, 0));
       const spy = vi.spyOn(mockTauri, 'invoke');
 
-      await projectState.restartContainers('test');
+      await projectState.applyChanges('test', null, true);
 
       expect(projectState.status()).toBe('ready');
       expect(spy.mock.calls.filter(([cmd]) => cmd === 'start_chat')).toHaveLength(0);
@@ -1744,19 +1748,19 @@ describe('ChatStateService', () => {
       service.isStreaming = true;
       await service.applyEffortSelection('xhigh');
       await service.applyModelSelection(haikuPick);
-      overrideInvoke('restart_integration_containers', rejected('SecurityCheck failed'));
+      overrideInvoke('apply_pending_changes', rejected('SecurityCheck failed'));
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
 
-      await expect(TestBed.inject(ProjectStateService).restartContainers('test')).resolves.toBe(
-        'failed'
-      );
+      await expect(
+        TestBed.inject(ProjectStateService).applyChanges('test', null, true)
+      ).resolves.toBe('failed');
 
       await vi.waitFor(() => {
         expect(indexOfCall(invokeSpy.mock.calls, appliedEffort('xhigh'))).toBeGreaterThan(-1);
       });
       const calls = invokeSpy.mock.calls;
       const stopped = indexOfCall(calls, (cmd) => cmd === 'stop_chat');
-      const failedRestart = indexOfCall(calls, (cmd) => cmd === 'restart_integration_containers');
+      const failedRestart = indexOfCall(calls, (cmd) => cmd === 'apply_pending_changes');
       expect(stopped).toBeGreaterThan(-1);
       expect(indexOfCall(calls, switchedModel)).toBeGreaterThan(failedRestart);
       expect(indexOfCall(calls, appliedEffort('xhigh'))).toBeGreaterThan(failedRestart);
@@ -3086,6 +3090,42 @@ describe('ChatStateService', () => {
       await service.init();
     });
 
+    it('resumes a turn the begin hook interrupted when the apply left claude alone', async () => {
+      service.seedSessionId('sess-1');
+      service.isStreaming = true;
+      const calls: string[] = [];
+      mockTauri.invokeHandler = async (cmd: string) => {
+        calls.push(cmd);
+        if (cmd === 'apply_pending_changes') return { status: 'stale', applied: [], note: null };
+        if (cmd === 'get_conversation') return { session_id: 'sess-1', messages: [] };
+        return undefined;
+      };
+
+      await projectState.applyChanges('test', 'old-plan', true);
+      await vi.waitFor(() => expect(calls).toContain('resume_conversation'));
+
+      expect(calls.indexOf('stop_chat')).toBeLessThan(calls.indexOf('resume_conversation'));
+    });
+
+    it('does not touch the chat for an apply that does not recreate claude', async () => {
+      service.seedSessionId('sess-1');
+      service.isStreaming = true;
+      const calls: string[] = [];
+      mockTauri.invokeHandler = async (cmd: string) => {
+        calls.push(cmd);
+        if (cmd === 'apply_pending_changes') {
+          return { status: 'applied', applied: ['proxy'], note: null };
+        }
+        return undefined;
+      };
+
+      await projectState.applyChanges('test', 'plan', false);
+      await new Promise((r) => setTimeout(r, 0));
+
+      expect(calls).not.toContain('stop_chat');
+      expect(calls).not.toContain('resume_conversation');
+    });
+
     it('resumes the durable session with NO ChatComponent mounted (key regression)', async () => {
       service.seedSessionId('sess-1');
       const calls: string[] = [];
@@ -3767,7 +3807,7 @@ describe('ChatStateService', () => {
   describe('resumeConversation while a container restart runs', () => {
     let projectState: ProjectStateService;
     let calls: Array<{ cmd: string; sessionId?: unknown }>;
-    let pendingRestart: Deferred;
+    let pendingRestart: Deferred<typeof APPLIED>;
 
     beforeEach(async () => {
       projectState = TestBed.inject(ProjectStateService);
@@ -3776,10 +3816,10 @@ describe('ChatStateService', () => {
       await service.init();
       await new Promise((r) => setTimeout(r, 0));
       calls = [];
-      pendingRestart = createDeferred();
+      pendingRestart = createDeferred<typeof APPLIED>();
       mockTauri.invokeHandler = (cmd: string, args?: Record<string, unknown>) => {
         calls.push({ cmd, sessionId: args?.['sessionId'] });
-        if (cmd === 'restart_integration_containers') return pendingRestart.promise;
+        if (cmd === 'apply_pending_changes') return pendingRestart.promise;
         return Promise.resolve(undefined);
       };
     });
@@ -3793,21 +3833,21 @@ describe('ChatStateService', () => {
     }
 
     it('claims the chat at once and replaces the session only after the restart ends', async () => {
-      const restart = projectState.restartContainers('test');
+      const restart = projectState.applyChanges('test', null, true);
       const resume = service.activeStore().resumeConversation('sess-picked');
       await new Promise((r) => setTimeout(r, 0));
 
-      expect(commands()).toContain('restart_integration_containers');
+      expect(commands()).toContain('apply_pending_changes');
       expect(commands()).not.toContain('resume_conversation');
       expect(commands()).not.toContain('get_conversation');
       expect(service.newConversationBlockedReason()).toBe(NEW_CONVERSATION_BUSY);
 
-      pendingRestart.resolve();
+      pendingRestart.resolve(APPLIED);
       await restart;
       await resume;
 
       expect(commands().indexOf('resume_conversation')).toBeGreaterThan(
-        commands().indexOf('restart_integration_containers')
+        commands().indexOf('apply_pending_changes')
       );
       expect(service.lastKnownSessionId).toBe('sess-picked');
     });
@@ -3815,9 +3855,9 @@ describe('ChatStateService', () => {
     it('the restart-complete resume of the prior session yields to the one resumed meanwhile', async () => {
       service.seedSessionId('sess-live');
 
-      const restart = projectState.restartContainers('test');
+      const restart = projectState.applyChanges('test', null, true);
       const resume = service.activeStore().resumeConversation('sess-picked');
-      pendingRestart.resolve();
+      pendingRestart.resolve(APPLIED);
       await restart;
       await resume;
       await new Promise((r) => setTimeout(r, 0));
@@ -3827,7 +3867,7 @@ describe('ChatStateService', () => {
     });
 
     it('still resumes after the restart fails', async () => {
-      const restart = projectState.restartContainers('test');
+      const restart = projectState.applyChanges('test', null, true);
       const resume = service.activeStore().resumeConversation('sess-picked');
       pendingRestart.reject(new Error('compose failed'));
 
@@ -3839,41 +3879,41 @@ describe('ChatStateService', () => {
     });
 
     it('also waits out a restart that starts while it waits', async () => {
-      const second = createDeferred();
+      const second = createDeferred<typeof APPLIED>();
       const restarts = [pendingRestart, second];
       mockTauri.invokeHandler = (cmd: string, args?: Record<string, unknown>) => {
         calls.push({ cmd, sessionId: args?.['sessionId'] });
-        const next = cmd === 'restart_integration_containers' ? restarts.shift() : undefined;
+        const next = cmd === 'apply_pending_changes' ? restarts.shift() : undefined;
         return next ? next.promise : Promise.resolve(undefined);
       };
       let chained = false;
       projectState.onRestartComplete(() => {
         if (chained) return;
         chained = true;
-        void projectState.restartContainers('test');
+        void projectState.applyChanges('test', null, true);
       });
 
-      const first = projectState.restartContainers('test');
+      const first = projectState.applyChanges('test', null, true);
       const resume = service.activeStore().resumeConversation('sess-picked');
-      pendingRestart.resolve();
+      pendingRestart.resolve(APPLIED);
       await first;
       await new Promise((r) => setTimeout(r, 0));
 
-      expect(commands().filter((c) => c === 'restart_integration_containers')).toHaveLength(2);
+      expect(commands().filter((c) => c === 'apply_pending_changes')).toHaveLength(2);
       expect(resumedSessions()).toEqual([]);
 
-      second.resolve();
+      second.resolve(APPLIED);
       await resume;
 
       expect(resumedSessions()).toEqual(['sess-picked']);
     });
 
     it('drops the resume when a project switch starts before the restart ends', async () => {
-      const restart = projectState.restartContainers('test');
+      const restart = projectState.applyChanges('test', null, true);
       const resume = service.activeStore().resumeConversation('sess-of-test');
       await new Promise((r) => setTimeout(r, 0));
       mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
-      pendingRestart.resolve();
+      pendingRestart.resolve(APPLIED);
       await restart;
       await resume;
 
@@ -3883,13 +3923,13 @@ describe('ChatStateService', () => {
     });
 
     it('drops the resume when a project switch starts and fails back before the restart ends', async () => {
-      const restart = projectState.restartContainers('test');
+      const restart = projectState.applyChanges('test', null, true);
       const resume = service.activeStore().resumeConversation('sess-of-test');
       await new Promise((r) => setTimeout(r, 0));
       mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
       mockTauri.dispatchEvent('project_switch_failed', { project: 'test', error: 'switch failed' });
       expect(projectState.isSettledOn('test')).toBe(true);
-      pendingRestart.resolve();
+      pendingRestart.resolve(APPLIED);
       await restart;
       await resume;
 
@@ -3898,11 +3938,11 @@ describe('ChatStateService', () => {
     });
 
     it('drops the resume when the project changes before the restart ends, and frees the chat', async () => {
-      const restart = projectState.restartContainers('test');
+      const restart = projectState.applyChanges('test', null, true);
       const resume = service.activeStore().resumeConversation('sess-of-test');
       await new Promise((r) => setTimeout(r, 0));
       projectState.activeProject.set('other');
-      pendingRestart.resolve();
+      pendingRestart.resolve(APPLIED);
       await restart;
       await resume;
 

@@ -1,0 +1,84 @@
+{
+  "projects": [
+    {
+      "name": "acme-portal",
+      "dir": "/work/acme-portal",
+      "claude": {
+        "env": {"TEAM": "portal", "ACME_REGION": "eu"},
+        "settings": {"permissions": {"deny": ["Bash(rm:*)"]}},
+        "llm": {
+          "provider": null,
+          "model": "claude-sonnet-4-5",
+          "base_url": null,
+          "has_api_key": false,
+          "has_custom_headers": false,
+          "schema_version": 3,
+          "proxy_enabled": true,
+          "providers": [
+            {"id": "anthropic", "kind": "anthropic_oauth", "has_api_key": false, "has_custom_headers": false},
+            {"id": "workstation", "kind": "local", "base_url": "http://host.docker.internal:1234", "model": "qwen2.5-coder", "has_api_key": true, "context_tokens": 32768, "has_custom_headers": false}
+          ],
+          "active": {"provider_id": "workstation", "model": "qwen2.5-coder"}
+        }
+      },
+      "integrations": {
+        "slack": {"enabled": true},
+        "redmine": {"enabled": true, "access": "read_only"},
+        "gitlab": {"enabled": true, "repositories": ["acme/portal", "acme/infra"]},
+        "github": {"enabled": false, "repositories": ["acme-oss/portal-sdk"]},
+        "os": {"calendar": {"enabled": true}, "mail": {"enabled": false}},
+        "browser": {
+          "enabled": true,
+          "access": "read_only",
+          "level": "browse",
+          "sites": "list",
+          "allowlist": [{"site": "*.example.com", "build_urls": false, "trusted": false}],
+          "screenshot": true,
+          "consent": "careful",
+          "sensitive_pages": ["*.bank.example/admin/*"],
+          "show_actions": true
+        },
+        "plugins": {"glpi": {"enabled": true}},
+        "slack_message_footer": false
+      },
+      "plugin_settings": {"glpi": {"site": "https://glpi.example.com", "page_size": 50}},
+      "policy": {
+        "policies": ["gdpr-art32", "team-rules"],
+        "custom_policies": [],
+        "pii_ner_enabled": true
+      },
+      "effort_pin": "high",
+      "read_only": true
+    },
+    {
+      "name": "acme-billing",
+      "dir": "/work/acme-billing",
+      "claude": {"env": {"TEAM": "billing"}, "llm": {"provider": "anthropic", "model": null, "base_url": null, "has_api_key": false, "has_custom_headers": false}},
+      "integrations": {"sharepoint": {"enabled": true}},
+      "read_only": false
+    },
+    {
+      "name": "sandbox",
+      "dir": "/work/sandbox"
+    }
+  ],
+  "active_project": "acme-billing",
+  "selected_ide": {"ide_name": "Example IDE", "port": 41234},
+  "ui": {
+    "features": {"office": true, "browser": true},
+    "notifications": {"enabled": true, "turn_finished": false, "awaiting_input": true, "session_error": true},
+    "keep_awake": false,
+    "transcript_prompts": [{"name": "Summary", "text": "Summarise the meeting in five bullet points."}]
+  },
+  "telemetry": {
+    "enabled": true,
+    "endpoint": "https://collector.example.com:4318",
+    "protocol": "http/protobuf",
+    "export_metrics": true,
+    "export_logs": false,
+    "resource_attributes": "team=portal",
+    "include_account_uuid": false,
+    "log_user_prompts": false,
+    "metric_export_interval_ms": 60000
+  }
+}

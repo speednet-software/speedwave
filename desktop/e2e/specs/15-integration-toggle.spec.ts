@@ -3,22 +3,14 @@
  *
  * Covers enabling/disabling a built-in MCP integration (context7 — its api_key
  * is optional, so it toggles without credentials) across the project/LLM
- * matrix. Behavior confirmed against the backend:
- *   - no-provider project (e2e-second): the row reflects the new toggle state,
- *     but containers STAY DOWN (setup_wizard::start_containers guards on
- *     no-provider and defers) and NO restart overlay appears — the fix routes
- *     requestRestart through ensureContainersRunning, which no-ops via the same
- *     guard. This asserts the deferred, no-op-start behavior is intact.
- *   - provider-configured project (e2e-test): toggling shows the restart
- *     overlay; confirming it recreates containers and the row settles on
- *     running (enable) / disabled (disable).
+ * matrix.
  *
  * Runs after spec 14 and before spec 07 (factory reset, always last).
  * All assertions use data-testid attributes, never UX-volatile text.
  */
 
 import { switchToProject, activeProjectSlug, containersRunning } from '../helpers/projects';
-import { confirmRestartAndWait, RESTART_WAIT_MS } from '../helpers/shell';
+import { applyPendingChangesAndWait, RESTART_WAIT_MS } from '../helpers/shell';
 import { openIntegrations, toggleIntegration, rowStatus } from '../helpers/llm';
 
 const NO_LLM_PROJECT = 'e2e-second';
@@ -26,7 +18,7 @@ const LLM_PROJECT = 'e2e-test';
 const SERVICE = 'context7';
 
 describe('Integration Toggle', function () {
-  describe('no-provider project defers (no containers, no overlay)', function () {
+  describe('no-provider project defers (no containers)', function () {
     before(async function () {
       this.timeout(180_000);
       if ((await activeProjectSlug()) !== NO_LLM_PROJECT) {
@@ -43,7 +35,6 @@ describe('Integration Toggle', function () {
         timeoutMsg: `${SERVICE} row never left disabled after enable`,
       });
       for (let i = 0; i < 6; i++) {
-        expect(await $('[data-testid="restart-now-btn"]').isExisting()).toBe(false);
         expect(await containersRunning(NO_LLM_PROJECT)).toBe(false);
         await browser.pause(2_000);
       }
@@ -71,7 +62,7 @@ describe('Integration Toggle', function () {
     it('enables an integration and restarts to running', async function () {
       this.timeout(RESTART_WAIT_MS + 60_000);
       await toggleIntegration(SERVICE);
-      await confirmRestartAndWait();
+      await applyPendingChangesAndWait();
       await openIntegrations();
       await browser.waitUntil(async () => (await rowStatus(SERVICE)) === 'running', {
         timeout: 120_000,
@@ -83,7 +74,7 @@ describe('Integration Toggle', function () {
     it('disables the integration and restarts', async function () {
       this.timeout(RESTART_WAIT_MS + 60_000);
       await toggleIntegration(SERVICE);
-      await confirmRestartAndWait();
+      await applyPendingChangesAndWait();
       await openIntegrations();
       await browser.waitUntil(async () => (await rowStatus(SERVICE)) === 'disabled', {
         timeout: 120_000,

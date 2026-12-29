@@ -1,4 +1,3 @@
-use super::inject_claude_env;
 use crate::config::{LlmConfig, LlmProviderKind};
 use crate::consts;
 use speedwave_secret_store::{SecretName, SecretStore, SecretStoreError};
@@ -11,15 +10,6 @@ pub(super) struct ClaudeLlmEnv {
     pub(super) auth_token: Option<String>,
     pub(super) custom_headers: Option<String>,
     pub(super) proxied: bool,
-}
-
-pub(crate) fn apply_llm_config_in(
-    data_dir: &Path,
-    yaml: &str,
-    llm: &LlmConfig,
-    project: &str,
-) -> anyhow::Result<String> {
-    inject_claude_env(yaml, &claude_llm_env_in(data_dir, llm, project)?.plain)
 }
 
 pub(super) fn anthropic_provider_active(llm: &LlmConfig) -> bool {
@@ -52,32 +42,28 @@ fn read_secret_in(data_dir: &Path, name: &SecretName) -> anyhow::Result<Option<S
     }
 }
 
-pub(super) fn claude_llm_env_in(
-    data_dir: &Path,
-    llm: &LlmConfig,
-    project: &str,
-) -> anyhow::Result<ClaudeLlmEnv> {
+enum LlmRoute {
+    Proxy,
+    Direct,
+}
+
+fn llm_route(llm: &LlmConfig) -> anyhow::Result<LlmRoute> {
     if llm.is_logged_out() {
         anyhow::bail!(
             "No LLM provider selected. Run `speedwave login` to use your Anthropic \
              subscription, or choose a provider in Desktop Settings → LLM providers."
         );
-    } else if llm.is_unconfigured() {
+    }
+    if llm.is_unconfigured() {
         anyhow::bail!(
             "No LLM provider configured for this project. Open Speedwave Desktop → \
              Settings → LLM providers to choose one."
         );
     }
-    if llm.proxy_enabled.unwrap_or(true) {
-        if let Some(entry) = llm.active_provider() {
-            let needs_direct = entry.kind == LlmProviderKind::Local && entry.has_custom_headers;
-            if !needs_direct {
-                return proxy_llm_env(llm);
-            }
-            log::info!("custom headers configured — using the direct (non-proxy) path");
-        }
-    } else if let Some(entry) = llm.active_provider() {
-        if matches!(entry.kind, LlmProviderKind::OpenRouter) {
+    let active = llm.active_provider();
+    let proxied = llm.proxy_enabled.unwrap_or(true);
+    if !proxied {
+        if let Some(entry) = active.filter(|e| matches!(e.kind, LlmProviderKind::OpenRouter)) {
             anyhow::bail!(
                 "Provider '{}' requires the LLM proxy. Re-enable it (unset proxy_enabled=false) \
                  to use OpenRouter.",
@@ -85,7 +71,37 @@ pub(super) fn claude_llm_env_in(
             );
         }
     }
-    legacy_llm_env_in(data_dir, llm, project)
+    let needs_direct = active
+        .is_some_and(|entry| entry.kind == LlmProviderKind::Local && entry.has_custom_headers);
+    if proxied && needs_direct {
+        log::info!("custom headers configured, using the direct (non-proxy) path");
+    }
+    let route = if proxied && active.is_some() && !needs_direct {
+        LlmRoute::Proxy
+    } else {
+        LlmRoute::Direct
+    };
+    Ok(route)
+}
+
+pub(super) fn claude_llm_env_in(
+    data_dir: &Path,
+    llm: &LlmConfig,
+    project: &str,
+) -> anyhow::Result<ClaudeLlmEnv> {
+    match llm_route(llm)? {
+        LlmRoute::Proxy => proxy_llm_env(llm),
+        LlmRoute::Direct => legacy_llm_env_in(data_dir, llm, project),
+    }
+}
+
+pub(super) fn claude_llm_plain_env(
+    llm: &LlmConfig,
+) -> anyhow::Result<std::collections::HashMap<String, String>> {
+    match llm_route(llm)? {
+        LlmRoute::Proxy => proxy_llm_env(llm).map(|env| env.plain),
+        LlmRoute::Direct => legacy_plain_env(llm),
+    }
 }
 
 fn proxy_llm_env(llm: &LlmConfig) -> anyhow::Result<ClaudeLlmEnv> {
@@ -178,11 +194,7 @@ fn keeps_attribution_block(kind: LlmProviderKind, model: &str) -> bool {
     }
 }
 
-fn legacy_llm_env_in(
-    data_dir: &Path,
-    llm: &LlmConfig,
-    project: &str,
-) -> anyhow::Result<ClaudeLlmEnv> {
+fn legacy_plain_env(llm: &LlmConfig) -> anyhow::Result<std::collections::HashMap<String, String>> {
     let provider = llm.provider.as_deref().unwrap_or("anthropic");
     if !crate::config::LOCAL_PROVIDERS.contains(&provider) && provider != "anthropic" {
         anyhow::bail!(
@@ -190,94 +202,101 @@ fn legacy_llm_env_in(
             crate::config::LOCAL_PROVIDERS.join(", ")
         );
     }
-    match provider {
-        "anthropic" => Ok(ClaudeLlmEnv {
-            plain: crate::defaults::anthropic_default_models_env(),
+    if provider == "anthropic" {
+        return Ok(crate::defaults::anthropic_default_models_env());
+    }
+    let base_url = llm
+        .base_url
+        .clone()
+        .or_else(|| default_base_url(provider))
+        .ok_or_else(|| anyhow::anyhow!("Provider '{}' requires a base_url.", provider))?;
+    let base_url = strip_trailing_v1(&base_url);
+    validate_base_url(&base_url)?;
+    let model = llm.model.as_deref().ok_or_else(|| {
+        anyhow::anyhow!(
+            "Provider '{}' requires a model name. \
+             Configure it in Settings → LLM Provider → Model.",
+            provider
+        )
+    })?;
+
+    let mut env = std::collections::HashMap::from([
+        ("ANTHROPIC_BASE_URL".to_string(), base_url),
+        ("ANTHROPIC_MODEL".to_string(), model.to_string()),
+        (
+            "ANTHROPIC_CUSTOM_MODEL_OPTION".to_string(),
+            model.to_string(),
+        ),
+        (
+            "ANTHROPIC_CUSTOM_MODEL_OPTION_NAME".to_string(),
+            custom_model_display_name(provider, model),
+        ),
+        (
+            "ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION".to_string(),
+            custom_model_description(provider),
+        ),
+        (
+            consts::CLAUDE_DISABLE_NONESSENTIAL_TRAFFIC_ENV.to_string(),
+            "1".to_string(),
+        ),
+    ]);
+    if !keeps_attribution_block(LlmProviderKind::Local, model) {
+        env.insert(ATTRIBUTION_HEADER_ENV.to_string(), "0".to_string());
+    }
+    Ok(env)
+}
+
+fn legacy_llm_env_in(
+    data_dir: &Path,
+    llm: &LlmConfig,
+    project: &str,
+) -> anyhow::Result<ClaudeLlmEnv> {
+    let plain = legacy_plain_env(llm)?;
+    let provider = llm.provider.as_deref().unwrap_or("anthropic");
+    if provider == "anthropic" {
+        return Ok(ClaudeLlmEnv {
+            plain,
             auth_token: None,
             custom_headers: None,
             proxied: false,
-        }),
-        local if crate::config::LOCAL_PROVIDERS.contains(&local) => {
-            let base_url = llm
-                .base_url
-                .clone()
-                .or_else(|| default_base_url(provider))
-                .ok_or_else(|| anyhow::anyhow!("Provider '{}' requires a base_url.", provider))?;
-            let base_url = strip_trailing_v1(&base_url);
-            validate_base_url(&base_url)?;
-            let model = llm.model.as_deref().ok_or_else(|| {
-                anyhow::anyhow!(
-                    "Provider '{}' requires a model name. \
-                     Configure it in Settings → LLM Provider → Model.",
-                    provider
-                )
-            })?;
-
-            let auth_token = if llm.has_api_key {
-                read_local_llm_token_opt_in(data_dir, project, "api_key").unwrap_or_else(|| {
-                    log::warn!("local-llm api_key flagged but unreadable — using dummy");
-                    NO_KEY_REQUIRED_TOKEN.to_string()
-                })
-            } else {
-                NO_KEY_REQUIRED_TOKEN.to_string()
-            };
-
-            let mut extra_env = std::collections::HashMap::from([
-                ("ANTHROPIC_BASE_URL".to_string(), base_url),
-                ("ANTHROPIC_MODEL".to_string(), model.to_string()),
-                (
-                    "ANTHROPIC_CUSTOM_MODEL_OPTION".to_string(),
-                    model.to_string(),
-                ),
-                (
-                    "ANTHROPIC_CUSTOM_MODEL_OPTION_NAME".to_string(),
-                    custom_model_display_name(provider, model),
-                ),
-                (
-                    "ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION".to_string(),
-                    custom_model_description(provider),
-                ),
-                (
-                    consts::CLAUDE_DISABLE_NONESSENTIAL_TRAFFIC_ENV.to_string(),
-                    "1".to_string(),
-                ),
-            ]);
-            if !keeps_attribution_block(LlmProviderKind::Local, model) {
-                extra_env.insert(ATTRIBUTION_HEADER_ENV.to_string(), "0".to_string());
-            }
-
-            let mut custom_headers = None;
-            if llm.has_custom_headers {
-                if let Some(headers) =
-                    read_local_llm_token_opt_in(data_dir, project, "custom_headers")
-                {
-                    let flattened = headers
-                        .lines()
-                        .map(str::trim)
-                        .filter(|line| !line.is_empty())
-                        .filter(|line| {
-                            !line
-                                .split_once(':')
-                                .map(|(name, _)| name.trim().eq_ignore_ascii_case("authorization"))
-                                .unwrap_or(false)
-                        })
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    if !flattened.is_empty() {
-                        custom_headers = Some(flattened);
-                    }
-                }
-            }
-
-            Ok(ClaudeLlmEnv {
-                plain: extra_env,
-                auth_token: Some(auth_token),
-                custom_headers,
-                proxied: false,
-            })
-        }
-        _ => unreachable!("provider validated by early guard"),
+        });
     }
+    let auth_token = if llm.has_api_key {
+        read_local_llm_token_opt_in(data_dir, project, "api_key").unwrap_or_else(|| {
+            log::warn!("local-llm api_key flagged but unreadable, using dummy");
+            NO_KEY_REQUIRED_TOKEN.to_string()
+        })
+    } else {
+        NO_KEY_REQUIRED_TOKEN.to_string()
+    };
+
+    let mut custom_headers = None;
+    if llm.has_custom_headers {
+        if let Some(headers) = read_local_llm_token_opt_in(data_dir, project, "custom_headers") {
+            let flattened = headers
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .filter(|line| {
+                    !line
+                        .split_once(':')
+                        .map(|(name, _)| name.trim().eq_ignore_ascii_case("authorization"))
+                        .unwrap_or(false)
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            if !flattened.is_empty() {
+                custom_headers = Some(flattened);
+            }
+        }
+    }
+
+    Ok(ClaudeLlmEnv {
+        plain,
+        auth_token: Some(auth_token),
+        custom_headers,
+        proxied: false,
+    })
 }
 
 /// Reads a local-LLM secret (`api_key` or `custom_headers`) from the secret store.
@@ -425,6 +444,11 @@ pub fn validate_base_url(raw: &str) -> anyhow::Result<()> {
 )]
 mod tests {
     use super::*;
+    use crate::compose::inject_claude_env;
+
+    fn apply_llm_config(yaml: &str, llm: &crate::config::LlmConfig) -> anyhow::Result<String> {
+        inject_claude_env(yaml, &claude_llm_plain_env(llm)?)
+    }
 
     fn rendered_proxy_env(yaml: &str, llm: &crate::config::LlmConfig) -> anyhow::Result<String> {
         inject_claude_env(yaml, &proxy_llm_env(llm)?.plain)
@@ -638,9 +662,8 @@ mod tests {
 
     #[test]
     fn logged_out_bails_on_both_proxy_modes() {
-        let tmp = tempfile::tempdir().unwrap();
         for proxy in [Some(true), Some(false), None] {
-            let err = apply_llm_config_in(tmp.path(), "services: {}", &emptied_v2(proxy), "proj")
+            let err = apply_llm_config("services: {}", &emptied_v2(proxy))
                 .unwrap_err()
                 .to_string();
             assert!(
@@ -652,7 +675,6 @@ mod tests {
 
     #[test]
     fn dangling_active_bails_no_provider_configured() {
-        let tmp = tempfile::tempdir().unwrap();
         for proxy in [Some(true), Some(false), None] {
             let llm = crate::config::LlmConfig {
                 schema_version: Some(crate::config::LLM_SCHEMA_VERSION),
@@ -664,14 +686,9 @@ mod tests {
                 proxy_enabled: proxy,
                 ..Default::default()
             };
-            let err = apply_llm_config_in(
-                tmp.path(),
-                "services:\n  claude:\n    environment: []\n",
-                &llm,
-                "proj",
-            )
-            .unwrap_err()
-            .to_string();
+            let err = apply_llm_config("services:\n  claude:\n    environment: []\n", &llm)
+                .unwrap_err()
+                .to_string();
             assert!(
                 err.contains("No LLM provider configured"),
                 "proxy={proxy:?}: {err}"
@@ -681,20 +698,14 @@ mod tests {
 
     #[test]
     fn fresh_config_bails_no_provider_configured() {
-        let tmp = tempfile::tempdir().unwrap();
         for proxy in [Some(true), Some(false), None] {
             let llm = crate::config::LlmConfig {
                 proxy_enabled: proxy,
                 ..Default::default()
             };
-            let err = apply_llm_config_in(
-                tmp.path(),
-                "services:\n  claude:\n    environment: []\n",
-                &llm,
-                "proj",
-            )
-            .unwrap_err()
-            .to_string();
+            let err = apply_llm_config("services:\n  claude:\n    environment: []\n", &llm)
+                .unwrap_err()
+                .to_string();
             assert!(
                 err.contains("No LLM provider configured"),
                 "proxy={proxy:?}: {err}"
@@ -704,37 +715,25 @@ mod tests {
 
     #[test]
     fn legacy_v1_config_with_provider_still_renders() {
-        let tmp = tempfile::tempdir().unwrap();
         let mut llm = crate::config::LlmConfig {
             provider: Some("anthropic".to_string()),
             ..Default::default()
         };
         crate::config::migrate_llm(&mut llm, crate::config::AnthropicEvidence::None);
-        let rendered = apply_llm_config_in(
-            tmp.path(),
-            "services:\n  claude:\n    environment: []\n",
-            &llm,
-            "proj",
-        )
-        .expect("legacy v1 config must render (anthropic default)");
+        let rendered = apply_llm_config("services:\n  claude:\n    environment: []\n", &llm)
+            .expect("legacy v1 config must render (anthropic default)");
         assert!(rendered.contains("ANTHROPIC_"), "anthropic env injected");
     }
 
     #[test]
     fn unmigrated_legacy_v1_config_bails_until_migrated() {
-        let tmp = tempfile::tempdir().unwrap();
         let llm = crate::config::LlmConfig {
             provider: Some("anthropic".to_string()),
             ..Default::default()
         };
-        let err = apply_llm_config_in(
-            tmp.path(),
-            "services:\n  claude:\n    environment: []\n",
-            &llm,
-            "proj",
-        )
-        .unwrap_err()
-        .to_string();
+        let err = apply_llm_config("services:\n  claude:\n    environment: []\n", &llm)
+            .unwrap_err()
+            .to_string();
         assert!(
             err.contains("No LLM provider configured"),
             "unmigrated legacy config must bail until migrate_llm runs: {err}"

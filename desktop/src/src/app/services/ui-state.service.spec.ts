@@ -128,6 +128,17 @@ describe('UiStateService', () => {
       service.toggleProjectSwitcher();
       expect(service.projectSwitcherOpen()).toBe(false);
     });
+
+    it('places the dropdown 4 px under the anchor it was opened from', () => {
+      service.toggleProjectSwitcher(120);
+      expect(service.projectSwitcherTop()).toBe(124);
+    });
+
+    it('keeps the last position when toggled without an anchor', () => {
+      service.toggleProjectSwitcher(120);
+      service.toggleProjectSwitcher();
+      expect(service.projectSwitcherTop()).toBe(124);
+    });
   });
 
   describe('closePalette', () => {

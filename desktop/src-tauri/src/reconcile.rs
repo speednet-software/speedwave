@@ -6,6 +6,7 @@ use speedwave_runtime::api::compose::{
     HostBridgeRegistration, HostBridgesInfo, RenderedUrlState,
 };
 use speedwave_runtime::api::mcp_os_process;
+use speedwave_runtime::api::settings::{self, MachineSettings, ProjectSettings, RegisteredProject};
 use speedwave_runtime::api::{build, bundle, config, plugin};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -215,12 +216,11 @@ fn emit_bundle_status(app_handle: &tauri::AppHandle) {
 
 pub(crate) fn list_running_projects(
     rt: &speedwave_runtime::api::runtime::LockedRuntime,
-    user_config: &config::SpeedwaveUserConfig,
+    projects: &[RegisteredProject],
 ) -> Result<Vec<String>, String> {
     let running = speedwave_runtime::api::stacks::running_projects(rt)
         .map_err(|e| format!("reading the stacks in the VM failed: {e:#}"))?;
-    Ok(user_config
-        .projects
+    Ok(projects
         .iter()
         .filter(|project| running.contains(&project.name))
         .map(|project| project.name.clone())
@@ -233,16 +233,13 @@ fn restore_one_project(
 ) -> Result<(), String> {
     crate::integrations_cmd::ensure_project_images_built(rt, project)?;
 
-    use crate::types::IntoAnyhow;
-    rt.transaction(project, |rt| -> anyhow::Result<()> {
-        let _ = rt.compose_down(project);
-        crate::containers_cmd::render_and_save_compose(project).into_anyhow()?;
-        speedwave_runtime::api::runtime::compose_validate_with_retry(rt, project)?;
-        rt.compose_up_recreate(project)
-            .map_err(|e| anyhow::anyhow!("compose_up_recreate failed for '{project}': {e}"))?;
-        Ok(())
-    })
-    .map_err(|e| build::user_facing_engine_error(&e))
+    crate::containers_cmd::apply_to_stack(
+        rt,
+        project,
+        speedwave_runtime::api::settings::Intent::Recreate,
+        speedwave_runtime::api::settings::Stop::BestEffort,
+    )
+    .map_err(|e| build::user_facing_engine_error(&anyhow::Error::from(e)))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -252,11 +249,12 @@ enum RestoreSkip {
 }
 
 fn restore_skip_reason(
-    user_config: &config::SpeedwaveUserConfig,
+    machine: &MachineSettings,
+    project_settings: &ProjectSettings,
     data_dir: &std::path::Path,
     project: &str,
 ) -> Option<RestoreSkip> {
-    let Some(entry) = user_config.projects.iter().find(|p| p.name == project) else {
+    let Some(entry) = machine.find_project(project) else {
         return Some(RestoreSkip::Permanent("not in config".to_string()));
     };
     match std::fs::metadata(&entry.dir) {
@@ -274,7 +272,7 @@ fn restore_skip_reason(
         }
         _ => {}
     }
-    if !crate::auth_commands::project_llm_configured_in(data_dir, user_config, project) {
+    if !crate::auth_commands::project_llm_configured_in(data_dir, project_settings, project) {
         return Some(RestoreSkip::Permanent(
             "no LLM provider configured".to_string(),
         ));
@@ -319,11 +317,17 @@ pub(crate) fn restore_projects(
     rt: &speedwave_runtime::api::runtime::LockedRuntime,
 ) -> Result<Vec<String>, String> {
     let data_dir = speedwave_runtime::api::consts::data_dir();
-    let mut cfg = config::load_user_config().unwrap_or_default();
-    crate::llm_cmd::restrict_to_llm_policy(&mut cfg)?;
+    let machine = settings::load_machine()
+        .map(|loaded| loaded.settings)
+        .unwrap_or_default();
+    let limits = crate::llm_cmd::load_limits()?;
     restore_batch(
         projects,
-        |p| restore_skip_reason(&cfg, data_dir, p),
+        |p| {
+            let mut project_settings = settings::load_user(p).unwrap_or_default();
+            speedwave_runtime::api::llm_policy::restrict_settings(&mut project_settings, &limits);
+            restore_skip_reason(&machine, &project_settings, data_dir, p)
+        },
         |p| restore_one_project(p, rt),
     )
 }
@@ -416,21 +420,7 @@ fn reconcile_bundle_update_inner(app_handle: &tauri::AppHandle) -> Result<(), St
         state.applied_bundle_id.as_deref().unwrap_or("(none)"),
     );
 
-    let user_config_for_active = config::load_user_config().unwrap_or_default();
-    let active_integrations = match user_config_for_active.active_project.as_deref() {
-        Some(name) => match user_config_for_active.find_project(name) {
-            Some(p) => config::resolve_integrations(
-                std::path::Path::new(&p.dir),
-                &user_config_for_active,
-                name,
-            ),
-            None => {
-                log::warn!("active_project '{name}' not in config — building core only");
-                config::ResolvedIntegrationsConfig::default()
-            }
-        },
-        None => config::ResolvedIntegrationsConfig::default(),
-    };
+    let active_integrations = active_project_integrations();
 
     let rt = speedwave_runtime::api::runtime::detect_runtime();
 
@@ -515,8 +505,8 @@ fn reconcile_bundle_update_inner(app_handle: &tauri::AppHandle) -> Result<(), St
         .is_before(bundle::BundleReconcilePhase::ResourcesSynced)
     {
         if rt.is_available() {
-            if let Ok(cfg) = config::load_user_config() {
-                if let Ok(running) = list_running_projects(&rt, &cfg) {
+            if let Ok(loaded) = settings::load_machine() {
+                if let Ok(running) = list_running_projects(&rt, &loaded.settings.projects) {
                     if !running.is_empty() {
                         for p in &running {
                             if !state.pending_running_projects.contains(p) {
@@ -620,16 +610,16 @@ fn reconcile_bundle_update_inner(app_handle: &tauri::AppHandle) -> Result<(), St
         })?;
     }
 
-    let user_config = match config::load_user_config() {
-        Ok(config) => config,
+    let registered = match settings::load_machine() {
+        Ok(loaded) => loaded.settings.projects,
         Err(e) => {
-            log::warn!("failed to load user config, using pending list only: {e}");
-            config::SpeedwaveUserConfig::default()
+            log::warn!("failed to load the machine settings, using pending list only: {e}");
+            Vec::new()
         }
     };
 
     let mut projects = state.pending_running_projects.clone();
-    let running_projects = list_running_projects(&rt, &user_config)?;
+    let running_projects = list_running_projects(&rt, &registered)?;
     for project in running_projects {
         if !projects.contains(&project) {
             projects.push(project);
@@ -763,14 +753,29 @@ impl Drop for ComposePortReconcileGuard {
     }
 }
 
+pub(crate) fn active_project_integrations() -> config::ResolvedIntegrationsConfig {
+    let Some(name) = settings::load_machine()
+        .ok()
+        .and_then(|loaded| loaded.settings.active_project)
+    else {
+        return config::ResolvedIntegrationsConfig::default();
+    };
+    config::resolve_integrations(&name).unwrap_or_else(|e| {
+        log::warn!(
+            "integrations of active_project '{name}' not resolved, building core only: {e:#}"
+        );
+        config::ResolvedIntegrationsConfig::default()
+    })
+}
+
 pub(crate) fn reconcile_compose_port(app_handle: &tauri::AppHandle) {
     let handle = app_handle.clone();
     let settles = ComposePortReconcileGuard::begin();
     std::thread::spawn(move || {
         let _settles = settles;
-        let project = match config::load_user_config()
+        let project = match settings::load_machine()
             .ok()
-            .and_then(|c| c.active_project)
+            .and_then(|loaded| loaded.settings.active_project)
         {
             Some(p) => p,
             None => {
@@ -828,57 +833,80 @@ pub(crate) fn reconcile_compose_port(app_handle: &tauri::AppHandle) {
         let ner_state = ner_url_state(&compose_content, ner_port);
         let browser_port = crate::browser::endpoint_port();
         let browser_state = browser_url_state(&compose_content, browser_port);
-        if os_state != RenderedUrlState::Stale
-            && ner_state != RenderedUrlState::Stale
-            && browser_state != RenderedUrlState::Stale
+        if os_state == RenderedUrlState::Stale
+            || ner_state == RenderedUrlState::Stale
+            || browser_state == RenderedUrlState::Stale
         {
-            log::debug!(
-                "compose host URLs are current (mcp-os {os_state:?}, pii-ner {ner_state:?}, \
-                 browser {browser_state:?})"
+            log::info!(
+                "compose host URLs are stale (mcp-os {os_state:?} port {mcp_os_port:?}, \
+                 pii-ner {ner_state:?} port {ner_port:?}, browser {browser_state:?} port \
+                 {browser_port:?}), regenerating"
             );
+            if apply_reconcile(&rt, &project, settings::Intent::Recreate) {
+                log::info!(
+                    "containers recreated with mcp-os port {mcp_os_port:?} and pii-ner port \
+                     {ner_port:?}"
+                );
+                notify_reconciled(&handle, mcp_os_port);
+            }
             return;
         }
-        log::info!(
-            "compose host URLs are stale (mcp-os {os_state:?} port {mcp_os_port:?}, \
-             pii-ner {ner_state:?} port {ner_port:?}, browser {browser_state:?} port \
-             {browser_port:?}), regenerating"
+        log::debug!(
+            "compose host URLs are current (mcp-os {os_state:?}, pii-ner {ner_state:?}, \
+             browser {browser_state:?})"
         );
 
-        if let Err(e) = crate::containers_cmd::ensure_images_ready() {
-            log::warn!("images not ready, skipping compose port reconcile: {e}");
+        let services = pending_host_address_services(&project);
+        if services.is_empty() {
             return;
         }
-
-        if let Err(e) = crate::integrations_cmd::ensure_project_images_built(&rt, &project) {
-            log::warn!("project images not built, skipping compose port reconcile: {e}");
-            return;
+        log::info!("services wait for a host process address, applying {services:?}");
+        if apply_reconcile(&rt, &project, settings::Intent::Selected(services)) {
+            notify_reconciled(&handle, mcp_os_port);
         }
-
-        use crate::types::IntoAnyhow;
-        let result = rt.transaction(&project, |rt| -> anyhow::Result<()> {
-            crate::containers_cmd::render_and_save_compose(&project).into_anyhow()?;
-            speedwave_runtime::api::runtime::compose_validate_with_retry(rt, &project)?;
-            rt.compose_up_recreate(&project)?;
-            Ok(())
-        });
-        if let Err(e) = result {
-            log::error!("compose port reconcile failed: {e}");
-            return;
-        }
-
-        log::info!(
-            "containers recreated with mcp-os port {mcp_os_port:?} and pii-ner port {ner_port:?}"
-        );
-
-        use tauri::Emitter;
-        let _ = handle.emit("containers_reconciled", mcp_os_port.unwrap_or(0));
     });
+}
+
+fn pending_host_address_services(project: &str) -> Vec<String> {
+    match settings::plan_with(project, &current_bridges_info()) {
+        Ok(plan) => plan.host_address_services(),
+        Err(e) => {
+            log::warn!("settings plan unavailable, skipping host address reconcile: {e}");
+            Vec::new()
+        }
+    }
+}
+
+fn apply_reconcile(
+    rt: &speedwave_runtime::api::runtime::LockedRuntime,
+    project: &str,
+    intent: settings::Intent,
+) -> bool {
+    if let Err(e) = crate::containers_cmd::ensure_images_ready() {
+        log::warn!("images not ready, skipping compose port reconcile: {e}");
+        return false;
+    }
+    if let Err(e) = crate::integrations_cmd::ensure_project_images_built(rt, project) {
+        log::warn!("project images not built, skipping compose port reconcile: {e}");
+        return false;
+    }
+    match crate::containers_cmd::apply_to_stack(rt, project, intent, settings::Stop::Never) {
+        Ok(()) => true,
+        Err(e) => {
+            log::error!("compose port reconcile failed: {e}");
+            false
+        }
+    }
+}
+
+fn notify_reconciled(handle: &tauri::AppHandle, mcp_os_port: Option<u16>) {
+    let _ = handle.emit("containers_reconciled", mcp_os_port.unwrap_or(0));
 }
 
 #[cfg(target_os = "windows")]
 fn stop_all_containers(
     rt: &speedwave_runtime::api::runtime::LockedRuntime,
-    projects: &[config::ProjectUserEntry],
+    projects: &[RegisteredProject],
     data_dir: &std::path::Path,
 ) -> bool {
     for project in projects {
@@ -902,7 +930,7 @@ fn stop_all_containers(
 
 pub(crate) fn run_container_cleanup(
     rt: &speedwave_runtime::api::runtime::LockedRuntime,
-    projects: &[config::ProjectUserEntry],
+    projects: &[RegisteredProject],
     data_dir: &std::path::Path,
 ) {
     if speedwave_runtime::api::session::any_cli_session_active(data_dir) {
@@ -948,10 +976,12 @@ pub(crate) fn run_exit_cleanup(ctx: &ExitCleanupContext) -> Option<std::thread::
 
     let handle = std::thread::spawn(move || {
         let rt = speedwave_runtime::api::runtime::detect_runtime();
-        let projects = match config::load_user_config() {
-            Ok(user_config) => user_config.projects,
+        let projects = match settings::load_machine() {
+            Ok(loaded) => loaded.settings.projects,
             Err(e) => {
-                log::warn!("failed to load config on exit, skipping container stop: {e}");
+                log::warn!(
+                    "failed to load the machine settings on exit, skipping container stop: {e}"
+                );
                 Vec::new()
             }
         };
@@ -1123,40 +1153,6 @@ mod tests {
     use serial_test::serial;
 
     #[test]
-    fn restore_one_project_wraps_full_sequence_in_transaction() {
-        let source = include_str!("reconcile.rs");
-        let fn_start = source
-            .find("fn restore_one_project(")
-            .expect("restore_one_project must exist");
-        let fn_body = &source[fn_start..];
-
-        let tx_pos = fn_body
-            .find("rt.transaction(")
-            .expect("restore_one_project must call rt.transaction(project, ...)");
-        let down_pos = fn_body
-            .find("rt.compose_down(project)")
-            .expect("restore_one_project must call compose_down (best-effort)");
-        let render_pos = fn_body
-            .find("render_and_save_compose")
-            .expect("restore_one_project must call render_and_save_compose");
-        let validate_pos = fn_body
-            .find("compose_validate_with_retry")
-            .expect("restore_one_project must call compose_validate_with_retry");
-        let up_pos = fn_body
-            .find("rt.compose_up_recreate(project)")
-            .expect("restore_one_project must call compose_up_recreate");
-
-        assert!(
-            tx_pos < down_pos
-                && down_pos < render_pos
-                && render_pos < validate_pos
-                && validate_pos < up_pos,
-            "restore_one_project must follow order: transaction(...) {{ compose_down -> render_and_save_compose -> compose_validate_with_retry -> compose_up_recreate }} \
-             (tx={tx_pos}, down={down_pos}, render={render_pos}, validate={validate_pos}, up={up_pos})"
-        );
-    }
-
-    #[test]
     fn the_container_check_waits_until_every_compose_port_reconcile_settles() {
         assert!(wait_for_compose_port_reconcile(Duration::from_millis(10)));
         let first = ComposePortReconcileGuard::begin();
@@ -1186,23 +1182,6 @@ mod tests {
             .find("let _settles = settles;")
             .expect("the guard moves into the thread so every return path settles the wait");
         assert!(spawn < moved);
-    }
-
-    #[test]
-    fn reconcile_compose_port_waits_for_image_readiness() {
-        let source = include_str!("reconcile.rs");
-        let fn_body = extract_fn_body_braced(source, "pub(crate) fn reconcile_compose_port(");
-
-        let ensure_pos = fn_body
-            .find("ensure_images_ready(")
-            .expect("reconcile_compose_port must call ensure_images_ready");
-        let up_pos = fn_body
-            .find("compose_up_recreate(")
-            .expect("compose_up_recreate must exist in reconcile_compose_port");
-        assert!(
-            ensure_pos < up_pos,
-            "ensure_images_ready must come BEFORE compose_up_recreate"
-        );
     }
 
     #[test]
@@ -1277,19 +1256,13 @@ mod tests {
     #[cfg(target_os = "windows")]
     mod stop_all_containers_tests {
         use super::stop_all_containers;
-        use speedwave_runtime::api::config::ProjectUserEntry;
         use speedwave_runtime::api::runtime::mock_runtime::MockRuntimeBuilder;
+        use speedwave_runtime::api::settings::RegisteredProject;
 
-        fn project(name: &str) -> ProjectUserEntry {
-            ProjectUserEntry {
+        fn project(name: &str) -> RegisteredProject {
+            RegisteredProject {
                 name: name.to_string(),
                 dir: "/tmp/fake".to_string(),
-                claude: None,
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
             }
         }
 
@@ -1354,19 +1327,13 @@ mod tests {
 
     mod run_container_cleanup_tests {
         use super::run_container_cleanup;
-        use speedwave_runtime::api::config::ProjectUserEntry;
         use speedwave_runtime::api::runtime::mock_runtime::MockRuntimeBuilder;
+        use speedwave_runtime::api::settings::RegisteredProject;
 
-        fn project(name: &str) -> ProjectUserEntry {
-            ProjectUserEntry {
+        fn project(name: &str) -> RegisteredProject {
+            RegisteredProject {
                 name: name.to_string(),
                 dir: "/tmp/fake".to_string(),
-                claude: None,
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
             }
         }
 
@@ -1527,26 +1494,17 @@ mod tests {
 
     mod list_running_projects_tests {
         use super::list_running_projects;
-        use speedwave_runtime::api::config::{ProjectUserEntry, SpeedwaveUserConfig};
         use speedwave_runtime::api::runtime::mock_runtime::MockRuntimeBuilder;
+        use speedwave_runtime::api::settings::RegisteredProject;
 
-        fn config_with(names: &[&str]) -> SpeedwaveUserConfig {
-            SpeedwaveUserConfig {
-                projects: names
-                    .iter()
-                    .map(|n| ProjectUserEntry {
-                        name: n.to_string(),
-                        dir: "/tmp/fake".to_string(),
-                        claude: None,
-                        integrations: None,
-                        plugin_settings: None,
-                        policy: None,
-                        effort_pin: None,
-                        read_only: false,
-                    })
-                    .collect(),
-                ..Default::default()
-            }
+        fn config_with(names: &[&str]) -> Vec<RegisteredProject> {
+            names
+                .iter()
+                .map(|n| RegisteredProject {
+                    name: n.to_string(),
+                    dir: "/tmp/fake".to_string(),
+                })
+                .collect()
         }
 
         #[test]
@@ -1600,51 +1558,54 @@ mod tests {
 
     mod restore_skip_reason_tests {
         use super::restore_skip_reason;
-        use speedwave_runtime::api::config::{
-            ClaudeOverrides, LlmConfig, ProjectUserEntry, SpeedwaveUserConfig,
+        use speedwave_runtime::api::config::{ClaudeOverrides, LlmConfig};
+        use speedwave_runtime::api::settings::{
+            MachineSettings, ProjectSettings, RegisteredProject,
         };
 
         fn config_with_project(
             name: &str,
             dir: &str,
             provider: Option<&str>,
-        ) -> SpeedwaveUserConfig {
-            SpeedwaveUserConfig {
-                projects: vec![ProjectUserEntry {
+        ) -> (MachineSettings, ProjectSettings) {
+            let machine = MachineSettings {
+                projects: vec![RegisteredProject {
                     name: name.to_string(),
                     dir: dir.to_string(),
-                    claude: provider.map(|p| ClaudeOverrides {
-                        env: None,
-                        settings: None,
-                        llm: Some(LlmConfig {
-                            provider: Some(p.to_string()),
-                            ..Default::default()
-                        }),
-                    }),
-                    integrations: None,
-                    plugin_settings: None,
-                    policy: None,
-                    effort_pin: None,
-                    read_only: false,
                 }],
                 ..Default::default()
-            }
+            };
+            let project = ProjectSettings {
+                claude: provider.map(|p| ClaudeOverrides {
+                    env: None,
+                    settings: None,
+                    llm: Some(LlmConfig {
+                        provider: Some(p.to_string()),
+                        ..Default::default()
+                    }),
+                }),
+                ..Default::default()
+            };
+            (machine, project)
         }
 
         #[test]
         fn allows_fully_initialized_project() {
             let data = tempfile::tempdir().expect("tempdir");
             let proj = tempfile::tempdir().expect("tempdir");
-            let cfg =
+            let (machine, project) =
                 config_with_project("acme", &proj.path().to_string_lossy(), Some("anthropic"));
-            assert_eq!(restore_skip_reason(&cfg, data.path(), "acme"), None);
+            assert_eq!(
+                restore_skip_reason(&machine, &project, data.path(), "acme"),
+                None
+            );
         }
 
         #[test]
         fn skips_project_missing_from_config() {
             let data = tempfile::tempdir().expect("tempdir");
-            let cfg = SpeedwaveUserConfig::default();
-            match restore_skip_reason(&cfg, data.path(), "ghost") {
+            let machine = MachineSettings::default();
+            match restore_skip_reason(&machine, &ProjectSettings::default(), data.path(), "ghost") {
                 Some(super::super::RestoreSkip::Permanent(reason)) => {
                     assert!(reason.contains("not in config"), "got: {reason}");
                 }
@@ -1656,8 +1617,9 @@ mod tests {
         fn defers_project_whose_dir_is_not_found() {
             let data = tempfile::tempdir().expect("tempdir");
             let gone = data.path().join("deleted-project");
-            let cfg = config_with_project("acme", &gone.to_string_lossy(), Some("anthropic"));
-            match restore_skip_reason(&cfg, data.path(), "acme") {
+            let (machine, project) =
+                config_with_project("acme", &gone.to_string_lossy(), Some("anthropic"));
+            match restore_skip_reason(&machine, &project, data.path(), "acme") {
                 Some(super::super::RestoreSkip::Deferred(reason)) => {
                     assert!(reason.contains("not found"), "got: {reason}");
                 }
@@ -1670,8 +1632,9 @@ mod tests {
             let data = tempfile::tempdir().expect("tempdir");
             let file = data.path().join("not-a-dir");
             std::fs::write(&file, b"x").expect("write");
-            let cfg = config_with_project("acme", &file.to_string_lossy(), Some("anthropic"));
-            match restore_skip_reason(&cfg, data.path(), "acme") {
+            let (machine, project) =
+                config_with_project("acme", &file.to_string_lossy(), Some("anthropic"));
+            match restore_skip_reason(&machine, &project, data.path(), "acme") {
                 Some(super::super::RestoreSkip::Deferred(reason)) => {
                     assert!(reason.contains("not a directory"), "got: {reason}");
                 }
@@ -1683,8 +1646,9 @@ mod tests {
         fn skips_project_without_llm_provider() {
             let data = tempfile::tempdir().expect("tempdir");
             let proj = tempfile::tempdir().expect("tempdir");
-            let cfg = config_with_project("acme", &proj.path().to_string_lossy(), None);
-            match restore_skip_reason(&cfg, data.path(), "acme") {
+            let (machine, project) =
+                config_with_project("acme", &proj.path().to_string_lossy(), None);
+            match restore_skip_reason(&machine, &project, data.path(), "acme") {
                 Some(super::super::RestoreSkip::Permanent(reason)) => {
                     assert!(reason.contains("no LLM provider"), "got: {reason}");
                 }
@@ -1702,8 +1666,9 @@ mod tests {
             std::fs::create_dir_all(&proj).expect("mkdir");
             std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o000))
                 .expect("chmod");
-            let cfg = config_with_project("acme", &proj.to_string_lossy(), Some("anthropic"));
-            let result = restore_skip_reason(&cfg, data.path(), "acme");
+            let (machine, project) =
+                config_with_project("acme", &proj.to_string_lossy(), Some("anthropic"));
+            let result = restore_skip_reason(&machine, &project, data.path(), "acme");
             std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700))
                 .expect("chmod back");
             assert_eq!(result, None, "permission-denied dir must attempt restore");
@@ -1725,34 +1690,6 @@ mod tests {
             assert!(
                 skip_pos < restore_pos,
                 "skip guard must run before restore_one_project"
-            );
-        }
-
-        #[test]
-        fn restore_projects_loads_config_once_before_the_batch() {
-            let source = include_str!("reconcile.rs");
-            let fn_start = source
-                .find("pub(crate) fn restore_projects(")
-                .expect("restore_projects must exist");
-            let fn_end = source[fn_start..]
-                .find("\npub(crate) fn stop_projects(")
-                .map(|end| fn_start + end)
-                .expect("stop_projects must follow restore_projects");
-            let body = &source[fn_start..fn_end];
-            let load_count = body.matches("load_user_config()").count();
-            assert_eq!(
-                load_count, 1,
-                "restore_projects must call load_user_config() exactly once"
-            );
-            let load_pos = body
-                .find("load_user_config()")
-                .expect("restore_projects must load the user config");
-            let batch_pos = body
-                .find("restore_batch(")
-                .expect("restore_projects must call restore_batch");
-            assert!(
-                load_pos < batch_pos,
-                "config load must happen once before the restore_batch call, not inside its closure"
             );
         }
     }

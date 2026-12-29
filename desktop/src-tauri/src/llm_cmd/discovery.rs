@@ -802,15 +802,15 @@ pub(crate) async fn discover_llm_models_with_fallback(
 
 #[tauri::command]
 pub async fn discover_llm_models(args: DiscoverLlmModelsArgs) -> Result<DiscoverResult, String> {
-    let managed = super::load_managed_config()?;
-    discover_llm_models_in(args, managed.as_ref()).await
+    let limits = super::load_limits()?;
+    discover_llm_models_in(args, &limits).await
 }
 
 async fn discover_llm_models_in(
     args: DiscoverLlmModelsArgs,
-    managed: Option<&speedwave_runtime::api::managed_config::ManagedConfig>,
+    limits: &speedwave_runtime::api::settings::Limits,
 ) -> Result<DiscoverResult, String> {
-    speedwave_runtime::api::llm_policy::ensure_provider_allowed(managed, &args.provider)?;
+    speedwave_runtime::api::llm_policy::ensure_provider_allowed(limits, &args.provider)?;
     log::info!(
         "discovering LLM models: provider={} base_url={} api_key_present={} custom_headers_present={}",
         args.provider,
@@ -818,9 +818,9 @@ async fn discover_llm_models_in(
         args.api_key.is_some(),
         args.custom_headers.is_some(),
     );
-    let active = speedwave_runtime::api::config::load_user_config()
+    let active = speedwave_runtime::api::settings::load_machine()
         .ok()
-        .and_then(|c| c.active_project);
+        .and_then(|loaded| loaded.settings.active_project);
     let project = credential_project(&args, active);
     let bearer = resolve_transient_credential(
         args.api_key.as_ref(),
@@ -848,7 +848,7 @@ async fn discover_llm_models_in(
 #[expect(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::http_util::MAX_RESPONSE_BODY_BYTES;
+    use speedwave_runtime::api::consts::HTTP_MAX_RESPONSE_BODY_BYTES as MAX_RESPONSE_BODY_BYTES;
     use std::sync::{Mutex, OnceLock};
 
     fn build_llm_probe_client() -> Result<reqwest::Client, String> {
@@ -887,7 +887,7 @@ mod tests {
             ("local", "http://localhost:1234"),
             ("ollama", "http://localhost:11434"),
         ] {
-            let err = discover_llm_models_in(discover_args(provider, base_url), Some(&policy))
+            let err = discover_llm_models_in(discover_args(provider, base_url), &policy)
                 .await
                 .unwrap_err();
             assert_eq!(err, "LLM providers are managed by your organization.");

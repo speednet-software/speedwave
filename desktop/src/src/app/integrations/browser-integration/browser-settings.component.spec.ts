@@ -3,7 +3,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter, Router } from '@angular/router';
 import { BrowserSettingsComponent } from './browser-settings.component';
 import { TauriService } from '../../services/tauri.service';
-import { ProjectStateService } from '../../services/project-state.service';
+import { PendingChangesService } from '../../services/pending-changes.service';
 import { MockTauriService } from '../../testing/mock-tauri.service';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -213,7 +213,7 @@ describe('BrowserSettingsComponent', () => {
       imports: [BrowserSettingsComponent],
       providers: [
         { provide: TauriService, useValue: tauri },
-        { provide: ProjectStateService, useValue: { requestRestartFor: vi.fn() } },
+        { provide: PendingChangesService, useValue: { refresh: vi.fn() } },
         provideRouter([]),
       ],
     }).compileComponents();

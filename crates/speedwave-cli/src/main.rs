@@ -7,25 +7,34 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 macro_rules! out {
-    () => { $crate::emit(false, format_args!("")) };
-    ($($arg:tt)*) => { $crate::emit(false, format_args!($($arg)*)) };
+    () => { $crate::emit(false, true, format_args!("")) };
+    ($($arg:tt)*) => { $crate::emit(false, true, format_args!($($arg)*)) };
+}
+
+macro_rules! out_raw {
+    ($($arg:tt)*) => { $crate::emit(false, false, format_args!($($arg)*)) };
 }
 
 macro_rules! err {
-    () => { $crate::emit(true, format_args!("")) };
-    ($($arg:tt)*) => { $crate::emit(true, format_args!($($arg)*)) };
+    () => { $crate::emit(true, true, format_args!("")) };
+    ($($arg:tt)*) => { $crate::emit(true, true, format_args!($($arg)*)) };
 }
 
 mod cli_action;
+mod cli_args;
 mod cli_logger;
 mod command_needs;
 mod commands;
+mod exit_code;
 mod paste_watcher;
+mod plan_render;
 mod project_command;
 mod release_signature;
+mod settings_path;
+mod stdin_input;
 mod terminal_restore;
 
-use cli_action::{parse_action, CliAction};
+use cli_action::CliAction;
 use command_needs::command_needs;
 use project_command::prepare;
 
@@ -42,7 +51,19 @@ struct UpdateCheckCache {
     latest_version: String,
 }
 
-fn main() -> anyhow::Result<()> {
+fn main() -> std::process::ExitCode {
+    match run() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            err!("Error: {error:?}");
+            std::process::ExitCode::from(exit_code::exit_code(&error))
+        }
+    }
+}
+
+fn run() -> anyhow::Result<()> {
+    let action = cli_args::parse_or_exit();
+
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let sanitized = speedwave_runtime::api::log_sanitizer::sanitize(&format!("{info}"));
@@ -69,23 +90,6 @@ fn main() -> anyhow::Result<()> {
                 std::env::set_var(consts::BUNDLE_RESOURCES_ENV, resources_dir);
             }
         }
-    }
-
-    let args: Vec<String> = std::env::args().collect();
-
-    let action = parse_action(&args).unwrap_or_else(|msg| {
-        err!("{}", msg);
-        std::process::exit(1);
-    });
-
-    if action == CliAction::Help {
-        print_help();
-        std::process::exit(0);
-    }
-
-    if action == CliAction::Version {
-        out!("speedwave {}", env!("SPEEDWAVE_VERSION"));
-        std::process::exit(0);
     }
 
     if action == CliAction::SelfUpdate {
@@ -119,59 +123,17 @@ fn main() -> anyhow::Result<()> {
             for (slug, reason) in &failures {
                 err!("  • {slug}: {reason}");
             }
-            err!(
-                "\nFix: speedwave plugin remove <slug>   OR   \
-                 rm -rf ~/.speedwave/plugins/<slug>/\nThen reinstall a signed plugin."
-            );
+            err!("\n{}", speedwave_runtime::api::plugin::audit_failure_fix());
             std::process::exit(2);
         }
     }
 
-    if let Err(e) = speedwave_runtime::api::config::check_telemetry_policy_at_boot() {
-        err!("Organization policy error: {}", redact_err(&e));
-        err!("Contact your administrator to correct the managed configuration.");
-        std::process::exit(2);
-    }
-
-    if let Err(e) = speedwave_runtime::api::pii_policy::check_pii_policy_at_boot() {
-        err!("Organization policy error: {}", redact_err(&e));
-        err!("Contact your administrator to correct the managed configuration.");
-        std::process::exit(2);
-    }
-
-    let prepared = prepare(&action, consts::data_dir())?;
+    let prepared = prepare(&action, consts::data_dir(), || {
+        speedwave_runtime::api::settings::load_machine()
+            .map(|loaded| loaded.settings)
+            .map_err(Into::into)
+    })?;
     commands::run(&action, prepared)
-}
-
-fn print_help() {
-    out!(
-        "\
-speedwave — run Claude Code in a hardened container per project
-
-USAGE:
-    speedwave         [--project <p>] Start Claude Code for the active project (or <p>)
-    speedwave check                   Run security + OS prerequisite checks
-    speedwave init [name]             Register the current directory as a project
-    speedwave login   [--project <p>] Run Anthropic OAuth login (sign-in starts automatically)
-    speedwave logout  [--project <p>] Delete Claude Code credentials for the project
-    speedwave update  [--project <p>] Rebuild container images for the active project (or <p>)
-    speedwave self-update             Download the latest speedwave CLI binary
-
-    speedwave plugin install <zip>    Install a plugin from a signed ZIP
-    speedwave plugin list             List installed plugins
-    speedwave plugin remove <slug>    Uninstall a plugin
-    speedwave plugin enable  <id> --project <project>   Enable a plugin per-project
-    speedwave plugin disable <id> --project <project>   Disable a plugin per-project
-
-    speedwave --help | -h | help       Show this help and exit
-    speedwave --version | -V           Show the version and exit
-
-The active project is the one selected in Speedwave Desktop; `--project <p>`
-overrides it. The working directory does not select the project.
-
-Most commands require Speedwave Desktop to be running.
-Full documentation: https://speedwave.dev/docs",
-    );
 }
 
 fn maybe_print_update_hint() {
@@ -404,26 +366,34 @@ fn tag_is_newer_than(current: &str, tag: &str) -> anyhow::Result<bool> {
     Ok(candidate_version > current_version)
 }
 
+#[expect(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "the CLI's single output sink — every other call site routes through out!/err!"
+)]
+fn emit(to_stderr: bool, sanitize: bool, args: std::fmt::Arguments<'_>) {
+    let line = output_line(sanitize, &args.to_string());
+    if to_stderr {
+        eprintln!("{line}");
+    } else {
+        println!("{line}");
+    }
+}
+
+fn output_line(sanitize: bool, text: &str) -> String {
+    if sanitize {
+        sanitize_output_line(text)
+    } else {
+        text.to_string()
+    }
+}
+
 fn sanitize_output_line(line: &str) -> String {
     speedwave_runtime::api::log_sanitizer::sanitize(line)
 }
 
 fn redact_err(e: &impl std::fmt::Display) -> String {
     sanitize_output_line(&format!("{e:#}"))
-}
-
-#[expect(
-    clippy::print_stdout,
-    clippy::print_stderr,
-    reason = "the CLI's single output sink — every other call site routes through out!/err!"
-)]
-fn emit(to_stderr: bool, args: std::fmt::Arguments<'_>) {
-    let line = sanitize_output_line(&args.to_string());
-    if to_stderr {
-        eprintln!("{line}");
-    } else {
-        println!("{line}");
-    }
 }
 
 #[cfg(test)]
@@ -458,42 +428,6 @@ mod tests {
     #[cfg(windows)]
     const FIXTURE_SIGNATURE: &str =
         include_str!("../test-fixtures/release-signature/archive-windows.tar.gz.sig");
-
-    #[test]
-    fn print_help_lists_login_and_logout() {
-        let source = include_str!("main.rs");
-        let help_start = source
-            .find("fn print_help() {")
-            .expect("print_help must exist");
-        let help_end = source[help_start..]
-            .find("\n}")
-            .expect("print_help must end with `}`");
-        let body = &source[help_start..help_start + help_end];
-        assert!(
-            body.contains("speedwave login"),
-            "print_help must document `login` subcommand"
-        );
-        assert!(
-            body.contains("speedwave logout"),
-            "print_help must document `logout` subcommand"
-        );
-    }
-
-    #[test]
-    fn print_help_lists_version_flag() {
-        let source = include_str!("main.rs");
-        let help_start = source
-            .find("fn print_help() {")
-            .expect("print_help must exist");
-        let help_end = source[help_start..]
-            .find("\n}")
-            .expect("print_help must end with `}`");
-        let body = &source[help_start..help_start + help_end];
-        assert!(
-            body.contains("speedwave --version | -V"),
-            "print_help must document `--version | -V` flag"
-        );
-    }
 
     #[test]
     fn run_self_update_checks_resources_version_before_rebuild() {
@@ -733,6 +667,13 @@ mod tests {
             "leaked: {redacted}"
         );
         assert!(redacted.contains("REDACTED"), "not redacted: {redacted}");
+    }
+
+    #[test]
+    fn raw_output_is_not_changed_and_sanitized_output_is() {
+        let text = "{\n  \"headers\": {\n    \"a\": 1\n  },\n  \"dir\": \"/Users/x/proj\"\n}";
+        assert_eq!(output_line(false, text), text);
+        assert_ne!(output_line(true, text), text);
     }
 
     #[test]

@@ -11,6 +11,7 @@ import {
 import { ProjectStateService } from './project-state.service';
 import { LoggerService } from './logger.service';
 import { HealthStoreService } from './health-store.service';
+import { PendingChangesService } from './pending-changes.service';
 import type { SystemHealthReport } from '../models/health';
 
 export const HEALTH_REFRESH_INTERVAL_MS = 5000;
@@ -22,6 +23,7 @@ export class SystemHealthService implements OnDestroy {
   private readonly projectState = inject(ProjectStateService);
   private readonly log = inject(LoggerService);
   private readonly store = inject(HealthStoreService);
+  private readonly pendingChanges = inject(PendingChangesService);
 
   readonly health = this.store.health;
 
@@ -49,7 +51,7 @@ export class SystemHealthService implements OnDestroy {
    * @param service - Compose service name.
    */
   async restartService(project: string, service: string): Promise<void> {
-    await this.run(() => restartService<void>(this.tauri, { project, service }));
+    await this.run(project, () => restartService<void>(this.tauri, { project, service }));
   }
 
   /**
@@ -58,7 +60,7 @@ export class SystemHealthService implements OnDestroy {
    * @param service - Compose service name.
    */
   async stopService(project: string, service: string): Promise<void> {
-    await this.run(() => stopService<void>(this.tauri, { project, service }));
+    await this.run(project, () => stopService<void>(this.tauri, { project, service }));
   }
 
   /**
@@ -66,7 +68,7 @@ export class SystemHealthService implements OnDestroy {
    * @param project - Project name.
    */
   async startProject(project: string): Promise<void> {
-    await this.run(() => startProject<void>(this.tauri, { project }));
+    await this.run(project, () => startProject<void>(this.tauri, { project }));
   }
 
   /**
@@ -74,7 +76,7 @@ export class SystemHealthService implements OnDestroy {
    * @param project - Project name.
    */
   async stopProject(project: string): Promise<void> {
-    await this.run(() => stopProject<void>(this.tauri, { project }));
+    await this.run(project, () => stopProject<void>(this.tauri, { project }));
   }
 
   /**
@@ -82,7 +84,7 @@ export class SystemHealthService implements OnDestroy {
    * @param project - Project name.
    */
   async restartProject(project: string): Promise<void> {
-    await this.run(() => restartProject<void>(this.tauri, { project }));
+    await this.run(project, () => restartProject<void>(this.tauri, { project }));
   }
 
   /** Cancels the polling timer and the project-settled subscription. */
@@ -98,11 +100,12 @@ export class SystemHealthService implements OnDestroy {
     this.started = false;
   }
 
-  private async run(operation: () => Promise<void>): Promise<void> {
+  private async run(project: string, operation: () => Promise<void>): Promise<void> {
     try {
       await operation();
     } finally {
       await this.refresh();
+      await this.pendingChanges.refresh(project);
     }
   }
 
@@ -142,6 +145,7 @@ export class SystemHealthService implements OnDestroy {
 
   private apply(report: SystemHealthReport | undefined): void {
     if (!isReport(report)) return;
+    this.store.latchMdmApplied(report);
     const serialised = JSON.stringify(report);
     if (serialised !== this.lastSerialised) {
       this.lastSerialised = serialised;

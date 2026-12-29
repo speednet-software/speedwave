@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::fmt;
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use speedwave_browser_protocol::{
     denied, Origin, PagePattern, Site, SitesMode, SitesPolicy, MAX_SITE_RULES,
@@ -14,7 +15,9 @@ pub(crate) const MAX_SENSITIVE_PAGES: usize = 100;
 type RuleConflict = fn(String) -> InvalidSettings;
 
 /// What the agent may do in the browser.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum BrowserLevel {
     /// Read the added tabs.
@@ -26,7 +29,7 @@ pub enum BrowserLevel {
 }
 
 /// Which actions ask for consent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ConsentMode {
     /// Careful.
@@ -37,12 +40,15 @@ pub enum ConsentMode {
 }
 
 /// A sensitive page pattern.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(try_from = "String", into = "String")]
+#[schemars(with = "String")]
 pub struct SensitivePage(PagePattern);
 
 /// One allowlist rule.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SiteRule {
     /// Origin or wildcard.
@@ -68,7 +74,7 @@ pub struct ShortenedSite {
 }
 
 /// Browser settings of a project.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct BrowserSettings {
     /// Level.

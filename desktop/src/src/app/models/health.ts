@@ -94,4 +94,5 @@ export interface SystemHealthReport {
   host: HostHealth;
   read_error: string | null;
   projects: ProjectHealth[];
+  mdm_applied: string[];
 }

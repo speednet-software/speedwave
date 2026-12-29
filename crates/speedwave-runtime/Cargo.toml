@@ -11,6 +11,7 @@ homepage.workspace = true
 
 [dependencies]
 serde = { workspace = true }
+schemars = "1"
 serde_json = { workspace = true }
 serde_yaml_ng = { workspace = true }
 anyhow = { workspace = true }
@@ -36,7 +37,8 @@ base64 = "0.23"
 rand = "0.10.2"
 semver = "1"
 url = "2"
-tokio = { version = "1", default-features = false, features = ["sync", "rt", "net", "time"] }
+tokio = { version = "1", default-features = false, features = ["sync", "rt", "net", "time", "macros", "io-util"] }
+tokio-util = "0.7"
 axum = "0.8"
 parking_lot = "0.12"
 dashmap = "6"
@@ -122,7 +124,7 @@ name = "build_lock_cross_process"
 name = "ssot_enforcement"
 
 [[test]]
-name = "apply_transaction_behaviour"
+name = "prune_previous_bundle_behaviour"
 required-features = ["test-support"]
 
 [package.metadata.cargo-shear]

@@ -1,8 +1,8 @@
 use serde::Serialize;
-use speedwave_runtime::api::config;
 use speedwave_runtime::api::consts::DATA_DIR;
 use speedwave_runtime::api::pastes::{open_pastes_dir, PASTES_DIR};
 use speedwave_runtime::api::pinned_dir::PinnedDir;
+use speedwave_runtime::api::settings;
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::Write;
@@ -410,10 +410,11 @@ fn container_path_for(filename: &str) -> String {
 }
 
 fn resolve_project_dir(project: &str) -> Result<PathBuf, String> {
-    let user_config = config::load_user_config().map_err(|e| format!("config load: {e}"))?;
-    let entry = user_config
-        .find_project(project)
-        .ok_or_else(|| format!("project '{project}' not found"))?;
+    let machine = settings::load_machine().map_err(|e| format!("settings load: {e}"))?;
+    let entry = machine
+        .settings
+        .require_project(project)
+        .map_err(|e| e.to_string())?;
     let dir = PathBuf::from(&entry.dir);
     if !dir.is_dir() {
         return Err(format!(

@@ -12,10 +12,8 @@ import {
   addGitRepository,
   getGitRepositories,
   removeGitRepository,
-  restartLlmProxy,
 } from '../../services/tauri-commands.generated';
-import { ProjectStateService } from '../../services/project-state.service';
-import { LoggerService } from '../../services/logger.service';
+import { PendingChangesService } from '../../services/pending-changes.service';
 import { GitForgeService, GitRepositoriesView } from '../../models/integration';
 import { errorText } from '../../shared/error-text';
 
@@ -155,8 +153,7 @@ export class GitRepositoriesComponent {
   protected readonly busy = signal(false);
 
   private readonly tauri = inject(TauriService);
-  private readonly projectState = inject(ProjectStateService);
-  private readonly log = inject(LoggerService);
+  private readonly pendingChanges = inject(PendingChangesService);
 
   /** Reloads the view whenever the project or the service changes. */
   constructor() {
@@ -219,7 +216,7 @@ export class GitRepositoriesComponent {
         this.view.set(next);
         if (clearField) this.draft.set('');
       }
-      if (this.enabled()) await this.applyToProxy(project);
+      if (this.enabled()) void this.pendingChanges.refresh(project);
     } catch (e: unknown) {
       if (this.isShown(project, service)) this.error.set(errorText(e));
     } finally {
@@ -229,18 +226,5 @@ export class GitRepositoriesComponent {
 
   private isShown(project: string, service: GitForgeService): boolean {
     return this.project() === project && this.service() === service;
-  }
-
-  private async applyToProxy(project: string): Promise<void> {
-    if (!this.projectState.isSettledOn(project) || this.projectState.status() !== 'ready') {
-      this.projectState.requestRestartFor(project);
-      return;
-    }
-    try {
-      await restartLlmProxy(this.tauri, { project });
-    } catch (e: unknown) {
-      this.log.warn(`restart_llm_proxy failed, falling back to full restart: ${errorText(e)}`);
-      this.projectState.requestRestartFor(project);
-    }
   }
 }
