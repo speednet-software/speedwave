@@ -214,7 +214,7 @@ fn startup_failure_message(parsed: &serde_json::Value) -> Option<String> {
     })
 }
 
-pub(crate) fn utilization_fraction_to_percent(fraction: f64) -> Option<f64> {
+fn utilization_fraction_to_percent(fraction: f64) -> Option<f64> {
     if (0.0..=1.0).contains(&fraction) {
         Some(fraction * 100.0)
     } else {
@@ -222,3 +222,6 @@ pub(crate) fn utilization_fraction_to_percent(fraction: f64) -> Option<f64> {
         None
     }
 }
+
+#[cfg(test)]
+mod tests;

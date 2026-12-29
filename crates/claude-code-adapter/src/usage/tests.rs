@@ -69,3 +69,53 @@ fn counts_that_would_overflow_stop_at_the_maximum() {
 
     assert_eq!(snapshot.input_tokens, u64::MAX);
 }
+
+#[test]
+fn extract_cumulative_usage_sums_multiple_models() {
+    let parsed: serde_json::Value = serde_json::from_str(
+        r#"{
+            "modelUsage": {
+                "claude-opus-4-7": {"inputTokens":5,"outputTokens":3,"cacheReadInputTokens":0,"cacheCreationInputTokens":0},
+                "claude-sonnet-4-6": {"inputTokens":2,"outputTokens":1,"cacheReadInputTokens":10,"cacheCreationInputTokens":0}
+            }
+        }"#,
+    )
+    .unwrap();
+    let cumulative = extract_cumulative_usage(&parsed).unwrap();
+    assert_eq!(cumulative.input_tokens, 7);
+    assert_eq!(cumulative.output_tokens, 4);
+    assert_eq!(cumulative.cache_read_tokens, 10);
+    assert_eq!(cumulative.cache_write_tokens, 0);
+}
+
+#[test]
+fn extract_cumulative_usage_counts_json_float_counts() {
+    let parsed: serde_json::Value = serde_json::from_str(
+        r#"{
+            "modelUsage": {
+                "claude-opus-4-7": {"inputTokens":7.0,"outputTokens":20.0,"cacheReadInputTokens":5,"cacheCreationInputTokens":-1.0}
+            }
+        }"#,
+    )
+    .unwrap();
+
+    let cumulative = extract_cumulative_usage(&parsed).unwrap();
+
+    assert_eq!(
+        (
+            cumulative.input_tokens,
+            cumulative.output_tokens,
+            cumulative.cache_read_tokens,
+            cumulative.cache_write_tokens
+        ),
+        (7, 20, 5, 0)
+    );
+}
+
+#[test]
+fn extract_cumulative_usage_returns_none_for_absent_model_usage() {
+    let parsed: serde_json::Value = serde_json::from_str(r#"{"modelUsage": {}}"#).unwrap();
+    assert!(extract_cumulative_usage(&parsed).is_none());
+    let parsed2: serde_json::Value = serde_json::from_str(r#"{}"#).unwrap();
+    assert!(extract_cumulative_usage(&parsed2).is_none());
+}

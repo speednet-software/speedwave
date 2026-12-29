@@ -85,7 +85,7 @@ fn turn_usage_from_info(usage: &UsageInfo) -> TurnUsage {
     }
 }
 
-pub(crate) fn extract_cumulative_usage(parsed: &serde_json::Value) -> Option<TurnUsage> {
+fn extract_cumulative_usage(parsed: &serde_json::Value) -> Option<TurnUsage> {
     let model_usage = parsed["modelUsage"]
         .as_object()
         .filter(|usage| !usage.is_empty())?;

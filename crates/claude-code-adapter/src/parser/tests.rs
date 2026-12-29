@@ -6,8 +6,7 @@
 
 use super::*;
 use crate::control_request::{control_request_message, try_parse_control_request, ControlRequest};
-use crate::result::utilization_fraction_to_percent;
-use crate::usage::{dominant_model_by_output_tokens, extract_cumulative_usage};
+use crate::usage::dominant_model_by_output_tokens;
 use speedwave_harness_protocol::{
     CommandInfo, CommandKind, NormalizedToolInput, TaskState, ToolKind,
 };
@@ -2151,100 +2150,6 @@ fn parse_system_actionable_still_surfaces_as_error() {
     }
 }
 
-fn init_line_with_commands(commands: &[&str]) -> serde_json::Value {
-    serde_json::json!({
-        "type": "system",
-        "subtype": "init",
-        "session_id": "abc",
-        "model": "claude-opus-4-6",
-        "slash_commands": commands,
-        "plugins": [],
-        "agents": [],
-    })
-}
-
-fn system_init_commands(message: AdapterMessage) -> Option<Vec<CommandInfo>> {
-    match message {
-        AdapterMessage::SessionInit { slash_commands, .. } => slash_commands,
-        other => panic!("expected SessionInit, got {other:?}"),
-    }
-}
-
-fn visible_commands(init: &serde_json::Value) -> Option<Vec<CommandInfo>> {
-    let names = init["slash_commands"].as_array()?;
-    Some(
-        names
-            .iter()
-            .filter_map(|name| name.as_str())
-            .filter(|name| *name != "doctor")
-            .map(|name| CommandInfo {
-                name: name.to_string(),
-                description: None,
-                argument_hint: None,
-                kind: CommandKind::Builtin,
-                plugin: None,
-            })
-            .collect(),
-    )
-}
-
-#[test]
-fn parse_system_init_carries_the_commands_of_the_command_source() {
-    let mut parser = StreamParser::new();
-    parser.set_command_source(visible_commands);
-    let (message, _) =
-        parser.parse_system_message(&init_line_with_commands(&["clear", "doctor", "simplify"]));
-    let commands = system_init_commands(message.unwrap()).expect("init list");
-    let names: Vec<&str> = commands.iter().map(|c| c.name.as_str()).collect();
-    assert_eq!(names, vec!["clear", "simplify"]);
-}
-
-#[test]
-fn parse_system_init_without_a_command_source_carries_no_list() {
-    let mut parser = StreamParser::new();
-    let (message, _) = parser.parse_system_message(&init_line_with_commands(&["clear"]));
-    assert!(system_init_commands(message.unwrap()).is_none());
-}
-
-#[test]
-fn parse_system_init_without_a_slash_commands_key_carries_no_list() {
-    let mut parser = StreamParser::new();
-    parser.set_command_source(visible_commands);
-    let (message, _) = parser.parse_system_message(&serde_json::json!({
-        "type": "system",
-        "subtype": "init",
-        "session_id": "abc",
-        "model": "claude-opus-4-6",
-    }));
-    assert!(system_init_commands(message.unwrap()).is_none());
-}
-
-#[test]
-fn parse_system_init_keeps_the_list_when_the_model_is_missing() {
-    let mut parser = StreamParser::new();
-    parser.set_command_source(visible_commands);
-    let (message, _) = parser.parse_system_message(&serde_json::json!({
-        "type": "system",
-        "subtype": "init",
-        "session_id": "abc",
-        "slash_commands": ["simplify"],
-    }));
-    let commands = system_init_commands(message.unwrap()).expect("init list");
-    assert_eq!(commands.len(), 1);
-}
-
-#[test]
-fn parse_system_init_produces_log_entry() {
-    let mut parser = StreamParser::new();
-    let line = r#"{"type":"system","subtype":"init","model":"claude-opus-4-6"}"#;
-    let parsed: serde_json::Value = serde_json::from_str(line).unwrap();
-    let (chunk, log_entry) = parser.parse_system_message(&parsed);
-    assert!(chunk.is_some(), "expected Some(SystemInit)");
-    let entry = log_entry.unwrap();
-    assert_eq!(entry.prefix, "SYSTEM");
-    assert_eq!(entry.message, "init: model=claude-opus-4-6");
-}
-
 fn parse_rate_limit(line: &str) -> (AdapterMessage, LogEntry) {
     let mut parser = StreamParser::new();
     let parsed: serde_json::Value = serde_json::from_str(line).unwrap();
@@ -2309,13 +2214,6 @@ fn parse_rate_limit_event_ignores_a_utilization_that_is_not_a_fraction() {
             other => panic!("expected RateLimit, got {other:?}"),
         }
     }
-}
-
-#[test]
-fn utilization_fraction_bounds_map_to_zero_and_one_hundred_percent() {
-    assert_eq!(utilization_fraction_to_percent(0.0), Some(0.0));
-    assert_eq!(utilization_fraction_to_percent(1.0), Some(100.0));
-    assert_eq!(utilization_fraction_to_percent(f64::NAN), None);
 }
 
 #[test]
@@ -3360,48 +3258,6 @@ fn parse_result_with_negative_cost_delta_drops_turn_cost() {
 }
 
 #[test]
-fn extract_cumulative_usage_sums_multiple_models() {
-    let parsed: serde_json::Value = serde_json::from_str(
-        r#"{
-            "modelUsage": {
-                "claude-opus-4-7": {"inputTokens":5,"outputTokens":3,"cacheReadInputTokens":0,"cacheCreationInputTokens":0},
-                "claude-sonnet-4-6": {"inputTokens":2,"outputTokens":1,"cacheReadInputTokens":10,"cacheCreationInputTokens":0}
-            }
-        }"#,
-    )
-    .unwrap();
-    let cumulative = extract_cumulative_usage(&parsed).unwrap();
-    assert_eq!(cumulative.input_tokens, 7);
-    assert_eq!(cumulative.output_tokens, 4);
-    assert_eq!(cumulative.cache_read_tokens, 10);
-    assert_eq!(cumulative.cache_write_tokens, 0);
-}
-
-#[test]
-fn extract_cumulative_usage_counts_json_float_counts() {
-    let parsed: serde_json::Value = serde_json::from_str(
-        r#"{
-            "modelUsage": {
-                "claude-opus-4-7": {"inputTokens":7.0,"outputTokens":20.0,"cacheReadInputTokens":5,"cacheCreationInputTokens":-1.0}
-            }
-        }"#,
-    )
-    .unwrap();
-
-    let cumulative = extract_cumulative_usage(&parsed).unwrap();
-
-    assert_eq!(
-        (
-            cumulative.input_tokens,
-            cumulative.output_tokens,
-            cumulative.cache_read_tokens,
-            cumulative.cache_write_tokens
-        ),
-        (7, 20, 5, 0)
-    );
-}
-
-#[test]
 fn the_dominant_model_counts_a_json_float_output_count() {
     let parsed: serde_json::Value = serde_json::from_str(
         r#"{"claude-haiku-4-5": {"outputTokens": 3}, "claude-fable-5": {"outputTokens": 9.0}}"#,
@@ -3412,14 +3268,6 @@ fn the_dominant_model_counts_a_json_float_output_count() {
         dominant_model_by_output_tokens(parsed.as_object()).as_deref(),
         Some("claude-fable-5")
     );
-}
-
-#[test]
-fn extract_cumulative_usage_returns_none_for_absent_model_usage() {
-    let parsed: serde_json::Value = serde_json::from_str(r#"{"modelUsage": {}}"#).unwrap();
-    assert!(extract_cumulative_usage(&parsed).is_none());
-    let parsed2: serde_json::Value = serde_json::from_str(r#"{}"#).unwrap();
-    assert!(extract_cumulative_usage(&parsed2).is_none());
 }
 
 #[test]
@@ -3512,21 +3360,6 @@ fn stream_parser_session_log_entries_carry_no_user_content() {
             "a known value reached the session log: {entry}"
         );
     }
-}
-
-#[test]
-fn system_message_log_entry_names_size_and_pattern_only() {
-    let mut parser = StreamParser::new();
-    let parsed = serde_json::json!({"type":"system","message":"You hit your limit"});
-    let (chunk, entry) = parser.parse_system_message(&parsed);
-    assert!(
-        chunk.is_some(),
-        "an actionable message still reaches the UI"
-    );
-    assert_eq!(
-        entry.expect("system text is logged").message,
-        "message: 18 chars, actionable pattern: hit your limit"
-    );
 }
 
 #[test]

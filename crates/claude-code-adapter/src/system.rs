@@ -141,7 +141,7 @@ impl StreamParser {
         }
     }
 
-    pub(crate) fn parse_system_message(
+    fn parse_system_message(
         &mut self,
         parsed: &serde_json::Value,
     ) -> (Option<AdapterMessage>, Option<LogEntry>) {
@@ -240,3 +240,6 @@ fn task_state_from_status(status: &str) -> Option<TaskState> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod tests;
