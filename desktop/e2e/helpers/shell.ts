@@ -48,7 +48,7 @@ function readBarUi(): Promise<BarUi> {
   }));
 }
 
-async function activeProjectName(): Promise<string> {
+async function defaultProjectName(): Promise<string> {
   const projects = await invokeOr<{ default_project: string | null } | null>(null, 'list_projects');
   const project = projects?.default_project;
   if (!project) throw new Error('no default project');
@@ -112,7 +112,7 @@ async function waitForRefreshedBar(): Promise<void> {
 }
 
 export async function servicesWaitingForRestart(): Promise<string[]> {
-  const project = await activeProjectName();
+  const project = await defaultProjectName();
   const pending = await invokeOr<PendingChangesView | null>(null, 'get_pending_changes', {
     project,
   });
@@ -134,7 +134,7 @@ export async function waitForChatApply(timeoutMs = RESTART_WAIT_MS): Promise<voi
 }
 
 export async function requestBackendRestart(timeoutMs = RESTART_WAIT_MS): Promise<void> {
-  const project = await activeProjectName();
+  const project = await defaultProjectName();
   await browser.execute((name) => {
     const w = window as unknown as {
       __e2eRecreate: RecreateRun;

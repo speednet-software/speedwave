@@ -1,17 +1,3 @@
-/**
- * Project Management E2E tests.
- *
- * Verifies adding a second project via the project switcher and
- * switching between projects. Also verifies container health after
- * each operation (covering both add_project and set_default_project
- * backend code paths). Runs after setup and navigation specs
- * have completed — the app is on the shell with 'e2e-test' as the default project.
- *
- * The second project directory must exist before the test runs.
- * The e2e runner (Makefile / e2e-vm.sh) creates it. All assertions
- * use `data-testid` attributes — never UX-volatile text content.
- */
-
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -19,11 +5,11 @@ import * as path from 'node:path';
 import { waitForHealthy } from '../helpers/health';
 import { mockDialogOpen, clearDialogMock } from '../helpers/dialog-mock';
 import {
-  activeProjectSlug,
+  defaultProjectSlug,
   containersRunning,
   openProjectSwitcher,
   projectRegistered,
-  switchToProject,
+  makeDefaultProject,
 } from '../helpers/projects';
 import { FLAKY_STEP_RETRIES, waitForShellReady } from '../helpers/shell';
 import { invokeCommand } from '../helpers/tauri-invoke';
@@ -161,18 +147,7 @@ describe('Project Management', function () {
       this.retries(FLAKY_STEP_RETRIES);
       this.timeout(180_000);
 
-      await waitForShellReady();
-
-      await openProjectSwitcher();
-
-      const makeDefault = await $('[data-testid="project-switcher-make-default-e2e-test"]');
-      if (await makeDefault.isExisting()) await makeDefault.click();
-      await (await $('[data-testid="project-switcher-item-e2e-test"]')).click();
-
-      await browser.waitUntil(async () => (await activeProjectSlug()) === 'e2e-test', {
-        timeout: 150_000,
-        timeoutMsg: 'default_project did not become e2e-test',
-      });
+      await makeDefaultProject('e2e-test', 150_000);
     });
 
     it('should reflect the switched project in settings', async function () {
@@ -184,7 +159,7 @@ describe('Project Management', function () {
       const title = await $('[data-testid="settings-title"]');
       await title.waitForExist({ timeout: 10_000 });
 
-      await browser.waitUntil(async () => (await activeProjectSlug()) === 'e2e-test', {
+      await browser.waitUntil(async () => (await defaultProjectSlug()) === 'e2e-test', {
         timeout: 10_000,
         timeoutMsg: 'list_projects default_project did not stabilise on e2e-test',
       });
@@ -223,7 +198,7 @@ describe('Project Management', function () {
     it('switches back to e2e-test for the remaining specs', async function () {
       this.retries(FLAKY_STEP_RETRIES);
       this.timeout(240_000);
-      await switchToProject('e2e-test');
+      await makeDefaultProject('e2e-test');
       await waitForHealthy('e2e-test');
     });
   });
@@ -242,7 +217,7 @@ describe('Project Management', function () {
       const removal = await invokeCommand<void>('remove_project', { name: 'e2e-test' });
       expect(removal.ok).toBe(false);
 
-      expect(await activeProjectSlug()).toBe('e2e-test');
+      expect(await defaultProjectSlug()).toBe('e2e-test');
       await (await $('[data-testid="project-pill"]')).click();
     });
 
@@ -264,13 +239,13 @@ describe('Project Management', function () {
       });
       await (await modal.$('[data-testid="create-project-name"]')).setValue(THIRD_PROJECT_NAME);
       await (await modal.$('[data-testid="create-project-submit"]')).click();
-      await browser.waitUntil(async () => (await activeProjectSlug()) === THIRD_PROJECT_NAME, {
+      await browser.waitUntil(async () => (await defaultProjectSlug()) === THIRD_PROJECT_NAME, {
         timeout: 150_000,
         timeoutMsg: 'add_project for the disposable project did not complete',
       });
       await clearDialogMock();
 
-      await switchToProject('e2e-test');
+      await makeDefaultProject('e2e-test');
 
       await openProjectSwitcher('project-switcher-dropdown never reopened');
       await (await $(`[data-testid="project-switcher-item-${THIRD_PROJECT_NAME}"]`)).moveTo();
@@ -299,7 +274,7 @@ describe('Project Management', function () {
         reverse: true,
         timeoutMsg: 'removed project still listed in the switcher',
       });
-      expect(await activeProjectSlug()).toBe('e2e-test');
+      expect(await defaultProjectSlug()).toBe('e2e-test');
       await (await $('[data-testid="project-pill"]')).click();
       await waitForHealthy('e2e-test');
     });

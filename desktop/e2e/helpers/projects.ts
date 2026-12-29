@@ -5,13 +5,11 @@
 import { waitForShellReady } from './shell';
 import { invokeOr } from './tauri-invoke';
 
-/** Returns the slug of the default project from `__TAURI_INTERNALS__`. */
-export async function activeProjectSlug(): Promise<string | null> {
+export async function defaultProjectSlug(): Promise<string | null> {
   const projects = await invokeOr<{ default_project: string | null } | null>(null, 'list_projects');
   return projects?.default_project ?? null;
 }
 
-/** Whether `list_projects` holds a project with this name. */
 export async function projectRegistered(slug: string): Promise<boolean> {
   const projects = await invokeOr<{ projects: Array<{ name: string }> } | null>(
     null,
@@ -35,14 +33,16 @@ export async function openProjectSwitcher(
   );
 }
 
-/** Makes `slug` the default project and shows it in the views, waiting for `list_projects` to report it. */
-export async function switchToProject(slug: string, timeoutMs = 180_000): Promise<void> {
+export async function makeDefaultProject(slug: string, timeoutMs = 180_000): Promise<void> {
   await waitForShellReady();
   await openProjectSwitcher();
-  const makeDefault = await $(`[data-testid="project-switcher-make-default-${slug}"]`);
-  if (await makeDefault.isExisting()) await makeDefault.click();
+  if ((await defaultProjectSlug()) !== slug) {
+    const makeDefault = await $(`[data-testid="project-switcher-make-default-${slug}"]`);
+    await makeDefault.waitForClickable({ timeout: 10_000 });
+    await makeDefault.click();
+  }
   await (await $(`[data-testid="project-switcher-item-${slug}"]`)).click();
-  await browser.waitUntil(async () => (await activeProjectSlug()) === slug, {
+  await browser.waitUntil(async () => (await defaultProjectSlug()) === slug, {
     timeout: timeoutMs,
     timeoutMsg: `default_project did not become ${slug}`,
   });

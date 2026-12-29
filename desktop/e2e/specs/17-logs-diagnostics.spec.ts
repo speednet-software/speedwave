@@ -10,15 +10,15 @@
  * Runs after spec 16 on e2e-test (containers running) and before spec 07.
  */
 
-import { switchToProject, activeProjectSlug } from '../helpers/projects';
+import { makeDefaultProject, defaultProjectSlug } from '../helpers/projects';
 
 const LLM_PROJECT = 'e2e-test';
 
 describe('Logs & Diagnostics', function () {
   before(async function () {
     this.timeout(180_000);
-    if ((await activeProjectSlug()) !== LLM_PROJECT) {
-      await switchToProject(LLM_PROJECT);
+    if ((await defaultProjectSlug()) !== LLM_PROJECT) {
+      await makeDefaultProject(LLM_PROJECT);
     }
   });
 

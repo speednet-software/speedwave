@@ -3,7 +3,7 @@
  * Uses data-testid only; fails fast if setup incomplete.
  */
 
-import { activeProjectSlug } from '../helpers/projects';
+import { defaultProjectSlug } from '../helpers/projects';
 
 describe('Navigation', function () {
   before(async function () {
@@ -88,6 +88,6 @@ describe('Navigation', function () {
     this.timeout(15_000);
     const pill = await $('[data-testid="project-pill"]');
     await pill.waitForExist({ timeout: 5_000 });
-    expect(await activeProjectSlug()).toBe('e2e-test');
+    expect(await defaultProjectSlug()).toBe('e2e-test');
   });
 });

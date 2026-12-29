@@ -13,7 +13,7 @@
 import * as http from 'node:http';
 
 import { preserveSessionLogs } from '../helpers/engine';
-import { switchToProject, activeProjectSlug } from '../helpers/projects';
+import { makeDefaultProject, defaultProjectSlug } from '../helpers/projects';
 import { invokeOr } from '../helpers/tauri-invoke';
 
 const E2E_PROJECT_NAME = 'e2e-test';
@@ -94,8 +94,8 @@ function waitForPort(port: number, timeoutMs: number): Promise<void> {
 describe('Factory Reset', function () {
   before(async function () {
     this.timeout(180_000);
-    if ((await activeProjectSlug()) !== E2E_PROJECT_NAME) {
-      await switchToProject(E2E_PROJECT_NAME);
+    if ((await defaultProjectSlug()) !== E2E_PROJECT_NAME) {
+      await makeDefaultProject(E2E_PROJECT_NAME);
     }
   });
 
@@ -116,7 +116,7 @@ describe('Factory Reset', function () {
       timeoutMsg: 'Settings page heading not found',
     });
     expect(await title.isDisplayed()).toBe(true);
-    expect(await activeProjectSlug()).toBe(E2E_PROJECT_NAME);
+    expect(await defaultProjectSlug()).toBe(E2E_PROJECT_NAME);
   });
 
   it('should wipe state and restart the app', async function () {
