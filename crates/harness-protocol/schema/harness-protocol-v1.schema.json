@@ -2356,7 +2356,7 @@
       "type": "object"
     },
     "ToolKind": {
-      "description": "Kind of a tool call, a label for the UI. The model never sees it.",
+      "description": "Kind of a tool call, a label for the UI.",
       "oneOf": [
         {
           "const": "bash",
