@@ -257,17 +257,8 @@ pub fn check_registered(name: &str) -> anyhow::Result<()> {
 }
 
 /// Names of the registered projects.
-pub fn registered_project_names() -> Vec<String> {
-    settings::load_machine()
-        .map(|loaded| {
-            loaded
-                .settings
-                .projects
-                .into_iter()
-                .map(|p| p.name)
-                .collect()
-        })
-        .unwrap_or_default()
+pub fn registered_project_names() -> anyhow::Result<Vec<String>> {
+    registered_names_in(crate::consts::data_dir())
 }
 
 /// Sets the default project.
@@ -280,7 +271,7 @@ fn remove_project_with_data_dir(name: &str, data_dir: &Path) -> anyhow::Result<(
 
     let mut removed = Ok(());
     settings::update_machine_in(data_dir, |machine| {
-        removed = removable_position(machine, name).map(|_| drop_project(machine, name));
+        removed = registered_position(machine, name).map(|_| drop_project(machine, name));
     })?;
     removed?;
 
@@ -288,10 +279,20 @@ fn remove_project_with_data_dir(name: &str, data_dir: &Path) -> anyhow::Result<(
     Ok(())
 }
 
+fn registered_names_in(data_dir: &Path) -> anyhow::Result<Vec<String>> {
+    let machine = settings::load_machine_in(data_dir)?;
+    Ok(machine
+        .settings
+        .projects
+        .into_iter()
+        .map(|p| p.name)
+        .collect())
+}
+
 fn check_registered_in(name: &str, data_dir: &Path) -> anyhow::Result<()> {
     validation::validate_project_name(name)?;
     let machine = settings::load_machine_in(data_dir)?;
-    removable_position(&machine.settings, name).map(|_| ())
+    registered_position(&machine.settings, name).map(|_| ())
 }
 
 fn set_default_project_in(name: &str, data_dir: &Path) -> anyhow::Result<()> {
@@ -308,7 +309,7 @@ fn set_default_project_in(name: &str, data_dir: &Path) -> anyhow::Result<()> {
     chosen
 }
 
-fn removable_position(machine: &MachineSettings, name: &str) -> anyhow::Result<usize> {
+fn registered_position(machine: &MachineSettings, name: &str) -> anyhow::Result<usize> {
     machine
         .projects
         .iter()
@@ -1134,6 +1135,18 @@ mod tests {
         assert!(
             !data_dir.join("usage").join("first").exists(),
             "usage/first must be removed on project removal"
+        );
+    }
+
+    #[test]
+    fn the_registered_names_are_the_names_of_the_machine_projects() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        add_two(tmp.path(), &data_dir);
+
+        assert_eq!(
+            registered_names_in(&data_dir).unwrap(),
+            vec!["first".to_string(), "second".to_string()]
         );
     }
 

@@ -80,8 +80,8 @@ pub fn machine_file_exists(data_dir: &Path) -> bool {
     io::exists(&io::machine_path(data_dir))
 }
 
-/// Edits the machine file under its lock.
-pub fn rewrite_machine_file(
+#[doc(hidden)]
+pub fn migrate_machine_file(
     data_dir: &Path,
     edit: impl FnOnce(&mut Value) -> bool,
 ) -> Result<(), SettingsError> {
@@ -833,16 +833,16 @@ mod tests {
     }
 
     #[test]
-    fn a_rewrite_of_the_machine_file_is_written_only_when_the_edit_reports_a_change() {
+    fn a_machine_file_migration_is_written_only_when_the_edit_reports_a_change() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("settings.json");
         let text = "{\"projects\":[],   \"x\": 1}";
         std::fs::write(&path, text).unwrap();
 
-        rewrite_machine_file(tmp.path(), |_| false).unwrap();
+        migrate_machine_file(tmp.path(), |_| false).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
 
-        rewrite_machine_file(tmp.path(), |value| {
+        migrate_machine_file(tmp.path(), |value| {
             value["x"] = json!(2);
             true
         })
@@ -853,25 +853,12 @@ mod tests {
     }
 
     #[test]
-    fn a_rewrite_without_a_machine_file_does_not_call_the_edit_or_create_the_file() {
+    fn a_machine_file_migration_without_a_file_does_not_call_the_edit_or_create_the_file() {
         let tmp = tempfile::tempdir().unwrap();
 
-        rewrite_machine_file(tmp.path(), |_| panic!("no file to edit")).unwrap();
+        migrate_machine_file(tmp.path(), |_| panic!("no file to edit")).unwrap();
 
         assert!(!machine_file_exists(tmp.path()));
-    }
-
-    #[test]
-    fn a_rewrite_of_a_corrupt_machine_file_fails_with_the_position() {
-        let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(tmp.path().join("settings.json"), "{\n  \"a\": SECRET\n}").unwrap();
-
-        let error = rewrite_machine_file(tmp.path(), |_| true)
-            .unwrap_err()
-            .to_string();
-
-        assert!(error.contains("line 2"), "{error}");
-        assert!(!error.contains("SECRET"), "{error}");
     }
 
     #[test]

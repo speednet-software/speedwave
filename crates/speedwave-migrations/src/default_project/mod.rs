@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use serde_json::{Map, Value};
-use speedwave_runtime::api::settings::rewrite_machine_file;
+use speedwave_runtime::api::settings::{migrate_machine_file, SettingsError};
 
 use crate::Migration;
 
@@ -14,11 +14,20 @@ const OLD_KEY: &str = "active_project";
 const NEW_KEY: &str = "default_project";
 
 fn migrate(data_dir: &Path, _messages: &mut Vec<String>) -> Result<(), String> {
-    rewrite_machine_file(data_dir, |value| {
+    migrate_machine_file(data_dir, |value| {
         let machine = value.as_object_mut().filter(|m| m.contains_key(OLD_KEY));
         machine.map(replace_key).is_some()
     })
-    .map_err(|e| e.to_string())
+    .map_err(|e| failure_text(&e))
+}
+
+fn failure_text(error: &SettingsError) -> String {
+    match error {
+        SettingsError::Corrupt { line, column, .. } => {
+            format!("settings.json is not valid JSON at line {line} column {column}")
+        }
+        _ => "cannot rewrite settings.json".to_string(),
+    }
 }
 
 fn replace_key(machine: &mut Map<String, Value>) {
@@ -140,30 +149,7 @@ mod tests {
     }
 
     #[test]
-    fn a_file_without_an_active_project_is_not_rewritten() {
-        let tmp = tempfile::tempdir().unwrap();
-        let text = "{\"projects\":[],   \"default_project\": null}";
-        std::fs::write(tmp.path().join(MACHINE_FILE), text).unwrap();
-
-        assert_eq!(run(tmp.path()), Ok(()));
-
-        assert_eq!(
-            std::fs::read_to_string(tmp.path().join(MACHINE_FILE)).unwrap(),
-            text
-        );
-    }
-
-    #[test]
-    fn a_data_dir_without_a_machine_file_has_nothing_to_migrate() {
-        let tmp = tempfile::tempdir().unwrap();
-
-        assert_eq!(run(tmp.path()), Ok(()));
-
-        assert!(!tmp.path().join(MACHINE_FILE).exists());
-    }
-
-    #[test]
-    fn an_unreadable_machine_file_fails_with_the_position_and_no_content() {
+    fn a_corrupt_machine_file_fails_with_the_position_and_neither_path_nor_content() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(
             tmp.path().join(MACHINE_FILE),
@@ -173,7 +159,17 @@ mod tests {
 
         let error = run(tmp.path()).unwrap_err();
 
-        assert!(error.contains("line 2"), "{error}");
-        assert!(!error.contains("SECRET-VALUE"), "{error}");
+        assert_eq!(error, "settings.json is not valid JSON at line 2 column 21");
+        assert!(!error.contains(tmp.path().to_str().unwrap()), "{error}");
+    }
+
+    #[test]
+    fn an_unreadable_machine_file_fails_without_the_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(tmp.path().join(MACHINE_FILE)).unwrap();
+
+        let error = run(tmp.path()).unwrap_err();
+
+        assert_eq!(error, "cannot rewrite settings.json");
     }
 }
