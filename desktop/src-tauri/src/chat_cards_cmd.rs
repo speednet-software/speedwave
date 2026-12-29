@@ -101,7 +101,7 @@ mod tests {
     fn a_card_with_an_invalid_session_id_is_skipped() {
         let open = restorable(saved(
             vec![
-                card(ID_A, "acme", Some("\u{1b}]0;x\u{7}")),
+                card(ID_A, "acme", Some("not-a-uuid")),
                 card(ID_B, "acme", Some(SESSION)),
             ],
             ID_B,
