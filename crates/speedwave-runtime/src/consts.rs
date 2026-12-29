@@ -19,6 +19,62 @@ pub const CLAUDE_HOME_SUBDIR: &str = "claude-home";
 pub(crate) const CLI_SESSION_LOCK_FILE: &str = "cli-session.lock";
 pub(crate) const CLAUDE_MANAGED_SUBDIR: &str = "claude-managed";
 pub(crate) const CHAT_HISTORY_SUBDIR: &str = "chat-history";
+pub(crate) struct ProjectDataRoot {
+    pub(crate) subdir: &'static str,
+    pub(crate) owner_only: bool,
+}
+
+pub(crate) const PROJECT_DATA_ROOTS: &[ProjectDataRoot] = &[
+    ProjectDataRoot {
+        subdir: "tokens",
+        owner_only: true,
+    },
+    ProjectDataRoot {
+        subdir: "compose",
+        owner_only: false,
+    },
+    ProjectDataRoot {
+        subdir: "context",
+        owner_only: false,
+    },
+    ProjectDataRoot {
+        subdir: CLAUDE_HOME_SUBDIR,
+        owner_only: false,
+    },
+    ProjectDataRoot {
+        subdir: "policies",
+        owner_only: false,
+    },
+    ProjectDataRoot {
+        subdir: "proxy",
+        owner_only: false,
+    },
+    ProjectDataRoot {
+        subdir: "snapshots",
+        owner_only: true,
+    },
+    ProjectDataRoot {
+        subdir: "usage",
+        owner_only: false,
+    },
+    ProjectDataRoot {
+        subdir: OAUTH_SUBDIR,
+        owner_only: true,
+    },
+    ProjectDataRoot {
+        subdir: "projects",
+        owner_only: false,
+    },
+    ProjectDataRoot {
+        subdir: CLAUDE_MANAGED_SUBDIR,
+        owner_only: true,
+    },
+    ProjectDataRoot {
+        subdir: CHAT_HISTORY_SUBDIR,
+        owner_only: true,
+    },
+];
+
 pub(crate) const MANAGED_SETTINGS_FILE: &str = "managed-settings.json";
 pub(crate) const MANAGED_CONFIG_VENDOR_DIR: &str = "Speedwave";
 const MANAGED_CONFIG_FILE_STEM: &str = "managed-config";

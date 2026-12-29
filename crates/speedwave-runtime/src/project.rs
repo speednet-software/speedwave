@@ -3,19 +3,8 @@ use crate::{compose, config, runtime, validation};
 use std::path::Path;
 
 fn cleanup_project_dirs_in(project: &str, data_dir: &Path) {
-    for sub in &[
-        "tokens",
-        "compose",
-        "context",
-        crate::consts::CLAUDE_HOME_SUBDIR,
-        "policies",
-        "proxy",
-        "snapshots",
-        "usage",
-        crate::consts::OAUTH_SUBDIR,
-        "projects",
-    ] {
-        let dir = data_dir.join(sub).join(project);
+    for root in crate::consts::PROJECT_DATA_ROOTS {
+        let dir = data_dir.join(root.subdir).join(project);
         if let Err(e) = std::fs::remove_dir_all(&dir) {
             if e.kind() != std::io::ErrorKind::NotFound {
                 log::warn!(
@@ -500,6 +489,36 @@ mod tests {
         let data_dir = tmp.path().join("data");
         std::fs::create_dir_all(&data_dir).unwrap();
         cleanup_project_dirs_in("nonexistent-test-project-xyz", &data_dir);
+    }
+
+    #[test]
+    fn removing_a_project_removes_its_chat_history_and_managed_settings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        for subdir in [
+            crate::consts::CHAT_HISTORY_SUBDIR,
+            crate::consts::CLAUDE_MANAGED_SUBDIR,
+        ] {
+            for project in ["gone", "kept"] {
+                let dir = data_dir.join(subdir).join(project);
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(dir.join("data.json"), "{}").unwrap();
+            }
+        }
+
+        cleanup_project_dirs_in("gone", &data_dir);
+
+        for subdir in [
+            crate::consts::CHAT_HISTORY_SUBDIR,
+            crate::consts::CLAUDE_MANAGED_SUBDIR,
+        ] {
+            assert!(!data_dir.join(subdir).join("gone").exists());
+            assert!(data_dir
+                .join(subdir)
+                .join("kept")
+                .join("data.json")
+                .exists());
+        }
     }
 
     #[cfg(unix)]

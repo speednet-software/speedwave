@@ -69,20 +69,20 @@ pub(crate) fn protected_trees(
 
 #[cfg(unix)]
 fn protected_roots(data_dir: &std::path::Path) -> Vec<std::path::PathBuf> {
-    vec![
-        data_dir.join("snapshots"),
-        data_dir.join("tokens"),
-        data_dir.join(consts::OAUTH_SUBDIR),
-        data_dir.join("ide-bridge"),
-        data_dir.join(speedwave_browser_protocol::BRIDGE_LOCK_SUBDIR),
-        data_dir
-            .join(speedwave_browser_protocol::BROWSER_SUBDIR)
-            .join(consts::BROWSER_MCP_LOCK_FILE),
-        data_dir.join(consts::CLAUDE_MANAGED_SUBDIR),
-        data_dir.join(consts::CHAT_HISTORY_SUBDIR),
-        data_dir.join(crate::bundle::BUNDLE_STATE_FILE),
-        data_dir.join(consts::MCP_OS_LOCK_FILE),
-    ]
+    consts::PROJECT_DATA_ROOTS
+        .iter()
+        .filter(|root| root.owner_only)
+        .map(|root| data_dir.join(root.subdir))
+        .chain([
+            data_dir.join("ide-bridge"),
+            data_dir.join(speedwave_browser_protocol::BRIDGE_LOCK_SUBDIR),
+            data_dir
+                .join(speedwave_browser_protocol::BROWSER_SUBDIR)
+                .join(consts::BROWSER_MCP_LOCK_FILE),
+            data_dir.join(crate::bundle::BUNDLE_STATE_FILE),
+            data_dir.join(consts::MCP_OS_LOCK_FILE),
+        ])
+        .collect()
 }
 
 #[cfg(unix)]
