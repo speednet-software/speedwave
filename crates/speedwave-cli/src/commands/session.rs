@@ -138,14 +138,25 @@ pub(super) fn run(project: ProjectContext, runtime: LockedRuntime) -> anyhow::Re
 
 fn require_sign_in(project: &str, runtime: &LockedRuntime) -> anyhow::Result<()> {
     let plugin = harness::claude_code();
-    let signed_in = harness::check_signed_in(plugin, runtime, project, |_, _| Ok(()))?;
-    if !signed_in {
-        anyhow::bail!(
-            "{} is not signed in. Sign in with: speedwave login --project {project}",
-            plugin.manifest().name
-        );
+    let probed = harness::check_signed_in(plugin, runtime, project, |_, _| Ok(()));
+    sign_in_verdict(probed, &plugin.manifest().name, project)
+}
+
+fn sign_in_verdict(
+    probed: anyhow::Result<bool>,
+    harness_name: &str,
+    project: &str,
+) -> anyhow::Result<()> {
+    match probed {
+        Ok(true) => Ok(()),
+        Ok(false) => anyhow::bail!(
+            "{harness_name} is not signed in. Sign in with: speedwave login --project {project}"
+        ),
+        Err(e) => {
+            log::warn!("the sign-in probe failed, starting the terminal session anyway: {e:#}");
+            Ok(())
+        }
     }
-    Ok(())
 }
 
 fn attach_to_running_stack(
@@ -295,6 +306,28 @@ fn reconnect_warning(project: &str, service: &str) -> String {
 )]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_signed_in_harness_starts_the_session() {
+        assert!(sign_in_verdict(Ok(true), "Claude Code", "proj").is_ok());
+    }
+
+    #[test]
+    fn a_signed_out_harness_refuses_to_start_and_names_the_login_command() {
+        let error = sign_in_verdict(Ok(false), "Claude Code", "proj").unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            "Claude Code is not signed in. Sign in with: speedwave login --project proj"
+        );
+    }
+
+    #[test]
+    fn a_failed_probe_does_not_lock_the_user_out() {
+        let probe_error = anyhow::anyhow!("exec timed out");
+
+        assert!(sign_in_verdict(Err(probe_error), "Claude Code", "proj").is_ok());
+    }
 
     #[test]
     fn reconnect_warning_is_reported_once_per_service() {
