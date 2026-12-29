@@ -13,11 +13,16 @@ use std::io::{self, BufRead, Write};
 const CONFIG_FILE: &str = "fake-claude.json";
 const ARGS_FILE: &str = "args.json";
 const STDIN_FILE: &str = "stdin.ndjson";
+const DISCOVERY_RUNS_FILE: &str = "discovery-runs.ndjson";
 
 fn main() {
     let config: Value =
         serde_json::from_str(&fs::read_to_string(CONFIG_FILE).expect("config file")).unwrap();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--max-turns") {
+        discover(&config, &args);
+        return;
+    }
     fs::write(ARGS_FILE, serde_json::to_string(&args).unwrap()).unwrap();
     let mut record = OpenOptions::new()
         .create(true)
@@ -30,10 +35,45 @@ fn main() {
         writeln!(record, "{line}").unwrap();
         let parsed: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
         match parsed["type"].as_str() {
-            Some("user") => play_turn(&config, &mut out),
+            Some("user") => {
+                play_turn(&config, &mut out);
+                if let Some(code) = config["exit_after_turn"].as_i64() {
+                    std::process::exit(i32::try_from(code).unwrap());
+                }
+            }
             Some("control_request") => answer_control(&config, &parsed, &mut out),
             _ => {}
         }
+    }
+}
+
+fn discover(config: &Value, args: &[String]) {
+    let mut runs = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(DISCOVERY_RUNS_FILE)
+        .unwrap();
+    let run = json!({
+        "args": args,
+        "marker": std::env::var("SPW_SESSION_DISCOVERY").ok(),
+        "base_url": std::env::var("ANTHROPIC_BASE_URL").ok(),
+    });
+    writeln!(runs, "{run}").unwrap();
+    let plan = &config["discovery"];
+    if plan["block"].as_bool() == Some(true) {
+        std::thread::sleep(std::time::Duration::from_secs(60));
+        return;
+    }
+    if let Some(init) = plan.get("init") {
+        let mut out = io::stdout().lock();
+        writeln!(out, "{init}").unwrap();
+        out.flush().unwrap();
+        if plan["linger"].as_bool() == Some(true) {
+            std::thread::sleep(std::time::Duration::from_secs(60));
+        }
+    }
+    if let Some(code) = plan["exit_code"].as_i64() {
+        std::process::exit(i32::try_from(code).unwrap());
     }
 }
 

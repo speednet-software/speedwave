@@ -125,8 +125,87 @@ fn a_value_that_starts_with_a_dash_is_refused() {
     for (field, launch) in launches {
         assert_eq!(
             claude_args(&launch),
-            Err(FlagLikeValue { field }),
+            Err(LaunchRefused::FlagLikeValue { field }),
             "{field}"
+        );
+    }
+}
+
+#[test]
+fn extra_arguments_and_settings_land_between_the_default_flags_and_the_effort() {
+    let extra = vec![
+        "--append-system-prompt".to_string(),
+        "a text that is long".to_string(),
+    ];
+    let args = claude_args(&Launch {
+        extra_flags: &extra,
+        settings: Some("{\"modelPicker\":{}}"),
+        effort: Some("low"),
+        ..Launch::default()
+    })
+    .unwrap();
+    let at = position(&args, "--append-system-prompt");
+    assert_eq!(args[at + 1], "a text that is long");
+    assert!(position(&args, "--ide") < at);
+    assert!(at + 1 < position(&args, "--effort"));
+    assert!(position(&args, "--effort") < position(&args, "--settings"));
+    assert_eq!(
+        args[position(&args, "--settings") + 1],
+        "{\"modelPicker\":{}}"
+    );
+}
+
+#[test]
+fn extra_arguments_may_not_start_with_a_value() {
+    let extra = vec!["value".to_string()];
+    let launch = Launch {
+        extra_flags: &extra,
+        ..Launch::default()
+    };
+    assert_eq!(
+        claude_args(&launch),
+        Err(LaunchRefused::ArgsNotStartingWithFlag)
+    );
+}
+
+#[test]
+fn extra_arguments_may_not_set_a_flag_the_adapter_sets_itself() {
+    for reserved in [
+        "--model",
+        "--model=opus",
+        "--effort",
+        "--settings",
+        "--resume",
+        "--resume-session-at",
+        "--output-format",
+        "--input-format",
+        "--permission-prompt-tool",
+        "-p",
+    ] {
+        let extra = vec!["--verbose".to_string(), reserved.to_string()];
+        let launch = Launch {
+            extra_flags: &extra,
+            ..Launch::default()
+        };
+        assert_eq!(
+            claude_args(&launch),
+            Err(LaunchRefused::ReservedFlag),
+            "{reserved}"
+        );
+    }
+}
+
+#[test]
+fn settings_must_be_a_json_object() {
+    for settings in ["/etc/passwd", "[1]", "{not json", "\"text\"", "--model"] {
+        let launch = Launch {
+            settings: Some(settings),
+            ..Launch::default()
+        };
+        assert_eq!(
+            claude_args(&launch),
+            Err(LaunchRefused::SettingsNotObject),
+            "{settings}"
         );
     }
 }

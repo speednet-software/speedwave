@@ -1008,8 +1008,8 @@ fn get_conversation_rejects_invalid_session_id() {
     let tmp = tempfile::tempdir().unwrap();
     setup_sessions_dir(tmp.path());
 
-    let result = read_conversation(tmp.path(), "../escape");
-    assert!(result.is_err());
+    let error = read_conversation(tmp.path(), "../escape").unwrap_err();
+    assert_eq!(error.failure().code, OperationErrorCode::InvalidRequest);
 }
 
 #[test]
@@ -1017,8 +1017,8 @@ fn get_conversation_returns_error_for_missing_file() {
     let tmp = tempfile::tempdir().unwrap();
     setup_sessions_dir(tmp.path());
 
-    let result = read_conversation(tmp.path(), "abcdef01-2345-6789-abcd-ef0123456789");
-    assert!(result.is_err());
+    let error = read_conversation(tmp.path(), "abcdef01-2345-6789-abcd-ef0123456789").unwrap_err();
+    assert_eq!(error.failure().code, OperationErrorCode::NotFound);
 }
 
 #[test]
@@ -1733,4 +1733,16 @@ fn a_restored_command_line_and_a_turn_origin_row_keep_their_order_and_counts() {
             (HistoryRole::Assistant, None, "CRONFIRED".into()),
         ]
     );
+}
+
+#[test]
+fn a_session_file_that_is_a_directory_is_unreadable_not_missing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = setup_sessions_dir(tmp.path());
+    let id = "abcdef01-2345-6789-abcd-ef0123456789";
+    std::fs::create_dir_all(dir.join(format!("{id}.jsonl"))).unwrap();
+
+    let error = read_conversation(tmp.path(), id).unwrap_err();
+
+    assert_eq!(error.failure().code, OperationErrorCode::Unreadable);
 }

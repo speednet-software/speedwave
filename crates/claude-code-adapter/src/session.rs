@@ -3,6 +3,7 @@ use crate::argv::{claude_args, Launch};
 use crate::commands::{CommandCatalog, CommandRoots};
 use crate::control::{failure, is_control_response, PendingControls, Request, Routed, Timeouts};
 use crate::control_request::{control_request_message, try_parse_control_request, ControlRequest};
+use crate::discovery::{spawn_discovery, CommandCache, Discovered, Discovery, Lookup};
 use crate::export::history_chunks;
 use crate::flags::CLAUDE_BINARY;
 use crate::history::read_conversation;
@@ -10,19 +11,25 @@ use crate::input::{read_line, Line};
 use crate::parser::StreamParser;
 use serde_json::Value;
 use speedwave_harness_protocol::{
-    decode_core_line, encode_adapter_line, AdapterMessage, CommandInfo, ControlError,
-    ControlResult, CoreMessage, LineError, PermissionDecision, MAX_LINE_BYTES, PROTOCOL_VERSION,
+    decode_core_line, encode_adapter_line, AdapterMessage, ControlError, ControlResult,
+    CoreMessage, LineError, Operation, OperationError, OperationErrorCode, PermissionDecision,
+    MAX_LINE_BYTES, PROTOCOL_VERSION,
 };
 use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
-use std::path::PathBuf;
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 const CLAUDE_LINE_LIMIT: usize = 64 * 1024 * 1024;
 const IDLE_WAIT: Duration = Duration::from_secs(3600);
 const DEFAULT_HOME: &str = "/home/speedwave";
+const CONTAINER_PROJECT_DIR: &str = "/workspace";
+const CONTAINER_RESOURCES_DIR: &str = "/speedwave/resources";
+const CONTAINER_PLUGINS_DIR: &str = "/speedwave/plugins";
+const PLUGINS_ENV: &str = "SPEEDWAVE_PLUGINS";
+const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(60);
 const NO_SESSION: &str = "no session is running";
 const UNDELIVERABLE: &str = "Speedwave could not pass this request to the core";
 
@@ -35,6 +42,14 @@ pub struct Config {
     pub home: PathBuf,
     /// Time limits of the control operations.
     pub timeouts: Timeouts,
+    /// The project directory, where commands and skills of the project live.
+    pub project_dir: PathBuf,
+    /// The directory of the bundled commands and skills.
+    pub resources_dir: PathBuf,
+    /// The directories of the enabled plugins' commands and skills, the one that wins first.
+    pub plugin_dirs: Vec<PathBuf>,
+    /// How long command discovery waits for the `init` line of `claude`.
+    pub discovery_timeout: Duration,
 }
 
 impl Config {
@@ -43,12 +58,43 @@ impl Config {
         let home = std::env::var_os("HOME")
             .filter(|h| !h.is_empty())
             .map_or_else(|| PathBuf::from(DEFAULT_HOME), PathBuf::from);
+        let plugins = std::env::var(PLUGINS_ENV).unwrap_or_default();
+        Self::for_container(home, &plugins)
+    }
+
+    fn for_container(home: PathBuf, plugin_slugs: &str) -> Self {
         Self {
             claude_binary: PathBuf::from(CLAUDE_BINARY),
             home,
             timeouts: Timeouts::default(),
+            project_dir: PathBuf::from(CONTAINER_PROJECT_DIR),
+            resources_dir: PathBuf::from(CONTAINER_RESOURCES_DIR),
+            plugin_dirs: plugin_dirs(plugin_slugs),
+            discovery_timeout: DISCOVERY_TIMEOUT,
         }
     }
+}
+
+fn plugin_dirs(slugs: &str) -> Vec<PathBuf> {
+    let mut valid: Vec<&str> = slugs
+        .split(',')
+        .map(str::trim)
+        .filter(|slug| is_plugin_slug(slug))
+        .collect();
+    valid.sort_unstable();
+    valid.dedup();
+    valid
+        .into_iter()
+        .rev()
+        .map(|slug| Path::new(CONTAINER_PLUGINS_DIR).join(slug))
+        .collect()
+}
+
+fn is_plugin_slug(slug: &str) -> bool {
+    let mut chars = slug.chars();
+    chars.next().is_some_and(|c| c.is_ascii_lowercase())
+        && slug.len() <= 64
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
 enum Event {
@@ -56,6 +102,7 @@ enum Event {
     CoreClosed,
     Claude { generation: u64, line: Line },
     ClaudeClosed { generation: u64 },
+    Discovered(Discovered),
 }
 
 struct Live {
@@ -150,7 +197,7 @@ struct Adapter<W: Write> {
     pending: PendingControls,
     questions: HashMap<String, PartialAnswers>,
     permissions: HashMap<String, ControlRequest>,
-    commands: Option<Vec<CommandInfo>>,
+    commands: CommandCache,
     session_id: Option<String>,
     interrupts: u64,
 }
@@ -169,7 +216,7 @@ impl<W: Write> Adapter<W> {
             pending,
             questions: HashMap::new(),
             permissions: HashMap::new(),
-            commands: None,
+            commands: CommandCache::default(),
             session_id: None,
             interrupts: 0,
         }
@@ -189,6 +236,7 @@ impl<W: Write> Adapter<W> {
                     self.handle_claude_exit()?;
                 }
             }
+            Event::Discovered(result) => self.discovered(result)?,
         }
         Ok(true)
     }
@@ -242,14 +290,16 @@ impl<W: Write> Adapter<W> {
                 resume_session_id,
                 resume_at_message,
                 working_dir,
+                launch_args,
+                launch_settings,
             } => self.start(
                 &Launch {
                     model: model.as_deref(),
                     effort: effort.as_deref(),
                     resume_session_id: resume_session_id.as_deref(),
                     resume_at_message: resume_at_message.as_deref(),
-                    extra_flags: &[],
-                    settings: None,
+                    extra_flags: &launch_args,
+                    settings: launch_settings.as_deref(),
                 },
                 &working_dir,
             ),
@@ -281,25 +331,95 @@ impl<W: Write> Adapter<W> {
                 request_id,
                 decision,
             } => self.answer_permission(&request_id, &decision),
-            CoreMessage::ListCommands { request_id } => {
-                let commands = self.commands.clone().unwrap_or_default();
-                self.send(&AdapterMessage::CommandList {
-                    request_id,
-                    commands,
-                })
-            }
+            CoreMessage::ListCommands { request_id } => self.list_commands(request_id),
             CoreMessage::ExportHistory {
                 request_id,
                 session_id,
             } => self.export_history(request_id, &session_id),
-            CoreMessage::CurrentSessionId { request_id } => {
-                let session_id = self.session_id.clone();
-                self.send(&AdapterMessage::CurrentSession {
-                    request_id,
-                    session_id,
-                })
-            }
+            CoreMessage::CurrentSessionId { request_id } => self.current_session(request_id),
         }
+    }
+
+    fn list_commands(&mut self, request_id: String) -> io::Result<()> {
+        match self.commands.request(request_id.clone(), Instant::now()) {
+            Lookup::Answer(result) => self.answer_commands(request_id, result),
+            Lookup::Wait { start: true } => {
+                self.start_discovery();
+                Ok(())
+            }
+            Lookup::Wait { start: false } => Ok(()),
+        }
+    }
+
+    fn start_discovery(&self) {
+        let events = self.events.clone();
+        spawn_discovery(self.discovery_plan(), move |result| {
+            let _ = events.send(Event::Discovered(result));
+        });
+    }
+
+    fn discovery_plan(&self) -> Discovery {
+        Discovery {
+            binary: self.config.claude_binary.clone(),
+            project_dir: self.config.project_dir.clone(),
+            timeout: self.config.discovery_timeout,
+            catalog: self.catalog(),
+        }
+    }
+
+    fn catalog(&self) -> CommandCatalog {
+        CommandCatalog::new(CommandRoots {
+            project_dir: self.config.project_dir.clone(),
+            personal_dir: self.config.home.join(".claude"),
+            resources_dir: self.config.resources_dir.clone(),
+            plugin_dirs: self.config.plugin_dirs.clone(),
+        })
+    }
+
+    fn discovered(&mut self, result: Discovered) -> io::Result<()> {
+        let waiting = self.commands.finish(result.clone(), Instant::now());
+        for request_id in waiting {
+            self.answer_commands(request_id, result.clone())?;
+        }
+        Ok(())
+    }
+
+    fn answer_commands(&mut self, request_id: String, result: Discovered) -> io::Result<()> {
+        match result {
+            Ok(commands) => self.send(&AdapterMessage::CommandList {
+                request_id,
+                commands,
+            }),
+            Err(error) => self.operation_failed(request_id, Operation::ListCommands, error),
+        }
+    }
+
+    fn current_session(&mut self, request_id: String) -> io::Result<()> {
+        if self.generation == 0 {
+            let error = OperationError {
+                code: OperationErrorCode::NoSession,
+                message: NO_SESSION.to_string(),
+            };
+            return self.operation_failed(request_id, Operation::CurrentSessionId, error);
+        }
+        let session_id = self.session_id.clone();
+        self.send(&AdapterMessage::CurrentSession {
+            request_id,
+            session_id,
+        })
+    }
+
+    fn operation_failed(
+        &mut self,
+        request_id: String,
+        operation: Operation,
+        error: OperationError,
+    ) -> io::Result<()> {
+        self.send(&AdapterMessage::OperationFailed {
+            request_id,
+            operation,
+            error,
+        })
     }
 
     fn start(&mut self, launch: &Launch<'_>, working_dir: &str) -> io::Result<()> {
@@ -347,7 +467,7 @@ impl<W: Write> Adapter<W> {
 
     fn new_parser(&self) -> StreamParser {
         let mut parser = StreamParser::new();
-        let catalog = CommandCatalog::new(CommandRoots::in_container(&self.config.home));
+        let catalog = self.catalog();
         parser.set_command_source(move |init| catalog.for_init(init));
         parser
     }
@@ -444,8 +564,11 @@ impl<W: Write> Adapter<W> {
         let messages = match read_conversation(&config_dir, session_id) {
             Ok(messages) => messages,
             Err(error) => {
-                self.fail(format!("could not read the conversation: {error}"))?;
-                Vec::new()
+                return self.operation_failed(
+                    request_id,
+                    Operation::ExportHistory,
+                    error.failure(),
+                );
             }
         };
         let chunks = history_chunks(messages);
@@ -491,16 +614,9 @@ impl<W: Write> Adapter<W> {
 
     fn remember(&mut self, message: &AdapterMessage) {
         match message {
-            AdapterMessage::SessionInit {
-                session_id,
-                slash_commands,
-                ..
-            } => {
+            AdapterMessage::SessionInit { session_id, .. } => {
                 if session_id.is_some() {
                     self.session_id.clone_from(session_id);
-                }
-                if slash_commands.is_some() {
-                    self.commands.clone_from(slash_commands);
                 }
             }
             AdapterMessage::TurnEnd {
@@ -561,16 +677,8 @@ impl<W: Write> Adapter<W> {
         }
         self.questions.clear();
         self.permissions.clear();
-        let content = match status {
-            Some(Ok(status)) => format!("claude ended ({status})"),
-            _ => "claude ended".to_string(),
-        };
-        self.send(&AdapterMessage::Error {
-            content,
-            turn_ended: true,
-            kind: None,
-            response_ids: Vec::new(),
-        })
+        let (exit_code, signal) = exit_parts(status);
+        self.send(&AdapterMessage::SessionEnded { exit_code, signal })
     }
 
     fn fail(&mut self, content: String) -> io::Result<()> {
@@ -600,3 +708,24 @@ impl<W: Write> Adapter<W> {
         }
     }
 }
+
+fn exit_parts(status: Option<io::Result<ExitStatus>>) -> (Option<i32>, Option<i32>) {
+    let Some(Ok(status)) = status else {
+        return (None, None);
+    };
+    (status.code(), signal_of(&status))
+}
+
+#[cfg(unix)]
+fn signal_of(status: &ExitStatus) -> Option<i32> {
+    use std::os::unix::process::ExitStatusExt;
+    status.signal()
+}
+
+#[cfg(not(unix))]
+fn signal_of(_status: &ExitStatus) -> Option<i32> {
+    None
+}
+
+#[cfg(test)]
+mod tests;

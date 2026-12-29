@@ -5,6 +5,7 @@ mod argv;
 mod commands;
 mod control;
 mod control_request;
+mod discovery;
 mod export;
 mod flags;
 mod history;
@@ -20,7 +21,7 @@ mod turn_error;
 mod usage;
 mod workflow_progress;
 
-pub use argv::{claude_args, FlagLikeValue, Launch};
+pub use argv::{claude_args, Launch, LaunchRefused};
 pub use control::Timeouts;
 pub use control_request::{
     control_request_message, parse_ask_user_questions, try_parse_control_request, ControlRequest,

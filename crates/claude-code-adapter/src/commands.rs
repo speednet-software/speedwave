@@ -7,29 +7,23 @@ use std::path::{Path, PathBuf};
 
 const FRONTMATTER_READ_LIMIT: u64 = 64 * 1024;
 
-const CONTAINER_PROJECT_DIR: &str = "/workspace";
-const CONTAINER_RESOURCES_DIR: &str = "/speedwave/resources";
-
 #[derive(Debug, Clone)]
 pub(crate) struct CommandRoots {
     pub(crate) project_dir: PathBuf,
     pub(crate) personal_dir: PathBuf,
     pub(crate) resources_dir: PathBuf,
-}
-
-impl CommandRoots {
-    pub(crate) fn in_container(home: &Path) -> Self {
-        Self {
-            project_dir: PathBuf::from(CONTAINER_PROJECT_DIR),
-            personal_dir: home.join(".claude"),
-            resources_dir: PathBuf::from(CONTAINER_RESOURCES_DIR),
-        }
-    }
+    pub(crate) plugin_dirs: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct CommandCatalog {
     roots: CommandRoots,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UnlistedNames {
+    Drop,
+    Keep,
 }
 
 impl CommandCatalog {
@@ -38,10 +32,19 @@ impl CommandCatalog {
     }
 
     pub(crate) fn for_init(&self, init: &serde_json::Value) -> Option<Vec<CommandInfo>> {
-        let raw = parse_init_value(init)?;
-        let mut commands = enrich_with_dirs(raw, &self.roots);
+        let raw = parse_init(init, true)?;
+        Some(self.listed(raw, UnlistedNames::Keep))
+    }
+
+    pub(crate) fn for_discovery(&self, line: &serde_json::Value) -> Option<Vec<CommandInfo>> {
+        let raw = parse_init(line, false)?;
+        Some(self.listed(raw, UnlistedNames::Drop))
+    }
+
+    fn listed(&self, raw: RawDiscovery, unlisted: UnlistedNames) -> Vec<CommandInfo> {
+        let mut commands = enrich_with_dirs(raw, &self.roots, unlisted);
         commands.truncate(MAX_COMMANDS);
-        Some(commands)
+        commands
     }
 }
 
@@ -58,7 +61,7 @@ struct PluginEntry {
     path: Option<PathBuf>,
 }
 
-fn parse_init_value(value: &serde_json::Value) -> Option<RawDiscovery> {
+fn parse_init(value: &serde_json::Value, require_commands: bool) -> Option<RawDiscovery> {
     let obj = value.as_object()?;
     if obj.get("type")?.as_str()? != "system" {
         return None;
@@ -67,12 +70,17 @@ fn parse_init_value(value: &serde_json::Value) -> Option<RawDiscovery> {
         return None;
     }
 
-    let slash_commands: Vec<String> = obj
-        .get("slash_commands")?
-        .as_array()?
-        .iter()
-        .filter_map(|v| v.as_str().map(str::to_string))
-        .collect();
+    let slash_commands: Option<Vec<String>> = obj
+        .get("slash_commands")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        });
+    if require_commands && slash_commands.is_none() {
+        return None;
+    }
 
     let plugins = obj
         .get("plugins")
@@ -100,16 +108,25 @@ fn parse_init_value(value: &serde_json::Value) -> Option<RawDiscovery> {
         .unwrap_or_default();
 
     Some(RawDiscovery {
-        slash_commands,
+        slash_commands: slash_commands.unwrap_or_default(),
         plugins,
         agents,
     })
 }
 
-fn enrich_with_dirs(raw: RawDiscovery, roots: &CommandRoots) -> Vec<CommandInfo> {
+fn enrich_with_dirs(
+    raw: RawDiscovery,
+    roots: &CommandRoots,
+    unlisted: UnlistedNames,
+) -> Vec<CommandInfo> {
     let project_dir = roots.project_dir.as_path();
     let personal_dir = roots.personal_dir.as_path();
-    let resource_dirs = std::slice::from_ref(&roots.resources_dir);
+    let resource_dirs: Vec<PathBuf> = roots
+        .plugin_dirs
+        .iter()
+        .chain(std::iter::once(&roots.resources_dir))
+        .cloned()
+        .collect();
     let mut commands: Vec<CommandInfo> = Vec::new();
 
     for name in raw.slash_commands {
@@ -155,7 +172,7 @@ fn enrich_with_dirs(raw: RawDiscovery, roots: &CommandRoots) -> Vec<CommandInfo>
             clean_name,
             plugin.as_deref(),
             project_dir,
-            if unprefixed { resource_dirs } else { &[] },
+            if unprefixed { &resource_dirs } else { &[] },
             unprefixed.then_some(personal_dir),
             &raw.plugins,
         );
@@ -168,8 +185,10 @@ fn enrich_with_dirs(raw: RawDiscovery, roots: &CommandRoots) -> Vec<CommandInfo>
             lookup_integration_frontmatter(clean_name, &roots.resources_dir)
         {
             (fm, kind_for_origin(origin))
-        } else {
+        } else if unlisted == UnlistedNames::Keep {
             (frontmatter, kind)
+        } else {
+            continue;
         };
 
         if matches!(frontmatter.user_invocable, Some(false)) {

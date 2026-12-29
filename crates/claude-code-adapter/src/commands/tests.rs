@@ -16,6 +16,7 @@ impl Fixture {
             project_dir: tmp.path().join("project"),
             personal_dir: tmp.path().join("home/.claude"),
             resources_dir: tmp.path().join("resources"),
+            plugin_dirs: Vec::new(),
         };
         Self { _tmp: tmp, roots }
     }
@@ -72,16 +73,8 @@ fn sample_init() -> serde_json::Value {
 }
 
 #[test]
-fn in_container_roots_use_the_container_layout() {
-    let roots = CommandRoots::in_container(Path::new("/home/speedwave"));
-    assert_eq!(roots.project_dir, Path::new("/workspace"));
-    assert_eq!(roots.personal_dir, Path::new("/home/speedwave/.claude"));
-    assert_eq!(roots.resources_dir, Path::new("/speedwave/resources"));
-}
-
-#[test]
-fn parse_init_value_reads_commands_plugins_and_agents() {
-    let parsed = parse_init_value(&sample_init()).unwrap();
+fn parse_init_reads_commands_plugins_and_agents() {
+    let parsed = parse_init(&sample_init(), true).unwrap();
     assert!(parsed.slash_commands.iter().any(|n| n == "help"));
     assert_eq!(parsed.plugins.len(), 1);
     assert_eq!(parsed.plugins[0].name, "redmine");
@@ -93,30 +86,30 @@ fn parse_init_value_reads_commands_plugins_and_agents() {
 }
 
 #[test]
-fn parse_init_value_rejects_a_non_init_event() {
+fn parse_init_rejects_a_non_init_event() {
     let other = serde_json::json!({"type": "assistant", "message": {"role": "assistant"}});
-    assert!(parse_init_value(&other).is_none());
+    assert!(parse_init(&other, true).is_none());
     let task =
         serde_json::json!({"type": "system", "subtype": "task_started", "slash_commands": ["x"]});
-    assert!(parse_init_value(&task).is_none());
+    assert!(parse_init(&task, true).is_none());
 }
 
 #[test]
-fn parse_init_value_rejects_a_value_that_is_not_an_object() {
-    assert!(parse_init_value(&serde_json::json!("init")).is_none());
-    assert!(parse_init_value(&serde_json::json!(null)).is_none());
+fn parse_init_rejects_a_value_that_is_not_an_object() {
+    assert!(parse_init(&serde_json::json!("init"), true).is_none());
+    assert!(parse_init(&serde_json::json!(null), true).is_none());
 }
 
 #[test]
-fn parse_init_value_needs_a_slash_commands_list() {
+fn parse_init_needs_a_slash_commands_list() {
     let bare = serde_json::json!({"type": "system", "subtype": "init"});
-    assert!(parse_init_value(&bare).is_none());
+    assert!(parse_init(&bare, true).is_none());
 }
 
 #[test]
-fn parse_init_value_tolerates_missing_plugins_and_agents() {
+fn parse_init_tolerates_missing_plugins_and_agents() {
     let value = serde_json::json!({"type": "system", "subtype": "init", "slash_commands": ["a"]});
-    let parsed = parse_init_value(&value).unwrap();
+    let parsed = parse_init(&value, true).unwrap();
     assert_eq!(parsed.slash_commands, vec!["a".to_string()]);
     assert!(parsed.plugins.is_empty());
     assert!(parsed.agents.is_empty());
@@ -769,4 +762,93 @@ fn for_init_trims_the_description() {
     let commands = fx.commands(&["padded"]);
 
     assert_eq!(commands[0].description.as_deref(), Some("spaced"));
+}
+
+#[test]
+fn for_discovery_drops_a_name_without_a_file() {
+    let fx = Fixture::new();
+    write_skill(
+        &fx.roots.project_dir.join(".claude"),
+        "known",
+        "---\ndescription: on disk\n---\n",
+    );
+
+    let commands = fx
+        .catalog()
+        .for_discovery(&init(&["known", "unknown"], &[]))
+        .unwrap();
+
+    assert_eq!(names(&commands), vec!["known"]);
+}
+
+#[test]
+fn for_discovery_keeps_an_agent_and_a_plugin_name_without_a_file() {
+    let fx = Fixture::new();
+    let line = serde_json::json!({
+        "type": "system",
+        "subtype": "init",
+        "slash_commands": ["redmine:ticket"],
+        "plugins": [],
+        "agents": ["code-review"],
+    });
+
+    let commands = fx.catalog().for_discovery(&line).unwrap();
+
+    assert_eq!(names(&commands), vec!["code-review", "redmine:ticket"]);
+}
+
+#[test]
+fn for_discovery_accepts_an_init_line_without_a_command_list() {
+    let fx = Fixture::new();
+    let line = serde_json::json!({"type": "system", "subtype": "init", "agents": ["a"]});
+
+    let commands = fx.catalog().for_discovery(&line).unwrap();
+
+    assert_eq!(names(&commands), vec!["a"]);
+    assert!(fx.catalog().for_init(&line).is_none());
+}
+
+#[test]
+fn for_discovery_is_none_for_a_line_that_is_not_the_init_event() {
+    let fx = Fixture::new();
+    let line = serde_json::json!({"type": "assistant"});
+
+    assert!(fx.catalog().for_discovery(&line).is_none());
+}
+
+#[test]
+fn a_plugin_resource_dir_describes_a_skill_before_the_main_resources() {
+    let mut fx = Fixture::new();
+    let plugin_dir = fx.root().join("plugins/zeta");
+    write_skill(
+        &plugin_dir,
+        "shared",
+        "---\ndescription: from plugin\n---\n",
+    );
+    write_skill(
+        &fx.roots.resources_dir,
+        "shared",
+        "---\ndescription: from bundle\n---\n",
+    );
+    fx.roots.plugin_dirs = vec![plugin_dir];
+
+    let commands = fx.commands(&["shared"]);
+
+    assert_eq!(commands[0].description.as_deref(), Some("from plugin"));
+}
+
+#[test]
+fn an_integration_skill_is_listed_by_discovery() {
+    let fx = Fixture::new();
+    write_file(
+        &fx.roots
+            .resources_dir
+            .join("skills/integrations/slack/SKILL.md"),
+        "---\ndescription: Slack\n---\n",
+    );
+
+    let commands = fx.catalog().for_discovery(&init(&["slack"], &[])).unwrap();
+
+    assert_eq!(commands[0].kind, CommandKind::Skill);
+    assert_eq!(commands[0].description.as_deref(), Some("Slack"));
 }

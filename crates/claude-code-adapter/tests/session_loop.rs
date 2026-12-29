@@ -9,8 +9,9 @@
 use serde_json::{json, Value};
 use speedwave_claude_code_adapter::{run, Config, Timeouts};
 use speedwave_harness_protocol::{
-    encode_core_line, AdapterMessage, AdapterReader, ControlError, ControlQuery, ControlResult,
-    CoreMessage, PermissionDecision, WireContentBlock, MAX_LINE_BYTES,
+    encode_core_line, AdapterMessage, AdapterReader, CommandKind, ControlError, ControlQuery,
+    ControlResult, CoreMessage, Operation, OperationErrorCode, PermissionDecision,
+    WireContentBlock, MAX_LINE_BYTES,
 };
 use std::io::{pipe, BufRead, BufReader, PipeWriter, Write};
 use std::path::{Path, PathBuf};
@@ -53,6 +54,10 @@ impl Loop {
             claude_binary: PathBuf::from(env!("CARGO_BIN_EXE_fake-claude")),
             home: work.path().to_path_buf(),
             timeouts,
+            project_dir: work.path().to_path_buf(),
+            resources_dir: work.path().join("resources"),
+            plugin_dirs: Vec::new(),
+            discovery_timeout: Duration::from_millis(1500),
         };
         let done = std::thread::spawn(move || run(config, BufReader::new(input), output));
         Self {
@@ -88,12 +93,23 @@ impl Loop {
     }
 
     fn start_session(&mut self, resume: Option<(&str, &str)>) {
+        self.start_session_with(resume, Vec::new(), None);
+    }
+
+    fn start_session_with(
+        &mut self,
+        resume: Option<(&str, &str)>,
+        launch_args: Vec<String>,
+        launch_settings: Option<String>,
+    ) {
         self.send(&CoreMessage::StartSession {
             model: Some("claude-sonnet-4-5".to_string()),
             effort: Some("high".to_string()),
             resume_session_id: resume.map(|(session, _)| session.to_string()),
             resume_at_message: resume.map(|(_, message)| message.to_string()),
             working_dir: self.work.path().to_str().unwrap().to_string(),
+            launch_args,
+            launch_settings,
         });
     }
 
@@ -116,6 +132,28 @@ impl Loop {
         text.lines()
             .map(|l| serde_json::from_str(l).unwrap())
             .collect()
+    }
+
+    fn discovery_runs(&self) -> Vec<Value> {
+        let Ok(text) = std::fs::read_to_string(self.work.path().join("discovery-runs.ndjson"))
+        else {
+            return Vec::new();
+        };
+        text.lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+
+    fn list_commands(&mut self, request_id: &str) -> AdapterMessage {
+        self.send(&CoreMessage::ListCommands {
+            request_id: request_id.to_string(),
+        });
+        let wanted = request_id.to_string();
+        self.next_matching(|m| match m {
+            AdapterMessage::CommandList { request_id, .. }
+            | AdapterMessage::OperationFailed { request_id, .. } => *request_id == wanted,
+            _ => false,
+        })
     }
 
     fn recorded_args(&self) -> Vec<String> {
@@ -280,13 +318,12 @@ fn a_line_that_is_not_a_message_is_reported_and_the_loop_goes_on() {
             }
         ));
     }
-    session.send(&CoreMessage::ListCommands {
-        request_id: "r-1".to_string(),
-    });
-    assert!(matches!(
-        session.next_matching(|m| matches!(m, AdapterMessage::CommandList { .. })),
-        AdapterMessage::CommandList { commands, .. } if commands.is_empty()
-    ));
+    assert_eq!(
+        session.query("r-1", ControlQuery::Initialize),
+        ControlResult::Failure {
+            error: ControlError::SessionEnded
+        }
+    );
     session.finish();
 }
 
@@ -302,10 +339,12 @@ fn a_line_over_the_size_limit_is_refused_and_the_next_line_is_read() {
         error,
         AdapterMessage::Error { content, .. } if content.contains("byte limit")
     ));
-    session.send(&CoreMessage::ListCommands {
-        request_id: "r-1".to_string(),
-    });
-    session.next_matching(|m| matches!(m, AdapterMessage::CommandList { .. }));
+    assert_eq!(
+        session.query("r-1", ControlQuery::Initialize),
+        ControlResult::Failure {
+            error: ControlError::SessionEnded
+        }
+    );
     session.finish();
 }
 
@@ -407,5 +446,207 @@ fn an_exported_conversation_arrives_as_chunks_ending_with_a_last_one() {
         }
         _ => unreachable!(),
     }
+    session.finish();
+}
+
+fn project_command(session: &Loop, name: &str, description: &str) {
+    let dir = session.work.path().join(".claude/commands");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join(format!("{name}.md")),
+        format!("---\ndescription: {description}\n---\nbody\n"),
+    )
+    .unwrap();
+}
+
+fn discovery_init(names: &[&str]) -> Value {
+    json!({ "type": "system", "subtype": "init", "slash_commands": names })
+}
+
+#[test]
+fn launch_options_sit_between_the_default_flags_and_the_effort() {
+    let mut session = Loop::start(json!({}), Timeouts::default());
+    let settings = "{\"modelPicker\":{\"rows\":[]}}".to_string();
+    session.start_session_with(
+        None,
+        vec![
+            "--append-system-prompt".to_string(),
+            "extra".to_string(),
+            "--exclude-dynamic-system-prompt-sections".to_string(),
+        ],
+        Some(settings.clone()),
+    );
+    session.query("r-1", ControlQuery::Initialize);
+
+    let args = session.recorded_args();
+    let at = |flag: &str| args.iter().position(|a| a == flag).unwrap();
+    assert_eq!(args[at("--append-system-prompt") + 1], "extra");
+    assert_eq!(args[at("--settings") + 1], settings);
+    assert!(at("--append-system-prompt") < at("--effort"));
+    assert!(at("--effort") < at("--model"));
+    assert!(at("--model") < at("--settings"));
+    session.finish();
+}
+
+#[test]
+fn a_launch_option_that_collides_with_an_adapter_flag_is_refused_without_starting_claude() {
+    let mut session = Loop::start(json!({}), Timeouts::default());
+    session.start_session_with(None, vec!["--model".to_string(), "other".to_string()], None);
+
+    let error = session.next_matching(|m| matches!(m, AdapterMessage::Error { .. }));
+    assert!(matches!(error, AdapterMessage::Error { .. }));
+    assert!(!session.work.path().join("args.json").exists());
+    session.finish();
+}
+
+#[test]
+fn commands_are_listed_before_any_session_and_the_second_list_is_cached() {
+    let fake = json!({ "discovery": { "init": discovery_init(&["deploy", "ghost"]) } });
+    let mut session = Loop::start(fake, Timeouts::default());
+    project_command(&session, "deploy", "ship it");
+
+    let first = session.list_commands("r-1");
+    match first {
+        AdapterMessage::CommandList { commands, .. } => {
+            assert_eq!(commands.len(), 1);
+            assert_eq!(commands[0].name, "deploy");
+            assert_eq!(commands[0].description.as_deref(), Some("ship it"));
+            assert_eq!(commands[0].kind, CommandKind::Command);
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    assert!(matches!(
+        session.list_commands("r-2"),
+        AdapterMessage::CommandList { .. }
+    ));
+
+    let runs = session.discovery_runs();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0]["marker"], "1");
+    assert_eq!(runs[0]["base_url"], "http://127.0.0.1:1");
+    let args: Vec<&str> = runs[0]["args"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a.as_str().unwrap())
+        .collect();
+    assert_eq!(args.last(), Some(&"/"));
+    assert!(args.contains(&"--max-turns"));
+    session.finish();
+}
+
+#[test]
+fn concurrent_list_requests_share_one_discovery() {
+    let fake = json!({ "discovery": { "init": discovery_init(&[]), "linger": true } });
+    let mut session = Loop::start(fake, Timeouts::default());
+    session.send(&CoreMessage::ListCommands {
+        request_id: "r-1".to_string(),
+    });
+    session.send(&CoreMessage::ListCommands {
+        request_id: "r-2".to_string(),
+    });
+
+    for _ in 0..2 {
+        session.next_matching(|m| matches!(m, AdapterMessage::CommandList { .. }));
+    }
+    assert_eq!(session.discovery_runs().len(), 1);
+    session.finish();
+}
+
+#[test]
+fn listing_commands_fails_when_claude_exits_without_output() {
+    let fake = json!({ "discovery": { "exit_code": 3 } });
+    let mut session = Loop::start(fake, Timeouts::default());
+
+    match session.list_commands("r-1") {
+        AdapterMessage::OperationFailed {
+            operation, error, ..
+        } => {
+            assert_eq!(operation, Operation::ListCommands);
+            assert_eq!(error.code, OperationErrorCode::Unavailable);
+            assert!(error.message.contains("exit status 3"));
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    session.finish();
+}
+
+#[test]
+fn listing_commands_times_out_when_claude_prints_no_init() {
+    let fake = json!({ "discovery": { "block": true } });
+    let mut session = Loop::start(fake, Timeouts::default());
+
+    match session.list_commands("r-1") {
+        AdapterMessage::OperationFailed { error, .. } => {
+            assert_eq!(error.code, OperationErrorCode::Timeout);
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    assert!(matches!(
+        session.list_commands("r-2"),
+        AdapterMessage::OperationFailed { .. }
+    ));
+    assert_eq!(session.discovery_runs().len(), 1);
+    session.finish();
+}
+
+#[test]
+fn exporting_a_missing_conversation_fails_with_not_found() {
+    let mut session = Loop::start(json!({}), Timeouts::default());
+    session.send(&CoreMessage::ExportHistory {
+        request_id: "r-1".to_string(),
+        session_id: SESSION.to_string(),
+    });
+
+    match session.next_matching(|m| matches!(m, AdapterMessage::OperationFailed { .. })) {
+        AdapterMessage::OperationFailed {
+            request_id,
+            operation,
+            error,
+        } => {
+            assert_eq!(request_id, "r-1");
+            assert_eq!(operation, Operation::ExportHistory);
+            assert_eq!(error.code, OperationErrorCode::NotFound);
+            assert!(!error.message.contains(SESSION));
+        }
+        _ => unreachable!(),
+    }
+    session.finish();
+}
+
+#[test]
+fn the_session_id_is_unavailable_before_any_session_started() {
+    let mut session = Loop::start(json!({}), Timeouts::default());
+    session.send(&CoreMessage::CurrentSessionId {
+        request_id: "r-1".to_string(),
+    });
+
+    match session.next_matching(|m| matches!(m, AdapterMessage::OperationFailed { .. })) {
+        AdapterMessage::OperationFailed {
+            operation, error, ..
+        } => {
+            assert_eq!(operation, Operation::CurrentSessionId);
+            assert_eq!(error.code, OperationErrorCode::NoSession);
+        }
+        _ => unreachable!(),
+    }
+    session.finish();
+}
+
+#[test]
+fn an_exit_of_claude_is_reported_as_the_end_of_the_session_with_its_status() {
+    let fake = json!({ "exit_after_turn": 7 });
+    let mut session = Loop::start(fake, Timeouts::default());
+    session.start_session(None);
+    session.send(&text("go"));
+
+    let ended = session.next_matching(|m| matches!(m, AdapterMessage::SessionEnded { .. }));
+    assert_eq!(
+        ended,
+        AdapterMessage::SessionEnded {
+            exit_code: Some(7),
+            signal: None,
+        }
+    );
     session.finish();
 }

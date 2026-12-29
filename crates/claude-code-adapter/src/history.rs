@@ -5,7 +5,8 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 use speedwave_harness_protocol::{
-    HistoryBlock, HistoryMessage, HistoryRole, SubagentCall, TurnOrigin, TurnUsage,
+    HistoryBlock, HistoryMessage, HistoryRole, OperationError, OperationErrorCode, SubagentCall,
+    TurnOrigin, TurnUsage,
 };
 
 use crate::lines::{is_sidechain_event, subagent_calls, tool_result_text};
@@ -17,20 +18,26 @@ const SYNTHETIC_MODEL: &str = "<synthetic>";
 
 #[derive(Debug)]
 pub(crate) struct HistoryError {
-    message: String,
+    code: OperationErrorCode,
+    message: &'static str,
 }
 
 impl HistoryError {
-    fn new(message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
+    fn new(code: OperationErrorCode, message: &'static str) -> Self {
+        Self { code, message }
+    }
+
+    pub(crate) fn failure(&self) -> OperationError {
+        OperationError {
+            code: self.code,
+            message: self.message.to_string(),
         }
     }
 }
 
 impl fmt::Display for HistoryError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message)
+        f.write_str(self.message)
     }
 }
 
@@ -44,13 +51,29 @@ pub(crate) fn read_conversation(
 
     let workspace_dir = resolve_workspace_dir(&config_dir.join("projects"));
     let path = workspace_dir.join(format!("{session_id}.jsonl"));
-    let file = fs::File::open(&path)
-        .map_err(|e| HistoryError::new(format!("cannot read session {session_id}: {e}")))?;
+    let file = fs::File::open(&path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            HistoryError::new(
+                OperationErrorCode::NotFound,
+                "the session file does not exist",
+            )
+        } else {
+            HistoryError::new(
+                OperationErrorCode::Unreadable,
+                "the session file cannot be opened",
+            )
+        }
+    })?;
 
     let mut messages: Vec<HistoryMessage> = Vec::new();
     let mut dedupe = TranscriptDedupe::default();
     for line in BufReader::new(file).lines().take(MAX_TRANSCRIPT_LINES) {
-        let line = line.map_err(|e| HistoryError::new(format!("io error reading session: {e}")))?;
+        let line = line.map_err(|_| {
+            HistoryError::new(
+                OperationErrorCode::Unreadable,
+                "the session file cannot be read",
+            )
+        })?;
         let Some(parsed) = parse_jsonl_line(&line) else {
             continue;
         };
@@ -79,27 +102,28 @@ pub(crate) fn read_conversation(
 fn validate_session_id(id: &str) -> Result<(), HistoryError> {
     let parts: Vec<&str> = id.split('-').collect();
     if parts.len() != 5 {
-        return Err(HistoryError::new(
-            "invalid session id: expected UUID format",
-        ));
+        return Err(invalid_session_id());
     }
     let expected_lens = [8, 4, 4, 4, 12];
     for (part, &expected_len) in parts.iter().zip(&expected_lens) {
         if part.len() != expected_len {
-            return Err(HistoryError::new(
-                "invalid session id: wrong segment length",
-            ));
+            return Err(invalid_session_id());
         }
         if !part
             .chars()
             .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
         {
-            return Err(HistoryError::new(
-                "invalid session id: non-hex or uppercase character",
-            ));
+            return Err(invalid_session_id());
         }
     }
     Ok(())
+}
+
+fn invalid_session_id() -> HistoryError {
+    HistoryError::new(
+        OperationErrorCode::InvalidRequest,
+        "the session id is not a lowercase UUID",
+    )
 }
 
 fn resolve_workspace_dir(projects_dir: &Path) -> PathBuf {
