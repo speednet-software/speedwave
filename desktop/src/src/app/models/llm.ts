@@ -33,7 +33,7 @@ export interface DiscoverResult {
 export type ProviderCardId = 'anthropic' | 'local';
 
 /** Ids of the permanent remote provider rows rendered under the cards. */
-export type ExtraProviderId = 'openrouter';
+export type ExtraProviderId = 'openrouter' | 'trusted-router';
 
 /** Radio target of the provider section: a card or a remote row. */
 export type ProviderTarget = ProviderCardId | ExtraProviderId;
@@ -80,7 +80,8 @@ export interface LlmConfigResponse {
  * Provider kind discriminator (ADR-073). Mirror of Rust `LlmProviderKind`;
  * drift guarded by `llm_provider_kind_matches_ts_union`.
  */
-export type LlmProviderKind = 'anthropic_oauth' | 'anthropic_api_key' | 'local' | 'open_router';
+export type LlmProviderKind =
+  'anthropic_oauth' | 'anthropic_api_key' | 'local' | 'open_router' | 'trusted_router';
 
 /**
  * One configured LLM provider (ADR-073 v2). Mirror of Rust `LlmProviderEntry`;

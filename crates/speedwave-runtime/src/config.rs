@@ -31,6 +31,8 @@ pub enum LlmProviderKind {
     Local,
     /// OpenRouter (key required).
     OpenRouter,
+    /// TrustedRouter (key required).
+    TrustedRouter,
 }
 
 impl LlmProviderKind {
@@ -47,6 +49,7 @@ impl LlmProviderKind {
             Self::AnthropicApiKey => "anthropic_api_key",
             Self::Local => "local",
             Self::OpenRouter => "openrouter",
+            Self::TrustedRouter => "trusted_router",
         }
     }
 }
@@ -428,7 +431,7 @@ pub fn sync_llm_legacy_fields(llm: &mut LlmConfig) {
             llm.has_custom_headers = false;
             llm.model.clone_from(&entry.model);
         }
-        LlmProviderKind::OpenRouter => {
+        LlmProviderKind::OpenRouter | LlmProviderKind::TrustedRouter => {
             llm.provider = Some(ANTHROPIC_PROVIDER_ID.to_string());
             llm.base_url = None;
             llm.has_api_key = false;
@@ -2349,13 +2352,15 @@ mod tests {
             LlmProviderKind::AnthropicApiKey,
             LlmProviderKind::Local,
             LlmProviderKind::OpenRouter,
+            LlmProviderKind::TrustedRouter,
         ];
         for kind in all {
             match kind {
                 LlmProviderKind::AnthropicOauth
                 | LlmProviderKind::AnthropicApiKey
                 | LlmProviderKind::Local
-                | LlmProviderKind::OpenRouter => {}
+                | LlmProviderKind::OpenRouter
+                | LlmProviderKind::TrustedRouter => {}
             }
         }
         let mut rust_kinds: Vec<String> = all
@@ -2401,6 +2406,7 @@ mod tests {
         for kind in [
             LlmProviderKind::AnthropicOauth,
             LlmProviderKind::AnthropicApiKey,
+            LlmProviderKind::TrustedRouter,
         ] {
             assert_eq!(
                 kind.wire_str(),
@@ -3888,6 +3894,7 @@ mod tests {
         assert!(LlmProviderKind::AnthropicApiKey.is_anthropic());
         assert!(!LlmProviderKind::Local.is_anthropic());
         assert!(!LlmProviderKind::OpenRouter.is_anthropic());
+        assert!(!LlmProviderKind::TrustedRouter.is_anthropic());
         assert!(is_foreign_anthropic_model("nex-agi/nex-n2-pro:free"));
         assert!(is_foreign_anthropic_model("openrouter/z-ai/glm-5.2"));
         assert!(!is_foreign_anthropic_model("claude-opus-4-8"));
@@ -3974,30 +3981,31 @@ mod tests {
 
     #[test]
     fn test_sync_legacy_fields_no_foreign_model_under_flat_anthropic() {
-        let kind = LlmProviderKind::OpenRouter;
-        let mut llm = LlmConfig {
-            schema_version: Some(LLM_SCHEMA_VERSION),
-            providers: vec![LlmProviderEntry {
-                id: "openrouter".into(),
-                kind,
-                base_url: None,
-                model: Some("nex-agi/nex-n2-pro:free".into()),
-                has_api_key: true,
-                context_tokens: None,
-                has_custom_headers: false,
-            }],
-            active: Some(LlmActive {
-                provider_id: "openrouter".into(),
-                model: Some("nex-agi/nex-n2-pro:free".into()),
-            }),
-            ..Default::default()
-        };
-        sync_llm_legacy_fields(&mut llm);
-        assert_eq!(llm.provider.as_deref(), Some("anthropic"));
-        assert_eq!(
-            llm.model, None,
-            "{kind:?}: flat model must be None, not the OR/compat id"
-        );
+        for kind in [LlmProviderKind::OpenRouter, LlmProviderKind::TrustedRouter] {
+            let mut llm = LlmConfig {
+                schema_version: Some(LLM_SCHEMA_VERSION),
+                providers: vec![LlmProviderEntry {
+                    id: "router".into(),
+                    kind,
+                    base_url: None,
+                    model: Some("nex-agi/nex-n2-pro:free".into()),
+                    has_api_key: true,
+                    context_tokens: None,
+                    has_custom_headers: false,
+                }],
+                active: Some(LlmActive {
+                    provider_id: "router".into(),
+                    model: Some("nex-agi/nex-n2-pro:free".into()),
+                }),
+                ..Default::default()
+            };
+            sync_llm_legacy_fields(&mut llm);
+            assert_eq!(llm.provider.as_deref(), Some("anthropic"));
+            assert_eq!(
+                llm.model, None,
+                "{kind:?}: flat model must be None, not the OR/compat id"
+            );
+        }
 
         let mut llm = LlmConfig {
             schema_version: Some(LLM_SCHEMA_VERSION),

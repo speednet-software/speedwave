@@ -512,6 +512,11 @@
           "const": "open_router",
           "description": "OpenRouter (key required).",
           "type": "string"
+        },
+        {
+          "const": "trusted_router",
+          "description": "TrustedRouter (key required).",
+          "type": "string"
         }
       ]
     },

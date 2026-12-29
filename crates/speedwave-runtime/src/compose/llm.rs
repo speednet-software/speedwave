@@ -63,10 +63,15 @@ fn llm_route(llm: &LlmConfig) -> anyhow::Result<LlmRoute> {
     let active = llm.active_provider();
     let proxied = llm.proxy_enabled.unwrap_or(true);
     if !proxied {
-        if let Some(entry) = active.filter(|e| matches!(e.kind, LlmProviderKind::OpenRouter)) {
+        if let Some(entry) = active.filter(|e| {
+            matches!(
+                e.kind,
+                LlmProviderKind::OpenRouter | LlmProviderKind::TrustedRouter
+            )
+        }) {
             anyhow::bail!(
                 "Provider '{}' requires the LLM proxy. Re-enable it (unset proxy_enabled=false) \
-                 to use OpenRouter.",
+                 to use this provider.",
                 entry.id
             );
         }
@@ -120,7 +125,7 @@ fn proxy_llm_env(llm: &LlmConfig) -> anyhow::Result<ClaudeLlmEnv> {
                 super::PROXY_BASE_URL.to_string(),
             );
         }
-        LlmProviderKind::Local | LlmProviderKind::OpenRouter => {
+        LlmProviderKind::Local | LlmProviderKind::OpenRouter | LlmProviderKind::TrustedRouter => {
             if model.is_empty() {
                 anyhow::bail!(
                     "Provider '{}' requires a model name. \
@@ -190,7 +195,9 @@ fn keeps_attribution_block(kind: LlmProviderKind, model: &str) -> bool {
             .rsplit('/')
             .next()
             .is_some_and(|name| name.to_ascii_lowercase().starts_with("claude-")),
-        LlmProviderKind::AnthropicOauth | LlmProviderKind::OpenRouter => false,
+        LlmProviderKind::AnthropicOauth
+        | LlmProviderKind::OpenRouter
+        | LlmProviderKind::TrustedRouter => false,
     }
 }
 
@@ -905,7 +912,9 @@ mod tests {
 
     #[test]
     fn attribution_block_stays_on_only_for_claude_billed_by_api_key() {
-        use crate::config::LlmProviderKind::{AnthropicApiKey, AnthropicOauth, Local, OpenRouter};
+        use crate::config::LlmProviderKind::{
+            AnthropicApiKey, AnthropicOauth, Local, OpenRouter, TrustedRouter,
+        };
         let litellm = Some("http://host.docker.internal:4000");
         let cases = [
             (Local, litellm, "claude-opus-5-5", false),
@@ -918,6 +927,7 @@ mod tests {
             (Local, litellm, "claude-finetunes/qwen3", true),
             (OpenRouter, None, "anthropic/claude-opus-5-5", true),
             (OpenRouter, None, "qwen/qwen3-coder", true),
+            (TrustedRouter, None, "anthropic/claude-opus-5-5", true),
             (AnthropicApiKey, None, "claude-opus-5-5", false),
             (AnthropicOauth, None, "claude-opus-5-5", true),
         ];

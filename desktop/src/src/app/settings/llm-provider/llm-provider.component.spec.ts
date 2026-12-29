@@ -2065,12 +2065,15 @@ describe('LlmProviderComponent', () => {
     expect(invokeCalled).toBe(true);
   });
 
-  it('renders the openrouter permanent remote row with no add or remove controls', () => {
-    expect(component.extraProviders().map((p) => p.id)).toEqual(['openrouter']);
+  it('renders the permanent remote rows with no add or remove controls', () => {
+    expect(component.extraProviders().map((p) => p.id)).toEqual(['openrouter', 'trusted-router']);
     fixture.detectChanges();
 
     const el: HTMLElement = fixture.nativeElement;
     expect(el.querySelector('[data-testid="settings-llm-extra-openrouter"]')).toBeTruthy();
+    expect(
+      el.querySelector('[data-testid="settings-llm-extra-trusted-router"]')?.textContent
+    ).toMatch(/trusted-router\s+· trustedrouter/);
     expect(el.querySelector('[data-testid="settings-llm-add-openrouter"]')).toBeNull();
     expect(el.querySelector('[data-testid="settings-llm-extra-remove-openrouter"]')).toBeNull();
   });
@@ -2090,6 +2093,7 @@ describe('LlmProviderComponent', () => {
 
     const ids = (captured!['providers'] as Array<Record<string, unknown>>).map((p) => p['id']);
     expect(ids).not.toContain('openrouter');
+    expect(ids).not.toContain('trusted-router');
   });
 
   it('toggles a row open and closed without changing the active provider', () => {
@@ -2450,6 +2454,76 @@ describe('LlmProviderComponent', () => {
     expect(active['model']).toBe('qwen/qwen3-coder');
     expect(JSON.stringify(update)).not.toContain('sk-or-v1-test');
     expect(keyCalls).toEqual([{ providerId: 'openrouter', key: 'sk-or-v1-test', project: null }]);
+  });
+
+  it('tests and saves the trusted-router row on its own, leaving OpenRouter alone', async () => {
+    let captured: Record<string, unknown> | null = null;
+    const discoverArgs: unknown[] = [];
+    const keyCalls: Array<Record<string, unknown>> = [];
+    mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'update_llm_config') captured = args?.['update'] as Record<string, unknown>;
+      if (cmd === 'set_llm_provider_key') keyCalls.push(args ?? {});
+      if (cmd === 'get_auth_status')
+        return { api_key_configured: false, provider_configured: true };
+      if (cmd === 'discover_llm_models') {
+        discoverArgs.push(args?.['args']);
+        return { models: [{ id: 'trustedrouter/auto' }] };
+      }
+      return undefined;
+    };
+
+    const row = component.extraProviders().find((p) => p.id === 'trusted-router')!;
+    component.selectExtraProvider(row);
+    component.onExtraKeyInput(row, 'sk-tr-v1-test');
+    await component.discoverExtraModels(row);
+    await component.saveConfig();
+
+    expect(discoverArgs).toContainEqual({
+      provider: 'trusted-router',
+      baseUrl: '',
+      apiKey: 'sk-tr-v1-test',
+    });
+    expect(keyCalls).toEqual([
+      { providerId: 'trusted-router', key: 'sk-tr-v1-test', project: null },
+    ]);
+    const providers = captured!['providers'] as Array<Record<string, unknown>>;
+    expect(providers.map((p) => p['id'])).toEqual(['anthropic', 'trusted-router']);
+    expect(providers[1]).toMatchObject({ kind: 'trusted_router', has_api_key: true });
+    expect((captured!['active'] as Record<string, unknown>)['provider_id']).toBe('trusted-router');
+    expect(JSON.stringify(captured)).not.toContain('sk-tr-v1-test');
+  });
+
+  it('loads a stored trusted-router provider onto its own row', async () => {
+    mockTauri.invokeHandler = async (cmd: string) => {
+      if (cmd === 'get_llm_config') {
+        return {
+          provider: 'anthropic',
+          model: null,
+          base_url: null,
+          default_base_url: null,
+          providers: [
+            { id: 'anthropic', kind: 'anthropic_oauth', has_api_key: false },
+            {
+              id: 'trusted-router',
+              kind: 'trusted_router',
+              model: 'trustedrouter/auto',
+              has_api_key: true,
+            },
+          ],
+          active: { provider_id: 'trusted-router', model: 'trustedrouter/auto' },
+        };
+      }
+      if (cmd === 'discover_llm_models') return { models: [{ id: 'trustedrouter/auto' }] };
+      return undefined;
+    };
+
+    component.ngOnInit();
+    await fixture.whenStable();
+
+    expect(component.selectedTarget()).toBe('trusted-router');
+    const [openrouter, trustedRouter] = component.extraProviders();
+    expect(openrouter).toMatchObject({ hasKey: false, model: '' });
+    expect(trustedRouter).toMatchObject({ hasKey: true, model: 'trustedrouter/auto' });
   });
 
   it('openrouter rows fetch the tool-capable catalog but render no model selector', async () => {

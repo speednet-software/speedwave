@@ -426,12 +426,13 @@ describe('hasDeferrableUnpricedRows', () => {
     expect(hasDeferrableUnpricedRows(s)).toBe(true);
   });
 
-  it('is false when every null-cost row is permanently unpriced (local/anthropic)', () => {
+  it('is false when every null-cost row is permanently unpriced (local/anthropic/TrustedRouter)', () => {
     const s = summary({
       days: {
         '2026-06-12': {
           'local/unsloth/Qwen3.6-35B-A3B': bucket({ requests: 1, cost_usd: null }),
           'claude-opus-4-8': bucket({ requests: 1, cost_usd: null }),
+          'trusted-router/anthropic/claude-sonnet-5': bucket({ requests: 1, cost_usd: null }),
         },
       },
     });

@@ -1442,7 +1442,7 @@ async fn apply_model_auto_defaults(
             continue;
         }
         match entry.kind {
-            LlmProviderKind::OpenRouter => {
+            LlmProviderKind::OpenRouter | LlmProviderKind::TrustedRouter => {
                 entry.model =
                     Some(speedwave_runtime::api::consts::OPENROUTER_DEFAULT_MODEL.to_string());
             }
@@ -3541,6 +3541,7 @@ mod tests {
         let providers = vec![
             v2_entry("anthropic", K::AnthropicOauth, None),
             v2_entry("openrouter", K::OpenRouter, None),
+            v2_entry("trusted-router", K::TrustedRouter, None),
             v2_entry("local", K::Local, Some("http://host.docker.internal:9000")),
         ];
         assert!(validate_provider_entries(&providers).is_ok());
@@ -3671,17 +3672,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn or_entry_without_model_gets_default() {
+    async fn router_entries_without_model_get_the_default() {
         use speedwave_runtime::api::config::LlmProviderKind as K;
-        let mut providers = vec![v2_entry("openrouter", K::OpenRouter, None)];
+        let mut providers = vec![
+            v2_entry("openrouter", K::OpenRouter, None),
+            v2_entry("trusted-router", K::TrustedRouter, None),
+        ];
         let probe = FakeProbe(Ok(vec!["unused"]));
         apply_model_auto_defaults(&mut providers, &probe)
             .await
             .unwrap();
-        assert_eq!(
-            providers[0].model.as_deref(),
-            Some(speedwave_runtime::api::consts::OPENROUTER_DEFAULT_MODEL)
-        );
+        for entry in &providers {
+            assert_eq!(
+                entry.model.as_deref(),
+                Some(speedwave_runtime::api::consts::OPENROUTER_DEFAULT_MODEL),
+                "{}",
+                entry.id
+            );
+        }
     }
 
     #[tokio::test]

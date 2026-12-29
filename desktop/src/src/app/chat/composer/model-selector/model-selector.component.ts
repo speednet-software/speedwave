@@ -22,7 +22,13 @@ import { ClaudeControlService } from '../../../services/claude-control.service';
 import { DEFAULT_ALIAS, ModelPickerService } from '../../../services/model-picker.service';
 import { DiscoveredModelsService } from '../../../services/discovered-models.service';
 import { LoggerService } from '../../../services/logger.service';
-import type { ActiveProviderSummary, AnthropicModel, DiscoveredModel } from '../../../models/llm';
+import type {
+  ActiveProviderSummary,
+  AnthropicModel,
+  DiscoveredModel,
+  ExtraProviderId,
+  LlmProviderKind,
+} from '../../../models/llm';
 import { isAnthropicKind } from '../../../models/llm';
 import type { ModelPicker, ModelPickerRow } from '../../../models/model-picker';
 import { normalizeObserved, wireModelId } from './wire-model-id';
@@ -31,6 +37,10 @@ import { SpinIconComponent } from '../../../shared/spin-icon.component';
 
 const MODEL_LIST_UNAVAILABLE = 'Model list unavailable.';
 const LOAD_FAILED = 'Failed to load models.';
+const ROUTER_DISCOVERY_NAMES: Partial<Record<LlmProviderKind, ExtraProviderId>> = {
+  open_router: 'openrouter',
+  trusted_router: 'trusted-router',
+};
 
 interface ModelOption {
   id: string;
@@ -507,7 +517,7 @@ export class ModelSelectorComponent {
   }
 
   /**
-   * Fetches the option list for the active provider kind; a local/OpenRouter provider is probed
+   * Fetches the option list for the active provider kind; a routed provider is probed
    * once per `kind|base_url`, a failed probe keeps the last list marked stale.
    * @param force - Re-issue the discovery probe (or re-read the session info) even when held.
    */
@@ -531,12 +541,12 @@ export class ModelSelectorComponent {
           return;
         }
       } else {
-        const isOpenRouter = summary.kind === 'open_router';
-        if (!isOpenRouter && !summary.base_url) {
+        const router = ROUTER_DISCOVERY_NAMES[summary.kind];
+        if (!router && !summary.base_url) {
           throw new Error('local provider has no base_url configured');
         }
-        const provider = isOpenRouter ? 'openrouter' : 'local';
-        const baseUrl = isOpenRouter ? '' : (summary.base_url as string);
+        const provider = router ?? 'local';
+        const baseUrl = router ? '' : (summary.base_url as string);
         const key = `${provider}|${baseUrl}`;
         const held = this.discovered.cached(provider, baseUrl);
         if (!force && this.probedKey === key && held) {

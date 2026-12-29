@@ -1061,6 +1061,7 @@ impl SecurityCheck {
                     "GEMINI_",
                     "DEEPSEEK_",
                     "OPENROUTER_",
+                    "TRUSTEDROUTER_",
                     "COHERE_",
                     "MISTRAL_",
                     "TOGETHER_",
