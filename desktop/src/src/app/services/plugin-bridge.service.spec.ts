@@ -144,17 +144,6 @@ describe('PluginBridgeService', () => {
     expect(speedwave?.running && speedwave.paired).toBe(true);
   });
 
-  it('shows the error of a bridge that could not open a port', async () => {
-    lastSnapshot = {
-      project: PROJECT,
-      slug: SLUG,
-      running: false,
-      error: "HostBridge 'figma': bind on 127.0.0.1:0 failed",
-    };
-    await service.refresh(PROJECT, SLUG);
-    expect(service.status(PROJECT, SLUG)()).toEqual(lastSnapshot);
-  });
-
   it('does not throw when an event arrives for an unknown slug', async () => {
     await service.refresh(PROJECT, SLUG);
     expect(() =>

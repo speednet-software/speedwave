@@ -76,9 +76,14 @@ describe('BridgeConnectionComponent', () => {
     expect(cmp.statusLabel()).toBe('connected');
   });
 
-  it('populates url and token after ngOnInit', async () => {
+  async function load(): Promise<void> {
+    fixture.detectChanges();
+    await fixture.whenStable();
+  }
+
+  it('populates url and token when the card is shown', async () => {
     const cmp = fixture.componentInstance;
-    await cmp.ngOnInit();
+    await load();
     expect(serviceStub.refresh).toHaveBeenCalledWith(PROJECT, SLUG);
     expect(serviceStub.credentials).toHaveBeenCalledWith(PROJECT, SLUG);
     expect(cmp.url()).toBe('ws://127.0.0.1:60123/');
@@ -89,8 +94,58 @@ describe('BridgeConnectionComponent', () => {
   it('surfaces a "Bridge unavailable" message on credentials fetch failure', async () => {
     serviceStub.credentials.mockRejectedValueOnce(new Error('boom'));
     const cmp = fixture.componentInstance;
-    await cmp.ngOnInit();
+    await load();
     expect(cmp.error()).toBe('Bridge unavailable: boom');
+  });
+
+  it('loads the address and token of the new project when the project changes', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+    const cmp = fixture.componentInstance;
+    await load();
+    serviceStub.credentials.mockResolvedValueOnce({
+      project: 'speedwave',
+      slug: SLUG,
+      url: 'ws://127.0.0.1:60999/',
+      token: 'other-token',
+    });
+
+    fixture.componentRef.setInput('project', 'speedwave');
+    await load();
+    await cmp.copy('url');
+    await cmp.copy('token');
+
+    expect(serviceStub.refresh).toHaveBeenLastCalledWith('speedwave', SLUG);
+    expect(serviceStub.credentials).toHaveBeenLastCalledWith('speedwave', SLUG);
+    expect(writeText).toHaveBeenNthCalledWith(1, 'ws://127.0.0.1:60999/');
+    expect(writeText).toHaveBeenNthCalledWith(2, 'other-token');
+  });
+
+  it('ignores the credentials of a project that is no longer shown', async () => {
+    let release: (value: PluginBridgeCredentials) => void = () => undefined;
+    serviceStub.credentials.mockReturnValueOnce(
+      new Promise<PluginBridgeCredentials>((resolve) => (release = resolve))
+    );
+    const cmp = fixture.componentInstance;
+    fixture.detectChanges();
+    await vi.waitFor(() => expect(serviceStub.credentials).toHaveBeenCalledTimes(1));
+    serviceStub.credentials.mockResolvedValueOnce({
+      project: 'speedwave',
+      slug: SLUG,
+      url: 'ws://127.0.0.1:60999/',
+      token: 'other-token',
+    });
+
+    fixture.componentRef.setInput('project', 'speedwave');
+    await load();
+    release(creds);
+    await fixture.whenStable();
+
+    expect(cmp.url()).toBe('ws://127.0.0.1:60999/');
+    expect(cmp.token()).toBe('other-token');
   });
 
   it('toggleReveal flips tokenRevealed', () => {
@@ -109,7 +164,7 @@ describe('BridgeConnectionComponent', () => {
       value: { writeText },
     });
     const cmp = fixture.componentInstance;
-    await cmp.ngOnInit();
+    await load();
     await cmp.copy('url');
     expect(writeText).toHaveBeenCalledWith('ws://127.0.0.1:60123/');
     expect(cmp.copiedField()).toBe('url');
@@ -122,7 +177,7 @@ describe('BridgeConnectionComponent', () => {
       value: { writeText },
     });
     const cmp = fixture.componentInstance;
-    await cmp.ngOnInit();
+    await load();
     await cmp.copy('token');
     expect(cmp.copyError()).toBe('Could not copy to clipboard');
     expect(cmp.error()).toBeNull();
