@@ -10,8 +10,8 @@ use serde_json::{json, Value};
 use speedwave_claude_code_adapter::{run, Config, Timeouts};
 use speedwave_harness_protocol::{
     encode_core_line, AdapterMessage, AdapterReader, CommandKind, ControlError, ControlQuery,
-    ControlResult, CoreMessage, Operation, OperationErrorCode, PermissionDecision,
-    WireContentBlock, MAX_LINE_BYTES,
+    ControlResult, CoreMessage, Operation, OperationErrorCode, PermissionDecision, ResumeSnapshot,
+    TurnUsage, WireContentBlock, MAX_LINE_BYTES,
 };
 use std::io::{pipe, BufRead, BufReader, PipeWriter, Write};
 use std::path::{Path, PathBuf};
@@ -110,6 +110,7 @@ impl Loop {
             working_dir: self.work.path().to_str().unwrap().to_string(),
             launch_args,
             launch_settings,
+            resume_snapshot: None,
         });
     }
 
@@ -202,6 +203,35 @@ fn a_resumed_session_starts_claude_with_the_resume_arguments() {
     assert_eq!(args[at("--model") + 1], "claude-sonnet-4-5");
     assert_eq!(args[at("--effort") + 1], "high");
     assert!(at("--resume") < at("--resume-session-at"));
+    session.finish();
+}
+
+#[test]
+fn a_resumed_session_reports_the_cost_of_its_first_turn_without_the_cost_so_far() {
+    let fake = json!({ "turn": fixture("full_turn.ndjson") });
+    let mut session = Loop::start(fake, Timeouts::default());
+    session.send(&CoreMessage::StartSession {
+        model: None,
+        effort: None,
+        resume_session_id: Some(SESSION.to_string()),
+        resume_at_message: None,
+        working_dir: session.work.path().to_str().unwrap().to_string(),
+        launch_args: Vec::new(),
+        launch_settings: None,
+        resume_snapshot: Some(ResumeSnapshot {
+            usage: TurnUsage::default(),
+            total_cost: Some(0.001),
+            model: None,
+            context_usage: None,
+        }),
+    });
+    session.send(&text("read the file"));
+
+    let end = session.next_matching(|m| matches!(m, AdapterMessage::TurnEnd { .. }));
+    let AdapterMessage::TurnEnd { turn_cost, .. } = end else {
+        unreachable!()
+    };
+    assert!((turn_cost.unwrap() - 0.002).abs() < 1e-9);
     session.finish();
 }
 

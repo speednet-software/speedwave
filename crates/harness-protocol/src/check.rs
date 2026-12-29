@@ -182,6 +182,7 @@ pub(crate) fn check_core(message: &CoreMessage) -> Checked {
             working_dir,
             launch_args,
             launch_settings,
+            resume_snapshot,
         } => {
             model
                 .as_deref()
@@ -197,6 +198,15 @@ pub(crate) fn check_core(message: &CoreMessage) -> Checked {
                 .map_or(Ok(()), |m| id("resume_at_message", m))?;
             if resume_at_message.is_some() && resume_session_id.is_none() {
                 return Err(violation("resume_at_message", Reason::Inconsistent));
+            }
+            if let Some(snapshot) = resume_snapshot {
+                if resume_session_id.is_none() {
+                    return Err(violation("resume_snapshot", Reason::Inconsistent));
+                }
+                snapshot
+                    .model
+                    .as_deref()
+                    .map_or(Ok(()), |m| word("resume_snapshot.model", m, MAX_MODEL_LEN))?;
             }
             text("working_dir", working_dir, MAX_WORKING_DIR_LEN)?;
             count("launch_args", launch_args.len(), MAX_LAUNCH_ARGS)?;

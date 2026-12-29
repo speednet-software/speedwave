@@ -9,7 +9,6 @@ mod discovery;
 mod export;
 mod flags;
 mod history;
-mod input;
 mod lines;
 mod model_tracker;
 mod parser;
@@ -26,7 +25,7 @@ pub use control::Timeouts;
 pub use control_request::{
     control_request_message, parse_ask_user_questions, try_parse_control_request, ControlRequest,
 };
-pub use flags::{CLAUDE_BINARY, DEFAULT_FLAGS, MCP_CONFIG_PATH};
+pub use flags::{CLAUDE_BINARY, CONTAINER_PROJECT_DIR, DEFAULT_FLAGS, MCP_CONFIG_PATH};
 pub use parser::{LogEntry, StreamParser};
 pub use session::{run, Config};
 pub use tool_input::{normalize_tool_input, tool_kind};

@@ -5,15 +5,14 @@ use crate::control::{failure, is_control_response, PendingControls, Request, Rou
 use crate::control_request::{control_request_message, try_parse_control_request, ControlRequest};
 use crate::discovery::{spawn_discovery, CommandCache, Discovered, Discovery, Lookup};
 use crate::export::history_chunks;
-use crate::flags::CLAUDE_BINARY;
+use crate::flags::{CLAUDE_BINARY, CONTAINER_PROJECT_DIR};
 use crate::history::read_conversation;
-use crate::input::{read_line, Line};
 use crate::parser::StreamParser;
 use serde_json::Value;
 use speedwave_harness_protocol::{
-    decode_core_line, encode_adapter_line, AdapterMessage, ControlError, ControlResult,
-    CoreMessage, LineError, Operation, OperationError, OperationErrorCode, PermissionDecision,
-    MAX_LINE_BYTES, PROTOCOL_VERSION,
+    decode_core_line, encode_adapter_line, read_line, AdapterMessage, ControlError, ControlResult,
+    CoreMessage, Line, LineError, Operation, OperationError, OperationErrorCode,
+    PermissionDecision, ResumeSnapshot, MAX_LINE_BYTES, PROTOCOL_VERSION,
 };
 use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
@@ -25,7 +24,6 @@ use std::time::{Duration, Instant};
 const CLAUDE_LINE_LIMIT: usize = 64 * 1024 * 1024;
 const IDLE_WAIT: Duration = Duration::from_secs(3600);
 const DEFAULT_HOME: &str = "/home/speedwave";
-const CONTAINER_PROJECT_DIR: &str = "/workspace";
 const CONTAINER_RESOURCES_DIR: &str = "/speedwave/resources";
 const CONTAINER_PLUGINS_DIR: &str = "/speedwave/plugins";
 const PLUGINS_ENV: &str = "SPEEDWAVE_PLUGINS";
@@ -292,6 +290,7 @@ impl<W: Write> Adapter<W> {
                 working_dir,
                 launch_args,
                 launch_settings,
+                resume_snapshot,
             } => self.start(
                 &Launch {
                     model: model.as_deref(),
@@ -302,6 +301,7 @@ impl<W: Write> Adapter<W> {
                     settings: launch_settings.as_deref(),
                 },
                 &working_dir,
+                resume_snapshot,
             ),
             CoreMessage::UserMessage { blocks } => self.forward(&user_message(&blocks)),
             CoreMessage::InterruptTurn => {
@@ -422,7 +422,12 @@ impl<W: Write> Adapter<W> {
         })
     }
 
-    fn start(&mut self, launch: &Launch<'_>, working_dir: &str) -> io::Result<()> {
+    fn start(
+        &mut self,
+        launch: &Launch<'_>,
+        working_dir: &str,
+        snapshot: Option<ResumeSnapshot>,
+    ) -> io::Result<()> {
         if self.live.is_some() {
             return self.fail("a session is already running".to_string());
         }
@@ -455,6 +460,14 @@ impl<W: Write> Adapter<W> {
         spawn_claude_reader(stdout, self.generation, self.events.clone());
         spawn_claude_stderr_drain(stderr);
         self.parser = self.new_parser();
+        if let Some(snapshot) = snapshot {
+            self.parser.restore_session_snapshot(
+                snapshot.usage,
+                snapshot.total_cost,
+                snapshot.model,
+                snapshot.context_usage,
+            );
+        }
         self.pending.reopen();
         self.session_id = None;
         self.live = Some(Live {

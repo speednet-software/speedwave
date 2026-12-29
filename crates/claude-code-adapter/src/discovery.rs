@@ -1,6 +1,7 @@
 use crate::commands::CommandCatalog;
-use crate::input::{read_line, Line};
-use speedwave_harness_protocol::{CommandInfo, OperationError, OperationErrorCode};
+use speedwave_harness_protocol::{
+    read_line, CommandInfo, Line, OperationError, OperationErrorCode,
+};
 use std::io::BufReader;
 use std::path::PathBuf;
 use std::process::{ChildStdout, Command, Stdio};

@@ -1138,6 +1138,17 @@
                 "null"
               ]
             },
+            "resume_snapshot": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ResumeSnapshot"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Totals of the session to resume, only with a session to resume."
+            },
             "type": {
               "const": "start_session",
               "type": "string"
@@ -2253,6 +2264,46 @@
       "required": [
         "label",
         "value"
+      ],
+      "type": "object"
+    },
+    "ResumeSnapshot": {
+      "additionalProperties": false,
+      "description": "Totals of a resumed session, so the first turn after the resume reports its own usage and cost.",
+      "properties": {
+        "context_usage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TurnUsage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Token counts that fill the context."
+        },
+        "model": {
+          "description": "Model the session last used.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "total_cost": {
+          "description": "Cost of the whole session so far.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "usage": {
+          "$ref": "#/$defs/TurnUsage",
+          "description": "Token counts of the whole session so far."
+        }
+      },
+      "required": [
+        "usage"
       ],
       "type": "object"
     },

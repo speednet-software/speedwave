@@ -5,6 +5,7 @@ mod consts;
 mod control;
 mod line;
 mod payload;
+mod read;
 mod schema;
 mod to_adapter;
 mod to_core;
@@ -25,9 +26,11 @@ pub use line::{
 };
 pub use payload::{
     CommandInfo, CommandKind, HistoryBlock, HistoryMessage, HistoryRole, Operation, OperationError,
-    OperationErrorCode, Question, QuestionOption, SubagentCall, TaskState, TurnErrorKind,
-    TurnOrigin, TurnUsage, UsageInfo, WireContentBlock, WorkflowAgent, WorkflowPhase,
+    OperationErrorCode, Question, QuestionOption, ResumeSnapshot, SubagentCall, TaskState,
+    TurnErrorKind, TurnOrigin, TurnUsage, UsageInfo, WireContentBlock, WorkflowAgent,
+    WorkflowPhase,
 };
+pub use read::{read_line, Line};
 pub use schema::protocol_schema;
 pub use to_adapter::{CoreMessage, PermissionDecision};
 pub use to_core::AdapterMessage;

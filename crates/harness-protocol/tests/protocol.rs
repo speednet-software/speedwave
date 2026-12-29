@@ -168,6 +168,16 @@ fn core_samples() -> Vec<Value> {
             "launch_args": ["--append-system-prompt", "a text"],
             "launch_settings": "{\"modelPicker\":{}}"
         }),
+        json!({
+            "type": "start_session",
+            "resume_session_id": "s-1",
+            "working_dir": "/workspace",
+            "resume_snapshot": {
+                "usage": {"input_tokens": 1, "output_tokens": 2, "cache_read_tokens": 0, "cache_write_tokens": 0},
+                "total_cost": 0.5,
+                "model": "claude-sonnet-4-5"
+            }
+        }),
         json!({"type": "user_message", "blocks": [{"type": "text", "text": "hi"}]}),
         json!({"type": "interrupt_turn"}),
         json!({"type": "set_model", "request_id": "r-1", "model": "local/llama-3.1-70b"}),
@@ -461,6 +471,14 @@ fn a_resume_from_a_message_needs_a_session_to_resume() {
     assert!(matches!(
         decode_core_line(&line(&message)),
         Err(LineError::Invalid(v)) if v.reason == Reason::Inconsistent
+    ));
+    let snapshot = json!({
+        "usage": {"input_tokens": 1, "output_tokens": 2, "cache_read_tokens": 0, "cache_write_tokens": 0}
+    });
+    let orphan = json!({"type": "start_session", "working_dir": "/w", "resume_snapshot": snapshot});
+    assert!(matches!(
+        decode_core_line(&line(&orphan)),
+        Err(LineError::Invalid(v)) if v.field == "resume_snapshot" && v.reason == Reason::Inconsistent
     ));
     let empty_dir = json!({"type": "start_session", "working_dir": ""});
     assert!(matches!(

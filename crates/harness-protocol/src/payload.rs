@@ -32,6 +32,23 @@ pub struct TurnUsage {
     pub cache_write_tokens: u64,
 }
 
+/// Totals of a resumed session, so the first turn after the resume reports its own usage and cost.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ResumeSnapshot {
+    /// Token counts of the whole session so far.
+    pub usage: TurnUsage,
+    /// Cost of the whole session so far.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_cost: Option<f64>,
+    /// Model the session last used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Token counts that fill the context.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_usage: Option<TurnUsage>,
+}
+
 /// Kind of a turn error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]

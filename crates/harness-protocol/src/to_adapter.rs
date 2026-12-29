@@ -2,7 +2,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::control::ControlQuery;
-use crate::payload::WireContentBlock;
+use crate::payload::{ResumeSnapshot, WireContentBlock};
 
 /// The core's decision on a tool call.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -18,7 +18,7 @@ pub enum PermissionDecision {
 }
 
 /// A message from the core to the adapter.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CoreMessage {
     /// Starts the harness session.
@@ -43,6 +43,9 @@ pub enum CoreMessage {
         /// Settings document for the harness process as JSON text, opaque to the protocol.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         launch_settings: Option<String>,
+        /// Totals of the session to resume, only with a session to resume.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resume_snapshot: Option<ResumeSnapshot>,
     },
     /// A message from the person.
     UserMessage {

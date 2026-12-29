@@ -1,11 +1,16 @@
 use std::io::{self, BufRead};
 
-pub(crate) enum Line {
+/// One line read under a size limit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Line {
+    /// The line, without its line break.
     Text(String),
+    /// The line was longer than the limit; its length in bytes. The rest of it is consumed.
     TooLong(usize),
 }
 
-pub(crate) fn read_line<R: BufRead>(reader: &mut R, limit: usize) -> io::Result<Option<Line>> {
+/// Reads the next line, at most `limit` bytes of it held in memory; `None` at the end of input.
+pub fn read_line<R: BufRead>(reader: &mut R, limit: usize) -> io::Result<Option<Line>> {
     let mut kept: Vec<u8> = Vec::new();
     let mut total = 0usize;
     let mut seen_any = false;
