@@ -140,7 +140,7 @@ mod tests {
         assert_eq!(
             keys(&machine),
             vec![
-                "active_project",
+                "default_project",
                 "projects",
                 "selected_ide",
                 "telemetry",
@@ -155,7 +155,7 @@ mod tests {
                 {"name": "sandbox", "dir": "/work/sandbox"},
             ])
         );
-        assert_eq!(machine["active_project"], json!("acme-billing"));
+        assert_eq!(machine["default_project"], json!("acme-billing"));
         assert_eq!(
             machine["selected_ide"],
             json!({"ide_name": "Example IDE", "port": 41234})
