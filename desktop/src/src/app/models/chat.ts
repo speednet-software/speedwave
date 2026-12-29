@@ -300,7 +300,7 @@ export type ToolKind =
   | 'workflow'
   | 'generic';
 
-/** Normalized tool input for display. Mirror of Rust `harness_protocol::NormalizedToolInput` as the front receives it. */
+/** Normalized tool input for display. */
 export type NormalizedToolInput =
   | { kind: 'bash'; command: string }
   | { kind: 'read'; file_path: string; offset?: number; limit?: number }

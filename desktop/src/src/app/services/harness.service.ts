@@ -7,10 +7,7 @@ import {
   type HarnessInfo,
 } from '../models/harness';
 
-/**
- * Display name and capabilities of the harness, read once from `get_harness_info`. Texts about
- * the harness read `name()`; elements that depend on a capability read `reports(...)`.
- */
+/** Display name and capabilities of the harness, read once from `get_harness_info`. */
 @Injectable({ providedIn: 'root' })
 export class HarnessService {
   private readonly tauri = inject(TauriService);
@@ -18,14 +15,12 @@ export class HarnessService {
 
   readonly name = computed(() => this.info()?.name ?? UNKNOWN_HARNESS_NAME);
 
-  /** Reads the harness info from the backend. */
   constructor() {
     void this.load();
   }
 
   /**
-   * Whether the harness reports a capability; true until the backend has answered, so an element
-   * keeps its place while the answer is on its way.
+   * Whether the harness reports a capability.
    * @param capability - The capability to look up.
    */
   reports(capability: keyof HarnessCapabilities): boolean {

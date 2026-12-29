@@ -1,4 +1,4 @@
-/** What a harness declares in its manifest. Mirror of Rust `HarnessCapabilities`. */
+/** What a harness declares in its manifest. */
 export interface HarnessCapabilities {
   control_channel: boolean;
   resume_from_message: boolean;
@@ -11,7 +11,7 @@ export interface HarnessCapabilities {
   slash_commands: boolean;
 }
 
-/** Display name and capabilities of the harness. Mirror of the `get_harness_info` result. */
+/** Display name and capabilities of the harness. */
 export interface HarnessInfo {
   name: string;
   capabilities: HarnessCapabilities;
