@@ -142,7 +142,11 @@ pub(super) fn run(
     if is_oom {
         err!("{}", speedwave_runtime::api::resources::OOM_MESSAGE);
     }
-    err!("{}", resume_hint(&project.name, session_id.as_deref()));
+    let cli = consts::derive_cli_binary_name_from(consts::data_dir());
+    err!(
+        "{}",
+        resume_hint(&cli, &project.name, session_id.as_deref())
+    );
     let code = status.code().unwrap_or(if is_oom { 137 } else { 1 });
     started.release_detector_at_exit();
     std::process::exit(code)
@@ -161,14 +165,12 @@ fn resume_argv(resume: Option<&str>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn resume_hint(project: &str, session_id: Option<&str>) -> String {
+fn resume_hint(cli: &str, project: &str, session_id: Option<&str>) -> String {
     match session_id {
-        Some(id) => {
-            format!("Resume this session with: speedwave --project {project} --resume {id}")
+        Some(id) => format!("Resume this session with: {cli} --project {project} --resume {id}"),
+        None => {
+            format!("Run `{cli} --project {project}` and type /resume to continue a conversation")
         }
-        None => format!(
-            "Run `speedwave --project {project}` and type /resume to continue a conversation"
-        ),
     }
 }
 
@@ -432,15 +434,19 @@ mod tests {
     #[test]
     fn the_resume_hint_names_the_command_that_returns_to_the_session() {
         assert_eq!(
-            resume_hint("acme", Some("550e8400-e29b-41d4-a716-446655440000")),
-            "Resume this session with: speedwave --project acme --resume 550e8400-e29b-41d4-a716-446655440000"
+            resume_hint(
+                "speedwave-dev",
+                "acme",
+                Some("550e8400-e29b-41d4-a716-446655440000")
+            ),
+            "Resume this session with: speedwave-dev --project acme --resume 550e8400-e29b-41d4-a716-446655440000"
         );
     }
 
     #[test]
     fn the_resume_hint_without_a_session_id_points_to_the_resume_command_of_claude_code() {
         assert_eq!(
-            resume_hint("acme", None),
+            resume_hint("speedwave", "acme", None),
             "Run `speedwave --project acme` and type /resume to continue a conversation"
         );
     }
