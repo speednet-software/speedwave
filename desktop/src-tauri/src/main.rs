@@ -30,6 +30,7 @@ mod http_util;
 mod installer_hooks;
 mod system_health;
 mod system_health_cmd;
+
 mod github_oauth_cmd;
 mod ide_bridge_cmd;
 mod ide_bridges;
