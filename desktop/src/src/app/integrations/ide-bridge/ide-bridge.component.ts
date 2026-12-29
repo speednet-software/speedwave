@@ -237,10 +237,8 @@ export class IdeBridgeComponent implements OnInit, OnDestroy {
 
   /** Starts polling and subscribes to bridge events of this project. */
   ngOnInit(): void {
-    this.ideIntervalId = setInterval(() => {
-      void this.pollIdes();
-      void this.systemHealth.refresh();
-    }, POLL_INTERVAL_MS);
+    void this.systemHealth.ensurePolling();
+    this.ideIntervalId = setInterval(() => void this.pollIdes(), POLL_INTERVAL_MS);
 
     this.tauri
       .listen<IdeBridgeEvent>('ide_bridge_event', (event) => this.onBridgeEvent(event.payload))

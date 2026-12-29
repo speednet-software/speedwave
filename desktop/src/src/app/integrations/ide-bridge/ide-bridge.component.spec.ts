@@ -1,8 +1,9 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { IdeBridgeComponent } from './ide-bridge.component';
 import { TauriService } from '../../services/tauri.service';
 import { MockTauriService } from '../../testing/mock-tauri.service';
+import { SystemHealthService } from '../../services/system-health.service';
 import { makeSystemHealth } from '../../testing/health-report';
 import type { BridgeHealth, DetectedIde, SystemHealthReport } from '../../models/health';
 
@@ -91,6 +92,13 @@ describe('IdeBridgeComponent', () => {
 
     expect(callsOf('list_available_ides')[0].args).toEqual({ project: 'alpha' });
     expect(callsOf('get_selected_ide')[0].args).toEqual({ project: 'alpha' });
+  });
+
+  it('leaves the health polling to the shared service', async () => {
+    const ensurePolling = vi.spyOn(TestBed.inject(SystemHealthService), 'ensurePolling');
+    await show();
+
+    expect(ensurePolling).toHaveBeenCalledTimes(1);
   });
 
   it('shows Not connected for a project without a selected window', async () => {
