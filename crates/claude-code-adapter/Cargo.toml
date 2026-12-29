@@ -14,17 +14,12 @@ name = "speedwave_claude_code_adapter"
 path = "src/lib.rs"
 
 [[bin]]
-name = "speedwave-claude-adapter"
-path = "src/main.rs"
-
-[[bin]]
 name = "fake-claude"
 path = "tests/support/fake_claude.rs"
 test = false
 doc = false
 
 [dependencies]
-env_logger = { version = "0.11", default-features = false }
 log = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

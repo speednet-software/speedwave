@@ -255,7 +255,6 @@ dependencies = [
 name = "speedwave-claude-code-adapter"
 version = "0.0.0"
 dependencies = [
- "env_logger",
  "log",
  "serde",
  "serde_json",

@@ -179,6 +179,7 @@ teardown() {
     [ -d "$DEST/build-context/containers/crates/harness-protocol/src" ]
     [ ! -d "$DEST/build-context/containers/crates/harness-protocol/target" ]
     [ -f "$DEST/build-context/containers/claude-adapter/Cargo.lock" ]
+    [ -f "$DEST/build-context/containers/claude-adapter/src/main.rs" ]
 }
 
 @test "bundle script vendors the Claude Code container setup script into containers/crates for the claude build context" {
