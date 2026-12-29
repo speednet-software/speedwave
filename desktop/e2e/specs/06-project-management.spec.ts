@@ -110,7 +110,7 @@ describe('Project Management', function () {
             const errorText = await errorBanner.getText();
             throw new Error(`Add project failed with error: ${errorText}`);
           }
-          return (await activeProjectSlug()) === SECOND_PROJECT_NAME;
+          return (await activeProjectSlug()) === SECOND_PROJECT_NAME && !(await modal.isExisting());
         },
         {
           timeout: 150_000,
@@ -260,10 +260,14 @@ describe('Project Management', function () {
       });
       await (await modal.$('[data-testid="create-project-name"]')).setValue(THIRD_PROJECT_NAME);
       await (await modal.$('[data-testid="create-project-submit"]')).click();
-      await browser.waitUntil(async () => (await activeProjectSlug()) === THIRD_PROJECT_NAME, {
-        timeout: 150_000,
-        timeoutMsg: 'add_project for the disposable project did not complete',
-      });
+      await browser.waitUntil(
+        async () =>
+          (await activeProjectSlug()) === THIRD_PROJECT_NAME && !(await modal.isExisting()),
+        {
+          timeout: 150_000,
+          timeoutMsg: 'add_project for the disposable project did not complete',
+        }
+      );
       await clearDialogMock();
 
       await switchToProject('e2e-test');
