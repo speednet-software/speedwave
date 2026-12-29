@@ -72,8 +72,13 @@ const NO_PROVIDER_MODEL: &str = "none/none";
 
 fn llm_route(llm: &LlmConfig) -> anyhow::Result<LlmRoute> {
     if llm.is_unconfigured() {
-        return Ok(LlmRoute::NoProvider);
+        Ok(LlmRoute::NoProvider)
+    } else {
+        configured_route(llm)
     }
+}
+
+fn configured_route(llm: &LlmConfig) -> anyhow::Result<LlmRoute> {
     let active = llm.active_provider();
     let proxied = llm.proxy_enabled.unwrap_or(true);
     if !proxied {

@@ -292,9 +292,15 @@ fn render_proxy_config_full(
     git_forges: &[GitForge],
     anthropic: AnthropicEndpoint,
 ) -> String {
-    if llm.is_unconfigured() {
-        return serialize_proxy_config(Vec::new(), ner, git_forges);
-    }
+    let routes = if llm.is_unconfigured() {
+        Vec::new()
+    } else {
+        provider_routes(llm, anthropic)
+    };
+    serialize_proxy_config(routes, ner, git_forges)
+}
+
+fn provider_routes(llm: &LlmConfig, anthropic: AnthropicEndpoint) -> Vec<RenderRoute> {
     let mut routes = Vec::new();
 
     let anthropic_kind = match llm.active_provider().map(|p| p.kind) {
@@ -364,7 +370,7 @@ fn render_proxy_config_full(
         }
     }
 
-    serialize_proxy_config(routes, ner, git_forges)
+    routes
 }
 
 fn serialize_proxy_config(
