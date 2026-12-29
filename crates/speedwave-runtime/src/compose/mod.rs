@@ -364,7 +364,7 @@ fn render_text(
 
     yaml = apply_container_resources(&yaml, &collected.claude_resources);
 
-    yaml = inject_claude_env(&yaml, &resolved_config.env)?;
+    yaml = inject_claude_env(&yaml, &without_speedwave_owned_keys(&resolved_config.env))?;
 
     if resolved_config.telemetry.any_locked {
         let src = crate::claude_managed::managed_settings_path(data_dir, project_name);
@@ -662,6 +662,21 @@ fn validate_compose_network_refs(yaml: &str) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+fn without_speedwave_owned_keys(
+    env: &std::collections::HashMap<String, String>,
+) -> std::collections::HashMap<String, String> {
+    env.iter()
+        .filter(|(key, _)| {
+            let owned = crate::consts::is_speedwave_owned_env_key(key);
+            if owned {
+                log::warn!("ignoring claude.env key {key}: Speedwave sets it for the container");
+            }
+            !owned
+        })
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect()
 }
 
 pub(crate) fn inject_claude_env(
@@ -4288,6 +4303,77 @@ services:
             crate::harness::claude_code().manifest().container.setup
         );
         assert!(claude_env.iter().any(|v| v.as_str() == Some(&expected)));
+    }
+
+    #[test]
+    fn claude_env_cannot_override_a_key_the_compose_template_sets() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let mut env = crate::defaults::base_env();
+        env.insert("SPEEDWAVE_HARNESS_SETUP".into(), "/workspace/x.sh".into());
+        env.insert("speedwave_plugins".into(), "evil".into());
+        env.insert("CLAUDE_VERSION".into(), "0.0.1".into());
+        env.insert("MCP_HUB_PORT".into(), "1".into());
+        env.insert("CLAUDE_CODE_AUTO_CONNECT_IDE".into(), "false".into());
+        let config = ResolvedClaudeConfig {
+            env,
+            flags: default_flags(),
+            llm: configured_anthropic_llm(),
+            ..Default::default()
+        };
+        let yaml = render_compose_isolated(
+            data_dir.path(),
+            "test-project",
+            tmp_project_dir(),
+            &config,
+            &ResolvedIntegrationsConfig::default(),
+            None,
+            &HostBridgesInfo::default(),
+        )
+        .unwrap();
+        let doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(&yaml).unwrap();
+        let entries: Vec<&str> = doc["services"]["claude"]["environment"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+
+        let setup = format!(
+            "SPEEDWAVE_HARNESS_SETUP={}",
+            crate::harness::claude_code().manifest().container.setup
+        );
+        assert!(entries.contains(&setup.as_str()));
+        assert!(!entries.iter().any(|e| e.contains("/workspace/x.sh")));
+        assert!(!entries.iter().any(|e| e.starts_with("speedwave_plugins=")));
+        assert!(!entries.contains(&"CLAUDE_VERSION=0.0.1"));
+        assert!(!entries.contains(&"MCP_HUB_PORT=1"));
+        assert!(entries.contains(&"CLAUDE_CODE_AUTO_CONNECT_IDE=false"));
+    }
+
+    #[test]
+    fn every_claude_env_key_of_the_template_is_owned_or_a_known_user_toggle() {
+        const USER_TOGGLES: &[&str] = &["CLAUDE_CODE_AUTO_CONNECT_IDE", "ANTHROPIC_LOG"];
+        let doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(COMPOSE_TEMPLATE).unwrap();
+        let keys: Vec<String> = doc["services"]["claude"]["environment"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .map(|entry| entry.split('=').next().unwrap().to_string())
+            .collect();
+        assert!(keys.len() >= 8);
+        let unowned: Vec<&String> = keys
+            .iter()
+            .filter(|key| {
+                !crate::consts::is_speedwave_owned_env_key(key)
+                    && !crate::consts::RESERVED_ENV_KEYS.contains(&key.as_str())
+                    && !USER_TOGGLES.contains(&key.as_str())
+            })
+            .collect();
+        assert!(
+            unowned.is_empty(),
+            "unclassified template env keys: {unowned:?}"
+        );
     }
 
     #[test]

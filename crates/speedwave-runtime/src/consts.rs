@@ -1006,6 +1006,22 @@ pub(crate) const RESERVED_ENV_KEYS: &[&str] = &[
     "ENV",
 ];
 
+pub(crate) const SPEEDWAVE_OWNED_ENV_KEYS: &[&str] = &[
+    "CLAUDE_VERSION",
+    "MCP_HUB_PORT",
+    "CLAUDE_CODE_IDE_HOST_OVERRIDE",
+];
+
+pub(crate) const SPEEDWAVE_OWNED_ENV_PREFIXES: &[&str] = &["SPEEDWAVE_", "SPW_"];
+
+pub(crate) fn is_speedwave_owned_env_key(key: &str) -> bool {
+    let upper = key.to_ascii_uppercase();
+    SPEEDWAVE_OWNED_ENV_KEYS.contains(&upper.as_str())
+        || SPEEDWAVE_OWNED_ENV_PREFIXES
+            .iter()
+            .any(|prefix| upper.starts_with(prefix))
+}
+
 pub(crate) const PLUGIN_MEM_LIMIT_MAX_MIB: u64 = 16384;
 
 pub(crate) const PLUGIN_CPU_LIMIT_MAX: f32 = 4.0;

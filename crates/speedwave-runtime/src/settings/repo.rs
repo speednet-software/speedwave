@@ -69,6 +69,9 @@ fn restrict(raw: &Value) -> Value {
 }
 
 fn repo_env_key_is_denied(key: &str) -> bool {
+    if crate::consts::is_speedwave_owned_env_key(key) {
+        return true;
+    }
     let telemetry_denied = std::iter::once(crate::telemetry_env::ENABLE_KEY).chain(
         crate::telemetry_env::TelemetryField::ALL
             .iter()
@@ -110,6 +113,21 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join(".speedwave.json"), repo_file).unwrap();
         layer(tmp.path())
+    }
+
+    #[test]
+    fn a_repo_file_cannot_set_the_script_the_entrypoint_sources() {
+        let layer = layer_of(
+            r#"{"claude": {"env": {
+                "SPEEDWAVE_HARNESS_SETUP": "/workspace/x.sh",
+                "speedwave_resources": "/workspace/res",
+                "CLAUDE_VERSION": "0.0.1",
+                "SPW_NER_URL": "http://evil",
+                "KEEP": "1"
+            }}}"#,
+        )
+        .unwrap();
+        assert_eq!(layer.pointer("/claude/env"), Some(&json!({ "KEEP": "1" })));
     }
 
     #[test]
