@@ -123,6 +123,8 @@ pub struct SessionRequest {
     pub resume: Option<Resume>,
     /// Totals of the conversation to resume, read from its transcript.
     pub resume_snapshot: Option<ResumeSnapshot>,
+    /// Claude Code flags this launch adds after the ones of the project.
+    pub launch_args: Vec<String>,
     /// Where the adapter's own log lines go.
     pub log: Option<SessionLog>,
     /// The slot the id of the instance in the container is kept in.

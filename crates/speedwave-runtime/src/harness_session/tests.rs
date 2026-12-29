@@ -996,6 +996,7 @@ fn opening_a_session_runs_the_adapter_in_the_project_container_under_the_exec_wr
         model_override: None,
         resume: None,
         resume_snapshot: None,
+        launch_args: Vec::new(),
         log: None,
         instance: InstanceSlot::default(),
     };
@@ -1040,6 +1041,7 @@ fn request() -> SessionRequest {
         model_override: None,
         resume: None,
         resume_snapshot: None,
+        launch_args: Vec::new(),
         log: None,
         instance: InstanceSlot::default(),
     }
@@ -1056,6 +1058,19 @@ fn the_launch_carries_the_pins_and_only_the_flags_the_adapter_does_not_own() {
     assert_eq!(start["effort"], "high");
     assert_eq!(start["working_dir"], "/workspace");
     assert_eq!(start["launch_args"], serde_json::json!(["--extra"]));
+}
+
+#[test]
+fn the_flags_a_launch_adds_follow_the_flags_of_the_project() {
+    let mut adding = request();
+    adding.launch_args = vec!["--debug-file".to_string(), "/dev/stderr".to_string()];
+
+    let start = start_of(assemble(&adding, inputs()).expect("a plan"));
+
+    assert_eq!(
+        start["launch_args"],
+        serde_json::json!(["--extra", "--debug-file", "/dev/stderr"])
+    );
 }
 
 #[test]

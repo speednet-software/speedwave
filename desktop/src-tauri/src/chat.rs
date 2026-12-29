@@ -176,6 +176,10 @@ impl ChatSession {
         self.stop_running_session();
         self.stopping = Arc::new(AtomicBool::new(false));
         let session_log_path = self.open_session_log(allow_log_truncate);
+        #[cfg(feature = "e2e")]
+        let launch_args = crate::e2e_support::claude_debug_args();
+        #[cfg(not(feature = "e2e"))]
+        let launch_args = Vec::new();
 
         let request = SessionRequest {
             project: self.project_name.clone(),
@@ -185,6 +189,7 @@ impl ChatSession {
                 at_message: resume_at_uuid.map(str::to_string),
             }),
             resume_snapshot: resume_session_id.and_then(|id| self.resume_snapshot(id)),
+            launch_args,
             log: speedwave_runtime::api::log_file::open_log_file(&session_log_path)
                 .map(|file| SessionLog::new(file, &self.tab_id)),
             instance: self.instance.clone(),

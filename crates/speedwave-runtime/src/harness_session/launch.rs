@@ -124,7 +124,10 @@ pub(super) fn assemble(request: &SessionRequest, inputs: LaunchInputs) -> Result
         resume_session_id,
         resume_at_message,
         working_dir: CONTAINER_PROJECT_DIR.to_string(),
-        launch_args: without_default_flags(inputs.flags),
+        launch_args: without_default_flags(inputs.flags)
+            .into_iter()
+            .chain(request.launch_args.iter().cloned())
+            .collect(),
         launch_settings,
         resume_snapshot,
     };

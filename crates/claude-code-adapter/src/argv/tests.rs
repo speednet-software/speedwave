@@ -156,6 +156,20 @@ fn extra_arguments_and_settings_land_between_the_default_flags_and_the_effort() 
 }
 
 #[test]
+fn the_debug_file_flag_of_claude_code_passes_to_claude() {
+    let extra = vec!["--debug-file".to_string(), "/dev/stderr".to_string()];
+
+    let args = claude_args(&Launch {
+        extra_flags: &extra,
+        ..Launch::default()
+    })
+    .unwrap();
+
+    let at = position(&args, "--debug-file");
+    assert_eq!(args[at + 1], "/dev/stderr");
+}
+
+#[test]
 fn extra_arguments_may_not_start_with_a_value() {
     let extra = vec!["value".to_string()];
     let launch = Launch {
