@@ -43,7 +43,7 @@ A sentinel test pushes a known value through the real logging path and asserts t
 
 - Node, `mcp-servers/`: spy on every `console` method (`log`, `info`, `warn`, `error`, `debug`) and collect the arguments with `util.inspect(args, { depth: 8 })`, so error stacks and own properties are included. Existing tests: `mcp-servers/hub/src/no-user-content-in-logs.test.ts` (the tool call line, worker errors, sandbox `console.*`, the denylist error, the unknown tool line), `mcp-servers/shared/src/no-user-content-in-logs.test.ts` (JSON-RPC handler, transport, retry), and the per-worker tests in `mcp-servers/redmine/src/client.test.ts`, `mcp-servers/os/src/security.test.ts`, `mcp-servers/sharepoint/src/security.test.ts`, the github and gitlab `tools/validation.test.ts`, `mcp-servers/github/src/no-user-content-in-logs.test.ts` (the request log), and the `error code logged for an isError result` cases in `mcp-servers/hub/src/http-bridge.test.ts` (class and status tokens inside the message stay out of the code).
 - Angular, `desktop/src/`: provide `makeMockLogger()` from `testing/mock-logger.ts` as `LoggerService`, drive the code, and assert `JSON.stringify` of all four `mock.calls` arrays does not contain `SENTINEL-997`. Existing tests: `services/chat-session-store.spec.ts` (tool input that fails to parse), `services/file-attachment.service.spec.ts` (pasted attachments), `error-handler.spec.ts` (uncaught errors).
-- Rust: assert on what the code hands to the log. For a parser that returns the line it wants written, assert on the returned text (`chat.rs`, `stream_parser_session_log_entries_carry_no_user_content`, over `StreamParser::parse_line` and `LogEntry::message`). For a pure collator, assert on the returned entries (`http_debug_collator.rs`, the `*_logs_no_content` tests). A test that installs a global `log` logger conflicts with the other logger-capturing tests in the same binary, so prefer the returned text.
+- Rust: assert on what the code hands to the log. For a parser that returns the line it wants written, assert on the returned text (the adapter's `parser` tests, `crates/claude-code-adapter/src/parser/tests.rs`, over `LogEntry::message`). A test that installs a global `log` logger conflicts with the other logger-capturing tests in the same binary, so prefer the returned text.
 
 A new log statement that could carry a value from the user gets a sentinel case in the nearest of these files, or a new file named `no-user-content-in-logs.test.ts` in the worker that owns it.
 
@@ -57,7 +57,7 @@ The browser integration's journal (`<data_dir>/browser/journal/` and `<data_dir>
 
 ## Claude Code HTTP debug output
 
-`ANTHROPIC_LOG=debug` blocks pass through `http_debug_collator.rs` before the session log. The collator keeps method, URL without query and fragment, status, model, token limit, counts and timing. A braced block it does not recognise is reduced to its byte size; a line without braces that matches no known shape passes through. Extend the collator when a new block shape appears; never log the raw block.
+`ANTHROPIC_LOG=debug` output of Claude Code reaches the session log only as the adapter's stderr lines (`ADAPTER` tag); the core has no collator for it. Never log a raw debug block.
 
 ## Export window
 

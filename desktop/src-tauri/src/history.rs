@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use speedwave_runtime::api::consts;
+use speedwave_runtime::api::harness_session::{self, TurnOrigin, TurnUsage};
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct ConversationSummary {
@@ -30,14 +31,14 @@ pub enum MessageBlock {
         result: Option<String>,
         is_error: bool,
         #[serde(default)]
-        activities: Vec<crate::chat::SubagentCall>,
+        activities: Vec<crate::history_lines::SubagentCall>,
     },
     #[serde(rename = "error")]
     Error { content: String },
     #[serde(rename = "control_chip")]
     ControlChip { command: String, argument: String },
     #[serde(rename = "turn_origin")]
-    TurnOrigin { origin: crate::chat::TurnOrigin },
+    TurnOrigin { origin: TurnOrigin },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -52,7 +53,7 @@ pub struct ConversationMessage {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub usage: Option<crate::chat::TurnUsage>,
+    pub usage: Option<TurnUsage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_ids: Option<Vec<String>>,
 }
@@ -107,28 +108,8 @@ fn resolve_workspace_dir(projects_dir: &Path) -> PathBuf {
     default
 }
 
-pub fn validate_session_id(id: &str) -> anyhow::Result<()> {
-    validate_session_id_impl(id)
-}
-
-fn validate_session_id_impl(id: &str) -> anyhow::Result<()> {
-    let parts: Vec<&str> = id.split('-').collect();
-    if parts.len() != 5 {
-        anyhow::bail!("invalid session id: expected UUID format");
-    }
-    let expected_lens = [8, 4, 4, 4, 12];
-    for (part, &expected_len) in parts.iter().zip(&expected_lens) {
-        if part.len() != expected_len {
-            anyhow::bail!("invalid session id: wrong segment length");
-        }
-        if !part
-            .chars()
-            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
-        {
-            anyhow::bail!("invalid session id: non-hex or uppercase character");
-        }
-    }
-    Ok(())
+fn checked_session_id(id: &str) -> anyhow::Result<()> {
+    harness_session::validate_session_id(id).map_err(|e| anyhow::anyhow!(e))
 }
 
 fn parse_jsonl_line(line: &str) -> Option<serde_json::Value> {
@@ -154,7 +135,7 @@ impl TranscriptDedupe {
         msg: &ConversationMessage,
         position: usize,
     ) -> bool {
-        let tool_ids: Vec<(usize, &str)> = if crate::chat::is_sidechain_event(parsed) {
+        let tool_ids: Vec<(usize, &str)> = if crate::history_lines::is_sidechain_event(parsed) {
             Vec::new()
         } else {
             msg.blocks
@@ -235,7 +216,7 @@ impl HeadTally {
 }
 
 fn counted_candidate(line: &str) -> Option<(serde_json::Value, ConversationMessage)> {
-    let parsed = parse_jsonl_line(line).filter(|p| !crate::chat::is_sidechain_event(p));
+    let parsed = parse_jsonl_line(line).filter(|p| !crate::history_lines::is_sidechain_event(p));
     let msg = parsed.as_ref().and_then(parse_jsonl_entry);
     parsed.zip(msg)
 }
@@ -364,21 +345,18 @@ fn scan_tail(path: &Path) -> std::io::Result<TailScan> {
     Ok(TailScan { timestamp, titles })
 }
 
-fn self_started_turn_origin(parsed: &serde_json::Value) -> Option<crate::chat::TurnOrigin> {
+fn self_started_turn_origin(parsed: &serde_json::Value) -> Option<TurnOrigin> {
     if parsed["promptSource"].as_str() != Some("system") {
         return None;
     }
     match parsed["turnOrigin"].as_str()? {
-        "scheduled" => Some(crate::chat::TurnOrigin::Scheduled),
-        "task_notification" => Some(crate::chat::TurnOrigin::TaskNotification),
+        "scheduled" => Some(TurnOrigin::Scheduled),
+        "task_notification" => Some(TurnOrigin::TaskNotification),
         _ => None,
     }
 }
 
-fn turn_origin_message(
-    parsed: &serde_json::Value,
-    origin: crate::chat::TurnOrigin,
-) -> ConversationMessage {
+fn turn_origin_message(parsed: &serde_json::Value, origin: TurnOrigin) -> ConversationMessage {
     ConversationMessage {
         role: "user".to_string(),
         content: String::new(),
@@ -577,7 +555,7 @@ fn parse_assistant_message(parsed: &serde_json::Value) -> Option<ConversationMes
     }
 
     let model = message["model"].as_str().map(String::from);
-    let main_thread = !crate::chat::is_sidechain_event(parsed);
+    let main_thread = !crate::history_lines::is_sidechain_event(parsed);
     let response_id = message["id"]
         .as_str()
         .filter(|id| !id.is_empty())
@@ -588,7 +566,7 @@ fn parse_assistant_message(parsed: &serde_json::Value) -> Option<ConversationMes
             Some(response_id.into_iter().collect::<Vec<_>>()),
             message
                 .get("usage")
-                .and_then(crate::chat::turn_usage_from_jsonl),
+                .and_then(crate::history_lines::turn_usage_from_jsonl),
         )
     } else {
         (line_uuid, None, None)
@@ -670,7 +648,7 @@ fn attach_tool_results(
     let Some(blocks) = parsed["message"]["content"].as_array() else {
         return;
     };
-    let main_thread = !crate::chat::is_sidechain_event(parsed);
+    let main_thread = !crate::history_lines::is_sidechain_event(parsed);
     for block in blocks
         .iter()
         .filter(|b| b["type"].as_str() == Some("tool_result"))
@@ -687,7 +665,7 @@ fn attach_tool_results(
             Some(MessageBlock::ToolUse {
                 result, is_error, ..
             }) => {
-                *result = Some(crate::chat::tool_result_text(block));
+                *result = Some(crate::history_lines::tool_result_text(block));
                 *is_error = block["is_error"].as_bool().unwrap_or(false);
             }
             _ => log::debug!(
@@ -699,8 +677,10 @@ fn attach_tool_results(
 
 const MAX_TRANSCRIPT_LINES: usize = 10_000;
 
-fn read_subagent_calls(session_dir: &Path) -> HashMap<String, Vec<crate::chat::SubagentCall>> {
-    let mut by_parent: HashMap<String, Vec<crate::chat::SubagentCall>> = HashMap::new();
+fn read_subagent_calls(
+    session_dir: &Path,
+) -> HashMap<String, Vec<crate::history_lines::SubagentCall>> {
+    let mut by_parent: HashMap<String, Vec<crate::history_lines::SubagentCall>> = HashMap::new();
     let Ok(entries) = fs::read_dir(session_dir.join("subagents")) else {
         return by_parent;
     };
@@ -743,7 +723,7 @@ fn read_subagent_calls(session_dir: &Path) -> HashMap<String, Vec<crate::chat::S
             .map_while(Result::ok)
             .filter_map(|line| parse_jsonl_line(&line))
             .filter(|parsed| parsed["type"].as_str() == Some("assistant"))
-            .flat_map(|parsed| crate::chat::subagent_calls(&parsed));
+            .flat_map(|parsed| crate::history_lines::subagent_calls(&parsed));
         by_parent.entry(parent).or_default().extend(calls);
     }
     by_parent
@@ -751,7 +731,7 @@ fn read_subagent_calls(session_dir: &Path) -> HashMap<String, Vec<crate::chat::S
 
 fn attach_subagent_calls(
     messages: &mut [ConversationMessage],
-    mut by_parent: HashMap<String, Vec<crate::chat::SubagentCall>>,
+    mut by_parent: HashMap<String, Vec<crate::history_lines::SubagentCall>>,
 ) {
     for message in messages {
         for block in message.blocks.iter_mut().flatten() {
@@ -839,7 +819,7 @@ fn list_conversations_impl(
             None => continue,
         };
 
-        if validate_session_id_impl(&session_id).is_err() {
+        if checked_session_id(&session_id).is_err() {
             continue;
         }
 
@@ -919,7 +899,7 @@ fn read_session_title_impl(
     project: &str,
     session_id: &str,
 ) -> std::io::Result<Option<String>> {
-    if validate_session_id_impl(session_id).is_err() {
+    if checked_session_id(session_id).is_err() {
         return Ok(None);
     }
     let path = sessions_dir_impl(data_dir, project).join(format!("{session_id}.jsonl"));
@@ -1051,7 +1031,7 @@ fn get_conversation_impl(
     project: &str,
     session_id: &str,
 ) -> anyhow::Result<ConversationTranscript> {
-    validate_session_id_impl(session_id)?;
+    checked_session_id(session_id)?;
 
     let path = sessions_dir_impl(data_dir, project).join(format!("{session_id}.jsonl"));
     let file = fs::File::open(&path)
@@ -1066,7 +1046,7 @@ fn get_conversation_impl(
             continue;
         };
         attach_tool_results(&parsed, &mut messages, &dedupe.calls);
-        if crate::chat::is_sidechain_event(&parsed) {
+        if crate::history_lines::is_sidechain_event(&parsed) {
             continue;
         }
         if let Some(msg) = parse_jsonl_entry(&parsed) {
@@ -1123,7 +1103,7 @@ fn absorb_response(turn: &mut ConversationMessage, next: ConversationMessage) {
     }
     if !already_counted {
         turn.usage = match (turn.usage, next.usage) {
-            (Some(counted), Some(added)) => Some(counted.plus(added)),
+            (Some(counted), Some(added)) => Some(crate::history_lines::plus(counted, added)),
             (counted, added) => counted.or(added),
         };
     }
@@ -1160,7 +1140,7 @@ fn delete_conversation_impl(
     project: &str,
     session_id: &str,
 ) -> anyhow::Result<()> {
-    validate_session_id_impl(session_id)?;
+    checked_session_id(session_id)?;
     let path = sessions_dir_impl(data_dir, project).join(format!("{session_id}.jsonl"));
     match fs::remove_file(&path) {
         Ok(()) => Ok(()),
@@ -1177,12 +1157,12 @@ pub struct ResumeSnapshot {
     pub cache_write_tokens: u64,
     pub total_cost: Option<f64>,
     pub model: Option<String>,
-    pub context_usage: Option<crate::chat::TurnUsage>,
+    pub context_usage: Option<TurnUsage>,
 }
 
 impl ResumeSnapshot {
-    pub(crate) fn usage(&self) -> crate::chat::TurnUsage {
-        crate::chat::TurnUsage {
+    pub(crate) fn usage(&self) -> TurnUsage {
+        TurnUsage {
             input_tokens: self.input_tokens,
             output_tokens: self.output_tokens,
             cache_read_tokens: self.cache_read_tokens,
@@ -1190,7 +1170,16 @@ impl ResumeSnapshot {
         }
     }
 
-    fn with_usage(usage: crate::chat::TurnUsage) -> Self {
+    pub(crate) fn for_harness(&self) -> harness_session::ResumeSnapshot {
+        harness_session::ResumeSnapshot {
+            usage: self.usage(),
+            total_cost: self.total_cost,
+            model: self.model.clone(),
+            context_usage: self.context_usage,
+        }
+    }
+
+    fn with_usage(usage: TurnUsage) -> Self {
         Self {
             input_tokens: usage.input_tokens,
             output_tokens: usage.output_tokens,
@@ -1386,11 +1375,11 @@ impl CostState {
                 .all(|(model, usage)| is_model_usage_key(model) && usage.is_valid())
     }
 
-    fn usage(&self) -> crate::chat::TurnUsage {
+    fn usage(&self) -> TurnUsage {
         let total = |count: fn(&CostStateModelUsage) -> f64| -> u64 {
             self.model_usage.values().map(count).sum::<f64>().round() as u64
         };
-        crate::chat::TurnUsage {
+        TurnUsage {
             input_tokens: total(|u| u.input_tokens),
             output_tokens: total(|u| u.output_tokens),
             cache_read_tokens: total(|u| u.cache_read_input_tokens),
@@ -1465,7 +1454,7 @@ fn compute_resume_snapshot_impl(
     project: &str,
     session_id: &str,
 ) -> anyhow::Result<ResumeSnapshot> {
-    validate_session_id_impl(session_id)?;
+    checked_session_id(session_id)?;
 
     let path = sessions_dir_impl(data_dir, project).join(format!("{session_id}.jsonl"));
     let mut file = fs::File::open(&path)
@@ -1483,7 +1472,7 @@ fn resume_snapshot_from_end(
 
     let mut cost_state: Option<CostState> = None;
     let mut cost_state_model: Option<String> = None;
-    let mut context_usage: Option<crate::chat::TurnUsage> = None;
+    let mut context_usage: Option<TurnUsage> = None;
     let mut tracker = crate::session_model::SessionModelTracker::default();
 
     for_each_line_from_end(file, chunk_bytes, |raw_line| {
@@ -1512,15 +1501,16 @@ fn resume_snapshot_from_end(
                     }
                 }
             }
-            "assistant" if !crate::chat::is_sidechain_event(&parsed) => {
+            "assistant" if !crate::history_lines::is_sidechain_event(&parsed) => {
                 if tracker.resolve().is_none() {
                     if let Some(model) = parsed["message"]["model"].as_str() {
                         tracker.observe_assistant(model);
                     }
                 }
                 if context_usage.is_none() {
-                    context_usage = crate::chat::turn_usage_from_jsonl(&parsed["message"]["usage"])
-                        .filter(|u| *u != crate::chat::TurnUsage::default());
+                    context_usage =
+                        crate::history_lines::turn_usage_from_jsonl(&parsed["message"]["usage"])
+                            .filter(|u| *u != TurnUsage::default());
                 }
             }
             _ => {}
@@ -1552,6 +1542,30 @@ fn resume_snapshot_from_end(
 )]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_resume_snapshot_reaches_the_harness_with_its_totals_and_context() {
+        let snapshot = ResumeSnapshot {
+            input_tokens: 11,
+            output_tokens: 22,
+            cache_read_tokens: 33,
+            cache_write_tokens: 44,
+            total_cost: Some(1.5),
+            model: Some("claude-sonnet".to_string()),
+            context_usage: Some(TurnUsage {
+                input_tokens: 5,
+                ..TurnUsage::default()
+            }),
+        };
+        let sent = snapshot.for_harness();
+        assert_eq!(sent.usage.input_tokens, 11);
+        assert_eq!(sent.usage.output_tokens, 22);
+        assert_eq!(sent.usage.cache_read_tokens, 33);
+        assert_eq!(sent.usage.cache_write_tokens, 44);
+        assert_eq!(sent.total_cost, Some(1.5));
+        assert_eq!(sent.model.as_deref(), Some("claude-sonnet"));
+        assert_eq!(sent.context_usage.map(|u| u.input_tokens), Some(5));
+    }
 
     fn parse_jsonl_message(line: &str) -> Option<ConversationMessage> {
         parse_jsonl_entry(&parse_jsonl_line(line)?)
@@ -1753,41 +1767,6 @@ mod tests {
                 "entry {idx} ('{text}'): live-path and history classification must agree"
             );
         }
-    }
-
-    #[test]
-    fn validate_session_id_accepts_valid_uuid() {
-        assert!(validate_session_id_impl("550e8400-e29b-41d4-a716-446655440000").is_ok());
-    }
-
-    #[test]
-    fn validate_session_id_accepts_all_hex_digits() {
-        assert!(validate_session_id_impl("abcdef01-2345-6789-abcd-ef0123456789").is_ok());
-    }
-
-    #[test]
-    fn validate_session_id_rejects_uppercase() {
-        assert!(validate_session_id_impl("550E8400-E29B-41D4-A716-446655440000").is_err());
-    }
-
-    #[test]
-    fn validate_session_id_rejects_path_traversal() {
-        assert!(validate_session_id_impl("../../../etc/passwd").is_err());
-    }
-
-    #[test]
-    fn validate_session_id_rejects_empty() {
-        assert!(validate_session_id_impl("").is_err());
-    }
-
-    #[test]
-    fn validate_session_id_rejects_short_segment() {
-        assert!(validate_session_id_impl("550e8400-e29b-41d4-a716-44665544000").is_err());
-    }
-
-    #[test]
-    fn validate_session_id_rejects_non_hex() {
-        assert!(validate_session_id_impl("550e8400-e29b-41d4-a716-44665544000g").is_err());
     }
 
     #[test]
@@ -3806,7 +3785,7 @@ mod tests {
 
         assert_eq!(
             transcript.messages[1].usage,
-            Some(crate::chat::TurnUsage {
+            Some(TurnUsage {
                 input_tokens: 37,
                 output_tokens: 18,
                 cache_read_tokens: 330,
@@ -3915,7 +3894,7 @@ mod tests {
         let turn = &transcript.messages[1];
         assert_eq!(
             turn.usage,
-            Some(crate::chat::TurnUsage {
+            Some(TurnUsage {
                 input_tokens: 10,
                 output_tokens: 5,
                 cache_read_tokens: 0,
@@ -3974,7 +3953,7 @@ mod tests {
             timestamp: None,
             uuid: Some("msg_1".to_string()),
             model: Some("claude-a".to_string()),
-            usage: Some(crate::chat::TurnUsage::default()),
+            usage: Some(TurnUsage::default()),
             response_ids: Some(vec!["msg_1".to_string()]),
         };
         let ts_fields: Vec<&str> = crate::ts_mirror::ts_interface_fields(ts, "ConversationMessage")
@@ -4147,7 +4126,9 @@ mod tests {
 
     const SUBAGENT_META: &str = r#"{"agentType":"general-purpose","description":"d","toolUseId":"toolu_agent","spawnDepth":1,"requestShape":"foreground"}"#;
 
-    fn agent_activities(transcript: &ConversationTranscript) -> Vec<crate::chat::SubagentCall> {
+    fn agent_activities(
+        transcript: &ConversationTranscript,
+    ) -> Vec<crate::history_lines::SubagentCall> {
         transcript
             .messages
             .iter()
@@ -4186,7 +4167,7 @@ mod tests {
         );
         assert_eq!(
             agent_activities(&transcript),
-            vec![crate::chat::SubagentCall {
+            vec![crate::history_lines::SubagentCall {
                 tool_id: "toolu_sub".to_string(),
                 tool_name: "Bash".to_string(),
                 input_json: r#"{"command":"ls"}"#.to_string(),
@@ -4258,7 +4239,7 @@ mod tests {
     #[test]
     fn subagent_call_fields_match_ts_mirror() {
         let ts = include_str!("../../src/src/app/models/chat.ts");
-        let call = crate::chat::SubagentCall {
+        let call = crate::history_lines::SubagentCall {
             tool_id: String::new(),
             tool_name: String::new(),
             input_json: String::new(),
@@ -4371,7 +4352,7 @@ mod tests {
                 argument: String::new(),
             },
             MessageBlock::TurnOrigin {
-                origin: crate::chat::TurnOrigin::Scheduled,
+                origin: TurnOrigin::Scheduled,
             },
             MessageBlock::ToolUse {
                 tool_id: String::new(),
@@ -4412,7 +4393,6 @@ mod tests {
         include_str!("../tests/fixtures/cc-resume-transcript.sanitized.jsonl");
     const RESUME_TRANSCRIPT_AFTER: &str =
         include_str!("../tests/fixtures/cc-resume-transcript-after.sanitized.jsonl");
-    const RESUME_STDOUT: &str = include_str!("../tests/fixtures/cc-resume-stdout.sanitized.ndjson");
     const RESUMED_SESSION: &str = "9508f013-fcd6-404e-873c-1695662ee20a";
     const SNAPSHOT_SESSION: &str = "abcdef01-2345-6789-abcd-ef0123456789";
 
@@ -4482,14 +4462,6 @@ mod tests {
             .expect("the capture holds an assistant model")
     }
 
-    fn resumed_result() -> serde_json::Value {
-        RESUME_STDOUT
-            .lines()
-            .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
-            .find(|l| l["type"] == "result")
-            .expect("the resumed run ends in a result")
-    }
-
     fn snapshot_of_capture(transcript: &str) -> ResumeSnapshot {
         let tmp = tempfile::tempdir().unwrap();
         let dir = setup_sessions_dir(tmp.path(), "proj");
@@ -4498,108 +4470,15 @@ mod tests {
         compute_resume_snapshot_impl(tmp.path(), "proj", RESUMED_SESSION).unwrap()
     }
 
-    fn resumed_results(
-        parser: &mut crate::chat::StreamParser,
-        stdout: &[serde_json::Value],
-    ) -> Vec<crate::chat::StreamChunk> {
-        stdout
-            .iter()
-            .flat_map(|l| parser.parse_line(l).0)
-            .filter(|c| matches!(c, crate::chat::StreamChunk::Result { .. }))
-            .collect()
-    }
-
-    fn model_usage_sum(line: &serde_json::Value) -> crate::chat::TurnUsage {
+    fn model_usage_sum(line: &serde_json::Value) -> TurnUsage {
         let models = line["modelUsage"].as_object().unwrap();
         let total = |key: &str| models.values().map(|m| m[key].as_u64().unwrap()).sum();
-        crate::chat::TurnUsage {
+        TurnUsage {
             input_tokens: total("inputTokens"),
             output_tokens: total("outputTokens"),
             cache_read_tokens: total("cacheReadInputTokens"),
             cache_write_tokens: total("cacheCreationInputTokens"),
         }
-    }
-
-    fn usage_between(
-        after: crate::chat::TurnUsage,
-        before: crate::chat::TurnUsage,
-    ) -> crate::chat::TurnUsage {
-        crate::chat::TurnUsage {
-            input_tokens: after.input_tokens - before.input_tokens,
-            output_tokens: after.output_tokens - before.output_tokens,
-            cache_read_tokens: after.cache_read_tokens - before.cache_read_tokens,
-            cache_write_tokens: after.cache_write_tokens - before.cache_write_tokens,
-        }
-    }
-
-    #[test]
-    fn a_resumed_first_turn_is_charged_only_for_itself() {
-        let exit_state = last_cost_state(RESUME_TRANSCRIPT);
-        let result = resumed_result();
-        let expected_turn_cost = result["total_cost_usd"].as_f64().unwrap()
-            - exit_state["totalCostUSD"].as_f64().unwrap();
-        let expected_turn_usage =
-            usage_between(model_usage_sum(&result), model_usage_sum(&exit_state));
-        assert!(expected_turn_cost > 0.0);
-        let mut parser = crate::chat::StreamParser::new();
-        parser.restore_resume_snapshot(snapshot_of_capture(RESUME_TRANSCRIPT));
-        assert_eq!(
-            parser.previous_session_usage(),
-            model_usage_sum(&exit_state)
-        );
-
-        let stdout: Vec<serde_json::Value> = RESUME_STDOUT
-            .lines()
-            .map(|l| serde_json::from_str(l).unwrap())
-            .collect();
-        let results = resumed_results(&mut parser, &stdout);
-
-        let [crate::chat::StreamChunk::Result {
-            total_cost,
-            turn_cost,
-            turn_usage,
-            ..
-        }] = results.as_slice()
-        else {
-            panic!("the resumed turn must end in one result: {results:?}");
-        };
-        assert_eq!(*total_cost, result["total_cost_usd"].as_f64());
-        assert!(
-            (turn_cost.unwrap() - expected_turn_cost).abs() < 1e-12,
-            "the first turn after a resume was charged {turn_cost:?}"
-        );
-        assert_eq!(*turn_usage, Some(expected_turn_usage));
-    }
-
-    #[test]
-    fn a_resumed_first_turn_takes_its_tokens_from_the_restored_model_usage() {
-        let exit_state = last_cost_state(RESUME_TRANSCRIPT);
-        let result = resumed_result();
-        let mut parser = crate::chat::StreamParser::new();
-        parser.restore_resume_snapshot(snapshot_of_capture(RESUME_TRANSCRIPT));
-
-        let stdout: Vec<serde_json::Value> = RESUME_STDOUT
-            .lines()
-            .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
-            .map(|mut l| {
-                if l["type"] == "result" {
-                    l.as_object_mut().unwrap().remove("usage");
-                }
-                l
-            })
-            .collect();
-        let results = resumed_results(&mut parser, &stdout);
-
-        let [crate::chat::StreamChunk::Result { turn_usage, .. }] = results.as_slice() else {
-            panic!("the resumed turn must end in one result: {results:?}");
-        };
-        assert_eq!(
-            *turn_usage,
-            Some(usage_between(
-                model_usage_sum(&result),
-                model_usage_sum(&exit_state)
-            ))
-        );
     }
 
     #[test]
@@ -5039,7 +4918,7 @@ mod tests {
 
         assert_eq!(
             snapshot.usage(),
-            crate::chat::TurnUsage {
+            TurnUsage {
                 input_tokens: 7,
                 output_tokens: 20,
                 cache_read_tokens: 5,
@@ -5181,7 +5060,7 @@ mod tests {
         ]);
 
         assert_eq!(snapshot.total_cost, Some(0.5));
-        assert_eq!(snapshot.usage(), crate::chat::TurnUsage::default());
+        assert_eq!(snapshot.usage(), TurnUsage::default());
     }
 
     #[test]
@@ -5220,7 +5099,7 @@ mod tests {
         assert_eq!(snapshot.total_cost, Some(0.09));
         assert_eq!(
             snapshot.usage(),
-            crate::chat::TurnUsage {
+            TurnUsage {
                 input_tokens: 12,
                 output_tokens: 6,
                 cache_read_tokens: 3,
@@ -5669,7 +5548,7 @@ mod tests {
     const SCHEDULED_TURN_LINE: &str = r#"{"type":"user","isMeta":true,"promptSource":"system","turnOrigin":"scheduled","uuid":"u-cron","message":{"role":"user","content":"reply with the word CRONFIRED only."},"timestamp":"2026-11-06T17:28:00Z"}"#;
     const TASK_NOTIFICATION_TURN_LINE: &str = r#"{"type":"user","promptSource":"system","turnOrigin":"task_notification","origin":{"kind":"task-notification"},"uuid":"u-task","message":{"role":"user","content":"<task-notification>\n<task-id>b2s3bnh3p</task-id>\n<status>completed</status>\n</task-notification>"},"timestamp":"2026-11-06T17:25:57Z"}"#;
 
-    fn turn_origin_of(msg: &ConversationMessage) -> Option<crate::chat::TurnOrigin> {
+    fn turn_origin_of(msg: &ConversationMessage) -> Option<TurnOrigin> {
         match msg.blocks.as_deref() {
             Some([MessageBlock::TurnOrigin { origin }]) => Some(*origin),
             _ => None,
@@ -5680,10 +5559,7 @@ mod tests {
     fn parse_jsonl_message_turns_a_scheduled_prompt_into_a_turn_origin_row() {
         let msg = parse_jsonl_message(SCHEDULED_TURN_LINE).expect("scheduled turn must be kept");
         assert_eq!(msg.role, "user");
-        assert_eq!(
-            turn_origin_of(&msg),
-            Some(crate::chat::TurnOrigin::Scheduled)
-        );
+        assert_eq!(turn_origin_of(&msg), Some(TurnOrigin::Scheduled));
         assert_eq!(msg.uuid.as_deref(), Some("u-cron"));
         assert_eq!(msg.timestamp.as_deref(), Some("2026-11-06T17:28:00Z"));
         assert!(msg.content.is_empty(), "the prompt text is not shown");
@@ -5693,10 +5569,7 @@ mod tests {
     fn parse_jsonl_message_turns_a_task_notification_into_a_turn_origin_row() {
         let msg = parse_jsonl_message(TASK_NOTIFICATION_TURN_LINE)
             .expect("task notification turn must be kept");
-        assert_eq!(
-            turn_origin_of(&msg),
-            Some(crate::chat::TurnOrigin::TaskNotification)
-        );
+        assert_eq!(turn_origin_of(&msg), Some(TurnOrigin::TaskNotification));
         assert!(
             msg.content.is_empty(),
             "the notification markup is not shown"
@@ -5736,7 +5609,7 @@ mod tests {
         );
 
         let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
-        let rows: Vec<(String, Option<crate::chat::TurnOrigin>, String)> = transcript
+        let rows: Vec<(String, Option<TurnOrigin>, String)> = transcript
             .messages
             .iter()
             .map(|m| (m.role.clone(), turn_origin_of(m), m.content.clone()))
@@ -5748,15 +5621,11 @@ mod tests {
                 ("assistant".into(), None, "STARTED".into()),
                 (
                     "user".into(),
-                    Some(crate::chat::TurnOrigin::TaskNotification),
+                    Some(TurnOrigin::TaskNotification),
                     String::new()
                 ),
                 ("assistant".into(), None, "FINISHED".into()),
-                (
-                    "user".into(),
-                    Some(crate::chat::TurnOrigin::Scheduled),
-                    String::new()
-                ),
+                ("user".into(), Some(TurnOrigin::Scheduled), String::new()),
                 ("assistant".into(), None, "CRONFIRED".into()),
             ]
         );
@@ -5802,7 +5671,7 @@ mod tests {
         );
 
         let transcript = get_conversation_impl(tmp.path(), "proj", id).unwrap();
-        let rows: Vec<(String, Option<crate::chat::TurnOrigin>, String)> = transcript
+        let rows: Vec<(String, Option<TurnOrigin>, String)> = transcript
             .messages
             .iter()
             .map(|m| (m.role.clone(), turn_origin_of(m), m.content.clone()))
@@ -5812,11 +5681,7 @@ mod tests {
             vec![
                 ("user".into(), None, "/review the branch".into()),
                 ("assistant".into(), None, "REVIEWED".into()),
-                (
-                    "user".into(),
-                    Some(crate::chat::TurnOrigin::Scheduled),
-                    String::new()
-                ),
+                ("user".into(), Some(TurnOrigin::Scheduled), String::new()),
                 ("assistant".into(), None, "CRONFIRED".into()),
             ]
         );
@@ -6006,7 +5871,10 @@ mod tests {
     }
 
     fn session_title_capture() -> serde_json::Value {
-        serde_json::from_str(crate::control_channel::test_support::SESSION_TITLE_FIXTURE).unwrap()
+        serde_json::from_str(include_str!(
+            "../tests/fixtures/cc-session-title.sanitized.json"
+        ))
+        .unwrap()
     }
 
     fn capture_lines(value: &serde_json::Value) -> Vec<String> {

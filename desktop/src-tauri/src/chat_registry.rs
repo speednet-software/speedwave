@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use speedwave_runtime::api::harness_session::InstanceSlot;
 use speedwave_runtime::api::resources::MAX_CHAT_TABS;
 
 use crate::chat::ChatSession;
@@ -12,7 +13,7 @@ pub(crate) const MSG_TRANSCRIPT_OPEN_IN_OTHER_TAB: &str =
 pub(crate) const MSG_TAB_LIMIT_REACHED: &str = "tab limit reached";
 
 pub(crate) fn validate_tab_id(tab_id: &str) -> Result<(), String> {
-    crate::history::validate_session_id(tab_id).map_err(|e| e.to_string())
+    speedwave_runtime::api::harness_session::validate_session_id(tab_id)
 }
 
 #[derive(Clone)]
@@ -21,7 +22,7 @@ pub(crate) struct TabEntry {
     pub(crate) start_serialize: Arc<Mutex<()>>,
     pub(crate) project: String,
     pub(crate) transcript: Arc<Mutex<Option<String>>>,
-    instance: Arc<Mutex<Option<String>>>,
+    instance: InstanceSlot,
     seq: u64,
 }
 
@@ -36,7 +37,7 @@ pub type SharedChatSessions = Arc<ChatSessions>;
 impl TabEntry {
     pub(crate) fn fresh_session(&self, tab_id: &str) -> ChatSession {
         ChatSession::new(&self.project, tab_id, self.transcript.clone())
-            .sharing_instance(Arc::clone(&self.instance))
+            .sharing_instance(self.instance.clone())
     }
 }
 
@@ -119,13 +120,7 @@ impl ChatSessions {
         self.lock_tabs()
             .values()
             .filter(|entry| entry.project == project)
-            .filter_map(|entry| {
-                entry
-                    .instance
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .clone()
-            })
+            .filter_map(|entry| entry.instance.current())
             .collect()
     }
 
@@ -251,16 +246,20 @@ mod tests {
         reg
     }
 
+    fn start_instance(reg: &ChatSessions, tab: &str, id: &str) {
+        reg.lock_tabs().get_mut(tab).unwrap().instance = InstanceSlot::holding_for_test(id);
+    }
+
     #[test]
     fn the_instance_ids_of_a_project_are_those_its_tabs_started() {
         let reg = ChatSessions::default();
-        let acme_a = reg.prepare(TAB_A, "acme").unwrap();
-        let acme_b = reg.prepare(TAB_B, "acme").unwrap();
+        reg.prepare(TAB_A, "acme").unwrap();
+        reg.prepare(TAB_B, "acme").unwrap();
         reg.prepare(TAB_C, "acme").unwrap();
-        let globex = reg.prepare(TAB_D, "globex").unwrap();
-        *acme_a.instance.lock().unwrap() = Some("inst-a".to_string());
-        *acme_b.instance.lock().unwrap() = Some("inst-b".to_string());
-        *globex.instance.lock().unwrap() = Some("inst-g".to_string());
+        reg.prepare(TAB_D, "globex").unwrap();
+        start_instance(&reg, TAB_A, "inst-a");
+        start_instance(&reg, TAB_B, "inst-b");
+        start_instance(&reg, TAB_D, "inst-g");
 
         let ids = reg.instance_ids_of_project("acme");
 
@@ -272,36 +271,28 @@ mod tests {
     }
 
     #[test]
-    fn a_fresh_session_carries_the_tab_identity_transcript_and_instance_of_its_entry() {
+    fn a_fresh_session_carries_the_transcript_and_instance_of_its_entry() {
         let reg = ChatSessions::default();
-        let entry = reg.prepare(TAB_A, "acme").unwrap();
+        reg.prepare(TAB_A, "acme").unwrap();
+        start_instance(&reg, TAB_A, "inst-a");
+        let entry = reg.entry(TAB_A).unwrap();
 
         let fresh = entry.fresh_session(TAB_B);
 
-        assert_eq!(fresh.project_name_for_test(), "acme");
-        assert_eq!(fresh.tab_id_for_test(), TAB_B);
         assert!(Arc::ptr_eq(&fresh.transcript, &entry.transcript));
-        assert!(Arc::ptr_eq(
-            &fresh.instance_handle(),
-            &entry.session.lock().unwrap().instance_handle()
-        ));
+        assert_eq!(fresh.instance_handle().current().as_deref(), Some("inst-a"));
     }
 
     #[test]
-    fn a_tab_reports_the_instance_of_the_session_that_replaced_its_first_one() {
+    fn a_tab_keeps_reporting_its_instance_after_its_session_was_replaced() {
         let reg = ChatSessions::default();
-        let entry = reg.prepare(TAB_A, "acme").unwrap();
+        reg.prepare(TAB_A, "acme").unwrap();
+        start_instance(&reg, TAB_A, "inst-a");
+        let entry = reg.entry(TAB_A).unwrap();
 
         let fresh = entry.fresh_session(TAB_A);
         let stale = std::mem::replace(&mut *entry.session.lock().unwrap(), fresh);
         drop(stale);
-        *entry
-            .session
-            .lock()
-            .unwrap()
-            .instance_handle()
-            .lock()
-            .unwrap() = Some("inst-a".to_string());
 
         assert_eq!(
             reg.instance_ids_of_project("acme")

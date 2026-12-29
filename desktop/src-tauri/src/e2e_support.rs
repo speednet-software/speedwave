@@ -109,7 +109,7 @@ fn session_info_label(
     sessions: &crate::chat_registry::ChatSessions,
     tab_id: &str,
 ) -> SpawnSessionInfo {
-    use crate::control_channel::SessionInfoState;
+    use crate::session_info::SessionInfoState;
 
     let Some(entry) = sessions.entry(tab_id) else {
         return SpawnSessionInfo::Gone;
@@ -145,10 +145,13 @@ fn chat_spawn(
     })
 }
 
-pub fn with_claude_debug(mut args: Vec<String>) -> Vec<String> {
-    args.push("--debug-file".to_string());
-    args.push("/dev/stderr".to_string());
-    args
+#[cfg(any(test, feature = "e2e"))]
+pub fn launch_args(model: Option<&str>, effort: Option<&str>) -> Vec<String> {
+    [("--model", model), ("--effort", effort)]
+        .into_iter()
+        .filter_map(|(flag, value)| value.map(|v| [flag.to_string(), v.to_string()]))
+        .flatten()
+        .collect()
 }
 
 /// @internal 11-local-provider-resume.spec.ts, 13-chat-controls.spec.ts, 20-slash-and-model-selector.spec.ts, 21-usage-popover.spec.ts, 22-parallel-chat-tabs.spec.ts
@@ -241,15 +244,13 @@ mod tests {
     static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
-    fn an_e2e_build_spawns_claude_with_its_debug_log_on_stderr() {
-        let args = with_claude_debug(vec!["claude".to_string(), "-p".to_string()]);
+    fn the_recorded_launch_args_hold_only_what_the_session_was_started_with() {
         assert_eq!(
-            args,
-            vec!["claude", "-p", "--debug-file", "/dev/stderr"]
-                .into_iter()
-                .map(String::from)
-                .collect::<Vec<_>>()
+            launch_args(Some("opus"), Some("max")),
+            ["--model", "opus", "--effort", "max"]
         );
+        assert_eq!(launch_args(Some("default"), None), ["--model", "default"]);
+        assert!(launch_args(None, None).is_empty());
     }
 
     #[test]

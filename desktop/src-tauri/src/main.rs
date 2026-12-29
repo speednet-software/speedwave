@@ -9,13 +9,13 @@ mod auth_commands;
 mod bridges;
 mod browser;
 mod chat;
+mod chat_chunk;
 mod chat_registry;
 mod chat_session_cmd;
 mod clipboard_bridge;
 mod cloudstorage_cmd;
 mod container_logs_cmd;
 mod containers_cmd;
-mod control_channel;
 mod diagnostics;
 #[cfg(any(test, feature = "e2e"))]
 mod e2e_support;
@@ -25,6 +25,7 @@ mod gitlab_connection_cmd;
 mod health;
 mod history;
 mod history_cmd;
+mod history_lines;
 mod http_util;
 #[cfg(test)]
 mod installer_hooks;
@@ -59,9 +60,11 @@ mod reconcile;
 mod redmine_api_cmd;
 mod retry_cmd;
 mod secret_store_cmd;
+mod session_info;
 mod session_model;
 mod session_refresh;
 mod session_title;
+mod session_usage;
 mod settings_edit;
 mod setup_wizard;
 mod slack_features;
@@ -69,6 +72,7 @@ mod slack_message_footer;
 mod slack_oauth_cmd;
 mod slash_cmd;
 mod system_settings_cmd;
+mod tool_input_json;
 mod transcription_cmd;
 mod tray;
 #[cfg(test)]
@@ -79,7 +83,6 @@ mod update_commands;
 mod updater;
 mod url_validation;
 mod window;
-mod workflow_progress;
 
 use types::check_project;
 

@@ -202,7 +202,7 @@ pub fn start_containers(project: &str) -> anyhow::Result<()> {
     )?;
     log::info!("containers started, verifying health");
 
-    let claude_container = crate::chat::claude_container_name(project);
+    let claude_container = runtime::project_claude_container_name(project);
     crate::containers_cmd::ensure_exec_healthy(&rt, project, &claude_container)?;
 
     let mut state = SetupState::load();
@@ -265,21 +265,28 @@ pub(crate) fn project_needs_anthropic_auth(
 }
 
 fn auth_status_exec_argv() -> Vec<String> {
-    vec![
-        consts::SPEEDWAVE_EXEC_WRAPPER.to_string(),
-        format!("{}=1", consts::CLAUDE_DISABLE_NONESSENTIAL_TRAFFIC_ENV),
+    let probe = &speedwave_runtime::api::harness::claude_code()
+        .manifest()
+        .auth_probe;
+    let mut argv = vec![consts::SPEEDWAVE_EXEC_WRAPPER.to_string()];
+    argv.extend(
+        probe
+            .env
+            .iter()
+            .map(|(name, value)| format!("{name}={value}")),
+    );
+    argv.extend([
         format!("https_proxy={}", consts::CLAUDE_OFFLINE_HTTPS_PROXY),
         format!("HTTPS_PROXY={}", consts::CLAUDE_OFFLINE_HTTPS_PROXY),
         "no_proxy=".to_string(),
         "NO_PROXY=".to_string(),
-        consts::CLAUDE_BINARY.to_string(),
-        "auth".to_string(),
-        "status".to_string(),
-    ]
+    ]);
+    argv.extend(probe.command.iter().cloned());
+    argv
 }
 
 fn probe_claude_sign_in(rt: &runtime::LockedRuntime, project: &str) -> anyhow::Result<bool> {
-    let container_name = crate::chat::claude_container_name(project);
+    let container_name = runtime::project_claude_container_name(project);
     log::info!("checking Claude auth in container {container_name}");
     crate::containers_cmd::ensure_exec_healthy(rt, project, &container_name)?;
     log::info!("container {container_name} healthy, checking auth");
@@ -973,8 +980,13 @@ mod tests {
         let argv = auth_status_exec_argv();
         let binary_pos = argv
             .iter()
-            .position(|a| a == consts::CLAUDE_BINARY)
-            .expect("argv must contain the Claude binary path");
+            .position(|a| {
+                a == &speedwave_runtime::api::harness::claude_code()
+                    .manifest()
+                    .auth_probe
+                    .command[0]
+            })
+            .expect("argv must contain the harness binary path");
         let assignments = &argv[..binary_pos];
 
         let mut seen_https_proxy_keys = Vec::new();
@@ -1020,8 +1032,13 @@ mod tests {
 
         let binary_pos = argv
             .iter()
-            .position(|a| a == consts::CLAUDE_BINARY)
-            .expect("argv must contain the Claude binary path");
+            .position(|a| {
+                a == &speedwave_runtime::api::harness::claude_code()
+                    .manifest()
+                    .auth_probe
+                    .command[0]
+            })
+            .expect("argv must contain the harness binary path");
         for (i, entry) in argv.iter().enumerate() {
             if entry.contains('=') {
                 assert!(

@@ -3,9 +3,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 
-use crate::control_channel::{
-    self, ControlChannel, ControlError, ControlHandle, PendingControl, GENERATE_TITLE_TIMEOUT,
-};
+use speedwave_runtime::api::harness_session::{ControlError, HarnessSession, PendingTitle};
 
 const TITLE_CHANGED_EVENT: &str = "chat_title_changed";
 const DESCRIPTION_MAX_CHARS: usize = 1000;
@@ -70,14 +68,8 @@ impl TitleState {
         )
     }
 
-    pub(crate) fn request_for_message(
-        self: &Arc<Self>,
-        text: &str,
-        control: &ControlChannel,
-        stdin: &Arc<Mutex<std::process::ChildStdin>>,
-    ) {
-        let handle = ControlHandle::new(control.clone(), stdin.clone());
-        self.maybe_request(text, |description| handle.begin_generate_title(description));
+    pub(crate) fn request_for_message(self: &Arc<Self>, text: &str, session: &HarnessSession) {
+        self.maybe_request(text, |description| session.generate_title(description));
     }
 
     pub(crate) fn refresh_at_result(
@@ -96,7 +88,7 @@ impl TitleState {
     fn maybe_request(
         self: &Arc<Self>,
         text: &str,
-        request: impl FnOnce(&str) -> Result<PendingControl, ControlError>,
+        request: impl FnOnce(&str) -> Result<PendingTitle, ControlError>,
     ) {
         let Some(description) = description_for(text) else {
             return;
@@ -119,13 +111,10 @@ impl TitleState {
         }
     }
 
-    fn spawn_waiter(self: &Arc<Self>, pending: PendingControl, epoch: u64) {
+    fn spawn_waiter(self: &Arc<Self>, pending: PendingTitle, epoch: u64) {
         let state = Arc::clone(self);
         std::thread::spawn(move || {
-            match pending
-                .wait(GENERATE_TITLE_TIMEOUT)
-                .map(|answer| control_channel::generated_title(&answer))
-            {
+            match pending.wait() {
                 Ok(Some(title)) => {
                     log::info!(
                         "Claude Code generated a session title of {} characters",
@@ -497,22 +486,15 @@ mod tests {
     #[test]
     fn a_plain_message_asks_for_a_title_once_and_a_command_never() {
         let state = state();
-        let channel = control_channel::ControlChannel::default();
-        let mut sink = Vec::new();
+        let mut descriptions = Vec::new();
         state.maybe_request("/model claude-sonnet-5", |_| {
             panic!("a command asks for no title")
         });
         state.maybe_request("  pierwsza  ", |description| {
-            assert_eq!(description, "pierwsza");
-            channel.send_generate_title(&mut sink, description)
+            descriptions.push(description.to_string());
+            Err(ControlError::SessionEnded)
         });
-        state.maybe_request("druga, gdy pierwsze żądanie trwa", |_| {
-            panic!("one request at a time")
-        });
-        channel.close();
-        let written = String::from_utf8(sink).unwrap();
-        assert!(written.contains("\"subtype\":\"generate_session_title\""));
-        assert!(written.contains("\"persist\":true"));
+        assert_eq!(descriptions, ["pierwsza"]);
     }
 
     #[test]
@@ -681,8 +663,8 @@ mod tests {
             ControlError::Rejected("SENTINEL-997-rejected".into()),
             ControlError::Malformed("SENTINEL-997-malformed".into()),
             ControlError::Timeout {
-                subtype: "generate_session_title",
-                timeout: GENERATE_TITLE_TIMEOUT,
+                subtype: "generate_session_title".to_string(),
+                timeout: Duration::from_secs(30),
             },
             ControlError::SessionEnded,
         ];

@@ -263,7 +263,7 @@ fn exec_healthy(rt: &LockedRuntime, project: &str) -> Result<(), String> {
     crate::containers_cmd::ensure_exec_healthy(
         rt,
         project,
-        &crate::chat::claude_container_name(project),
+        &speedwave_runtime::api::runtime::project_claude_container_name(project),
     )
     .map_err(engine_error)
 }

@@ -4,9 +4,8 @@
 use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 
-use crate::chat::validate_retry_uuid;
 use crate::chat_registry::{self, SharedChatSessions, TabEntry};
-use crate::history::validate_session_id;
+use speedwave_runtime::api::harness_session::{validate_message_id, validate_session_id};
 
 /// Errors surfaced to the frontend from `retry_last_turn`, serialised as a
 /// tagged enum (`{ "kind": "NoAssistantTurn" }` etc.) for kind-only matching.
@@ -44,7 +43,7 @@ pub(crate) fn retry_last_turn_inner(
     if validate_session_id(session_id).is_err() {
         return Err(RetryError::SessionNotFound);
     }
-    if validate_retry_uuid(user_uuid).is_err() {
+    if validate_message_id(user_uuid).is_err() {
         return Err(RetryError::NoAssistantTurn);
     }
 
