@@ -740,6 +740,19 @@ fn an_exported_conversation_with_no_messages_is_not_stored() {
 }
 
 #[test]
+fn an_export_failure_is_described_without_the_text_the_adapter_sent() {
+    for error in [
+        ExportError::Unavailable("SENTINEL-997-unavailable".to_string()),
+        ExportError::Failed("SENTINEL-997-failed".to_string()),
+    ] {
+        let text = import::export_failure_text(&error);
+
+        assert!(!text.contains("SENTINEL-997"), "{text}");
+        assert!(!text.is_empty());
+    }
+}
+
+#[test]
 fn ids_and_projects_that_could_name_a_path_are_refused() {
     let dir = tempfile::tempdir().unwrap();
     let history = history(&dir);

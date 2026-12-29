@@ -68,17 +68,27 @@ pub(super) fn import_all(
                 }
             },
             Err(e @ ExportError::Unavailable(_)) => {
-                log::warn!("the history import stopped: {e}");
+                log::warn!("the history import stopped: {}", export_failure_text(&e));
                 report.stopped_early = true;
                 break;
             }
             Err(e @ ExportError::Failed(_)) => {
-                log::warn!("a conversation could not be exported: {e}");
+                log::warn!(
+                    "a conversation could not be exported: {}",
+                    export_failure_text(&e)
+                );
                 report.failed += 1;
             }
         }
     }
     report
+}
+
+pub(super) fn export_failure_text(error: &ExportError) -> &'static str {
+    match error {
+        ExportError::Unavailable(_) => "the harness cannot export now",
+        ExportError::Failed(_) => "the harness could not export the conversation",
+    }
 }
 
 pub(super) fn import_session(

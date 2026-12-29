@@ -280,15 +280,32 @@ impl ChatHistory {
         resume: &ResumeFrom,
         exporter: Box<dyn HistoryExport + Send>,
     ) -> bool {
-        let id = &resume.session_id;
-        let Some(exported) = import::export_within(exporter, id, RESUME_IMPORT_WAIT) else {
-            log::warn!("the harness did not export the conversation to resume in time");
-            return false;
+        match import::export_within(exporter, &resume.session_id, RESUME_IMPORT_WAIT) {
+            Some(exported) => self.store_resumed(harness, resume, exported),
+            None => {
+                log::warn!("the harness did not export the conversation to resume in time");
+                false
+            }
+        }
+    }
+
+    fn store_resumed(
+        &self,
+        harness: &str,
+        resume: &ResumeFrom,
+        exported: Result<Vec<HistoryMessage>, ExportError>,
+    ) -> bool {
+        let stored = match exported {
+            Ok(messages) => import::import_session(
+                &self.store,
+                harness,
+                &resume.session_id,
+                resume.title.as_deref(),
+                messages,
+            )
+            .map_err(|e| e.to_string()),
+            Err(e) => Err(import::export_failure_text(&e).to_string()),
         };
-        let stored = exported.map_err(|e| e.to_string()).and_then(|messages| {
-            import::import_session(&self.store, harness, id, resume.title.as_deref(), messages)
-                .map_err(|e| e.to_string())
-        });
         match stored {
             Ok(import::Imported::Written | import::Imported::Present) => true,
             Ok(import::Imported::Empty) => {
