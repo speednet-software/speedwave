@@ -16,6 +16,12 @@ describe('wireModelId', () => {
     );
   });
 
+  it("keeps TrustedRouter's own trustedrouter/ models whole behind its entry id", () => {
+    const wire = wireModelId('trusted_router', 'trusted-router', 'trustedrouter/auto');
+    expect(wire).toBe('trusted-router/trustedrouter/auto');
+    expect(normalizeObserved(wire, 'trusted-router')).toBe('trustedrouter/auto');
+  });
+
   it('never collapses an entry id that itself contains no slash with a catalog id that does', () => {
     const wire = wireModelId('open_router', 'my-or', 'anthropic/claude-sonnet-5');
     expect(wire).toBe('my-or/anthropic/claude-sonnet-5');

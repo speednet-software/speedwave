@@ -57,7 +57,7 @@ interface ApiKeyChange {
 
 interface ExtraProviderEdit {
   id: ExtraProviderId;
-  kind: 'open_router';
+  kind: 'open_router' | 'trusted_router';
   baseUrl: string;
   model: string;
   keyInput: string;
@@ -89,7 +89,7 @@ function fixedExtraRows(): ExtraProviderEdit[] {
     lastTest: null,
     inFlight: null,
   });
-  return [empty('openrouter', 'open_router')];
+  return [empty('openrouter', 'open_router'), empty('trusted-router', 'trusted_router')];
 }
 
 function extraKeyFingerprint(hasKey: boolean, keyTouched: boolean, keyInput: string): string {
@@ -505,7 +505,9 @@ function classifyDiscoveryFailure(msg: string): {
               (click)="onExtraHeaderClick(entry)"
             >
               {{ selectedTarget() === entry.id ? '●' : '○' }} {{ entry.id }}
-              <span class="text-[10px] text-[var(--ink-mute)]"> · openrouter </span>
+              <span class="text-[10px] text-[var(--ink-mute)]">
+                · {{ entry.kind === 'trusted_router' ? 'trustedrouter' : 'openrouter' }}
+              </span>
             </button>
             @if (expandedExtraId === entry.id) {
               <!-- Order: api_key → discover → model (only after catalog loads),
@@ -799,17 +801,14 @@ export class LlmProviderComponent implements OnInit, OnDestroy {
   }
 
   protected canDiscoverExtra(entry: ExtraProviderEdit): boolean {
-    return entry.kind === 'open_router' && !!entry.keyInput.trim();
+    return !!entry.keyInput.trim();
   }
 
   /**
-   * Fetches the OpenRouter catalog (host-side, tool-capable models), sending the transient key so the catalog probe authenticates.
+   * Fetches the row's catalog (host-side, tool-capable models), sending the transient key so the backend can check it.
    * @param entry - the remote provider row to discover models for
    */
   async discoverExtraModels(entry: ExtraProviderEdit): Promise<void> {
-    if (entry.kind !== 'open_router') {
-      return;
-    }
     if (entry.inFlight) {
       return entry.inFlight;
     }
@@ -828,7 +827,7 @@ export class LlmProviderComponent implements OnInit, OnDestroy {
     try {
       const apiKey = entry.keyInput.trim() ? entry.keyInput.trim() : undefined;
       const res = await discoverLlmModels<DiscoverResult>(this.tauri, {
-        args: { provider: 'openrouter', baseUrl: '', apiKey },
+        args: { provider: entry.id, baseUrl: '', apiKey },
       });
       const models = res?.models ?? [];
       const row = this.extraProviders().find((p) => p.id === entry.id);
@@ -849,7 +848,7 @@ export class LlmProviderComponent implements OnInit, OnDestroy {
         row.discoverError = classifyDiscoveryFailure(msg);
         row.lastTest = { fp, passed: false };
       }
-      this.log.warn(`openrouter catalog discovery failed: ${msg}`);
+      this.log.warn(`${entry.id} catalog discovery failed: ${msg}`);
     } finally {
       entry.discovering = false;
       this.extraProviders.set([...this.extraProviders()]);
@@ -1537,7 +1536,7 @@ export class LlmProviderComponent implements OnInit, OnDestroy {
       }
       this.extraProviders.set(fixedExtraRows());
       for (const p of config.providers ?? []) {
-        if (p.kind !== 'open_router') {
+        if (p.kind !== 'open_router' && p.kind !== 'trusted_router') {
           continue;
         }
         const row = this.findExtraRow(p.id, p.kind);
@@ -1578,7 +1577,7 @@ export class LlmProviderComponent implements OnInit, OnDestroy {
       await this.selectProvider(targetPicked);
     }
     const shownActiveRow = loadedActiveRow && this.findExtraRow(loadedActiveRow.id);
-    if (shownActiveRow?.kind === 'open_router') {
+    if (shownActiveRow) {
       void this.discoverExtraModels(shownActiveRow);
     }
     this.cdr.markForCheck();

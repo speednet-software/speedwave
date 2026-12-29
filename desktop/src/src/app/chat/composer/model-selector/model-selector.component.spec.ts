@@ -946,6 +946,34 @@ describe('ModelSelectorComponent', () => {
     expect(fixture.debugElement.query(By.css('[data-testid="model-selector-error"]'))).toBeTruthy();
   });
 
+  it("lists TrustedRouter's own discovered models, without a key or a base url", async () => {
+    const discoverArgs: unknown[] = [];
+    tauriInvoke.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'get_active_provider_summary')
+        return Promise.resolve({
+          provider_id: 'trusted-router',
+          kind: 'trusted_router',
+          model: 'anthropic/claude-sonnet-5',
+          base_url: null,
+          effort_levels: EFFORT_LEVELS,
+        } satisfies ActiveProviderSummary);
+      if (cmd === 'discover_llm_models') {
+        discoverArgs.push(args?.['args']);
+        return Promise.resolve({ models: [{ id: 'trustedrouter/auto', context_tokens: 4096 }] });
+      }
+      return Promise.reject(new Error(`unexpected: ${cmd}`));
+    });
+    fixture.componentRef.setInput('projectId', 'proj-tr');
+    fixture.detectChanges();
+    await fixture.whenStable();
+    await fixture.componentInstance.openCombobox();
+    await fixture.componentInstance.whenOptionsSettled();
+    fixture.detectChanges();
+
+    expect(discoverArgs).toEqual([{ provider: 'trusted-router', baseUrl: '', apiKey: undefined }]);
+    expect(fixture.componentInstance['options']().map((o) => o.id)).toEqual(['trustedrouter/auto']);
+  });
+
   it('open_router and local branches produce identically-shaped options from the same discover result', async () => {
     const discovered = { models: [{ id: 'model-a', context_tokens: 4096 }] };
     const expectedOptions = [

@@ -28,8 +28,8 @@ export class DiscoveredModelsService {
 
   /**
    * Models last discovered for a provider (signal read), or `null` when none ever were.
-   * @param provider - Discovery provider name, `openrouter` or `local`.
-   * @param baseUrl - Probed base URL, empty for OpenRouter.
+   * @param provider - Discovery provider name, `openrouter`, `trusted-router` or `local`.
+   * @param baseUrl - Probed base URL, empty for OpenRouter and TrustedRouter.
    */
   cached(provider: string, baseUrl: string): DiscoveredModel[] | null {
     return this.held().get(cacheKey(provider, baseUrl)) ?? null;
@@ -37,8 +37,8 @@ export class DiscoveredModelsService {
 
   /**
    * Re-probes the provider, keeping the last known models when the probe fails.
-   * @param provider - Discovery provider name, `openrouter` or `local`.
-   * @param baseUrl - Base URL to probe, empty for OpenRouter.
+   * @param provider - Discovery provider name, `openrouter`, `trusted-router` or `local`.
+   * @param baseUrl - Base URL to probe, empty for OpenRouter and TrustedRouter.
    * @returns The models held afterwards, or `null` when the probe failed with none held.
    */
   async refresh(provider: string, baseUrl: string): Promise<DiscoveryRefresh | null> {

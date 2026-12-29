@@ -1264,6 +1264,7 @@ mod tests {
             (K::AnthropicApiKey, false),
             (K::Local, false),
             (K::OpenRouter, false),
+            (K::TrustedRouter, false),
         ] {
             let cfg = project_with_v2_kind(kind);
             assert_eq!(

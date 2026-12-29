@@ -54,6 +54,16 @@ mod tests {
     }
 
     #[test]
+    fn trusted_router_entry_id_keeps_its_own_trustedrouter_models_whole() {
+        let entry_id = "trusted-router";
+        for catalog_id in ["trustedrouter/auto", "anthropic/claude-sonnet-5"] {
+            let wire = wire_model_id(LlmProviderKind::TrustedRouter, entry_id, catalog_id);
+            assert_eq!(wire, format!("trusted-router/{catalog_id}"));
+            assert_eq!(normalize_observed(&wire, entry_id), catalog_id);
+        }
+    }
+
+    #[test]
     fn local_prefixes_with_entry_id_over_nested_catalog_slashes() {
         let catalog_id = "unsloth/Qwen2.5-Coder-32B-Instruct";
         let entry_id = "local";

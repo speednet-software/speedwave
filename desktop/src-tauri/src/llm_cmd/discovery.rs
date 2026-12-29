@@ -570,14 +570,26 @@ fn parse_openai_models_with_context(body: &[u8]) -> Result<Vec<DiscoveredModel>,
 }
 
 const OPENROUTER_MODELS_URL: &str = "https://openrouter.ai/api/v1/models";
+const TRUSTED_ROUTER_ID: &str = "trusted-router";
+const TRUSTED_ROUTER_MODELS_URL: &str =
+    "https://api.trustedrouter.com/v1/models?output_modalities=text&view=compact";
+const TRUSTED_ROUTER_KEY_URL: &str = "https://api.trustedrouter.com/v1/key";
 
-fn parse_openrouter_models(body: &[u8]) -> Result<Vec<DiscoveredModel>, String> {
+fn router_catalog_url(provider: &str) -> Option<&'static str> {
+    match provider {
+        "openrouter" => Some(OPENROUTER_MODELS_URL),
+        TRUSTED_ROUTER_ID => Some(TRUSTED_ROUTER_MODELS_URL),
+        _ => None,
+    }
+}
+
+fn parse_router_models(body: &[u8]) -> Result<Vec<DiscoveredModel>, String> {
     let v: serde_json::Value = serde_json::from_slice(body)
-        .map_err(|e| format!("failed to parse OpenRouter models response: {e}"))?;
+        .map_err(|e| format!("failed to parse models response: {e}"))?;
     let data = v
         .get("data")
         .and_then(|d| d.as_array())
-        .ok_or_else(|| "OpenRouter models response missing `data` array".to_string())?;
+        .ok_or_else(|| "models response missing `data` array".to_string())?;
     let mut out = Vec::new();
     for entry in data {
         let id = entry.get("id").and_then(|v| v.as_str()).unwrap_or("");
@@ -603,12 +615,29 @@ fn parse_openrouter_models(body: &[u8]) -> Result<Vec<DiscoveredModel>, String> 
     Ok(out)
 }
 
-async fn discover_openrouter(
+async fn discover_router(
+    url: &str,
     transport: &dyn ProbeTransport,
 ) -> Result<Vec<DiscoveredModel>, String> {
-    let resp = transport.get(OPENROUTER_MODELS_URL).await?;
-    enforce_json_response(&resp, OPENROUTER_MODELS_URL)?;
-    parse_openrouter_models(&resp.body)
+    let resp = transport.get(url).await?;
+    enforce_json_response(&resp, url)?;
+    parse_router_models(&resp.body)
+}
+
+async fn check_trusted_router_key(transport: &dyn ProbeTransport) -> Result<(), String> {
+    let resp = transport.get(TRUSTED_ROUTER_KEY_URL).await?;
+    enforce_json_response(&resp, TRUSTED_ROUTER_KEY_URL)
+}
+
+fn catalog_credentials(
+    provider: &str,
+    bearer: Option<String>,
+    headers: Option<String>,
+) -> (Option<String>, Option<String>) {
+    if provider == TRUSTED_ROUTER_ID {
+        return (None, None);
+    }
+    (bearer, headers)
 }
 
 fn stored_credential(provider: &str, project: Option<&str>, file: &str) -> Option<String> {
@@ -682,8 +711,8 @@ pub(crate) async fn do_discover_llm_models(
         return Err(ERR_UNSUPPORTED.to_string());
     }
 
-    if provider == "openrouter" {
-        let models = discover_openrouter(transport).await?;
+    if let Some(url) = router_catalog_url(provider) {
+        let models = discover_router(url, transport).await?;
         if models.is_empty() {
             return Err(ERR_EMPTY.to_string());
         }
@@ -775,6 +804,11 @@ pub(crate) async fn discover_llm_models_with_fallback(
         .map(str::to_string)
         .or_else(|| stored_credential(provider, active_project, "custom_headers"));
     let timeout = Duration::from_secs(DISCOVERY_TIMEOUT_SECS);
+    if provider == TRUSTED_ROUTER_ID && bearer.is_some() {
+        let client = build_llm_probe_client_with_auth(bearer.as_deref(), None)?;
+        check_trusted_router_key(&HostProbe::new(client, timeout)).await?;
+    }
+    let (bearer, headers) = catalog_credentials(provider, bearer, headers);
     let runtime = speedwave_runtime::api::runtime::detect_runtime();
     let vm_available = runtime.is_available();
     let result = if vm_available {
@@ -884,6 +918,7 @@ mod tests {
         let policy = crate::llm_cmd::test_support::llm_egress_policy();
         for (provider, base_url) in [
             ("openrouter", ""),
+            ("trusted-router", ""),
             ("local", "http://localhost:1234"),
             ("ollama", "http://localhost:11434"),
         ] {
@@ -2008,7 +2043,7 @@ mod tests {
                 stored_credential_in(tmp.path(), "local", Some("alpha"), file).as_deref(),
                 Some(value)
             );
-            for provider in ["openrouter", "anthropic"] {
+            for provider in ["openrouter", "trusted-router", "anthropic"] {
                 assert_eq!(
                     stored_credential_in(tmp.path(), provider, Some("alpha"), file),
                     None,
@@ -2035,8 +2070,8 @@ mod tests {
     ]}"#;
 
     #[test]
-    fn parse_openrouter_keeps_only_tool_capable_models_sorted() {
-        let models = parse_openrouter_models(OPENROUTER_CATALOG).unwrap();
+    fn parse_router_models_keeps_only_tool_capable_models_sorted() {
+        let models = parse_router_models(OPENROUTER_CATALOG).unwrap();
         assert_eq!(
             model_ids(&models),
             vec![
@@ -2050,13 +2085,10 @@ mod tests {
     }
 
     #[test]
-    fn parse_openrouter_rejects_malformed_payloads() {
-        assert!(parse_openrouter_models(b"not json").is_err());
-        assert!(parse_openrouter_models(br#"{"models":[]}"#).is_err());
-        assert_eq!(
-            parse_openrouter_models(br#"{"data":[]}"#).unwrap(),
-            Vec::new()
-        );
+    fn parse_router_models_rejects_malformed_payloads() {
+        assert!(parse_router_models(b"not json").is_err());
+        assert!(parse_router_models(br#"{"models":[]}"#).is_err());
+        assert_eq!(parse_router_models(br#"{"data":[]}"#).unwrap(), Vec::new());
     }
 
     struct CatalogTransport(Vec<u8>);
@@ -2097,6 +2129,88 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err, "empty");
+    }
+
+    struct TrustedRouterTransport {
+        url: &'static str,
+        status: u16,
+        body: &'static [u8],
+    }
+
+    #[async_trait::async_trait]
+    impl ProbeTransport for TrustedRouterTransport {
+        async fn get(&self, url: &str) -> Result<ProbeResponse, String> {
+            assert_eq!(url, self.url);
+            Ok(ProbeResponse {
+                status: self.status,
+                content_type: Some("application/json".into()),
+                body: self.body.to_vec(),
+            })
+        }
+        async fn post(
+            &self,
+            _url: &str,
+            _body: &serde_json::Value,
+        ) -> Result<ProbeResponse, String> {
+            Err("unexpected POST".into())
+        }
+    }
+
+    #[tokio::test]
+    async fn discover_trusted_router_reads_its_own_public_catalog() {
+        let transport = TrustedRouterTransport {
+            url: "https://api.trustedrouter.com/v1/models?output_modalities=text&view=compact",
+            status: 200,
+            body: OPENROUTER_CATALOG,
+        };
+        let res = super::do_discover_llm_models("trusted-router", "", &transport)
+            .await
+            .unwrap();
+        assert_eq!(res.models.len(), 3);
+        assert_eq!(res.messages_endpoint_ok, None);
+    }
+
+    #[tokio::test]
+    async fn trusted_router_key_check_tells_a_bad_key_from_a_server_error() {
+        for (status, expected) in [
+            (200, Ok(())),
+            (401, Err("auth".to_string())),
+            (503, Err(format!("{ERR_HTTP_STATUS_PREFIX}503"))),
+        ] {
+            let transport = TrustedRouterTransport {
+                url: "https://api.trustedrouter.com/v1/key",
+                status,
+                body: b"{}",
+            };
+            assert_eq!(
+                check_trusted_router_key(&transport).await,
+                expected,
+                "HTTP {status}"
+            );
+        }
+    }
+
+    #[test]
+    fn trusted_router_catalog_request_carries_no_credentials() {
+        let key = || Some("sk-typed".to_string());
+        let headers = || Some("X-Team: a".to_string());
+        assert_eq!(
+            catalog_credentials("trusted-router", key(), headers()),
+            (None, None)
+        );
+        for provider in ["openrouter", "local"] {
+            assert_eq!(
+                catalog_credentials(provider, key(), headers()),
+                (key(), headers()),
+                "{provider}"
+            );
+        }
+    }
+
+    #[test]
+    fn trusted_router_id_matches_the_frontend_row() {
+        let ts = include_str!("../../../src/src/app/models/llm.ts");
+        assert!(ts.contains(&format!("'{TRUSTED_ROUTER_ID}'")));
     }
 
     struct FailingTransport(&'static str);

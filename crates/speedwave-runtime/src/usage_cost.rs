@@ -479,6 +479,15 @@ mod tests {
     }
 
     #[test]
+    fn trusted_router_is_unknown_and_never_looked_up_at_openrouter() {
+        let mut r = record("trusted_router", "anthropic/claude-sonnet-5", 100, 50, 0, 0);
+        r.gen_id = Some("gen-abc".into());
+        let e = compute_cost_with(&r, &|_| Some(9.9));
+        assert!(e.cost_usd.is_none());
+        assert_eq!(e.cost_source, CostSource::Unknown);
+    }
+
+    #[test]
     fn openrouter_with_gen_id_uses_real_cost() {
         let mut r = record("openrouter", "anthropic/claude-3.5-haiku", 100, 50, 0, 0);
         r.gen_id = Some("gen-abc".into());

@@ -491,11 +491,15 @@ export function providerOf(model: string): string {
 }
 
 /** Provider prefixes whose `null` cost is terminal — never priced later (invariant 6). */
-const PERMANENTLY_UNPRICED_PROVIDERS: ReadonlySet<string> = new Set(['local', 'anthropic']);
+const PERMANENTLY_UNPRICED_PROVIDERS: ReadonlySet<string> = new Set([
+  'local',
+  'anthropic',
+  'trusted-router',
+]);
 
 /**
  * True when some null-cost row may still be priced by a later enrichment pass (deferred OpenRouter).
- * Local and bare-Anthropic (subscription/unknown) rows stay `null` forever, so a summary of only those never re-polls.
+ * Local, TrustedRouter and bare-Anthropic (subscription/unknown) rows stay `null` forever, so a summary of only those never re-polls.
  * @param summary - the usage summary to inspect
  */
 export function hasDeferrableUnpricedRows(summary: UsageSummary): boolean {

@@ -367,7 +367,7 @@ impl McpAuthFieldDescriptor {
     }
 }
 
-/// applied when an OpenRouter entry is saved with no model chosen.
+/// applied when an OpenRouter or TrustedRouter entry is saved with no model chosen.
 pub const OPENROUTER_DEFAULT_MODEL: &str = "anthropic/claude-sonnet-5";
 
 /// SharePoint Device Code Flow scopes; `Sites.Manage.All` covers the narrower

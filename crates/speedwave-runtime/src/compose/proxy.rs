@@ -1,5 +1,5 @@
 use crate::config::{
-    GitRepositoryLists, LlmConfig, LlmProviderKind, ResolvedClaudeConfig,
+    GitRepositoryLists, LlmConfig, LlmProviderEntry, LlmProviderKind, ResolvedClaudeConfig,
     ResolvedIntegrationsConfig,
 };
 use crate::git_allowlist::{enforced_entries, forge_host_in, GitForgeService, GitHost};
@@ -316,17 +316,18 @@ fn render_proxy_config_full(
         match entry.kind {
             LlmProviderKind::AnthropicOauth | LlmProviderKind::AnthropicApiKey => {}
             LlmProviderKind::OpenRouter => {
-                routes.push(RenderRoute {
-                    prefix: entry.id.clone(),
-                    base_url: "https://openrouter.ai/api".into(),
-                    auth: RouteAuth::Swap {
-                        swap_env: spw_key_env_name(&entry.id),
-                        scheme: "bearer",
-                    },
-                    provider_kind: "openrouter",
-                    provider_id: entry.id.clone(),
-                    headers: BTreeMap::new(),
-                });
+                routes.push(router_route(
+                    entry,
+                    "https://openrouter.ai/api",
+                    BTreeMap::new(),
+                ));
+            }
+            LlmProviderKind::TrustedRouter => {
+                routes.push(router_route(
+                    entry,
+                    "https://api.trustedrouter.com",
+                    BTreeMap::from([("X-Title".to_string(), "Speedwave".to_string())]),
+                ));
             }
             LlmProviderKind::Local => {
                 let Some(base_url) = entry.base_url.as_deref() else {
@@ -369,6 +370,24 @@ fn render_proxy_config_full(
     .unwrap_or_else(|_| r#"{"routes":[]}"#.into())
 }
 
+fn router_route(
+    entry: &LlmProviderEntry,
+    base_url: &str,
+    headers: BTreeMap<String, String>,
+) -> RenderRoute {
+    RenderRoute {
+        prefix: entry.id.clone(),
+        base_url: base_url.to_string(),
+        auth: RouteAuth::Swap {
+            swap_env: spw_key_env_name(&entry.id),
+            scheme: "bearer",
+        },
+        provider_kind: entry.kind.wire_str(),
+        provider_id: entry.id.clone(),
+        headers,
+    }
+}
+
 fn spw_key_env_name(provider_id: &str) -> String {
     format!(
         "SPW_KEY_{}",
@@ -408,7 +427,7 @@ mod tests {
             "rule literal drifted from PROXY_CALLER_AUTH_HEADER: {out}"
         );
     }
-    use crate::config::{LlmActive, LlmProviderEntry};
+    use crate::config::LlmActive;
 
     fn entry(id: &str, kind: LlmProviderKind) -> LlmProviderEntry {
         LlmProviderEntry {
@@ -437,6 +456,10 @@ mod tests {
                 LlmProviderEntry {
                     has_api_key: true,
                     ..entry("openrouter", LlmProviderKind::OpenRouter)
+                },
+                LlmProviderEntry {
+                    has_api_key: true,
+                    ..entry("trusted-router", LlmProviderKind::TrustedRouter)
                 },
             ],
             active: Some(LlmActive {
@@ -617,12 +640,13 @@ mod tests {
     fn spw_key_env_name_normalises_like_worker_env() {
         assert_eq!(spw_key_env_name("openrouter"), "SPW_KEY_OPENROUTER");
         assert_eq!(spw_key_env_name("my-anthropic"), "SPW_KEY_MY_ANTHROPIC");
+        assert_eq!(spw_key_env_name("trusted-router"), "SPW_KEY_TRUSTED_ROUTER");
     }
 
     #[test]
     fn render_full_provider_mix_golden() {
         let llm = full_provider_mix();
-        let expected = r#"{"routes":[{"prefix":"anthropic","base_url":"https://api.anthropic.com","auth":"passthrough","provider_kind":"anthropic_oauth","provider_id":"anthropic"},{"prefix":"local","base_url":"http://host.docker.internal:9000","auth":"none","provider_kind":"local","provider_id":"local"},{"prefix":"openrouter","base_url":"https://openrouter.ai/api","auth":{"swap_env":"SPW_KEY_OPENROUTER","scheme":"bearer"},"provider_kind":"openrouter","provider_id":"openrouter"}]}"#;
+        let expected = r#"{"routes":[{"prefix":"anthropic","base_url":"https://api.anthropic.com","auth":"passthrough","provider_kind":"anthropic_oauth","provider_id":"anthropic"},{"prefix":"local","base_url":"http://host.docker.internal:9000","auth":"none","provider_kind":"local","provider_id":"local"},{"prefix":"openrouter","base_url":"https://openrouter.ai/api","auth":{"swap_env":"SPW_KEY_OPENROUTER","scheme":"bearer"},"provider_kind":"openrouter","provider_id":"openrouter"},{"prefix":"trusted-router","base_url":"https://api.trustedrouter.com","auth":{"swap_env":"SPW_KEY_TRUSTED_ROUTER","scheme":"bearer"},"provider_kind":"trusted_router","provider_id":"trusted-router","headers":{"X-Title":"Speedwave"}}]}"#;
         assert_eq!(render_proxy_config(&llm), expected);
     }
 

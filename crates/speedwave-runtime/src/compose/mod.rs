@@ -3007,6 +3007,7 @@ services:
             "GEMINI_API_KEY=g-x",
             "DEEPSEEK_API_KEY=ds-x",
             "OPENROUTER_API_KEY=or-x",
+            "TRUSTEDROUTER_API_KEY=tr-x",
             "COHERE_API_KEY=co-x",
             "MISTRAL_API_KEY=mi-x",
             "TOGETHER_API_KEY=to-x",
@@ -6496,33 +6497,39 @@ services:
 
     #[test]
     #[serial_test::serial(host_addressing)]
-    fn test_kill_switch_openrouter_errors_instead_of_billing_anthropic() {
-        let mut llm = LlmConfig {
-            schema_version: Some(crate::config::LLM_SCHEMA_VERSION),
-            proxy_enabled: Some(false),
-            providers: vec![crate::config::LlmProviderEntry {
-                id: "openrouter".to_string(),
-                kind: crate::config::LlmProviderKind::OpenRouter,
-                base_url: None,
-                model: Some("z-ai/glm-5.2".to_string()),
-                has_api_key: true,
-                context_tokens: None,
-                has_custom_headers: false,
-            }],
-            active: Some(crate::config::LlmActive {
-                provider_id: "openrouter".to_string(),
-                model: Some("z-ai/glm-5.2".to_string()),
-            }),
-            ..Default::default()
-        };
-        crate::config::sync_llm_legacy_fields(&mut llm);
-        let err = apply_llm_config(COMPOSE_TEMPLATE, &llm)
-            .unwrap_err()
-            .to_string();
-        assert!(
-            err.contains("requires the LLM proxy"),
-            "kill-switch + OR must error clearly, got: {err}"
-        );
+    fn test_kill_switch_router_errors_instead_of_billing_anthropic() {
+        use crate::config::LlmProviderKind::{OpenRouter, TrustedRouter};
+        for (id, kind) in [
+            ("openrouter", OpenRouter),
+            ("trusted-router", TrustedRouter),
+        ] {
+            let mut llm = LlmConfig {
+                schema_version: Some(crate::config::LLM_SCHEMA_VERSION),
+                proxy_enabled: Some(false),
+                providers: vec![crate::config::LlmProviderEntry {
+                    id: id.to_string(),
+                    kind,
+                    base_url: None,
+                    model: Some("z-ai/glm-5.2".to_string()),
+                    has_api_key: true,
+                    context_tokens: None,
+                    has_custom_headers: false,
+                }],
+                active: Some(crate::config::LlmActive {
+                    provider_id: id.to_string(),
+                    model: Some("z-ai/glm-5.2".to_string()),
+                }),
+                ..Default::default()
+            };
+            crate::config::sync_llm_legacy_fields(&mut llm);
+            let err = apply_llm_config(COMPOSE_TEMPLATE, &llm)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains("requires the LLM proxy"),
+                "kill-switch + {id} must error clearly, got: {err}"
+            );
+        }
     }
 
     #[test]
