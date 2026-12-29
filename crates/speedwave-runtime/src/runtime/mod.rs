@@ -796,6 +796,7 @@ pub fn ensure_exec_healthy(
     ensure_exec_healthy_guarded(runtime, project, container, recovery, || Ok(()))
 }
 
+/// Like `ensure_exec_healthy`, with a `guard` taken only when a recovery runs and held through it.
 pub fn ensure_exec_healthy_guarded<G>(
     runtime: &LockedRuntime,
     project: &str,
