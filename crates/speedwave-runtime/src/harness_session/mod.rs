@@ -19,8 +19,9 @@ pub use picker::{picker_settings_arg, AccountInfo, ModelRow, SessionInfo};
 pub use session::{open, HarnessSession, InstanceSlot, Resume, SessionRequest};
 pub use shared::{PendingControl, PendingTitle};
 pub use speedwave_harness_protocol::{
-    HistoryMessage, NormalizedToolInput, ResumeSnapshot, TaskState, TodoItem, ToolKind, TurnOrigin,
-    TurnUsage, WireContentBlock, WorkflowAgent, WorkflowArg, WorkflowPhase,
+    HistoryBlock, HistoryMessage, HistoryRole, NormalizedToolInput, ResumeSnapshot, SubagentCall,
+    TaskState, TodoItem, ToolKind, TurnOrigin, TurnUsage, WireContentBlock, WorkflowAgent,
+    WorkflowArg, WorkflowPhase,
 };
 pub use types::{
     OpenError, OperationError, OperationFailure, SessionEnd, SessionError, SessionEvent,

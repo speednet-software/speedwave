@@ -18,6 +18,7 @@ pub const DATA_DIR: &str = ".speedwave";
 pub const CLAUDE_HOME_SUBDIR: &str = "claude-home";
 pub(crate) const CLI_SESSION_LOCK_FILE: &str = "cli-session.lock";
 pub(crate) const CLAUDE_MANAGED_SUBDIR: &str = "claude-managed";
+pub(crate) const CHAT_HISTORY_SUBDIR: &str = "chat-history";
 pub(crate) const MANAGED_SETTINGS_FILE: &str = "managed-settings.json";
 pub(crate) const MANAGED_CONFIG_VENDOR_DIR: &str = "Speedwave";
 const MANAGED_CONFIG_FILE_STEM: &str = "managed-config";

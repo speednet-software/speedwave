@@ -1,0 +1,447 @@
+use super::store::{clip, Change, Store};
+use crate::harness_session::StreamEvent;
+use chrono::{SecondsFormat, Utc};
+use speedwave_harness_protocol::{
+    HistoryBlock, HistoryMessage, HistoryRole, NormalizedToolInput, SubagentCall, ToolKind,
+    TurnOrigin, TurnUsage,
+};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+const MAX_PENDING_MESSAGES: usize = 1000;
+const MAX_ACTIVITIES_PER_TOOL: usize = 500;
+
+/// Writes the conversation of one session to the chat history while the session runs.
+#[derive(Clone)]
+pub struct Recorder {
+    inner: Arc<Mutex<Inner>>,
+}
+
+struct Inner {
+    store: Store,
+    harness: String,
+    session_id: Option<String>,
+    continued_from: Option<String>,
+    model: Option<String>,
+    title: Option<String>,
+    disabled: bool,
+    ready: Vec<HistoryMessage>,
+    turn: Turn,
+}
+
+impl Recorder {
+    pub(super) fn new(
+        store: Store,
+        harness: String,
+        continued_from: Option<String>,
+        disabled: bool,
+    ) -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(Inner {
+                store,
+                harness,
+                session_id: continued_from.clone(),
+                continued_from,
+                model: None,
+                title: None,
+                disabled,
+                ready: Vec::new(),
+                turn: Turn::default(),
+            })),
+        }
+    }
+
+    /// Records a message the person sent.
+    pub fn record_user_message(&self, text: &str) {
+        self.lock().user_message(text);
+    }
+
+    /// Records one event of the conversation. The turn is written when its end event arrives.
+    pub fn record(&self, event: &StreamEvent) {
+        self.lock().event(event);
+    }
+
+    /// Writes what the turn in progress holds, for a turn that ended without an end event.
+    pub fn finish_turn(&self) {
+        let mut inner = self.lock();
+        inner.close_turn(None);
+        inner.flush();
+    }
+
+    /// Takes back the last message the person sent, when it did not reach the harness.
+    pub fn forget_last_user_message(&self) {
+        let mut inner = self.lock();
+        let last_is_text = inner
+            .ready
+            .last()
+            .is_some_and(|m| m.role == HistoryRole::User && !m.content.is_empty());
+        if last_is_text {
+            inner.ready.pop();
+        }
+    }
+
+    /// Sets the title of the conversation.
+    pub fn set_title(&self, title: &str) {
+        self.lock().set_title(title);
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Inner {
+    fn event(&mut self, event: &StreamEvent) {
+        match event {
+            StreamEvent::SystemInit {
+                model, session_id, ..
+            } => {
+                self.note_model(Some(model));
+                self.note_session(session_id.as_deref());
+            }
+            StreamEvent::Text { content } => self.turn.push_text(content),
+            StreamEvent::Thinking { content } => self.turn.push_thinking(content),
+            StreamEvent::ToolStart {
+                tool_id,
+                tool_name,
+                kind,
+            } => self.turn.start_tool(tool_id, tool_name, *kind),
+            StreamEvent::ToolInputComplete { tool_id, input } => {
+                self.turn.complete_tool(tool_id, input.normalized());
+            }
+            StreamEvent::ToolResult {
+                tool_id,
+                content,
+                is_error,
+            } => self.turn.finish_tool(tool_id, content, *is_error),
+            StreamEvent::SubagentActivity {
+                parent_tool_id,
+                tool_id,
+                tool_name,
+                kind,
+                input,
+            } => self.turn.add_activity(
+                parent_tool_id,
+                SubagentCall {
+                    tool_id: tool_id.clone(),
+                    tool_name: tool_name.clone(),
+                    kind: *kind,
+                    input: input.normalized().clone(),
+                },
+            ),
+            StreamEvent::Error {
+                content,
+                turn_ended,
+                response_ids,
+                ..
+            } => {
+                self.turn.blocks.push(HistoryBlock::Error {
+                    content: content.clone(),
+                });
+                self.turn.add_response_ids(response_ids);
+                if *turn_ended {
+                    self.close_turn(None);
+                    self.flush();
+                }
+            }
+            StreamEvent::Result {
+                session_id,
+                turn_usage,
+                model,
+                assistant_uuid,
+                response_ids,
+                ..
+            } => {
+                self.note_session(Some(session_id));
+                self.note_model(model.as_deref());
+                self.turn.add_response_ids(response_ids);
+                self.close_turn(Some(TurnEnd {
+                    usage: *turn_usage,
+                    uuid: assistant_uuid.clone(),
+                    model: model.clone(),
+                }));
+                self.flush();
+            }
+            StreamEvent::UserMessageCommit { uuid } => self.commit_user_message(uuid),
+            StreamEvent::ControlChip {
+                command,
+                argument,
+                uuid,
+            } => {
+                self.close_turn(None);
+                self.ready.push(user_message(
+                    String::new(),
+                    vec![HistoryBlock::ControlChip {
+                        command: command.clone(),
+                        argument: argument.clone(),
+                    }],
+                    uuid.clone(),
+                ));
+            }
+            StreamEvent::QueueDrained { text, .. } => self.user_message(text),
+            StreamEvent::TurnStarted { origin } if *origin != TurnOrigin::User => {
+                self.close_turn(None);
+                self.ready.push(user_message(
+                    String::new(),
+                    vec![HistoryBlock::TurnOrigin { origin: *origin }],
+                    None,
+                ));
+            }
+            StreamEvent::TurnStarted { .. }
+            | StreamEvent::ToolInputDelta { .. }
+            | StreamEvent::AskUserQuestion { .. }
+            | StreamEvent::RateLimit { .. }
+            | StreamEvent::TaskStatus { .. }
+            | StreamEvent::WorkflowProgress { .. } => {}
+        }
+    }
+
+    fn user_message(&mut self, text: &str) {
+        self.close_turn(None);
+        self.ready.push(user_message(
+            text.to_string(),
+            vec![HistoryBlock::Text {
+                content: text.to_string(),
+            }],
+            None,
+        ));
+    }
+
+    fn commit_user_message(&mut self, uuid: &str) {
+        let pending = self
+            .ready
+            .iter_mut()
+            .rev()
+            .find(|m| m.role == HistoryRole::User && m.uuid.is_none() && !m.content.is_empty());
+        if let Some(message) = pending {
+            message.uuid = Some(uuid.to_string());
+        }
+    }
+
+    fn note_model(&mut self, model: Option<&str>) {
+        if let Some(model) = model.filter(|m| !m.is_empty()) {
+            self.model = Some(model.to_string());
+        }
+    }
+
+    fn note_session(&mut self, session_id: Option<&str>) {
+        if let Some(id) = session_id.filter(|id| !id.is_empty()) {
+            self.session_id = Some(id.to_string());
+        }
+    }
+
+    fn close_turn(&mut self, end: Option<TurnEnd>) {
+        let model = end
+            .as_ref()
+            .and_then(|e| e.model.clone())
+            .or_else(|| self.model.clone());
+        if let Some(message) = self.turn.take_message(end, model) {
+            self.ready.push(message);
+        }
+    }
+
+    fn flush(&mut self) {
+        if self.disabled || self.ready.is_empty() {
+            return;
+        }
+        let Some(id) = self.session_id.clone() else {
+            if self.ready.len() > MAX_PENDING_MESSAGES {
+                log::warn!("chat history has no session id after many messages, recording stopped");
+                self.disabled = true;
+                self.ready.clear();
+            }
+            return;
+        };
+        let batch = std::mem::take(&mut self.ready);
+        let count = batch.len();
+        let written = self.store.update(&id, |stored| {
+            if !stored.exists {
+                if let Some(base) = self.continued_from.as_deref().filter(|from| *from != id) {
+                    if let Ok(Some(earlier)) = self.store.read(base) {
+                        stored.messages = earlier.messages;
+                    }
+                }
+                stored.meta.harness = Some(self.harness.clone());
+            }
+            stored.messages.extend(batch);
+            if self.model.is_some() {
+                stored.meta.model.clone_from(&self.model);
+            }
+            if self.title.is_some() {
+                stored.meta.title.clone_from(&self.title);
+            }
+            (Change::Save, ())
+        });
+        if let Err(e) = written {
+            log::warn!("could not write {count} messages to the chat history: {e}");
+        }
+    }
+
+    fn set_title(&mut self, title: &str) {
+        let title = clip(title.trim());
+        if title.is_empty() || self.disabled {
+            return;
+        }
+        self.title = Some(title.clone());
+        let Some(id) = self.session_id.clone() else {
+            return;
+        };
+        let stored = self.store.update(&id, |stored| {
+            if !stored.exists {
+                return (Change::Keep, ());
+            }
+            stored.meta.title = Some(title);
+            (Change::Save, ())
+        });
+        if let Err(e) = stored {
+            log::warn!("could not write the title to the chat history: {e}");
+        }
+    }
+}
+
+struct TurnEnd {
+    usage: Option<TurnUsage>,
+    uuid: Option<String>,
+    model: Option<String>,
+}
+
+#[derive(Default)]
+struct Turn {
+    blocks: Vec<HistoryBlock>,
+    response_ids: Vec<String>,
+}
+
+impl Turn {
+    fn push_text(&mut self, content: &str) {
+        match self.blocks.last_mut() {
+            Some(HistoryBlock::Text { content: open }) => open.push_str(content),
+            _ => self.blocks.push(HistoryBlock::Text {
+                content: content.to_string(),
+            }),
+        }
+    }
+
+    fn push_thinking(&mut self, content: &str) {
+        match self.blocks.last_mut() {
+            Some(HistoryBlock::Thinking { content: open }) => open.push_str(content),
+            _ => self.blocks.push(HistoryBlock::Thinking {
+                content: content.to_string(),
+            }),
+        }
+    }
+
+    fn start_tool(&mut self, tool_id: &str, tool_name: &str, kind: ToolKind) {
+        if self.tool_mut(tool_id).is_some() {
+            return;
+        }
+        self.blocks.push(HistoryBlock::ToolUse {
+            tool_id: tool_id.to_string(),
+            tool_name: tool_name.to_string(),
+            kind,
+            input: NormalizedToolInput::Generic {
+                raw_json: "{}".to_string(),
+            },
+            result: None,
+            is_error: false,
+            activities: Vec::new(),
+        });
+    }
+
+    fn complete_tool(&mut self, tool_id: &str, complete: &NormalizedToolInput) {
+        if let Some(HistoryBlock::ToolUse { kind, input, .. }) = self.tool_mut(tool_id) {
+            *kind = complete.kind();
+            *input = complete.clone();
+        }
+    }
+
+    fn finish_tool(&mut self, tool_id: &str, content: &str, failed: bool) {
+        if let Some(HistoryBlock::ToolUse {
+            result, is_error, ..
+        }) = self.tool_mut(tool_id)
+        {
+            *result = Some(content.to_string());
+            *is_error = failed;
+        }
+    }
+
+    fn add_activity(&mut self, parent_tool_id: &str, call: SubagentCall) {
+        if let Some(HistoryBlock::ToolUse { activities, .. }) = self.tool_mut(parent_tool_id) {
+            if activities.len() < MAX_ACTIVITIES_PER_TOOL {
+                activities.push(call);
+            }
+        }
+    }
+
+    fn add_response_ids(&mut self, ids: &[String]) {
+        for id in ids {
+            if !self.response_ids.contains(id) {
+                self.response_ids.push(id.clone());
+            }
+        }
+    }
+
+    fn tool_mut(&mut self, tool_id: &str) -> Option<&mut HistoryBlock> {
+        self.blocks.iter_mut().rev().find(
+            |block| matches!(block, HistoryBlock::ToolUse { tool_id: id, .. } if id == tool_id),
+        )
+    }
+
+    fn take_message(
+        &mut self,
+        end: Option<TurnEnd>,
+        model: Option<String>,
+    ) -> Option<HistoryMessage> {
+        let blocks = std::mem::take(&mut self.blocks);
+        let response_ids = std::mem::take(&mut self.response_ids);
+        if blocks.is_empty() {
+            return None;
+        }
+        let (usage, uuid) = end.map_or((None, None), |e| (e.usage, e.uuid));
+        Some(HistoryMessage {
+            role: HistoryRole::Assistant,
+            content: flat_content(&blocks),
+            blocks: Some(blocks),
+            timestamp: Some(now()),
+            uuid,
+            model,
+            usage,
+            response_ids: (!response_ids.is_empty()).then_some(response_ids),
+        })
+    }
+}
+
+fn user_message(
+    content: String,
+    blocks: Vec<HistoryBlock>,
+    uuid: Option<String>,
+) -> HistoryMessage {
+    HistoryMessage {
+        role: HistoryRole::User,
+        content,
+        blocks: Some(blocks),
+        timestamp: Some(now()),
+        uuid,
+        model: None,
+        usage: None,
+        response_ids: None,
+    }
+}
+
+fn flat_content(blocks: &[HistoryBlock]) -> String {
+    let parts: Vec<String> = blocks
+        .iter()
+        .filter_map(|block| match block {
+            HistoryBlock::Text { content } => Some(content.clone()),
+            HistoryBlock::ToolUse { tool_name, .. } => Some(format!("[Tool: {tool_name}]")),
+            _ => None,
+        })
+        .collect();
+    if parts.is_empty() {
+        "[thinking]".to_string()
+    } else {
+        parts.join("\n")
+    }
+}
+
+fn now() -> String {
+    Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
+}

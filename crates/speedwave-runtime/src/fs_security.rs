@@ -79,6 +79,7 @@ fn protected_roots(data_dir: &std::path::Path) -> Vec<std::path::PathBuf> {
             .join(speedwave_browser_protocol::BROWSER_SUBDIR)
             .join(consts::BROWSER_MCP_LOCK_FILE),
         data_dir.join(consts::CLAUDE_MANAGED_SUBDIR),
+        data_dir.join(consts::CHAT_HISTORY_SUBDIR),
         data_dir.join(crate::bundle::BUNDLE_STATE_FILE),
         data_dir.join(consts::MCP_OS_LOCK_FILE),
     ]

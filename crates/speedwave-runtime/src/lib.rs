@@ -6,6 +6,7 @@ mod audit;
 mod binary;
 mod build;
 mod bundle;
+mod chat_history;
 mod claude_home;
 mod claude_managed;
 mod claude_settings;
@@ -110,6 +111,13 @@ pub mod api {
             prune_unshipped_files, required_bundled_assets, save_bundle_state,
             sync_claude_resources, validate_bundled_runtime_assets, BundleManifest,
             BundleReconcilePhase, BundleState, BundledAssetKind, BUNDLE_MANIFEST_FILE,
+        };
+    }
+    /// Items of `chat_history` that other crates use.
+    pub mod chat_history {
+        pub use crate::chat_history::{
+            ChatHistory, Conversation, ConversationSummary, ExportError, HistoryError,
+            HistoryExport, ImportReport, LegacySession, Recorder, ResumeFrom, SessionStart,
         };
     }
     /// Items of `claude_home` that other crates use.
