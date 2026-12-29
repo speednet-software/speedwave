@@ -268,8 +268,8 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "Machine settings.",
   "properties": {
-    "active_project": {
-      "description": "Name of the project Desktop has open.",
+    "default_project": {
+      "description": "Name of the default project.",
       "type": [
         "string",
         "null"
