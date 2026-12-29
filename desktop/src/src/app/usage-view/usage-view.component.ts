@@ -35,7 +35,7 @@ import { LlmUsageComponent } from '../settings/llm-usage/llm-usage.component';
           <app-llm-usage [project]="project" />
         } @else {
           <p class="mono text-[11px] text-[var(--ink-mute)]" data-testid="usage-no-project">
-            No active project.
+            No project selected.
           </p>
         }
       </div>

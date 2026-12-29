@@ -1292,7 +1292,7 @@ describe('PluginDetailComponent', () => {
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
       await component.onSaveCredentials({ credentials: { example_pat: 'x' } });
       expect(invokeSpy).not.toHaveBeenCalled();
-      expect(component.error).toContain('No active project');
+      expect(component.error).toContain('No project selected');
       expect(fixture).toBeDefined();
     });
 
@@ -1402,7 +1402,7 @@ describe('PluginDetailComponent', () => {
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
       await component.onResetCredentials();
       expect(invokeSpy).not.toHaveBeenCalled();
-      expect(component.error).toContain('No active project');
+      expect(component.error).toContain('No project selected');
       expect(fixture).toBeDefined();
     });
 
@@ -1441,7 +1441,7 @@ describe('PluginDetailComponent', () => {
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
       await component.onClearField('example_pat');
       expect(invokeSpy).not.toHaveBeenCalled();
-      expect(component.error).toContain('No active project');
+      expect(component.error).toContain('No project selected');
       expect(fixture).toBeDefined();
     });
 

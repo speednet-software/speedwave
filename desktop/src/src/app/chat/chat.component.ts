@@ -492,7 +492,7 @@ export class ChatComponent implements OnInit, OnDestroy {
     this.cdr.markForCheck();
   }
 
-  /** Fetches the active project's past sessions; clears state if no active project. */
+  /** Fetches the past sessions of the active tab's project. */
   async loadConversations(): Promise<void> {
     this.historyLoading = true;
     this.historyError = '';

@@ -175,7 +175,7 @@ export const NEW_CONVERSATION_FAILED =
 
 export const NEW_CONVERSATION_BUSY = 'The chat session is still starting. Try again in a moment.';
 
-export const NEW_CONVERSATION_NO_PROJECT = 'Open a project first.';
+const NEW_CONVERSATION_NO_PROJECT = 'Open a project first.';
 
 export const NEW_CONVERSATION_STREAMING =
   'The chat is still replying. Wait for it to finish, then try again.';
@@ -2467,19 +2467,7 @@ export class ChatSessionStore {
       } else {
         outcome = 'failed';
         if (wasEnded && !sessionKept) this._sessionEnded.set(true);
-        this.loadMessages([
-          ...this.messagesFromState(),
-          {
-            role: 'assistant',
-            blocks: [
-              {
-                type: 'error' as const,
-                content: `Failed to resume session: ${withoutSessionKeptMarker(msg)}`,
-              },
-            ],
-            timestamp: Date.now(),
-          },
-        ]);
+        this.reportError(`Failed to resume session: ${withoutSessionKeptMarker(msg)}`);
       }
     } finally {
       this.endTranscriptLoad();
@@ -2608,6 +2596,21 @@ export class ChatSessionStore {
     if (this._contextWindowSize) return this._contextWindowSize;
     if (this._currentProvider === null || isLocalProvider(this._currentProvider)) return null;
     return DEFAULT_CONTEXT_TOKENS;
+  }
+
+  /**
+   * Shows an error in this tab.
+   * @param content - The error text.
+   */
+  reportError(content: string): void {
+    this.loadMessages([
+      ...this.messagesFromState(),
+      {
+        role: 'assistant',
+        blocks: [{ type: 'error' as const, content }],
+        timestamp: Date.now(),
+      },
+    ]);
   }
 
   /** Re-reads `get_llm_config()` and updates the chat fallback-chain cache. */

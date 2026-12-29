@@ -84,8 +84,6 @@ export {
   type LegacyStateSnapshot,
 } from './chat-session-store';
 
-export const NEW_CHAT_TAB_LIMIT = 'Close a chat tab to open a new one.';
-
 export const CHAT_TAB_LIMIT_NOTICE = `Maximum ${MAX_CHAT_TABS} tabs. Close a tab to open another.`;
 
 export const CHAT_TAB_CLOSED = 'That chat tab was closed. Try again.';
@@ -241,7 +239,7 @@ export class ChatStateService {
   async openTab(project: string): Promise<string> {
     if (this._closingTabs.size > 0) await this.closingTabsSettled();
     if (!this.canOpenTab()) {
-      throw new Error(`Cannot open more than ${MAX_CHAT_TABS} chat tabs`);
+      throw new Error(CHAT_TAB_LIMIT_NOTICE);
     }
     const store = this.makeStore(project);
     store.setResumeDecider(this._resumeDecider);
@@ -251,7 +249,7 @@ export class ChatStateService {
     return store.tabId;
   }
 
-  /** Opens a tab in the project of the active tab. */
+  /** Opens a tab. */
   openTabInCurrentProject(): Promise<string> {
     return this.openTab(this.activeTabProject() ?? this.projectState.defaultProject() ?? '');
   }
@@ -297,7 +295,28 @@ export class ChatStateService {
     const teardown = this.trackClosing(this.teardownTab(store));
 
     if (remaining.size === 0) {
-      const fresh = this.makeStore(this.projectState.defaultProject() ?? store.project);
+      await this.replaceLastTab(remaining, teardown);
+    } else {
+      if (this._activeTabId() === tabId) {
+        const index = ids.indexOf(tabId);
+        this.setActiveTab(ids[index + 1] ?? ids[index - 1]);
+      }
+      this._tabs.set(remaining);
+      await teardown;
+    }
+  }
+
+  private async replaceLastTab(
+    remaining: Map<string, ChatSessionStore>,
+    teardown: Promise<void>
+  ): Promise<void> {
+    const project = this.projectState.defaultProject();
+    if (project === null) {
+      this._tabs.set(remaining);
+      this._activeTabId.set('');
+      await teardown;
+    } else {
+      const fresh = this.makeStore(project);
       fresh.setResumeDecider(this._resumeDecider);
       const transitional = new Map(this._tabs());
       transitional.set(fresh.tabId, fresh);
@@ -307,15 +326,7 @@ export class ChatStateService {
       this._tabs.set(remaining);
       await teardown;
       await fresh.init();
-      return;
     }
-
-    if (this._activeTabId() === tabId) {
-      const index = ids.indexOf(tabId);
-      this.setActiveTab(ids[index + 1] ?? ids[index - 1]);
-    }
-    this._tabs.set(remaining);
-    await teardown;
   }
 
   private async teardownTab(store: ChatSessionStore): Promise<void> {
@@ -428,9 +439,12 @@ export class ChatStateService {
       active.project === project
         ? active
         : Array.from(this._tabs().values()).find((store) => store.project === project);
-    if (target === undefined) throw new Error(NEW_CHAT_TAB_LIMIT);
-    this.activateTab(target.tabId);
-    await target.resumeConversation(sessionId);
+    if (target === undefined) {
+      active.reportError(CHAT_TAB_LIMIT_NOTICE);
+    } else {
+      this.activateTab(target.tabId);
+      await target.resumeConversation(sessionId);
+    }
   }
 
   /** Stable per-tab id sent on every session-scoped Tauri command; the active tab's id. */
@@ -566,7 +580,7 @@ export class ChatStateService {
   );
 
   readonly newChatBlockedReason: Signal<string> = computed(() => {
-    if (!this.canOpenTab()) return NEW_CHAT_TAB_LIMIT;
+    if (!this.canOpenTab()) return CHAT_TAB_LIMIT_NOTICE;
     return projectBlockedReason(this.projectState, this.activeTabProject());
   });
 

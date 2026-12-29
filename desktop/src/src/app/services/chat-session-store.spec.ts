@@ -11,7 +11,6 @@ import {
   NEW_CONVERSATION_AUTH,
   NEW_CONVERSATION_BUSY,
   NEW_CONVERSATION_FAILED,
-  NEW_CONVERSATION_NO_PROJECT,
   NEW_CONVERSATION_STREAMING,
   projectBlockedReason,
   historyFitsTarget,
@@ -7960,8 +7959,8 @@ describe('ChatSessionStore', () => {
     it('asks for a project when the tab has none', () => {
       const projectState = TestBed.inject(ProjectStateService);
 
-      expect(projectBlockedReason(projectState, null)).toBe(NEW_CONVERSATION_NO_PROJECT);
-      expect(projectBlockedReason(projectState, '')).toBe(NEW_CONVERSATION_NO_PROJECT);
+      expect(projectBlockedReason(projectState, null)).toBe('Open a project first.');
+      expect(projectBlockedReason(projectState, '')).toBe('Open a project first.');
     });
 
     it('tells a store without a project to open one instead of asking it to wait', async () => {
@@ -7979,7 +7978,7 @@ describe('ChatSessionStore', () => {
         ensureListeners: () => Promise.resolve(),
       });
 
-      expect(projectless.newConversationBlockedReason()).toBe(NEW_CONVERSATION_NO_PROJECT);
+      expect(projectless.newConversationBlockedReason()).toBe('Open a project first.');
     });
   });
 

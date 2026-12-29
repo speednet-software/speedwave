@@ -409,7 +409,7 @@ export class LogsViewComponent implements OnInit, OnDestroy {
         this.error.set('');
       } else if (!silent) {
         this.loading.set(false);
-        this.error.set('No active project');
+        this.error.set('No project selected');
       }
       return;
     }

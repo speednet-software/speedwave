@@ -231,7 +231,7 @@ describe('LogsViewComponent', () => {
     expect(error?.getAttribute('role')).toBe('alert');
   });
 
-  it('shows "No active project" error when activeProject is null and the lifecycle has settled', async () => {
+  it('shows "No project selected" error when viewProject is null and the lifecycle has settled', async () => {
     projectState.viewProject.set(null);
     projectState.bootProject.set('booting');
     projectState.setStatus('booting', 'error');
@@ -240,7 +240,7 @@ describe('LogsViewComponent', () => {
     fixture.detectChanges();
 
     const error = fixture.nativeElement.querySelector('[data-testid="logs-error"]');
-    expect(error?.textContent).toContain('No active project');
+    expect(error?.textContent).toContain('No project selected');
   });
 
   it('stays in loading state without an error when project lifecycle is still booting', async () => {

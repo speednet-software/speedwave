@@ -5,7 +5,7 @@ import {
   ChatStateService,
   CHAT_TAB_CLOSED,
   MAX_CHAT_TABS,
-  NEW_CHAT_TAB_LIMIT,
+  CHAT_TAB_LIMIT_NOTICE,
   NEW_CONVERSATION_BUSY,
   modelSwitchRefused,
 } from './chat-state.service';
@@ -154,17 +154,30 @@ describe('ChatStateService', () => {
       while (service.canOpenTab()) await service.openTab('acme');
 
       expect(service.tabs().size).toBe(MAX_CHAT_TABS);
-      expect(service.newChatBlockedReason()).toBe(NEW_CHAT_TAB_LIMIT);
+      expect(service.newChatBlockedReason()).toBe(CHAT_TAB_LIMIT_NOTICE);
       await expect(service.openTab('resql')).rejects.toThrow();
     });
 
-    it('app start opens exactly one tab, in the default project', async () => {
+    it('app start opens exactly one tab, in the default project of several', async () => {
       const projectState = TestBed.inject(ProjectStateService);
+      mockTauri.invokeHandler = async (cmd: string) =>
+        cmd === 'list_projects'
+          ? {
+              projects: [
+                { name: 'a', dir: '/tmp/a' },
+                { name: 'b', dir: '/tmp/b' },
+              ],
+              default_project: 'b',
+            }
+          : undefined;
+      projectState.defaultProject.set(null);
+      for (const id of Array.from(service.tabs().keys())) await service.requestCloseTab(id);
+
       await projectState.init();
       TestBed.tick();
 
       expect(service.tabs().size).toBe(1);
-      expect(service.activeTabProject()).toBe(projectState.defaultProject());
+      expect(service.activeTabProject()).toBe('b');
     });
 
     it('closing one tab at the limit opens the new-tab controls again', async () => {
@@ -172,7 +185,7 @@ describe('ChatStateService', () => {
       projectState.setStatus('acme', 'ready');
       let last = '';
       while (service.canOpenTab()) last = await service.openTab('acme');
-      expect(service.newChatBlockedReason()).toBe(NEW_CHAT_TAB_LIMIT);
+      expect(service.newChatBlockedReason()).toBe(CHAT_TAB_LIMIT_NOTICE);
 
       await service.requestCloseTab(last);
 
@@ -212,6 +225,37 @@ describe('ChatStateService', () => {
 
       expect(service.tabs().size).toBe(1);
       expect(projectState.defaultProject()).toBe('acme');
+    });
+
+    it('opens no tab and shows the no-project state once the last project is removed', async () => {
+      const projectState = TestBed.inject(ProjectStateService);
+      for (const id of Array.from(service.tabs().keys())) await service.requestCloseTab(id);
+      await service.openTab('test');
+      mockTauri.invokeHandler = async (cmd: string) =>
+        cmd === 'list_projects' ? { projects: [], default_project: null } : undefined;
+      const invokeSpy = vi.spyOn(mockTauri, 'invoke');
+
+      await projectState.removeProject('test');
+      await vi.waitFor(() => expect(service.tabs().size).toBe(0));
+
+      expect(service.activeTabProject()).toBeNull();
+      expect(service.activeStore().newConversationBlockedReason()).toBe('Open a project first.');
+      expect(invokeSpy.mock.calls.filter(([cmd]) => cmd === 'start_chat')).toHaveLength(0);
+    });
+
+    it('starts the stack of a project that is not running when its first tab opens', async () => {
+      const handler = mockTauri.invokeHandler;
+      mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) =>
+        cmd === 'check_containers_running' && args?.['project'] === 'acme'
+          ? false
+          : handler(cmd, args);
+      const invokeSpy = vi.spyOn(mockTauri, 'invoke');
+
+      await service.openTab('acme');
+
+      await vi.waitFor(() =>
+        expect(invokeSpy).toHaveBeenCalledWith('start_containers', { project: 'acme' })
+      );
     });
 
     it('closes the tabs of a removed project and keeps the others', async () => {
@@ -810,8 +854,8 @@ describe('ChatStateService', () => {
         const active = service.activeTabId();
         service._setState({ messages: conversation });
 
-        expect(service.newChatBlockedReason()).toBe(NEW_CHAT_TAB_LIMIT);
-        await expect(service.openNewChat()).rejects.toThrow(NEW_CHAT_TAB_LIMIT);
+        expect(service.newChatBlockedReason()).toBe(CHAT_TAB_LIMIT_NOTICE);
+        await expect(service.openNewChat()).rejects.toThrow(CHAT_TAB_LIMIT_NOTICE);
 
         expect(service.tabs().size).toBe(MAX_CHAT_TABS);
         expect(service.activeTabId()).toBe(active);
@@ -1567,6 +1611,23 @@ describe('ChatStateService', () => {
         );
       });
 
+      it('at cap: shows the limit in the active tab when the list project has no tab', async () => {
+        while (service.canOpenTab()) await service.openTab('resql');
+        const invokeSpy = vi.spyOn(mockTauri, 'invoke');
+
+        await service.openConversation('cap-nowhere', 'acme');
+
+        const blocks = service
+          .activeStore()
+          .messagesFromState()
+          .flatMap((m) => m.blocks);
+        expect(blocks).toContainEqual({ type: 'error', content: CHAT_TAB_LIMIT_NOTICE });
+        expect(service.tabs().size).toBe(MAX_CHAT_TABS);
+        expect(invokeSpy.mock.calls.filter(([cmd]) => cmd === 'resume_conversation')).toHaveLength(
+          0
+        );
+      });
+
       it('resumeConversation is an alias for openConversation', async () => {
         const tab1 = service.activeTabId();
         const tab2 = await service.openTabInCurrentProject();
@@ -2005,6 +2066,19 @@ describe('ChatStateService', () => {
 
       keepInView(1);
       expect(service.activeStore().unseenEvent()).toBeNull();
+    });
+
+    it('marks a background tab of another project with the event it raised', async () => {
+      await twoTabs();
+      const other = await service.openTab('acme');
+      talk(other);
+      await service.openTab('resql');
+      window.dispatchEvent(new Event('focus'));
+
+      sessionEvent(other, 'turn_finished', 'acme');
+      TestBed.tick();
+
+      expect(service.tabs().get(other)?.unseenEvent()).toBe('turn_finished');
     });
 
     it('clears a mark once its tab is activated in a focused window, and only then', async () => {
