@@ -29,6 +29,24 @@ pub(crate) struct Collator {
     pending_order: VecDeque<String>,
 }
 
+#[derive(Default, Debug, Clone)]
+struct ResponseAccumulator {
+    status: Option<String>,
+    url: Option<String>,
+    content_type: Option<String>,
+    server: Option<String>,
+    duration_ms: Option<String>,
+}
+
+struct ResponseFields {
+    log_id: String,
+    status: Option<String>,
+    url: Option<String>,
+    content_type: Option<String>,
+    server: Option<String>,
+    duration_ms: Option<String>,
+}
+
 impl Collator {
     pub(crate) fn push(&mut self, line: String) -> Vec<String> {
         let delta = brace_delta(&line);
@@ -134,15 +152,6 @@ pub(crate) fn opens_debug_block(line: &str) -> bool {
     RE_LOG_ID.is_match(line) || (line.starts_with("response ") && line.contains("Headers {"))
 }
 
-#[derive(Default, Debug, Clone)]
-struct ResponseAccumulator {
-    status: Option<String>,
-    url: Option<String>,
-    content_type: Option<String>,
-    server: Option<String>,
-    duration_ms: Option<String>,
-}
-
 impl ResponseAccumulator {
     fn merge(&mut self, fields: ResponseFields) {
         self.status = self.status.take().or(fields.status);
@@ -171,15 +180,6 @@ impl ResponseAccumulator {
             format!("← {status} {url} ({})  [log_{log_id}]", parts.join(", "))
         }
     }
-}
-
-struct ResponseFields {
-    log_id: String,
-    status: Option<String>,
-    url: Option<String>,
-    content_type: Option<String>,
-    server: Option<String>,
-    duration_ms: Option<String>,
 }
 
 fn brace_delta(line: &str) -> i32 {
