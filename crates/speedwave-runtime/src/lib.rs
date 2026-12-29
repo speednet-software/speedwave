@@ -330,7 +330,7 @@ pub mod api {
     }
     /// Items of `pastes` that other crates use.
     pub mod pastes {
-        pub use crate::pastes::{open_pastes_dir, PASTES_DIR};
+        pub use crate::pastes::{container_paste_path, open_pastes_dir, PASTES_DIR};
     }
     /// Items of `pii_key` that other crates use.
     pub mod pii_key {
