@@ -5,8 +5,8 @@ use speedwave_secret_store::{SecretName, SecretStore};
 use crate::reconcile::{SharedIdeBridge, SharedMcpOs};
 use crate::setup_wizard;
 use crate::types::{
-    check_project, CustomPolicyDto, LlmConfigResponse, LlmConfigUpdate, PiiRuleInfo,
-    SecurityPolicyResponse, SecurityPolicyTemplateInfo, SecurityPolicyUpdate,
+    check_project, check_registered_project, CustomPolicyDto, LlmConfigResponse, LlmConfigUpdate,
+    PiiRuleInfo, SecurityPolicyResponse, SecurityPolicyTemplateInfo, SecurityPolicyUpdate,
     TelemetryConfigResponse, TelemetryConfigUpdate, TelemetryLocks,
 };
 
@@ -80,6 +80,10 @@ pub(crate) fn validate_custom_headers(value: &str) -> Result<String, String> {
 }
 
 const RECONCILE_WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
+
+static PROJECT_TRANSITION_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+const PROJECT_TRANSITION_BUSY_ERR: &str = "Another project operation is already in progress";
 
 pub(crate) fn ensure_images_ready() -> Result<(), String> {
     crate::reconcile::wait_for_images_ready(RECONCILE_WAIT_TIMEOUT)
@@ -265,8 +269,8 @@ pub async fn link_cli() -> Result<(), String> {
 
 #[tauri::command]
 pub async fn add_project(name: String, dir: String) -> Result<(), String> {
-    let Ok(_transition_guard) = crate::project_cmd::PROJECT_TRANSITION_LOCK.try_lock() else {
-        return Err(crate::project_cmd::PROJECT_TRANSITION_BUSY_ERR.to_string());
+    let Ok(_transition_guard) = PROJECT_TRANSITION_LOCK.try_lock() else {
+        return Err(PROJECT_TRANSITION_BUSY_ERR.to_string());
     };
     tokio::task::spawn_blocking(move || {
         speedwave_runtime::api::cloudstorage::check_project_readable_or_err(std::path::Path::new(
@@ -323,8 +327,8 @@ pub async fn remove_project(
     name: String,
     chat_state: tauri::State<'_, crate::chat_registry::SharedChatSessions>,
 ) -> Result<(), String> {
-    let Ok(_transition_guard) = crate::project_cmd::PROJECT_TRANSITION_LOCK.try_lock() else {
-        return Err(crate::project_cmd::PROJECT_TRANSITION_BUSY_ERR.to_string());
+    let Ok(_transition_guard) = PROJECT_TRANSITION_LOCK.try_lock() else {
+        return Err(PROJECT_TRANSITION_BUSY_ERR.to_string());
     };
     let registry = chat_state.inner().clone();
     tokio::task::spawn_blocking(move || {
@@ -332,8 +336,8 @@ pub async fn remove_project(
         remove_project_core(
             &name,
             &rt,
-            &|n| speedwave_runtime::api::project::check_removable(n).map_err(|e| e.to_string()),
-            &|n| crate::project_cmd::close_project_chat_sessions(&registry, n),
+            &|n| speedwave_runtime::api::project::check_registered(n).map_err(|e| e.to_string()),
+            &|n| crate::chat_registry::close_project_chat_sessions(&registry, n),
             &|n| {
                 speedwave_runtime::api::project::remove_project(n).map_err(|e| {
                     log::error!("failed to remove project: {e}");
@@ -355,7 +359,7 @@ pub async fn is_setup_complete() -> Result<bool, String> {
 pub async fn build_images(project: String) -> Result<(), String> {
     tokio::task::spawn_blocking(move || {
         log::info!("building images");
-        check_project(&project)?;
+        check_registered_project(&project)?;
         setup_wizard::build_images(&project).map_err(|e| {
             log::error!("failed to build images: {e:#}");
             format!("{e:#}")
@@ -379,7 +383,7 @@ pub async fn start_containers(
     tokio::task::spawn_blocking(move || {
         crate::secret_store_cmd::ensure_ready_for_start()?;
         ensure_images_ready()?;
-        check_project(&project)?;
+        check_registered_project(&project)?;
         crate::pii_ner_service::ensure_for_start(&project);
         crate::browser::sync_with_default_project();
         if let Ok(loaded) = settings::load_machine() {

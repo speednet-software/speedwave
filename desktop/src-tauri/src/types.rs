@@ -366,6 +366,10 @@ pub(crate) fn check_project(name: &str) -> Result<(), String> {
     speedwave_runtime::api::validation::validate_project_name(name).map_err(|e| e.to_string())
 }
 
+pub(crate) fn check_registered_project(name: &str) -> Result<(), String> {
+    speedwave_runtime::api::project::check_registered(name).map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 pub(crate) mod test_support {
     pub(crate) fn files_containing(
@@ -412,6 +416,20 @@ mod tests {
     fn check_project_rejects_path_traversal() {
         let result = check_project("../escape");
         assert!(result.is_err(), "path traversal should be rejected");
+    }
+
+    #[test]
+    fn an_llm_update_without_a_project_does_not_deserialize() {
+        let without = serde_json::from_value::<LlmConfigUpdate>(serde_json::json!({
+            "provider": "local",
+        }));
+        let with = serde_json::from_value::<LlmConfigUpdate>(serde_json::json!({
+            "provider": "local",
+            "project": "acme",
+        }));
+
+        assert!(without.err().unwrap().to_string().contains("project"));
+        assert_eq!(with.unwrap().project, "acme");
     }
 
     #[test]

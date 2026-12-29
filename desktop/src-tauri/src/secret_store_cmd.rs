@@ -86,7 +86,7 @@ pub(crate) fn get_secret_store_status(
     status_of(
         data_dir,
         &state,
-        &crate::reconcile::registered_project_names(),
+        &speedwave_runtime::api::project::registered_project_names(),
         &notices.0,
     )
 }
@@ -100,7 +100,7 @@ pub(crate) fn reset_secret_store(
     reset_in(
         data_dir,
         confirmed,
-        &crate::reconcile::registered_project_names(),
+        &speedwave_runtime::api::project::registered_project_names(),
         &notices.0,
     )
 }

@@ -208,6 +208,35 @@ impl ChatSessions {
     }
 }
 
+pub(crate) fn clear_chat_sessions(registry: &SharedChatSessions) {
+    stop_sessions(registry.drain_all());
+}
+
+pub(crate) fn close_project_chat_sessions(registry: &SharedChatSessions, project: &str) {
+    stop_sessions(registry.drain_project(project));
+}
+
+fn stop_sessions(entries: Vec<TabEntry>) {
+    for entry in entries {
+        let _serialize = entry
+            .start_serialize
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match entry.session.lock() {
+            Ok(mut session) => {
+                if let Err(e) = session.stop() {
+                    log::warn!("failed to stop a chat session while closing tabs: {e}");
+                }
+            }
+            Err(poisoned) => {
+                if let Err(e) = poisoned.into_inner().stop() {
+                    log::warn!("failed to stop a poisoned chat session while closing tabs: {e}");
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod test_support {
     use super::{Arc, ChatSessions, SharedChatSessions, TabEntry};
@@ -568,5 +597,62 @@ mod tests {
             &reg.entry(test_support::TEST_TAB_ID).unwrap().session,
             &entry.session
         ));
+    }
+
+    #[test]
+    fn clear_chat_sessions_empties_the_registry_and_leaves_it_usable() {
+        let reg: SharedChatSessions = Arc::new(ChatSessions::default());
+        reg.prepare(TAB_A, "acme").unwrap();
+        reg.prepare(TAB_B, "globex").unwrap();
+        reg.prepare(TAB_C, "acme").unwrap();
+        clear_chat_sessions(&reg);
+        assert!(reg.entry(TAB_A).is_none());
+        assert!(reg.entry(TAB_B).is_none());
+        assert!(reg.entry(TAB_C).is_none());
+        let entry = reg.prepare(TAB_A, "acme").unwrap();
+        assert_eq!(entry.project, "acme");
+        assert!(reg.entry(TAB_A).is_some());
+    }
+
+    #[test]
+    fn clear_chat_sessions_on_an_empty_registry_is_a_noop() {
+        let reg: SharedChatSessions = Arc::new(ChatSessions::default());
+        clear_chat_sessions(&reg);
+        assert!(reg.entry(TAB_A).is_none());
+    }
+
+    #[test]
+    fn clear_chat_sessions_survives_a_poisoned_session() {
+        let reg: SharedChatSessions = Arc::new(ChatSessions::default());
+        let entry = reg.prepare(TAB_A, "acme").unwrap();
+        let arc_clone = entry.session.clone();
+        let _ = std::thread::spawn(move || {
+            let _guard = arc_clone.lock().unwrap();
+            panic!("poison the mutex");
+        })
+        .join();
+        clear_chat_sessions(&reg);
+        assert!(reg.entry(TAB_A).is_none());
+    }
+
+    #[test]
+    fn closing_tabs_waits_out_a_tab_start_that_is_in_progress() {
+        let reg: SharedChatSessions = Arc::new(ChatSessions::default());
+        let entry = reg.prepare(TAB_A, "acme").unwrap();
+        let start_in_progress = entry.start_serialize.lock().unwrap();
+        let closed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let closing = std::thread::spawn({
+            let reg = reg.clone();
+            let closed = closed.clone();
+            move || {
+                close_project_chat_sessions(&reg, "acme");
+                closed.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        assert!(!closed.load(std::sync::atomic::Ordering::SeqCst));
+        drop(start_in_progress);
+        closing.join().expect("the closing thread finishes");
+        assert!(closed.load(std::sync::atomic::Ordering::SeqCst));
     }
 }

@@ -1,4 +1,4 @@
-use crate::types::check_project;
+use crate::types::{check_project, check_registered_project};
 use speedwave_runtime::api::config;
 use speedwave_runtime::api::consts;
 use speedwave_runtime::api::plugin;
@@ -239,6 +239,9 @@ pub async fn install_plugin(
     app_handle: tauri::AppHandle,
 ) -> Result<String, String> {
     log::info!("installing plugin from {zip_path}");
+    if let Some(project) = project.as_deref() {
+        check_registered_project(project)?;
+    }
     let path = std::path::PathBuf::from(&zip_path);
     if !path.exists() {
         return Err(format!("File not found: {}", zip_path));

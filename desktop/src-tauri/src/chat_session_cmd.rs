@@ -1,12 +1,12 @@
 use std::sync::{Arc, Mutex};
 
 use crate::chat::{self, ChatSession};
+use crate::chat_registry::clear_chat_sessions;
 use crate::chat_registry::{self, SharedChatSessions};
 use crate::control_channel::{
     self, ContextUsage, ControlHandle, ControlQuery, ModelSwitchOutcome, PlanUsage,
     SessionInfoState,
 };
-use crate::project_cmd::clear_chat_sessions;
 use crate::types::check_project;
 use crate::{containers_cmd, session_refresh};
 use crate::{setup_wizard, MSG_NOT_AUTHENTICATED};

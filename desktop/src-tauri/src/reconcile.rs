@@ -681,48 +681,14 @@ fn bundle_image_integrations(pending_running: &[String]) -> config::ResolvedInte
 }
 
 fn registered_projects_integrations() -> config::ResolvedIntegrationsConfig {
-    merged_integrations(&registered_project_names())
+    merged_integrations(&speedwave_runtime::api::project::registered_project_names())
 }
 
 fn merged_integrations(projects: &[String]) -> config::ResolvedIntegrationsConfig {
-    let mut merged = config::ResolvedIntegrationsConfig::default();
-    for project in projects {
-        let config::ResolvedIntegrationsConfig {
-            slack,
-            sharepoint,
-            redmine,
-            gitlab,
-            github,
-            atlassian,
-            office,
-            playwright,
-            context7,
-            os_reminders,
-            os_calendar,
-            os_mail,
-            os_notes,
-            browser,
-            plugins,
-        } = project_integrations(project);
-        merged.slack |= slack;
-        merged.sharepoint |= sharepoint;
-        merged.redmine |= redmine;
-        merged.gitlab |= gitlab;
-        merged.github |= github;
-        merged.atlassian |= atlassian;
-        merged.office |= office;
-        merged.playwright |= playwright;
-        merged.context7 |= context7;
-        merged.os_reminders |= os_reminders;
-        merged.os_calendar |= os_calendar;
-        merged.os_mail |= os_mail;
-        merged.os_notes |= os_notes;
-        merged.browser |= browser;
-        for (service_id, enabled) in plugins {
-            *merged.plugins.entry(service_id).or_insert(false) |= enabled;
-        }
-    }
-    merged
+    projects.iter().map(|p| project_integrations(p)).fold(
+        config::ResolvedIntegrationsConfig::default(),
+        config::ResolvedIntegrationsConfig::union,
+    )
 }
 
 pub(crate) fn project_integrations(project: &str) -> config::ResolvedIntegrationsConfig {
@@ -846,24 +812,15 @@ pub(crate) fn reconcile_compose_port(app_handle: &tauri::AppHandle) {
             pending_services: &pending_host_address_services,
             apply: &|project, intent| apply_reconcile(&rt, project, intent),
         };
-        let reconciled = reconcile_stacks(&rt, &registered_project_names(), &hooks);
+        let reconciled = reconcile_stacks(
+            &rt,
+            &speedwave_runtime::api::project::registered_project_names(),
+            &hooks,
+        );
         if !reconciled.is_empty() {
             notify_reconciled(&handle, running_mcp_os_port());
         }
     });
-}
-
-pub(crate) fn registered_project_names() -> Vec<String> {
-    settings::load_machine()
-        .map(|loaded| {
-            loaded
-                .settings
-                .projects
-                .into_iter()
-                .map(|p| p.name)
-                .collect()
-        })
-        .unwrap_or_default()
 }
 
 fn reconcile_stacks(
@@ -896,22 +853,29 @@ fn reconcile_stack(project: &str, host: &HostAddresses, hooks: &StackHooks<'_>) 
         .join("compose")
         .join(project)
         .join("compose.yml");
-    let compose = match std::fs::read_to_string(&compose_path) {
-        Ok(compose) => compose,
-        Err(e) => {
-            log::debug!("compose file read error, skipping compose port reconcile: {e}");
-            return false;
-        }
-    };
+    let mut applied = false;
+    match std::fs::read_to_string(&compose_path) {
+        Ok(compose) => applied = reconcile_rendered_stack(project, &compose, host, hooks),
+        Err(e) => log::debug!("compose file read error, skipping compose port reconcile: {e}"),
+    }
+    applied
+}
+
+fn reconcile_rendered_stack(
+    project: &str,
+    compose: &str,
+    host: &HostAddresses,
+    hooks: &StackHooks<'_>,
+) -> bool {
     let ner_port = (hooks.ner_enabled)(project)
         .then_some(host.ner_port)
         .flatten();
     let os_state = match host.mcp_os_port {
-        Some(port) => worker_os_url_state(&compose, port),
+        Some(port) => worker_os_url_state(compose, port),
         None => RenderedUrlState::Absent,
     };
-    let ner_state = ner_url_state(&compose, ner_port);
-    let browser_state = browser_url_state(&compose, host.browser_port);
+    let ner_state = ner_url_state(compose, ner_port);
+    let browser_state = browser_url_state(compose, host.browser_port);
     let mut applied = false;
     if os_state == RenderedUrlState::Stale
         || ner_state == RenderedUrlState::Stale
