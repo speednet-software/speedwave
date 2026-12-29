@@ -26,15 +26,14 @@ describe('Per-Project Usage Isolation', function () {
 
   it('shows usage cards for the project that chatted', async function () {
     this.timeout(30_000);
-    await openUsage();
+    await openUsage(FIRST_PROJECT);
     await $('[data-testid="llm-usage-cards"]').waitForExist({ timeout: 15_000 });
     expect(await $('[data-testid="llm-usage-empty"]').isExisting()).toBe(false);
   });
 
   it('shows the empty state for a project that never chatted', async function () {
-    this.timeout(180_000);
-    await makeDefaultProject(SECOND_PROJECT);
-    await openUsage();
+    this.timeout(30_000);
+    await openUsage(SECOND_PROJECT);
     await $('[data-testid="llm-usage-empty"]').waitForExist({ timeout: 15_000 });
     expect(await $('[data-testid="llm-usage-cards"]').isExisting()).toBe(false);
   });

@@ -71,6 +71,8 @@ describe('Logs & Diagnostics', function () {
 
   it('exports the diagnostics ZIP and surfaces the path', async function () {
     this.timeout(180_000);
+    expect(await $('[data-testid="logs-export"]').isEnabled()).toBe(false);
+    await (await $('[data-testid="project-filter"]')).selectByAttribute('value', LLM_PROJECT);
     await (await $('[data-testid="logs-export"]')).click();
 
     await $('[data-testid="export-diagnostics-overlay"]').waitForExist({
