@@ -17,7 +17,7 @@ pub(crate) struct CommandNeeds {
 
 pub(crate) fn command_needs(action: &CliAction) -> CommandNeeds {
     match action {
-        CliAction::Run(_) | CliAction::Login(_) | CliAction::Update(_) => CommandNeeds {
+        CliAction::Run { .. } | CliAction::Login(_) | CliAction::Update(_) => CommandNeeds {
             project: true,
             runtime: RuntimeNeed::Start,
             session_lock: true,
@@ -114,11 +114,16 @@ mod tests {
     #[test]
     fn bare_run_needs_a_project_a_started_runtime_the_lock_and_the_audit() {
         let expected = needs(true, RuntimeNeed::Start, true, true);
-        assert_eq!(command_needs(&CliAction::Run(None)), expected);
-        assert_eq!(
-            command_needs(&CliAction::Run(Some("p".to_string()))),
-            expected
-        );
+        for (project, resume) in [
+            (None, None),
+            (Some("p".to_string()), None),
+            (
+                None,
+                Some("550e8400-e29b-41d4-a716-446655440000".to_string()),
+            ),
+        ] {
+            assert_eq!(command_needs(&CliAction::Run { project, resume }), expected);
+        }
     }
 
     #[test]
@@ -205,7 +210,10 @@ mod tests {
             CliAction::PluginRemove("slug".to_string()),
         ];
         let audited = [
-            CliAction::Run(None),
+            CliAction::Run {
+                project: None,
+                resume: None,
+            },
             CliAction::Login(None),
             CliAction::Logout(None),
             CliAction::Update(None),
@@ -220,7 +228,10 @@ mod tests {
     #[test]
     fn only_runtime_starting_commands_that_change_containers_take_the_lock() {
         let locked = [
-            CliAction::Run(None),
+            CliAction::Run {
+                project: None,
+                resume: None,
+            },
             CliAction::Login(None),
             CliAction::Update(None),
         ];

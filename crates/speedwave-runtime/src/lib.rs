@@ -427,8 +427,10 @@ pub mod api {
     /// Items of `session` that other crates use.
     pub mod session {
         pub use crate::session::{
-            any_cli_session_active, instance_env_argv, kill_by_instance_command, new_instance_id,
-            reap_instance, reap_unconfirmed, CliSessionGuard, QueuedMessageService,
+            any_cli_session_active, instance_env_argv, is_session_id, kill_by_instance_command,
+            new_instance_id, read_current_session_id, read_open_cards, reap_instance,
+            reap_unconfirmed, remove_current_session_id, remove_stale_session_id_files,
+            write_open_cards, CliSessionGuard, OpenCard, OpenCards, QueuedMessageService,
             SESSION_INSTANCE_ENV,
         };
     }

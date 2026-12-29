@@ -9,7 +9,13 @@ import {
 } from '@angular/core';
 import { Clipboard } from '@angular/cdk/clipboard';
 import { TauriService } from './tauri.service';
-import { closeChatTab, resetChatTabs, tabOwningTranscript } from './tauri-commands.generated';
+import {
+  closeChatTab,
+  loadOpenCards,
+  resetChatTabs,
+  saveOpenCards,
+  tabOwningTranscript,
+} from './tauri-commands.generated';
 import { ProjectStateService } from './project-state.service';
 import { AnthropicModelsService } from './anthropic-models.service';
 import { ClaudeControlService } from './claude-control.service';
@@ -35,6 +41,7 @@ import {
 } from '../models/claude-control';
 import { CHAT_SESSION_EVENT, type ChatSessionEvent } from '../models/notifications';
 import type { ConversationStateTree } from '../models/state-tree';
+import type { OpenCard, OpenCards } from '../models/chat-cards';
 import {
   type ChatInput,
   type ChatMessage,
@@ -108,14 +115,19 @@ export class ChatStateService {
   private listenerSetup: Promise<void> | null = null;
   private _sawSwitching = false;
   private _resumeDecider: (() => Promise<'resume' | 'fresh'>) | null = null;
-  private _backendTabsReset = false;
+  private _boot: Promise<OpenCards | null> | null = null;
+  private _restoreStarted = false;
   private _recentTabIds: readonly string[] = [];
+  private _cardsSaved: Promise<void> = Promise.resolve();
+  private _lastSavedCards = '';
+  private _restorePending = false;
 
   private readonly _tabs = signal<ReadonlyMap<string, ChatSessionStore>>(new Map());
   private readonly _activeTabId = signal<string>('');
   private readonly _closingTabs = new Set<Promise<void>>();
   private readonly _closeRequest = signal<string | null>(null);
   private readonly _chatViewOpen = signal(false);
+  private readonly _savingCards = signal(false);
   private readonly activeTabSeen = computed(
     () => this._chatViewOpen() && this.windowFocus.focused()
   );
@@ -166,12 +178,43 @@ export class ChatStateService {
       untracked(() => void this.activeStore().refreshControlData());
     });
 
+    effect(() => {
+      const open = this.openCardsSnapshot();
+      if (open) untracked(() => this.saveCards(open));
+    });
+
     effect((onCleanup) => {
       const store = this._tabs().get(this._activeTabId());
       if (!store?.unseenEvent() || !this.activeTabSeen()) return;
       const timer = setTimeout(() => store.markSeen(), UNSEEN_MARK_DWELL_MS);
       onCleanup(() => clearTimeout(timer));
     });
+  }
+
+  private openCardsSnapshot(): OpenCards | null {
+    const project = this.projectState.activeProject();
+    if (!this._savingCards() || !project || this.projectState.status() !== 'ready') return null;
+    const cards: OpenCard[] = Array.from(this._tabs().values(), (store) => {
+      const { sessionId, turnInProgress } = store.card();
+      return {
+        card_id: store.tabId,
+        project,
+        session_id: sessionId,
+        turn_in_progress: turnInProgress,
+      };
+    });
+    return { cards, active_card_id: this._activeTabId() };
+  }
+
+  private saveCards(open: OpenCards): void {
+    const serialized = JSON.stringify(open);
+    if (serialized === this._lastSavedCards) return;
+    this._lastSavedCards = serialized;
+    this._cardsSaved = this._cardsSaved
+      .then(() => saveOpenCards<void>(this.tauri, { open }))
+      .catch((err: unknown) => {
+        this.log.warn(`[chat-state] save_open_cards invoke failed: ${String(err)}`);
+      });
   }
 
   private makeStore(): ChatSessionStore {
@@ -604,15 +647,112 @@ export class ChatStateService {
 
   /** Ensures the stream listener runs exactly once. Waits for project ready before starting chat. */
   async init(): Promise<void> {
-    if (!this._backendTabsReset) {
-      this._backendTabsReset = true;
-      try {
-        await resetChatTabs(this.tauri);
-      } catch (err) {
-        this.log.warn(`[chat-state] init: reset_chat_tabs invoke failed: ${String(err)}`);
+    this._boot ??= this.bootTabs();
+    const saved = await this._boot;
+    if (saved !== null && !this._restoreStarted) {
+      this._restoreStarted = true;
+      this._restorePending = true;
+      this.restoreWhenReady(saved);
+    }
+    let started: Promise<void>;
+    if (this._restorePending) {
+      started = this.ensureListeners();
+    } else {
+      this._savingCards.set(true);
+      started = this.activeStore().init();
+    }
+    return started;
+  }
+
+  private async bootTabs(): Promise<OpenCards | null> {
+    try {
+      await resetChatTabs(this.tauri);
+    } catch (err) {
+      this.log.warn(`[chat-state] init: reset_chat_tabs invoke failed: ${String(err)}`);
+    }
+    return this.loadSavedCards();
+  }
+
+  private async loadSavedCards(): Promise<OpenCards | null> {
+    let loaded: OpenCards | null = null;
+    try {
+      const saved = await loadOpenCards<OpenCards | undefined>(this.tauri);
+      if (saved && saved.cards.length > 0) loaded = saved;
+    } catch (err) {
+      this.log.warn(`[chat-state] init: load_open_cards invoke failed: ${String(err)}`);
+    }
+    return loaded;
+  }
+
+  private restoreWhenReady(saved: OpenCards): void {
+    if (this.projectState.status() === 'ready') {
+      void this.restoreCards(saved);
+    } else {
+      const unsubscribe = this.projectState.onProjectReady(() => {
+        unsubscribe();
+        void this.restoreCards(saved);
+      });
+    }
+  }
+
+  private async restoreCards(saved: OpenCards): Promise<void> {
+    try {
+      await this.restoreSavedCards(saved);
+    } finally {
+      this._restorePending = false;
+      this._savingCards.set(true);
+    }
+  }
+
+  private async restoreSavedCards(saved: OpenCards): Promise<void> {
+    await this.ensureListeners();
+    const project = this.projectState.activeProject();
+    const cards = saved.cards.filter((card) => card.project === project);
+    if (cards.length < saved.cards.length) {
+      this.log.warn(
+        `[chat-state] restore: skipped ${saved.cards.length - cards.length} of ${saved.cards.length} saved cards of another project`
+      );
+    }
+    const stores = cards.map((card) => {
+      const store = new ChatSessionStore(card.card_id, this.deps);
+      store.setResumeDecider(this._resumeDecider);
+      return store;
+    });
+    if (stores.length === 0) {
+      await this.activeStore().init();
+    } else {
+      await this.restoreStores(stores, cards, saved.active_card_id);
+    }
+  }
+
+  private async restoreStores(
+    stores: readonly ChatSessionStore[],
+    cards: readonly OpenCard[],
+    activeCardId: string | null
+  ): Promise<void> {
+    for (const store of this._tabs().values()) store.dispose();
+    this._tabs.set(new Map(stores.map((store) => [store.tabId, store])));
+    const active = stores.find((store) => store.tabId === activeCardId) ?? stores[0];
+    this.setActiveTab(active.tabId);
+
+    const resumeOrder = [active, ...stores.filter((store) => store !== active)];
+    for (const store of resumeOrder) {
+      const card = cards[stores.indexOf(store)];
+      await this.restoreCard(store, card);
+    }
+  }
+
+  private async restoreCard(store: ChatSessionStore, card: OpenCard): Promise<void> {
+    if (card.session_id === null) {
+      await store.init();
+    } else {
+      const resumed = await store.resumeConversation(card.session_id);
+      if (resumed && card.turn_in_progress) store.markTurnCutOff();
+      if (!resumed && this._tabs().has(store.tabId)) {
+        this.log.warn('[chat-state] restore: skipped a card whose session could not be resumed');
+        await this.closeTab(store.tabId);
       }
     }
-    return this.activeStore().init();
   }
 
   /**
@@ -780,14 +920,22 @@ export class ChatStateService {
     });
     this.projectState.onRestartComplete(() => {
       const activeTabId = this._activeTabId();
-      for (const [tabId, store] of this._tabs()) {
-        if (tabId === activeTabId) continue;
-        if (store.lastKnownSessionId !== null || store.optimisticSessionId !== null) {
-          store.markSessionEnded();
-        }
-      }
+      const others = Array.from(this._tabs().values()).filter(
+        (store) =>
+          store.tabId !== activeTabId &&
+          (store.lastKnownSessionId !== null || store.optimisticSessionId !== null)
+      );
       void this.activeStore().decideResumeAfterRestart();
+      void this.resumeTabsAfterRestart(others);
     });
+  }
+
+  private async resumeTabsAfterRestart(stores: readonly ChatSessionStore[]): Promise<void> {
+    for (const store of stores) {
+      store.markSessionEnded();
+      const id = store.lastKnownSessionId;
+      if (id !== null) await store.resumeConversation(id);
+    }
   }
 
   private async setupModelSwitchListener(): Promise<void> {
