@@ -1,7 +1,11 @@
 use serde::de::{IgnoredAny, MapAccess, Visitor};
+
 use serde::{Deserialize, Deserializer};
+
 use serde_json::Value;
+
 use speedwave_harness_protocol::{NormalizedToolInput, TodoItem, ToolKind, WorkflowArg};
+
 use std::fmt;
 
 const WORKFLOW_FALLBACK_TITLE: &str = "workflow";
@@ -108,25 +112,6 @@ fn generic(input_json: &str) -> NormalizedToolInput {
     }
 }
 
-fn text_or_empty(value: &Value) -> String {
-    match value {
-        Value::Null => String::new(),
-        Value::String(text) => text.clone(),
-        other => other.to_string(),
-    }
-}
-
-fn optional_text(value: &Value) -> Option<String> {
-    match value {
-        Value::Null => None,
-        other => Some(text_or_empty(other)),
-    }
-}
-
-fn strict_string(value: &Value) -> Option<String> {
-    value.as_str().map(str::to_string)
-}
-
 fn todo_items(value: &Value) -> Vec<TodoItem> {
     value
         .as_array()
@@ -142,6 +127,21 @@ fn todo_items(value: &Value) -> Vec<TodoItem> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+fn optional_text(value: &Value) -> Option<String> {
+    match value {
+        Value::Null => None,
+        other => Some(text_or_empty(other)),
+    }
+}
+
+fn text_or_empty(value: &Value) -> String {
+    match value {
+        Value::Null => String::new(),
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
 }
 
 fn normalize_workflow(parsed: &Value, input_json: &str) -> Option<NormalizedToolInput> {
@@ -170,6 +170,10 @@ fn normalize_workflow(parsed: &Value, input_json: &str) -> Option<NormalizedTool
         script_path,
         resume_from_run_id: strict_string(&parsed["resumeFromRunId"]),
     })
+}
+
+fn strict_string(value: &Value) -> Option<String> {
+    value.as_str().map(str::to_string)
 }
 
 fn usable_string(value: Option<&str>) -> bool {
@@ -280,22 +284,6 @@ fn meta_start_at(chars: &[char], start: usize) -> Option<usize> {
     literal_at(chars, i, "{")
 }
 
-fn literal_at(chars: &[char], at: usize, literal: &str) -> Option<usize> {
-    let matches = literal
-        .chars()
-        .enumerate()
-        .all(|(offset, expected)| chars.get(at + offset) == Some(&expected));
-    matches.then(|| at + literal.chars().count())
-}
-
-fn skip_space(chars: &[char], at: usize, least: usize) -> Option<usize> {
-    let mut i = at;
-    while chars.get(i).is_some_and(|c| c.is_whitespace()) {
-        i += 1;
-    }
-    (i - at >= least).then_some(i)
-}
-
 fn name_at(chars: &[char], at: usize) -> Option<String> {
     let mut i = literal_at(chars, at, "name")?;
     i = skip_space(chars, i, 0)?;
@@ -307,6 +295,22 @@ fn name_at(chars: &[char], at: usize) -> Option<String> {
     Some(chars[body..end].iter().collect())
 }
 
+fn skip_space(chars: &[char], at: usize, least: usize) -> Option<usize> {
+    let mut i = at;
+    while chars.get(i).is_some_and(|c| c.is_whitespace()) {
+        i += 1;
+    }
+    (i - at >= least).then_some(i)
+}
+
+fn literal_at(chars: &[char], at: usize, literal: &str) -> Option<usize> {
+    let matches = literal
+        .chars()
+        .enumerate()
+        .all(|(offset, expected)| chars.get(at + offset) == Some(&expected));
+    matches.then(|| at + literal.chars().count())
+}
+
 fn closing_quote(chars: &[char], open: usize) -> usize {
     let quote = chars[open];
     let mut i = open + 1;
@@ -315,5 +319,6 @@ fn closing_quote(chars: &[char], open: usize) -> usize {
     }
     i
 }
+
 #[cfg(test)]
 mod tests;

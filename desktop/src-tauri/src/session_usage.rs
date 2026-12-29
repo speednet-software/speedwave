@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+
 use speedwave_runtime::api::harness_session::ControlError;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -108,19 +109,19 @@ impl ContextUsage {
     }
 }
 
-fn parse_payload<T: serde::de::DeserializeOwned>(
-    subtype: &'static str,
-    value: &serde_json::Value,
-) -> Result<T, ControlError> {
-    T::deserialize(value).map_err(|e| ControlError::Malformed(format!("{subtype}: {e}")))
-}
-
 pub(crate) fn parse_plan_usage(value: &serde_json::Value) -> Result<PlanUsage, ControlError> {
     parse_payload("get_usage", value)
 }
 
 pub(crate) fn parse_context_usage(value: &serde_json::Value) -> Result<ContextUsage, ControlError> {
     parse_payload("get_context_usage", value)
+}
+
+fn parse_payload<T: serde::de::DeserializeOwned>(
+    subtype: &'static str,
+    value: &serde_json::Value,
+) -> Result<T, ControlError> {
+    T::deserialize(value).map_err(|e| ControlError::Malformed(format!("{subtype}: {e}")))
 }
 
 #[cfg(test)]

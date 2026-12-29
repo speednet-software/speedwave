@@ -1,8 +1,11 @@
 mod native;
 
 use native::native_command;
+
 use serde::Deserialize;
+
 use speedwave_harness_protocol::{CommandInfo, CommandKind, MAX_COMMANDS};
+
 use std::path::{Path, PathBuf};
 
 const FRONTMATTER_READ_LIMIT: u64 = 64 * 1024;
@@ -294,45 +297,10 @@ fn lookup_frontmatter(
     )
 }
 
-fn first_frontmatter(
-    candidates: impl IntoIterator<Item = (PathBuf, FrontmatterOrigin)>,
-) -> Option<(SlashFrontmatter, FrontmatterOrigin)> {
-    candidates.into_iter().find_map(
-        |(candidate, origin)| match read_frontmatter_head(&candidate) {
-            Ok(contents) => Some((parse_frontmatter(&contents).unwrap_or_default(), origin)),
-            Err(err) => {
-                log_unreadable(&err);
-                None
-            }
-        },
-    )
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FrontmatterOrigin {
     Skill,
     Command,
-}
-
-fn is_plain_name(name: &str) -> bool {
-    let mut components = Path::new(name).components();
-    matches!(components.next(), Some(std::path::Component::Normal(_)))
-        && components.next().is_none()
-}
-
-fn read_frontmatter_head(path: &Path) -> std::io::Result<String> {
-    use std::io::Read;
-    if !std::fs::metadata(path)?.is_file() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "not a regular file",
-        ));
-    }
-    let mut head = Vec::new();
-    std::fs::File::open(path)?
-        .take(FRONTMATTER_READ_LIMIT)
-        .read_to_end(&mut head)?;
-    Ok(String::from_utf8_lossy(&head).into_owned())
 }
 
 fn push_skill_candidates(base: &Path, name: &str, out: &mut Vec<(PathBuf, FrontmatterOrigin)>) {
@@ -372,6 +340,41 @@ fn lookup_integration_frontmatter(
     ];
 
     first_frontmatter(candidates)
+}
+
+fn is_plain_name(name: &str) -> bool {
+    let mut components = Path::new(name).components();
+    matches!(components.next(), Some(std::path::Component::Normal(_)))
+        && components.next().is_none()
+}
+
+fn first_frontmatter(
+    candidates: impl IntoIterator<Item = (PathBuf, FrontmatterOrigin)>,
+) -> Option<(SlashFrontmatter, FrontmatterOrigin)> {
+    candidates.into_iter().find_map(
+        |(candidate, origin)| match read_frontmatter_head(&candidate) {
+            Ok(contents) => Some((parse_frontmatter(&contents).unwrap_or_default(), origin)),
+            Err(err) => {
+                log_unreadable(&err);
+                None
+            }
+        },
+    )
+}
+
+fn read_frontmatter_head(path: &Path) -> std::io::Result<String> {
+    use std::io::Read;
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    let mut head = Vec::new();
+    std::fs::File::open(path)?
+        .take(FRONTMATTER_READ_LIMIT)
+        .read_to_end(&mut head)?;
+    Ok(String::from_utf8_lossy(&head).into_owned())
 }
 
 fn log_unreadable(err: &std::io::Error) {

@@ -1,10 +1,15 @@
 use speedwave_harness_protocol::{TurnUsage, UsageInfo};
 
 const USAGE_INPUT_TOKENS: &str = "input_tokens";
+
 const USAGE_OUTPUT_TOKENS: &str = "output_tokens";
+
 const USAGE_CACHE_READ_TOKENS: &str = "cache_read_input_tokens";
+
 const USAGE_CACHE_WRITE_TOKENS: &str = "cache_creation_input_tokens";
+
 const USAGE_CACHE_READ_TOKENS_LEGACY: &str = "cache_read_tokens";
+
 const USAGE_CACHE_WRITE_TOKENS_LEGACY: &str = "cache_write_tokens";
 
 pub(crate) fn turn_usage_from_jsonl(usage: &serde_json::Value) -> Option<TurnUsage> {
@@ -31,28 +36,6 @@ pub(crate) fn usage_info_from_result(usage: &serde_json::Value) -> Option<UsageI
     })
 }
 
-fn turn_usage_from_info(usage: &UsageInfo) -> TurnUsage {
-    TurnUsage {
-        input_tokens: usage.input_tokens,
-        output_tokens: usage.output_tokens,
-        cache_read_tokens: usage.cache_read_tokens.unwrap_or(0),
-        cache_write_tokens: usage.cache_write_tokens.unwrap_or(0),
-    }
-}
-
-fn turn_usage_delta(current: &TurnUsage, previous: &TurnUsage) -> TurnUsage {
-    TurnUsage {
-        input_tokens: current.input_tokens.saturating_sub(previous.input_tokens),
-        output_tokens: current.output_tokens.saturating_sub(previous.output_tokens),
-        cache_read_tokens: current
-            .cache_read_tokens
-            .saturating_sub(previous.cache_read_tokens),
-        cache_write_tokens: current
-            .cache_write_tokens
-            .saturating_sub(previous.cache_write_tokens),
-    }
-}
-
 pub(crate) fn compute_turn_usage_from_result(
     parsed: &serde_json::Value,
     flat: Option<&UsageInfo>,
@@ -74,6 +57,28 @@ pub(crate) fn compute_turn_usage_from_result(
     let delta = turn_usage_delta(&cumulative, snapshot);
     *snapshot = cumulative;
     Some(delta)
+}
+
+fn turn_usage_delta(current: &TurnUsage, previous: &TurnUsage) -> TurnUsage {
+    TurnUsage {
+        input_tokens: current.input_tokens.saturating_sub(previous.input_tokens),
+        output_tokens: current.output_tokens.saturating_sub(previous.output_tokens),
+        cache_read_tokens: current
+            .cache_read_tokens
+            .saturating_sub(previous.cache_read_tokens),
+        cache_write_tokens: current
+            .cache_write_tokens
+            .saturating_sub(previous.cache_write_tokens),
+    }
+}
+
+fn turn_usage_from_info(usage: &UsageInfo) -> TurnUsage {
+    TurnUsage {
+        input_tokens: usage.input_tokens,
+        output_tokens: usage.output_tokens,
+        cache_read_tokens: usage.cache_read_tokens.unwrap_or(0),
+        cache_write_tokens: usage.cache_write_tokens.unwrap_or(0),
+    }
 }
 
 pub(crate) fn extract_cumulative_usage(parsed: &serde_json::Value) -> Option<TurnUsage> {

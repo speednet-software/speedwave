@@ -1,115 +1,27 @@
 use crate::pii_display::DisplayPolicy;
+
 use serde::Serialize;
+
 use speedwave_runtime::api::harness_session::StreamEvent;
+
 use tauri::Emitter;
 
-fn sanitize_chunk(chunk: StreamEvent) -> StreamEvent {
-    use speedwave_runtime::api::log_sanitizer::sanitize;
-    match chunk {
-        StreamEvent::Text { content } => StreamEvent::Text {
-            content: sanitize(&content),
-        },
-        StreamEvent::Thinking { content } => StreamEvent::Thinking {
-            content: sanitize(&content),
-        },
-        StreamEvent::ToolResult {
-            tool_id,
-            content,
-            is_error,
-        } => StreamEvent::ToolResult {
-            tool_id,
-            content: sanitize(&content),
-            is_error,
-        },
-        StreamEvent::Error {
-            content,
-            turn_ended,
-            kind,
-            response_ids,
-        } => StreamEvent::Error {
-            content: sanitize(&content),
-            turn_ended,
-            kind,
-            response_ids,
-        },
-        StreamEvent::Result {
-            result_text: Some(text),
-            session_id,
-            total_cost,
-            usage,
-            context_window_size,
-            assistant_uuid,
-            turn_usage,
-            turn_cost,
-            model,
-            context_usage,
-            response_ids,
-        } => StreamEvent::Result {
-            result_text: Some(sanitize(&text)),
-            session_id,
-            total_cost,
-            usage,
-            context_window_size,
-            assistant_uuid,
-            turn_usage,
-            turn_cost,
-            model,
-            context_usage,
-            response_ids,
-        },
-        StreamEvent::QueueDrained { session_id, text } => StreamEvent::QueueDrained {
-            session_id,
-            text: sanitize(&text),
-        },
-        StreamEvent::TaskStatus {
-            tool_id,
-            status,
-            summary,
-        } => StreamEvent::TaskStatus {
-            tool_id,
-            status,
-            summary: sanitize(&summary),
-        },
-        StreamEvent::WorkflowProgress {
-            tool_id,
-            mut phases,
-            mut agents,
-        } => {
-            for phase in &mut phases {
-                phase.title = sanitize(&phase.title);
-            }
-            for agent in &mut agents {
-                agent.label = sanitize(&agent.label);
-                agent.last_tool_name = agent.last_tool_name.as_deref().map(sanitize);
-                agent.last_tool_summary = agent.last_tool_summary.as_deref().map(sanitize);
-                agent.result_preview = agent.result_preview.as_deref().map(sanitize);
-            }
-            StreamEvent::WorkflowProgress {
-                tool_id,
-                phases,
-                agents,
-            }
-        }
-        StreamEvent::AskUserQuestion {
-            tool_id,
-            mut questions,
-            current_index,
-        } => {
-            for q in &mut questions {
-                q.question = sanitize(&q.question);
-                q.header = sanitize(&q.header);
-                for opt in &mut q.options {
-                    opt.label = sanitize(&opt.label);
-                    opt.value = sanitize(&opt.value);
-                }
-            }
-            StreamEvent::AskUserQuestion {
-                tool_id,
-                questions,
-                current_index,
-            }
-        }
-        other => other,
+#[derive(Serialize, Debug, Clone)]
+struct TabStreamChunk<'a> {
+    pub(crate) tab_id: &'a str,
+    #[serde(flatten)]
+    pub(crate) chunk: StreamEvent,
+}
+
+pub(crate) fn emit_chunk(
+    app_handle: &tauri::AppHandle,
+    tab_id: &str,
+    event: StreamEvent,
+    policy: &DisplayPolicy,
+) {
+    let chunk = sanitize_chunk(detokenize_chunk(event, policy));
+    if let Err(e) = app_handle.emit("chat_stream", TabStreamChunk { tab_id, chunk }) {
+        log::warn!("failed to emit chat_stream event: {e}");
     }
 }
 
@@ -227,22 +139,113 @@ fn detokenize_chunk(chunk: StreamEvent, policy: &DisplayPolicy) -> StreamEvent {
     }
 }
 
-#[derive(Serialize, Debug, Clone)]
-struct TabStreamChunk<'a> {
-    pub(crate) tab_id: &'a str,
-    #[serde(flatten)]
-    pub(crate) chunk: StreamEvent,
-}
-
-pub(crate) fn emit_chunk(
-    app_handle: &tauri::AppHandle,
-    tab_id: &str,
-    event: StreamEvent,
-    policy: &DisplayPolicy,
-) {
-    let chunk = sanitize_chunk(detokenize_chunk(event, policy));
-    if let Err(e) = app_handle.emit("chat_stream", TabStreamChunk { tab_id, chunk }) {
-        log::warn!("failed to emit chat_stream event: {e}");
+fn sanitize_chunk(chunk: StreamEvent) -> StreamEvent {
+    use speedwave_runtime::api::log_sanitizer::sanitize;
+    match chunk {
+        StreamEvent::Text { content } => StreamEvent::Text {
+            content: sanitize(&content),
+        },
+        StreamEvent::Thinking { content } => StreamEvent::Thinking {
+            content: sanitize(&content),
+        },
+        StreamEvent::ToolResult {
+            tool_id,
+            content,
+            is_error,
+        } => StreamEvent::ToolResult {
+            tool_id,
+            content: sanitize(&content),
+            is_error,
+        },
+        StreamEvent::Error {
+            content,
+            turn_ended,
+            kind,
+            response_ids,
+        } => StreamEvent::Error {
+            content: sanitize(&content),
+            turn_ended,
+            kind,
+            response_ids,
+        },
+        StreamEvent::Result {
+            result_text: Some(text),
+            session_id,
+            total_cost,
+            usage,
+            context_window_size,
+            assistant_uuid,
+            turn_usage,
+            turn_cost,
+            model,
+            context_usage,
+            response_ids,
+        } => StreamEvent::Result {
+            result_text: Some(sanitize(&text)),
+            session_id,
+            total_cost,
+            usage,
+            context_window_size,
+            assistant_uuid,
+            turn_usage,
+            turn_cost,
+            model,
+            context_usage,
+            response_ids,
+        },
+        StreamEvent::QueueDrained { session_id, text } => StreamEvent::QueueDrained {
+            session_id,
+            text: sanitize(&text),
+        },
+        StreamEvent::TaskStatus {
+            tool_id,
+            status,
+            summary,
+        } => StreamEvent::TaskStatus {
+            tool_id,
+            status,
+            summary: sanitize(&summary),
+        },
+        StreamEvent::WorkflowProgress {
+            tool_id,
+            mut phases,
+            mut agents,
+        } => {
+            for phase in &mut phases {
+                phase.title = sanitize(&phase.title);
+            }
+            for agent in &mut agents {
+                agent.label = sanitize(&agent.label);
+                agent.last_tool_name = agent.last_tool_name.as_deref().map(sanitize);
+                agent.last_tool_summary = agent.last_tool_summary.as_deref().map(sanitize);
+                agent.result_preview = agent.result_preview.as_deref().map(sanitize);
+            }
+            StreamEvent::WorkflowProgress {
+                tool_id,
+                phases,
+                agents,
+            }
+        }
+        StreamEvent::AskUserQuestion {
+            tool_id,
+            mut questions,
+            current_index,
+        } => {
+            for q in &mut questions {
+                q.question = sanitize(&q.question);
+                q.header = sanitize(&q.header);
+                for opt in &mut q.options {
+                    opt.label = sanitize(&opt.label);
+                    opt.value = sanitize(&opt.value);
+                }
+            }
+            StreamEvent::AskUserQuestion {
+                tool_id,
+                questions,
+                current_index,
+            }
+        }
+        other => other,
     }
 }
 

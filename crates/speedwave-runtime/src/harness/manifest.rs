@@ -1,18 +1,29 @@
 use serde::{Deserialize, Serialize};
+
 use std::collections::{BTreeMap, HashSet};
 
 const MANIFEST_KIND: &str = "harness";
 
 const MANIFEST_MAX_BYTES: usize = 64 * 1024;
+
 const NAME_MAX_CHARS: usize = 64;
+
 const PATH_MAX_BYTES: usize = 256;
+
 const ARGV_MAX_ARGS: usize = 32;
+
 const ARG_MAX_BYTES: usize = 512;
+
 const HASH_INPUTS_MAX: usize = 64;
+
 const LOGOUT_FILES_MAX: usize = 16;
+
 const ENV_VARS_MAX: usize = 16;
+
 const ENV_NAME_MAX_BYTES: usize = 128;
+
 const ENV_VALUE_MAX_BYTES: usize = 512;
+
 const VERSION_ARG_MAX_BYTES: usize = 64;
 
 /// Manifest of a harness plugin: the data Speedwave needs to build, start, log in to and
@@ -272,30 +283,6 @@ fn validate_version_arg(name: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn validate_relative_path(field: &str, path: &str) -> anyhow::Result<()> {
-    if path.is_empty() || path.len() > PATH_MAX_BYTES {
-        anyhow::bail!("{field} must hold 1 to {PATH_MAX_BYTES} bytes");
-    }
-    if !path.chars().all(is_path_char) {
-        anyhow::bail!(
-            "{field} '{path}' holds a character outside a-z, A-Z, 0-9, '.', '_', '-', '/'"
-        );
-    }
-    if path.starts_with('/') || path.split('/').any(|c| matches!(c, "" | "." | "..")) {
-        anyhow::bail!("{field} '{path}' must be a relative path without '.', '..' or empty parts");
-    }
-    Ok(())
-}
-
-fn validate_container_path(field: &str, path: &str) -> anyhow::Result<()> {
-    let Some(relative) = path.strip_prefix('/') else {
-        anyhow::bail!(
-            "{field} must start with an absolute path inside the container, got '{path}'"
-        );
-    };
-    validate_relative_path(field, relative)
-}
-
 fn is_path_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/')
 }
@@ -314,6 +301,30 @@ fn validate_argv(field: &str, argv: &[String]) -> anyhow::Result<()> {
                 "{field} arguments must hold 1 to {ARG_MAX_BYTES} bytes without control characters"
             );
         }
+    }
+    Ok(())
+}
+
+fn validate_container_path(field: &str, path: &str) -> anyhow::Result<()> {
+    let Some(relative) = path.strip_prefix('/') else {
+        anyhow::bail!(
+            "{field} must start with an absolute path inside the container, got '{path}'"
+        );
+    };
+    validate_relative_path(field, relative)
+}
+
+fn validate_relative_path(field: &str, path: &str) -> anyhow::Result<()> {
+    if path.is_empty() || path.len() > PATH_MAX_BYTES {
+        anyhow::bail!("{field} must hold 1 to {PATH_MAX_BYTES} bytes");
+    }
+    if !path.chars().all(is_path_char) {
+        anyhow::bail!(
+            "{field} '{path}' holds a character outside a-z, A-Z, 0-9, '.', '_', '-', '/'"
+        );
+    }
+    if path.starts_with('/') || path.split('/').any(|c| matches!(c, "" | "." | "..")) {
+        anyhow::bail!("{field} '{path}' must be a relative path without '.', '..' or empty parts");
     }
     Ok(())
 }

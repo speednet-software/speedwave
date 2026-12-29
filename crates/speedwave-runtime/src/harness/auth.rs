@@ -1,27 +1,30 @@
 use super::manifest::ModelAccess;
+
 use super::HarnessPlugin;
+
 use crate::config::{self, LlmProviderKind};
+
 use crate::runtime::LockedRuntime;
+
 use crate::settings::ProjectSettings;
 
-/// True when the active provider of the project is signed in to inside `plugin`'s harness.
-pub fn needs_login(plugin: &HarnessPlugin, settings: &ProjectSettings) -> bool {
-    plugin
-        .manifest()
-        .model_access
-        .contains(&ModelAccess::ProducerSubscription)
-        && active_provider_is_subscription(settings)
-}
-
-/// Like [`needs_login`] for the stored settings of `project` under the machine's LLM policy.
-fn project_needs_login(plugin: &HarnessPlugin, project: &str) -> anyhow::Result<bool> {
-    let mut settings = crate::settings::load_user(project).unwrap_or_else(|e| {
-        log::warn!("failed to load the project settings, defaulting to the subscription path: {e}");
-        ProjectSettings::default()
-    });
-    let limits = crate::settings::limits()?;
-    crate::llm_policy::restrict_settings(&mut settings, &limits);
-    Ok(needs_login(plugin, &settings))
+/// True when no login is needed for the project's provider, or the harness is signed in.
+/// `ensure_healthy` runs before the probe, only when the probe runs.
+pub fn check_signed_in(
+    plugin: &HarnessPlugin,
+    runtime: &LockedRuntime,
+    project: &str,
+    ensure_healthy: impl FnOnce(&LockedRuntime, &str) -> anyhow::Result<()>,
+) -> anyhow::Result<bool> {
+    let mut signed_in = true;
+    if project_needs_login(plugin, project)? {
+        let container = crate::runtime::project_claude_container_name(project);
+        ensure_healthy(runtime, &container)?;
+        signed_in = probe_signed_in(plugin, runtime, &container)?;
+    } else {
+        log::info!("the provider needs no harness login, skipping the sign-in probe");
+    }
+    Ok(signed_in)
 }
 
 /// Asks the harness in `container` whether it is signed in. The probe runs offline and ends
@@ -43,23 +46,24 @@ pub fn probe_signed_in(
     Ok(output.status.success())
 }
 
-/// True when no login is needed for the project's provider, or the harness is signed in.
-/// `ensure_healthy` runs before the probe, only when the probe runs.
-pub fn check_signed_in(
-    plugin: &HarnessPlugin,
-    runtime: &LockedRuntime,
-    project: &str,
-    ensure_healthy: impl FnOnce(&LockedRuntime, &str) -> anyhow::Result<()>,
-) -> anyhow::Result<bool> {
-    let mut signed_in = true;
-    if project_needs_login(plugin, project)? {
-        let container = crate::runtime::project_claude_container_name(project);
-        ensure_healthy(runtime, &container)?;
-        signed_in = probe_signed_in(plugin, runtime, &container)?;
-    } else {
-        log::info!("the provider needs no harness login, skipping the sign-in probe");
-    }
-    Ok(signed_in)
+/// Like [`needs_login`] for the stored settings of `project` under the machine's LLM policy.
+fn project_needs_login(plugin: &HarnessPlugin, project: &str) -> anyhow::Result<bool> {
+    let mut settings = crate::settings::load_user(project).unwrap_or_else(|e| {
+        log::warn!("failed to load the project settings, defaulting to the subscription path: {e}");
+        ProjectSettings::default()
+    });
+    let limits = crate::settings::limits()?;
+    crate::llm_policy::restrict_settings(&mut settings, &limits);
+    Ok(needs_login(plugin, &settings))
+}
+
+/// True when the active provider of the project is signed in to inside `plugin`'s harness.
+pub fn needs_login(plugin: &HarnessPlugin, settings: &ProjectSettings) -> bool {
+    plugin
+        .manifest()
+        .model_access
+        .contains(&ModelAccess::ProducerSubscription)
+        && active_provider_is_subscription(settings)
 }
 
 fn probe_argv(plugin: &HarnessPlugin) -> Vec<String> {

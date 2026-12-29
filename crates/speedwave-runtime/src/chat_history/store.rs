@@ -1,22 +1,37 @@
 use super::HistoryError;
+
 use serde::{Deserialize, Serialize};
+
 use serde_json::Value;
+
 use speedwave_harness_protocol::{HistoryBlock, HistoryMessage, HistoryRole};
+
 use std::io::{BufRead, BufReader, Read};
+
 use std::path::{Path, PathBuf};
 
 const FILE_EXTENSION: &str = "jsonl";
+
 const LOCK_EXTENSION: &str = "lock";
+
 const MAX_ID_LEN: usize = 128;
+
 const HEADER_ALLOWANCE: usize = 4096;
+
 const LABEL_MAX_CHARS: usize = 200;
+
 const TRUNCATION_MARK: &str = "... [truncated]";
+
 const STRING_CAPS: [usize; 5] = [256 * 1024, 64 * 1024, 16 * 1024, 4 * 1024, 1024];
+
 const LINE_KEY: &str = "line";
+
 const META_LINE: &str = "meta";
+
 const MESSAGE_LINE: &str = "message";
 
 pub(super) const MAX_LINE_BYTES: usize = 1024 * 1024;
+
 pub(super) const MAX_FILE_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -141,14 +156,6 @@ impl Stored {
     }
 }
 
-fn tagged<T: Serialize>(value: &T, tag: &str) -> Value {
-    let mut value = serde_json::to_value(value).unwrap_or(Value::Null);
-    if let Value::Object(map) = &mut value {
-        map.insert(LINE_KEY.to_string(), Value::String(tag.to_string()));
-    }
-    value
-}
-
 fn bounded_line(message: &HistoryMessage) -> Option<String> {
     let mut value = tagged(message, MESSAGE_LINE);
     let mut line = value.to_string();
@@ -159,6 +166,14 @@ fn bounded_line(message: &HistoryMessage) -> Option<String> {
         }
     }
     (line.len() <= MAX_LINE_BYTES).then_some(line)
+}
+
+fn tagged<T: Serialize>(value: &T, tag: &str) -> Value {
+    let mut value = serde_json::to_value(value).unwrap_or(Value::Null);
+    if let Value::Object(map) = &mut value {
+        map.insert(LINE_KEY.to_string(), Value::String(tag.to_string()));
+    }
+    value
 }
 
 fn shrink_strings(value: &mut Value, cap: usize) {
@@ -274,6 +289,14 @@ impl Store {
     }
 }
 
+fn id_of(path: &Path) -> Option<String> {
+    if path.extension()?.to_str()? != FILE_EXTENSION {
+        return None;
+    }
+    let stem = path.file_stem()?.to_str()?;
+    check_id(stem).ok().map(|_| stem.to_string())
+}
+
 pub(super) fn check_id(id: &str) -> Result<(), HistoryError> {
     let fits = !id.is_empty()
         && id.len() <= MAX_ID_LEN
@@ -297,71 +320,14 @@ fn is_windows_device_name(id: &str) -> bool {
     matches!(id.as_str(), "con" | "prn" | "aux" | "nul") || numbered("com") || numbered("lpt")
 }
 
-fn id_of(path: &Path) -> Option<String> {
-    if path.extension()?.to_str()? != FILE_EXTENSION {
-        return None;
-    }
-    let stem = path.file_stem()?.to_str()?;
-    check_id(stem).ok().map(|_| stem.to_string())
-}
-
 enum RawLine {
     Text(String),
     Skipped,
 }
 
-fn next_line(reader: &mut impl BufRead) -> std::io::Result<Option<RawLine>> {
-    let mut buf = Vec::new();
-    let read = reader
-        .by_ref()
-        .take(MAX_LINE_BYTES as u64 + 1)
-        .read_until(b'\n', &mut buf)?;
-    if read == 0 {
-        return Ok(None);
-    }
-    let terminated = buf.ends_with(b"\n");
-    if !terminated && buf.len() > MAX_LINE_BYTES {
-        discard_rest_of_line(reader)?;
-        return Ok(Some(RawLine::Skipped));
-    }
-    if terminated {
-        buf.pop();
-    }
-    if buf.ends_with(b"\r") {
-        buf.pop();
-    }
-    Ok(Some(match String::from_utf8(buf) {
-        Ok(text) => RawLine::Text(text),
-        Err(_) => RawLine::Skipped,
-    }))
-}
-
-fn discard_rest_of_line(reader: &mut impl BufRead) -> std::io::Result<()> {
-    loop {
-        let chunk = reader.fill_buf()?;
-        let newline = chunk.iter().position(|&b| b == b'\n');
-        let used = newline.map_or(chunk.len(), |at| at + 1);
-        reader.consume(used);
-        if newline.is_some() || used == 0 {
-            break Ok(());
-        }
-    }
-}
-
 enum Parsed {
     Meta(Meta),
     Message(HistoryMessage),
-}
-
-fn parse_line(text: &str) -> Option<Parsed> {
-    let mut value: Value = serde_json::from_str(text).ok()?;
-    let tag = value.get(LINE_KEY)?.as_str()?.to_string();
-    value.as_object_mut()?.remove(LINE_KEY);
-    match tag.as_str() {
-        META_LINE => serde_json::from_value(value).ok().map(Parsed::Meta),
-        MESSAGE_LINE => serde_json::from_value(value).ok().map(Parsed::Message),
-        _ => None,
-    }
 }
 
 fn remove_if_present(path: &Path) -> anyhow::Result<()> {
@@ -419,4 +385,53 @@ fn read_open_file(file: std::fs::File, id: &str) -> Result<Stored, HistoryError>
         exists: true,
         skipped_lines,
     })
+}
+
+fn parse_line(text: &str) -> Option<Parsed> {
+    let mut value: Value = serde_json::from_str(text).ok()?;
+    let tag = value.get(LINE_KEY)?.as_str()?.to_string();
+    value.as_object_mut()?.remove(LINE_KEY);
+    match tag.as_str() {
+        META_LINE => serde_json::from_value(value).ok().map(Parsed::Meta),
+        MESSAGE_LINE => serde_json::from_value(value).ok().map(Parsed::Message),
+        _ => None,
+    }
+}
+
+fn next_line(reader: &mut impl BufRead) -> std::io::Result<Option<RawLine>> {
+    let mut buf = Vec::new();
+    let read = reader
+        .by_ref()
+        .take(MAX_LINE_BYTES as u64 + 1)
+        .read_until(b'\n', &mut buf)?;
+    if read == 0 {
+        return Ok(None);
+    }
+    let terminated = buf.ends_with(b"\n");
+    if !terminated && buf.len() > MAX_LINE_BYTES {
+        discard_rest_of_line(reader)?;
+        return Ok(Some(RawLine::Skipped));
+    }
+    if terminated {
+        buf.pop();
+    }
+    if buf.ends_with(b"\r") {
+        buf.pop();
+    }
+    Ok(Some(match String::from_utf8(buf) {
+        Ok(text) => RawLine::Text(text),
+        Err(_) => RawLine::Skipped,
+    }))
+}
+
+fn discard_rest_of_line(reader: &mut impl BufRead) -> std::io::Result<()> {
+    loop {
+        let chunk = reader.fill_buf()?;
+        let newline = chunk.iter().position(|&b| b == b'\n');
+        let used = newline.map_or(chunk.len(), |at| at + 1);
+        reader.consume(used);
+        if newline.is_some() || used == 0 {
+            break Ok(());
+        }
+    }
 }

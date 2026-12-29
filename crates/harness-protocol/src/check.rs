@@ -6,8 +6,11 @@ use crate::consts::{
     MAX_OPTIONS, MAX_QUESTIONS, MAX_USER_BLOCKS, MAX_USER_MESSAGE_BYTES, MAX_WORKFLOW_ENTRIES,
     MAX_WORKING_DIR_LEN,
 };
+
 use crate::payload::WireContentBlock;
+
 use crate::to_adapter::CoreMessage;
+
 use crate::to_core::AdapterMessage;
 
 /// Which rule a field broke.
@@ -247,10 +250,6 @@ pub(crate) fn check_core(message: &CoreMessage) -> Checked {
     }
 }
 
-fn violation(field: &'static str, reason: Reason) -> Violation {
-    Violation { field, reason }
-}
-
 fn id(field: &'static str, value: &str) -> Checked {
     if value.is_empty() {
         return Err(violation(field, Reason::Empty));
@@ -280,20 +279,20 @@ fn word(field: &'static str, value: &str, max: usize) -> Checked {
     Ok(())
 }
 
+fn argument(field: &'static str, value: &str, max: usize) -> Checked {
+    text(field, value, max)?;
+    if value.contains('\0') {
+        return Err(violation(field, Reason::BadCharacter));
+    }
+    Ok(())
+}
+
 fn text(field: &'static str, value: &str, max: usize) -> Checked {
     if value.is_empty() {
         return Err(violation(field, Reason::Empty));
     }
     if value.len() > max {
         return Err(violation(field, Reason::TooLong { max }));
-    }
-    Ok(())
-}
-
-fn argument(field: &'static str, value: &str, max: usize) -> Checked {
-    text(field, value, max)?;
-    if value.contains('\0') {
-        return Err(violation(field, Reason::BadCharacter));
     }
     Ok(())
 }
@@ -319,6 +318,10 @@ fn count(field: &'static str, len: usize, max: usize) -> Checked {
         return Err(violation(field, Reason::TooMany { max }));
     }
     Ok(())
+}
+
+fn violation(field: &'static str, reason: Reason) -> Violation {
+    Violation { field, reason }
 }
 
 fn is_id_byte(byte: u8) -> bool {

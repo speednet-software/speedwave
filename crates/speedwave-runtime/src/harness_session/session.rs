@@ -1,34 +1,57 @@
 use super::command::SlashCommand;
+
 use super::control::{
     ControlError, ControlQuery, ModelSwitchOutcome, Timeouts, SUBTYPE_APPLY_FLAG_SETTINGS,
     SUBTYPE_GENERATE_SESSION_TITLE, SUBTYPE_SET_MODEL,
 };
+
 use super::launch::{assemble, read_inputs, validate_session_id, Plan, Provider};
+
 use super::picker::{parse_session_info, SessionInfo};
+
 use super::replies::{Reply, WaitError};
+
 use super::shared::{lock, ExitInfo, PendingTitle, Shared};
+
 use super::types::SessionEvents;
+
 use super::types::{OpenError, OperationError, OperationFailure, SessionError, SessionEvent};
+
 use crate::config::LlmProviderKind;
+
 use crate::log_file;
+
 use serde_json::Value;
+
 use speedwave_harness_protocol::{
     AdapterMessage, AdapterReader, CoreMessage, HistoryMessage, Line, LineError, ResumeSnapshot,
     WireContentBlock, MAX_ANSWER_BYTES, MAX_LINE_BYTES, MAX_USER_MESSAGE_BYTES,
 };
+
 use std::io::{BufRead, BufReader, Read, Write};
+
 use std::process::Stdio;
+
 use std::sync::atomic::{AtomicBool, Ordering};
+
 use std::sync::mpsc;
+
 use std::sync::{Arc, Mutex, PoisonError};
+
 use std::thread::JoinHandle;
+
 use std::time::{Duration, Instant};
 
 const EXIT_WAIT: Duration = Duration::from_secs(5);
+
 const JOIN_GRACE: Duration = Duration::from_millis(200);
+
 const POLL: Duration = Duration::from_millis(25);
+
 const MAX_EXPORT_MESSAGES: usize = 10_000;
+
 const MAX_EXPORT_BYTES: usize = 32 * 1024 * 1024;
+
 const MAX_STDERR_LINE_BYTES: u64 = 16 * 1024;
 
 /// Id of the harness process of the session in the container, shared with whoever has to reap
@@ -215,56 +238,6 @@ pub(super) fn list_over(
     listed
 }
 
-fn spawn(
-    runtime: &crate::runtime::LockedRuntime,
-    reaping: &Reaping,
-) -> Result<Transport, OpenError> {
-    let spawn_error = |e: &dyn std::fmt::Display| OpenError::Spawn(e.to_string());
-    if let Some(old) = reaping.instance.take() {
-        if let Err(e) = crate::session::reap_instance(runtime, &reaping.container, &old) {
-            log::warn!("could not reap the previous instance {old}: {e}");
-        }
-    }
-    crate::session::reap_unconfirmed(runtime, &reaping.container).map_err(|e| spawn_error(&e))?;
-    let instance_id = crate::session::new_instance_id();
-    let mut argv = crate::session::instance_env_argv(&instance_id);
-    argv.extend(
-        crate::harness::claude_code()
-            .manifest()
-            .adapter
-            .command
-            .iter()
-            .cloned(),
-    );
-    let argv_refs: Vec<&str> = argv.iter().map(String::as_str).collect();
-    let mut command = runtime
-        .container_exec_piped(&reaping.container, &argv_refs)
-        .map_err(|e| spawn_error(&e))?;
-    let mut child = command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| spawn_error(&e))?;
-    reaping.instance.set(instance_id);
-    let stdin = child.stdin.take();
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let (Some(writer), Some(reader)) = (stdin, stdout) else {
-        let mut process = ChildProcess(child);
-        process.kill();
-        return Err(OpenError::Spawn(
-            "the adapter process has no standard input or output".to_string(),
-        ));
-    };
-    Ok(Transport {
-        writer: Box::new(writer),
-        reader: Box::new(reader),
-        stderr: stderr.map(|s| Box::new(s) as Box<dyn Read + Send>),
-        process: Box::new(ChildProcess(child)),
-    })
-}
-
 pub(super) fn connect(
     transport: Transport,
     plan: Plan,
@@ -412,6 +385,56 @@ fn spawn_stderr_drain(
             let text = String::from_utf8_lossy(&line);
             log_file::write_log_line(&mut log, "ADAPTER", text.trim_end_matches(['\n', '\r']));
         }
+    })
+}
+
+fn spawn(
+    runtime: &crate::runtime::LockedRuntime,
+    reaping: &Reaping,
+) -> Result<Transport, OpenError> {
+    let spawn_error = |e: &dyn std::fmt::Display| OpenError::Spawn(e.to_string());
+    if let Some(old) = reaping.instance.take() {
+        if let Err(e) = crate::session::reap_instance(runtime, &reaping.container, &old) {
+            log::warn!("could not reap the previous instance {old}: {e}");
+        }
+    }
+    crate::session::reap_unconfirmed(runtime, &reaping.container).map_err(|e| spawn_error(&e))?;
+    let instance_id = crate::session::new_instance_id();
+    let mut argv = crate::session::instance_env_argv(&instance_id);
+    argv.extend(
+        crate::harness::claude_code()
+            .manifest()
+            .adapter
+            .command
+            .iter()
+            .cloned(),
+    );
+    let argv_refs: Vec<&str> = argv.iter().map(String::as_str).collect();
+    let mut command = runtime
+        .container_exec_piped(&reaping.container, &argv_refs)
+        .map_err(|e| spawn_error(&e))?;
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| spawn_error(&e))?;
+    reaping.instance.set(instance_id);
+    let stdin = child.stdin.take();
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let (Some(writer), Some(reader)) = (stdin, stdout) else {
+        let mut process = ChildProcess(child);
+        process.kill();
+        return Err(OpenError::Spawn(
+            "the adapter process has no standard input or output".to_string(),
+        ));
+    };
+    Ok(Transport {
+        writer: Box::new(writer),
+        reader: Box::new(reader),
+        stderr: stderr.map(|s| Box::new(s) as Box<dyn Read + Send>),
+        process: Box::new(ChildProcess(child)),
     })
 }
 
@@ -745,10 +768,6 @@ fn check_message(text: &str) -> Result<(), SessionError> {
     Ok(())
 }
 
-fn parsed_command(text: &str) -> Option<(&str, &str)> {
-    speedwave_harness_protocol::parse_control_command(text)
-}
-
 fn control_chip(text: &str) -> Option<super::events::StreamEvent> {
     parsed_command(text).map(
         |(command, argument)| super::events::StreamEvent::ControlChip {
@@ -757,6 +776,10 @@ fn control_chip(text: &str) -> Option<super::events::StreamEvent> {
             uuid: None,
         },
     )
+}
+
+fn parsed_command(text: &str) -> Option<(&str, &str)> {
+    speedwave_harness_protocol::parse_control_command(text)
 }
 
 fn operation_failure(outcome: Result<Reply, WaitError>) -> OperationError {

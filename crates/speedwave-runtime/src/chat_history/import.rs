@@ -1,7 +1,11 @@
 use super::store::{Change, Store};
+
 use super::{ExportError, HistoryExport, ImportReport, LegacySession};
+
 use speedwave_harness_protocol::{HistoryMessage, HistoryRole};
+
 use std::sync::mpsc;
+
 use std::time::Duration;
 
 const PAUSE_BETWEEN_EXPORTS: Duration = Duration::from_millis(100);
@@ -10,33 +14,6 @@ pub(super) enum Imported {
     Written,
     Present,
     Empty,
-}
-
-pub(super) fn import_session(
-    store: &Store,
-    harness: &str,
-    id: &str,
-    title: Option<&str>,
-    messages: Vec<HistoryMessage>,
-) -> Result<Imported, super::HistoryError> {
-    if messages.is_empty() {
-        return Ok(Imported::Empty);
-    }
-    store.update(id, |stored| {
-        if stored.exists {
-            (Change::Keep, Imported::Present)
-        } else {
-            stored.meta.harness = Some(harness.to_string());
-            stored.meta.title = title.map(super::store::clip);
-            stored.meta.model = messages
-                .iter()
-                .rev()
-                .filter(|m| m.role == HistoryRole::Assistant)
-                .find_map(|m| m.model.clone());
-            stored.messages = messages;
-            (Change::Save, Imported::Written)
-        }
-    })
 }
 
 pub(super) fn export_within(
@@ -102,4 +79,31 @@ pub(super) fn import_all(
         }
     }
     report
+}
+
+pub(super) fn import_session(
+    store: &Store,
+    harness: &str,
+    id: &str,
+    title: Option<&str>,
+    messages: Vec<HistoryMessage>,
+) -> Result<Imported, super::HistoryError> {
+    if messages.is_empty() {
+        return Ok(Imported::Empty);
+    }
+    store.update(id, |stored| {
+        if stored.exists {
+            (Change::Keep, Imported::Present)
+        } else {
+            stored.meta.harness = Some(harness.to_string());
+            stored.meta.title = title.map(super::store::clip);
+            stored.meta.model = messages
+                .iter()
+                .rev()
+                .filter(|m| m.role == HistoryRole::Assistant)
+                .find_map(|m| m.model.clone());
+            stored.messages = messages;
+            (Change::Save, Imported::Written)
+        }
+    })
 }

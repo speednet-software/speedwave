@@ -1,7 +1,11 @@
 use std::collections::HashMap;
+
 use std::fmt;
+
 use std::fs;
+
 use std::io::{BufRead, BufReader};
+
 use std::path::{Path, PathBuf};
 
 use speedwave_harness_protocol::{
@@ -10,11 +14,15 @@ use speedwave_harness_protocol::{
 };
 
 use crate::lines::{is_sidechain_event, subagent_calls, tool_result_text};
+
 use crate::session_id::check_session_id;
+
 use crate::tool_input::{normalize_tool_input, tool_kind};
+
 use crate::usage::turn_usage_from_jsonl;
 
 const MAX_TRANSCRIPT_LINES: usize = 10_000;
+
 const SYNTHETIC_MODEL: &str = "<synthetic>";
 
 #[derive(Debug)]
@@ -144,16 +152,6 @@ fn resolve_workspace_dir(projects_dir: &Path) -> PathBuf {
         return candidates.remove(0);
     }
     default
-}
-
-fn parse_jsonl_line(line: &str) -> Option<serde_json::Value> {
-    match serde_json::from_str(line) {
-        Ok(v) => Some(v),
-        Err(e) => {
-            log::debug!("skipping malformed JSONL line class={:?}", e.classify());
-            None
-        }
-    }
 }
 
 fn attach_tool_results(
@@ -292,24 +290,6 @@ fn turn_origin_message(parsed: &serde_json::Value, origin: TurnOrigin) -> Histor
     )
 }
 
-fn plain_message(
-    parsed: &serde_json::Value,
-    role: HistoryRole,
-    content: String,
-    blocks: Vec<HistoryBlock>,
-) -> HistoryMessage {
-    HistoryMessage {
-        role,
-        content,
-        blocks: Some(blocks),
-        timestamp: parsed["timestamp"].as_str().map(String::from),
-        uuid: parsed["uuid"].as_str().map(String::from),
-        model: None,
-        usage: None,
-        response_ids: None,
-    }
-}
-
 fn is_synthetic_user_entry(parsed: &serde_json::Value) -> bool {
     let content = &parsed["message"]["content"];
     if let Some(s) = content.as_str() {
@@ -322,17 +302,6 @@ fn is_synthetic_user_entry(parsed: &serde_json::Value) -> bool {
     } else {
         false
     }
-}
-
-fn text_is_synthetic(s: &str) -> bool {
-    let trimmed = s.trim();
-    trimmed.starts_with("<command-name>")
-        || trimmed.starts_with("<command-message>")
-        || trimmed.starts_with("<command-args>")
-        || trimmed.starts_with("<command-result>")
-        || trimmed.starts_with("<local-command-stdout>")
-        || trimmed.starts_with("<local-command-stderr>")
-        || trimmed.starts_with("Commands are in the form `/command [args]`")
 }
 
 fn command_line_from_synthetic_entry(parsed: &serde_json::Value, is_meta: bool) -> Option<String> {
@@ -362,6 +331,17 @@ fn command_line_from_synthetic_entry(parsed: &serde_json::Value, is_meta: bool) 
     };
     let is_control = parse_control_command(&line).is_some();
     (is_control || !is_meta).then_some(line)
+}
+
+fn text_is_synthetic(s: &str) -> bool {
+    let trimmed = s.trim();
+    trimmed.starts_with("<command-name>")
+        || trimmed.starts_with("<command-message>")
+        || trimmed.starts_with("<command-args>")
+        || trimmed.starts_with("<command-result>")
+        || trimmed.starts_with("<local-command-stdout>")
+        || trimmed.starts_with("<local-command-stderr>")
+        || trimmed.starts_with("Commands are in the form `/command [args]`")
 }
 
 fn tag_body<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
@@ -490,22 +470,6 @@ fn assistant_block(block: &serde_json::Value) -> Option<HistoryBlock> {
     }
 }
 
-fn assistant_flat_content(blocks: &[HistoryBlock]) -> String {
-    let parts: Vec<String> = blocks
-        .iter()
-        .filter_map(|block| match block {
-            HistoryBlock::Text { content } => Some(content.clone()),
-            HistoryBlock::ToolUse { tool_name, .. } => Some(format!("[Tool: {tool_name}]")),
-            _ => None,
-        })
-        .collect();
-    if parts.is_empty() {
-        "[thinking]".to_string()
-    } else {
-        parts.join("\n")
-    }
-}
-
 fn parse_result_message(parsed: &serde_json::Value) -> Option<HistoryMessage> {
     let result_text = parsed["result"].as_str().unwrap_or("");
     if result_text.trim().is_empty() {
@@ -529,6 +493,24 @@ fn parse_result_message(parsed: &serde_json::Value) -> Option<HistoryMessage> {
     );
     message.uuid = None;
     Some(message)
+}
+
+fn plain_message(
+    parsed: &serde_json::Value,
+    role: HistoryRole,
+    content: String,
+    blocks: Vec<HistoryBlock>,
+) -> HistoryMessage {
+    HistoryMessage {
+        role,
+        content,
+        blocks: Some(blocks),
+        timestamp: parsed["timestamp"].as_str().map(String::from),
+        uuid: parsed["uuid"].as_str().map(String::from),
+        model: None,
+        usage: None,
+        response_ids: None,
+    }
 }
 
 fn fold_history_control_chips(messages: &mut Vec<HistoryMessage>) {
@@ -610,6 +592,22 @@ fn absorb_response(turn: &mut HistoryMessage, next: HistoryMessage) {
     turn.model = next.model.or(turn.model.take());
 }
 
+fn assistant_flat_content(blocks: &[HistoryBlock]) -> String {
+    let parts: Vec<String> = blocks
+        .iter()
+        .filter_map(|block| match block {
+            HistoryBlock::Text { content } => Some(content.clone()),
+            HistoryBlock::ToolUse { tool_name, .. } => Some(format!("[Tool: {tool_name}]")),
+            _ => None,
+        })
+        .collect();
+    if parts.is_empty() {
+        "[thinking]".to_string()
+    } else {
+        parts.join("\n")
+    }
+}
+
 fn sum_usage(a: TurnUsage, b: TurnUsage) -> TurnUsage {
     TurnUsage {
         input_tokens: a.input_tokens + b.input_tokens,
@@ -670,6 +668,16 @@ fn read_subagent_calls(session_dir: &Path) -> HashMap<String, Vec<SubagentCall>>
         by_parent.entry(parent).or_default().extend(calls);
     }
     by_parent
+}
+
+fn parse_jsonl_line(line: &str) -> Option<serde_json::Value> {
+    match serde_json::from_str(line) {
+        Ok(v) => Some(v),
+        Err(e) => {
+            log::debug!("skipping malformed JSONL line class={:?}", e.classify());
+            None
+        }
+    }
 }
 
 fn attach_subagent_calls(

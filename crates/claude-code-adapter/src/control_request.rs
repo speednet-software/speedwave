@@ -1,5 +1,7 @@
 use crate::tool_input::{normalize_tool_input, tool_kind};
+
 use serde_json::Value;
+
 use speedwave_harness_protocol::{
     AdapterMessage, Question, QuestionOption, MAX_OPTIONS, MAX_QUESTIONS,
 };
@@ -60,6 +62,19 @@ pub(crate) fn control_request_message(request: &ControlRequest) -> Option<Adapte
     }
 }
 
+fn ask_user_message(request: &ControlRequest) -> Option<AdapterMessage> {
+    let questions = parse_ask_user_questions(request);
+    if questions.is_empty() {
+        log::warn!("AskUserQuestion control_request had no usable questions");
+        return None;
+    }
+    Some(AdapterMessage::AskUserQuestion {
+        tool_id: request.tool_use_id.clone(),
+        questions,
+        current_index: 0,
+    })
+}
+
 /// The questions of an `AskUserQuestion` request, at most `MAX_QUESTIONS`, each with at most `MAX_OPTIONS` options.
 fn parse_ask_user_questions(request: &ControlRequest) -> Vec<Question> {
     let parsed = &request.input;
@@ -79,19 +94,6 @@ fn parse_ask_user_questions(request: &ControlRequest) -> Vec<Question> {
     };
 
     bounded.iter().filter_map(parse_ask_user_question).collect()
-}
-
-fn ask_user_message(request: &ControlRequest) -> Option<AdapterMessage> {
-    let questions = parse_ask_user_questions(request);
-    if questions.is_empty() {
-        log::warn!("AskUserQuestion control_request had no usable questions");
-        return None;
-    }
-    Some(AdapterMessage::AskUserQuestion {
-        tool_id: request.tool_use_id.clone(),
-        questions,
-        current_index: 0,
-    })
 }
 
 fn permission_request_message(request: &ControlRequest) -> AdapterMessage {

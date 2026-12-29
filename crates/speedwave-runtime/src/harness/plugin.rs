@@ -1,6 +1,9 @@
 use super::claude_code_rules;
+
 use super::manifest::{parse_harness_manifest, HarnessManifest};
+
 use super::trust;
+
 use std::sync::LazyLock;
 
 pub(super) const CLAUDE_CODE_MANIFEST: &str =
@@ -75,14 +78,14 @@ static CLAUDE_CODE: LazyLock<HarnessPlugin> =
         Err(e) => panic!("the bundled Claude Code plugin manifest is invalid: {e:#}"),
     });
 
-/// The Claude Code plugin that ships with Speedwave.
-pub fn claude_code() -> &'static HarnessPlugin {
-    &CLAUDE_CODE
-}
-
 /// The pinned Claude Code version, the single source of the pin.
 pub fn claude_code_version() -> &'static str {
     &claude_code().manifest.version_pin
+}
+
+/// The Claude Code plugin that ships with Speedwave.
+pub fn claude_code() -> &'static HarnessPlugin {
+    &CLAUDE_CODE
 }
 
 #[cfg(test)]
