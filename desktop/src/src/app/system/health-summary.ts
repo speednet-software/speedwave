@@ -24,7 +24,7 @@ interface HealthSummary {
 }
 
 /**
- * Number of services that need attention across all projects.
+ * Number of services, and of the VM, that need attention.
  * @param report - Latest system health report, or null before the first fetch.
  */
 export function attentionCount(report: SystemHealthReport | null): number {

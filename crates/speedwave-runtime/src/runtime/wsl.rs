@@ -50,6 +50,9 @@ const ROOT_SCRIPT_FILE_PREFIX: &str = "/run/speedwave-vm-exec";
 
 const UNC_SEPARATORS: [char; 2] = ['\\', '/'];
 
+#[cfg(windows)]
+const WSL_VM_PROCESS_IMAGES: [&str; 2] = ["vmmemWSL", "vmmem"];
+
 #[cfg(any(target_os = "windows", test))]
 fn lists_no_distributions(err: &anyhow::Error) -> bool {
     let msg = err.to_string();
@@ -438,21 +441,6 @@ fn wsl_compose_file_path(project: &str) -> anyhow::Result<String> {
     let win_path = super::compose_file_path(project)?;
     let wsl_path = windows_to_wsl_path(Path::new(&win_path))?;
     Ok(wsl_path.to_string_lossy().to_string())
-}
-
-#[cfg(windows)]
-const WSL_VM_PROCESS_IMAGES: [&str; 2] = ["vmmemWSL", "vmmem"];
-
-#[cfg(windows)]
-fn vm_process_resident_bytes() -> Option<u64> {
-    WSL_VM_PROCESS_IMAGES
-        .iter()
-        .find_map(|image| crate::host_memory::resident_bytes_of_image(image))
-}
-
-#[cfg(all(test, not(windows)))]
-fn vm_process_resident_bytes() -> Option<u64> {
-    None
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -942,6 +930,18 @@ impl ContainerRuntime for WslRuntime {
             }
         }
     }
+}
+
+#[cfg(windows)]
+fn vm_process_resident_bytes() -> Option<u64> {
+    WSL_VM_PROCESS_IMAGES
+        .iter()
+        .find_map(|image| crate::host_memory::resident_bytes_of_image(image))
+}
+
+#[cfg(all(test, not(windows)))]
+fn vm_process_resident_bytes() -> Option<u64> {
+    None
 }
 
 #[cfg(any(target_os = "windows", test))]

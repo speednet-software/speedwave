@@ -1,5 +1,5 @@
 /// Memory of the host and of the Speedwave processes on it, in bytes.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy)]
 pub struct HostMemory {
     /// Physical memory of the host.
     pub host_total: Option<u64>,
@@ -30,6 +30,11 @@ pub(crate) fn host_total_bytes() -> Option<u64> {
 #[cfg(windows)]
 pub(crate) fn host_total_bytes() -> Option<u64> {
     installed_bytes().or_else(usable_physical_bytes)
+}
+
+#[cfg(windows)]
+pub(crate) fn resident_bytes_of_image(image: &str) -> Option<u64> {
+    tasklist_resident(&format!("IMAGENAME eq {image}"))
 }
 
 #[cfg(windows)]
@@ -79,11 +84,6 @@ fn resident_bytes(pid: u32) -> Option<u64> {
     tasklist_resident(&format!("PID eq {pid}"))
 }
 
-#[cfg(windows)]
-pub(crate) fn resident_bytes_of_image(image: &str) -> Option<u64> {
-    tasklist_resident(&format!("IMAGENAME eq {image}"))
-}
-
 #[cfg(unix)]
 fn parse_number(output: &std::process::Output) -> Option<u64> {
     if !output.status.success() {
@@ -98,10 +98,14 @@ fn parse_number(output: &std::process::Output) -> Option<u64> {
 
 #[cfg(windows)]
 fn tasklist_resident(filter: &str) -> Option<u64> {
-    let output = crate::binary::system_command("tasklist")
-        .args(["/FI", filter, "/FO", "CSV", "/NH"])
-        .output()
-        .ok()?;
+    let output = crate::binary::system_command(
+        &crate::binary::system32_dir()
+            .join("tasklist.exe")
+            .to_string_lossy(),
+    )
+    .args(["/FI", filter, "/FO", "CSV", "/NH"])
+    .output()
+    .ok()?;
     if !output.status.success() {
         return None;
     }

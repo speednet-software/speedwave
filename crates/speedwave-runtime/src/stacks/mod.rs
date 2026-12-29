@@ -678,6 +678,25 @@ mod tests {
     }
 
     #[test]
+    fn a_report_without_its_memory_keeps_everything_else() {
+        let data = tempfile::tempdir().unwrap();
+        let (rt, _handles) = MockRuntimeBuilder::new()
+            .with_stack_container("acme", "claude", "Up")
+            .with_container_memory("acme", "claude", "1MiB / 2MiB")
+            .build();
+        let snapshot = snapshot_of(&rt, data.path());
+        let report = service(&snapshot.projects[0], "claude").clone();
+
+        let cleared = report.clone().without_memory();
+
+        assert!(report.memory.is_some());
+        assert_eq!(cleared.memory, None);
+        assert_eq!(cleared.name, report.name);
+        assert_eq!(cleared.state, ServiceState::Running);
+        assert_eq!(cleared.started_at, report.started_at);
+    }
+
+    #[test]
     fn a_service_serializes_its_memory_as_used_and_limit_or_null() {
         let data = tempfile::tempdir().unwrap();
         let (rt, _handles) = MockRuntimeBuilder::new()

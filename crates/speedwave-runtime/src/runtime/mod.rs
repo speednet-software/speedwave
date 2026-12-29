@@ -48,19 +48,6 @@ where
     f()
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows", test))]
-fn stats_args(ids: &[String]) -> Vec<&str> {
-    let mut args = vec![
-        "stats",
-        "--no-stream",
-        "--no-trunc",
-        "--format",
-        "{{json .}}",
-    ];
-    args.extend(ids.iter().map(String::as_str));
-    args
-}
-
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct VmHostFootprint {
     pub(crate) allocated: Option<u64>,
@@ -167,6 +154,19 @@ pub(crate) trait ContainerRuntime: Send + Sync {
         let _ = (cmd, args, stdin, timeout);
         anyhow::bail!("vm_exec_as_root not implemented for this runtime");
     }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+fn stats_args(ids: &[String]) -> Vec<&str> {
+    let mut args = vec![
+        "stats",
+        "--no-stream",
+        "--no-trunc",
+        "--format",
+        "{{json .}}",
+    ];
+    args.extend(ids.iter().map(String::as_str));
+    args
 }
 
 #[derive(Debug, Clone)]

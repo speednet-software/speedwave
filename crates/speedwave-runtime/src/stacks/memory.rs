@@ -7,7 +7,7 @@ const SIZE_UNITS: [&str; 6] = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct MemInfo {
     pub(super) total: u64,
-    pub(super) available: u64,
+    available: u64,
 }
 
 #[derive(Deserialize)]

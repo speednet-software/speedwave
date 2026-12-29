@@ -55,7 +55,7 @@ pub(crate) struct HostHealth {
     pub(crate) ide_bridge: IdeBridgeHealth,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub(crate) struct MemoryReport {
     host_total: Option<u64>,
     vm_allocated: Option<u64>,
@@ -252,7 +252,11 @@ mod tests {
     }
 
     fn no_host_memory() -> HostMemory {
-        HostMemory::default()
+        HostMemory {
+            host_total: None,
+            desktop_resident: None,
+            mcp_os_resident: None,
+        }
     }
 
     fn no_chat(_: &str) -> BTreeSet<String> {
@@ -539,26 +543,9 @@ mod tests {
         assert_eq!(json["memory"]["host_total"], 34359738368u64);
     }
 
-    fn running_service_using(used: u64) -> ServiceReport {
-        serde_json::from_value(serde_json::json!({
-            "name": "claude",
-            "state": "running",
-            "exit_code": null,
-            "started_at": null,
-            "finished_at": null,
-            "restart_needed": null,
-            "memory": {"used": used, "limit": 2 * used},
-        }))
-        .unwrap()
-    }
-
     #[test]
-    fn a_failed_stack_read_reuses_the_last_services_with_their_memory_unknown() {
-        let previous = ProjectHealth {
-            services: vec![running_service_using(1 << 30)],
-            ..known("acme")
-        };
-        let last = last_of(vec![previous]);
+    fn a_failed_stack_read_reuses_the_projects_of_the_last_read() {
+        let last = last_of(vec![known("acme"), known("other")]);
 
         let json = serde_json::to_value(assemble(
             vm(true),
@@ -570,9 +557,8 @@ mod tests {
         ))
         .unwrap();
 
-        let service = &json["projects"][0]["services"][0];
-        assert_eq!(service["name"], "claude");
-        assert_eq!(service["state"], "running");
-        assert_eq!(service["memory"], serde_json::Value::Null);
+        assert_eq!(json["projects"][0]["name"], "acme");
+        assert_eq!(json["projects"][1]["name"], "other");
+        assert_eq!(json["read_error"], "engine down");
     }
 }
