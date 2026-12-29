@@ -49,7 +49,7 @@ Every change must work on **both** platforms. `make check` compiles the host tar
 
 ## Platform asymmetries to keep in mind
 
-- VM sizing (`resources.rs`, host/2) applies to Lima on macOS only — WSL2 memory/CPU is deliberately unmanaged and Windows RAM detection falls back to 16 GiB; never assume symmetric VM capacity or add Windows-side sizing.
+- VM sizing (`resources.rs`, host/2) applies to Lima on macOS only — WSL2 memory/CPU is deliberately unmanaged and the host RAM (`GlobalMemoryStatusEx` on Windows, `sysctl hw.memsize` on macOS, `host_memory::host_total_bytes`) falls back to 16 GiB only when that read fails; never assume symmetric VM capacity or add Windows-side sizing.
 - Windows Vulkan build hazards (ADR-085):
   1. Path length limits (>260 chars):
      - `ggml-vulkan` shader `ExternalProject` nests ~250 chars under `CARGO_TARGET_DIR` (248 measured for the MSBuild-generator TryCompile's `cmTC_*.tlog\ParallelCustomBuild.command.1.tlog`; Ninja is shallower).

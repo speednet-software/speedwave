@@ -48,6 +48,18 @@ where
     f()
 }
 
+fn stats_args(ids: &[String]) -> Vec<&str> {
+    let mut args = vec![
+        "stats",
+        "--no-stream",
+        "--no-trunc",
+        "--format",
+        "{{json .}}",
+    ];
+    args.extend(ids.iter().map(String::as_str));
+    args
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct VmHostFootprint {
     pub(crate) allocated: Option<u64>,

@@ -109,8 +109,12 @@ pub(crate) fn assemble(
             snapshot.memory,
         ),
         StackRead::Failed(error) => {
+            let vm_memory = VmMemory {
+                read_error: Some(error.clone()),
+                ..VmMemory::default()
+            };
             read_error = Some(error);
-            (lock(last).clone(), VmMemory::default())
+            (lock(last).clone(), vm_memory)
         }
     };
     *lock(last) = projects.clone();
@@ -500,12 +504,18 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_stack_read_gives_no_vm_memory_and_no_memory_error() {
-        let json = memory_json(host_memory(), StackRead::Failed("engine down".into()));
+    fn a_failed_stack_read_says_so_in_the_memory_too_and_keeps_the_host_numbers() {
+        let json = memory_json(
+            host_memory(),
+            StackRead::Failed("engine down: Bearer abc123secret".into()),
+        );
 
-        assert_eq!(json["read_error"], "engine down");
+        assert!(json["read_error"].as_str().unwrap().contains("engine down"));
+        let message = json["memory"]["read_error"].as_str().unwrap();
+        assert!(message.contains("engine down"));
+        assert!(!message.contains("abc123secret"));
         assert_eq!(json["memory"]["vm_used"], serde_json::Value::Null);
-        assert_eq!(json["memory"]["read_error"], serde_json::Value::Null);
+        assert_eq!(json["memory"]["vm_allocated"], serde_json::Value::Null);
         assert_eq!(json["memory"]["host_total"], 34359738368u64);
     }
 }

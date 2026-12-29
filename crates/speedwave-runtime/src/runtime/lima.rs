@@ -188,6 +188,8 @@ const RETRY_DELAYS: [std::time::Duration; 3] = [
 
 const RETRY_MAX_ATTEMPTS: usize = 3;
 
+const VM_ALLOCATION_FORMAT: &str = "{{.Memory}}";
+
 fn is_eof_error(err: &anyhow::Error) -> bool {
     let msg = err.to_string();
     if msg.contains("fatal msg=EOF") {
@@ -424,15 +426,24 @@ impl ContainerRuntime for LimaRuntime {
 
     fn vm_meminfo(&self) -> anyhow::Result<String> {
         self.require_running()?;
-        self.run_root_sh("cat /proc/meminfo")
+        self.runner.run_bounded(
+            "limactl",
+            &[
+                "shell",
+                consts::lima_vm_name(),
+                "--",
+                "cat",
+                "/proc/meminfo",
+            ],
+            consts::CONTAINER_EXEC_PROBE_TIMEOUT,
+        )
     }
 
     fn vm_host_footprint(&self) -> anyhow::Result<super::VmHostFootprint> {
-        let listing = self.read_vm_listing(VM_FOOTPRINT_FORMAT)?;
-        let (allocated, pids) = listed_footprint(&listing);
+        let listing = self.read_vm_listing(VM_ALLOCATION_FORMAT)?;
         Ok(super::VmHostFootprint {
-            allocated,
-            resident: crate::host_memory::resident_bytes_of_all(&pids),
+            allocated: listed_allocation(&listing),
+            resident: None,
         })
     }
 
@@ -1022,21 +1033,12 @@ pub(crate) fn start_vm_unless_torn_down(
     started
 }
 
-const VM_FOOTPRINT_FORMAT: &str = "{{.Memory}} {{.HostAgentPID}} {{.DriverPID}}";
-
-fn listed_footprint(listing: &str) -> (Option<u64>, Vec<u32>) {
-    let mut fields = listing.split_whitespace();
-    let allocated = fields
-        .next()
-        .and_then(|memory| memory.parse::<u64>().ok())
-        .filter(|bytes| *bytes > 0);
-    let mut pids: Vec<u32> = fields
-        .filter_map(|pid| pid.parse::<u32>().ok())
-        .filter(|pid| *pid > 0)
-        .collect();
-    pids.sort_unstable();
-    pids.dedup();
-    (allocated, pids)
+fn listed_allocation(listing: &str) -> Option<u64> {
+    listing
+        .trim()
+        .parse::<u64>()
+        .ok()
+        .filter(|bytes| *bytes > 0)
 }
 
 fn unreadable_vm_status(vm: &str, cause: &anyhow::Error) -> anyhow::Error {
@@ -1744,7 +1746,7 @@ mod tests {
                 "Running",
             )
             .with_response(
-                &format!("limactl shell {vm} -- sudo sh -c cat /proc/meminfo"),
+                &format!("limactl shell {vm} -- cat /proc/meminfo"),
                 "MemTotal: 1 kB\n",
             );
         let rt = LimaRuntime::with_runner(Box::new(runner));
@@ -1753,38 +1755,25 @@ mod tests {
     }
 
     #[test]
-    fn the_listing_of_an_instance_gives_its_memory_and_the_processes_that_run_it() {
-        assert_eq!(
-            listed_footprint("17179869184 4242 0"),
-            (Some(17_179_869_184), vec![4242])
-        );
-        assert_eq!(
-            listed_footprint("17179869184 4242 4242"),
-            (Some(17_179_869_184), vec![4242])
-        );
-        assert_eq!(
-            listed_footprint("17179869184 5151 4242"),
-            (Some(17_179_869_184), vec![4242, 5151])
-        );
-        assert_eq!(listed_footprint("0 0 0"), (None, vec![]));
-        assert_eq!(listed_footprint("<no value>"), (None, vec![]));
+    fn the_listing_of_an_instance_gives_its_memory_and_nothing_for_an_unset_value() {
+        assert_eq!(listed_allocation("17179869184\n"), Some(17_179_869_184));
+        assert_eq!(listed_allocation("0"), None);
+        assert_eq!(listed_allocation("<no value>"), None);
     }
 
     #[test]
-    fn the_footprint_of_a_vm_is_its_configured_memory_and_what_its_process_holds_on_the_host() {
+    fn the_footprint_of_a_vm_is_its_configured_memory_and_never_a_host_process() {
         let vm = consts::lima_vm_name();
-        let own_pid = std::process::id();
         let runner = MockRunner::new().with_response(
-            &format!("limactl list --format {VM_FOOTPRINT_FORMAT} {vm}"),
-            &format!("8589934592 {own_pid} 0"),
+            &format!("limactl list --format {VM_ALLOCATION_FORMAT} {vm}"),
+            "8589934592",
         );
         let rt = LimaRuntime::with_runner(Box::new(runner));
 
         let footprint = rt.vm_host_footprint().unwrap();
 
         assert_eq!(footprint.allocated, Some(8_589_934_592));
-        #[cfg(unix)]
-        assert!(footprint.resident.is_some_and(|bytes| bytes > 0));
+        assert_eq!(footprint.resident, None);
     }
 
     #[test]

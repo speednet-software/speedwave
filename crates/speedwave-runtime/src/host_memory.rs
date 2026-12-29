@@ -18,12 +18,6 @@ pub fn read_host_memory() -> HostMemory {
     }
 }
 
-pub(crate) fn resident_bytes_of_all(pids: &[u32]) -> Option<u64> {
-    pids.iter()
-        .filter_map(|pid| resident_bytes(*pid))
-        .reduce(|total, bytes| total + bytes)
-}
-
 #[cfg(unix)]
 pub(crate) fn host_total_bytes() -> Option<u64> {
     let output = crate::binary::system_command("sysctl")
@@ -54,7 +48,7 @@ pub(crate) fn host_total_bytes() -> Option<u64> {
 }
 
 #[cfg(unix)]
-pub(crate) fn resident_bytes(pid: u32) -> Option<u64> {
+fn resident_bytes(pid: u32) -> Option<u64> {
     let output = crate::binary::system_command("ps")
         .args(["-o", "rss=", "-p", &pid.to_string()])
         .output()
@@ -63,13 +57,8 @@ pub(crate) fn resident_bytes(pid: u32) -> Option<u64> {
 }
 
 #[cfg(windows)]
-pub(crate) fn resident_bytes(pid: u32) -> Option<u64> {
+fn resident_bytes(pid: u32) -> Option<u64> {
     tasklist_resident(&format!("PID eq {pid}"))
-}
-
-#[cfg(unix)]
-pub(crate) fn resident_bytes_of_image(_image: &str) -> Option<u64> {
-    None
 }
 
 #[cfg(windows)]
@@ -153,19 +142,6 @@ mod tests {
     fn the_windows_host_reports_its_physical_memory_and_this_process_its_working_set() {
         assert!(host_total_bytes().is_some_and(|bytes| bytes >= 1 << 30));
         assert!(resident_bytes(std::process::id()).is_some_and(|bytes| bytes > 0));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn the_resident_memory_of_several_processes_skips_the_ones_that_are_gone() {
-        let own = resident_bytes(std::process::id()).unwrap_or_default();
-
-        let total = resident_bytes_of_all(&[std::process::id(), 999_999_999]);
-
-        assert!(own > 0);
-        assert!(total.is_some_and(|bytes| bytes > 0));
-        assert_eq!(resident_bytes_of_all(&[999_999_999]), None);
-        assert_eq!(resident_bytes_of_all(&[]), None);
     }
 
     #[test]
