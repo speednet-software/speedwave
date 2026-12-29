@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::Serialize;
@@ -6,7 +6,9 @@ use speedwave_runtime::api::pii_ner_service::{DetectorHolder, DetectorRun, Detec
 use speedwave_runtime::api::stacks::{ServiceReport, StackProject};
 
 use crate::bridges::plugin_bridge_registry::PluginBridgeSnapshot;
-use crate::health::{IdeBridgeHealth, McpOsHealth, VmHealth};
+use crate::health::{DetectedIde, McpOsHealth, VmHealth};
+
+const IDE_BRIDGE: &str = "ide";
 
 pub(crate) type LastProjects = Arc<Mutex<Vec<ProjectHealth>>>;
 
@@ -57,7 +59,7 @@ enum BridgeState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-struct BridgeHealth {
+pub(crate) struct BridgeHealth {
     project: String,
     bridge: String,
     port: Option<u16>,
@@ -69,7 +71,13 @@ struct BridgeHealth {
 pub(crate) struct HostHealth {
     pub(crate) pii_ner: PiiNerHealth,
     pub(crate) mcp_os: McpOsHealth,
-    pub(crate) ide_bridge: IdeBridgeHealth,
+    pub(crate) detected_ides: Vec<DetectedIde>,
+}
+
+pub(crate) struct IdeBridgeSnapshot {
+    pub(crate) project: String,
+    pub(crate) port: u16,
+    pub(crate) upstream_port: Option<u16>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -83,6 +91,12 @@ pub(crate) struct SystemHealthReport {
 }
 
 impl SystemHealthReport {
+    pub(crate) fn with_ide_bridges(mut self, rows: Vec<BridgeHealth>) -> Self {
+        self.bridges.extend(rows);
+        sort_bridge_rows(&mut self.bridges, &self.projects);
+        self
+    }
+
     pub(crate) fn with_mdm_applied(mut self, fields: Vec<String>) -> Self {
         self.mdm_applied = fields;
         self
@@ -127,6 +141,36 @@ pub(crate) fn assemble(
     }
 }
 
+pub(crate) fn ide_rows(
+    running: Vec<IdeBridgeSnapshot>,
+    failures: &BTreeMap<String, String>,
+    ide_alive: impl Fn(u16) -> bool,
+) -> Vec<BridgeHealth> {
+    let mut rows: Vec<BridgeHealth> = running
+        .into_iter()
+        .map(|bridge| BridgeHealth {
+            project: bridge.project,
+            bridge: IDE_BRIDGE.to_string(),
+            port: Some(bridge.port),
+            state: if bridge.upstream_port.is_some_and(&ide_alive) {
+                BridgeState::Connected
+            } else {
+                BridgeState::Listening
+            },
+            error: None,
+        })
+        .collect();
+    rows.extend(failures.iter().map(|(project, error)| BridgeHealth {
+        project: project.clone(),
+        bridge: IDE_BRIDGE.to_string(),
+        port: None,
+        state: BridgeState::Failed,
+        error: Some(error.clone()),
+    }));
+    rows.sort_by(|a, b| a.project.cmp(&b.project));
+    rows
+}
+
 pub(crate) fn pii_ner_health(status: DetectorStatus) -> PiiNerHealth {
     PiiNerHealth {
         state: match status.run {
@@ -162,6 +206,11 @@ fn bridge_rows(
             error: snapshot.error,
         })
         .collect();
+    sort_bridge_rows(&mut rows, projects);
+    rows
+}
+
+fn sort_bridge_rows(rows: &mut [BridgeHealth], projects: &[ProjectHealth]) {
     let position = |project: &str| {
         projects
             .iter()
@@ -174,7 +223,6 @@ fn bridge_rows(
             .then_with(|| a.project.cmp(&b.project))
             .then_with(|| a.bridge.cmp(&b.bridge))
     });
-    rows
 }
 
 fn project_health(
@@ -221,13 +269,7 @@ mod tests {
                 holder: None,
             }),
             mcp_os: McpOsHealth { running: false },
-            ide_bridge: IdeBridgeHealth {
-                running: false,
-                port: None,
-                ws_url: None,
-                detected_ides: vec![],
-                selected_ide: None,
-            },
+            detected_ides: vec![],
         }
     }
 
@@ -422,7 +464,7 @@ mod tests {
         assert_eq!(json["mdm_applied"], serde_json::json!(["access mode"]));
     }
 
-    fn snapshot(
+    fn plugin_snapshot(
         project: &str,
         slug: &str,
         port: Option<u16>,
@@ -437,16 +479,83 @@ mod tests {
         }
     }
 
+    fn ide_snapshot(project: &str, port: u16, upstream_port: Option<u16>) -> IdeBridgeSnapshot {
+        IdeBridgeSnapshot {
+            project: project.to_string(),
+            port,
+            upstream_port,
+        }
+    }
+
+    #[test]
+    fn a_bridge_with_a_live_ide_window_is_connected() {
+        let rows = ide_rows(
+            vec![ide_snapshot("resql", 52811, Some(63342))],
+            &BTreeMap::new(),
+            |port| port == 63342,
+        );
+
+        assert_eq!(
+            serde_json::to_value(&rows).unwrap(),
+            serde_json::json!([
+                { "project": "resql", "bridge": "ide", "port": 52811, "state": "connected", "error": null }
+            ])
+        );
+    }
+
+    #[test]
+    fn a_bridge_without_an_ide_or_with_a_dead_window_is_listening() {
+        let rows = ide_rows(
+            vec![
+                ide_snapshot("resql", 52811, None),
+                ide_snapshot("beta", 52812, Some(63342)),
+            ],
+            &BTreeMap::new(),
+            |_| false,
+        );
+
+        let states: Vec<_> = rows
+            .iter()
+            .map(|row| (row.project.as_str(), row.state))
+            .collect();
+        assert_eq!(
+            states,
+            vec![
+                ("beta", BridgeState::Listening),
+                ("resql", BridgeState::Listening)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_bridge_that_failed_to_start_is_failed_with_its_error_and_no_port() {
+        let failures = BTreeMap::from([("acme".to_string(), "address in use".to_string())]);
+
+        let rows = ide_rows(vec![ide_snapshot("resql", 52811, None)], &failures, |_| {
+            true
+        });
+
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].project, "acme");
+        assert_eq!(rows[0].state, BridgeState::Failed);
+        assert_eq!(rows[0].port, None);
+        assert_eq!(rows[0].error.as_deref(), Some("address in use"));
+    }
+
     #[test]
     fn bridge_rows_follow_the_project_order_then_the_bridge_name() {
         let last = last_of(vec![]);
         let snapshots = vec![
-            snapshot("speedwave", "figma", Some(5), false, None),
-            snapshot("resql", "figma", Some(3), false, None),
-            snapshot("resql", "bridge-b", Some(4), false, None),
-            snapshot("ghost", "figma", Some(6), false, None),
-            snapshot("resql", "ide", Some(7), false, None),
+            plugin_snapshot("speedwave", "figma", Some(5), false, None),
+            plugin_snapshot("resql", "figma", Some(3), false, None),
+            plugin_snapshot("resql", "bridge-b", Some(4), false, None),
+            plugin_snapshot("ghost", "figma", Some(6), false, None),
         ];
+        let ide = ide_rows(
+            vec![ide_snapshot("resql", 52811, None)],
+            &BTreeMap::new(),
+            |_| true,
+        );
 
         let report = assemble(
             vm(true),
@@ -455,15 +564,11 @@ mod tests {
             no_chat,
             &last,
             snapshots,
-        );
+        )
+        .with_ide_bridges(ide);
 
-        let order: Vec<(&str, &str)> = report
-            .bridges
-            .iter()
-            .map(|row| (row.project.as_str(), row.bridge.as_str()))
-            .collect();
         assert_eq!(
-            order,
+            bridge_order(&report),
             [
                 ("speedwave", "figma"),
                 ("resql", "bridge-b"),
@@ -477,9 +582,9 @@ mod tests {
     #[test]
     fn a_bridge_row_is_listening_connected_or_failed_with_its_error() {
         let snapshots = vec![
-            snapshot("resql", "a", Some(1), false, None),
-            snapshot("resql", "b", Some(2), true, None),
-            snapshot(
+            plugin_snapshot("resql", "a", Some(1), false, None),
+            plugin_snapshot("resql", "b", Some(2), true, None),
+            plugin_snapshot(
                 "resql",
                 "c",
                 None,
@@ -515,6 +620,35 @@ mod tests {
     }
 
     #[test]
+    fn ide_rows_join_the_plugin_rows_in_one_ordered_list_without_a_single_ide_bridge() {
+        let ide = ide_rows(
+            vec![ide_snapshot("resql", 52811, None)],
+            &BTreeMap::new(),
+            |_| true,
+        );
+        let report = assemble(
+            vm(true),
+            host(),
+            StackRead::Read(vec![stack("speedwave", None), stack("resql", None)]),
+            no_chat,
+            &last_of(vec![]),
+            vec![
+                plugin_snapshot("speedwave", "figma", Some(5), false, None),
+                plugin_snapshot("resql", "figma", Some(3), false, None),
+            ],
+        )
+        .with_ide_bridges(ide);
+
+        assert_eq!(
+            bridge_order(&report),
+            [("speedwave", "figma"), ("resql", "figma"), ("resql", "ide")]
+        );
+        let json = serde_json::to_value(&report).unwrap();
+        assert!(json["host"].get("ide_bridge").is_none());
+        assert!(json["host"]["detected_ides"].is_array());
+    }
+
+    #[test]
     fn bridge_rows_match_ts_mirror() {
         use crate::ts_mirror::{rust_fields, serde_names, ts_interface_fields, ts_union_members};
         let ts = include_str!("../../src/src/app/models/health.ts");
@@ -538,5 +672,13 @@ mod tests {
             ]),
             ts_union_members(ts, "BridgeState")
         );
+    }
+
+    fn bridge_order(report: &SystemHealthReport) -> Vec<(&str, &str)> {
+        report
+            .bridges
+            .iter()
+            .map(|row| (row.project.as_str(), row.bridge.as_str()))
+            .collect()
     }
 }

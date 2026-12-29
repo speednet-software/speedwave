@@ -21,19 +21,16 @@ mod diagnostics;
 mod e2e_support;
 mod git_cmd;
 mod git_repositories_cmd;
+mod github_oauth_cmd;
 mod gitlab_connection_cmd;
 mod health;
 mod history;
 mod history_cmd;
 mod http_util;
+mod ide_bridge_cmd;
+mod ide_bridges;
 #[cfg(test)]
 mod installer_hooks;
-mod system_health;
-mod system_health_cmd;
-use bridges::ide_bridge;
-use bridges::plugin_bridge_registry::{PluginBridgeKey, PluginBridgeLookup, PluginBridges};
-mod github_oauth_cmd;
-mod ide_bridge_cmd;
 mod integrations_cmd;
 mod keep_awake;
 mod llm_cmd;
@@ -69,6 +66,8 @@ mod slack_features;
 mod slack_message_footer;
 mod slack_oauth_cmd;
 mod slash_cmd;
+mod system_health;
+mod system_health_cmd;
 mod system_settings_cmd;
 mod transcription_cmd;
 mod tray;
@@ -85,7 +84,6 @@ mod workflow_progress;
 use types::check_project;
 
 use chat_registry::SharedChatSessions;
-use speedwave_runtime::api::settings;
 
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -93,6 +91,7 @@ use std::sync::{Arc, Mutex};
 use tauri::tray::TrayIconBuilder;
 use tauri::Manager;
 
+use bridges::plugin_bridge_registry::{PluginBridgeKey, PluginBridgeLookup, PluginBridges};
 use reconcile::{
     ExitCleanupContext, SharedAutoCheckHandle, SharedIdeBridge, SharedMcpOs, SharedPluginBridges,
 };
@@ -159,44 +158,6 @@ use window::{
     hide_main_window, should_emit_focus_event, should_prevent_close, should_run_cleanup,
     show_main_window,
 };
-
-fn init_and_start_ide_bridge(ide_bridge: &SharedIdeBridge, app_handle: &tauri::AppHandle) {
-    if let Some(bridge) = init_and_start_ide_bridge_inner(app_handle) {
-        if let Ok(mut guard) = ide_bridge.lock() {
-            *guard = Some(bridge);
-        }
-    }
-}
-
-fn init_and_start_ide_bridge_inner(app_handle: &tauri::AppHandle) -> Option<ide_bridge::IdeBridge> {
-    match ide_bridge::IdeBridge::new() {
-        Ok(mut bridge) => {
-            let handle = app_handle.clone();
-            bridge.set_event_callback(std::sync::Arc::new(move |kind, detail| {
-                use tauri::Emitter;
-                let _ = handle.emit(
-                    "ide_bridge_event",
-                    serde_json::json!({ "kind": kind, "detail": detail }),
-                );
-            }));
-            if let Err(e) = bridge.start() {
-                log::error!("IDE Bridge start error: {e}");
-                return None;
-            }
-            log::info!("IDE Bridge started");
-            if let Ok(loaded) = settings::load_machine() {
-                if let Some(sel) = loaded.settings.selected_ide {
-                    let _ = bridge.set_upstream(sel.ide_name, sel.port);
-                }
-            }
-            Some(bridge)
-        }
-        Err(e) => {
-            log::error!("IDE Bridge init error: {e}");
-            None
-        }
-    }
-}
 
 #[derive(Serialize)]
 struct PluginBridgeCredentialsResponse {
@@ -395,26 +356,6 @@ fn start_mcp_os_watchdog(mcp_os: SharedMcpOs, app_handle: tauri::AppHandle) {
     });
 }
 
-pub(crate) fn ensure_ide_bridge_running(
-    ide_bridge: &SharedIdeBridge,
-    app_handle: &tauri::AppHandle,
-) {
-    speedwave_runtime::api::firewall::ensure_firewall_rule();
-    let mut guard = match ide_bridge.lock() {
-        Ok(g) => g,
-        Err(e) => {
-            log::error!("IDE Bridge mutex poisoned: {e}");
-            return;
-        }
-    };
-    if guard.is_some() {
-        return;
-    }
-    if let Some(bridge) = init_and_start_ide_bridge_inner(app_handle) {
-        *guard = Some(bridge);
-    }
-}
-
 fn ensure_mcp_os_running(mcp_os: &SharedMcpOs, app_handle: &tauri::AppHandle) {
     speedwave_runtime::api::firewall::ensure_firewall_rule();
     let mut guard = match mcp_os.lock() {
@@ -539,7 +480,7 @@ fn main() {
     let transcript_downloads: transcription_cmd::DownloadsHandle =
         Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
 
-    let ide_bridge: SharedIdeBridge = Arc::new(Mutex::new(None));
+    let ide_bridge: SharedIdeBridge = SharedIdeBridge::default();
     let clipboard_bridge_slot: clipboard_bridge::SharedClipboardBridge = Arc::new(Mutex::new(None));
     let plugin_bridges: SharedPluginBridges = Arc::new(Mutex::new(PluginBridges::default()));
     let mcp_os: SharedMcpOs = Arc::new(Mutex::new(None));
@@ -556,7 +497,6 @@ fn main() {
 
     let cleanup_ctx = ExitCleanupContext {
         ide_bridge: ide_bridge.clone(),
-        plugin_bridges: plugin_bridges.clone(),
         mcp_os: mcp_os.clone(),
         pii_ner: pii_ner.clone(),
         auto_check_handle: auto_check_handle.clone(),
@@ -739,10 +679,9 @@ fn main() {
                 speedwave_runtime::api::consts::data_dir(),
             );
             crate::bridges::plugin_bridge_manager::remember_app_handle(app.handle());
+            crate::ide_bridges::remember_app_handle(app.handle());
 
             if setup_started {
-                init_and_start_ide_bridge(&ide_bridge, app.handle());
-
                 let script = speedwave_runtime::api::build::resolve_mcp_os_script();
                 if let Some(script_path) = script {
                     let script_str = script_path.to_string_lossy().to_string();
@@ -766,7 +705,7 @@ fn main() {
 
                 session_refresh::start_sync(app.handle().clone());
             } else {
-                log::info!("setup not started, deferring IDE Bridge / mcp-os / token refresh / link_cli until setup completes");
+                log::info!("setup not started, deferring mcp-os / token refresh / link_cli until setup completes");
             }
 
             let handle = updater::spawn_auto_check(app.handle().clone());

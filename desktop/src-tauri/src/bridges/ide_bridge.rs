@@ -4,10 +4,11 @@ use std::sync::{Arc, Mutex};
 use anyhow::Context as _;
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 
 use super::host_bridge::{
-    AuthScheme, ConnectionContext, ConnectionHandler, HostBridge, HostBridgeConfig,
-    LockBodyContext, OriginPolicy, SubprotocolPolicy,
+    ensure_lock_dir, AuthScheme, ConnectionContext, ConnectionHandler, HostBridge,
+    HostBridgeConfig, LockBodyContext, OriginPolicy, SubprotocolPolicy,
 };
 
 pub(crate) use super::host_bridge::AuthState;
@@ -259,7 +260,7 @@ pub type EventCallback = Arc<dyn Fn(&str, &str) + Send + Sync>;
 pub struct IdeBridge {
     inner: Option<HostBridge>,
 
-    _tcp_port: u16,
+    tcp_port: u16,
     lock_file_path: PathBuf,
     _auth: Arc<Mutex<AuthState>>,
 
@@ -269,39 +270,23 @@ pub struct IdeBridge {
 }
 
 impl IdeBridge {
-    pub fn new() -> anyhow::Result<Self> {
-        let config = HostBridgeConfig::builder("ide")
-            .endpoint(AuthScheme::Header(IDE_BRIDGE_AUTH_HEADER))
-            .origin_policy(OriginPolicy::RejectIfPresent)
-            .subprotocol(SubprotocolPolicy { accepted: &["mcp"] })
-            .container_facing_lock(true)
-            .lock_body(|ctx: LockBodyContext<'_>| {
-                let lock = IdeLockFile {
-                    pid: 1,
-                    workspace_folders: vec!["/workspace".to_string()],
-                    ide_name: IDE_BRIDGE_DISPLAY_NAME.to_string(),
-                    transport: "ws".to_string(),
-                    running_in_windows: cfg!(windows),
-                    auth_token: ctx.auth_token.to_string(),
-                };
-                serde_json::to_value(&lock).unwrap_or(serde_json::Value::Null)
-            })
-            .build()?;
+    pub fn new(project: &str, data_dir: &std::path::Path) -> anyhow::Result<Self> {
+        let lock_dir = speedwave_runtime::api::compose::ide_lock_dir(data_dir, project);
+        if let Some(root) = lock_dir.parent() {
+            ensure_lock_dir(root)?;
+        }
+        Self::with_lock_dir(project, lock_dir)
+    }
 
-        let inner = HostBridge::new(config)?;
-        let tcp_port = inner.port();
-        let lock_file_path = inner.lock_file_path();
-        let auth = Arc::new(Mutex::new(AuthState::new(inner.auth_token())));
-        let (upstream_changed_tx, _) = tokio::sync::broadcast::channel(4);
-        Ok(Self {
-            inner: Some(inner),
-            _tcp_port: tcp_port,
-            lock_file_path,
-            _auth: auth,
-            upstream: Arc::new(Mutex::new(None)),
-            upstream_changed_tx,
-            event_cb: None,
-        })
+    pub fn port(&self) -> u16 {
+        self.tcp_port
+    }
+
+    pub fn upstream_port(&self) -> Option<u16> {
+        self.upstream
+            .lock()
+            .ok()
+            .and_then(|guard| guard.as_ref().map(|upstream| upstream.port))
     }
 
     pub fn set_event_callback(&mut self, cb: EventCallback) {
@@ -385,6 +370,48 @@ impl IdeBridge {
         }
         Ok(())
     }
+
+    fn with_lock_dir(project: &str, lock_dir: PathBuf) -> anyhow::Result<Self> {
+        let config = HostBridgeConfig::builder(&bridge_name(project))
+            .endpoint(AuthScheme::Header(IDE_BRIDGE_AUTH_HEADER))
+            .origin_policy(OriginPolicy::RejectIfPresent)
+            .subprotocol(SubprotocolPolicy { accepted: &["mcp"] })
+            .container_facing_lock(true)
+            .lock_dir(lock_dir)
+            .lock_body(|ctx: LockBodyContext<'_>| {
+                let lock = IdeLockFile {
+                    pid: 1,
+                    workspace_folders: vec!["/workspace".to_string()],
+                    ide_name: IDE_BRIDGE_DISPLAY_NAME.to_string(),
+                    transport: "ws".to_string(),
+                    running_in_windows: cfg!(windows),
+                    auth_token: ctx.auth_token.to_string(),
+                };
+                serde_json::to_value(&lock).unwrap_or(serde_json::Value::Null)
+            })
+            .build()?;
+
+        let inner = HostBridge::new(config)?;
+        let tcp_port = inner.port();
+        let lock_file_path = inner.lock_file_path();
+        let auth = Arc::new(Mutex::new(AuthState::new(inner.auth_token())));
+        let (upstream_changed_tx, _) = tokio::sync::broadcast::channel(4);
+        Ok(Self {
+            inner: Some(inner),
+            tcp_port,
+            lock_file_path,
+            _auth: auth,
+            upstream: Arc::new(Mutex::new(None)),
+            upstream_changed_tx,
+            event_cb: None,
+        })
+    }
+}
+
+fn bridge_name(project: &str) -> String {
+    let digest = Sha256::digest(project.as_bytes());
+    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    format!("ide-{}", &hex[..12])
 }
 
 impl Drop for IdeBridge {
@@ -650,7 +677,7 @@ mod tests {
             let (upstream_changed_tx, _) = tokio::sync::broadcast::channel(4);
             Self {
                 inner: None,
-                _tcp_port: tcp_port,
+                tcp_port,
                 lock_file_path,
                 _auth: Arc::new(Mutex::new(AuthState::new(auth_token.to_string()))),
                 upstream: Arc::new(Mutex::new(None)),
@@ -1098,21 +1125,112 @@ mod tests {
     #[test]
     #[serial_test::parallel(host_addressing)]
     fn test_ide_bridge_new_returns_valid_instance() {
-        let bridge = IdeBridge::new().unwrap();
-        assert!(bridge._tcp_port > 0, "TCP port should be assigned");
+        let data_dir = tempfile::tempdir().unwrap();
+        let bridge = IdeBridge::new("resql", data_dir.path()).unwrap();
+        assert!(bridge.tcp_port > 0, "TCP port should be assigned");
         assert_eq!(
             bridge
                 .lock_file_path
                 .parent()
                 .and_then(|dir| dir.file_name()),
-            Some(std::ffi::OsStr::new("ide-bridge")),
-            "Lock file path should be in <data_dir>/ide-bridge/, got: {:?}",
+            Some(std::ffi::OsStr::new("resql")),
+            "Lock file path should be in <data_dir>/ide-bridge/<project>/, got: {:?}",
             bridge.lock_file_path
         );
         assert!(
             bridge.lock_file_path.to_string_lossy().ends_with(".lock"),
             "Lock file path should end with .lock"
         );
+    }
+
+    #[test]
+    #[serial_test::parallel(host_addressing)]
+    fn a_project_name_with_underscore_and_dot_gets_a_valid_bridge() {
+        let tmp = tempfile::tempdir().unwrap();
+
+        let lock_dir = tmp.path().join("acme_bank.core");
+        let mut bridge = IdeBridge::with_lock_dir("acme_bank.core", lock_dir.clone()).unwrap();
+
+        bridge.start().unwrap();
+
+        assert!(bridge.tcp_port > 0);
+        assert_eq!(bridge.lock_file_path.parent(), Some(lock_dir.as_path()));
+        assert!(bridge.lock_file_path.exists());
+        bridge.stop().unwrap();
+    }
+
+    #[test]
+    fn the_bridge_name_is_ide_and_twelve_hex_characters_of_the_project_hash() {
+        let name = bridge_name("resql");
+
+        assert_eq!(name.len(), 16);
+        assert!(name.starts_with("ide-"));
+        assert!(name[4..]
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
+        assert_eq!(name, bridge_name("resql"));
+    }
+
+    #[test]
+    fn the_bridge_name_of_every_kind_of_project_name_is_valid_and_distinct() {
+        let projects = [
+            "resql",
+            "beta",
+            "acme_bank.core",
+            "acme-bank-core",
+            "a",
+            &"x".repeat(63),
+        ];
+
+        let names: std::collections::BTreeSet<String> = projects
+            .iter()
+            .map(|project| bridge_name(project))
+            .collect();
+
+        assert_eq!(names.len(), projects.len());
+        assert!(names
+            .iter()
+            .all(|name| crate::bridges::host_bridge::validate_bridge_name(name)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::parallel(host_addressing)]
+    fn the_ide_bridge_directory_of_a_new_bridge_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let data_dir = tempfile::tempdir().unwrap();
+
+        let _bridge = IdeBridge::new("resql", data_dir.path()).unwrap();
+
+        let mode = std::fs::metadata(data_dir.path().join("ide-bridge"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o700);
+    }
+
+    #[test]
+    #[serial_test::parallel(host_addressing)]
+    fn bridges_of_two_projects_have_separate_lock_directories_and_tokens() {
+        let tmp = tempfile::tempdir().unwrap();
+
+        let resql = IdeBridge::with_lock_dir("resql", tmp.path().join("resql")).unwrap();
+        let beta = IdeBridge::with_lock_dir("beta", tmp.path().join("beta")).unwrap();
+
+        assert_eq!(
+            resql.lock_file_path.parent(),
+            Some(tmp.path().join("resql").as_path())
+        );
+        assert_eq!(
+            beta.lock_file_path.parent(),
+            Some(tmp.path().join("beta").as_path())
+        );
+        assert_ne!(
+            resql.inner.as_ref().unwrap().auth_token(),
+            beta.inner.as_ref().unwrap().auth_token()
+        );
+        assert_ne!(resql.port(), beta.port());
     }
 
     #[test]
@@ -1377,6 +1495,82 @@ mod tests {
         }
 
         let _ = tx.send(());
+    }
+
+    #[tokio::test]
+    async fn changing_the_ide_of_one_project_closes_only_its_own_connections() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        use tokio_tungstenite::tungstenite::Message;
+
+        async fn connect(
+            port: u16,
+            token: &str,
+        ) -> tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        > {
+            let mut req = format!("ws://127.0.0.1:{port}/")
+                .into_client_request()
+                .unwrap();
+            req.headers_mut()
+                .insert("x-claude-code-ide-authorization", token.parse().unwrap());
+            tokio_tungstenite::connect_async(req).await.unwrap().0
+        }
+
+        let (resql_port, resql_stop, resql_upstream_changed) =
+            start_test_bridge("resql-token").await;
+        let (beta_port, beta_stop, _beta_upstream_changed) = start_test_bridge("beta-token").await;
+        let mut resql = connect(resql_port, "resql-token").await;
+        let mut beta = connect(beta_port, "beta-token").await;
+
+        let _ = resql_upstream_changed.send(());
+
+        let resql_end = tokio::time::timeout(tokio::time::Duration::from_secs(2), resql.next())
+            .await
+            .expect("the resql connection must close after its IDE changes");
+        assert!(
+            matches!(resql_end, Some(Ok(Message::Close(_))) | Some(Err(_)) | None),
+            "unexpected message on the resql connection: {resql_end:?}"
+        );
+        beta.send(Message::Text(
+            r#"{"jsonrpc":"2.0","method":"tools/list","id":1}"#.into(),
+        ))
+        .await
+        .unwrap();
+        let reply = tokio::time::timeout(tokio::time::Duration::from_secs(2), beta.next())
+            .await
+            .expect("the beta connection must stay open")
+            .unwrap()
+            .unwrap();
+        let reply: serde_json::Value = serde_json::from_str(&reply.into_text().unwrap()).unwrap();
+        assert!(reply["result"]["tools"].is_array());
+
+        let _ = resql_stop.send(());
+        let _ = beta_stop.send(());
+    }
+
+    #[tokio::test]
+    async fn a_connection_with_the_token_of_another_project_is_rejected() {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+        let (_resql_port, resql_stop, _) = start_test_bridge("resql-token").await;
+        let (beta_port, beta_stop, _) = start_test_bridge("beta-token").await;
+        let mut req = format!("ws://127.0.0.1:{beta_port}/")
+            .into_client_request()
+            .unwrap();
+        req.headers_mut().insert(
+            "x-claude-code-ide-authorization",
+            "resql-token".parse().unwrap(),
+        );
+
+        let result = tokio_tungstenite::connect_async(req).await;
+
+        assert!(
+            result.is_err(),
+            "the beta bridge must reject the resql token"
+        );
+        let _ = resql_stop.send(());
+        let _ = beta_stop.send(());
     }
 
     fn short_proxy_timing() -> super::ProxyTiming {

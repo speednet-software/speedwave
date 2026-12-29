@@ -1,4 +1,3 @@
-use crate::bridges::ide_bridge;
 use crate::bridges::plugin_bridge_registry::PluginBridges;
 use crate::types::BundleReconcileStatus;
 use speedwave_runtime::api::compose::{
@@ -8,12 +7,13 @@ use speedwave_runtime::api::compose::{
 use speedwave_runtime::api::mcp_os_process;
 use speedwave_runtime::api::settings::{self, MachineSettings, ProjectSettings, RegisteredProject};
 use speedwave_runtime::api::{build, bundle, config, plugin};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 use tauri::Emitter;
 
-pub(crate) type SharedIdeBridge = Arc<Mutex<Option<ide_bridge::IdeBridge>>>;
+pub(crate) type SharedIdeBridge = Arc<Mutex<HashMap<String, crate::ide_bridges::BridgeSlot>>>;
 
 pub(crate) type SharedPluginBridges = Arc<Mutex<PluginBridges>>;
 
@@ -43,7 +43,6 @@ pub(crate) type SharedAutoCheckHandle = Arc<Mutex<Option<tauri::async_runtime::J
 #[derive(Clone)]
 pub(crate) struct ExitCleanupContext {
     pub(crate) ide_bridge: SharedIdeBridge,
-    pub(crate) plugin_bridges: SharedPluginBridges,
     pub(crate) mcp_os: SharedMcpOs,
     pub(crate) pii_ner: Arc<speedwave_runtime::api::pii_ner_service::DetectorHost>,
     pub(crate) auto_check_handle: SharedAutoCheckHandle,
@@ -1033,7 +1032,6 @@ pub(crate) fn run_exit_cleanup(ctx: &ExitCleanupContext) -> Option<std::thread::
     crate::session_refresh::stop_sync();
 
     let ide_bridge = ctx.ide_bridge.clone();
-    let plugin_bridges = ctx.plugin_bridges.clone();
     let mcp_os = ctx.mcp_os.clone();
     let pii_ner = ctx.pii_ner.clone();
     let auto_check = ctx.auto_check_handle.clone();
@@ -1051,26 +1049,8 @@ pub(crate) fn run_exit_cleanup(ctx: &ExitCleanupContext) -> Option<std::thread::
         };
         run_container_cleanup(&rt, &projects, speedwave_runtime::api::consts::data_dir());
 
-        match ide_bridge.lock() {
-            Ok(mut guard) => {
-                if let Some(mut bridge) = guard.take() {
-                    if let Err(e) = bridge.stop() {
-                        log::warn!("IDE Bridge stop error: {e}");
-                    }
-                }
-            }
-            Err(e) => log::warn!("IDE Bridge cleanup skipped, mutex poisoned: {e}"),
-        }
-        match plugin_bridges.lock() {
-            Ok(mut bridges) => {
-                for (_, mut bridge) in bridges.take_all() {
-                    if bridge.stop().is_err() {
-                        log::warn!("plugin bridge stop failed");
-                    }
-                }
-            }
-            Err(e) => log::warn!("plugin bridges cleanup skipped, mutex poisoned: {e}"),
-        }
+        crate::ide_bridges::stop_all_ide_bridges(&ide_bridge);
+        crate::bridges::plugin_bridge_manager::stop_all();
         crate::pii_ner_service::stop_guardian();
         pii_ner.release_at_exit();
         crate::browser::stop_service();
@@ -2674,7 +2654,6 @@ mod tests {
         let _undo_teardown = UndoEngineTeardownOnDrop;
         let ctx = ExitCleanupContext {
             ide_bridge: SharedIdeBridge::default(),
-            plugin_bridges: SharedPluginBridges::default(),
             mcp_os: SharedMcpOs::default(),
             auto_check_handle: SharedAutoCheckHandle::default(),
             pii_ner: Arc::new(

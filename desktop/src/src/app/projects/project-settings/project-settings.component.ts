@@ -88,7 +88,7 @@ import { PROJECT_SECTIONS, type ProjectSection } from '../project-sections';
             }
           }
           @case ('ide') {
-            <app-ide-bridge />
+            <app-ide-bridge [project]="project()" />
           }
         }
       </ng-container>

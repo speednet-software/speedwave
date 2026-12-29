@@ -48,6 +48,10 @@ pub(crate) fn stop_for(slug: &str) {
     stop_taken(|bridges| bridges.take_plugin(slug));
 }
 
+pub(crate) fn stop_all() {
+    stop_taken(PluginBridges::take_all);
+}
+
 fn ensure_for_project(project: &str, app_handle: &AppHandle) {
     let handle = app_handle.clone();
     let sink: EventSink = Arc::new(move |payload| {

@@ -51,6 +51,10 @@ pub(super) fn read(data_dir: &Path) -> Result<Option<LegacyConfig>, SettingsErro
 }
 
 pub(super) fn split(legacy: &LegacyConfig) -> (MachineSettings, Vec<(String, ProjectSettings)>) {
+    let default_project = legacy
+        .active_project
+        .clone()
+        .filter(|name| legacy.projects.iter().any(|entry| &entry.name == name));
     let machine = MachineSettings {
         projects: legacy
             .projects
@@ -60,11 +64,7 @@ pub(super) fn split(legacy: &LegacyConfig) -> (MachineSettings, Vec<(String, Pro
                 dir: entry.dir.clone(),
             })
             .collect(),
-        default_project: legacy
-            .active_project
-            .clone()
-            .filter(|name| legacy.projects.iter().any(|entry| &entry.name == name)),
-        selected_ide: legacy.selected_ide.clone(),
+        default_project: default_project.clone(),
         ui: legacy.ui.clone(),
         telemetry: legacy.telemetry.clone(),
     };
@@ -81,6 +81,10 @@ pub(super) fn split(legacy: &LegacyConfig) -> (MachineSettings, Vec<(String, Pro
                     policy: entry.policy.clone(),
                     effort_pin: entry.effort_pin.clone(),
                     read_only: entry.read_only,
+                    selected_ide: legacy
+                        .selected_ide
+                        .clone()
+                        .filter(|_| default_project.as_deref() == Some(entry.name.as_str())),
                 },
             )
         })

@@ -23,6 +23,8 @@ describe('ProjectsComponent', () => {
 
   beforeEach(async () => {
     mockTauri = new MockTauriService();
+    mockTauri.invokeHandler = async (cmd: string) =>
+      cmd === 'list_available_ides' ? [] : undefined;
     TestBed.configureTestingModule({
       providers: [
         { provide: TauriService, useValue: mockTauri },
@@ -192,8 +194,11 @@ describe('ProjectsComponent', () => {
     });
 
     it('reloads the projects and opens the added project', async () => {
-      mockTauri.invokeHandler = async (cmd: string) =>
-        cmd === 'list_projects'
+      mockTauri.invokeHandler = async (cmd: string) => {
+        if (cmd === 'list_available_ides') {
+          return [];
+        }
+        return cmd === 'list_projects'
           ? {
               projects: [
                 { name: 'speedwave', dir: '/Users/m/code/speedwave' },
@@ -203,6 +208,7 @@ describe('ProjectsComponent', () => {
               default_project: 'speedwave',
             }
           : undefined;
+      };
       await open('/projects/speedwave/ide');
       harness.detectChanges();
 

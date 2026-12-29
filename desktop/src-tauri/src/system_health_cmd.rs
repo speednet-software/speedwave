@@ -21,15 +21,17 @@ static LAST_FAILURES: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new
 pub(crate) async fn get_system_health(
     chats: State<'_, SharedChatSessions>,
     last: State<'_, LastProjects>,
+    ide_bridge: State<'_, SharedIdeBridge>,
 ) -> Result<SystemHealthReport, String> {
     let chats = chats.inner().clone();
     let last = last.inner().clone();
+    let ide_bridge = ide_bridge.inner().clone();
     tokio::task::spawn_blocking(move || {
         let vm = HealthMonitor::check_vm();
         let host = HostHealth {
             pii_ner: system_health::pii_ner_health(crate::pii_ner_service::status()),
             mcp_os: HealthMonitor::check_mcp_os(),
-            ide_bridge: HealthMonitor::check_ide_bridge(),
+            detected_ides: crate::health::list_available_ides(),
         };
         let read = if vm.running {
             read_stacks()
@@ -45,7 +47,9 @@ pub(crate) async fn get_system_health(
             &last,
             plugin_bridge_snapshots(),
         );
-        report.with_mdm_applied(apply_managed_changes(&configured))
+        report
+            .with_ide_bridges(crate::ide_bridges::ide_bridge_rows(&ide_bridge))
+            .with_mdm_applied(apply_managed_changes(&configured))
     })
     .await
     .map_err(|e| e.to_string())
@@ -96,9 +100,10 @@ pub(crate) async fn start_project(
     project: String,
     app: tauri::AppHandle,
     mcp_os: State<'_, SharedMcpOs>,
-    ide_bridge: State<'_, SharedIdeBridge>,
 ) -> Result<(), String> {
-    start_host_services(&app, &mcp_os, &ide_bridge);
+    check_project(&project)?;
+    let _registered = crate::project_cmd::hold_registered_project(&project).await?;
+    start_host_services(&app, &mcp_os);
     run_blocking(move || {
         let (rt, _) = prepared_for_start(&project)?;
         crate::containers_cmd::apply_to_stack(
@@ -129,9 +134,10 @@ pub(crate) async fn restart_project(
     project: String,
     app: tauri::AppHandle,
     mcp_os: State<'_, SharedMcpOs>,
-    ide_bridge: State<'_, SharedIdeBridge>,
 ) -> Result<(), String> {
-    start_host_services(&app, &mcp_os, &ide_bridge);
+    check_project(&project)?;
+    let _registered = crate::project_cmd::hold_registered_project(&project).await?;
+    start_host_services(&app, &mcp_os);
     run_blocking(move || {
         let (rt, _) = prepared_for_start(&project)?;
         crate::containers_cmd::apply_to_stack(
@@ -146,9 +152,8 @@ pub(crate) async fn restart_project(
     .await
 }
 
-fn start_host_services(app: &tauri::AppHandle, mcp_os: &SharedMcpOs, ide_bridge: &SharedIdeBridge) {
+fn start_host_services(app: &tauri::AppHandle, mcp_os: &SharedMcpOs) {
     crate::ensure_mcp_os_running(mcp_os, app);
-    crate::ensure_ide_bridge_running(ide_bridge, app);
     crate::session_refresh::start_sync(app.clone());
 }
 

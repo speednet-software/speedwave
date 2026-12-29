@@ -140,7 +140,7 @@ pub mod api {
             anthropic_login_unset_keys, browser_endpoint_bearer, browser_url_state,
             canonicalize_local_base_url, compose_output_path_in, container_facing_port,
             container_facing_port_for, default_base_url, host_addressing, host_bind_address,
-            host_bind_port_for_container_facing, host_bridges_from_disk,
+            host_bind_port_for_container_facing, host_bridges_from_disk, ide_lock_dir,
             invalidate_host_addressing_cache, mirror_relay_port, ner_url_state,
             read_local_llm_token_opt_in, recorded_pii_ner_service_in, remove_llm_provider_key_in,
             render_compose, rendered_service_env_in, save_compose_in, strip_trailing_v1,
@@ -445,11 +445,11 @@ pub mod api {
         pub use crate::settings::{
             apply, apply_managed_change, apply_with, import_legacy_config, limits, load, load_in,
             load_machine, load_telemetry, load_user, machine_file_exists, machine_settings_schema,
-            managed_config_schema, migrate_machine_file, plan, plan_with, project_settings_schema,
-            update, update_in, update_machine, Applied, ApplyError, ApplyInput, Change, Effective,
-            Intent, Limits, Locks, MachineSettings, ManagedApplied, Plan, PlanId, ProjectSettings,
-            RegisteredProject, RestartNeeded, Saved, ServicePlan, SettingsError, Stop,
-            TelemetryLayers, LEGACY_CONFIG_FILE,
+            managed_config_schema, migrate_machine_file, migrate_project_file, plan, plan_with,
+            project_settings_schema, update, update_in, update_machine, Applied, ApplyError,
+            ApplyInput, Change, Effective, Intent, Limits, Locks, MachineSettings, ManagedApplied,
+            Plan, PlanId, ProjectSettings, RegisteredProject, RestartNeeded, Saved, ServicePlan,
+            SettingsError, Stop, TelemetryLayers, LEGACY_CONFIG_FILE,
         };
     }
     /// Items of `slash` that other crates use.

@@ -708,6 +708,27 @@
       ],
       "type": "object"
     },
+    "SelectedIde": {
+      "description": "The IDE selected for the IDE bridge.",
+      "properties": {
+        "ide_name": {
+          "description": "Display name of the IDE.",
+          "type": "string"
+        },
+        "port": {
+          "description": "IDE bridge lock port.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "ide_name",
+        "port"
+      ],
+      "type": "object"
+    },
     "SensitivePage": {
       "description": "A sensitive page pattern.",
       "type": "string"
@@ -804,6 +825,17 @@
     "read_only": {
       "description": "Project-wide read-only mode.",
       "type": "boolean"
+    },
+    "selected_ide": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SelectedIde"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "IDE window selected for the project's IDE bridge."
     }
   },
   "title": "ProjectSettings",

@@ -8,12 +8,13 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
 use super::error::SettingsError;
-use super::schema::{machine_settings_schema, project_settings_schema};
+use super::schema::{machine_settings_schema, managed_config_schema};
 use super::types::{Limits, ProjectSettings};
-use crate::config::{ManagedTelemetryConfig, UiPrefsConfig};
+use crate::config::{ManagedTelemetryConfig, SelectedIde, UiPrefsConfig};
 
 const KNOWN_KEYS: [&str; 3] = ["machine", "projects", "limits"];
 const READ_ONLY_FIELD: &str = "read_only";
+const USER_ONLY_PROJECT_FIELDS: [&str; 1] = ["selected_ide"];
 
 #[derive(Deserialize, JsonSchema)]
 #[schemars(
@@ -24,7 +25,9 @@ pub(super) struct ManagedFile {
         description = "Fields of the machine settings file. A field set here overrides the user's value and the user cannot change it."
     )]
     machine: Option<ManagedMachine>,
+    #[serde(default)]
     #[schemars(
+        schema_with = "managed_projects_schema",
         description = "Fields of the project settings file, applied to every project. A field set here overrides the user's value in every project and the user cannot change it. A list set here replaces the user's list as a whole."
     )]
     projects: Option<Layer<ProjectSettings>>,
@@ -164,8 +167,10 @@ fn check_known_machine_fields(machine: Option<&Value>, file: &Path) -> Result<()
 }
 
 fn check_known_fields(projects: Option<&Value>, file: &Path) -> Result<(), SettingsError> {
-    let schema = project_settings_schema();
-    let unknown = projects.and_then(|layer| unknown_field(layer, &schema, &schema, "projects"));
+    let root = managed_config_schema();
+    let unknown = root
+        .pointer("/properties/projects")
+        .and_then(|node| projects.and_then(|layer| unknown_field(layer, node, &root, "projects")));
     match unknown {
         Some(path) => Err(SettingsError::invalid(
             file,
@@ -241,6 +246,22 @@ fn check_read_only_forces_on(projects: Option<&Value>, file: &Path) -> Result<()
     } else {
         Ok(())
     }
+}
+
+fn managed_projects_schema(generator: &mut SchemaGenerator) -> Schema {
+    let schema = generator.subschema_for::<Option<ProjectSettings>>();
+    let definitions = generator.definitions_mut();
+    let user_only = definitions
+        .get_mut(ProjectSettings::schema_name().as_ref())
+        .and_then(|definition| definition.get_mut("properties"))
+        .and_then(Value::as_object_mut);
+    if let Some(properties) = user_only {
+        for field in USER_ONLY_PROJECT_FIELDS {
+            properties.remove(field);
+        }
+    }
+    definitions.remove(SelectedIde::schema_name().as_ref());
+    schema
 }
 
 #[cfg(test)]
@@ -372,6 +393,14 @@ mod tests {
             (r#"{"limits": {"browsr": {}}}"#, "browsr"),
             (r#"{"limits": {"llm-egress": {}}}"#, "llm-egress"),
             (r#"{"machine": {"projects": []}}"#, "projects"),
+            (
+                r#"{"machine": {"selected_ide": {"ide_name": "IDE", "port": 9}}}"#,
+                "selected_ide",
+            ),
+            (
+                r#"{"projects": {"selected_ide": {"ide_name": "IDE", "port": 9}}}"#,
+                "selected_ide",
+            ),
             (
                 r#"{"machine": {"default_project": "x"}}"#,
                 "default_project",

@@ -1778,6 +1778,18 @@ mod tests {
 
     #[test]
     #[serial_test::parallel(host_addressing)]
+    fn without_a_configured_lock_dir_the_lock_file_goes_to_the_directory_of_the_bridge_name() {
+        let bridge = HostBridge::new(endpoint_config("ide")).unwrap();
+
+        assert_eq!(
+            bridge.lock_file_path().parent(),
+            // SSOT-allow: asserts the production default of the lock directory, nothing is written there
+            Some(consts::data_dir().join("ide-bridge").as_path())
+        );
+    }
+
+    #[test]
+    #[serial_test::parallel(host_addressing)]
     fn new_holds_listener_until_start() {
         let cfg = endpoint_config("ide");
         let bridge = HostBridge::new(cfg).unwrap();

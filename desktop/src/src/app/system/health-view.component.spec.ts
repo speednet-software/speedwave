@@ -3,7 +3,6 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { HealthViewComponent } from './health-view.component';
 import { TauriService } from '../services/tauri.service';
-import { ProjectStateService } from '../services/project-state.service';
 import { MockTauriService } from '../testing/mock-tauri.service';
 import {
   makeProject,
@@ -11,7 +10,22 @@ import {
   makeServiceIn,
   makeSystemHealth,
 } from '../testing/health-report';
-import type { SystemHealthReport } from '../models/health';
+import type { BridgeHealth, BridgeState, DetectedIde, SystemHealthReport } from '../models/health';
+
+function ide(port: number): DetectedIde {
+  return {
+    ide_name: 'cursor',
+    port,
+    ws_url: null,
+    workspace_folders: [],
+    suggested: false,
+    used_by: null,
+  };
+}
+
+function bridge(project: string, port: number | null, state: BridgeState): BridgeHealth {
+  return { project, bridge: 'ide', port, state, error: null };
+}
 
 describe('HealthViewComponent', () => {
   let fixture: ComponentFixture<HealthViewComponent>;
@@ -32,7 +46,10 @@ describe('HealthViewComponent', () => {
     };
     await TestBed.configureTestingModule({
       imports: [HealthViewComponent],
-      providers: [{ provide: TauriService, useValue: mockTauri }, provideRouter([])],
+      providers: [
+        { provide: TauriService, useValue: mockTauri },
+        provideRouter([{ path: 'integrations', children: [] }]),
+      ],
     }).compileComponents();
     fixture = TestBed.createComponent(HealthViewComponent);
   });
@@ -588,44 +605,66 @@ describe('HealthViewComponent', () => {
       expect(text('health-pii-ner')).toContain('held by Desktop');
     });
 
-    it('shows mcp-os and the IDE Bridge', async () => {
+    it('shows mcp-os and that no IDE bridge runs', async () => {
       report = makeSystemHealth();
       report.host.mcp_os.running = false;
-      report.host.ide_bridge.detected_ides = [{ ide_name: 'cursor', port: 49820, ws_url: null }];
-      await show(report);
+      report.host.detected_ides = [ide(49820)];
+      await show();
 
       expect(text('health-mcpos')).toContain('stopped');
-      expect(text('health-bridge')).toContain('disconnected');
+      expect(text('health-bridge-count')).toBe('0/0 connected');
       expect(text('health-bridge')).toContain('1 detected');
+      expect(el('bridge-connect-link')).toBeNull();
+    });
+
+    it('counts connected bridges over running ide bridges', async () => {
+      report = makeSystemHealth({
+        bridges: [
+          bridge('resql', 52811, 'connected'),
+          bridge('beta', 52812, 'listening'),
+          bridge('gamma', null, 'failed'),
+        ],
+      });
+      await show();
+
+      expect(text('health-bridge-count')).toBe('1/2 connected');
+    });
+
+    it('offers no connect link while no window is detected', async () => {
+      report = makeSystemHealth({ bridges: [bridge('beta', 52812, 'listening')] });
+      await show();
+
+      expect(el('bridge-connect-link')).toBeNull();
+    });
+
+    it('offers the connect link of a listening bridge when a window is detected', async () => {
+      report = makeSystemHealth({ bridges: [bridge('beta', 52812, 'listening')] });
+      report.host.detected_ides = [ide(49820)];
+      await show();
+
       expect(el('bridge-connect-link')).not.toBeNull();
     });
 
-    it('links the connect hint to the IDE subsection of the default project', async () => {
-      TestBed.inject(ProjectStateService).defaultProject.set('speedwave');
-      report = makeSystemHealth();
-      report.host.ide_bridge.detected_ides = [{ ide_name: 'cursor', port: 49820, ws_url: null }];
-      await show(report);
+    it('links the connect hint of an ide row to the IDE subsection of its own project', async () => {
+      report = makeSystemHealth({
+        bridges: [bridge('beta', 52812, 'listening'), bridge('resql', 52811, 'listening')],
+      });
+      report.host.detected_ides = [ide(49820)];
+      await show();
 
-      expect(el('bridge-connect-link')?.getAttribute('href')).toBe('/projects/speedwave/ide');
+      const hrefs = Array.from(
+        fixture.nativeElement.querySelectorAll('[data-testid="bridge-connect-link"]')
+      ).map((link) => (link as HTMLElement).getAttribute('href'));
+      expect(hrefs).toEqual(['/projects/beta/ide', '/projects/resql/ide']);
     });
 
-    it('links the connect hint to the Projects view while no default project is known', async () => {
-      report = makeSystemHealth();
-      report.host.ide_bridge.detected_ides = [{ ide_name: 'cursor', port: 49820, ws_url: null }];
-      await show(report);
+    it('offers no connect link on a bridge that is not the IDE bridge', async () => {
+      report = makeSystemHealth({
+        bridges: [{ ...bridge('beta', 52812, 'listening'), bridge: 'figma' }],
+      });
+      report.host.detected_ides = [ide(49820)];
+      await show();
 
-      expect(el('bridge-connect-link')?.getAttribute('href')).toBe('/projects');
-    });
-
-    it('shows a connected IDE with its port', async () => {
-      report = makeSystemHealth();
-      const ide = { ide_name: 'cursor', port: 49820, ws_url: null };
-      report.host.ide_bridge.detected_ides = [ide];
-      report.host.ide_bridge.selected_ide = ide;
-      await show(report);
-
-      expect(text('health-bridge')).toContain('connected');
-      expect(text('health-bridge')).toContain('cursor :49820');
       expect(el('bridge-connect-link')).toBeNull();
     });
   });
@@ -650,6 +689,26 @@ describe('HealthViewComponent', () => {
         'figma',
         '53111',
         'listening',
+      ]);
+    });
+
+    it('lists the ide rows with the other bridges in the one table', async () => {
+      report = makeSystemHealth({
+        bridges: [
+          bridge('resql', 52811, 'connected'),
+          bridge('beta', 52812, 'listening'),
+          { ...bridge('resql', 52900, 'connected'), bridge: 'figma-export' },
+        ],
+      });
+      await show();
+
+      expect(cells('health-bridge-resql-ide')).toEqual(['resql', 'ide', '52811', 'connected']);
+      expect(cells('health-bridge-beta-ide')).toEqual(['beta', 'ide', '52812', 'listening']);
+      expect(cells('health-bridge-resql-figma-export')).toEqual([
+        'resql',
+        'figma-export',
+        '52900',
+        'connected',
       ]);
     });
 

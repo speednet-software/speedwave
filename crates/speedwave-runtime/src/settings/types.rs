@@ -34,8 +34,6 @@ pub struct MachineSettings {
     pub projects: Vec<RegisteredProject>,
     /// Name of the default project.
     pub default_project: Option<String>,
-    /// IDE selected for the bridge.
-    pub selected_ide: Option<SelectedIde>,
     /// UI preferences.
     pub ui: Option<UiPrefsConfig>,
     /// OTLP telemetry.
@@ -143,6 +141,9 @@ pub struct ProjectSettings {
     /// Project-wide read-only mode.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub read_only: bool,
+    /// IDE window selected for the project's IDE bridge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_ide: Option<SelectedIde>,
 }
 
 /// The result of an edit.
