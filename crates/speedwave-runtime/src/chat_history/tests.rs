@@ -226,6 +226,39 @@ fn a_recorded_turn_is_listed_and_read_back() {
 }
 
 #[test]
+fn a_tool_keeps_the_kind_it_started_with_when_its_input_turns_out_generic() {
+    let dir = tempfile::tempdir().unwrap();
+    let history = history(&dir);
+    let recorder = history.begin_session(start(None), Box::new(FakeExporter::default()));
+    recorder.record_user_message("run it");
+    recorder.record(&init(FIRST));
+    recorder.record(&StreamEvent::ToolStart {
+        tool_id: "w1".to_string(),
+        tool_name: "Workflow".to_string(),
+        kind: ToolKind::Workflow,
+    });
+    recorder.record(&StreamEvent::ToolInputComplete {
+        tool_id: "w1".to_string(),
+        input: ToolInput::from(NormalizedToolInput::Generic {
+            raw_json: "{\"unusable\":true}".to_string(),
+        }),
+    });
+    recorder.record(&turn_end(FIRST, "resp-1"));
+
+    let conversation = history.read(FIRST).unwrap();
+
+    let blocks = conversation.messages[1].blocks.as_deref().unwrap();
+    assert!(matches!(
+        &blocks[0],
+        HistoryBlock::ToolUse {
+            kind: ToolKind::Workflow,
+            input: NormalizedToolInput::Generic { .. },
+            ..
+        }
+    ));
+}
+
+#[test]
 fn turns_append_and_a_subagent_call_lands_on_its_tool() {
     let dir = tempfile::tempdir().unwrap();
     let history = history(&dir);

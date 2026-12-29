@@ -367,8 +367,7 @@ impl Turn {
 
     fn complete_tool(&mut self, tool_id: &str, complete: &NormalizedToolInput) {
         if self.tool_mut(tool_id).is_some() && self.admit_input(complete) {
-            if let Some(HistoryBlock::ToolUse { kind, input, .. }) = self.tool_mut(tool_id) {
-                *kind = complete.kind();
+            if let Some(HistoryBlock::ToolUse { input, .. }) = self.tool_mut(tool_id) {
                 *input = complete.clone();
             }
         }
