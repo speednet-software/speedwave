@@ -1,0 +1,40 @@
+use std::io::{self, BufRead};
+
+pub(crate) enum Line {
+    Text(String),
+    TooLong(usize),
+}
+
+pub(crate) fn read_line<R: BufRead>(reader: &mut R, limit: usize) -> io::Result<Option<Line>> {
+    let mut kept: Vec<u8> = Vec::new();
+    let mut total = 0usize;
+    let mut seen_any = false;
+    loop {
+        let chunk = reader.fill_buf()?;
+        if chunk.is_empty() {
+            break;
+        }
+        seen_any = true;
+        let (take, found) = match chunk.iter().position(|b| *b == b'\n') {
+            Some(at) => (at, true),
+            None => (chunk.len(), false),
+        };
+        if total.saturating_add(take) <= limit {
+            kept.extend_from_slice(&chunk[..take]);
+        }
+        total = total.saturating_add(take);
+        let consumed = if found { take + 1 } else { take };
+        reader.consume(consumed);
+        if found {
+            break;
+        }
+    }
+    let line = if !seen_any {
+        None
+    } else if total > limit {
+        Some(Line::TooLong(total))
+    } else {
+        Some(Line::Text(String::from_utf8_lossy(&kept).into_owned()))
+    };
+    Ok(line)
+}

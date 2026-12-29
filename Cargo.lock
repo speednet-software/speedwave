@@ -6421,10 +6421,13 @@ dependencies = [
 name = "speedwave-claude-code-adapter"
 version = "0.0.0"
 dependencies = [
+ "env_logger",
  "log",
  "serde",
  "serde_json",
+ "serde_yaml_ng",
  "speedwave-harness-protocol",
+ "tempfile",
 ]
 
 [[package]]
