@@ -16,6 +16,7 @@ mod parser;
 mod result;
 mod session;
 mod session_id;
+mod stderr;
 mod system;
 mod tool_input;
 mod turn_error;

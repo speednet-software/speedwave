@@ -9,6 +9,7 @@ use crate::flags::{CLAUDE_BINARY, CONTAINER_PROJECT_DIR};
 use crate::history::read_conversation;
 use crate::model_command::TypedModelCommand;
 use crate::parser::StreamParser;
+use crate::stderr::spawn_forwarder;
 use serde_json::Value;
 use speedwave_harness_protocol::{
     decode_core_line, encode_adapter_line, read_line, AdapterMessage, ControlError, ControlResult,
@@ -447,7 +448,7 @@ impl<W: Write> Adapter<W> {
     fn attach(&mut self, spawned: Spawned, snapshot: Option<ResumeSnapshot>) {
         self.generation += 1;
         spawn_claude_reader(spawned.stdout, self.generation, self.events.clone());
-        spawn_claude_stderr_drain(spawned.stderr);
+        spawn_forwarder(spawned.stderr);
         self.parser = self.new_parser();
         self.typed_model = TypedModelCommand::default();
         if let Some(snapshot) = snapshot {
@@ -798,13 +799,6 @@ fn spawn_claude_reader(stdout: ChildStdout, generation: u64, events: Sender<Even
             };
         }
         let _ = events.send(Event::ClaudeClosed { generation });
-    });
-}
-
-fn spawn_claude_stderr_drain(stderr: ChildStderr) {
-    std::thread::spawn(move || {
-        let mut stderr = stderr;
-        let _ = io::copy(&mut stderr, &mut io::sink());
     });
 }
 

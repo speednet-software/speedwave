@@ -1,9 +1,10 @@
+use env_logger::{Builder, Env};
 use speedwave_claude_code_adapter::{run, Config};
 use std::io::{stdin, stdout, BufReader};
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    env_logger::Builder::from_default_env().init();
+    Builder::from_env(Env::default().default_filter_or("warn")).init();
     match run(
         Config::in_container(),
         BufReader::new(stdin()),
