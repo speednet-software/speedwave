@@ -865,7 +865,7 @@ impl ResolvedIntegrationsConfig {
 }
 
 /// The IDE selected for the IDE bridge.
-#[derive(Serialize, Deserialize, Clone, Debug, Default, schemars::JsonSchema)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq, schemars::JsonSchema)]
 pub struct SelectedIde {
     /// Display name of the IDE.
     pub ide_name: String,
