@@ -28,4 +28,4 @@ More host listeners are accepted: one per running project instead of one. Each l
 ## Rejected alternatives
 
 - **Keep one bridge and route by container.** Rejected: the bridge cannot tell which container connected, and one token would stay valid for every project.
-- **One lock directory with one lock file per project.** Rejected: the `claude` container reads every lock file in its `ide` directory, so each container would see the tokens of all projects.
+- **One lock directory with one lock file per project.** Rejected: Speedwave mounts one lock directory into each container, so a shared directory would put the tokens of all projects into every container.
