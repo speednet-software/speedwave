@@ -2,8 +2,9 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::Serialize;
+use speedwave_runtime::api::host_memory::HostMemory;
 use speedwave_runtime::api::pii_ner_service::{DetectorHolder, DetectorRun, DetectorStatus};
-use speedwave_runtime::api::stacks::{ServiceReport, StackProject};
+use speedwave_runtime::api::stacks::{ServiceReport, StackProject, StackSnapshot, VmMemory};
 
 use crate::health::{IdeBridgeHealth, McpOsHealth, VmHealth};
 
@@ -55,9 +56,21 @@ pub(crate) struct HostHealth {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub(crate) struct MemoryReport {
+    host_total: Option<u64>,
+    vm_allocated: Option<u64>,
+    vm_used: Option<u64>,
+    vm_host_resident: Option<u64>,
+    desktop_resident: Option<u64>,
+    mcp_os_resident: Option<u64>,
+    read_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub(crate) struct SystemHealthReport {
     vm: VmHealth,
     host: HostHealth,
+    memory: MemoryReport,
     read_error: Option<String>,
     projects: Vec<ProjectHealth>,
     mdm_applied: Vec<String>,
@@ -72,36 +85,82 @@ impl SystemHealthReport {
 
 pub(crate) enum StackRead {
     VmStopped,
-    Read(Vec<StackProject>),
+    Read(StackSnapshot),
     Failed(String),
 }
 
 pub(crate) fn assemble(
     vm: VmHealth,
     host: HostHealth,
+    host_memory: HostMemory,
     read: StackRead,
     chat_instances: impl Fn(&str) -> BTreeSet<String>,
     last: &LastProjects,
 ) -> SystemHealthReport {
     let mut read_error = None;
-    let projects = match read {
-        StackRead::VmStopped => Vec::new(),
-        StackRead::Read(stacks) => stacks
-            .into_iter()
-            .map(|stack| project_health(stack, &chat_instances))
-            .collect(),
+    let (projects, vm_memory) = match read {
+        StackRead::VmStopped => (Vec::new(), VmMemory::default()),
+        StackRead::Read(snapshot) => (
+            snapshot
+                .projects
+                .into_iter()
+                .map(|stack| project_health(stack, &chat_instances))
+                .collect(),
+            snapshot.memory,
+        ),
         StackRead::Failed(error) => {
+            let vm_memory = VmMemory {
+                read_error: Some(error.clone()),
+                ..VmMemory::default()
+            };
             read_error = Some(error);
-            lock(last).clone()
+            (
+                lock(last)
+                    .iter()
+                    .cloned()
+                    .map(ProjectHealth::without_memory)
+                    .collect(),
+                vm_memory,
+            )
         }
     };
     *lock(last) = projects.clone();
     SystemHealthReport {
         vm,
         host,
+        memory: MemoryReport::new(host_memory, vm_memory),
         read_error,
         projects,
         mdm_applied: Vec::new(),
+    }
+}
+
+impl ProjectHealth {
+    fn without_memory(self) -> Self {
+        Self {
+            services: self
+                .services
+                .into_iter()
+                .map(ServiceReport::without_memory)
+                .collect(),
+            ..self
+        }
+    }
+}
+
+impl MemoryReport {
+    fn new(host: HostMemory, vm: VmMemory) -> Self {
+        Self {
+            host_total: host.host_total,
+            vm_allocated: vm.allocated,
+            vm_used: vm.used,
+            vm_host_resident: vm.host_resident,
+            desktop_resident: host.desktop_resident,
+            mcp_os_resident: host.mcp_os_resident,
+            read_error: vm
+                .read_error
+                .map(|error| speedwave_runtime::api::log_sanitizer::sanitize(&error)),
+        }
     }
 }
 
@@ -185,6 +244,21 @@ mod tests {
         }
     }
 
+    fn read_of(projects: Vec<StackProject>) -> StackRead {
+        StackRead::Read(StackSnapshot {
+            projects,
+            memory: VmMemory::default(),
+        })
+    }
+
+    fn no_host_memory() -> HostMemory {
+        HostMemory {
+            host_total: None,
+            desktop_resident: None,
+            mcp_os_resident: None,
+        }
+    }
+
     fn no_chat(_: &str) -> BTreeSet<String> {
         BTreeSet::new()
     }
@@ -216,7 +290,8 @@ mod tests {
         let report = assemble(
             vm(true),
             host(),
-            StackRead::Read(vec![stack("acme", Some(&["a", "x", "y"]))]),
+            no_host_memory(),
+            read_of(vec![stack("acme", Some(&["a", "x", "y"]))]),
             chat,
             &last,
         );
@@ -232,7 +307,8 @@ mod tests {
         let report = assemble(
             vm(true),
             host(),
-            StackRead::Read(vec![stack("acme", None)]),
+            no_host_memory(),
+            read_of(vec![stack("acme", None)]),
             no_chat,
             &last_of(vec![]),
         );
@@ -246,7 +322,8 @@ mod tests {
         assemble(
             vm(true),
             host(),
-            StackRead::Read(vec![stack("acme", None)]),
+            no_host_memory(),
+            read_of(vec![stack("acme", None)]),
             no_chat,
             &last,
         );
@@ -254,6 +331,7 @@ mod tests {
         let report = assemble(
             vm(true),
             host(),
+            no_host_memory(),
             StackRead::Failed("engine down".to_string()),
             no_chat,
             &last,
@@ -268,7 +346,14 @@ mod tests {
     fn a_stopped_vm_has_no_projects_and_no_error() {
         let last = last_of(vec![known("acme")]);
 
-        let report = assemble(vm(false), host(), StackRead::VmStopped, no_chat, &last);
+        let report = assemble(
+            vm(false),
+            host(),
+            no_host_memory(),
+            StackRead::VmStopped,
+            no_chat,
+            &last,
+        );
 
         assert!(report.projects.is_empty());
         assert_eq!(report.read_error, None);
@@ -280,7 +365,8 @@ mod tests {
         let report = assemble(
             vm(true),
             host(),
-            StackRead::Read(vec![stack("acme", Some(&["x"]))]),
+            no_host_memory(),
+            read_of(vec![stack("acme", Some(&["x"]))]),
             no_chat,
             &last_of(vec![]),
         );
@@ -338,7 +424,14 @@ mod tests {
     #[test]
     fn the_fields_of_an_applied_organization_change_travel_with_the_report() {
         let last = last_of(vec![]);
-        let report = assemble(vm(true), host(), StackRead::Read(vec![]), no_chat, &last);
+        let report = assemble(
+            vm(true),
+            host(),
+            no_host_memory(),
+            read_of(vec![]),
+            no_chat,
+            &last,
+        );
 
         let json = serde_json::to_value(&report).unwrap();
         assert_eq!(json["mdm_applied"], serde_json::json!([]));
@@ -346,5 +439,126 @@ mod tests {
         let json =
             serde_json::to_value(report.with_mdm_applied(vec!["access mode".to_string()])).unwrap();
         assert_eq!(json["mdm_applied"], serde_json::json!(["access mode"]));
+    }
+
+    fn host_memory() -> HostMemory {
+        HostMemory {
+            host_total: Some(34_359_738_368),
+            desktop_resident: Some(671_088_640),
+            mcp_os_resident: Some(96_468_992),
+        }
+    }
+
+    fn vm_memory() -> VmMemory {
+        VmMemory {
+            allocated: Some(17_179_869_184),
+            used: Some(6_335_076_761),
+            host_resident: Some(10_522_669_875),
+            read_error: None,
+        }
+    }
+
+    fn memory_json(host_memory: HostMemory, read: StackRead) -> serde_json::Value {
+        let report = assemble(
+            vm(true),
+            host(),
+            host_memory,
+            read,
+            no_chat,
+            &last_of(vec![known("acme")]),
+        );
+        serde_json::to_value(&report).unwrap()
+    }
+
+    #[test]
+    fn the_memory_object_carries_the_host_the_vm_and_the_processes_in_bytes() {
+        let read = StackRead::Read(StackSnapshot {
+            projects: vec![],
+            memory: vm_memory(),
+        });
+
+        let json = memory_json(host_memory(), read);
+
+        assert_eq!(
+            json["memory"],
+            serde_json::json!({
+                "host_total": 34359738368u64,
+                "vm_allocated": 17179869184u64,
+                "vm_used": 6335076761u64,
+                "vm_host_resident": 10522669875u64,
+                "desktop_resident": 671088640u64,
+                "mcp_os_resident": 96468992u64,
+                "read_error": null,
+            })
+        );
+    }
+
+    #[test]
+    fn a_stopped_vm_leaves_the_host_numbers_and_nulls_the_vm_ones() {
+        let json = memory_json(host_memory(), StackRead::VmStopped);
+
+        assert_eq!(json["memory"]["host_total"], 34359738368u64);
+        assert_eq!(json["memory"]["desktop_resident"], 671088640u64);
+        for field in ["vm_allocated", "vm_used", "vm_host_resident", "read_error"] {
+            assert_eq!(json["memory"][field], serde_json::Value::Null, "{field}");
+        }
+    }
+
+    #[test]
+    fn a_memory_read_error_is_sanitized_and_never_becomes_the_read_error_of_the_report() {
+        let read = StackRead::Read(StackSnapshot {
+            projects: vec![stack("acme", None)],
+            memory: VmMemory {
+                allocated: Some(17_179_869_184),
+                used: None,
+                host_resident: None,
+                read_error: Some("stats failed: Bearer abc123secret".to_string()),
+            },
+        });
+
+        let json = memory_json(host_memory(), read);
+
+        let message = json["memory"]["read_error"].as_str().unwrap();
+        assert!(message.contains("stats failed"));
+        assert!(!message.contains("abc123secret"));
+        assert_eq!(json["memory"]["vm_allocated"], 17179869184u64);
+        assert_eq!(json["memory"]["vm_used"], serde_json::Value::Null);
+        assert_eq!(json["read_error"], serde_json::Value::Null);
+        assert_eq!(json["projects"][0]["name"], "acme");
+    }
+
+    #[test]
+    fn a_failed_stack_read_says_so_in_the_memory_too_and_keeps_the_host_numbers() {
+        let json = memory_json(
+            host_memory(),
+            StackRead::Failed("engine down: Bearer abc123secret".into()),
+        );
+
+        assert!(json["read_error"].as_str().unwrap().contains("engine down"));
+        let message = json["memory"]["read_error"].as_str().unwrap();
+        assert!(message.contains("engine down"));
+        assert!(!message.contains("abc123secret"));
+        assert_eq!(json["memory"]["vm_used"], serde_json::Value::Null);
+        assert_eq!(json["memory"]["vm_allocated"], serde_json::Value::Null);
+        assert_eq!(json["memory"]["host_total"], 34359738368u64);
+    }
+
+    #[test]
+    fn a_failed_stack_read_reuses_the_projects_of_the_last_read() {
+        let last = last_of(vec![known("acme"), known("other")]);
+
+        let json = serde_json::to_value(assemble(
+            vm(true),
+            host(),
+            no_host_memory(),
+            StackRead::Failed("engine down".into()),
+            no_chat,
+            &last,
+        ))
+        .unwrap();
+
+        assert_eq!(json["projects"][0]["name"], "acme");
+        assert_eq!(json["projects"][1]["name"], "other");
+        assert_eq!(json["read_error"], "engine down");
     }
 }

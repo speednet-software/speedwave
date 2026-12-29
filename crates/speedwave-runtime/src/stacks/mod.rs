@@ -1,3 +1,4 @@
+mod memory;
 mod ops;
 mod parse;
 mod report;
@@ -6,6 +7,7 @@ pub(crate) mod test_support;
 
 use crate::runtime::{ContainerRuntime, LockedRuntime};
 use crate::settings::MachineSettings;
+use memory::MemInfo;
 use parse::{ConfiguredStack, Timing};
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
@@ -13,10 +15,15 @@ use std::time::Duration;
 
 pub use ops::StackError;
 pub(crate) use parse::EngineContainers;
-use report::ServiceState;
-pub use report::{RestartNeeded, ServiceReport, StackProject};
+pub use report::{RestartNeeded, ServiceReport, StackProject, StackSnapshot, VmMemory};
+use report::{ServiceMemory, ServiceState};
 
 const SESSION_SCAN_TIMEOUT: Duration = Duration::from_secs(3);
+
+struct MemoryRead {
+    vm: VmMemory,
+    containers: HashMap<String, ServiceMemory>,
+}
 
 /// Reads and operates project stacks.
 pub struct Stacks<'a> {
@@ -56,17 +63,22 @@ impl<'a> Stacks<'a> {
         }
     }
 
-    /// Reads every project stack.
-    pub fn read(&self) -> anyhow::Result<Vec<StackProject>> {
+    /// Reads every project stack and the VM memory.
+    pub fn read(&self) -> anyhow::Result<StackSnapshot> {
         let containers = self.runtime.engine_containers()?;
         let timings = self.timings(&containers);
         let mut projects = parse::reconcile(&containers, &self.configured(), &timings);
+        let memory = self.read_memory(&containers);
+        parse::with_memory(&mut projects, &containers, &memory.containers);
         for project in &mut projects {
             if project.claude_runs() {
                 project.instances = self.instances_of(&project.name);
             }
         }
-        Ok(projects)
+        Ok(StackSnapshot {
+            projects,
+            memory: memory.vm,
+        })
     }
 
     fn configured(&self) -> Vec<ConfiguredStack> {
@@ -115,6 +127,51 @@ impl<'a> Stacks<'a> {
             .into_iter()
             .filter(|service| !crate::consts::BUILT_IN_SERVICES.contains(&service.as_str()))
             .collect()
+    }
+
+    fn read_memory(&self, containers: &EngineContainers) -> MemoryRead {
+        let footprint = self.runtime.vm_host_footprint().unwrap_or_else(|e| {
+            log::debug!("VM memory on the host unavailable: {e}");
+            Default::default()
+        });
+        let read = self
+            .container_memory(containers)
+            .and_then(|stats| Ok((stats, self.vm_meminfo()?)));
+        match read {
+            Ok((stats, info)) => MemoryRead {
+                vm: VmMemory {
+                    allocated: footprint.allocated.or(Some(info.total)),
+                    used: Some(info.used()),
+                    host_resident: footprint.resident,
+                    read_error: None,
+                },
+                containers: stats,
+            },
+            Err(e) => MemoryRead {
+                vm: VmMemory {
+                    allocated: footprint.allocated,
+                    used: None,
+                    host_resident: None,
+                    read_error: Some(format!("{e:#}")),
+                },
+                containers: HashMap::new(),
+            },
+        }
+    }
+
+    fn container_memory(
+        &self,
+        containers: &EngineContainers,
+    ) -> anyhow::Result<HashMap<String, ServiceMemory>> {
+        let ids = containers.running_ids();
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        memory::parse_stats(&self.runtime.engine_stats(&ids)?)
+    }
+
+    fn vm_meminfo(&self) -> anyhow::Result<MemInfo> {
+        memory::parse_meminfo(&self.runtime.vm_meminfo()?)
     }
 
     fn timings(&self, containers: &EngineContainers) -> HashMap<String, Timing> {
@@ -229,7 +286,8 @@ mod tests {
 
         let projects = Stacks::in_data_dir(&rt, &config, data.path())
             .read()
-            .unwrap();
+            .unwrap()
+            .projects;
 
         for descriptor in crate::consts::TOGGLEABLE_MCP_SERVICES {
             let listed = projects[0]
@@ -254,7 +312,8 @@ mod tests {
 
         let projects = Stacks::in_data_dir(&rt, &config, data.path())
             .read()
-            .unwrap();
+            .unwrap()
+            .projects;
 
         assert_eq!(
             service(&projects[0], "mcp-weather").state,
@@ -288,7 +347,8 @@ mod tests {
 
         let projects = Stacks::in_data_dir(&rt, &config, data.path())
             .read()
-            .unwrap();
+            .unwrap()
+            .projects;
 
         let claude = service(&projects[0], "claude");
         assert_eq!(claude.state, ServiceState::Running);
@@ -306,7 +366,8 @@ mod tests {
 
         let projects = Stacks::in_data_dir(&rt, &config, data.path())
             .read()
-            .unwrap();
+            .unwrap()
+            .projects;
 
         let instances = projects[0].instances.clone().unwrap();
         assert_eq!(
@@ -334,7 +395,8 @@ mod tests {
 
         let projects = Stacks::in_data_dir(&rt, &config, data.path())
             .read()
-            .unwrap();
+            .unwrap()
+            .projects;
 
         assert!(started.elapsed() < std::time::Duration::from_secs(30));
         assert_eq!(projects[0].instances, None);
@@ -353,7 +415,8 @@ mod tests {
 
         let projects = Stacks::in_data_dir(&rt, &config, data.path())
             .read()
-            .unwrap();
+            .unwrap()
+            .projects;
 
         assert_eq!(projects[0].instances, None);
         assert!(handles.exec_calls.lock().unwrap().is_empty());
@@ -370,7 +433,8 @@ mod tests {
 
         let projects = Stacks::in_data_dir(&rt, &config, data.path())
             .read()
-            .unwrap();
+            .unwrap()
+            .projects;
 
         assert_eq!(projects[0].instances, None);
         assert_eq!(service(&projects[0], "claude").state, ServiceState::Running);
@@ -406,6 +470,249 @@ mod tests {
             release_tx.send(()).unwrap();
             assert_eq!(read_finished, Ok(true));
         });
+    }
+
+    const MIB: u64 = 1024 * 1024;
+
+    fn snapshot_of(rt: &LockedRuntime, data: &Path) -> StackSnapshot {
+        let config = config_with(data, &["acme"]);
+        Stacks::in_data_dir(rt, &config, data).read().unwrap()
+    }
+
+    fn memory_of(project: &StackProject, name: &str) -> Option<ServiceMemory> {
+        service(project, name).memory
+    }
+
+    #[test]
+    fn a_running_service_carries_the_memory_its_container_uses_and_may_use() {
+        let data = tempfile::tempdir().unwrap();
+        let (rt, _handles) = MockRuntimeBuilder::new()
+            .with_stack_container("acme", "claude", "Up")
+            .with_stack_container("acme", "proxy", "Up")
+            .with_container_memory("acme", "claude", "1.5GiB / 14GiB")
+            .with_container_memory("acme", "proxy", "20MiB / 128MiB")
+            .build();
+
+        let snapshot = snapshot_of(&rt, data.path());
+
+        assert_eq!(
+            memory_of(&snapshot.projects[0], "claude"),
+            Some(ServiceMemory {
+                used: 1536 * MIB,
+                limit: 14 * 1024 * MIB
+            })
+        );
+        assert_eq!(
+            memory_of(&snapshot.projects[0], "proxy"),
+            Some(ServiceMemory {
+                used: 20 * MIB,
+                limit: 128 * MIB
+            })
+        );
+        assert_eq!(snapshot.memory.read_error, None);
+    }
+
+    #[test]
+    fn a_stopped_service_a_missing_one_and_a_running_one_without_a_row_have_no_memory() {
+        let data = tempfile::tempdir().unwrap();
+        let (rt, _handles) = MockRuntimeBuilder::new()
+            .with_stack_container("acme", "claude", "Up")
+            .with_stack_container("acme", "proxy", "Exited (0) 1 minute ago")
+            .with_stack_container("acme", "mcp-hub", "Up")
+            .with_container_memory("acme", "claude", "1GiB / 2GiB")
+            .with_container_memory("acme", "proxy", "20MiB / 128MiB")
+            .build();
+
+        let snapshot = snapshot_of(&rt, data.path());
+
+        assert!(memory_of(&snapshot.projects[0], "claude").is_some());
+        assert_eq!(memory_of(&snapshot.projects[0], "proxy"), None);
+        assert_eq!(memory_of(&snapshot.projects[0], "mcp-hub"), None);
+    }
+
+    #[test]
+    fn the_memory_of_all_running_containers_is_one_stats_call_and_one_meminfo_read() {
+        let data = tempfile::tempdir().unwrap();
+        let (rt, handles) = MockRuntimeBuilder::new()
+            .with_stack_container("acme", "claude", "Up")
+            .with_stack_container("acme", "proxy", "Up")
+            .with_stack_container("acme", "mcp-hub", "Exited (1) 1 minute ago")
+            .with_stack_container("gone", "claude", "Up")
+            .build();
+
+        snapshot_of(&rt, data.path());
+
+        let calls = handles.stats_calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        let mut ids = calls[0].clone();
+        ids.sort();
+        assert_eq!(ids, vec!["acme-claude", "acme-proxy", "gone-claude"]);
+        assert_eq!(
+            handles
+                .meminfo_reads
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+    }
+
+    #[test]
+    fn an_engine_without_running_containers_is_not_asked_for_stats() {
+        let data = tempfile::tempdir().unwrap();
+        let (rt, handles) = MockRuntimeBuilder::new()
+            .with_stack_container("acme", "claude", "Exited (0) 1 minute ago")
+            .build();
+
+        snapshot_of(&rt, data.path());
+
+        assert!(handles.stats_calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_vm_memory_is_what_the_vm_uses_what_it_is_given_and_what_it_holds_on_the_host() {
+        let data = tempfile::tempdir().unwrap();
+        let (rt, _handles) = MockRuntimeBuilder::new()
+            .with_vm_meminfo("MemTotal: 16777216 kB\nMemAvailable: 10485760 kB\n")
+            .with_vm_footprint(Some(17_179_869_184), Some(9_000_000_000))
+            .build();
+
+        let memory = snapshot_of(&rt, data.path()).memory;
+
+        assert_eq!(
+            memory,
+            VmMemory {
+                allocated: Some(17_179_869_184),
+                used: Some((16_777_216 - 10_485_760) * 1024),
+                host_resident: Some(9_000_000_000),
+                read_error: None,
+            }
+        );
+    }
+
+    #[test]
+    fn without_a_configured_allocation_the_vm_memory_total_stands_in_for_it() {
+        let data = tempfile::tempdir().unwrap();
+        let (rt, _handles) = MockRuntimeBuilder::new()
+            .with_vm_meminfo("MemTotal: 8388608 kB\nMemAvailable: 1 kB\n")
+            .build();
+
+        let memory = snapshot_of(&rt, data.path()).memory;
+
+        assert_eq!(memory.allocated, Some(8_388_608 * 1024));
+        assert_eq!(memory.host_resident, None);
+    }
+
+    #[test]
+    fn a_failed_stats_read_keeps_the_states_and_reports_the_error_in_the_memory() {
+        let data = tempfile::tempdir().unwrap();
+        let (rt, _handles) = MockRuntimeBuilder::new()
+            .with_stack_container("acme", "claude", "Up")
+            .with_engine_stats_error("stats timed out")
+            .with_vm_footprint(Some(1 << 33), Some(1 << 30))
+            .build();
+
+        let snapshot = snapshot_of(&rt, data.path());
+
+        assert_eq!(
+            service(&snapshot.projects[0], "claude").state,
+            ServiceState::Running
+        );
+        assert_eq!(memory_of(&snapshot.projects[0], "claude"), None);
+        assert!(snapshot
+            .memory
+            .read_error
+            .unwrap()
+            .contains("stats timed out"));
+        assert_eq!(snapshot.memory.used, None);
+        assert_eq!(snapshot.memory.host_resident, None);
+        assert_eq!(snapshot.memory.allocated, Some(1 << 33));
+    }
+
+    #[test]
+    fn a_failed_meminfo_read_drops_the_container_numbers_too() {
+        let data = tempfile::tempdir().unwrap();
+        let (rt, _handles) = MockRuntimeBuilder::new()
+            .with_stack_container("acme", "claude", "Up")
+            .with_container_memory("acme", "claude", "1GiB / 2GiB")
+            .with_vm_meminfo_error("vm unreachable")
+            .build();
+
+        let snapshot = snapshot_of(&rt, data.path());
+
+        assert_eq!(
+            service(&snapshot.projects[0], "claude").state,
+            ServiceState::Running
+        );
+        assert_eq!(memory_of(&snapshot.projects[0], "claude"), None);
+        assert!(snapshot
+            .memory
+            .read_error
+            .unwrap()
+            .contains("vm unreachable"));
+    }
+
+    #[test]
+    fn unreadable_stats_and_unreadable_meminfo_are_memory_errors_and_never_a_failed_read() {
+        let data = tempfile::tempdir().unwrap();
+        let other_data = tempfile::tempdir().unwrap();
+        let (garbled_stats, _) = MockRuntimeBuilder::new()
+            .with_stack_container("acme", "claude", "Up")
+            .with_engine_stats_output("not json")
+            .build();
+        let (garbled_meminfo, _) = MockRuntimeBuilder::new()
+            .with_vm_meminfo("nothing useful")
+            .build();
+
+        let stats = snapshot_of(&garbled_stats, data.path());
+        let meminfo = snapshot_of(&garbled_meminfo, other_data.path());
+
+        assert!(stats
+            .memory
+            .read_error
+            .unwrap()
+            .contains("unreadable container stats"));
+        assert!(meminfo.memory.read_error.unwrap().contains("MemTotal"));
+        assert_eq!(
+            service(&stats.projects[0], "claude").state,
+            ServiceState::Running
+        );
+    }
+
+    #[test]
+    fn a_report_without_its_memory_keeps_everything_else() {
+        let data = tempfile::tempdir().unwrap();
+        let (rt, _handles) = MockRuntimeBuilder::new()
+            .with_stack_container("acme", "claude", "Up")
+            .with_container_memory("acme", "claude", "1MiB / 2MiB")
+            .build();
+        let snapshot = snapshot_of(&rt, data.path());
+        let report = service(&snapshot.projects[0], "claude").clone();
+
+        let cleared = report.clone().without_memory();
+
+        assert!(report.memory.is_some());
+        assert_eq!(cleared.memory, None);
+        assert_eq!(cleared.name, report.name);
+        assert_eq!(cleared.state, ServiceState::Running);
+        assert_eq!(cleared.started_at, report.started_at);
+    }
+
+    #[test]
+    fn a_service_serializes_its_memory_as_used_and_limit_or_null() {
+        let data = tempfile::tempdir().unwrap();
+        let (rt, _handles) = MockRuntimeBuilder::new()
+            .with_stack_container("acme", "claude", "Up")
+            .with_container_memory("acme", "claude", "1MiB / 2MiB")
+            .build();
+
+        let snapshot = snapshot_of(&rt, data.path());
+        let running = serde_json::to_value(service(&snapshot.projects[0], "claude")).unwrap();
+        let absent = serde_json::to_value(service(&snapshot.projects[0], "proxy")).unwrap();
+
+        assert_eq!(
+            running["memory"],
+            serde_json::json!({"used": MIB, "limit": 2 * MIB})
+        );
+        assert_eq!(absent["memory"], serde_json::Value::Null);
     }
 
     #[test]
