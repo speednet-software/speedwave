@@ -93,7 +93,7 @@ function buildMockTauri(): MockTauriService {
       case 'get_auth_status':
         return { api_key_configured: false, oauth_authenticated: false };
       case 'get_integrations':
-        return { services: [] };
+        return { services: [], os: [] };
       case 'get_plugins':
         return { plugins: [] };
       case 'get_wizard_progress':
