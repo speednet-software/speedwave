@@ -173,6 +173,10 @@ cross-component change.
 
 The browser MCP endpoint of [ADR-122](ADR-122-browser-mcp-endpoint-in-the-desktop-process.md) lives in Desktop like the bridges above, and every render, the off-Desktop ones included, finds it the way it finds mcp-os: from a lock on disk. `render_compose_in` reads `<data_dir>/browser/mcp.lock.json` (`LockService::BrowserMcp`, `compose/browser.rs::wired_endpoint_port_in`) when the project's browser integration resolves on, and wires the hub only when the lock names a live PID. The bearer needs no file: it is derived per project (`derive_token("bearer", project, "browser")`), so the CLI computes the same value as Desktop. Without a live endpoint the browser wiring is absent from the render and a warning names the project (`compose/browser.rs::unserved_warning`), as for a stopped mcp-os. Nothing of the browser bridge (its lock, port or token) is reconstructed from disk or reaches `HostBridgesInfo`.
 
+## Amendment (2026-12-29): the CLI reads the live lock of a project's bridge
+
+Plugin bridges run per project and plugin on a kernel-assigned port ([ADR-063](ADR-063-host-bridge-generic.md)), so the manifest `preferred_port` and `persistent_token` no longer decide whether the CLI can reconstruct a bridge, and the port is no longer known from the manifest. `host_bridges_from_disk(project)` reads the lock under `<data_dir>/plugin-bridge/<project>/<slug>/` of each verified plugin with a `host_bridge` block and registers the bridge, with the port and token of that lock, only when the lock's `pid` is alive. Without a running Desktop there is no live lock and no registration, as before. The token file moved to `plugin-state/<slug>/projects/<project>/bridge-token`.
+
 ## Footnotes
 
 [^1]:
