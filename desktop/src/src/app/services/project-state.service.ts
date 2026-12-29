@@ -198,62 +198,6 @@ export class ProjectStateService {
   private removedListeners: Array<(project: string) => void> = [];
 
   /**
-   * Start state of a project.
-   * @param project - The project name.
-   */
-  startOf(project: string | null): ProjectStart {
-    return (project !== null && this.starts().get(project)) || NOT_STARTED;
-  }
-
-  /**
-   * Start status of a project.
-   * @param project - The project name.
-   */
-  statusOf(project: string | null): ProjectStatus {
-    return this.startOf(project).status;
-  }
-
-  /**
-   * Sets the start status of a project.
-   * @param project - The project name.
-   * @param status - The new status.
-   */
-  setStatus(project: string, status: ProjectStatus): void {
-    const prior = this.startOf(project);
-    const keepsError = status === 'error' || status === 'check_failed';
-    this.writeStart(project, {
-      ...prior,
-      status,
-      ...(keepsError ? {} : CLEARED_FAILURE),
-    });
-  }
-
-  /**
-   * Marks the start of a project as failed.
-   * @param project - The project name.
-   * @param message - The error text.
-   */
-  failStart(project: string, message: string): void {
-    this.writeStart(project, {
-      ...this.startOf(project),
-      status: 'error',
-      error: message,
-      failedStep: this.stepBeingRun(project),
-    });
-  }
-
-  private stepBeingRun(project: string): ProjectStatus | null {
-    const { status, failedStep } = this.startOf(project);
-    return status === 'error' || status === 'check_failed' ? failedStep : status;
-  }
-
-  private writeStart(project: string, next: ProjectStart): void {
-    const map = new Map(this.starts());
-    map.set(project, next);
-    this.starts.set(map);
-  }
-
-  /**
    * Registers a callback invoked on every state mutation. Returns unsubscribe.
    * @param cb - The callback to invoke on change.
    */
@@ -285,14 +229,6 @@ export class ProjectStateService {
     return () => {
       this.restartListeners = this.restartListeners.filter((l) => l !== cb);
     };
-  }
-
-  /**
-   * Runs the restart-complete listeners.
-   * @param project - The project name.
-   */
-  notifyRestartComplete(project: string): void {
-    for (const cb of this.restartListeners) cb(project);
   }
 
   /**
@@ -397,20 +333,6 @@ export class ProjectStateService {
       this.log.error(`[ProjectStateService] init failed: ${msg}`);
       this.notifyChange();
     }
-  }
-
-  /** Reads the project list and the default project again. */
-  async reloadProjects(): Promise<void> {
-    try {
-      const refreshed = await listProjects<ProjectList>(this.tauri);
-      this.projects.set(refreshed.projects);
-      this.defaultProject.set(refreshed.default_project);
-      const viewed = this.viewProject();
-      if (viewed === null || !refreshed.projects.some((p) => p.name === viewed)) {
-        this.viewProject.set(refreshed.default_project);
-      }
-      this.notifyChange();
-    } catch {}
   }
 
   private readonly ensureInFlight = new Set<string>();
@@ -526,27 +448,17 @@ export class ProjectStateService {
     }
   }
 
+  /**
+   * Start state of a project.
+   * @param project - The project name.
+   */
+  startOf(project: string | null): ProjectStart {
+    return (project !== null && this.starts().get(project)) || NOT_STARTED;
+  }
+
   /** Overridable in tests; production values come from the module constants. */
   healthGatePollMs = HEALTH_GATE_POLL_MS;
   healthGateTimeoutMs = HEALTH_GATE_TIMEOUT_MS;
-
-  private async waitForSystemHealthy(project: string): Promise<void> {
-    const deadline = Date.now() + this.healthGateTimeoutMs;
-    let last: SystemHealthReport | null = null;
-    for (;;) {
-      try {
-        const report = await getSystemHealth<SystemHealthReport | undefined>(this.tauri, {});
-        if (!report) return;
-        this.healthStore.health.set(report);
-        if (projectServicesRunning(report, project)) return;
-        last = report;
-      } catch {}
-      if (Date.now() >= deadline) {
-        throw new Error(unhealthySummary(last, project));
-      }
-      await new Promise((resolve) => setTimeout(resolve, this.healthGatePollMs));
-    }
-  }
 
   /**
    * Checks the auth status of a project again.
@@ -574,6 +486,43 @@ export class ProjectStateService {
       this.notifyFailed(msg, project);
       this.notifySettled(project);
     }
+  }
+
+  private async waitForSystemHealthy(project: string): Promise<void> {
+    const deadline = Date.now() + this.healthGateTimeoutMs;
+    let last: SystemHealthReport | null = null;
+    for (;;) {
+      try {
+        const report = await getSystemHealth<SystemHealthReport | undefined>(this.tauri, {});
+        if (!report) return;
+        this.healthStore.health.set(report);
+        if (projectServicesRunning(report, project)) return;
+        last = report;
+      } catch {}
+      if (Date.now() >= deadline) {
+        throw new Error(unhealthySummary(last, project));
+      }
+      await new Promise((resolve) => setTimeout(resolve, this.healthGatePollMs));
+    }
+  }
+
+  /**
+   * Marks the start of a project as failed.
+   * @param project - The project name.
+   * @param message - The error text.
+   */
+  failStart(project: string, message: string): void {
+    this.writeStart(project, {
+      ...this.startOf(project),
+      status: 'error',
+      error: message,
+      failedStep: this.stepBeingRun(project),
+    });
+  }
+
+  private stepBeingRun(project: string): ProjectStatus | null {
+    const { status, failedStep } = this.startOf(project);
+    return status === 'error' || status === 'check_failed' ? failedStep : status;
   }
 
   /**
@@ -624,6 +573,27 @@ export class ProjectStateService {
       this.log.warn(`retry_bundle_reconcile failed: ${String(err)}`);
     }
     await this.ensureContainersRunning(project);
+  }
+
+  /**
+   * Sets the start status of a project.
+   * @param project - The project name.
+   * @param status - The new status.
+   */
+  setStatus(project: string, status: ProjectStatus): void {
+    const prior = this.startOf(project);
+    const keepsError = status === 'error' || status === 'check_failed';
+    this.writeStart(project, {
+      ...prior,
+      status,
+      ...(keepsError ? {} : CLEARED_FAILURE),
+    });
+  }
+
+  private writeStart(project: string, next: ProjectStart): void {
+    const map = new Map(this.starts());
+    map.set(project, next);
+    this.starts.set(map);
   }
 
   /**
@@ -705,6 +675,14 @@ export class ProjectStateService {
     }
   }
 
+  /**
+   * Runs the restart-complete listeners.
+   * @param project - The project name.
+   */
+  notifyRestartComplete(project: string): void {
+    for (const cb of this.restartListeners) cb(project);
+  }
+
   private async invalidateSlash(project: string): Promise<void> {
     try {
       await invalidateSlashCache(this.tauri, { projectId: project });
@@ -743,6 +721,20 @@ export class ProjectStateService {
   async addProject(name: string, dir: string): Promise<void> {
     await addProject(this.tauri, { name, dir });
     await this.reloadProjects();
+  }
+
+  /** Reads the project list and the default project again. */
+  async reloadProjects(): Promise<void> {
+    try {
+      const refreshed = await listProjects<ProjectList>(this.tauri);
+      this.projects.set(refreshed.projects);
+      this.defaultProject.set(refreshed.default_project);
+      const viewed = this.viewProject();
+      if (viewed === null || !refreshed.projects.some((p) => p.name === viewed)) {
+        this.viewProject.set(refreshed.default_project);
+      }
+      this.notifyChange();
+    } catch {}
   }
 
   /**
@@ -784,6 +776,14 @@ export class ProjectStateService {
     } else if (current === 'rebuilding') {
       void this.ensureContainersRunning(project);
     }
+  }
+
+  /**
+   * Start status of a project.
+   * @param project - The project name.
+   */
+  statusOf(project: string | null): ProjectStatus {
+    return this.startOf(project).status;
   }
 
   private notifyChange(): void {

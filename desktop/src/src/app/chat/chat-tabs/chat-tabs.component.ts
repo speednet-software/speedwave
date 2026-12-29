@@ -230,13 +230,13 @@ export class ChatTabsComponent {
     else this.openMenu();
   }
 
-  protected closeMenu(): void {
-    this.menuOpen.set(false);
-  }
-
   protected openIn(project: string): void {
     this.closeMenu();
     if (this.chat.canOpenTab()) void this.chat.openTab(project);
+  }
+
+  protected closeMenu(): void {
+    this.menuOpen.set(false);
   }
 
   private openMenu(): void {

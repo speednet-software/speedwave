@@ -5,11 +5,6 @@
 import { waitForShellReady } from './shell';
 import { invokeOr } from './tauri-invoke';
 
-export async function defaultProjectSlug(): Promise<string | null> {
-  const projects = await invokeOr<{ default_project: string | null } | null>(null, 'list_projects');
-  return projects?.default_project ?? null;
-}
-
 export async function projectRegistered(slug: string): Promise<boolean> {
   const projects = await invokeOr<{ projects: Array<{ name: string }> } | null>(
     null,
@@ -47,6 +42,11 @@ export async function makeDefaultProject(slug: string, timeoutMs = 180_000): Pro
     timeoutMsg: `default_project did not become ${slug}`,
   });
   await waitForShellReady(timeoutMs);
+}
+
+export async function defaultProjectSlug(): Promise<string | null> {
+  const projects = await invokeOr<{ default_project: string | null } | null>(null, 'list_projects');
+  return projects?.default_project ?? null;
 }
 
 /** Reads whether a project's containers are running, via the Tauri command. */

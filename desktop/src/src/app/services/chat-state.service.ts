@@ -194,41 +194,12 @@ export class ChatStateService {
     });
   }
 
-  private makeStore(project: string): ChatSessionStore {
-    return new ChatSessionStore(crypto.randomUUID(), project, this.deps);
-  }
-
   private openInitialTab(project: string): ChatSessionStore {
     const store = this.makeStore(project);
     store.setResumeDecider(this._resumeDecider);
     this._tabs.set(new Map([[store.tabId, store]]));
     this.setActiveTab(store.tabId);
     return store;
-  }
-
-  private addStore(store: ChatSessionStore): void {
-    const map = new Map(this._tabs());
-    map.set(store.tabId, store);
-    this._tabs.set(map);
-  }
-
-  private setActiveTab(tabId: string): void {
-    this._activeTabId.set(tabId);
-    this.slash.setActiveSession(tabId);
-    const open = this._tabs();
-    this._recentTabIds = [
-      tabId,
-      ...this._recentTabIds.filter((id) => id !== tabId && open.has(id)),
-    ];
-  }
-
-  private findTabOwning(sessionId: string): ChatSessionStore | undefined {
-    for (const store of this._tabs().values()) {
-      if (store.lastKnownSessionId === sessionId || store.optimisticSessionId === sessionId) {
-        return store;
-      }
-    }
-    return undefined;
   }
 
   private async backendOwnerOf(sessionId: string): Promise<ChatSessionStore | undefined> {
@@ -278,6 +249,12 @@ export class ChatStateService {
     await this.ensureListeners();
     await store.resumeConversation(sessionId);
     this.setActiveTab(store.tabId);
+  }
+
+  private addStore(store: ChatSessionStore): void {
+    const map = new Map(this._tabs());
+    map.set(store.tabId, store);
+    this._tabs.set(map);
   }
 
   /**
@@ -344,6 +321,20 @@ export class ChatStateService {
       await teardown;
       await fresh.init();
     }
+  }
+
+  private setActiveTab(tabId: string): void {
+    this._activeTabId.set(tabId);
+    this.slash.setActiveSession(tabId);
+    const open = this._tabs();
+    this._recentTabIds = [
+      tabId,
+      ...this._recentTabIds.filter((id) => id !== tabId && open.has(id)),
+    ];
+  }
+
+  private makeStore(project: string): ChatSessionStore {
+    return new ChatSessionStore(crypto.randomUUID(), project, this.deps);
   }
 
   private async teardownTab(store: ChatSessionStore): Promise<void> {
@@ -450,6 +441,15 @@ export class ChatStateService {
     } else {
       await this.resumeInPlace(sessionId, project);
     }
+  }
+
+  private findTabOwning(sessionId: string): ChatSessionStore | undefined {
+    for (const store of this._tabs().values()) {
+      if (store.lastKnownSessionId === sessionId || store.optimisticSessionId === sessionId) {
+        return store;
+      }
+    }
+    return undefined;
   }
 
   private async resumeInPlace(sessionId: string, project: string): Promise<void> {
