@@ -80,7 +80,7 @@ Two kinds: **test-guarded** (a failing test names the fix — trust it, never by
 - Integration resource link/unlink on toggle — `_tests/entrypoint/entrypoint.bats`.
 - claude-resources `integrations/<dir>` names ↔ descriptor `config_key`s — `integrations_directories_match_known_service_keys`.
 - Service descriptors ↔ resolved-config fields / `BUILT_IN_SERVICE_IDS` / Desktop OS-config getter / native-CLI resolver — `*_covers_all_toggleable_services`, `*_matches_resolved_config_fields`, `resolve_native_cli_binary_covers_all_os_services`.
-- Repo `.speedwave.json` env deny-predicate covers `RESERVED_ENV_KEYS` + Anthropic keys + the telemetry keys + `CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH` — `test_repo_env_key_is_denied_covers_ssot`.
+- Repo `.speedwave.json` env deny-predicate covers `RESERVED_ENV_KEYS` + Anthropic keys + the telemetry keys + `CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH`, the Speedwave-owned keys and every name that is not a plain variable name — `test_repo_env_key_is_denied_covers_ssot`, `a_repo_file_cannot_set_a_key_that_is_not_a_plain_variable_name`.
 - Displayable `DIAGNOSTIC_SOURCES` ↔ /logs merge parity — `logs_view_covers_all_displayable_registry_sources`.
 - Desktop SharePoint required-scopes ↔ `consts::SHAREPOINT_OAUTH_SCOPES` — `sharepoint_required_scopes_matches_ssot_lowercased`.
 - `.clipboard-bridge` filename Rust ↔ `containers/osc52-copy.sh` — `bridge_filename_matches_shell_wrapper_literal` (Rust side only; the shell side is a manual alignment).
