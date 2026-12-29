@@ -66,6 +66,10 @@ There are two plugin types: an **MCP service plugin** has a `service_id` and a r
 
 The browser integration ([ADR-122](ADR-122-browser-mcp-endpoint-in-the-desktop-process.md)) is a built-in integration, not a plugin: it has no manifest, no signature, no container and no `plugin-state/`, and Desktop serves its tools. `browser` joins `consts::BUILT_IN_SERVICE_IDS`, so a plugin with the slug or service id `browser` is refused at install and at render. The reason is the lock directory: a plugin's host bridge is named after its slug, so a plugin `browser` with a `host_bridge` block would write into `<data_dir>/browser-bridge/`, the lock directory of the browser bridge ([ADR-123](ADR-123-browser-channel-and-pairing.md)).
 
+## Amendment (2026-12-29, [ADR-143](ADR-143-harness-plugins-and-the-harness-protocol.md)): a harness plugin type
+
+A plugin is either a resource plugin (the type this ADR describes) or a harness plugin. A harness plugin has no MCP worker and no Claude resources: it is a manifest (`harnesses/<slug>/plugin.json`, parsed by `harness/manifest.rs`) and an adapter process in the harness container that speaks the harness protocol. A harness manifest does not parse as a resource plugin manifest and the reverse. The subscription route of the proxy is bound to a trusted harness (slug plus the image Speedwave built), not to a plugin's own claim. The sections above describe resource plugins.
+
 [^1]: RFC 8032, Edwards-Curve Digital Signature Algorithm (EdDSA), specifies Ed25519: https://datatracker.ietf.org/doc/html/rfc8032
 
 [^2]: The Rust `regex` crate's syntax and matching engine correspond to RE2 and exclude backreferences and arbitrary lookaround: https://docs.rs/regex/latest/regex/index.html

@@ -70,4 +70,8 @@ Decision 3's second limitation is closed: `chat_session_cmd.rs::start_session_in
 
 Decision 5's placeholder is partly replaced: `get_context_usage` takes a `tab_id` and answers from that tab's session (`tab_session_for_project`), because its answer is the context ring of one conversation, which the per-tab stores now own. `get_chat_session_info`, `get_plan_usage` and `list_model_picker` keep the project heuristic: their answers (the plan usage, the account's model list) are the same for every tab of the project.
 
+## Amendment (2026-12-29, [ADR-143](ADR-143-harness-plugins-and-the-harness-protocol.md)): code locations
+
+The per-tab registry stays in `desktop/src-tauri/src/chat_registry.rs`. The session it holds is a `harness_session::HarnessSession` of `speedwave-runtime`, and `chat.rs` keeps the stdout reader (`Reader`) that turns protocol events into the GUI stream. `control_channel.rs` is gone (see ADR-089). The decisions on tab keys, start locks and project-scoped reads hold unchanged.
+
 [^1]: Tauri v2 event emission: `emit` delivers a global event to every listener across the app, while `emit_to`/webview-specific events are the targeted alternative: <https://v2.tauri.app/develop/calling-frontend/>

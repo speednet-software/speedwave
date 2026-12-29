@@ -50,6 +50,10 @@ Claude Code's binary and user data persist across container rebuilds via a per-p
 - **Install on the host** — bypasses all container security controls (ADR-009) and gives Claude Code unrestricted host access.
 - **`npm install -g @anthropic-ai/claude-code`** (used in v1) — the npm package was deprecated in favor of the native installer; v2 uses the native installer only.
 
+## Amendment (2026-12-29, [ADR-143](ADR-143-harness-plugins-and-the-harness-protocol.md)): the version pin is plugin data
+
+The pin is no longer `defaults.rs::CLAUDE_VERSION`. It is `version_pin` in `crates/speedwave-runtime/harnesses/claude-code/plugin.json`, read through `harness::claude_code_version()`, and the image build arg `CLAUDE_VERSION` still carries it. The Claude Code half of `containers/entrypoint.sh` (resource links, `settings.json` merge, status line, output style, `mcp-config.json`, plugin installs, the version skew warning) moved to `harnesses/claude-code/container/setup.sh`, which the entrypoint sources after its harness-neutral steps. Statements above that name the constant or the entrypoint steps describe the state at the date of this ADR.
+
 [^1]: Claude Code's release process publishes a `manifest.json` with per-platform SHA256 checksums, signed with an Anthropic GPG key; the native installer verifies the binary against it. https://code.claude.com/docs/en/setup#binary-integrity-and-code-signing
 
 [^2]: `DISABLE_AUTOUPDATER=1` in the `env` key of `settings.json` disables the background auto-update check (`claude update` and `claude install` still work). https://code.claude.com/docs/en/setup#disable-auto-updates

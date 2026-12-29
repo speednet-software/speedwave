@@ -38,6 +38,10 @@ Per-tab model selection is not behind a flag: a composer pick always applies to 
 
 Between 2026-09-24 and 2026-10-10 this ADR moved the project default into a `ProjectUserEntry::model_pin` config field, with a one-shot migration out of `settings.json` (a `model_pin_migrated` marker), a strip of the `settings.json` key before every spawn, and a per-row "Set default" action in the picker; a composer pick changed only its tab. That design is replaced by decisions 1-3 above. Reasons: the migration marker had no point at which it could be removed; every new `ProjectUserEntry` field cost about 90 struct literal edits; and once every spawn passes an explicit `--model`, tabs are isolated from each other without moving the store, so the `settings.json` key can stay the project default, a pick can set it, and existing users keep their saved model without a migration.
 
+## Amendment (2026-12-29, [ADR-143](ADR-143-harness-plugins-and-the-harness-protocol.md)): code location
+
+`launch_model_id`, `validate_launch_model` and `MAX_MODEL_ID_LEN` are in `crates/speedwave-runtime/src/harness_session/launch.rs`; the `chat.rs` names above are the old location. The decisions hold unchanged.
+
 [^1]: ADR-073, "Verified on the pinned binary" table: "`/model` in `-p`/stream-json mode (Desktop chat)" is "for this session only"; nothing is persisted.
 
 [^2]: Claude Code settings and model aliases: https://docs.anthropic.com/en/docs/claude-code/settings
