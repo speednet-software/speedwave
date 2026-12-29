@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 pub use speedwave_fs::is_valid_slug;
-use speedwave_fs::{validate_project_name, validate_slug};
+use speedwave_fs::validate_slug;
 
 struct TmpDirGuard(PathBuf);
 impl Drop for TmpDirGuard {
@@ -422,60 +422,6 @@ fn plugin_state_base_for(plugins_dir: &Path) -> PathBuf {
 
 fn plugin_state_dir_for(plugins_dir: &Path, slug: &str) -> PathBuf {
     plugin_state_base_for(plugins_dir).join(slug)
-}
-
-const BRIDGE_TOKEN_FILENAME: &str = "bridge-token";
-const BRIDGE_STATE_PROJECTS_DIR: &str = "projects";
-const BRIDGE_LOCK_DIR: &str = "plugin-bridge";
-
-/// Path of the persisted auth token of one plugin's host bridge in one project.
-pub fn bridge_token_path(project: &str, slug: &str) -> PathBuf {
-    bridge_state_dir_in(consts::data_dir(), project, slug).join(BRIDGE_TOKEN_FILENAME)
-}
-
-/// Directory holding the lock file of one plugin's host bridge in one project.
-pub fn bridge_lock_dir(project: &str, slug: &str) -> PathBuf {
-    bridge_lock_dir_in(consts::data_dir(), project, slug)
-}
-
-/// Deletes the host-bridge state and lock directories of a removed project.
-pub fn remove_project_bridge_state(project: &str) -> anyhow::Result<()> {
-    remove_project_bridge_state_in(consts::data_dir(), project)
-}
-
-fn bridge_state_dir_in(data_dir: &Path, project: &str, slug: &str) -> PathBuf {
-    plugin_state_base_in(data_dir)
-        .join(slug)
-        .join(BRIDGE_STATE_PROJECTS_DIR)
-        .join(project)
-}
-
-pub(crate) fn bridge_lock_dir_in(data_dir: &Path, project: &str, slug: &str) -> PathBuf {
-    data_dir.join(BRIDGE_LOCK_DIR).join(project).join(slug)
-}
-
-fn remove_project_bridge_state_in(data_dir: &Path, project: &str) -> anyhow::Result<()> {
-    validate_project_name(project)?;
-    let mut doomed = vec![data_dir.join(BRIDGE_LOCK_DIR).join(project)];
-    match std::fs::read_dir(plugin_state_base_in(data_dir)) {
-        Ok(entries) => doomed.extend(
-            entries
-                .flatten()
-                .map(|entry| entry.path().join(BRIDGE_STATE_PROJECTS_DIR).join(project)),
-        ),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e.into()),
-    }
-    for dir in doomed {
-        match std::fs::remove_dir_all(&dir) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => {
-                return Err(anyhow::Error::from(e).context(format!("removing {}", dir.display())))
-            }
-        }
-    }
-    Ok(())
 }
 
 fn image_pending_marker_for(plugins_dir: &Path, slug: &str) -> PathBuf {
@@ -1968,6 +1914,21 @@ pub fn list_for_ui() -> Vec<PluginListEntry> {
     }
 }
 
+/// Entry of the plugin that `key` names, by its `service_id` or its slug; only entries with a manifest match.
+pub fn entry_for_key<'a>(entries: &'a [PluginListEntry], key: &str) -> Option<&'a PluginListEntry> {
+    entries.iter().find(|entry| {
+        entry
+            .manifest
+            .as_ref()
+            .is_some_and(|m| m.service_id.as_deref() == Some(key) || m.slug == key)
+    })
+}
+
+/// Slug of the installed plugin that `key` names, by its `service_id` or its slug.
+pub fn slug_for_key(key: &str) -> Option<String> {
+    entry_for_key(&list_for_ui(), key).map(|entry| entry.slug.clone())
+}
+
 /// Manifest of an installed plugin whose signature verified.
 pub fn require_verified_manifest(slug: &str) -> Result<PluginManifest, String> {
     verified_manifest_of(list_for_ui(), slug)
@@ -2927,68 +2888,6 @@ mod tests {
         } else {
             TokenStatus::NotConfigured { missing }
         }
-    }
-
-    #[test]
-    fn the_bridge_token_and_the_lock_dir_are_kept_per_project_and_plugin() {
-        let data_dir = Path::new("data");
-        let token = bridge_state_dir_in(data_dir, "resql", "figma").join(BRIDGE_TOKEN_FILENAME);
-        assert_eq!(
-            token,
-            data_dir
-                .join("plugin-state")
-                .join("figma")
-                .join("projects")
-                .join("resql")
-                .join("bridge-token")
-        );
-        assert_eq!(
-            bridge_lock_dir_in(data_dir, "resql", "figma"),
-            data_dir.join("plugin-bridge").join("resql").join("figma")
-        );
-    }
-
-    #[test]
-    fn removing_a_project_deletes_its_bridge_state_of_every_plugin_and_keeps_the_others() {
-        let tmp = tempfile::tempdir().unwrap();
-        let data_dir = tmp.path();
-        let plant = |project: &str, slug: &str| {
-            let state = bridge_state_dir_in(data_dir, project, slug);
-            std::fs::create_dir_all(&state).unwrap();
-            std::fs::write(state.join(BRIDGE_TOKEN_FILENAME), "t").unwrap();
-            let lock = bridge_lock_dir_in(data_dir, project, slug);
-            std::fs::create_dir_all(&lock).unwrap();
-            std::fs::write(lock.join("1.lock"), "{}").unwrap();
-        };
-        for slug in ["figma", "other"] {
-            plant("resql", slug);
-            plant("speedwave", slug);
-        }
-
-        remove_project_bridge_state_in(data_dir, "resql").unwrap();
-
-        for slug in ["figma", "other"] {
-            assert!(!bridge_state_dir_in(data_dir, "resql", slug).exists());
-            assert!(!bridge_lock_dir_in(data_dir, "resql", slug).exists());
-            assert!(bridge_state_dir_in(data_dir, "speedwave", slug)
-                .join(BRIDGE_TOKEN_FILENAME)
-                .exists());
-            assert!(bridge_lock_dir_in(data_dir, "speedwave", slug)
-                .join("1.lock")
-                .exists());
-        }
-    }
-
-    #[test]
-    fn removing_a_project_without_bridge_state_succeeds() {
-        let tmp = tempfile::tempdir().unwrap();
-        remove_project_bridge_state_in(tmp.path(), "resql").unwrap();
-    }
-
-    #[test]
-    fn removing_a_project_refuses_a_name_that_is_not_a_project_name() {
-        let tmp = tempfile::tempdir().unwrap();
-        assert!(remove_project_bridge_state_in(tmp.path(), "../escape").is_err());
     }
 
     #[test]
@@ -4515,6 +4414,47 @@ mod tests {
             verified_manifest_of(Vec::new(), "ghost").unwrap_err(),
             "plugin 'ghost' not found"
         );
+    }
+
+    fn listed(slug: &str, service_id: Option<&str>) -> PluginListEntry {
+        let manifest: PluginManifest = serde_json::from_value(serde_json::json!({
+            "name": slug,
+            "slug": slug,
+            "service_id": service_id,
+            "version": "1.0.0",
+            "description": "x",
+        }))
+        .unwrap();
+        PluginListEntry::verified(slug.to_string(), PathBuf::from(slug), manifest, None)
+    }
+
+    #[test]
+    fn a_key_names_the_plugin_by_its_service_id_or_its_slug() {
+        let entries = vec![listed("figma", Some("figma-mcp")), listed("plain", None)];
+
+        let by_service_id = entry_for_key(&entries, "figma-mcp").map(|e| e.slug.as_str());
+        let by_slug = entry_for_key(&entries, "figma").map(|e| e.slug.as_str());
+        let plain = entry_for_key(&entries, "plain").map(|e| e.slug.as_str());
+
+        assert_eq!(by_service_id, Some("figma"));
+        assert_eq!(by_slug, Some("figma"));
+        assert_eq!(plain, Some("plain"));
+    }
+
+    #[test]
+    fn a_key_that_names_no_plugin_or_a_plugin_without_a_manifest_matches_nothing() {
+        let mut entries = vec![listed("figma", Some("figma-mcp"))];
+        entries.push(PluginListEntry::failed(
+            "broken".to_string(),
+            PathBuf::from("broken"),
+            VerificationStatus::ManifestInvalid,
+            "bad".to_string(),
+            None,
+        ));
+
+        assert!(entry_for_key(&entries, "ghost").is_none());
+        assert!(entry_for_key(&entries, "broken").is_none());
+        assert!(entry_for_key(&[], "figma").is_none());
     }
 
     #[test]

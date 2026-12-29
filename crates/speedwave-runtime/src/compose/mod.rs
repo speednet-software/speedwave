@@ -2,10 +2,9 @@ use crate::config::{ResolvedClaudeConfig, ResolvedIntegrationsConfig};
 use crate::consts;
 use crate::defaults;
 use crate::engine_path::{str_to_engine_path, to_engine_path};
-use crate::host_mcp_process;
 use crate::plugin;
+use crate::plugin_bridge;
 use crate::{build, bundle};
-use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
 mod addressing;
@@ -136,18 +135,17 @@ fn host_bridges_from_disk_in(data_dir: &Path, project: &str) -> HostBridgesInfo 
     };
     collect_host_bridges(plugins.iter().map(|p| {
         let m = p.manifest();
-        (
-            m,
-            live_bridge_lock(
-                &plugin::bridge_lock_dir_in(data_dir, project, &m.slug),
-                host_mcp_process::is_pid_alive,
-            ),
-        )
+        (m, plugin_bridge::live_bridge(data_dir, project, &m.slug))
     }))
 }
 
 fn collect_host_bridges<'a>(
-    entries: impl IntoIterator<Item = (&'a plugin::PluginManifest, Option<BridgeLock>)>,
+    entries: impl IntoIterator<
+        Item = (
+            &'a plugin::PluginManifest,
+            Option<plugin_bridge::LiveBridge>,
+        ),
+    >,
 ) -> HostBridgesInfo {
     let mut bridges: Vec<HostBridgeRegistration> = entries
         .into_iter()
@@ -159,7 +157,7 @@ fn collect_host_bridges<'a>(
 
 fn build_host_bridge_registration(
     manifest: &plugin::PluginManifest,
-    lock: Option<BridgeLock>,
+    lock: Option<plugin_bridge::LiveBridge>,
 ) -> Option<HostBridgeRegistration> {
     let bridge = manifest.host_bridge.as_ref()?;
     let lock = lock?;
@@ -170,38 +168,6 @@ fn build_host_bridge_registration(
         url_env: bridge.url_env.clone(),
         token_env: bridge.token_env.clone(),
     })
-}
-
-#[derive(Deserialize)]
-struct BridgeLock {
-    pid: u32,
-    port: u16,
-    #[serde(rename = "authToken")]
-    auth_token: String,
-}
-
-fn live_bridge_lock(lock_dir: &Path, is_alive: impl Fn(u32) -> bool) -> Option<BridgeLock> {
-    let mut files: Vec<PathBuf> = std::fs::read_dir(lock_dir)
-        .ok()?
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "lock"))
-        .collect();
-    files.sort();
-    files
-        .iter()
-        .filter_map(|path| read_bridge_lock(path))
-        .find(|lock| is_alive(lock.pid))
-}
-
-fn read_bridge_lock(path: &Path) -> Option<BridgeLock> {
-    let meta = path.symlink_metadata().ok()?;
-    let lock: BridgeLock = meta
-        .is_file()
-        .then(|| std::fs::read(path).ok())
-        .flatten()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())?;
-    (lock.port != 0 && !lock.auth_token.is_empty()).then_some(lock)
 }
 
 /// Renders a compose.yml for a given project by substituting template variables.
@@ -13470,9 +13436,8 @@ services:
         manifest
     }
 
-    fn bridge_lock(port: u16, token: &str) -> BridgeLock {
-        BridgeLock {
-            pid: 4242,
+    fn bridge_lock(port: u16, token: &str) -> plugin_bridge::LiveBridge {
+        plugin_bridge::LiveBridge {
             port,
             auth_token: token.to_string(),
         }
@@ -13484,17 +13449,6 @@ services:
             "EXAMPLE_PLUGIN_BRIDGE_TOKEN",
         );
         manifest_for_bridge_tests(slug, Some(host_bridge))
-    }
-
-    fn write_lock(dir: &Path, file: &str, body: &str) {
-        std::fs::create_dir_all(dir).unwrap();
-        std::fs::write(dir.join(file), body).unwrap();
-    }
-
-    fn lock_body(pid: u32, port: u16, token: &str) -> String {
-        format!(
-            r#"{{"pid":{pid},"port":{port},"ideName":"Fixture","transport":"ws","authToken":"{token}"}}"#
-        )
     }
 
     #[test]
@@ -13536,90 +13490,6 @@ services:
         assert_eq!(info.bridges[0].port, 53107);
         assert_eq!(info.bridges[1].plugin_slug, "zeta-plugin");
         assert_eq!(info.bridges[1].port, 53111);
-    }
-
-    #[test]
-    fn a_live_lock_gives_the_port_and_token_of_its_project_only() {
-        let tmp = tempfile::tempdir().unwrap();
-        let alive = |_: u32| true;
-        write_lock(
-            &plugin::bridge_lock_dir_in(tmp.path(), "resql", "figma"),
-            "53107.lock",
-            &lock_body(4242, 53107, "tok-resql"),
-        );
-        write_lock(
-            &plugin::bridge_lock_dir_in(tmp.path(), "speedwave", "figma"),
-            "53111.lock",
-            &lock_body(4242, 53111, "tok-speedwave"),
-        );
-
-        let resql = live_bridge_lock(
-            &plugin::bridge_lock_dir_in(tmp.path(), "resql", "figma"),
-            alive,
-        )
-        .unwrap();
-        let speedwave = live_bridge_lock(
-            &plugin::bridge_lock_dir_in(tmp.path(), "speedwave", "figma"),
-            alive,
-        )
-        .unwrap();
-        let presale = live_bridge_lock(
-            &plugin::bridge_lock_dir_in(tmp.path(), "presale", "figma"),
-            alive,
-        );
-
-        assert_eq!(
-            (resql.port, resql.auth_token.as_str()),
-            (53107, "tok-resql")
-        );
-        assert_eq!(
-            (speedwave.port, speedwave.auth_token.as_str()),
-            (53111, "tok-speedwave")
-        );
-        assert!(presale.is_none());
-    }
-
-    #[test]
-    fn a_lock_of_a_dead_process_gives_no_registration() {
-        let tmp = tempfile::tempdir().unwrap();
-        write_lock(tmp.path(), "53107.lock", &lock_body(4242, 53107, "tok"));
-
-        assert!(live_bridge_lock(tmp.path(), |_| false).is_none());
-    }
-
-    #[test]
-    fn the_first_live_lock_wins_over_a_dead_one() {
-        let tmp = tempfile::tempdir().unwrap();
-        write_lock(tmp.path(), "50000.lock", &lock_body(1, 50000, "dead"));
-        write_lock(tmp.path(), "50001.lock", &lock_body(2, 50001, "live"));
-
-        let lock = live_bridge_lock(tmp.path(), |pid| pid == 2).unwrap();
-
-        assert_eq!(lock.port, 50001);
-    }
-
-    #[test]
-    fn a_malformed_or_incomplete_lock_gives_no_registration() {
-        let tmp = tempfile::tempdir().unwrap();
-        write_lock(tmp.path(), "1.lock", "not json");
-        write_lock(tmp.path(), "2.lock", &lock_body(4242, 0, "tok"));
-        write_lock(tmp.path(), "3.lock", &lock_body(4242, 53107, ""));
-        write_lock(tmp.path(), "4.txt", &lock_body(4242, 53107, "tok"));
-
-        assert!(live_bridge_lock(tmp.path(), |_| true).is_none());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_symlinked_lock_gives_no_registration() {
-        let tmp = tempfile::tempdir().unwrap();
-        let real = tmp.path().join("real");
-        write_lock(&real, "53107.lock", &lock_body(4242, 53107, "tok"));
-        let dir = tmp.path().join("locks");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::os::unix::fs::symlink(real.join("53107.lock"), dir.join("53107.lock")).unwrap();
-
-        assert!(live_bridge_lock(&dir, |_| true).is_none());
     }
 
     #[test]

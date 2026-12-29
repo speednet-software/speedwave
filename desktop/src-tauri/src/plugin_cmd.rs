@@ -366,13 +366,7 @@ pub fn set_plugin_enabled(
 
     if enabled {
         let entries = plugin::list_for_ui();
-        let matches_id = |m: &plugin::PluginManifest| {
-            m.service_id.as_deref() == Some(&service_id) || m.slug == service_id
-        };
-        let candidate = entries
-            .iter()
-            .find(|e| e.manifest.as_ref().map(matches_id).unwrap_or(false));
-        match candidate {
+        match plugin::entry_for_key(&entries, &service_id) {
             None => {
                 return Err(format!(
                     "no installed plugin with service_id '{}'",
@@ -394,17 +388,16 @@ pub fn set_plugin_enabled(
 
     let saved = set_plugin_enabled_in_config(&project, &service_id, enabled);
     if saved.is_ok() && !enabled {
-        crate::bridges::plugin_bridge_manager::stop_one(&project, &slug_of_service(&service_id));
+        stop_bridge_of(&project, &service_id);
     }
     saved
 }
 
-fn slug_of_service(service_id: &str) -> String {
-    plugin::list_for_ui()
-        .iter()
-        .filter_map(|entry| entry.manifest.as_ref())
-        .find(|m| m.service_id.as_deref() == Some(service_id) || m.slug == service_id)
-        .map_or_else(|| service_id.to_string(), |m| m.slug.clone())
+fn stop_bridge_of(project: &str, plugin_key: &str) {
+    match plugin::slug_for_key(plugin_key) {
+        Some(slug) => crate::bridges::plugin_bridge_manager::stop_one(project, &slug),
+        None => log::warn!("no installed plugin to stop the bridge of in project '{project}'"),
+    }
 }
 
 fn enable_in_project(
@@ -1145,16 +1138,6 @@ mod tests {
         assert!(!seed.starts_with(&tokens), "seed must not be under tokens/");
         assert!(seed.starts_with(base.join(consts::OAUTH_SUBDIR)));
         assert!(seed.to_string_lossy().ends_with("my-plugin.seed.json"));
-    }
-
-    #[test]
-    fn set_plugin_enabled_rejects_unknown_service_id() {
-        let service_id = "nonexistent-plugin";
-        let manifests: Vec<plugin::PluginManifest> = vec![];
-        let found = manifests
-            .iter()
-            .any(|m| m.service_id.as_deref() == Some(service_id) || m.slug == service_id);
-        assert!(!found, "unknown service_id should not match any manifest");
     }
 
     #[test]

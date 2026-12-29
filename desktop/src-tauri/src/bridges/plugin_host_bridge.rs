@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use serde::Serialize;
 use speedwave_runtime::api::plugin::{
-    bridge_lock_dir, bridge_token_path, HostBridgeCollisionPolicy, HostBridgeManifest,
-    HostBridgeOriginPolicy, HostBridgeRoleAuth,
+    bridge_storage, HostBridgeCollisionPolicy, HostBridgeManifest, HostBridgeOriginPolicy,
+    HostBridgeRoleAuth,
 };
 
 use super::host_bridge::{
@@ -65,6 +65,7 @@ impl PluginHostBridge {
         if manifest.roles.is_empty() {
             anyhow::bail!("plugin '{slug}': host_bridge.roles must not be empty");
         }
+        let storage = bridge_storage(project, slug)?;
         let roles = translate_roles(&manifest.roles);
         let origin_policy = translate_origin_policy(&manifest.origin_policy);
         let collision_policy = translate_collision_policy(&manifest.collision_policy);
@@ -84,7 +85,7 @@ impl PluginHostBridge {
             .origin_policy(origin_policy)
             .subprotocol(SubprotocolPolicy { accepted: &[] })
             .max_frame_bytes(max_frame_bytes)
-            .lock_dir(bridge_lock_dir(project, slug))
+            .lock_dir(storage.lock_dir().to_path_buf())
             .lock_body(move |ctx| {
                 let lock = PluginBridgeLockFile {
                     pid: std::process::id(),
@@ -98,8 +99,7 @@ impl PluginHostBridge {
             .build()?;
 
         let opts = HostBridgeNewOptions {
-            preferred_port: None,
-            persistent_token_path: Some(bridge_token_path(project, slug)),
+            persistent_token_path: Some(storage.token_path().to_path_buf()),
         };
         Ok(Self {
             manifest,
@@ -349,6 +349,13 @@ mod tests {
     }
 
     #[test]
+    fn new_rejects_a_project_or_plugin_name_that_is_not_a_name() {
+        for (project, slug) in [("../escape", "testplugin"), ("resql", "../escape")] {
+            assert!(PluginHostBridge::new(project, slug, fixture_manifest()).is_err());
+        }
+    }
+
+    #[test]
     #[serial_test::parallel(host_addressing)]
     fn two_projects_get_their_own_bridge_port_and_token_for_one_plugin() {
         let resql = start_bridge_of("two-resql");
@@ -380,7 +387,11 @@ mod tests {
 
         assert_eq!(
             bridge.inner.lock_file_path().parent(),
-            Some(bridge_lock_dir("lockdir-resql", "testplugin").as_path())
+            Some(
+                bridge_storage("lockdir-resql", "testplugin")
+                    .unwrap()
+                    .lock_dir()
+            )
         );
     }
 

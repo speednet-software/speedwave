@@ -13,7 +13,7 @@ const ADDED_IN: &str = "v0.23.0";
 const SETTINGS_ADDED_IN: &str = "v0.24.0";
 const BRIDGES_ADDED_IN: &str = "v0.24.0";
 const PLUGIN_BRIDGE_DIR_SUFFIX: &str = "-bridge";
-const PLUGIN_BRIDGE_LOCKS_DIR: &str = "plugin-bridge";
+const BUILT_IN_BRIDGE_NAMES: &[&str] = &["ide", "browser", "plugin"];
 
 const PLACEHOLDERS: &[&str] = &["{project}", "{service}", "{plugin}"];
 
@@ -175,30 +175,24 @@ fn remove_legacy_paths(data_dir: &Path, messages: &mut Vec<String>) -> Result<()
 
 fn remove_plugin_bridge_dirs(data_dir: &Path, messages: &mut Vec<String>) -> Result<(), String> {
     let mut outcome = Outcome::default();
-    for slug in installed_plugin_slugs(data_dir, &mut outcome) {
-        let dir_name = format!("{slug}{PLUGIN_BRIDGE_DIR_SUFFIX}");
-        if dir_name != PLUGIN_BRIDGE_LOCKS_DIR {
-            remove_entry(&data_dir.join(dir_name), &mut outcome);
-        }
-    }
-    if outcome.removed > 0 {
-        let text = format!(
-            "removed {} lock directory(ies) of plugin bridges shared by all projects, now kept per project (listed since {BRIDGES_ADDED_IN})",
-            outcome.removed
+    let slugs = installed_plugin_slugs(data_dir, &mut outcome);
+    for slug in slugs
+        .iter()
+        .filter(|slug| !BUILT_IN_BRIDGE_NAMES.contains(&slug.as_str()))
+    {
+        remove_entry(
+            &data_dir.join(format!("{slug}{PLUGIN_BRIDGE_DIR_SUFFIX}")),
+            &mut outcome,
         );
-        note(messages, log::Level::Info, text);
     }
-    if outcome.failed > 0 {
-        let text = format!(
-            "{} lock directory(ies) of plugin bridges could not be removed (error kinds {:?})",
-            outcome.failed, outcome.error_kinds
-        );
-        note(messages, log::Level::Warn, text);
-    }
-    match outcome.failed {
-        0 => Ok(()),
-        failed => Err(format!("{failed} legacy path(s) could not be removed")),
-    }
+    let detail =
+        format!("shared by all projects, now kept per project, listed since {BRIDGES_ADDED_IN}");
+    failures(report_outcome(
+        &outcome,
+        "lock directory(ies) of plugin bridges",
+        &detail,
+        messages,
+    ))
 }
 
 fn installed_plugin_slugs(data_dir: &Path, outcome: &mut Outcome) -> Vec<String> {
@@ -244,26 +238,37 @@ fn remove_paths(
         };
         let mut outcome = Outcome::default();
         remove_matching(data_dir, &segments, &mut outcome);
-        if outcome.removed > 0 {
-            let text = format!(
-                "removed {} legacy path(s) matching {} ({}, listed since {})",
-                outcome.removed, legacy.pattern, legacy.reason, legacy.added_in
-            );
-            note(messages, log::Level::Info, text);
-        }
-        if outcome.failed > 0 {
-            let text = format!(
-                "{} legacy path(s) matching {} could not be removed (error kinds {:?})",
-                outcome.failed, legacy.pattern, outcome.error_kinds
-            );
-            note(messages, log::Level::Warn, text);
-        }
-        failed += outcome.failed;
+        let subject = format!("legacy path(s) matching {}", legacy.pattern);
+        let detail = format!("{}, listed since {}", legacy.reason, legacy.added_in);
+        failed += report_outcome(&outcome, &subject, &detail, messages);
     }
-    if failed == 0 {
-        Ok(())
-    } else {
-        Err(format!("{failed} legacy path(s) could not be removed"))
+    failures(failed)
+}
+
+fn report_outcome(
+    outcome: &Outcome,
+    subject: &str,
+    detail: &str,
+    messages: &mut Vec<String>,
+) -> usize {
+    if outcome.removed > 0 {
+        let text = format!("removed {} {subject} ({detail})", outcome.removed);
+        note(messages, log::Level::Info, text);
+    }
+    if outcome.failed > 0 {
+        let text = format!(
+            "{} {subject} could not be removed (error kinds {:?})",
+            outcome.failed, outcome.error_kinds
+        );
+        note(messages, log::Level::Warn, text);
+    }
+    outcome.failed
+}
+
+fn failures(failed: usize) -> Result<(), String> {
+    match failed {
+        0 => Ok(()),
+        failed => Err(format!("{failed} legacy path(s) could not be removed")),
     }
 }
 
@@ -823,23 +828,23 @@ mod tests {
     }
 
     #[test]
-    fn a_plugin_named_plugin_keeps_the_directory_of_the_per_project_locks() {
+    fn a_plugin_named_like_a_built_in_bridge_keeps_the_lock_directory_of_that_bridge() {
         let tmp = tempfile::tempdir().unwrap();
         let data_dir = tmp.path();
-        write(
-            &data_dir.join("plugins").join("plugin").join("plugin.json"),
-            "x",
-        );
-        let lock = data_dir
-            .join("plugin-bridge")
-            .join("resql")
-            .join("figma")
-            .join("1.lock");
-        write(&lock, "x");
+        let mut locks = Vec::new();
+        for name in ["plugin", "ide", "browser"] {
+            write(
+                &data_dir.join("plugins").join(name).join("plugin.json"),
+                "x",
+            );
+            let lock = data_dir.join(format!("{name}-bridge")).join("1.lock");
+            write(&lock, "x");
+            locks.push(lock);
+        }
 
         remove_legacy_paths(data_dir).unwrap();
 
-        assert!(lock.exists());
+        assert!(locks.iter().all(|lock| lock.exists()));
     }
 
     #[test]
