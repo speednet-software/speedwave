@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-/// Path inside the container where entrypoint.sh generates the MCP config.
+/// Path inside the container where the Claude Code setup script generates the MCP config.
 pub const MCP_CONFIG_PATH: &str = speedwave_claude_code_adapter::MCP_CONFIG_PATH;
 
 pub(crate) const BUNDLED_PLUGIN_MARKETPLACE: &str = "claude-plugins-official";
@@ -185,7 +185,7 @@ pub fn anthropic_wire_model_id(catalog_id: &str, plan: AnthropicPlan) -> String 
 pub const DEFAULT_MODEL_ALIAS: &str = "default";
 
 /// Claude Code's built-in `--model` aliases, in the order Claude Code's docs list them;
-/// `containers/entrypoint.sh`'s settings.json foreign-model guard mirrors this list.
+/// the settings.json foreign-model guard of the Claude Code setup script mirrors this list.
 pub const CLAUDE_CODE_MODEL_ALIASES: &[&str] = &[
     DEFAULT_MODEL_ALIAS,
     "best",
@@ -1559,15 +1559,15 @@ mod tests {
     }
 
     #[test]
-    fn entrypoint_foreign_model_regex_matches_claude_code_model_aliases() {
-        let sh = include_str!("../../../containers/entrypoint.sh");
+    fn harness_setup_foreign_model_regex_matches_claude_code_model_aliases() {
+        let sh = include_str!("../harnesses/claude-code/container/setup.sh");
         let expected = format!(
             "(claude-.+|({})(\\[1m\\])?)",
             CLAUDE_CODE_MODEL_ALIASES.join("|")
         );
         assert!(
             sh.contains(&expected),
-            "entrypoint.sh's foreign-model guard must read {expected} — \
+            "the Claude Code setup script's foreign-model guard must read {expected} — \
              rebuild it from CLAUDE_CODE_MODEL_ALIASES"
         );
     }

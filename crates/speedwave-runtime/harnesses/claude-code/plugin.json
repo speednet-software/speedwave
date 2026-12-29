@@ -18,11 +18,15 @@
       "containers/speedwave-exec.sh",
       "containers/claude-adapter",
       "crates/claude-code-adapter",
-      "crates/harness-protocol"
+      "crates/harness-protocol",
+      "crates/speedwave-runtime/harnesses/claude-code/container"
     ]
   },
   "adapter": {
     "command": ["/usr/local/bin/speedwave-claude-adapter"]
+  },
+  "container": {
+    "setup": "/usr/local/lib/speedwave-harness/setup.sh"
   },
   "interactive": {
     "command": ["/usr/local/bin/claude"]

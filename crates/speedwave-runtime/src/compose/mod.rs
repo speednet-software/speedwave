@@ -328,6 +328,10 @@ fn render_text(
     );
     yaml = yaml.replace("${NETWORK_NAME}", &network_name);
     yaml = yaml.replace("${CLAUDE_VERSION}", crate::harness::claude_code_version());
+    yaml = yaml.replace(
+        "${HARNESS_SETUP}",
+        &crate::harness::claude_code().manifest().container.setup,
+    );
     yaml = yaml.replace("${BUNDLED_PLUGINS}", &defaults::BUNDLED_PLUGINS.join(","));
     yaml = yaml.replace(
         "${BUNDLED_PLUGIN_MARKETPLACE}",
@@ -4251,6 +4255,42 @@ services:
     }
 
     #[test]
+    #[serial_test::serial(host_addressing)]
+    fn test_harness_setup_script_of_the_manifest_reaches_the_claude_service_env() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let config = ResolvedClaudeConfig {
+            env: crate::defaults::base_env(),
+            flags: default_flags(),
+            llm: configured_anthropic_llm(),
+            ..Default::default()
+        };
+        let yaml = render_compose_isolated(
+            data_dir.path(),
+            "test-project",
+            tmp_project_dir(),
+            &config,
+            &ResolvedIntegrationsConfig::default(),
+            None,
+            &HostBridgesInfo::default(),
+        )
+        .unwrap();
+        let doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(&yaml).unwrap();
+
+        let claude_env = doc
+            .get("services")
+            .and_then(|s| s.get("claude"))
+            .and_then(|c| c.get("environment"))
+            .and_then(|e| e.as_sequence())
+            .expect("claude service must have environment");
+
+        let expected = format!(
+            "SPEEDWAVE_HARNESS_SETUP={}",
+            crate::harness::claude_code().manifest().container.setup
+        );
+        assert!(claude_env.iter().any(|v| v.as_str() == Some(&expected)));
+    }
+
+    #[test]
     fn test_compose_template_has_mcp_hub_port_placeholder() {
         assert!(
             COMPOSE_TEMPLATE.contains("MCP_HUB_PORT=${PORT_HUB}"),
@@ -7791,20 +7831,21 @@ services:
     }
 
     const ENTRYPOINT: &str = include_str!("../../../../containers/entrypoint.sh");
+    const HARNESS_SETUP: &str = include_str!("../../harnesses/claude-code/container/setup.sh");
 
     #[test]
-    fn test_entrypoint_generates_mcp_config() {
+    fn test_harness_setup_generates_mcp_config() {
         assert!(
-            ENTRYPOINT.contains("mcp-config.json"),
-            "entrypoint.sh must generate mcp-config.json"
+            HARNESS_SETUP.contains("mcp-config.json"),
+            "the harness setup script must generate mcp-config.json"
         );
     }
 
     #[test]
-    fn test_entrypoint_mcp_config_uses_hub_port_env() {
+    fn test_harness_setup_mcp_config_uses_hub_port_env() {
         assert!(
-            ENTRYPOINT.contains("MCP_HUB_PORT"),
-            "entrypoint.sh must reference MCP_HUB_PORT env var"
+            HARNESS_SETUP.contains("MCP_HUB_PORT"),
+            "the harness setup script must reference MCP_HUB_PORT env var"
         );
     }
 
@@ -7817,26 +7858,26 @@ services:
     }
 
     #[test]
-    fn test_entrypoint_mcp_config_uses_http_transport() {
+    fn test_harness_setup_mcp_config_uses_http_transport() {
         assert!(
-            ENTRYPOINT.contains(r#""type": "http""#),
-            "entrypoint.sh must generate MCP config with type=http"
+            HARNESS_SETUP.contains(r#""type": "http""#),
+            "the harness setup script must generate MCP config with type=http"
         );
     }
 
     #[test]
-    fn test_entrypoint_mcp_config_connects_to_hub_hostname() {
+    fn test_harness_setup_mcp_config_connects_to_hub_hostname() {
         assert!(
-            ENTRYPOINT.contains("http://mcp-hub:"),
-            "entrypoint.sh must connect to http://mcp-hub:<port>"
+            HARNESS_SETUP.contains("http://mcp-hub:"),
+            "the harness setup script must connect to http://mcp-hub:<port>"
         );
     }
 
     #[test]
-    fn test_entrypoint_mcp_config_path_matches_defaults() {
+    fn test_harness_setup_mcp_config_path_matches_defaults() {
         assert!(
-            ENTRYPOINT.contains(".claude/mcp-config.json"),
-            "entrypoint.sh must write to .claude/mcp-config.json (matching MCP_CONFIG_PATH)"
+            HARNESS_SETUP.contains(".claude/mcp-config.json"),
+            "the harness setup script must write to .claude/mcp-config.json (matching MCP_CONFIG_PATH)"
         );
         assert!(
             crate::defaults::MCP_CONFIG_PATH.contains(".claude/mcp-config.json"),
@@ -7845,30 +7886,30 @@ services:
     }
 
     #[test]
-    fn test_entrypoint_mcp_config_has_speedwave_hub_server() {
+    fn test_harness_setup_mcp_config_has_speedwave_hub_server() {
         assert!(
-            ENTRYPOINT.contains("speedwave-hub"),
-            "entrypoint.sh must name the MCP server 'speedwave-hub'"
+            HARNESS_SETUP.contains("speedwave-hub"),
+            "the harness setup script must name the MCP server 'speedwave-hub'"
         );
     }
 
     #[test]
-    fn test_entrypoint_no_speedwave_os() {
+    fn test_harness_setup_no_speedwave_os() {
         assert!(
-            !ENTRYPOINT.contains("speedwave-os"),
-            "entrypoint.sh must NOT contain 'speedwave-os' — mcp-os goes through hub"
+            !HARNESS_SETUP.contains("speedwave-os"),
+            "the harness setup script must NOT contain 'speedwave-os' — mcp-os goes through hub"
         );
     }
 
     #[test]
-    fn test_entrypoint_no_mcp_os_env_vars() {
+    fn test_harness_setup_no_mcp_os_env_vars() {
         assert!(
-            !ENTRYPOINT.contains("MCP_OS_URL"),
-            "entrypoint.sh must NOT reference MCP_OS_URL"
+            !HARNESS_SETUP.contains("MCP_OS_URL"),
+            "the harness setup script must NOT reference MCP_OS_URL"
         );
         assert!(
-            !ENTRYPOINT.contains("MCP_OS_AUTH_TOKEN"),
-            "entrypoint.sh must NOT reference MCP_OS_AUTH_TOKEN"
+            !HARNESS_SETUP.contains("MCP_OS_AUTH_TOKEN"),
+            "the harness setup script must NOT reference MCP_OS_AUTH_TOKEN"
         );
     }
 

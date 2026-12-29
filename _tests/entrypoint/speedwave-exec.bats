@@ -5,6 +5,7 @@ bats_require_minimum_version 1.5.0
 EXEC="$BATS_TEST_DIRNAME/../../containers/speedwave-exec.sh"
 ENTRYPOINT="$BATS_TEST_DIRNAME/../../containers/entrypoint.sh"
 LIBRARY="$BATS_TEST_DIRNAME/../../containers/speedwave-secret-env.sh"
+HARNESS_SETUP="$BATS_TEST_DIRNAME/../../crates/speedwave-runtime/harnesses/claude-code/container/setup.sh"
 CLAUDE_CODE_MANIFEST="$BATS_TEST_DIRNAME/../../crates/speedwave-runtime/harnesses/claude-code/plugin.json"
 
 PINNED_VERSION="$(sed -n 's/^ *"version_pin": *"\([^"]*\)".*/\1/p' "$CLAUDE_CODE_MANIFEST")"
@@ -109,7 +110,7 @@ show_secret_env() {
     printf 'g1' > "$SECRETS_DIR/caller-token"
     HOME="$TEST_HOME" PATH="$TEST_HOME/stubs:$PATH" SPEEDWAVE_SKIP_HUB_WAIT=1 \
         CLAUDE_READY_MARKER="$TEST_HOME/ready" SPEEDWAVE_RESOURCES="$TEST_HOME/res" \
-        CLAUDE_VERSION="$PINNED_VERSION" \
+        CLAUDE_VERSION="$PINNED_VERSION" SPEEDWAVE_HARNESS_SETUP="$HARNESS_SETUP" \
         run bash "$PATCHED" sh -c "$(declare -f show_secret_env); show_secret_env"
     [[ "$output" == *"key=[k1] token=[unset] headers=[unset] caller=[g1]" ]]
 }
@@ -125,7 +126,7 @@ show_secret_env() {
     printf 'caller-secret-777' > "$SECRETS_DIR/caller-token"
     HOME="$TEST_HOME" PATH="$TEST_HOME/stubs:$PATH" SPEEDWAVE_SKIP_HUB_WAIT=1 \
         CLAUDE_READY_MARKER="$TEST_HOME/ready" SPEEDWAVE_RESOURCES="$TEST_HOME/res" \
-        CLAUDE_VERSION="$PINNED_VERSION" \
+        CLAUDE_VERSION="$PINNED_VERSION" SPEEDWAVE_HARNESS_SETUP="$HARNESS_SETUP" \
         run bash "$PATCHED" sh -c 'printf "%s" "$SPEEDWAVE_CALLER_TOKEN"'
     [ "$status" -eq 0 ]
     [[ "$output" == *"caller-secret-777" ]]

@@ -26,6 +26,7 @@ services:
       - ${SECRETS_VM_DIR}/claude/secrets:/run/speedwave/secrets:ro
     environment:
       - CLAUDE_VERSION=${CLAUDE_VERSION}
+      - SPEEDWAVE_HARNESS_SETUP=${HARNESS_SETUP}
       - MCP_HUB_PORT=${PORT_HUB}
       - CLAUDE_CODE_IDE_HOST_OVERRIDE=${IDE_HOST_OVERRIDE}
       - CLAUDE_CODE_AUTO_CONNECT_IDE=true

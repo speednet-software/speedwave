@@ -96,6 +96,7 @@ Copy-Tree crates\pii-engine "$dest\build-context\containers\crates\pii-engine"
 Copy-Tree crates\speedwave-crypto "$dest\build-context\containers\crates\speedwave-crypto"
 Copy-Tree crates\claude-code-adapter "$dest\build-context\containers\crates\claude-code-adapter"
 Copy-Tree crates\harness-protocol "$dest\build-context\containers\crates\harness-protocol"
+Copy-Tree crates\speedwave-runtime\harnesses\claude-code\container "$dest\build-context\containers\crates\speedwave-runtime\harnesses\claude-code\container"
 
 New-Item -ItemType Directory -Path "$dest\build-context\containers\mcp-servers\policies" -Force | Out-Null
 Copy-Item "$mcpServersDir\policies\rules.yaml" "$dest\build-context\containers\mcp-servers\policies\rules.yaml"

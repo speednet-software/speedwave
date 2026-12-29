@@ -1658,7 +1658,12 @@ mod tests {
                 .find(|s| s.ends_with(".sh"))
                 .unwrap_or_else(|| panic!("cannot parse .sh source from COPY line: {line}"));
 
-            let script_path = root.join("containers").join(src);
+            let vendored = root.join("containers").join(src);
+            let script_path = if vendored.is_file() {
+                vendored
+            } else {
+                root.join(src)
+            };
             let content = std::fs::read_to_string(&script_path)
                 .unwrap_or_else(|_| panic!("cannot read COPY'd script: {}", script_path.display()));
 

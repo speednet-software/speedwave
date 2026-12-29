@@ -56,6 +56,7 @@ RUN CLAUDE_BIN=$(readlink -f /home/speedwave/.local/bin/claude) && \
     ln -sf /usr/local/bin/claude /home/speedwave/.local/bin/claude
 
 COPY --from=adapter-builder --chmod=755 /build/containers/claude-adapter/target/release/speedwave-claude-adapter /usr/local/bin/speedwave-claude-adapter
+COPY --chmod=644 crates/speedwave-runtime/harnesses/claude-code/container/setup.sh /usr/local/lib/speedwave-harness/setup.sh
 COPY --chmod=755 osc52-copy.sh /usr/local/bin/osc52-copy.sh
 COPY --chmod=755 git-transport.sh /usr/local/bin/git-transport.sh
 COPY --chmod=755 git-credential-speedwave.sh /usr/local/bin/git-credential-speedwave.sh

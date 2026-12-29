@@ -2,6 +2,7 @@
 
 ENTRYPOINT="$BATS_TEST_DIRNAME/../../containers/entrypoint.sh"
 CLAUDE_CODE_MANIFEST="$BATS_TEST_DIRNAME/../../crates/speedwave-runtime/harnesses/claude-code/plugin.json"
+HARNESS_SETUP="$BATS_TEST_DIRNAME/../../crates/speedwave-runtime/harnesses/claude-code/container/setup.sh"
 SETTINGS_TEMPLATE="$BATS_TEST_DIRNAME/../../containers/claude-resources/settings.json"
 
 PINNED_VERSION="$(sed -n 's/^ *"version_pin": *"\([^"]*\)".*/\1/p' "$CLAUDE_CODE_MANIFEST")"
@@ -16,6 +17,7 @@ setup() {
     export SPEEDWAVE_RESOURCES="$RESOURCES_DIR"
 
     export CLAUDE_VERSION="$PINNED_VERSION"
+    export SPEEDWAVE_HARNESS_SETUP="$HARNESS_SETUP"
 
     REAL_JQ="$(command -v jq || true)"
 
@@ -71,6 +73,23 @@ teardown() {
 }
 
 
+@test "fails when SPEEDWAVE_HARNESS_SETUP is not set" {
+    unset SPEEDWAVE_HARNESS_SETUP
+    run bash "$ENTRYPOINT" true
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"SPEEDWAVE_HARNESS_SETUP"* ]]
+}
+
+@test "sources the setup script named by SPEEDWAVE_HARNESS_SETUP before running its command" {
+    local setup_stub="$TEST_HOME/stub-setup.sh"
+    printf 'echo "setup ran with resources ${SPEEDWAVE_RESOURCES} and hub port ${MCP_HUB_PORT}"\n' > "$setup_stub"
+    SPEEDWAVE_HARNESS_SETUP="$setup_stub" run bash "$ENTRYPOINT" echo command-ran
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"setup ran with resources ${RESOURCES_DIR} and hub port 4000"* ]]
+    [[ "$output" == *"command-ran"* ]]
+    [ ! -e "$HOME/.claude/mcp-config.json" ]
+}
+
 @test "warns when installed claude version differs from pinned CLAUDE_VERSION" {
     cat > "$STUBS_DIR/claude" << 'EOF'
 #!/bin/bash
@@ -109,7 +128,7 @@ EOF
 
     local patched
     patched="$(mktemp)"
-    sed "s|/usr/local/bin/install-claude.sh|${STUBS_DIR}/install-claude.sh|g" "$ENTRYPOINT" > "$patched"
+    sed "s|/usr/local/bin/install-claude.sh|${STUBS_DIR}/install-claude.sh|g" "$HARNESS_SETUP" > "$patched"
 
     cat > "$STUBS_DIR/install-claude.sh" << EOF
 #!/bin/bash
@@ -124,7 +143,7 @@ chmod +x "${STUBS_DIR}/claude"
 EOF
     chmod +x "$STUBS_DIR/install-claude.sh"
 
-    CLAUDE_VERSION="$PINNED_VERSION" run bash "$patched" true 2>/dev/null || true
+    CLAUDE_VERSION="$PINNED_VERSION" SPEEDWAVE_HARNESS_SETUP="$patched" run bash "$ENTRYPOINT" true 2>/dev/null || true
 
     [[ -s "$version_file" ]]
     grep -q "$PINNED_VERSION" "$version_file"
@@ -257,9 +276,9 @@ EOF
 
     local patched
     patched="$(mktemp)"
-    sed "s|/usr/local/bin/claude|${fake_usr_local}/claude|g" "$ENTRYPOINT" > "$patched"
+    sed "s|/usr/local/bin/claude|${fake_usr_local}/claude|g" "$HARNESS_SETUP" > "$patched"
 
-    run bash "$patched" true
+    SPEEDWAVE_HARNESS_SETUP="$patched" run bash "$ENTRYPOINT" true
     [ "$status" -eq 0 ]
     [ -L "$HOME/.local/bin/claude" ]
     [ "$(readlink "$HOME/.local/bin/claude")" = "${fake_usr_local}/claude" ]
@@ -654,7 +673,7 @@ PY
 
 @test "keeps every Claude Code model alias when ANTHROPIC_MODEL is unset" {
     printf '{"effortLevel":"high"}' > "${SPEEDWAVE_RESOURCES}/settings.json"
-    aliases="$(sed -n 's/.*claude-\.+|(\([a-z|]*\)).*/\1/p' "${ENTRYPOINT}" | tr '|' ' ')"
+    aliases="$(sed -n 's/.*claude-\.+|(\([a-z|]*\)).*/\1/p' "${HARNESS_SETUP}" | tr '|' ' ')"
     for alias in ${aliases} "opusplan[1m]"; do
         printf '{"model":"%s"}' "$alias" > "${TEST_HOME}/.claude/settings.json"
         run bash "${ENTRYPOINT}" echo ok
@@ -712,9 +731,9 @@ PY
 
     local patched
     patched="$(mktemp)"
-    sed "s|/speedwave/plugins/|${plugins_dir}/|g" "$ENTRYPOINT" > "$patched"
+    sed "s|/speedwave/plugins/|${plugins_dir}/|g" "$HARNESS_SETUP" > "$patched"
 
-    SPEEDWAVE_PLUGINS="my-plugin" run bash "$patched" true
+    SPEEDWAVE_PLUGINS="my-plugin" SPEEDWAVE_HARNESS_SETUP="$patched" run bash "$ENTRYPOINT" true
     [ "$status" -eq 0 ]
 
     [ -L "${TEST_HOME}/.claude/commands/do-thing.md" ]
@@ -739,9 +758,9 @@ PY
 
     local patched
     patched="$(mktemp)"
-    sed "s|/speedwave/plugins/|${plugins_dir}/|g" "$ENTRYPOINT" > "$patched"
+    sed "s|/speedwave/plugins/|${plugins_dir}/|g" "$HARNESS_SETUP" > "$patched"
 
-    SPEEDWAVE_PLUGINS="my-plugin" run bash "$patched" true
+    SPEEDWAVE_PLUGINS="my-plugin" SPEEDWAVE_HARNESS_SETUP="$patched" run bash "$ENTRYPOINT" true
     [ "$status" -eq 0 ]
 
     [ -L "${TEST_HOME}/.claude/skills/my-skill" ]
@@ -761,9 +780,9 @@ PY
 
     local patched
     patched="$(mktemp)"
-    sed "s|/speedwave/plugins/|${plugins_dir}/|g" "$ENTRYPOINT" > "$patched"
+    sed "s|/speedwave/plugins/|${plugins_dir}/|g" "$HARNESS_SETUP" > "$patched"
 
-    SPEEDWAVE_PLUGINS="my-plugin" run bash "$patched" true
+    SPEEDWAVE_PLUGINS="my-plugin" SPEEDWAVE_HARNESS_SETUP="$patched" run bash "$ENTRYPOINT" true
     [ "$status" -eq 0 ]
 
     [ -L "${TEST_HOME}/.claude/commands/iteration" ]
@@ -785,9 +804,9 @@ PY
 
     local patched
     patched="$(mktemp)"
-    sed "s|/speedwave/plugins/|${plugins_dir}/|g" "$ENTRYPOINT" > "$patched"
+    sed "s|/speedwave/plugins/|${plugins_dir}/|g" "$HARNESS_SETUP" > "$patched"
 
-    SPEEDWAVE_PLUGINS="alpha,beta" run bash "$patched" true
+    SPEEDWAVE_PLUGINS="alpha,beta" SPEEDWAVE_HARNESS_SETUP="$patched" run bash "$ENTRYPOINT" true
     [ "$status" -eq 0 ]
 
     [ -L "${TEST_HOME}/.claude/commands/alpha-cmd.md" ]
@@ -813,9 +832,9 @@ PY
 
     local patched
     patched="$(mktemp)"
-    sed "s|/speedwave/plugins/|${plugins_dir}/|g" "$ENTRYPOINT" > "$patched"
+    sed "s|/speedwave/plugins/|${plugins_dir}/|g" "$HARNESS_SETUP" > "$patched"
 
-    SPEEDWAVE_PLUGINS="../etc/passwd" run bash "$patched" true
+    SPEEDWAVE_PLUGINS="../etc/passwd" SPEEDWAVE_HARNESS_SETUP="$patched" run bash "$ENTRYPOINT" true
     [ "$status" -eq 0 ]
 
     [[ "$output" == *"WARNING: Skipping invalid plugin slug: ../etc/passwd"* ]]
@@ -831,9 +850,9 @@ PY
 
     local patched
     patched="$(mktemp)"
-    sed "s|/speedwave/plugins/|${plugins_dir}/|g" "$ENTRYPOINT" > "$patched"
+    sed "s|/speedwave/plugins/|${plugins_dir}/|g" "$HARNESS_SETUP" > "$patched"
 
-    SPEEDWAVE_PLUGINS="MyPlugin" run bash "$patched" true
+    SPEEDWAVE_PLUGINS="MyPlugin" SPEEDWAVE_HARNESS_SETUP="$patched" run bash "$ENTRYPOINT" true
     [ "$status" -eq 0 ]
 
     [[ "$output" == *"WARNING: Skipping invalid plugin slug: MyPlugin"* ]]
@@ -847,9 +866,9 @@ PY
 
     local patched
     patched="$(mktemp)"
-    sed "s|/speedwave/plugins/|${plugins_dir}/|g" "$ENTRYPOINT" > "$patched"
+    sed "s|/speedwave/plugins/|${plugins_dir}/|g" "$HARNESS_SETUP" > "$patched"
 
-    SPEEDWAVE_PLUGINS="1badslug" run bash "$patched" true
+    SPEEDWAVE_PLUGINS="1badslug" SPEEDWAVE_HARNESS_SETUP="$patched" run bash "$ENTRYPOINT" true
     [ "$status" -eq 0 ]
 
     [[ "$output" == *"WARNING: Skipping invalid plugin slug: 1badslug"* ]]
@@ -863,9 +882,9 @@ PY
 
     local patched
     patched="$(mktemp)"
-    sed "s|/speedwave/plugins/|${plugins_dir}/|g" "$ENTRYPOINT" > "$patched"
+    sed "s|/speedwave/plugins/|${plugins_dir}/|g" "$HARNESS_SETUP" > "$patched"
 
-    SPEEDWAVE_PLUGINS="my_plugin;rm -rf /" run bash "$patched" true
+    SPEEDWAVE_PLUGINS="my_plugin;rm -rf /" SPEEDWAVE_HARNESS_SETUP="$patched" run bash "$ENTRYPOINT" true
     [ "$status" -eq 0 ]
 
     [[ "$output" == *"WARNING: Skipping invalid plugin slug:"* ]]
@@ -882,9 +901,9 @@ PY
 
     local patched
     patched="$(mktemp)"
-    sed "s|/speedwave/plugins/|${plugins_dir}/|g" "$ENTRYPOINT" > "$patched"
+    sed "s|/speedwave/plugins/|${plugins_dir}/|g" "$HARNESS_SETUP" > "$patched"
 
-    SPEEDWAVE_PLUGINS="good-plugin,../BAD,also-good" run bash "$patched" true
+    SPEEDWAVE_PLUGINS="good-plugin,../BAD,also-good" SPEEDWAVE_HARNESS_SETUP="$patched" run bash "$ENTRYPOINT" true
     [ "$status" -eq 0 ]
 
     [ -L "${TEST_HOME}/.claude/commands/cmd.md" ]
@@ -909,9 +928,9 @@ PY
 
     local patched
     patched="$(mktemp)"
-    sed "s|/speedwave/plugins/|${plugins_dir}/|g" "$ENTRYPOINT" > "$patched"
+    sed "s|/speedwave/plugins/|${plugins_dir}/|g" "$HARNESS_SETUP" > "$patched"
 
-    SPEEDWAVE_PLUGINS="example-plugin" run bash "$patched" true
+    SPEEDWAVE_PLUGINS="example-plugin" SPEEDWAVE_HARNESS_SETUP="$patched" run bash "$ENTRYPOINT" true
     [ "$status" -eq 0 ]
 
     [ -d "${TEST_HOME}/.claude/skills" ]
@@ -958,9 +977,9 @@ PY
 
     local patched
     patched="$(mktemp)"
-    sed "s|/speedwave/plugins/|${plugins_dir}/|g" "$ENTRYPOINT" > "$patched"
+    sed "s|/speedwave/plugins/|${plugins_dir}/|g" "$HARNESS_SETUP" > "$patched"
 
-    SPEEDWAVE_PLUGINS="nonexistent-plugin" run bash "$patched" true
+    SPEEDWAVE_PLUGINS="nonexistent-plugin" SPEEDWAVE_HARNESS_SETUP="$patched" run bash "$ENTRYPOINT" true
     [ "$status" -eq 0 ]
 
     [ ! -e "${TEST_HOME}/.claude/commands/nonexistent-plugin" ]
@@ -979,9 +998,9 @@ PY
 
     local patched
     patched="$(mktemp)"
-    sed "s|/speedwave/plugins/|${plugins_dir}/|g" "$ENTRYPOINT" > "$patched"
+    sed "s|/speedwave/plugins/|${plugins_dir}/|g" "$HARNESS_SETUP" > "$patched"
 
-    SPEEDWAVE_PLUGINS="alpha,beta" run bash "$patched" true
+    SPEEDWAVE_PLUGINS="alpha,beta" SPEEDWAVE_HARNESS_SETUP="$patched" run bash "$ENTRYPOINT" true
     [ "$status" -eq 0 ]
 
     [[ "$output" == *"WARNING: plugin 'beta' overwrites commands/do-thing.md from another plugin"* ]]
@@ -1007,9 +1026,9 @@ PY
 
     local patched
     patched="$(mktemp)"
-    sed "s|/speedwave/plugins/|${plugins_dir}/|g" "$ENTRYPOINT" > "$patched"
+    sed "s|/speedwave/plugins/|${plugins_dir}/|g" "$HARNESS_SETUP" > "$patched"
 
-    SPEEDWAVE_PLUGINS="my-plugin" run bash "$patched" true
+    SPEEDWAVE_PLUGINS="my-plugin" SPEEDWAVE_HARNESS_SETUP="$patched" run bash "$ENTRYPOINT" true
 
     chmod 755 "$RESOURCES_DIR/skills"
 
@@ -1239,9 +1258,9 @@ setup_integrations_fixture() {
 
     local patched
     patched="$(mktemp)"
-    sed "s|/speedwave/plugins/|${plugins_dir}/|g" "$ENTRYPOINT" > "$patched"
+    sed "s|/speedwave/plugins/|${plugins_dir}/|g" "$HARNESS_SETUP" > "$patched"
 
-    SPEEDWAVE_PLUGINS="foo" ENABLED_SERVICES="office" run bash "$patched" true
+    SPEEDWAVE_PLUGINS="foo" ENABLED_SERVICES="office" SPEEDWAVE_HARNESS_SETUP="$patched" run bash "$ENTRYPOINT" true
     [ "$status" -eq 0 ]
     [ -L "${TEST_HOME}/.claude/skills/code-review-basic" ]
     [ -L "${TEST_HOME}/.claude/skills/office" ]
@@ -1263,14 +1282,14 @@ setup_integrations_fixture() {
 
     local patched
     patched="$(mktemp)"
-    sed "s|/speedwave/plugins/|${plugins_dir}/|g" "$ENTRYPOINT" > "$patched"
+    sed "s|/speedwave/plugins/|${plugins_dir}/|g" "$HARNESS_SETUP" > "$patched"
 
-    SPEEDWAVE_PLUGINS="foo" run bash "$patched" true
+    SPEEDWAVE_PLUGINS="foo" SPEEDWAVE_HARNESS_SETUP="$patched" run bash "$ENTRYPOINT" true
     [ "$status" -eq 0 ]
     [ -L "${TEST_HOME}/.claude/skills/foo-skill" ]
 
     unset SPEEDWAVE_PLUGINS
-    run bash "$patched" true
+    SPEEDWAVE_HARNESS_SETUP="$patched" run bash "$ENTRYPOINT" true
     [ "$status" -eq 0 ]
     [ ! -e "${TEST_HOME}/.claude/skills/foo-skill" ]
     [ -L "${TEST_HOME}/.claude/skills/core-skill" ]
@@ -2093,7 +2112,7 @@ EOF
 _patch_plugins_dir() {
     local patched
     patched="$(mktemp)"
-    sed "s|/speedwave/plugins/|$1/|g" "$ENTRYPOINT" > "$patched"
+    sed "s|/speedwave/plugins/|$1/|g" "$HARNESS_SETUP" > "$patched"
     echo "$patched"
 }
 
@@ -2107,7 +2126,7 @@ _settings_check() {
     _make_hook_plugin "$plugins_dir" "my-plugin"
     patched="$(_patch_plugins_dir "$plugins_dir")"
 
-    SPEEDWAVE_PLUGINS="my-plugin" run bash "$patched" true
+    SPEEDWAVE_PLUGINS="my-plugin" SPEEDWAVE_HARNESS_SETUP="$patched" run bash "$ENTRYPOINT" true
     [ "$status" -eq 0 ]
 
     run _settings_check "s.hooks.UserPromptSubmit[0].hooks[0].command==='node ${plugins_dir}/my-plugin/hooks/hook.mjs'"
@@ -2128,7 +2147,7 @@ _settings_check() {
     _make_hook_plugin "$plugins_dir" "beta"
     patched="$(_patch_plugins_dir "$plugins_dir")"
 
-    SPEEDWAVE_PLUGINS="alpha,beta" run bash "$patched" true
+    SPEEDWAVE_PLUGINS="alpha,beta" SPEEDWAVE_HARNESS_SETUP="$patched" run bash "$ENTRYPOINT" true
     [ "$status" -eq 0 ]
 
     run _settings_check "s.hooks.UserPromptSubmit.length===2"
@@ -2145,7 +2164,7 @@ _settings_check() {
     _make_hook_plugin "$plugins_dir" "my-plugin"
     patched="$(_patch_plugins_dir "$plugins_dir")"
 
-    SPEEDWAVE_PLUGINS="my-plugin" run bash "$patched" true
+    SPEEDWAVE_PLUGINS="my-plugin" SPEEDWAVE_HARNESS_SETUP="$patched" run bash "$ENTRYPOINT" true
     [ "$status" -eq 0 ]
 
     node -e "
@@ -2158,7 +2177,7 @@ fs.writeFileSync(p,JSON.stringify(s,null,2));
 "
 
     unset SPEEDWAVE_PLUGINS
-    run bash "$patched" true
+    SPEEDWAVE_HARNESS_SETUP="$patched" run bash "$ENTRYPOINT" true
     [ "$status" -eq 0 ]
 
     run _settings_check "s.hooks.UserPromptSubmit.length===1 && s.hooks.UserPromptSubmit[0].hooks[0].command==='echo user-hook'"
@@ -2176,7 +2195,7 @@ fs.writeFileSync(p,JSON.stringify(s,null,2));
     _make_hook_plugin "$plugins_dir" "my-plugin"
     patched="$(_patch_plugins_dir "$plugins_dir")"
 
-    SPEEDWAVE_PLUGINS="my-plugin" run bash "$patched" true
+    SPEEDWAVE_PLUGINS="my-plugin" SPEEDWAVE_HARNESS_SETUP="$patched" run bash "$ENTRYPOINT" true
     [ "$status" -eq 0 ]
 
     node -e "
@@ -2192,7 +2211,7 @@ fs.writeFileSync(p,JSON.stringify(s,null,2));
     [ "$status" -eq 0 ]
 
     unset SPEEDWAVE_PLUGINS
-    run bash "$patched" true
+    SPEEDWAVE_HARNESS_SETUP="$patched" run bash "$ENTRYPOINT" true
     [ "$status" -eq 0 ]
 
     run _settings_check "s.hooks.UserPromptSubmit.length===1 && s.hooks.UserPromptSubmit[0]._speedwaveHookId===undefined"
@@ -2207,13 +2226,13 @@ fs.writeFileSync(p,JSON.stringify(s,null,2));
     _make_hook_plugin "$plugins_dir" "my-plugin"
     patched="$(_patch_plugins_dir "$plugins_dir")"
 
-    SPEEDWAVE_PLUGINS="my-plugin" run bash "$patched" true
+    SPEEDWAVE_PLUGINS="my-plugin" SPEEDWAVE_HARNESS_SETUP="$patched" run bash "$ENTRYPOINT" true
     [ "$status" -eq 0 ]
     run _settings_check "s.hooks.UserPromptSubmit.length===1"
     [ "$status" -eq 0 ]
 
     unset SPEEDWAVE_PLUGINS
-    run bash "$patched" true
+    SPEEDWAVE_HARNESS_SETUP="$patched" run bash "$ENTRYPOINT" true
     [ "$status" -eq 0 ]
     run _settings_check "s.hooks===undefined"
     [ "$status" -eq 0 ]
@@ -2229,7 +2248,7 @@ fs.writeFileSync(p,JSON.stringify(s,null,2));
     echo 'NOT_JSON' > "${plugins_dir}/bad-plugin/hooks/hooks.json"
     patched="$(_patch_plugins_dir "$plugins_dir")"
 
-    SPEEDWAVE_PLUGINS="bad-plugin,good-plugin" run bash "$patched" true
+    SPEEDWAVE_PLUGINS="bad-plugin,good-plugin" SPEEDWAVE_HARNESS_SETUP="$patched" run bash "$ENTRYPOINT" true
     [ "$status" -eq 0 ]
     [[ "$output" == *"WARNING: ignoring invalid hooks declaration"* ]]
     run _settings_check "s.hooks.UserPromptSubmit.length===1 && s.hooks.UserPromptSubmit[0].hooks[0].command.includes('/good-plugin/hooks/')"
@@ -2253,7 +2272,7 @@ EOF
 EOF
     patched="$(_patch_plugins_dir "$plugins_dir")"
 
-    SPEEDWAVE_PLUGINS="evt-plugin,shape-plugin,empty-plugin" run bash "$patched" true
+    SPEEDWAVE_PLUGINS="evt-plugin,shape-plugin,empty-plugin" SPEEDWAVE_HARNESS_SETUP="$patched" run bash "$ENTRYPOINT" true
     [ "$status" -eq 0 ]
     [[ "$output" == *"WARNING: ignoring invalid hooks declaration"* ]]
     [ ! -e "${TEST_HOME}/.claude/settings.json" ]
@@ -2315,13 +2334,13 @@ EOF
     printf '{"effortLevel":"high"}' > "${SPEEDWAVE_RESOURCES}/settings.json"
     patched="$(_patch_plugins_dir "$plugins_dir")"
 
-    SPEEDWAVE_PLUGINS="my-plugin" run bash "$patched" true
+    SPEEDWAVE_PLUGINS="my-plugin" SPEEDWAVE_HARNESS_SETUP="$patched" run bash "$ENTRYPOINT" true
     [ "$status" -eq 0 ]
     local snapshot
     snapshot="$(mktemp)"
     cp "${TEST_HOME}/.claude/settings.json" "$snapshot"
 
-    SPEEDWAVE_PLUGINS="my-plugin" run bash "$patched" true
+    SPEEDWAVE_PLUGINS="my-plugin" SPEEDWAVE_HARNESS_SETUP="$patched" run bash "$ENTRYPOINT" true
     [ "$status" -eq 0 ]
     diff "$snapshot" "${TEST_HOME}/.claude/settings.json"
     run _settings_check "s.hooks.UserPromptSubmit.length===1"
@@ -2340,9 +2359,9 @@ EOF
     _make_hook_plugin "$plugins_dir" "beta"
     patched="$(_patch_plugins_dir "$plugins_dir")"
 
-    SPEEDWAVE_PLUGINS="alpha" run bash "$patched" true
+    SPEEDWAVE_PLUGINS="alpha" SPEEDWAVE_HARNESS_SETUP="$patched" run bash "$ENTRYPOINT" true
     [ "$status" -eq 0 ]
-    SPEEDWAVE_PLUGINS="beta" run bash "$patched" true
+    SPEEDWAVE_PLUGINS="beta" SPEEDWAVE_HARNESS_SETUP="$patched" run bash "$ENTRYPOINT" true
     [ "$status" -eq 0 ]
 
     run _settings_check "s.hooks.UserPromptSubmit.length===1 && s.hooks.UserPromptSubmit[0].hooks[0].command.includes('/beta/hooks/')"
@@ -2358,7 +2377,7 @@ EOF
     printf 'NOT_JSON' > "${TEST_HOME}/.claude/settings.json"
     patched="$(_patch_plugins_dir "$plugins_dir")"
 
-    SPEEDWAVE_PLUGINS="my-plugin" run bash "$patched" true
+    SPEEDWAVE_PLUGINS="my-plugin" SPEEDWAVE_HARNESS_SETUP="$patched" run bash "$ENTRYPOINT" true
     [ "$status" -eq 0 ]
     [[ "$output" == *"hook registration skipped"* ]]
     [ "$(cat "${TEST_HOME}/.claude/settings.json")" = 'NOT_JSON' ]
@@ -2374,7 +2393,7 @@ EOF
     printf '{"hooks":[]}' > "${TEST_HOME}/.claude/settings.json"
     patched="$(_patch_plugins_dir "$plugins_dir")"
 
-    SPEEDWAVE_PLUGINS="my-plugin" run bash "$patched" true
+    SPEEDWAVE_PLUGINS="my-plugin" SPEEDWAVE_HARNESS_SETUP="$patched" run bash "$ENTRYPOINT" true
     [ "$status" -eq 0 ]
     [[ "$output" == *"hooks key is not an object — hook registration skipped"* ]]
     [ "$(cat "${TEST_HOME}/.claude/settings.json")" = '{"hooks":[]}' ]
@@ -2389,7 +2408,7 @@ EOF
     printf '{"hooks":{"UserPromptSubmit":"oops"}}' > "${TEST_HOME}/.claude/settings.json"
     patched="$(_patch_plugins_dir "$plugins_dir")"
 
-    SPEEDWAVE_PLUGINS="my-plugin" run bash "$patched" true
+    SPEEDWAVE_PLUGINS="my-plugin" SPEEDWAVE_HARNESS_SETUP="$patched" run bash "$ENTRYPOINT" true
     [ "$status" -eq 0 ]
     [[ "$output" == *"hooks.UserPromptSubmit is not an array"* ]]
     run _settings_check "s.hooks.UserPromptSubmit==='oops'"
@@ -2404,7 +2423,7 @@ EOF
     _make_hook_plugin "$plugins_dir" "my-plugin"
     patched="$(_patch_plugins_dir "$plugins_dir")"
 
-    SPEEDWAVE_PLUGINS="my-plugin" run bash "$patched" true
+    SPEEDWAVE_PLUGINS="my-plugin" SPEEDWAVE_HARNESS_SETUP="$patched" run bash "$ENTRYPOINT" true
     [ "$status" -eq 0 ]
     node -e "
 const fs=require('fs');
@@ -2414,7 +2433,7 @@ delete s.hooks;
 fs.writeFileSync(p,JSON.stringify(s,null,2));
 "
 
-    SPEEDWAVE_PLUGINS="my-plugin" run bash "$patched" true
+    SPEEDWAVE_PLUGINS="my-plugin" SPEEDWAVE_HARNESS_SETUP="$patched" run bash "$ENTRYPOINT" true
     [ "$status" -eq 0 ]
     run _settings_check "s.hooks.UserPromptSubmit.length===1"
     [ "$status" -eq 0 ]
@@ -2428,11 +2447,11 @@ fs.writeFileSync(p,JSON.stringify(s,null,2));
     _make_hook_plugin "$plugins_dir" "my-plugin"
     patched="$(_patch_plugins_dir "$plugins_dir")"
 
-    SPEEDWAVE_PLUGINS="my-plugin" run bash "$patched" true
+    SPEEDWAVE_PLUGINS="my-plugin" SPEEDWAVE_HARNESS_SETUP="$patched" run bash "$ENTRYPOINT" true
     [ "$status" -eq 0 ]
     rm -f "${TEST_HOME}/.claude/.speedwave-managed-hooks"
 
-    SPEEDWAVE_PLUGINS="my-plugin" run bash "$patched" true
+    SPEEDWAVE_PLUGINS="my-plugin" SPEEDWAVE_HARNESS_SETUP="$patched" run bash "$ENTRYPOINT" true
     [ "$status" -eq 0 ]
     run _settings_check "s.hooks.UserPromptSubmit.length===1"
     [ "$status" -eq 0 ]
@@ -2447,11 +2466,11 @@ fs.writeFileSync(p,JSON.stringify(s,null,2));
     _make_hook_plugin "$plugins_dir" "my-plugin"
     patched="$(_patch_plugins_dir "$plugins_dir")"
 
-    SPEEDWAVE_PLUGINS="my-plugin" run bash "$patched" true
+    SPEEDWAVE_PLUGINS="my-plugin" SPEEDWAVE_HARNESS_SETUP="$patched" run bash "$ENTRYPOINT" true
     [ "$status" -eq 0 ]
     printf 'NOT_JSON' > "${TEST_HOME}/.claude/.speedwave-managed-hooks"
 
-    SPEEDWAVE_PLUGINS="my-plugin" run bash "$patched" true
+    SPEEDWAVE_PLUGINS="my-plugin" SPEEDWAVE_HARNESS_SETUP="$patched" run bash "$ENTRYPOINT" true
     [ "$status" -eq 0 ]
     [[ "$output" == *"managed-hooks state unparseable"* ]]
     run _settings_check "s.hooks.UserPromptSubmit.length===1"

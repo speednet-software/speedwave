@@ -31,6 +31,8 @@ pub struct HarnessManifest {
     pub image: HarnessImage,
     /// How the core starts the adapter process inside the harness container.
     pub adapter: HarnessAdapter,
+    /// How the harness container prepares its configuration at start.
+    pub container: HarnessContainer,
     /// How the CLI starts the harness interactively.
     pub interactive: HarnessInteractive,
     /// Wire formats the harness calls the model with.
@@ -69,6 +71,14 @@ pub struct HarnessImage {
 pub struct HarnessAdapter {
     /// Argument vector; the first entry is an absolute path inside the harness container.
     pub command: Vec<String>,
+}
+
+/// What the harness container runs at start, after the neutral steps of the entrypoint.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HarnessContainer {
+    /// Absolute path inside the harness container of the setup script the entrypoint sources.
+    pub setup: String,
 }
 
 /// Command that starts the harness for an interactive terminal session.
@@ -183,6 +193,7 @@ impl HarnessManifest {
         validate_version_pin(&self.version_pin)?;
         self.validate_image()?;
         validate_argv("adapter.command", &self.adapter.command)?;
+        validate_container_path("container.setup", &self.container.setup)?;
         validate_argv("interactive.command", &self.interactive.command)?;
         validate_distinct("wire_formats", &self.wire_formats)?;
         validate_distinct("model_access", &self.model_access)?;
@@ -386,6 +397,7 @@ mod tests {
             ("image", "version_arg"),
             ("image", "hash_inputs"),
             ("adapter", "command"),
+            ("container", "setup"),
             ("interactive", "command"),
             ("credentials", "login_proof"),
             ("credentials", "logout_files"),
@@ -425,6 +437,7 @@ mod tests {
             ("/image/version_arg", json!("")),
             ("/image/hash_inputs", json!([])),
             ("/adapter/command", json!([])),
+            ("/container/setup", json!("")),
             ("/interactive/command", json!([])),
             ("/wire_formats", json!([])),
             ("/model_access", json!([])),
@@ -626,6 +639,19 @@ mod tests {
                 let error = error_of(|v| v[section]["command"][0] = json!(program));
                 assert!(error.contains("command"), "{section} {program}: {error}");
             }
+        }
+    }
+
+    #[test]
+    fn the_setup_script_is_an_absolute_container_path() {
+        for path in [
+            "setup.sh",
+            "./setup.sh",
+            "/usr/../setup.sh",
+            "/usr/set up.sh",
+        ] {
+            let error = error_of(|v| v["container"]["setup"] = json!(path));
+            assert!(error.contains("container.setup"), "{path}: {error}");
         }
     }
 
