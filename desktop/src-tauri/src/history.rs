@@ -108,25 +108,8 @@ fn resolve_workspace_dir(projects_dir: &Path) -> PathBuf {
 }
 
 pub fn validate_session_id(id: &str) -> anyhow::Result<()> {
-    validate_session_id_impl(id)
-}
-
-fn validate_session_id_impl(id: &str) -> anyhow::Result<()> {
-    let parts: Vec<&str> = id.split('-').collect();
-    if parts.len() != 5 {
+    if !speedwave_runtime::api::session::is_session_id(id) {
         anyhow::bail!("invalid session id: expected UUID format");
-    }
-    let expected_lens = [8, 4, 4, 4, 12];
-    for (part, &expected_len) in parts.iter().zip(&expected_lens) {
-        if part.len() != expected_len {
-            anyhow::bail!("invalid session id: wrong segment length");
-        }
-        if !part
-            .chars()
-            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
-        {
-            anyhow::bail!("invalid session id: non-hex or uppercase character");
-        }
     }
     Ok(())
 }
@@ -839,7 +822,7 @@ fn list_conversations_impl(
             None => continue,
         };
 
-        if validate_session_id_impl(&session_id).is_err() {
+        if validate_session_id(&session_id).is_err() {
             continue;
         }
 
@@ -919,7 +902,7 @@ fn read_session_title_impl(
     project: &str,
     session_id: &str,
 ) -> std::io::Result<Option<String>> {
-    if validate_session_id_impl(session_id).is_err() {
+    if validate_session_id(session_id).is_err() {
         return Ok(None);
     }
     let path = sessions_dir_impl(data_dir, project).join(format!("{session_id}.jsonl"));
@@ -1051,7 +1034,7 @@ fn get_conversation_impl(
     project: &str,
     session_id: &str,
 ) -> anyhow::Result<ConversationTranscript> {
-    validate_session_id_impl(session_id)?;
+    validate_session_id(session_id)?;
 
     let path = sessions_dir_impl(data_dir, project).join(format!("{session_id}.jsonl"));
     let file = fs::File::open(&path)
@@ -1160,7 +1143,7 @@ fn delete_conversation_impl(
     project: &str,
     session_id: &str,
 ) -> anyhow::Result<()> {
-    validate_session_id_impl(session_id)?;
+    validate_session_id(session_id)?;
     let path = sessions_dir_impl(data_dir, project).join(format!("{session_id}.jsonl"));
     match fs::remove_file(&path) {
         Ok(()) => Ok(()),
@@ -1465,7 +1448,7 @@ fn compute_resume_snapshot_impl(
     project: &str,
     session_id: &str,
 ) -> anyhow::Result<ResumeSnapshot> {
-    validate_session_id_impl(session_id)?;
+    validate_session_id(session_id)?;
 
     let path = sessions_dir_impl(data_dir, project).join(format!("{session_id}.jsonl"));
     let mut file = fs::File::open(&path)
@@ -1753,41 +1736,6 @@ mod tests {
                 "entry {idx} ('{text}'): live-path and history classification must agree"
             );
         }
-    }
-
-    #[test]
-    fn validate_session_id_accepts_valid_uuid() {
-        assert!(validate_session_id_impl("550e8400-e29b-41d4-a716-446655440000").is_ok());
-    }
-
-    #[test]
-    fn validate_session_id_accepts_all_hex_digits() {
-        assert!(validate_session_id_impl("abcdef01-2345-6789-abcd-ef0123456789").is_ok());
-    }
-
-    #[test]
-    fn validate_session_id_rejects_uppercase() {
-        assert!(validate_session_id_impl("550E8400-E29B-41D4-A716-446655440000").is_err());
-    }
-
-    #[test]
-    fn validate_session_id_rejects_path_traversal() {
-        assert!(validate_session_id_impl("../../../etc/passwd").is_err());
-    }
-
-    #[test]
-    fn validate_session_id_rejects_empty() {
-        assert!(validate_session_id_impl("").is_err());
-    }
-
-    #[test]
-    fn validate_session_id_rejects_short_segment() {
-        assert!(validate_session_id_impl("550e8400-e29b-41d4-a716-44665544000").is_err());
-    }
-
-    #[test]
-    fn validate_session_id_rejects_non_hex() {
-        assert!(validate_session_id_impl("550e8400-e29b-41d4-a716-44665544000g").is_err());
     }
 
     #[test]
