@@ -369,6 +369,7 @@ pub fn read_regular_file_no_follow(path: &Path) -> Result<Option<String>, String
         .transpose()
 }
 
+/// Opens a regular file for reading without following a symlink or blocking on a FIFO.
 pub fn open_regular_file_no_follow(path: &Path) -> Result<Option<std::fs::File>, String> {
     match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_file() => open_without_following(path),

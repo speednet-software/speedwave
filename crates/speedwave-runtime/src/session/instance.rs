@@ -17,8 +17,6 @@ pub fn instance_env_argv(id: &str) -> Vec<String> {
     ]
 }
 
-/// [`instance_env_argv`] plus the discovery marker, for an adapter that only lists commands: the
-/// process scan that counts sessions skips it like a discovery process.
 pub(crate) fn listing_env_argv(id: &str) -> Vec<String> {
     let mut argv = instance_env_argv(id);
     argv.push(format!("{DISCOVERY_MARKER_ENV}=1"));

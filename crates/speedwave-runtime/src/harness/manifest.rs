@@ -39,51 +39,33 @@ pub struct HarnessManifest {
     pub slug: String,
     /// Display name shown in texts about the harness.
     pub name: String,
-    /// Pinned harness version, a concrete `major.minor.patch`.
     pub(crate) version_pin: String,
-    /// How the harness image is built.
     pub(crate) image: HarnessImage,
-    /// How the core starts the adapter process inside the harness container.
     pub(crate) adapter: HarnessAdapter,
-    /// How the harness container prepares its configuration at start.
     pub(crate) container: HarnessContainer,
-    /// How the CLI starts the harness interactively.
     pub(crate) interactive: HarnessInteractive,
-    /// Wire formats the harness calls the model with.
     pub(crate) wire_formats: Vec<WireFormat>,
-    /// Kinds of model access the harness works with.
     pub(crate) model_access: Vec<ModelAccess>,
     /// What the harness supports.
     pub capabilities: HarnessCapabilities,
-    /// Configuration directory under the harness home, relative to it.
     pub(crate) config_dir: String,
-    /// Files that prove a login and files a logout removes.
     pub(crate) credentials: HarnessCredentials,
-    /// How a user logs in.
     pub(crate) login: HarnessLogin,
-    /// How the core checks that the harness is logged in.
     pub(crate) auth_probe: HarnessAuthProbe,
 }
 
-/// Build definition of a harness image.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct HarnessImage {
-    /// Build context directory, relative to the build root.
     pub(crate) context_dir: String,
-    /// Containerfile, relative to the build root.
     pub(crate) containerfile: String,
-    /// Name of the build argument that receives `version_pin`.
     pub(crate) version_arg: String,
-    /// Files that change the image content hash, relative to the build root.
     pub(crate) hash_inputs: Vec<String>,
 }
 
-/// Command that starts the adapter process.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct HarnessAdapter {
-    /// Argument vector; the first entry is a path under `/usr/local/bin/` in the harness container.
     pub(crate) command: Vec<String>,
 }
 
@@ -94,29 +76,22 @@ pub(crate) struct HarnessContainer {
     pub(crate) setup: String,
 }
 
-/// Command that starts the harness for an interactive terminal session.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct HarnessInteractive {
-    /// Argument vector; the first entry is a path under `/usr/local/bin/` in the harness container.
     pub(crate) command: Vec<String>,
 }
 
-/// Wire format of a harness's calls to the model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
 pub(crate) enum WireFormat {
-    /// Anthropic Messages API, the only format the proxy translates and inspects.
     #[serde(rename = "anthropic-messages")]
     AnthropicMessages,
 }
 
-/// Kind of model access a harness works with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ModelAccess {
-    /// Subscription of the model producer, signed in inside the harness.
     ProducerSubscription,
-    /// API key held by the core.
     ApiKey,
 }
 
@@ -130,31 +105,23 @@ pub struct HarnessCapabilities {
     plan_limits: bool,
 }
 
-/// Credential files of a harness, relative to its home directory.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct HarnessCredentials {
-    /// File whose presence shows that a login happened.
     pub(crate) login_proof: String,
-    /// Files a logout removes.
     pub(crate) logout_files: Vec<String>,
 }
 
-/// Login command of a harness.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct HarnessLogin {
-    /// Argument vector; the first entry is a path under `/usr/local/bin/` in the harness container.
     pub(crate) command: Vec<String>,
 }
 
-/// Auth probe of a harness, run offline inside its container.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct HarnessAuthProbe {
-    /// Argument vector; the first entry is a path under `/usr/local/bin/` in the harness container.
     pub(crate) command: Vec<String>,
-    /// Environment the harness needs for the probe to stay off the network.
     #[serde(default)]
     pub(crate) env: BTreeMap<String, String>,
 }
