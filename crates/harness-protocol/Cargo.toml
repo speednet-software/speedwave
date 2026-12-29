@@ -1,0 +1,18 @@
+[package]
+name = "speedwave-harness-protocol"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "JSON lines protocol between the Speedwave core and a harness adapter"
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+schemars = "1"
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

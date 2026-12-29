@@ -9,6 +9,7 @@ members = [
     "crates/browser-policy",
     "crates/browser-journal",
     "crates/browser-host",
+    "crates/harness-protocol",
     "crates/speedwave-crypto",
     "crates/speedwave-fs",
     "crates/speedwave-secret-store",

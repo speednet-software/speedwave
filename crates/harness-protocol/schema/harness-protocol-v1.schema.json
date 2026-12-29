@@ -1,0 +1,2540 @@
+{
+  "$defs": {
+    "AdapterMessage": {
+      "description": "A message from the adapter to the core.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "First message of every adapter.",
+          "properties": {
+            "protocol_version": {
+              "description": "Protocol version the adapter speaks.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "ready",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "protocol_version"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Assistant text.",
+          "properties": {
+            "content": {
+              "description": "The text.",
+              "type": "string"
+            },
+            "type": {
+              "const": "text",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "content"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Assistant thinking.",
+          "properties": {
+            "content": {
+              "description": "The thinking text.",
+              "type": "string"
+            },
+            "type": {
+              "const": "thinking",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "content"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A tool call started.",
+          "properties": {
+            "kind": {
+              "$ref": "#/$defs/ToolKind",
+              "description": "Kind by tool name; the kind of the complete input wins."
+            },
+            "tool_id": {
+              "description": "Tool call id.",
+              "type": "string"
+            },
+            "tool_name": {
+              "description": "Tool name as the harness calls it.",
+              "type": "string"
+            },
+            "type": {
+              "const": "tool_start",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "tool_id",
+            "tool_name",
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A part of the tool input arrived.",
+          "properties": {
+            "partial_json": {
+              "description": "The raw part of the input.",
+              "type": "string"
+            },
+            "tool_id": {
+              "description": "Tool call id.",
+              "type": "string"
+            },
+            "type": {
+              "const": "tool_input_delta",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "tool_id",
+            "partial_json"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The whole tool input arrived.",
+          "properties": {
+            "input": {
+              "$ref": "#/$defs/NormalizedToolInput",
+              "description": "Normalized input."
+            },
+            "tool_id": {
+              "description": "Tool call id.",
+              "type": "string"
+            },
+            "type": {
+              "const": "tool_input_complete",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "tool_id",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A tool call finished.",
+          "properties": {
+            "content": {
+              "description": "Result text.",
+              "type": "string"
+            },
+            "is_error": {
+              "description": "Whether the tool reported an error.",
+              "type": "boolean"
+            },
+            "tool_id": {
+              "description": "Tool call id.",
+              "type": "string"
+            },
+            "type": {
+              "const": "tool_result",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "tool_id",
+            "content",
+            "is_error"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The turn ended.",
+          "properties": {
+            "assistant_uuid": {
+              "description": "Id of the last assistant message.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "context_usage": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TurnUsage"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Token counts that fill the context."
+            },
+            "context_window_size": {
+              "description": "Size of the context window.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "model": {
+              "description": "Model that answered.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "response_ids": {
+              "description": "Provider response ids of the turn.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "result_text": {
+              "description": "Final text of the turn.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "session_id": {
+              "description": "Harness session id.",
+              "type": "string"
+            },
+            "total_cost": {
+              "description": "Cost of the session so far.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "turn_cost": {
+              "description": "Cost of the turn.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "turn_usage": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TurnUsage"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Token counts of the turn."
+            },
+            "type": {
+              "const": "turn_end",
+              "type": "string"
+            },
+            "usage": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/UsageInfo"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Token counts of the last response."
+            }
+          },
+          "required": [
+            "type",
+            "session_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The agent asks the person questions.",
+          "properties": {
+            "current_index": {
+              "description": "Question the person answers now.",
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "questions": {
+              "description": "The questions in order.",
+              "items": {
+                "$ref": "#/$defs/Question"
+              },
+              "type": "array"
+            },
+            "tool_id": {
+              "description": "Tool call id, the key of the answers.",
+              "type": "string"
+            },
+            "type": {
+              "const": "ask_user_question",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "tool_id",
+            "questions",
+            "current_index"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "An error, optionally the end of the turn.",
+          "properties": {
+            "content": {
+              "description": "Text to show.",
+              "type": "string"
+            },
+            "kind": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TurnErrorKind"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Kind of the error."
+            },
+            "response_ids": {
+              "description": "Provider response ids of the turn.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "turn_ended": {
+              "description": "Whether the error ended the turn.",
+              "type": "boolean"
+            },
+            "type": {
+              "const": "error",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "content"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The harness session started.",
+          "properties": {
+            "model": {
+              "description": "Model of the session.",
+              "type": "string"
+            },
+            "session_id": {
+              "description": "Harness session id.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "slash_commands": {
+              "description": "Commands the session accepts.",
+              "items": {
+                "$ref": "#/$defs/CommandInfo"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "session_init",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "model"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A rate limit signal.",
+          "properties": {
+            "is_using_overage": {
+              "description": "Whether overage is in use.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "overage_status": {
+              "description": "Overage status.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "rate_limit_type": {
+              "description": "Kind of the limit.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "resets_at": {
+              "description": "Reset time in epoch seconds.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "status": {
+              "description": "Status as the harness reports it.",
+              "type": "string"
+            },
+            "type": {
+              "const": "rate_limit",
+              "type": "string"
+            },
+            "utilization_percent": {
+              "description": "Share of the limit used, 0 to 100.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "status"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The harness stored a user message under an id.",
+          "properties": {
+            "type": {
+              "const": "user_message_commit",
+              "type": "string"
+            },
+            "uuid": {
+              "description": "Message id.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "uuid"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A command the harness handled itself.",
+          "properties": {
+            "argument": {
+              "description": "Argument.",
+              "type": "string"
+            },
+            "command": {
+              "description": "Command.",
+              "type": "string"
+            },
+            "type": {
+              "const": "control_chip",
+              "type": "string"
+            },
+            "uuid": {
+              "description": "Message id.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "command",
+            "argument"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A queued message was sent.",
+          "properties": {
+            "session_id": {
+              "description": "Harness session id.",
+              "type": "string"
+            },
+            "text": {
+              "description": "Text of the message.",
+              "type": "string"
+            },
+            "type": {
+              "const": "queue_drained",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "session_id",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A turn started.",
+          "properties": {
+            "origin": {
+              "$ref": "#/$defs/TurnOrigin",
+              "description": "Who started it."
+            },
+            "type": {
+              "const": "turn_started",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "origin"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A subagent called a tool.",
+          "properties": {
+            "input": {
+              "$ref": "#/$defs/NormalizedToolInput",
+              "description": "Normalized input."
+            },
+            "kind": {
+              "$ref": "#/$defs/ToolKind",
+              "description": "Kind of the tool."
+            },
+            "parent_tool_id": {
+              "description": "Tool call id of the subagent.",
+              "type": "string"
+            },
+            "tool_id": {
+              "description": "Tool call id.",
+              "type": "string"
+            },
+            "tool_name": {
+              "description": "Tool name as the harness calls it.",
+              "type": "string"
+            },
+            "type": {
+              "const": "subagent_activity",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "parent_tool_id",
+            "tool_id",
+            "tool_name",
+            "kind",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A task changed state.",
+          "properties": {
+            "status": {
+              "$ref": "#/$defs/TaskState",
+              "description": "New state."
+            },
+            "summary": {
+              "description": "Summary.",
+              "type": "string"
+            },
+            "tool_id": {
+              "description": "Tool call id of the task.",
+              "type": "string"
+            },
+            "type": {
+              "const": "task_status",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "tool_id",
+            "status",
+            "summary"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A workflow made progress.",
+          "properties": {
+            "agents": {
+              "description": "All agents.",
+              "items": {
+                "$ref": "#/$defs/WorkflowAgent"
+              },
+              "type": "array"
+            },
+            "phases": {
+              "description": "All phases.",
+              "items": {
+                "$ref": "#/$defs/WorkflowPhase"
+              },
+              "type": "array"
+            },
+            "tool_id": {
+              "description": "Tool call id of the workflow.",
+              "type": "string"
+            },
+            "type": {
+              "const": "workflow_progress",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "tool_id",
+            "phases",
+            "agents"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The harness asks the core to decide on a tool call.",
+          "properties": {
+            "held_reason": {
+              "description": "Reason the harness holds the call for manual approval.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "input": {
+              "$ref": "#/$defs/NormalizedToolInput",
+              "description": "Normalized input."
+            },
+            "kind": {
+              "$ref": "#/$defs/ToolKind",
+              "description": "Kind of the tool."
+            },
+            "request_id": {
+              "description": "Request id the answer carries.",
+              "type": "string"
+            },
+            "tool_id": {
+              "description": "Tool call id.",
+              "type": "string"
+            },
+            "tool_name": {
+              "description": "Tool name as the harness calls it.",
+              "type": "string"
+            },
+            "type": {
+              "const": "permission_request",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "tool_id",
+            "tool_name",
+            "kind",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Answer to a control operation.",
+          "properties": {
+            "request_id": {
+              "description": "Request id of the operation.",
+              "type": "string"
+            },
+            "result": {
+              "$ref": "#/$defs/ControlResult",
+              "description": "Outcome."
+            },
+            "type": {
+              "const": "control_reply",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Answer to a command list request.",
+          "properties": {
+            "commands": {
+              "description": "The commands.",
+              "items": {
+                "$ref": "#/$defs/CommandInfo"
+              },
+              "type": "array"
+            },
+            "request_id": {
+              "description": "Request id of the operation.",
+              "type": "string"
+            },
+            "type": {
+              "const": "command_list",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "commands"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A part of an exported conversation.",
+          "properties": {
+            "last": {
+              "description": "Whether this is the last part.",
+              "type": "boolean"
+            },
+            "messages": {
+              "description": "Messages of this part, in order.",
+              "items": {
+                "$ref": "#/$defs/HistoryMessage"
+              },
+              "type": "array"
+            },
+            "request_id": {
+              "description": "Request id of the operation.",
+              "type": "string"
+            },
+            "type": {
+              "const": "history_chunk",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "messages",
+            "last"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Answer to a current session id request.",
+          "properties": {
+            "request_id": {
+              "description": "Request id of the operation.",
+              "type": "string"
+            },
+            "session_id": {
+              "description": "Harness session id, when there is one.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "current_session",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "request_id"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "CommandInfo": {
+      "additionalProperties": false,
+      "description": "One slash command the harness accepts.",
+      "properties": {
+        "argument_hint": {
+          "description": "Hint shown after the name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "description": {
+          "description": "One-line description.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/CommandKind",
+          "description": "Classification."
+        },
+        "name": {
+          "description": "Name without the leading slash.",
+          "type": "string"
+        },
+        "plugin": {
+          "description": "Owning plugin when the kind is `plugin`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "CommandKind": {
+      "description": "Classification of a command.",
+      "oneOf": [
+        {
+          "const": "builtin",
+          "description": "Built into the harness.",
+          "type": "string"
+        },
+        {
+          "const": "skill",
+          "description": "A skill.",
+          "type": "string"
+        },
+        {
+          "const": "command",
+          "description": "A command file.",
+          "type": "string"
+        },
+        {
+          "const": "plugin",
+          "description": "Provided by a plugin.",
+          "type": "string"
+        },
+        {
+          "const": "agent",
+          "description": "A named subagent.",
+          "type": "string"
+        }
+      ]
+    },
+    "ControlError": {
+      "description": "Why a control operation failed.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "The request did not reach the harness.",
+          "properties": {
+            "class": {
+              "const": "write",
+              "type": "string"
+            },
+            "message": {
+              "description": "Reason.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "class",
+            "message"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The harness did not answer in time.",
+          "properties": {
+            "class": {
+              "const": "timeout",
+              "type": "string"
+            },
+            "subtype": {
+              "description": "Operation that timed out.",
+              "type": "string"
+            },
+            "timeout_ms": {
+              "description": "Time waited in milliseconds.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "class",
+            "subtype",
+            "timeout_ms"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The session ended before the answer.",
+          "properties": {
+            "class": {
+              "const": "session_ended",
+              "type": "string"
+            }
+          },
+          "required": [
+            "class"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The harness rejected the request.",
+          "properties": {
+            "class": {
+              "const": "rejected",
+              "type": "string"
+            },
+            "message": {
+              "description": "Reason from the harness.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "class",
+            "message"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The answer was not understood.",
+          "properties": {
+            "class": {
+              "const": "malformed",
+              "type": "string"
+            },
+            "message": {
+              "description": "Reason.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "class",
+            "message"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ControlQuery": {
+      "description": "A query to the harness control channel.",
+      "oneOf": [
+        {
+          "const": "initialize",
+          "description": "Session and account information.",
+          "type": "string"
+        },
+        {
+          "const": "usage",
+          "description": "Plan usage.",
+          "type": "string"
+        },
+        {
+          "const": "context_usage",
+          "description": "Context usage by category.",
+          "type": "string"
+        }
+      ]
+    },
+    "ControlResult": {
+      "description": "Outcome of a control operation.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "The harness answered.",
+          "properties": {
+            "status": {
+              "const": "success",
+              "type": "string"
+            },
+            "value": {
+              "description": "The answer as the harness sent it."
+            }
+          },
+          "required": [
+            "status",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The operation failed.",
+          "properties": {
+            "error": {
+              "$ref": "#/$defs/ControlError",
+              "description": "Why."
+            },
+            "status": {
+              "const": "failure",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "error"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "CoreMessage": {
+      "description": "A message from the core to the adapter.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Starts the harness session.",
+          "properties": {
+            "effort": {
+              "description": "Effort level to start with.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "model": {
+              "description": "Model to start with.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "resume_at_message": {
+              "description": "Message to resume from, only with a session to resume.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "resume_session_id": {
+              "description": "Harness session to resume.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "start_session",
+              "type": "string"
+            },
+            "working_dir": {
+              "description": "Working directory in the harness container.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "working_dir"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A message from the person.",
+          "properties": {
+            "blocks": {
+              "description": "Content of the message.",
+              "items": {
+                "$ref": "#/$defs/WireContentBlock"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "user_message",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "blocks"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Interrupts the running turn.",
+          "properties": {
+            "type": {
+              "const": "interrupt_turn",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Changes the model of the live session.",
+          "properties": {
+            "model": {
+              "description": "Model identifier.",
+              "type": "string"
+            },
+            "request_id": {
+              "description": "Request id the reply carries.",
+              "type": "string"
+            },
+            "type": {
+              "const": "set_model",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "model"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Changes the effort level of the live session.",
+          "properties": {
+            "level": {
+              "description": "Effort level.",
+              "type": "string"
+            },
+            "request_id": {
+              "description": "Request id the reply carries.",
+              "type": "string"
+            },
+            "type": {
+              "const": "set_effort",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "level"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Answers one question of an `ask_user_question` event.",
+          "properties": {
+            "answer": {
+              "description": "The answer.",
+              "type": "string"
+            },
+            "question_index": {
+              "description": "Position of the question.",
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "tool_id": {
+              "description": "Tool call id of the event.",
+              "type": "string"
+            },
+            "type": {
+              "const": "answer_question",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "tool_id",
+            "question_index",
+            "answer"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Answers a permission request.",
+          "properties": {
+            "decision": {
+              "$ref": "#/$defs/PermissionDecision",
+              "description": "The decision."
+            },
+            "request_id": {
+              "description": "Request id of the request.",
+              "type": "string"
+            },
+            "type": {
+              "const": "answer_permission",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "decision"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Queries the control channel.",
+          "properties": {
+            "query": {
+              "$ref": "#/$defs/ControlQuery",
+              "description": "The query."
+            },
+            "request_id": {
+              "description": "Request id the reply carries.",
+              "type": "string"
+            },
+            "type": {
+              "const": "control_query",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "query"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Asks the harness for a session title.",
+          "properties": {
+            "description": {
+              "description": "What the session is about.",
+              "type": "string"
+            },
+            "request_id": {
+              "description": "Request id the reply carries.",
+              "type": "string"
+            },
+            "type": {
+              "const": "generate_title",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "description"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Asks for the commands the harness accepts.",
+          "properties": {
+            "request_id": {
+              "description": "Request id the reply carries.",
+              "type": "string"
+            },
+            "type": {
+              "const": "list_commands",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "request_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Asks for the conversation of a session.",
+          "properties": {
+            "request_id": {
+              "description": "Request id the chunks carry.",
+              "type": "string"
+            },
+            "session_id": {
+              "description": "Harness session id.",
+              "type": "string"
+            },
+            "type": {
+              "const": "export_history",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "session_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Asks for the current harness session id.",
+          "properties": {
+            "request_id": {
+              "description": "Request id the reply carries.",
+              "type": "string"
+            },
+            "type": {
+              "const": "current_session_id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "request_id"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "HistoryBlock": {
+      "description": "One block of a history message.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Text.",
+          "properties": {
+            "content": {
+              "description": "The text.",
+              "type": "string"
+            },
+            "type": {
+              "const": "text",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "content"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Thinking.",
+          "properties": {
+            "content": {
+              "description": "The thinking text.",
+              "type": "string"
+            },
+            "type": {
+              "const": "thinking",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "content"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A tool call with its result.",
+          "properties": {
+            "activities": {
+              "default": [],
+              "description": "Calls the subagent made.",
+              "items": {
+                "$ref": "#/$defs/SubagentCall"
+              },
+              "type": "array"
+            },
+            "input": {
+              "$ref": "#/$defs/NormalizedToolInput",
+              "description": "Normalized input."
+            },
+            "is_error": {
+              "description": "Whether the tool reported an error.",
+              "type": "boolean"
+            },
+            "kind": {
+              "$ref": "#/$defs/ToolKind",
+              "description": "Kind of the tool."
+            },
+            "result": {
+              "description": "Result text.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "tool_id": {
+              "description": "Tool call id.",
+              "type": "string"
+            },
+            "tool_name": {
+              "description": "Tool name as the harness calls it.",
+              "type": "string"
+            },
+            "type": {
+              "const": "tool_use",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "tool_id",
+            "tool_name",
+            "kind",
+            "input",
+            "is_error"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "An error shown in the conversation.",
+          "properties": {
+            "content": {
+              "description": "Error text.",
+              "type": "string"
+            },
+            "type": {
+              "const": "error",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "content"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A control chip.",
+          "properties": {
+            "argument": {
+              "description": "Argument.",
+              "type": "string"
+            },
+            "command": {
+              "description": "Command.",
+              "type": "string"
+            },
+            "type": {
+              "const": "control_chip",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "command",
+            "argument"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Who started the turn that follows.",
+          "properties": {
+            "origin": {
+              "$ref": "#/$defs/TurnOrigin",
+              "description": "The origin."
+            },
+            "type": {
+              "const": "turn_origin",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "origin"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "HistoryMessage": {
+      "additionalProperties": false,
+      "description": "One message of an exported conversation.",
+      "properties": {
+        "blocks": {
+          "description": "Blocks, when the message has more than text.",
+          "items": {
+            "$ref": "#/$defs/HistoryBlock"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "content": {
+          "description": "Plain text of the message.",
+          "type": "string"
+        },
+        "model": {
+          "description": "Model that wrote it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "response_ids": {
+          "description": "Provider response ids.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "role": {
+          "$ref": "#/$defs/HistoryRole",
+          "description": "Who wrote it."
+        },
+        "timestamp": {
+          "description": "Time the harness recorded.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "usage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TurnUsage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Token counts."
+        },
+        "uuid": {
+          "description": "Message id.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "role",
+        "content"
+      ],
+      "type": "object"
+    },
+    "HistoryRole": {
+      "description": "Role of a history message.",
+      "oneOf": [
+        {
+          "const": "user",
+          "description": "The person.",
+          "type": "string"
+        },
+        {
+          "const": "assistant",
+          "description": "The agent.",
+          "type": "string"
+        }
+      ]
+    },
+    "NormalizedToolInput": {
+      "description": "Tool input the adapter normalized for display.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Shell command.",
+          "properties": {
+            "command": {
+              "description": "The command line.",
+              "type": "string"
+            },
+            "kind": {
+              "const": "bash",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "command"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "File read.",
+          "properties": {
+            "file_path": {
+              "description": "File path.",
+              "type": "string"
+            },
+            "kind": {
+              "const": "read",
+              "type": "string"
+            },
+            "limit": {
+              "description": "Number of lines to read.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "offset": {
+              "description": "First line to read.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "file_path"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "File edit.",
+          "properties": {
+            "file_path": {
+              "description": "File path.",
+              "type": "string"
+            },
+            "kind": {
+              "const": "edit",
+              "type": "string"
+            },
+            "new_string": {
+              "description": "Replacement text.",
+              "type": "string"
+            },
+            "old_string": {
+              "description": "Text to replace.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "file_path",
+            "old_string",
+            "new_string"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "File write.",
+          "properties": {
+            "content": {
+              "description": "New file content.",
+              "type": "string"
+            },
+            "file_path": {
+              "description": "File path.",
+              "type": "string"
+            },
+            "kind": {
+              "const": "write",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "file_path",
+            "content"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "File name search.",
+          "properties": {
+            "kind": {
+              "const": "glob",
+              "type": "string"
+            },
+            "path": {
+              "description": "Directory to search.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "pattern": {
+              "description": "Glob pattern.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "pattern"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Content search.",
+          "properties": {
+            "include": {
+              "description": "File filter.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "grep",
+              "type": "string"
+            },
+            "path": {
+              "description": "Directory to search.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "pattern": {
+              "description": "Search pattern.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "pattern"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Todo list update.",
+          "properties": {
+            "kind": {
+              "const": "todo_write",
+              "type": "string"
+            },
+            "todos": {
+              "description": "The whole list.",
+              "items": {
+                "$ref": "#/$defs/TodoItem"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "todos"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Task creation.",
+          "properties": {
+            "active_form": {
+              "description": "Present-tense form of the subject.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "description": {
+              "description": "Task description.",
+              "type": "string"
+            },
+            "kind": {
+              "const": "task_create",
+              "type": "string"
+            },
+            "subject": {
+              "description": "Task subject.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "subject",
+            "description"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Task update.",
+          "properties": {
+            "active_form": {
+              "description": "New present-tense form.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "task_update",
+              "type": "string"
+            },
+            "status": {
+              "description": "New status.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "subject": {
+              "description": "New subject.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "task_id": {
+              "description": "Task id.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "task_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Task listing.",
+          "properties": {
+            "kind": {
+              "const": "task_list",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Task read.",
+          "properties": {
+            "kind": {
+              "const": "task_get",
+              "type": "string"
+            },
+            "task_id": {
+              "description": "Task id.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "task_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Web search.",
+          "properties": {
+            "kind": {
+              "const": "web_search",
+              "type": "string"
+            },
+            "query": {
+              "description": "Search query.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "query"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Web page fetch.",
+          "properties": {
+            "kind": {
+              "const": "web_fetch",
+              "type": "string"
+            },
+            "url": {
+              "description": "Address to fetch.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "url"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Subagent call.",
+          "properties": {
+            "description": {
+              "description": "What the subagent does.",
+              "type": "string"
+            },
+            "kind": {
+              "const": "agent",
+              "type": "string"
+            },
+            "run_in_background": {
+              "description": "Set when the subagent runs in the background.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "subagent_type": {
+              "description": "Subagent type.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "description"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Workflow run.",
+          "properties": {
+            "args": {
+              "description": "Arguments.",
+              "items": {
+                "$ref": "#/$defs/WorkflowArg"
+              },
+              "type": "array"
+            },
+            "description": {
+              "description": "Description.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "workflow",
+              "type": "string"
+            },
+            "resume_from_run_id": {
+              "description": "Run to resume from.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "script": {
+              "description": "Inline script.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "script_path": {
+              "description": "Script path.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "title": {
+              "description": "Display title.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "title",
+            "args"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Any other tool, or an input that does not fit its kind.",
+          "properties": {
+            "kind": {
+              "const": "generic",
+              "type": "string"
+            },
+            "raw_json": {
+              "description": "The input as the harness sent it.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "raw_json"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "PermissionDecision": {
+      "description": "The core's decision on a tool call.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Run the call.",
+          "properties": {
+            "behavior": {
+              "const": "allow",
+              "type": "string"
+            }
+          },
+          "required": [
+            "behavior"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Do not run the call.",
+          "properties": {
+            "behavior": {
+              "const": "deny",
+              "type": "string"
+            },
+            "message": {
+              "description": "Reason the agent sees.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "behavior",
+            "message"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Question": {
+      "additionalProperties": false,
+      "description": "One question the agent asks the person.",
+      "properties": {
+        "header": {
+          "description": "Short header above the question.",
+          "type": "string"
+        },
+        "multi_select": {
+          "description": "Whether more than one option can be chosen.",
+          "type": "boolean"
+        },
+        "options": {
+          "description": "Options to choose from.",
+          "items": {
+            "$ref": "#/$defs/QuestionOption"
+          },
+          "type": "array"
+        },
+        "question": {
+          "description": "Question text, also the key of its answer.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "question",
+        "header",
+        "options",
+        "multi_select"
+      ],
+      "type": "object"
+    },
+    "QuestionOption": {
+      "additionalProperties": false,
+      "description": "One option of a question.",
+      "properties": {
+        "label": {
+          "description": "Text shown to the person.",
+          "type": "string"
+        },
+        "value": {
+          "description": "Value sent back as the answer.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "value"
+      ],
+      "type": "object"
+    },
+    "SubagentCall": {
+      "additionalProperties": false,
+      "description": "One call a subagent made.",
+      "properties": {
+        "input": {
+          "$ref": "#/$defs/NormalizedToolInput",
+          "description": "Normalized input."
+        },
+        "kind": {
+          "$ref": "#/$defs/ToolKind",
+          "description": "Kind of the tool."
+        },
+        "tool_id": {
+          "description": "Tool call id.",
+          "type": "string"
+        },
+        "tool_name": {
+          "description": "Tool name as the harness calls it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool_id",
+        "tool_name",
+        "kind",
+        "input"
+      ],
+      "type": "object"
+    },
+    "TaskState": {
+      "description": "State of a task or a workflow agent.",
+      "oneOf": [
+        {
+          "const": "running",
+          "description": "Still running.",
+          "type": "string"
+        },
+        {
+          "const": "completed",
+          "description": "Finished.",
+          "type": "string"
+        },
+        {
+          "const": "error",
+          "description": "Failed.",
+          "type": "string"
+        },
+        {
+          "const": "stopped",
+          "description": "Stopped.",
+          "type": "string"
+        }
+      ]
+    },
+    "TodoItem": {
+      "additionalProperties": false,
+      "description": "One entry of a todo list.",
+      "properties": {
+        "active_form": {
+          "description": "Present-tense form of the entry.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "content": {
+          "description": "What to do.",
+          "type": "string"
+        },
+        "status": {
+          "description": "Status as the harness reports it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "content",
+        "status"
+      ],
+      "type": "object"
+    },
+    "ToolKind": {
+      "description": "Kind of a tool call, a label for the UI. The model never sees it.",
+      "oneOf": [
+        {
+          "const": "bash",
+          "description": "Shell command.",
+          "type": "string"
+        },
+        {
+          "const": "read",
+          "description": "File read.",
+          "type": "string"
+        },
+        {
+          "const": "edit",
+          "description": "File edit.",
+          "type": "string"
+        },
+        {
+          "const": "write",
+          "description": "File write.",
+          "type": "string"
+        },
+        {
+          "const": "glob",
+          "description": "File name search.",
+          "type": "string"
+        },
+        {
+          "const": "grep",
+          "description": "Content search.",
+          "type": "string"
+        },
+        {
+          "const": "todo_write",
+          "description": "Todo list update.",
+          "type": "string"
+        },
+        {
+          "const": "task_create",
+          "description": "Task creation.",
+          "type": "string"
+        },
+        {
+          "const": "task_update",
+          "description": "Task update.",
+          "type": "string"
+        },
+        {
+          "const": "task_list",
+          "description": "Task listing.",
+          "type": "string"
+        },
+        {
+          "const": "task_get",
+          "description": "Task read.",
+          "type": "string"
+        },
+        {
+          "const": "web_search",
+          "description": "Web search.",
+          "type": "string"
+        },
+        {
+          "const": "web_fetch",
+          "description": "Web page fetch.",
+          "type": "string"
+        },
+        {
+          "const": "agent",
+          "description": "Subagent call.",
+          "type": "string"
+        },
+        {
+          "const": "workflow",
+          "description": "Workflow run.",
+          "type": "string"
+        },
+        {
+          "const": "generic",
+          "description": "Any other tool.",
+          "type": "string"
+        }
+      ]
+    },
+    "TurnErrorKind": {
+      "description": "Kind of a turn error.",
+      "oneOf": [
+        {
+          "const": "authentication_failed",
+          "description": "The provider rejected the credentials.",
+          "type": "string"
+        }
+      ]
+    },
+    "TurnOrigin": {
+      "description": "Who started a turn.",
+      "oneOf": [
+        {
+          "const": "user",
+          "description": "The person.",
+          "type": "string"
+        },
+        {
+          "const": "scheduled",
+          "description": "A scheduled task.",
+          "type": "string"
+        },
+        {
+          "const": "task_notification",
+          "description": "A background task that finished.",
+          "type": "string"
+        }
+      ]
+    },
+    "TurnUsage": {
+      "additionalProperties": false,
+      "description": "Token counts of one turn.",
+      "properties": {
+        "cache_read_tokens": {
+          "description": "Tokens read from the cache.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cache_write_tokens": {
+          "description": "Tokens written to the cache.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "input_tokens": {
+          "description": "Input tokens.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "output_tokens": {
+          "description": "Output tokens.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens"
+      ],
+      "type": "object"
+    },
+    "UsageInfo": {
+      "additionalProperties": false,
+      "description": "Token counts of one provider response.",
+      "properties": {
+        "cache_read_tokens": {
+          "description": "Tokens read from the cache.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "cache_write_tokens": {
+          "description": "Tokens written to the cache.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "input_tokens": {
+          "description": "Input tokens.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "output_tokens": {
+          "description": "Output tokens.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "input_tokens",
+        "output_tokens"
+      ],
+      "type": "object"
+    },
+    "WireContentBlock": {
+      "description": "One block of a user message.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Text.",
+          "properties": {
+            "text": {
+              "description": "The text.",
+              "type": "string"
+            },
+            "type": {
+              "const": "text",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "text"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "WorkflowAgent": {
+      "additionalProperties": false,
+      "description": "One agent of a workflow.",
+      "properties": {
+        "duration_ms": {
+          "description": "Running time in milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "label": {
+          "description": "Agent label.",
+          "type": "string"
+        },
+        "last_tool_name": {
+          "description": "Name of the last tool the agent called.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "last_tool_summary": {
+          "description": "Summary of the last tool call.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "phase_index": {
+          "description": "Phase the agent belongs to.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "result_preview": {
+          "description": "Start of the agent's result.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/TaskState",
+          "description": "Agent state."
+        },
+        "tool_calls": {
+          "description": "Number of tool calls so far.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "label",
+        "phase_index",
+        "state",
+        "tool_calls",
+        "duration_ms"
+      ],
+      "type": "object"
+    },
+    "WorkflowArg": {
+      "additionalProperties": false,
+      "description": "One named argument of a workflow.",
+      "properties": {
+        "key": {
+          "description": "Argument name.",
+          "type": "string"
+        },
+        "value": {
+          "description": "Argument value as text.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "value"
+      ],
+      "type": "object"
+    },
+    "WorkflowPhase": {
+      "additionalProperties": false,
+      "description": "One phase of a workflow.",
+      "properties": {
+        "index": {
+          "description": "Position of the phase.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "title": {
+          "description": "Phase title.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "index",
+        "title"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "adapter_to_core": {
+      "$ref": "#/$defs/AdapterMessage"
+    },
+    "core_to_adapter": {
+      "$ref": "#/$defs/CoreMessage"
+    }
+  },
+  "required": [
+    "adapter_to_core",
+    "core_to_adapter"
+  ],
+  "title": "Speedwave harness protocol",
+  "type": "object",
+  "x-limits": {
+    "max_answer_bytes": 12288,
+    "max_commands": 4096,
+    "max_effort_len": 32,
+    "max_history_messages": 500,
+    "max_id_len": 256,
+    "max_line_bytes": 8388608,
+    "max_model_len": 128,
+    "max_options": 64,
+    "max_questions": 4,
+    "max_user_blocks": 64,
+    "max_user_message_bytes": 1000000,
+    "max_workflow_entries": 256,
+    "max_working_dir_len": 4096
+  },
+  "x-protocol-version": 1
+}

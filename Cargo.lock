@@ -6473,6 +6473,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "speedwave-harness-protocol"
+version = "0.0.0"
+dependencies = [
+ "schemars",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "speedwave-migrations"
 version = "0.0.0"
 dependencies = [
