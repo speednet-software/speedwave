@@ -1,3 +1,18 @@
+FROM rust:1-alpine@sha256:f87aa870663e2b57ec8c69de82c7eedf7383bee987eef7612c0359635eaadb41 AS adapter-builder
+
+RUN apk add --no-cache musl-dev
+
+WORKDIR /build
+
+COPY claude-adapter /build/containers/claude-adapter
+COPY crates/claude-code-adapter /build/crates/claude-code-adapter
+COPY crates/harness-protocol /build/crates/harness-protocol
+WORKDIR /build/containers/claude-adapter
+
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    cargo build --release --locked
+
 FROM node:24-bookworm-slim@sha256:2c87ef9bd3c6a3bd4b472b4bec2ce9d16354b0c574f736c476489d09f560a203
 
 ENV HOME=/home/speedwave
@@ -40,6 +55,7 @@ RUN CLAUDE_BIN=$(readlink -f /home/speedwave/.local/bin/claude) && \
     rm -f /home/speedwave/.local/bin/claude && \
     ln -sf /usr/local/bin/claude /home/speedwave/.local/bin/claude
 
+COPY --from=adapter-builder --chmod=755 /build/containers/claude-adapter/target/release/speedwave-claude-adapter /usr/local/bin/speedwave-claude-adapter
 COPY --chmod=755 osc52-copy.sh /usr/local/bin/osc52-copy.sh
 COPY --chmod=755 git-transport.sh /usr/local/bin/git-transport.sh
 COPY --chmod=755 git-credential-speedwave.sh /usr/local/bin/git-credential-speedwave.sh

@@ -170,6 +170,17 @@ teardown() {
     [ -f "$DEST/build-context/containers/mcp-servers/policies/rules.yaml" ]
 }
 
+@test "bundle script vendors crates/claude-code-adapter and crates/harness-protocol into containers/crates for the claude build context" {
+    local DEST="$SHARED_DEST"
+    [ -f "$DEST/build-context/containers/crates/claude-code-adapter/Cargo.toml" ]
+    [ -d "$DEST/build-context/containers/crates/claude-code-adapter/src" ]
+    [ ! -d "$DEST/build-context/containers/crates/claude-code-adapter/target" ]
+    [ -f "$DEST/build-context/containers/crates/harness-protocol/Cargo.toml" ]
+    [ -d "$DEST/build-context/containers/crates/harness-protocol/src" ]
+    [ ! -d "$DEST/build-context/containers/crates/harness-protocol/target" ]
+    [ -f "$DEST/build-context/containers/claude-adapter/Cargo.lock" ]
+}
+
 @test "bundle script excludes host build outputs from containers/ at copy time, at any depth (target, dist, node_modules)" {
     local copy="$DEST/containers-src"
     stage_tracked_copy "$REAL_CONTAINERS" "$copy"
@@ -243,11 +254,13 @@ EOF
 
     REAL_TAR="$real_tar" TAR_STUB_LOG="$stub_log" PATH="$stub_dir:$PATH" run "$SCRIPT"
     [ "$status" -eq 0 ]
-    [ "$(wc -l <"$stub_log" | tr -d ' ')" -eq 4 ]
+    [ "$(wc -l <"$stub_log" | tr -d ' ')" -eq 6 ]
     [ -f "$DEST/build-context/containers/proxy/src/main.rs" ]
     [ -f "$DEST/build-context/containers/crates/pii-engine/Cargo.toml" ]
     [ -f "$DEST/build-context/containers/crates/access-policy/Cargo.toml" ]
     [ -f "$DEST/build-context/containers/crates/speedwave-crypto/Cargo.toml" ]
+    [ -f "$DEST/build-context/containers/crates/claude-code-adapter/Cargo.toml" ]
+    [ -f "$DEST/build-context/containers/crates/harness-protocol/Cargo.toml" ]
 }
 
 @test "bundle script creates mcp-servers with tsconfig.base.json" {

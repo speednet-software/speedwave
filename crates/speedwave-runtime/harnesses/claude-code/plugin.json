@@ -15,7 +15,10 @@
       "containers/git-transport.sh",
       "containers/git-credential-speedwave.sh",
       "containers/speedwave-secret-env.sh",
-      "containers/speedwave-exec.sh"
+      "containers/speedwave-exec.sh",
+      "containers/claude-adapter",
+      "crates/claude-code-adapter",
+      "crates/harness-protocol"
     ]
   },
   "adapter": {

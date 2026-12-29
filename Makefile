@@ -110,7 +110,7 @@ dev-config: guard-dev-instance
         test-build-phase test-rust-run test-angular-run test-mcp-run test-desktop-build-run test-desktop-run test-run-lanes test-proxy \
         test-e2e-desktop _e2e-macos _e2e-windows test-e2e-all test-e2e-audio setup-e2e-vms \
         test-e2e-plugin-tamper-release test-engine-contract test-e2e-update-dirty \
-        check-clippy check-desktop-clippy check-proxy-clippy check-angular check-mcp check-fmt \
+        check-clippy check-desktop-clippy check-proxy-clippy check-claude-adapter-clippy check-angular check-mcp check-fmt \
         check-mcp-lint check-angular-lint generate-tauri-commands check-tauri-commands check-e2e-types check-unused check-unused-swift check-all \
         coverage coverage-rust coverage-mcp coverage-html \
         audit audit-rust audit-npm audit-root audit-mcp audit-playwright audit-desktop audit-e2e audit-office lock-office \
@@ -246,7 +246,7 @@ test: guard-not-prod-data-dir
 	@"$(MAKE)" -j$(TEST_LANES_JOBS) test-run-lanes
 	@echo "\n✅ All tests passed"
 
-check: check-clippy check-desktop-clippy check-proxy-clippy check-fmt check-mcp check-mcp-lint check-angular-lint
+check: check-clippy check-desktop-clippy check-proxy-clippy check-claude-adapter-clippy check-fmt check-mcp check-mcp-lint check-angular-lint
 	@echo "\n✅ All checks passed"
 
 clean:
@@ -745,6 +745,10 @@ check-proxy-clippy:
 	cd containers/proxy && cargo clippy --all-targets --locked -- -D warnings
 	@echo "✅ Proxy clippy: 0 warnings"
 
+check-claude-adapter-clippy:
+	cd containers/claude-adapter && cargo clippy --all-targets --locked -- -D warnings
+	@echo "✅ Claude adapter image build clippy: 0 warnings"
+
 check-mcp: $(MCP_NPM_INSTALL)
 	@echo "  Building mcp-servers/shared (required by other workspaces)..."
 	@cd mcp-servers/shared && $(NPX) tsc
@@ -768,6 +772,7 @@ check-fmt:
 	cargo fmt --all -- --check
 	cargo fmt --manifest-path desktop/src-tauri/Cargo.toml --all -- --check
 	cargo fmt --manifest-path containers/proxy/Cargo.toml --all -- --check
+	cargo fmt --manifest-path containers/claude-adapter/Cargo.toml --all -- --check
 	$(NPX) prettier --check $(PRETTIER_GLOBS)
 	@echo "✅ Format check passed"
 
@@ -796,6 +801,7 @@ check-unused: check-tauri-commands check-e2e-types $(ROOT_NPM_INSTALL) $(MCP_NPM
 	cargo shear --deny-warnings --locked
 	cargo shear --deny-warnings --locked desktop/src-tauri
 	cargo shear --deny-warnings --locked containers/proxy
+	cargo shear --deny-warnings --locked containers/claude-adapter
 	scripts/python-tool.sh vulture $$(git ls-files '*.py' | grep -v '/test_')
 	cd mcp-servers/office && ../../scripts/python-tool.sh deptry .
 	shellcheck=$$(scripts/install-shellcheck.sh) && git ls-files '*.sh' | xargs "$$shellcheck" --include=SC2329,SC2034
@@ -886,6 +892,7 @@ fmt:
 	cargo fmt --all
 	cargo fmt --manifest-path desktop/src-tauri/Cargo.toml --all
 	cargo fmt --manifest-path containers/proxy/Cargo.toml --all
+	cargo fmt --manifest-path containers/claude-adapter/Cargo.toml --all
 	$(NPX) prettier --write $(PRETTIER_GLOBS)
 	@echo "✅ Formatted"
 

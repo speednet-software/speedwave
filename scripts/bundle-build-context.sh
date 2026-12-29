@@ -56,6 +56,8 @@ copy_tree "$CONTAINERS_DIR" "$DEST/build-context/containers"
 copy_tree "$REPO_ROOT/crates/access-policy" "$DEST/build-context/containers/crates/access-policy"
 copy_tree "$REPO_ROOT/crates/pii-engine" "$DEST/build-context/containers/crates/pii-engine"
 copy_tree "$REPO_ROOT/crates/speedwave-crypto" "$DEST/build-context/containers/crates/speedwave-crypto"
+copy_tree "$REPO_ROOT/crates/claude-code-adapter" "$DEST/build-context/containers/crates/claude-code-adapter"
+copy_tree "$REPO_ROOT/crates/harness-protocol" "$DEST/build-context/containers/crates/harness-protocol"
 
 mkdir -p "$DEST/build-context/containers/mcp-servers/policies"
 cp "$MCP_SERVERS_DIR/policies/rules.yaml" "$DEST/build-context/containers/mcp-servers/policies/"

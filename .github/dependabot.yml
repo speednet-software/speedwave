@@ -18,6 +18,7 @@ updates:
       - /
       - /desktop/src-tauri
       - /containers/proxy
+      - /containers/claude-adapter
     patterns: ['*']
     multi-ecosystem-group: dependencies
     cooldown:
