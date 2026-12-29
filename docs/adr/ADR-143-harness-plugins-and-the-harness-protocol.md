@@ -20,7 +20,7 @@
 
 7. **One implementation for the CLI and Desktop.** The runtime owns the session over the protocol (`harness_session`), the sign-in probe and the "this provider needs a sign-in in this harness" predicate (`harness::auth`), and the interactive start and reap (`harness::Interactive`). Desktop's `chat.rs` feeds events to the GUI and no longer parses `stream-json`. The container name of the harness is one function. The compose service stays `claude`.
 
-8. **Claude Code is the first harness plugin.** Its pin `version_pin` in `harnesses/claude-code/plugin.json` is the one source of the Claude Code version. Its adapter is the library `crates/claude-code-adapter`, linked by the binary `speedwave-claude-adapter` of the standalone workspace `containers/claude-adapter`, built in a first stage of `containers/Containerfile.claude` as the proxy is built. It runs `claude` with the argv of before, parses `stream-json` both ways, keeps the control channel, the model soft-impose, the `AskUserQuestion` handling and the mapping of tool names to `kind`, and reads the Claude Code transcripts for history export. The tests of the moved modules moved with them.
+8. **Claude Code is the first harness plugin.** Its pin `version_pin` in `harnesses/claude-code/plugin.json` is the one source of the Claude Code version. Its adapter is the library `crates/claude-code-adapter`, linked by the binary `speedwave-claude-adapter` of the standalone workspace `containers/claude-adapter`, built in a first stage of `containers/Containerfile.claude` as the proxy is built. It runs `claude` with the argv of before, parses `stream-json` both ways, keeps the control channel, the `AskUserQuestion` handling and the mapping of tool names to `kind`, and reads the Claude Code transcripts for history export. The tests of the moved modules moved with them.
 
 ## Alternatives rejected
 
@@ -38,3 +38,7 @@
 - Two copies of a few harness facts exist on purpose, because the adapter is a standalone crate that cannot depend on the runtime: the discovery marker environment variable lives once in `harness-protocol`, while the offline proxy address the adapter sets for its discovery run is repeated in the adapter.
 - Desktop and CLI show a harness's display name from the manifest. Elements that depend on a capability (plan limits, context categories, the account model picker) are hidden when the harness does not report the capability, as they are today for non-Anthropic providers.
 - The invariants of the local-LLM rules (1 to 7) and the container security checks hold unchanged for every harness container.
+
+## Amendment (2026-12-29): the soft-impose stays in the core
+
+Decision 8 first listed the model soft-impose among what the Claude Code adapter keeps. The code keeps it in the core (`harness_session/shared.rs`, `harness_session/launch.rs`): the soft-impose compares the model of the first `init` with the model of the rendered compose, which only the core knows, and sends the result to the adapter as an ordinary `set_model` request. Decision 8 is corrected above; the adapter carries the request to Claude Code and reports the answer.
