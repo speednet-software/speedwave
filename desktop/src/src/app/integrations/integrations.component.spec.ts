@@ -852,8 +852,8 @@ describe('IntegrationsComponent', () => {
     });
   });
 
-  describe('leaving the view', () => {
-    it('cancels the active OAuth flow when the view is destroyed', async () => {
+  describe('cancelOAuthOfLeftProject()', () => {
+    it('cancels the active OAuth flow', async () => {
       await component.ngOnInit();
       component.activeOAuthRequestId = 'test-rid';
       component.oauthStatus = 'polling';
@@ -865,8 +865,7 @@ describe('IntegrationsComponent', () => {
       };
 
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
-      component.ngOnDestroy();
-      await fixture.whenStable();
+      await component.cancelOAuthOfLeftProject();
 
       expect(invokeSpy).toHaveBeenCalledWith('cancel_sharepoint_oauth');
       expect(component.activeOAuthRequestId).toBeNull();
@@ -874,13 +873,12 @@ describe('IntegrationsComponent', () => {
       expect(component.oauthStatus).toBeNull();
     });
 
-    it('cancels a starting OAuth flow when the view is destroyed', async () => {
+    it('cancels a starting OAuth flow', async () => {
       await component.ngOnInit();
       component.oauthStatus = 'starting';
 
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
-      component.ngOnDestroy();
-      await fixture.whenStable();
+      await component.cancelOAuthOfLeftProject();
 
       expect(invokeSpy).toHaveBeenCalledWith('cancel_sharepoint_oauth');
       expect(component.oauthStatus).toBeNull();
@@ -890,10 +888,22 @@ describe('IntegrationsComponent', () => {
       await component.ngOnInit();
 
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
+      await component.cancelOAuthOfLeftProject();
+
+      expect(invokeSpy).not.toHaveBeenCalledWith('cancel_sharepoint_oauth');
+    });
+
+    it('leaves a running OAuth flow alone when the view is destroyed', async () => {
+      await component.ngOnInit();
+      component.activeOAuthRequestId = 'test-rid';
+      component.oauthStatus = 'polling';
+
+      const invokeSpy = vi.spyOn(mockTauri, 'invoke');
       component.ngOnDestroy();
       await fixture.whenStable();
 
       expect(invokeSpy).not.toHaveBeenCalledWith('cancel_sharepoint_oauth');
+      expect(component.activeOAuthRequestId).toBe('test-rid');
     });
   });
 
