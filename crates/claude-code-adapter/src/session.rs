@@ -304,7 +304,7 @@ impl<W: Write> Adapter<W> {
                     settings: launch_settings.as_deref(),
                 },
                 &working_dir,
-                resume_snapshot,
+                resume_snapshot.map(|snapshot| *snapshot),
             ),
             CoreMessage::UserMessage { blocks } => {
                 self.typed_model.written(&blocks);

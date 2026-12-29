@@ -218,12 +218,12 @@ fn a_resumed_session_reports_the_cost_of_its_first_turn_without_the_cost_so_far(
         working_dir: session.work.path().to_str().unwrap().to_string(),
         launch_args: Vec::new(),
         launch_settings: None,
-        resume_snapshot: Some(ResumeSnapshot {
+        resume_snapshot: Some(Box::new(ResumeSnapshot {
             usage: TurnUsage::default(),
             total_cost: Some(0.001),
             model: None,
             context_usage: None,
-        }),
+        })),
     });
     session.send(&text("read the file"));
 

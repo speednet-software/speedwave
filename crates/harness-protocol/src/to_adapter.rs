@@ -45,7 +45,7 @@ pub enum CoreMessage {
         launch_settings: Option<String>,
         /// Totals of the session to resume, only with a session to resume.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        resume_snapshot: Option<ResumeSnapshot>,
+        resume_snapshot: Option<Box<ResumeSnapshot>>,
     },
     /// A message from the person.
     UserMessage {
