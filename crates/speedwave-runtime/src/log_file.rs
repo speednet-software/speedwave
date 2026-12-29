@@ -32,11 +32,12 @@ pub fn write_log_line(file: &mut Option<std::fs::File>, prefix: &str, line: &str
     if let Some(ref mut f) = file {
         let ts = crate::log_ts::log_timestamp();
         let sanitized = crate::log_sanitizer::sanitize(line);
-        if prefix.is_empty() {
-            let _ = writeln!(f, "{ts} {sanitized}");
+        let entry = if prefix.is_empty() {
+            format!("{ts} {sanitized}\n")
         } else {
-            let _ = writeln!(f, "{ts} {prefix}: {sanitized}");
-        }
+            format!("{ts} {prefix}: {sanitized}\n")
+        };
+        let _ = f.write_all(entry.as_bytes());
     }
 }
 
