@@ -8,10 +8,6 @@ pub fn ide_lock_dir(data_dir: &Path, project: &str) -> PathBuf {
     ide_lock_root(data_dir).join(project)
 }
 
-fn ide_lock_root(data_dir: &Path) -> PathBuf {
-    data_dir.join("ide-bridge")
-}
-
 pub(super) fn proxy_usage_dir(data_dir: &Path, project: &str) -> PathBuf {
     data_dir.join("usage").join(project).join("proxy")
 }
@@ -67,6 +63,10 @@ pub(super) fn mount_sources_and_warnings(
         log::warn!("{}", browser::unserved_warning(request.project));
     }
     Ok(())
+}
+
+fn ide_lock_root(data_dir: &Path) -> PathBuf {
+    data_dir.join("ide-bridge")
 }
 
 fn ensure_owner_only(dir: &Path) -> anyhow::Result<()> {

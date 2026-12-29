@@ -45,22 +45,6 @@ struct ManagedMachine {
     ui: Option<UiPrefsConfig>,
 }
 
-fn managed_projects_schema(generator: &mut SchemaGenerator) -> Schema {
-    let schema = generator.subschema_for::<Option<ProjectSettings>>();
-    let definitions = generator.definitions_mut();
-    let user_only = definitions
-        .get_mut(ProjectSettings::schema_name().as_ref())
-        .and_then(|definition| definition.get_mut("properties"))
-        .and_then(Value::as_object_mut);
-    if let Some(properties) = user_only {
-        for field in USER_ONLY_PROJECT_FIELDS {
-            properties.remove(field);
-        }
-    }
-    definitions.remove(SelectedIde::schema_name().as_ref());
-    schema
-}
-
 #[derive(Debug, Default, Clone)]
 pub(super) struct Managed {
     pub(super) machine: Option<Value>,
@@ -262,6 +246,22 @@ fn check_read_only_forces_on(projects: Option<&Value>, file: &Path) -> Result<()
     } else {
         Ok(())
     }
+}
+
+fn managed_projects_schema(generator: &mut SchemaGenerator) -> Schema {
+    let schema = generator.subschema_for::<Option<ProjectSettings>>();
+    let definitions = generator.definitions_mut();
+    let user_only = definitions
+        .get_mut(ProjectSettings::schema_name().as_ref())
+        .and_then(|definition| definition.get_mut("properties"))
+        .and_then(Value::as_object_mut);
+    if let Some(properties) = user_only {
+        for field in USER_ONLY_PROJECT_FIELDS {
+            properties.remove(field);
+        }
+    }
+    definitions.remove(SelectedIde::schema_name().as_ref());
+    schema
 }
 
 #[cfg(test)]
