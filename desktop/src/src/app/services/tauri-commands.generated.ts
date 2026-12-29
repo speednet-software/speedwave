@@ -108,6 +108,7 @@ export type CommandName =
   | 'list_transcription_models'
   | 'download_transcription_model'
   | 'delete_transcription_model'
+  | 'get_harness_info'
   | 'list_conversations'
   | 'get_conversation'
   | 'delete_conversation'
