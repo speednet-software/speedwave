@@ -7,9 +7,7 @@
 use super::*;
 use crate::control_request::{control_request_message, try_parse_control_request, ControlRequest};
 use crate::usage::dominant_model_by_output_tokens;
-use speedwave_harness_protocol::{
-    CommandInfo, CommandKind, NormalizedToolInput, TaskState, ToolKind,
-};
+use speedwave_harness_protocol::{NormalizedToolInput, TaskState, ToolKind};
 
 impl StreamParser {
     fn new_session(&mut self) {
