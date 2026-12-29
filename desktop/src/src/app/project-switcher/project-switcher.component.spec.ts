@@ -37,7 +37,10 @@ describe('ProjectSwitcherComponent', () => {
       imports: [ProjectSwitcherComponent],
       providers: [
         { provide: TauriService, useValue: mockTauri },
-        { provide: LoggerService, useValue: { error: mockLogError } },
+        {
+          provide: LoggerService,
+          useValue: { error: mockLogError, debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
+        },
       ],
     }).compileComponents();
 
@@ -297,6 +300,43 @@ describe('ProjectSwitcherComponent', () => {
       expect(
         fixture.nativeElement.querySelector('[data-testid="project-switcher-confirm-beta"]')
       ).not.toBeNull();
+    });
+
+    it('the confirm prompt counts the open tabs of the project that goes', async () => {
+      const chat = TestBed.inject(ChatStateService);
+      await chat.openTab('beta');
+      await chat.openTab('beta');
+      await chat.openTab('alpha');
+      component.requestRemove('beta');
+      fixture.detectChanges();
+      const count = fixture.nativeElement.querySelector(
+        '[data-testid="project-switcher-confirm-tabs-beta"]'
+      );
+      expect(count.textContent.trim()).toBe('2 open tabs will close.');
+    });
+
+    it('the confirm prompt says "tab" for a single open tab', async () => {
+      const chat = TestBed.inject(ChatStateService);
+      await chat.openTab('beta');
+      component.requestRemove('beta');
+      fixture.detectChanges();
+      const count = fixture.nativeElement.querySelector(
+        '[data-testid="project-switcher-confirm-tabs-beta"]'
+      );
+      expect(count.textContent.trim()).toBe('1 open tab will close.');
+    });
+
+    it('the confirm prompt names no tabs when the project has none open', async () => {
+      const chat = TestBed.inject(ChatStateService);
+      await chat.openTab('alpha');
+      component.requestRemove('beta');
+      fixture.detectChanges();
+      expect(
+        fixture.nativeElement.querySelector('[data-testid="project-switcher-confirm-beta"]')
+      ).not.toBeNull();
+      expect(
+        fixture.nativeElement.querySelector('[data-testid="project-switcher-confirm-tabs-beta"]')
+      ).toBeNull();
     });
 
     it('cancelRemove() restores the row without invoking the backend', () => {

@@ -232,6 +232,25 @@ describe('ChatComponent', () => {
       expect(fixture.nativeElement.querySelector('app-chat-tabs')).not.toBeNull();
     });
 
+    it.each([
+      ['checking', 'checking containers failed'],
+      ['starting', 'starting containers failed'],
+      ['rebuilding', 'rebuilding images failed'],
+      ['loading', 'project start failed'],
+    ] as const)('names the step that was running when the start failed in %s', (status, step) => {
+      projectState.setStatus('acme', status);
+      projectState.failStart('acme', 'Start failed\nsecond line');
+      fixture.detectChanges();
+
+      const view = fixture.nativeElement.querySelector('[data-testid="chat-view-starting"]');
+      expect(view.querySelector('[data-testid="chat-start-error-step"]').textContent.trim()).toBe(
+        `⚠ ${step}`
+      );
+      expect(view.querySelector('[data-testid="chat-start-error"]').textContent.trim()).toBe(
+        'Start failed\nsecond line'
+      );
+    });
+
     it('retries the start of the tab project', () => {
       projectState.failStart('acme', 'Start failed');
       fixture.detectChanges();
