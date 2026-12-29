@@ -93,6 +93,8 @@ pub(crate) async fn start_project(
     mcp_os: State<'_, SharedMcpOs>,
     ide_bridge: State<'_, SharedIdeBridge>,
 ) -> Result<(), String> {
+    check_project(&project)?;
+    let _registered = crate::project_cmd::hold_registered_project(&project).await?;
     start_host_services(&app, &mcp_os, &ide_bridge, &project);
     run_blocking(move || {
         let (rt, _) = prepared_for_start(&project)?;
@@ -126,6 +128,8 @@ pub(crate) async fn restart_project(
     mcp_os: State<'_, SharedMcpOs>,
     ide_bridge: State<'_, SharedIdeBridge>,
 ) -> Result<(), String> {
+    check_project(&project)?;
+    let _registered = crate::project_cmd::hold_registered_project(&project).await?;
     start_host_services(&app, &mcp_os, &ide_bridge, &project);
     run_blocking(move || {
         let (rt, _) = prepared_for_start(&project)?;

@@ -6,6 +6,7 @@ use crate::bridges::ide_bridge::IdeBridge;
 use crate::health;
 use crate::reconcile::SharedIdeBridge;
 use crate::system_health::{BridgeHealth, IdeBridgeSnapshot};
+use crate::types::check_project;
 use speedwave_runtime::api::settings;
 
 static START_FAILURES: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
@@ -16,22 +17,36 @@ pub(crate) fn ensure_ide_bridge_running(
     project: &str,
 ) {
     speedwave_runtime::api::firewall::ensure_firewall_rule();
-    match ide_bridge.lock() {
-        Ok(mut bridges) => {
-            if let Entry::Vacant(slot) = bridges.entry(project.to_string()) {
-                match start_bridge(app_handle, project) {
-                    Ok(bridge) => {
-                        slot.insert(bridge);
-                        failures().remove(project);
-                    }
-                    Err(e) => {
-                        log::error!("IDE Bridge start error for project={project}: {e:#}");
-                        failures().insert(project.to_string(), format!("{e:#}"));
+    ensure_running_in(ide_bridge, project, |project| {
+        start_bridge(app_handle, project)
+    });
+}
+
+fn ensure_running_in(
+    ide_bridge: &SharedIdeBridge,
+    project: &str,
+    start: impl FnOnce(&str) -> anyhow::Result<IdeBridge>,
+) {
+    if let Err(e) = check_project(project) {
+        log::error!("IDE Bridge not started for an invalid project name: {e}");
+    } else {
+        match ide_bridge.lock() {
+            Ok(mut bridges) => {
+                if let Entry::Vacant(slot) = bridges.entry(project.to_string()) {
+                    match start(project) {
+                        Ok(bridge) => {
+                            slot.insert(bridge);
+                            failures().remove(project);
+                        }
+                        Err(e) => {
+                            log::error!("IDE Bridge start error for project={project}: {e:#}");
+                            failures().insert(project.to_string(), format!("{e:#}"));
+                        }
                     }
                 }
             }
+            Err(e) => log::error!("IDE Bridge mutex poisoned: {e}"),
         }
-        Err(e) => log::error!("IDE Bridge mutex poisoned: {e}"),
     }
 }
 
@@ -146,4 +161,42 @@ fn failures() -> MutexGuard<'static, BTreeMap<String, String>> {
     START_FAILURES
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_project_name_that_is_not_a_plain_name_starts_no_bridge_and_creates_no_directory() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let bridges = SharedIdeBridge::default();
+        let mut start_calls = 0;
+
+        for name in ["../../code/repo", "a/b", "..", "", ".hidden/../x"] {
+            ensure_running_in(&bridges, name, |project| {
+                start_calls += 1;
+                std::fs::create_dir_all(data_dir.path().join(project)).unwrap();
+                anyhow::bail!("must not be reached")
+            });
+        }
+
+        assert_eq!(start_calls, 0);
+        assert!(bridges.lock().unwrap().is_empty());
+        assert_eq!(std::fs::read_dir(data_dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_valid_project_name_reaches_the_start() {
+        let bridges = SharedIdeBridge::default();
+        let mut started_for = None;
+
+        ensure_running_in(&bridges, "resql", |project| {
+            started_for = Some(project.to_string());
+            anyhow::bail!("address in use")
+        });
+
+        assert_eq!(started_for.as_deref(), Some("resql"));
+        assert!(failures().remove("resql").is_some());
+    }
 }
