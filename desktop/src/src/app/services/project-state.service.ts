@@ -136,6 +136,8 @@ export class ProjectStateService {
   readonly bootProject = signal<string | null>(null);
   private readonly starts = signal<ReadonlyMap<string, ProjectStart>>(new Map());
   readonly status = computed(() => this.statusOf(this.bootProject()));
+  private markLoaded: () => void = () => undefined;
+  private readonly loaded = new Promise<void>((resolve) => (this.markLoaded = resolve));
   private readonly restartingSignal = signal(false);
   /** Whether a container restart runs (signal read). */
   get restarting(): boolean {
@@ -303,6 +305,12 @@ export class ProjectStateService {
     };
   }
 
+  /** Resolves once the project list is read, reading it first when nothing has. */
+  async whenLoaded(): Promise<void> {
+    void this.init();
+    await this.loaded;
+  }
+
   /** Loads the projects and starts the default project. */
   async init(): Promise<void> {
     if (this.initialized) return;
@@ -313,6 +321,7 @@ export class ProjectStateService {
       this.projects.set(result.projects);
       this.defaultProject.set(result.default_project);
       this.bootProject.set(result.default_project);
+      this.markLoaded();
 
       const bundleStatus = await getBundleReconcileState<BundleReconcileStatus>(this.tauri);
       if (bundleStatus.in_progress && result.default_project) {
@@ -322,6 +331,7 @@ export class ProjectStateService {
         await this.ensureContainersRunning();
       }
     } catch (err) {
+      this.markLoaded();
       if (!this.tauri.isRunningInTauri()) {
         return;
       }

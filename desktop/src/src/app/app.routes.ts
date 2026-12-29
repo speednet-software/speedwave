@@ -28,18 +28,21 @@ export const routes: Routes = [
       },
       {
         path: 'projects',
+        canDeactivate: [settingsUnsavedChangesGuard],
         loadComponent: () =>
           import('./projects/projects.component').then((m) => m.ProjectsComponent),
       },
       {
         path: 'projects/:project/plugins/:slug',
         canActivate: [projectPluginGuard],
+        canDeactivate: [settingsUnsavedChangesGuard],
         loadComponent: () =>
           import('./projects/projects.component').then((m) => m.ProjectsComponent),
       },
       {
         path: 'projects/:project/:section',
         canActivate: [projectSectionGuard],
+        canDeactivate: [settingsUnsavedChangesGuard],
         loadComponent: () =>
           import('./projects/projects.component').then((m) => m.ProjectsComponent),
       },

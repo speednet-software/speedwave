@@ -5,7 +5,6 @@ import {
   ElementRef,
   OnDestroy,
   OnInit,
-  computed,
   inject,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
@@ -19,7 +18,6 @@ import { UpdateSectionComponent } from './update-section/update-section.componen
 import { NotificationsSectionComponent } from './notifications-section/notifications-section.component';
 import { ExperimentalSectionComponent } from './experimental-section/experimental-section.component';
 import { SleepSectionComponent } from './sleep-section/sleep-section.component';
-import { ModalOverlayComponent } from '../shell/modal-overlay/modal-overlay.component';
 import { PluginCatalogComponent } from './plugin-catalog/plugin-catalog.component';
 import { SettingsDirtyService } from './settings-dirty.service';
 
@@ -75,7 +73,6 @@ const MODE_CARDS: readonly ModeCard[] = THEME_MODES.map((id) => ({
     NotificationsSectionComponent,
     SleepSectionComponent,
     ExperimentalSectionComponent,
-    ModalOverlayComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
@@ -207,25 +204,6 @@ const MODE_CARDS: readonly ModeCard[] = THEME_MODES.map((id) => ({
         />
       </div>
     </div>
-
-    <app-modal-overlay
-      [open]="dirty.promptOpen()"
-      kicker="⚠ unsaved changes"
-      kickerColor="amber"
-      modalTitle="Unsaved changes"
-      [body]="unsavedBody()"
-      primaryLabel="save"
-      secondaryLabel=""
-      tertiaryLabel="discard"
-      [showClose]="true"
-      testId="settings-unsaved-modal"
-      primaryTestId="unsaved-save-btn"
-      tertiaryTestId="unsaved-discard-btn"
-      closeTestId="unsaved-close-btn"
-      (primary)="dirty.resolvePrompt('save')"
-      (tertiary)="dirty.resolvePrompt('discard')"
-      (closed)="dirty.resolvePrompt('stay')"
-    />
   `,
 })
 export class SettingsComponent implements OnInit, OnDestroy {
@@ -238,16 +216,7 @@ export class SettingsComponent implements OnInit, OnDestroy {
   /** Theme service exposed to the template so card click handlers can switch accents. */
   readonly theme = inject(ThemeService);
   readonly flags = inject(FeatureFlagsService);
-  /** Dirty-section registry exposed to the template for the leave prompt. */
-  readonly dirty = inject(SettingsDirtyService);
-
-  /** Modal body naming every dirty section; falls back to a generic message once the list empties. */
-  readonly unsavedBody = computed(() => {
-    const names = this.dirty.dirtySectionNames();
-    return names.length
-      ? `Unsaved changes in: ${names.join(', ')}. Save before leaving?`
-      : 'Unsaved changes. Save before leaving?';
-  });
+  private readonly dirty = inject(SettingsDirtyService);
 
   private router = inject(Router);
   private route = inject(ActivatedRoute);

@@ -1,5 +1,4 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Router, RouterModule } from '@angular/router';
 import { SettingsComponent } from './settings.component';
@@ -376,51 +375,7 @@ describe('SettingsComponent', () => {
     });
   });
 
-  describe('unsaved-changes modal', () => {
-    afterEach(() => {
-      TestBed.inject(SettingsDirtyService).resolvePrompt('stay');
-    });
-
-    it('renders the modal with the dirty section names while a prompt is open', async () => {
-      const registry = TestBed.inject(SettingsDirtyService);
-      registry.register({ name: 'Telemetry', isDirty: signal(true), save: async () => {} });
-      component.ngOnInit();
-      await fixture.whenStable();
-      const pending = registry.confirmLeave();
-      fixture.changeDetectorRef.markForCheck();
-      fixture.detectChanges();
-      const modal = document.querySelector('[data-testid="settings-unsaved-modal"]');
-      expect(modal).not.toBeNull();
-      expect(document.querySelector('[data-testid="modal-body"]')?.textContent).toContain(
-        'Telemetry'
-      );
-      expect(document.querySelector('[data-testid="unsaved-stay-btn"]')).toBeNull();
-      (document.querySelector('[data-testid="unsaved-close-btn"]') as HTMLElement).click();
-      await expect(pending).resolves.toBe('stay');
-    });
-
-    it('save and discard buttons resolve their choices and the close ✕ resolves stay', async () => {
-      const registry = TestBed.inject(SettingsDirtyService);
-      registry.register({ name: 'Security', isDirty: signal(true), save: async () => {} });
-      component.ngOnInit();
-      await fixture.whenStable();
-      const pending = registry.confirmLeave();
-      fixture.changeDetectorRef.markForCheck();
-      fixture.detectChanges();
-      (document.querySelector('[data-testid="unsaved-save-btn"]') as HTMLElement).click();
-      await expect(pending).resolves.toBe('save');
-      const pending2 = registry.confirmLeave();
-      fixture.changeDetectorRef.markForCheck();
-      fixture.detectChanges();
-      (document.querySelector('[data-testid="unsaved-discard-btn"]') as HTMLElement).click();
-      await expect(pending2).resolves.toBe('discard');
-      const pending3 = registry.confirmLeave();
-      fixture.changeDetectorRef.markForCheck();
-      fixture.detectChanges();
-      (document.querySelector('[data-testid="unsaved-close-btn"]') as HTMLElement).click();
-      await expect(pending3).resolves.toBe('stay');
-    });
-
+  describe('factory reset', () => {
     it('factory reset suppresses the next leave prompt', () => {
       const registry = TestBed.inject(SettingsDirtyService);
       const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);

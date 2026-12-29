@@ -32,6 +32,7 @@ import { UiStateService } from '../services/ui-state.service';
 import { CommandPaletteComponent } from './command-palette/command-palette.component';
 import { ModalOverlayComponent } from './modal-overlay/modal-overlay.component';
 import { NavRailComponent, type NavRailEntry } from './nav-rail/nav-rail.component';
+import { UnsavedChangesModalComponent } from '../settings/unsaved-changes-modal.component';
 import { PendingChangesBarComponent } from '../shared/pending-changes-bar/pending-changes-bar.component';
 import { SpinIconComponent } from '../shared/spin-icon.component';
 import { CloudStorageModalComponent } from '../shared/cloudstorage-modal/cloudstorage-modal.component';
@@ -64,6 +65,7 @@ const BROWSER_ENTRY_ID = 'browser';
     NavRailComponent,
     ModalOverlayComponent,
     CommandPaletteComponent,
+    UnsavedChangesModalComponent,
     SpinIconComponent,
     CloudStorageModalComponent,
     SecretStoreDialogComponent,
@@ -154,6 +156,7 @@ const BROWSER_ENTRY_ID = 'browser';
 
       <!-- Command palette modal — ⌘K opens, ESC (handled in shell) closes. -->
       <app-command-palette />
+      <app-unsaved-changes-modal />
     </div>
   `,
 })
