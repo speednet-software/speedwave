@@ -167,12 +167,11 @@ describe('CommandPaletteComponent', () => {
       navSpy.mockRestore();
     });
 
-    it('renders the actions section with 5 actions', () => {
+    it('renders the actions section with 4 actions', () => {
       const section = q('[data-testid="palette-section-actions"]');
       expect(section).not.toBeNull();
       expect(q('[data-testid="palette-item-action-new-conversation"]')).not.toBeNull();
       expect(q('[data-testid="palette-item-action-install-plugin"]')).not.toBeNull();
-      expect(q('[data-testid="palette-item-action-restart-containers"]')).not.toBeNull();
       expect(q('[data-testid="palette-item-action-check-updates"]')).not.toBeNull();
       expect(q('[data-testid="palette-item-action-toggle-sidebar"]')).not.toBeNull();
     });
@@ -288,16 +287,6 @@ describe('CommandPaletteComponent', () => {
       expect(navSpy).toHaveBeenCalledWith('/integrations');
       expect(ui.paletteOpen()).toBe(false);
       navSpy.mockRestore();
-    });
-
-    it('clicking "restart containers" requests a restart', async () => {
-      const spy = vi.spyOn(projectState, 'requestRestart');
-      const btn = q('[data-testid="palette-item-action-restart-containers"]') as HTMLElement;
-      btn.click();
-      await fixture.whenStable();
-      expect(spy).toHaveBeenCalled();
-      expect(ui.paletteOpen()).toBe(false);
-      spy.mockRestore();
     });
 
     it('clicking "toggle sidebar" toggles UiState', async () => {

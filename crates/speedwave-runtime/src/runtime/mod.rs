@@ -52,6 +52,10 @@ pub(crate) trait ContainerRuntime: Send + Sync {
     fn compose_up(&self, project: &str) -> anyhow::Result<()>;
     fn compose_down(&self, project: &str) -> anyhow::Result<()>;
     fn compose_ps(&self, project: &str) -> anyhow::Result<Vec<Value>>;
+    fn engine_ps_all(&self, label_filter: &str, format: &str) -> anyhow::Result<String>;
+    fn inspect_containers(&self, ids: &[String]) -> anyhow::Result<String>;
+    fn compose_stop(&self, project: &str) -> anyhow::Result<()>;
+    fn stop_container(&self, container: &str) -> anyhow::Result<()>;
     fn container_exec(&self, container: &str, cmd: &[&str]) -> Command;
     fn container_exec_piped(&self, container: &str, cmd: &[&str]) -> anyhow::Result<Command>;
     fn is_available(&self) -> bool;
@@ -492,6 +496,16 @@ pub(crate) fn validate_builtin_service_name(service: &str) -> anyhow::Result<()>
     }
 }
 
+fn validate_service_name(service: &str) -> anyhow::Result<()> {
+    let mut chars = service.chars();
+    let valid = chars
+        .next()
+        .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_');
+    anyhow::ensure!(valid, "'{service}' is not a valid compose service name");
+    Ok(())
+}
+
 fn project_has_compose_file_in(data_dir: &std::path::Path, project: &str) -> bool {
     crate::compose::compose_output_path_in(data_dir, project).is_ok_and(|p| p.exists())
 }
@@ -772,11 +786,25 @@ fn log_container_states(runtime: &LockedRuntime, project: &str, when: &str) {
     }
 }
 
-/// Probes a container until it can run an exec, surfacing health failures.
+/// Recovers the stack through `recovery` when the container cannot exec.
 pub fn ensure_exec_healthy(
     runtime: &LockedRuntime,
     project: &str,
     container: &str,
+    recovery: &crate::settings::ApplyInput<'_>,
+) -> anyhow::Result<()> {
+    ensure_exec_healthy_with(runtime, project, container, |runtime| {
+        crate::settings::apply_with(runtime, project, recovery)
+            .map(|_| ())
+            .map_err(anyhow::Error::from)
+    })
+}
+
+fn ensure_exec_healthy_with(
+    runtime: &LockedRuntime,
+    project: &str,
+    container: &str,
+    recreate: impl FnOnce(&LockedRuntime) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
     log::debug!("probing container '{container}'");
     match probe_container_exec(runtime, container) {
@@ -807,7 +835,7 @@ pub fn ensure_exec_healthy(
             }
         }
     }
-    runtime.compose_up_recreate(project).map_err(|e| {
+    recreate(runtime).map_err(|e| {
         let msg = e.to_string().to_ascii_lowercase();
         if msg.contains(NO_SUCH_IMAGE_FRAGMENT) || msg.contains("image not found") {
             anyhow::anyhow!(
@@ -1578,6 +1606,20 @@ pub(crate) mod test_support {
         .expect("utf8 script")
     }
 
+    #[cfg(unix)]
+    pub(crate) fn args_seen_by_fake_nerdctl(remote_cmd: &str) -> Vec<String> {
+        let fake = "nerdctl() { for a in \"$@\"; do printf '%s\\n' \"$a\"; done; }\n";
+        let output = crate::binary::system_command("sh")
+            .args(["-c", &format!("{fake}{remote_cmd}")])
+            .output()
+            .unwrap();
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
     pub(crate) fn assert_quoting_roundtrips(
         remote_cmd: &str,
         expected_argv: &[&str],
@@ -1753,6 +1795,18 @@ mod tests {
         }
         fn compose_ps(&self, _: &str) -> anyhow::Result<Vec<serde_json::Value>> {
             Ok(vec![])
+        }
+        fn engine_ps_all(&self, _: &str, _: &str) -> anyhow::Result<String> {
+            Ok(String::new())
+        }
+        fn inspect_containers(&self, _: &[String]) -> anyhow::Result<String> {
+            Ok(String::new())
+        }
+        fn compose_stop(&self, _: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn stop_container(&self, _: &str) -> anyhow::Result<()> {
+            Ok(())
         }
         fn container_exec(&self, _: &str, _: &[&str]) -> std::process::Command {
             std::process::Command::new("true")
@@ -2941,10 +2995,14 @@ services:
         assert!(!handles.was_recreated());
     }
 
+    fn recreate_proj(runtime: &LockedRuntime) -> anyhow::Result<()> {
+        runtime.compose_up_recreate("proj")
+    }
+
     #[test]
     fn test_ensure_exec_healthy_noop_when_healthy() {
         let (rt, handles) = MockRuntimeBuilder::new().build();
-        ensure_exec_healthy(&rt, "proj", "container").unwrap();
+        ensure_exec_healthy_with(&rt, "proj", "container", recreate_proj).unwrap();
         assert!(
             !handles.was_recreated(),
             "compose_up_recreate should NOT be called when container is healthy"
@@ -2956,7 +3014,7 @@ services:
         let (rt, handles) = MockRuntimeBuilder::new()
             .push_exec_piped_failure(STALE_MOUNT_STDERR)
             .build();
-        ensure_exec_healthy(&rt, "proj", "container").unwrap();
+        ensure_exec_healthy_with(&rt, "proj", "container", recreate_proj).unwrap();
         assert!(
             handles.was_recreated(),
             "compose_up_recreate should be called for stale container"
@@ -2968,7 +3026,7 @@ services:
         let (rt, handles) = MockRuntimeBuilder::new()
             .push_exec_piped_failure("connection refused")
             .build();
-        let err = ensure_exec_healthy(&rt, "proj", "container").unwrap_err();
+        let err = ensure_exec_healthy_with(&rt, "proj", "container", recreate_proj).unwrap_err();
         assert!(
             err.to_string().contains("connection refused"),
             "non-stale error should propagate: {err}"
@@ -2985,7 +3043,7 @@ services:
             .push_exec_piped_failure(STALE_MOUNT_STDERR)
             .with_fail_on_recreate(&["proj"])
             .build();
-        let err = ensure_exec_healthy(&rt, "proj", "container").unwrap_err();
+        let err = ensure_exec_healthy_with(&rt, "proj", "container", recreate_proj).unwrap_err();
         assert!(
             err.to_string().contains("Please restart Speedwave"),
             "recovery failure should include actionable message: {err}"
@@ -2998,7 +3056,7 @@ services:
             .push_exec_piped_failure(STALE_MOUNT_STDERR)
             .push_exec_piped_failure(STALE_MOUNT_STDERR)
             .build();
-        let err = ensure_exec_healthy(&rt, "proj", "container").unwrap_err();
+        let err = ensure_exec_healthy_with(&rt, "proj", "container", recreate_proj).unwrap_err();
         assert!(
             handles.was_recreated(),
             "compose_up_recreate should be called"
@@ -3019,7 +3077,7 @@ services:
         let (rt, handles) = MockRuntimeBuilder::new()
             .push_exec_piped_failure("no such container: speedwave_test_claude")
             .build();
-        ensure_exec_healthy(&rt, "proj", "container").unwrap();
+        ensure_exec_healthy_with(&rt, "proj", "container", recreate_proj).unwrap();
         assert!(
             handles.was_recreated(),
             "compose_up_recreate should be called for missing container"
@@ -3031,7 +3089,7 @@ services:
         let (rt, handles) = MockRuntimeBuilder::new()
             .push_exec_piped_failure("container not found")
             .build();
-        ensure_exec_healthy(&rt, "proj", "container").unwrap();
+        ensure_exec_healthy_with(&rt, "proj", "container", recreate_proj).unwrap();
         assert!(
             handles.was_recreated(),
             "compose_up_recreate should be called for 'not found' container"
@@ -3046,7 +3104,7 @@ services:
                  msg=\"cannot exec in a stopped state\"",
             )
             .build();
-        ensure_exec_healthy(&rt, "proj", "container").unwrap();
+        ensure_exec_healthy_with(&rt, "proj", "container", recreate_proj).unwrap();
         assert!(
             handles.was_recreated(),
             "compose_up_recreate should be called for stopped container"
@@ -3442,6 +3500,25 @@ services:
             vec!["abcdef".to_string(), "normal".to_string()],
             "round-trip after null strip should yield cleaned argv"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_engine_listing_template_reaches_nerdctl_unchanged_through_a_real_shell() {
+        let template = r#"{"id":{{json .ID}},"label":{{json (.Label "a b")}},"x":"it's"}"#;
+        let argv = [
+            "nerdctl",
+            "ps",
+            "-a",
+            "--filter",
+            "label=com.docker.compose.project",
+            "--format",
+            template,
+        ];
+
+        let seen = test_support::args_seen_by_fake_nerdctl(&shell_quote_argv(&argv));
+
+        assert_eq!(seen, argv[1..].to_vec());
     }
 
     #[test]

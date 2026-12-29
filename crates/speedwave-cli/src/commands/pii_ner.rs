@@ -3,7 +3,8 @@ use std::sync::Arc;
 use speedwave_runtime::api::pii_ner_service::{
     demand_for_attach, demand_for_start, project_wants_ner, Demand, DetectorHost, Guardian,
 };
-use speedwave_runtime::api::runtime::LockedRuntime;
+use speedwave_runtime::api::runtime::{detect_runtime, LockedRuntime};
+use speedwave_runtime::api::settings::apply_managed_change;
 
 use crate::project_command::ProjectContext;
 use crate::redact_err;
@@ -24,24 +25,41 @@ impl SessionDetector {
 
     fn ensure_with(project: &ProjectContext, demand: impl FnOnce() -> Demand) -> Self {
         let host = Arc::new(DetectorHost::without_firewall_rule());
-        let mut guardian = None;
-        if project_wants_ner(&project.user_config, &project.name) {
+        let wants_ner = project_wants_ner(&project.name);
+        if wants_ner {
             if let Err(e) = host.ensure(demand) {
                 err!(
                     "Warning: the PII NER detector could not start: {}",
                     redact_err(&e)
                 );
             }
-            guardian = Guardian::watch_running_stacks(Arc::clone(&host))
-                .inspect_err(|e| log::warn!("PII NER detector guardian did not start: {e}"))
-                .ok();
         }
+        let watched = wants_ner.then(|| Arc::clone(&host));
+        let guardian = Guardian::watch_session(watched, managed_change_check(project.name.clone()))
+            .inspect_err(|e| log::warn!("session guardian did not start: {e}"))
+            .ok();
         Self { host, guardian }
     }
 
     pub(super) fn release_at_exit(&mut self) {
         let host = &self.host;
         stop_guardian_then(&mut self.guardian, || host.release_at_exit());
+    }
+}
+
+fn managed_change_check(project: String) -> impl FnMut() + Send + 'static {
+    let mut last_failure: Option<String> = None;
+    move || {
+        let rt = detect_runtime();
+        let failure = apply_managed_change(&rt, &project, None)
+            .err()
+            .map(|e| redact_err(&e));
+        if failure != last_failure {
+            if let Some(reason) = &failure {
+                log::warn!("organization change could not be applied: {reason}");
+            }
+            last_failure = failure;
+        }
     }
 }
 

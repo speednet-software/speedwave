@@ -96,38 +96,41 @@ fn rewrite_desktop_bracketed_level(line: &str) -> String {
 
 pub(crate) fn prefix_lines(source: &str, raw: &str, project: Option<&str>) -> String {
     let mut out = String::with_capacity(raw.len() + raw.lines().count() * (source.len() + 4));
-    for line in raw.split('\n') {
-        if line.is_empty() {
-            continue;
-        }
-        if has_source_prefix(line) {
-            if let Some(proj) = project {
-                if let Some((container, rest)) = line.split_once(" | ") {
-                    let normalised = speedwave_runtime::api::consts::strip_compose_container_prefix(
-                        container, proj,
-                    );
-                    out.push_str(normalised);
-                    out.push_str(" | ");
-                    out.push_str(rest);
-                    out.push('\n');
-                    continue;
-                }
+    for line in raw.split('\n').filter(|line| !line.is_empty()) {
+        match (split_compose_line(line), project) {
+            (Some((container, rest)), Some(proj)) => {
+                out.push_str(&compose_service(container, proj));
+                out.push_str(" | ");
+                out.push_str(rest);
             }
-            out.push_str(line);
-            out.push('\n');
-            continue;
+            (Some(_), None) => out.push_str(line),
+            (None, _) => {
+                let normalized = if source == "desktop" || source == "cli" {
+                    rewrite_desktop_bracketed_level(line)
+                } else {
+                    line.to_string()
+                };
+                out.push_str(source);
+                out.push_str(" | ");
+                out.push_str(&normalized);
+            }
         }
-        let normalized = if source == "desktop" || source == "cli" {
-            rewrite_desktop_bracketed_level(line)
-        } else {
-            line.to_string()
-        };
-        out.push_str(source);
-        out.push_str(" | ");
-        out.push_str(&normalized);
         out.push('\n');
     }
     out
+}
+
+fn split_compose_line(line: &str) -> Option<(&str, &str)> {
+    if !has_source_prefix(line) {
+        return None;
+    }
+    let (container, rest) = line.split_once('|')?;
+    Some((container.trim_end(), rest.strip_prefix(' ').unwrap_or(rest)))
+}
+
+fn compose_service(container: &str, project: &str) -> String {
+    speedwave_runtime::api::consts::compose_service_name(container, project)
+        .unwrap_or_else(|| container.to_string())
 }
 
 pub(crate) struct LogSources {
@@ -160,8 +163,67 @@ pub(crate) fn merge_log_sources(sources: LogSources, project: &str) -> String {
 
 const COMPOSE_LOGS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
-static COMPOSE_LOGS_IN_FLIGHT: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+static COMPOSE_LOGS_IN_FLIGHT: std::sync::Mutex<std::collections::BTreeSet<String>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+async fn fetch_compose_logs_bounded(projects: Vec<String>, tail: u32) -> String {
+    compose_logs_of(projects, tail, COMPOSE_LOGS_TIMEOUT, read_compose_logs).await
+}
+
+async fn compose_logs_of(
+    projects: Vec<String>,
+    tail: u32,
+    timeout: std::time::Duration,
+    read: fn(&str, u32) -> String,
+) -> String {
+    let mut combined = String::new();
+    for (index, project) in projects.iter().enumerate() {
+        let raw = project_compose_logs(project, tail, timeout, read).await;
+        combined.push_str(&if index == 0 {
+            raw
+        } else {
+            qualify_compose_sources(&raw, project)
+        });
+        combined.push('\n');
+    }
+    combined
+}
+
+async fn project_compose_logs(
+    project: &str,
+    tail: u32,
+    timeout: std::time::Duration,
+    read: fn(&str, u32) -> String,
+) -> String {
+    let Some(guard) = InFlightGuard::claim(project) else {
+        return compose_busy_marker();
+    };
+    let name = project.to_string();
+    let handle = tokio::task::spawn_blocking(move || {
+        let _guard = guard;
+        read(&name, tail)
+    });
+    match tokio::time::timeout(timeout, handle).await {
+        Ok(Ok(logs)) => logs,
+        Ok(Err(e)) => {
+            log::warn!("compose logs task of '{project}' failed: {e}");
+            String::new()
+        }
+        Err(_) => {
+            log::warn!("compose logs of '{project}' timed out, container engine busy");
+            compose_busy_marker()
+        }
+    }
+}
+
+fn read_compose_logs(project: &str, tail: u32) -> String {
+    let rt = speedwave_runtime::api::runtime::detect_runtime();
+    if rt.is_available() {
+        rt.compose_logs(project, tail).unwrap_or_default()
+    } else {
+        String::new()
+    }
+}
 
 fn compose_busy_marker() -> String {
     format!(
@@ -170,49 +232,54 @@ fn compose_busy_marker() -> String {
     )
 }
 
-async fn fetch_compose_logs_bounded(project: String, tail: u32) -> String {
-    use std::sync::atomic::Ordering;
-    if COMPOSE_LOGS_IN_FLIGHT
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .is_err()
-    {
-        return compose_busy_marker();
+fn qualify_compose_sources(raw: &str, project: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for line in raw.split('\n').filter(|line| !line.is_empty()) {
+        match split_compose_line(line) {
+            Some((container, rest)) => {
+                let service = compose_service(container, project);
+                out.push_str(&format!("{project}.{service} | {rest}"));
+            }
+            None => out.push_str(line),
+        }
+        out.push('\n');
     }
-    struct InFlightGuard;
-    impl Drop for InFlightGuard {
-        fn drop(&mut self) {
-            COMPOSE_LOGS_IN_FLIGHT.store(false, std::sync::atomic::Ordering::SeqCst);
-        }
+    out
+}
+
+struct InFlightGuard(String);
+
+impl InFlightGuard {
+    fn claim(project: &str) -> Option<Self> {
+        let claimed = COMPOSE_LOGS_IN_FLIGHT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(project.to_string());
+        claimed.then(|| Self(project.to_string()))
     }
-    let handle = tokio::task::spawn_blocking(move || {
-        let _guard = InFlightGuard;
-        let rt = speedwave_runtime::api::runtime::detect_runtime();
-        if rt.is_available() {
-            rt.compose_logs(&project, tail).unwrap_or_default()
-        } else {
-            String::new()
-        }
-    });
-    match tokio::time::timeout(COMPOSE_LOGS_TIMEOUT, handle).await {
-        Ok(Ok(s)) => s,
-        Ok(Err(e)) => {
-            log::warn!("compose logs task failed: {e}");
-            String::new()
-        }
-        Err(_) => {
-            log::warn!("compose logs timed out — container engine busy");
-            compose_busy_marker()
-        }
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        COMPOSE_LOGS_IN_FLIGHT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.0);
     }
 }
 
 #[tauri::command]
-pub(crate) async fn get_all_logs(project: String, tail: Option<u32>) -> Result<String, String> {
+pub(crate) async fn get_all_logs(
+    project: String,
+    tail: Option<u32>,
+    also_projects: Option<Vec<String>>,
+) -> Result<String, String> {
     check_project(&project)?;
+    let compose_projects = log_projects(&project, also_projects)?;
     let tail_u32 = tail.unwrap_or(200).min(10_000);
     let tail_us = tail_u32 as usize;
 
-    let compose = fetch_compose_logs_bounded(project.clone(), tail_u32).await;
+    let compose = fetch_compose_logs_bounded(compose_projects, tail_u32).await;
 
     tokio::task::spawn_blocking(move || -> Result<String, String> {
         let desktop = match desktop_log_dir() {
@@ -244,6 +311,17 @@ pub(crate) async fn get_all_logs(project: String, tail: Option<u32>) -> Result<S
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+fn log_projects(project: &str, also: Option<Vec<String>>) -> Result<Vec<String>, String> {
+    let mut projects = vec![project.to_string()];
+    for other in also.unwrap_or_default() {
+        check_project(&other)?;
+        if !projects.contains(&other) {
+            projects.push(other);
+        }
+    }
+    Ok(projects)
 }
 
 #[cfg(test)]
@@ -501,7 +579,7 @@ mod tests {
         let raw = format!("{prefix}_my_proj_mcp_hub | line a\nother_container | line b");
         let out = prefix_lines("compose", &raw, Some("my_proj"));
         assert!(
-            out.contains("mcp_hub | line a"),
+            out.contains("mcp-hub | line a"),
             "prefix must be stripped, got: {out}"
         );
         assert!(
@@ -795,6 +873,56 @@ mod tests {
     }
 
     #[test]
+    fn qualify_compose_sources_names_the_project_before_the_service() {
+        let prefix = speedwave_runtime::api::consts::compose_prefix();
+        let raw = format!("{prefix}_acme_mcp-hub | [14:34:02] INFO  hello\ncontinued line\n");
+
+        let out = qualify_compose_sources(&raw, "acme");
+
+        assert_eq!(
+            out,
+            "acme.mcp-hub | [14:34:02] INFO  hello\ncontinued line\n"
+        );
+    }
+
+    #[test]
+    fn compose_lines_of_the_engine_get_the_compose_service_name() {
+        let prefix = speedwave_runtime::api::consts::compose_prefix();
+        let raw = format!(
+            "{prefix}_alpha_mcp_slack |{{\"level\":\"info\"}}\n{prefix}_alpha_claude   | ready\n"
+        );
+
+        assert_eq!(
+            prefix_lines("compose", &raw, Some("alpha")),
+            "mcp-slack | {\"level\":\"info\"}\nclaude | ready\n"
+        );
+        assert_eq!(
+            qualify_compose_sources(&raw, "alpha"),
+            "alpha.mcp-slack | {\"level\":\"info\"}\nalpha.claude | ready\n"
+        );
+    }
+
+    #[test]
+    fn log_projects_lists_the_primary_first_without_duplicates() {
+        let projects = log_projects(
+            "acme",
+            Some(vec![
+                "globex".to_string(),
+                "acme".to_string(),
+                "globex".to_string(),
+            ]),
+        )
+        .unwrap();
+
+        assert_eq!(projects, vec!["acme", "globex"]);
+    }
+
+    #[test]
+    fn log_projects_refuses_an_invalid_project_name() {
+        assert!(log_projects("acme", Some(vec!["../x".to_string()])).is_err());
+    }
+
+    #[test]
     fn compose_busy_marker_has_parseable_shape() {
         let marker = compose_busy_marker();
         assert!(marker.starts_with("compose | 2"), "got: {marker}");
@@ -802,16 +930,88 @@ mod tests {
         assert!(marker.ends_with('\n'), "got: {marker}");
     }
 
-    #[test]
-    fn fetch_compose_logs_skips_when_another_fetch_is_in_flight() {
-        use std::sync::atomic::Ordering;
-        let rt = tokio::runtime::Builder::new_current_thread()
+    fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
+        tokio::runtime::Builder::new_current_thread()
             .enable_time()
             .build()
-            .unwrap();
-        COMPOSE_LOGS_IN_FLIGHT.store(true, Ordering::SeqCst);
-        let out = rt.block_on(fetch_compose_logs_bounded("p".to_string(), 10));
-        COMPOSE_LOGS_IN_FLIGHT.store(false, Ordering::SeqCst);
+            .unwrap()
+            .block_on(future)
+    }
+
+    fn mock_compose_logs(project: &str, _tail: u32) -> String {
+        let prefix = speedwave_runtime::api::consts::compose_prefix();
+        match project {
+            "slow-p" => {
+                std::thread::sleep(std::time::Duration::from_millis(400));
+                format!("{prefix}_slow-p_claude | slow line\n")
+            }
+            other => format!("{prefix}_{other}_claude | line of {other}\n"),
+        }
+    }
+
+    #[test]
+    fn a_project_whose_fetch_is_in_flight_gets_the_busy_marker() {
+        let _held = InFlightGuard::claim("busy-p").unwrap();
+
+        let out = block_on(compose_logs_of(
+            vec!["busy-p".to_string()],
+            10,
+            std::time::Duration::from_secs(1),
+            mock_compose_logs,
+        ));
+
         assert!(out.contains("container logs unavailable"), "got: {out}");
+    }
+
+    #[test]
+    fn a_busy_project_does_not_drop_the_lines_of_the_others() {
+        let _held = InFlightGuard::claim("busy2-p").unwrap();
+
+        let out = block_on(compose_logs_of(
+            vec![
+                "first-p".to_string(),
+                "busy2-p".to_string(),
+                "third-p".to_string(),
+            ],
+            10,
+            std::time::Duration::from_secs(1),
+            mock_compose_logs,
+        ));
+
+        assert!(out.contains("line of first-p"), "got: {out}");
+        assert!(
+            out.contains("third-p.claude | line of third-p"),
+            "got: {out}"
+        );
+        assert!(out.contains("container logs unavailable"), "got: {out}");
+    }
+
+    #[test]
+    fn a_project_that_times_out_is_skipped_for_that_poll_only() {
+        let out = block_on(compose_logs_of(
+            vec!["slow-p".to_string(), "fast-p".to_string()],
+            10,
+            std::time::Duration::from_millis(50),
+            mock_compose_logs,
+        ));
+
+        assert!(!out.contains("slow line"), "got: {out}");
+        assert!(out.contains("container logs unavailable"), "got: {out}");
+        assert!(out.contains("fast-p.claude | line of fast-p"), "got: {out}");
+    }
+
+    #[test]
+    fn a_project_that_timed_out_is_busy_until_its_read_ends() {
+        block_on(async {
+            let timeout = std::time::Duration::from_millis(50);
+            let first = project_compose_logs("slow-p", 10, timeout, mock_compose_logs).await;
+            let second = project_compose_logs("slow-p", 10, timeout, mock_compose_logs).await;
+
+            assert!(first.contains("container logs unavailable"), "got: {first}");
+            assert!(
+                second.contains("container logs unavailable"),
+                "got: {second}"
+            );
+        });
     }
 }

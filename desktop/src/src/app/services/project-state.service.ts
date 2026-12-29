@@ -5,11 +5,11 @@ import {
   checkContainersRunning,
   getAuthStatus,
   getBundleReconcileState,
-  getHealth,
+  getSystemHealth,
+  applyPendingChanges,
   invalidateSlashCache,
   listProjects,
   removeProject,
-  restartIntegrationContainers,
   retryBundleReconcile,
   runSystemCheck,
   startContainers,
@@ -24,7 +24,8 @@ import type {
 } from '../models/update';
 import { CLOUDSTORAGE_TCC_PREFIX, cloudstorageProviderDisplayName } from './cloudstorage-prefix';
 import { HealthStoreService } from './health-store.service';
-import type { HealthReport } from '../models/health';
+import type { SystemHealthReport } from '../models/health';
+import type { ApplyOutcome } from '../models/pending-changes';
 
 /** Poll cadence for the post-start health gate. */
 export const HEALTH_GATE_POLL_MS = 1500;
@@ -34,14 +35,17 @@ export const HEALTH_GATE_TIMEOUT_MS = 120_000;
 /**
  * Human-readable reason for a failed health gate.
  * @param report - Last health snapshot, or null if none arrived.
+ * @param project - Project name the gate waited for.
  */
-export function unhealthySummary(report: HealthReport | null): string {
+export function unhealthySummary(report: SystemHealthReport | null, project: string): string {
   if (!report) return 'System did not become healthy: health status unavailable.';
   const reasons: string[] = [];
   if (!report.vm.running) reasons.push('VM not running');
-  if (!report.mcp_os.running) reasons.push('mcp-os worker stopped');
-  const unhealthy = report.containers.filter((c) => !c.healthy).map((c) => c.name);
-  if (unhealthy.length > 0) reasons.push(`unhealthy containers: ${unhealthy.join(', ')}`);
+  if (report.read_error) reasons.push(`stacks unreadable: ${report.read_error}`);
+  const stack = report.projects.find((p) => p.name === project);
+  if (!stack) reasons.push('project has no containers');
+  const down = (stack?.services ?? []).filter((s) => s.state !== 'running').map((s) => s.name);
+  if (down.length > 0) reasons.push(`services not running: ${down.join(', ')}`);
   return `System did not become healthy: ${reasons.join('; ') || 'unknown reason'}.`;
 }
 
@@ -65,8 +69,15 @@ export type AuthReadiness = 'no_provider' | 'ready' | 'auth_required';
 /** Claude Code's sign-in verdict (Rust `OauthSignIn`, snake_case wire values). */
 export type OauthSignIn = 'verified' | 'saved_unverified' | 'none';
 
-/** What a `restartContainers` call did, for a caller that depends on the re-rendered compose. */
-export type RestartOutcome = 'restarted' | 'skipped' | 'failed';
+type ApplyChangesOutcome = 'applied' | 'stale' | 'skipped' | 'failed';
+
+interface ApplyAttempt {
+  outcome: ApplyChangesOutcome;
+  applied: string[];
+  error: string;
+}
+
+const SKIPPED_APPLY: ApplyAttempt = { outcome: 'skipped', applied: [], error: '' };
 
 /** Backend response from the `get_auth_status` Tauri command. */
 export interface AuthStatusResponse {
@@ -104,11 +115,9 @@ export function authStatusToProjectStatus(auth: AuthStatusResponse): AuthReadine
 export class ProjectStateService {
   readonly activeProject = signal<string | null>(null);
   targetProject: string | null = null;
-  /** All configured projects from `~/.speedwave/config.json`. */
   projects: ProjectEntry[] = [];
   readonly status = signal<ProjectStatus>('loading');
   error = '';
-  needsRestart = false;
   private readonly restartingSignal = signal(false);
   /** Whether a container restart runs (signal read). */
   get restarting(): boolean {
@@ -123,14 +132,7 @@ export class ProjectStateService {
   }
   restartInFlight: Promise<void> | null = null;
   restartError = '';
-  private restartRequests = 0;
-  /** Restart requested while status was pre-ready; surfaced once we settle. */
-  private pendingRestartOnSettle = false;
-  private restartOwedTo: string | null = null;
   private switchesStarted = 0;
-
-  /** Service just toggled on, forwarded to backend for rollback on build fail. */
-  pendingJustEnabled: string | null = null;
 
   /**
    * Structured error kind set when a CloudStorage TCC failure is detected.
@@ -146,13 +148,12 @@ export class ProjectStateService {
   private tauri = inject(TauriService);
   private log = inject(LoggerService);
   private healthStore = inject(HealthStoreService);
-  /** Set of integration status re-fetchers, called after a failed restart. */
-  private statusRefreshers: Array<() => void> = [];
   private changeListeners: Array<() => void> = [];
   private readyListeners: Array<() => void> = [];
   private restartListeners: Array<() => void> = [];
   private restartBeginListeners: Array<() => Promise<void>> = [];
   private restartFailedListeners: Array<() => void> = [];
+  private restartAbandonedListeners: Array<() => void> = [];
   private failedListeners: Array<(error: string) => void> = [];
   private settledListeners: Array<() => void> = [];
 
@@ -214,6 +215,17 @@ export class ProjectStateService {
     this.restartFailedListeners.push(cb);
     return () => {
       this.restartFailedListeners = this.restartFailedListeners.filter((l) => l !== cb);
+    };
+  }
+
+  /**
+   * Subscribe to a restart that began but left the claude container as it was, so an interrupted turn can resume.
+   * @param cb - Listener invoked when the restart ended without recreating claude; unsubscribe via the returned function.
+   */
+  onRestartAbandoned(cb: () => void): () => void {
+    this.restartAbandonedListeners.push(cb);
+    return () => {
+      this.restartAbandonedListeners = this.restartAbandonedListeners.filter((l) => l !== cb);
     };
   }
 
@@ -294,7 +306,6 @@ export class ProjectStateService {
         project: this.activeProject(),
       });
       this.status.set(authStatusToProjectStatus(auth));
-      this.applyPendingRestartOnSettle();
     } catch (err) {
       this.status.set('error');
       this.error = String(err);
@@ -370,7 +381,6 @@ export class ProjectStateService {
         await this.waitForSystemHealthy();
       }
       this.status.set(next);
-      this.applyPendingRestartOnSettle();
     } catch (err) {
       const msg = String(err);
       if (msg.startsWith('System check failed:')) {
@@ -407,22 +417,20 @@ export class ProjectStateService {
   healthGatePollMs = HEALTH_GATE_POLL_MS;
   healthGateTimeoutMs = HEALTH_GATE_TIMEOUT_MS;
 
-  /** Polls `get_health` until `overall_healthy`; throws on timeout. */
   private async waitForSystemHealthy(): Promise<void> {
     const deadline = Date.now() + this.healthGateTimeoutMs;
-    let last: HealthReport | null = null;
+    const project = this.activeProject() ?? '';
+    let last: SystemHealthReport | null = null;
     for (;;) {
       try {
-        const report = await getHealth<HealthReport | undefined>(this.tauri, {
-          project: this.activeProject(),
-        });
+        const report = await getSystemHealth<SystemHealthReport | undefined>(this.tauri, {});
         if (!report) return;
         this.healthStore.health.set(report);
-        if (report.overall_healthy) return;
+        if (projectServicesRunning(report, project)) return;
         last = report;
       } catch {}
       if (Date.now() >= deadline) {
-        throw new Error(unhealthySummary(last));
+        throw new Error(unhealthySummary(last, project));
       }
       await new Promise((resolve) => setTimeout(resolve, this.healthGatePollMs));
     }
@@ -470,7 +478,6 @@ export class ProjectStateService {
     if (next === 'ready') {
       if (this.status() === 'auth_required' || this.status() === 'no_provider') {
         this.status.set('ready');
-        this.applyPendingRestartOnSettle();
         this.notifyChange();
         this.notifyReady();
         this.notifySettled();
@@ -479,14 +486,12 @@ export class ProjectStateService {
     }
     if (this.status() === 'ready' || this.status() === next) return;
     this.status.set(next);
-    this.applyPendingRestartOnSettle();
     this.notifyChange();
   }
 
   /** Force-sets status to no_provider, skipping the never-downgrade guard. */
   forceUnconfigured(): void {
     this.status.set('no_provider');
-    this.applyPendingRestartOnSettle();
     this.notifyChange();
   }
 
@@ -525,7 +530,6 @@ export class ProjectStateService {
       this.status.set('ready');
       this.error = '';
     }
-    this.applyPendingRestartOnSettle();
     this.notifyChange();
   }
 
@@ -555,75 +559,22 @@ export class ProjectStateService {
   }
 
   /**
-   * Requests the restart a save of `project` needs, now while the app is settled on it, or once a switch away from it fails back to it.
-   * @param project - the project whose saved settings its running containers do not have yet
+   * Applies the pending changes of a project.
+   * @param project - the project to apply
+   * @param expected - the plan id the user saw, or `null` for whatever is pending
+   * @param recreatesClaude - whether the plan recreates the claude container
    */
-  requestRestartFor(project: string | null): void {
-    if (this.isSettledOn(project)) {
-      this.requestRestart();
-    } else if (
-      project !== null &&
-      this.status() === 'switching' &&
-      project === this.activeProject()
-    ) {
-      this.restartOwedTo = project;
-    }
-  }
-
-  /** Marks that pending changes require a container restart. */
-  requestRestart(): void {
-    if (this.status() === 'no_provider') {
-      void this.ensureContainersRunning();
-      return;
-    }
-    if (this.status() !== 'ready' && this.status() !== 'auth_required') {
-      this.pendingRestartOnSettle = true;
-      return;
-    }
-    this.restartRequests += 1;
-    this.needsRestart = true;
-    this.notifyChange();
-  }
-
-  /** Promotes a deferred restart request to a live needsRestart once ready. */
-  private applyPendingRestartOnSettle(): void {
-    if (!this.pendingRestartOnSettle) return;
-    if (this.status() === 'no_provider') {
-      this.pendingRestartOnSettle = false;
-      return;
-    }
-    if (this.status() === 'ready' || this.status() === 'auth_required') {
-      this.pendingRestartOnSettle = false;
-      this.restartRequests += 1;
-      this.needsRestart = true;
-    }
-  }
-
-  /**
-   * Registers a status re-fetcher; the integrations component uses this so that on a failed
-   * enable (build/restart) the row visibly reverts to reflect the backend's rollback.
-   * @param cb - The refresher callback to register.
-   */
-  registerIntegrationStatusRefresher(cb: () => void): () => void {
-    this.statusRefreshers.push(cb);
-    return () => {
-      this.statusRefreshers = this.statusRefreshers.filter((l) => l !== cb);
-    };
-  }
-
-  /**
-   * Restarts the integration containers of `project`; backend rebuilds missing worker images.
-   * @param project - the project to restart, only while the app stays settled on it until the backend call
-   * @returns `skipped` when it never ran (no project, the app not settled on it, one already in flight, so `restartError` still belongs to an older attempt), else whether it succeeded.
-   */
-  async restartContainers(project: string | null): Promise<RestartOutcome> {
+  async applyChanges(
+    project: string | null,
+    expected: string | null,
+    recreatesClaude: boolean
+  ): Promise<ApplyChangesOutcome> {
     const mark = this.settledMark(project);
     if (project === null || mark === null || this.restarting) return 'skipped';
-    const justEnabled = this.pendingJustEnabled;
     this.restarting = true;
     this.restartError = '';
     this.notifyChange();
-    const run = this.runRestart(project, mark, justEnabled);
+    const run = this.runApply(project, mark, expected, recreatesClaude);
     const done = run.then(
       () => undefined,
       () => undefined
@@ -636,52 +587,63 @@ export class ProjectStateService {
     }
   }
 
-  private async runRestart(
+  private async runApply(
     project: string,
     mark: number,
-    justEnabled: string | null
-  ): Promise<RestartOutcome> {
-    await this.notifyRestartBegin();
-    if (!this.isStillSettledOn(project, mark)) {
-      if (this.pendingJustEnabled === justEnabled) this.pendingJustEnabled = null;
-      return 'skipped';
-    }
-    let restartedOk = false;
-    const requestsBefore = this.restartRequests;
+    expected: string | null,
+    recreatesClaude: boolean
+  ): Promise<ApplyChangesOutcome> {
+    if (recreatesClaude) await this.notifyRestartBegin();
+    const attempt = this.isStillSettledOn(project, mark)
+      ? await this.attemptApply(project, expected)
+      : SKIPPED_APPLY;
+    const current = this.isStillSettledOn(project, mark);
+    this.restarting = false;
+    if (current) await this.settleApply(attempt, recreatesClaude);
+    return attempt.outcome;
+  }
+
+  private async attemptApply(project: string, expected: string | null): Promise<ApplyAttempt> {
+    let attempt: ApplyAttempt = { outcome: 'failed', applied: [], error: '' };
     try {
-      await restartIntegrationContainers(this.tauri, { project, justEnabled });
-      if (this.restartRequests === requestsBefore) this.needsRestart = false;
-      restartedOk = true;
-      try {
-        await invalidateSlashCache(this.tauri, { projectId: project });
-      } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : String(err);
-        this.log.warn(`[ProjectStateService] invalidate_slash_cache failed: ${msg}`);
+      const result = await applyPendingChanges<ApplyOutcome>(this.tauri, { project, expected });
+      if (result.status === 'stale') {
+        attempt = { outcome: 'stale', applied: [], error: '' };
+      } else {
+        attempt = { outcome: 'applied', applied: result.applied, error: '' };
+        await this.invalidateSlash(project);
       }
     } catch (e: unknown) {
-      this.restartError = e instanceof Error ? e.message : String(e);
-      for (const cb of this.statusRefreshers) cb();
+      attempt.error = e instanceof Error ? e.message : String(e);
     }
+    return attempt;
+  }
 
-    this.restarting = false;
-    this.pendingJustEnabled = null;
+  private async settleApply(attempt: ApplyAttempt, interrupted: boolean): Promise<void> {
+    this.restartError = attempt.error;
     this.notifyChange();
-    if (restartedOk) {
+    const recreated = attempt.applied.includes('claude');
+    if (attempt.outcome === 'applied') {
       if (this.status() === 'auth_required') await this.retryAuth();
       this.notifyReady();
       this.notifySettled();
-      this.notifyRestartComplete();
-    } else {
+      if (recreated) this.notifyRestartComplete();
+    }
+    if (attempt.outcome !== 'applied') {
       for (const cb of this.restartFailedListeners) cb();
     }
-    return restartedOk ? 'restarted' : 'failed';
+    if (interrupted && !recreated && attempt.outcome !== 'failed') {
+      for (const cb of this.restartAbandonedListeners) cb();
+    }
   }
 
-  /** Dismisses the restart overlay without restarting. */
-  dismissRestart(): void {
-    this.needsRestart = false;
-    this.restartError = '';
-    this.notifyChange();
+  private async invalidateSlash(project: string): Promise<void> {
+    try {
+      await invalidateSlashCache(this.tauri, { projectId: project });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.log.warn(`[ProjectStateService] invalidate_slash_cache failed: ${msg}`);
+    }
   }
 
   /**
@@ -721,12 +683,6 @@ export class ProjectStateService {
         this.errorKind = undefined;
         this.failureProvider = undefined;
         this.failureProjectDir = undefined;
-        if (this.needsRestart || this.pendingRestartOnSettle) {
-          this.restartOwedTo = this.activeProject();
-        }
-        this.needsRestart = false;
-        this.pendingRestartOnSettle = false;
-        this.restarting = false;
         this.restartError = '';
         this.notifyChange();
       });
@@ -734,7 +690,6 @@ export class ProjectStateService {
       await this.tauri.listen<{ project: string }>('project_switch_succeeded', (event) => {
         this.activeProject.set(event.payload.project);
         this.targetProject = null;
-        this.restartOwedTo = null;
         this.error = '';
         void this.resolveSwitchSucceededStatus();
         void this.refreshProjectList();
@@ -743,8 +698,6 @@ export class ProjectStateService {
       await this.tauri.listen<ProjectSwitchFailedPayload>('project_switch_failed', (event) => {
         this.activeProject.set(event.payload.project);
         this.targetProject = null;
-        if (this.restartOwedTo === event.payload.project) this.pendingRestartOnSettle = true;
-        this.restartOwedTo = null;
         this.status.set('error');
         this.error = event.payload.error;
         this.errorKind = event.payload.error_kind;
@@ -799,4 +752,15 @@ export class ProjectStateService {
   private notifySettled(): void {
     for (const cb of this.settledListeners) cb();
   }
+}
+
+function projectServicesRunning(report: SystemHealthReport, project: string): boolean {
+  const stack = report.projects.find((p) => p.name === project);
+  return (
+    report.vm.running &&
+    report.read_error === null &&
+    stack !== undefined &&
+    stack.services.length > 0 &&
+    stack.services.every((s) => s.state === 'running')
+  );
 }

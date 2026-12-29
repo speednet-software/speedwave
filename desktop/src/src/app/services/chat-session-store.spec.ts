@@ -48,6 +48,8 @@ import type {
 import type { ModelSwitchOutcome } from '../models/claude-control';
 import { DEFAULT_CONTEXT_TOKENS } from '../models/llm';
 
+const APPLIED = { status: 'applied', applied: ['claude'], note: null };
+
 describe('ChatSessionStore', () => {
   let store: ChatSessionStore;
   let mockTauri: MockTauriService;
@@ -88,6 +90,8 @@ describe('ChatSessionStore', () => {
           return undefined;
         case 'send_message':
           return undefined;
+        case 'apply_pending_changes':
+          return { status: 'applied', applied: ['claude'], note: null };
         default:
           return undefined;
       }
@@ -4177,8 +4181,10 @@ describe('ChatSessionStore', () => {
         projectState.activeProject.set('test');
         projectState.status.set('ready');
         const started = createDeferred<void>();
-        mockTauri.invokeHandler = async (cmd: string) =>
-          cmd === 'start_chat' ? started.promise : undefined;
+        mockTauri.invokeHandler = async (cmd: string) => {
+          if (cmd === 'start_chat') return started.promise;
+          return cmd === 'apply_pending_changes' ? APPLIED : undefined;
+        };
         return {
           started,
           starting: (
@@ -4279,7 +4285,7 @@ describe('ChatSessionStore', () => {
           expect(invokeSpy.mock.calls.filter(([cmd]) => cmd === 'start_chat')).toHaveLength(2);
         });
         const calls = invokeSpy.mock.calls;
-        const rerender = indexOfCall(calls, (cmd) => cmd === 'restart_integration_containers');
+        const rerender = indexOfCall(calls, (cmd) => cmd === 'apply_pending_changes');
         const starts = calls.flatMap(([cmd], i) => (cmd === 'start_chat' ? [i] : []));
         expect(rerender).toBeGreaterThan(starts[0]);
         expect(starts[1]).toBeGreaterThan(rerender);
@@ -4726,9 +4732,9 @@ describe('ChatSessionStore', () => {
         store.isStreaming = true;
         await store.applyEffortSelection('max');
         const stopped = createDeferred<void>();
-        const restart = createDeferred<void>();
+        const restart = createDeferred<typeof APPLIED>();
         overrideInvoke('stop_chat', () => stopped.promise);
-        overrideInvoke('restart_integration_containers', () => restart.promise);
+        overrideInvoke('apply_pending_changes', () => restart.promise);
         const invokeSpy = vi.spyOn(mockTauri, 'invoke');
         const projectState = TestBed.inject(ProjectStateService);
 
@@ -4738,13 +4744,13 @@ describe('ChatSessionStore', () => {
             -1
           );
         });
-        const restarting = projectState.restartContainers('test');
+        const restarting = projectState.applyChanges('test', null, true);
         stopped.resolve();
         await stopping;
         await new Promise((r) => setTimeout(r, 0));
 
         expect(indexOfCall(invokeSpy.mock.calls, (cmd) => cmd === 'apply_chat_effort')).toBe(-1);
-        restart.resolve();
+        restart.resolve(APPLIED);
         await restarting;
       });
 
@@ -4767,9 +4773,9 @@ describe('ChatSessionStore', () => {
         await Promise.resolve();
         store.isStreaming = true;
         const stopped = createDeferred<void>();
-        const restart = createDeferred<void>();
+        const restart = createDeferred<typeof APPLIED>();
         overrideInvoke('stop_chat', () => stopped.promise);
-        overrideInvoke('restart_integration_containers', () => restart.promise);
+        overrideInvoke('apply_pending_changes', () => restart.promise);
         const invokeSpy = vi.spyOn(mockTauri, 'invoke');
         const projectState = TestBed.inject(ProjectStateService);
         const called = (name: string): number =>
@@ -4777,18 +4783,16 @@ describe('ChatSessionStore', () => {
 
         const resuming = store.resumeConversation('sess-older');
         await vi.waitFor(() => expect(called('stop_chat')).toBeGreaterThan(-1));
-        const restarting = projectState.restartContainers('test');
+        const restarting = projectState.applyChanges('test', null, true);
         stopped.resolve();
         await new Promise((r) => setTimeout(r, 0));
         expect(called('resume_conversation')).toBe(-1);
 
-        restart.resolve();
+        restart.resolve(APPLIED);
         await restarting;
         await resuming;
 
-        expect(called('resume_conversation')).toBeGreaterThan(
-          called('restart_integration_containers')
-        );
+        expect(called('resume_conversation')).toBeGreaterThan(called('apply_pending_changes'));
       });
 
       it('a restored conversation view brings back every field, and a reset clears every one', () => {
@@ -5025,7 +5029,7 @@ describe('ChatSessionStore', () => {
         await new Promise((r) => setTimeout(r, 0));
 
         const calls = invokeSpy.mock.calls;
-        const rerender = indexOfCall(calls, (cmd) => cmd === 'restart_integration_containers');
+        const rerender = indexOfCall(calls, (cmd) => cmd === 'apply_pending_changes');
         expect(rerender).toBeGreaterThan(-1);
         expect(indexOfCall(calls, (cmd) => cmd === 'start_chat')).toBeGreaterThan(rerender);
         expect(indexOfCall(calls, switchedModel)).toBe(-1);
@@ -9055,9 +9059,9 @@ describe('ChatSessionStore', () => {
         'setProviderModel-resolved',
       ]);
       expect(invokeSpy).not.toHaveBeenCalledWith('set_model_pin', expect.anything());
-      expect(
-        invokeSpy.mock.calls.filter(([cmd]) => cmd === 'restart_integration_containers')
-      ).toHaveLength(0);
+      expect(invokeSpy.mock.calls.filter(([cmd]) => cmd === 'apply_pending_changes')).toHaveLength(
+        0
+      );
     });
 
     it('a switch that answers after a new conversation started adds no chip to it', async () => {
@@ -9392,9 +9396,9 @@ describe('ChatSessionStore', () => {
         tabId: store.tabId,
         model: 'claude-sonnet-5',
       });
-      expect(
-        invokeSpy.mock.calls.filter(([cmd]) => cmd === 'restart_integration_containers')
-      ).toHaveLength(0);
+      expect(invokeSpy.mock.calls.filter(([cmd]) => cmd === 'apply_pending_changes')).toHaveLength(
+        0
+      );
       expect(store.pendingModelOverride()).toBeNull();
     });
 
@@ -9447,7 +9451,7 @@ describe('ChatSessionStore', () => {
       });
       const commands = invokeSpy.mock.calls.map(([cmd]) => cmd);
       const writeIdx = commands.indexOf('set_provider_model');
-      const restartIdx = commands.indexOf('restart_integration_containers');
+      const restartIdx = commands.indexOf('apply_pending_changes');
       expect(restartIdx).toBeGreaterThan(writeIdx);
       expect(commands.lastIndexOf('start_chat')).toBeGreaterThan(restartIdx);
       expect(commands).not.toContain('switch_chat_model');
@@ -9462,7 +9466,7 @@ describe('ChatSessionStore', () => {
       await store.init();
       await new Promise((r) => setTimeout(r, 0));
       mockTauri.invokeHandler = async (cmd: string) => {
-        if (cmd === 'restart_integration_containers') throw new Error('compose render failed');
+        if (cmd === 'apply_pending_changes') throw new Error('compose render failed');
         return undefined;
       };
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
@@ -9479,7 +9483,6 @@ describe('ChatSessionStore', () => {
 
       expect(store.modelSelectionError()).toContain('compose render failed');
       expect(invokeSpy.mock.calls.filter(([cmd]) => cmd === 'start_chat')).toHaveLength(0);
-      expect(projectState.needsRestart).toBe(true);
     });
 
     it('tells the user to pick again when a restart is already running', async () => {
@@ -9510,7 +9513,6 @@ describe('ChatSessionStore', () => {
       });
       expect(store.modelSelectionError()).toBe(MODEL_SWITCH_NOT_APPLIED);
       expect(invokeSpy.mock.calls.filter(([cmd]) => cmd === 'start_chat')).toHaveLength(0);
-      expect(projectState.needsRestart).toBe(false);
     });
 
     it('keeps a routed pick without an active project from respawning on an unchanged compose', async () => {
@@ -9531,9 +9533,9 @@ describe('ChatSessionStore', () => {
       });
       await new Promise((r) => setTimeout(r, 0));
 
-      expect(
-        invokeSpy.mock.calls.filter(([cmd]) => cmd === 'restart_integration_containers')
-      ).toHaveLength(0);
+      expect(invokeSpy.mock.calls.filter(([cmd]) => cmd === 'apply_pending_changes')).toHaveLength(
+        0
+      );
       expect(invokeSpy.mock.calls.filter(([cmd]) => cmd === 'start_chat')).toHaveLength(0);
       expect(store.modelSelectionError()).toBe(MODEL_SWITCH_NOT_APPLIED);
     });
@@ -9560,9 +9562,9 @@ describe('ChatSessionStore', () => {
       });
 
       expect(store.pendingModelOverride()).toBe('my-or/anthropic/claude-haiku-4-5');
-      expect(
-        invokeSpy.mock.calls.filter(([cmd]) => cmd === 'restart_integration_containers')
-      ).toHaveLength(0);
+      expect(invokeSpy.mock.calls.filter(([cmd]) => cmd === 'apply_pending_changes')).toHaveLength(
+        0
+      );
     });
 
     it('a still-session-less streaming routed pick leaves the running turn alone, and at its end switches, then writes through', async () => {
@@ -9580,9 +9582,9 @@ describe('ChatSessionStore', () => {
       });
 
       expect(invokeSpy.mock.calls.filter(([cmd]) => cmd === 'set_provider_model')).toHaveLength(0);
-      expect(
-        invokeSpy.mock.calls.filter(([cmd]) => cmd === 'restart_integration_containers')
-      ).toHaveLength(0);
+      expect(invokeSpy.mock.calls.filter(([cmd]) => cmd === 'apply_pending_changes')).toHaveLength(
+        0
+      );
       expect(invokeSpy.mock.calls.filter(([cmd]) => cmd === 'start_chat')).toHaveLength(0);
       expect(store.pendingModelOverride()).toBe('my-ollama/llama4');
 
@@ -9603,14 +9605,14 @@ describe('ChatSessionStore', () => {
         tabId: store.tabId,
         model: 'my-ollama/llama4',
       });
-      expect(
-        invokeSpy.mock.calls.filter(([cmd]) => cmd === 'restart_integration_containers')
-      ).toHaveLength(0);
+      expect(invokeSpy.mock.calls.filter(([cmd]) => cmd === 'apply_pending_changes')).toHaveLength(
+        0
+      );
     });
 
     describe('when the chat is claimed while the routed re-render runs', () => {
       let calls: string[];
-      let pendingRestart: Deferred;
+      let pendingRestart: Deferred<typeof APPLIED>;
 
       const routedPick = {
         catalogId: 'llama4',
@@ -9628,24 +9630,24 @@ describe('ChatSessionStore', () => {
         await store.init();
         await new Promise((r) => setTimeout(r, 0));
         calls = [];
-        pendingRestart = createDeferred();
+        pendingRestart = createDeferred<typeof APPLIED>();
         mockTauri.invokeHandler = (cmd: string) => {
           calls.push(cmd);
-          if (cmd === 'restart_integration_containers') return pendingRestart.promise;
-          return Promise.resolve(undefined);
+          if (cmd === 'apply_pending_changes') return pendingRestart.promise;
+          return Promise.resolve(cmd === 'apply_pending_changes' ? APPLIED : undefined);
         };
       });
 
       function callsAfterRestart(): string[] {
-        return calls.slice(calls.indexOf('restart_integration_containers') + 1);
+        return calls.slice(calls.indexOf('apply_pending_changes') + 1);
       }
 
       it('a conversation resumed meanwhile keeps the chat: no fresh respawn replaces it', async () => {
         const pick = store.applyModelSelection(routedPick);
-        await vi.waitFor(() => expect(calls).toContain('restart_integration_containers'));
+        await vi.waitFor(() => expect(calls).toContain('apply_pending_changes'));
 
         const resume = store.resumeConversation('sess-resumed');
-        pendingRestart.resolve();
+        pendingRestart.resolve(APPLIED);
         await pick;
         await resume;
         await new Promise((r) => setTimeout(r, 0));
@@ -9657,11 +9659,11 @@ describe('ChatSessionStore', () => {
 
       it('a turn sent meanwhile keeps its messages: the respawn does not reset them', async () => {
         const pick = store.applyModelSelection(routedPick);
-        await vi.waitFor(() => expect(calls).toContain('restart_integration_containers'));
+        await vi.waitFor(() => expect(calls).toContain('apply_pending_changes'));
 
         void store.sendMessage('what number did I give you?');
         await vi.waitFor(() => expect(calls).toContain('send_message'));
-        pendingRestart.resolve();
+        pendingRestart.resolve(APPLIED);
         await pick;
         await new Promise((r) => setTimeout(r, 0));
 
@@ -9677,13 +9679,11 @@ describe('ChatSessionStore', () => {
         await store.applyModelSelection(routedPick);
         await vi.waitFor(() => expect(count('start_chat')).toBe(1));
 
-        expect(invokeSpy).toHaveBeenCalledWith('restart_integration_containers', {
+        expect(invokeSpy).toHaveBeenCalledWith('apply_pending_changes', {
           project: 'test',
-          justEnabled: null,
+          expected: null,
         });
-        expect(calls.indexOf('start_chat')).toBeGreaterThan(
-          calls.indexOf('restart_integration_containers')
-        );
+        expect(calls.indexOf('start_chat')).toBeGreaterThan(calls.indexOf('apply_pending_changes'));
       });
 
       it('a project switch that lands while the pick is saving leaves the new project alone', async () => {
@@ -9700,7 +9700,7 @@ describe('ChatSessionStore', () => {
         await new Promise((r) => setTimeout(r, 0));
 
         expect(projectState.activeProject()).toBe('other');
-        expect(calls).not.toContain('restart_integration_containers');
+        expect(calls).not.toContain('apply_pending_changes');
         expect(calls).not.toContain('start_chat');
         expect(store.modelSelectionError()).toBe('');
       });
@@ -9715,7 +9715,7 @@ describe('ChatSessionStore', () => {
         await pick;
         await new Promise((r) => setTimeout(r, 0));
 
-        expect(calls).not.toContain('restart_integration_containers');
+        expect(calls).not.toContain('apply_pending_changes');
         expect(calls).not.toContain('start_chat');
         expect(store.modelSelectionError()).toBe('');
       });
@@ -9734,20 +9734,20 @@ describe('ChatSessionStore', () => {
               provider_configured: true,
             });
           }
-          return Promise.resolve(undefined);
+          return Promise.resolve(cmd === 'apply_pending_changes' ? APPLIED : undefined);
         };
         return saved;
       }
 
       it('a re-render that succeeds after a project switch started respawns nothing', async () => {
         const pick = store.applyModelSelection(routedPick);
-        await vi.waitFor(() => expect(calls).toContain('restart_integration_containers'));
+        await vi.waitFor(() => expect(calls).toContain('apply_pending_changes'));
         mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
         mockTauri.dispatchEvent('project_switch_failed', {
           project: 'test',
           error: 'switch failed',
         });
-        pendingRestart.resolve();
+        pendingRestart.resolve(APPLIED);
         await pick;
         await new Promise((r) => setTimeout(r, 0));
 
@@ -9756,10 +9756,10 @@ describe('ChatSessionStore', () => {
 
       it('a routed pick that respawns after a newer pick leaves no record: its repeat re-renders', async () => {
         const first = store.applyModelSelection(routedPick);
-        await vi.waitFor(() => expect(calls).toContain('restart_integration_containers'));
+        await vi.waitFor(() => expect(calls).toContain('apply_pending_changes'));
         await store.applyModelSelection(otherRoutedPick);
         expect(store.modelSelectionError()).toBe(MODEL_SWITCH_NOT_APPLIED);
-        pendingRestart.resolve();
+        pendingRestart.resolve(APPLIED);
         await first;
         await vi.waitFor(() => expect(count('start_chat')).toBe(1));
         everyCommandAnswers();
@@ -9767,18 +9767,18 @@ describe('ChatSessionStore', () => {
         await store.applyModelSelection(routedPick);
         await vi.waitFor(() => expect(count('start_chat')).toBe(2));
 
-        expect(count('restart_integration_containers')).toBe(2);
+        expect(count('apply_pending_changes')).toBe(2);
       });
 
       it('a re-render that ends after a project switch started leaves no record: back on the project the same pick re-renders', async () => {
         const pick = store.applyModelSelection(routedPick);
-        await vi.waitFor(() => expect(calls).toContain('restart_integration_containers'));
+        await vi.waitFor(() => expect(calls).toContain('apply_pending_changes'));
         mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
         mockTauri.dispatchEvent('project_switch_failed', {
           project: 'test',
           error: 'switch failed',
         });
-        pendingRestart.resolve();
+        pendingRestart.resolve(APPLIED);
         await pick;
         expect(callsAfterRestart()).not.toContain('start_chat');
         TestBed.inject(ProjectStateService).status.set('ready');
@@ -9787,7 +9787,7 @@ describe('ChatSessionStore', () => {
         await store.applyModelSelection(routedPick);
         await vi.waitFor(() => expect(count('start_chat')).toBe(1));
 
-        expect(count('restart_integration_containers')).toBe(2);
+        expect(count('apply_pending_changes')).toBe(2);
       });
 
       it('a routed pick after a live switch and a New chat re-renders again: the new process launched with another model', async () => {
@@ -9804,9 +9804,9 @@ describe('ChatSessionStore', () => {
         await store.applyModelSelection(routedPick);
         await vi.waitFor(() => expect(count('start_chat')).toBe(3));
 
-        expect(count('restart_integration_containers')).toBe(2);
+        expect(count('apply_pending_changes')).toBe(2);
         expect(calls.lastIndexOf('start_chat')).toBeGreaterThan(
-          calls.lastIndexOf('restart_integration_containers')
+          calls.lastIndexOf('apply_pending_changes')
         );
       });
 
@@ -9818,7 +9818,7 @@ describe('ChatSessionStore', () => {
         await store.applyModelSelection(routedPick);
         await new Promise((r) => setTimeout(r, 0));
 
-        expect(count('restart_integration_containers')).toBe(1);
+        expect(count('apply_pending_changes')).toBe(1);
         expect(count('start_chat')).toBe(1);
         expect(calls).not.toContain('switch_chat_model');
       });
@@ -9831,7 +9831,7 @@ describe('ChatSessionStore', () => {
           }
         );
         const first = store.applyModelSelection(routedPick);
-        await vi.waitFor(() => expect(calls).toContain('restart_integration_containers'));
+        await vi.waitFor(() => expect(calls).toContain('apply_pending_changes'));
         await store.applyModelSelection(otherRoutedPick);
         expect(store.modelSelectionError()).toContain('config is locked');
 
@@ -9848,7 +9848,7 @@ describe('ChatSessionStore', () => {
           if (cmd === 'start_chat' && ++starts === 1) {
             return Promise.reject(new Error('failed to spawn claude'));
           }
-          return Promise.resolve(undefined);
+          return Promise.resolve(cmd === 'apply_pending_changes' ? APPLIED : undefined);
         };
         await store.applyModelSelection(routedPick);
         await vi.waitFor(() => expect(count('start_chat')).toBe(1));
@@ -9857,7 +9857,7 @@ describe('ChatSessionStore', () => {
         await store.applyModelSelection(routedPick);
         await vi.waitFor(() => expect(count('start_chat')).toBe(2));
 
-        expect(count('restart_integration_containers')).toBe(2);
+        expect(count('apply_pending_changes')).toBe(2);
       });
 
       const otherRoutedPick = {
@@ -9873,7 +9873,7 @@ describe('ChatSessionStore', () => {
       function everyCommandAnswers(): void {
         mockTauri.invokeHandler = (cmd: string) => {
           calls.push(cmd);
-          return Promise.resolve(undefined);
+          return Promise.resolve(cmd === 'apply_pending_changes' ? APPLIED : undefined);
         };
       }
 
@@ -9881,14 +9881,14 @@ describe('ChatSessionStore', () => {
         const pendingStart = createDeferred();
         mockTauri.invokeHandler = (cmd: string) => {
           calls.push(cmd);
-          if (cmd === 'restart_integration_containers') return pendingRestart.promise;
+          if (cmd === 'apply_pending_changes') return pendingRestart.promise;
           if (cmd === 'start_chat') return pendingStart.promise;
-          return Promise.resolve(undefined);
+          return Promise.resolve(cmd === 'apply_pending_changes' ? APPLIED : undefined);
         };
 
         const first = store.applyModelSelection(routedPick);
-        await vi.waitFor(() => expect(calls).toContain('restart_integration_containers'));
-        pendingRestart.resolve();
+        await vi.waitFor(() => expect(calls).toContain('apply_pending_changes'));
+        pendingRestart.resolve(APPLIED);
         await vi.waitFor(() => expect(callsAfterRestart()).toContain('start_chat'));
         const repeat = store.applyModelSelection(routedPick);
         await vi.waitFor(() => expect(store.pendingModelOverride()).toBe(routedPick.wireId));
@@ -9897,7 +9897,7 @@ describe('ChatSessionStore', () => {
         await repeat;
         await new Promise((r) => setTimeout(r, 0));
 
-        expect(calls.filter((c) => c === 'restart_integration_containers')).toHaveLength(1);
+        expect(calls.filter((c) => c === 'apply_pending_changes')).toHaveLength(1);
         expect(callsAfterRestart().filter((c) => c === 'start_chat')).toHaveLength(1);
         expect(calls).not.toContain('switch_chat_model');
         expect(store.pendingModelOverride()).toBeNull();
@@ -9905,7 +9905,7 @@ describe('ChatSessionStore', () => {
 
       it('a re-render that ends after a project switch started respawns nothing and reports nothing', async () => {
         const pick = store.applyModelSelection(routedPick);
-        await vi.waitFor(() => expect(calls).toContain('restart_integration_containers'));
+        await vi.waitFor(() => expect(calls).toContain('apply_pending_changes'));
         mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
         mockTauri.dispatchEvent('project_switch_failed', {
           project: 'test',
@@ -9923,9 +9923,9 @@ describe('ChatSessionStore', () => {
         const pendingStart = createDeferred();
         mockTauri.invokeHandler = (cmd: string) => {
           calls.push(cmd);
-          if (cmd === 'restart_integration_containers') return pendingRestart.promise;
+          if (cmd === 'apply_pending_changes') return pendingRestart.promise;
           if (cmd === 'start_chat') return pendingStart.promise;
-          return Promise.resolve(undefined);
+          return Promise.resolve(cmd === 'apply_pending_changes' ? APPLIED : undefined);
         };
         const projectState = TestBed.inject(ProjectStateService);
         const unsubscribe = projectState.onProjectReady(() => {
@@ -9934,8 +9934,8 @@ describe('ChatSessionStore', () => {
         });
 
         const pick = store.applyModelSelection(routedPick);
-        await vi.waitFor(() => expect(calls).toContain('restart_integration_containers'));
-        pendingRestart.resolve();
+        await vi.waitFor(() => expect(calls).toContain('apply_pending_changes'));
+        pendingRestart.resolve(APPLIED);
         await pick;
         pendingStart.resolve();
         await new Promise((r) => setTimeout(r, 0));

@@ -1,11 +1,11 @@
 use crate::integrations_cmd::{is_service_configured_in, restage_container_secrets_now};
-use crate::oauth_flow;
 use crate::types::check_project;
 use serde::Serialize;
-use speedwave_runtime::api::config::{self, SpeedwaveUserConfig};
 use speedwave_runtime::api::consts;
-use speedwave_runtime::api::managed_config::{self, ManagedConfig};
-use speedwave_runtime::api::message_footer::{message_footer_state, set_message_footer};
+use speedwave_runtime::api::message_footer::{
+    message_footer_state, set_message_footer, write_effective_file_in,
+};
+use speedwave_runtime::api::settings::{self, Effective, ProjectSettings, RegisteredProject};
 use std::path::Path;
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -17,9 +17,8 @@ pub struct SlackMessageFooterView {
 #[tauri::command]
 pub fn get_slack_message_footer(project: String) -> Result<SlackMessageFooterView, String> {
     check_project(&project)?;
-    let user_config = config::load_user_config().map_err(|e| e.to_string())?;
-    let managed = managed_config::load_managed_config().map_err(|e| e.to_string())?;
-    view_of(&user_config, &project, managed.as_ref())
+    let loaded = settings::load(&project).map_err(|e| e.to_string())?;
+    Ok(view_of(&loaded))
 }
 
 #[tauri::command]
@@ -29,56 +28,34 @@ pub fn set_slack_message_footer(
 ) -> Result<SlackMessageFooterView, String> {
     check_project(&project)?;
     log::info!("setting Slack message footer project={project} enabled={enabled}");
-    let managed = managed_config::load_managed_config().map_err(|e| e.to_string())?;
-    let view = config::with_config_lock(|| {
-        let mut user_config = config::load_user_config()?;
-        set_message_footer(&mut user_config, &project, enabled, managed.as_ref())
-            .map_err(anyhow::Error::msg)?;
-        config::save_user_config(&user_config)?;
-        write_effective_file_in(consts::data_dir(), &project, &user_config, managed.as_ref())
-            .map_err(anyhow::Error::msg)?;
-        view_of(&user_config, &project, managed.as_ref()).map_err(anyhow::Error::msg)
-    })
-    .map_err(|e| e.to_string())?;
+    set_message_footer(&project, enabled)?;
+    let loaded = settings::load(&project).map_err(|e| e.to_string())?;
+    write_effective_file_in(consts::data_dir(), &project, &loaded)?;
     restage_container_secrets_now(&project)?;
-    Ok(view)
-}
-
-pub(crate) fn write_effective_file_for_sign_in(
-    data_dir: &Path,
-    project: &str,
-) -> Result<(), String> {
-    let user_config =
-        config::load_user_config_from(&data_dir.join("config.json")).map_err(|e| e.to_string())?;
-    let managed = managed_config::load_managed_config().map_err(|e| e.to_string())?;
-    write_effective_file_in(data_dir, project, &user_config, managed.as_ref())
+    Ok(view_of(&loaded))
 }
 
 pub(crate) fn write_effective_files_at_start(data_dir: &Path) {
-    let loaded = config::load_user_config_from(&data_dir.join("config.json"))
-        .map_err(|e| e.to_string())
-        .and_then(|user_config| {
-            let managed = managed_config::load_managed_config().map_err(|e| e.to_string())?;
-            Ok((user_config, managed))
-        });
-    match loaded {
-        Ok((user_config, managed)) => {
-            write_effective_files_in(data_dir, &user_config, managed.as_ref())
-        }
+    match settings::load_machine() {
+        Ok(machine) => write_effective_files_in(data_dir, &machine.settings.projects, |project| {
+            settings::load(project).map_err(|e| e.to_string())
+        }),
         Err(e) => log::warn!("Slack message footer files not refreshed at start: {e}"),
     }
 }
 
 fn write_effective_files_in(
     data_dir: &Path,
-    user_config: &SpeedwaveUserConfig,
-    managed: Option<&ManagedConfig>,
+    projects: &[RegisteredProject],
+    load: impl Fn(&str) -> Result<Effective<ProjectSettings>, String>,
 ) {
-    for project in &user_config.projects {
+    for project in projects {
         if !is_service_configured_in(data_dir, &project.name, "slack") {
             continue;
         }
-        if let Err(e) = write_effective_file_in(data_dir, &project.name, user_config, managed) {
+        let written = load(&project.name)
+            .and_then(|loaded| write_effective_file_in(data_dir, &project.name, &loaded));
+        if let Err(e) = written {
             log::warn!(
                 "Slack message footer file not refreshed project={}: {e}",
                 project.name
@@ -87,31 +64,12 @@ fn write_effective_files_in(
     }
 }
 
-fn write_effective_file_in(
-    data_dir: &Path,
-    project: &str,
-    user_config: &SpeedwaveUserConfig,
-    managed: Option<&ManagedConfig>,
-) -> Result<(), String> {
-    let state = message_footer_state(user_config, project, managed);
-    let svc_dir = speedwave_runtime::api::plugin::token_dir_in(data_dir, project, "slack");
-    let body = serde_json::json!({ "enabled": state.enabled }).to_string();
-    oauth_flow::save_credential_file(&svc_dir, consts::SLACK_MESSAGE_FOOTER_FILE, &body)
-}
-
-fn view_of(
-    user_config: &SpeedwaveUserConfig,
-    project: &str,
-    managed: Option<&ManagedConfig>,
-) -> Result<SlackMessageFooterView, String> {
-    user_config
-        .require_project(project)
-        .map_err(|e| e.to_string())?;
-    let state = message_footer_state(user_config, project, managed);
-    Ok(SlackMessageFooterView {
+fn view_of(loaded: &Effective<ProjectSettings>) -> SlackMessageFooterView {
+    let state = message_footer_state(loaded);
+    SlackMessageFooterView {
         enabled: state.enabled,
         locked_by_org: state.locked,
-    })
+    }
 }
 
 #[cfg(test)]
@@ -121,64 +79,35 @@ fn view_of(
 )]
 mod tests {
     use super::*;
-    use speedwave_runtime::api::config::{IntegrationsConfig, ProjectUserEntry};
+    use speedwave_runtime::api::config::IntegrationsConfig;
     use speedwave_secret_store::{SecretName, SecretStore};
 
-    fn user_config(own: Option<bool>) -> SpeedwaveUserConfig {
-        SpeedwaveUserConfig {
-            projects: vec![ProjectUserEntry {
-                name: "proj".to_string(),
-                dir: "/tmp/proj".to_string(),
-                claude: None,
+    fn effective(own: Option<bool>) -> Effective<ProjectSettings> {
+        Effective {
+            settings: ProjectSettings {
                 integrations: own.map(|value| IntegrationsConfig {
                     slack_message_footer: Some(value),
                     ..Default::default()
                 }),
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
-            ..Default::default()
+                ..Default::default()
+            },
+            locks: settings::Locks::default(),
         }
     }
 
-    fn mdm(message_footer: bool) -> ManagedConfig {
-        serde_json::from_str(&format!(
-            r#"{{"slack":{{"message_footer":{message_footer}}}}}"#
-        ))
-        .unwrap()
+    fn registered(names: &[&str]) -> Vec<RegisteredProject> {
+        names
+            .iter()
+            .map(|name| RegisteredProject {
+                name: (*name).to_string(),
+                dir: "/tmp/proj".to_string(),
+            })
+            .collect()
     }
 
     fn written_body(data_dir: &Path) -> String {
         let dir = speedwave_runtime::api::plugin::token_dir_in(data_dir, "proj", "slack");
         std::fs::read_to_string(dir.join(consts::SLACK_MESSAGE_FOOTER_FILE)).unwrap()
-    }
-
-    #[test]
-    fn the_file_says_enabled_by_default() {
-        let tmp = tempfile::tempdir().unwrap();
-        write_effective_file_in(tmp.path(), "proj", &user_config(None), None).unwrap();
-        assert_eq!(written_body(tmp.path()), r#"{"enabled":true}"#);
-    }
-
-    #[test]
-    fn the_file_carries_the_user_value() {
-        let tmp = tempfile::tempdir().unwrap();
-        write_effective_file_in(tmp.path(), "proj", &user_config(Some(false)), None).unwrap();
-        assert_eq!(written_body(tmp.path()), r#"{"enabled":false}"#);
-    }
-
-    fn two_projects(first: Option<bool>, second: Option<bool>) -> SpeedwaveUserConfig {
-        let mut config = user_config(first);
-        let mut other = config.projects[0].clone();
-        other.name = "other".to_string();
-        other.integrations = second.map(|value| IntegrationsConfig {
-            slack_message_footer: Some(value),
-            ..Default::default()
-        });
-        config.projects.push(other);
-        config
     }
 
     fn slack_dir(data_dir: &Path, project: &str) -> std::path::PathBuf {
@@ -216,22 +145,15 @@ mod tests {
     }
 
     #[test]
-    fn start_rewrites_a_footer_the_user_switched_off_when_the_org_forces_it_on() {
+    fn start_rewrites_a_stale_footer_file_from_the_effective_settings() {
         let tmp = tempfile::tempdir().unwrap();
         connect_slack(tmp.path(), "proj");
-        write_effective_file_in(tmp.path(), "proj", &user_config(Some(false)), None).unwrap();
+        write_effective_file_in(tmp.path(), "proj", &effective(Some(false))).unwrap();
         assert_eq!(written_body(tmp.path()), r#"{"enabled":false}"#);
-        write_effective_files_in(tmp.path(), &user_config(Some(false)), Some(&mdm(true)));
+        write_effective_files_in(tmp.path(), &registered(&["proj"]), |_| {
+            Ok(effective(Some(true)))
+        });
         assert_eq!(written_body(tmp.path()), r#"{"enabled":true}"#);
-    }
-
-    #[test]
-    fn start_rewrites_a_footer_the_user_switched_on_when_the_org_forces_it_off() {
-        let tmp = tempfile::tempdir().unwrap();
-        connect_slack(tmp.path(), "proj");
-        write_effective_file_in(tmp.path(), "proj", &user_config(Some(true)), None).unwrap();
-        write_effective_files_in(tmp.path(), &user_config(Some(true)), Some(&mdm(false)));
-        assert_eq!(written_body(tmp.path()), r#"{"enabled":false}"#);
     }
 
     #[test]
@@ -239,7 +161,9 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         connect_slack(tmp.path(), "proj");
         std::fs::create_dir_all(slack_dir(tmp.path(), "other")).unwrap();
-        write_effective_files_in(tmp.path(), &two_projects(Some(false), Some(false)), None);
+        write_effective_files_in(tmp.path(), &registered(&["proj", "other"]), |_| {
+            Ok(effective(Some(false)))
+        });
         assert_eq!(written_body_of(tmp.path(), "proj"), r#"{"enabled":false}"#);
         assert!(!slack_dir(tmp.path(), "other")
             .join(consts::SLACK_MESSAGE_FOOTER_FILE)
@@ -258,7 +182,9 @@ mod tests {
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
         let blocked = std::fs::write(locked.join("probe"), "").is_err();
         if blocked {
-            write_effective_files_in(tmp.path(), &two_projects(Some(true), Some(false)), None);
+            write_effective_files_in(tmp.path(), &registered(&["proj", "other"]), |project| {
+                Ok(effective(Some(project != "other")))
+            });
         }
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
         if !blocked {
@@ -269,37 +195,15 @@ mod tests {
     }
 
     #[test]
-    fn sign_in_writes_the_value_stored_in_the_data_dir_config() {
-        let tmp = tempfile::tempdir().unwrap();
-        config::save_user_config_to(&user_config(Some(false)), &tmp.path().join("config.json"))
-            .unwrap();
-        write_effective_file_for_sign_in(tmp.path(), "proj").unwrap();
-        assert_eq!(written_body(tmp.path()), r#"{"enabled":false}"#);
-    }
-
-    #[test]
-    fn view_reports_the_effective_value_and_the_lock() {
-        let own = view_of(&user_config(Some(false)), "proj", None).unwrap();
+    fn view_reports_the_effective_value_and_that_it_is_not_locked() {
         assert_eq!(
-            own,
+            view_of(&effective(Some(false))),
             SlackMessageFooterView {
                 enabled: false,
                 locked_by_org: false
             }
         );
-        let forced = view_of(&user_config(Some(false)), "proj", Some(&mdm(true))).unwrap();
-        assert_eq!(
-            forced,
-            SlackMessageFooterView {
-                enabled: true,
-                locked_by_org: true
-            }
-        );
-    }
-
-    #[test]
-    fn view_fails_for_an_unknown_project() {
-        assert!(view_of(&user_config(None), "other", None).is_err());
+        assert!(view_of(&effective(None)).enabled);
     }
 
     #[test]

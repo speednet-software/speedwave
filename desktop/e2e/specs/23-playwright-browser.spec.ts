@@ -19,7 +19,7 @@
 import { composePrefix, engineExec } from '../helpers/engine';
 import { openIntegrations, toggleIntegration, rowStatus } from '../helpers/llm';
 import { switchToProject, activeProjectSlug } from '../helpers/projects';
-import { confirmRestartAndWait } from '../helpers/shell';
+import { applyPendingChangesAndWait } from '../helpers/shell';
 
 const PROJECT = 'e2e-test';
 const SERVICE = 'playwright';
@@ -173,7 +173,7 @@ describe('Playwright browser', function () {
     this.timeout(ENABLE_WAIT_MS + 120_000);
     await toggleIntegration(SERVICE);
     enabled = true;
-    await confirmRestartAndWait(ENABLE_WAIT_MS);
+    await applyPendingChangesAndWait(ENABLE_WAIT_MS);
     await openIntegrations();
     await browser.waitUntil(async () => (await rowStatus(SERVICE)) === 'running', {
       timeout: 120_000,
@@ -205,7 +205,7 @@ describe('Playwright browser', function () {
     this.timeout(ENABLE_WAIT_MS);
     await openIntegrations();
     await toggleIntegration(SERVICE);
-    await confirmRestartAndWait();
+    await applyPendingChangesAndWait();
     await openIntegrations();
     await browser.waitUntil(async () => (await rowStatus(SERVICE)) === 'disabled', {
       timeout: 120_000,

@@ -1,6 +1,5 @@
 //! Connection test of a GitLab integration: the API and the git transport.
 
-use crate::config;
 use crate::consts;
 use crate::git_allowlist::{
     enforced_entries, gitlab_git_host, gitlab_host_url_or_default, GitForgeService, GitHost,
@@ -105,11 +104,9 @@ pub async fn test_gitlab_connection(
     host_url: &str,
     token: Option<&str>,
 ) -> Result<GitLabTestResult, String> {
-    let user_config = config::load_user_config().map_err(|e| e.to_string())?;
-    let entry = user_config
-        .require_project(project)
-        .map_err(|e| e.to_string())?;
-    let stored_repositories = entry
+    let settings = crate::settings::load(project).map_err(|e| e.to_string())?;
+    let stored_repositories = settings
+        .settings
         .integrations
         .as_ref()
         .map(|integrations| integrations.repositories_of(GitForgeService::Gitlab))

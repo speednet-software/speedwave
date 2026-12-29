@@ -1,6 +1,7 @@
 use crate::types::{check_project, ApiKeyChange, AuthStatusResponse, OauthSignIn};
 
 use super::{auth, setup_wizard};
+use speedwave_runtime::api::settings::{self, ProjectSettings};
 
 const SIGN_IN_VERDICT_TTL: std::time::Duration = std::time::Duration::from_secs(2);
 
@@ -77,6 +78,7 @@ pub async fn save_api_key(project: String, api_key: String) -> Result<ApiKeyChan
             speedwave_runtime::api::consts::data_dir(),
             &project,
             &api_key,
+            record_anthropic_key,
             crate::integrations_cmd::restage_container_secrets_now,
         )
     })
@@ -88,16 +90,19 @@ fn save_api_key_then(
     data_dir: &std::path::Path,
     project: &str,
     api_key: &str,
+    record: impl FnOnce(&str, bool) -> anyhow::Result<()>,
     restage: impl FnOnce(&str) -> Result<(), String>,
 ) -> Result<ApiKeyChange, String> {
     log::info!("saving API key for project {project}");
-    let needs_restart = auth::save_api_key_in(data_dir, project, api_key)
-        .and_then(|()| record_anthropic_key_in(data_dir, project, true))
+    auth::save_api_key_in(data_dir, project, api_key)
+        .and_then(|()| record(project, true))
         .map_err(|e| {
             log::error!("failed to save API key: {e}");
             e.to_string()
         })?;
-    Ok(api_key_change(needs_restart, restage(project)))
+    Ok(ApiKeyChange {
+        restage_error: restage(project).err(),
+    })
 }
 
 #[tauri::command]
@@ -107,6 +112,7 @@ pub async fn delete_api_key(project: String) -> Result<ApiKeyChange, String> {
         delete_api_key_then(
             speedwave_runtime::api::consts::data_dir(),
             &project,
+            record_anthropic_key,
             crate::integrations_cmd::restage_container_secrets_now,
         )
     })
@@ -117,73 +123,66 @@ pub async fn delete_api_key(project: String) -> Result<ApiKeyChange, String> {
 fn delete_api_key_then(
     data_dir: &std::path::Path,
     project: &str,
+    record: impl FnOnce(&str, bool) -> anyhow::Result<()>,
     restage: impl FnOnce(&str) -> Result<(), String>,
 ) -> Result<ApiKeyChange, String> {
     log::info!("deleting API key for project {project}");
-    let needs_restart = auth::delete_api_key_in(data_dir, project)
-        .and_then(|()| record_anthropic_key_in(data_dir, project, false))
+    auth::delete_api_key_in(data_dir, project)
+        .and_then(|()| record(project, false))
         .map_err(|e| {
             log::error!("failed to delete API key: {e}");
             e.to_string()
         })?;
-    Ok(api_key_change(needs_restart, restage(project)))
+    Ok(ApiKeyChange {
+        restage_error: restage(project).err(),
+    })
 }
 
-fn api_key_change(needs_restart: bool, restage: Result<(), String>) -> ApiKeyChange {
-    let restage_error = restage.err();
-    ApiKeyChange {
-        needs_restart: needs_restart || restage_error.is_some(),
-        restage_error,
-    }
+fn record_anthropic_key(project: &str, key_present: bool) -> anyhow::Result<()> {
+    invalidate_sign_in_verdict(project);
+    let data_dir = speedwave_runtime::api::consts::data_dir();
+    crate::settings_edit::edit_project(project, |stored| {
+        apply_anthropic_key(stored, data_dir, project, key_present);
+        Ok(())
+    })
+    .map_err(anyhow::Error::msg)
 }
 
-fn record_anthropic_key_in(
+fn apply_anthropic_key(
+    stored: &mut ProjectSettings,
     data_dir: &std::path::Path,
     project: &str,
     key_present: bool,
-) -> anyhow::Result<bool> {
+) {
     use speedwave_runtime::api::config::{self, AnthropicEvidence, LlmProviderKind};
-    invalidate_sign_in_verdict(project);
-    let config_path = data_dir.join("config.json");
-    config::with_config_lock_in(data_dir, || {
-        let mut user_config = config::load_user_config_from(&config_path)?;
-        let entry = user_config
-            .find_project_mut(project)
-            .ok_or_else(|| anyhow::anyhow!("project '{project}' not found in config"))?;
-        let llm = entry
-            .claude
-            .get_or_insert_with(Default::default)
-            .llm
-            .get_or_insert_with(Default::default);
-        let evidence = if key_present {
-            AnthropicEvidence::ApiKey
-        } else {
-            AnthropicEvidence::detect_in(data_dir, project)
-        };
-        config::migrate_llm(llm, evidence);
-        if key_present && llm.is_unconfigured() {
-            llm.set_active_to_anthropic();
-        }
-        let kind = if key_present {
-            LlmProviderKind::AnthropicApiKey
-        } else {
-            LlmProviderKind::AnthropicOauth
-        };
-        for provider in llm
-            .providers
-            .iter_mut()
-            .filter(|p| p.id == config::ANTHROPIC_PROVIDER_ID)
-        {
-            provider.kind = kind;
-            provider.has_api_key = key_present;
-        }
-        config::sync_llm_legacy_fields(llm);
-        let needs_restart = llm
-            .active_provider()
-            .is_some_and(|p| p.id == config::ANTHROPIC_PROVIDER_ID);
-        config::save_user_config_to(&user_config, &config_path)?;
-        Ok(needs_restart)
-    })
+    let llm = stored
+        .claude
+        .get_or_insert_with(Default::default)
+        .llm
+        .get_or_insert_with(Default::default);
+    let evidence = if key_present {
+        AnthropicEvidence::ApiKey
+    } else {
+        AnthropicEvidence::detect_in(data_dir, project)
+    };
+    config::migrate_llm(llm, evidence);
+    if key_present && llm.is_unconfigured() {
+        llm.set_active_to_anthropic();
+    }
+    let kind = if key_present {
+        LlmProviderKind::AnthropicApiKey
+    } else {
+        LlmProviderKind::AnthropicOauth
+    };
+    for provider in llm
+        .providers
+        .iter_mut()
+        .filter(|p| p.id == config::ANTHROPIC_PROVIDER_ID)
+    {
+        provider.kind = kind;
+        provider.has_api_key = key_present;
+    }
+    config::sync_llm_legacy_fields(llm);
 }
 
 #[tauri::command]
@@ -207,13 +206,12 @@ pub async fn anthropic_logout(project: String) -> Result<(), String> {
 }
 
 fn migrated_llm_for(
-    user_config: &speedwave_runtime::api::config::SpeedwaveUserConfig,
-    project: &str,
+    project_settings: &ProjectSettings,
     evidence: speedwave_runtime::api::config::AnthropicEvidence,
 ) -> speedwave_runtime::api::config::LlmConfig {
-    let mut llm = user_config
-        .find_project(project)
-        .and_then(|p| p.claude.as_ref())
+    let mut llm = project_settings
+        .claude
+        .as_ref()
         .and_then(|c| c.llm.clone())
         .unwrap_or_default();
     speedwave_runtime::api::config::migrate_llm(&mut llm, evidence);
@@ -222,11 +220,11 @@ fn migrated_llm_for(
 
 pub(crate) fn project_llm_configured_in(
     data_dir: &std::path::Path,
-    user_config: &speedwave_runtime::api::config::SpeedwaveUserConfig,
+    project_settings: &ProjectSettings,
     project: &str,
 ) -> bool {
     let evidence = speedwave_runtime::api::config::AnthropicEvidence::detect_in(data_dir, project);
-    !migrated_llm_for(user_config, project, evidence).is_unconfigured()
+    !migrated_llm_for(project_settings, evidence).is_unconfigured()
 }
 
 pub(crate) fn oauth_sign_in_from(
@@ -256,11 +254,9 @@ pub async fn get_auth_status(project: String) -> Result<AuthStatusResponse, Stri
             speedwave_runtime::api::consts::data_dir().as_path(),
             &project,
         );
-        let mut user_config =
-            speedwave_runtime::api::config::load_user_config().unwrap_or_default();
-        crate::llm_cmd::restrict_to_llm_policy(&mut user_config)?;
-        let needs_anthropic_auth =
-            setup_wizard::project_needs_anthropic_auth(&user_config, &project);
+        let mut project_settings = settings::load_user(&project).unwrap_or_default();
+        crate::llm_cmd::restrict_to_llm_policy(&mut project_settings)?;
+        let needs_anthropic_auth = setup_wizard::project_needs_anthropic_auth(&project_settings);
         let verdict = if needs_anthropic_auth {
             cached_sign_in_verdict(&project)?
         } else {
@@ -274,7 +270,7 @@ pub async fn get_auth_status(project: String) -> Result<AuthStatusResponse, Stri
         } else {
             speedwave_runtime::api::config::AnthropicEvidence::None
         };
-        let migrated = migrated_llm_for(&user_config, &project, evidence);
+        let migrated = migrated_llm_for(&project_settings, evidence);
         let provider_configured = !migrated.is_unconfigured();
         Ok(AuthStatusResponse::from_flags(
             api_key_configured,
@@ -327,11 +323,11 @@ fn build_auth_command(project: &str, home: &std::path::Path, data_dir: &std::pat
 pub(crate) fn resolve_login_dirs(
     project: &str,
 ) -> Result<(std::path::PathBuf, std::path::PathBuf), String> {
-    let user_config = speedwave_runtime::api::config::load_user_config()
-        .map_err(|e| format!("Failed to load config: {e}"))?;
-    if user_config.find_project(project).is_none() {
-        return Err(format!("project '{project}' not found in config"));
-    }
+    let machine = settings::load_machine().map_err(|e| format!("Failed to load settings: {e}"))?;
+    machine
+        .settings
+        .require_project(project)
+        .map_err(|e| e.to_string())?;
     let home = dirs::home_dir().ok_or_else(|| "cannot determine home directory".to_string())?;
     let data_dir = speedwave_runtime::api::consts::data_dir().clone();
     Ok((home, data_dir))
@@ -701,26 +697,16 @@ mod tests {
 
     #[test]
     fn provider_configured_is_false_for_fresh_llm_default() {
-        let mut user_config = speedwave_runtime::api::config::SpeedwaveUserConfig::default();
-        user_config
-            .projects
-            .push(speedwave_runtime::api::config::ProjectUserEntry {
-                name: "proj".to_string(),
-                dir: "/tmp/proj".to_string(),
-                claude: Some(speedwave_runtime::api::config::ClaudeOverrides {
-                    env: None,
-                    settings: None,
-                    llm: Some(speedwave_runtime::api::config::LlmConfig::default()),
-                }),
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            });
+        let user_config = speedwave_runtime::api::settings::ProjectSettings {
+            claude: Some(speedwave_runtime::api::config::ClaudeOverrides {
+                env: None,
+                settings: None,
+                llm: Some(speedwave_runtime::api::config::LlmConfig::default()),
+            }),
+            ..Default::default()
+        };
         let migrated = migrated_llm_for(
             &user_config,
-            "proj",
             speedwave_runtime::api::config::AnthropicEvidence::None,
         );
         let provider_configured = !migrated.is_unconfigured();
@@ -734,26 +720,16 @@ mod tests {
     fn provider_configured_is_true_once_active_provider_resolves() {
         let mut llm = speedwave_runtime::api::config::LlmConfig::default();
         assert!(llm.set_active_to_anthropic());
-        let mut user_config = speedwave_runtime::api::config::SpeedwaveUserConfig::default();
-        user_config
-            .projects
-            .push(speedwave_runtime::api::config::ProjectUserEntry {
-                name: "proj".to_string(),
-                dir: "/tmp/proj".to_string(),
-                claude: Some(speedwave_runtime::api::config::ClaudeOverrides {
-                    env: None,
-                    settings: None,
-                    llm: Some(llm),
-                }),
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            });
+        let user_config = speedwave_runtime::api::settings::ProjectSettings {
+            claude: Some(speedwave_runtime::api::config::ClaudeOverrides {
+                env: None,
+                settings: None,
+                llm: Some(llm),
+            }),
+            ..Default::default()
+        };
         let migrated = migrated_llm_for(
             &user_config,
-            "proj",
             speedwave_runtime::api::config::AnthropicEvidence::None,
         );
         let provider_configured = !migrated.is_unconfigured();
@@ -762,22 +738,12 @@ mod tests {
 
     #[test]
     fn provider_configured_is_false_when_claude_override_absent() {
-        let mut user_config = speedwave_runtime::api::config::SpeedwaveUserConfig::default();
-        user_config
-            .projects
-            .push(speedwave_runtime::api::config::ProjectUserEntry {
-                name: "proj".to_string(),
-                dir: "/tmp/proj".to_string(),
-                claude: None,
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            });
+        let user_config = speedwave_runtime::api::settings::ProjectSettings {
+            claude: None,
+            ..Default::default()
+        };
         let migrated = migrated_llm_for(
             &user_config,
-            "proj",
             speedwave_runtime::api::config::AnthropicEvidence::None,
         );
         let provider_configured = !migrated.is_unconfigured();
@@ -788,8 +754,9 @@ mod tests {
     fn under_the_llm_policy_a_stored_openrouter_project_has_no_configured_provider() {
         use speedwave_runtime::api::config::{
             ClaudeOverrides, LlmActive, LlmConfig, LlmProviderEntry, LlmProviderKind,
-            ProjectUserEntry, SpeedwaveUserConfig, LLM_SCHEMA_VERSION,
+            LLM_SCHEMA_VERSION,
         };
+        use speedwave_runtime::api::settings::ProjectSettings;
         let llm = LlmConfig {
             schema_version: Some(LLM_SCHEMA_VERSION),
             providers: vec![LlmProviderEntry {
@@ -807,21 +774,14 @@ mod tests {
             }),
             ..Default::default()
         };
-        let mut user_config = SpeedwaveUserConfig::default();
-        user_config.projects.push(ProjectUserEntry {
-            name: "proj".to_string(),
-            dir: "/tmp/proj".to_string(),
+        let mut user_config = ProjectSettings {
             claude: Some(ClaudeOverrides {
                 env: None,
                 settings: None,
                 llm: Some(llm),
             }),
-            integrations: None,
-            plugin_settings: None,
-            policy: None,
-            effort_pin: None,
-            read_only: false,
-        });
+            ..Default::default()
+        };
         let data_dir = tempfile::tempdir().unwrap();
         assert!(project_llm_configured_in(
             data_dir.path(),
@@ -830,7 +790,7 @@ mod tests {
         ));
         let policy = crate::llm_cmd::test_support::llm_egress_policy();
 
-        speedwave_runtime::api::llm_policy::restrict_user_config(&mut user_config, Some(&policy));
+        speedwave_runtime::api::llm_policy::restrict_settings(&mut user_config, &policy);
 
         assert!(!project_llm_configured_in(
             data_dir.path(),
@@ -841,29 +801,19 @@ mod tests {
 
     #[test]
     fn migrated_llm_for_reads_configured_for_legacy_v1_with_api_key() {
-        let mut user_config = speedwave_runtime::api::config::SpeedwaveUserConfig::default();
-        user_config
-            .projects
-            .push(speedwave_runtime::api::config::ProjectUserEntry {
-                name: "proj".to_string(),
-                dir: "/tmp/proj".to_string(),
-                claude: Some(speedwave_runtime::api::config::ClaudeOverrides {
-                    env: None,
-                    settings: None,
-                    llm: Some(speedwave_runtime::api::config::LlmConfig {
-                        provider: Some("anthropic".to_string()),
-                        ..Default::default()
-                    }),
+        let user_config = speedwave_runtime::api::settings::ProjectSettings {
+            claude: Some(speedwave_runtime::api::config::ClaudeOverrides {
+                env: None,
+                settings: None,
+                llm: Some(speedwave_runtime::api::config::LlmConfig {
+                    provider: Some("anthropic".to_string()),
+                    ..Default::default()
                 }),
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            });
+            }),
+            ..Default::default()
+        };
         let migrated = migrated_llm_for(
             &user_config,
-            "proj",
             speedwave_runtime::api::config::AnthropicEvidence::ApiKey,
         );
         let provider_configured = !migrated.is_unconfigured();
@@ -871,34 +821,13 @@ mod tests {
     }
 
     #[test]
-    fn migrated_llm_for_returns_none_for_unknown_project() {
-        let user_config = speedwave_runtime::api::config::SpeedwaveUserConfig::default();
-        assert!(migrated_llm_for(
-            &user_config,
-            "missing",
-            speedwave_runtime::api::config::AnthropicEvidence::None
-        )
-        .is_unconfigured());
-    }
-
-    #[test]
     fn blockless_project_with_oauth_evidence_reads_configured() {
-        let mut user_config = speedwave_runtime::api::config::SpeedwaveUserConfig::default();
-        user_config
-            .projects
-            .push(speedwave_runtime::api::config::ProjectUserEntry {
-                name: "proj".to_string(),
-                dir: "/tmp/proj".to_string(),
-                claude: None,
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            });
+        let user_config = speedwave_runtime::api::settings::ProjectSettings {
+            claude: None,
+            ..Default::default()
+        };
         let migrated = migrated_llm_for(
             &user_config,
-            "proj",
             speedwave_runtime::api::config::AnthropicEvidence::Oauth,
         );
         assert!(!migrated.is_unconfigured());
@@ -909,33 +838,23 @@ mod tests {
 
     #[test]
     fn migrated_llm_for_reconciles_legacy_v1_raw_contradiction() {
-        let mut user_config = speedwave_runtime::api::config::SpeedwaveUserConfig::default();
-        user_config
-            .projects
-            .push(speedwave_runtime::api::config::ProjectUserEntry {
-                name: "proj".to_string(),
-                dir: "/tmp/proj".to_string(),
-                claude: Some(speedwave_runtime::api::config::ClaudeOverrides {
-                    env: None,
-                    settings: None,
-                    llm: Some(speedwave_runtime::api::config::LlmConfig {
-                        provider: Some("anthropic".to_string()),
-                        ..Default::default()
-                    }),
+        let user_config = speedwave_runtime::api::settings::ProjectSettings {
+            claude: Some(speedwave_runtime::api::config::ClaudeOverrides {
+                env: None,
+                settings: None,
+                llm: Some(speedwave_runtime::api::config::LlmConfig {
+                    provider: Some("anthropic".to_string()),
+                    ..Default::default()
                 }),
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            });
+            }),
+            ..Default::default()
+        };
 
-        let needs_anthropic_auth = setup_wizard::project_needs_anthropic_auth(&user_config, "proj");
+        let needs_anthropic_auth = setup_wizard::project_needs_anthropic_auth(&user_config);
         assert!(needs_anthropic_auth, "legacy v1 anthropic needs OAuth");
 
         let migrated = migrated_llm_for(
             &user_config,
-            "proj",
             speedwave_runtime::api::config::AnthropicEvidence::None,
         );
         let provider_configured = !migrated.is_unconfigured();
@@ -1264,24 +1183,15 @@ mod tests {
         assert_eq!(json["status"], "auth_required");
     }
 
-    fn data_dir_with_llm(llm: serde_json::Value) -> tempfile::TempDir {
-        let tmp = tempfile::tempdir().unwrap();
-        let mut project = serde_json::json!({ "name": "proj", "dir": "/tmp/proj" });
-        if !llm.is_null() {
-            project["claude"] = serde_json::json!({ "llm": llm });
+    fn settings_with_llm(llm: serde_json::Value) -> ProjectSettings {
+        if llm.is_null() {
+            return ProjectSettings::default();
         }
-        let config = serde_json::json!({ "projects": [project], "active_project": "proj" });
-        std::fs::write(tmp.path().join("config.json"), config.to_string()).unwrap();
-        tmp
+        serde_json::from_value(serde_json::json!({ "claude": { "llm": llm } })).unwrap()
     }
 
-    fn stored_llm(data_dir: &std::path::Path) -> speedwave_runtime::api::config::LlmConfig {
-        speedwave_runtime::api::config::load_user_config_from(&data_dir.join("config.json"))
-            .unwrap()
-            .find_project("proj")
-            .and_then(|p| p.claude.clone())
-            .and_then(|c| c.llm)
-            .unwrap()
+    fn stored_llm(stored: &ProjectSettings) -> speedwave_runtime::api::config::LlmConfig {
+        stored.claude.clone().and_then(|c| c.llm).unwrap()
     }
 
     fn anthropic_entry(
@@ -1290,23 +1200,17 @@ mod tests {
         llm.providers.iter().find(|p| p.id == "anthropic").unwrap()
     }
 
-    fn data_dir_with_project(name: &str) -> tempfile::TempDir {
-        let tmp = tempfile::tempdir().unwrap();
-        let config = serde_json::json!({
-            "projects": [{ "name": name, "dir": "/tmp/proj" }],
-            "active_project": name
-        });
-        std::fs::write(tmp.path().join("config.json"), config.to_string()).unwrap();
-        tmp
+    fn recorded(_project: &str, _key_present: bool) -> anyhow::Result<()> {
+        Ok(())
     }
 
     #[test]
     fn saving_a_key_restages_the_project_after_the_key_is_written() {
         let project = "save-restage".to_string();
-        let tmp = data_dir_with_project(&project);
+        let tmp = tempfile::tempdir().unwrap();
         let restaged = std::cell::RefCell::new(Vec::new());
 
-        let result = save_api_key_then(tmp.path(), &project, "sk-ant-test", |p| {
+        let result = save_api_key_then(tmp.path(), &project, "sk-ant-test", recorded, |p| {
             restaged
                 .borrow_mut()
                 .push((p.to_string(), auth::has_api_key_in(tmp.path(), p)));
@@ -1316,7 +1220,6 @@ mod tests {
         assert_eq!(
             result,
             Ok(ApiKeyChange {
-                needs_restart: true,
                 restage_error: None
             })
         );
@@ -1324,18 +1227,17 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_restage_after_saving_a_key_keeps_the_key_and_asks_for_a_restart() {
+    fn a_failed_restage_after_saving_a_key_keeps_the_key() {
         let project = "save-restage-fail".to_string();
-        let tmp = data_dir_with_project(&project);
+        let tmp = tempfile::tempdir().unwrap();
 
-        let result = save_api_key_then(tmp.path(), &project, "sk-ant-test", |_| {
+        let result = save_api_key_then(tmp.path(), &project, "sk-ant-test", recorded, |_| {
             Err("engine did not answer".to_string())
         });
 
         assert_eq!(
             result,
             Ok(ApiKeyChange {
-                needs_restart: true,
                 restage_error: Some("engine did not answer".to_string())
             })
         );
@@ -1343,46 +1245,38 @@ mod tests {
     }
 
     #[test]
-    fn a_key_that_could_not_be_recorded_in_the_config_is_not_restaged() {
+    fn a_key_that_could_not_be_recorded_in_the_settings_is_not_restaged() {
         let project = "save-no-restage".to_string();
-        let tmp = data_dir_with_project("another-project");
+        let tmp = tempfile::tempdir().unwrap();
         let restaged = std::cell::Cell::new(false);
 
-        let result = save_api_key_then(tmp.path(), &project, "sk-ant-test", |_| {
-            restaged.set(true);
-            Ok(())
-        });
+        let result = save_api_key_then(
+            tmp.path(),
+            &project,
+            "sk-ant-test",
+            |_, _| {
+                Err(anyhow::anyhow!(
+                    "project 'save-no-restage' is not registered"
+                ))
+            },
+            |_| {
+                restaged.set(true);
+                Ok(())
+            },
+        );
 
         assert!(result.is_err());
         assert!(!restaged.get());
     }
 
     #[test]
-    fn a_failed_restage_asks_for_a_restart_even_when_the_key_change_did_not() {
-        assert_eq!(
-            api_key_change(false, Err("engine did not answer".to_string())),
-            ApiKeyChange {
-                needs_restart: true,
-                restage_error: Some("engine did not answer".to_string())
-            }
-        );
-        assert_eq!(
-            api_key_change(false, Ok(())),
-            ApiKeyChange {
-                needs_restart: false,
-                restage_error: None
-            }
-        );
-    }
-
-    #[test]
     fn deleting_a_key_restages_the_project_after_the_key_is_removed() {
         let project = "delete-restage".to_string();
-        let tmp = data_dir_with_project(&project);
+        let tmp = tempfile::tempdir().unwrap();
         auth::save_api_key_in(tmp.path(), &project, "sk-ant-test").unwrap();
         let restaged = std::cell::RefCell::new(Vec::new());
 
-        let result = delete_api_key_then(tmp.path(), &project, |p| {
+        let result = delete_api_key_then(tmp.path(), &project, recorded, |p| {
             restaged
                 .borrow_mut()
                 .push((p.to_string(), auth::has_api_key_in(tmp.path(), p)));
@@ -1394,19 +1288,18 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_restage_after_deleting_a_key_keeps_the_deletion_and_asks_for_a_restart() {
+    fn a_failed_restage_after_deleting_a_key_keeps_the_deletion() {
         let project = "delete-restage-fail".to_string();
-        let tmp = data_dir_with_project(&project);
+        let tmp = tempfile::tempdir().unwrap();
         auth::save_api_key_in(tmp.path(), &project, "sk-ant-test").unwrap();
 
-        let result = delete_api_key_then(tmp.path(), &project, |_| {
+        let result = delete_api_key_then(tmp.path(), &project, recorded, |_| {
             Err("engine did not answer".to_string())
         });
 
         assert_eq!(
             result,
             Ok(ApiKeyChange {
-                needs_restart: true,
                 restage_error: Some("engine did not answer".to_string())
             })
         );
@@ -1415,7 +1308,7 @@ mod tests {
 
     #[test]
     fn saving_a_key_turns_the_active_oauth_entry_into_an_api_key_entry() {
-        let tmp = data_dir_with_llm(serde_json::json!({
+        let mut stored = settings_with_llm(serde_json::json!({
             "provider": "anthropic",
             "model": null,
             "base_url": null,
@@ -1424,10 +1317,10 @@ mod tests {
             "active": { "provider_id": "anthropic" }
         }));
 
-        let needs_restart = record_anthropic_key_in(tmp.path(), "proj", true).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        apply_anthropic_key(&mut stored, tmp.path(), "proj", true);
 
-        let llm = stored_llm(tmp.path());
-        assert!(needs_restart);
+        let llm = stored_llm(&stored);
         assert_eq!(
             anthropic_entry(&llm).kind,
             speedwave_runtime::api::config::LlmProviderKind::AnthropicApiKey
@@ -1438,12 +1331,12 @@ mod tests {
 
     #[test]
     fn saving_a_key_in_a_project_without_a_provider_activates_an_api_key_entry() {
-        let tmp = data_dir_with_llm(serde_json::Value::Null);
+        let mut stored = settings_with_llm(serde_json::Value::Null);
 
-        let needs_restart = record_anthropic_key_in(tmp.path(), "proj", true).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        apply_anthropic_key(&mut stored, tmp.path(), "proj", true);
 
-        let llm = stored_llm(tmp.path());
-        assert!(needs_restart);
+        let llm = stored_llm(&stored);
         assert_eq!(
             llm.active_provider().unwrap().kind,
             speedwave_runtime::api::config::LlmProviderKind::AnthropicApiKey
@@ -1451,8 +1344,8 @@ mod tests {
     }
 
     #[test]
-    fn saving_a_key_keeps_another_active_provider_and_needs_no_restart() {
-        let tmp = data_dir_with_llm(serde_json::json!({
+    fn saving_a_key_keeps_another_active_provider() {
+        let mut stored = settings_with_llm(serde_json::json!({
             "provider": "anthropic",
             "model": null,
             "base_url": null,
@@ -1464,10 +1357,10 @@ mod tests {
             "active": { "provider_id": "openrouter", "model": "openai/gpt-5" }
         }));
 
-        let needs_restart = record_anthropic_key_in(tmp.path(), "proj", true).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        apply_anthropic_key(&mut stored, tmp.path(), "proj", true);
 
-        let llm = stored_llm(tmp.path());
-        assert!(!needs_restart);
+        let llm = stored_llm(&stored);
         assert_eq!(llm.active_provider().unwrap().id, "openrouter");
         assert_eq!(
             anthropic_entry(&llm).kind,
@@ -1476,8 +1369,8 @@ mod tests {
     }
 
     #[test]
-    fn deleting_the_key_restores_the_oauth_entry_and_needs_a_restart_while_active() {
-        let tmp = data_dir_with_llm(serde_json::json!({
+    fn deleting_the_key_restores_the_oauth_entry() {
+        let mut stored = settings_with_llm(serde_json::json!({
             "provider": "anthropic",
             "model": null,
             "base_url": null,
@@ -1486,23 +1379,14 @@ mod tests {
             "active": { "provider_id": "anthropic" }
         }));
 
-        let needs_restart = record_anthropic_key_in(tmp.path(), "proj", false).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        apply_anthropic_key(&mut stored, tmp.path(), "proj", false);
 
-        let llm = stored_llm(tmp.path());
-        assert!(needs_restart);
+        let llm = stored_llm(&stored);
         assert_eq!(
             anthropic_entry(&llm).kind,
             speedwave_runtime::api::config::LlmProviderKind::AnthropicOauth
         );
         assert!(!anthropic_entry(&llm).has_api_key);
-    }
-
-    #[test]
-    fn recording_a_key_for_an_unknown_project_fails() {
-        let tmp = data_dir_with_llm(serde_json::Value::Null);
-
-        let err = record_anthropic_key_in(tmp.path(), "other", true).unwrap_err();
-
-        assert!(err.to_string().contains("not found"));
     }
 }

@@ -3,6 +3,7 @@
 
 mod legacy_files;
 mod secrets_at_rest;
+mod settings_files;
 
 use std::path::Path;
 
@@ -10,7 +11,11 @@ use speedwave_fs::with_file_lock_in;
 
 const LOCK_FILE: &str = "migrations.lock";
 
-const MIGRATIONS: &[Migration] = &[secrets_at_rest::MIGRATION, legacy_files::MIGRATION];
+const MIGRATIONS: &[Migration] = &[
+    secrets_at_rest::MIGRATION,
+    settings_files::MIGRATION,
+    legacy_files::MIGRATION,
+];
 
 struct Migration {
     name: &'static str,
@@ -112,7 +117,10 @@ mod tests {
 
         let report = run_all(tmp.path()).unwrap();
 
-        assert_eq!(report.executed, vec!["secrets_at_rest", "legacy_files"]);
+        assert_eq!(
+            report.executed,
+            vec!["secrets_at_rest", "settings_files", "legacy_files"]
+        );
         assert!(report.failed().is_empty());
         assert!(report.failures.is_empty());
         assert!(!legacy.exists());
@@ -195,20 +203,55 @@ mod tests {
 
         let report = run_all(tmp.path()).unwrap();
 
-        assert_eq!(report.executed, vec!["secrets_at_rest", "legacy_files"]);
+        assert_eq!(
+            report.executed,
+            vec!["secrets_at_rest", "settings_files", "legacy_files"]
+        );
         assert!(!tmp.path().join("mcp-os-pid").exists());
     }
 
     #[test]
     fn run_all_leaves_files_outside_the_list_alone() {
         let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(tmp.path().join("config.json"), "{}").unwrap();
+        std::fs::write(tmp.path().join("notes.txt"), "{}").unwrap();
 
         run_all(tmp.path()).unwrap();
 
         assert_eq!(
-            std::fs::read_to_string(tmp.path().join("config.json")).unwrap(),
+            std::fs::read_to_string(tmp.path().join("notes.txt")).unwrap(),
             "{}"
+        );
+    }
+
+    #[test]
+    fn run_all_reads_config_json_into_settings_files_before_the_cleanup_removes_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("config.json"),
+            r#"{"projects": [{"name": "acme", "dir": "/work/acme"}], "active_project": "acme"}"#,
+        )
+        .unwrap();
+
+        let report = run_all(tmp.path()).unwrap();
+
+        assert!(report.failures.is_empty(), "{report:?}");
+        assert!(tmp.path().join("settings.json").exists());
+        assert!(tmp.path().join("projects/acme/settings.json").exists());
+        assert!(!tmp.path().join("config.json").exists());
+    }
+
+    #[test]
+    fn run_all_keeps_a_config_json_that_could_not_be_moved() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("config.json"), "{ not json").unwrap();
+
+        let report = run_all(tmp.path()).unwrap();
+
+        assert_eq!(report.failed(), vec!["settings_files"]);
+        assert!(!tmp.path().join("settings.json").exists());
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join("config.json")).unwrap(),
+            "{ not json"
         );
     }
 
@@ -310,7 +353,10 @@ mod tests {
             released.load(Ordering::SeqCst),
             "run_all returned while another holder still owned the lock"
         );
-        assert_eq!(report.executed, vec!["secrets_at_rest", "legacy_files"]);
+        assert_eq!(
+            report.executed,
+            vec!["secrets_at_rest", "settings_files", "legacy_files"]
+        );
         assert!(!legacy.exists());
         holder.join().unwrap();
     }
@@ -339,7 +385,10 @@ mod tests {
 
         for handle in handles {
             let report = handle.join().unwrap().unwrap();
-            assert_eq!(report.executed, vec!["secrets_at_rest", "legacy_files"]);
+            assert_eq!(
+                report.executed,
+                vec!["secrets_at_rest", "settings_files", "legacy_files"]
+            );
             assert!(report.failed().is_empty());
         }
         for project in ["alpha", "beta", "gamma"] {

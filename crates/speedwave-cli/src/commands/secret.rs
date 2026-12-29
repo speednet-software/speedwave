@@ -1,0 +1,75 @@
+use std::io::IsTerminal;
+
+use speedwave_runtime::api::consts;
+use speedwave_runtime::api::runtime::LockedRuntime;
+use speedwave_secret_store::{SecretName, SecretStore};
+
+use super::pending::print_pending;
+use super::restage::{restage_failure, stage_secrets};
+use crate::stdin_input;
+
+pub(super) fn set(
+    project: &str,
+    service: &str,
+    field: &str,
+    runtime: Option<&LockedRuntime>,
+) -> anyhow::Result<()> {
+    let name = SecretName::integration(project, service, field)?;
+    let value = read_value()?;
+    SecretStore::open(consts::data_dir())?.write(&name, &value)?;
+    restage(project, runtime, "saved")?;
+    out!("Secret saved.");
+    print_pending(project);
+    Ok(())
+}
+
+pub(super) fn delete(
+    project: &str,
+    service: &str,
+    field: &str,
+    runtime: Option<&LockedRuntime>,
+) -> anyhow::Result<()> {
+    let name = SecretName::integration(project, service, field)?;
+    let store = SecretStore::open(consts::data_dir())?;
+    if store.exists(&name) {
+        store.delete(&name)?;
+        restage(project, runtime, "deleted")?;
+        out!("Secret deleted.");
+        print_pending(project);
+    } else {
+        out!("No such secret.");
+    }
+    Ok(())
+}
+
+pub(super) fn read_value() -> anyhow::Result<String> {
+    let stdin = std::io::stdin();
+    if stdin.is_terminal() {
+        rpassword::prompt_password("Secret value: ")
+            .map_err(Into::into)
+            .and_then(stdin_input::non_empty)
+    } else {
+        stdin_input::read_secret(stdin.lock())
+    }
+}
+
+fn restage(project: &str, runtime: Option<&LockedRuntime>, change: &str) -> anyhow::Result<()> {
+    stage_secrets(project, runtime).map_err(|error| restage_failure("secret", change, &error))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::exit_code::exit_code;
+
+    #[test]
+    fn a_failed_restage_exits_with_1() {
+        let error = restage_failure("secret", "saved", &anyhow::anyhow!("engine down"));
+        assert_eq!(exit_code(&error), 1);
+    }
+
+    #[test]
+    fn without_a_runtime_there_is_nothing_to_restage() {
+        assert!(restage("demo", None, "saved").is_ok());
+    }
+}

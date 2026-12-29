@@ -62,14 +62,8 @@ export const routes: Routes = [
           import('./settings/settings.component').then((m) => m.SettingsComponent),
       },
       {
-        path: 'system',
-        loadComponent: () =>
-          import('./system-view/system-view.component').then((m) => m.SystemViewComponent),
-      },
-      {
         path: 'logs',
-        loadComponent: () =>
-          import('./logs-view/logs-view.component').then((m) => m.LogsViewComponent),
+        loadComponent: () => import('./system/system.component').then((m) => m.SystemComponent),
       },
     ],
   },

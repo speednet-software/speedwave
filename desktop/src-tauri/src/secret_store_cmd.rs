@@ -2,7 +2,7 @@ use std::path::Path;
 
 use serde::Serialize;
 use speedwave_migrations::MigrationReport;
-use speedwave_runtime::api::config;
+use speedwave_runtime::api::settings;
 use speedwave_secret_store::{
     discard_secrets_without_key, encrypted_integrations, secret_store_state, undiscardable_count,
     unreadable_integration_messages, SecretStoreState,
@@ -172,9 +172,9 @@ fn status_of(
 }
 
 fn active_project() -> Option<String> {
-    config::load_user_config()
+    settings::load_machine()
         .ok()
-        .and_then(|user_config| user_config.active_project)
+        .and_then(|loaded| loaded.settings.active_project)
 }
 
 #[cfg(test)]

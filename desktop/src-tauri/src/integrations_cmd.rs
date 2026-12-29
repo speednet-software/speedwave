@@ -3,8 +3,9 @@ use crate::types::{
     IntegrationsResponse, OsIntegrationStatusEntry,
 };
 use speedwave_runtime::api::config;
+use speedwave_runtime::api::oauth_login;
 use speedwave_runtime::api::plugin;
-use speedwave_runtime::api::secret_store::{builtin_secret_fields, is_builtin_secret_field};
+use speedwave_runtime::api::secret_store::is_builtin_secret_field;
 use speedwave_secret_store::{secret_exists_in, SecretName, SecretStore};
 
 fn detect_oauth_action_required(project: &str, service: &str) -> Option<String> {
@@ -342,13 +343,7 @@ fn validate_credential_field(key: &str, value: &str) -> Result<(), String> {
 #[tauri::command]
 pub fn get_integrations(project: String) -> Result<IntegrationsResponse, String> {
     check_project(&project)?;
-    let user_config = config::load_user_config().map_err(|e| e.to_string())?;
-    let project_dir = user_config
-        .find_project(&project)
-        .map(|p| p.dir.as_str())
-        .ok_or_else(|| format!("project '{}' not found in config", project))?;
-    let integrations =
-        config::resolve_integrations(std::path::Path::new(project_dir), &user_config, &project);
+    let integrations = config::resolve_integrations(&project).map_err(|e| e.to_string())?;
 
     let tokens_dir = speedwave_runtime::api::consts::data_dir()
         .join("tokens")
@@ -575,26 +570,19 @@ pub fn set_integration_enabled(
         return Err(format!("{service} has no credentials configured"));
     }
 
-    config::with_config_lock(|| {
-        let mut user_config = config::load_user_config()?;
-
-        let entry = user_config
-            .find_project_mut(&project)
-            .ok_or_else(|| anyhow::anyhow!("project '{}' not found in config", project))?;
-
-        let integrations = entry.integrations.get_or_insert_with(Default::default);
+    crate::settings_edit::edit_project(&project, |stored| {
+        let integrations = stored.integrations.get_or_insert_with(Default::default);
         let cfg = config::IntegrationConfig {
             enabled: Some(enabled),
             ..Default::default()
         };
 
-        if !integrations.set_service(&service, cfg) {
-            return Err(anyhow::anyhow!("unknown service: {}", service));
+        if integrations.set_service(&service, cfg) {
+            Ok(())
+        } else {
+            Err(format!("unknown service: {service}"))
         }
-
-        config::save_user_config(&user_config)
-    })
-    .map_err(|e| e.to_string())?;
+    })?;
     if service == BROWSER_SERVICE {
         crate::browser::sync_with_active_project();
     }
@@ -792,27 +780,20 @@ pub fn set_os_integration_enabled(
         }
     }
 
-    let result = config::with_config_lock(|| {
-        let mut user_config = config::load_user_config()?;
-
-        let entry = user_config
-            .find_project_mut(&project)
-            .ok_or_else(|| anyhow::anyhow!("project '{}' not found in config", project))?;
-
-        let integrations = entry.integrations.get_or_insert_with(Default::default);
+    let result = crate::settings_edit::edit_project(&project, |stored| {
+        let integrations = stored.integrations.get_or_insert_with(Default::default);
         let os = integrations.os.get_or_insert_with(Default::default);
         let cfg = config::IntegrationConfig {
             enabled: Some(enabled),
             ..Default::default()
         };
 
-        if !os.set_service(&service, cfg) {
-            return Err(anyhow::anyhow!("unknown OS service: {}", service));
+        if os.set_service(&service, cfg) {
+            Ok(())
+        } else {
+            Err(format!("unknown OS service: {service}"))
         }
-
-        config::save_user_config(&user_config)
-    })
-    .map_err(|e| e.to_string());
+    });
 
     match &result {
         Ok(()) => log::info!(
@@ -849,28 +830,27 @@ pub fn validate_os_integrations_on_startup(
         .map(|s| s.config_key)
         .collect();
 
-    let prev_state: std::collections::HashMap<&'static str, bool> =
-        config::with_config_lock(|| {
-            let user_config = config::load_user_config()?;
-            let entry = user_config
-                .find_project(&project)
-                .ok_or_else(|| anyhow::anyhow!("project '{}' not found in config", project))?;
-            let os_cfg = entry.integrations.as_ref().and_then(|i| i.os.as_ref());
-            Ok(os_services
-                .iter()
-                .map(|svc| {
-                    let enabled = os_cfg
-                        .and_then(|os| os.get_service(svc))
-                        .and_then(|cfg| cfg.enabled)
-                        .unwrap_or(false);
-                    (*svc, enabled)
-                })
-                .collect())
-        })
-        .map_err(|e: anyhow::Error| {
+    let prev_state: std::collections::HashMap<&'static str, bool> = {
+        let loaded = speedwave_runtime::api::settings::load(&project).map_err(|e| {
             log::error!("OS integration config snapshot failed for project={project}: {e}");
             e.to_string()
         })?;
+        let os_cfg = loaded
+            .settings
+            .integrations
+            .as_ref()
+            .and_then(|i| i.os.as_ref());
+        os_services
+            .iter()
+            .map(|svc| {
+                let enabled = os_cfg
+                    .and_then(|os| os.get_service(svc))
+                    .and_then(|cfg| cfg.enabled)
+                    .unwrap_or(false);
+                (*svc, enabled)
+            })
+            .collect()
+    };
 
     let to_check: Vec<&'static str> = os_services
         .iter()
@@ -910,12 +890,8 @@ pub fn validate_os_integrations_on_startup(
     }
 
     if !to_disable.is_empty() {
-        config::with_config_lock(|| {
-            let mut user_config = config::load_user_config()?;
-            let entry = user_config
-                .find_project_mut(&project)
-                .ok_or_else(|| anyhow::anyhow!("project '{}' not found in config", project))?;
-            let integrations = entry.integrations.get_or_insert_with(Default::default);
+        crate::settings_edit::edit_project(&project, |stored| {
+            let integrations = stored.integrations.get_or_insert_with(Default::default);
             let os = integrations.os.get_or_insert_with(Default::default);
             for svc in &to_disable {
                 os.set_service(
@@ -926,11 +902,10 @@ pub fn validate_os_integrations_on_startup(
                     },
                 );
             }
-            config::save_user_config(&user_config)
+            Ok(())
         })
-        .map_err(|e| {
+        .inspect_err(|e| {
             log::error!("OS integration config persist failed for project={project}: {e}");
-            e.to_string()
         })?;
     }
 
@@ -1120,8 +1095,8 @@ fn fresh_oauth_skeleton(provider: &str) -> serde_json::Value {
 
 fn provider_id_for_service(service: &str) -> Option<&'static str> {
     match service {
-        "sharepoint" => Some(crate::oauth_providers::MICROSOFT_PROVIDER_ID),
-        "slack" => Some(crate::oauth_providers::SLACK_PROVIDER_ID),
+        "sharepoint" => Some(speedwave_runtime::api::oauth_login::MICROSOFT_PROVIDER_ID),
+        "slack" => Some(speedwave_runtime::api::oauth_login::SLACK_PROVIDER_ID),
         _ => None,
     }
 }
@@ -1173,95 +1148,12 @@ pub fn save_redmine_mappings(
     Ok(())
 }
 
-fn remove_credential_files(svc_dir: &std::path::Path, files: &[&str]) -> Result<(), String> {
-    for &file in files {
-        let path = svc_dir.join(file);
-        if path.exists() {
-            std::fs::remove_file(&path).map_err(|e| e.to_string())?;
-        }
-    }
-    Ok(())
-}
-
-fn remove_integration_credentials_in(
-    data_dir: &std::path::Path,
-    project: &str,
-    service: &str,
-    files: &[&str],
-) -> Result<(), String> {
-    remove_integration_secrets_in(data_dir, project, service)?;
-    remove_credential_files(&plugin::token_dir_in(data_dir, project, service), files)?;
-    let svc_desc = speedwave_runtime::api::consts::find_mcp_service(service);
-    if svc_desc.is_some_and(|d| d.oauth_state_fields.is_some()) {
-        let oauth_path = plugin::oauth_state_file_in(data_dir, project, service);
-        if oauth_path.exists() {
-            std::fs::remove_file(&oauth_path).map_err(|e| e.to_string())?;
-        }
-    }
-    Ok(())
-}
-
-fn remove_integration_secrets_in(
-    data_dir: &std::path::Path,
-    project: &str,
-    service: &str,
-) -> Result<(), String> {
-    let mut names = Vec::new();
-    for field in builtin_secret_fields(service) {
-        names.push(SecretName::integration(project, service, field));
-    }
-    if speedwave_runtime::api::consts::find_mcp_service(service)
-        .is_some_and(|d| d.oauth_state_fields.is_some())
-    {
-        names.push(SecretName::oauth_client_secret(project, service));
-    }
-    if names.is_empty() {
-        return Ok(());
-    }
-    let store = SecretStore::open(data_dir).map_err(|e| e.to_string())?;
-    for name in names {
-        let name = name.map_err(|e| e.to_string())?;
-        store.delete(&name).map_err(|e| e.to_string())?;
-    }
-    Ok(())
-}
-
 #[tauri::command]
 pub fn delete_integration_credentials(project: String, service: String) -> Result<(), String> {
     check_project(&project)?;
     log::info!("deleting integration credentials project={project} service={service}");
-    let allowed =
-        get_allowed_fields(&service).ok_or_else(|| format!("unknown service: {}", service))?;
-
-    remove_integration_credentials_in(
-        speedwave_runtime::api::consts::data_dir(),
-        &project,
-        &service,
-        allowed,
-    )?;
-
-    let svc_desc = speedwave_runtime::api::consts::find_mcp_service(&service);
-    let all_optional = svc_desc
-        .map(|d| !d.auth_fields.is_empty() && d.auth_fields.iter().all(|f| f.optional))
-        .unwrap_or(false);
-
-    if !all_optional {
-        config::with_config_lock(|| {
-            let mut user_config = config::load_user_config()?;
-            if let Some(entry) = user_config.find_project_mut(&project) {
-                let integrations = entry.integrations.get_or_insert_with(Default::default);
-                let cfg = config::IntegrationConfig {
-                    enabled: Some(false),
-                    ..Default::default()
-                };
-                integrations.set_service(&service, cfg);
-                config::save_user_config(&user_config)?;
-            }
-            Ok(())
-        })
-        .map_err(|e| e.to_string())?;
-    }
-
+    oauth_login::disconnect_service(&project, &service)?;
+    oauth_login::disable_disconnected_service(&project, &service).map_err(|e| e.to_string())?;
     restage_container_secrets(&project);
     Ok(())
 }
@@ -1302,18 +1194,8 @@ pub fn ensure_project_images_built(
     rt: &speedwave_runtime::api::runtime::LockedRuntime,
     project: &str,
 ) -> Result<(), String> {
-    let user_config = speedwave_runtime::api::config::load_user_config()
-        .map_err(|e| format!("failed to load user config: {e}"))?;
-    let dir = user_config
-        .require_project(project)
-        .map_err(|e| e.to_string())?
-        .dir
-        .clone();
-    let integrations = speedwave_runtime::api::config::resolve_integrations(
-        std::path::Path::new(&dir),
-        &user_config,
-        project,
-    );
+    let integrations = speedwave_runtime::api::config::resolve_integrations(project)
+        .map_err(|e| format!("failed to resolve the integrations: {e:#}"))?;
     let manifest = speedwave_runtime::api::bundle::load_current_bundle_manifest()
         .map_err(|e| format!("failed to load bundle manifest: {e:#}"))?;
     let enabled = speedwave_runtime::api::build::enabled_images(&integrations);
@@ -1324,142 +1206,6 @@ pub fn ensure_project_images_built(
     speedwave_runtime::api::plugin::ensure_plugin_images(rt, &enabled_plugin_ids)
         .map_err(|e| speedwave_runtime::api::build::user_facing_engine_error(&e))?;
     Ok(())
-}
-
-fn prune_unused_worker_images(rt: &speedwave_runtime::api::runtime::LockedRuntime, project: &str) {
-    let user_config = match speedwave_runtime::api::config::load_user_config() {
-        Ok(c) => c,
-        Err(e) => {
-            log::warn!("failed to load user config while pruning worker images: {e}");
-            return;
-        }
-    };
-    let dir = match user_config.find_project(project) {
-        Some(p) => p.dir.clone(),
-        None => {
-            log::warn!("project '{project}' not in config — skipping worker image prune");
-            return;
-        }
-    };
-    let integrations = speedwave_runtime::api::config::resolve_integrations(
-        std::path::Path::new(&dir),
-        &user_config,
-        project,
-    );
-    let keep = speedwave_runtime::api::build::enabled_images(&integrations);
-    let manifest = match speedwave_runtime::api::bundle::load_current_bundle_manifest() {
-        Ok(m) => m,
-        Err(e) => {
-            log::warn!("failed to load bundle manifest while pruning worker images: {e:#}");
-            return;
-        }
-    };
-    if let Err(e) = speedwave_runtime::api::build::prune_orphan_current_bundle_images_locked(
-        rt, &manifest, &keep,
-    ) {
-        log::warn!("failed to prune unused worker images: {e}");
-    }
-}
-
-fn rollback_integration_to_disabled(project: &str, service: &str) {
-    let result = config::with_config_lock(|| {
-        let mut user_config = config::load_user_config()?;
-        let entry = user_config
-            .find_project_mut(project)
-            .ok_or_else(|| anyhow::anyhow!("project '{project}' not found"))?;
-        let integrations = entry.integrations.get_or_insert_with(Default::default);
-        let cfg = config::IntegrationConfig {
-            enabled: Some(false),
-            ..Default::default()
-        };
-        if !integrations.set_service(service, cfg) {
-            let is_installed_plugin = speedwave_runtime::api::plugin::list_installed_plugins()
-                .unwrap_or_default()
-                .iter()
-                .any(|m| m.service_id.as_deref() == Some(service) || m.slug == service);
-            if !is_installed_plugin {
-                return Err(anyhow::anyhow!("unknown service: {service}"));
-            }
-            integrations.set_plugin_enabled(service, false);
-        }
-        config::save_user_config(&user_config)
-    });
-    if let Err(e) = result {
-        log::warn!("rollback of '{service}' to disabled failed: {e}");
-    }
-}
-
-#[tauri::command]
-pub async fn restart_integration_containers(
-    project: String,
-    just_enabled: Option<String>,
-) -> Result<(), String> {
-    tokio::task::spawn_blocking(move || {
-        crate::secret_store_cmd::ensure_ready_for_start()?;
-        crate::containers_cmd::ensure_images_ready()?;
-        check_project(&project)?;
-        if let Ok(cfg) = speedwave_runtime::api::config::load_user_config() {
-            if let Some(p) = cfg.find_project(&project) {
-                speedwave_runtime::api::cloudstorage::check_project_readable_or_err(
-                    std::path::Path::new(&p.dir),
-                )?;
-            }
-        }
-        log::info!(
-            "restarting integration containers project={project} just_enabled={just_enabled:?}"
-        );
-        let rt = speedwave_runtime::api::runtime::detect_runtime();
-        rt.ensure_ready().map_err(|e| e.to_string())?;
-
-        if let Err(sanitized) = ensure_project_images_built(&rt, &project) {
-            log::error!("image build failed while restarting integration containers: {sanitized}");
-            if let Some(svc) = just_enabled.as_deref() {
-                rollback_integration_to_disabled(&project, svc);
-            }
-            return Err(format!(
-                "Image build failed: {sanitized}. Containers are still running with the previous configuration."
-            ));
-        }
-
-        rt.transaction(&project, |rt| -> anyhow::Result<()> {
-            speedwave_runtime::api::update::save_snapshot(&project).map_err(|e| {
-                anyhow::anyhow!(
-                    "Cannot safely restart: failed to write rollback snapshot ({e})"
-                )
-            })?;
-
-            use crate::types::IntoAnyhow;
-            crate::containers_cmd::render_and_save_compose(&project).into_anyhow()?;
-
-            let up_result =
-                speedwave_runtime::api::runtime::compose_validate_with_retry(rt, &project)
-                    .and_then(|()| rt.compose_up(&project));
-
-            if let Err(e) = up_result {
-                log::error!("compose up failed while restarting integration containers: {e}, attempting rollback");
-                if let Some(svc) = just_enabled.as_deref() {
-                    rollback_integration_to_disabled(&project, svc);
-                }
-                if let Err(rb_err) = speedwave_runtime::api::update::rollback_containers(rt, &project) {
-                    log::error!("rollback also failed after restart failure: {rb_err}");
-                    anyhow::bail!(
-                        "Restart failed: {e}. Rollback also failed: {rb_err}. Containers may be in an inconsistent state. Run speedwave to restart manually."
-                    );
-                }
-                log::warn!("restart of '{project}' failed and its containers were rolled back to the previous configuration");
-                anyhow::bail!("Restart failed: {e}. Rolled back to previous configuration.");
-            }
-
-            Ok(())
-        })
-        .map_err(|e| e.to_string())?;
-
-        prune_unused_worker_images(&rt, &project);
-
-        Ok(())
-    })
-    .await
-    .map_err(|e| e.to_string())?
 }
 
 #[cfg(test)]
@@ -2448,20 +2194,17 @@ mod tests {
         speedwave_runtime::api::runtime::LockedRuntime,
         speedwave_runtime::api::runtime::mock_runtime::MockHandles,
     ) {
-        let config = config::SpeedwaveUserConfig {
-            projects: vec![config::ProjectUserEntry {
-                name: "acme".to_string(),
-                dir: data_dir.join("project").to_string_lossy().into_owned(),
-                claude: None,
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
-            ..Default::default()
-        };
-        config::save_user_config_to(&config, &data_dir.join("config.json")).unwrap();
+        std::fs::write(
+            data_dir.join("settings.json"),
+            serde_json::json!({
+                "projects": [{
+                    "name": "acme",
+                    "dir": data_dir.join("project").to_string_lossy(),
+                }],
+            })
+            .to_string(),
+        )
+        .unwrap();
         SecretStore::open(data_dir)
             .unwrap()
             .write(
@@ -2511,144 +2254,6 @@ mod tests {
 
         assert!(err.contains("could not be updated"), "{err}");
         assert_eq!(handles.vm_exec_calls.lock().unwrap().len(), 1);
-    }
-
-    // -- restart_integration_containers structural tests --
-
-    #[test]
-    fn restart_rebuilds_images_before_compose_up() {
-        let source = include_str!("integrations_cmd.rs");
-        let fn_start = source
-            .find("fn restart_integration_containers(")
-            .expect("restart_integration_containers function must exist");
-        let fn_body = &source[fn_start..];
-
-        let build_pos = fn_body.find("ensure_project_images_built").expect(
-            "ensure_project_images_built call must exist in restart_integration_containers",
-        );
-        let render_pos = fn_body
-            .find("render_and_save_compose")
-            .expect("render_and_save_compose call must exist");
-        assert!(
-            build_pos < render_pos,
-            "ensure_project_images_built (offset {build_pos}) must appear before render (offset {render_pos}) — builds stay outside the compose lock (ADR-066)"
-        );
-    }
-
-    #[test]
-    fn restart_rolls_back_just_enabled_on_up_failure_too() {
-        let source = include_str!("integrations_cmd.rs");
-        let fn_start = source
-            .find("fn restart_integration_containers(")
-            .expect("restart_integration_containers must exist");
-        let body = &source[fn_start..];
-        let up_err = body
-            .find("up failed while restarting integration containers: {e}, attempting rollback")
-            .expect("up-failure arm must exist");
-        let window = &body[up_err..up_err + 600];
-        assert!(
-            window.contains("rollback_integration_to_disabled"),
-            "up-failure arm must roll the just-enabled toggle back"
-        );
-    }
-
-    #[test]
-    fn restart_logs_a_rolled_back_failure_before_returning_it() {
-        let source = include_str!("integrations_cmd.rs");
-        let fn_start = source
-            .find("fn restart_integration_containers(")
-            .expect("restart_integration_containers must exist");
-        let fn_len = source[fn_start..]
-            .find("#[cfg(test)]")
-            .expect("the test module must follow restart_integration_containers");
-        let body = &source[fn_start..fn_start + fn_len];
-        let after_rollback_failure = &body[body
-            .find("Rollback also failed")
-            .expect("rollback-failure arm must exist")..];
-        let arm = &after_rollback_failure[..after_rollback_failure
-            .find("Rolled back to previous configuration.")
-            .expect("rolled-back arm must follow the rollback-failure arm")];
-        assert!(
-            arm.contains("log::warn!(")
-                && arm.contains("rolled back to the previous configuration"),
-            "a restart that rolled back must be logged before its error returns"
-        );
-    }
-
-    #[test]
-    fn rollback_helper_handles_plugin_keys() {
-        let source = include_str!("integrations_cmd.rs");
-        let fn_start = source
-            .find("fn rollback_integration_to_disabled(")
-            .expect("rollback helper must exist");
-        let body = &source[fn_start..fn_start + 1600];
-        assert!(
-            body.contains("set_plugin_enabled"),
-            "plugin enable failure must be rollback-able (set_service has no plugin arm)"
-        );
-    }
-
-    #[test]
-    fn restart_rolls_back_just_enabled_on_build_failure() {
-        let source = include_str!("integrations_cmd.rs");
-        let fn_start = source
-            .find("fn restart_integration_containers(")
-            .expect("restart_integration_containers function must exist");
-        let fn_body = &source[fn_start..];
-        let build_pos = fn_body
-            .find("ensure_project_images_built")
-            .expect("ensure_project_images_built must exist");
-        let err_block = &fn_body[build_pos..build_pos.saturating_add(800)];
-        assert!(
-            err_block.contains("rollback_integration_to_disabled"),
-            "build failure must call rollback_integration_to_disabled, context: {err_block}"
-        );
-    }
-
-    #[test]
-    fn restart_uses_idempotent_up_without_down() {
-        let source = include_str!("integrations_cmd.rs");
-        let fn_start = source
-            .find("fn restart_integration_containers(")
-            .expect("restart_integration_containers function must exist");
-        let fn_end = source[fn_start..]
-            .find("\n#[cfg(test)]")
-            .map(|e| fn_start + e)
-            .expect("test module boundary must exist after restart_integration_containers");
-        let fn_body = &source[fn_start..fn_end];
-
-        assert!(
-            !fn_body.contains("compose_up_recreate"),
-            "toggle must use idempotent compose_up (ADR-072 convergence), not force-recreate"
-        );
-        assert!(
-            !fn_body.contains("compose_down"),
-            "toggle must not down the project — config-hash convergence touches only changed containers"
-        );
-        assert!(
-            fn_body.contains("rt.compose_up(&project)"),
-            "toggle must call idempotent compose_up"
-        );
-    }
-
-    #[test]
-    fn restart_integration_containers_waits_for_image_readiness() {
-        let source = include_str!("integrations_cmd.rs");
-        let fn_start = source
-            .find("fn restart_integration_containers(")
-            .expect("restart_integration_containers function must exist");
-        let fn_body = &source[fn_start..];
-
-        let ensure_pos = fn_body
-            .find("ensure_images_ready")
-            .expect("restart_integration_containers must call ensure_images_ready");
-        let up_pos = fn_body
-            .find("rt.compose_up(&project)")
-            .expect("compose_up must exist in restart_integration_containers");
-        assert!(
-            ensure_pos < up_pos,
-            "ensure_images_ready must come BEFORE compose_up"
-        );
     }
 
     fn make_svc_token_dir(
@@ -3362,27 +2967,6 @@ mod tests {
     }
 
     #[test]
-    fn set_os_integration_enabled_calls_check_before_config_lock() {
-        let source = include_str!("integrations_cmd.rs");
-        let fn_start = source
-            .find("fn set_os_integration_enabled(")
-            .expect("set_os_integration_enabled function must exist");
-        let fn_body = &source[fn_start..];
-
-        let check_pos = fn_body
-            .find("check_os_permission")
-            .expect("check_os_permission call must exist in set_os_integration_enabled");
-        let lock_pos = fn_body
-            .find("with_config_lock")
-            .expect("with_config_lock call must exist in set_os_integration_enabled");
-
-        assert!(
-            check_pos < lock_pos,
-            "check_os_permission (offset {check_pos}) must appear before with_config_lock (offset {lock_pos})"
-        );
-    }
-
-    #[test]
     fn badge_propagated_for_playwright() {
         let svc_desc = speedwave_runtime::api::consts::find_mcp_service("playwright")
             .expect("playwright must exist");
@@ -3411,92 +2995,6 @@ mod tests {
                 key
             );
         }
-    }
-
-    #[test]
-    fn disconnecting_slack_removes_the_features_file_with_the_access_token() {
-        let tmp = tempfile::tempdir().unwrap();
-        let data_dir = tmp.path();
-        let svc_dir = plugin::token_dir_in(data_dir, "proj", "slack");
-        std::fs::create_dir_all(&svc_dir).unwrap();
-        std::fs::write(svc_dir.join("features.json"), "{}").unwrap();
-        plant_secret(data_dir, "proj", "slack", "access_token", SENTINEL);
-        plant_secret(data_dir, "proj", "slack", "refresh_token", SENTINEL);
-        let client = SecretName::oauth_client_secret("proj", "slack").unwrap();
-        SecretStore::open(data_dir)
-            .unwrap()
-            .write(&client, SENTINEL)
-            .unwrap();
-        let state = plugin::oauth_state_file_in(data_dir, "proj", "slack");
-        std::fs::create_dir_all(state.parent().unwrap()).unwrap();
-        std::fs::write(&state, "{}").unwrap();
-        plant_secret(data_dir, "proj", "sharepoint", "access_token", "other");
-
-        remove_integration_credentials_in(
-            data_dir,
-            "proj",
-            "slack",
-            get_allowed_fields("slack").unwrap(),
-        )
-        .unwrap();
-
-        assert!(!svc_dir.join("features.json").exists());
-        assert!(!state.exists());
-        assert!(!secret_file_exists(
-            data_dir,
-            "proj",
-            "slack",
-            "access_token"
-        ));
-        assert!(!secret_file_exists(
-            data_dir,
-            "proj",
-            "slack",
-            "refresh_token"
-        ));
-        assert!(!secret_exists_in(data_dir, &client));
-        assert!(
-            secret_file_exists(data_dir, "proj", "sharepoint", "access_token"),
-            "another service keeps its secrets"
-        );
-    }
-
-    #[test]
-    fn disconnecting_is_idempotent_and_needs_no_store_when_nothing_is_stored() {
-        let tmp = tempfile::tempdir().unwrap();
-        let data_dir = tmp.path();
-        for _ in 0..2 {
-            remove_integration_credentials_in(
-                data_dir,
-                "proj",
-                "github",
-                get_allowed_fields("github").unwrap(),
-            )
-            .unwrap();
-        }
-        assert!(!data_dir.join("secrets").exists());
-    }
-
-    #[test]
-    fn disconnecting_with_a_missing_install_key_reports_the_error_and_keeps_the_files() {
-        let tmp = tempfile::tempdir().unwrap();
-        let data_dir = tmp.path();
-        plant_secret_without_install_key(data_dir, "proj", "github", "token", SENTINEL);
-        let svc_dir = plugin::token_dir_in(data_dir, "proj", "github");
-        std::fs::create_dir_all(&svc_dir).unwrap();
-        std::fs::write(svc_dir.join("token"), "legacy").unwrap();
-
-        let err = remove_integration_credentials_in(
-            data_dir,
-            "proj",
-            "github",
-            get_allowed_fields("github").unwrap(),
-        )
-        .unwrap_err();
-
-        assert!(!err.contains(SENTINEL));
-        assert!(secret_file_exists(data_dir, "proj", "github", "token"));
-        assert!(svc_dir.join("token").exists());
     }
 
     #[test]

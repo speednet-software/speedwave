@@ -1,12 +1,14 @@
 use crate::chat_registry::SharedChatSessions;
 use crate::types::{check_project, ProjectEntry, ProjectList};
 use crate::{containers_cmd, integrations_cmd};
-use speedwave_runtime::api::config;
+use speedwave_runtime::api::settings::{self, MachineSettings};
 
 #[tauri::command]
 pub(crate) fn list_projects() -> Result<ProjectList, String> {
-    let user_config = config::load_user_config().map_err(|e| e.to_string())?;
-    let projects = user_config
+    let machine = settings::load_machine()
+        .map_err(|e| e.to_string())?
+        .settings;
+    let projects = machine
         .projects
         .iter()
         .map(|p| ProjectEntry {
@@ -16,18 +18,13 @@ pub(crate) fn list_projects() -> Result<ProjectList, String> {
         .collect();
     Ok(ProjectList {
         projects,
-        active_project: user_config.active_project,
+        active_project: machine.active_project,
     })
 }
 
-fn apply_switch_project(
-    user_config: &mut config::SpeedwaveUserConfig,
-    name: &str,
-) -> anyhow::Result<()> {
-    if user_config.find_project(name).is_none() {
-        anyhow::bail!("Project '{}' not found", name);
-    }
-    user_config.active_project = Some(name.to_string());
+fn apply_switch_project(machine: &mut MachineSettings, name: &str) -> Result<(), String> {
+    machine.require_project(name).map_err(|e| e.to_string())?;
+    machine.active_project = Some(name.to_string());
     Ok(())
 }
 
@@ -49,14 +46,11 @@ pub(crate) async fn switch_project(
         return Err(PROJECT_TRANSITION_BUSY_ERR.to_string());
     };
 
-    let previous = config::with_config_lock(|| {
-        let mut user_config = config::load_user_config()?;
-        let prev = user_config.active_project.clone();
-        apply_switch_project(&mut user_config, &name)?;
-        config::save_user_config(&user_config)?;
+    let previous = crate::settings_edit::edit_machine(|machine| {
+        let prev = machine.active_project.clone();
+        apply_switch_project(machine, &name)?;
         Ok(prev)
-    })
-    .map_err(|e| e.to_string())?;
+    })?;
 
     use tauri::Emitter;
     let _ = app.emit(
@@ -88,13 +82,12 @@ pub(crate) async fn switch_project(
                 if let Err(sanitized) = integrations_cmd::ensure_project_images_built(rt, proj) {
                     return Err(format!("Image build failed: {sanitized}"));
                 }
-                use crate::types::IntoAnyhow;
-                rt.transaction(proj, |rt| -> anyhow::Result<()> {
-                    containers_cmd::render_and_save_compose(proj).into_anyhow()?;
-                    speedwave_runtime::api::runtime::compose_validate_with_retry(rt, proj)?;
-                    rt.compose_up(proj)?;
-                    Ok(())
-                })
+                containers_cmd::apply_to_stack(
+                    rt,
+                    proj,
+                    speedwave_runtime::api::settings::Intent::Start,
+                    speedwave_runtime::api::settings::Stop::Never,
+                )
                 .map_err(|e| e.to_string())
             },
         )
@@ -193,10 +186,8 @@ pub(crate) fn rollback_and_emit_failed(
     error: &str,
     cleanup_error: Option<&str>,
 ) -> String {
-    let rollback_err = config::with_config_lock(|| {
-        let mut cfg = config::load_user_config()?;
-        cfg.active_project = previous.clone();
-        config::save_user_config(&cfg)?;
+    let rollback_err = crate::settings_edit::edit_machine(|machine| {
+        machine.active_project = previous.clone();
         Ok(())
     })
     .err();
@@ -227,75 +218,23 @@ pub(crate) fn rollback_and_emit_failed(
 )]
 mod tests {
     use super::*;
-    use config::{ProjectUserEntry, SpeedwaveUserConfig};
+    use settings::RegisteredProject;
 
-    fn make_config_with_projects() -> SpeedwaveUserConfig {
-        SpeedwaveUserConfig {
+    fn make_config_with_projects() -> MachineSettings {
+        MachineSettings {
             projects: vec![
-                ProjectUserEntry {
+                RegisteredProject {
                     name: "alpha".to_string(),
                     dir: "/tmp/alpha".to_string(),
-                    claude: None,
-                    integrations: None,
-                    plugin_settings: None,
-                    policy: None,
-                    effort_pin: None,
-                    read_only: false,
                 },
-                ProjectUserEntry {
+                RegisteredProject {
                     name: "beta".to_string(),
                     dir: "/tmp/beta".to_string(),
-                    claude: None,
-                    integrations: None,
-                    plugin_settings: None,
-                    policy: None,
-                    effort_pin: None,
-                    read_only: false,
                 },
             ],
             active_project: Some("alpha".to_string()),
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
+            ..Default::default()
         }
-    }
-
-    #[test]
-    fn switch_uses_idempotent_compose_up() {
-        let source = include_str!("project_cmd.rs");
-        let switch_fn = source
-            .split("pub(crate) async fn switch_project(")
-            .nth(1)
-            .expect("switch_project must exist");
-        let body = switch_fn.split("\nmod tests").next().unwrap_or(switch_fn);
-        assert!(
-            body.contains("rt.compose_up(proj)"),
-            "switch must call idempotent compose_up"
-        );
-        assert!(
-            !body.contains("compose_up_recreate"),
-            "switch must NOT force-recreate (nerdctl config-hash handles it)"
-        );
-    }
-
-    #[test]
-    fn switch_checks_no_provider_before_render() {
-        let source = include_str!("project_cmd.rs");
-        let switch_fn = source
-            .split("pub(crate) async fn switch_project(")
-            .nth(1)
-            .expect("switch_project must exist");
-        let body = switch_fn.split("\nmod tests").next().unwrap_or(switch_fn);
-        let check_pos = body
-            .find("project_llm_is_unconfigured(proj)")
-            .expect("switch_project closure must pre-check for a missing provider");
-        let render_pos = body
-            .find("render_and_save_compose")
-            .expect("switch must render compose");
-        assert!(
-            check_pos < render_pos,
-            "no-provider check must precede compose render"
-        );
     }
 
     #[tokio::test]
@@ -448,8 +387,8 @@ mod tests {
         assert!(result.is_err());
         let err = result.unwrap_err().to_string();
         assert!(
-            err.contains("not found"),
-            "expected 'not found' error, got: {err}"
+            err.contains("is not registered"),
+            "expected 'not registered' error, got: {err}"
         );
         assert!(
             err.contains("nonexistent"),
@@ -477,21 +416,13 @@ mod tests {
 
     #[test]
     fn switch_project_from_none_active() {
-        let mut cfg = SpeedwaveUserConfig {
-            projects: vec![ProjectUserEntry {
+        let mut cfg = MachineSettings {
+            projects: vec![RegisteredProject {
                 name: "only".to_string(),
                 dir: "/tmp/only".to_string(),
-                claude: None,
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
             }],
             active_project: None,
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
+            ..Default::default()
         };
 
         let result = apply_switch_project(&mut cfg, "only");
@@ -501,7 +432,7 @@ mod tests {
 
     #[test]
     fn switch_project_empty_projects_list() {
-        let mut cfg = SpeedwaveUserConfig::default();
+        let mut cfg = MachineSettings::default();
         let result = apply_switch_project(&mut cfg, "anything");
         assert!(result.is_err());
     }

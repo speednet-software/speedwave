@@ -1,11 +1,17 @@
+mod apply;
 mod check;
 mod compose_inputs;
 mod init;
+mod integration;
 mod login;
 mod logout;
+mod pending;
 mod pii_ner;
 mod plugin;
+mod restage;
+mod secret;
 mod session;
+mod settings;
 mod update;
 
 use crate::cli_action::CliAction;
@@ -35,6 +41,75 @@ pub(crate) fn run(action: &CliAction, mut prepared: Prepared) -> anyhow::Result<
         CliAction::PluginDisable { service_id, .. } => {
             plugin::disable(service_id, &prepared.take_project()?.name)
         }
-        CliAction::Help | CliAction::Version | CliAction::SelfUpdate => Ok(()),
+        CliAction::PluginCredentialSet {
+            project,
+            slug,
+            field,
+        } => plugin::credential_set(
+            project,
+            slug,
+            field,
+            prepared.take_runtime_if_running().as_ref(),
+        ),
+        CliAction::SettingsGet { scope, path, json } => {
+            settings::get(scope, path.as_deref(), *json)
+        }
+        CliAction::SettingsSet { scope, path, value } => settings::set(scope, path, value),
+        CliAction::SettingsUnset { scope, path } => settings::unset(scope, path),
+        CliAction::SettingsSchema(kind) => settings::schema(*kind),
+        CliAction::SecretSet {
+            project,
+            service,
+            field,
+        } => secret::set(
+            project,
+            service,
+            field,
+            prepared.take_runtime_if_running().as_ref(),
+        ),
+        CliAction::SecretDelete {
+            project,
+            service,
+            field,
+        } => secret::delete(
+            project,
+            service,
+            field,
+            prepared.take_runtime_if_running().as_ref(),
+        ),
+        CliAction::IntegrationLogin {
+            service,
+            client_id,
+            tenant_id,
+            ..
+        } => integration::login(
+            &prepared.take_project()?.name,
+            service,
+            &integration::SharepointApp {
+                client_id: client_id.as_deref(),
+                tenant_id: tenant_id.as_deref(),
+            },
+            prepared.take_runtime_if_running().as_ref(),
+        ),
+        CliAction::IntegrationLogout { service, .. } => integration::logout(
+            &prepared.take_project()?.name,
+            service,
+            prepared.take_runtime_if_running().as_ref(),
+        ),
+        CliAction::Apply {
+            project,
+            dry_run,
+            yes,
+            json,
+        } => apply::run(
+            project,
+            prepared.take_runtime_if_running(),
+            &apply::ApplyOptions {
+                dry_run: *dry_run,
+                yes: *yes,
+                json: *json,
+            },
+        ),
+        CliAction::SelfUpdate => Ok(()),
     }
 }

@@ -476,26 +476,24 @@ mod tests {
     fn a_refresh_reaches_the_running_worker_and_the_service_name_follows() {
         let dir = tempfile::tempdir().unwrap();
         write_due_state(dir.path(), "slack");
-        let config = crate::config::SpeedwaveUserConfig {
-            projects: vec![crate::config::ProjectUserEntry {
+        let project_dir = dir.path().join("project").to_string_lossy().into_owned();
+        crate::settings::update_machine_in(dir.path(), |machine| {
+            machine.projects.push(crate::settings::RegisteredProject {
                 name: "proj".to_string(),
-                dir: dir.path().join("project").to_string_lossy().into_owned(),
-                claude: None,
-                integrations: Some(crate::config::IntegrationsConfig {
-                    slack: Some(crate::config::IntegrationConfig {
-                        enabled: Some(true),
-                        ..Default::default()
-                    }),
+                dir: project_dir,
+            });
+        })
+        .unwrap();
+        crate::settings::update_in(dir.path(), "proj", |settings| {
+            settings.integrations = Some(crate::config::IntegrationsConfig {
+                slack: Some(crate::config::IntegrationConfig {
+                    enabled: Some(true),
                     ..Default::default()
                 }),
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
-            ..Default::default()
-        };
-        crate::config::save_user_config_to(&config, &dir.path().join("config.json")).unwrap();
+                ..Default::default()
+            });
+        })
+        .unwrap();
         let (runtime, handles) = crate::runtime::mock_runtime::MockRuntimeBuilder::new().build();
         let shared = Shared {
             holds: service::Holds::default(),

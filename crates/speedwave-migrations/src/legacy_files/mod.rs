@@ -1,5 +1,7 @@
 use std::path::Path;
 
+use speedwave_runtime::api::settings::{machine_file_exists, LEGACY_CONFIG_FILE};
+
 use crate::Migration;
 
 pub(super) const MIGRATION: Migration = Migration {
@@ -8,6 +10,7 @@ pub(super) const MIGRATION: Migration = Migration {
 };
 
 const ADDED_IN: &str = "v0.23.0";
+const SETTINGS_ADDED_IN: &str = "v0.24.0";
 
 const PLACEHOLDERS: &[&str] = &["{project}", "{service}", "{plugin}"];
 
@@ -15,6 +18,7 @@ struct LegacyPath {
     pattern: &'static str,
     reason: &'static str,
     added_in: &'static str,
+    replaced_by: Option<fn(&Path) -> bool>,
 }
 
 const LEGACY_PATHS: &[LegacyPath] = &[
@@ -22,87 +26,116 @@ const LEGACY_PATHS: &[LegacyPath] = &[
         pattern: "host-exec",
         reason: "state tree of the retired host-exec worker",
         added_in: ADDED_IN,
+        replaced_by: None,
     },
     LegacyPath {
         pattern: "tokens/{project}/sharepoint/refresh_token",
         reason: "SharePoint secret of the v1 token layout",
         added_in: ADDED_IN,
+        replaced_by: None,
     },
     LegacyPath {
         pattern: "tokens/{project}/sharepoint/client_id",
         reason: "SharePoint secret of the v1 token layout",
         added_in: ADDED_IN,
+        replaced_by: None,
     },
     LegacyPath {
         pattern: "tokens/{project}/sharepoint/tenant_id",
         reason: "SharePoint secret of the v1 token layout",
         added_in: ADDED_IN,
+        replaced_by: None,
     },
     LegacyPath {
         pattern: "mcp-os-port",
         reason: "mcp-os port file from before the lock file",
         added_in: ADDED_IN,
+        replaced_by: None,
     },
     LegacyPath {
         pattern: "mcp-os-pid",
         reason: "mcp-os pid file from before the lock file",
         added_in: ADDED_IN,
+        replaced_by: None,
     },
     LegacyPath {
         pattern: "plugins/{plugin}/.image_pending",
         reason: "image build marker inside the signed plugin tree, now kept in plugin-state",
         added_in: ADDED_IN,
+        replaced_by: None,
     },
     LegacyPath {
         pattern: "oauth/{project}/.bearer-map.json",
         reason: "token map of the removed OAuth worker",
         added_in: ADDED_IN,
+        replaced_by: None,
     },
     LegacyPath {
         pattern: "oauth/{project}/lock.json",
         reason: "process lock of the removed OAuth worker",
         added_in: ADDED_IN,
+        replaced_by: None,
     },
     LegacyPath {
         pattern: "oauth/{project}/auth-token",
         reason: "process token of the removed OAuth worker",
         added_in: ADDED_IN,
+        replaced_by: None,
     },
     LegacyPath {
         pattern: "oauth/{project}/port",
         reason: "port file of the removed OAuth worker",
         added_in: ADDED_IN,
+        replaced_by: None,
     },
     LegacyPath {
         pattern: "oauth/{project}/pid",
         reason: "pid file of the removed OAuth worker",
         added_in: ADDED_IN,
+        replaced_by: None,
     },
     LegacyPath {
         pattern: "secrets/{project}/{service}-auth-token",
         reason: "worker auth token file, now derived from the install key",
         added_in: ADDED_IN,
+        replaced_by: None,
     },
     LegacyPath {
         pattern: "proxy/{project}/caller-token",
         reason: "proxy caller token file, now drawn at project start and kept in the VM tmpfs only",
         added_in: ADDED_IN,
+        replaced_by: None,
     },
     LegacyPath {
         pattern: "proxy/{project}/proxy.json",
         reason:
             "proxy config with the caller token in plaintext, now rendered into the VM tmpfs only",
         added_in: ADDED_IN,
+        replaced_by: None,
     },
     LegacyPath {
         pattern: "claude-home/{project}/.config/speedwave/git-transport.gitconfig",
         reason: "git transport gitconfig that held the caller token, now a credential helper",
         added_in: ADDED_IN,
+        replaced_by: None,
     },
     LegacyPath {
         pattern: "oauth/{project}/{service}.lock",
         reason: "OAuth refresh lock, now kept next to the encrypted refresh token",
         added_in: ADDED_IN,
+        replaced_by: None,
+    },
+    LegacyPath {
+        pattern: LEGACY_CONFIG_FILE,
+        reason: "user config of the single-file layout, now split into settings files",
+        added_in: SETTINGS_ADDED_IN,
+        replaced_by: Some(machine_file_exists),
+    },
+    LegacyPath {
+        pattern: "config.lock",
+        reason: "lock file of the single-file user config",
+        added_in: SETTINGS_ADDED_IN,
+        replaced_by: Some(machine_file_exists),
     },
 ];
 
@@ -140,7 +173,11 @@ fn remove_paths(
     messages: &mut Vec<String>,
 ) -> Result<(), String> {
     let mut failed = 0;
-    for legacy in paths {
+    for legacy in paths.iter().filter(|legacy| {
+        legacy
+            .replaced_by
+            .is_none_or(|replacement_exists| replacement_exists(data_dir))
+    }) {
         let Some(segments) = parse_pattern(legacy.pattern) else {
             let text = format!("legacy path pattern {} is not valid", legacy.pattern);
             note(messages, log::Level::Warn, text);
@@ -318,6 +355,7 @@ mod tests {
             pattern,
             reason: "test",
             added_in: "v0",
+            replaced_by: None,
         }]
     }
 
@@ -335,6 +373,8 @@ mod tests {
 
     fn legacy_samples(data_dir: &Path) -> Vec<PathBuf> {
         let mut files = vec![
+            data_dir.join("config.json"),
+            data_dir.join("config.lock"),
             data_dir.join("mcp-os-port"),
             data_dir.join("mcp-os-pid"),
             data_dir.join("host-exec").join("alpha").join("auth-token"),
@@ -382,7 +422,8 @@ mod tests {
 
     fn live_samples(data_dir: &Path) -> Vec<PathBuf> {
         let mut files = vec![
-            data_dir.join("config.json"),
+            data_dir.join("settings.json"),
+            data_dir.join("settings.lock"),
             data_dir.join("mcp-os.lock.json"),
             data_dir.join("mcp-os-auth-token"),
             data_dir.join("plugins").join("glpi").join("plugin.json"),
@@ -392,6 +433,9 @@ mod tests {
                 .join("image_pending"),
         ];
         for project in ["alpha", "beta"] {
+            let settings = data_dir.join("projects").join(project);
+            files.push(settings.join("settings.json"));
+            files.push(settings.join("settings.lock"));
             let tokens = data_dir.join("tokens").join(project);
             files.push(tokens.join("sharepoint").join("access_token"));
             files.push(tokens.join("sharepoint").join("site_id"));

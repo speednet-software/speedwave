@@ -7,6 +7,7 @@ import { ShellComponent } from './shell.component';
 import { TauriService } from '../services/tauri.service';
 import { ChatStateService } from '../services/chat-state.service';
 import { ProjectStateService } from '../services/project-state.service';
+import { PendingChangesService } from '../services/pending-changes.service';
 import { SecretStoreService } from '../services/secret-store.service';
 import { ThemeService } from '../services/theme.service';
 import { UiStateService } from '../services/ui-state.service';
@@ -509,6 +510,43 @@ describe('ShellComponent', () => {
     expect(navIds()).not.toContain('nav-browser');
   });
 
+  describe('pending changes bar', () => {
+    const BAR = '[data-testid="pending-changes-bar"]';
+
+    async function showPendingChanges(): Promise<void> {
+      const previous = mockTauri.invokeHandler;
+      mockTauri.invokeHandler = async (cmd, args) =>
+        cmd === 'get_pending_changes'
+          ? {
+              plan: {
+                id: 'plan-1',
+                stack_running: true,
+                note: null,
+                services: [{ service: 'proxy', restart_needed: { reason: 'changed: PII policy' } }],
+                changes: [{ service: 'proxy', input: 'PII policy' }],
+              },
+              last_apply_error: null,
+            }
+          : previous(cmd, args);
+      projectState.activeProject.set('test');
+      await TestBed.inject(PendingChangesService).refresh('test');
+      fixture.detectChanges();
+    }
+
+    it('shows no bar without pending changes', () => {
+      expect(fixture.nativeElement.querySelector(BAR)).toBeNull();
+    });
+
+    it('shows the bar above the routed screen while there are pending changes', async () => {
+      await showPendingChanges();
+
+      const bar = fixture.nativeElement.querySelector(BAR) as HTMLElement;
+      const outlet = fixture.nativeElement.querySelector('main');
+      expect(bar.textContent).toContain('changed: PII policy');
+      expect(bar.compareDocumentPosition(outlet) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+  });
+
   describe('recording indicator', () => {
     const DOT = '[data-testid="nav-recording-dot-meeting-transcription"]';
     const SESSION = 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d';
@@ -615,175 +653,6 @@ describe('ShellComponent', () => {
 
       expect(chatState.cancelCloseTab).toHaveBeenCalledTimes(1);
       expect(chatState.confirmCloseTab).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('restart overlay', () => {
-    function q(sel: string): HTMLElement | null {
-      return document.querySelector(sel) as HTMLElement | null;
-    }
-
-    beforeEach(async () => {
-      await component.ngOnInit();
-      await fixture.whenStable();
-      projectState.status.set('ready');
-      component['cdr'].markForCheck();
-      fixture.detectChanges();
-    });
-
-    it('shows overlay when needsRestart is true and status is ready', () => {
-      projectState.needsRestart = true;
-      component['cdr'].markForCheck();
-      fixture.detectChanges();
-
-      const overlay = q('[data-testid="restart-overlay"]');
-      expect(overlay).not.toBeNull();
-      expect(overlay!.textContent).toContain('restart required');
-      expect(overlay!.textContent).toContain('Container config changed');
-    });
-
-    it('shows overlay when needsRestart is true and status is auth_required', () => {
-      projectState.status.set('auth_required');
-      projectState.needsRestart = true;
-      component['cdr'].markForCheck();
-      fixture.detectChanges();
-
-      const overlay = q('[data-testid="restart-overlay"]');
-      expect(overlay).not.toBeNull();
-      expect(overlay!.textContent).toContain('restart required');
-    });
-
-    it('hides overlay when needsRestart is false', () => {
-      projectState.needsRestart = false;
-      component['cdr'].markForCheck();
-      fixture.detectChanges();
-
-      expect(q('[data-testid="restart-overlay"]')).toBeNull();
-    });
-
-    it('hides overlay during blocking states', () => {
-      projectState.needsRestart = true;
-      for (const status of [
-        'loading',
-        'switching',
-        'rebuilding',
-        'check_failed',
-        'system_check',
-        'checking',
-        'starting',
-      ] as const) {
-        projectState.status.set(status);
-        component['cdr'].markForCheck();
-        fixture.detectChanges();
-
-        expect(
-          q('[data-testid="restart-overlay"]'),
-          `overlay should be hidden for status=${status}`
-        ).toBeNull();
-      }
-    });
-
-    it('hides overlay when status is error', () => {
-      projectState.needsRestart = true;
-      projectState.status.set('error');
-      component['cdr'].markForCheck();
-      fixture.detectChanges();
-
-      expect(q('[data-testid="restart-overlay"]')).toBeNull();
-    });
-
-    it('Restart Now button restarts the active project through projectState.restartContainers', () => {
-      projectState.activeProject.set('test');
-      projectState.needsRestart = true;
-      component['cdr'].markForCheck();
-      fixture.detectChanges();
-
-      const spy = vi.spyOn(projectState, 'restartContainers').mockResolvedValue('restarted');
-      const btn = q('[data-testid="restart-now-btn"]') as HTMLButtonElement;
-      btn.click();
-
-      expect(spy).toHaveBeenCalledWith('test');
-      spy.mockRestore();
-    });
-
-    it('Later button calls projectState.dismissRestart', () => {
-      projectState.needsRestart = true;
-      component['cdr'].markForCheck();
-      fixture.detectChanges();
-
-      const spy = vi.spyOn(projectState, 'dismissRestart');
-      const btn = q('[data-testid="restart-later-btn"]') as HTMLButtonElement;
-      btn.click();
-
-      expect(spy).toHaveBeenCalled();
-      spy.mockRestore();
-    });
-
-    it('shows spinner during restarting', () => {
-      projectState.needsRestart = true;
-      projectState.restarting = true;
-      component['cdr'].markForCheck();
-      fixture.detectChanges();
-
-      const overlay = fixture.nativeElement.querySelector('[data-testid="restart-overlay"]');
-      expect(overlay).not.toBeNull();
-      expect(overlay.textContent).toContain('Restarting containers...');
-      expect(overlay.textContent).toContain('This may take a while');
-      expect(overlay.textContent).not.toContain('restart required');
-      expect(q('[data-testid="restart-now-btn"]')).toBeNull();
-      expect(q('[data-testid="restart-later-btn"]')).toBeNull();
-    });
-
-    it('shows spinner for a restart nothing asked the user to confirm', () => {
-      projectState.needsRestart = false;
-      projectState.restarting = true;
-      component['cdr'].markForCheck();
-      fixture.detectChanges();
-
-      const overlay = q('[data-testid="restart-overlay"]');
-      expect(overlay).not.toBeNull();
-      expect(overlay!.textContent).toContain('Restarting containers...');
-      expect(q('[data-testid="restart-now-btn"]')).toBeNull();
-    });
-
-    it('shows error when restartError is set', () => {
-      projectState.needsRestart = true;
-      projectState.restartError = 'compose failed';
-      component['cdr'].markForCheck();
-      fixture.detectChanges();
-
-      const errorEl = q('[data-testid="restart-error"]');
-      expect(errorEl).not.toBeNull();
-      expect(errorEl!.textContent).toContain('compose failed');
-    });
-
-    it('Restart Now is visible when restartError is set for retry', () => {
-      projectState.needsRestart = true;
-      projectState.restartError = 'compose failed';
-      component['cdr'].markForCheck();
-      fixture.detectChanges();
-
-      const btn = q('[data-testid="restart-now-btn"]') as HTMLButtonElement | null;
-      expect(btn).not.toBeNull();
-
-      const spy = vi.spyOn(projectState, 'restartContainers').mockResolvedValue('restarted');
-      btn!.click();
-      expect(spy).toHaveBeenCalled();
-      spy.mockRestore();
-    });
-
-    it('overlay persists across route changes', async () => {
-      projectState.needsRestart = true;
-      component['cdr'].markForCheck();
-      fixture.detectChanges();
-
-      expect(q('[data-testid="restart-overlay"]')).not.toBeNull();
-
-      const router = TestBed.inject(Router);
-      await router.navigate(['/settings']);
-      fixture.detectChanges();
-
-      expect(q('[data-testid="restart-overlay"]')).not.toBeNull();
     });
   });
 

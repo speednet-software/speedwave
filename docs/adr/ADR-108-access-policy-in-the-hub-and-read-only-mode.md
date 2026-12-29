@@ -1,8 +1,8 @@
 # ADR-108: Access policy in the hub and the read-only mode
 
-> **Status:** Accepted
+> **Status:** Superseded in part by [ADR-131](ADR-131-settings-files-and-the-merge-with-the-managed-config.md): the `access` block of the managed config, replaced by `projects.read_only` and the per-service `access` of `projects.integrations`; and by [ADR-132](ADR-132-settings-plan-and-apply.md): the restart request after a save (`requestRestartFor`), replaced by the pending-changes bar
 > **Date:** 2026-11-06
-> **Context:** SPEED-598 (SPEED-309, SPEED-58, SPEED-67). A user had no way to take away the agent's right to change state in external services, other than disabling an integration and losing its reads. This ADR records the access policy module in the hub, the global read-only mode that is its first rule, and the contract that carries the rules from the host to the hub. The per-integration mode (SPEED-58) and the git push block (SPEED-67) are implemented.
+> **Context:** A user had no way to take away the agent's right to change state in external services, other than disabling an integration and losing its reads. This ADR records the access policy module in the hub, the global read-only mode that is its first rule, and the contract that carries the rules from the host to the hub. The per-integration mode and the git push block are implemented.
 
 ## Context
 
@@ -14,7 +14,7 @@
 
 ## Decision
 
-1. **One access policy module in the hub.** `mcp-servers/hub/src/access-policy.ts` has one decision function, `decideAccess(rules, metadata)`, that returns allow, or deny with a reason and a teaching message. It is pure over the composed rules and the tool's registry metadata. `buildExecutorWrappers` asks it for every tool of a service when it builds the wrappers of an `execute_code` run, so direct calls and calls inside `execute_code` are one path. A denied tool gets a wrapper that rejects before the bridge, so the worker is never called. The decision has two outcomes, allow and deny. A `confirm` outcome is not built; it belongs to SPEED-513.
+1. **One access policy module in the hub.** `mcp-servers/hub/src/access-policy.ts` has one decision function, `decideAccess(rules, metadata)`, that returns allow, or deny with a reason and a teaching message. It is pure over the composed rules and the tool's registry metadata. `buildExecutorWrappers` asks it for every tool of a service when it builds the wrappers of an `execute_code` run, so direct calls and calls inside `execute_code` are one path. A denied tool gets a wrapper that rejects before the bridge, so the worker is never called. The decision has two outcomes, allow and deny. A `confirm` outcome is not built; confirmation of a single write is not part of this decision.
 2. **Read-only passes only what is annotated read-only.** In a read-only service a tool passes when `annotations.readOnlyHint === true`, and every other tool is denied. A tool without annotations is denied. A custom MCP server (a `custom-*` service) is judged by its annotations like any other integration. Read-only guards the external services and the host, not the project workspace, so in Speedwave `readOnlyHint: true` means that the tool changes nothing outside `/workspace`. A tool that only writes files into the workspace (a download, a generated document) carries `WORKSPACE_WRITE_ANNOTATIONS` from `@speedwave/mcp-shared` (`readOnlyHint: true`) and passes. The constant has the same values as `READ_ONLY_ANNOTATIONS` and is a separate object, so the workers' metadata tests tell the two classes apart by identity (`toBe`). This is narrower than the MCP definition, "does not modify its environment"[^1]. Narrowing it changes no other consumer, because the hub is the only MCP server Claude sees and the only reader of worker annotations, and it matches the boundary of the mode, which already leaves the agent's own writes to the workspace outside (section "Boundaries of the mode").
 3. **Annotation trust.** The MCP schema describes tool annotations as hints that are not guaranteed to describe the tool's behavior, and tells clients not to base tool use decisions on annotations from untrusted servers[^1]. The hub trusts the annotations of the built-in workers, of plugins signed by Speednet (ADR-015, ADR-051) and of custom MCP servers. The mode protects against mistakes of the agent, not against the person who configures the project: whoever adds a custom MCP server knows what it does, so its tools are not blocked by default and its annotations decide like those of any integration. No annotation counts as blocked, so a new or badly described plugin does not pass by default. Every worker the hub enforces on has a test that lists each tool as reading, writing only into the workspace, or changing and asserts `readOnlyHint` accordingly (`metadata.test.ts` of slack, sharepoint, redmine, atlassian and office), so a new tool must be classified and a wrong annotation fails the build.
 4. **Rules live in `access.json`.** The host writes the composed rules to `access.json` in the policy directory, next to `policy.json` and `key`, and the hub reads them as a sibling of `POLICY_FILE` (no new environment variable). The file has this shape:
@@ -41,18 +41,18 @@
 Read-only mode limits what the hub's tools may do. It does not cover:
 
 - the native tools of Claude Code in the container (Write, Edit, Bash, WebFetch);
-- internet access from the container, which a separate offline mode limits (SPEED-967);
-- a credential put into the container by hand (a personal access token in a remote URL, a credential helper in `$HOME`), which goes through the open egress; SPEED-967 closes it;
-- changes to the local repository (commit, checkout, reset). A read-only `.git`, the first shape of SPEED-67, is rejected: it breaks fetch and worktrees whose `.git` is a file, and it blocks only changes that can be undone;
-- confirmation of a single write, which is SPEED-513;
-- the repository scope of the GitHub and GitLab MCP tools, which is SPEED-961;
+- internet access from the container, which a separate offline mode limits;
+- a credential put into the container by hand (a personal access token in a remote URL, a credential helper in `$HOME`), which goes through the open egress; the offline mode closes it;
+- changes to the local repository (commit, checkout, reset). A read-only `.git`, the first shape of the git push block, is rejected: it breaks fetch and worktrees whose `.git` is a file, and it blocks only changes that can be undone;
+- confirmation of a single write, which is a separate decision;
+- the repository scope of the GitHub and GitLab MCP tools, which is separate work;
 - an MDM rule per integration; MDM forces only the global mode.
 
 MCP servers outside the hub are not governed by this policy. Claude Code starts with `--mcp-config` and `--strict-mcp-config` (`crates/speedwave-runtime/src/defaults.rs`, guarded by tests in `defaults.rs` and `config.rs`), and the flag makes it use only the servers from `--mcp-config` and ignore all other MCP configurations[^2]. Whether MCP servers of Claude Code plugins and claude.ai connectors still load under the flag is not checked and not guarded: the mode protects against mistakes of the agent, not against a person who can change the configuration, and such servers are added by that person.
 
 ## Integration mode and git push
 
-Integration mode (SPEED-58, decisions 12 and 13) and the push block (SPEED-67) are implemented:
+Integration mode (decisions 12 and 13) and the push block are implemented:
 
 - Every integration has one mode, Full or Read-only. The user sets it in the integration's panel in Desktop (the "Always read-only" switch); it enters `compose_access_policy` as an entry of the per-service map.
 - For GitHub and GitLab, Read-only blocks the write tools in the hub and also the push through the proxy to that forge. The push token is the integration's token (ADR-106), and without the integration there is no push through Speedwave. A separate push switch is rejected: the combinations "tools yes, push no" and the reverse have no use case.
@@ -75,7 +75,7 @@ Integration mode (SPEED-58, decisions 12 and 13) and the push block (SPEED-67) a
 
 ## Alternatives rejected
 
-- **A condition and an environment variable in the wrapper.** SPEED-513, SPEED-961 and SPEED-968 would each add a condition in the same place, and the precedence of MDM, the global mode and the integration mode would diverge between the host and the hub.
+- **A condition and an environment variable in the wrapper.** Single-write confirmation, the repository scope and further access controls would each add a condition in the same place, and the precedence of MDM, the global mode and the integration mode would diverge between the host and the hub.
 - **Precedence in the hub.** The host has to know the effective mode for the UI and for the proxy; two implementations would drift.
 - **Blocking every tool of a `custom-*` service in read-only mode.** The source of its annotations is not signed by Speednet, but the person who adds the server chose it, and the mode does not guard against that person.
 
@@ -87,12 +87,12 @@ These checks need `make dev DEV_INSTANCE=speed-598` run by a person; they are no
 - A push to a GitHub or GitLab remote while the integration is Read-only prints the `remote:` lines and the audit row appears; `git fetch` works; turning the mode off lets the next push through.
 - Turning on Always read-only in the panel of one integration (a built-in one, a macOS one, a plugin) restarts the project, blocks that integration's writes and leaves the others, and the Always read-only switch stays editable once the global mode is on while its status line says that the project setting decides.
 
-## Amendment (2026-12-18): the browser's act level (RM-87441, RM-87481)
+## Amendment (2026-12-18): the browser's act level 
 
 Stage 2 of the browser integration adds a third level, `act`, at which the agent clicks, types and uploads in the person's browser with the person's consent ([ADR-127](ADR-127-browser-actions-and-consents.md)). What it changes here:
 
 1. **Read-only still gives the view level.** Decision 13 holds for the new level: the project switch, the integration's "Always read-only" switch and MDM `access.read_only` make the browser's effective level `view` (`crates/browser-policy/src/settings.rs::effective_level`), so a stored `act` applies as `view`. The act tools (`click`, `type`, `select`, `pressKey`, `hover`, `wait`, `dialogRespond`, `upload`) carry `readOnlyHint: false`, so the hub denies them in read-only mode with the decision 7 text, and Desktop answers a call that reaches it with `READ_ONLY`; `mcp-servers/hub/src/browser-contract.test.ts` checks the hub side. The organization's limit on the browser level is a separate key, `browser.max_level` ([ADR-076](ADR-076-mdm-enforceable-otlp-telemetry.md), "The `browser` key"), not `access`.
-2. **A per-action consent outside the hub.** Decision 1 and the boundary "confirmation of a single write, which is SPEED-513" stay as they are for the hub: `decideAccess` keeps allow and deny, and no `confirm` outcome is built. The browser integration asks the person before an action, but that decision is Desktop's, behind the hub's allow, in `crates/browser-policy/src/consent.rs`, and only for actions in the person's browser, which runs outside the container. This does not reverse the decline of SPEED-513 and adds no confirmation to any other integration.
+2. **A per-action consent outside the hub.** Decision 1 and the boundary "confirmation of a single write, which is a separate decision" stay as they are for the hub: `decideAccess` keeps allow and deny, and no `confirm` outcome is built. The browser integration asks the person before an action, but that decision is Desktop's, behind the hub's allow, in `crates/browser-policy/src/consent.rs`, and only for actions in the person's browser, which runs outside the container. This does not reverse the decline of single-write confirmation and adds no confirmation to any other integration.
 3. **Audit.** The hub's audit line for an act tool carries the category its annotations give (`WRITE`, or `DELETE` for the tools with `destructiveHint`) whatever the person answered in Chrome; the consent and its source are in the browser journal ([ADR-125](ADR-125-page-reading-and-data-protection.md), amendment "the journal and the reads of the act level").
 
 ## References

@@ -1,40 +1,30 @@
-use crate::config::{
-    LlmActive, LlmConfig, LlmProviderEntry, SpeedwaveUserConfig, ANTHROPIC_PROVIDER_ID,
-};
-use crate::managed_config::ManagedConfig;
+use crate::config::{LlmActive, LlmConfig, LlmProviderEntry, ANTHROPIC_PROVIDER_ID};
+use crate::settings::{Limits, ProjectSettings};
 
 const MANAGED_LLM_ERROR: &str = "LLM providers are managed by your organization.";
 
 /// Restricts the config to Anthropic under the policy; true when the policy applies.
-pub fn restrict_llm(llm: &mut LlmConfig, managed: Option<&ManagedConfig>) -> bool {
-    let restricted = is_restricted(managed);
+pub fn restrict_llm(llm: &mut LlmConfig, limits: &Limits) -> bool {
+    let restricted = limits.restricts_llm_to_anthropic();
     if restricted {
         llm.restrict_to_anthropic();
     }
     restricted
 }
 
-/// Restricts the stored LLM config of every project to Anthropic under the policy.
-pub fn restrict_user_config(
-    user_config: &mut SpeedwaveUserConfig,
-    managed: Option<&ManagedConfig>,
-) {
-    if !is_restricted(managed) {
+/// Restricts the LLM settings.
+pub fn restrict_settings(settings: &mut ProjectSettings, limits: &Limits) {
+    if !limits.restricts_llm_to_anthropic() {
         return;
     }
-    for project in &mut user_config.projects {
-        if let Some(llm) = project.claude.as_mut().and_then(|c| c.llm.as_mut()) {
-            llm.restrict_to_anthropic();
-        }
+    if let Some(llm) = settings.claude.as_mut().and_then(|c| c.llm.as_mut()) {
+        llm.restrict_to_anthropic();
     }
 }
 
 /// Refuses a non-Anthropic provider id under the policy.
-pub fn ensure_provider_allowed(
-    managed: Option<&ManagedConfig>,
-    provider_id: &str,
-) -> Result<(), String> {
-    if is_restricted(managed) && provider_id != ANTHROPIC_PROVIDER_ID {
+pub fn ensure_provider_allowed(limits: &Limits, provider_id: &str) -> Result<(), String> {
+    if limits.restricts_llm_to_anthropic() && provider_id != ANTHROPIC_PROVIDER_ID {
         return Err(MANAGED_LLM_ERROR.to_string());
     }
     Ok(())
@@ -42,7 +32,7 @@ pub fn ensure_provider_allowed(
 
 /// Refuses an LLM settings update that touches a non-Anthropic provider under the policy.
 pub fn ensure_llm_update_allowed(
-    managed: Option<&ManagedConfig>,
+    limits: &Limits,
     provider: Option<&str>,
     providers: Option<&[LlmProviderEntry]>,
     active: Option<&LlmActive>,
@@ -50,7 +40,7 @@ pub fn ensure_llm_update_allowed(
     sets_local_credentials: bool,
     disables_proxy: bool,
 ) -> Result<(), String> {
-    if !is_restricted(managed) {
+    if !limits.restricts_llm_to_anthropic() {
         return Ok(());
     }
     let effective = providers.unwrap_or(stored_providers);
@@ -76,11 +66,11 @@ pub fn ensure_llm_update_allowed(
 
 /// Appends the stored non-Anthropic entries to a saved provider list under the policy.
 pub fn keep_stored_non_anthropic(
-    managed: Option<&ManagedConfig>,
+    limits: &Limits,
     providers: &mut Vec<LlmProviderEntry>,
     stored_providers: &[LlmProviderEntry],
 ) {
-    if !is_restricted(managed) {
+    if !limits.restricts_llm_to_anthropic() {
         return;
     }
     for entry in stored_providers.iter().filter(|e| !e.kind.is_anthropic()) {
@@ -88,10 +78,6 @@ pub fn keep_stored_non_anthropic(
             providers.push(entry.clone());
         }
     }
-}
-
-fn is_restricted(managed: Option<&ManagedConfig>) -> bool {
-    managed.is_some_and(|m| m.restricts_llm_to_anthropic())
 }
 
 #[cfg(test)]
@@ -102,7 +88,7 @@ mod tests {
 
     const REFUSAL: &str = "LLM providers are managed by your organization.";
 
-    fn policy() -> ManagedConfig {
+    fn policy() -> Limits {
         serde_json::from_str(r#"{"llm_egress":{"anthropic_base_url":"https://gw.example/a"}}"#)
             .unwrap()
     }
@@ -135,13 +121,13 @@ mod tests {
     }
 
     fn update_allowed(
-        managed: Option<&ManagedConfig>,
+        limits: &Limits,
         provider: Option<&str>,
         providers: Option<&[LlmProviderEntry]>,
         active: Option<&LlmActive>,
     ) -> Result<(), String> {
         ensure_llm_update_allowed(
-            managed,
+            limits,
             provider,
             providers,
             active,
@@ -167,7 +153,7 @@ mod tests {
     fn restrict_llm_keeps_only_anthropic_under_the_policy_and_reports_it() {
         let mut llm = stored_llm();
 
-        let restricted = restrict_llm(&mut llm, Some(&policy()));
+        let restricted = restrict_llm(&mut llm, &policy());
 
         assert!(restricted);
         assert_eq!(ids(&llm.providers), vec!["anthropic"]);
@@ -178,61 +164,62 @@ mod tests {
     fn restrict_llm_changes_nothing_without_the_policy() {
         let mut llm = stored_llm();
 
-        assert!(!restrict_llm(&mut llm, None));
-        assert!(!restrict_llm(&mut llm, Some(&ManagedConfig::default())));
+        assert!(!restrict_llm(&mut llm, &Limits::default()));
 
         assert_eq!(ids(&llm.providers), vec!["anthropic", "openrouter"]);
         assert!(llm.active.is_some());
     }
 
     #[test]
-    fn restrict_user_config_restricts_the_stored_llm_of_every_project() {
-        let project = |name: &str| crate::config::ProjectUserEntry {
-            name: name.to_string(),
-            dir: format!("/tmp/{name}"),
+    fn restrict_settings_restricts_the_stored_llm_of_a_project() {
+        let mut settings = ProjectSettings {
             claude: Some(crate::config::ClaudeOverrides {
                 env: None,
                 settings: None,
                 llm: Some(stored_llm()),
             }),
-            integrations: None,
-            plugin_settings: None,
-            policy: None,
-            effort_pin: None,
-            read_only: false,
-        };
-        let mut config = SpeedwaveUserConfig {
-            projects: vec![project("a"), project("b")],
-            ..Default::default()
+            ..ProjectSettings::default()
         };
 
-        restrict_user_config(&mut config, Some(&policy()));
+        restrict_settings(&mut settings, &policy());
 
-        for entry in &config.projects {
-            let llm = entry.claude.as_ref().unwrap().llm.as_ref().unwrap();
-            assert_eq!(ids(&llm.providers), vec!["anthropic"]);
-            assert!(llm.active.is_none());
-        }
+        let llm = settings.claude.as_ref().unwrap().llm.as_ref().unwrap();
+        assert_eq!(ids(&llm.providers), vec!["anthropic"]);
+        assert!(llm.active.is_none());
+    }
+
+    #[test]
+    fn restrict_settings_leaves_the_stored_llm_alone_without_the_policy() {
+        let mut settings = ProjectSettings {
+            claude: Some(crate::config::ClaudeOverrides {
+                env: None,
+                settings: None,
+                llm: Some(stored_llm()),
+            }),
+            ..ProjectSettings::default()
+        };
+
+        restrict_settings(&mut settings, &Limits::default());
+
+        let llm = settings.claude.as_ref().unwrap().llm.as_ref().unwrap();
+        assert_eq!(ids(&llm.providers), vec!["anthropic", "openrouter"]);
     }
 
     #[test]
     fn a_non_anthropic_provider_id_is_refused_only_under_the_policy() {
         for id in ["openrouter", "local", "ollama"] {
             assert_eq!(
-                ensure_provider_allowed(Some(&policy()), id),
+                ensure_provider_allowed(&policy(), id),
                 Err(REFUSAL.to_string())
             );
-            assert_eq!(ensure_provider_allowed(None, id), Ok(()));
+            assert_eq!(ensure_provider_allowed(&Limits::default(), id), Ok(()));
         }
-        assert_eq!(
-            ensure_provider_allowed(Some(&policy()), "anthropic"),
-            Ok(())
-        );
+        assert_eq!(ensure_provider_allowed(&policy(), "anthropic"), Ok(()));
     }
 
     #[test]
     fn an_update_selecting_or_adding_another_provider_is_refused_under_the_policy() {
-        let managed = Some(&policy());
+        let managed = &policy();
         let both = [anthropic(), openrouter()];
         let refused = Err(REFUSAL.to_string());
 
@@ -261,7 +248,7 @@ mod tests {
     fn an_update_selecting_anthropic_is_allowed_under_the_policy() {
         assert_eq!(
             update_allowed(
-                Some(&policy()),
+                &policy(),
                 Some("anthropic"),
                 Some(&[anthropic()]),
                 Some(&active("anthropic"))
@@ -274,15 +261,7 @@ mod tests {
     fn an_update_of_local_credentials_or_a_disabled_proxy_is_refused_under_the_policy() {
         for (credentials, proxy_off) in [(true, false), (false, true)] {
             assert_eq!(
-                ensure_llm_update_allowed(
-                    Some(&policy()),
-                    None,
-                    None,
-                    None,
-                    &[],
-                    credentials,
-                    proxy_off
-                ),
+                ensure_llm_update_allowed(&policy(), None, None, None, &[], credentials, proxy_off),
                 Err(REFUSAL.to_string())
             );
         }
@@ -292,7 +271,7 @@ mod tests {
     fn every_update_is_allowed_without_the_policy() {
         assert_eq!(
             ensure_llm_update_allowed(
-                None,
+                &Limits::default(),
                 Some("local"),
                 Some(&[openrouter()]),
                 Some(&active("openrouter")),
@@ -308,7 +287,7 @@ mod tests {
     fn a_saved_provider_list_keeps_the_stored_non_anthropic_entries_under_the_policy() {
         let mut saved = vec![anthropic()];
 
-        keep_stored_non_anthropic(Some(&policy()), &mut saved, &[anthropic(), openrouter()]);
+        keep_stored_non_anthropic(&policy(), &mut saved, &[anthropic(), openrouter()]);
 
         assert_eq!(ids(&saved), vec!["anthropic", "openrouter"]);
     }
@@ -317,7 +296,7 @@ mod tests {
     fn a_saved_provider_list_is_left_alone_without_the_policy() {
         let mut saved = vec![anthropic()];
 
-        keep_stored_non_anthropic(None, &mut saved, &[anthropic(), openrouter()]);
+        keep_stored_non_anthropic(&Limits::default(), &mut saved, &[anthropic(), openrouter()]);
 
         assert_eq!(ids(&saved), vec!["anthropic"]);
     }

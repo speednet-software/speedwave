@@ -1,6 +1,6 @@
 # ADR-005: Two Interfaces — CLI and Desktop
 
-> **Status:** Accepted
+> **Status:** Superseded in part by [ADR-131](ADR-131-settings-files-and-the-merge-with-the-managed-config.md): the active project is recorded in `settings.json`; and by [ADR-133](ADR-133-cli-is-a-full-client-without-desktop.md): the CLI scope
 > **Context:** Speedwave needs to serve both terminal-first developers and chat-first users without duplicating any container-orchestration logic.
 
 ## Decision
@@ -20,11 +20,11 @@ The CLI bare-run form (and `update`/`login`/`logout`) targets the active project
 
 ## CLI scope and subcommands
 
-The CLI handles argument parsing, project resolution, self-update via GitHub Releases, the plugin sub-surface, and the security pre-flight check — everything else is delegated to the runtime. The subcommand surface (see `CliAction` / `parse_action` in `crates/speedwave-cli/src/cli_action.rs`) is: bare run (start containers + interactive Claude), `check`, `init`, `login`, `logout`, `update`, `self-update`, and the `plugin` group (`install`, `list`, `remove`, `enable`, `disable`).
+The CLI handles argument parsing, project resolution, self-update via GitHub Releases, the plugin sub-surface, and the security pre-flight check — everything else is delegated to the runtime. The subcommand surface (see `CliAction` in `crates/speedwave-cli/src/cli_action.rs` and the clap structs in `cli_args.rs`) is: bare run (start containers + interactive Claude), `check`, `init`, `login`, `logout`, `update`, `self-update`, and the `plugin` group (`install`, `list`, `remove`, `enable`, `disable`).
 
 ## Where it lives in code
 
-- CLI client and subcommand parser — `crates/speedwave-cli/src/cli_action.rs` (`CliAction`, `parse_action`)
+- CLI client and subcommand parser — `crates/speedwave-cli/src/cli_action.rs` (`CliAction`), `crates/speedwave-cli/src/cli_args.rs`
 - Orchestration SSOT — `crates/speedwave-runtime/`
 - Desktop Tauri backend — `desktop/src-tauri/`
 - Public runtime façade `LockedRuntime` and the `detect_runtime()` entry point — `crates/speedwave-runtime/src/runtime/locked.rs` and `crates/speedwave-runtime/src/runtime/mod.rs`

@@ -29,6 +29,7 @@ import { UiStateService } from '../services/ui-state.service';
 import { CommandPaletteComponent } from './command-palette/command-palette.component';
 import { ModalOverlayComponent } from './modal-overlay/modal-overlay.component';
 import { NavRailComponent, type NavRailEntry } from './nav-rail/nav-rail.component';
+import { PendingChangesBarComponent } from '../shared/pending-changes-bar/pending-changes-bar.component';
 import { SpinIconComponent } from '../shared/spin-icon.component';
 import { CloudStorageModalComponent } from '../shared/cloudstorage-modal/cloudstorage-modal.component';
 import { SecretStoreDialogComponent } from './secret-store-dialog/secret-store-dialog.component';
@@ -39,7 +40,7 @@ const BROWSER_ENTRY_ID = 'browser';
 
 /**
  * Application shell — hosts the icon rail, routed content, global keyboard
- * shortcuts, and the blocking overlays (loading / check-failed / restart / error).
+ * shortcuts, and the blocking overlays (loading / check-failed / error).
  */
 @Component({
   selector: 'app-shell',
@@ -54,6 +55,7 @@ const BROWSER_ENTRY_ID = 'browser';
     CloudStorageModalComponent,
     SecretStoreDialogComponent,
     SecretStoreNoticeComponent,
+    PendingChangesBarComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { '(document:keydown)': 'onKeydown($event)' },
@@ -122,46 +124,6 @@ const BROWSER_ENTRY_ID = 'browser';
           </div>
         }
       }
-      @if (projectState.restarting) {
-        <div
-          class="fixed inset-0 z-[900] flex items-center justify-center bg-black/75 backdrop-blur-sm"
-          role="alertdialog"
-          aria-modal="true"
-          aria-label="Restarting containers"
-          data-testid="restart-overlay"
-        >
-          <div
-            class="w-[min(24rem,calc(100vw-2rem))] rounded border border-[var(--line-strong)] bg-[var(--bg-1)] p-5"
-          >
-            <div class="flex flex-col items-center">
-              <app-spin-icon class="block h-8 w-8 text-[var(--accent)]" />
-              <p class="mono mt-4 text-sm text-[var(--ink)]">Restarting containers...</p>
-              <p class="mono mt-2 text-[11px] text-[var(--ink-mute)]">This may take a while</p>
-            </div>
-          </div>
-        </div>
-      } @else if (
-        projectState.needsRestart &&
-        (projectState.status() === 'ready' || projectState.status() === 'auth_required')
-      ) {
-        <app-modal-overlay
-          [open]="true"
-          kicker="⚠ restart required"
-          kickerColor="amber"
-          modalTitle="Container config changed"
-          body="Applying this change needs a container restart. Running conversations will pause briefly."
-          [inlineError]="projectState.restartError"
-          primaryLabel="restart now"
-          secondaryLabel="later"
-          testId="restart-overlay"
-          primaryTestId="restart-now-btn"
-          secondaryTestId="restart-later-btn"
-          inlineErrorTestId="restart-error"
-          (primary)="restartContainers()"
-          (secondary)="dismissRestart()"
-          (closed)="dismissRestart()"
-        />
-      }
       @if (chat.closeRequest() !== null) {
         <app-modal-overlay
           [open]="true"
@@ -197,6 +159,7 @@ const BROWSER_ENTRY_ID = 'browser';
           (paletteOpened)="ui.togglePalette()"
         />
         <div class="flex flex-1 flex-col overflow-hidden">
+          <app-pending-changes-bar class="block shrink-0" />
           <main class="flex min-h-0 flex-1 flex-col overflow-hidden">
             <router-outlet />
           </main>
@@ -275,7 +238,7 @@ export class ShellComponent implements OnInit, OnDestroy {
       iconName: 'settings',
       shortcut: '⌘,',
     },
-    { id: 'logs', label: 'Logs & Health', route: '/logs', iconName: 'document', shortcut: '⌘L' },
+    { id: 'logs', label: 'System', route: '/logs', iconName: 'document', shortcut: '⌘L' },
   ];
 
   private readonly currentUrlSignal = signal<string>(this.router.url);
@@ -450,16 +413,6 @@ export class ShellComponent implements OnInit, OnDestroy {
   /** Retries the system check (prereqs + security) on check_failed. */
   retryCheck(): void {
     this.projectState.ensureContainersRunning();
-  }
-
-  /** Triggers a container restart from the restart-required overlay. */
-  restartContainers(): void {
-    this.projectState.restartContainers(this.projectState.activeProject());
-  }
-
-  /** Dismisses the restart-required overlay without restarting. */
-  dismissRestart(): void {
-    this.projectState.dismissRestart();
   }
 
   /** Clears the active error banner. */

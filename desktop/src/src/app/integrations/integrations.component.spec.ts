@@ -1,9 +1,10 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { IntegrationsComponent } from './integrations.component';
 import { TauriService } from '../services/tauri.service';
 import { ProjectStateService } from '../services/project-state.service';
+import { PendingChangesService } from '../services/pending-changes.service';
 import { LoggerService } from '../services/logger.service';
 import { FeatureFlagsService } from '../services/feature-flags.service';
 import { FakeFeatureFlagsService } from '../testing/fake-feature-flags.service';
@@ -164,6 +165,7 @@ describe('IntegrationsComponent', () => {
   let fixture: ComponentFixture<IntegrationsComponent>;
   let mockTauri: MockTauriService;
   let projectState: ProjectStateService;
+  let refreshSpy: MockInstance<PendingChangesService['refresh']>;
   let mockLogger: ReturnType<typeof makeMockLogger>;
   let flags: FakeFeatureFlagsService;
 
@@ -190,6 +192,7 @@ describe('IntegrationsComponent', () => {
     projectState = TestBed.inject(ProjectStateService);
     projectState.activeProject.set('test-project');
     projectState.status.set('ready');
+    refreshSpy = vi.spyOn(TestBed.inject(PendingChangesService), 'refresh').mockResolvedValue();
 
     fixture = TestBed.createComponent(IntegrationsComponent);
     component = fixture.componentInstance;
@@ -201,6 +204,12 @@ describe('IntegrationsComponent', () => {
 
   it('should create', () => {
     expect(component).toBeTruthy();
+  });
+
+  it('does not mount its own pending changes bar', async () => {
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(fixture.nativeElement.querySelector('app-pending-changes-bar')).toBeNull();
   });
 
   it('should load active project and integrations on init', async () => {
@@ -419,12 +428,12 @@ describe('IntegrationsComponent', () => {
   });
 
   describe('toggleService()', () => {
-    it('sets enabled and marks needsRestart', async () => {
+    it('sets enabled and refreshes the pending changes', async () => {
       await component.ngOnInit();
       const event = { target: { checked: false } } as unknown as Event;
       await component.toggleService(component.services[0], event);
       expect(component.services[0].enabled).toBe(false);
-      expect(projectState.needsRestart).toBe(true);
+      expect(refreshSpy).toHaveBeenCalledWith();
     });
 
     it('invokes set_integration_enabled', async () => {
@@ -454,12 +463,12 @@ describe('IntegrationsComponent', () => {
   });
 
   describe('toggleOsService()', () => {
-    it('sets enabled and marks needsRestart', async () => {
+    it('sets enabled and refreshes the pending changes', async () => {
       await component.ngOnInit();
       const event = { target: { checked: false } } as unknown as Event;
       await component.toggleOsService(component.osIntegrations[0], event);
       expect(component.osIntegrations[0].enabled).toBe(false);
-      expect(projectState.needsRestart).toBe(true);
+      expect(refreshSpy).toHaveBeenCalledWith();
     });
 
     it('reverts checkbox on error', async () => {
@@ -567,7 +576,7 @@ describe('IntegrationsComponent', () => {
         service: 'gitlab',
         credentials: { token: 'glpat-test' },
       });
-      expect(projectState.needsRestart).toBe(true);
+      expect(refreshSpy).toHaveBeenCalledWith();
     });
 
     it('saves redmine mappings alongside credentials', async () => {
@@ -633,7 +642,7 @@ describe('IntegrationsComponent', () => {
   });
 
   describe('handleSaveCredentials() ordering', () => {
-    it('calls autoEnableIfConfigured before requestRestart', async () => {
+    it('calls autoEnableIfConfigured before refreshing the pending changes', async () => {
       await component.ngOnInit();
       const callLog: string[] = [];
 
@@ -647,10 +656,8 @@ describe('IntegrationsComponent', () => {
         return undefined;
       };
 
-      const originalRequestRestart = projectState.requestRestart.bind(projectState);
-      vi.spyOn(projectState, 'requestRestart').mockImplementation(() => {
-        callLog.push('requestRestart');
-        originalRequestRestart();
+      refreshSpy.mockImplementation(async () => {
+        callLog.push('refresh');
       });
 
       await component.handleSaveCredentials({
@@ -660,30 +667,30 @@ describe('IntegrationsComponent', () => {
       });
 
       const enableIdx = callLog.indexOf('set_integration_enabled');
-      const restartIdx = callLog.indexOf('requestRestart');
+      const refreshIdx = callLog.indexOf('refresh');
       expect(enableIdx).toBeGreaterThanOrEqual(0);
-      expect(restartIdx).toBeGreaterThanOrEqual(0);
-      expect(enableIdx).toBeLessThan(restartIdx);
+      expect(refreshIdx).toBeGreaterThanOrEqual(0);
+      expect(enableIdx).toBeLessThan(refreshIdx);
     });
 
-    it('does not call requestRestart when save_integration_credentials fails', async () => {
+    it('does not refresh the pending changes when save_integration_credentials fails', async () => {
       await component.ngOnInit();
       mockTauri.invokeHandler = async (cmd: string) => {
         if (cmd === 'save_integration_credentials') throw new Error('save failed');
         return undefined;
       };
-      const restartSpy = vi.spyOn(projectState, 'requestRestart');
+      refreshSpy.mockClear();
       await component.handleSaveCredentials({
         svc: component.services[0],
         credentials: { token: 'tok' },
         mappings: null,
       });
-      expect(restartSpy).not.toHaveBeenCalled();
+      expect(refreshSpy).not.toHaveBeenCalled();
     });
   });
 
   describe('deleteCredentials()', () => {
-    it('invokes delete_integration_credentials and marks needsRestart', async () => {
+    it('invokes delete_integration_credentials and refreshes the pending changes', async () => {
       await component.ngOnInit();
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
       await component.deleteCredentials(component.services[0]);
@@ -691,7 +698,7 @@ describe('IntegrationsComponent', () => {
         project: 'test-project',
         service: 'gitlab',
       });
-      expect(projectState.needsRestart).toBe(true);
+      expect(refreshSpy).toHaveBeenCalledWith();
     });
 
     it('sets error on failure', async () => {
@@ -1289,7 +1296,7 @@ describe('IntegrationsComponent', () => {
       expect(component.oauthStatus).toBeNull();
     });
 
-    it('success event reloads integrations, auto-enables slack, and requests restart', async () => {
+    it('success event reloads integrations, auto-enables slack, and refreshes the pending changes', async () => {
       setupWithSlack();
       await component.ngOnInit();
       component.activeOAuthRequestId = 'sl-rid-4';
@@ -1297,14 +1304,14 @@ describe('IntegrationsComponent', () => {
       (component as unknown as { oauthProjectAtStart: string | null }).oauthProjectAtStart =
         'test-project';
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
-      const restartSpy = vi.spyOn(projectState, 'requestRestart');
+      refreshSpy.mockClear();
 
       mockTauri.dispatchEvent('slack_oauth_progress', {
         status: 'success',
         message: '',
         request_id: 'sl-rid-4',
       });
-      await vi.waitFor(() => expect(restartSpy).toHaveBeenCalled());
+      await vi.waitFor(() => expect(refreshSpy).toHaveBeenCalledWith());
       expect(invokeSpy).toHaveBeenCalledWith('get_integrations', expect.anything());
       expect(component.oauthRedirectUri).toBeNull();
       expect(component.activeOAuthRequestId).toBeNull();
@@ -1536,15 +1543,15 @@ describe('IntegrationsComponent', () => {
       expect(component.slackFeatureError()).toBe('');
     });
 
-    it('refreshes the features and asks for a restart after a successful enable', async () => {
+    it('refreshes the features and refreshes the pending changes after a successful enable', async () => {
       setupSlackFeatures(true);
       await component.ngOnInit();
       await component.handleEnableSlackFeature(component.services[0], 'file_upload');
       features = [FILE_UPLOAD_ON];
-      const restartSpy = vi.spyOn(projectState, 'requestRestart');
+      refreshSpy.mockClear();
 
       dispatchSlack('success');
-      await vi.waitFor(() => expect(restartSpy).toHaveBeenCalled());
+      await vi.waitFor(() => expect(refreshSpy).toHaveBeenCalledWith());
 
       expect(component.slackFeatures()).toEqual([FILE_UPLOAD_ON]);
       expect(component.slackFeatureError()).toBe('');
@@ -1554,10 +1561,10 @@ describe('IntegrationsComponent', () => {
       setupSlackFeatures(true);
       await component.ngOnInit();
       await component.handleEnableSlackFeature(component.services[0], 'file_upload');
-      const restartSpy = vi.spyOn(projectState, 'requestRestart');
+      refreshSpy.mockClear();
 
       dispatchSlack('success');
-      await vi.waitFor(() => expect(restartSpy).toHaveBeenCalled());
+      await vi.waitFor(() => expect(refreshSpy).toHaveBeenCalledWith());
 
       expect(component.slackFeatureError()).toBe(
         'Slack signed in but did not grant file sending. The rest of the Slack integration keeps working.'
@@ -1569,10 +1576,10 @@ describe('IntegrationsComponent', () => {
       await component.ngOnInit();
       component.slackFeatureError.set('Slack did not allow enabling file sending.');
       await component.handleStartOAuth({ svc: component.services[0], credentials: {} });
-      const restartSpy = vi.spyOn(projectState, 'requestRestart');
+      refreshSpy.mockClear();
 
       dispatchSlack('success');
-      await vi.waitFor(() => expect(restartSpy).toHaveBeenCalled());
+      await vi.waitFor(() => expect(refreshSpy).toHaveBeenCalledWith());
 
       expect(component.slackFeatureError()).toBe('');
     });

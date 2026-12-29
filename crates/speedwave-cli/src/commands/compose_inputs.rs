@@ -7,18 +7,15 @@ use speedwave_runtime::api::runtime::LockedRuntime;
 use crate::project_command::ProjectContext;
 
 pub(super) struct ComposeInputs {
-    pub(super) resolved: ResolvedClaudeConfig,
-    pub(super) integrations: ResolvedIntegrationsConfig,
     pub(super) compose_yml: String,
     pub(super) manifests: Vec<PluginManifest>,
     pub(super) expected_paths: SecurityExpectedPaths,
     pub(super) prereq_violations: Vec<PrereqViolation>,
 }
 
-pub(super) fn gather(
+pub(super) fn resolve(
     project: &ProjectContext,
-    runtime: &LockedRuntime,
-) -> anyhow::Result<ComposeInputs> {
+) -> anyhow::Result<(ResolvedClaudeConfig, ResolvedIntegrationsConfig)> {
     if let Err(e) =
         speedwave_runtime::api::cloudstorage::check_project_readable_or_err(&project.dir)
     {
@@ -30,8 +27,14 @@ pub(super) fn gather(
         std::process::exit(1);
     }
 
-    let (resolved, integrations) =
-        config::resolve_project_config(&project.dir, &project.user_config, &project.name);
+    config::resolve_project_config(&project.name)
+}
+
+pub(super) fn gather(
+    project: &ProjectContext,
+    runtime: &LockedRuntime,
+) -> anyhow::Result<ComposeInputs> {
+    let (resolved, integrations) = resolve(project)?;
 
     let host_bridges = compose::host_bridges_from_disk();
 
@@ -55,8 +58,6 @@ pub(super) fn gather(
     let prereq_violations = os_prereqs::check_os_prereqs();
 
     Ok(ComposeInputs {
-        resolved,
-        integrations,
         compose_yml,
         manifests,
         expected_paths,

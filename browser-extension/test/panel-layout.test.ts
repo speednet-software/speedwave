@@ -133,7 +133,7 @@ test("the top bar shows the logo, the connection and the project", () => {
 });
 
 test("the status strip names the state and is not a live region", () => {
-  const node = fake(statusStrip("waiting", ["Browse and act", "asks about new sites"]));
+  const node = fake(statusStrip("waiting", ["Browse and act", "asks about new sites"], null));
   assert.equal(node.one("state").textContent, "Waiting for you");
   assert.ok(node.one("state").hasClass("waiting"));
   assert.deepEqual(
@@ -142,6 +142,18 @@ test("the status strip names the state and is not a live region", () => {
   );
   assert.equal(node.getAttribute("role"), null);
   assert.equal(node.getAttribute("aria-live"), null);
+});
+
+test("the status strip marks a session that works from screenshots with an amber pill after the others", () => {
+  const node = fake(statusStrip("working", ["Browse and act", "Careful"], "works from screenshots"));
+  assert.deepEqual(
+    node.all("pill").map((p) => [p.textContent, p.hasClass("amber")]),
+    [
+      ["Browse and act", false],
+      ["Careful", false],
+      ["works from screenshots", true],
+    ],
+  );
 });
 
 test("an unpaired panel lists the three pairing steps and pairs on click", () => {

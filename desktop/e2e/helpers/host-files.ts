@@ -10,16 +10,20 @@ function settingsJsonPath(project: string): string {
   return path.join(dataDir(), 'claude-home', project, '.claude', 'settings.json');
 }
 
-function configJsonPath(): string {
-  return path.join(dataDir(), 'config.json');
+function machineSettingsPath(): string {
+  return path.join(dataDir(), 'settings.json');
+}
+
+function projectSettingsPath(project: string): string {
+  return path.join(dataDir(), 'projects', project, 'settings.json');
 }
 
 function pastesDir(project: string): string {
-  const cfg = JSON.parse(fs.readFileSync(configJsonPath(), 'utf8')) as {
+  const cfg = JSON.parse(fs.readFileSync(machineSettingsPath(), 'utf8')) as {
     projects?: Array<{ name: string; dir: string }>;
   };
   const entry = cfg.projects?.find((proj) => proj.name === project);
-  if (!entry) throw new Error(`project ${project} is not in ${configJsonPath()}`);
+  if (!entry) throw new Error(`project ${project} is not in ${machineSettingsPath()}`);
   return path.join(entry.dir, '.speedwave', 'pastes');
 }
 
@@ -51,13 +55,10 @@ export function readModelPin(project: string): string | null {
 }
 
 export function clearEffortPinFile(project: string): void {
-  const configPath = configJsonPath();
-  if (!fs.existsSync(configPath)) return;
-  const cfg = JSON.parse(fs.readFileSync(configPath, 'utf8')) as {
-    projects?: Array<{ name: string; effort_pin?: string | null }>;
-  };
-  const entry = cfg.projects?.find((proj) => proj.name === project);
-  if (!entry || !('effort_pin' in entry)) return;
-  delete entry.effort_pin;
-  fs.writeFileSync(configPath, JSON.stringify(cfg, null, 2));
+  const settingsPath = projectSettingsPath(project);
+  if (!fs.existsSync(settingsPath)) return;
+  const raw = JSON.parse(fs.readFileSync(settingsPath, 'utf8')) as Record<string, unknown>;
+  if (!('effort_pin' in raw)) return;
+  delete raw['effort_pin'];
+  fs.writeFileSync(settingsPath, JSON.stringify(raw, null, 2));
 }

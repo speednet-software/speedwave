@@ -108,7 +108,6 @@ windows = { version = "0.101", features = ["Data_Xml_Dom", "UI_Notifications"] }
 e2e = ["dep:tauri-plugin-webdriver"]
 
 [dev-dependencies]
-fs2 = "0.4"
 http-body-util = "0.1"
 mockito = "1"
 tower = { version = "0.5", features = ["util"] }

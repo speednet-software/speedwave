@@ -83,6 +83,12 @@ describe('ChatComponent', () => {
     chatState.isStreaming = false;
   });
 
+  it('does not mount its own pending changes bar', async () => {
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(fixture.nativeElement.querySelector('app-pending-changes-bar')).toBeNull();
+  });
+
   describe('resumeConversation loading flag', () => {
     it('sets loadingTranscript true during fetch and false after it resolves', async () => {
       projectState.activeProject.set('test');

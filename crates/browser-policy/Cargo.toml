@@ -12,6 +12,7 @@ homepage.workspace = true
 [dependencies]
 base64 = "0.23"
 psl = "2"
+schemars = "1"
 serde = { workspace = true }
 serde_json = { workspace = true }
 speedwave-browser-journal = { path = "../browser-journal" }

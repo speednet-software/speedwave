@@ -129,6 +129,23 @@ impl SecretStore {
             .map_err(|_| operation_failure("derive token"))
     }
 
+    /// Derives a token, `None` when there is no key yet.
+    pub fn derive_existing_token(
+        &self,
+        purpose: &str,
+        project: &str,
+        service: &str,
+    ) -> Result<Option<Zeroizing<String>>, SecretStoreError> {
+        let mut guard = self.lock_key();
+        match self.key_if_present(&mut guard) {
+            Ok(key) => speedwave_crypto::derive_token(key, purpose, project, service)
+                .map(|token| Some(Zeroizing::new(token)))
+                .map_err(|_| operation_failure("derive token")),
+            Err(SecretStoreError::KeyMissing) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
     /// Derives install-scoped bytes.
     pub fn derive_install_secret(
         &self,
@@ -228,6 +245,31 @@ impl SecretStore {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(io_failure("read secret", &e)),
         }
+    }
+
+    /// Sealed contents of every secret of one service, sorted by field name.
+    pub fn sealed_service(
+        &self,
+        project: &str,
+        service: &str,
+    ) -> Result<Vec<(String, Vec<u8>)>, SecretStoreError> {
+        let mut fields = Vec::new();
+        if speedwave_fs::validate_project_name(project).is_err() {
+            return Ok(fields);
+        }
+        for file_name in self.enc_file_names(project)? {
+            let Some(name) = SecretName::from_file_name(project, &file_name) else {
+                continue;
+            };
+            if name.service() != service {
+                continue;
+            }
+            if let Some(bytes) = self.sealed_bytes(&name)? {
+                fields.push((name.field().to_string(), bytes));
+            }
+        }
+        fields.sort();
+        Ok(fields)
     }
 
     /// Reads every secret of a project; a bad file lands in `unreadable` and never fails the call.
@@ -1184,6 +1226,43 @@ mod tests {
         );
         assert_eq!(token.len(), 64);
         assert!(key_path(tmp.path()).is_file());
+    }
+
+    #[test]
+    fn an_existing_token_equals_the_derived_one_and_never_creates_the_key() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = SecretStore::open(tmp.path()).unwrap();
+
+        assert!(store
+            .derive_existing_token("digest", "demo", "proxy")
+            .unwrap()
+            .is_none());
+        assert!(!key_path(tmp.path()).exists());
+
+        let token = store.derive_token("digest", "demo", "proxy").unwrap();
+        let existing = store
+            .derive_existing_token("digest", "demo", "proxy")
+            .unwrap()
+            .unwrap();
+        assert_eq!(existing, token);
+    }
+
+    #[test]
+    fn sealed_service_lists_only_that_service_sorted_without_decrypting() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = SecretStore::open(tmp.path()).unwrap();
+        store.write(&name("llm", "b_api_key"), SENTINEL).unwrap();
+        store.write(&name("llm", "a_api_key"), SENTINEL).unwrap();
+        store.write(&name("slack", "token"), SENTINEL).unwrap();
+
+        let fields = store.sealed_service("demo", "llm").unwrap();
+
+        let names: Vec<&str> = fields.iter().map(|(field, _)| field.as_str()).collect();
+        assert_eq!(names, ["a_api_key", "b_api_key"]);
+        assert!(fields
+            .iter()
+            .all(|(_, bytes)| !String::from_utf8_lossy(bytes).contains(SENTINEL)));
+        assert!(store.sealed_service("demo", "github").unwrap().is_empty());
     }
 
     #[test]

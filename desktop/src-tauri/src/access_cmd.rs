@@ -4,8 +4,7 @@ use speedwave_access_policy::AccessMode;
 use speedwave_runtime::api::access_policy::{
     integration_access_state, read_only_state, set_integration_access, set_read_only,
 };
-use speedwave_runtime::api::config::{self, SpeedwaveUserConfig};
-use speedwave_runtime::api::managed_config::{self, ManagedConfig};
+use speedwave_runtime::api::settings::{self, Effective, ProjectSettings};
 
 #[derive(Serialize, Debug, PartialEq)]
 pub struct AccessSettingsView {
@@ -16,24 +15,17 @@ pub struct AccessSettingsView {
 #[tauri::command]
 pub fn get_access_settings(project: String) -> Result<AccessSettingsView, String> {
     check_project(&project)?;
-    let user_config = config::load_user_config().map_err(|e| e.to_string())?;
-    let managed = managed_config::load_managed_config().map_err(|e| e.to_string())?;
-    view_of(&user_config, &project, managed.as_ref())
+    let loaded = settings::load(&project).map_err(|e| e.to_string())?;
+    Ok(view_of(&loaded))
 }
 
 #[tauri::command]
 pub fn set_read_only_mode(project: String, enabled: bool) -> Result<AccessSettingsView, String> {
     check_project(&project)?;
     log::info!("setting read-only mode project={project} enabled={enabled}");
-    let managed = managed_config::load_managed_config().map_err(|e| e.to_string())?;
-    config::with_config_lock(|| {
-        let mut user_config = config::load_user_config()?;
-        set_read_only(&mut user_config, &project, enabled, managed.as_ref())
-            .map_err(anyhow::Error::msg)?;
-        config::save_user_config(&user_config)?;
-        view_of(&user_config, &project, managed.as_ref()).map_err(anyhow::Error::msg)
-    })
-    .map_err(|e| e.to_string())
+    set_read_only(&project, enabled)?;
+    let loaded = settings::load(&project).map_err(|e| e.to_string())?;
+    Ok(view_of(&loaded))
 }
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -49,9 +41,8 @@ pub fn get_integration_access(
     service: String,
 ) -> Result<IntegrationAccessView, String> {
     check_project(&project)?;
-    let user_config = config::load_user_config().map_err(|e| e.to_string())?;
-    let managed = managed_config::load_managed_config().map_err(|e| e.to_string())?;
-    integration_view_of(&user_config, &project, &service, managed.as_ref())
+    let loaded = settings::load(&project).map_err(|e| e.to_string())?;
+    Ok(integration_view_of(&loaded, &service))
 }
 
 #[tauri::command]
@@ -62,22 +53,9 @@ pub fn set_integration_access_mode(
 ) -> Result<IntegrationAccessView, String> {
     check_project(&project)?;
     log::info!("setting integration access mode project={project} service={service} mode={mode:?}");
-    let managed = managed_config::load_managed_config().map_err(|e| e.to_string())?;
-    config::with_config_lock(|| {
-        let mut user_config = config::load_user_config()?;
-        set_integration_access(
-            &mut user_config,
-            &project,
-            &service,
-            mode,
-            is_installed_plugin,
-        )
-        .map_err(anyhow::Error::msg)?;
-        config::save_user_config(&user_config)?;
-        integration_view_of(&user_config, &project, &service, managed.as_ref())
-            .map_err(anyhow::Error::msg)
-    })
-    .map_err(|e| e.to_string())
+    set_integration_access(&project, &service, mode, is_installed_plugin)?;
+    let loaded = settings::load(&project).map_err(|e| e.to_string())?;
+    Ok(integration_view_of(&loaded, &service))
 }
 
 fn is_installed_plugin(key: &str) -> bool {
@@ -88,70 +66,49 @@ fn is_installed_plugin(key: &str) -> bool {
 }
 
 fn integration_view_of(
-    user_config: &SpeedwaveUserConfig,
-    project: &str,
+    loaded: &Effective<ProjectSettings>,
     service: &str,
-    managed: Option<&ManagedConfig>,
-) -> Result<IntegrationAccessView, String> {
-    user_config
-        .require_project(project)
-        .map_err(|e| e.to_string())?;
-    let state = integration_access_state(user_config, project, service, managed);
-    Ok(IntegrationAccessView {
+) -> IntegrationAccessView {
+    let state = integration_access_state(loaded, service);
+    IntegrationAccessView {
         mode: state.mode,
         global_read_only: state.global.enabled,
         global_locked: state.global.locked,
-    })
+    }
 }
 
-fn view_of(
-    user_config: &SpeedwaveUserConfig,
-    project: &str,
-    managed: Option<&ManagedConfig>,
-) -> Result<AccessSettingsView, String> {
-    user_config
-        .require_project(project)
-        .map_err(|e| e.to_string())?;
-    let state = read_only_state(user_config, project, managed);
-    Ok(AccessSettingsView {
+fn view_of(loaded: &Effective<ProjectSettings>) -> AccessSettingsView {
+    let state = read_only_state(loaded);
+    AccessSettingsView {
         read_only: state.enabled,
         read_only_locked: state.locked,
-    })
+    }
 }
 
 #[cfg(test)]
-#[expect(
-    clippy::unwrap_used,
-    reason = "test fixture setup and assertions unwrap"
-)]
 mod tests {
     use super::*;
-    use speedwave_runtime::api::config::ProjectUserEntry;
+    use speedwave_runtime::api::config::IntegrationsConfig;
 
-    fn user_config(read_only: bool) -> SpeedwaveUserConfig {
-        SpeedwaveUserConfig {
-            projects: vec![ProjectUserEntry {
-                name: "proj".to_string(),
-                dir: "/tmp/proj".to_string(),
-                claude: None,
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only,
-            }],
-            ..Default::default()
+    fn effective(read_only: bool, slack: Option<AccessMode>) -> Effective<ProjectSettings> {
+        let mut integrations = IntegrationsConfig::default();
+        if let Some(mode) = slack {
+            integrations.set_access("slack", mode);
         }
-    }
-
-    fn mdm() -> ManagedConfig {
-        serde_json::from_str(r#"{"access":{"read_only":true}}"#).unwrap()
+        Effective {
+            settings: ProjectSettings {
+                read_only,
+                integrations: slack.map(|_| integrations),
+                ..Default::default()
+            },
+            locks: settings::Locks::default(),
+        }
     }
 
     #[test]
     fn view_is_off_and_unlocked_by_default() {
         assert_eq!(
-            view_of(&user_config(false), "proj", None).unwrap(),
+            view_of(&effective(false, None)),
             AccessSettingsView {
                 read_only: false,
                 read_only_locked: false
@@ -161,23 +118,7 @@ mod tests {
 
     #[test]
     fn view_shows_the_stored_switch() {
-        assert!(view_of(&user_config(true), "proj", None).unwrap().read_only);
-    }
-
-    #[test]
-    fn view_is_on_and_locked_under_an_mdm_policy() {
-        assert_eq!(
-            view_of(&user_config(false), "proj", Some(&mdm())).unwrap(),
-            AccessSettingsView {
-                read_only: true,
-                read_only_locked: true
-            }
-        );
-    }
-
-    #[test]
-    fn view_fails_for_an_unknown_project() {
-        assert!(view_of(&user_config(false), "other", None).is_err());
+        assert!(view_of(&effective(true, None)).read_only);
     }
 
     #[test]
@@ -190,42 +131,28 @@ mod tests {
         assert!(set_read_only_mode("../x".to_string(), true).is_err());
     }
 
-    fn config_with_slack_read_only() -> SpeedwaveUserConfig {
-        let mut cfg = user_config(false);
-        set_integration_access(&mut cfg, "proj", "slack", AccessMode::ReadOnly, |_| false).unwrap();
-        cfg
-    }
-
     #[test]
     fn integration_view_shows_the_stored_mode() {
-        let view =
-            integration_view_of(&config_with_slack_read_only(), "proj", "slack", None).unwrap();
+        let loaded = effective(false, Some(AccessMode::ReadOnly));
         assert_eq!(
-            view,
+            integration_view_of(&loaded, "slack"),
             IntegrationAccessView {
                 mode: AccessMode::ReadOnly,
                 global_read_only: false,
                 global_locked: false
             }
         );
-        let other =
-            integration_view_of(&config_with_slack_read_only(), "proj", "redmine", None).unwrap();
-        assert_eq!(other.mode, AccessMode::Full);
+        assert_eq!(
+            integration_view_of(&loaded, "redmine").mode,
+            AccessMode::Full
+        );
     }
 
     #[test]
-    fn integration_view_carries_the_project_wide_mode_and_the_organization_lock() {
-        let view = integration_view_of(&user_config(false), "proj", "slack", Some(&mdm())).unwrap();
-        assert!(view.global_read_only);
-        assert!(view.global_locked);
-        let own = integration_view_of(&user_config(true), "proj", "slack", None).unwrap();
+    fn integration_view_carries_the_project_wide_mode() {
+        let own = integration_view_of(&effective(true, None), "slack");
         assert!(own.global_read_only);
         assert!(!own.global_locked);
-    }
-
-    #[test]
-    fn integration_view_fails_for_an_unknown_project() {
-        assert!(integration_view_of(&user_config(false), "other", "slack", None).is_err());
     }
 
     #[test]

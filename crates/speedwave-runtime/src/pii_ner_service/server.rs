@@ -42,6 +42,18 @@ impl ServiceState {
         })
     }
 
+    pub(super) fn run(&self) -> super::status::DetectorRun {
+        match &*self
+            .detector
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
+            DetectorState::Loading => super::status::DetectorRun::Loading,
+            DetectorState::Ready(_) => super::status::DetectorRun::Ready,
+            DetectorState::Failed => super::status::DetectorRun::Failed,
+        }
+    }
+
     pub(super) fn set(&self, state: DetectorState) {
         *self
             .detector

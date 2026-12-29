@@ -1,4 +1,4 @@
-import type { CanvasPort, RasterImage } from "../../src/sw/canvas.ts";
+import type { CanvasPort, RasterImage, Size } from "../../src/sw/canvas.ts";
 import type { Rect } from "../../src/sw/mask.ts";
 
 export const FAKE_JPEG = Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46]);
@@ -8,6 +8,7 @@ export class RecordingCanvas implements CanvasPort {
   readonly decoded: Uint8Array[] = [];
   readonly painted: Rect[][] = [];
   readonly qualities: number[] = [];
+  readonly encoded: { from: Rect; to: Size }[] = [];
   width = 100;
   height = 50;
   fail: "decode" | "paint" | "encode" | null = null;
@@ -29,12 +30,13 @@ export class RecordingCanvas implements CanvasPort {
         }
         this.painted.push(rects);
       },
-      encodeJpeg: async (quality) => {
+      encodeJpeg: async (quality, from, to) => {
         this.events.push("encode");
         if (this.fail === "encode") {
           throw new Error("encode failed");
         }
         this.qualities.push(quality);
+        this.encoded.push({ from, to });
         return this.output;
       },
     };

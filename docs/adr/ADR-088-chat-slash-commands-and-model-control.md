@@ -1,6 +1,6 @@
 # ADR-088: Chat UI Slash-Command Allowlist and Composer Model/Effort Control
 
-**Status:** Accepted
+**Status:** Accepted; superseded in part by [ADR-132](ADR-132-settings-plan-and-apply.md): the composer pick's `restartContainers` and `requestRestart`
 
 **Date:** 2026-07-17
 

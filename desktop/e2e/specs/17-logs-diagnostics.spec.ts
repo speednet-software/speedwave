@@ -29,18 +29,19 @@ describe('Logs & Diagnostics', function () {
 
     await (await $('[data-testid="palette-item-nav-logs"]')).click();
     await $('[data-testid="logs-header"]').waitForExist({ timeout: 15_000 });
-    expect(await $('[data-testid="logs-status-bar"]').isExisting()).toBe(true);
+    expect(await $('[data-testid="system-tab-health"]').isExisting()).toBe(true);
   });
 
-  it('shows the health status bar after the first health fetch', async function () {
+  it('shows the host and the project stack after the first health fetch', async function () {
     this.timeout(60_000);
-    await $('[data-testid="health-overall"]').waitForExist({ timeout: 30_000 });
+    await $('[data-testid="health-summary"]').waitForExist({ timeout: 30_000 });
     expect(await $('[data-testid="health-vm"]').isExisting()).toBe(true);
-    expect(await $('[data-testid="health-containers"]').isExisting()).toBe(true);
+    expect(await $('[data-testid="health-project-e2e-test"]').isExisting()).toBe(true);
   });
 
   it('renders log lines and filters by level', async function () {
     this.timeout(60_000);
+    await (await $('[data-testid="system-tab-logs"]')).click();
     await browser.waitUntil(
       async () => (await $$('[data-testid="logs-line"]').getElements()).length > 0,
       { timeout: 30_000, timeoutMsg: 'no log lines rendered on the logs view' }
@@ -83,6 +84,6 @@ describe('Logs & Diagnostics', function () {
       timeout: 10_000,
       reverse: true,
     });
-    expect(await $('[data-testid="logs-error"]').isExisting()).toBe(false);
+    expect(await $('[data-testid="export-error"]').isExisting()).toBe(false);
   });
 });

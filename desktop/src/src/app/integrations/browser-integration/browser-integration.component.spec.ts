@@ -4,7 +4,7 @@ import { By } from '@angular/platform-browser';
 import { BrowserIntegrationComponent } from './browser-integration.component';
 import { BrowserSettingsComponent } from './browser-settings.component';
 import { TauriService } from '../../services/tauri.service';
-import { ProjectStateService } from '../../services/project-state.service';
+import { PendingChangesService } from '../../services/pending-changes.service';
 import { provideRouter } from '@angular/router';
 import { MockTauriService } from '../../testing/mock-tauri.service';
 import type { BrowserPairing, BrowserSettingsView, BrowserStatus } from '../../models/browser';
@@ -27,7 +27,14 @@ const SETTINGS: BrowserSettingsView = {
   settings: {
     level: 'browse',
     sites: 'ask',
-    allowlist: [{ site: 'https://example.com', build_urls: true, trusted: false }],
+    allowlist: [
+      {
+        site: 'https://example.com',
+        build_urls: true,
+        trusted: false,
+        work_from_screenshots: false,
+      },
+    ],
     screenshot: true,
     consent: 'careful',
     sensitive_pages: [],
@@ -36,10 +43,17 @@ const SETTINGS: BrowserSettingsView = {
   effective_level: 'view',
   read_only: 'project',
   pii_policy_active: true,
-  organization: { max_level: 'act', relaxed: true, trusted_sites: true, sensitive_pages: [] },
-  locks: { relaxed: false, trusted_sites: [] },
+  organization: {
+    max_level: 'act',
+    relaxed: true,
+    trusted_sites: true,
+    sensitive_pages: [],
+    work_from_screenshots: true,
+  },
+  locks: { relaxed: false, trusted_sites: [], work_from_screenshots: [] },
   act_available: false,
   shortened_sites: [],
+  screenshot_sites: [],
 };
 
 function status(overrides: Partial<BrowserStatus> = {}): BrowserStatus {
@@ -61,7 +75,7 @@ describe('BrowserIntegrationComponent', () => {
   let mockTauri: MockTauriService;
   let current: BrowserStatus;
   let calls: Array<{ cmd: string; args?: Record<string, unknown> }>;
-  const requestRestartFor = vi.fn();
+  const refresh = vi.fn();
   let sessionError: string | null;
 
   async function settle(): Promise<void> {
@@ -85,7 +99,7 @@ describe('BrowserIntegrationComponent', () => {
   beforeEach(async () => {
     current = status();
     calls = [];
-    requestRestartFor.mockReset();
+    refresh.mockReset();
     sessionError = null;
     mockTauri = new MockTauriService();
     mockTauri.invokeHandler = async (cmd, args) => {
@@ -155,7 +169,7 @@ describe('BrowserIntegrationComponent', () => {
       imports: [BrowserIntegrationComponent],
       providers: [
         { provide: TauriService, useValue: mockTauri },
-        { provide: ProjectStateService, useValue: { requestRestartFor } },
+        { provide: PendingChangesService, useValue: { refresh } },
         provideRouter([]),
       ],
     }).compileComponents();
@@ -341,7 +355,7 @@ describe('BrowserIntegrationComponent', () => {
       cmd: 'set_integration_enabled',
       args: { project: 'demo', service: 'browser', enabled: false },
     });
-    expect(requestRestartFor).toHaveBeenCalledWith('demo');
+    expect(refresh).toHaveBeenCalledWith('demo');
     expect((byTestId(root, 'browser-toggle') as HTMLInputElement).checked).toBe(false);
   });
 
@@ -354,7 +368,7 @@ describe('BrowserIntegrationComponent', () => {
       cmd: 'set_integration_enabled',
       args: { project: 'demo', service: 'browser', enabled: true },
     });
-    expect(requestRestartFor).toHaveBeenCalledWith('demo');
+    expect(refresh).toHaveBeenCalledWith('demo');
   });
 
   it('polls the status while it is shown and stops once destroyed', async () => {

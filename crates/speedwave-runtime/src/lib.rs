@@ -37,6 +37,7 @@ mod message_footer;
 mod mirror_relay;
 mod model_id;
 mod native_slash;
+mod oauth_login;
 mod oauth_persist;
 mod oauth_refresh;
 mod os_prereqs;
@@ -55,8 +56,10 @@ mod runtime;
 mod secret_store;
 mod secrets_tmpfs;
 mod session;
+mod settings;
 mod signing;
 mod slash;
+mod stacks;
 mod stream;
 mod telemetry_env;
 mod transcript_prompts;
@@ -139,12 +142,11 @@ pub mod api {
             host_bind_port_for_container_facing, host_bridges_from_disk,
             invalidate_host_addressing_cache, mirror_relay_port, ner_url_state,
             read_local_llm_token_opt_in, recorded_pii_ner_service_in, remove_llm_provider_key_in,
-            render_compose, rendered_service_env_in, save_compose, save_compose_in,
-            strip_trailing_v1, validate_base_url, worker_os_url_state, write_llm_provider_key_in,
-            HostAddressing, HostAddressingComputer, HostBridgeRegistration, HostBridgesInfo,
-            RenderedUrlState, SecurityCheck, SecurityExpectedPaths, SecurityRule,
-            SecurityViolation, DEFAULT_NER_LABELS, HOST_ONLY_BIND_IPV4_FALLBACK,
-            HOST_ONLY_BIND_IPV6, PROXY_BASE_URL,
+            render_compose, rendered_service_env_in, save_compose_in, strip_trailing_v1,
+            validate_base_url, worker_os_url_state, write_llm_provider_key_in, HostAddressing,
+            HostAddressingComputer, HostBridgeRegistration, HostBridgesInfo, RenderedUrlState,
+            SecurityCheck, SecurityExpectedPaths, SecurityRule, SecurityViolation,
+            DEFAULT_NER_LABELS, HOST_ONLY_BIND_IPV4_FALLBACK, HOST_ONLY_BIND_IPV6, PROXY_BASE_URL,
         };
         #[cfg(any(test, feature = "test-support"))]
         pub use crate::compose::{
@@ -154,17 +156,14 @@ pub mod api {
     /// Items of `config` that other crates use.
     pub mod config {
         pub use crate::config::{
-            check_telemetry_policy_at_boot, is_foreign_anthropic_model, is_local_provider,
-            load_user_config, load_user_config_from, migrate_llm, resolve_claude_config,
-            resolve_integrations, resolve_project_config, resolve_telemetry, save_user_config,
-            save_user_config_to, sync_llm_legacy_fields, with_config_lock, with_config_lock_in,
-            AnthropicEvidence, ClaudeOverrides, IntegrationConfig, IntegrationsConfig, LlmActive,
-            LlmConfig, LlmProviderEntry, LlmProviderKind, ManagedAccessConfig,
-            ManagedPiiPolicyConfig, ManagedSlackConfig, ManagedTelemetryConfig, NotificationPrefs,
-            OsIntegrationsConfig, OtlpProtocol, PiiPolicyDefinition, PiiPolicyUserConfig,
-            ProjectUserEntry, ResolvedClaudeConfig, ResolvedIntegrationsConfig, ResolvedTelemetry,
-            SelectedIde, SpeedwaveUserConfig, TelemetryConfig, ANTHROPIC_PROVIDER_ID,
-            LLM_SCHEMA_VERSION, LOCAL_PROVIDERS,
+            is_foreign_anthropic_model, is_local_provider, migrate_llm, resolve_claude_config,
+            resolve_integrations, resolve_project_config, resolve_telemetry,
+            sync_llm_legacy_fields, AnthropicEvidence, ClaudeOverrides, IntegrationConfig,
+            IntegrationsConfig, LlmActive, LlmConfig, LlmProviderEntry, LlmProviderKind,
+            ManagedTelemetryConfig, NotificationPrefs, OsIntegrationsConfig, OtlpProtocol,
+            PiiPolicyDefinition, PiiPolicyUserConfig, ResolvedClaudeConfig,
+            ResolvedIntegrationsConfig, ResolvedTelemetry, SelectedIde, TelemetryConfig,
+            ANTHROPIC_PROVIDER_ID, LLM_SCHEMA_VERSION, LOCAL_PROVIDERS,
         };
     }
     /// Items of `consts` that other crates use.
@@ -173,18 +172,19 @@ pub mod api {
         pub use crate::consts::wsl_automount_options;
         pub use crate::consts::{
             claude_session_log_path, cli_binary_filename, cli_install_path, cli_install_path_for,
-            cli_log_path_under, compose_prefix, container_uid_gid, data_dir, data_dir_from_cli_exe,
-            derive_cli_binary_name_from, find_mcp_service, find_slack_feature,
-            installed_cli_filename, lima_vm_name, strip_compose_container_prefix, wsl_distro_name,
-            FieldStorage, SlackFeature, BROWSER_MCP_LOCK_FILE, BUNDLE_RESOURCES_ENV, CLAUDE_BINARY,
+            cli_log_path_under, compose_prefix, compose_service_name, container_uid_gid, data_dir,
+            data_dir_from_cli_exe, derive_cli_binary_name_from, find_mcp_service,
+            find_slack_feature, installed_cli_filename, lima_vm_name,
+            strip_compose_container_prefix, wsl_distro_name, FieldStorage, SlackFeature,
+            BROWSER_MCP_LOCK_FILE, BUNDLE_RESOURCES_ENV, CLAUDE_BINARY,
             CLAUDE_DISABLE_NONESSENTIAL_TRAFFIC_ENV, CLAUDE_HOME_SUBDIR,
             CLAUDE_OFFLINE_HTTPS_PROXY, CLI_BINARY, CLI_BIN_SUBDIR, CLOUDSTORAGE_TCC_PREFIX,
             COMPOSE_PREFIX, CONTAINER_EXEC_PROBE_TIMEOUT, DATA_DIR, DATA_DIR_ENV,
             EXIT_CLEANUP_TIMEOUT_SECS, GITHUB_OAUTH_CLIENT_ID, GITHUB_OAUTH_SCOPES,
             HOST_GATEWAY_ALIAS, HTTP_MAX_RESPONSE_BODY_BYTES, HTTP_REQUEST_TIMEOUT,
-            LIMA_VZ_HOST_IP, MCP_OS_LOCK_FILE, MCP_OS_LOG_FILE, MIRROR_RELAY_GATEWAY_IP,
-            NODEJS_SUBDIR, OAUTH_SUBDIR, OPENROUTER_DEFAULT_MODEL, PII_MAX_RULES,
-            PII_NER_AUTH_HEADER, PII_NER_AUTH_TOKEN_FILE, PII_NER_LOCK_FILE,
+            LIMA_VZ_HOST_IP, MAX_CREDENTIAL_BYTES, MCP_OS_LOCK_FILE, MCP_OS_LOG_FILE,
+            MIRROR_RELAY_GATEWAY_IP, NODEJS_SUBDIR, OAUTH_SUBDIR, OPENROUTER_DEFAULT_MODEL,
+            PII_MAX_RULES, PII_NER_AUTH_HEADER, PII_NER_AUTH_TOKEN_FILE, PII_NER_LOCK_FILE,
             PLUGIN_INSTRUCTIONS_MAX_BYTES, PLUGIN_SETTINGS_MAX_BYTES, RESOURCES_MARKER,
             SHAREPOINT_OAUTH_SCOPES, SLACK_FEATURES, SLACK_FEATURES_FILE,
             SLACK_MESSAGE_FOOTER_FILE, SLACK_OAUTH_AUTHORIZE_URL, SLACK_OAUTH_BASE_SCOPES,
@@ -255,7 +255,7 @@ pub mod api {
     }
     /// Items of `http_client` that other crates use.
     pub mod http_client {
-        pub use crate::http_client::{build_hardened_client, error_chain};
+        pub use crate::http_client::{build_hardened_client, error_chain, read_body_limited};
     }
     /// Items of `http_debug_collator` that other crates use.
     pub mod http_debug_collator {
@@ -265,7 +265,7 @@ pub mod api {
     pub mod llm_policy {
         pub use crate::llm_policy::{
             ensure_llm_update_allowed, ensure_provider_allowed, keep_stored_non_anthropic,
-            restrict_llm, restrict_user_config,
+            restrict_llm, restrict_settings,
         };
     }
     /// Items of `log_file` that other crates use.
@@ -282,11 +282,9 @@ pub mod api {
     }
     /// Items of `message_footer` that other crates use.
     pub mod message_footer {
-        pub use crate::message_footer::{message_footer_state, set_message_footer};
-    }
-    /// Items of `managed_config` that other crates use.
-    pub mod managed_config {
-        pub use crate::managed_config::{load_managed_config, ManagedConfig};
+        pub use crate::message_footer::{
+            message_footer_state, set_message_footer, write_effective_file_in,
+        };
     }
     /// Items of `mcp_os_process` that other crates use.
     pub mod mcp_os_process {
@@ -301,6 +299,16 @@ pub mod api {
     /// Items of `model_id` that other crates use.
     pub mod model_id {
         pub use crate::model_id::{normalize_observed, wire_model_id};
+    }
+    /// Items of `oauth_login` that other crates use.
+    pub mod oauth_login {
+        pub use crate::oauth_login::{
+            disable_disconnected_service, disconnect_plugin, disconnect_service,
+            feature_statuses_in, remove_credential_file_guarded, stored_app_ids, BusyPort,
+            DeviceCode, GithubLogin, LoginEnd, LoginProgress, LoginRun, PluginLogin,
+            PreparedPluginLogin, PreparedSharepointLogin, PreparedSlackLogin, SharepointLogin,
+            SlackFeatureStatus, SlackLogin, MICROSOFT_PROVIDER_ID, SLACK_PROVIDER_ID,
+        };
     }
     /// Items of `oauth_persist` that other crates use.
     pub mod oauth_persist {
@@ -331,16 +339,18 @@ pub mod api {
     /// Items of `pii_ner_service` that other crates use.
     pub mod pii_ner_service {
         pub use crate::pii_ner_service::{
-            demand_for_attach, demand_for_start, project_wants_ner, Demand, DetectorHost, Guardian,
+            demand_for_attach, demand_for_start, project_wants_ner, Demand, DetectorHolder,
+            DetectorHost, DetectorRun, DetectorStatus, Guardian,
         };
     }
     /// Items of `pii_policy` that other crates use.
     pub mod pii_policy {
         pub use crate::pii_policy::{
-            builtin_templates, check_pii_policy_at_boot, pii_ner_enabled_for_project,
-            pii_ner_enabled_for_project_in, pii_protection_active, policy_config_path_in,
-            resolve_pii_ner, resolve_pii_policy, rule_library, validate_user_policy_config,
-            KeywordV3, OwnRuleV3, ResolvedPiiPolicy, RuleFlags, RuleOutput,
+            builtin_templates, pii_ner_enabled_for_project, pii_ner_enabled_for_project_in,
+            pii_protection_active, policy_config_path_in, policy_to_store,
+            rejected_forced_policies, resolve_pii_ner, resolve_pii_policy, rule_library,
+            validate_user_policy_config, KeywordV3, OwnRuleV3, ResolvedPiiPolicy, RuleFlags,
+            RuleOutput,
         };
     }
     /// Items of `pinned_dir` that other crates use.
@@ -354,16 +364,18 @@ pub mod api {
     /// Items of `plugin` that other crates use.
     pub mod plugin {
         pub use crate::plugin::{
-            audit_all, blocks_plugin_readiness, ensure_plugin_images, install_plugin,
-            is_valid_slug, list_for_ui, list_installed_from_dir, list_installed_plugins,
-            list_verified_plugins, missing_required_credentials_in, oauth_seed_file_in,
-            oauth_seed_keys_in, oauth_state_file, oauth_state_file_in, peek_plugin_manifest,
-            plugin_credential_present_in, plugin_state_dir, read_oauth_seed_in, remove_plugin,
-            remove_plugin_secret_in, remove_plugin_secrets_in, resolve_oauth_endpoints,
-            token_dir_in, validate_credential_value, write_plugin_credentials_in,
-            write_settings_file, AuthFieldDef, AuthFieldValidation, HostBridgeCollisionPolicy,
-            HostBridgeManifest, HostBridgeOriginPolicy, HostBridgeRoleAuth, InstallOutcome,
-            OAuthAuthStyle, OAuthGrantType, OAuthRedirectHost, PluginListEntry, PluginManifest,
+            audit_all, audit_failure_fix, blocks_plugin_readiness, ensure_plugin_images,
+            install_plugin, is_valid_slug, list_for_ui, list_installed_from_dir,
+            list_installed_plugins, list_verified_plugins, missing_required_credentials_in,
+            oauth_seed_file_in, oauth_seed_keys_in, oauth_state_file, oauth_state_file_in,
+            peek_plugin_manifest, plugin_credential_present_in, plugin_state_dir,
+            read_oauth_seed_in, remove_plugin, remove_plugin_oauth_data_in,
+            remove_plugin_secret_in, remove_plugin_secrets_in, require_verified_manifest,
+            resolve_oauth_endpoints, save_plugin_credentials_in, set_plugin_enabled, token_dir_in,
+            validate_credential_field, validate_credential_value, write_settings_file,
+            AuthFieldDef, AuthFieldValidation, HostBridgeCollisionPolicy, HostBridgeManifest,
+            HostBridgeOriginPolicy, HostBridgeRoleAuth, InstallOutcome, OAuthAuthStyle,
+            OAuthGrantType, OAuthRedirectHost, PluginListEntry, PluginManifest,
             PluginManifestSummary, PluginOAuthSpec, TokenMount, VerificationStatus,
             BRIDGE_TOKEN_FILENAME,
         };
@@ -420,11 +432,31 @@ pub mod api {
             SESSION_INSTANCE_ENV,
         };
     }
+    /// Items of `settings` that other crates use.
+    pub mod settings {
+        #[cfg(any(test, feature = "test-support"))]
+        pub use crate::settings::register_project_in;
+        pub use crate::settings::{
+            apply, apply_managed_change, apply_with, import_legacy_config, limits, load, load_in,
+            load_machine, load_telemetry, load_user, machine_file_exists, machine_settings_schema,
+            managed_config_schema, plan, plan_with, project_settings_schema, update,
+            update_machine, Applied, ApplyError, ApplyInput, Change, Effective, Intent, Limits,
+            Locks, MachineSettings, ManagedApplied, Plan, PlanId, ProjectSettings,
+            RegisteredProject, RestartNeeded, Saved, ServicePlan, SettingsError, Stop,
+            TelemetryLayers, LEGACY_CONFIG_FILE,
+        };
+    }
     /// Items of `slash` that other crates use.
     pub mod slash {
         pub use crate::slash::{
             discover_slash_commands, invalidate_cache, is_bare_slash, parse_control_command,
             ProjectHandle, SessionSlash, SlashCommand, SlashDiscovery, SlashKind,
+        };
+    }
+    /// Stack reads and operations.
+    pub mod stacks {
+        pub use crate::stacks::{
+            running_projects, RestartNeeded, ServiceReport, StackError, StackProject, Stacks,
         };
     }
     /// Items of `stream` that other crates use.
@@ -528,7 +560,5 @@ pub mod bundle_test_support {
 /// Test-only re-exports of internal transaction helpers.
 #[cfg(any(test, feature = "test-support"))]
 pub mod update_test_support {
-    pub use crate::update::{
-        apply_rollback_transaction, apply_update_transaction, maybe_prune_previous_bundle,
-    };
+    pub use crate::update::maybe_prune_previous_bundle;
 }

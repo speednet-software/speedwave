@@ -2,14 +2,13 @@ use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use speedwave_runtime::api::compose::{self, SecurityCheck};
 use speedwave_runtime::api::config;
 use speedwave_runtime::api::consts;
 use speedwave_runtime::api::oauth_refresh::{self, RefreshOutcome};
-use speedwave_runtime::api::plugin;
 use speedwave_runtime::api::runtime::{
     ensure_exec_healthy, project_claude_container_name, project_stack_runs, LockedRuntime,
 };
+use speedwave_runtime::api::settings::{self, ApplyError, ApplyInput, Intent};
 
 use super::compose_inputs;
 use super::pii_ner::SessionDetector;
@@ -32,17 +31,26 @@ impl Started {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct ReconnectWarnings(Arc<Mutex<ReconnectState>>);
 
-#[derive(Default)]
 struct ReconnectState {
+    project: String,
     reported: HashSet<String>,
     deferred: Vec<String>,
     held: bool,
 }
 
 impl ReconnectWarnings {
+    fn for_project(project: &str) -> Self {
+        Self(Arc::new(Mutex::new(ReconnectState {
+            project: project.to_string(),
+            reported: HashSet::new(),
+            deferred: Vec::new(),
+            held: false,
+        })))
+    }
+
     fn warn_once(&self, service: &str) {
         if let Some(message) = self.report(service) {
             err!("{message}");
@@ -64,7 +72,7 @@ impl ReconnectWarnings {
         if !state.reported.insert(service.to_string()) {
             return None;
         }
-        let message = reconnect_warning(service);
+        let message = reconnect_warning(&state.project, service);
         if state.held {
             state.deferred.push(message);
             return None;
@@ -80,12 +88,15 @@ impl ReconnectWarnings {
 }
 
 pub(super) fn run(project: ProjectContext, runtime: LockedRuntime) -> anyhow::Result<()> {
-    let mut started = match attach_to_running_stack(&project, &runtime) {
+    let attached = attach_to_running_stack(&project, &runtime, || {
+        config::resolve_project_config(&project.name).map(|(resolved, _)| resolved.flags)
+    })?;
+    let mut started = match attached {
         Some(started) => started,
         None => bring_up(&project, &runtime)?,
     };
 
-    let reconnect_warnings = ReconnectWarnings::default();
+    let reconnect_warnings = ReconnectWarnings::for_project(&project.name);
     let refreshed_at_start =
         oauth_refresh::refresh_now_with_timeout(&project.name, START_REFRESH_TIMEOUT);
     for refreshed in refreshed_at_start {
@@ -129,19 +140,21 @@ pub(super) fn run(project: ProjectContext, runtime: LockedRuntime) -> anyhow::Re
     std::process::exit(code)
 }
 
-fn attach_to_running_stack(project: &ProjectContext, runtime: &LockedRuntime) -> Option<Started> {
+fn attach_to_running_stack(
+    project: &ProjectContext,
+    runtime: &LockedRuntime,
+    flags: impl FnOnce() -> anyhow::Result<Vec<String>>,
+) -> anyhow::Result<Option<Started>> {
     let mut attached = None;
     if project_stack_runs(runtime, &project.name) {
-        let (resolved, _integrations) =
-            config::resolve_project_config(&project.dir, &project.user_config, &project.name);
         attached = Some(Started {
             container_name: project_claude_container_name(&project.name),
-            flags: resolved.flags,
+            flags: flags()?,
             _paste_watcher: PasteWatcher::spawn(project.dir.clone()),
             detector: SessionDetector::ensure_for_attach(project, runtime),
         });
     }
-    attached
+    Ok(attached)
 }
 
 pub(super) fn bring_up(
@@ -149,41 +162,40 @@ pub(super) fn bring_up(
     runtime: &LockedRuntime,
 ) -> anyhow::Result<Started> {
     let detector = SessionDetector::ensure_for_start(project, runtime);
-    let inputs = compose_inputs::gather(project, runtime)?;
-
-    if !inputs.prereq_violations.is_empty() {
-        err!("speedwave check FAILED -- containers NOT started\n");
-        for v in &inputs.prereq_violations {
-            err!("  {} -- {}", v.rule, v.message);
-            err!("  Fix: {}\n", v.remediation);
-        }
-        std::process::exit(1);
-    }
-    speedwave_runtime::api::fs_security::ensure_data_dir_permissions()?;
-    let violations = SecurityCheck::run(
-        &inputs.compose_yml,
-        &project.name,
-        &inputs.manifests,
-        &inputs.expected_paths,
-    );
-    if !violations.is_empty() {
-        err!("speedwave check FAILED -- containers NOT started\n");
-        for v in &violations {
-            err!("  [{}] {} -- {}", v.container, v.rule, v.message);
-            err!("  Fix: {}\n", v.remediation);
-        }
-        std::process::exit(1);
-    }
+    let (resolved, _integrations) = compose_inputs::resolve(project)?;
 
     let bundle_manifest = speedwave_runtime::api::bundle::load_current_bundle_manifest()?;
-    let enabled_imgs = speedwave_runtime::api::build::enabled_images(&inputs.integrations);
     let prior_state = speedwave_runtime::api::bundle::load_bundle_state();
-    let built = speedwave_runtime::api::build::build_missing_images_locked(
+    let after_build = |built: u32| {
+        sync_after_build(runtime, built, &prior_state, &bundle_manifest);
+        Ok(())
+    };
+    start_stack(runtime, &project.name, &after_build)?;
+
+    let container_name = project_claude_container_name(&project.name);
+    ensure_exec_healthy(
         runtime,
-        &enabled_imgs,
-        &bundle_manifest,
-    )
-    .map_err(|e| anyhow::anyhow!("container image build failed: {}", redact_err(&e)))?;
+        &project.name,
+        &container_name,
+        &ApplyInput::new(Intent::Recreate),
+    )?;
+
+    let paste_watcher = PasteWatcher::spawn(project.dir.clone());
+
+    Ok(Started {
+        container_name,
+        flags: resolved.flags,
+        _paste_watcher: paste_watcher,
+        detector,
+    })
+}
+
+fn sync_after_build(
+    runtime: &LockedRuntime,
+    built: u32,
+    prior_state: &speedwave_runtime::api::bundle::BundleState,
+    bundle_manifest: &speedwave_runtime::api::bundle::BundleManifest,
+) {
     if built > 0 {
         out!("Built {built} container image(s) for this app version");
         match speedwave_runtime::api::build::resolve_build_root() {
@@ -204,31 +216,40 @@ pub(super) fn bring_up(
             runtime,
             &prior_state.applied_image_hashes,
             prior_state.applied_bundle_id.as_deref(),
-            &bundle_manifest,
+            bundle_manifest,
         );
     }
-    let enabled_plugin_ids: Vec<&str> = inputs.integrations.enabled_plugin_service_ids();
-    plugin::ensure_plugin_images(runtime, &enabled_plugin_ids)
-        .map_err(|e| anyhow::anyhow!("plugin image build failed: {}", redact_err(&e)))?;
+}
 
-    runtime.transaction(&project.name, |runtime| -> anyhow::Result<()> {
-        compose::save_compose(&project.name, &inputs.compose_yml)?;
-        speedwave_runtime::api::runtime::compose_validate_with_retry(runtime, &project.name)?;
-        runtime.compose_up(&project.name)?;
-        Ok(())
-    })?;
-
-    let container_name = project_claude_container_name(&project.name);
-    ensure_exec_healthy(runtime, &project.name, &container_name)?;
-
-    let paste_watcher = PasteWatcher::spawn(project.dir.clone());
-
-    Ok(Started {
-        container_name,
-        flags: inputs.resolved.flags,
-        _paste_watcher: paste_watcher,
-        detector,
-    })
+fn start_stack(
+    runtime: &LockedRuntime,
+    project: &str,
+    after_build: &dyn Fn(u32) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let input = ApplyInput::new(Intent::Start).after_images(after_build);
+    match settings::apply_with(runtime, project, &input) {
+        Err(ApplyError::Prereq(violations)) => {
+            err!("speedwave check FAILED -- containers NOT started\n");
+            for v in &violations {
+                err!("  {} -- {}", v.rule, v.message);
+                err!("  Fix: {}\n", v.remediation);
+            }
+            std::process::exit(1);
+        }
+        Err(ApplyError::Security(violations)) => {
+            err!("speedwave check FAILED -- containers NOT started\n");
+            for v in &violations {
+                err!("  [{}] {} -- {}", v.container, v.rule, v.message);
+                err!("  Fix: {}\n", v.remediation);
+            }
+            std::process::exit(1);
+        }
+        Err(ApplyError::Build(e)) => Err(anyhow::anyhow!(
+            "container image build failed: {}",
+            redact_err(&e)
+        )),
+        other => other.map(|_| ()).map_err(anyhow::Error::from),
+    }
 }
 
 pub(super) fn stamped_exec_argv(instance_id: &str, tail: Vec<String>) -> Vec<String> {
@@ -252,11 +273,11 @@ fn reap_warning(runtime: &LockedRuntime, container: &str, instance_id: &str) -> 
     ))
 }
 
-fn reconnect_warning(service: &str) -> String {
+fn reconnect_warning(project: &str, service: &str) -> String {
     let name = oauth_refresh::service_display_name(service);
     format!(
         "Warning: the {name} sign-in expired and Speedwave cannot refresh it. \
-         Reconnect {name} in Speedwave Desktop: Settings, Integrations, {name}."
+         Reconnect {name} with: speedwave integration login --project {project} {service}"
     )
 }
 
@@ -271,7 +292,7 @@ mod tests {
 
     #[test]
     fn reconnect_warning_is_reported_once_per_service() {
-        let warnings = ReconnectWarnings::default();
+        let warnings = ReconnectWarnings::for_project("proj");
         assert!(warnings.report("slack").is_some());
         assert!(warnings.report("slack").is_none());
         assert!(warnings.report("sharepoint").is_some());
@@ -279,15 +300,18 @@ mod tests {
 
     #[test]
     fn reconnect_warning_when_not_held_is_returned_at_once() {
-        let warnings = ReconnectWarnings::default();
+        let warnings = ReconnectWarnings::for_project("proj");
 
-        assert_eq!(warnings.report("slack"), Some(reconnect_warning("slack")));
+        assert_eq!(
+            warnings.report("slack"),
+            Some(reconnect_warning("proj", "slack"))
+        );
         assert!(warnings.release().is_empty());
     }
 
     #[test]
     fn reconnect_warning_during_a_hold_is_deferred_and_released_once_per_service() {
-        let warnings = ReconnectWarnings::default();
+        let warnings = ReconnectWarnings::for_project("proj");
         warnings.hold();
 
         assert!(warnings.report("slack").is_none());
@@ -296,14 +320,17 @@ mod tests {
 
         assert_eq!(
             warnings.release(),
-            vec![reconnect_warning("slack"), reconnect_warning("sharepoint")]
+            vec![
+                reconnect_warning("proj", "slack"),
+                reconnect_warning("proj", "sharepoint")
+            ]
         );
         assert!(warnings.release().is_empty());
     }
 
     #[test]
     fn reconnect_warning_after_release_is_returned_at_once_again() {
-        let warnings = ReconnectWarnings::default();
+        let warnings = ReconnectWarnings::for_project("proj");
         warnings.hold();
         assert!(warnings.report("slack").is_none());
         let _ = warnings.release();
@@ -311,26 +338,25 @@ mod tests {
         assert!(warnings.report("slack").is_none());
         assert_eq!(
             warnings.report("sharepoint"),
-            Some(reconnect_warning("sharepoint"))
+            Some(reconnect_warning("proj", "sharepoint"))
         );
     }
 
     #[test]
-    fn reconnect_warning_names_the_service_and_the_desktop_path() {
+    fn reconnect_warning_names_the_service_and_the_login_command() {
         assert_eq!(
-            reconnect_warning("slack"),
+            reconnect_warning("acme", "slack"),
             "Warning: the Slack sign-in expired and Speedwave cannot refresh it. \
-             Reconnect Slack in Speedwave Desktop: Settings, Integrations, Slack."
+             Reconnect Slack with: speedwave integration login --project acme slack"
         );
-        assert!(reconnect_warning("no-such-service")
-            .contains("Settings, Integrations, no-such-service."));
+        assert!(reconnect_warning("acme", "no-such-service")
+            .ends_with("--project acme no-such-service"));
     }
 
     fn project_context(name: &str, dir: &std::path::Path) -> ProjectContext {
         ProjectContext {
             name: name.to_string(),
             dir: dir.to_path_buf(),
-            user_config: config::SpeedwaveUserConfig::default(),
         }
     }
 
@@ -340,7 +366,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (runtime, handles) = MockRuntimeBuilder::new().build();
         let started =
-            attach_to_running_stack(&project_context("proj", dir.path()), &runtime).unwrap();
+            attach_to_running_stack(&project_context("proj", dir.path()), &runtime, || {
+                Ok(Vec::new())
+            })
+            .unwrap()
+            .unwrap();
         assert_eq!(
             started.container_name,
             project_claude_container_name("proj")
@@ -358,7 +388,12 @@ mod tests {
         let (runtime, handles) = MockRuntimeBuilder::new()
             .push_exec_piped_failure("Error: No such container")
             .build();
-        assert!(attach_to_running_stack(&project_context("proj", dir.path()), &runtime).is_none());
+        let started =
+            attach_to_running_stack(&project_context("proj", dir.path()), &runtime, || {
+                Ok(Vec::new())
+            })
+            .unwrap();
+        assert!(started.is_none());
         assert!(handles.up_projects().is_empty());
     }
 

@@ -3,7 +3,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 
 import { AccessSectionComponent } from './access-section.component';
 import { TauriService } from '../../services/tauri.service';
-import { ProjectStateService } from '../../services/project-state.service';
+import { PendingChangesService } from '../../services/pending-changes.service';
 import { MockTauriService } from '../../testing/mock-tauri.service';
 import { FeatureFlagsService } from '../../services/feature-flags.service';
 import { FakeFeatureFlagsService } from '../../testing/fake-feature-flags.service';
@@ -17,8 +17,8 @@ function view(overrides?: Partial<AccessSettingsView>): AccessSettingsView {
 describe('AccessSectionComponent', () => {
   let fixture: ComponentFixture<AccessSectionComponent>;
   let tauri: MockTauriService;
-  let projectState: {
-    requestRestartFor: ReturnType<typeof vi.fn>;
+  let pendingChanges: {
+    refresh: ReturnType<typeof vi.fn>;
   };
   let calls: { cmd: string; args?: Record<string, unknown> }[];
   let responses: Record<string, () => Promise<unknown>>;
@@ -62,8 +62,8 @@ describe('AccessSectionComponent', () => {
       if (!handler) throw new Error(`unexpected ${cmd}`);
       return handler();
     };
-    projectState = {
-      requestRestartFor: vi.fn(),
+    pendingChanges = {
+      refresh: vi.fn(),
     };
     flags = new FakeFeatureFlagsService();
     TestBed.configureTestingModule({
@@ -71,7 +71,7 @@ describe('AccessSectionComponent', () => {
       providers: [
         { provide: TauriService, useValue: tauri },
         { provide: FeatureFlagsService, useValue: flags },
-        { provide: ProjectStateService, useValue: projectState },
+        { provide: PendingChangesService, useValue: pendingChanges },
       ],
     });
   });
@@ -113,7 +113,7 @@ describe('AccessSectionComponent', () => {
     await flip(true);
 
     expect(invoked('set_read_only_mode')[0].args).toEqual({ project: 'proj', enabled: true });
-    expect(projectState.requestRestartFor).toHaveBeenCalledWith('proj');
+    expect(pendingChanges.refresh).toHaveBeenCalledWith('proj');
     expect(toggle().checked).toBe(true);
   });
 
@@ -197,7 +197,7 @@ describe('AccessSectionComponent', () => {
     expect(errors).toEqual([
       'Read-only mode is set by your organization and cannot be changed here.',
     ]);
-    expect(projectState.requestRestartFor).not.toHaveBeenCalled();
+    expect(pendingChanges.refresh).not.toHaveBeenCalled();
     expect(invoked('get_access_settings')).toHaveLength(2);
     expect(toggle().checked).toBe(false);
   });

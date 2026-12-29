@@ -1,4 +1,7 @@
 use speedwave_runtime::api::config;
+use speedwave_runtime::api::settings::{
+    self, Effective, Limits, MachineSettings, ProjectSettings, SettingsError,
+};
 use speedwave_secret_store::{SecretName, SecretStore};
 
 use crate::reconcile::{SharedIdeBridge, SharedMcpOs};
@@ -173,98 +176,89 @@ pub(crate) fn switch_project_core(
 }
 
 pub(crate) fn project_llm_is_unconfigured(project: &str) -> Result<bool, String> {
-    let user_config = config::load_user_config().map_err(|e| e.to_string())?;
-    project_llm_is_unconfigured_in(&user_config, project)
-}
-
-pub(crate) fn project_llm_is_unconfigured_in(
-    user_config: &config::SpeedwaveUserConfig,
-    project: &str,
-) -> Result<bool, String> {
-    let project_dir = user_config
-        .find_project(project)
-        .map(|p| p.dir.clone())
-        .ok_or_else(|| format!("project '{}' not found", project))?;
-    let project_path = std::path::Path::new(&project_dir);
     let (resolved, _integrations) =
-        config::resolve_project_config(project_path, user_config, project);
+        config::resolve_project_config(project).map_err(|e| e.to_string())?;
     Ok(resolved.llm.is_unconfigured())
 }
 
-pub(crate) fn render_and_save_compose(project: &str) -> Result<(), String> {
-    crate::secret_store_cmd::ensure_ready_for_start()?;
-    crate::pii_ner_service::ensure_for_start(project);
-    crate::browser::sync_with_active_project();
-    let user_config = config::load_user_config().map_err(|e| e.to_string())?;
-    let project_dir = user_config
-        .find_project(project)
-        .map(|p| p.dir.clone())
-        .ok_or_else(|| format!("project '{}' not found", project))?;
-
-    let project_path = std::path::Path::new(&project_dir);
-    speedwave_runtime::api::cloudstorage::check_project_readable_or_err(project_path)?;
-    let (resolved, integrations) =
-        config::resolve_project_config(project_path, &user_config, project);
-
-    let yaml = speedwave_runtime::api::compose::render_compose(
+pub(crate) fn apply_to_stack(
+    rt: &speedwave_runtime::api::runtime::LockedRuntime,
+    project: &str,
+    intent: settings::Intent,
+    stop: settings::Stop,
+) -> Result<(), settings::ApplyError> {
+    prepare_for_apply(project).map_err(prepare_error)?;
+    apply_prepared(
+        rt,
         project,
-        &project_dir,
-        &resolved,
-        &integrations,
-        None,
-        &crate::reconcile::current_bridges_info(),
+        settings::ApplyInput::new(intent).stopping(stop),
     )
-    .map_err(|e| e.to_string())?;
-
-    let manifests = speedwave_runtime::api::plugin::list_installed_plugins().unwrap_or_else(|e| {
-        log::warn!("Failed to list installed plugins: {e}");
-        Vec::new()
-    });
-    let expected_paths =
-        speedwave_runtime::api::compose::SecurityExpectedPaths::compute(&project_dir)
-            .map_err(|e| e.to_string())?
-            .with_telemetry_locked(resolved.telemetry.any_locked);
-    let prereq_violations = speedwave_runtime::api::os_prereqs::check_os_prereqs();
-    if !prereq_violations.is_empty() {
-        return Err(format!(
-            "{} {}",
-            speedwave_runtime::api::consts::SYSTEM_CHECK_FAILED_PREFIX,
-            prereq_violations
-                .iter()
-                .map(|v| v.to_string())
-                .collect::<Vec<_>>()
-                .join("\n\n")
-        ));
-    }
-
-    speedwave_runtime::api::fs_security::ensure_data_dir_permissions()
-        .map_err(|e| e.to_string())?;
-    let violations = speedwave_runtime::api::compose::SecurityCheck::run(
-        &yaml,
-        project,
-        &manifests,
-        &expected_paths,
-    );
-    if !violations.is_empty() {
-        return Err(format!(
-            "{}\n{}",
-            speedwave_runtime::api::consts::SYSTEM_CHECK_FAILED_PREFIX,
-            format_security_violations(&violations)
-        ));
-    }
-
-    speedwave_runtime::api::compose::save_compose(project, &yaml).map_err(|e| e.to_string())?;
-    Ok(())
+    .map(|_| ())
 }
 
-pub(crate) fn format_security_violations(
-    violations: &[speedwave_runtime::api::compose::SecurityViolation],
-) -> String {
-    violations
-        .iter()
-        .map(|v| format!("[{}] {} -- {}", v.container, v.rule, v.message))
-        .collect::<Vec<_>>()
-        .join("\n")
+pub(crate) fn apply_converging(
+    rt: &speedwave_runtime::api::runtime::LockedRuntime,
+    project: &str,
+    expected: Option<settings::PlanId>,
+) -> Result<settings::Applied, settings::ApplyError> {
+    prepare_running_stack(project);
+    apply_prepared(
+        rt,
+        project,
+        settings::ApplyInput::new(settings::Intent::Converge).expecting(expected),
+    )
+}
+
+fn apply_prepared(
+    rt: &speedwave_runtime::api::runtime::LockedRuntime,
+    project: &str,
+    input: settings::ApplyInput<'_>,
+) -> Result<settings::Applied, settings::ApplyError> {
+    let bridges = crate::reconcile::current_bridges_info();
+    let applied = settings::apply_with(rt, project, &input.with_bridges(&bridges))?;
+    crate::pending_changes_cmd::clear_last_apply_error(project);
+    Ok(applied)
+}
+
+pub(crate) fn prepare_error(message: String) -> settings::ApplyError {
+    settings::ApplyError::Prepare(anyhow::Error::msg(message))
+}
+
+pub(crate) fn ensure_exec_healthy(
+    rt: &speedwave_runtime::api::runtime::LockedRuntime,
+    project: &str,
+    container: &str,
+) -> anyhow::Result<()> {
+    let bridges = crate::reconcile::current_bridges_info();
+    let recovery = settings::ApplyInput::new(settings::Intent::Recreate).with_bridges(&bridges);
+    speedwave_runtime::api::runtime::ensure_exec_healthy(rt, project, container, &recovery)
+}
+
+fn prepare_for_apply(project: &str) -> Result<(), String> {
+    crate::secret_store_cmd::ensure_ready_for_start()?;
+    prepare_running_stack(project);
+    ensure_project_dir_readable(project)
+}
+
+fn prepare_running_stack(project: &str) {
+    crate::pii_ner_service::ensure_for_start(project);
+    crate::browser::sync_with_active_project();
+}
+
+pub(crate) fn ensure_project_dir_readable(project: &str) -> Result<(), String> {
+    let project_dir = registered_project_dir(project)?;
+    speedwave_runtime::api::cloudstorage::check_project_readable_or_err(std::path::Path::new(
+        &project_dir,
+    ))
+}
+
+fn registered_project_dir(project: &str) -> Result<String, String> {
+    let machine = settings::load_machine().map_err(|e| e.to_string())?;
+    machine
+        .settings
+        .require_project(project)
+        .map(|p| p.dir.clone())
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -382,11 +376,10 @@ pub async fn add_project(
         preflight_result?;
     }
 
-    let previous = config::with_config_lock(|| {
-        let cfg = config::load_user_config()?;
-        Ok(cfg.active_project.clone())
-    })
-    .map_err(|e| e.to_string())?;
+    let previous = settings::load_machine()
+        .map_err(|e| e.to_string())?
+        .settings
+        .active_project;
 
     tokio::task::spawn_blocking({
         let name = name.clone();
@@ -570,8 +563,8 @@ pub async fn start_containers(
         check_project(&project)?;
         crate::pii_ner_service::ensure_for_start(&project);
         crate::browser::sync_with_active_project();
-        if let Ok(cfg) = speedwave_runtime::api::config::load_user_config() {
-            if let Some(p) = cfg.find_project(&project) {
+        if let Ok(loaded) = settings::load_machine() {
+            if let Some(p) = loaded.settings.find_project(&project) {
                 speedwave_runtime::api::cloudstorage::check_project_readable_or_err(
                     std::path::Path::new(&p.dir),
                 )?;
@@ -638,45 +631,6 @@ pub async fn check_containers_running(project: String) -> Result<bool, String> {
 }
 
 #[tauri::command]
-pub async fn recreate_project_containers(project: String) -> Result<(), String> {
-    tokio::task::spawn_blocking(move || {
-        ensure_images_ready()?;
-        check_project(&project)?;
-        if let Ok(cfg) = speedwave_runtime::api::config::load_user_config() {
-            if let Some(p) = cfg.find_project(&project) {
-                speedwave_runtime::api::cloudstorage::check_project_readable_or_err(
-                    std::path::Path::new(&p.dir),
-                )?;
-            }
-        }
-        log::info!("recreating containers for project={project}");
-        let rt = speedwave_runtime::api::runtime::detect_runtime();
-        rt.ensure_ready().map_err(|e| e.to_string())?;
-
-        if let Err(sanitized) = crate::integrations_cmd::ensure_project_images_built(&rt, &project)
-        {
-            log::error!("image build failed: {sanitized}");
-            return Err(format!("Image build failed: {sanitized}"));
-        }
-
-        use crate::types::IntoAnyhow;
-        rt.transaction(&project, |rt| -> anyhow::Result<()> {
-            let _ = rt.compose_down(&project);
-            render_and_save_compose(&project).into_anyhow()?;
-            speedwave_runtime::api::runtime::compose_validate_with_retry(rt, &project)?;
-            rt.compose_up_recreate(&project)?;
-            Ok(())
-        })
-        .map_err(|e| e.to_string())?;
-
-        log::info!("finished recreating containers for project={project}");
-        Ok(())
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
 pub async fn factory_reset(
     app: tauri::AppHandle,
     ide_bridge: tauri::State<'_, SharedIdeBridge>,
@@ -727,38 +681,50 @@ pub async fn factory_reset(
 }
 
 fn settings_project<'a>(
-    user_config: &'a config::SpeedwaveUserConfig,
+    machine: &'a MachineSettings,
     requested: Option<&'a str>,
 ) -> Option<&'a str> {
-    requested.or(user_config.active_project.as_deref())
+    requested.or(machine.active_project.as_deref())
+}
+
+fn loaded_project(project: Option<&str>) -> Result<Option<Effective<ProjectSettings>>, String> {
+    match project.map(settings::load) {
+        Some(Ok(loaded)) => Ok(Some(loaded)),
+        Some(Err(SettingsError::UnknownProject(_))) | None => Ok(None),
+        Some(Err(e)) => Err(e.to_string()),
+    }
 }
 
 #[tauri::command]
 pub fn get_llm_config(project: Option<String>) -> Result<LlmConfigResponse, String> {
-    get_llm_config_in(
+    let machine = settings::load_machine().map_err(|e| e.to_string())?;
+    let project = settings_project(&machine.settings, project.as_deref());
+    let stored = loaded_project(project)?
+        .map(|loaded| loaded.settings)
+        .unwrap_or_default();
+    Ok(llm_config_response(
         speedwave_runtime::api::consts::data_dir(),
-        project.as_deref(),
-        crate::llm_cmd::load_managed_config()?.as_ref(),
-    )
+        project,
+        &stored,
+        &crate::llm_cmd::load_limits()?,
+    ))
 }
 
-fn get_llm_config_in(
+fn llm_config_response(
     data_dir: &std::path::Path,
     project: Option<&str>,
-    managed: Option<&speedwave_runtime::api::managed_config::ManagedConfig>,
-) -> Result<LlmConfigResponse, String> {
-    let user_config =
-        config::load_user_config_from(&data_dir.join("config.json")).map_err(|e| e.to_string())?;
-    let project = settings_project(&user_config, project);
-    let mut llm = project
-        .and_then(|name| user_config.find_project(name))
-        .and_then(|p| p.claude.as_ref())
+    stored: &ProjectSettings,
+    limits: &Limits,
+) -> LlmConfigResponse {
+    let mut llm = stored
+        .claude
+        .as_ref()
         .and_then(|c| c.llm.clone())
         .unwrap_or_default();
     if let Some(name) = project {
         llm.sync_has_api_key_from_disk_in(data_dir, name);
     }
-    let managed_by_policy = speedwave_runtime::api::llm_policy::restrict_llm(&mut llm, managed);
+    let managed_by_policy = speedwave_runtime::api::llm_policy::restrict_llm(&mut llm, limits);
     let default_base_url = llm
         .provider
         .as_deref()
@@ -771,11 +737,11 @@ fn get_llm_config_in(
         }
     }
 
-    Ok(LlmConfigResponse {
+    LlmConfigResponse {
         llm,
         default_base_url,
         managed_by_policy,
-    })
+    }
 }
 
 #[derive(serde::Serialize, Debug)]
@@ -788,13 +754,9 @@ pub struct ActiveProviderSummary {
 }
 
 pub(crate) fn active_provider_summary_from(
-    user_config: &config::SpeedwaveUserConfig,
-    project: &str,
+    project_settings: &ProjectSettings,
 ) -> Result<ActiveProviderSummary, String> {
-    let project_entry = user_config
-        .find_project(project)
-        .ok_or_else(|| format!("unknown project: {project}"))?;
-    let llm = project_entry
+    let llm = project_settings
         .claude
         .as_ref()
         .and_then(|c| c.llm.clone())
@@ -813,9 +775,11 @@ pub(crate) fn active_provider_summary_from(
 
 #[tauri::command]
 pub fn get_active_provider_summary(project: String) -> Result<ActiveProviderSummary, String> {
-    let mut user_config = config::load_user_config().map_err(|e| e.to_string())?;
-    crate::llm_cmd::restrict_to_llm_policy(&mut user_config)?;
-    active_provider_summary_from(&user_config, &project)
+    let mut loaded = settings::load(&project)
+        .map_err(|e| e.to_string())?
+        .settings;
+    crate::llm_cmd::restrict_to_llm_policy(&mut loaded)?;
+    active_provider_summary_from(&loaded)
 }
 
 #[tauri::command]
@@ -1028,37 +992,43 @@ fn compute_has_headers(
 
 #[tauri::command]
 pub fn get_telemetry_config() -> Result<TelemetryConfigResponse, String> {
-    let user_config = config::load_user_config().map_err(|e| e.to_string())?;
-    let managed = speedwave_runtime::api::managed_config::load_managed_config()
-        .map_err(|e| e.to_string())?
-        .and_then(|m| m.telemetry);
-    let resolved = config::resolve_telemetry(user_config.telemetry.as_ref(), managed.as_ref())
-        .map_err(|e| e.to_string())?;
-    let has_headers = compute_has_headers(user_config.telemetry.as_ref(), managed.as_ref());
+    let layers = settings::load_telemetry().map_err(|e| e.to_string())?;
+    let resolved =
+        config::resolve_telemetry(layers.user(), layers.managed()).map_err(|e| e.to_string())?;
+    let has_headers = compute_has_headers(layers.user(), layers.managed());
     Ok(build_telemetry_response(&resolved, has_headers))
 }
 
 #[tauri::command]
 pub fn update_telemetry_config(update: TelemetryConfigUpdate) -> Result<(), String> {
-    config::with_config_lock(|| {
-        let mut user_config = config::load_user_config()?;
-        let managed = speedwave_runtime::api::managed_config::load_managed_config()?
-            .and_then(|m| m.telemetry);
-        let resolved = config::resolve_telemetry(user_config.telemetry.as_ref(), managed.as_ref())?;
-        let mut telemetry = user_config.telemetry.take().unwrap_or_default();
-        let rejected = apply_telemetry_update_with(&mut telemetry, update, &resolved);
-        if !rejected.is_empty() {
-            anyhow::bail!(
-                "cannot change organization-managed telemetry field(s): {}",
-                rejected.join(", ")
-            );
-        }
-        config::resolve_telemetry(Some(&telemetry), managed.as_ref())?;
-        user_config.telemetry = Some(telemetry);
-        config::save_user_config(&user_config)?;
+    let layers = settings::load_telemetry().map_err(|e| e.to_string())?;
+    let managed = layers.managed();
+    let resolved = config::resolve_telemetry(layers.user(), managed).map_err(|e| e.to_string())?;
+    crate::settings_edit::edit_machine(|stored| {
+        let mut telemetry = stored.telemetry.take().unwrap_or_default();
+        telemetry_update_applied(&mut telemetry, update, &resolved, managed)?;
+        stored.telemetry = Some(telemetry);
         Ok(())
     })
-    .map_err(|e| e.to_string())
+}
+
+fn telemetry_update_applied(
+    telemetry: &mut config::TelemetryConfig,
+    update: TelemetryConfigUpdate,
+    resolved: &config::ResolvedTelemetry,
+    managed: Option<&config::ManagedTelemetryConfig>,
+) -> Result<(), String> {
+    let rejected = apply_telemetry_update_with(telemetry, update, resolved);
+    if rejected.is_empty() {
+        config::resolve_telemetry(Some(telemetry), managed)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    } else {
+        Err(format!(
+            "cannot change organization-managed telemetry field(s): {}",
+            rejected.join(", ")
+        ))
+    }
 }
 
 #[tauri::command]
@@ -1107,39 +1077,25 @@ fn build_security_policy_response(
 
 #[tauri::command]
 pub fn get_security_policy(project: Option<String>) -> Result<SecurityPolicyResponse, String> {
-    get_security_policy_in(
-        speedwave_runtime::api::consts::data_dir(),
-        project.as_deref(),
-    )
+    let machine = settings::load_machine().map_err(|e| e.to_string())?;
+    let project = settings_project(&machine.settings, project.as_deref());
+    let loaded = loaded_project(project)?;
+    let policies_locked = loaded.as_ref().is_some_and(|l| l.pii_policies_locked());
+    let policy = loaded.and_then(|l| l.settings.policy);
+    security_policy_response(policy.as_ref(), policies_locked)
 }
 
-fn get_security_policy_in(
-    data_dir: &std::path::Path,
-    project: Option<&str>,
+fn security_policy_response(
+    policy: Option<&config::PiiPolicyUserConfig>,
+    policies_locked: bool,
 ) -> Result<SecurityPolicyResponse, String> {
-    let user_config =
-        config::load_user_config_from(&data_dir.join("config.json")).map_err(|e| e.to_string())?;
-    let policy = stored_security_policy(&user_config, project);
-    let managed = speedwave_runtime::api::managed_config::load_managed_config()
-        .map_err(|e| e.to_string())?
-        .and_then(|m| m.pii_policy);
-    let resolved =
-        speedwave_runtime::api::pii_policy::resolve_pii_policy(policy.as_ref(), managed.as_ref())?;
-    let pii_ner_enabled = speedwave_runtime::api::pii_policy::resolve_pii_ner(policy.as_ref());
+    let resolved = speedwave_runtime::api::pii_policy::resolve_pii_policy(policy, policies_locked)?;
+    let pii_ner_enabled = speedwave_runtime::api::pii_policy::resolve_pii_ner(policy);
     Ok(build_security_policy_response(
         &resolved,
-        policy.as_ref(),
+        policy,
         pii_ner_enabled,
     ))
-}
-
-fn stored_security_policy(
-    user_config: &config::SpeedwaveUserConfig,
-    project: Option<&str>,
-) -> Option<config::PiiPolicyUserConfig> {
-    settings_project(user_config, project)
-        .and_then(|name| user_config.find_project(name))
-        .and_then(|p| p.policy.clone())
 }
 
 #[tauri::command]
@@ -1278,66 +1234,49 @@ fn build_pii_policy_user_config(
     Ok(cfg)
 }
 
-fn rejected_forced_policies(
-    submitted: &[String],
-    managed: Option<&config::ManagedPiiPolicyConfig>,
-) -> Vec<String> {
-    managed
-        .map(|m| m.forced_policies.as_slice())
-        .unwrap_or(&[])
-        .iter()
-        .filter(|forced| !submitted.iter().any(|s| s == *forced))
-        .cloned()
-        .collect()
-}
-
 #[tauri::command]
 pub fn update_security_policy(
     update: SecurityPolicyUpdate,
     project: Option<String>,
 ) -> Result<(), String> {
-    update_security_policy_in(
-        speedwave_runtime::api::consts::data_dir(),
-        &update,
-        project.as_deref(),
-    )
+    let submitted = build_pii_policy_user_config(&update).map_err(|e| e.to_string())?;
+    let active = active_project_name()?;
+    ensure_saving_for_active_project(&active, project.as_deref()).map_err(|e| e.to_string())?;
+    let loaded = settings::load(&active).map_err(|e| e.to_string())?;
+    let policies_locked = loaded.pii_policies_locked();
+    let forced: &[String] = match &loaded.settings.policy {
+        Some(policy) if policies_locked => &policy.policies,
+        _ => &[],
+    };
+    let rejected =
+        speedwave_runtime::api::pii_policy::rejected_forced_policies(&submitted.policies, forced);
+    if rejected.is_empty() {
+        crate::settings_edit::edit_project(&active, |stored| {
+            stored.policy = Some(speedwave_runtime::api::pii_policy::policy_to_store(
+                submitted,
+                stored.policy.as_ref(),
+                policies_locked,
+            ));
+            Ok(())
+        })
+    } else {
+        Err(format!(
+            "cannot disable organization-managed security policy: {}",
+            rejected.join(", ")
+        ))
+    }
 }
 
-fn update_security_policy_in(
-    data_dir: &std::path::Path,
-    update: &SecurityPolicyUpdate,
-    project: Option<&str>,
-) -> Result<(), String> {
-    let config_path = data_dir.join("config.json");
-    config::with_config_lock_in(data_dir, || {
-        let policy = build_pii_policy_user_config(update)?;
-        let managed = speedwave_runtime::api::managed_config::load_managed_config()?
-            .and_then(|m| m.pii_policy);
-        let rejected = rejected_forced_policies(&policy.policies, managed.as_ref());
-        if !rejected.is_empty() {
-            anyhow::bail!(
-                "cannot disable organization-managed security policy: {}",
-                rejected.join(", ")
-            );
-        }
-        let mut user_config = config::load_user_config_from(&config_path)?;
-        let active = user_config
-            .active_project
-            .clone()
-            .ok_or_else(|| anyhow::anyhow!("No active project"))?;
-        ensure_saving_for_active_project(&active, project)?;
-        let entry = user_config
-            .find_project_mut(&active)
-            .ok_or_else(|| anyhow::anyhow!("Project '{}' not found in config", active))?;
-        entry.policy = Some(policy);
-        config::save_user_config_to(&user_config, &config_path)?;
-        Ok(())
-    })
-    .map_err(|e| e.to_string())
+fn active_project_name() -> Result<String, String> {
+    settings::load_machine()
+        .map_err(|e| e.to_string())?
+        .settings
+        .active_project
+        .ok_or_else(|| "No active project".to_string())
 }
 
 fn apply_llm_config(
-    user_config: &mut config::SpeedwaveUserConfig,
+    project: &mut ProjectSettings,
     update: config::LlmConfig,
 ) -> anyhow::Result<()> {
     if config::is_local_provider(update.provider.as_deref())
@@ -1350,14 +1289,6 @@ fn apply_llm_config(
     if matches!(update.context_tokens, Some(0)) {
         return Err(anyhow::anyhow!("context_tokens must be greater than 0"));
     }
-
-    let active = user_config
-        .active_project
-        .clone()
-        .ok_or_else(|| anyhow::anyhow!("No active project"))?;
-    let project = user_config
-        .find_project_mut(&active)
-        .ok_or_else(|| anyhow::anyhow!("Project '{}' not found in config", active))?;
 
     match &mut project.claude {
         Some(c) => c.llm = Some(update),
@@ -1373,8 +1304,7 @@ fn apply_llm_config(
 }
 
 fn apply_set_provider_model(
-    user_config: &mut config::SpeedwaveUserConfig,
-    project_id: &str,
+    project: &mut ProjectSettings,
     provider_id: &str,
     model: &str,
     context_tokens: Option<u32>,
@@ -1383,9 +1313,6 @@ fn apply_set_provider_model(
     if trimmed.is_empty() {
         return Err(anyhow::anyhow!("model must not be empty"));
     }
-    let project = user_config
-        .find_project_mut(project_id)
-        .ok_or_else(|| anyhow::anyhow!("Project '{project_id}' not found in config"))?;
     let llm = project
         .claude
         .as_mut()
@@ -1415,6 +1342,7 @@ fn apply_set_provider_model(
             active.model = Some(trimmed.to_string());
         }
     }
+    config::sync_llm_legacy_fields(llm);
     Ok(())
 }
 
@@ -1425,46 +1353,13 @@ pub fn set_provider_model(
     model: String,
     context_tokens: Option<u32>,
 ) -> Result<(), String> {
-    set_provider_model_in(
-        speedwave_runtime::api::consts::data_dir(),
-        project_id,
-        provider_id,
-        model,
-        context_tokens,
-    )
-}
-
-fn set_provider_model_in(
-    data_dir: &std::path::Path,
-    project_id: String,
-    provider_id: String,
-    model: String,
-    context_tokens: Option<u32>,
-) -> Result<(), String> {
     log::info!(
         "setting provider model project_id={project_id} provider_id={provider_id} context_tokens={context_tokens:?}"
     );
-    config::with_config_lock_in(data_dir, || {
-        let config_path = data_dir.join("config.json");
-        let mut user_config = config::load_user_config_from(&config_path)?;
-        apply_set_provider_model(
-            &mut user_config,
-            &project_id,
-            &provider_id,
-            &model,
-            context_tokens,
-        )?;
-        if let Some(llm) = user_config
-            .find_project_mut(&project_id)
-            .and_then(|p| p.claude.as_mut())
-            .and_then(|c| c.llm.as_mut())
-        {
-            config::sync_llm_legacy_fields(llm);
-        }
-        config::save_user_config_to(&user_config, &config_path)?;
-        Ok(())
+    crate::settings_edit::edit_project(&project_id, |stored| {
+        apply_set_provider_model(stored, &provider_id, &model, context_tokens)
+            .map_err(|e| e.to_string())
     })
-    .map_err(|e: anyhow::Error| e.to_string())
 }
 
 #[async_trait::async_trait]
@@ -1579,34 +1474,63 @@ pub async fn update_llm_config(update: LlmConfigUpdate) -> Result<(), String> {
     update_llm_config_in(
         speedwave_runtime::api::consts::data_dir(),
         update,
-        crate::llm_cmd::load_managed_config()?.as_ref(),
+        &crate::llm_cmd::load_limits()?,
     )
     .await
 }
 
 async fn update_llm_config_in(
     data_dir: &std::path::Path,
-    mut update: LlmConfigUpdate,
-    managed: Option<&speedwave_runtime::api::managed_config::ManagedConfig>,
+    update: LlmConfigUpdate,
+    limits: &Limits,
 ) -> Result<(), String> {
-    let config_path = data_dir.join("config.json");
-    let loaded = config::load_user_config_from(&config_path).ok();
+    let active_name = settings::load_machine()
+        .ok()
+        .and_then(|loaded| loaded.settings.active_project);
+    let loaded = active_name
+        .as_deref()
+        .and_then(|name| settings::load(name).ok())
+        .map(|loaded| loaded.settings);
+    let prepared =
+        prepare_llm_update(update, active_name.as_deref(), loaded.as_ref(), limits).await?;
+    let active = active_project_name()?;
+    ensure_saving_for_active_project(&active, prepared.update.project.as_deref())
+        .map_err(|e| e.to_string())?;
+    crate::settings_edit::edit_project(&active, |stored| {
+        persist_llm_update(data_dir, &active, stored, prepared, limits).map_err(|e| e.to_string())
+    })?;
+    log::info!("persisted LLM config to active_project={active:?}");
+    Ok(())
+}
+
+struct PreparedLlmUpdate {
+    update: LlmConfigUpdate,
+    api_key_action: CredentialAction,
+    custom_headers_action: CredentialAction,
+    auto_default_candidates: std::collections::HashMap<String, (String, Option<u32>)>,
+}
+
+async fn prepare_llm_update(
+    mut update: LlmConfigUpdate,
+    active_name: Option<&str>,
+    loaded: Option<&ProjectSettings>,
+    limits: &Limits,
+) -> Result<PreparedLlmUpdate, String> {
+    let stored_providers = loaded
+        .and_then(|s| s.claude.as_ref())
+        .and_then(|c| c.llm.as_ref())
+        .map(|llm| llm.providers.as_slice())
+        .unwrap_or(&[]);
     speedwave_runtime::api::llm_policy::ensure_llm_update_allowed(
-        managed,
+        limits,
         update.provider.as_deref(),
         update.providers.as_deref(),
         update.active.as_ref(),
-        loaded
-            .as_ref()
-            .and_then(|c| c.active_project_entry())
-            .and_then(|p| p.claude.as_ref())
-            .and_then(|c| c.llm.as_ref())
-            .map(|llm| llm.providers.as_slice())
-            .unwrap_or(&[]),
+        stored_providers,
         update.api_key.is_some() || update.custom_headers.is_some(),
         update.proxy_enabled == Some(false),
     )?;
-    if let Some(active) = loaded.as_ref().and_then(|c| c.active_project.as_deref()) {
+    if let Some(active) = active_name {
         ensure_saving_for_active_project(active, update.project.as_deref())
             .map_err(|e| e.to_string())?;
     }
@@ -1624,17 +1548,9 @@ async fn update_llm_config_in(
     }
     if let Some(ref mut providers) = validation_providers {
         canonicalize_provider_base_urls(providers);
-        let stored_providers = loaded
-            .as_ref()
-            .and_then(|c| c.active_project_entry())
-            .and_then(|p| p.claude.as_ref())
-            .and_then(|c| c.llm.as_ref())
-            .map(|llm| llm.providers.as_slice())
-            .unwrap_or(&[]);
         preserve_stored_entry_models(providers, stored_providers);
-        let active_project = loaded.and_then(|c| c.active_project);
         let probe = LiveModelAutoDefaultProbe {
-            active_project: active_project.as_deref(),
+            active_project: active_name,
             transient_api_key: transient_credential(&update.api_key),
             transient_custom_headers: transient_credential(&update.custom_headers),
         };
@@ -1716,92 +1632,95 @@ async fn update_llm_config_in(
         validate_custom_headers,
         "custom_headers",
     )?;
+    Ok(PreparedLlmUpdate {
+        update,
+        api_key_action,
+        custom_headers_action,
+        auto_default_candidates,
+    })
+}
 
-    config::with_config_lock_in(data_dir, || {
-        let mut user_config = config::load_user_config_from(&config_path)?;
-        let active = user_config
-            .active_project
-            .clone()
-            .ok_or_else(|| anyhow::anyhow!("No active project"))?;
-        ensure_saving_for_active_project(&active, update.project.as_deref())?;
+fn persist_llm_update(
+    data_dir: &std::path::Path,
+    active: &str,
+    stored_settings: &mut ProjectSettings,
+    prepared: PreparedLlmUpdate,
+    limits: &Limits,
+) -> anyhow::Result<()> {
+    let PreparedLlmUpdate {
+        update,
+        api_key_action,
+        custom_headers_action,
+        auto_default_candidates,
+    } = prepared;
+    let mut new_has_api_key = lookup_has_flag(stored_settings, |c| c.has_api_key);
+    let mut new_has_custom_headers = lookup_has_flag(stored_settings, |c| c.has_custom_headers);
 
-        let mut new_has_api_key = lookup_has_flag(&user_config, &active, |c| c.has_api_key);
-        let mut new_has_custom_headers =
-            lookup_has_flag(&user_config, &active, |c| c.has_custom_headers);
+    apply_credential_action(data_dir, active, "api_key", &api_key_action)?;
+    match api_key_action {
+        CredentialAction::Keep => {}
+        CredentialAction::Delete => new_has_api_key = false,
+        CredentialAction::Write(_) => new_has_api_key = true,
+    }
 
-        apply_credential_action(data_dir, &active, "api_key", &api_key_action)?;
-        match &api_key_action {
-            CredentialAction::Keep => {}
-            CredentialAction::Delete => new_has_api_key = false,
-            CredentialAction::Write(_) => new_has_api_key = true,
-        }
+    apply_credential_action(data_dir, active, "custom_headers", &custom_headers_action)?;
+    match custom_headers_action {
+        CredentialAction::Keep => {}
+        CredentialAction::Delete => new_has_custom_headers = false,
+        CredentialAction::Write(_) => new_has_custom_headers = true,
+    }
 
-        apply_credential_action(data_dir, &active, "custom_headers", &custom_headers_action)?;
-        match &custom_headers_action {
-            CredentialAction::Keep => {}
-            CredentialAction::Delete => new_has_custom_headers = false,
-            CredentialAction::Write(_) => new_has_custom_headers = true,
-        }
-
-        let mut merged = config::LlmConfig {
-            provider: update.provider,
-            model: update.model,
-            base_url: update.base_url,
-            context_tokens: update.context_tokens,
-            has_api_key: new_has_api_key,
-            has_custom_headers: new_has_custom_headers,
-            ..Default::default()
-        };
-        let stored = user_config
-            .active_project_entry()
-            .and_then(|p| p.claude.as_ref())
-            .and_then(|c| c.llm.clone())
-            .unwrap_or_default();
-        merged.providers = match update.providers {
-            Some(mut providers) => {
-                preserve_stored_entry_models(&mut providers, &stored.providers);
-                for entry in &mut providers {
-                    if entry.model.is_none() {
-                        if let Some((model, window)) = auto_default_candidates.get(&entry.id) {
-                            entry.model = Some(model.clone());
-                            if entry.context_tokens.is_none() {
-                                entry.context_tokens = *window;
-                            }
+    let mut merged = config::LlmConfig {
+        provider: update.provider,
+        model: update.model,
+        base_url: update.base_url,
+        context_tokens: update.context_tokens,
+        has_api_key: new_has_api_key,
+        has_custom_headers: new_has_custom_headers,
+        ..Default::default()
+    };
+    let stored = stored_settings
+        .claude
+        .as_ref()
+        .and_then(|c| c.llm.clone())
+        .unwrap_or_default();
+    merged.providers = match update.providers {
+        Some(mut providers) => {
+            preserve_stored_entry_models(&mut providers, &stored.providers);
+            for entry in &mut providers {
+                if entry.model.is_none() {
+                    if let Some((model, window)) = auto_default_candidates.get(&entry.id) {
+                        entry.model = Some(model.clone());
+                        if entry.context_tokens.is_none() {
+                            entry.context_tokens = *window;
                         }
                     }
                 }
-                speedwave_runtime::api::llm_policy::keep_stored_non_anthropic(
-                    managed,
-                    &mut providers,
-                    &stored.providers,
-                );
-                providers
             }
-            None => stored.providers.clone(),
-        };
-        merged.active = update.active.clone().or(stored.active);
-        merged.proxy_enabled = update.proxy_enabled.or(stored.proxy_enabled);
-        if let Some(ref mut active) = merged.active {
-            if active.model.is_none() {
-                if let Some(entry) = merged.providers.iter().find(|p| p.id == active.provider_id) {
-                    active.model = entry.model.clone();
-                }
+            speedwave_runtime::api::llm_policy::keep_stored_non_anthropic(
+                limits,
+                &mut providers,
+                &stored.providers,
+            );
+            providers
+        }
+        None => stored.providers.clone(),
+    };
+    merged.active = update.active.clone().or(stored.active);
+    merged.proxy_enabled = update.proxy_enabled.or(stored.proxy_enabled);
+    if let Some(ref mut active) = merged.active {
+        if active.model.is_none() {
+            if let Some(entry) = merged.providers.iter().find(|p| p.id == active.provider_id) {
+                active.model = entry.model.clone();
             }
         }
-        merged.clear_anthropic_models();
-        if !merged.providers.is_empty() {
-            merged.schema_version = Some(config::LLM_SCHEMA_VERSION);
-            config::sync_llm_legacy_fields(&mut merged);
-        }
-        apply_llm_config(&mut user_config, merged)?;
-        config::save_user_config_to(&user_config, &config_path)?;
-        log::info!(
-            "persisted LLM config to active_project={:?}",
-            user_config.active_project
-        );
-        Ok(())
-    })
-    .map_err(|e| e.to_string())
+    }
+    merged.clear_anthropic_models();
+    if !merged.providers.is_empty() {
+        merged.schema_version = Some(config::LLM_SCHEMA_VERSION);
+        config::sync_llm_legacy_fields(&mut merged);
+    }
+    apply_llm_config(stored_settings, merged)
 }
 
 fn model_required_error(provider_id: &str) -> String {
@@ -1927,13 +1846,13 @@ pub async fn set_llm_provider_key(
     project: Option<String>,
 ) -> Result<Option<String>, String> {
     tokio::task::spawn_blocking(move || {
-        let managed = crate::llm_cmd::load_managed_config()?;
+        let limits = crate::llm_cmd::load_limits()?;
         set_llm_provider_key_then(
             speedwave_runtime::api::consts::data_dir(),
             &provider_id,
             key.as_deref(),
             project.as_deref(),
-            managed.as_ref(),
+            &limits,
             crate::integrations_cmd::restage_container_secrets_now,
         )
     })
@@ -1946,10 +1865,10 @@ fn set_llm_provider_key_then(
     provider_id: &str,
     key: Option<&str>,
     project: Option<&str>,
-    managed: Option<&speedwave_runtime::api::managed_config::ManagedConfig>,
+    limits: &Limits,
     restage: impl FnOnce(&str) -> Result<(), String>,
 ) -> Result<Option<String>, String> {
-    let active = set_llm_provider_key_in(data_dir, provider_id, key, project, managed)?;
+    let active = set_llm_provider_key_in(data_dir, provider_id, key, project, limits)?;
     Ok(restage(&active).err())
 }
 
@@ -1958,9 +1877,9 @@ fn set_llm_provider_key_in(
     provider_id: &str,
     key: Option<&str>,
     project: Option<&str>,
-    managed: Option<&speedwave_runtime::api::managed_config::ManagedConfig>,
+    limits: &Limits,
 ) -> Result<String, String> {
-    speedwave_runtime::api::llm_policy::ensure_provider_allowed(managed, provider_id)?;
+    speedwave_runtime::api::llm_policy::ensure_provider_allowed(limits, provider_id)?;
     log::info!(
         "setting LLM provider key provider_id={provider_id} action={}",
         if key.is_some_and(|k| !k.trim().is_empty()) {
@@ -1969,106 +1888,68 @@ fn set_llm_provider_key_in(
             "delete"
         }
     );
-    let config_path = data_dir.join("config.json");
-    config::with_config_lock_in(data_dir, || {
-        let mut user_config = config::load_user_config_from(&config_path)?;
-        let active = user_config
-            .active_project
-            .clone()
-            .ok_or_else(|| anyhow::anyhow!("No active project"))?;
-        ensure_saving_for_active_project(&active, project)?;
-
-        let has_key = match key.map(str::trim) {
-            Some(value) if !value.is_empty() => {
-                speedwave_runtime::api::compose::write_llm_provider_key_in(
-                    data_dir,
-                    &active,
-                    provider_id,
-                    value,
-                )?;
-                true
-            }
-            _ => {
-                speedwave_runtime::api::compose::remove_llm_provider_key_in(
-                    data_dir,
-                    &active,
-                    provider_id,
-                )?;
-                false
-            }
-        };
-
-        let entry = user_config
-            .find_project_mut(&active)
-            .ok_or_else(|| anyhow::anyhow!("Project '{}' not found in config", active))?;
-        if let Some(llm) = entry.claude.as_mut().and_then(|c| c.llm.as_mut()) {
-            if let Some(provider) = llm.providers.iter_mut().find(|p| p.id == provider_id) {
-                provider.has_api_key = has_key;
-            } else {
-                log::warn!("provider '{provider_id}' not in config — has_api_key not updated");
-            }
-        }
-        config::save_user_config_to(&user_config, &config_path)?;
-        Ok(active)
-    })
-    .map_err(|e: anyhow::Error| e.to_string())
-}
-
-#[tauri::command]
-pub fn clear_active_llm_provider(project: Option<String>) -> Result<(), String> {
-    clear_active_llm_provider_in(
-        speedwave_runtime::api::consts::data_dir(),
-        project.as_deref(),
-    )
-}
-
-fn clear_active_llm_provider_in(
-    data_dir: &std::path::Path,
-    project: Option<&str>,
-) -> Result<(), String> {
-    log::info!("clearing active LLM provider");
-    let config_path = data_dir.join("config.json");
-    config::with_config_lock_in(data_dir, || {
-        let mut user_config = config::load_user_config_from(&config_path)?;
-        let name = settings_project(&user_config, project)
-            .map(str::to_string)
-            .ok_or_else(|| anyhow::anyhow!("No active project"))?;
-        let entry = user_config
-            .find_project_mut(&name)
-            .ok_or_else(|| anyhow::anyhow!("Project '{}' not found in config", name))?;
-        if let Some(llm) = entry.claude.as_mut().and_then(|c| c.llm.as_mut()) {
-            llm.active = None;
-        }
-        config::save_user_config_to(&user_config, &config_path)?;
+    let active = active_project_name()?;
+    ensure_saving_for_active_project(&active, project).map_err(|e| e.to_string())?;
+    crate::settings_edit::edit_project(&active, |stored| {
+        let has_key = store_provider_key(data_dir, &active, provider_id, key)?;
+        mark_provider_key(stored, provider_id, has_key);
         Ok(())
-    })
-    .map_err(|e: anyhow::Error| e.to_string())
+    })?;
+    Ok(active)
 }
 
-fn ensure_proxy_restart_for_active_project(
-    active: Option<&str>,
+fn store_provider_key(
+    data_dir: &std::path::Path,
     project: &str,
-) -> Result<(), String> {
-    match active {
-        Some(active) if active == project => Ok(()),
-        Some(active) => Err(format!(
-            "the active project is now '{active}', not '{project}'; its proxy was not restarted"
-        )),
-        None => Err("No active project".to_string()),
+    provider_id: &str,
+    key: Option<&str>,
+) -> Result<bool, String> {
+    match key.map(str::trim) {
+        Some(value) if !value.is_empty() => {
+            speedwave_runtime::api::compose::write_llm_provider_key_in(
+                data_dir,
+                project,
+                provider_id,
+                value,
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(true)
+        }
+        _ => {
+            speedwave_runtime::api::compose::remove_llm_provider_key_in(
+                data_dir,
+                project,
+                provider_id,
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(false)
+        }
+    }
+}
+
+fn mark_provider_key(stored: &mut ProjectSettings, provider_id: &str, has_key: bool) {
+    if let Some(llm) = stored.claude.as_mut().and_then(|c| c.llm.as_mut()) {
+        if let Some(provider) = llm.providers.iter_mut().find(|p| p.id == provider_id) {
+            provider.has_api_key = has_key;
+        } else {
+            log::warn!("provider '{provider_id}' not in config — has_api_key not updated");
+        }
     }
 }
 
 #[tauri::command]
-pub async fn restart_llm_proxy(project: String) -> Result<(), String> {
-    check_project(&project)?;
-    let active = config::load_user_config()
-        .map_err(|e| e.to_string())?
-        .active_project;
-    ensure_proxy_restart_for_active_project(active.as_deref(), &project)?;
-    render_and_save_compose(&project)?;
-    let rt = speedwave_runtime::api::runtime::detect_runtime();
-    rt.compose_up_service(&project, "proxy")
-        .map_err(|e| e.to_string())
+pub fn clear_active_llm_provider(project: Option<String>) -> Result<(), String> {
+    log::info!("clearing active LLM provider");
+    let machine = settings::load_machine().map_err(|e| e.to_string())?;
+    let name = settings_project(&machine.settings, project.as_deref())
+        .map(str::to_string)
+        .ok_or_else(|| "No active project".to_string())?;
+    crate::settings_edit::edit_project(&name, |stored| {
+        if let Some(llm) = stored.claude.as_mut().and_then(|c| c.llm.as_mut()) {
+            llm.active = None;
+        }
+        Ok(())
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -2097,16 +1978,10 @@ fn resolve_credential_action(
     }
 }
 
-fn lookup_has_flag(
-    user_config: &config::SpeedwaveUserConfig,
-    active: &str,
-    pick: impl Fn(&config::LlmConfig) -> bool,
-) -> bool {
-    user_config
-        .projects
-        .iter()
-        .find(|p| p.name == active)
-        .and_then(|p| p.claude.as_ref())
+fn lookup_has_flag(stored: &ProjectSettings, pick: impl Fn(&config::LlmConfig) -> bool) -> bool {
+    stored
+        .claude
+        .as_ref()
         .and_then(|c| c.llm.as_ref())
         .map(pick)
         .unwrap_or(false)
@@ -2181,7 +2056,7 @@ fn mirror_local_key_to_llm_namespace(
 mod tests {
     use super::*;
     use crate::types::{CustomPolicyDtoInput, SecurityPolicyCustomPatternInput};
-    use config::{ClaudeOverrides, LlmConfig, ProjectUserEntry, SpeedwaveUserConfig};
+    use config::{ClaudeOverrides, LlmConfig};
 
     fn started_by_switch(value: bool) -> StartedBySwitch {
         std::sync::Arc::new(std::sync::atomic::AtomicBool::new(value))
@@ -2324,46 +2199,22 @@ mod tests {
         assert!(fable_json.get("selectable").is_none());
     }
 
-    fn make_config_with_active_project() -> SpeedwaveUserConfig {
-        SpeedwaveUserConfig {
-            projects: vec![
-                ProjectUserEntry {
-                    name: "alpha".to_string(),
-                    dir: "/tmp/alpha".to_string(),
-                    claude: None,
-                    integrations: None,
-                    plugin_settings: None,
-                    policy: None,
-                    effort_pin: None,
-                    read_only: false,
-                },
-                ProjectUserEntry {
-                    name: "beta".to_string(),
-                    dir: "/tmp/beta".to_string(),
-                    claude: Some(ClaudeOverrides {
-                        env: None,
-                        settings: None,
-                        llm: Some(LlmConfig {
-                            provider: Some("anthropic".to_string()),
-                            model: Some("claude-sonnet-4-6".to_string()),
-                            base_url: None,
-                            context_tokens: None,
-                            has_api_key: false,
-                            has_custom_headers: false,
-                            ..Default::default()
-                        }),
-                    }),
-                    integrations: None,
-                    plugin_settings: None,
-                    policy: None,
-                    effort_pin: None,
-                    read_only: false,
-                },
-            ],
-            active_project: Some("alpha".to_string()),
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
+    fn alpha_settings() -> ProjectSettings {
+        ProjectSettings::default()
+    }
+
+    fn beta_settings() -> ProjectSettings {
+        ProjectSettings {
+            claude: Some(ClaudeOverrides {
+                env: None,
+                settings: None,
+                llm: Some(LlmConfig {
+                    provider: Some("anthropic".to_string()),
+                    model: Some("claude-sonnet-4-6".to_string()),
+                    ..Default::default()
+                }),
+            }),
+            ..Default::default()
         }
     }
 
@@ -2385,29 +2236,28 @@ mod tests {
         }
     }
 
-    fn seeded_config_tempdir() -> tempfile::TempDir {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        config::save_user_config_to(
-            &make_config_with_active_project(),
-            &tmp.path().join("config.json"),
-        )
-        .expect("seed config");
-        tmp
+    async fn prepare(update: LlmConfigUpdate) -> Result<(), String> {
+        prepare_llm_update(update, None, None, &Limits::default())
+            .await
+            .map(|_| ())
+    }
+
+    fn llm_of(project: &ProjectSettings) -> &LlmConfig {
+        project.claude.as_ref().unwrap().llm.as_ref().unwrap()
     }
 
     #[test]
     fn apply_llm_config_happy_path_no_existing_claude() {
-        let mut cfg = make_config_with_active_project();
-        assert!(cfg.find_project("alpha").unwrap().claude.is_none());
+        let mut project = alpha_settings();
+        assert!(project.claude.is_none());
 
         let result = apply_llm_config(
-            &mut cfg,
+            &mut project,
             llm("ollama", Some("llama3.3"), Some("http://localhost:11434")),
         );
         assert!(result.is_ok());
 
-        let project = cfg.find_project("alpha").unwrap();
-        let llm = project.claude.as_ref().unwrap().llm.as_ref().unwrap();
+        let llm = llm_of(&project);
         assert_eq!(llm.provider.as_deref(), Some("ollama"));
         assert_eq!(llm.model.as_deref(), Some("llama3.3"));
         assert_eq!(llm.base_url.as_deref(), Some("http://localhost:11434"));
@@ -2415,14 +2265,12 @@ mod tests {
 
     #[test]
     fn apply_llm_config_happy_path_existing_claude_overrides() {
-        let mut cfg = make_config_with_active_project();
-        cfg.active_project = Some("beta".to_string());
+        let mut project = beta_settings();
 
-        let result = apply_llm_config(&mut cfg, llm("ollama", Some("llama3.3"), None));
+        let result = apply_llm_config(&mut project, llm("ollama", Some("llama3.3"), None));
         assert!(result.is_ok());
 
-        let project = cfg.find_project("beta").unwrap();
-        let llm = project.claude.as_ref().unwrap().llm.as_ref().unwrap();
+        let llm = llm_of(&project);
         assert_eq!(llm.provider.as_deref(), Some("ollama"));
         assert_eq!(llm.model.as_deref(), Some("llama3.3"));
         assert_eq!(llm.base_url, None);
@@ -2430,11 +2278,10 @@ mod tests {
 
     #[test]
     fn apply_llm_config_all_none_clears_fields() {
-        let mut cfg = make_config_with_active_project();
-        cfg.active_project = Some("beta".to_string());
+        let mut project = beta_settings();
 
         let result = apply_llm_config(
-            &mut cfg,
+            &mut project,
             LlmConfig {
                 provider: None,
                 model: None,
@@ -2447,98 +2294,28 @@ mod tests {
         );
         assert!(result.is_ok());
 
-        let project = cfg.find_project("beta").unwrap();
-        let llm = project.claude.as_ref().unwrap().llm.as_ref().unwrap();
+        let llm = llm_of(&project);
         assert!(llm.provider.is_none());
         assert!(llm.model.is_none());
         assert!(llm.base_url.is_none());
     }
 
     #[test]
-    fn apply_llm_config_error_no_active_project() {
-        let mut cfg = SpeedwaveUserConfig {
-            projects: vec![ProjectUserEntry {
-                name: "alpha".to_string(),
-                dir: "/tmp/alpha".to_string(),
-                claude: None,
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
-            active_project: None,
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
-        };
-
-        let result = apply_llm_config(&mut cfg, llm("anthropic", None, None));
-        assert!(result.is_err());
-        let err = result.unwrap_err().to_string();
-        assert!(
-            err.contains("No active project"),
-            "expected 'No active project' error, got: {err}"
-        );
-    }
-
-    #[test]
-    fn apply_llm_config_error_active_project_not_in_list() {
-        let mut cfg = SpeedwaveUserConfig {
-            projects: vec![ProjectUserEntry {
-                name: "alpha".to_string(),
-                dir: "/tmp/alpha".to_string(),
-                claude: None,
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
-            active_project: Some("nonexistent".to_string()),
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
-        };
-
-        let result = apply_llm_config(&mut cfg, llm("anthropic", None, None));
-        assert!(result.is_err());
-        let err = result.unwrap_err().to_string();
-        assert!(
-            err.contains("not found in config"),
-            "expected 'not found in config' error, got: {err}"
-        );
-    }
-
-    #[test]
     fn apply_llm_config_preserves_existing_env_and_settings() {
-        let mut cfg = SpeedwaveUserConfig {
-            projects: vec![ProjectUserEntry {
-                name: "proj".to_string(),
-                dir: "/tmp/proj".to_string(),
-                claude: Some(ClaudeOverrides {
-                    env: Some(std::collections::HashMap::from([(
-                        "KEY".to_string(),
-                        "val".to_string(),
-                    )])),
-                    settings: Some(serde_json::json!({"foo": "bar"})),
-                    llm: None,
-                }),
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
-            active_project: Some("proj".to_string()),
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
+        let mut project = ProjectSettings {
+            claude: Some(ClaudeOverrides {
+                env: Some(std::collections::HashMap::from([(
+                    "KEY".to_string(),
+                    "val".to_string(),
+                )])),
+                settings: Some(serde_json::json!({"foo": "bar"})),
+                llm: None,
+            }),
+            ..Default::default()
         };
 
-        apply_llm_config(&mut cfg, llm("ollama", Some("llama3.3"), None)).unwrap();
+        apply_llm_config(&mut project, llm("ollama", Some("llama3.3"), None)).unwrap();
 
-        let project = cfg.find_project("proj").unwrap();
         let claude = project.claude.as_ref().unwrap();
         assert!(claude.env.is_some(), "env should be preserved");
         assert_eq!(
@@ -2554,9 +2331,9 @@ mod tests {
 
     #[test]
     fn apply_llm_config_rejects_local_provider_without_model() {
-        let mut cfg = make_config_with_active_project();
+        let mut project = alpha_settings();
         for provider in config::LOCAL_PROVIDERS {
-            let err = apply_llm_config(&mut cfg, llm(provider, None, None)).unwrap_err();
+            let err = apply_llm_config(&mut project, llm(provider, None, None)).unwrap_err();
             assert!(
                 err.to_string().contains("requires a model name"),
                 "provider={provider} must be rejected when model is None, got: {err}"
@@ -2566,9 +2343,9 @@ mod tests {
 
     #[test]
     fn apply_llm_config_rejects_zero_context_tokens() {
-        let mut cfg = make_config_with_active_project();
+        let mut project = alpha_settings();
         let err = apply_llm_config(
-            &mut cfg,
+            &mut project,
             LlmConfig {
                 provider: Some("ollama".to_string()),
                 model: Some("llama3.3".to_string()),
@@ -2586,18 +2363,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn apply_llm_config_does_not_affect_other_projects() {
-        let mut cfg = make_config_with_active_project();
-
-        apply_llm_config(&mut cfg, llm("ollama", Some("llama3.3"), None)).unwrap();
-
-        let beta = cfg.find_project("beta").unwrap();
-        let beta_llm = beta.claude.as_ref().unwrap().llm.as_ref().unwrap();
-        assert_eq!(beta_llm.provider.as_deref(), Some("anthropic"));
-        assert_eq!(beta_llm.model.as_deref(), Some("claude-sonnet-4-6"));
-    }
-
     #[tokio::test]
     async fn update_llm_config_rejects_local_provider_without_model() {
         assert!(
@@ -2607,7 +2372,7 @@ mod tests {
         );
         for provider in config::LOCAL_PROVIDERS {
             for model in [None, Some(String::new())] {
-                let result = update_llm_config(llm_update(
+                let result = prepare(llm_update(
                     provider,
                     model.as_deref(),
                     Some("http://localhost:11434"),
@@ -2628,9 +2393,7 @@ mod tests {
 
     #[tokio::test]
     async fn update_llm_config_accepts_anthropic_without_model() {
-        let tmp = seeded_config_tempdir();
-        let result =
-            update_llm_config_in(tmp.path(), llm_update("anthropic", None, None), None).await;
+        let result = prepare(llm_update("anthropic", None, None)).await;
         if let Err(err) = result {
             assert!(
                 !err.contains("requires a model name"),
@@ -2695,52 +2458,27 @@ mod tests {
         }
     }
 
-    fn seeded_tempdir(cfg: &SpeedwaveUserConfig) -> tempfile::TempDir {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        config::save_user_config_to(cfg, &tmp.path().join("config.json")).expect("seed config");
-        tmp
-    }
-
-    fn seeded_config_tempdir_with_local_model(model: &str) -> tempfile::TempDir {
-        let mut cfg = make_config_with_active_project();
-        cfg.find_project_mut("alpha").unwrap().claude = Some(claude_with_local_model(model));
-        seeded_tempdir(&cfg)
-    }
-
-    fn two_local_projects_tempdir() -> tempfile::TempDir {
-        let mut cfg = make_config_with_active_project();
-        for (name, model) in [("alpha", "llama-alpha"), ("beta", "llama-beta")] {
-            cfg.find_project_mut(name).unwrap().claude = Some(claude_with_local_model(model));
+    fn local_model_settings(model: &str) -> ProjectSettings {
+        ProjectSettings {
+            claude: Some(claude_with_local_model(model)),
+            ..Default::default()
         }
-        seeded_tempdir(&cfg)
     }
 
-    fn stored_llm(data_dir: &std::path::Path, project: &str) -> LlmConfig {
-        config::load_user_config_from(&data_dir.join("config.json"))
-            .unwrap()
-            .find_project(project)
-            .and_then(|p| p.claude.as_ref())
-            .and_then(|c| c.llm.clone())
-            .unwrap()
-    }
-
-    #[test]
-    fn the_llm_form_loads_the_project_it_was_built_for_not_the_active_one() {
-        let tmp = two_local_projects_tempdir();
-
-        let named = get_llm_config_in(tmp.path(), Some("beta"), None).unwrap();
-        let active = get_llm_config_in(tmp.path(), None, None).unwrap();
-
-        assert_eq!(named.llm.providers[0].model.as_deref(), Some("llama-beta"));
-        assert_eq!(
-            active.llm.providers[0].model.as_deref(),
-            Some("llama-alpha")
-        );
+    async fn save(
+        stored: &mut ProjectSettings,
+        update: LlmConfigUpdate,
+        limits: &Limits,
+    ) -> Result<(), String> {
+        let prepared = prepare_llm_update(update, Some("alpha"), Some(&*stored), limits).await?;
+        let data_dir = tempfile::tempdir().unwrap();
+        persist_llm_update(data_dir.path(), "alpha", stored, prepared, limits)
+            .map_err(|e| e.to_string())
     }
 
     #[test]
     fn the_llm_form_reads_key_presence_from_its_own_projects_tokens() {
-        let tmp = two_local_projects_tempdir();
+        let tmp = tempfile::tempdir().unwrap();
         speedwave_runtime::api::compose::write_llm_provider_key_in(
             tmp.path(),
             "beta",
@@ -2748,158 +2486,71 @@ mod tests {
             "sk-b",
         )
         .unwrap();
+        let stored = local_model_settings("llama-beta");
 
-        let named = get_llm_config_in(tmp.path(), Some("beta"), None).unwrap();
-        let active = get_llm_config_in(tmp.path(), None, None).unwrap();
+        let named = llm_config_response(tmp.path(), Some("beta"), &stored, &Limits::default());
+        let other = llm_config_response(tmp.path(), Some("alpha"), &stored, &Limits::default());
 
         assert!(named.llm.providers[0].has_api_key);
-        assert!(!active.llm.providers[0].has_api_key);
+        assert!(!other.llm.providers[0].has_api_key);
     }
 
     #[test]
-    fn the_llm_form_of_a_project_missing_from_the_config_loads_empty() {
-        let tmp = two_local_projects_tempdir();
+    fn the_llm_form_of_a_project_without_llm_settings_loads_empty() {
+        let tmp = tempfile::tempdir().unwrap();
 
-        let missing = get_llm_config_in(tmp.path(), Some("gamma"), None).unwrap();
+        let empty = llm_config_response(
+            tmp.path(),
+            Some("gamma"),
+            &ProjectSettings::default(),
+            &Limits::default(),
+        );
 
-        assert!(missing.llm.providers.is_empty());
-        assert!(missing.llm.active.is_none());
+        assert!(empty.llm.providers.is_empty());
+        assert!(empty.llm.active.is_none());
+    }
+
+    #[test]
+    fn a_named_project_outranks_the_active_one() {
+        let machine: MachineSettings =
+            serde_json::from_str(r#"{"active_project":"alpha"}"#).unwrap();
+        assert_eq!(settings_project(&machine, Some("beta")), Some("beta"));
+        assert_eq!(settings_project(&machine, None), Some("alpha"));
+        assert_eq!(settings_project(&MachineSettings::default(), None), None);
     }
 
     #[test]
     fn the_policy_getter_reports_the_detector_opt_in() {
-        let mut cfg = make_config_with_active_project();
-        cfg.find_project_mut("beta").unwrap().policy = Some(config::PiiPolicyUserConfig {
+        let opted_in = config::PiiPolicyUserConfig {
             policies: Vec::new(),
             custom_policies: Vec::new(),
             pii_ner_enabled: Some(true),
-        });
-        let opted_in = seeded_tempdir(&cfg);
+        };
         assert!(
-            get_security_policy_in(opted_in.path(), Some("beta"))
+            security_policy_response(Some(&opted_in), false)
                 .unwrap()
                 .pii_ner_enabled
         );
-
-        cfg.find_project_mut("beta").unwrap().policy = None;
-        let default = seeded_tempdir(&cfg);
         assert!(
-            !get_security_policy_in(default.path(), Some("beta"))
+            !security_policy_response(None, false)
                 .unwrap()
                 .pii_ner_enabled
         );
     }
 
     #[test]
-    fn the_policy_getter_resolves_the_named_projects_policy() {
-        let mut cfg = make_config_with_active_project();
-        cfg.find_project_mut("beta").unwrap().policy = Some(config::PiiPolicyUserConfig {
+    fn the_policy_getter_resolves_the_stored_policy() {
+        let strict = config::PiiPolicyUserConfig {
             policies: vec!["strict".to_string()],
             custom_policies: Vec::new(),
             pii_ner_enabled: None,
-        });
-        let tmp = seeded_tempdir(&cfg);
+        };
 
-        let named = get_security_policy_in(tmp.path(), Some("beta")).unwrap();
-        let active = get_security_policy_in(tmp.path(), None).unwrap();
+        let with = security_policy_response(Some(&strict), false).unwrap();
+        let without = security_policy_response(None, false).unwrap();
 
-        assert!(named.enabled_policies.contains(&"strict".to_string()));
-        assert!(!active.enabled_policies.contains(&"strict".to_string()));
-    }
-
-    #[test]
-    fn a_proxy_restart_is_only_for_the_active_project() {
-        assert_eq!(
-            ensure_proxy_restart_for_active_project(Some("alpha"), "alpha"),
-            Ok(())
-        );
-        let other = ensure_proxy_restart_for_active_project(Some("beta"), "alpha").unwrap_err();
-        assert!(
-            other.contains("'beta'") && other.contains("'alpha'"),
-            "{other}"
-        );
-        assert!(ensure_proxy_restart_for_active_project(None, "alpha").is_err());
-    }
-
-    #[test]
-    fn the_security_section_loads_the_policy_of_its_own_project() {
-        let mut cfg = make_config_with_active_project();
-        cfg.find_project_mut("beta").unwrap().policy = Some(config::PiiPolicyUserConfig {
-            policies: vec!["strict".to_string()],
-            custom_policies: Vec::new(),
-            pii_ner_enabled: None,
-        });
-
-        let named = stored_security_policy(&cfg, Some("beta")).unwrap();
-
-        assert_eq!(named.policies, vec!["strict".to_string()]);
-        assert!(stored_security_policy(&cfg, None).is_none());
-        assert!(stored_security_policy(&cfg, Some("gamma")).is_none());
-    }
-
-    fn strict_policy_update() -> SecurityPolicyUpdate {
-        SecurityPolicyUpdate {
-            policies: vec!["strict".to_string()],
-            custom_policies: Vec::new(),
-            pii_ner_enabled: false,
-        }
-    }
-
-    #[test]
-    fn a_security_policy_save_for_the_project_a_switch_left_writes_nothing() {
-        let tmp = two_local_projects_tempdir();
-        let config_path = tmp.path().join("config.json");
-        let before = std::fs::read_to_string(&config_path).unwrap();
-
-        let err = update_security_policy_in(tmp.path(), &strict_policy_update(), Some("beta"))
-            .unwrap_err();
-
-        assert!(err.contains("not 'beta'"), "{err}");
-        assert_eq!(std::fs::read_to_string(&config_path).unwrap(), before);
-    }
-
-    #[test]
-    fn a_security_policy_save_for_the_active_project_is_applied() {
-        let tmp = two_local_projects_tempdir();
-
-        update_security_policy_in(tmp.path(), &strict_policy_update(), Some("alpha")).unwrap();
-
-        let saved = config::load_user_config_from(&tmp.path().join("config.json")).unwrap();
-        let policy = saved.find_project("alpha").unwrap().policy.clone().unwrap();
-        assert_eq!(policy.policies, vec!["strict".to_string()]);
-        assert!(saved.find_project("beta").unwrap().policy.is_none());
-    }
-
-    #[test]
-    fn a_logout_clears_the_provider_of_the_project_it_signed_out_whichever_is_active() {
-        let tmp = two_local_projects_tempdir();
-
-        clear_active_llm_provider_in(tmp.path(), Some("beta")).unwrap();
-
-        assert!(stored_llm(tmp.path(), "beta").active.is_none());
-        assert!(stored_llm(tmp.path(), "alpha").active.is_some());
-    }
-
-    #[test]
-    fn a_logout_for_a_project_missing_from_the_config_writes_nothing() {
-        let tmp = two_local_projects_tempdir();
-        let config_path = tmp.path().join("config.json");
-        let before = std::fs::read_to_string(&config_path).unwrap();
-
-        let err = clear_active_llm_provider_in(tmp.path(), Some("gamma")).unwrap_err();
-
-        assert!(err.contains("'gamma' not found"), "{err}");
-        assert_eq!(std::fs::read_to_string(&config_path).unwrap(), before);
-    }
-
-    #[test]
-    fn a_logout_for_the_active_project_clears_only_its_provider() {
-        let tmp = two_local_projects_tempdir();
-
-        clear_active_llm_provider_in(tmp.path(), Some("alpha")).unwrap();
-
-        assert!(stored_llm(tmp.path(), "alpha").active.is_none());
-        assert!(stored_llm(tmp.path(), "beta").active.is_some());
+        assert!(with.enabled_policies.contains(&"strict".to_string()));
+        assert!(!without.enabled_policies.contains(&"strict".to_string()));
     }
 
     #[tokio::test]
@@ -2910,7 +2561,6 @@ mod tests {
             .expect(0)
             .create_async()
             .await;
-        let tmp = seeded_tempdir(&make_config_with_active_project());
         let mut update = local_update_for("beta");
         update.api_key = None;
         if let Some(providers) = update.providers.as_mut() {
@@ -2922,9 +2572,10 @@ mod tests {
             model: None,
         });
 
-        let err = update_llm_config_in(tmp.path(), update, None)
+        let err = prepare_llm_update(update, Some("alpha"), None, &Limits::default())
             .await
-            .unwrap_err();
+            .err()
+            .unwrap();
 
         assert!(err.contains("not 'beta'"), "{err}");
         models.assert_async().await;
@@ -2967,43 +2618,43 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_settings_save_for_the_project_a_switch_left_writes_nothing() {
-        let tmp = seeded_config_tempdir_with_local_model("llama-old");
-        let config_path = tmp.path().join("config.json");
-        let before = std::fs::read_to_string(&config_path).expect("read seeded config");
+    async fn a_settings_save_for_the_project_a_switch_left_is_refused_before_any_secret_is_written()
+    {
+        let stored = local_model_settings("llama-old");
 
-        let err = update_llm_config_in(tmp.path(), local_update_for("beta"), None)
-            .await
-            .unwrap_err();
+        let err = prepare_llm_update(
+            local_update_for("beta"),
+            Some("alpha"),
+            Some(&stored),
+            &Limits::default(),
+        )
+        .await
+        .err()
+        .unwrap();
 
         assert!(err.contains("not 'beta'"), "{err}");
-        assert_eq!(
-            std::fs::read_to_string(&config_path).expect("reread config"),
-            before
-        );
-        assert!(
-            !tmp.path().join("secrets").exists() && !tmp.path().join("secret-store.key").exists(),
-            "the key typed in the form must not reach any project"
-        );
     }
 
     #[tokio::test]
     async fn a_settings_save_for_the_active_project_is_applied() {
-        let tmp = seeded_config_tempdir_with_local_model("llama-old");
+        let tmp = tempfile::tempdir().unwrap();
+        let mut stored = local_model_settings("llama-old");
+        let limits = Limits::default();
+        let prepared = prepare_llm_update(
+            local_update_for("alpha"),
+            Some("alpha"),
+            Some(&stored),
+            &limits,
+        )
+        .await
+        .unwrap();
 
-        update_llm_config_in(tmp.path(), local_update_for("alpha"), None)
-            .await
-            .unwrap();
+        persist_llm_update(tmp.path(), "alpha", &mut stored, prepared, &limits).unwrap();
 
-        let saved = config::load_user_config_from(&tmp.path().join("config.json")).unwrap();
-        let llm = saved
-            .projects
-            .iter()
-            .find(|p| p.name == "alpha")
-            .and_then(|p| p.claude.as_ref())
-            .and_then(|c| c.llm.as_ref())
-            .unwrap();
-        assert_eq!(llm.providers[0].model.as_deref(), Some("llama-new"));
+        assert_eq!(
+            llm_of(&stored).providers[0].model.as_deref(),
+            Some("llama-new")
+        );
         let store = SecretStore::open(tmp.path()).unwrap();
         let local_key = store
             .read(&SecretName::local_llm_api_key("alpha").unwrap())
@@ -3023,6 +2674,50 @@ mod tests {
             crate::types::test_support::files_containing(tmp.path(), "sk-typed-in-the-form")
                 .is_empty(),
             "the key must not appear in any plaintext file"
+        );
+    }
+
+    #[tokio::test]
+    async fn persist_reconciles_models_against_the_settings_read_under_the_lock_not_the_prepared_snapshot(
+    ) {
+        let snapshot = local_model_settings("llama-old");
+        let mut under_the_lock = local_model_settings("llama-new");
+        let update = LlmConfigUpdate {
+            providers: Some(vec![speedwave_runtime::api::config::LlmProviderEntry {
+                id: "local".to_string(),
+                kind: speedwave_runtime::api::config::LlmProviderKind::Local,
+                base_url: Some("http://localhost:11434".to_string()),
+                model: None,
+                has_api_key: false,
+                context_tokens: None,
+                has_custom_headers: false,
+            }]),
+            active: Some(speedwave_runtime::api::config::LlmActive {
+                provider_id: "local".to_string(),
+                model: None,
+            }),
+            ..Default::default()
+        };
+        let limits = Limits::default();
+        let prepared = prepare_llm_update(update, Some("alpha"), Some(&snapshot), &limits)
+            .await
+            .unwrap();
+        let data_dir = tempfile::tempdir().unwrap();
+
+        persist_llm_update(
+            data_dir.path(),
+            "alpha",
+            &mut under_the_lock,
+            prepared,
+            &limits,
+        )
+        .unwrap();
+
+        let saved = llm_of(&under_the_lock);
+        assert_eq!(saved.providers[0].model.as_deref(), Some("llama-new"));
+        assert_eq!(
+            saved.active.as_ref().and_then(|a| a.model.as_deref()),
+            Some("llama-new")
         );
     }
 
@@ -3140,110 +2835,40 @@ mod tests {
     }
 
     #[test]
-    fn a_provider_key_for_the_project_a_switch_left_is_not_written() {
-        let tmp = seeded_config_tempdir_with_local_model("llama");
+    fn a_provider_key_is_written_encrypted_and_flagged() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut stored = local_model_settings("llama");
 
-        let err =
-            set_llm_provider_key_in(tmp.path(), "local", Some("sk-local"), Some("beta"), None)
-                .unwrap_err();
+        let has_key = store_provider_key(tmp.path(), "alpha", "local", Some("sk-local")).unwrap();
+        mark_provider_key(&mut stored, "local", has_key);
 
-        assert!(err.contains("not 'beta'"), "{err}");
-        for project in ["alpha", "beta"] {
-            assert!(
-                !provider_key_exists(tmp.path(), project, "local"),
-                "{project} must not get the key"
-            );
-        }
-    }
-
-    #[test]
-    fn a_saved_provider_key_restages_the_active_project_after_the_write() {
-        let tmp = seeded_config_tempdir_with_local_model("llama");
-        let restaged = std::cell::RefCell::new(Vec::new());
-
-        set_llm_provider_key_then(
-            tmp.path(),
-            "local",
-            Some("sk-local"),
-            Some("alpha"),
-            None,
-            |p| {
-                restaged
-                    .borrow_mut()
-                    .push((p.to_string(), provider_key_exists(tmp.path(), p, "local")));
-                Ok(())
-            },
-        )
-        .unwrap();
-
-        assert_eq!(*restaged.borrow(), vec![("alpha".to_string(), true)]);
-    }
-
-    #[test]
-    fn a_failed_restage_after_a_provider_key_change_keeps_the_key_and_is_reported() {
-        let tmp = seeded_config_tempdir_with_local_model("llama");
-
-        let restage_error =
-            set_llm_provider_key_then(tmp.path(), "local", Some("sk-local"), None, None, |_| {
-                Err("engine did not answer".to_string())
-            })
-            .unwrap();
-
-        assert_eq!(restage_error, Some("engine did not answer".to_string()));
+        assert!(has_key);
         assert!(provider_key_exists(tmp.path(), "alpha", "local"));
-    }
-
-    #[test]
-    fn a_refused_provider_key_change_is_not_restaged() {
-        let tmp = seeded_config_tempdir_with_local_model("llama");
-        let restaged = std::cell::Cell::new(false);
-
-        let err = set_llm_provider_key_then(
-            tmp.path(),
-            "local",
-            Some("sk-local"),
-            Some("beta"),
-            None,
-            |_| {
-                restaged.set(true);
-                Ok(())
-            },
-        )
-        .unwrap_err();
-
-        assert!(err.contains("not 'beta'"), "{err}");
-        assert!(!restaged.get());
-    }
-
-    #[test]
-    fn a_provider_key_for_the_active_project_is_written_and_flagged() {
-        let tmp = seeded_config_tempdir_with_local_model("llama");
-
-        let changed =
-            set_llm_provider_key_in(tmp.path(), "local", Some("sk-local"), Some("alpha"), None)
-                .unwrap();
-
-        assert_eq!(changed, "alpha");
-        assert!(provider_key_exists(tmp.path(), "alpha", "local"));
-        let stored = SecretStore::open(tmp.path())
+        let secret = SecretStore::open(tmp.path())
             .unwrap()
             .read(&SecretName::llm_provider_key("alpha", "local").unwrap())
             .unwrap();
-        assert_eq!(stored.as_deref().map(String::as_str), Some("sk-local"));
+        assert_eq!(secret.as_deref().map(String::as_str), Some("sk-local"));
         assert!(
             crate::types::test_support::files_containing(tmp.path(), "sk-local").is_empty(),
             "the provider key must not appear in any plaintext file"
         );
-        let saved = config::load_user_config_from(&tmp.path().join("config.json")).unwrap();
-        let local = saved
-            .projects
-            .iter()
-            .find(|p| p.name == "alpha")
-            .and_then(|p| p.claude.as_ref())
-            .and_then(|c| c.llm.as_ref())
-            .and_then(|l| l.providers.iter().find(|e| e.id == "local"))
-            .unwrap();
-        assert!(local.has_api_key);
+        assert!(llm_of(&stored).providers[0].has_api_key);
+    }
+
+    #[test]
+    fn deleting_a_provider_key_removes_it_and_clears_the_flag() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut stored = local_model_settings("llama");
+        store_provider_key(tmp.path(), "alpha", "local", Some("sk-local")).unwrap();
+        mark_provider_key(&mut stored, "local", true);
+
+        let has_key = store_provider_key(tmp.path(), "alpha", "local", None).unwrap();
+        mark_provider_key(&mut stored, "local", has_key);
+
+        assert!(!has_key);
+        assert!(!provider_key_exists(tmp.path(), "alpha", "local"));
+        assert!(!llm_of(&stored).providers[0].has_api_key);
     }
 
     #[tokio::test]
@@ -3258,13 +2883,7 @@ mod tests {
             )
             .create_async()
             .await;
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let data_dir = tmp.path().to_path_buf();
-        config::save_user_config_to(
-            &cfg_with_providers("local", None, Vec::new()),
-            &data_dir.join("config.json"),
-        )
-        .expect("seed config");
+        let mut stored = cfg_with_providers("local", None, Vec::new());
         let update = LlmConfigUpdate {
             providers: Some(vec![speedwave_runtime::api::config::LlmProviderEntry {
                 id: "local".to_string(),
@@ -3282,92 +2901,13 @@ mod tests {
             ..Default::default()
         };
 
-        update_llm_config_in(&data_dir, update, None)
+        save(&mut stored, update, &Limits::default())
             .await
             .expect("the save must succeed");
 
-        let saved = config::load_user_config_from(&data_dir.join("config.json")).unwrap();
-        let entry = &saved
-            .find_project("alpha")
-            .unwrap()
-            .claude
-            .as_ref()
-            .unwrap()
-            .llm
-            .as_ref()
-            .unwrap()
-            .providers[0];
+        let entry = &llm_of(&stored).providers[0];
         assert_eq!(entry.model.as_deref(), Some("gemma-4-26b-a4b"));
         assert_eq!(entry.context_tokens, Some(262_144));
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn update_llm_config_in_reconciles_models_under_the_lock_not_a_pre_lock_snapshot() {
-        let tmp = seeded_config_tempdir_with_local_model("llama-old");
-        let data_dir = tmp.path().to_path_buf();
-        let config_path = data_dir.join("config.json");
-
-        let lock_path = data_dir.join("config.lock");
-        let lock_file = std::fs::File::create(&lock_path).expect("create lock file");
-        fs2::FileExt::lock_exclusive(&lock_file).expect("acquire external lock");
-
-        let update = LlmConfigUpdate {
-            providers: Some(vec![speedwave_runtime::api::config::LlmProviderEntry {
-                id: "local".to_string(),
-                kind: speedwave_runtime::api::config::LlmProviderKind::Local,
-                base_url: Some("http://localhost:11434".to_string()),
-                model: None,
-                has_api_key: false,
-                context_tokens: None,
-                has_custom_headers: false,
-            }]),
-            active: Some(speedwave_runtime::api::config::LlmActive {
-                provider_id: "local".to_string(),
-                model: None,
-            }),
-            ..Default::default()
-        };
-
-        let call_data_dir = data_dir.clone();
-        let handle =
-            tokio::spawn(async move { update_llm_config_in(&call_data_dir, update, None).await });
-
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-
-        let mut cfg = config::load_user_config_from(&config_path).expect("reload seeded config");
-        {
-            let project = cfg.find_project_mut("alpha").unwrap();
-            let llm = project.claude.as_mut().unwrap().llm.as_mut().unwrap();
-            llm.providers[0].model = Some("llama-new".to_string());
-            llm.active.as_mut().unwrap().model = Some("llama-new".to_string());
-        }
-        config::save_user_config_to(&cfg, &config_path).expect("write concurrent update");
-
-        fs2::FileExt::unlock(&lock_file).expect("release external lock");
-        drop(lock_file);
-
-        handle
-            .await
-            .expect("task join")
-            .expect("update must succeed");
-
-        let final_cfg = config::load_user_config_from(&config_path).expect("reload final config");
-        let final_llm = final_cfg
-            .find_project("alpha")
-            .unwrap()
-            .claude
-            .as_ref()
-            .unwrap()
-            .llm
-            .as_ref()
-            .unwrap();
-        assert_eq!(
-            final_llm.providers[0].model.as_deref(),
-            Some("llama-new"),
-            "the persisted model must come from the on-disk state read UNDER \
-             the config lock, not the pre-lock snapshot — a concurrent save's \
-             model change must never be silently reverted"
-        );
     }
 
     fn anthropic_entry_with_model(model: &str) -> config::LlmProviderEntry {
@@ -3380,15 +2920,6 @@ mod tests {
             context_tokens: None,
             has_custom_headers: false,
         }
-    }
-
-    fn saved_alpha_llm(data_dir: &std::path::Path) -> config::LlmConfig {
-        config::load_user_config_from(&data_dir.join("config.json"))
-            .expect("reload saved config")
-            .find_project("alpha")
-            .and_then(|p| p.claude.as_ref())
-            .and_then(|c| c.llm.clone())
-            .expect("saved llm block")
     }
 
     const MANAGED_REFUSAL: &str = "LLM providers are managed by your organization.";
@@ -3412,22 +2943,23 @@ mod tests {
         }
     }
 
-    fn tempdir_with_stored_providers(active: &str) -> tempfile::TempDir {
-        let mut cfg = make_config_with_active_project();
-        cfg.find_project_mut("alpha").unwrap().claude = Some(ClaudeOverrides {
-            env: None,
-            settings: None,
-            llm: Some(LlmConfig {
-                schema_version: Some(config::LLM_SCHEMA_VERSION),
-                providers: vec![
-                    anthropic_entry_with_model("claude-opus-4-6"),
-                    openrouter_entry(),
-                ],
-                active: Some(active_provider(active)),
-                ..Default::default()
+    fn stored_with_providers(active: &str) -> ProjectSettings {
+        ProjectSettings {
+            claude: Some(ClaudeOverrides {
+                env: None,
+                settings: None,
+                llm: Some(LlmConfig {
+                    schema_version: Some(config::LLM_SCHEMA_VERSION),
+                    providers: vec![
+                        anthropic_entry_with_model("claude-opus-4-6"),
+                        openrouter_entry(),
+                    ],
+                    active: Some(active_provider(active)),
+                    ..Default::default()
+                }),
             }),
-        });
-        seeded_tempdir(&cfg)
+            ..Default::default()
+        }
     }
 
     fn provider_ids(llm: &LlmConfig) -> Vec<&str> {
@@ -3436,10 +2968,11 @@ mod tests {
 
     #[test]
     fn under_the_policy_the_llm_form_gets_the_restricted_config_and_the_managed_flag() {
-        let tmp = tempdir_with_stored_providers("openrouter");
+        let tmp = tempfile::tempdir().unwrap();
+        let stored = stored_with_providers("openrouter");
         let policy = crate::llm_cmd::test_support::llm_egress_policy();
 
-        let resp = get_llm_config_in(tmp.path(), None, Some(&policy)).unwrap();
+        let resp = llm_config_response(tmp.path(), None, &stored, &policy);
 
         assert_eq!(provider_ids(&resp.llm), vec!["anthropic"]);
         assert!(resp.llm.active.is_none());
@@ -3451,9 +2984,10 @@ mod tests {
 
     #[test]
     fn without_the_policy_the_llm_form_keeps_every_provider_and_omits_the_flag() {
-        let tmp = tempdir_with_stored_providers("openrouter");
+        let tmp = tempfile::tempdir().unwrap();
+        let stored = stored_with_providers("openrouter");
 
-        let resp = get_llm_config_in(tmp.path(), None, None).unwrap();
+        let resp = llm_config_response(tmp.path(), None, &stored, &Limits::default());
 
         assert_eq!(provider_ids(&resp.llm), vec!["anthropic", "openrouter"]);
         assert!(serde_json::to_value(&resp)
@@ -3463,9 +2997,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn under_the_policy_a_refused_update_writes_nothing() {
-        let tmp = tempdir_with_stored_providers("anthropic");
-        let before = std::fs::read_to_string(tmp.path().join("config.json")).unwrap();
+    async fn under_the_policy_a_refused_update_is_refused_before_any_secret_is_written() {
+        let stored = stored_with_providers("anthropic");
         let policy = crate::llm_cmd::test_support::llm_egress_policy();
         let update = LlmConfigUpdate {
             providers: Some(vec![anthropic_entry_with_model("claude-opus-4-6")]),
@@ -3474,21 +3007,17 @@ mod tests {
             ..Default::default()
         };
 
-        let err = update_llm_config_in(tmp.path(), update, Some(&policy))
+        let err = prepare_llm_update(update, Some("alpha"), Some(&stored), &policy)
             .await
-            .unwrap_err();
+            .err()
+            .unwrap();
 
         assert_eq!(err, MANAGED_REFUSAL);
-        assert_eq!(
-            std::fs::read_to_string(tmp.path().join("config.json")).unwrap(),
-            before
-        );
-        assert!(!tmp.path().join("secrets").exists());
     }
 
     #[tokio::test]
     async fn under_the_policy_selecting_anthropic_saves_and_keeps_the_other_stored_entries() {
-        let tmp = tempdir_with_stored_providers("openrouter");
+        let mut stored = stored_with_providers("openrouter");
         let policy = crate::llm_cmd::test_support::llm_egress_policy();
         let update = LlmConfigUpdate {
             providers: Some(vec![anthropic_entry_with_model("claude-opus-4-6")]),
@@ -3496,74 +3025,53 @@ mod tests {
             ..Default::default()
         };
 
-        update_llm_config_in(tmp.path(), update, Some(&policy))
+        save(&mut stored, update, &policy)
             .await
             .expect("selecting Anthropic must be allowed");
 
-        let stored = saved_alpha_llm(tmp.path());
-        assert_eq!(stored.active.clone().unwrap().provider_id, "anthropic");
-        assert_eq!(provider_ids(&stored), vec!["anthropic", "openrouter"]);
+        let llm = llm_of(&stored);
+        assert_eq!(llm.active.clone().unwrap().provider_id, "anthropic");
+        assert_eq!(provider_ids(llm), vec!["anthropic", "openrouter"]);
     }
 
     #[test]
     fn under_the_policy_a_non_anthropic_provider_key_is_refused_and_not_written() {
-        let tmp = tempdir_with_stored_providers("anthropic");
+        let tmp = tempfile::tempdir().unwrap();
         let policy = crate::llm_cmd::test_support::llm_egress_policy();
 
-        let err = set_llm_provider_key_in(
-            tmp.path(),
-            "openrouter",
-            Some("sk-or-x"),
-            None,
-            Some(&policy),
-        )
-        .unwrap_err();
+        let err = set_llm_provider_key_in(tmp.path(), "openrouter", Some("sk-or-x"), None, &policy)
+            .unwrap_err();
 
         assert_eq!(err, MANAGED_REFUSAL);
         assert!(!provider_key_exists(tmp.path(), "alpha", "openrouter"));
     }
 
     #[test]
-    fn under_the_policy_an_anthropic_provider_key_is_still_saved() {
-        let tmp = tempdir_with_stored_providers("anthropic");
-        let policy = crate::llm_cmd::test_support::llm_egress_policy();
-
-        set_llm_provider_key_in(
-            tmp.path(),
-            "anthropic",
-            Some("sk-ant-x"),
-            None,
-            Some(&policy),
-        )
-        .unwrap();
-
-        assert!(provider_key_exists(tmp.path(), "alpha", "anthropic"));
-    }
-
-    #[test]
     fn under_the_policy_the_model_selector_has_no_active_provider_for_a_stored_openrouter() {
-        let mut cfg = make_config_with_active_project();
-        cfg.find_project_mut("alpha").unwrap().claude = Some(ClaudeOverrides {
-            env: None,
-            settings: None,
-            llm: Some(LlmConfig {
-                schema_version: Some(config::LLM_SCHEMA_VERSION),
-                providers: vec![openrouter_entry()],
-                active: Some(active_provider("openrouter")),
-                ..Default::default()
+        let mut stored = ProjectSettings {
+            claude: Some(ClaudeOverrides {
+                env: None,
+                settings: None,
+                llm: Some(LlmConfig {
+                    schema_version: Some(config::LLM_SCHEMA_VERSION),
+                    providers: vec![openrouter_entry()],
+                    active: Some(active_provider("openrouter")),
+                    ..Default::default()
+                }),
             }),
-        });
+            ..Default::default()
+        };
         let policy = crate::llm_cmd::test_support::llm_egress_policy();
-        assert!(active_provider_summary_from(&cfg, "alpha").is_ok());
+        assert!(active_provider_summary_from(&stored).is_ok());
 
-        speedwave_runtime::api::llm_policy::restrict_user_config(&mut cfg, Some(&policy));
+        speedwave_runtime::api::llm_policy::restrict_settings(&mut stored, &policy);
 
-        assert!(active_provider_summary_from(&cfg, "alpha").is_err());
+        assert!(active_provider_summary_from(&stored).is_err());
     }
 
     #[tokio::test]
-    async fn update_llm_config_in_stores_no_model_for_the_active_anthropic_entry() {
-        let tmp = seeded_config_tempdir();
+    async fn a_save_stores_no_model_for_the_active_anthropic_entry() {
+        let mut stored = alpha_settings();
         let update = LlmConfigUpdate {
             providers: Some(vec![anthropic_entry_with_model("claude-opus-4-6")]),
             active: Some(config::LlmActive {
@@ -3573,19 +3081,19 @@ mod tests {
             ..Default::default()
         };
 
-        update_llm_config_in(tmp.path(), update, None)
+        save(&mut stored, update, &Limits::default())
             .await
             .expect("save must succeed");
 
-        let llm = saved_alpha_llm(tmp.path());
+        let llm = llm_of(&stored);
         assert_eq!(llm.providers[0].model, None);
         assert_eq!(llm.active.as_ref().unwrap().model, None);
         assert_eq!(llm.model, None);
     }
 
     #[tokio::test]
-    async fn update_llm_config_in_stores_no_model_for_an_inactive_anthropic_entry() {
-        let tmp = seeded_config_tempdir();
+    async fn a_save_stores_no_model_for_an_inactive_anthropic_entry() {
+        let mut stored = alpha_settings();
         let update = LlmConfigUpdate {
             providers: Some(vec![
                 anthropic_entry_with_model("claude-opus-4-8"),
@@ -3606,11 +3114,11 @@ mod tests {
             ..Default::default()
         };
 
-        update_llm_config_in(tmp.path(), update, None)
+        save(&mut stored, update, &Limits::default())
             .await
             .expect("save must succeed");
 
-        let llm = saved_alpha_llm(tmp.path());
+        let llm = llm_of(&stored);
         let anthropic = llm.providers.iter().find(|p| p.id == "anthropic").unwrap();
         assert_eq!(anthropic.model, None);
         assert_eq!(llm.effective_active_model().as_deref(), Some("llama3.3"));
@@ -3618,7 +3126,7 @@ mod tests {
 
     #[tokio::test]
     async fn update_llm_config_rejects_model_with_flag_prefix() {
-        let result = update_llm_config(llm_update(
+        let result = prepare(llm_update(
             "ollama",
             Some("--dangerously-skip-permissions"),
             Some("http://localhost:11434"),
@@ -3634,7 +3142,7 @@ mod tests {
 
     #[tokio::test]
     async fn update_llm_config_rejects_model_with_single_dash_prefix() {
-        let result = update_llm_config(llm_update(
+        let result = prepare(llm_update(
             "ollama",
             Some("-h"),
             Some("http://localhost:11434"),
@@ -3663,23 +3171,23 @@ mod tests {
         active_provider_id: &str,
         active_model: Option<&str>,
         providers: Vec<speedwave_runtime::api::config::LlmProviderEntry>,
-    ) -> SpeedwaveUserConfig {
-        let mut cfg = make_config_with_active_project();
-        let project = cfg.find_project_mut("alpha").unwrap();
-        project.claude = Some(ClaudeOverrides {
-            env: None,
-            settings: None,
-            llm: Some(LlmConfig {
-                schema_version: Some(speedwave_runtime::api::config::LLM_SCHEMA_VERSION),
-                providers,
-                active: Some(speedwave_runtime::api::config::LlmActive {
-                    provider_id: active_provider_id.to_string(),
-                    model: active_model.map(str::to_string),
+    ) -> ProjectSettings {
+        ProjectSettings {
+            claude: Some(ClaudeOverrides {
+                env: None,
+                settings: None,
+                llm: Some(LlmConfig {
+                    schema_version: Some(speedwave_runtime::api::config::LLM_SCHEMA_VERSION),
+                    providers,
+                    active: Some(speedwave_runtime::api::config::LlmActive {
+                        provider_id: active_provider_id.to_string(),
+                        model: active_model.map(str::to_string),
+                    }),
+                    ..Default::default()
                 }),
-                ..Default::default()
             }),
-        });
-        cfg
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -3690,23 +3198,9 @@ mod tests {
             Some("anthropic/claude-sonnet-4-6"),
             vec![v2_entry("openrouter", K::OpenRouter, None)],
         );
-        apply_set_provider_model(
-            &mut cfg,
-            "alpha",
-            "openrouter",
-            "anthropic/claude-opus-4-8",
-            None,
-        )
-        .unwrap();
-        let llm = cfg
-            .find_project_mut("alpha")
-            .unwrap()
-            .claude
-            .as_ref()
-            .unwrap()
-            .llm
-            .as_ref()
+        apply_set_provider_model(&mut cfg, "openrouter", "anthropic/claude-opus-4-8", None)
             .unwrap();
+        let llm = llm_of(&cfg);
         let entry = llm.providers.iter().find(|p| p.id == "openrouter").unwrap();
         assert_eq!(entry.model.as_deref(), Some("anthropic/claude-opus-4-8"));
         assert_eq!(
@@ -3724,8 +3218,7 @@ mod tests {
             None,
             vec![v2_entry("openrouter", K::OpenRouter, None)],
         );
-        let err =
-            apply_set_provider_model(&mut cfg, "alpha", "ghost", "some-model", None).unwrap_err();
+        let err = apply_set_provider_model(&mut cfg, "ghost", "some-model", None).unwrap_err();
         assert!(err.to_string().contains("ghost"), "got: {err}");
     }
 
@@ -3737,8 +3230,8 @@ mod tests {
             None,
             vec![v2_entry("anthropic", K::AnthropicOauth, None)],
         );
-        let err = apply_set_provider_model(&mut cfg, "alpha", "anthropic", "claude-opus-4-8", None)
-            .unwrap_err();
+        let err =
+            apply_set_provider_model(&mut cfg, "anthropic", "claude-opus-4-8", None).unwrap_err();
         assert!(err.to_string().contains("session-only"), "got: {err}");
     }
 
@@ -3750,7 +3243,7 @@ mod tests {
             None,
             vec![v2_entry("local", K::Local, Some("http://127.0.0.1:11434"))],
         );
-        let err = apply_set_provider_model(&mut cfg, "alpha", "local", "   ", None).unwrap_err();
+        let err = apply_set_provider_model(&mut cfg, "local", "   ", None).unwrap_err();
         assert!(err.to_string().contains("model"), "got: {err}");
     }
 
@@ -3762,8 +3255,8 @@ mod tests {
             None,
             vec![v2_entry("anthropic", K::AnthropicOauth, None)],
         );
-        let err = apply_set_provider_model(&mut cfg, "alpha", "anthropic", "openrouter/x", None)
-            .unwrap_err();
+        let err =
+            apply_set_provider_model(&mut cfg, "anthropic", "openrouter/x", None).unwrap_err();
         assert!(err.to_string().contains("session-only"), "got: {err}");
     }
 
@@ -3778,16 +3271,8 @@ mod tests {
                 v2_entry("local", K::Local, Some("http://127.0.0.1:11434")),
             ],
         );
-        apply_set_provider_model(&mut cfg, "alpha", "local", "llama3.3", None).unwrap();
-        let llm = cfg
-            .find_project_mut("alpha")
-            .unwrap()
-            .claude
-            .as_ref()
-            .unwrap()
-            .llm
-            .as_ref()
-            .unwrap();
+        apply_set_provider_model(&mut cfg, "local", "llama3.3", None).unwrap();
+        let llm = llm_of(&cfg);
         assert_eq!(
             llm.active.as_ref().unwrap().provider_id,
             "anthropic",
@@ -3812,21 +3297,18 @@ mod tests {
             Some("llama3.3"),
             vec![v2_entry("local", K::Local, Some("http://127.0.0.1:11434"))],
         );
-        apply_set_provider_model(&mut cfg, "alpha", "local", "mixtral", None).unwrap();
-        apply_set_provider_model(&mut cfg, "alpha", "local", "llama4", None).unwrap();
-        let llm = cfg
-            .find_project_mut("alpha")
-            .unwrap()
-            .claude
-            .as_ref()
-            .unwrap()
-            .llm
-            .as_ref()
-            .unwrap();
+        apply_set_provider_model(&mut cfg, "local", "mixtral", None).unwrap();
+        apply_set_provider_model(&mut cfg, "local", "llama4", None).unwrap();
+        let llm = llm_of(&cfg);
         assert_eq!(
-            llm.providers.iter().find(|p| p.id == "local").unwrap().model.as_deref(),
+            llm.providers
+                .iter()
+                .find(|p| p.id == "local")
+                .unwrap()
+                .model
+                .as_deref(),
             Some("llama4"),
-            "the later call must win, serialized the same way two rapid IPC calls serialize through with_config_lock"
+            "the later call must win"
         );
         assert_eq!(
             llm.active.as_ref().unwrap().model.as_deref(),
@@ -3835,124 +3317,22 @@ mod tests {
     }
 
     #[test]
-    fn set_provider_model_command_delegates_to_data_dir_variant() {
-        let src = include_str!("containers_cmd.rs");
-        let start = src
-            .find("pub fn set_provider_model(")
-            .expect("set_provider_model command must exist");
-        let body = &src[start..src[start..].find("\n}\n").map(|i| start + i).unwrap()];
-        assert!(
-            body.contains("set_provider_model_in("),
-            "must delegate to the data_dir-parameterized variant"
-        );
-        assert!(
-            // SSOT-allow: asserting on the literal token in source, not a call.
-            body.contains("speedwave_runtime::api::consts::data_dir()"),
-            "must pass the process-wide data_dir SSOT"
-        );
+    fn a_picked_model_persists_on_the_entry() {
+        let mut stored = local_model_settings("llama-old");
+
+        apply_set_provider_model(&mut stored, "local", "llama-new", None).unwrap();
+
+        let entry = &llm_of(&stored).providers[0];
+        assert_eq!(entry.model.as_deref(), Some("llama-new"));
     }
 
     #[test]
-    fn set_provider_model_in_uses_lock_and_saves() {
-        let src = include_str!("containers_cmd.rs");
-        let start = src
-            .find("fn set_provider_model_in(")
-            .expect("set_provider_model_in must exist");
-        let body = &src[start..src[start..].find("\n}\n").map(|i| start + i).unwrap()];
-        assert!(
-            body.contains("with_config_lock_in"),
-            "must use the data_dir-parameterized config lock"
-        );
-        assert!(body.contains("save_user_config_to"), "must persist");
-        assert!(
-            body.contains("apply_set_provider_model"),
-            "must delegate to the pure helper"
-        );
-        assert!(
-            body.contains("sync_llm_legacy_fields"),
-            "must sync legacy flat fields, like every other LLM config mutation path"
-        );
-    }
+    fn a_picked_model_syncs_legacy_flat_fields() {
+        let mut stored = local_model_settings("llama-old");
 
-    #[test]
-    fn set_provider_model_in_persists_to_injected_data_dir_only() {
-        let tmp = seeded_config_tempdir_with_local_model("llama-old");
-        let data_dir = tmp.path().to_path_buf();
+        apply_set_provider_model(&mut stored, "local", "llama-new", None).unwrap();
 
-        set_provider_model_in(
-            &data_dir,
-            "alpha".to_string(),
-            "local".to_string(),
-            "llama-new".to_string(),
-            None,
-        )
-        .expect("set_provider_model_in must succeed");
-
-        let final_cfg = config::load_user_config_from(&data_dir.join("config.json"))
-            .expect("reload injected-dir config");
-        let llm = final_cfg
-            .find_project("alpha")
-            .unwrap()
-            .claude
-            .as_ref()
-            .unwrap()
-            .llm
-            .as_ref()
-            .unwrap();
-        assert_eq!(
-            llm.providers
-                .iter()
-                .find(|p| p.id == "local")
-                .unwrap()
-                .model
-                .as_deref(),
-            Some("llama-new"),
-            "the picked model must persist to the injected tmp config"
-        );
-    }
-
-    #[test]
-    fn set_provider_model_in_syncs_legacy_flat_fields() {
-        let tmp = seeded_config_tempdir_with_local_model("llama-old");
-        let data_dir = tmp.path().to_path_buf();
-        {
-            let config_path = data_dir.join("config.json");
-            let mut cfg = config::load_user_config_from(&config_path).unwrap();
-            {
-                let llm = cfg
-                    .find_project_mut("alpha")
-                    .unwrap()
-                    .claude
-                    .as_mut()
-                    .unwrap()
-                    .llm
-                    .as_mut()
-                    .unwrap();
-                llm.proxy_enabled = Some(false);
-            }
-            config::save_user_config_to(&cfg, &config_path).unwrap();
-        }
-
-        set_provider_model_in(
-            &data_dir,
-            "alpha".to_string(),
-            "local".to_string(),
-            "llama-new".to_string(),
-            None,
-        )
-        .expect("set_provider_model_in must succeed");
-
-        let final_cfg = config::load_user_config_from(&data_dir.join("config.json"))
-            .expect("reload injected-dir config");
-        let llm = final_cfg
-            .find_project("alpha")
-            .unwrap()
-            .claude
-            .as_ref()
-            .unwrap()
-            .llm
-            .as_ref()
-            .unwrap();
+        let llm = llm_of(&stored);
         assert_eq!(
             llm.provider.as_deref(),
             Some("local"),
@@ -3973,21 +3353,12 @@ mod tests {
             None,
             vec![v2_entry("local", K::Local, Some("http://127.0.0.1:11434"))],
         );
-        let err =
-            apply_set_provider_model(&mut cfg, "alpha", "local", "   \t  ", None).unwrap_err();
+        let err = apply_set_provider_model(&mut cfg, "local", "   \t  ", None).unwrap_err();
         assert!(err.to_string().contains("model"), "got: {err}");
     }
 
     #[tokio::test]
-    async fn update_llm_config_in_whitespace_only_provider_model_still_requires_model() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let data_dir = tmp.path().to_path_buf();
-        config::save_user_config_to(
-            &make_config_with_active_project(),
-            &data_dir.join("config.json"),
-        )
-        .expect("seed config");
-
+    async fn a_whitespace_only_provider_model_still_requires_model() {
         let update = LlmConfigUpdate {
             provider: Some("local".to_string()),
             model: None,
@@ -4007,7 +3378,7 @@ mod tests {
             ..Default::default()
         };
 
-        let err = update_llm_config_in(&data_dir, update, None)
+        let err = prepare(update)
             .await
             .expect_err("a whitespace-only model must not satisfy the model-required guard");
         assert!(err.contains("requires a model name"), "got: {err}");
@@ -4016,31 +3387,32 @@ mod tests {
     #[test]
     fn active_provider_summary_reflects_effective_active_model() {
         use speedwave_runtime::api::config::LlmProviderKind as K;
-        let mut cfg = make_config_with_active_project();
-        let project = cfg.find_project_mut("alpha").unwrap();
-        project.claude = Some(ClaudeOverrides {
-            env: None,
-            settings: None,
-            llm: Some(LlmConfig {
-                schema_version: Some(config::LLM_SCHEMA_VERSION),
-                providers: vec![config::LlmProviderEntry {
-                    id: "my-ollama".to_string(),
-                    kind: K::Local,
-                    base_url: Some("http://host.docker.internal:11434".to_string()),
-                    model: Some("my-ollama/llama3.3".to_string()),
-                    has_api_key: false,
-                    context_tokens: None,
-                    has_custom_headers: false,
-                }],
-                active: Some(config::LlmActive {
-                    provider_id: "my-ollama".to_string(),
-                    model: Some("my-ollama/llama3.3".to_string()),
+        let cfg = ProjectSettings {
+            claude: Some(ClaudeOverrides {
+                env: None,
+                settings: None,
+                llm: Some(LlmConfig {
+                    schema_version: Some(config::LLM_SCHEMA_VERSION),
+                    providers: vec![config::LlmProviderEntry {
+                        id: "my-ollama".to_string(),
+                        kind: K::Local,
+                        base_url: Some("http://host.docker.internal:11434".to_string()),
+                        model: Some("my-ollama/llama3.3".to_string()),
+                        has_api_key: false,
+                        context_tokens: None,
+                        has_custom_headers: false,
+                    }],
+                    active: Some(config::LlmActive {
+                        provider_id: "my-ollama".to_string(),
+                        model: Some("my-ollama/llama3.3".to_string()),
+                    }),
+                    ..Default::default()
                 }),
-                ..Default::default()
             }),
-        });
+            ..Default::default()
+        };
 
-        let summary = active_provider_summary_from(&cfg, "alpha").unwrap();
+        let summary = active_provider_summary_from(&cfg).unwrap();
         assert_eq!(summary.provider_id, "my-ollama");
         assert_eq!(summary.kind, K::Local);
         assert_eq!(
@@ -4105,18 +3477,10 @@ mod tests {
 
     #[test]
     fn active_provider_summary_none_when_unconfigured() {
-        let cfg = make_config_with_active_project();
+        let cfg = alpha_settings();
 
-        let err = active_provider_summary_from(&cfg, "alpha").unwrap_err();
+        let err = active_provider_summary_from(&cfg).unwrap_err();
         assert!(err.contains("no active provider"), "got: {err}");
-    }
-
-    #[test]
-    fn active_provider_summary_rejects_unknown_project() {
-        let cfg = make_config_with_active_project();
-
-        let err = active_provider_summary_from(&cfg, "does-not-exist").unwrap_err();
-        assert!(err.contains("does-not-exist"), "got: {err}");
     }
 
     #[test]
@@ -4367,17 +3731,8 @@ mod tests {
         entry
     }
 
-    fn local_window(cfg: &SpeedwaveUserConfig) -> Option<u32> {
-        cfg.find_project("alpha")
-            .unwrap()
-            .claude
-            .as_ref()
-            .unwrap()
-            .llm
-            .as_ref()
-            .unwrap()
-            .providers[0]
-            .context_tokens
+    fn local_window(cfg: &ProjectSettings) -> Option<u32> {
+        llm_of(cfg).providers[0].context_tokens
     }
 
     #[test]
@@ -4410,8 +3765,7 @@ mod tests {
             Some("qwen3.8-27b"),
             vec![local_entry_with("qwen3.8-27b", None)],
         );
-        apply_set_provider_model(&mut cfg, "alpha", "local", "gemma-4-26b-a4b", Some(262_144))
-            .unwrap();
+        apply_set_provider_model(&mut cfg, "local", "gemma-4-26b-a4b", Some(262_144)).unwrap();
         assert_eq!(local_window(&cfg), Some(262_144));
     }
 
@@ -4422,7 +3776,7 @@ mod tests {
             Some("gemma-4-26b-a4b"),
             vec![local_entry_with("gemma-4-26b-a4b", Some(262_144))],
         );
-        apply_set_provider_model(&mut cfg, "alpha", "local", "qwen3-coder-30b", None).unwrap();
+        apply_set_provider_model(&mut cfg, "local", "qwen3-coder-30b", None).unwrap();
         assert_eq!(local_window(&cfg), None);
 
         let mut zero = cfg_with_providers(
@@ -4430,7 +3784,7 @@ mod tests {
             Some("gemma-4-26b-a4b"),
             vec![local_entry_with("gemma-4-26b-a4b", Some(262_144))],
         );
-        apply_set_provider_model(&mut zero, "alpha", "local", "qwen3-coder-30b", Some(0)).unwrap();
+        apply_set_provider_model(&mut zero, "local", "qwen3-coder-30b", Some(0)).unwrap();
         assert_eq!(local_window(&zero), None, "a zero window reads as unknown");
     }
 
@@ -4441,32 +3795,17 @@ mod tests {
             Some("gemma-4-26b-a4b"),
             vec![local_entry_with("gemma-4-26b-a4b", Some(262_144))],
         );
-        apply_set_provider_model(&mut cfg, "alpha", "local", "gemma-4-26b-a4b", None).unwrap();
+        apply_set_provider_model(&mut cfg, "local", "gemma-4-26b-a4b", None).unwrap();
         assert_eq!(local_window(&cfg), Some(262_144));
     }
 
     #[test]
-    fn a_picked_window_reaches_the_saved_config_and_the_active_legacy_field() {
-        let tmp = seeded_config_tempdir_with_local_model("llama-old");
-        let data_dir = tmp.path().to_path_buf();
-        set_provider_model_in(
-            &data_dir,
-            "alpha".to_string(),
-            "local".to_string(),
-            "gemma-4-26b-a4b".to_string(),
-            Some(262_144),
-        )
-        .expect("set_provider_model_in must succeed");
-        let saved = config::load_user_config_from(&data_dir.join("config.json")).unwrap();
-        let llm = saved
-            .find_project("alpha")
-            .unwrap()
-            .claude
-            .as_ref()
-            .unwrap()
-            .llm
-            .as_ref()
-            .unwrap();
+    fn a_picked_window_reaches_the_entry_and_the_active_legacy_field() {
+        let mut stored = local_model_settings("llama-old");
+
+        apply_set_provider_model(&mut stored, "local", "gemma-4-26b-a4b", Some(262_144)).unwrap();
+
+        let llm = llm_of(&stored);
         let entry = llm.providers.iter().find(|p| p.id == "local").unwrap();
         assert_eq!(entry.context_tokens, Some(262_144));
         assert_eq!(llm.context_tokens, Some(262_144));
@@ -4517,7 +3856,7 @@ mod tests {
     #[tokio::test]
     async fn update_llm_config_rejects_dangling_active_provider() {
         use speedwave_runtime::api::config::LlmProviderKind as K;
-        let result = update_llm_config(LlmConfigUpdate {
+        let result = prepare(LlmConfigUpdate {
             providers: Some(vec![v2_entry("openrouter", K::OpenRouter, None)]),
             active: Some(speedwave_runtime::api::config::LlmActive {
                 provider_id: "ghost".to_string(),
@@ -4536,7 +3875,7 @@ mod tests {
     #[tokio::test]
     async fn update_llm_config_rejects_invalid_v2_entries_before_any_io() {
         use speedwave_runtime::api::config::LlmProviderKind as K;
-        let err = update_llm_config(LlmConfigUpdate {
+        let err = prepare(LlmConfigUpdate {
             providers: Some(vec![v2_entry("UPPER", K::OpenRouter, None)]),
             ..Default::default()
         })
@@ -4612,7 +3951,7 @@ mod tests {
 
     #[tokio::test]
     async fn update_llm_config_rejects_zero_context_tokens() {
-        let result = update_llm_config(LlmConfigUpdate {
+        let result = prepare(LlmConfigUpdate {
             provider: Some("ollama".to_string()),
             model: Some("llama3.3".to_string()),
             base_url: Some("http://localhost:11434".to_string()),
@@ -4631,12 +3970,11 @@ mod tests {
 
     #[tokio::test]
     async fn update_llm_config_accepts_model_with_dash_in_middle() {
-        let tmp = seeded_config_tempdir();
-        let result = update_llm_config_in(
-            tmp.path(),
-            llm_update("ollama", Some("llama-3.3"), Some("http://localhost:11434")),
-            None,
-        )
+        let result = prepare(llm_update(
+            "ollama",
+            Some("llama-3.3"),
+            Some("http://localhost:11434"),
+        ))
         .await;
         if let Err(e) = result {
             assert!(
@@ -4648,7 +3986,7 @@ mod tests {
 
     #[tokio::test]
     async fn update_llm_config_rejects_invalid_base_url() {
-        let result = update_llm_config(llm_update(
+        let result = prepare(llm_update(
             "ollama",
             Some("placeholder-model"),
             Some("javascript:alert(1)"),
@@ -4664,16 +4002,11 @@ mod tests {
 
     #[tokio::test]
     async fn update_llm_config_accepts_v1_suffix() {
-        let tmp = seeded_config_tempdir();
-        let result = update_llm_config_in(
-            tmp.path(),
-            llm_update(
-                "ollama",
-                Some("llama3.3"),
-                Some("http://localhost:11434/v1"),
-            ),
-            None,
-        )
+        let result = prepare(llm_update(
+            "ollama",
+            Some("llama3.3"),
+            Some("http://localhost:11434/v1"),
+        ))
         .await;
         if let Err(err) = result {
             assert!(
@@ -4684,7 +4017,7 @@ mod tests {
     }
 
     async fn url_rejection_err(url: &str) -> String {
-        update_llm_config(llm_update("ollama", Some("placeholder-model"), Some(url)))
+        prepare(llm_update("ollama", Some("placeholder-model"), Some(url)))
             .await
             .unwrap_err()
     }
@@ -4727,12 +4060,11 @@ mod tests {
 
     #[tokio::test]
     async fn update_llm_config_accepts_loopback_via_validation() {
-        let tmp = seeded_config_tempdir();
-        let result = update_llm_config_in(
-            tmp.path(),
-            llm_update("ollama", Some("llama3.3"), Some("http://127.0.0.1:11434")),
-            None,
-        )
+        let result = prepare(llm_update(
+            "ollama",
+            Some("llama3.3"),
+            Some("http://127.0.0.1:11434"),
+        ))
         .await;
         if let Err(err) = result {
             assert!(
@@ -4746,16 +4078,11 @@ mod tests {
 
     #[tokio::test]
     async fn update_llm_config_accepts_rfc1918_via_validation() {
-        let tmp = seeded_config_tempdir();
-        let result = update_llm_config_in(
-            tmp.path(),
-            llm_update(
-                "ollama",
-                Some("llama3.3"),
-                Some("http://192.168.1.50:11434"),
-            ),
-            None,
-        )
+        let result = prepare(llm_update(
+            "ollama",
+            Some("llama3.3"),
+            Some("http://192.168.1.50:11434"),
+        ))
         .await;
         if let Err(err) = result {
             assert!(
@@ -4767,12 +4094,11 @@ mod tests {
 
     #[tokio::test]
     async fn update_llm_config_accepts_public_domain_via_validation() {
-        let tmp = seeded_config_tempdir();
-        let result = update_llm_config_in(
-            tmp.path(),
-            llm_update("ollama", Some("x"), Some("http://my-ollama.company.com")),
-            None,
-        )
+        let result = prepare(llm_update(
+            "ollama",
+            Some("x"),
+            Some("http://my-ollama.company.com"),
+        ))
         .await;
         if let Err(err) = result {
             assert!(
@@ -4821,28 +4147,6 @@ mod tests {
             get_openrouter_default_model(),
             speedwave_runtime::api::consts::OPENROUTER_DEFAULT_MODEL
         );
-    }
-
-    #[test]
-    fn project_llm_is_unconfigured_in_true_for_fresh_project() {
-        let cfg = make_config_with_active_project();
-        let result = project_llm_is_unconfigured_in(&cfg, "alpha");
-        assert_eq!(result, Ok(true));
-    }
-
-    #[test]
-    fn project_llm_is_unconfigured_in_false_for_configured_provider() {
-        let cfg = make_config_with_active_project();
-        let result = project_llm_is_unconfigured_in(&cfg, "beta");
-        assert_eq!(result, Ok(false));
-    }
-
-    #[test]
-    fn project_llm_is_unconfigured_in_errors_for_unknown_project() {
-        let cfg = make_config_with_active_project();
-        let result = project_llm_is_unconfigured_in(&cfg, "ghost");
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("not found"));
     }
 
     use speedwave_runtime::api::runtime::mock_runtime::MockRuntimeBuilder;
@@ -5249,9 +4553,9 @@ mod tests {
     #[test]
     fn add_project_skips_start_when_no_provider_configured() {
         let (rt, handles) = stopped_stack().build();
-        let cfg = make_config_with_active_project();
-        let recreate = |proj: &str, _rt: &speedwave_runtime::api::runtime::LockedRuntime| {
-            if project_llm_is_unconfigured_in(&cfg, proj).unwrap_or(false) {
+        let resolved = config::ResolvedClaudeConfig::default();
+        let recreate = |_proj: &str, _rt: &speedwave_runtime::api::runtime::LockedRuntime| {
+            if resolved.llm.is_unconfigured() {
                 return Ok(());
             }
             panic!("test project must be unconfigured");
@@ -6035,40 +5339,6 @@ mod tests {
         }
     }
 
-    fn managed_pii(forced: Vec<&str>) -> config::ManagedPiiPolicyConfig {
-        config::ManagedPiiPolicyConfig {
-            forced_policies: forced.into_iter().map(String::from).collect(),
-        }
-    }
-
-    #[test]
-    fn forced_policy_resent_as_enabled_is_not_rejected() {
-        let submitted = vec!["gdpr-art32".to_string(), "my-own".to_string()];
-        assert!(
-            rejected_forced_policies(&submitted, Some(&managed_pii(vec!["gdpr-art32"]))).is_empty(),
-            "a forced id the user kept enabled must save, not error"
-        );
-    }
-
-    #[test]
-    fn dropping_a_forced_policy_is_rejected_by_name() {
-        let submitted = vec!["my-own".to_string()];
-        assert_eq!(
-            rejected_forced_policies(
-                &submitted,
-                Some(&managed_pii(vec!["gdpr-art32", "eu-ai-act-art5"]))
-            ),
-            vec!["gdpr-art32".to_string(), "eu-ai-act-art5".to_string()],
-            "every dropped forced id must be named in the rejection"
-        );
-    }
-
-    #[test]
-    fn no_managed_config_forces_nothing() {
-        assert!(rejected_forced_policies(&[], None).is_empty());
-        assert!(rejected_forced_policies(&[], Some(&managed_pii(vec![]))).is_empty());
-    }
-
     fn custom_policy_input(
         name: &str,
         enabled: bool,
@@ -6115,7 +5385,7 @@ mod tests {
 
     #[test]
     fn build_response_has_no_effective_rules_for_unconfigured_project() {
-        let resolved = speedwave_runtime::api::pii_policy::resolve_pii_policy(None, None).unwrap();
+        let resolved = speedwave_runtime::api::pii_policy::resolve_pii_policy(None, false).unwrap();
         let resp = build_security_policy_response(&resolved, None, false);
         assert!(resp.enabled_policies.is_empty());
         assert!(!resp.pii_ner_enabled);
@@ -6156,7 +5426,7 @@ mod tests {
             pii_ner_enabled: None,
         };
         let resolved =
-            speedwave_runtime::api::pii_policy::resolve_pii_policy(Some(&raw), None).unwrap();
+            speedwave_runtime::api::pii_policy::resolve_pii_policy(Some(&raw), false).unwrap();
         let resp = build_security_policy_response(&resolved, Some(&raw), false);
         assert_eq!(resp.enabled_policies, vec!["my-custom".to_string()]);
         assert!(resp.forced_policies.is_empty());
@@ -6173,12 +5443,13 @@ mod tests {
 
     #[test]
     fn build_response_marks_managed_forced_policies() {
-        let managed = config::ManagedPiiPolicyConfig {
-            forced_policies: vec!["strict".to_string()],
+        let raw = config::PiiPolicyUserConfig {
+            policies: vec!["strict".to_string()],
+            ..Default::default()
         };
         let resolved =
-            speedwave_runtime::api::pii_policy::resolve_pii_policy(None, Some(&managed)).unwrap();
-        let resp = build_security_policy_response(&resolved, None, false);
+            speedwave_runtime::api::pii_policy::resolve_pii_policy(Some(&raw), true).unwrap();
+        let resp = build_security_policy_response(&resolved, Some(&raw), false);
         assert_eq!(resp.enabled_policies, vec!["strict".to_string()]);
         assert_eq!(resp.forced_policies, vec!["strict".to_string()]);
         assert!(!resp.pii_ner_enabled);

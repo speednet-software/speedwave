@@ -2,6 +2,7 @@ use crate::types::check_project;
 use speedwave_runtime::api::config;
 use speedwave_runtime::api::consts;
 use speedwave_runtime::api::plugin;
+use speedwave_runtime::api::settings::{self, ProjectSettings};
 use std::collections::HashMap;
 use tauri::Emitter;
 
@@ -52,34 +53,10 @@ fn instructions_for_ui(verified: bool, instructions: Option<&str>) -> Option<Str
     Some(s.to_string())
 }
 
-pub(crate) fn validate_credential_field(key: &str, value: &str) -> Result<(), String> {
-    if key.contains('/') || key.contains('\\') || key.contains("..") || key.contains('\0') {
-        return Err(format!("invalid field name: {}", key));
-    }
-    if value.contains('\0') {
-        return Err(format!("value for '{}' contains null byte", key));
-    }
-    if value.len() > crate::types::MAX_CREDENTIAL_BYTES {
-        return Err(format!(
-            "value for '{}' exceeds {} bytes",
-            key,
-            crate::types::MAX_CREDENTIAL_BYTES
-        ));
-    }
-    Ok(())
-}
-
 #[tauri::command]
 pub fn get_plugins(project: String) -> Result<PluginsResponse, String> {
     check_project(&project)?;
-    let user_config = config::load_user_config().map_err(|e| e.to_string())?;
-    let project_entry = user_config.projects.iter().find(|p| p.name == project);
-
-    let project_dir = project_entry
-        .map(|p| p.dir.as_str())
-        .ok_or_else(|| format!("project '{}' not found in config", project))?;
-    let integrations =
-        config::resolve_integrations(std::path::Path::new(project_dir), &user_config, &project);
+    let integrations = config::resolve_integrations(&project).map_err(|e| e.to_string())?;
 
     let ui_entries = plugin::list_for_ui();
 
@@ -290,18 +267,13 @@ pub async fn install_plugin(
     if should_auto_enable {
         let plugin_key = manifest.service_id.as_deref().unwrap_or(&manifest.slug);
         let plugin_key = plugin_key.to_string();
-        config::with_config_lock(|| {
-            let mut cfg = config::load_user_config()?;
-            if let Some(active) = cfg.active_project.clone() {
-                if let Some(entry) = cfg.projects.iter_mut().find(|p| p.name == active) {
-                    let integrations = entry.integrations.get_or_insert_with(Default::default);
-                    integrations.set_plugin_enabled(&plugin_key, true);
-                    config::save_user_config(&cfg)?;
-                }
-            }
-            Ok(())
-        })
-        .map_err(|e| e.to_string())?;
+        let active = settings::load_machine()
+            .map_err(|e| e.to_string())?
+            .settings
+            .active_project;
+        if let Some(active) = active {
+            set_plugin_enabled_in_config(&active, &plugin_key, true)?;
+        }
     }
 
     crate::bridges::plugin_bridge_manager::respawn_for(&manifest.slug, &app_handle);
@@ -335,40 +307,39 @@ pub fn remove_plugin(slug: String) -> Result<(), String> {
         if rt.is_available() { Some(&rt) } else { None };
     plugin::remove_plugin(&slug, rt_ref).map_err(|e| e.to_string())?;
 
-    let project_names: Vec<String> = {
-        let cfg = config::load_user_config().map_err(|e| e.to_string())?;
-        cfg.projects.iter().map(|p| p.name.clone()).collect()
-    };
+    let project_names: Vec<String> = settings::load_machine()
+        .map_err(|e| e.to_string())?
+        .settings
+        .projects
+        .iter()
+        .map(|p| p.name.clone())
+        .collect();
 
-    config::with_config_lock(|| {
-        let mut user_config = config::load_user_config()?;
-        let mut changed = false;
-        for project in &mut user_config.projects {
-            if let Some(ps) = project.plugin_settings.as_mut() {
-                if ps.remove(&slug).is_some() {
-                    changed = true;
-                }
-            }
-            if let Some(integrations) = project.integrations.as_mut() {
-                if let Some(plugins) = integrations.plugins.as_mut() {
-                    if plugins.remove(&service_id).is_some() {
-                        changed = true;
-                    }
-                }
-            }
-        }
-        if changed {
-            config::save_user_config(&user_config)?;
-        }
-        Ok(())
-    })
-    .map_err(|e| e.to_string())?;
+    for project_name in &project_names {
+        crate::settings_edit::edit_project(project_name, |stored| {
+            forget_plugin(stored, &slug, &service_id);
+            Ok(())
+        })?;
+    }
 
     for project_name in &project_names {
         remove_plugin_data_in(consts::data_dir(), project_name, &service_id)?;
     }
 
     Ok(())
+}
+
+fn forget_plugin(stored: &mut ProjectSettings, slug: &str, service_id: &str) {
+    if let Some(plugin_settings) = stored.plugin_settings.as_mut() {
+        plugin_settings.remove(slug);
+    }
+    if let Some(plugins) = stored
+        .integrations
+        .as_mut()
+        .and_then(|integrations| integrations.plugins.as_mut())
+    {
+        plugins.remove(service_id);
+    }
 }
 
 fn remove_plugin_data_in(
@@ -380,26 +351,7 @@ fn remove_plugin_data_in(
     if svc_dir.exists() {
         std::fs::remove_dir_all(&svc_dir).map_err(|e| e.to_string())?;
     }
-    remove_oauth_offmount_in(data_dir, project, service_id)
-}
-
-fn remove_oauth_offmount_in(
-    data_dir: &std::path::Path,
-    project: &str,
-    service_id: &str,
-) -> Result<(), String> {
-    plugin::remove_plugin_secrets_in(data_dir, project, service_id).map_err(|e| e.to_string())?;
-    for path in [
-        speedwave_runtime::api::plugin::oauth_state_file_in(data_dir, project, service_id),
-        speedwave_runtime::api::plugin::oauth_seed_file_in(data_dir, project, service_id),
-    ] {
-        if let Err(e) = std::fs::remove_file(&path) {
-            if e.kind() != std::io::ErrorKind::NotFound {
-                return Err(format!("failed to remove {}: {e}", path.display()));
-            }
-        }
-    }
-    Ok(())
+    plugin::remove_plugin_oauth_data_in(data_dir, project, service_id)
 }
 
 #[tauri::command]
@@ -447,18 +399,9 @@ pub(crate) fn set_plugin_enabled_in_config(
     plugin_key: &str,
     enabled: bool,
 ) -> Result<(), String> {
-    config::with_config_lock(|| {
-        let mut user_config = config::load_user_config()?;
-        let entry = user_config
-            .projects
-            .iter_mut()
-            .find(|p| p.name == project)
-            .ok_or_else(|| anyhow::anyhow!("project '{}' not found", project))?;
-        let integrations = entry.integrations.get_or_insert_with(Default::default);
-        integrations.set_plugin_enabled(plugin_key, enabled);
-        config::save_user_config(&user_config)
-    })
-    .map_err(|e| e.to_string())
+    plugin::set_plugin_enabled(project, plugin_key, enabled)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -470,31 +413,11 @@ pub fn save_plugin_credentials(
     check_project(&project)?;
     log::info!("saving plugin credentials for project={project} slug={slug}");
 
-    let manifest = require_verified_with_manifest(&slug)?;
-    save_plugin_credentials_in(consts::data_dir(), &project, &manifest, &credentials)?;
+    let manifest = plugin::require_verified_manifest(&slug)?;
+    plugin::save_plugin_credentials_in(consts::data_dir(), &project, &manifest, &credentials)
+        .map_err(|e| e.to_string())?;
     crate::integrations_cmd::restage_container_secrets(&project);
     Ok(())
-}
-
-fn save_plugin_credentials_in(
-    data_dir: &std::path::Path,
-    project: &str,
-    manifest: &plugin::PluginManifest,
-    credentials: &HashMap<String, String>,
-) -> Result<(), String> {
-    for (key, value) in credentials {
-        let field = manifest
-            .auth_fields
-            .iter()
-            .find(|f| f.key == *key)
-            .ok_or_else(|| format!("field '{}' not allowed for plugin '{}'", key, manifest.slug))?;
-        validate_credential_field(key, value)?;
-        plugin::validate_credential_value(field, value)?;
-    }
-
-    let sid = manifest.service_id.as_deref().unwrap_or(&manifest.slug);
-    plugin::write_plugin_credentials_in(data_dir, project, sid, &manifest.auth_fields, credentials)
-        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -506,7 +429,7 @@ pub fn plugin_save_settings(
     check_project(&project)?;
     log::info!("saving plugin settings for project={project} slug={slug}");
 
-    let manifest = require_verified_with_manifest(&slug)?;
+    let manifest = plugin::require_verified_manifest(&slug)?;
 
     let serialised = serde_json::to_vec(&settings).map_err(|e| e.to_string())?;
     if serialised.len() > consts::PLUGIN_SETTINGS_MAX_BYTES {
@@ -521,21 +444,11 @@ pub fn plugin_save_settings(
         validate_settings_against_schema(&slug, schema, &settings)?;
     }
 
-    config::with_config_lock(|| {
-        let mut user_config = config::load_user_config()?;
-
-        let entry = user_config
-            .projects
-            .iter_mut()
-            .find(|p| p.name == project)
-            .ok_or_else(|| anyhow::anyhow!("project '{}' not found", project))?;
-
-        let ps = entry.plugin_settings.get_or_insert_with(HashMap::new);
+    crate::settings_edit::edit_project(&project, |stored| {
+        let ps = stored.plugin_settings.get_or_insert_with(HashMap::new);
         ps.insert(slug.clone(), settings.clone());
-
-        config::save_user_config(&user_config)
-    })
-    .map_err(|e| e.to_string())?;
+        Ok(())
+    })?;
 
     let sid = manifest.service_id.as_deref().unwrap_or(&slug);
     plugin::write_settings_file(&project, sid, &settings).map_err(|e| e.to_string())?;
@@ -544,28 +457,7 @@ pub fn plugin_save_settings(
 }
 
 fn require_verified(slug: &str) -> Result<(), String> {
-    require_verified_with_manifest(slug).map(|_| ())
-}
-
-pub(crate) fn require_verified_with_manifest(slug: &str) -> Result<plugin::PluginManifest, String> {
-    let entries = plugin::list_for_ui();
-    let entry = entries
-        .into_iter()
-        .find(|e| e.slug == slug)
-        .ok_or_else(|| format!("plugin '{}' not found", slug))?;
-    if entry.verification_status != plugin::VerificationStatus::Verified {
-        return Err(format!(
-            "plugin '{}' is not verified: {}",
-            slug,
-            entry
-                .verification_error
-                .as_deref()
-                .unwrap_or("verification failed")
-        ));
-    }
-    entry
-        .manifest
-        .ok_or_else(|| format!("plugin '{}' has no manifest", slug))
+    plugin::require_verified_manifest(slug).map(|_| ())
 }
 
 fn validate_settings_against_schema(
@@ -591,13 +483,12 @@ pub fn plugin_load_settings(project: String, slug: String) -> Result<serde_json:
 
     require_verified(&slug)?;
 
-    let user_config = config::load_user_config().map_err(|e| e.to_string())?;
+    let loaded = settings::load(&project).map_err(|e| e.to_string())?;
 
-    let value = user_config
-        .projects
-        .iter()
-        .find(|p| p.name == project)
-        .and_then(|entry| entry.plugin_settings.as_ref())
+    let value = loaded
+        .settings
+        .plugin_settings
+        .as_ref()
         .and_then(|ps| ps.get(&slug))
         .cloned()
         .unwrap_or_else(|| serde_json::json!({}));
@@ -610,50 +501,11 @@ pub fn delete_plugin_credentials(project: String, slug: String) -> Result<(), St
     check_project(&project)?;
     log::info!("deleting plugin credentials for project={project} slug={slug}");
 
-    let entries = plugin::list_for_ui();
-    let entry = entries.iter().find(|e| e.slug == slug);
-    let manifest = entry.and_then(|e| e.manifest.as_ref());
-    let sid = manifest
-        .and_then(|m| m.service_id.as_deref())
-        .unwrap_or(slug.as_str());
+    let sid = speedwave_runtime::api::oauth_login::disconnect_plugin(&project, &slug)?;
 
-    delete_plugin_credentials_in(consts::data_dir(), &project, sid, manifest)?;
-
-    config::with_config_lock(|| {
-        let mut user_config = config::load_user_config()?;
-        if let Some(entry) = user_config.projects.iter_mut().find(|p| p.name == project) {
-            let integrations = entry.integrations.get_or_insert_with(Default::default);
-            integrations.set_plugin_enabled(sid, false);
-            config::save_user_config(&user_config)?;
-        }
-        Ok(())
-    })
-    .map_err(|e| e.to_string())?;
+    set_plugin_enabled_in_config(&project, &sid, false)?;
     crate::integrations_cmd::restage_container_secrets(&project);
     Ok(())
-}
-
-fn delete_plugin_credentials_in(
-    data_dir: &std::path::Path,
-    project: &str,
-    sid: &str,
-    manifest: Option<&plugin::PluginManifest>,
-) -> Result<(), String> {
-    let svc_dir = plugin::token_dir_in(data_dir, project, sid);
-    if svc_dir.exists() {
-        let keys: Vec<String> = match manifest {
-            Some(m) => m.auth_fields.iter().map(|f| f.key.clone()).collect(),
-            None => std::fs::read_dir(&svc_dir)
-                .map_err(|e| e.to_string())?
-                .flatten()
-                .filter_map(|e| e.file_name().into_string().ok())
-                .collect(),
-        };
-        for key in &keys {
-            remove_credential_file_guarded(&svc_dir, key)?;
-        }
-    }
-    remove_oauth_offmount_in(data_dir, project, sid)
 }
 
 #[tauri::command]
@@ -665,7 +517,7 @@ pub fn delete_plugin_credential_field(
     check_project(&project)?;
     log::info!("deleting plugin credential field key={key} for project={project} slug={slug}");
 
-    let manifest = require_verified_with_manifest(&slug)?;
+    let manifest = plugin::require_verified_manifest(&slug)?;
     delete_plugin_credential_field_in(consts::data_dir(), &project, &manifest, &key)?;
     crate::integrations_cmd::restage_container_secrets(&project);
     Ok(())
@@ -685,26 +537,13 @@ fn delete_plugin_credential_field_in(
             key, manifest.slug
         ));
     };
-    validate_credential_field(key, "")?;
+    plugin::validate_credential_field(key, "")?;
 
     if field.is_secret {
         plugin::remove_plugin_secret_in(data_dir, project, sid, key).map_err(|e| e.to_string())?;
     }
     let svc_dir = plugin::token_dir_in(data_dir, project, sid);
-    remove_credential_file_guarded(&svc_dir, key)
-}
-
-fn remove_credential_file_guarded(svc_dir: &std::path::Path, key: &str) -> Result<(), String> {
-    let path = svc_dir.join(key);
-    match std::fs::symlink_metadata(&path) {
-        Ok(meta) if meta.file_type().is_symlink() => Err(format!(
-            "refusing to delete '{}': credential entry is a symlink (defence-in-depth — credentials are written via fs::write, never as symlinks)",
-            path.display()
-        )),
-        Ok(_) => std::fs::remove_file(&path).map_err(|e| e.to_string()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!("could not stat credential entry '{key}': {e}")),
-    }
+    speedwave_runtime::api::oauth_login::remove_credential_file_guarded(&svc_dir, key)
 }
 
 #[cfg(test)]
@@ -755,41 +594,6 @@ mod tests {
             .write(&secret_name(project, sid, key), SENTINEL)
             .unwrap();
         std::fs::remove_file(data_dir.join("secret-store.key")).unwrap();
-    }
-
-    fn read_secret(
-        data_dir: &std::path::Path,
-        project: &str,
-        sid: &str,
-        key: &str,
-    ) -> Option<String> {
-        SecretStore::open(data_dir)
-            .unwrap()
-            .read(&secret_name(project, sid, key))
-            .unwrap()
-            .map(|value| value.as_str().to_string())
-    }
-
-    fn no_plaintext(data_dir: &std::path::Path, needle: &str) {
-        assert!(
-            crate::types::test_support::files_containing(data_dir, needle).is_empty(),
-            "a secret is stored as plaintext"
-        );
-    }
-
-    #[test]
-    fn remove_oauth_offmount_deletes_state_and_seed() {
-        let tmp = tempfile::tempdir().unwrap();
-        let state = speedwave_runtime::api::plugin::oauth_state_file_in(tmp.path(), "proj", "svc");
-        let seed = speedwave_runtime::api::plugin::oauth_seed_file_in(tmp.path(), "proj", "svc");
-        std::fs::create_dir_all(state.parent().unwrap()).unwrap();
-        std::fs::write(&state, "{}").unwrap();
-        std::fs::write(&seed, "{}").unwrap();
-
-        remove_oauth_offmount_in(tmp.path(), "proj", "svc").unwrap();
-        assert!(!state.exists(), "state file must be deleted");
-        assert!(!seed.exists(), "seed file must be deleted");
-        remove_oauth_offmount_in(tmp.path(), "proj", "svc").unwrap();
     }
 
     #[test]
@@ -1085,67 +889,6 @@ mod tests {
     }
 
     #[test]
-    fn remove_credential_file_guarded_deletes_within_dir() {
-        let dir = tempfile::tempdir().unwrap();
-        let f = dir.path().join("api_key");
-        std::fs::write(&f, "secret").unwrap();
-        assert!(remove_credential_file_guarded(dir.path(), "api_key").is_ok());
-        assert!(!f.exists(), "file inside the token dir must be deleted");
-    }
-
-    #[test]
-    fn remove_credential_file_guarded_idempotent_when_missing() {
-        let dir = tempfile::tempdir().unwrap();
-        assert!(
-            remove_credential_file_guarded(dir.path(), "never_existed").is_ok(),
-            "deleting a missing file must be an idempotent success"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn remove_credential_file_guarded_refuses_symlink_escape() {
-        let svc = tempfile::tempdir().unwrap();
-        let outside = tempfile::tempdir().unwrap();
-        let victim = outside.path().join("victim");
-        std::fs::write(&victim, "must NOT be deleted").unwrap();
-        std::os::unix::fs::symlink(&victim, svc.path().join("evil")).unwrap();
-
-        let err = remove_credential_file_guarded(svc.path(), "evil").unwrap_err();
-        assert!(err.contains("symlink"), "got: {err}");
-        assert!(
-            victim.exists(),
-            "a file outside the token dir must never be deleted via a symlink"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn remove_credential_file_guarded_refuses_intra_dir_symlink() {
-        let svc = tempfile::tempdir().unwrap();
-        let target = svc.path().join("real");
-        std::fs::write(&target, "real credential").unwrap();
-        std::os::unix::fs::symlink(&target, svc.path().join("alias")).unwrap();
-
-        let err = remove_credential_file_guarded(svc.path(), "alias").unwrap_err();
-        assert!(err.contains("symlink"), "got: {err}");
-        assert!(
-            target.exists(),
-            "an intra-dir symlink target must NOT be unlinked when deleting the alias"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn remove_credential_file_guarded_refuses_dangling_symlink() {
-        let svc = tempfile::tempdir().unwrap();
-        std::os::unix::fs::symlink("/no/such/thing", svc.path().join("ghost")).unwrap();
-
-        let err = remove_credential_file_guarded(svc.path(), "ghost").unwrap_err();
-        assert!(err.contains("symlink"), "got: {err}");
-    }
-
-    #[test]
     fn delete_field_rejects_key_not_in_auth_fields_allowlist() {
         let manifest = plugin::PluginManifest {
             name: "Test".to_string(),
@@ -1196,264 +939,69 @@ mod tests {
         );
     }
 
-    #[test]
-    fn plugin_save_and_load_settings_roundtrip() {
-        let tmp = tempfile::tempdir().unwrap();
-        let config_path = tmp.path().join("config.json");
-
-        let initial_config = config::SpeedwaveUserConfig {
-            projects: vec![config::ProjectUserEntry {
-                name: "test-project".into(),
-                dir: "/tmp/test".into(),
-                claude: None,
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
-            active_project: Some("test-project".into()),
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
-        };
-        let json = serde_json::to_string_pretty(&initial_config).unwrap();
-        std::fs::write(&config_path, &json).unwrap();
-
-        let content = std::fs::read_to_string(&config_path).unwrap();
-        let mut cfg: config::SpeedwaveUserConfig = serde_json::from_str(&content).unwrap();
-        let entry = cfg
-            .projects
-            .iter_mut()
-            .find(|p| p.name == "test-project")
-            .unwrap();
-        let ps = entry.plugin_settings.get_or_insert_with(HashMap::new);
-        let settings = serde_json::json!({"theme": "dark", "max_results": 50});
-        ps.insert("my-plugin".into(), settings.clone());
-        let json_out = serde_json::to_string_pretty(&cfg).unwrap();
-        std::fs::write(&config_path, &json_out).unwrap();
-
-        let content2 = std::fs::read_to_string(&config_path).unwrap();
-        let cfg2: config::SpeedwaveUserConfig = serde_json::from_str(&content2).unwrap();
-        let loaded = cfg2
-            .projects
-            .iter()
-            .find(|p| p.name == "test-project")
-            .and_then(|e| e.plugin_settings.as_ref())
-            .and_then(|ps| ps.get("my-plugin"))
-            .cloned()
-            .unwrap_or_else(|| serde_json::json!({}));
-
-        assert_eq!(loaded, settings);
-    }
-
-    #[test]
-    fn plugin_load_settings_default_empty() {
-        let cfg = config::SpeedwaveUserConfig {
-            projects: vec![config::ProjectUserEntry {
-                name: "test-project".into(),
-                dir: "/tmp/test".into(),
-                claude: None,
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
-            active_project: Some("test-project".into()),
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
-        };
-
-        let loaded = cfg
-            .projects
-            .iter()
-            .find(|p| p.name == "test-project")
-            .and_then(|e| e.plugin_settings.as_ref())
-            .and_then(|ps| ps.get("nonexistent-plugin"))
-            .cloned()
-            .unwrap_or_else(|| serde_json::json!({}));
-
-        assert_eq!(loaded, serde_json::json!({}));
-
-        let cfg2 = config::SpeedwaveUserConfig {
-            projects: vec![config::ProjectUserEntry {
-                name: "test-project".into(),
-                dir: "/tmp/test".into(),
-                claude: None,
-                integrations: None,
-                plugin_settings: Some(HashMap::new()),
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
-            active_project: Some("test-project".into()),
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
-        };
-
-        let loaded2 = cfg2
-            .projects
-            .iter()
-            .find(|p| p.name == "test-project")
-            .and_then(|e| e.plugin_settings.as_ref())
-            .and_then(|ps| ps.get("nonexistent-plugin"))
-            .cloned()
-            .unwrap_or_else(|| serde_json::json!({}));
-
-        assert_eq!(loaded2, serde_json::json!({}));
-
-        let loaded3 = cfg
-            .projects
-            .iter()
-            .find(|p| p.name == "unknown-project")
-            .and_then(|e| e.plugin_settings.as_ref())
-            .and_then(|ps| ps.get("my-plugin"))
-            .cloned()
-            .unwrap_or_else(|| serde_json::json!({}));
-
-        assert_eq!(loaded3, serde_json::json!({}));
-    }
-
-    #[test]
-    fn remove_plugin_cleans_settings_from_config() {
-        let mut cfg = config::SpeedwaveUserConfig {
-            projects: vec![
-                config::ProjectUserEntry {
-                    name: "proj-a".into(),
-                    dir: "/tmp/a".into(),
-                    claude: None,
-                    integrations: None,
-                    plugin_settings: Some(HashMap::from([
-                        ("my-plugin".into(), serde_json::json!({"key": "val"})),
-                        ("other-plugin".into(), serde_json::json!({"x": 1})),
-                    ])),
-                    policy: None,
-                    effort_pin: None,
-                    read_only: false,
-                },
-                config::ProjectUserEntry {
-                    name: "proj-b".into(),
-                    dir: "/tmp/b".into(),
-                    claude: None,
-                    integrations: None,
-                    plugin_settings: Some(HashMap::from([(
-                        "my-plugin".into(),
-                        serde_json::json!({"k": "v"}),
-                    )])),
-                    policy: None,
-                    effort_pin: None,
-                    read_only: false,
-                },
-            ],
-            active_project: None,
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
-        };
-
-        let slug = "my-plugin";
-        for project in &mut cfg.projects {
-            if let Some(ps) = project.plugin_settings.as_mut() {
-                ps.remove(slug);
-            }
-        }
-
-        let ps_a = cfg.projects[0].plugin_settings.as_ref().unwrap();
-        assert!(!ps_a.contains_key("my-plugin"));
-        assert!(ps_a.contains_key("other-plugin"));
-
-        let ps_b = cfg.projects[1].plugin_settings.as_ref().unwrap();
-        assert!(!ps_b.contains_key("my-plugin"));
-    }
-
-    #[test]
-    fn remove_plugin_cleans_integration_entries_from_config() {
-        let mut cfg = config::SpeedwaveUserConfig {
-            projects: vec![
-                config::ProjectUserEntry {
-                    name: "proj-a".into(),
-                    dir: "/tmp/a".into(),
-                    claude: None,
-                    integrations: Some(config::IntegrationsConfig {
-                        plugins: Some(HashMap::from([(
-                            "example-plugin".into(),
-                            config::IntegrationConfig {
-                                enabled: Some(true),
-                                ..Default::default()
-                            },
-                        )])),
-                        ..Default::default()
-                    }),
-                    plugin_settings: None,
-                    policy: None,
-                    effort_pin: None,
-                    read_only: false,
-                },
-                config::ProjectUserEntry {
-                    name: "proj-b".into(),
-                    dir: "/tmp/b".into(),
-                    claude: None,
-                    integrations: Some(config::IntegrationsConfig {
-                        plugins: Some(HashMap::from([
+    fn plugin_project(
+        slug_settings: &[(&str, serde_json::Value)],
+        plugins: &[(&str, bool)],
+    ) -> ProjectSettings {
+        ProjectSettings {
+            plugin_settings: Some(
+                slug_settings
+                    .iter()
+                    .map(|(slug, value)| ((*slug).to_string(), value.clone()))
+                    .collect(),
+            ),
+            integrations: Some(config::IntegrationsConfig {
+                plugins: Some(
+                    plugins
+                        .iter()
+                        .map(|(key, enabled)| {
                             (
-                                "example-plugin".into(),
+                                (*key).to_string(),
                                 config::IntegrationConfig {
-                                    enabled: Some(true),
+                                    enabled: Some(*enabled),
                                     ..Default::default()
                                 },
-                            ),
-                            (
-                                "other".into(),
-                                config::IntegrationConfig {
-                                    enabled: Some(false),
-                                    ..Default::default()
-                                },
-                            ),
-                        ])),
-                        ..Default::default()
-                    }),
-                    plugin_settings: None,
-                    policy: None,
-                    effort_pin: None,
-                    read_only: false,
-                },
-            ],
-            active_project: None,
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
-        };
-
-        let service_id = "example-plugin";
-        for project in &mut cfg.projects {
-            if let Some(integrations) = project.integrations.as_mut() {
-                if let Some(plugins) = integrations.plugins.as_mut() {
-                    plugins.remove(service_id);
-                }
-            }
+                            )
+                        })
+                        .collect(),
+                ),
+                ..Default::default()
+            }),
+            ..Default::default()
         }
+    }
 
-        let plugins_a = cfg.projects[0]
+    #[test]
+    fn forgetting_a_plugin_drops_its_settings_and_integration_entry_only() {
+        let mut project = plugin_project(
+            &[
+                ("my-plugin", serde_json::json!({"key": "val"})),
+                ("other-plugin", serde_json::json!({"x": 1})),
+            ],
+            &[("example-plugin", true), ("other", false)],
+        );
+        forget_plugin(&mut project, "my-plugin", "example-plugin");
+
+        let settings = project.plugin_settings.as_ref().unwrap();
+        assert!(!settings.contains_key("my-plugin"));
+        assert!(settings.contains_key("other-plugin"));
+        let plugins = project
             .integrations
             .as_ref()
             .unwrap()
             .plugins
             .as_ref()
             .unwrap();
-        assert!(!plugins_a.contains_key("example-plugin"));
+        assert!(!plugins.contains_key("example-plugin"));
+        assert!(plugins.contains_key("other"));
+    }
 
-        let plugins_b = cfg.projects[1]
-            .integrations
-            .as_ref()
-            .unwrap()
-            .plugins
-            .as_ref()
-            .unwrap();
-        assert!(!plugins_b.contains_key("example-plugin"));
-        assert!(plugins_b.contains_key("other"));
+    #[test]
+    fn forgetting_a_plugin_leaves_a_project_without_plugin_data_alone() {
+        let mut project = ProjectSettings::default();
+        forget_plugin(&mut project, "my-plugin", "example-plugin");
+        assert!(project.plugin_settings.is_none());
+        assert!(project.integrations.is_none());
     }
 
     #[test]
@@ -1535,30 +1083,6 @@ mod tests {
         }
 
         assert!(!dir.exists());
-    }
-
-    #[test]
-    fn credential_field_validation_rejects_path_traversal() {
-        assert!(validate_credential_field("../../etc/passwd", "val").is_err());
-        assert!(validate_credential_field("foo\\bar", "val").is_err());
-        assert!(validate_credential_field("foo..bar", "val").is_err());
-        assert!(validate_credential_field("valid_key", "val").is_ok());
-    }
-
-    #[test]
-    fn credential_field_validation_rejects_null_bytes() {
-        assert!(validate_credential_field("key\0evil", "val").is_err());
-        assert!(validate_credential_field("key", "val\0ue").is_err());
-    }
-
-    #[test]
-    fn credential_value_length_limit() {
-        let max_len = crate::types::MAX_CREDENTIAL_BYTES;
-        let at_limit = "a".repeat(max_len);
-        assert!(validate_credential_field("key", &at_limit).is_ok());
-
-        let over_limit = "a".repeat(max_len + 1);
-        assert!(validate_credential_field("key", &over_limit).is_err());
     }
 
     #[test]
@@ -1750,46 +1274,6 @@ mod tests {
         assert_eq!(plugin_key, "example-plugin");
     }
 
-    #[test]
-    fn auto_enable_writes_plugin_enabled_to_active_project_config() {
-        let mut cfg = config::SpeedwaveUserConfig {
-            projects: vec![config::ProjectUserEntry {
-                name: "my-project".into(),
-                dir: "/tmp/test".into(),
-                claude: None,
-                integrations: None,
-                plugin_settings: None,
-                policy: None,
-                effort_pin: None,
-                read_only: false,
-            }],
-            active_project: Some("my-project".into()),
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
-        };
-        let plugin_key = "my-skills";
-        if let Some(active) = cfg.active_project.clone() {
-            if let Some(entry) = cfg.projects.iter_mut().find(|p| p.name == active) {
-                let integrations = entry.integrations.get_or_insert_with(Default::default);
-                integrations.set_plugin_enabled(plugin_key, true);
-            }
-        }
-        let enabled = cfg
-            .projects
-            .iter()
-            .find(|p| p.name == "my-project")
-            .and_then(|e| e.integrations.as_ref())
-            .and_then(|i| i.plugins.as_ref())
-            .and_then(|p| p.get(plugin_key))
-            .and_then(|e| e.enabled)
-            .unwrap_or(false);
-        assert!(
-            enabled,
-            "auto-enable should write plugin_key=true to active project config"
-        );
-    }
-
     fn manifest_with_auth_fields(auth_fields: Vec<plugin::AuthFieldDef>) -> plugin::PluginManifest {
         plugin::PluginManifest {
             name: "Test".to_string(),
@@ -1838,251 +1322,6 @@ mod tests {
             .collect()
     }
 
-    fn fs_snapshot(
-        root: &std::path::Path,
-    ) -> std::collections::BTreeMap<std::path::PathBuf, Option<Vec<u8>>> {
-        fn walk(
-            root: &std::path::Path,
-            dir: &std::path::Path,
-            out: &mut std::collections::BTreeMap<std::path::PathBuf, Option<Vec<u8>>>,
-        ) {
-            for entry in std::fs::read_dir(dir).unwrap() {
-                let path = entry.unwrap().path();
-                let rel = path.strip_prefix(root).unwrap().to_path_buf();
-                if path.is_dir() {
-                    out.insert(rel, None);
-                    walk(root, &path, out);
-                } else {
-                    out.insert(rel, Some(std::fs::read(&path).unwrap()));
-                }
-            }
-        }
-        let mut out = std::collections::BTreeMap::new();
-        walk(root, root, &mut out);
-        out
-    }
-
-    fn assert_owner_only_file(path: &std::path::Path) {
-        let meta = std::fs::metadata(path).unwrap();
-        assert!(meta.is_file(), "{} must be a regular file", path.display());
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            assert_eq!(
-                meta.permissions().mode() & 0o777,
-                0o600,
-                "{} must be chmod 600",
-                path.display()
-            );
-        }
-    }
-
-    fn token_file_names(svc_dir: &std::path::Path) -> Vec<String> {
-        let mut names: Vec<String> = std::fs::read_dir(svc_dir)
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        names.sort();
-        names
-    }
-
-    #[test]
-    fn save_plugin_credentials_in_routes_secrets_to_the_store_and_the_rest_to_files() {
-        let tmp = tempfile::tempdir().unwrap();
-        let manifest = manifest_with_auth_fields(vec![
-            auth_field("api_key", false, None),
-            plain_field("host_url", false, Some("https://.*")),
-            plain_field("client_id", true, None),
-            auth_field("client_secret", true, None),
-        ]);
-        let creds = credentials(&[
-            ("api_key", SENTINEL),
-            ("host_url", "https://example.test"),
-            ("client_id", "cid-1"),
-            ("client_secret", SENTINEL),
-        ]);
-
-        save_plugin_credentials_in(tmp.path(), "proj", &manifest, &creds).unwrap();
-
-        let svc_dir = plugin::token_dir_in(tmp.path(), "proj", "test-plugin");
-        assert_eq!(token_file_names(&svc_dir), ["host_url"]);
-        assert_eq!(
-            std::fs::read_to_string(svc_dir.join("host_url")).unwrap(),
-            "https://example.test"
-        );
-        assert_owner_only_file(&svc_dir.join("host_url"));
-        assert_eq!(
-            read_secret(tmp.path(), "proj", "test-plugin", "api_key").as_deref(),
-            Some(SENTINEL)
-        );
-        assert_eq!(
-            read_secret(tmp.path(), "proj", "test-plugin", "client_secret").as_deref(),
-            Some(SENTINEL)
-        );
-        no_plaintext(tmp.path(), SENTINEL);
-
-        let seed_path = plugin::oauth_seed_file_in(tmp.path(), "proj", "test-plugin");
-        let seed: HashMap<String, String> =
-            serde_json::from_str(&std::fs::read_to_string(&seed_path).unwrap()).unwrap();
-        assert_eq!(seed, credentials(&[("client_id", "cid-1")]));
-        assert_owner_only_file(&seed_path);
-    }
-
-    #[test]
-    fn save_plugin_credentials_in_writes_nothing_when_a_secret_is_empty() {
-        let tmp = tempfile::tempdir().unwrap();
-        let manifest = manifest_with_auth_fields(vec![
-            auth_field("api_key", false, None),
-            plain_field("host_url", false, None),
-        ]);
-        let creds = credentials(&[("api_key", ""), ("host_url", "https://example.test")]);
-
-        let result = save_plugin_credentials_in(tmp.path(), "proj", &manifest, &creds);
-
-        assert!(result.is_err());
-        assert!(fs_snapshot(tmp.path()).is_empty());
-    }
-
-    #[test]
-    fn save_plugin_credentials_in_writes_nothing_when_one_field_fails_its_pattern() {
-        let tmp = tempfile::tempdir().unwrap();
-        let manifest = manifest_with_auth_fields(vec![
-            auth_field("api_key", false, None),
-            auth_field("webhook_url", false, Some("https://.*")),
-        ]);
-        let creds = credentials(&[
-            ("api_key", "sk-live-123"),
-            ("webhook_url", "http://insecure.test"),
-        ]);
-
-        let err = save_plugin_credentials_in(tmp.path(), "proj", &manifest, &creds).unwrap_err();
-
-        assert_eq!(err, "webhook_url has the wrong format");
-        assert!(
-            fs_snapshot(tmp.path()).is_empty(),
-            "a rejected save must not create the service dir or any credential file"
-        );
-    }
-
-    #[test]
-    fn save_plugin_credentials_in_accepts_an_empty_map_and_writes_no_files() {
-        let tmp = tempfile::tempdir().unwrap();
-        let manifest = manifest_with_auth_fields(vec![
-            auth_field("api_key", false, None),
-            plain_field("client_id", true, None),
-        ]);
-
-        save_plugin_credentials_in(tmp.path(), "proj", &manifest, &HashMap::new()).unwrap();
-
-        assert!(
-            fs_snapshot(tmp.path()).is_empty(),
-            "an empty save must not create a token dir, a secret, a key or an OAuth seed"
-        );
-    }
-
-    #[test]
-    fn save_plugin_credentials_in_rejects_an_undeclared_key_without_touching_disk() {
-        let tmp = tempfile::tempdir().unwrap();
-        let manifest = manifest_with_auth_fields(vec![auth_field("api_key", false, None)]);
-
-        for bad_key in ["secret_token", "../../etc/passwd"] {
-            let creds = credentials(&[("api_key", "sk-live-123"), (bad_key, "x")]);
-            let err =
-                save_plugin_credentials_in(tmp.path(), "proj", &manifest, &creds).unwrap_err();
-            assert_eq!(
-                err,
-                format!("field '{bad_key}' not allowed for plugin 'test-plugin'")
-            );
-        }
-        assert!(
-            fs_snapshot(tmp.path()).is_empty(),
-            "an undeclared key must not create anything"
-        );
-    }
-
-    #[test]
-    fn save_plugin_credentials_in_rejects_a_null_byte_value_without_touching_disk() {
-        let tmp = tempfile::tempdir().unwrap();
-        let manifest = manifest_with_auth_fields(vec![
-            auth_field("api_key", false, None),
-            auth_field("client_secret", true, None),
-        ]);
-        let creds = credentials(&[("api_key", "sk-live-123"), ("client_secret", "bad\0secret")]);
-
-        let err = save_plugin_credentials_in(tmp.path(), "proj", &manifest, &creds).unwrap_err();
-
-        assert_eq!(err, "value for 'client_secret' contains null byte");
-        assert!(fs_snapshot(tmp.path()).is_empty());
-    }
-
-    #[test]
-    fn save_plugin_credentials_in_leaves_existing_files_byte_identical_when_a_field_fails() {
-        let tmp = tempfile::tempdir().unwrap();
-        let manifest = manifest_with_auth_fields(vec![
-            auth_field("api_key", false, None),
-            plain_field("webhook_url", false, Some("https://.*")),
-            plain_field("client_id", true, None),
-        ]);
-        let planted = credentials(&[
-            ("api_key", "old-key"),
-            ("webhook_url", "https://old.test"),
-            ("client_id", "old-cid"),
-        ]);
-        save_plugin_credentials_in(tmp.path(), "proj", &manifest, &planted).unwrap();
-        let before = fs_snapshot(tmp.path());
-        assert!(
-            before.values().filter(|v| v.is_some()).count() >= 4,
-            "plant: the install key, the secret, one token file and the OAuth seed"
-        );
-
-        let rejected = credentials(&[
-            ("api_key", "new-key"),
-            ("webhook_url", "ftp://not-https.test"),
-            ("client_id", "new-cid"),
-        ]);
-        save_plugin_credentials_in(tmp.path(), "proj", &manifest, &rejected).unwrap_err();
-
-        assert_eq!(
-            fs_snapshot(tmp.path()),
-            before,
-            "a rejected save must leave every existing file byte-identical"
-        );
-    }
-
-    #[test]
-    fn save_plugin_credentials_in_replaces_stored_values_on_a_later_save() {
-        let tmp = tempfile::tempdir().unwrap();
-        let manifest = manifest_with_auth_fields(vec![
-            auth_field("api_key", false, None),
-            plain_field("host_url", false, None),
-            plain_field("client_id", true, None),
-        ]);
-        let first = credentials(&[
-            ("api_key", "old-key"),
-            ("host_url", "https://old.test"),
-            ("client_id", "old-cid"),
-        ]);
-        save_plugin_credentials_in(tmp.path(), "proj", &manifest, &first).unwrap();
-
-        let second = credentials(&[("api_key", "new-key"), ("client_id", "new-cid")]);
-        save_plugin_credentials_in(tmp.path(), "proj", &manifest, &second).unwrap();
-
-        let svc_dir = plugin::token_dir_in(tmp.path(), "proj", "test-plugin");
-        assert_eq!(
-            read_secret(tmp.path(), "proj", "test-plugin", "api_key").as_deref(),
-            Some("new-key")
-        );
-        assert_eq!(
-            std::fs::read_to_string(svc_dir.join("host_url")).unwrap(),
-            "https://old.test"
-        );
-        assert_owner_only_file(&svc_dir.join("host_url"));
-        let seed_path = plugin::oauth_seed_file_in(tmp.path(), "proj", "test-plugin");
-        let seed: HashMap<String, String> =
-            serde_json::from_str(&std::fs::read_to_string(seed_path).unwrap()).unwrap();
-        assert_eq!(seed, credentials(&[("client_id", "new-cid")]));
-    }
-
     #[test]
     fn deleting_a_secret_field_removes_it_from_the_store_and_keeps_the_others() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2091,7 +1330,7 @@ mod tests {
             auth_field("other_key", false, None),
             plain_field("host_url", false, None),
         ]);
-        save_plugin_credentials_in(
+        plugin::save_plugin_credentials_in(
             tmp.path(),
             "proj",
             &manifest,
@@ -2131,68 +1370,6 @@ mod tests {
             delete_plugin_credential_field_in(tmp.path(), "proj", &manifest, "other").unwrap_err();
 
         assert!(err.contains("not declared"));
-        assert!(secret_exists_in(
-            tmp.path(),
-            &secret_name("proj", "test-plugin", "api_key")
-        ));
-    }
-
-    #[test]
-    fn deleting_all_credentials_removes_files_secrets_state_and_seed() {
-        let tmp = tempfile::tempdir().unwrap();
-        let manifest = manifest_with_auth_fields(vec![
-            auth_field("api_key", false, None),
-            plain_field("host_url", false, None),
-        ]);
-        save_plugin_credentials_in(
-            tmp.path(),
-            "proj",
-            &manifest,
-            &credentials(&[("api_key", SENTINEL), ("host_url", "https://x.test")]),
-        )
-        .unwrap();
-        for field in ["access_token", "refresh_token", "client_secret"] {
-            plant_secret(tmp.path(), "proj", "test-plugin", field, SENTINEL);
-        }
-        plant_secret(tmp.path(), "proj", "other-plugin", "api_key", "other");
-        write_oauth_state(
-            tmp.path(),
-            "proj",
-            "test-plugin",
-            "2026-01-01T00:00:00.000Z",
-        );
-        let seed = plugin::oauth_seed_file_in(tmp.path(), "proj", "test-plugin");
-        std::fs::write(&seed, "{}").unwrap();
-
-        delete_plugin_credentials_in(tmp.path(), "proj", "test-plugin", Some(&manifest)).unwrap();
-
-        for field in ["api_key", "access_token", "refresh_token", "client_secret"] {
-            assert!(!secret_exists_in(
-                tmp.path(),
-                &secret_name("proj", "test-plugin", field)
-            ));
-        }
-        assert!(secret_exists_in(
-            tmp.path(),
-            &secret_name("proj", "other-plugin", "api_key")
-        ));
-        assert!(!plugin::token_dir_in(tmp.path(), "proj", "test-plugin")
-            .join("host_url")
-            .exists());
-        assert!(!seed.exists());
-        assert!(!plugin::oauth_state_file_in(tmp.path(), "proj", "test-plugin").exists());
-        delete_plugin_credentials_in(tmp.path(), "proj", "test-plugin", Some(&manifest)).unwrap();
-    }
-
-    #[test]
-    fn deleting_credentials_with_a_missing_install_key_reports_the_error() {
-        let tmp = tempfile::tempdir().unwrap();
-        plant_secret_without_install_key(tmp.path(), "proj", "test-plugin", "api_key");
-
-        let err =
-            delete_plugin_credentials_in(tmp.path(), "proj", "test-plugin", None).unwrap_err();
-
-        assert!(!err.contains(SENTINEL));
         assert!(secret_exists_in(
             tmp.path(),
             &secret_name("proj", "test-plugin", "api_key")

@@ -1,9 +1,9 @@
 use std::path::{Path, PathBuf};
 
-use speedwave_runtime::api::config::{self, SpeedwaveUserConfig};
 use speedwave_runtime::api::consts;
 use speedwave_runtime::api::runtime::{detect_runtime, LockedRuntime};
 use speedwave_runtime::api::session::CliSessionGuard;
+use speedwave_runtime::api::settings::{apply_managed_change, MachineSettings};
 use speedwave_runtime::api::validation;
 use speedwave_secret_store::{secret_store_state, unreadable_integration_messages};
 
@@ -15,7 +15,6 @@ use crate::redact_err;
 pub(crate) struct ProjectContext {
     pub(crate) name: String,
     pub(crate) dir: PathBuf,
-    pub(crate) user_config: SpeedwaveUserConfig,
 }
 
 pub(crate) struct Prepared {
@@ -42,10 +41,14 @@ impl Prepared {
     }
 }
 
-pub(crate) fn prepare(action: &CliAction, data_dir: &Path) -> anyhow::Result<Prepared> {
+pub(crate) fn prepare(
+    action: &CliAction,
+    data_dir: &Path,
+    load_machine: impl FnOnce() -> anyhow::Result<MachineSettings>,
+) -> anyhow::Result<Prepared> {
     let needs = command_needs(action);
     let project = if needs.project {
-        Some(resolve_project(action, data_dir)?)
+        Some(resolve_project(action, data_dir, load_machine)?)
     } else {
         None
     };
@@ -58,6 +61,9 @@ pub(crate) fn prepare(action: &CliAction, data_dir: &Path) -> anyhow::Result<Pre
     if needs.runtime == RuntimeNeed::Start {
         speedwave_runtime::api::provision::ensure_windows_invariants();
     }
+    if let (Some(project), Some(runtime)) = (&project, &runtime) {
+        report_managed_change(runtime, &project.name);
+    }
     Ok(Prepared {
         project,
         runtime,
@@ -65,19 +71,37 @@ pub(crate) fn prepare(action: &CliAction, data_dir: &Path) -> anyhow::Result<Pre
     })
 }
 
-fn resolve_project(action: &CliAction, data_dir: &Path) -> anyhow::Result<ProjectContext> {
-    let user_config = config::load_user_config_from(&data_dir.join("config.json"))
-        .map_err(|e| anyhow::anyhow!("Failed to load config: {}", redact_err(&e)))?;
-    let name = resolve_action_project(action, &user_config)?;
+fn report_managed_change(runtime: &LockedRuntime, project: &str) {
+    match apply_managed_change(runtime, project, None) {
+        Ok(applied) => {
+            if let Some(notice) = managed_change_notice(&applied.fields) {
+                err!("{notice}");
+            }
+        }
+        Err(e) => err!(
+            "Warning: the change from your organization could not be applied: {}",
+            redact_err(&e)
+        ),
+    }
+}
+
+fn managed_change_notice(fields: &[String]) -> Option<String> {
+    (!fields.is_empty()).then(|| format!("Organization settings applied: {}", fields.join(", ")))
+}
+
+fn resolve_project(
+    action: &CliAction,
+    data_dir: &Path,
+    load_machine: impl FnOnce() -> anyhow::Result<MachineSettings>,
+) -> anyhow::Result<ProjectContext> {
+    let machine =
+        load_machine().map_err(|e| anyhow::anyhow!("Failed to load config: {}", redact_err(&e)))?;
+    let name = resolve_action_project(action, &machine)?;
     validation::validate_project_name(&name)?;
-    let dir = project_dir(&user_config, &name)?;
+    let dir = project_dir(&machine, &name)?;
     cli_logger::attach_file(&consts::cli_log_path_under(data_dir, &name));
     ensure_secret_store_ready(data_dir, &name);
-    Ok(ProjectContext {
-        name,
-        dir,
-        user_config,
-    })
+    Ok(ProjectContext { name, dir })
 }
 
 fn ensure_secret_store_ready(data_dir: &Path, project: &str) {
@@ -94,29 +118,18 @@ fn secret_store_start_error(data_dir: &Path) -> Option<String> {
     secret_store_state(data_dir).refusal("Open Speedwave Desktop to continue.")
 }
 
-fn resolve_action_project(
-    action: &CliAction,
-    user_config: &SpeedwaveUserConfig,
-) -> anyhow::Result<String> {
-    match action {
-        CliAction::Run(Some(name))
-        | CliAction::Login(Some(name))
-        | CliAction::Logout(Some(name))
-        | CliAction::Update(Some(name))
-        | CliAction::PluginEnable { project: name, .. }
-        | CliAction::PluginDisable { project: name, .. } => {
-            user_config.require_project(name)?;
-            Ok(name.clone())
-        }
-        _ => resolve_project_fallback(user_config),
+fn resolve_action_project(action: &CliAction, machine: &MachineSettings) -> anyhow::Result<String> {
+    match action.explicit_project() {
+        Some(name) => machine.require_project(name).map(|_| name.to_string()),
+        None => resolve_project_fallback(machine),
     }
 }
 
-fn resolve_project_fallback(user_config: &SpeedwaveUserConfig) -> anyhow::Result<String> {
-    user_config
+fn resolve_project_fallback(machine: &MachineSettings) -> anyhow::Result<String> {
+    machine
         .active_project
         .clone()
-        .or_else(|| user_config.projects.first().map(|p| p.name.clone()))
+        .or_else(|| machine.projects.first().map(|p| p.name.clone()))
         .ok_or_else(|| {
             anyhow::anyhow!(
                 "No project configured. Run `speedwave init` or complete the Speedwave.app setup."
@@ -124,18 +137,18 @@ fn resolve_project_fallback(user_config: &SpeedwaveUserConfig) -> anyhow::Result
         })
 }
 
-fn project_dir(user_config: &SpeedwaveUserConfig, name: &str) -> anyhow::Result<PathBuf> {
-    user_config
-        .find_project(name)
+fn project_dir(machine: &MachineSettings, name: &str) -> anyhow::Result<PathBuf> {
+    machine
+        .require_project(name)
         .map(|p| PathBuf::from(&p.dir))
-        .ok_or_else(|| {
-            let available = user_config
+        .map_err(|error| {
+            let available = machine
                 .projects
                 .iter()
                 .map(|p| p.name.as_str())
                 .collect::<Vec<_>>()
                 .join(", ");
-            anyhow::anyhow!("project '{name}' not found in config. Available projects: {available}")
+            anyhow::anyhow!("{error}. Available projects: {available}")
         })
 }
 
@@ -189,31 +202,36 @@ fn acquire_session(data_dir: &Path) -> Option<CliSessionGuard> {
 )]
 mod tests {
     use super::*;
+    use speedwave_runtime::api::settings::RegisteredProject;
 
-    fn proj(name: &str) -> config::ProjectUserEntry {
-        config::ProjectUserEntry {
+    fn proj(name: &str) -> RegisteredProject {
+        RegisteredProject {
             name: name.to_string(),
             dir: format!("/projects/{name}"),
-            claude: None,
-            integrations: None,
-            plugin_settings: None,
-            policy: None,
-            effort_pin: None,
-            read_only: false,
         }
     }
 
-    fn config_with(
-        projects: Vec<config::ProjectUserEntry>,
-        active: Option<&str>,
-    ) -> config::SpeedwaveUserConfig {
-        config::SpeedwaveUserConfig {
+    fn config_with(projects: Vec<RegisteredProject>, active: Option<&str>) -> MachineSettings {
+        MachineSettings {
             projects,
             active_project: active.map(str::to_string),
-            selected_ide: None,
-            ui: None,
-            telemetry: None,
+            ..MachineSettings::default()
         }
+    }
+
+    #[test]
+    fn an_applied_change_from_the_organization_is_announced_with_its_fields() {
+        let fields = vec!["access mode".to_string(), "telemetry policy".to_string()];
+
+        assert_eq!(
+            managed_change_notice(&fields).as_deref(),
+            Some("Organization settings applied: access mode, telemetry policy")
+        );
+    }
+
+    #[test]
+    fn no_applied_field_means_no_announcement() {
+        assert_eq!(managed_change_notice(&[]), None);
     }
 
     #[test]
@@ -237,15 +255,9 @@ mod tests {
     #[test]
     fn resolve_fallback_ignores_cwd() {
         let cwd = std::env::current_dir().unwrap();
-        let cwd_project = config::ProjectUserEntry {
+        let cwd_project = RegisteredProject {
             name: "here".to_string(),
             dir: cwd.to_string_lossy().to_string(),
-            claude: None,
-            integrations: None,
-            plugin_settings: None,
-            policy: None,
-            effort_pin: None,
-            read_only: false,
         };
         let cfg = config_with(vec![proj("alpha"), cwd_project], Some("alpha"));
         assert_eq!(resolve_project_fallback(&cfg).unwrap(), "alpha");
@@ -278,7 +290,7 @@ mod tests {
         let action = CliAction::Run(Some("typo".to_string()));
         let err = resolve_action_project(&action, &cfg).unwrap_err();
         assert!(
-            err.to_string().contains("not found in config"),
+            err.to_string().contains("is not registered"),
             "expected not-found error, got: {err}"
         );
     }
@@ -297,24 +309,26 @@ mod tests {
         assert_eq!(resolve_action_project(&action, &cfg).unwrap(), "beta");
     }
 
-    fn write_config(data_dir: &Path, cfg: &SpeedwaveUserConfig) {
-        std::fs::write(
-            data_dir.join("config.json"),
-            serde_json::to_string(cfg).unwrap(),
-        )
-        .unwrap();
-    }
-
     fn cli_log_exists(data_dir: &Path, project: &str) -> bool {
         consts::cli_log_path_under(data_dir, project).exists()
     }
 
-    fn prepared_project(action: &CliAction, data_dir: &Path) -> ProjectContext {
-        prepare(action, data_dir).unwrap().take_project().unwrap()
+    fn prepared_project(
+        action: &CliAction,
+        data_dir: &Path,
+        machine: MachineSettings,
+    ) -> ProjectContext {
+        prepare(action, data_dir, || Ok(machine))
+            .unwrap()
+            .take_project()
+            .unwrap()
     }
 
-    fn prepare_error(action: &CliAction, data_dir: &Path) -> String {
-        format!("{:#}", prepare(action, data_dir).err().unwrap())
+    fn prepare_error(action: &CliAction, data_dir: &Path, machine: MachineSettings) -> String {
+        format!(
+            "{:#}",
+            prepare(action, data_dir, || Ok(machine)).err().unwrap()
+        )
     }
 
     fn enable(project: &str) -> CliAction {
@@ -382,12 +396,13 @@ mod tests {
     #[test]
     fn prepare_uses_the_explicit_project_and_creates_its_cli_log() {
         let data = tempfile::tempdir().unwrap();
-        write_config(
-            data.path(),
-            &config_with(vec![proj("alpha"), proj("beta")], Some("alpha")),
-        );
+        let machine = config_with(vec![proj("alpha"), proj("beta")], Some("alpha"));
 
-        let project = prepared_project(&CliAction::Logout(Some("beta".to_string())), data.path());
+        let project = prepared_project(
+            &CliAction::Logout(Some("beta".to_string())),
+            data.path(),
+            machine,
+        );
 
         assert_eq!(project.name, "beta");
         assert_eq!(project.dir, PathBuf::from("/projects/beta"));
@@ -398,12 +413,9 @@ mod tests {
     #[test]
     fn prepare_defaults_to_the_active_project() {
         let data = tempfile::tempdir().unwrap();
-        write_config(
-            data.path(),
-            &config_with(vec![proj("alpha"), proj("beta")], Some("beta")),
-        );
+        let machine = config_with(vec![proj("alpha"), proj("beta")], Some("beta"));
 
-        let project = prepared_project(&CliAction::Logout(None), data.path());
+        let project = prepared_project(&CliAction::Logout(None), data.path(), machine);
 
         assert_eq!(project.name, "beta");
         assert!(cli_log_exists(data.path(), "beta"));
@@ -412,36 +424,23 @@ mod tests {
     #[test]
     fn prepare_defaults_to_the_first_project_when_none_is_active() {
         let data = tempfile::tempdir().unwrap();
-        write_config(
-            data.path(),
-            &config_with(vec![proj("alpha"), proj("beta")], None),
-        );
+        let machine = config_with(vec![proj("alpha"), proj("beta")], None);
 
-        let project = prepared_project(&CliAction::Logout(None), data.path());
+        let project = prepared_project(&CliAction::Logout(None), data.path(), machine);
 
         assert_eq!(project.name, "alpha");
         assert!(cli_log_exists(data.path(), "alpha"));
     }
 
     #[test]
-    fn prepare_hands_over_the_loaded_user_config() {
-        let data = tempfile::tempdir().unwrap();
-        write_config(
-            data.path(),
-            &config_with(vec![proj("alpha"), proj("beta")], Some("beta")),
-        );
-
-        let project = prepared_project(&CliAction::Logout(None), data.path());
-
-        assert_eq!(project.user_config.projects.len(), 2);
-        assert_eq!(project.user_config.active_project.as_deref(), Some("beta"));
-    }
-
-    #[test]
     fn prepare_without_any_project_fails_and_creates_no_log_directory() {
         let data = tempfile::tempdir().unwrap();
 
-        let message = prepare_error(&CliAction::Logout(None), data.path());
+        let message = prepare_error(
+            &CliAction::Logout(None),
+            data.path(),
+            MachineSettings::default(),
+        );
 
         assert!(message.contains("No project configured"), "{message}");
         assert!(!data.path().join("logs").exists());
@@ -450,15 +449,16 @@ mod tests {
     #[test]
     fn prepare_rejects_an_unknown_explicit_project_without_creating_its_log_directory() {
         let data = tempfile::tempdir().unwrap();
-        write_config(
+        let machine = config_with(vec![proj("alpha")], Some("alpha"));
+
+        let message = prepare_error(
+            &CliAction::Logout(Some("typo".to_string())),
             data.path(),
-            &config_with(vec![proj("alpha")], Some("alpha")),
+            machine,
         );
 
-        let message = prepare_error(&CliAction::Logout(Some("typo".to_string())), data.path());
-
         assert!(
-            message.contains("project 'typo' not found in config"),
+            message.contains("project 'typo' is not registered"),
             "{message}"
         );
         assert!(!data.path().join("logs").exists());
@@ -467,15 +467,12 @@ mod tests {
     #[test]
     fn prepare_rejects_an_active_project_missing_from_the_config_without_a_log_directory() {
         let data = tempfile::tempdir().unwrap();
-        write_config(
-            data.path(),
-            &config_with(vec![proj("alpha")], Some("ghost")),
-        );
+        let machine = config_with(vec![proj("alpha")], Some("ghost"));
 
-        let message = prepare_error(&CliAction::Logout(None), data.path());
+        let message = prepare_error(&CliAction::Logout(None), data.path(), machine);
 
         assert!(
-            message.contains("project 'ghost' not found in config. Available projects: alpha"),
+            message.contains("project 'ghost' is not registered. Available projects: alpha"),
             "{message}"
         );
         assert!(!data.path().join("logs").exists());
@@ -485,10 +482,14 @@ mod tests {
     fn prepare_rejects_an_invalid_project_name_without_creating_a_directory() {
         for name in ["-bad", "../x", "Upper", "with space"] {
             let data = tempfile::tempdir().unwrap();
-            write_config(data.path(), &config_with(vec![proj(name)], Some(name)));
+            let machine = || config_with(vec![proj(name)], Some(name));
 
-            let explicit = prepare_error(&CliAction::Logout(Some(name.to_string())), data.path());
-            let default = prepare_error(&CliAction::Logout(None), data.path());
+            let explicit = prepare_error(
+                &CliAction::Logout(Some(name.to_string())),
+                data.path(),
+                machine(),
+            );
+            let default = prepare_error(&CliAction::Logout(None), data.path(), machine());
 
             assert!(explicit.contains("project name"), "{name}: {explicit}");
             assert!(default.contains("project name"), "{name}: {default}");
@@ -500,12 +501,9 @@ mod tests {
     #[test]
     fn prepare_for_plugin_enable_uses_the_project_of_the_action() {
         let data = tempfile::tempdir().unwrap();
-        write_config(
-            data.path(),
-            &config_with(vec![proj("alpha"), proj("beta")], Some("alpha")),
-        );
+        let machine = config_with(vec![proj("alpha"), proj("beta")], Some("alpha"));
 
-        let project = prepared_project(&enable("beta"), data.path());
+        let project = prepared_project(&enable("beta"), data.path(), machine);
 
         assert_eq!(project.name, "beta");
         assert!(cli_log_exists(data.path(), "beta"));
@@ -515,19 +513,16 @@ mod tests {
     #[test]
     fn prepare_for_plugin_disable_rejects_an_unknown_project_without_a_log_directory() {
         let data = tempfile::tempdir().unwrap();
-        write_config(
-            data.path(),
-            &config_with(vec![proj("alpha")], Some("alpha")),
-        );
+        let machine = config_with(vec![proj("alpha")], Some("alpha"));
         let action = CliAction::PluginDisable {
             service_id: "svc".to_string(),
             project: "typo".to_string(),
         };
 
-        let message = prepare_error(&action, data.path());
+        let message = prepare_error(&action, data.path(), machine);
 
         assert!(
-            message.contains("project 'typo' not found in config"),
+            message.contains("project 'typo' is not registered"),
             "{message}"
         );
         assert!(!data.path().join("logs").exists());
@@ -536,46 +531,40 @@ mod tests {
     #[test]
     fn prepare_for_plugin_enable_rejects_an_invalid_project_name_without_a_log_directory() {
         let data = tempfile::tempdir().unwrap();
-        write_config(data.path(), &config_with(vec![proj("-bad")], None));
+        let machine = config_with(vec![proj("-bad")], None);
 
-        let message = prepare_error(&enable("-bad"), data.path());
+        let message = prepare_error(&enable("-bad"), data.path(), machine);
 
         assert!(message.contains("project name"), "{message}");
         assert!(!data.path().join("logs").exists());
     }
 
     #[test]
-    fn prepare_reports_an_unreadable_config() {
+    fn prepare_reports_unreadable_settings() {
         let data = tempfile::tempdir().unwrap();
-        std::fs::write(data.path().join("config.json"), "{ not json").unwrap();
 
-        let message = prepare_error(&CliAction::Logout(None), data.path());
+        let message = format!(
+            "{:#}",
+            prepare(&CliAction::Logout(None), data.path(), || Err(
+                anyhow::anyhow!("settings.json is not valid at line 1")
+            ))
+            .err()
+            .unwrap()
+        );
 
         assert!(message.starts_with("Failed to load config: "), "{message}");
         assert!(!data.path().join("logs").exists());
     }
 
     #[test]
-    fn prepare_changes_nothing_in_the_config() {
+    fn prepare_for_commands_without_a_project_loads_no_settings_and_creates_no_log() {
         let data = tempfile::tempdir().unwrap();
-        write_config(data.path(), &config_with(vec![proj("alpha")], None));
-        let before = std::fs::read(data.path().join("config.json")).unwrap();
-
-        let _ = prepared_project(&CliAction::Logout(None), data.path());
-
-        assert_eq!(
-            std::fs::read(data.path().join("config.json")).unwrap(),
-            before
-        );
-    }
-
-    #[test]
-    fn prepare_for_commands_without_a_project_reads_no_config_and_creates_no_log() {
-        let data = tempfile::tempdir().unwrap();
-        std::fs::write(data.path().join("config.json"), "{ not json").unwrap();
 
         for action in [CliAction::PluginList, CliAction::Init(None)] {
-            let mut prepared = prepare(&action, data.path()).unwrap();
+            let mut prepared = prepare(&action, data.path(), || {
+                panic!("settings must not be loaded")
+            })
+            .unwrap();
             assert!(prepared.take_project().is_err());
             assert!(prepared.take_runtime_if_running().is_none());
         }
@@ -585,8 +574,8 @@ mod tests {
     #[test]
     fn a_command_asking_for_a_runtime_that_was_not_prepared_gets_an_error() {
         let data = tempfile::tempdir().unwrap();
-        write_config(data.path(), &config_with(vec![proj("alpha")], None));
-        let mut prepared = prepare(&CliAction::Logout(None), data.path()).unwrap();
+        let machine = config_with(vec![proj("alpha")], None);
+        let mut prepared = prepare(&CliAction::Logout(None), data.path(), || Ok(machine)).unwrap();
 
         let message = format!("{:#}", prepared.take_runtime().err().unwrap());
 
@@ -594,5 +583,136 @@ mod tests {
             message.contains("runtime that was not prepared"),
             "{message}"
         );
+    }
+
+    fn settings_get(scope: crate::cli_action::Scope) -> CliAction {
+        CliAction::SettingsGet {
+            scope,
+            path: None,
+            json: false,
+        }
+    }
+
+    fn project_scope(name: &str) -> crate::cli_action::Scope {
+        crate::cli_action::Scope::Project(name.to_string())
+    }
+
+    fn secret_set(project: &str) -> CliAction {
+        CliAction::SecretSet {
+            project: project.to_string(),
+            service: "slack".to_string(),
+            field: "token".to_string(),
+        }
+    }
+
+    fn apply(project: &str) -> CliAction {
+        CliAction::Apply {
+            project: project.to_string(),
+            dry_run: false,
+            yes: false,
+            json: false,
+        }
+    }
+
+    #[test]
+    fn resolve_action_project_uses_the_project_of_every_new_command() {
+        let cfg = config_with(vec![proj("alpha"), proj("beta")], Some("alpha"));
+        let actions = [
+            settings_get(project_scope("beta")),
+            CliAction::SettingsSet {
+                scope: project_scope("beta"),
+                path: "a".to_string(),
+                value: crate::cli_action::SettingInput::Argument("1".to_string()),
+            },
+            CliAction::SettingsUnset {
+                scope: project_scope("beta"),
+                path: "a".to_string(),
+            },
+            secret_set("beta"),
+            CliAction::SecretDelete {
+                project: "beta".to_string(),
+                service: "slack".to_string(),
+                field: "token".to_string(),
+            },
+            apply("beta"),
+        ];
+        for action in &actions {
+            assert_eq!(resolve_action_project(action, &cfg).unwrap(), "beta");
+        }
+    }
+
+    #[test]
+    fn resolve_action_project_rejects_an_unregistered_project_of_a_new_command() {
+        let cfg = config_with(vec![proj("alpha")], Some("alpha"));
+        for action in [
+            settings_get(project_scope("typo")),
+            secret_set("typo"),
+            apply("typo"),
+        ] {
+            let err = resolve_action_project(&action, &cfg).unwrap_err();
+            assert!(err.to_string().contains("is not registered"), "{err}");
+        }
+    }
+
+    #[test]
+    fn prepare_for_a_project_scoped_new_command_uses_its_project_and_creates_its_cli_log() {
+        let data = tempfile::tempdir().unwrap();
+        let machine = config_with(vec![proj("alpha"), proj("beta")], Some("alpha"));
+        let project = prepared_project(&settings_get(project_scope("beta")), data.path(), machine);
+        assert_eq!(project.name, "beta");
+        assert!(cli_log_exists(data.path(), "beta"));
+        assert!(!cli_log_exists(data.path(), "alpha"));
+    }
+
+    #[test]
+    fn prepare_for_a_new_command_rejects_an_unknown_project_without_a_log_directory() {
+        let data = tempfile::tempdir().unwrap();
+        let machine = config_with(vec![proj("alpha")], Some("alpha"));
+
+        let message = prepare_error(&apply("typo"), data.path(), machine);
+
+        assert!(
+            message.contains("project 'typo' is not registered"),
+            "{message}"
+        );
+        assert!(!data.path().join("logs").exists());
+    }
+
+    #[test]
+    fn prepare_for_machine_scoped_commands_loads_no_settings_and_creates_no_log() {
+        let data = tempfile::tempdir().unwrap();
+        let actions = [
+            settings_get(crate::cli_action::Scope::Machine),
+            CliAction::SettingsSet {
+                scope: crate::cli_action::Scope::Machine,
+                path: "a".to_string(),
+                value: crate::cli_action::SettingInput::Argument("1".to_string()),
+            },
+            CliAction::SettingsUnset {
+                scope: crate::cli_action::Scope::Machine,
+                path: "a".to_string(),
+            },
+            CliAction::SettingsSchema(crate::cli_action::SchemaKind::Machine),
+        ];
+        for action in &actions {
+            let mut prepared = prepare(action, data.path(), || {
+                panic!("settings must not be loaded")
+            })
+            .unwrap();
+            assert!(prepared.take_project().is_err());
+            assert!(prepared.take_runtime_if_running().is_none());
+        }
+        assert!(!data.path().join("logs").exists());
+    }
+
+    #[test]
+    fn prepare_for_project_scoped_settings_commands_acquires_no_runtime() {
+        let data = tempfile::tempdir().unwrap();
+        let machine = config_with(vec![proj("alpha")], Some("alpha"));
+        let mut prepared = prepare(&settings_get(project_scope("alpha")), data.path(), || {
+            Ok(machine)
+        })
+        .unwrap();
+        assert!(prepared.take_runtime_if_running().is_none());
     }
 }

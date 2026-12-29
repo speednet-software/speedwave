@@ -595,7 +595,17 @@ pub fn build_missing_images_locked(
     images: &[&ImageDef],
     manifest: &bundle::BundleManifest,
 ) -> anyhow::Result<u32> {
-    with_build_lock(|| build_missing_images(runtime, images, manifest))
+    with_build_lock(|| build_missing_images_in(runtime, images, manifest, &resolve_build_root()?))
+}
+
+/// [`build_missing_images_locked`] with an explicit build root.
+pub(crate) fn build_missing_images_locked_in(
+    runtime: &crate::runtime::LockedRuntime,
+    images: &[&ImageDef],
+    manifest: &bundle::BundleManifest,
+    root: &std::path::Path,
+) -> anyhow::Result<u32> {
+    with_build_lock(|| build_missing_images_in(runtime, images, manifest, root))
 }
 
 /// `prune_orphan_current_bundle_images` under [`with_build_lock`].
@@ -605,15 +615,6 @@ pub fn prune_orphan_current_bundle_images_locked(
     keep: &[&ImageDef],
 ) -> anyhow::Result<()> {
     with_build_lock(|| prune_orphan_current_bundle_images(runtime, manifest, keep))
-}
-
-fn build_missing_images(
-    runtime: &crate::runtime::LockedRuntime,
-    images: &[&ImageDef],
-    manifest: &bundle::BundleManifest,
-) -> anyhow::Result<u32> {
-    let root = resolve_build_root()?;
-    build_missing_images_in(runtime, images, manifest, &root)
 }
 
 fn build_missing_images_in(

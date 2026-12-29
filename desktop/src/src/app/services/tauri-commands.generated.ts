@@ -32,7 +32,6 @@ export type CommandName =
   | 'set_llm_provider_key'
   | 'set_provider_model'
   | 'clear_active_llm_provider'
-  | 'restart_llm_proxy'
   | 'get_secret_store_status'
   | 'reset_secret_store'
   | 'get_access_settings'
@@ -118,7 +117,12 @@ export type CommandName =
   | 'switch_project'
   | 'add_project'
   | 'remove_project'
-  | 'get_health'
+  | 'get_system_health'
+  | 'restart_service'
+  | 'stop_service'
+  | 'start_project'
+  | 'stop_project'
+  | 'restart_project'
   | 'get_all_logs'
   | 'list_available_ides'
   | 'select_ide'
@@ -156,8 +160,8 @@ export type CommandName =
   | 'save_integration_credentials'
   | 'save_redmine_mappings'
   | 'delete_integration_credentials'
-  | 'restart_integration_containers'
-  | 'recreate_project_containers'
+  | 'get_pending_changes'
+  | 'apply_pending_changes'
   | 'start_sharepoint_oauth'
   | 'cancel_sharepoint_oauth'
   | 'start_github_oauth'
@@ -321,13 +325,6 @@ export function clearActiveLlmProvider<T = unknown>(
   ...rest: CommandRest
 ): Promise<T> {
   return tauri.invoke<T>('clear_active_llm_provider', ...rest);
-}
-
-export function restartLlmProxy<T = unknown>(
-  tauri: TauriInvoker,
-  ...rest: CommandRest
-): Promise<T> {
-  return tauri.invoke<T>('restart_llm_proxy', ...rest);
 }
 
 export function getSecretStoreStatus<T = unknown>(
@@ -838,8 +835,31 @@ export function removeProject<T = unknown>(tauri: TauriInvoker, ...rest: Command
   return tauri.invoke<T>('remove_project', ...rest);
 }
 
-export function getHealth<T = unknown>(tauri: TauriInvoker, ...rest: CommandRest): Promise<T> {
-  return tauri.invoke<T>('get_health', ...rest);
+export function getSystemHealth<T = unknown>(
+  tauri: TauriInvoker,
+  ...rest: CommandRest
+): Promise<T> {
+  return tauri.invoke<T>('get_system_health', ...rest);
+}
+
+export function restartService<T = unknown>(tauri: TauriInvoker, ...rest: CommandRest): Promise<T> {
+  return tauri.invoke<T>('restart_service', ...rest);
+}
+
+export function stopService<T = unknown>(tauri: TauriInvoker, ...rest: CommandRest): Promise<T> {
+  return tauri.invoke<T>('stop_service', ...rest);
+}
+
+export function startProject<T = unknown>(tauri: TauriInvoker, ...rest: CommandRest): Promise<T> {
+  return tauri.invoke<T>('start_project', ...rest);
+}
+
+export function stopProject<T = unknown>(tauri: TauriInvoker, ...rest: CommandRest): Promise<T> {
+  return tauri.invoke<T>('stop_project', ...rest);
+}
+
+export function restartProject<T = unknown>(tauri: TauriInvoker, ...rest: CommandRest): Promise<T> {
+  return tauri.invoke<T>('restart_project', ...rest);
 }
 
 export function getAllLogs<T = unknown>(tauri: TauriInvoker, ...rest: CommandRest): Promise<T> {
@@ -1080,18 +1100,18 @@ export function deleteIntegrationCredentials<T = unknown>(
   return tauri.invoke<T>('delete_integration_credentials', ...rest);
 }
 
-export function restartIntegrationContainers<T = unknown>(
+export function getPendingChanges<T = unknown>(
   tauri: TauriInvoker,
   ...rest: CommandRest
 ): Promise<T> {
-  return tauri.invoke<T>('restart_integration_containers', ...rest);
+  return tauri.invoke<T>('get_pending_changes', ...rest);
 }
 
-export function recreateProjectContainers<T = unknown>(
+export function applyPendingChanges<T = unknown>(
   tauri: TauriInvoker,
   ...rest: CommandRest
 ): Promise<T> {
-  return tauri.invoke<T>('recreate_project_containers', ...rest);
+  return tauri.invoke<T>('apply_pending_changes', ...rest);
 }
 
 export function startSharepointOauth<T = unknown>(

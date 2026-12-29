@@ -13,18 +13,17 @@ pub(crate) use usage::{
     get_usage_for_response,
 };
 
+use speedwave_runtime::api::llm_policy;
+use speedwave_runtime::api::settings::{self, Limits, ProjectSettings};
+
 pub(crate) const DISCOVERY_TIMEOUT_SECS: u64 = 5;
 
-pub(crate) fn load_managed_config(
-) -> Result<Option<speedwave_runtime::api::managed_config::ManagedConfig>, String> {
-    speedwave_runtime::api::managed_config::load_managed_config().map_err(|e| e.to_string())
+pub(crate) fn load_limits() -> Result<Limits, String> {
+    settings::limits().map_err(|e| e.to_string())
 }
 
-pub(crate) fn restrict_to_llm_policy(
-    user_config: &mut speedwave_runtime::api::config::SpeedwaveUserConfig,
-) -> Result<(), String> {
-    let managed = load_managed_config()?;
-    speedwave_runtime::api::llm_policy::restrict_user_config(user_config, managed.as_ref());
+pub(crate) fn restrict_to_llm_policy(project_settings: &mut ProjectSettings) -> Result<(), String> {
+    llm_policy::restrict_settings(project_settings, &load_limits()?);
     Ok(())
 }
 
@@ -85,7 +84,7 @@ pub(crate) fn strip_bearer_prefix(s: &str) -> Option<String> {
 #[cfg(test)]
 pub(crate) mod test_support {
     #[expect(clippy::expect_used, reason = "test fixture")]
-    pub(crate) fn llm_egress_policy() -> speedwave_runtime::api::managed_config::ManagedConfig {
+    pub(crate) fn llm_egress_policy() -> speedwave_runtime::api::settings::Limits {
         serde_json::from_str(r#"{"llm_egress":{"anthropic_base_url":"https://gw.example/a"}}"#)
             .expect("policy fixture parses")
     }

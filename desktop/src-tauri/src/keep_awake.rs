@@ -1,7 +1,7 @@
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use speedwave_runtime::api::config;
+use speedwave_runtime::api::settings::{self, MachineSettings, SettingsError};
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -67,8 +67,8 @@ pub(crate) fn install() {
 #[tauri::command]
 pub async fn get_keep_awake() -> Result<bool, String> {
     tauri::async_runtime::spawn_blocking(|| {
-        config::load_user_config()
-            .map(|cfg| cfg.keep_awake_enabled())
+        settings::load_machine()
+            .map(|loaded| loaded.settings.keep_awake_enabled())
             .map_err(|e| e.to_string())
     })
     .await
@@ -78,11 +78,7 @@ pub async fn get_keep_awake() -> Result<bool, String> {
 #[tauri::command]
 pub async fn set_keep_awake(enabled: bool) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        config::with_config_lock(|| {
-            let mut cfg = config::load_user_config()?;
-            cfg.set_keep_awake(enabled);
-            config::save_user_config(&cfg)
-        })
+        settings::update_machine(|machine| machine.set_keep_awake(enabled))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -199,12 +195,12 @@ fn acquire_os() -> Result<OsAssertion, String> {
 
 #[cfg(not(test))]
 fn setting_from_config() -> bool {
-    setting_from(config::load_user_config())
+    setting_from(settings::load_machine().map(|loaded| loaded.settings))
 }
 
-fn setting_from(loaded: anyhow::Result<config::SpeedwaveUserConfig>) -> bool {
+fn setting_from(loaded: Result<MachineSettings, SettingsError>) -> bool {
     loaded
-        .map(|cfg| cfg.keep_awake_enabled())
+        .map(|machine| machine.keep_awake_enabled())
         .unwrap_or_else(|e| {
             log::warn!("the keep-awake setting is unreadable, keeping the computer awake: {e}");
             true
@@ -453,13 +449,16 @@ mod tests {
 
     #[test]
     fn an_unset_switch_or_an_unreadable_config_keeps_the_computer_awake() {
-        assert!(setting_from(Ok(config::SpeedwaveUserConfig::default())));
-        let mut off = config::SpeedwaveUserConfig::default();
+        assert!(setting_from(Ok(MachineSettings::default())));
+        let mut off = MachineSettings::default();
         off.set_keep_awake(false);
         assert!(!setting_from(Ok(off)));
-        assert!(setting_from(Err(anyhow::anyhow!(
-            "config.json is not valid JSON"
-        ))));
+        assert!(setting_from(Err(SettingsError::Corrupt {
+            file: "settings.json".into(),
+            line: 1,
+            column: 1,
+            reason: "expected value".into(),
+        })));
     }
 
     #[test]

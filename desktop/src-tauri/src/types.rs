@@ -1,16 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-pub(crate) const MAX_CREDENTIAL_BYTES: usize = 4096;
-
-pub(crate) trait IntoAnyhow<T> {
-    fn into_anyhow(self) -> anyhow::Result<T>;
-}
-
-impl<T> IntoAnyhow<T> for Result<T, String> {
-    fn into_anyhow(self) -> anyhow::Result<T> {
-        self.map_err(|e| anyhow::anyhow!("{e}"))
-    }
-}
+pub(crate) use speedwave_runtime::api::consts::MAX_CREDENTIAL_BYTES;
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct ProjectEntry {
@@ -80,7 +70,6 @@ pub(crate) enum OauthSignIn {
 
 #[derive(Debug, PartialEq, Serialize)]
 pub(crate) struct ApiKeyChange {
-    pub(crate) needs_restart: bool,
     pub(crate) restage_error: Option<String>,
 }
 
