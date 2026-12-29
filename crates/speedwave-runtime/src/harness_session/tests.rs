@@ -605,6 +605,101 @@ fn the_history_of_a_session_is_collected_from_its_chunks() {
     session.stop();
 }
 
+fn history_chunk_line(request_id: &str, contents: &[String], last: bool) -> String {
+    let messages: Vec<String> = contents
+        .iter()
+        .map(|c| format!(r#"{{"role":"user","content":"{c}","timestamp":null}}"#))
+        .collect();
+    format!(
+        r#"{{"type":"history_chunk","request_id":"{request_id}","messages":[{}],"last":{last}}}"#,
+        messages.join(",")
+    )
+}
+
+fn export_ending_with(
+    send: impl FnOnce(&mut Adapter, &str),
+) -> Result<Vec<speedwave_harness_protocol::HistoryMessage>, OperationError> {
+    let (session, _events, mut adapter) = started(fast());
+    let id = "550e8400-e29b-41d4-a716-446655440000";
+    let asking = session.clone();
+    let export = std::thread::spawn(move || asking.export_history(id));
+    let request_id = adapter.hear_request_id();
+    send(&mut adapter, &request_id);
+    let outcome = export.join().expect("thread");
+    session.stop();
+    outcome
+}
+
+#[test]
+fn an_export_with_more_messages_than_the_limit_ends_with_an_error() {
+    let outcome = export_ending_with(|adapter, request_id| {
+        let chunk = vec!["x".to_string(); 500];
+        for _ in 0..21 {
+            adapter.say(&history_chunk_line(request_id, &chunk, false));
+        }
+    });
+    let error = outcome.expect_err("over the limit");
+    assert_eq!(error.kind(), OperationFailure::Unreadable);
+    assert_eq!(
+        error.to_string(),
+        "the conversation is larger than the export limit"
+    );
+}
+
+#[test]
+fn an_export_with_more_bytes_than_the_limit_ends_with_an_error() {
+    let outcome = export_ending_with(|adapter, request_id| {
+        let big = vec!["a".repeat(3 * 1024 * 1024)];
+        for _ in 0..12 {
+            adapter.say(&history_chunk_line(request_id, &big, false));
+        }
+    });
+    assert_eq!(
+        outcome.expect_err("over the limit").kind(),
+        OperationFailure::Unreadable
+    );
+}
+
+#[test]
+fn chunks_that_trickle_in_do_not_extend_the_export_timeout() {
+    let outcome = export_ending_with(|adapter, request_id| {
+        for _ in 0..5 {
+            std::thread::sleep(ms(200));
+            adapter.say(&history_chunk_line(request_id, &["x".to_string()], false));
+        }
+        adapter.say(&history_chunk_line(request_id, &["y".to_string()], true));
+    });
+    assert_eq!(
+        outcome.expect_err("too slow").kind(),
+        OperationFailure::Timeout
+    );
+}
+
+#[test]
+fn an_adapter_stderr_line_without_an_end_is_cut_in_the_log() {
+    let tmp = tempfile::tempdir().expect("dir");
+    let log_path = tmp.path().join("adapter.log");
+    let log = std::fs::File::create(&log_path).expect("log");
+    let (mut transport, mut adapter) = wire(fast());
+    let mut noise = vec![b'z'; 5 * 1024 * 1024];
+    noise.extend_from_slice(b"\nafter\n");
+    transport.stderr = Some(Box::new(std::io::Cursor::new(noise)));
+    adapter.say_ready();
+    let (session, _events) =
+        connect(transport, plan(), fast(), Some(log), None).expect("the session starts");
+    let started_at = std::time::Instant::now();
+    let content = loop {
+        let content = std::fs::read_to_string(&log_path).expect("log text");
+        if content.contains("after") || started_at.elapsed() > Duration::from_secs(5) {
+            break content;
+        }
+        std::thread::sleep(ms(20));
+    };
+    session.stop();
+    assert!(content.contains("ADAPTER: after"));
+    assert!(content.lines().all(|line| line.len() < 20 * 1024));
+}
+
 #[test]
 fn a_history_request_with_a_malformed_id_is_refused_before_the_adapter() {
     let (session, _events, _adapter) = started(fast());

@@ -26,6 +26,9 @@ use std::time::{Duration, Instant};
 const EXIT_WAIT: Duration = Duration::from_secs(5);
 const JOIN_GRACE: Duration = Duration::from_millis(200);
 const POLL: Duration = Duration::from_millis(25);
+const MAX_EXPORT_MESSAGES: usize = 10_000;
+const MAX_EXPORT_BYTES: usize = 32 * 1024 * 1024;
+const MAX_STDERR_LINE_BYTES: u64 = 16 * 1024;
 
 /// Id of the harness process of the session in the container, shared with whoever has to reap
 /// it when the application ends.
@@ -345,13 +348,39 @@ fn spawn_stderr_drain(
     mut log: Option<std::fs::File>,
 ) -> JoinHandle<()> {
     std::thread::spawn(move || {
-        for line in BufReader::new(stderr).lines() {
-            let Ok(line) = line else {
+        let mut reader = BufReader::new(stderr);
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            match (&mut reader)
+                .take(MAX_STDERR_LINE_BYTES)
+                .read_until(b'\n', &mut line)
+            {
+                Ok(0) | Err(_) => return,
+                Ok(_) => {}
+            }
+            if line.last() != Some(&b'\n') && !skip_rest_of_line(&mut reader) {
                 return;
-            };
-            log_file::write_log_line(&mut log, "ADAPTER", &line);
+            }
+            let text = String::from_utf8_lossy(&line);
+            log_file::write_log_line(&mut log, "ADAPTER", text.trim_end_matches(['\n', '\r']));
         }
     })
+}
+
+fn skip_rest_of_line(reader: &mut BufReader<Box<dyn Read + Send>>) -> bool {
+    let mut skipped = Vec::new();
+    loop {
+        skipped.clear();
+        match (&mut *reader)
+            .take(MAX_STDERR_LINE_BYTES)
+            .read_until(b'\n', &mut skipped)
+        {
+            Ok(0) | Err(_) => return false,
+            Ok(_) if skipped.last() == Some(&b'\n') => return true,
+            Ok(_) => {}
+        }
+    }
 }
 
 impl HarnessSession {
@@ -523,11 +552,25 @@ impl HarnessSession {
                 request_id,
                 session_id: session_id.to_string(),
             })?;
+        let deadline = Instant::now() + shared.timeouts.export_history;
         let mut collected = Vec::new();
+        let mut bytes = 0usize;
         loop {
-            match pending.next(shared.timeouts.export_history) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match pending.next(left) {
                 Ok(Reply::History { messages, last }) => {
+                    bytes = messages.iter().fold(bytes, |sum, message| {
+                        sum.saturating_add(
+                            serde_json::to_string(message).map_or(usize::MAX, |s| s.len()),
+                        )
+                    });
                     collected.extend(messages);
+                    if collected.len() > MAX_EXPORT_MESSAGES || bytes > MAX_EXPORT_BYTES {
+                        return Err(OperationError::new(
+                            OperationFailure::Unreadable,
+                            "the conversation is larger than the export limit",
+                        ));
+                    }
                     if last {
                         return Ok(collected);
                     }
