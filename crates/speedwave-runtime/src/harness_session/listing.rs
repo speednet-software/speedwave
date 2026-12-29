@@ -208,6 +208,7 @@ impl Entry {
 mod tests {
     use super::super::command::SlashKind;
     use super::*;
+    use crate::runtime::mock_runtime::MockRuntimeBuilder;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn command(name: &str) -> SlashCommand {
@@ -387,5 +388,84 @@ mod tests {
         assert!(leader.join().is_err());
         let error = follower.join().unwrap().unwrap_err();
         assert_eq!(error.kind(), OperationFailure::Unavailable);
+    }
+
+    fn cached(project: &str) -> bool {
+        let runs = AtomicUsize::new(0);
+        let _ = LISTINGS.list(project, |_| {
+            runs.fetch_add(1, Ordering::SeqCst);
+            found("review")
+        });
+        runs.load(Ordering::SeqCst) == 0
+    }
+
+    fn fill_the_cache(project: &str) {
+        let _ = LISTINGS.list(project, |_| found("review"));
+        assert!(cached(project));
+    }
+
+    #[test]
+    fn a_plain_start_of_the_project_drops_the_cached_listing() {
+        let project = "listing-plain-start";
+        let (runtime, _handles) = MockRuntimeBuilder::new().build();
+        fill_the_cache(project);
+
+        runtime.compose_up(project).unwrap();
+
+        assert!(!cached(project));
+    }
+
+    #[test]
+    fn a_recreate_of_the_project_drops_the_cached_listing() {
+        let project = "listing-recreate";
+        let (runtime, _handles) = MockRuntimeBuilder::new().build();
+        fill_the_cache(project);
+
+        runtime.compose_up_recreate(project).unwrap();
+
+        assert!(!cached(project));
+    }
+
+    #[test]
+    fn a_restart_of_the_claude_service_drops_the_cached_listing_and_another_service_does_not() {
+        let project = "listing-service";
+        let (runtime, _handles) = MockRuntimeBuilder::new().build();
+        fill_the_cache(project);
+
+        runtime.compose_up_service(project, "proxy").unwrap();
+        assert!(cached(project));
+
+        runtime
+            .compose_up_service(project, crate::consts::CLAUDE_COMPOSE_SERVICE)
+            .unwrap();
+        assert!(!cached(project));
+    }
+
+    #[test]
+    fn a_start_that_migrates_the_network_drops_the_cached_listing() {
+        let project = "listing-migration";
+        let office = crate::compose::egress_less_network_names(project).remove(0);
+        let data_dir = tempfile::tempdir().unwrap();
+        let path = crate::compose::compose_output_path_in(data_dir.path(), project).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            format!(
+                "services: {{}}\nnetworks:\n  main:\n    driver: bridge\n  {office}:\n    name: {office}\n    external: true\n"
+            ),
+        )
+        .unwrap();
+        let (runtime, handles) = MockRuntimeBuilder::new()
+            .with_data_dir(data_dir.path())
+            .with_existing_network(&crate::compose::legacy_compose_network_name(
+                project, &office,
+            ))
+            .build();
+        fill_the_cache(project);
+
+        runtime.compose_up(project).unwrap();
+
+        assert!(handles.was_recreated());
+        assert!(!cached(project));
     }
 }
