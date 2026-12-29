@@ -42,7 +42,7 @@ fn replace_key(machine: &mut Map<String, Value>) {
     }
 }
 
-fn is_registered(machine: &Map<String, Value>, name: &str) -> bool {
+pub(super) fn is_registered(machine: &Map<String, Value>, name: &str) -> bool {
     machine
         .get("projects")
         .and_then(Value::as_array)

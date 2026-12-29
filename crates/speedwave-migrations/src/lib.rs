@@ -2,6 +2,7 @@
 //! first on every start, before anything reads the config or a secret.
 
 mod default_project;
+mod ide_selection_per_project;
 mod legacy_files;
 mod secrets_at_rest;
 mod settings_files;
@@ -16,6 +17,7 @@ const MIGRATIONS: &[Migration] = &[
     secrets_at_rest::MIGRATION,
     settings_files::MIGRATION,
     default_project::MIGRATION,
+    ide_selection_per_project::MIGRATION,
     legacy_files::MIGRATION,
 ];
 
@@ -125,6 +127,7 @@ mod tests {
                 "secrets_at_rest",
                 "settings_files",
                 "default_project",
+                "ide_selection_per_project",
                 "legacy_files"
             ]
         );
@@ -216,6 +219,7 @@ mod tests {
                 "secrets_at_rest",
                 "settings_files",
                 "default_project",
+                "ide_selection_per_project",
                 "legacy_files"
             ]
         );
@@ -371,6 +375,7 @@ mod tests {
                 "secrets_at_rest",
                 "settings_files",
                 "default_project",
+                "ide_selection_per_project",
                 "legacy_files"
             ]
         );
@@ -408,6 +413,7 @@ mod tests {
                     "secrets_at_rest",
                     "settings_files",
                     "default_project",
+                    "ide_selection_per_project",
                     "legacy_files"
                 ]
             );

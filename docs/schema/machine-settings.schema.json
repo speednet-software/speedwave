@@ -67,27 +67,6 @@
       ],
       "type": "object"
     },
-    "SelectedIde": {
-      "description": "The IDE selected for the IDE bridge.",
-      "properties": {
-        "ide_name": {
-          "description": "Display name of the IDE.",
-          "type": "string"
-        },
-        "port": {
-          "description": "IDE bridge lock port.",
-          "format": "uint16",
-          "maximum": 65535,
-          "minimum": 0,
-          "type": "integer"
-        }
-      },
-      "required": [
-        "ide_name",
-        "port"
-      ],
-      "type": "object"
-    },
     "TelemetryConfig": {
       "description": "User-layer OTLP telemetry config. Top-level user-only, like `ui`. Field\nsemantics mirror [`TelemetryField`](crate::telemetry_env::TelemetryField).",
       "properties": {
@@ -282,17 +261,6 @@
         "$ref": "#/$defs/RegisteredProject"
       },
       "type": "array"
-    },
-    "selected_ide": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/SelectedIde"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "description": "IDE selected for the bridge."
     },
     "telemetry": {
       "anyOf": [

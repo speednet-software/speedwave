@@ -98,6 +98,30 @@ pub fn migrate_machine_file(
     })
 }
 
+#[doc(hidden)]
+pub fn migrate_project_file(
+    data_dir: &Path,
+    project: &str,
+    edit: impl FnOnce(&mut Value) -> bool,
+) -> Result<(), SettingsError> {
+    let path = io::project_path(data_dir, project)?;
+    let written = io::locked(&path, || {
+        let mut value: Value = io::read(&path)?;
+        if value.is_null() {
+            value = Value::Object(serde_json::Map::new());
+        }
+        let changed = edit(&mut value);
+        if changed {
+            io::write(&path, &value)?;
+        }
+        Ok(changed)
+    })?;
+    if written {
+        io::protect_project_dir(&path)?;
+    }
+    Ok(())
+}
+
 /// Imports the legacy config.
 pub fn import_legacy_config(data_dir: &Path) -> Result<Option<usize>, SettingsError> {
     let machine_path = io::machine_path(data_dir);
@@ -770,10 +794,6 @@ mod tests {
                 endpoint: Some("https://user:4318".into()),
                 ..TelemetryConfig::default()
             });
-            m.selected_ide = Some(SelectedIde {
-                ide_name: "IDE".into(),
-                port: 7,
-            });
         })
         .unwrap();
         let org = managed(Some(json!({"telemetry": {"enabled": false}})), None);
@@ -781,7 +801,6 @@ mod tests {
         let telemetry = loaded.settings.telemetry.unwrap();
         assert_eq!(telemetry.enabled, Some(false));
         assert_eq!(telemetry.endpoint.as_deref(), Some("https://user:4318"));
-        assert_eq!(loaded.settings.selected_ide.unwrap().port, 7);
         assert!(loaded.locks.is_locked("telemetry.enabled"));
         assert!(!loaded.locks.is_locked("telemetry.endpoint"));
         assert_eq!(loaded.settings.projects.len(), 1);
@@ -887,7 +906,6 @@ mod tests {
             ]
         );
         assert_eq!(machine.default_project.as_deref(), Some("beta"));
-        assert_eq!(machine.selected_ide.unwrap().port, 9);
         assert_eq!(
             machine.telemetry.unwrap().endpoint.as_deref(),
             Some("https://collector:4318")
@@ -915,6 +933,45 @@ mod tests {
             io::read::<ProjectSettings>(&io::project_path(&data_dir, "beta").unwrap()).unwrap();
         assert_eq!(beta.effort_pin, None);
         assert!(!beta.read_only);
+        assert_eq!(beta.selected_ide.unwrap().port, 9);
+        assert!(acme.selected_ide.is_none());
+    }
+
+    #[test]
+    fn a_legacy_ide_selection_without_a_default_project_is_dropped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        write_legacy(
+            &data_dir,
+            &json!({
+                "projects": [{"name": "acme", "dir": "/work/acme"}],
+                "selected_ide": {"ide_name": "IDE", "port": 9},
+            }),
+        );
+
+        import_legacy_config(&data_dir).unwrap();
+
+        let acme = load_with(&data_dir, &Managed::default(), "acme")
+            .unwrap()
+            .settings;
+        assert!(acme.selected_ide.is_none());
+    }
+
+    #[test]
+    fn the_ide_selection_of_a_project_is_saved_and_loaded() {
+        let f = fixture();
+        update_with(&f.data_dir, &Managed::default(), "acme", |s| {
+            s.selected_ide = Some(SelectedIde {
+                ide_name: "IDE".into(),
+                port: 7,
+            });
+        })
+        .unwrap();
+
+        let acme = load_with(&f.data_dir, &Managed::default(), "acme")
+            .unwrap()
+            .settings;
+        assert_eq!(acme.selected_ide.unwrap().port, 7);
     }
 
     fn write_legacy(data_dir: &Path, legacy: &Value) {
