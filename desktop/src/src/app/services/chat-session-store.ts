@@ -253,8 +253,7 @@ export function projectBlockedReason(
   project: string | null
 ): string {
   if (!project) return NEW_CONVERSATION_NO_PROJECT;
-  if (projectState.statusOf(project) !== 'ready') return NEW_CONVERSATION_BUSY;
-  return '';
+  return projectState.statusOf(project) === 'ready' ? '' : NEW_CONVERSATION_BUSY;
 }
 
 /** Composer model-selector pick handed to `applyModelSelection` (Task 16 contract). */

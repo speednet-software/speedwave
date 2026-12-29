@@ -62,7 +62,7 @@ class FakeChatState {
 
   readonly tabs = this._tabs.asReadonly();
   readonly activeTabId = this._activeTabId.asReadonly();
-  readonly activeTabProject = signal('acme');
+  readonly activeTabProject = signal<string | null>('acme');
   readonly canOpenTab = this._canOpenTab.asReadonly();
   readonly hasProject = signal(true);
   readonly newTabBlockedReason = computed(() => {
@@ -418,11 +418,13 @@ describe('ChatTabsComponent', () => {
   it('disables the plus button with no project to open a tab in and says why', () => {
     chat.setTabs([]);
     chat.hasProject.set(false);
+    chat.activeTabProject.set(null);
     fixture.detectChanges();
 
     const plus = fixture.nativeElement.querySelector(
       '[data-testid="chat-tabs-new"]'
     ) as HTMLButtonElement;
+    expect(plus.getAttribute('aria-label')).toBe('New tab');
     plus.click();
 
     expect(plus.disabled).toBe(true);

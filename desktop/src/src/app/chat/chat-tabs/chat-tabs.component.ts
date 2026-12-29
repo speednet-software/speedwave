@@ -103,7 +103,7 @@ import { chatTabRow, type ChatTabRow } from './chat-tab-row';
       [disabled]="chat.newTabBlockedReason() !== ''"
       [attr.title]="chat.newTabBlockedReason() || 'New tab in ' + currentProject() + ' (⌘N)'"
       data-testid="chat-tabs-new"
-      [attr.aria-label]="'New tab in ' + currentProject()"
+      [attr.aria-label]="newTabLabel()"
       (click)="chat.openTabInCurrentProject()"
     >
       <app-icon name="plus" class="h-4 w-4" />
@@ -182,6 +182,9 @@ export class ChatTabsComponent {
   protected readonly menuTop = signal(0);
   protected readonly menuLeft = signal(0);
   protected readonly currentProject = this.chat.activeTabProject;
+  protected readonly newTabLabel = computed(() =>
+    this.currentProject() === null ? 'New tab' : `New tab in ${this.currentProject()}`
+  );
   protected readonly projectNames = computed(() => {
     const defaultProject = this.projectState.defaultProject();
     return this.projectState

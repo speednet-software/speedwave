@@ -143,10 +143,13 @@ export class ChatStateService {
   private readonly currentProject: Signal<string | null> = computed(
     () => this.activeTabProject() ?? this.projectState.defaultProject()
   );
-  readonly newTabBlockedReason: Signal<string> = computed(() => {
-    if (!this.canOpenTab()) return CHAT_TAB_LIMIT_NOTICE;
-    return this.currentProject() === null ? NEW_CONVERSATION_NO_PROJECT : '';
-  });
+  private readonly tabLimitReason: Signal<string> = computed(() =>
+    this.canOpenTab() ? '' : CHAT_TAB_LIMIT_NOTICE
+  );
+  readonly newTabBlockedReason: Signal<string> = computed(
+    () =>
+      this.tabLimitReason() || (this.currentProject() === null ? NEW_CONVERSATION_NO_PROJECT : '')
+  );
   private readonly _lastTitleChange = signal<ChatTitleChangedEvent | null>(null);
   readonly lastTitleChange: Signal<ChatTitleChangedEvent | null> =
     this._lastTitleChange.asReadonly();
@@ -263,8 +266,9 @@ export class ChatStateService {
    */
   async openTabInCurrentProject(): Promise<string> {
     const project = this.currentProject();
-    if (project === null) throw new Error(NEW_CONVERSATION_NO_PROJECT);
-    return this.openTab(project);
+    return project === null
+      ? Promise.reject(new Error(NEW_CONVERSATION_NO_PROJECT))
+      : this.openTab(project);
   }
 
   private async openTabResuming(sessionId: string, project: string): Promise<void> {
@@ -594,10 +598,9 @@ export class ChatStateService {
     this.activeStore().newConversationBlockedReason()
   );
 
-  readonly newChatBlockedReason: Signal<string> = computed(() => {
-    if (!this.canOpenTab()) return CHAT_TAB_LIMIT_NOTICE;
-    return projectBlockedReason(this.projectState, this.activeTabProject());
-  });
+  readonly newChatBlockedReason: Signal<string> = computed(
+    () => this.tabLimitReason() || projectBlockedReason(this.projectState, this.activeTabProject())
+  );
 
   readonly sessionStartInFlightFromState: Signal<boolean> = computed(() =>
     this.activeStore().sessionStartInFlightFromState()

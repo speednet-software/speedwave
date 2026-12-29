@@ -2143,7 +2143,7 @@ describe('ChatStateService', () => {
       expect(service.tabs().get(other)?.unseenEvent()).toBe('turn_finished');
     });
 
-    it('opens the tab of another project from its notification and clears the mark in a focused window', async () => {
+    it('activating the tab of another project selects its project and clears its mark in a focused window', async () => {
       await twoTabs();
       const other = await service.openTab('acme');
       talk(other);
