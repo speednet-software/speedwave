@@ -13,19 +13,38 @@ import { MockTauriService, MOCK_BUNDLE_RECONCILE_DONE } from '../testing/mock-ta
 import { createDeferred } from '../testing/deferred';
 import { HealthStoreService } from './health-store.service';
 import type { SystemHealthReport } from '../models/health';
-import type { ApplyOutcome } from '../models/pending-changes';
+import type { ApplyOutcome, PendingChanges } from '../models/pending-changes';
 import { makeProject, makeService, makeSystemHealth } from '../testing/health-report';
 import { makeMockLogger } from '../testing/mock-logger';
 
 const APPLIED: ApplyOutcome = { status: 'applied', applied: ['claude'], note: null };
 const STALE: ApplyOutcome = { status: 'stale', applied: [], note: null };
 
+function planOf(running: boolean, claudeWaits: boolean, proxyWaits: boolean): PendingChanges {
+  const entry = (service: string, waits: boolean) => ({
+    service,
+    restart_needed: waits ? { reason: 'provider changed' } : null,
+  });
+  return {
+    plan: {
+      id: 'plan-1',
+      stack_running: running,
+      note: null,
+      services: [entry('claude', claudeWaits), entry('proxy', proxyWaits)],
+      changes: [],
+    },
+    last_apply_error: null,
+  };
+}
+
 describe('ProjectStateService', () => {
   let service: ProjectStateService;
   let mockTauri: MockTauriService;
   let mockLogger: ReturnType<typeof makeMockLogger>;
+  let pendingChanges: PendingChanges;
 
   beforeEach(() => {
+    pendingChanges = planOf(true, false, false);
     mockTauri = new MockTauriService();
     mockLogger = makeMockLogger();
     mockTauri.invokeHandler = async (cmd: string) => {
@@ -47,6 +66,8 @@ describe('ProjectStateService', () => {
             needs_anthropic_auth: true,
             provider_configured: true,
           };
+        case 'get_pending_changes':
+          return pendingChanges;
         case 'apply_pending_changes':
           return APPLIED;
         default:
@@ -62,6 +83,34 @@ describe('ProjectStateService', () => {
       ],
     });
     service = TestBed.inject(ProjectStateService);
+  });
+
+  describe('chat status from the backend', () => {
+    it('is apply_required at startup when the running claude lacks the saved provider', async () => {
+      pendingChanges = planOf(true, true, true);
+
+      await service.init();
+
+      expect(service.status()).toBe('apply_required');
+    });
+
+    it('is ready at startup when the provider is applied', async () => {
+      await service.init();
+
+      expect(service.status()).toBe('ready');
+    });
+
+    it('does not fire ready for a project that waits for apply after a switch', async () => {
+      await service.init();
+      pendingChanges = planOf(true, true, true);
+      const readyCb = vi.fn();
+      service.onProjectReady(readyCb);
+
+      mockTauri.dispatchEvent('project_switch_succeeded', { project: 'test' });
+      await vi.waitFor(() => expect(service.status()).toBe('apply_required'));
+
+      expect(readyCb).not.toHaveBeenCalled();
+    });
   });
 
   describe('init', () => {
@@ -1267,9 +1316,9 @@ describe('ProjectStateService', () => {
       });
     });
 
-    it('applyAuthStatus sets ready when auth is valid', () => {
+    it('applyAuthStatus sets ready when auth is valid', async () => {
       service.status.set('auth_required');
-      service.applyAuthStatus({
+      await service.applyAuthStatus({
         api_key_configured: true,
         oauth_authenticated: false,
         needs_anthropic_auth: true,
@@ -1278,9 +1327,9 @@ describe('ProjectStateService', () => {
       expect(service.status()).toBe('ready');
     });
 
-    it('applyAuthStatus sets auth_required when no auth (from a pre-ready state)', () => {
+    it('applyAuthStatus sets auth_required when no auth (from a pre-ready state)', async () => {
       service.status.set('starting');
-      service.applyAuthStatus({
+      await service.applyAuthStatus({
         api_key_configured: false,
         oauth_authenticated: false,
         needs_anthropic_auth: true,
@@ -1289,7 +1338,7 @@ describe('ProjectStateService', () => {
       expect(service.status()).toBe('auth_required');
     });
 
-    it('applyAuthStatus never downgrades a live ready session', () => {
+    it('applyAuthStatus never downgrades a live ready session', async () => {
       for (const auth of [
         {
           api_key_configured: true,
@@ -1307,17 +1356,17 @@ describe('ProjectStateService', () => {
         service.status.set('ready');
         const cb = vi.fn();
         service.onChange(cb);
-        service.applyAuthStatus(auth);
+        await service.applyAuthStatus(auth);
         expect(service.status()).toBe('ready');
         expect(cb).not.toHaveBeenCalled();
       }
     });
 
-    it('applyAuthStatus does not downgrade ready to ready', () => {
+    it('applyAuthStatus does not downgrade ready to ready', async () => {
       service.status.set('ready');
       const cb = vi.fn();
       service.onChange(cb);
-      service.applyAuthStatus({
+      await service.applyAuthStatus({
         api_key_configured: true,
         oauth_authenticated: false,
         needs_anthropic_auth: true,
@@ -1327,11 +1376,11 @@ describe('ProjectStateService', () => {
       expect(cb).not.toHaveBeenCalled();
     });
 
-    it('applyAuthStatus does not re-notify when already auth_required', () => {
+    it('applyAuthStatus does not re-notify when already auth_required', async () => {
       service.status.set('auth_required');
       const cb = vi.fn();
       service.onChange(cb);
-      service.applyAuthStatus({
+      await service.applyAuthStatus({
         api_key_configured: false,
         oauth_authenticated: false,
         needs_anthropic_auth: true,
@@ -1341,11 +1390,11 @@ describe('ProjectStateService', () => {
       expect(cb).not.toHaveBeenCalled();
     });
 
-    it('applyAuthStatus does not re-notify when already no_provider', () => {
+    it('applyAuthStatus does not re-notify when already no_provider', async () => {
       service.status.set('no_provider');
       const cb = vi.fn();
       service.onChange(cb);
-      service.applyAuthStatus({
+      await service.applyAuthStatus({
         api_key_configured: false,
         oauth_authenticated: false,
         needs_anthropic_auth: true,
@@ -1355,11 +1404,11 @@ describe('ProjectStateService', () => {
       expect(cb).not.toHaveBeenCalled();
     });
 
-    it('applyAuthStatus notifies once when one pre-ready state replaces another', () => {
+    it('applyAuthStatus notifies once when one pre-ready state replaces another', async () => {
       service.status.set('no_provider');
       const cb = vi.fn();
       service.onChange(cb);
-      service.applyAuthStatus({
+      await service.applyAuthStatus({
         api_key_configured: false,
         oauth_authenticated: false,
         needs_anthropic_auth: true,
@@ -1369,9 +1418,9 @@ describe('ProjectStateService', () => {
       expect(cb).toHaveBeenCalledTimes(1);
     });
 
-    it('applyAuthStatus sets no_provider when provider_configured=false', () => {
+    it('applyAuthStatus sets no_provider when provider_configured=false', async () => {
       service.status.set('starting');
-      service.applyAuthStatus({
+      await service.applyAuthStatus({
         api_key_configured: true,
         oauth_authenticated: true,
         needs_anthropic_auth: false,
@@ -1380,9 +1429,9 @@ describe('ProjectStateService', () => {
       expect(service.status()).toBe('no_provider');
     });
 
-    it('applyAuthStatus recovers no_provider to ready once a provider is configured', () => {
+    it('applyAuthStatus recovers no_provider to ready once a provider is configured', async () => {
       service.status.set('no_provider');
-      service.applyAuthStatus({
+      await service.applyAuthStatus({
         api_key_configured: true,
         oauth_authenticated: false,
         needs_anthropic_auth: true,
@@ -1391,12 +1440,12 @@ describe('ProjectStateService', () => {
       expect(service.status()).toBe('ready');
     });
 
-    it('applyAuthStatus never-downgrade guard also holds for discriminant payloads', () => {
+    it('applyAuthStatus never-downgrade guard also holds for discriminant payloads', async () => {
       for (const status of ['no_provider', 'auth_required'] as const) {
         service.status.set('ready');
         const cb = vi.fn();
         service.onChange(cb);
-        service.applyAuthStatus({
+        await service.applyAuthStatus({
           status,
           api_key_configured: false,
           oauth_authenticated: false,
@@ -1408,9 +1457,9 @@ describe('ProjectStateService', () => {
       }
     });
 
-    it('applyAuthStatus promotes no_provider to ready from a discriminant payload', () => {
+    it('applyAuthStatus promotes no_provider to ready from a discriminant payload', async () => {
       service.status.set('no_provider');
-      service.applyAuthStatus({
+      await service.applyAuthStatus({
         status: 'ready',
         api_key_configured: false,
         oauth_authenticated: false,
@@ -1533,14 +1582,14 @@ describe('ProjectStateService', () => {
       expect(cb).not.toHaveBeenCalled();
     });
 
-    it('applyAuthStatus with oauth_sign_in saved_unverified leaves status untouched and fires no listeners', () => {
+    it('applyAuthStatus with oauth_sign_in saved_unverified leaves status untouched and fires no listeners', async () => {
       for (const status of ['auth_required', 'no_provider', 'ready', 'starting'] as const) {
         service.status.set(status);
         const changeCb = vi.fn();
         const readyCb = vi.fn();
         service.onChange(changeCb);
         service.onProjectReady(readyCb);
-        service.applyAuthStatus({
+        await service.applyAuthStatus({
           status: 'auth_required',
           oauth_sign_in: 'saved_unverified',
           api_key_configured: false,
@@ -1554,9 +1603,9 @@ describe('ProjectStateService', () => {
       }
     });
 
-    it('applyAuthStatus promotes auth_required to ready with oauth_sign_in verified', () => {
+    it('applyAuthStatus promotes auth_required to ready with oauth_sign_in verified', async () => {
       service.status.set('auth_required');
-      service.applyAuthStatus({
+      await service.applyAuthStatus({
         status: 'ready',
         oauth_sign_in: 'verified',
         api_key_configured: false,
@@ -1567,9 +1616,9 @@ describe('ProjectStateService', () => {
       expect(service.status()).toBe('ready');
     });
 
-    it('applyAuthStatus moves no_provider to auth_required with oauth_sign_in none', () => {
+    it('applyAuthStatus moves no_provider to auth_required with oauth_sign_in none', async () => {
       service.status.set('no_provider');
-      service.applyAuthStatus({
+      await service.applyAuthStatus({
         status: 'auth_required',
         oauth_sign_in: 'none',
         api_key_configured: false,
@@ -1578,6 +1627,99 @@ describe('ProjectStateService', () => {
         provider_configured: true,
       });
       expect(service.status()).toBe('auth_required');
+    });
+
+    describe('first provider on a running stack', () => {
+      const READY_AUTH: AuthStatusResponse = {
+        status: 'ready',
+        api_key_configured: true,
+        oauth_authenticated: false,
+        needs_anthropic_auth: false,
+        provider_configured: true,
+      };
+
+      beforeEach(async () => {
+        await service.init();
+      });
+
+      it('blocks the chat until apply when claude and proxy wait for the provider', async () => {
+        service.status.set('no_provider');
+        pendingChanges = planOf(true, true, true);
+        const readyCb = vi.fn();
+        const settledCb = vi.fn();
+        service.onProjectReady(readyCb);
+        service.onProjectSettled(settledCb);
+
+        await service.applyAuthStatus(READY_AUTH);
+
+        expect(service.status()).toBe('apply_required');
+        expect(readyCb).not.toHaveBeenCalled();
+        expect(settledCb).toHaveBeenCalledTimes(1);
+      });
+
+      it('blocks the chat after an Anthropic sign-in that waits for apply', async () => {
+        service.status.set('auth_required');
+        pendingChanges = planOf(true, true, true);
+
+        await service.applyAuthStatus({ ...READY_AUTH, oauth_sign_in: 'verified' });
+
+        expect(service.status()).toBe('apply_required');
+      });
+
+      it('opens the chat when the running claude already has the provider', async () => {
+        service.status.set('no_provider');
+        pendingChanges = planOf(true, false, false);
+
+        await service.applyAuthStatus(READY_AUTH);
+
+        expect(service.status()).toBe('ready');
+      });
+
+      it('does not block the chat for a change that touches only claude', async () => {
+        service.status.set('auth_required');
+        pendingChanges = planOf(true, true, false);
+
+        await service.applyAuthStatus(READY_AUTH);
+
+        expect(service.status()).toBe('ready');
+      });
+
+      it('opens the chat after Apply once the backend shows the provider applied', async () => {
+        service.status.set('no_provider');
+        pendingChanges = planOf(true, true, true);
+        await service.applyAuthStatus(READY_AUTH);
+        expect(service.status()).toBe('apply_required');
+        const readyCb = vi.fn();
+        service.onProjectReady(readyCb);
+
+        pendingChanges = planOf(true, false, false);
+        await service.applyChanges('test', 'plan-1', true);
+
+        expect(service.status()).toBe('ready');
+        expect(readyCb).toHaveBeenCalled();
+      });
+
+      it('stays blocked after Apply while the backend still shows the provider waiting', async () => {
+        service.status.set('no_provider');
+        pendingChanges = planOf(true, true, true);
+        await service.applyAuthStatus(READY_AUTH);
+
+        await service.applyChanges('test', 'plan-1', true);
+
+        expect(service.status()).toBe('apply_required');
+      });
+
+      it('drops the result when a project switch started meanwhile', async () => {
+        service.status.set('no_provider');
+        pendingChanges = planOf(true, true, true);
+        const pending = service.applyAuthStatus(READY_AUTH);
+        service.status.set('switching');
+        mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
+
+        await pending;
+
+        expect(service.status()).toBe('switching');
+      });
     });
   });
 

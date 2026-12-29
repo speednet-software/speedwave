@@ -294,12 +294,19 @@ describe('PendingChangesService', () => {
       expect(service.canApply()).toBe(false);
     });
 
-    it('is false while a project switch or an apply runs, or the project is not ready', async () => {
+    it('is true for a running stack with no provider or a provider not applied yet', async () => {
+      await service.refresh();
+
+      projectState.status.set('no_provider');
+      expect(service.canApply()).toBe(true);
+      projectState.status.set('apply_required');
+      expect(service.canApply()).toBe(true);
+    });
+
+    it('is false while a project switch or an apply runs', async () => {
       await service.refresh();
 
       projectState.status.set('switching');
-      expect(service.canApply()).toBe(false);
-      projectState.status.set('no_provider');
       expect(service.canApply()).toBe(false);
       projectState.status.set('auth_required');
       expect(service.canApply()).toBe(true);

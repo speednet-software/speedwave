@@ -40,7 +40,10 @@ export class PendingChangesService {
     return (
       this.pending()?.plan.stack_running === true &&
       !this.projectState.restarting &&
-      (status === 'ready' || status === 'auth_required')
+      (status === 'ready' ||
+        status === 'auth_required' ||
+        status === 'no_provider' ||
+        status === 'apply_required')
     );
   });
 

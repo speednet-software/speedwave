@@ -741,7 +741,10 @@ export class ChatStateService {
     this.projectState.onChange(() => {
       const status = this.projectState.status();
       const project = this.projectState.activeProject();
-      if (project && (status === 'no_provider' || status === 'auth_required')) {
+      if (
+        project &&
+        (status === 'no_provider' || status === 'auth_required' || status === 'apply_required')
+      ) {
         this.planUsage.drop(project);
       }
       if (status === 'switching') {

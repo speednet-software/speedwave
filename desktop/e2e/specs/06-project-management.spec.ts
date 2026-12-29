@@ -149,10 +149,11 @@ describe('Project Management', function () {
       await (await $('[data-testid="project-pill"]')).click();
     });
 
-    it('leaves the new no-provider project without running containers', async function () {
-      this.timeout(30_000);
+    it('starts the containers of the new no-provider project', async function () {
+      this.timeout(180_000);
       expect(await activeProjectSlug()).toBe(SECOND_PROJECT_NAME);
-      expect(await containersRunning(SECOND_PROJECT_NAME)).toBe(false);
+      await waitForHealthy(SECOND_PROJECT_NAME);
+      expect(await containersRunning(SECOND_PROJECT_NAME)).toBe(true);
     });
   });
 

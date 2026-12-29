@@ -25,7 +25,6 @@ describe('SetupWizardComponent', () => {
         case 'init_vm':
         case 'build_images':
         case 'start_containers':
-        case 'defer_container_start':
         case 'link_cli':
         case 'create_project':
           return undefined;
@@ -89,16 +88,29 @@ describe('SetupWizardComponent', () => {
     expect(component.steps[3].status).toBe('done');
   });
 
-  it('defers start_containers — a fresh project has no LLM provider yet', async () => {
+  it('starts the containers of the created project', async () => {
     const invokeSpy = vi.spyOn(mockTauri, 'invoke');
 
     await component.startSetup();
     await component.onProjectCreated({ name: 'test-proj', dir: '/tmp/test' });
 
-    expect(invokeSpy).not.toHaveBeenCalledWith('start_containers', expect.anything());
-    expect(invokeSpy).toHaveBeenCalledWith('defer_container_start', { project: 'test-proj' });
+    expect(invokeSpy).toHaveBeenCalledWith('start_containers', { project: 'test-proj' });
     expect(component.steps[4].status).toBe('done');
-    expect(component.steps[4].detail).toBe('Deferred until a provider is chosen');
+    expect(component.steps[4].detail).toBeUndefined();
+  });
+
+  it('fails the start containers step when the start fails', async () => {
+    const handler = mockTauri.invokeHandler;
+    mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'start_containers') throw new Error('compose up failed');
+      return handler(cmd, args);
+    };
+
+    await component.startSetup();
+    await component.onProjectCreated({ name: 'test-proj', dir: '/tmp/test' });
+
+    expect(component.steps[4].status).toBe('error');
+    expect(component.steps[4].detail).toContain('compose up failed');
   });
 
   it('should navigate with replaceUrl on completion', async () => {
@@ -179,7 +191,6 @@ describe('SetupWizardComponent', () => {
           };
         case 'build_images':
         case 'start_containers':
-        case 'defer_container_start':
         case 'link_cli':
           return undefined;
         default:
@@ -211,7 +222,6 @@ describe('SetupWizardComponent', () => {
           };
         case 'build_images':
         case 'start_containers':
-        case 'defer_container_start':
         case 'link_cli':
           return undefined;
         default:
@@ -240,7 +250,6 @@ describe('SetupWizardComponent', () => {
           };
         case 'build_images':
         case 'start_containers':
-        case 'defer_container_start':
         case 'link_cli':
           return undefined;
         default:
@@ -269,7 +278,6 @@ describe('SetupWizardComponent', () => {
           };
         case 'build_images':
         case 'start_containers':
-        case 'defer_container_start':
         case 'link_cli':
           return undefined;
         default:

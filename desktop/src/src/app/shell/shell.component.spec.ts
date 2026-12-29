@@ -317,6 +317,16 @@ describe('ShellComponent', () => {
     expect(fixture.nativeElement.querySelector('[data-testid="blocking-overlay"]')).toBeNull();
   });
 
+  it('does not overlay apply_required (chat renders its own apply-the-changes surface)', async () => {
+    await component.ngOnInit();
+    await fixture.whenStable();
+    projectState.status.set('apply_required');
+    component['cdr'].markForCheck();
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.querySelector('[data-testid="blocking-overlay"]')).toBeNull();
+  });
+
   it('statusMessage returns the no-provider copy', () => {
     projectState.status.set('no_provider');
     expect(component.statusMessage).toBe('No LLM provider selected.');
