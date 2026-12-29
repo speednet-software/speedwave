@@ -304,8 +304,7 @@ pub fn manifest_app_version_in(build_root: &Path) -> Option<String> {
 }
 
 /// Per-image hashes cover `hash_inputs` + build args; `claude_version` overrides the version build
-/// argument of the Claude Code image so callers (desktop build.rs, CLI fallback, tests) control the
-/// pin (ADR-072).
+/// argument of the Claude Code image.
 pub fn generate_bundle_manifest(
     app_version: &str,
     claude_version: &str,

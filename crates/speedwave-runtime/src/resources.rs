@@ -110,8 +110,7 @@ pub(crate) fn desired_vm_cpus(host_cores: u32) -> u32 {
     (host_cores / 2).clamp(4, 8)
 }
 
-/// Returns `true` if the exit status likely indicates an OOM kill: code 137 or
-/// signal 9. Heuristic only (also from host-side `kill -9`); see ADR-068.
+/// Returns `true` if the exit status likely indicates an OOM kill: code 137 or signal 9.
 pub fn is_oom_exit(status: &ExitStatus) -> bool {
     is_oom_status(status.code(), exit_signal(status))
 }
