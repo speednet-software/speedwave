@@ -18,9 +18,12 @@ pub(crate) fn ensure_ide_bridge_running(
     project: &str,
 ) {
     speedwave_runtime::api::firewall::ensure_firewall_rule();
-    ensure_running_in(ide_bridge, project, |project| {
-        start_bridge(app_handle, project)
-    });
+    ensure_running_in(
+        ide_bridge,
+        project,
+        |project| start_bridge(app_handle, project),
+        |bridge| connect_selected_ide(bridge, project),
+    );
 }
 
 pub(crate) fn set_upstream(
@@ -89,6 +92,7 @@ fn ensure_running_in(
     ide_bridge: &SharedIdeBridge,
     project: &str,
     start: impl FnOnce(&str) -> anyhow::Result<IdeBridge>,
+    connect: impl FnOnce(&IdeBridge),
 ) {
     if let Err(e) = check_project(project) {
         log::error!("IDE Bridge not started for an invalid project name: {e}");
@@ -99,7 +103,7 @@ fn ensure_running_in(
         }
         match ide_bridge.lock() {
             Ok(mut bridges) => {
-                if let Some(mut surplus) = place(&mut bridges, project, started) {
+                if let Some(mut surplus) = place(&mut bridges, project, started, connect) {
                     drop(bridges);
                     stop(&mut surplus, project);
                 }
@@ -123,11 +127,13 @@ fn place(
     bridges: &mut HashMap<String, BridgeSlot>,
     project: &str,
     started: Result<IdeBridge, String>,
+    connect: impl FnOnce(&IdeBridge),
 ) -> Option<IdeBridge> {
     let running = matches!(bridges.get(project), Some(BridgeSlot::Running(_)));
     match started {
         Ok(bridge) if running => Some(bridge),
         Ok(bridge) => {
+            connect(&bridge);
             bridges.insert(project.to_string(), BridgeSlot::Running(Box::new(bridge)));
             None
         }
@@ -172,7 +178,6 @@ fn start_bridge(app_handle: &tauri::AppHandle, project: &str) -> anyhow::Result<
     }));
     bridge.start()?;
     log::info!("IDE Bridge started for project={project}");
-    connect_selected_ide(&bridge, project);
     Ok(bridge)
 }
 
@@ -208,6 +213,14 @@ mod tests {
         bridge
     }
 
+    fn start_without_selection(
+        bridges: &SharedIdeBridge,
+        project: &str,
+        start: impl FnOnce(&str) -> anyhow::Result<IdeBridge>,
+    ) {
+        ensure_running_in(bridges, project, start, |_| {});
+    }
+
     fn running_port(bridges: &SharedIdeBridge, project: &str) -> Option<u16> {
         match bridges.lock().unwrap().get(project) {
             Some(BridgeSlot::Running(bridge)) => Some(bridge.port()),
@@ -229,7 +242,7 @@ mod tests {
         let mut start_calls = 0;
 
         for name in ["../../code/repo", "a/b", "..", "", ".hidden/../x"] {
-            ensure_running_in(&bridges, name, |project| {
+            start_without_selection(&bridges, name, |project| {
                 start_calls += 1;
                 std::fs::create_dir_all(data_dir.path().join(project)).unwrap();
                 anyhow::bail!("must not be reached")
@@ -245,7 +258,7 @@ mod tests {
     fn a_start_error_is_kept_as_the_failed_slot_of_the_project() {
         let bridges = SharedIdeBridge::default();
 
-        ensure_running_in(&bridges, "resql", |_| anyhow::bail!("address in use"));
+        start_without_selection(&bridges, "resql", |_| anyhow::bail!("address in use"));
 
         let slots = bridges.lock().unwrap();
         let (running, failures) = snapshots_of(&slots);
@@ -260,9 +273,9 @@ mod tests {
     fn a_failed_slot_is_replaced_by_a_running_bridge_on_the_next_start() {
         let data_dir = tempfile::tempdir().unwrap();
         let bridges = SharedIdeBridge::default();
-        ensure_running_in(&bridges, "resql", |_| anyhow::bail!("address in use"));
+        start_without_selection(&bridges, "resql", |_| anyhow::bail!("address in use"));
 
-        ensure_running_in(&bridges, "resql", |project| {
+        start_without_selection(&bridges, "resql", |project| {
             Ok(started_bridge(project, data_dir.path()))
         });
 
@@ -276,9 +289,9 @@ mod tests {
         let data_dir = tempfile::tempdir().unwrap();
         let bridges = SharedIdeBridge::default();
 
-        ensure_running_in(&bridges, "resql", |project| {
+        start_without_selection(&bridges, "resql", |project| {
             let late = started_bridge(project, data_dir.path());
-            ensure_running_in(&bridges, project, |project| {
+            start_without_selection(&bridges, project, |project| {
                 Ok(started_bridge(project, data_dir.path()))
             });
             Ok(late)
@@ -296,13 +309,13 @@ mod tests {
     fn a_running_bridge_is_not_started_again() {
         let data_dir = tempfile::tempdir().unwrap();
         let bridges = SharedIdeBridge::default();
-        ensure_running_in(&bridges, "resql", |project| {
+        start_without_selection(&bridges, "resql", |project| {
             Ok(started_bridge(project, data_dir.path()))
         });
         let first = running_port(&bridges, "resql");
         let mut start_calls = 0;
 
-        ensure_running_in(&bridges, "resql", |_| {
+        start_without_selection(&bridges, "resql", |_| {
             start_calls += 1;
             anyhow::bail!("must not be reached")
         });
@@ -316,15 +329,79 @@ mod tests {
     fn stopping_a_project_removes_its_bridge_and_its_failure() {
         let data_dir = tempfile::tempdir().unwrap();
         let bridges = SharedIdeBridge::default();
-        ensure_running_in(&bridges, "resql", |project| {
+        start_without_selection(&bridges, "resql", |project| {
             Ok(started_bridge(project, data_dir.path()))
         });
-        ensure_running_in(&bridges, "beta", |_| anyhow::bail!("address in use"));
+        start_without_selection(&bridges, "beta", |_| anyhow::bail!("address in use"));
 
         stop_project_ide_bridge(&bridges, "resql");
         stop_project_ide_bridge(&bridges, "beta");
 
         assert!(bridges.lock().unwrap().is_empty());
         assert!(lock_files(data_dir.path(), "resql").is_empty());
+    }
+
+    #[test]
+    #[serial_test::parallel(host_addressing)]
+    fn the_selection_is_read_after_the_start_and_while_the_map_is_locked() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let bridges = SharedIdeBridge::default();
+        let selection = std::cell::Cell::new("old");
+        let seen = std::cell::RefCell::new(Vec::new());
+
+        ensure_running_in(
+            &bridges,
+            "resql",
+            |project| {
+                let bridge = started_bridge(project, data_dir.path());
+                selection.set("new");
+                Ok(bridge)
+            },
+            |_| {
+                seen.borrow_mut()
+                    .push((selection.get(), bridges.try_lock().is_err()));
+            },
+        );
+
+        assert_eq!(*seen.borrow(), vec![("new", true)]);
+        assert!(running_port(&bridges, "resql").is_some());
+    }
+
+    #[test]
+    #[serial_test::parallel(host_addressing)]
+    fn a_start_that_loses_the_race_does_not_connect_an_upstream() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let bridges = SharedIdeBridge::default();
+        let connects = std::cell::Cell::new(0);
+
+        ensure_running_in(
+            &bridges,
+            "resql",
+            |project| {
+                let late = started_bridge(project, data_dir.path());
+                start_without_selection(&bridges, project, |project| {
+                    Ok(started_bridge(project, data_dir.path()))
+                });
+                Ok(late)
+            },
+            |_| connects.set(connects.get() + 1),
+        );
+
+        assert_eq!(connects.get(), 0);
+    }
+
+    #[test]
+    fn a_failed_start_connects_no_upstream() {
+        let bridges = SharedIdeBridge::default();
+        let connects = std::cell::Cell::new(0);
+
+        ensure_running_in(
+            &bridges,
+            "resql",
+            |_| anyhow::bail!("address in use"),
+            |_| connects.set(connects.get() + 1),
+        );
+
+        assert_eq!(connects.get(), 0);
     }
 }
