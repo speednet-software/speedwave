@@ -101,6 +101,7 @@ pub struct HostBridgeConfig {
     pub stale_probe_timeout: Duration,
     pub container_facing_lock: bool,
     pub host_only: bool,
+    pub lock_dir: Option<PathBuf>,
 }
 
 impl HostBridgeConfig {
@@ -117,6 +118,7 @@ impl HostBridgeConfig {
             stale_probe_timeout: Duration::from_millis(200),
             container_facing_lock: false,
             host_only: false,
+            lock_dir: None,
         }
     }
 }
@@ -133,6 +135,7 @@ pub struct HostBridgeConfigBuilder {
     stale_probe_timeout: Duration,
     container_facing_lock: bool,
     host_only: bool,
+    lock_dir: Option<PathBuf>,
 }
 
 impl HostBridgeConfigBuilder {
@@ -170,6 +173,11 @@ impl HostBridgeConfigBuilder {
 
     pub fn host_only(mut self, v: bool) -> Self {
         self.host_only = v;
+        self
+    }
+
+    pub fn lock_dir(mut self, path: PathBuf) -> Self {
+        self.lock_dir = Some(path);
         self
     }
 
@@ -249,6 +257,7 @@ impl HostBridgeConfigBuilder {
             stale_probe_timeout: self.stale_probe_timeout,
             container_facing_lock: self.container_facing_lock,
             host_only: self.host_only,
+            lock_dir: self.lock_dir,
         })
     }
 }
@@ -384,8 +393,10 @@ impl HostBridge {
         let port = local_addr.port();
         let token = load_or_create_persistent_token(opts.persistent_token_path.as_deref())?;
 
-        let data_dir = consts::data_dir();
-        let lock_dir = data_dir.join(format!("{}-bridge", &config.name));
+        let lock_dir = config
+            .lock_dir
+            .clone()
+            .unwrap_or_else(|| consts::data_dir().join(format!("{}-bridge", &config.name)));
         let lock_file_path = lock_dir.join(lock_file_name(port, config.container_facing_lock));
 
         Ok(Self {
@@ -774,6 +785,7 @@ impl HostBridgeConfig {
             stale_probe_timeout: self.stale_probe_timeout,
             container_facing_lock: self.container_facing_lock,
             host_only: self.host_only,
+            lock_dir: self.lock_dir.clone(),
         }
     }
 }
@@ -1764,6 +1776,37 @@ mod tests {
         assert!(bridge.port() > 0);
         let token = bridge.auth_token();
         assert!(uuid::Uuid::parse_str(&token).is_ok());
+    }
+
+    #[test]
+    #[serial_test::parallel(host_addressing)]
+    fn the_lock_file_goes_to_the_configured_lock_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = HostBridgeConfig::builder("ide")
+            .endpoint(AuthScheme::Header("x-test-auth"))
+            .origin_policy(OriginPolicy::RejectIfPresent)
+            .lock_body(|_| serde_json::json!({}))
+            .lock_dir(dir.path().join("resql"))
+            .build()
+            .unwrap();
+
+        let bridge = HostBridge::new(cfg).unwrap();
+
+        assert_eq!(
+            bridge.lock_file_path().parent(),
+            Some(dir.path().join("resql").as_path())
+        );
+    }
+
+    #[test]
+    #[serial_test::parallel(host_addressing)]
+    fn without_a_configured_lock_dir_the_lock_file_goes_to_the_directory_of_the_bridge_name() {
+        let bridge = HostBridge::new(endpoint_config("ide")).unwrap();
+
+        assert_eq!(
+            bridge.lock_file_path().parent(),
+            Some(consts::data_dir().join("ide-bridge").as_path())
+        );
     }
 
     #[test]
