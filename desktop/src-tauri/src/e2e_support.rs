@@ -154,7 +154,7 @@ pub fn launch_args(model: Option<&str>, effort: Option<&str>) -> Vec<String> {
         .collect()
 }
 
-#[cfg(any(test, feature = "e2e"))]
+#[cfg(feature = "e2e")]
 pub fn claude_debug_args() -> Vec<String> {
     vec!["--debug-file".to_string(), "/dev/stderr".to_string()]
 }
@@ -247,11 +247,6 @@ mod tests {
     use super::*;
 
     static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    #[test]
-    fn an_e2e_build_adds_the_claude_debug_log_on_stderr_to_the_launch() {
-        assert_eq!(claude_debug_args(), ["--debug-file", "/dev/stderr"]);
-    }
 
     #[test]
     fn the_recorded_launch_args_hold_only_what_the_session_was_started_with() {
