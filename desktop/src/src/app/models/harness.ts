@@ -17,5 +17,4 @@ export interface HarnessInfo {
   capabilities: HarnessCapabilities;
 }
 
-/** Name used in texts until the backend has answered. */
 export const UNKNOWN_HARNESS_NAME = 'the agent';

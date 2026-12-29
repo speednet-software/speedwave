@@ -374,7 +374,6 @@ export class ToolBlockComponent {
   /** User-toggle state keyed by tool_id; survives status transitions. */
   private readonly overrides: Record<string, boolean> = {};
 
-  /** The tool input the core normalized for display. */
   readonly normalized = computed<NormalizedToolInput>(() => this.tool().input);
 
   /** Whether this tool's body is currently hidden. */
