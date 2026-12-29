@@ -10,9 +10,16 @@ import {
 import { RouterLink } from '@angular/router';
 import { HealthStoreService } from '../services/health-store.service';
 import { SystemHealthService } from '../services/system-health.service';
+import { ProjectStateService } from '../services/project-state.service';
 import { IconComponent } from '../shared/icon.component';
 import { ModalOverlayComponent } from '../shell/modal-overlay/modal-overlay.component';
-import type { PiiNerState, ProjectHealth, ServiceHealth, ServiceState } from '../models/health';
+import type {
+  BridgeState,
+  PiiNerState,
+  ProjectHealth,
+  ServiceHealth,
+  ServiceState,
+} from '../models/health';
 import {
   confirmationBody,
   elapsedSince,
@@ -46,6 +53,12 @@ const PII_COLOURS: Record<PiiNerState, string> = {
   failed: 'var(--red)',
   loading: 'var(--amber)',
   stopped: 'var(--ink-mute)',
+};
+
+const BRIDGE_COLOURS: Record<BridgeState, string> = {
+  connected: 'var(--green)',
+  listening: 'var(--amber)',
+  failed: 'var(--red)',
 };
 
 const STATE_LABELS: Record<ServiceState, string> = {
@@ -247,26 +260,47 @@ interface OperationSpec {
               <div class="flex items-center gap-2 text-[13px] font-medium">
                 <span
                   class="dot"
-                  [style.background]="bridgeConnected() ? 'var(--green)' : 'var(--ink-mute)'"
+                  [style.background]="
+                    bridgeCount().connected > 0 ? 'var(--green)' : 'var(--ink-mute)'
+                  "
                   aria-hidden="true"
                 ></span>
-                IDE Bridge
-                <span class="mono text-[11.5px] font-normal text-[var(--ink-dim)]">{{
-                  bridgeConnected() ? 'connected' : 'disconnected'
-                }}</span>
+                IDE bridge
+                <span
+                  class="mono text-[11.5px] font-normal text-[var(--ink-dim)]"
+                  data-testid="health-bridge-count"
+                  >{{ bridgeCount().connected }}/{{ bridgeCount().running }} connected</span
+                >
               </div>
-              <div class="mono mt-1 text-[11.5px] text-[var(--ink-mute)]">
-                {{ bridgeDetail() }}
-                @if (bridgeShowConnectLink()) {
-                  <a
-                    routerLink="/integrations"
-                    fragment="ide-bridge"
-                    class="ml-1 text-[var(--accent)] hover:underline"
-                    data-testid="bridge-connect-link"
-                    >connect</a
-                  >
-                }
-              </div>
+              @for (row of ideBridges(); track row.project) {
+                <div
+                  class="mono mt-1 flex flex-wrap items-center gap-x-2 text-[11.5px] text-[var(--ink-mute)]"
+                  data-testid="health-bridge-row"
+                >
+                  <span class="text-[var(--ink)]">{{ row.project }}</span>
+                  <span>{{ row.bridge }}</span>
+                  <span>{{ row.port === null ? '-' : ':' + row.port }}</span>
+                  <span [style.color]="bridgeStateColour(row.state)">{{ row.state }}</span>
+                  @if (row.state === 'listening' && hasDetectedIde()) {
+                    <a
+                      routerLink="/integrations"
+                      fragment="ide-bridge"
+                      class="text-[var(--accent)] hover:underline"
+                      data-testid="bridge-connect-link"
+                      (click)="showProject(row.project)"
+                      >connect</a
+                    >
+                  }
+                </div>
+              } @empty {
+                <div class="mono mt-1 text-[11.5px] text-[var(--ink-mute)]">
+                  {{
+                    r.host.detected_ides.length === 0
+                      ? 'no IDE detected'
+                      : r.host.detected_ides.length + ' detected'
+                  }}
+                </div>
+              }
             </div>
           </div>
         </section>
@@ -472,6 +506,7 @@ interface OperationSpec {
 export class HealthViewComponent implements OnInit, OnDestroy {
   private readonly systemHealth = inject(SystemHealthService);
   private readonly store = inject(HealthStoreService);
+  private readonly projectState = inject(ProjectStateService);
 
   readonly report = this.systemHealth.health;
   protected readonly mdmApplied = this.store.mdmApplied;
@@ -514,20 +549,27 @@ export class HealthViewComponent implements OnInit, OnDestroy {
     return pii ? piiNerDetail(pii) : '';
   });
 
-  readonly bridgeConnected = computed(() => !!this.report()?.host.ide_bridge.selected_ide);
+  readonly ideBridges = computed(() =>
+    (this.report()?.bridges ?? []).filter((b) => b.bridge === 'ide')
+  );
 
-  readonly bridgeDetail = computed(() => {
-    const bridge = this.report()?.host.ide_bridge;
-    const selected = bridge?.selected_ide;
-    const detected = bridge?.detected_ides.length ?? 0;
-    const unselected = detected === 0 ? 'no IDE detected' : `${detected} detected`;
-    return selected ? `${selected.ide_name} :${selected.port ?? '-'}` : unselected;
+  readonly bridgeCount = computed(() => {
+    const rows = this.ideBridges();
+    return {
+      connected: rows.filter((b) => b.state === 'connected').length,
+      running: rows.filter((b) => b.state !== 'failed').length,
+    };
   });
 
-  readonly bridgeShowConnectLink = computed(() => {
-    const bridge = this.report()?.host.ide_bridge;
-    return !!bridge && !bridge.selected_ide && bridge.detected_ides.length > 0;
-  });
+  readonly hasDetectedIde = computed(() => (this.report()?.host.detected_ides.length ?? 0) > 0);
+
+  protected bridgeStateColour(state: BridgeState): string {
+    return BRIDGE_COLOURS[state];
+  }
+
+  protected showProject(project: string): void {
+    this.projectState.setViewProject(project);
+  }
 
   /** Starts polling and the duration clock. */
   ngOnInit(): void {
