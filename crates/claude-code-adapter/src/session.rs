@@ -56,51 +56,6 @@ pub struct Config {
     pub discovery_timeout: Duration,
 }
 
-impl Config {
-    /// The configuration inside the harness container.
-    pub fn in_container() -> Self {
-        let home = std::env::var_os("HOME")
-            .filter(|h| !h.is_empty())
-            .map_or_else(|| PathBuf::from(DEFAULT_HOME), PathBuf::from);
-        let plugins = std::env::var(PLUGINS_ENV).unwrap_or_default();
-        Self::for_container(home, &plugins)
-    }
-
-    fn for_container(home: PathBuf, plugin_slugs: &str) -> Self {
-        Self {
-            claude_binary: PathBuf::from(CLAUDE_BINARY),
-            home,
-            timeouts: Timeouts::default(),
-            project_dir: PathBuf::from(CONTAINER_PROJECT_DIR),
-            resources_dir: PathBuf::from(CONTAINER_RESOURCES_DIR),
-            plugin_dirs: plugin_dirs(plugin_slugs),
-            discovery_timeout: DISCOVERY_TIMEOUT,
-        }
-    }
-}
-
-fn plugin_dirs(slugs: &str) -> Vec<PathBuf> {
-    let mut valid: Vec<&str> = slugs
-        .split(',')
-        .map(str::trim)
-        .filter(|slug| is_plugin_slug(slug))
-        .collect();
-    valid.sort_unstable();
-    valid.dedup();
-    valid
-        .into_iter()
-        .rev()
-        .map(|slug| Path::new(CONTAINER_PLUGINS_DIR).join(slug))
-        .collect()
-}
-
-fn is_plugin_slug(slug: &str) -> bool {
-    let mut chars = slug.chars();
-    chars.next().is_some_and(|c| c.is_ascii_lowercase())
-        && slug.len() <= 64
-        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-}
-
 enum Answered {
     Complete,
     Pending,
@@ -127,34 +82,6 @@ struct Spawned {
     stderr: ChildStderr,
 }
 
-/// Runs the adapter: writes `ready`, then serves the messages of the core on `input` until it closes.
-pub fn run<R, W>(config: Config, input: R, output: W) -> io::Result<()>
-where
-    R: BufRead + Send + 'static,
-    W: Write,
-{
-    let (events, inbox) = mpsc::channel();
-    spawn_core_reader(input, events.clone());
-    let mut adapter = Adapter::new(config, output, events);
-    adapter.send(&AdapterMessage::Ready {
-        protocol_version: PROTOCOL_VERSION,
-    })?;
-    let mut open = true;
-    while open {
-        let wait = adapter
-            .pending
-            .next_deadline()
-            .map_or(IDLE_WAIT, |d| d.saturating_duration_since(Instant::now()));
-        match inbox.recv_timeout(wait) {
-            Ok(event) => open = adapter.handle(event)?,
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => open = false,
-        }
-        adapter.expire()?;
-    }
-    adapter.shutdown()
-}
-
 struct Adapter<W: Write> {
     config: Config,
     out: W,
@@ -171,6 +98,29 @@ struct Adapter<W: Write> {
     session_id: Option<String>,
     interrupts: u64,
     turn_open: bool,
+}
+
+impl Config {
+    /// The configuration inside the harness container.
+    pub fn in_container() -> Self {
+        let home = std::env::var_os("HOME")
+            .filter(|h| !h.is_empty())
+            .map_or_else(|| PathBuf::from(DEFAULT_HOME), PathBuf::from);
+        let plugins = std::env::var(PLUGINS_ENV).unwrap_or_default();
+        Self::for_container(home, &plugins)
+    }
+
+    fn for_container(home: PathBuf, plugin_slugs: &str) -> Self {
+        Self {
+            claude_binary: PathBuf::from(CLAUDE_BINARY),
+            home,
+            timeouts: Timeouts::default(),
+            project_dir: PathBuf::from(CONTAINER_PROJECT_DIR),
+            resources_dir: PathBuf::from(CONTAINER_RESOURCES_DIR),
+            plugin_dirs: plugin_dirs(plugin_slugs),
+            discovery_timeout: DISCOVERY_TIMEOUT,
+        }
+    }
 }
 
 impl<W: Write> Adapter<W> {
@@ -815,6 +765,56 @@ impl<W: Write> Adapter<W> {
             _ => {}
         }
     }
+}
+
+fn plugin_dirs(slugs: &str) -> Vec<PathBuf> {
+    let mut valid: Vec<&str> = slugs
+        .split(',')
+        .map(str::trim)
+        .filter(|slug| is_plugin_slug(slug))
+        .collect();
+    valid.sort_unstable();
+    valid.dedup();
+    valid
+        .into_iter()
+        .rev()
+        .map(|slug| Path::new(CONTAINER_PLUGINS_DIR).join(slug))
+        .collect()
+}
+
+fn is_plugin_slug(slug: &str) -> bool {
+    let mut chars = slug.chars();
+    chars.next().is_some_and(|c| c.is_ascii_lowercase())
+        && slug.len() <= 64
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+/// Runs the adapter: writes `ready`, then serves the messages of the core on `input` until it closes.
+pub fn run<R, W>(config: Config, input: R, output: W) -> io::Result<()>
+where
+    R: BufRead + Send + 'static,
+    W: Write,
+{
+    let (events, inbox) = mpsc::channel();
+    spawn_core_reader(input, events.clone());
+    let mut adapter = Adapter::new(config, output, events);
+    adapter.send(&AdapterMessage::Ready {
+        protocol_version: PROTOCOL_VERSION,
+    })?;
+    let mut open = true;
+    while open {
+        let wait = adapter
+            .pending
+            .next_deadline()
+            .map_or(IDLE_WAIT, |d| d.saturating_duration_since(Instant::now()));
+        match inbox.recv_timeout(wait) {
+            Ok(event) => open = adapter.handle(event)?,
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => open = false,
+        }
+        adapter.expire()?;
+    }
+    adapter.shutdown()
 }
 
 fn spawn_core_reader<R: BufRead + Send + 'static>(mut input: R, events: Sender<Event>) {

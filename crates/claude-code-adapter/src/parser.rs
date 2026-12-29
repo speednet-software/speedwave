@@ -17,15 +17,11 @@ const MAX_TRACKED_UNKNOWN_TYPES: usize = 32;
 
 type CommandSource = Box<dyn Fn(&Value) -> Option<Vec<CommandInfo>> + Send>;
 
+type StreamOutput = (Option<AdapterMessage>, Option<LogEntry>);
+
 pub(crate) struct LogEntry {
     pub prefix: &'static str,
     pub message: String,
-}
-
-pub(crate) fn option_to_vec(
-    (message, log): (Option<AdapterMessage>, Option<LogEntry>),
-) -> (Vec<AdapterMessage>, Option<LogEntry>) {
-    (message.map(|m| vec![m]).unwrap_or_default(), log)
 }
 
 pub(crate) struct StreamParser {
@@ -49,8 +45,6 @@ impl Default for StreamParser {
         Self::new()
     }
 }
-
-type StreamOutput = (Option<AdapterMessage>, Option<LogEntry>);
 
 impl StreamParser {
     pub(crate) fn new() -> Self {
@@ -362,6 +356,12 @@ impl StreamParser {
             None
         }
     }
+}
+
+pub(crate) fn option_to_vec(
+    (message, log): (Option<AdapterMessage>, Option<LogEntry>),
+) -> (Vec<AdapterMessage>, Option<LogEntry>) {
+    (message.map(|m| vec![m]).unwrap_or_default(), log)
 }
 
 fn non_empty_field(block: &serde_json::Value, key: &str) -> Option<String> {

@@ -31,6 +31,12 @@ pub(crate) struct HistoryError {
     message: &'static str,
 }
 
+#[derive(Default)]
+struct TranscriptDedupe {
+    last_assistant_content: Option<String>,
+    calls: HashMap<String, (usize, usize)>,
+}
+
 impl HistoryError {
     fn new(code: OperationErrorCode, message: &'static str) -> Self {
         Self { code, message }
@@ -51,6 +57,46 @@ impl fmt::Display for HistoryError {
 }
 
 impl std::error::Error for HistoryError {}
+
+impl TranscriptDedupe {
+    fn admit(&mut self, parsed: &serde_json::Value, msg: &HistoryMessage, position: usize) -> bool {
+        let tool_ids: Vec<(usize, &str)> = if is_sidechain_event(parsed) {
+            Vec::new()
+        } else {
+            msg.blocks
+                .iter()
+                .flatten()
+                .enumerate()
+                .filter_map(|(index, block)| match block {
+                    HistoryBlock::ToolUse { tool_id, .. } if !tool_id.is_empty() => {
+                        Some((index, tool_id.as_str()))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let repeated = msg.role == HistoryRole::Assistant && self.repeats(&tool_ids, msg);
+        if !repeated {
+            self.last_assistant_content =
+                (msg.role == HistoryRole::Assistant).then(|| msg.content.clone());
+            for (index, tool_id) in tool_ids {
+                self.calls
+                    .entry(tool_id.to_string())
+                    .or_insert((position, index));
+            }
+        }
+        !repeated
+    }
+
+    fn repeats(&self, tool_ids: &[(usize, &str)], msg: &HistoryMessage) -> bool {
+        let has_new_call = tool_ids.iter().any(|(_, id)| !self.calls.contains_key(*id));
+        let repeats_previous = self
+            .last_assistant_content
+            .as_ref()
+            .is_some_and(|prev| prev.contains(&msg.content));
+        !has_new_call && repeats_previous
+    }
+}
 
 pub(crate) fn read_conversation(
     config_dir: &Path,
@@ -182,52 +228,6 @@ fn attach_tool_results(
                 "skipping tool_result without a matching main-thread tool_use tool_use_id={tool_use_id}"
             ),
         }
-    }
-}
-
-#[derive(Default)]
-struct TranscriptDedupe {
-    last_assistant_content: Option<String>,
-    calls: HashMap<String, (usize, usize)>,
-}
-
-impl TranscriptDedupe {
-    fn admit(&mut self, parsed: &serde_json::Value, msg: &HistoryMessage, position: usize) -> bool {
-        let tool_ids: Vec<(usize, &str)> = if is_sidechain_event(parsed) {
-            Vec::new()
-        } else {
-            msg.blocks
-                .iter()
-                .flatten()
-                .enumerate()
-                .filter_map(|(index, block)| match block {
-                    HistoryBlock::ToolUse { tool_id, .. } if !tool_id.is_empty() => {
-                        Some((index, tool_id.as_str()))
-                    }
-                    _ => None,
-                })
-                .collect()
-        };
-        let repeated = msg.role == HistoryRole::Assistant && self.repeats(&tool_ids, msg);
-        if !repeated {
-            self.last_assistant_content =
-                (msg.role == HistoryRole::Assistant).then(|| msg.content.clone());
-            for (index, tool_id) in tool_ids {
-                self.calls
-                    .entry(tool_id.to_string())
-                    .or_insert((position, index));
-            }
-        }
-        !repeated
-    }
-
-    fn repeats(&self, tool_ids: &[(usize, &str)], msg: &HistoryMessage) -> bool {
-        let has_new_call = tool_ids.iter().any(|(_, id)| !self.calls.contains_key(*id));
-        let repeats_previous = self
-            .last_assistant_content
-            .as_ref()
-            .is_some_and(|prev| prev.contains(&msg.content));
-        !has_new_call && repeats_previous
     }
 }
 

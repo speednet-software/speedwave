@@ -10,6 +10,46 @@ use std::fmt;
 
 const WORKFLOW_FALLBACK_TITLE: &str = "workflow";
 
+struct OrderedPairs(Vec<(String, Value)>);
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ArgsField {
+    Pairs(OrderedPairs),
+    Other(IgnoredAny),
+}
+
+#[derive(Deserialize)]
+struct WorkflowArgsOnly {
+    #[serde(default)]
+    args: Option<ArgsField>,
+}
+
+impl<'de> Deserialize<'de> for OrderedPairs {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Pairs;
+        impl<'de> Visitor<'de> for Pairs {
+            type Value = OrderedPairs;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                formatter.write_str("an object")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<OrderedPairs, A::Error> {
+                let mut pairs: Vec<(String, Value)> = Vec::new();
+                while let Some((key, value)) = map.next_entry::<String, Value>()? {
+                    match pairs.iter_mut().find(|(known, _)| *known == key) {
+                        Some(slot) => slot.1 = value,
+                        None => pairs.push((key, value)),
+                    }
+                }
+                Ok(OrderedPairs(pairs))
+            }
+        }
+        deserializer.deserialize_map(Pairs)
+    }
+}
+
 /// Kind of a Claude Code tool by its name, `generic` for a name outside the list.
 pub fn tool_kind(tool_name: &str) -> ToolKind {
     match tool_name {
@@ -181,46 +221,6 @@ fn usable_string(value: Option<&str>) -> bool {
 
 fn is_js_space(c: char) -> bool {
     c.is_whitespace() || c == '\u{feff}'
-}
-
-struct OrderedPairs(Vec<(String, Value)>);
-
-impl<'de> Deserialize<'de> for OrderedPairs {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Pairs;
-        impl<'de> Visitor<'de> for Pairs {
-            type Value = OrderedPairs;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-                formatter.write_str("an object")
-            }
-
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<OrderedPairs, A::Error> {
-                let mut pairs: Vec<(String, Value)> = Vec::new();
-                while let Some((key, value)) = map.next_entry::<String, Value>()? {
-                    match pairs.iter_mut().find(|(known, _)| *known == key) {
-                        Some(slot) => slot.1 = value,
-                        None => pairs.push((key, value)),
-                    }
-                }
-                Ok(OrderedPairs(pairs))
-            }
-        }
-        deserializer.deserialize_map(Pairs)
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum ArgsField {
-    Pairs(OrderedPairs),
-    Other(IgnoredAny),
-}
-
-#[derive(Deserialize)]
-struct WorkflowArgsOnly {
-    #[serde(default)]
-    args: Option<ArgsField>,
 }
 
 fn workflow_args(input_json: &str) -> Vec<WorkflowArg> {

@@ -30,6 +30,34 @@ enum UnlistedNames {
     Keep,
 }
 
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct RawDiscovery {
+    slash_commands: Vec<String>,
+    plugins: Vec<PluginEntry>,
+    agents: Vec<String>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct PluginEntry {
+    name: String,
+    path: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FrontmatterOrigin {
+    Skill,
+    Command,
+}
+
+#[derive(Debug, Default, Clone, Deserialize)]
+struct SlashFrontmatter {
+    description: Option<String>,
+    #[serde(rename = "argument-hint")]
+    argument_hint: Option<String>,
+    #[serde(rename = "user-invocable")]
+    user_invocable: Option<bool>,
+}
+
 impl CommandCatalog {
     pub(crate) fn new(roots: CommandRoots) -> Self {
         Self { roots }
@@ -50,19 +78,6 @@ impl CommandCatalog {
         commands.truncate(MAX_COMMANDS);
         commands
     }
-}
-
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-struct RawDiscovery {
-    slash_commands: Vec<String>,
-    plugins: Vec<PluginEntry>,
-    agents: Vec<String>,
-}
-
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-struct PluginEntry {
-    name: String,
-    path: Option<PathBuf>,
 }
 
 fn parse_init(value: &serde_json::Value, require_commands: bool) -> Option<RawDiscovery> {
@@ -319,12 +334,6 @@ fn lookup_frontmatter(
     )
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FrontmatterOrigin {
-    Skill,
-    Command,
-}
-
 fn push_skill_candidates(base: &Path, name: &str, out: &mut Vec<(PathBuf, FrontmatterOrigin)>) {
     out.push((
         base.join("skills").join(name).join("SKILL.md"),
@@ -402,15 +411,6 @@ fn log_unreadable(err: &std::io::Error) {
     if err.kind() != std::io::ErrorKind::NotFound {
         log::debug!("cannot read slash command frontmatter: {:?}", err.kind());
     }
-}
-
-#[derive(Debug, Default, Clone, Deserialize)]
-struct SlashFrontmatter {
-    description: Option<String>,
-    #[serde(rename = "argument-hint")]
-    argument_hint: Option<String>,
-    #[serde(rename = "user-invocable")]
-    user_invocable: Option<bool>,
 }
 
 fn parse_frontmatter(contents: &str) -> Option<SlashFrontmatter> {

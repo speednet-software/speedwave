@@ -34,14 +34,61 @@ pub(crate) struct Discovery {
     pub(crate) catalog: CommandCatalog,
 }
 
-pub(crate) fn spawn_discovery(plan: Discovery, deliver: impl FnOnce(Discovered) + Send + 'static) {
-    std::thread::spawn(move || deliver(discover(&plan)));
-}
-
 enum Reading {
     Found(Vec<CommandInfo>),
     Ended { saw_lines: bool },
     Failed(std::io::ErrorKind),
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct CommandCache {
+    entry: Option<Entry>,
+    waiting: Vec<String>,
+    running: bool,
+}
+
+#[derive(Debug)]
+struct Entry {
+    at: Instant,
+    result: Discovered,
+}
+
+pub(crate) enum Lookup {
+    Answer(Discovered),
+    Wait { start: bool },
+}
+
+impl CommandCache {
+    pub(crate) fn request(&mut self, request_id: String, now: Instant, refresh: bool) -> Lookup {
+        if let Some(entry) = self.entry.as_ref().filter(|e| !refresh && e.is_fresh(now)) {
+            return Lookup::Answer(entry.result.clone());
+        }
+        self.waiting.push(request_id);
+        let start = !self.running;
+        self.running = true;
+        Lookup::Wait { start }
+    }
+
+    pub(crate) fn finish(&mut self, result: Discovered, now: Instant) -> Vec<String> {
+        self.running = false;
+        self.entry = Some(Entry { at: now, result });
+        std::mem::take(&mut self.waiting)
+    }
+}
+
+impl Entry {
+    fn is_fresh(&self, now: Instant) -> bool {
+        let limit = if self.result.is_ok() {
+            FOUND_FRESH_FOR
+        } else {
+            FAILED_FRESH_FOR
+        };
+        now.saturating_duration_since(self.at) < limit
+    }
+}
+
+pub(crate) fn spawn_discovery(plan: Discovery, deliver: impl FnOnce(Discovered) + Send + 'static) {
+    std::thread::spawn(move || deliver(discover(&plan)));
 }
 
 fn discover(plan: &Discovery) -> Discovered {
@@ -151,53 +198,6 @@ fn unavailable(message: &str) -> OperationError {
     OperationError {
         code: OperationErrorCode::Unavailable,
         message: message.to_string(),
-    }
-}
-
-#[derive(Debug, Default)]
-pub(crate) struct CommandCache {
-    entry: Option<Entry>,
-    waiting: Vec<String>,
-    running: bool,
-}
-
-#[derive(Debug)]
-struct Entry {
-    at: Instant,
-    result: Discovered,
-}
-
-pub(crate) enum Lookup {
-    Answer(Discovered),
-    Wait { start: bool },
-}
-
-impl CommandCache {
-    pub(crate) fn request(&mut self, request_id: String, now: Instant, refresh: bool) -> Lookup {
-        if let Some(entry) = self.entry.as_ref().filter(|e| !refresh && e.is_fresh(now)) {
-            return Lookup::Answer(entry.result.clone());
-        }
-        self.waiting.push(request_id);
-        let start = !self.running;
-        self.running = true;
-        Lookup::Wait { start }
-    }
-
-    pub(crate) fn finish(&mut self, result: Discovered, now: Instant) -> Vec<String> {
-        self.running = false;
-        self.entry = Some(Entry { at: now, result });
-        std::mem::take(&mut self.waiting)
-    }
-}
-
-impl Entry {
-    fn is_fresh(&self, now: Instant) -> bool {
-        let limit = if self.result.is_ok() {
-            FOUND_FRESH_FOR
-        } else {
-            FAILED_FRESH_FOR
-        };
-        now.saturating_duration_since(self.at) < limit
     }
 }
 
