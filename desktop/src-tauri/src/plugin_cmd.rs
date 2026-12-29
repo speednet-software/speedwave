@@ -1,3 +1,4 @@
+use crate::project_cmd::check_registered_project;
 use crate::types::check_project;
 use speedwave_runtime::api::config;
 use speedwave_runtime::api::consts;
@@ -235,9 +236,13 @@ pub async fn peek_plugin_manifest(
 #[tauri::command]
 pub async fn install_plugin(
     zip_path: String,
+    project: Option<String>,
     app_handle: tauri::AppHandle,
 ) -> Result<String, String> {
     log::info!("installing plugin from {zip_path}");
+    if let Some(project) = project.as_deref() {
+        check_registered_project(project)?;
+    }
     let path = std::path::PathBuf::from(&zip_path);
     if !path.exists() {
         return Err(format!("File not found: {}", zip_path));
@@ -267,13 +272,11 @@ pub async fn install_plugin(
     if should_auto_enable {
         let plugin_key = manifest.service_id.as_deref().unwrap_or(&manifest.slug);
         let plugin_key = plugin_key.to_string();
-        let active = settings::load_machine()
-            .map_err(|e| e.to_string())?
-            .settings
-            .active_project;
-        if let Some(active) = active {
-            set_plugin_enabled_in_config(&active, &plugin_key, true)?;
-        }
+        enable_in_project(
+            project.as_deref(),
+            &plugin_key,
+            &set_plugin_enabled_in_config,
+        )?;
     }
 
     crate::bridges::plugin_bridge_manager::respawn_for(&manifest.slug, &app_handle);
@@ -392,6 +395,14 @@ pub fn set_plugin_enabled(
     }
 
     set_plugin_enabled_in_config(&project, &service_id, enabled)
+}
+
+fn enable_in_project(
+    project: Option<&str>,
+    plugin_key: &str,
+    enable: &dyn Fn(&str, &str, bool) -> Result<(), String>,
+) -> Result<(), String> {
+    project.map_or(Ok(()), |project| enable(project, plugin_key, true))
 }
 
 pub(crate) fn set_plugin_enabled_in_config(
@@ -557,6 +568,37 @@ mod tests {
     use speedwave_secret_store::{secret_exists_in, SecretName, SecretStore};
 
     const SENTINEL: &str = "SENTINEL-997-plugins";
+
+    #[test]
+    fn an_installed_plugin_is_enabled_in_the_given_project_only() {
+        let enabled = std::cell::RefCell::new(Vec::<(String, String, bool)>::new());
+
+        let result = enable_in_project(Some("alpha"), "svc", &|project, key, on| {
+            enabled
+                .borrow_mut()
+                .push((project.to_string(), key.to_string(), on));
+            Ok(())
+        });
+
+        assert_eq!(result, Ok(()));
+        assert_eq!(
+            *enabled.borrow(),
+            vec![("alpha".to_string(), "svc".to_string(), true)]
+        );
+    }
+
+    #[test]
+    fn an_installed_plugin_is_enabled_in_no_project_when_none_is_given() {
+        let calls = std::cell::Cell::new(0u32);
+
+        let result = enable_in_project(None, "svc", &|_, _, _| {
+            calls.set(calls.get() + 1);
+            Ok(())
+        });
+
+        assert_eq!(result, Ok(()));
+        assert_eq!(calls.get(), 0);
+    }
 
     fn plain_field(key: &str, oauth_flow: bool, pattern: Option<&str>) -> plugin::AuthFieldDef {
         plugin::AuthFieldDef {

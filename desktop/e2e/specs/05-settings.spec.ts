@@ -2,7 +2,7 @@
  * Settings E2E tests: verify the settings page loads with project data from setup.
  */
 
-import { activeProjectSlug } from '../helpers/projects';
+import { defaultProjectSlug } from '../helpers/projects';
 
 describe('Settings', function () {
   before(async function () {
@@ -22,7 +22,7 @@ describe('Settings', function () {
 
   it('should expose the active project surface bound to the e2e-test slug', async function () {
     this.timeout(15_000);
-    expect(await activeProjectSlug()).toBe('e2e-test');
+    expect(await defaultProjectSlug()).toBe('e2e-test');
   });
 
   it('should expose the factory-reset button', async function () {

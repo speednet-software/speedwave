@@ -145,40 +145,63 @@ pub fn is_setup_complete() -> bool {
     runtime::detect_runtime().is_installed()
 }
 
-pub fn build_images() -> anyhow::Result<()> {
+pub fn build_images(project: &str) -> anyhow::Result<()> {
     let rt = runtime::detect_runtime();
     rt.ensure_ready()?;
-    let active_integrations = crate::reconcile::active_project_integrations();
-    match build::build_enabled_images(&rt, &active_integrations) {
-        Ok(_) => {}
-        Err(e)
-            if e.downcast_ref::<build::SnapshotterRecoveryFailed>()
-                .is_some() =>
-        {
-            log::warn!("snapshotter recovery failed after prune, restarting engine");
-            rt.restart_container_engine()?;
-            build::build_enabled_images(&rt, &active_integrations)?;
-        }
-        Err(e) => return Err(e),
-    }
+    let integrations = crate::reconcile::project_integrations(project);
+    build_restarting_the_engine_once(
+        || build::build_enabled_images(&rt, &integrations),
+        || rt.restart_container_engine(),
+        is_snapshotter_recovery_failure,
+    )?;
 
     let build_root = build::resolve_build_root()?;
     bundle::sync_claude_resources(&build_root)?;
 
     let manifest = bundle::load_current_bundle_manifest()?;
-    let mut bundle_state = bundle::load_bundle_state();
-    bundle_state.applied_bundle_id = Some(manifest.bundle_id);
-    bundle_state.applied_image_hashes = manifest.image_hashes;
-    bundle_state.phase = bundle::BundleReconcilePhase::Done;
-    bundle_state.pending_running_projects.clear();
-    bundle_state.last_error = None;
-    bundle::save_bundle_state(&bundle_state)?;
+    bundle::save_bundle_state(&bundle_state_after_build(
+        bundle::load_bundle_state(),
+        manifest,
+    ))?;
 
     let mut state = SetupState::load();
     state.images_built = true;
     state.save()?;
 
     Ok(())
+}
+
+fn is_snapshotter_recovery_failure(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<build::SnapshotterRecoveryFailed>()
+        .is_some()
+}
+
+fn build_restarting_the_engine_once(
+    build_images: impl Fn() -> anyhow::Result<u32>,
+    restart_engine: impl FnOnce() -> anyhow::Result<()>,
+    needs_restart: impl Fn(&anyhow::Error) -> bool,
+) -> anyhow::Result<()> {
+    match build_images() {
+        Ok(_) => Ok(()),
+        Err(e) if needs_restart(&e) => {
+            log::warn!("snapshotter recovery failed after prune, restarting engine");
+            restart_engine()?;
+            build_images().map(|_| ())
+        }
+        Err(e) => Err(e),
+    }
+}
+
+fn bundle_state_after_build(
+    mut state: bundle::BundleState,
+    manifest: bundle::BundleManifest,
+) -> bundle::BundleState {
+    state.applied_bundle_id = Some(manifest.bundle_id);
+    state.applied_image_hashes = manifest.image_hashes;
+    state.phase = bundle::BundleReconcilePhase::Done;
+    state.pending_running_projects.clear();
+    state.last_error = None;
+    state
 }
 
 pub fn start_containers(project: &str) -> anyhow::Result<()> {
@@ -192,6 +215,8 @@ pub fn start_containers(project: &str) -> anyhow::Result<()> {
 
     log::info!("ensuring runtime is ready");
     rt.ensure_ready()?;
+    crate::integrations_cmd::ensure_project_images_built(&rt, project)
+        .map_err(|sanitized| anyhow::anyhow!("Image build failed: {sanitized}"))?;
     log::info!("runtime ready, rendering compose");
 
     crate::containers_cmd::apply_to_stack(
@@ -3006,57 +3031,91 @@ networks:
     }
 
     #[test]
-    fn build_images_handles_snapshotter_recovery_with_engine_restart() {
-        let source = include_str!("setup_wizard.rs");
+    fn a_failed_snapshotter_recovery_restarts_the_engine_and_builds_again() {
+        let builds = std::cell::Cell::new(0u32);
+        let restarts = std::cell::Cell::new(0u32);
 
-        assert!(
-            source.contains("SnapshotterRecoveryFailed"),
-            "build_images() must downcast SnapshotterRecoveryFailed to trigger engine restart"
-        );
-        assert!(
-            source.contains("restart_container_engine"),
-            "build_images() must call restart_container_engine() on snapshotter recovery failure"
+        let result = build_restarting_the_engine_once(
+            || {
+                builds.set(builds.get() + 1);
+                if builds.get() == 1 {
+                    Err(recovery_failure())
+                } else {
+                    Ok(3)
+                }
+            },
+            || {
+                restarts.set(restarts.get() + 1);
+                Ok(())
+            },
+            is_recovery_failure,
         );
 
-        let body = extract_fn_body(source, "pub fn build_images()");
-
-        assert!(
-            body.contains("downcast_ref::<build::SnapshotterRecoveryFailed>"),
-            "build_images() must use downcast_ref to detect SnapshotterRecoveryFailed"
-        );
-        assert!(
-            body.contains("restart_container_engine()"),
-            "build_images() must call restart_container_engine() in the recovery path"
-        );
-        assert!(
-            body.contains("build::build_enabled_images(&rt, &active_integrations)?"),
-            "build_images() must retry build_enabled_images after engine restart"
-        );
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!((builds.get(), restarts.get()), (2, 1));
     }
 
     #[test]
-    fn build_images_writes_bundle_state_after_success() {
-        let source = include_str!("setup_wizard.rs");
-        let body = extract_fn_body(source, "pub fn build_images()");
+    fn another_build_error_does_not_restart_the_engine() {
+        let restarts = std::cell::Cell::new(0u32);
 
-        assert!(
-            body.contains("sync_claude_resources"),
-            "build_images() must sync claude-resources for compose mounts"
-        );
-        assert!(
-            body.contains("bundle::save_bundle_state"),
-            "build_images() must persist BundleState (applied_bundle_id) after building images \
-             so that reconcile_bundle_update sees bundle_changed=false on next startup"
-        );
-        assert!(
-            body.contains("applied_image_hashes = manifest.image_hashes"),
-            "build_images() must persist the per-image hash map (ADR-072) — without it the \
-             first reconcile after setup would treat every image as replaced"
-        );
-        assert!(
-            body.contains("bundle::load_current_bundle_manifest"),
-            "build_images() must load the current manifest to get bundle_id for BundleState"
-        );
+        let err = build_restarting_the_engine_once(
+            || Err(anyhow::anyhow!("no space left")),
+            || {
+                restarts.set(restarts.get() + 1);
+                Ok(())
+            },
+            is_recovery_failure,
+        )
+        .unwrap_err();
+
+        assert_eq!(err.to_string(), "no space left");
+        assert_eq!(restarts.get(), 0);
+    }
+
+    #[test]
+    fn a_second_failure_after_the_restart_is_returned() {
+        let err = build_restarting_the_engine_once(
+            || Err(recovery_failure()),
+            || Ok(()),
+            is_recovery_failure,
+        )
+        .unwrap_err();
+
+        assert_eq!(err.to_string(), "snapshotter");
+    }
+
+    fn recovery_failure() -> anyhow::Error {
+        anyhow::anyhow!("snapshotter")
+    }
+
+    fn is_recovery_failure(e: &anyhow::Error) -> bool {
+        e.to_string() == "snapshotter"
+    }
+
+    #[test]
+    fn a_build_records_the_bundle_and_its_image_hashes_as_applied() {
+        let manifest = bundle::BundleManifest {
+            app_version: "1.0.0".to_string(),
+            bundle_id: "bundle-2".to_string(),
+            image_hashes: [("proxy".to_string(), "abc".to_string())].into(),
+            claude_resources_hash: "res".to_string(),
+        };
+        let before = bundle::BundleState {
+            applied_bundle_id: Some("bundle-1".to_string()),
+            applied_image_hashes: [("proxy".to_string(), "old".to_string())].into(),
+            phase: bundle::BundleReconcilePhase::Pending,
+            pending_running_projects: vec!["alpha".to_string()],
+            last_error: Some("failed".to_string()),
+        };
+
+        let after = bundle_state_after_build(before, manifest);
+
+        assert_eq!(after.applied_bundle_id.as_deref(), Some("bundle-2"));
+        assert_eq!(after.applied_image_hashes["proxy"], "abc");
+        assert_eq!(after.phase, bundle::BundleReconcilePhase::Done);
+        assert!(after.pending_running_projects.is_empty());
+        assert_eq!(after.last_error, None);
     }
 
     #[test]

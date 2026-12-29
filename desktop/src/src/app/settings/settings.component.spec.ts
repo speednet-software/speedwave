@@ -81,14 +81,14 @@ describe('SettingsComponent', () => {
     expect(fixture.nativeElement.querySelector('app-pending-changes-bar')).toBeNull();
   });
 
-  it('activeProject starts as null', () => {
-    expect(component.activeProject()).toBeNull();
+  it('viewProject starts as null', () => {
+    expect(component.viewProject()).toBeNull();
   });
 
-  it('activeProject reflects the project state service signal', () => {
+  it('viewProject reflects the project state service signal', () => {
     const projectState = TestBed.inject(ProjectStateService);
-    projectState.activeProject.set('test-project');
-    expect(component.activeProject()).toBe('test-project');
+    projectState.viewProject.set('test-project');
+    expect(component.viewProject()).toBe('test-project');
   });
 
   it('renders the system-health link in the header (mockup-aligned)', async () => {
@@ -244,13 +244,12 @@ describe('SettingsComponent', () => {
     }
   });
 
-  it('switching to a project that settles in auth_required updates the child project input', () => {
+  it('viewing another project updates the child project input', () => {
     const projectState = TestBed.inject(ProjectStateService);
-    projectState.activeProject.set('test-project');
+    projectState.viewProject.set('test-project');
     fixture.detectChanges();
 
-    projectState.activeProject.set('other-project');
-    projectState.status.set('auth_required');
+    projectState.viewProject.set('other-project');
     fixture.detectChanges();
 
     const llmProvider = fixture.debugElement.query(By.directive(LlmProviderComponent));
@@ -348,25 +347,9 @@ describe('SettingsComponent', () => {
       await new Promise((resolve) => setTimeout(resolve));
     }
 
-    async function listenToSwitches(): Promise<void> {
-      await (
-        TestBed.inject(ProjectStateService) as unknown as { setupListeners(): Promise<void> }
-      ).setupListeners();
-    }
-
-    function startSwitch(to: string): void {
-      backendProject = to;
-      mockTauri.dispatchEvent('project_switch_started', { project: to });
-    }
-
-    function failSwitchBackTo(project: string): void {
-      backendProject = project;
-      mockTauri.dispatchEvent('project_switch_failed', { project, error: 'switch failed' });
-    }
-
     async function showProject(project: string): Promise<LlmProviderComponent> {
       backendProject = project;
-      TestBed.inject(ProjectStateService).activeProject.set(project);
+      TestBed.inject(ProjectStateService).viewProject.set(project);
       await settle();
       return llmForm();
     }
@@ -397,48 +380,6 @@ describe('SettingsComponent', () => {
       expect(openrouter?.keyTouched).toBe(false);
     });
 
-    it('keeps the form and its unsaved input through a switch that fails back to the same project', async () => {
-      await listenToSwitches();
-      const projectState = TestBed.inject(ProjectStateService);
-      const before = await showProject('with-openrouter');
-      before.onExtraKeyInput(before.extraProviders()[0], 'sk-or-still-editing');
-
-      startSwitch('no-llm');
-      await settle();
-      expect(projectState.status()).toBe('switching');
-      failSwitchBackTo('with-openrouter');
-      await settle();
-
-      expect(projectState.status()).toBe('error');
-      expect(projectState.activeProject()).toBe('with-openrouter');
-      expect(llmForm()).toBe(before);
-      expect(before.extraProviders()[0].keyInput).toBe('sk-or-still-editing');
-      expect(configLoads).toEqual(['with-openrouter']);
-    });
-
-    it("loads a form opened during a switch for the project the app still shows, so a failed switch saves that project's providers", async () => {
-      await listenToSwitches();
-      await showProject('with-openrouter');
-      startSwitch('no-llm');
-      const reopened = TestBed.createComponent(SettingsComponent);
-      await settle(reopened);
-      failSwitchBackTo('with-openrouter');
-      await settle(reopened);
-      expect(configLoads).toEqual(['with-openrouter', 'with-openrouter']);
-      const sent: Record<string, unknown>[] = [];
-      updateLlmConfig = async (update) => {
-        refuseUnlessActive(update['project']);
-        sent.push(update);
-      };
-
-      await llmForm(reopened).saveConfig();
-
-      expect(sent.map((u) => u['project'])).toEqual(['with-openrouter']);
-      const saved = sent[0]['providers'] as { id: string; model: string | null }[];
-      expect(saved.find((p) => p.id === 'openrouter')?.model).toBe('openai/gpt-4o-mini');
-      reopened.destroy();
-    });
-
     it('applies a sign-in status that lands after Settings is left while the app stays on its project', async () => {
       const late = { api_key_configured: true, oauth_authenticated: true };
       const status = createDeferred();
@@ -451,10 +392,10 @@ describe('SettingsComponent', () => {
       await new Promise((resolve) => setTimeout(resolve));
 
       expect(authCalls).toEqual(['no-llm']);
-      expect(applied).toHaveBeenCalledWith(late);
+      expect(applied).toHaveBeenCalledWith('no-llm', late);
     });
 
-    it('drops a sign-in status for the project a switch left', async () => {
+    it('applies a sign-in status to the project it was fetched for', async () => {
       const left = { api_key_configured: true, oauth_authenticated: true };
       const status = createDeferred();
       authStatus = (project) =>
@@ -469,24 +410,7 @@ describe('SettingsComponent', () => {
       await settle();
 
       expect(authCalls).toEqual(['no-llm', 'with-openrouter']);
-      expect(applied).not.toHaveBeenCalledWith(left);
-    });
-
-    it('shows that a save started before a switch saved nothing', async () => {
-      await listenToSwitches();
-      const sent: unknown[] = [];
-      updateLlmConfig = async (update) => {
-        sent.push(update['project']);
-        refuseUnlessActive(update['project']);
-      };
-      const form = await showProject('with-openrouter');
-
-      startSwitch('no-llm');
-      await form.saveConfig();
-      await settle();
-
-      expect(sent).toEqual(['with-openrouter']);
-      expect(component.error).toContain('nothing was saved');
+      expect(applied).toHaveBeenCalledWith('no-llm', left);
     });
 
     it('still refreshes the pending changes of a save that lands after Settings is left', async () => {

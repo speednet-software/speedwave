@@ -31,7 +31,7 @@ describe('ProjectStateService', () => {
     mockTauri.invokeHandler = async (cmd: string) => {
       switch (cmd) {
         case 'list_projects':
-          return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
+          return { projects: [{ name: 'test', dir: '/tmp/test' }], default_project: 'test' };
         case 'get_bundle_reconcile_state':
           return MOCK_BUNDLE_RECONCILE_DONE;
         case 'run_system_check':
@@ -62,13 +62,183 @@ describe('ProjectStateService', () => {
       ],
     });
     service = TestBed.inject(ProjectStateService);
+    service.bootProject.set('test');
+  });
+
+  describe('default and viewed project', () => {
+    it('reads the default project from list_projects and views it', async () => {
+      mockTauri.invokeHandler = async (cmd: string) =>
+        cmd === 'list_projects'
+          ? {
+              projects: [
+                { name: 'acme', dir: '/tmp/acme' },
+                { name: 'resql', dir: '/tmp/resql' },
+              ],
+              default_project: 'resql',
+            }
+          : undefined;
+
+      await service.init();
+
+      expect(service.defaultProject()).toBe('resql');
+      expect(service.viewProject()).toBe('resql');
+    });
+
+    it('setViewProject changes only the viewed project and notifies the settled listeners', async () => {
+      await service.init();
+      const settled = vi.fn();
+      service.onProjectSettled(settled);
+      const ready = vi.fn();
+      service.onProjectReady(ready);
+      const invoked = vi.spyOn(mockTauri, 'invoke');
+
+      service.setViewProject('other');
+
+      expect(service.viewProject()).toBe('other');
+      expect(service.defaultProject()).toBe('test');
+      expect(service.bootProject()).toBe('test');
+      expect(settled).toHaveBeenCalledWith('other');
+      expect(ready).not.toHaveBeenCalled();
+      expect(invoked).not.toHaveBeenCalled();
+    });
+
+    it('setViewProject to the viewed project does nothing', async () => {
+      await service.init();
+      const settled = vi.fn();
+      service.onProjectSettled(settled);
+
+      service.setViewProject('test');
+
+      expect(settled).not.toHaveBeenCalled();
+    });
+
+    it('makeDefault stores the default through set_default_project and leaves the view alone', async () => {
+      await service.init();
+      const invoked = vi.spyOn(mockTauri, 'invoke');
+      const changed = vi.fn();
+      service.onChange(changed);
+
+      await service.makeDefault('other');
+
+      expect(invoked).toHaveBeenCalledWith('set_default_project', { name: 'other' });
+      expect(service.defaultProject()).toBe('other');
+      expect(service.viewProject()).toBe('test');
+      expect(changed).toHaveBeenCalled();
+    });
+
+    it('makeDefault leaves the default as it was when the command fails', async () => {
+      await service.init();
+      const handler = mockTauri.invokeHandler;
+      mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === 'set_default_project') throw new Error('no such project');
+        return handler(cmd, args);
+      };
+
+      await expect(service.makeDefault('missing')).rejects.toThrow('no such project');
+
+      expect(service.defaultProject()).toBe('test');
+    });
+  });
+
+  describe('listeners', () => {
+    it('onChange runs on a change and no longer after it is unsubscribed', async () => {
+      await service.init();
+      const kept = vi.fn();
+      const dropped = vi.fn();
+      service.onChange(kept);
+      const unsubscribe = service.onChange(dropped);
+      unsubscribe();
+
+      await service.makeDefault('other');
+
+      expect(kept).toHaveBeenCalledTimes(1);
+      expect(dropped).not.toHaveBeenCalled();
+    });
+
+    it('onProjectReady runs when a project becomes ready and no longer after it is unsubscribed', async () => {
+      await service.init();
+      const kept = vi.fn();
+      const dropped = vi.fn();
+      service.onProjectReady(kept);
+      const unsubscribe = service.onProjectReady(dropped);
+      unsubscribe();
+
+      await service.ensureContainersRunning('test');
+
+      expect(kept).toHaveBeenCalledWith('test');
+      expect(dropped).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('per-project start state', () => {
+    it('a project nothing started is loading', () => {
+      expect(service.statusOf('never')).toBe('loading');
+      expect(service.statusOf(null)).toBe('loading');
+    });
+
+    it('keeps the status of each project apart', () => {
+      service.setStatus('acme', 'starting');
+      service.setStatus('resql', 'ready');
+
+      expect(service.statusOf('acme')).toBe('starting');
+      expect(service.statusOf('resql')).toBe('ready');
+    });
+
+    it('records a failure per project with the step it failed at and clears it on a new status', () => {
+      service.setStatus('acme', 'starting');
+      service.failStart('acme', 'boom');
+      service.setStatus('resql', 'ready');
+
+      expect(service.statusOf('acme')).toBe('error');
+      expect(service.startOf('acme')).toMatchObject({ error: 'boom', failedStep: 'starting' });
+      expect(service.startOf('resql').error).toBe('');
+
+      service.setStatus('acme', 'loading');
+
+      expect(service.startOf('acme').error).toBe('');
+    });
+
+    it('the shell status follows the boot project only', () => {
+      service.bootProject.set('acme');
+      service.setStatus('acme', 'system_check');
+      service.setStatus('resql', 'ready');
+
+      expect(service.status()).toBe('system_check');
+    });
+
+    it('a restart is tied to the project it runs for', async () => {
+      await service.init();
+      const seen: boolean[] = [];
+      service.onRestartBegin(async (project) => {
+        seen.push(service.restartsOf(project), service.restartsOf('other'));
+      });
+
+      await service.applyChanges('test', null, true);
+
+      expect(seen).toEqual([true, false]);
+      expect(service.restartsOf('test')).toBe(false);
+    });
+
+    it('restart listeners receive the restarted project', async () => {
+      await service.init();
+      const begun = vi.fn(async () => undefined);
+      const completed = vi.fn();
+      service.onRestartBegin(begun);
+      service.onRestartComplete(completed);
+
+      await service.applyChanges('test', null, true);
+
+      expect(begun).toHaveBeenCalledWith('test');
+      expect(completed).toHaveBeenCalledWith('test');
+    });
   });
 
   describe('init', () => {
     it('loads active project and sets status to ready', async () => {
       await service.init();
 
-      expect(service.activeProject()).toBe('test');
+      expect(service.defaultProject()).toBe('test');
+      expect(service.viewProject()).toBe('test');
       expect(service.status()).toBe('ready');
     });
 
@@ -94,11 +264,18 @@ describe('ProjectStateService', () => {
       mockTauri.invokeHandler = async () => {
         throw new Error('not in Tauri');
       };
-
       await service.init();
+      service.setStatus('test', 'ready');
 
-      mockTauri.dispatchEvent('project_switch_started', { project: 'new' });
-      expect(service.status()).toBe('switching');
+      mockTauri.dispatchEvent('bundle_reconcile_status', {
+        phase: 'images_built',
+        in_progress: true,
+        last_error: null,
+        pending_running_projects: [],
+        applied_bundle_id: null,
+      });
+
+      expect(service.statusOf('test')).toBe('rebuilding');
     });
 
     it('sets status=error and logs when invoke fails INSIDE Tauri', async () => {
@@ -145,7 +322,7 @@ describe('ProjectStateService', () => {
       mockTauri.invokeHandler = async (cmd: string) => {
         switch (cmd) {
           case 'list_projects':
-            return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
+            return { projects: [{ name: 'test', dir: '/tmp/test' }], default_project: 'test' };
           case 'get_bundle_reconcile_state':
             return MOCK_BUNDLE_RECONCILE_DONE;
           case 'run_system_check':
@@ -175,7 +352,7 @@ describe('ProjectStateService', () => {
       mockTauri.invokeHandler = async (cmd: string) => {
         switch (cmd) {
           case 'list_projects':
-            return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
+            return { projects: [{ name: 'test', dir: '/tmp/test' }], default_project: 'test' };
           case 'get_bundle_reconcile_state':
             return MOCK_BUNDLE_RECONCILE_DONE;
           case 'run_system_check':
@@ -205,7 +382,7 @@ describe('ProjectStateService', () => {
       mockTauri.invokeHandler = async (cmd: string) => {
         switch (cmd) {
           case 'list_projects':
-            return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
+            return { projects: [{ name: 'test', dir: '/tmp/test' }], default_project: 'test' };
           case 'get_bundle_reconcile_state':
             return MOCK_BUNDLE_RECONCILE_DONE;
           case 'run_system_check':
@@ -235,7 +412,7 @@ describe('ProjectStateService', () => {
       mockTauri.invokeHandler = async (cmd: string) => {
         switch (cmd) {
           case 'list_projects':
-            return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
+            return { projects: [{ name: 'test', dir: '/tmp/test' }], default_project: 'test' };
           case 'get_bundle_reconcile_state':
             return MOCK_BUNDLE_RECONCILE_DONE;
           case 'run_system_check':
@@ -256,7 +433,7 @@ describe('ProjectStateService', () => {
         }
       };
       await service.init();
-      service.status.set('ready');
+      service.setStatus('test', 'ready');
 
       const statuses: string[] = [];
       service.onChange(() => statuses.push(service.status()));
@@ -282,13 +459,49 @@ describe('ProjectStateService', () => {
       expect(service.error).toContain('connection refused');
     });
 
-    it('sets error when no active project', async () => {
-      service.activeProject.set(null);
+    it('ensureStarted starts the stack of a project nothing started through start_containers', async () => {
+      const handler = mockTauri.invokeHandler;
+      mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) =>
+        cmd === 'check_containers_running' && args?.['project'] === 'other'
+          ? false
+          : handler(cmd, args);
+      await service.init();
+      const invoked = vi.spyOn(mockTauri, 'invoke');
+
+      await service.ensureStarted('other');
+
+      expect(invoked).toHaveBeenCalledWith('start_containers', { project: 'other' });
+      expect(service.statusOf('other')).toBe('ready');
+    });
+
+    it('ensureStarted records a failed start for that project and leaves the others alone', async () => {
+      const handler = mockTauri.invokeHandler;
+      mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
+        if (args?.['project'] !== 'other') return handler(cmd, args);
+        if (cmd === 'check_containers_running') return false;
+        if (cmd === 'start_containers') throw new Error('engine down');
+        return handler(cmd, args);
+      };
+      await service.init();
+      const failed = vi.fn();
+      service.onProjectFailed(failed);
+
+      await service.ensureStarted('other');
+
+      expect(service.statusOf('other')).toBe('error');
+      expect(service.startOf('other').error).toContain('engine down');
+      expect(failed).toHaveBeenCalledWith(expect.stringContaining('engine down'), 'other');
+      expect(service.statusOf('test')).toBe('ready');
+    });
+
+    it('does nothing without a boot project', async () => {
+      service.bootProject.set(null);
+      const spy = vi.spyOn(mockTauri, 'invoke');
 
       await service.ensureContainersRunning();
 
-      expect(service.status()).toBe('error');
-      expect(service.error).toContain('No active project');
+      expect(spy).not.toHaveBeenCalled();
+      expect(service.status()).toBe('loading');
     });
 
     it('holds the overlay until every service of the project runs', async () => {
@@ -296,7 +509,7 @@ describe('ProjectStateService', () => {
       mockTauri.invokeHandler = async (cmd: string) => {
         switch (cmd) {
           case 'list_projects':
-            return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
+            return { projects: [{ name: 'test', dir: '/tmp/test' }], default_project: 'test' };
           case 'get_bundle_reconcile_state':
             return MOCK_BUNDLE_RECONCILE_DONE;
           case 'run_system_check':
@@ -340,7 +553,7 @@ describe('ProjectStateService', () => {
       mockTauri.invokeHandler = async (cmd: string) => {
         switch (cmd) {
           case 'list_projects':
-            return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
+            return { projects: [{ name: 'test', dir: '/tmp/test' }], default_project: 'test' };
           case 'get_bundle_reconcile_state':
             return MOCK_BUNDLE_RECONCILE_DONE;
           case 'run_system_check':
@@ -381,7 +594,7 @@ describe('ProjectStateService', () => {
       mockTauri.invokeHandler = async (cmd: string) => {
         switch (cmd) {
           case 'list_projects':
-            return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
+            return { projects: [{ name: 'test', dir: '/tmp/test' }], default_project: 'test' };
           case 'get_bundle_reconcile_state':
             return MOCK_BUNDLE_RECONCILE_DONE;
           case 'run_system_check':
@@ -413,7 +626,7 @@ describe('ProjectStateService', () => {
       mockTauri.invokeHandler = async (cmd: string) => {
         switch (cmd) {
           case 'list_projects':
-            return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
+            return { projects: [{ name: 'test', dir: '/tmp/test' }], default_project: 'test' };
           case 'get_bundle_reconcile_state':
             return MOCK_BUNDLE_RECONCILE_DONE;
           case 'run_system_check':
@@ -444,7 +657,6 @@ describe('ProjectStateService', () => {
     });
 
     it('sets system_check status during prereq phase', async () => {
-      await service.init();
       const statuses: string[] = [];
       service.onChange(() => statuses.push(service.status()));
 
@@ -454,7 +666,6 @@ describe('ProjectStateService', () => {
     });
 
     it('sets check_failed when run_system_check throws', async () => {
-      await service.init();
       mockTauri.invokeHandler = async (cmd: string) => {
         if (cmd === 'run_system_check') throw new Error('WSL2 is not available');
         return undefined;
@@ -468,7 +679,7 @@ describe('ProjectStateService', () => {
 
     it('guard prevents reentry when status is system_check', async () => {
       await service.init();
-      service.status.set('system_check');
+      service.setStatus('test', 'system_check');
       const spy = vi.spyOn(mockTauri, 'invoke');
       const callsBefore = spy.mock.calls.length;
 
@@ -479,7 +690,6 @@ describe('ProjectStateService', () => {
     });
 
     it('proceeds to checking after successful system check', async () => {
-      await service.init();
       const statuses: string[] = [];
       service.onChange(() => statuses.push(service.status()));
 
@@ -523,7 +733,7 @@ describe('ProjectStateService', () => {
   describe('reconcile status', () => {
     it('sets rebuilding when reconcile in_progress', async () => {
       await service.init();
-      service.status.set('ready');
+      service.setStatus('test', 'ready');
 
       mockTauri.dispatchEvent('bundle_reconcile_status', {
         phase: 'images_built',
@@ -538,7 +748,7 @@ describe('ProjectStateService', () => {
 
     it('sets error when reconcile has last_error', async () => {
       await service.init();
-      service.status.set('ready');
+      service.setStatus('test', 'ready');
 
       mockTauri.dispatchEvent('bundle_reconcile_status', {
         phase: 'images_built',
@@ -554,7 +764,7 @@ describe('ProjectStateService', () => {
 
     it('triggers ensureContainersRunning when reconcile completes from rebuilding', async () => {
       await service.init();
-      service.status.set('rebuilding');
+      service.setStatus('test', 'rebuilding');
 
       const spy = vi.spyOn(service, 'ensureContainersRunning').mockResolvedValue();
 
@@ -573,7 +783,7 @@ describe('ProjectStateService', () => {
     it('ignores reconcile events while the manual retry flow is in progress', async () => {
       await service.init();
       for (const active of ['loading', 'system_check'] as const) {
-        service.status.set(active);
+        service.setStatus('test', active);
         mockTauri.dispatchEvent('bundle_reconcile_status', {
           phase: 'images_built',
           in_progress: true,
@@ -586,9 +796,13 @@ describe('ProjectStateService', () => {
     });
 
     it('keeps the blocking system check page when a reconcile failure arrives', async () => {
+      const base = mockTauri.invokeHandler;
+      mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === 'run_system_check')
+          throw new Error('System check failed: WSL2 is not available');
+        return base(cmd, args);
+      };
       await service.init();
-      service.status.set('check_failed');
-      service.error = 'System check failed: WSL2 is not available';
 
       mockTauri.dispatchEvent('bundle_reconcile_status', {
         phase: 'done',
@@ -599,30 +813,14 @@ describe('ProjectStateService', () => {
       });
 
       expect(service.status()).toBe('check_failed');
-      expect(service.error).toBe('System check failed: WSL2 is not available');
-    });
-
-    it('ignores reconcile events during switching', async () => {
-      await service.init();
-      mockTauri.dispatchEvent('project_switch_started', { project: 'new' });
-      expect(service.status()).toBe('switching');
-
-      mockTauri.dispatchEvent('bundle_reconcile_status', {
-        phase: 'images_built',
-        in_progress: true,
-        last_error: null,
-        pending_running_projects: [],
-        applied_bundle_id: null,
-      });
-
-      expect(service.status()).toBe('switching');
+      expect(service.error).toContain('System check failed: WSL2 is not available');
     });
 
     it('starts in rebuilding when init sees in_progress reconcile', async () => {
       mockTauri.invokeHandler = async (cmd: string) => {
         switch (cmd) {
           case 'list_projects':
-            return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
+            return { projects: [{ name: 'test', dir: '/tmp/test' }], default_project: 'test' };
           case 'get_bundle_reconcile_state':
             return {
               phase: 'pending',
@@ -642,253 +840,10 @@ describe('ProjectStateService', () => {
     });
   });
 
-  describe('event handling', () => {
-    beforeEach(async () => {
-      await service.init();
-    });
-
-    it('project_switch_started sets switching state', () => {
-      mockTauri.dispatchEvent('project_switch_started', { project: 'new-project' });
-
-      expect(service.status()).toBe('switching');
-      expect(service.targetProject).toBe('new-project');
-      expect(service.error).toBe('');
-    });
-
-    it('project_switch_succeeded sets ready state', async () => {
-      mockTauri.invokeHandler = async (cmd: string) => {
-        if (cmd === 'get_auth_status') {
-          return {
-            api_key_configured: false,
-            oauth_authenticated: true,
-            needs_anthropic_auth: true,
-            provider_configured: true,
-          };
-        }
-        return undefined;
-      };
-      mockTauri.dispatchEvent('project_switch_started', { project: 'new-project' });
-      mockTauri.dispatchEvent('project_switch_succeeded', { project: 'new-project' });
-      await new Promise((r) => setTimeout(r, 0));
-
-      expect(service.status()).toBe('ready');
-      expect(service.activeProject()).toBe('new-project');
-      expect(service.targetProject).toBeNull();
-      expect(service.error).toBe('');
-    });
-
-    it('project_switch_succeeded resolves no_provider when the project has no LLM provider', async () => {
-      mockTauri.invokeHandler = async (cmd: string) => {
-        if (cmd === 'get_auth_status') {
-          return {
-            api_key_configured: false,
-            oauth_authenticated: false,
-            needs_anthropic_auth: false,
-            provider_configured: false,
-          };
-        }
-        return undefined;
-      };
-      mockTauri.dispatchEvent('project_switch_succeeded', { project: 'fresh-project' });
-      await new Promise((r) => setTimeout(r, 0));
-
-      expect(service.status()).toBe('no_provider');
-    });
-
-    it('project_switch_succeeded sets error state when get_auth_status throws', async () => {
-      mockTauri.invokeHandler = async (cmd: string) => {
-        if (cmd === 'get_auth_status') throw new Error('container not ready');
-        return undefined;
-      };
-      mockTauri.dispatchEvent('project_switch_succeeded', { project: 'p' });
-      await new Promise((r) => setTimeout(r, 0));
-
-      expect(service.status()).toBe('error');
-      expect(service.error).toBe('Error: container not ready');
-    });
-
-    it('project_switch_succeeded auth failure fires onProjectFailed + onProjectSettled (parity with other error paths)', async () => {
-      const failed = vi.fn();
-      const settled = vi.fn();
-      service.onProjectFailed(failed);
-      service.onProjectSettled(settled);
-      mockTauri.invokeHandler = async (cmd: string) => {
-        if (cmd === 'get_auth_status') throw new Error('container not ready');
-        return undefined;
-      };
-
-      mockTauri.dispatchEvent('project_switch_succeeded', { project: 'p' });
-      await new Promise((r) => setTimeout(r, 0));
-
-      expect(service.status()).toBe('error');
-      expect(failed).toHaveBeenCalledWith(expect.stringContaining('container not ready'));
-      expect(settled).toHaveBeenCalledTimes(1);
-    });
-
-    it('project_switch_succeeded honors the backend status discriminant over contradictory flags', async () => {
-      mockTauri.invokeHandler = async (cmd: string) => {
-        if (cmd === 'get_auth_status') {
-          return {
-            status: 'no_provider',
-            api_key_configured: true,
-            oauth_authenticated: true,
-            needs_anthropic_auth: false,
-            provider_configured: true,
-          };
-        }
-        return undefined;
-      };
-      mockTauri.dispatchEvent('project_switch_succeeded', { project: 'p' });
-      await new Promise((r) => setTimeout(r, 0));
-
-      expect(service.status()).toBe('no_provider');
-    });
-
-    it('project_switch_failed sets error state with rollback', () => {
-      mockTauri.dispatchEvent('project_switch_started', { project: 'new-project' });
-      mockTauri.dispatchEvent('project_switch_failed', {
-        project: 'old-project',
-        error: 'container crash',
-      });
-
-      expect(service.status()).toBe('error');
-      expect(service.activeProject()).toBe('old-project');
-      expect(service.targetProject).toBeNull();
-      expect(service.error).toBe('container crash');
-    });
-
-    it('project_switch_failed handles null rollback project', () => {
-      mockTauri.dispatchEvent('project_switch_failed', {
-        project: null,
-        error: 'no previous project',
-      });
-
-      expect(service.status()).toBe('error');
-      expect(service.activeProject()).toBeNull();
-    });
-  });
-
-  describe('onChange', () => {
-    it('notifies on every state transition', async () => {
-      await service.init();
-      const cb = vi.fn();
-      service.onChange(cb);
-
-      mockTauri.dispatchEvent('project_switch_started', { project: 'p' });
-      expect(cb).toHaveBeenCalledTimes(1);
-
-      mockTauri.dispatchEvent('project_switch_succeeded', { project: 'p' });
-      await new Promise((r) => setTimeout(r, 0));
-      expect(cb).toHaveBeenCalledTimes(3);
-    });
-
-    it('returns working unsubscribe function', async () => {
-      await service.init();
-      const cb = vi.fn();
-      const unsub = service.onChange(cb);
-      unsub();
-
-      mockTauri.dispatchEvent('project_switch_started', { project: 'p' });
-      expect(cb).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('onProjectReady', () => {
-    it('fires only on succeeded, not on started or failed', async () => {
-      await service.init();
-      const cb = vi.fn();
-      service.onProjectReady(cb);
-
-      mockTauri.dispatchEvent('project_switch_started', { project: 'p' });
-      expect(cb).not.toHaveBeenCalled();
-
-      mockTauri.dispatchEvent('project_switch_succeeded', { project: 'p' });
-      await new Promise((r) => setTimeout(r, 0));
-      expect(cb).toHaveBeenCalledTimes(1);
-    });
-
-    it('returns working unsubscribe', async () => {
-      await service.init();
-      const cb = vi.fn();
-      const unsub = service.onProjectReady(cb);
-      unsub();
-
-      mockTauri.dispatchEvent('project_switch_succeeded', { project: 'p' });
-      await new Promise((r) => setTimeout(r, 0));
-      expect(cb).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('onProjectFailed', () => {
-    it('fires with error string on failure', async () => {
-      await service.init();
-      const cb = vi.fn();
-      service.onProjectFailed(cb);
-
-      mockTauri.dispatchEvent('project_switch_failed', {
-        project: 'old',
-        error: 'boom',
-      });
-      expect(cb).toHaveBeenCalledWith('boom');
-    });
-  });
-
-  describe('onProjectSettled', () => {
-    it('fires on both succeeded and failed', async () => {
-      await service.init();
-      const cb = vi.fn();
-      service.onProjectSettled(cb);
-
-      mockTauri.dispatchEvent('project_switch_succeeded', { project: 'p' });
-      await new Promise((r) => setTimeout(r, 0));
-      expect(cb).toHaveBeenCalledTimes(1);
-
-      mockTauri.dispatchEvent('project_switch_failed', {
-        project: 'p',
-        error: 'fail',
-      });
-      expect(cb).toHaveBeenCalledTimes(2);
-    });
-  });
-
-  describe('dismissError', () => {
-    it('sets ready when containers are running', async () => {
-      service.status.set('error');
-      service.error = 'some error';
-      await service.dismissError();
-      expect(service.status()).toBe('ready');
-      expect(service.error).toBe('');
-    });
-
-    it('updates error when containers are not running', async () => {
-      mockTauri.invokeHandler = async (cmd: string) => {
-        if (cmd === 'check_containers_running') return false;
-        return undefined;
-      };
-      service.status.set('error');
-      service.error = 'old error';
-      service.activeProject.set('test');
-      await service.dismissError();
-      expect(service.error).toContain('Containers are not running');
-    });
-
-    it('dismisses on check failure', async () => {
-      mockTauri.invokeHandler = async (cmd: string) => {
-        if (cmd === 'check_containers_running') throw new Error('timeout');
-        return undefined;
-      };
-      service.status.set('error');
-      service.error = 'some error';
-      await service.dismissError();
-      expect(service.status()).toBe('ready');
-      expect(service.error).toBe('');
-    });
-  });
-
   describe('ensureContainersRunning error handling', () => {
     it('catches errors from ensureContainersRunning after reconcile done', async () => {
       await service.init();
-      service.status.set('rebuilding');
+      service.setStatus('test', 'rebuilding');
 
       mockTauri.invokeHandler = async (cmd: string) => {
         if (cmd === 'run_system_check') return undefined;
@@ -910,8 +865,8 @@ describe('ProjectStateService', () => {
     });
 
     it('clears error when retrying', async () => {
-      service.activeProject.set('test');
-      service.error = 'previous error';
+      service.bootProject.set('test');
+      service.failStart('test', 'previous error');
       const statuses: string[] = [];
       service.onChange(() => statuses.push(service.status()));
       await service.ensureContainersRunning();
@@ -922,7 +877,7 @@ describe('ProjectStateService', () => {
 
   describe('retry', () => {
     it('re-enters the bundle reconcile before restarting the container flow', async () => {
-      service.activeProject.set('test');
+      service.bootProject.set('test');
       const spy = vi.spyOn(mockTauri, 'invoke');
       await service.retry();
       const names = spy.mock.calls.map((c) => c[0]);
@@ -931,7 +886,7 @@ describe('ProjectStateService', () => {
     });
 
     it('continues the container flow when the reconcile re-entry rejects', async () => {
-      service.activeProject.set('test');
+      service.bootProject.set('test');
       const base = mockTauri.invokeHandler;
       mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
         if (cmd === 'retry_bundle_reconcile') throw new Error('gate probe failed');
@@ -945,7 +900,7 @@ describe('ProjectStateService', () => {
 
   describe('ensure re-entrancy', () => {
     it('runs a single container flow when re-entered from the rebuilding state', async () => {
-      service.activeProject.set('test');
+      service.bootProject.set('test');
       const pendingCheck = createDeferred();
       const base = mockTauri.invokeHandler;
       mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
@@ -958,20 +913,12 @@ describe('ProjectStateService', () => {
       const spy = vi.spyOn(mockTauri, 'invoke');
       const first = service.ensureContainersRunning();
       await new Promise((r) => setTimeout(r, 0));
-      service.status.set('rebuilding');
+      service.setStatus('test', 'rebuilding');
       const second = service.ensureContainersRunning();
       await new Promise((r) => setTimeout(r, 0));
       pendingCheck.resolve();
       await Promise.all([first, second]);
       expect(spy.mock.calls.filter((c) => c[0] === 'run_system_check')).toHaveLength(1);
-    });
-  });
-
-  describe('switchProject', () => {
-    it('invokes the backend switch_project command', async () => {
-      const spy = vi.spyOn(mockTauri, 'invoke');
-      await service.switchProject('alpha');
-      expect(spy).toHaveBeenCalledWith('switch_project', { name: 'alpha' });
     });
   });
 
@@ -988,7 +935,7 @@ describe('ProjectStateService', () => {
       mockTauri.invokeHandler = async (cmd: string) => {
         switch (cmd) {
           case 'list_projects':
-            return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
+            return { projects: [{ name: 'test', dir: '/tmp/test' }], default_project: 'test' };
           case 'get_bundle_reconcile_state':
             return MOCK_BUNDLE_RECONCILE_DONE;
           case 'run_system_check':
@@ -1014,7 +961,7 @@ describe('ProjectStateService', () => {
       mockTauri.invokeHandler = async (cmd: string) => {
         switch (cmd) {
           case 'list_projects':
-            return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
+            return { projects: [{ name: 'test', dir: '/tmp/test' }], default_project: 'test' };
           case 'get_bundle_reconcile_state':
             return MOCK_BUNDLE_RECONCILE_DONE;
           case 'run_system_check':
@@ -1040,7 +987,7 @@ describe('ProjectStateService', () => {
       mockTauri.invokeHandler = async (cmd: string) => {
         switch (cmd) {
           case 'list_projects':
-            return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
+            return { projects: [{ name: 'test', dir: '/tmp/test' }], default_project: 'test' };
           case 'get_bundle_reconcile_state':
             return MOCK_BUNDLE_RECONCILE_DONE;
           case 'run_system_check':
@@ -1066,7 +1013,7 @@ describe('ProjectStateService', () => {
       mockTauri.invokeHandler = async (cmd: string) => {
         switch (cmd) {
           case 'list_projects':
-            return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
+            return { projects: [{ name: 'test', dir: '/tmp/test' }], default_project: 'test' };
           case 'get_bundle_reconcile_state':
             return MOCK_BUNDLE_RECONCILE_DONE;
           case 'run_system_check':
@@ -1088,7 +1035,7 @@ describe('ProjectStateService', () => {
       mockTauri.invokeHandler = async (cmd: string) => {
         switch (cmd) {
           case 'list_projects':
-            return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
+            return { projects: [{ name: 'test', dir: '/tmp/test' }], default_project: 'test' };
           case 'get_bundle_reconcile_state':
             return MOCK_BUNDLE_RECONCILE_DONE;
           case 'run_system_check':
@@ -1110,13 +1057,13 @@ describe('ProjectStateService', () => {
       expect(service.status()).toBe('auth_required');
 
       authed = true;
-      await service.retryAuth();
+      await service.retryAuth('test');
       expect(service.status()).toBe('ready');
     });
 
     it('retryAuth sets error (NOT auth_required) and logs when the auth check throws', async () => {
-      service.activeProject.set('test');
-      service.status.set('auth_required');
+      service.bootProject.set('test');
+      service.setStatus('test', 'auth_required');
       const failed = vi.fn();
       const settled = vi.fn();
       service.onProjectFailed(failed);
@@ -1127,14 +1074,14 @@ describe('ProjectStateService', () => {
         return undefined;
       };
 
-      await service.retryAuth();
+      await service.retryAuth('test');
 
       expect(service.status()).toBe('error');
       expect(service.error).toContain('connection refused');
       expect(mockLogger.error).toHaveBeenCalledWith(
         expect.stringContaining('retryAuth check failed: connection refused')
       );
-      expect(failed).toHaveBeenCalledWith(expect.stringContaining('connection refused'));
+      expect(failed).toHaveBeenCalledWith(expect.stringContaining('connection refused'), 'test');
       expect(settled).toHaveBeenCalled();
     });
 
@@ -1152,10 +1099,10 @@ describe('ProjectStateService', () => {
             return undefined;
         }
       };
-      service.activeProject.set('test');
-      service.status.set('ready');
+      service.bootProject.set('test');
+      service.setStatus('test', 'ready');
 
-      await service.retryAuth();
+      await service.retryAuth('test');
       expect(service.status()).toBe('auth_required');
     });
 
@@ -1173,14 +1120,14 @@ describe('ProjectStateService', () => {
             return undefined;
         }
       };
-      service.activeProject.set('test');
-      service.status.set('ready');
+      service.bootProject.set('test');
+      service.setStatus('test', 'ready');
 
-      await service.retryAuth();
+      await service.retryAuth('test');
       expect(service.status()).toBe('no_provider');
     });
 
-    describe('retryAuth across a project switch', () => {
+    describe('retryAuth with a pending check', () => {
       let releaseAuthCheck: (outcome: { auth?: unknown; error?: Error }) => void;
 
       beforeEach(async () => {
@@ -1193,7 +1140,7 @@ describe('ProjectStateService', () => {
                   { name: 'signed-out', dir: '/tmp/a' },
                   { name: 'routed', dir: '/tmp/b' },
                 ],
-                active_project: 'signed-out',
+                default_project: 'signed-out',
               };
             case 'get_bundle_reconcile_state':
               return MOCK_BUNDLE_RECONCILE_DONE;
@@ -1222,37 +1169,9 @@ describe('ProjectStateService', () => {
         holdAuthCheck = true;
       });
 
-      it('drops an auth_required result that lands after the switch started', async () => {
-        const retry = service.retryAuth();
-        mockTauri.dispatchEvent('project_switch_started', { project: 'routed' });
-        releaseAuthCheck({
-          auth: {
-            api_key_configured: false,
-            oauth_authenticated: false,
-            needs_anthropic_auth: true,
-            provider_configured: true,
-          },
-        });
-        await retry;
-
-        expect(service.status()).toBe('switching');
-      });
-
-      it('drops a failed check that lands after the switch started', async () => {
-        const failed = vi.fn();
-        service.onProjectFailed(failed);
-        const retry = service.retryAuth();
-        mockTauri.dispatchEvent('project_switch_started', { project: 'routed' });
-        releaseAuthCheck({ error: new Error('container gone') });
-        await retry;
-
-        expect(service.status()).toBe('switching');
-        expect(service.error).toBe('');
-        expect(failed).not.toHaveBeenCalled();
-      });
-
-      it('still applies the result when no switch started', async () => {
-        const retry = service.retryAuth();
+      it('applies the result the pending check returns', async () => {
+        const retry = service.retryAuth('signed-out');
+        await new Promise((resolve) => setTimeout(resolve, 0));
         releaseAuthCheck({
           auth: {
             api_key_configured: false,
@@ -1268,8 +1187,8 @@ describe('ProjectStateService', () => {
     });
 
     it('applyAuthStatus sets ready when auth is valid', () => {
-      service.status.set('auth_required');
-      service.applyAuthStatus({
+      service.setStatus('test', 'auth_required');
+      service.applyAuthStatus('test', {
         api_key_configured: true,
         oauth_authenticated: false,
         needs_anthropic_auth: true,
@@ -1279,8 +1198,8 @@ describe('ProjectStateService', () => {
     });
 
     it('applyAuthStatus sets auth_required when no auth (from a pre-ready state)', () => {
-      service.status.set('starting');
-      service.applyAuthStatus({
+      service.setStatus('test', 'starting');
+      service.applyAuthStatus('test', {
         api_key_configured: false,
         oauth_authenticated: false,
         needs_anthropic_auth: true,
@@ -1304,20 +1223,20 @@ describe('ProjectStateService', () => {
           provider_configured: true,
         },
       ]) {
-        service.status.set('ready');
+        service.setStatus('test', 'ready');
         const cb = vi.fn();
         service.onChange(cb);
-        service.applyAuthStatus(auth);
+        service.applyAuthStatus('test', auth);
         expect(service.status()).toBe('ready');
         expect(cb).not.toHaveBeenCalled();
       }
     });
 
     it('applyAuthStatus does not downgrade ready to ready', () => {
-      service.status.set('ready');
+      service.setStatus('test', 'ready');
       const cb = vi.fn();
       service.onChange(cb);
-      service.applyAuthStatus({
+      service.applyAuthStatus('test', {
         api_key_configured: true,
         oauth_authenticated: false,
         needs_anthropic_auth: true,
@@ -1328,10 +1247,10 @@ describe('ProjectStateService', () => {
     });
 
     it('applyAuthStatus does not re-notify when already auth_required', () => {
-      service.status.set('auth_required');
+      service.setStatus('test', 'auth_required');
       const cb = vi.fn();
       service.onChange(cb);
-      service.applyAuthStatus({
+      service.applyAuthStatus('test', {
         api_key_configured: false,
         oauth_authenticated: false,
         needs_anthropic_auth: true,
@@ -1342,10 +1261,10 @@ describe('ProjectStateService', () => {
     });
 
     it('applyAuthStatus does not re-notify when already no_provider', () => {
-      service.status.set('no_provider');
+      service.setStatus('test', 'no_provider');
       const cb = vi.fn();
       service.onChange(cb);
-      service.applyAuthStatus({
+      service.applyAuthStatus('test', {
         api_key_configured: false,
         oauth_authenticated: false,
         needs_anthropic_auth: true,
@@ -1356,10 +1275,10 @@ describe('ProjectStateService', () => {
     });
 
     it('applyAuthStatus notifies once when one pre-ready state replaces another', () => {
-      service.status.set('no_provider');
+      service.setStatus('test', 'no_provider');
       const cb = vi.fn();
       service.onChange(cb);
-      service.applyAuthStatus({
+      service.applyAuthStatus('test', {
         api_key_configured: false,
         oauth_authenticated: false,
         needs_anthropic_auth: true,
@@ -1370,8 +1289,8 @@ describe('ProjectStateService', () => {
     });
 
     it('applyAuthStatus sets no_provider when provider_configured=false', () => {
-      service.status.set('starting');
-      service.applyAuthStatus({
+      service.setStatus('test', 'starting');
+      service.applyAuthStatus('test', {
         api_key_configured: true,
         oauth_authenticated: true,
         needs_anthropic_auth: false,
@@ -1381,8 +1300,8 @@ describe('ProjectStateService', () => {
     });
 
     it('applyAuthStatus recovers no_provider to ready once a provider is configured', () => {
-      service.status.set('no_provider');
-      service.applyAuthStatus({
+      service.setStatus('test', 'no_provider');
+      service.applyAuthStatus('test', {
         api_key_configured: true,
         oauth_authenticated: false,
         needs_anthropic_auth: true,
@@ -1393,10 +1312,10 @@ describe('ProjectStateService', () => {
 
     it('applyAuthStatus never-downgrade guard also holds for discriminant payloads', () => {
       for (const status of ['no_provider', 'auth_required'] as const) {
-        service.status.set('ready');
+        service.setStatus('test', 'ready');
         const cb = vi.fn();
         service.onChange(cb);
-        service.applyAuthStatus({
+        service.applyAuthStatus('test', {
           status,
           api_key_configured: false,
           oauth_authenticated: false,
@@ -1409,8 +1328,8 @@ describe('ProjectStateService', () => {
     });
 
     it('applyAuthStatus promotes no_provider to ready from a discriminant payload', () => {
-      service.status.set('no_provider');
-      service.applyAuthStatus({
+      service.setStatus('test', 'no_provider');
+      service.applyAuthStatus('test', {
         status: 'ready',
         api_key_configured: false,
         oauth_authenticated: false,
@@ -1424,7 +1343,7 @@ describe('ProjectStateService', () => {
       mockTauri.invokeHandler = async (cmd: string) => {
         switch (cmd) {
           case 'list_projects':
-            return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
+            return { projects: [{ name: 'test', dir: '/tmp/test' }], default_project: 'test' };
           case 'get_bundle_reconcile_state':
             return MOCK_BUNDLE_RECONCILE_DONE;
           case 'run_system_check':
@@ -1453,7 +1372,7 @@ describe('ProjectStateService', () => {
       mockTauri.invokeHandler = async (cmd: string) => {
         switch (cmd) {
           case 'list_projects':
-            return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
+            return { projects: [{ name: 'test', dir: '/tmp/test' }], default_project: 'test' };
           case 'get_bundle_reconcile_state':
             return MOCK_BUNDLE_RECONCILE_DONE;
           case 'run_system_check':
@@ -1479,27 +1398,27 @@ describe('ProjectStateService', () => {
     });
 
     it('forceUnconfigured downgrades a live ready session (deliberate logout)', () => {
-      service.status.set('ready');
+      service.setStatus('test', 'ready');
       const cb = vi.fn();
       service.onChange(cb);
-      service.forceUnconfigured();
+      service.forceUnconfigured('test');
       expect(service.status()).toBe('no_provider');
       expect(cb).toHaveBeenCalled();
     });
 
     it('forceUnconfigured sets no_provider from any pre-ready status', () => {
       for (const status of ['auth_required', 'starting', 'checking'] as const) {
-        service.status.set(status);
-        service.forceUnconfigured();
+        service.setStatus('test', status);
+        service.forceUnconfigured('test');
         expect(service.status()).toBe('no_provider');
       }
     });
 
     it('forceUnconfigured is idempotent (no_provider to no_provider still notifies)', () => {
-      service.status.set('no_provider');
+      service.setStatus('test', 'no_provider');
       const cb = vi.fn();
       service.onChange(cb);
-      service.forceUnconfigured();
+      service.forceUnconfigured('test');
       expect(service.status()).toBe('no_provider');
       expect(cb).toHaveBeenCalled();
     });
@@ -1508,7 +1427,7 @@ describe('ProjectStateService', () => {
       mockTauri.invokeHandler = async (cmd: string) => {
         switch (cmd) {
           case 'list_projects':
-            return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
+            return { projects: [{ name: 'test', dir: '/tmp/test' }], default_project: 'test' };
           case 'get_bundle_reconcile_state':
             return MOCK_BUNDLE_RECONCILE_DONE;
           case 'run_system_check':
@@ -1535,12 +1454,12 @@ describe('ProjectStateService', () => {
 
     it('applyAuthStatus with oauth_sign_in saved_unverified leaves status untouched and fires no listeners', () => {
       for (const status of ['auth_required', 'no_provider', 'ready', 'starting'] as const) {
-        service.status.set(status);
+        service.setStatus('test', status);
         const changeCb = vi.fn();
         const readyCb = vi.fn();
         service.onChange(changeCb);
         service.onProjectReady(readyCb);
-        service.applyAuthStatus({
+        service.applyAuthStatus('test', {
           status: 'auth_required',
           oauth_sign_in: 'saved_unverified',
           api_key_configured: false,
@@ -1555,8 +1474,8 @@ describe('ProjectStateService', () => {
     });
 
     it('applyAuthStatus promotes auth_required to ready with oauth_sign_in verified', () => {
-      service.status.set('auth_required');
-      service.applyAuthStatus({
+      service.setStatus('test', 'auth_required');
+      service.applyAuthStatus('test', {
         status: 'ready',
         oauth_sign_in: 'verified',
         api_key_configured: false,
@@ -1568,8 +1487,8 @@ describe('ProjectStateService', () => {
     });
 
     it('applyAuthStatus moves no_provider to auth_required with oauth_sign_in none', () => {
-      service.status.set('no_provider');
-      service.applyAuthStatus({
+      service.setStatus('test', 'no_provider');
+      service.applyAuthStatus('test', {
         status: 'auth_required',
         oauth_sign_in: 'none',
         api_key_configured: false,
@@ -1578,98 +1497,6 @@ describe('ProjectStateService', () => {
         provider_configured: true,
       });
       expect(service.status()).toBe('auth_required');
-    });
-  });
-
-  describe('isSettledOn', () => {
-    beforeEach(async () => {
-      await service.init();
-    });
-
-    it('is true for the active project while no switch runs', () => {
-      expect(service.activeProject()).toBe('test');
-      expect(service.isSettledOn('test')).toBe(true);
-    });
-
-    it('is false for any other project, and for none', () => {
-      expect(service.isSettledOn('other')).toBe(false);
-      expect(service.isSettledOn(null)).toBe(false);
-    });
-
-    it('is false for the active project from the moment a switch starts until it lands', () => {
-      mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
-      expect(service.activeProject()).toBe('test');
-      expect(service.isSettledOn('test')).toBe(false);
-      expect(service.isSettledOn('other')).toBe(false);
-
-      mockTauri.dispatchEvent('project_switch_failed', { project: 'test', error: 'failed' });
-      expect(service.isSettledOn('test')).toBe(true);
-    });
-
-    it('is false after a switch lands until its status is resolved', async () => {
-      const auth = createDeferred<unknown>();
-      mockTauri.invokeHandler = async (cmd: string) =>
-        cmd === 'get_auth_status' ? auth.promise : undefined;
-      mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
-      mockTauri.dispatchEvent('project_switch_succeeded', { project: 'other' });
-
-      expect(service.activeProject()).toBe('other');
-      expect(service.isSettledOn('other')).toBe(false);
-
-      auth.resolve({
-        api_key_configured: false,
-        oauth_authenticated: true,
-        needs_anthropic_auth: true,
-        provider_configured: true,
-      });
-      await new Promise((r) => setTimeout(r, 0));
-      expect(service.isSettledOn('other')).toBe(true);
-    });
-  });
-
-  describe('settledMark and isStillSettledOn', () => {
-    beforeEach(async () => {
-      await service.init();
-    });
-
-    it('a mark taken while settled holds until a switch starts', () => {
-      const mark = service.settledMark('test');
-
-      expect(mark).not.toBeNull();
-      expect(service.isStillSettledOn('test', mark)).toBe(true);
-
-      mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
-      expect(service.isStillSettledOn('test', mark)).toBe(false);
-    });
-
-    it('a mark stays spent after a switch that failed back, while a new one holds', () => {
-      const before = service.settledMark('test');
-      mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
-      mockTauri.dispatchEvent('project_switch_failed', { project: 'test', error: 'failed' });
-
-      expect(service.isSettledOn('test')).toBe(true);
-      expect(service.isStillSettledOn('test', before)).toBe(false);
-      const after = service.settledMark('test');
-      expect(service.isStillSettledOn('test', after)).toBe(true);
-    });
-
-    it('a mark taken during a switch or for another project never holds', () => {
-      expect(service.settledMark('other')).toBeNull();
-      expect(service.isStillSettledOn('other', service.settledMark('other'))).toBe(false);
-
-      mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
-      const during = service.settledMark('test');
-      mockTauri.dispatchEvent('project_switch_failed', { project: 'test', error: 'failed' });
-
-      expect(during).toBeNull();
-      expect(service.isStillSettledOn('test', during)).toBe(false);
-    });
-
-    it('a mark holds only for the project it was taken for', () => {
-      const mark = service.settledMark('test');
-
-      expect(service.isStillSettledOn('other', mark)).toBe(false);
-      expect(service.isStillSettledOn(null, mark)).toBe(false);
     });
   });
 
@@ -1765,7 +1592,7 @@ describe('ProjectStateService', () => {
     });
 
     it('applyChanges clears a stale auth_required after switching to a no-auth provider', async () => {
-      service.status.set('auth_required');
+      service.setStatus('test', 'auth_required');
       mockTauri.invokeHandler = async (cmd: string) => {
         if (cmd === 'get_auth_status')
           return {
@@ -1895,81 +1722,6 @@ describe('ProjectStateService', () => {
       expect(service.restartInFlight).toBeNull();
     });
 
-    it('an apply that outlasts a project switch blocks another apply until it ends', async () => {
-      const first = createDeferred<ApplyOutcome>();
-      mockTauri.invokeHandler = (cmd: string) =>
-        cmd === 'apply_pending_changes' ? first.promise : Promise.resolve(undefined);
-
-      const older = service.applyChanges('test', null, true);
-      const olderHandle = service.restartInFlight;
-      await new Promise((r) => setTimeout(r, 0));
-      mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
-      mockTauri.dispatchEvent('project_switch_failed', { project: 'test', error: 'switch failed' });
-
-      await expect(service.applyChanges('test', null, true)).resolves.toBe('skipped');
-      expect(service.restarting).toBe(true);
-      expect(service.restartInFlight).toBe(olderHandle);
-
-      first.resolve(APPLIED);
-      await older;
-
-      expect(service.restarting).toBe(false);
-      expect(service.restartInFlight).toBeNull();
-    });
-
-    it('an apply that ends on another project touches no shared state and runs no hook', async () => {
-      const first = createDeferred<ApplyOutcome>();
-      mockTauri.invokeHandler = (cmd: string) =>
-        cmd === 'apply_pending_changes' ? first.promise : Promise.resolve(undefined);
-      const hooks = {
-        ready: vi.fn(),
-        settled: vi.fn(),
-        complete: vi.fn(),
-        failed: vi.fn(),
-        abandoned: vi.fn(),
-      };
-      service.onProjectReady(hooks.ready);
-      service.onProjectSettled(hooks.settled);
-      service.onRestartComplete(hooks.complete);
-      service.onRestartFailed(hooks.failed);
-      service.onRestartAbandoned(hooks.abandoned);
-
-      const older = service.applyChanges('test', null, true);
-      await new Promise((r) => setTimeout(r, 0));
-      mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
-      mockTauri.dispatchEvent('project_switch_succeeded', { project: 'other' });
-      await new Promise((r) => setTimeout(r, 0));
-      hooks.ready.mockClear();
-      hooks.settled.mockClear();
-      first.resolve(APPLIED);
-
-      await expect(older).resolves.toBe('applied');
-
-      expect(service.restarting).toBe(false);
-      expect(service.restartError).toBe('');
-      expect(hooks.ready).not.toHaveBeenCalled();
-      expect(hooks.settled).not.toHaveBeenCalled();
-      expect(hooks.complete).not.toHaveBeenCalled();
-      expect(hooks.failed).not.toHaveBeenCalled();
-      expect(hooks.abandoned).not.toHaveBeenCalled();
-    });
-
-    it('a failed apply of a project the app left does not set the error of the new one', async () => {
-      const first = createDeferred<ApplyOutcome>();
-      mockTauri.invokeHandler = (cmd: string) =>
-        cmd === 'apply_pending_changes' ? first.promise : Promise.resolve(undefined);
-
-      const older = service.applyChanges('test', null, true);
-      await new Promise((r) => setTimeout(r, 0));
-      mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
-      mockTauri.dispatchEvent('project_switch_succeeded', { project: 'other' });
-      first.reject(new Error('compose failed'));
-
-      await expect(older).resolves.toBe('failed');
-
-      expect(service.restartError).toBe('');
-    });
-
     it('the restart-begin listeners run only for a plan that recreates claude', async () => {
       const begin = vi.fn().mockResolvedValue(undefined);
       service.onRestartBegin(begin);
@@ -2046,7 +1798,7 @@ describe('ProjectStateService', () => {
       await expect(service.applyChanges('test', null, true)).resolves.toBe('skipped');
 
       service.restarting = false;
-      service.activeProject.set(null);
+      service.bootProject.set(null);
       await expect(service.applyChanges(null, null, true)).resolves.toBe('skipped');
     });
 
@@ -2079,7 +1831,7 @@ describe('ProjectStateService', () => {
     });
 
     it('applyChanges is no-op when no active project', async () => {
-      service.activeProject.set(null);
+      service.bootProject.set(null);
       const spy = vi.spyOn(mockTauri, 'invoke');
       const callsBefore = spy.mock.calls.length;
 
@@ -2142,64 +1894,6 @@ describe('ProjectStateService', () => {
       expect(settledCallback).toHaveBeenCalled();
     });
 
-    it('applyChanges refuses a project the app is not settled on', async () => {
-      const spy = vi.spyOn(mockTauri, 'invoke');
-
-      await expect(service.applyChanges('other', null, true)).resolves.toBe('skipped');
-      mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
-      await expect(service.applyChanges('test', null, true)).resolves.toBe('skipped');
-
-      expect(spy).not.toHaveBeenCalledWith('apply_pending_changes', expect.anything());
-      expect(service.restartInFlight).toBeNull();
-    });
-
-    function beginHeldOpen(): ReturnType<typeof createDeferred<void>> {
-      const begin = createDeferred<void>();
-      service.onRestartBegin(() => begin.promise);
-      return begin;
-    }
-
-    it('a project switch that starts while the restart-begin listeners run restarts nothing', async () => {
-      const begin = beginHeldOpen();
-      const spy = vi.spyOn(mockTauri, 'invoke');
-      const complete = vi.fn();
-      service.onRestartComplete(complete);
-
-      const restart = service.applyChanges('test', null, true);
-      mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
-      begin.resolve();
-
-      await expect(restart).resolves.toBe('skipped');
-      expect(spy).not.toHaveBeenCalledWith('apply_pending_changes', expect.anything());
-      expect(complete).not.toHaveBeenCalled();
-      expect(service.restarting).toBe(false);
-      expect(service.restartInFlight).toBeNull();
-    });
-
-    it('a project switch that fails back while the restart-begin listeners run restarts nothing', async () => {
-      const begin = beginHeldOpen();
-      const spy = vi.spyOn(mockTauri, 'invoke');
-
-      const restart = service.applyChanges('test', null, true);
-      mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
-      mockTauri.dispatchEvent('project_switch_failed', { project: 'test', error: 'switch failed' });
-      expect(service.isSettledOn('test')).toBe(true);
-      begin.resolve();
-
-      await expect(restart).resolves.toBe('skipped');
-      expect(spy).not.toHaveBeenCalledWith('apply_pending_changes', expect.anything());
-    });
-
-    it('a project switch clears the restart error and leaves the running apply alone', () => {
-      service.restarting = true;
-      service.restartError = 'error';
-
-      mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
-
-      expect(service.restarting).toBe(true);
-      expect(service.restartError).toBe('');
-    });
-
     it('awaits onRestartBegin callbacks before restarting containers', async () => {
       const order: string[] = [];
       service.onRestartBegin(async () => {
@@ -2210,7 +1904,7 @@ describe('ProjectStateService', () => {
         if (cmd === 'apply_pending_changes') order.push('restart');
         return undefined;
       };
-      service.activeProject.set('p');
+      service.bootProject.set('p');
       await service.applyChanges('p', null, true);
       expect(order).toEqual(['begin', 'restart']);
     });
@@ -2224,7 +1918,7 @@ describe('ProjectStateService', () => {
         if (cmd === 'apply_pending_changes') order.push('restart');
         return undefined;
       };
-      service.activeProject.set('p');
+      service.bootProject.set('p');
       await service.applyChanges('p', null, true);
       expect(order).toEqual(['restart']);
     });
@@ -2235,7 +1929,7 @@ describe('ProjectStateService', () => {
       mockTauri.invokeHandler = async (cmd: string) => {
         switch (cmd) {
           case 'list_projects':
-            return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
+            return { projects: [{ name: 'test', dir: '/tmp/test' }], default_project: 'test' };
           case 'get_bundle_reconcile_state':
             return MOCK_BUNDLE_RECONCILE_DONE;
           case 'check_containers_running':

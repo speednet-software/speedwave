@@ -5,10 +5,12 @@
 import { waitForShellReady } from './shell';
 import { invokeOr } from './tauri-invoke';
 
-/** Returns the slug of the active project from `__TAURI_INTERNALS__`. */
-export async function activeProjectSlug(): Promise<string | null> {
-  const projects = await invokeOr<{ active_project: string | null } | null>(null, 'list_projects');
-  return projects?.active_project ?? null;
+export async function projectRegistered(slug: string): Promise<boolean> {
+  const projects = await invokeOr<{ projects: Array<{ name: string }> } | null>(
+    null,
+    'list_projects'
+  );
+  return projects?.projects.some((p) => p.name === slug) ?? false;
 }
 
 /** Opens the project switcher, looking up the pill and the dropdown on every attempt. */
@@ -26,16 +28,25 @@ export async function openProjectSwitcher(
   );
 }
 
-/** Opens the project switcher and switches to `slug`, waiting for the SSOT signal. */
-export async function switchToProject(slug: string, timeoutMs = 180_000): Promise<void> {
+export async function makeDefaultProject(slug: string, timeoutMs = 180_000): Promise<void> {
   await waitForShellReady();
   await openProjectSwitcher();
+  if ((await defaultProjectSlug()) !== slug) {
+    const makeDefault = await $(`[data-testid="project-switcher-make-default-${slug}"]`);
+    await makeDefault.waitForClickable({ timeout: 10_000 });
+    await makeDefault.click();
+  }
   await (await $(`[data-testid="project-switcher-item-${slug}"]`)).click();
-  await browser.waitUntil(async () => (await activeProjectSlug()) === slug, {
+  await browser.waitUntil(async () => (await defaultProjectSlug()) === slug, {
     timeout: timeoutMs,
-    timeoutMsg: `active_project did not become ${slug} — switch did not complete`,
+    timeoutMsg: `default_project did not become ${slug}`,
   });
   await waitForShellReady(timeoutMs);
+}
+
+export async function defaultProjectSlug(): Promise<string | null> {
+  const projects = await invokeOr<{ default_project: string | null } | null>(null, 'list_projects');
+  return projects?.default_project ?? null;
 }
 
 /** Reads whether a project's containers are running, via the Tauri command. */

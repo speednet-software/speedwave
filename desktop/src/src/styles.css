@@ -125,6 +125,15 @@
   --violet: #a78bfa;
   --rose: #f472b6;
   --red: #ef4444;
+  --sw-0: #a78bfa;
+  --sw-1: #22d3b7;
+  --sw-2: #f5b942;
+  --sw-3: #ff7a45;
+  --sw-4: #34d399;
+  --sw-5: #f472b6;
+  --sw-6: #38bdf8;
+  --sw-7: #d4a574;
+  --on-sw: #07090f;
   --amber-soft: color-mix(in srgb, var(--amber) 6%, transparent);
   --red-soft: color-mix(in srgb, var(--red) 6%, transparent);
 
@@ -203,6 +212,15 @@
   --violet: #6d28d9;
   --rose: #be185d;
   --red: #b91c1c;
+  --sw-0: #6d28d9;
+  --sw-1: #0a7a64;
+  --sw-2: #8f6400;
+  --sw-3: #b43203;
+  --sw-4: #047857;
+  --sw-5: #be185d;
+  --sw-6: #0e7490;
+  --sw-7: #8a5a2b;
+  --on-sw: #ffffff;
 
   /* Ember default — same #d73c04 in light + dark; white ink clears AA at
      4.63:1 on both the light --bg and as a filled-button background. */

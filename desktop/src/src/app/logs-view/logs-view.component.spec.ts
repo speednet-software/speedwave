@@ -41,7 +41,7 @@ describe('LogsViewComponent', () => {
     }).compileComponents();
 
     projectState = TestBed.inject(ProjectStateService);
-    projectState.activeProject.set('test');
+    projectState.viewProject.set('test');
 
     fixture = TestBed.createComponent(LogsViewComponent);
     component = fixture.componentInstance;
@@ -231,20 +231,21 @@ describe('LogsViewComponent', () => {
     expect(error?.getAttribute('role')).toBe('alert');
   });
 
-  it('shows "No active project" error when activeProject is null and the lifecycle has settled', async () => {
-    projectState.activeProject.set(null);
-    projectState.status.set('error');
+  it('shows "No project selected" error when viewProject is null and the lifecycle has settled', async () => {
+    projectState.viewProject.set(null);
+    projectState.bootProject.set('booting');
+    projectState.setStatus('booting', 'error');
 
     await component.ngOnInit();
     fixture.detectChanges();
 
     const error = fixture.nativeElement.querySelector('[data-testid="logs-error"]');
-    expect(error?.textContent).toContain('No active project');
+    expect(error?.textContent).toContain('No project selected');
   });
 
   it('stays in loading state without an error when project lifecycle is still booting', async () => {
-    projectState.activeProject.set(null);
-    projectState.status.set('loading');
+    projectState.viewProject.set(null);
+    projectState.setStatus(projectState.viewProject() ?? '', 'loading');
 
     await component.ngOnInit();
     fixture.detectChanges();
@@ -255,14 +256,14 @@ describe('LogsViewComponent', () => {
   });
 
   it('refetches logs once the project lifecycle settles after mount', async () => {
-    projectState.activeProject.set(null);
-    projectState.status.set('loading');
+    projectState.viewProject.set(null);
+    projectState.setStatus(projectState.viewProject() ?? '', 'loading');
     await component.ngOnInit();
     fixture.detectChanges();
     expect(component.lines()).toHaveLength(0);
 
-    projectState.activeProject.set('test');
-    projectState.status.set('ready');
+    projectState.viewProject.set('test');
+    projectState.setStatus(projectState.viewProject() ?? '', 'ready');
     (projectState as unknown as { settledListeners: Array<() => void> }).settledListeners.forEach(
       (cb) => cb()
     );
@@ -602,7 +603,7 @@ describe('LogsViewComponent — live tail and report sources', () => {
     }).compileComponents();
 
     projectState = TestBed.inject(ProjectStateService);
-    projectState.activeProject.set('demo');
+    projectState.viewProject.set('demo');
 
     fixture = TestBed.createComponent(LogsViewComponent);
     component = fixture.componentInstance;

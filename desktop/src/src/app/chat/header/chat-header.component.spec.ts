@@ -1,6 +1,11 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ChatHeaderComponent } from './chat-header.component';
+import { ProjectStateService } from '../../services/project-state.service';
+import { TauriService } from '../../services/tauri.service';
+import { LoggerService } from '../../services/logger.service';
+import { MockTauriService } from '../../testing/mock-tauri.service';
+import { makeMockLogger } from '../../testing/mock-logger';
 
 describe('ChatHeaderComponent', () => {
   let fixture: ComponentFixture<ChatHeaderComponent>;
@@ -8,7 +13,13 @@ describe('ChatHeaderComponent', () => {
   beforeEach(async () => {
     await TestBed.configureTestingModule({
       imports: [ChatHeaderComponent],
+      providers: [
+        { provide: TauriService, useValue: new MockTauriService() },
+        { provide: LoggerService, useValue: makeMockLogger() },
+      ],
     }).compileComponents();
+    TestBed.inject(ProjectStateService).defaultProject.set('acme');
+    TestBed.tick();
 
     fixture = TestBed.createComponent(ChatHeaderComponent);
   });
@@ -34,9 +45,9 @@ describe('ChatHeaderComponent', () => {
     expect(titleEl.textContent?.trim()).toBe('Chat');
   });
 
-  it('renders the shared project pill component', () => {
+  it('renders the project of the active tab', () => {
     fixture.detectChanges();
-    const pill = fixture.nativeElement.querySelector('app-project-pill');
+    const pill = fixture.nativeElement.querySelector('app-chat-header-project');
     expect(pill).not.toBeNull();
   });
 
@@ -51,14 +62,14 @@ describe('ChatHeaderComponent', () => {
     expect(fixture.nativeElement.querySelector('[data-testid="chat-header-new"]')).toBeNull();
   });
 
-  it('hides conversation controls in compact mode but keeps title + pill', () => {
+  it('hides conversation controls in compact mode but keeps title + project', () => {
     fixture.componentRef.setInput('compact', true);
     fixture.detectChanges();
     expect(fixture.nativeElement.querySelector('[data-testid="chat-header-history"]')).toBeNull();
     expect(fixture.nativeElement.querySelector('[data-testid="chat-header-memory"]')).toBeNull();
     expect(fixture.nativeElement.querySelector('[data-testid="chat-header-new"]')).toBeNull();
     expect(fixture.nativeElement.querySelector('[data-testid="chat-header-title"]')).not.toBeNull();
-    expect(fixture.nativeElement.querySelector('app-project-pill')).not.toBeNull();
+    expect(fixture.nativeElement.querySelector('app-chat-header-project')).not.toBeNull();
   });
 
   it('emits toggleMemory when memory button is clicked', () => {
@@ -132,13 +143,13 @@ describe('ChatHeaderComponent', () => {
   });
 
   describe('inline tab strip', () => {
-    it('is shown before the project pill in full mode, with no title', () => {
+    it('is shown before the project in full mode, with no title', () => {
       fixture.detectChanges();
 
       const tabs = fixture.nativeElement.querySelector('app-chat-tabs');
       expect(tabs).not.toBeNull();
       expect(fixture.nativeElement.querySelector('[data-testid="chat-header-title"]')).toBeNull();
-      const pillContainer = fixture.nativeElement.querySelector('app-project-pill')
+      const pillContainer = fixture.nativeElement.querySelector('app-chat-header-project')
         ?.parentElement as HTMLElement;
       expect(tabs.nextElementSibling).toBe(pillContainer);
     });
@@ -148,7 +159,7 @@ describe('ChatHeaderComponent', () => {
       fixture.detectChanges();
 
       expect(fixture.nativeElement.querySelector('app-chat-tabs')).toBeNull();
-      expect(fixture.nativeElement.querySelector('app-project-pill')).not.toBeNull();
+      expect(fixture.nativeElement.querySelector('app-chat-header-project')).not.toBeNull();
       expect(
         fixture.nativeElement.querySelector('[data-testid="chat-header-title"]')
       ).not.toBeNull();

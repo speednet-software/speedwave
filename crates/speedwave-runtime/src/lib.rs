@@ -383,7 +383,8 @@ pub mod api {
     /// Items of `project` that other crates use.
     pub mod project {
         pub use crate::project::{
-            add_project, check_removable, remove_project, REMOVE_ACTIVE_PROJECT_ERR_PREFIX,
+            add_project, check_registered, registered_project_names, remove_project,
+            set_default_project,
         };
     }
     /// Items of `provision` that other crates use.
@@ -407,8 +408,9 @@ pub mod api {
         pub use crate::runtime::wsl::is_wsl_unc;
         pub use crate::runtime::{
             begin_engine_teardown, compose_validate_with_retry, decode_wsl_output, detect_runtime,
-            engine_teardown_started, ensure_exec_healthy, project_claude_container_name,
-            project_has_compose_file, project_stack_runs, LockedRuntime,
+            engine_teardown_started, ensure_exec_healthy, ensure_exec_healthy_guarded,
+            project_claude_container_name, project_has_compose_file, project_stack_runs,
+            LockedRuntime,
         };
         #[cfg(any(test, feature = "test-support"))]
         pub use crate::runtime::{
@@ -439,9 +441,9 @@ pub mod api {
         pub use crate::settings::{
             apply, apply_managed_change, apply_with, import_legacy_config, limits, load, load_in,
             load_machine, load_telemetry, load_user, machine_file_exists, machine_settings_schema,
-            managed_config_schema, plan, plan_with, project_settings_schema, update,
-            update_machine, Applied, ApplyError, ApplyInput, Change, Effective, Intent, Limits,
-            Locks, MachineSettings, ManagedApplied, Plan, PlanId, ProjectSettings,
+            managed_config_schema, migrate_machine_file, plan, plan_with, project_settings_schema,
+            update, update_in, update_machine, Applied, ApplyError, ApplyInput, Change, Effective,
+            Intent, Limits, Locks, MachineSettings, ManagedApplied, Plan, PlanId, ProjectSettings,
             RegisteredProject, RestartNeeded, Saved, ServicePlan, SettingsError, Stop,
             TelemetryLayers, LEGACY_CONFIG_FILE,
         };

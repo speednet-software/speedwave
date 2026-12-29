@@ -503,14 +503,7 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
     await this.loadActiveProject();
     await this.loadIntegrations();
     this.runInitialOsValidation();
-    this.unsubProjectSettled = this.projectState.onProjectSettled(async () => {
-      if (this.activeOAuthRequestId || this.oauthStatus === 'starting') {
-        await this.handleCancelOAuth();
-        this.slackFeatureError.set('');
-      }
-      await this.loadActiveProject();
-      await this.loadIntegrations();
-    });
+    this.unsubProjectSettled = this.projectState.onProjectSettled(() => this.followViewedProject());
 
     this.unlistenOAuth = await this.subscribeOAuthProgress(
       'sharepoint_oauth_progress',
@@ -599,9 +592,18 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
     }
   }
 
+  private async followViewedProject(): Promise<void> {
+    if (this.activeOAuthRequestId || this.oauthStatus === 'starting') {
+      await this.handleCancelOAuth();
+      this.slackFeatureError.set('');
+    }
+    this.loadActiveProject();
+    await this.loadIntegrations();
+  }
+
   /** Syncs the active project from ProjectStateService. */
   loadActiveProject(): void {
-    this.activeProject = this.projectState.activeProject();
+    this.activeProject = this.projectState.viewProject();
     this.cdr.markForCheck();
   }
 

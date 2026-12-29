@@ -30,8 +30,8 @@ import { RecreateOnDirective } from '../shared/recreate-on.directive';
       </header>
       <div class="min-w-0 flex-1 overflow-y-auto" data-testid="browser-view-body">
         <app-browser-integration
-          *appRecreateOn="projectState.activeProject()"
-          [project]="projectState.activeProject()"
+          *appRecreateOn="projectState.viewProject()"
+          [project]="projectState.viewProject()"
         />
       </div>
     </section>

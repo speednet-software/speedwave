@@ -1,4 +1,4 @@
-import { switchToProject, activeProjectSlug } from '../helpers/projects';
+import { makeDefaultProject, defaultProjectSlug } from '../helpers/projects';
 import { applyPendingChangesAndWait, RESTART_WAIT_MS } from '../helpers/shell';
 import {
   openSettings,
@@ -31,10 +31,10 @@ const E2E_PROJECT_NAME = 'e2e-test';
 describe('Local Provider + Resume', function () {
   before(async function () {
     this.timeout(180_000);
-    if ((await activeProjectSlug()) !== E2E_PROJECT_NAME) {
-      await switchToProject(E2E_PROJECT_NAME);
+    if ((await defaultProjectSlug()) !== E2E_PROJECT_NAME) {
+      await makeDefaultProject(E2E_PROJECT_NAME);
     }
-    expect(await activeProjectSlug()).toBe(E2E_PROJECT_NAME);
+    expect(await defaultProjectSlug()).toBe(E2E_PROJECT_NAME);
     if (localModelUnavailable()) this.skip();
   });
 

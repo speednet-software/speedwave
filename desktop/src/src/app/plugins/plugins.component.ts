@@ -319,7 +319,7 @@ export class PluginsComponent implements OnInit, OnDestroy {
   async ngOnInit(): Promise<void> {
     await this.loadActiveProject();
     await this.loadPlugins();
-    this.unsubProjectReady = this.projectState.onProjectReady(async () => {
+    this.unsubProjectReady = this.projectState.onProjectSettled(async () => {
       await this.loadActiveProject();
       await this.loadPlugins();
     });
@@ -337,7 +337,7 @@ export class PluginsComponent implements OnInit, OnDestroy {
 
   /** Syncs the active project from ProjectStateService. */
   loadActiveProject(): void {
-    this.activeProject = this.projectState.activeProject();
+    this.activeProject = this.projectState.viewProject();
     this.cdr.markForCheck();
   }
 
@@ -478,6 +478,7 @@ export class PluginsComponent implements OnInit, OnDestroy {
     try {
       const msg = await installPlugin<string>(this.tauri, {
         zipPath,
+        project: this.projectState.viewProject(),
       });
       this.success = msg;
       void this.pendingChanges.refresh();

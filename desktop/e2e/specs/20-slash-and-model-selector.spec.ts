@@ -1,4 +1,4 @@
-import { switchToProject, activeProjectSlug } from '../helpers/projects';
+import { makeDefaultProject, defaultProjectSlug } from '../helpers/projects';
 import {
   applyPendingChangesAndWait,
   FLAKY_STEP_RETRIES,
@@ -254,10 +254,10 @@ async function waitForBadgeFamily(entry: AnthropicCatalogEntry): Promise<void> {
 describe('Slash Popover + Model/Effort Selector', function () {
   before(async function () {
     this.timeout(180_000);
-    if ((await activeProjectSlug()) !== E2E_PROJECT_NAME) {
-      await switchToProject(E2E_PROJECT_NAME);
+    if ((await defaultProjectSlug()) !== E2E_PROJECT_NAME) {
+      await makeDefaultProject(E2E_PROJECT_NAME);
     }
-    expect(await activeProjectSlug()).toBe(E2E_PROJECT_NAME);
+    expect(await defaultProjectSlug()).toBe(E2E_PROJECT_NAME);
     await openChat();
   });
 
@@ -400,8 +400,8 @@ describe('Slash Popover + Model/Effort Selector', function () {
   describe('Anthropic model + effort persistence', function () {
     before(async function () {
       this.timeout(600_000);
-      if ((await activeProjectSlug()) !== ANTHROPIC_PROJECT) {
-        await switchToProject(ANTHROPIC_PROJECT);
+      if ((await defaultProjectSlug()) !== ANTHROPIC_PROJECT) {
+        await makeDefaultProject(ANTHROPIC_PROJECT);
       }
       await configureAnthropicApiKey(requireAnthropicKey());
     });
@@ -521,8 +521,8 @@ describe('Slash Popover + Model/Effort Selector', function () {
       const mark = await chatSpawn();
       await restartAppAndReconnect();
 
-      if ((await activeProjectSlug()) !== ANTHROPIC_PROJECT) {
-        await switchToProject(ANTHROPIC_PROJECT);
+      if ((await defaultProjectSlug()) !== ANTHROPIC_PROJECT) {
+        await makeDefaultProject(ANTHROPIC_PROJECT);
       }
       await openChat();
 
@@ -545,8 +545,8 @@ describe('Slash Popover + Model/Effort Selector', function () {
       await restartAppAndReconnect();
 
       try {
-        if ((await activeProjectSlug()) !== ANTHROPIC_PROJECT) {
-          await switchToProject(ANTHROPIC_PROJECT);
+        if ((await defaultProjectSlug()) !== ANTHROPIC_PROJECT) {
+          await makeDefaultProject(ANTHROPIC_PROJECT);
         }
         await openChat();
         await $('[data-testid="chat-tabs"]').waitForExist({
@@ -615,8 +615,8 @@ describe('Slash Popover + Model/Effort Selector', function () {
         expect(await activeHistoryRowLabel()).toBe(RENAMED_TITLE);
       } finally {
         await restartAppAndReconnect();
-        if ((await activeProjectSlug()) !== ANTHROPIC_PROJECT) {
-          await switchToProject(ANTHROPIC_PROJECT);
+        if ((await defaultProjectSlug()) !== ANTHROPIC_PROJECT) {
+          await makeDefaultProject(ANTHROPIC_PROJECT);
         }
         await openChat();
       }

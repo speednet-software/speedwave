@@ -80,6 +80,24 @@ pub fn machine_file_exists(data_dir: &Path) -> bool {
     io::exists(&io::machine_path(data_dir))
 }
 
+#[doc(hidden)]
+pub fn migrate_machine_file(
+    data_dir: &Path,
+    edit: impl FnOnce(&mut Value) -> bool,
+) -> Result<(), SettingsError> {
+    let path = io::machine_path(data_dir);
+    io::locked(&path, || {
+        let mut result = Ok(());
+        if io::exists(&path) {
+            let mut value: Value = io::read(&path)?;
+            if edit(&mut value) {
+                result = io::write(&path, &value);
+            }
+        }
+        result
+    })
+}
+
 /// Imports the legacy config.
 pub fn import_legacy_config(data_dir: &Path) -> Result<Option<usize>, SettingsError> {
     let machine_path = io::machine_path(data_dir);
@@ -96,7 +114,8 @@ pub fn import_legacy_config(data_dir: &Path) -> Result<Option<usize>, SettingsEr
     })
 }
 
-pub(crate) fn update_in(
+/// Updates a project in an explicit data directory.
+pub fn update_in(
     data_dir: &Path,
     project: &str,
     edit: impl FnOnce(&mut ProjectSettings),
@@ -814,6 +833,35 @@ mod tests {
     }
 
     #[test]
+    fn a_machine_file_migration_is_written_only_when_the_edit_reports_a_change() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        let text = "{\"projects\":[],   \"x\": 1}";
+        std::fs::write(&path, text).unwrap();
+
+        migrate_machine_file(tmp.path(), |_| false).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+
+        migrate_machine_file(tmp.path(), |value| {
+            value["x"] = json!(2);
+            true
+        })
+        .unwrap();
+        let written: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(written, json!({"projects": [], "x": 2}));
+    }
+
+    #[test]
+    fn a_machine_file_migration_without_a_file_does_not_call_the_edit_or_create_the_file() {
+        let tmp = tempfile::tempdir().unwrap();
+
+        migrate_machine_file(tmp.path(), |_| panic!("no file to edit")).unwrap();
+
+        assert!(!machine_file_exists(tmp.path()));
+    }
+
+    #[test]
     fn a_legacy_config_becomes_a_machine_file_and_a_file_per_project() {
         let tmp = tempfile::tempdir().unwrap();
         let data_dir = tmp.path().join("data");
@@ -838,7 +886,7 @@ mod tests {
                 }
             ]
         );
-        assert_eq!(machine.active_project.as_deref(), Some("beta"));
+        assert_eq!(machine.default_project.as_deref(), Some("beta"));
         assert_eq!(machine.selected_ide.unwrap().port, 9);
         assert_eq!(
             machine.telemetry.unwrap().endpoint.as_deref(),
@@ -872,6 +920,26 @@ mod tests {
     fn write_legacy(data_dir: &Path, legacy: &Value) {
         std::fs::create_dir_all(data_dir).unwrap();
         std::fs::write(data_dir.join("config.json"), legacy.to_string()).unwrap();
+    }
+
+    #[test]
+    fn a_legacy_active_project_that_is_not_registered_leaves_no_default_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        write_legacy(
+            &data_dir,
+            &json!({
+                "projects": [{"name": "acme", "dir": "/work/acme"}],
+                "active_project": "nope",
+            }),
+        );
+
+        import_legacy_config(&data_dir).unwrap();
+
+        let machine = load_machine_with(&data_dir, &Managed::default())
+            .unwrap()
+            .settings;
+        assert_eq!(machine.default_project, None);
     }
 
     #[test]
@@ -1009,7 +1077,7 @@ mod tests {
         std::fs::write(&legacy, "{\n  \"projects\": 5\n}").unwrap();
 
         let refused = update_machine_in(&data_dir, |machine| {
-            machine.active_project = Some("acme".into());
+            machine.default_project = Some("acme".into());
         });
 
         match refused.unwrap_err() {
@@ -1032,7 +1100,7 @@ mod tests {
         write_legacy(&data_dir, &legacy_config(tmp.path()));
 
         update_machine_in(&data_dir, |machine| {
-            machine.active_project = Some("acme".into());
+            machine.default_project = Some("acme".into());
         })
         .unwrap();
 
@@ -1040,7 +1108,7 @@ mod tests {
             .unwrap()
             .settings;
         assert_eq!(machine.projects.len(), 2);
-        assert_eq!(machine.active_project.as_deref(), Some("acme"));
+        assert_eq!(machine.default_project.as_deref(), Some("acme"));
         assert!(io::exists(&io::project_path(&data_dir, "acme").unwrap()));
     }
 

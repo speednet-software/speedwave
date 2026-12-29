@@ -35,7 +35,7 @@ describe('SystemHealthService', () => {
     });
 
     projectState = TestBed.inject(ProjectStateService);
-    projectState.activeProject.set('test');
+    projectState.viewProject.set('test');
     service = TestBed.inject(SystemHealthService);
   });
 

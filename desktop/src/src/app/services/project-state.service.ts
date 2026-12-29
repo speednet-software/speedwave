@@ -1,4 +1,4 @@
-import { Injectable, inject, signal } from '@angular/core';
+import { Injectable, computed, inject, signal } from '@angular/core';
 import { TauriService } from './tauri.service';
 import {
   addProject,
@@ -12,16 +12,11 @@ import {
   removeProject,
   retryBundleReconcile,
   runSystemCheck,
+  setDefaultProject,
   startContainers,
-  switchProject,
 } from './tauri-commands.generated';
 import { LoggerService } from './logger.service';
-import type {
-  BundleReconcileStatus,
-  ProjectEntry,
-  ProjectList,
-  ProjectSwitchFailedPayload,
-} from '../models/update';
+import type { BundleReconcileStatus, ProjectEntry, ProjectList } from '../models/update';
 import { CLOUDSTORAGE_TCC_PREFIX, cloudstorageProviderDisplayName } from './cloudstorage-prefix';
 import { HealthStoreService } from './health-store.service';
 import type { SystemHealthReport } from '../models/health';
@@ -60,8 +55,32 @@ export type ProjectStatus =
   | 'auth_required'
   | 'no_provider'
   | 'ready'
-  | 'switching'
   | 'error';
+
+/** Start state of one project. */
+export interface ProjectStart {
+  status: ProjectStatus;
+  error: string;
+  errorKind?: 'cloudstorage_tcc_required';
+  failureProvider?: string;
+  failureProjectDir?: string;
+  failedStep: ProjectStatus | null;
+}
+
+export const START_PROGRESS_LABEL: Partial<Record<ProjectStatus, string>> = {
+  checking: 'Checking containers...',
+  starting: 'Starting containers...',
+  rebuilding: 'Rebuilding container images...',
+};
+
+const NOT_STARTED: ProjectStart = { status: 'loading', error: '', failedStep: null };
+const CLEARED_FAILURE = {
+  error: '',
+  errorKind: undefined,
+  failureProvider: undefined,
+  failureProjectDir: undefined,
+  failedStep: null,
+} as const;
 
 /** Backend-derived auth readiness (Rust `AuthReadiness`, snake_case wire values). */
 export type AuthReadiness = 'no_provider' | 'ready' | 'auth_required';
@@ -76,8 +95,6 @@ interface ApplyAttempt {
   applied: string[];
   error: string;
 }
-
-const SKIPPED_APPLY: ApplyAttempt = { outcome: 'skipped', applied: [], error: '' };
 
 /** Backend response from the `get_auth_status` Tauri command. */
 export interface AuthStatusResponse {
@@ -110,14 +127,15 @@ export function authStatusToProjectStatus(auth: AuthStatusResponse): AuthReadine
   return 'auth_required';
 }
 
-/** SSOT for project lifecycle state (switching, adding, container lifecycle, reconcile). */
+/** Start state, project lists and container lifecycle. */
 @Injectable({ providedIn: 'root' })
 export class ProjectStateService {
-  readonly activeProject = signal<string | null>(null);
-  targetProject: string | null = null;
-  projects: ProjectEntry[] = [];
-  readonly status = signal<ProjectStatus>('loading');
-  error = '';
+  readonly defaultProject = signal<string | null>(null);
+  readonly viewProject = signal<string | null>(null);
+  readonly projects = signal<readonly ProjectEntry[]>([]);
+  readonly bootProject = signal<string | null>(null);
+  private readonly starts = signal<ReadonlyMap<string, ProjectStart>>(new Map());
+  readonly status = computed(() => this.statusOf(this.bootProject()));
   private readonly restartingSignal = signal(false);
   /** Whether a container restart runs (signal read). */
   get restarting(): boolean {
@@ -131,31 +149,59 @@ export class ProjectStateService {
     this.restartingSignal.set(v);
   }
   restartInFlight: Promise<void> | null = null;
+  restartProject: string | null = null;
   restartError = '';
-  private switchesStarted = 0;
 
   /**
-   * Structured error kind set when a CloudStorage TCC failure is detected.
-   * `'cloudstorage_tcc_required'` routes the shell to `<app-cloudstorage-modal>`.
+   * Whether a container restart of this project runs.
+   * @param project - The project to ask about.
    */
-  errorKind?: 'cloudstorage_tcc_required';
-  /** CloudStorage provider display name (e.g. "OneDrive") when errorKind is set. */
-  failureProvider?: string;
-  /** Absolute path to the project directory that triggered the TCC failure. */
-  failureProjectDir?: string;
+  restartsOf(project: string): boolean {
+    return this.restarting && this.restartProject === project;
+  }
+
+  /**
+   * The restart of a project that is still settling.
+   * @param project - The project name.
+   */
+  restartInFlightOf(project: string): Promise<void> | null {
+    return this.restartProject === project ? this.restartInFlight : null;
+  }
+
+  /** Error text of the boot project. */
+  get error(): string {
+    return this.startOf(this.bootProject()).error;
+  }
+
+  /** Error kind of the boot project. */
+  get errorKind(): ProjectStart['errorKind'] {
+    return this.startOf(this.bootProject()).errorKind;
+  }
+
+  /** CloudStorage provider of the boot project failure. */
+  get failureProvider(): string | undefined {
+    return this.startOf(this.bootProject()).failureProvider;
+  }
+
+  /** Project directory of the boot project failure. */
+  get failureProjectDir(): string | undefined {
+    return this.startOf(this.bootProject()).failureProjectDir;
+  }
 
   private initialized = false;
+  private systemChecked = false;
   private tauri = inject(TauriService);
   private log = inject(LoggerService);
   private healthStore = inject(HealthStoreService);
   private changeListeners: Array<() => void> = [];
-  private readyListeners: Array<() => void> = [];
-  private restartListeners: Array<() => void> = [];
-  private restartBeginListeners: Array<() => Promise<void>> = [];
-  private restartFailedListeners: Array<() => void> = [];
-  private restartAbandonedListeners: Array<() => void> = [];
-  private failedListeners: Array<(error: string) => void> = [];
-  private settledListeners: Array<() => void> = [];
+  private readyListeners: Array<(project: string) => void> = [];
+  private restartListeners: Array<(project: string) => void> = [];
+  private restartBeginListeners: Array<(project: string) => Promise<void>> = [];
+  private restartFailedListeners: Array<(project: string) => void> = [];
+  private restartAbandonedListeners: Array<(project: string) => void> = [];
+  private failedListeners: Array<(error: string, project: string) => void> = [];
+  private settledListeners: Array<(project: string | null) => void> = [];
+  private removedListeners: Array<(project: string) => void> = [];
 
   /**
    * Registers a callback invoked on every state mutation. Returns unsubscribe.
@@ -169,10 +215,10 @@ export class ProjectStateService {
   }
 
   /**
-   * Registers a callback invoked when switching -> ready. Returns unsubscribe.
-   * @param cb - The callback to invoke on project ready.
+   * Registers a callback invoked when a project becomes ready.
+   * @param cb - The callback to invoke with the project that is ready.
    */
-  onProjectReady(cb: () => void): () => void {
+  onProjectReady(cb: (project: string) => void): () => void {
     this.readyListeners.push(cb);
     return () => {
       this.readyListeners = this.readyListeners.filter((l) => l !== cb);
@@ -182,25 +228,20 @@ export class ProjectStateService {
   /**
    * Fires on container-restart completion (distinct from plain ready) so the chat layer resumes
    * the live session across a model switch. Returns unsubscribe.
-   * @param cb - The callback to invoke on restart completion.
+   * @param cb - The callback to invoke with the restarted project on restart completion.
    */
-  onRestartComplete(cb: () => void): () => void {
+  onRestartComplete(cb: (project: string) => void): () => void {
     this.restartListeners.push(cb);
     return () => {
       this.restartListeners = this.restartListeners.filter((l) => l !== cb);
     };
   }
 
-  /** Fires the restart-complete listeners (test seam + restart path). */
-  notifyRestartComplete(): void {
-    for (const cb of this.restartListeners) cb();
-  }
-
   /**
    * Subscribe to fire (and be awaited) BEFORE a container restart begins.
    * @param cb - Listener invoked before restart; unsubscribe via the returned function.
    */
-  onRestartBegin(cb: () => Promise<void>): () => void {
+  onRestartBegin(cb: (project: string) => Promise<void>): () => void {
     this.restartBeginListeners.push(cb);
     return () => {
       this.restartBeginListeners = this.restartBeginListeners.filter((l) => l !== cb);
@@ -211,7 +252,7 @@ export class ProjectStateService {
    * Subscribe to a container restart that began and failed, so work held for it can go on.
    * @param cb - Listener invoked after the failure; unsubscribe via the returned function.
    */
-  onRestartFailed(cb: () => void): () => void {
+  onRestartFailed(cb: (project: string) => void): () => void {
     this.restartFailedListeners.push(cb);
     return () => {
       this.restartFailedListeners = this.restartFailedListeners.filter((l) => l !== cb);
@@ -222,27 +263,18 @@ export class ProjectStateService {
    * Subscribe to a restart that began but left the claude container as it was, so an interrupted turn can resume.
    * @param cb - Listener invoked when the restart ended without recreating claude; unsubscribe via the returned function.
    */
-  onRestartAbandoned(cb: () => void): () => void {
+  onRestartAbandoned(cb: (project: string) => void): () => void {
     this.restartAbandonedListeners.push(cb);
     return () => {
       this.restartAbandonedListeners = this.restartAbandonedListeners.filter((l) => l !== cb);
     };
   }
 
-  /** Awaits all begin-callbacks; a failing pre-restart hook must not block the restart. */
-  private async notifyRestartBegin(): Promise<void> {
-    for (const cb of this.restartBeginListeners) {
-      try {
-        await cb();
-      } catch {}
-    }
-  }
-
   /**
-   * Registers a callback invoked when switching -> error. Returns unsubscribe.
-   * @param cb - The callback to invoke with the error string.
+   * Registers a callback invoked when a project's start fails.
+   * @param cb - The callback to invoke with the error string and the project.
    */
-  onProjectFailed(cb: (error: string) => void): () => void {
+  onProjectFailed(cb: (error: string, project: string) => void): () => void {
     this.failedListeners.push(cb);
     return () => {
       this.failedListeners = this.failedListeners.filter((l) => l !== cb);
@@ -250,29 +282,42 @@ export class ProjectStateService {
   }
 
   /**
-   * Registers a callback invoked when switching -> ready|error. Returns unsubscribe.
+   * Registers a callback invoked when a project settles.
    * @param cb - The callback to invoke on settled.
    */
-  onProjectSettled(cb: () => void): () => void {
+  onProjectSettled(cb: (project: string | null) => void): () => void {
     this.settledListeners.push(cb);
     return () => {
       this.settledListeners = this.settledListeners.filter((l) => l !== cb);
     };
   }
 
-  /** Idempotent init — registers Tauri listeners and loads initial project. */
+  /**
+   * Registers a listener for a removed project.
+   * @param cb - The listener.
+   */
+  onProjectRemoved(cb: (project: string) => void): () => void {
+    this.removedListeners.push(cb);
+    return () => {
+      this.removedListeners = this.removedListeners.filter((l) => l !== cb);
+    };
+  }
+
+  /** Loads the projects and starts the default project. */
   async init(): Promise<void> {
     if (this.initialized) return;
     this.initialized = true;
     await this.setupListeners();
     try {
       const result = await listProjects<ProjectList>(this.tauri);
-      this.activeProject.set(result.active_project);
-      this.projects = result.projects;
+      this.projects.set(result.projects);
+      this.defaultProject.set(result.default_project);
+      this.viewProject.set(result.default_project);
+      this.bootProject.set(result.default_project);
 
       const bundleStatus = await getBundleReconcileState<BundleReconcileStatus>(this.tauri);
-      if (bundleStatus.in_progress) {
-        this.status.set('rebuilding');
+      if (bundleStatus.in_progress && result.default_project) {
+        this.setStatus(result.default_project, 'rebuilding');
         this.notifyChange();
       } else {
         await this.ensureContainersRunning();
@@ -282,280 +327,96 @@ export class ProjectStateService {
         return;
       }
       const msg = err instanceof Error ? err.message : String(err);
-      this.status.set('error');
-      this.error = msg;
+      this.failStart(this.bootProject() ?? '', msg);
       this.log.error(`[ProjectStateService] init failed: ${msg}`);
       this.notifyChange();
     }
   }
 
-  /** Re-fetch configured projects so cached metadata stays in sync after adds/renames/switches. */
-  private async refreshProjectList(): Promise<void> {
-    try {
-      const refreshed = await listProjects<ProjectList>(this.tauri);
-      this.projects = refreshed.projects;
-      this.notifyChange();
-    } catch {}
-  }
+  private readonly ensureInFlight = new Set<string>();
 
-  /** Resolves post-switch status via `get_auth_status` (no_provider vs ready vs auth_required). */
-  private async resolveSwitchSucceededStatus(): Promise<void> {
-    if (!this.activeProject()) return;
-    try {
-      const auth = await getAuthStatus<AuthStatusResponse>(this.tauri, {
-        project: this.activeProject(),
-      });
-      this.status.set(authStatusToProjectStatus(auth));
-    } catch (err) {
-      this.status.set('error');
-      this.error = String(err);
-    }
-    this.notifyChange();
-    if (this.status() === 'ready') {
-      this.notifyReady();
-    } else if (this.status() === 'error') {
-      this.notifyFailed(this.error);
-    }
-    this.notifySettled();
-  }
-
-  /** Latch: exactly one container flow at a time (status alone is event-mutable). */
-  private ensureInFlight = false;
-
-  /** Checks OS prereqs, then verifies containers are running, starting them if not. */
-  async ensureContainersRunning(): Promise<void> {
-    if (
-      this.ensureInFlight ||
-      this.status() === 'system_check' ||
-      this.status() === 'checking' ||
-      this.status() === 'starting' ||
-      this.status() === 'auth_required'
-    ) {
-      return;
-    }
-    this.ensureInFlight = true;
-    try {
-      await this.ensureContainersRunningInner();
-    } finally {
-      this.ensureInFlight = false;
-    }
-  }
-
-  /** Body of [ensureContainersRunning]; only the latched wrapper may call it. */
-  private async ensureContainersRunningInner(): Promise<void> {
-    if (!this.activeProject()) {
-      this.status.set('error');
-      this.error = 'No active project selected.';
-      this.notifyChange();
-      return;
-    }
-
-    this.status.set('system_check');
-    this.error = '';
-    this.notifyChange();
-    try {
-      await runSystemCheck(this.tauri);
-    } catch (err) {
-      this.status.set('check_failed');
-      this.error = String(err);
-      this.notifyChange();
-      return;
-    }
-
-    this.status.set('checking');
-    this.notifyChange();
-    try {
-      const running = await checkContainersRunning<boolean>(this.tauri, {
-        project: this.activeProject(),
-      });
-      if (!running) {
-        this.status.set('starting');
-        this.notifyChange();
-        await startContainers(this.tauri, { project: this.activeProject() });
-      }
-      const auth = await getAuthStatus<AuthStatusResponse>(this.tauri, {
-        project: this.activeProject(),
-      });
-      const next = authStatusToProjectStatus(auth);
-      if (next === 'ready') {
-        await this.waitForSystemHealthy();
-      }
-      this.status.set(next);
-    } catch (err) {
-      const msg = String(err);
-      if (msg.startsWith('System check failed:')) {
-        this.status.set('check_failed');
-        this.errorKind = undefined;
-      } else if (msg.startsWith(CLOUDSTORAGE_TCC_PREFIX)) {
-        this.status.set('error');
-        this.errorKind = 'cloudstorage_tcc_required';
-        const body = msg.slice(CLOUDSTORAGE_TCC_PREFIX.length);
-        const pipeIdx = body.indexOf('|');
-        if (pipeIdx >= 0) {
-          this.failureProvider = cloudstorageProviderDisplayName(body.slice(0, pipeIdx));
-          this.failureProjectDir = body.slice(pipeIdx + 1);
-        }
-      } else {
-        this.status.set('error');
-        this.errorKind = undefined;
-      }
-      this.error = msg;
-    }
-    this.notifyChange();
-    if (this.status() === 'ready') {
-      this.notifyReady();
-      this.notifySettled();
-    } else if (this.status() === 'error' || this.status() === 'check_failed') {
-      this.notifyFailed(this.error);
-      this.notifySettled();
-    } else if (this.status() === 'auth_required') {
-      this.notifySettled();
-    }
-  }
-
-  /** Overridable in tests; production values come from the module constants. */
-  healthGatePollMs = HEALTH_GATE_POLL_MS;
-  healthGateTimeoutMs = HEALTH_GATE_TIMEOUT_MS;
-
-  private async waitForSystemHealthy(): Promise<void> {
-    const deadline = Date.now() + this.healthGateTimeoutMs;
-    const project = this.activeProject() ?? '';
-    let last: SystemHealthReport | null = null;
-    for (;;) {
-      try {
-        const report = await getSystemHealth<SystemHealthReport | undefined>(this.tauri, {});
-        if (!report) return;
-        this.healthStore.health.set(report);
-        if (projectServicesRunning(report, project)) return;
-        last = report;
-      } catch {}
-      if (Date.now() >= deadline) {
-        throw new Error(unhealthySummary(last, project));
-      }
-      await new Promise((resolve) => setTimeout(resolve, this.healthGatePollMs));
-    }
-  }
-
-  /** Re-checks Claude auth status after user completes authentication; a result that lands after a project switch started is dropped. */
-  async retryAuth(): Promise<void> {
-    const project = this.activeProject();
-    if (!project) return;
-    const mark = this.settledMark(project);
-    try {
-      const auth = await getAuthStatus<AuthStatusResponse>(this.tauri, { project });
-      if (!this.isStillSettledOn(project, mark)) return;
-      const next = authStatusToProjectStatus(auth);
-      if (next === 'ready') {
-        await this.waitForSystemHealthy();
-        if (!this.isStillSettledOn(project, mark)) return;
-        this.status.set('ready');
-        this.notifyChange();
-        this.notifyReady();
-        this.notifySettled();
-      } else {
-        this.status.set(next);
-        this.notifyChange();
-      }
-    } catch (err) {
-      if (!this.isStillSettledOn(project, mark)) return;
-      const msg = err instanceof Error ? err.message : String(err);
-      this.status.set('error');
-      this.error = msg;
-      this.log.error(`[ProjectStateService] retryAuth check failed: ${msg}`);
-      this.notifyChange();
-      this.notifyFailed(msg);
-      this.notifySettled();
-    }
+  /**
+   * Starts a project that nothing started yet.
+   * @param project - The project name.
+   */
+  async ensureStarted(project: string): Promise<void> {
+    if (this.statusOf(project) !== 'loading' || project === this.bootProject()) return;
+    await this.ensureContainersRunning(project);
   }
 
   /**
    * Applies a pre-fetched auth status without an extra Tauri round-trip.
+   * @param project - The project the status belongs to.
    * @param auth - The auth status response from the backend.
    */
-  applyAuthStatus(auth: AuthStatusResponse): void {
-    if (auth.oauth_sign_in === 'saved_unverified') return;
-    const next = authStatusToProjectStatus(auth);
-    if (next === 'ready') {
-      if (this.status() === 'auth_required' || this.status() === 'no_provider') {
-        this.status.set('ready');
-        this.notifyChange();
-        this.notifyReady();
-        this.notifySettled();
-      }
-      return;
+  applyAuthStatus(project: string, auth: AuthStatusResponse): void {
+    if (auth.oauth_sign_in !== 'saved_unverified') {
+      this.applyVerifiedStatus(project, authStatusToProjectStatus(auth));
     }
-    if (this.status() === 'ready' || this.status() === next) return;
-    this.status.set(next);
-    this.notifyChange();
   }
 
-  /** Force-sets status to no_provider, skipping the never-downgrade guard. */
-  forceUnconfigured(): void {
-    this.status.set('no_provider');
+  private applyVerifiedStatus(project: string, next: ProjectStatus): void {
+    const current = this.statusOf(project);
+    if (next === 'ready' && (current === 'auth_required' || current === 'no_provider')) {
+      this.setStatus(project, 'ready');
+      this.notifyChange();
+      this.notifyReady(project);
+      this.notifySettled(project);
+    } else if (next !== 'ready' && current !== 'ready' && current !== next) {
+      this.setStatus(project, next);
+      this.notifyChange();
+    }
+  }
+
+  /**
+   * Marks a project as having no provider.
+   * @param project - The project name.
+   */
+  forceUnconfigured(project: string): void {
+    this.setStatus(project, 'no_provider');
     this.notifyChange();
   }
 
   /**
    * Retries container startup after a CloudStorage TCC (or other transient) error.
    * Resets error state and re-runs `ensureContainersRunning`.
+   * @param project - The project to start again; the one the app started with when omitted.
    */
-  async retry(): Promise<void> {
-    this.errorKind = undefined;
-    this.failureProvider = undefined;
-    this.failureProjectDir = undefined;
-    this.error = '';
-    this.status.set('loading');
+  async retry(project: string | null = this.bootProject()): Promise<void> {
+    if (project === null) return;
+    this.setStatus(project, 'loading');
     this.notifyChange();
     try {
       await retryBundleReconcile(this.tauri);
     } catch (err) {
       this.log.warn(`retry_bundle_reconcile failed: ${String(err)}`);
     }
-    await this.ensureContainersRunning();
+    await this.ensureContainersRunning(project);
   }
 
-  /** Dismisses the error banner, checking containers first. */
-  async dismissError(): Promise<void> {
-    try {
-      const running = await checkContainersRunning<boolean>(this.tauri, {
-        project: this.activeProject(),
-      });
-      if (running) {
-        this.status.set('ready');
-        this.error = '';
-      } else {
-        this.error = 'Containers are not running. Click Retry to start them.';
-      }
-    } catch {
-      this.status.set('ready');
-      this.error = '';
-    }
+  /** Overridable in tests; production values come from the module constants. */
+  healthGatePollMs = HEALTH_GATE_POLL_MS;
+  healthGateTimeoutMs = HEALTH_GATE_TIMEOUT_MS;
+
+  /**
+   * Chooses the project the views outside the chat show.
+   * @param name - The project name.
+   */
+  setViewProject(name: string): void {
+    if (this.viewProject() === name) return;
+    this.viewProject.set(name);
     this.notifyChange();
+    this.notifySettled(name);
   }
 
   /**
-   * True while `project` is the active project and no switch runs, so work finishing for it still applies.
-   * @param project - the project a late result or a save belongs to
+   * Marks a project as the default.
+   * @param name - The project name.
    */
-  isSettledOn(project: string | null): boolean {
-    return project === this.activeProject() && this.status() !== 'switching';
-  }
-
-  /**
-   * Marks the moment work for `project` begins: `null` unless the app is settled on it now.
-   * @param project - the project the work belongs to
-   */
-  settledMark(project: string | null): number | null {
-    return this.isSettledOn(project) ? this.switchesStarted : null;
-  }
-
-  /**
-   * True while the app is settled on `project` and no switch has started since `mark` was taken, even one that failed back.
-   * @param project - the project the work belongs to
-   * @param mark - what `settledMark` returned when the work began
-   */
-  isStillSettledOn(project: string | null, mark: number | null): boolean {
-    return mark === this.switchesStarted && this.isSettledOn(project);
+  async makeDefault(name: string): Promise<void> {
+    await setDefaultProject(this.tauri, { name });
+    this.defaultProject.set(name);
+    this.notifyChange();
   }
 
   /**
@@ -569,12 +430,12 @@ export class ProjectStateService {
     expected: string | null,
     recreatesClaude: boolean
   ): Promise<ApplyChangesOutcome> {
-    const mark = this.settledMark(project);
-    if (project === null || mark === null || this.restarting) return 'skipped';
+    if (project === null || this.restarting) return 'skipped';
     this.restarting = true;
+    this.restartProject = project;
     this.restartError = '';
     this.notifyChange();
-    const run = this.runApply(project, mark, expected, recreatesClaude);
+    const run = this.runApply(project, expected, recreatesClaude);
     const done = run.then(
       () => undefined,
       () => undefined
@@ -589,18 +450,80 @@ export class ProjectStateService {
 
   private async runApply(
     project: string,
-    mark: number,
     expected: string | null,
     recreatesClaude: boolean
   ): Promise<ApplyChangesOutcome> {
-    if (recreatesClaude) await this.notifyRestartBegin();
-    const attempt = this.isStillSettledOn(project, mark)
-      ? await this.attemptApply(project, expected)
-      : SKIPPED_APPLY;
-    const current = this.isStillSettledOn(project, mark);
+    if (recreatesClaude) await this.notifyRestartBegin(project);
+    const attempt = await this.attemptApply(project, expected);
     this.restarting = false;
-    if (current) await this.settleApply(attempt, recreatesClaude);
+    await this.settleApply(project, attempt, recreatesClaude);
     return attempt.outcome;
+  }
+
+  private async settleApply(
+    project: string,
+    attempt: ApplyAttempt,
+    interrupted: boolean
+  ): Promise<void> {
+    this.restartError = attempt.error;
+    this.notifyChange();
+    const recreated = attempt.applied.includes('claude');
+    if (attempt.outcome === 'applied') {
+      if (this.statusOf(project) === 'auth_required') await this.retryAuth(project);
+      this.notifyReady(project);
+      this.notifySettled(project);
+      if (recreated) this.notifyRestartComplete(project);
+    }
+    if (attempt.outcome !== 'applied') {
+      for (const cb of this.restartFailedListeners) cb(project);
+    }
+    if (interrupted && !recreated && attempt.outcome !== 'failed') {
+      for (const cb of this.restartAbandonedListeners) cb(project);
+    }
+  }
+
+  /**
+   * Checks the auth status of a project again.
+   * @param project - The project name.
+   */
+  async retryAuth(project: string): Promise<void> {
+    try {
+      const auth = await getAuthStatus<AuthStatusResponse>(this.tauri, { project });
+      const next = authStatusToProjectStatus(auth);
+      if (next === 'ready') {
+        await this.waitForSystemHealthy(project);
+        this.setStatus(project, 'ready');
+        this.notifyChange();
+        this.notifyReady(project);
+        this.notifySettled(project);
+      } else {
+        this.setStatus(project, next);
+        this.notifyChange();
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.failStart(project, msg);
+      this.log.error(`[ProjectStateService] retryAuth check failed: ${msg}`);
+      this.notifyChange();
+      this.notifyFailed(msg, project);
+      this.notifySettled(project);
+    }
+  }
+
+  /**
+   * Runs the restart-complete listeners.
+   * @param project - The project name.
+   */
+  notifyRestartComplete(project: string): void {
+    for (const cb of this.restartListeners) cb(project);
+  }
+
+  private async notifyRestartBegin(project: string): Promise<void> {
+    for (const cb of this.restartBeginListeners) {
+      try {
+        await cb(project);
+      } catch {}
+    }
   }
 
   private async attemptApply(project: string, expected: string | null): Promise<ApplyAttempt> {
@@ -619,24 +542,6 @@ export class ProjectStateService {
     return attempt;
   }
 
-  private async settleApply(attempt: ApplyAttempt, interrupted: boolean): Promise<void> {
-    this.restartError = attempt.error;
-    this.notifyChange();
-    const recreated = attempt.applied.includes('claude');
-    if (attempt.outcome === 'applied') {
-      if (this.status() === 'auth_required') await this.retryAuth();
-      this.notifyReady();
-      this.notifySettled();
-      if (recreated) this.notifyRestartComplete();
-    }
-    if (attempt.outcome !== 'applied') {
-      for (const cb of this.restartFailedListeners) cb();
-    }
-    if (interrupted && !recreated && attempt.outcome !== 'failed') {
-      for (const cb of this.restartAbandonedListeners) cb();
-    }
-  }
-
   private async invalidateSlash(project: string): Promise<void> {
     try {
       await invalidateSlashCache(this.tauri, { projectId: project });
@@ -647,20 +552,13 @@ export class ProjectStateService {
   }
 
   /**
-   * The ONLY way to switch projects from the frontend.
-   * @param name - The project name to switch to.
-   */
-  async switchProject(name: string): Promise<void> {
-    await switchProject(this.tauri, { name });
-  }
-
-  /**
    * The ONLY way to add projects from the frontend.
    * @param name - The project name.
    * @param dir - The project directory path.
    */
   async addProject(name: string, dir: string): Promise<void> {
     await addProject(this.tauri, { name, dir });
+    await this.reloadProjects();
   }
 
   /**
@@ -669,88 +567,245 @@ export class ProjectStateService {
    */
   async removeProject(name: string): Promise<void> {
     await removeProject(this.tauri, { name });
-    await this.refreshProjectList();
-    this.notifySettled();
+    await this.reloadProjects();
+    for (const cb of this.removedListeners) cb(name);
+    this.notifySettled(null);
+  }
+
+  /** Reads the project list and the default project again. */
+  async reloadProjects(): Promise<void> {
+    try {
+      const refreshed = await listProjects<ProjectList>(this.tauri);
+      this.projects.set(refreshed.projects);
+      this.defaultProject.set(refreshed.default_project);
+      const viewed = this.viewProject();
+      if (viewed === null || !refreshed.projects.some((p) => p.name === viewed)) {
+        this.viewProject.set(refreshed.default_project);
+      }
+      this.notifyChange();
+    } catch {}
   }
 
   private async setupListeners(): Promise<void> {
     try {
-      await this.tauri.listen<{ project: string }>('project_switch_started', (event) => {
-        this.switchesStarted += 1;
-        this.targetProject = event.payload.project;
-        this.status.set('switching');
-        this.error = '';
-        this.errorKind = undefined;
-        this.failureProvider = undefined;
-        this.failureProjectDir = undefined;
-        this.restartError = '';
-        this.notifyChange();
-      });
-
-      await this.tauri.listen<{ project: string }>('project_switch_succeeded', (event) => {
-        this.activeProject.set(event.payload.project);
-        this.targetProject = null;
-        this.error = '';
-        void this.resolveSwitchSucceededStatus();
-        void this.refreshProjectList();
-      });
-
-      await this.tauri.listen<ProjectSwitchFailedPayload>('project_switch_failed', (event) => {
-        this.activeProject.set(event.payload.project);
-        this.targetProject = null;
-        this.status.set('error');
-        this.error = event.payload.error;
-        this.errorKind = event.payload.error_kind;
-        this.failureProvider = event.payload.provider;
-        this.failureProjectDir = event.payload.project_dir;
-        this.notifyChange();
-        this.notifyFailed(event.payload.error);
-        this.notifySettled();
-      });
-
       await this.tauri.listen<BundleReconcileStatus>('bundle_reconcile_status', (event) => {
-        if (
-          this.status() === 'switching' ||
-          this.status() === 'starting' ||
-          this.status() === 'checking' ||
-          this.status() === 'system_check' ||
-          this.status() === 'check_failed' ||
-          this.status() === 'loading' ||
-          this.status() === 'auth_required'
-        ) {
-          return;
-        }
-        if (event.payload.in_progress) {
-          this.status.set('rebuilding');
-          this.error = '';
-          this.notifyChange();
-        } else if (event.payload.last_error) {
-          this.status.set('error');
-          this.error = event.payload.last_error;
-          this.notifyChange();
-        } else {
-          if (this.status() === 'rebuilding') {
-            this.ensureContainersRunning();
-          }
-        }
+        for (const project of this.starts().keys())
+          this.followBundleReconcile(project, event.payload);
       });
     } catch {}
+  }
+
+  private followBundleReconcile(project: string, status: BundleReconcileStatus): void {
+    const current = this.statusOf(project);
+    const busy =
+      current === 'starting' ||
+      current === 'checking' ||
+      current === 'system_check' ||
+      current === 'check_failed' ||
+      current === 'loading' ||
+      current === 'auth_required';
+    if (busy) return;
+    if (status.in_progress) {
+      this.setStatus(project, 'rebuilding');
+      this.notifyChange();
+    } else if (status.last_error) {
+      this.failStart(project, status.last_error);
+      this.notifyChange();
+    } else if (current === 'rebuilding') {
+      void this.ensureContainersRunning(project);
+    }
+  }
+
+  /**
+   * Marks the start of a project as failed.
+   * @param project - The project name.
+   * @param message - The error text.
+   */
+  failStart(project: string, message: string): void {
+    this.writeStart(project, {
+      ...this.startOf(project),
+      status: 'error',
+      error: message,
+      failedStep: this.stepBeingRun(project),
+    });
+  }
+
+  /**
+   * Brings the containers of a project up.
+   * @param project - The project name.
+   */
+  async ensureContainersRunning(project: string | null = this.bootProject()): Promise<void> {
+    const status = project === null ? null : this.statusOf(project);
+    if (
+      project === null ||
+      this.ensureInFlight.has(project) ||
+      status === 'system_check' ||
+      status === 'checking' ||
+      status === 'starting' ||
+      status === 'auth_required'
+    ) {
+      return;
+    }
+    this.ensureInFlight.add(project);
+    try {
+      await this.ensureContainersRunningInner(project);
+    } finally {
+      this.ensureInFlight.delete(project);
+    }
+  }
+
+  private async ensureContainersRunningInner(project: string): Promise<void> {
+    if (!(await this.passSystemCheck(project))) return;
+
+    this.setStatus(project, 'checking');
+    this.notifyChange();
+    try {
+      const running = await checkContainersRunning<boolean>(this.tauri, { project });
+      if (!running) {
+        this.setStatus(project, 'starting');
+        this.notifyChange();
+        await startContainers(this.tauri, { project });
+      }
+      const auth = await getAuthStatus<AuthStatusResponse>(this.tauri, { project });
+      const next = authStatusToProjectStatus(auth);
+      if (next === 'ready') {
+        await this.waitForSystemHealthy(project);
+      }
+      this.setStatus(project, next);
+    } catch (err) {
+      this.recordStartFailure(project, String(err));
+    }
+    this.notifyChange();
+    this.announceStartResult(project);
+  }
+
+  private async waitForSystemHealthy(project: string): Promise<void> {
+    const deadline = Date.now() + this.healthGateTimeoutMs;
+    let last: SystemHealthReport | null = null;
+    for (;;) {
+      try {
+        const report = await getSystemHealth<SystemHealthReport | undefined>(this.tauri, {});
+        if (!report) return;
+        this.healthStore.health.set(report);
+        if (projectServicesRunning(report, project)) return;
+        last = report;
+      } catch {}
+      if (Date.now() >= deadline) {
+        throw new Error(unhealthySummary(last, project));
+      }
+      await new Promise((resolve) => setTimeout(resolve, this.healthGatePollMs));
+    }
+  }
+
+  private recordStartFailure(project: string, msg: string): void {
+    const failedStep = this.stepBeingRun(project);
+    if (msg.startsWith('System check failed:')) {
+      this.writeStart(project, { status: 'check_failed', error: msg, failedStep });
+    } else if (msg.startsWith(CLOUDSTORAGE_TCC_PREFIX)) {
+      const body = msg.slice(CLOUDSTORAGE_TCC_PREFIX.length);
+      const pipeIdx = body.indexOf('|');
+      this.writeStart(project, {
+        status: 'error',
+        error: msg,
+        errorKind: 'cloudstorage_tcc_required',
+        failureProvider:
+          pipeIdx >= 0 ? cloudstorageProviderDisplayName(body.slice(0, pipeIdx)) : undefined,
+        failureProjectDir: pipeIdx >= 0 ? body.slice(pipeIdx + 1) : undefined,
+        failedStep,
+      });
+    } else {
+      this.writeStart(project, { status: 'error', error: msg, failedStep });
+    }
+  }
+
+  private stepBeingRun(project: string): ProjectStatus | null {
+    const { status, failedStep } = this.startOf(project);
+    return status === 'error' || status === 'check_failed' ? failedStep : status;
+  }
+
+  private async passSystemCheck(project: string): Promise<boolean> {
+    if (this.systemChecked) return true;
+    this.setStatus(project, 'system_check');
+    this.notifyChange();
+    try {
+      await runSystemCheck(this.tauri);
+      this.systemChecked = true;
+    } catch (err) {
+      this.writeStart(project, {
+        ...this.startOf(project),
+        status: 'check_failed',
+        error: String(err),
+        failedStep: 'system_check',
+      });
+      this.notifyChange();
+    }
+    return this.systemChecked;
+  }
+
+  /**
+   * Sets the start status of a project.
+   * @param project - The project name.
+   * @param status - The new status.
+   */
+  setStatus(project: string, status: ProjectStatus): void {
+    const prior = this.startOf(project);
+    const keepsError = status === 'error' || status === 'check_failed';
+    this.writeStart(project, {
+      ...prior,
+      status,
+      ...(keepsError ? {} : CLEARED_FAILURE),
+    });
+  }
+
+  private writeStart(project: string, next: ProjectStart): void {
+    const map = new Map(this.starts());
+    map.set(project, next);
+    this.starts.set(map);
+  }
+
+  private announceStartResult(project: string): void {
+    const status = this.statusOf(project);
+    if (status === 'ready') {
+      this.notifyReady(project);
+      this.notifySettled(project);
+    } else if (status === 'error' || status === 'check_failed') {
+      this.notifyFailed(this.startOf(project).error, project);
+      this.notifySettled(project);
+    } else if (status === 'auth_required') {
+      this.notifySettled(project);
+    }
+  }
+
+  /**
+   * Start status of a project.
+   * @param project - The project name.
+   */
+  statusOf(project: string | null): ProjectStatus {
+    return this.startOf(project).status;
+  }
+
+  /**
+   * Start state of a project.
+   * @param project - The project name.
+   */
+  startOf(project: string | null): ProjectStart {
+    return (project !== null && this.starts().get(project)) || NOT_STARTED;
   }
 
   private notifyChange(): void {
     for (const cb of this.changeListeners) cb();
   }
 
-  private notifyReady(): void {
-    for (const cb of this.readyListeners) cb();
+  private notifyReady(project: string): void {
+    for (const cb of this.readyListeners) cb(project);
   }
 
-  private notifyFailed(error: string): void {
-    for (const cb of this.failedListeners) cb(error);
+  private notifyFailed(error: string, project: string): void {
+    for (const cb of this.failedListeners) cb(error, project);
   }
 
-  private notifySettled(): void {
-    for (const cb of this.settledListeners) cb();
+  private notifySettled(project: string | null): void {
+    for (const cb of this.settledListeners) cb(project);
   }
 }
 

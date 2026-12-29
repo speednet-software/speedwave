@@ -26,7 +26,7 @@ pub async fn set_feature_flag(flag: String, enabled: bool, app: AppHandle) -> Re
     let changed = tokio::task::spawn_blocking(move || {
         let changed = store_feature_flag(feature, enabled);
         if feature == Feature::Browser {
-            crate::browser::sync_with_active_project();
+            crate::browser::sync_with_default_project();
         }
         changed
     })

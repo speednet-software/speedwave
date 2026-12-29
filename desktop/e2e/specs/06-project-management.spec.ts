@@ -1,17 +1,3 @@
-/**
- * Project Management E2E tests.
- *
- * Verifies adding a second project via the project switcher and
- * switching between projects. Also verifies container health after
- * each operation (covering both add_project and switch_project
- * backend code paths). Runs after setup and navigation specs
- * have completed — the app is on the shell with 'e2e-test' active.
- *
- * The second project directory must exist before the test runs.
- * The e2e runner (Makefile / e2e-vm.sh) creates it. All assertions
- * use `data-testid` attributes — never UX-volatile text content.
- */
-
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -19,10 +5,11 @@ import * as path from 'node:path';
 import { waitForHealthy } from '../helpers/health';
 import { mockDialogOpen, clearDialogMock } from '../helpers/dialog-mock';
 import {
-  activeProjectSlug,
+  defaultProjectSlug,
   containersRunning,
   openProjectSwitcher,
-  switchToProject,
+  projectRegistered,
+  makeDefaultProject,
 } from '../helpers/projects';
 import { FLAKY_STEP_RETRIES, waitForShellReady } from '../helpers/shell';
 import { invokeCommand } from '../helpers/tauri-invoke';
@@ -110,11 +97,11 @@ describe('Project Management', function () {
             const errorText = await errorBanner.getText();
             throw new Error(`Add project failed with error: ${errorText}`);
           }
-          return (await activeProjectSlug()) === SECOND_PROJECT_NAME;
+          return await projectRegistered(SECOND_PROJECT_NAME);
         },
         {
           timeout: 150_000,
-          timeoutMsg: `active_project did not become '${SECOND_PROJECT_NAME}' — add_project did not complete`,
+          timeoutMsg: `list_projects did not hold '${SECOND_PROJECT_NAME}', add_project did not complete`,
         }
       );
 
@@ -151,7 +138,6 @@ describe('Project Management', function () {
 
     it('leaves the new no-provider project without running containers', async function () {
       this.timeout(30_000);
-      expect(await activeProjectSlug()).toBe(SECOND_PROJECT_NAME);
       expect(await containersRunning(SECOND_PROJECT_NAME)).toBe(false);
     });
   });
@@ -161,17 +147,7 @@ describe('Project Management', function () {
       this.retries(FLAKY_STEP_RETRIES);
       this.timeout(180_000);
 
-      await waitForShellReady();
-
-      await openProjectSwitcher();
-
-      const firstProject = await $('[data-testid="project-switcher-item-e2e-test"]');
-      await firstProject.click();
-
-      await browser.waitUntil(async () => (await activeProjectSlug()) === 'e2e-test', {
-        timeout: 150_000,
-        timeoutMsg: 'active_project did not become e2e-test — switch_project did not complete',
-      });
+      await makeDefaultProject('e2e-test', 150_000);
     });
 
     it('should reflect the switched project in settings', async function () {
@@ -183,9 +159,9 @@ describe('Project Management', function () {
       const title = await $('[data-testid="settings-title"]');
       await title.waitForExist({ timeout: 10_000 });
 
-      await browser.waitUntil(async () => (await activeProjectSlug()) === 'e2e-test', {
+      await browser.waitUntil(async () => (await defaultProjectSlug()) === 'e2e-test', {
         timeout: 10_000,
-        timeoutMsg: 'list_projects active_project did not stabilise on e2e-test',
+        timeoutMsg: 'list_projects default_project did not stabilise on e2e-test',
       });
     });
 
@@ -208,17 +184,21 @@ describe('Project Management', function () {
       expect(await $('[data-testid="palette-item-project-e2e-test"]').isExisting()).toBe(false);
 
       await secondItem.click();
-      await browser.waitUntil(async () => (await activeProjectSlug()) === SECOND_PROJECT_NAME, {
-        timeout: 150_000,
-        timeoutMsg: 'palette project item did not switch the active project',
-      });
+      await browser.waitUntil(
+        async () =>
+          (await (await $('[data-testid="project-pill"]')).getText()).includes(SECOND_PROJECT_NAME),
+        {
+          timeout: 150_000,
+          timeoutMsg: 'palette project item did not show the project in the views',
+        }
+      );
       await waitForShellReady(180_000);
     });
 
     it('switches back to e2e-test for the remaining specs', async function () {
       this.retries(FLAKY_STEP_RETRIES);
       this.timeout(240_000);
-      await switchToProject('e2e-test');
+      await makeDefaultProject('e2e-test');
       await waitForHealthy('e2e-test');
     });
   });
@@ -237,7 +217,7 @@ describe('Project Management', function () {
       const removal = await invokeCommand<void>('remove_project', { name: 'e2e-test' });
       expect(removal.ok).toBe(false);
 
-      expect(await activeProjectSlug()).toBe('e2e-test');
+      expect(await defaultProjectSlug()).toBe('e2e-test');
       await (await $('[data-testid="project-pill"]')).click();
     });
 
@@ -259,13 +239,13 @@ describe('Project Management', function () {
       });
       await (await modal.$('[data-testid="create-project-name"]')).setValue(THIRD_PROJECT_NAME);
       await (await modal.$('[data-testid="create-project-submit"]')).click();
-      await browser.waitUntil(async () => (await activeProjectSlug()) === THIRD_PROJECT_NAME, {
+      await browser.waitUntil(async () => (await defaultProjectSlug()) === THIRD_PROJECT_NAME, {
         timeout: 150_000,
         timeoutMsg: 'add_project for the disposable project did not complete',
       });
       await clearDialogMock();
 
-      await switchToProject('e2e-test');
+      await makeDefaultProject('e2e-test');
 
       await openProjectSwitcher('project-switcher-dropdown never reopened');
       await (await $(`[data-testid="project-switcher-item-${THIRD_PROJECT_NAME}"]`)).moveTo();
@@ -294,7 +274,7 @@ describe('Project Management', function () {
         reverse: true,
         timeoutMsg: 'removed project still listed in the switcher',
       });
-      expect(await activeProjectSlug()).toBe('e2e-test');
+      expect(await defaultProjectSlug()).toBe('e2e-test');
       await (await $('[data-testid="project-pill"]')).click();
       await waitForHealthy('e2e-test');
     });

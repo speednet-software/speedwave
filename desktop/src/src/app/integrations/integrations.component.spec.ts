@@ -144,7 +144,7 @@ function setupMockTauri(mockTauri: MockTauriService): void {
       case 'list_projects':
         return {
           projects: [{ name: 'test-project', dir: '/tmp/test' }],
-          active_project: 'test-project',
+          default_project: 'test-project',
         };
       case 'get_integrations':
         return cloneMockIntegrations();
@@ -190,8 +190,8 @@ describe('IntegrationsComponent', () => {
     }).compileComponents();
 
     projectState = TestBed.inject(ProjectStateService);
-    projectState.activeProject.set('test-project');
-    projectState.status.set('ready');
+    projectState.viewProject.set('test-project');
+    projectState.setStatus(projectState.viewProject() ?? '', 'ready');
     refreshSpy = vi.spyOn(TestBed.inject(PendingChangesService), 'refresh').mockResolvedValue();
 
     fixture = TestBed.createComponent(IntegrationsComponent);
@@ -225,7 +225,7 @@ describe('IntegrationsComponent', () => {
         case 'list_projects':
           return {
             projects: [{ name: 'test-project', dir: '/tmp/test' }],
-            active_project: 'test-project',
+            default_project: 'test-project',
           };
         case 'get_integrations':
           return {
@@ -298,7 +298,7 @@ describe('IntegrationsComponent', () => {
           case 'list_projects':
             return {
               projects: [{ name: 'test-project', dir: '/tmp/test' }],
-              active_project: 'test-project',
+              default_project: 'test-project',
             };
           case 'get_integrations':
             return {
@@ -375,7 +375,7 @@ describe('IntegrationsComponent', () => {
 
   it('renders no browser block with the browser flag on or off', async () => {
     mockTauri.invokeHandler = async (cmd: string) => {
-      if (cmd === 'list_projects') return { projects: [], active_project: 'test' };
+      if (cmd === 'list_projects') return { projects: [], default_project: 'test' };
       if (cmd === 'get_integrations') return { services: [], os: [] };
       return undefined;
     };
@@ -392,7 +392,7 @@ describe('IntegrationsComponent', () => {
 
   it('should set error when loadIntegrations fails', async () => {
     mockTauri.invokeHandler = async (cmd: string) => {
-      if (cmd === 'list_projects') return { projects: [], active_project: 'test' };
+      if (cmd === 'list_projects') return { projects: [], default_project: 'test' };
       if (cmd === 'get_integrations') throw new Error('network error');
       return undefined;
     };
@@ -402,7 +402,7 @@ describe('IntegrationsComponent', () => {
 
   it('should not load integrations without active project', async () => {
     const projectState = TestBed.inject(ProjectStateService);
-    projectState.activeProject.set(null);
+    projectState.viewProject.set(null);
     const invokeSpy = vi.spyOn(mockTauri, 'invoke');
     await component.ngOnInit();
     expect(invokeSpy).not.toHaveBeenCalledWith('get_integrations', expect.anything());
@@ -619,7 +619,7 @@ describe('IntegrationsComponent', () => {
           case 'list_projects':
             return {
               projects: [{ name: 'test-project', dir: '/tmp/test' }],
-              active_project: 'test-project',
+              default_project: 'test-project',
             };
           case 'get_integrations':
             return afterSaveIntegrations;
@@ -750,7 +750,7 @@ describe('IntegrationsComponent', () => {
           case 'list_projects':
             return {
               projects: [{ name: 'test-project', dir: '/tmp/test' }],
-              active_project: 'test-project',
+              default_project: 'test-project',
             };
           case 'get_integrations':
             return { ...cloneMockIntegrations(), os: [] };
@@ -860,8 +860,8 @@ describe('IntegrationsComponent', () => {
     });
   });
 
-  describe('project_switch_succeeded event', () => {
-    it('reloads active project and integrations on project_switch_succeeded', async () => {
+  describe('viewed project change', () => {
+    it('reloads the integrations of the newly viewed project', async () => {
       const projectState = TestBed.inject(ProjectStateService);
       await projectState.init();
       await component.ngOnInit();
@@ -875,7 +875,7 @@ describe('IntegrationsComponent', () => {
                 { name: 'test-project', dir: '/tmp/test' },
                 { name: 'other-project', dir: '/tmp/other' },
               ],
-              active_project: 'other-project',
+              default_project: 'other-project',
             };
           case 'get_integrations':
             return { services: [], os: [] };
@@ -888,7 +888,7 @@ describe('IntegrationsComponent', () => {
         }
       };
 
-      mockTauri.dispatchEvent('project_switch_succeeded', { project: 'other-project' });
+      projectState.setViewProject('other-project');
       await fixture.whenStable();
       expect(component.activeProject).toBe('other-project');
       expect(component.services).toHaveLength(0);
@@ -910,7 +910,7 @@ describe('IntegrationsComponent', () => {
       ).toBeNull();
     });
 
-    it('cancels active OAuth flow on project_switch_succeeded', async () => {
+    it('cancels the active OAuth flow when the viewed project changes', async () => {
       const projectState = TestBed.inject(ProjectStateService);
       await projectState.init();
       await component.ngOnInit();
@@ -924,7 +924,7 @@ describe('IntegrationsComponent', () => {
       };
 
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
-      mockTauri.dispatchEvent('project_switch_succeeded', { project: 'other-project' });
+      projectState.setViewProject('other-project');
       await fixture.whenStable();
 
       expect(invokeSpy).toHaveBeenCalledWith('cancel_sharepoint_oauth');
@@ -933,14 +933,14 @@ describe('IntegrationsComponent', () => {
       expect(component.oauthStatus).toBeNull();
     });
 
-    it('cancels starting OAuth flow on project_switch_succeeded', async () => {
+    it('cancels a starting OAuth flow when the viewed project changes', async () => {
       const projectState = TestBed.inject(ProjectStateService);
       await projectState.init();
       await component.ngOnInit();
       component.oauthStatus = 'starting';
 
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
-      mockTauri.dispatchEvent('project_switch_succeeded', { project: 'other-project' });
+      projectState.setViewProject('other-project');
       await fixture.whenStable();
 
       expect(invokeSpy).toHaveBeenCalledWith('cancel_sharepoint_oauth');
@@ -1054,7 +1054,7 @@ describe('IntegrationsComponent', () => {
           };
         }
         if (cmd === 'list_projects') {
-          return { projects: [], active_project: 'test-project' };
+          return { projects: [], default_project: 'test-project' };
         }
         if (cmd === 'get_integrations') {
           return cloneMockIntegrations();
@@ -1227,7 +1227,7 @@ describe('IntegrationsComponent', () => {
           return { request_id: 'sl-rid-1' };
         }
         if (cmd === 'list_projects') {
-          return { projects: [], active_project: 'test-project' };
+          return { projects: [], default_project: 'test-project' };
         }
         if (cmd === 'get_integrations') {
           return cloneMockIntegrations();
@@ -1351,7 +1351,7 @@ describe('IntegrationsComponent', () => {
           case 'list_projects':
             return {
               projects: [{ name: 'test-project', dir: '/tmp/test' }],
-              active_project: 'test-project',
+              default_project: 'test-project',
             };
           case 'get_integrations':
             return { services: [slackService(configured)], os: [] };
@@ -1618,7 +1618,7 @@ describe('IntegrationsComponent', () => {
           case 'list_projects':
             return {
               projects: [{ name: 'test-project', dir: '/tmp/test' }],
-              active_project: 'test-project',
+              default_project: 'test-project',
             };
           case 'get_integrations':
             return {
@@ -1768,7 +1768,7 @@ describe('IntegrationsComponent', () => {
           };
         }
         if (cmd === 'list_projects') {
-          return { projects: [], active_project: 'test-project' };
+          return { projects: [], default_project: 'test-project' };
         }
         if (cmd === 'get_integrations') {
           return cloneMockIntegrations();
@@ -1924,7 +1924,7 @@ describe('IntegrationsComponent', () => {
       mockTauri.invokeHandler = async (cmd: string) => {
         switch (cmd) {
           case 'list_projects':
-            return { projects: [], active_project: 'test-project' };
+            return { projects: [], default_project: 'test-project' };
           case 'get_integrations':
             return afterOAuthIntegrations;
           default:
@@ -2061,7 +2061,7 @@ describe('IntegrationsComponent', () => {
       mockTauri.invokeHandler = async (cmd: string) => {
         switch (cmd) {
           case 'list_projects':
-            return { projects: [], active_project: 'test-project' };
+            return { projects: [], default_project: 'test-project' };
           case 'get_integrations':
             return afterSaveIntegrations;
           default:
@@ -2088,7 +2088,7 @@ describe('IntegrationsComponent', () => {
       mockTauri.invokeHandler = async (cmd: string) => {
         switch (cmd) {
           case 'list_projects':
-            return { projects: [], active_project: 'test-project' };
+            return { projects: [], default_project: 'test-project' };
           case 'get_integrations':
             return afterOAuth;
           default:
@@ -2268,7 +2268,7 @@ describe('IntegrationsComponent', () => {
         if (cmd === 'list_projects') {
           return {
             projects: [{ name: 'test-project', dir: '/tmp/test' }],
-            active_project: 'test-project',
+            default_project: 'test-project',
           };
         }
         if (cmd === 'get_integrations') return cloneMockIntegrations();
@@ -2305,7 +2305,7 @@ describe('IntegrationsComponent', () => {
         if (cmd === 'list_projects') {
           return {
             projects: [{ name: 'test-project', dir: '/tmp/test' }],
-            active_project: 'test-project',
+            default_project: 'test-project',
           };
         }
         if (cmd === 'get_integrations') return cloneMockIntegrations();
@@ -2351,7 +2351,7 @@ describe('IntegrationsComponent', () => {
         if (cmd === 'list_projects') {
           return {
             projects: [{ name: 'test-project', dir: '/tmp/test' }],
-            active_project: 'test-project',
+            default_project: 'test-project',
           };
         }
         if (cmd === 'get_integrations') return cloneMockIntegrations();
@@ -2381,7 +2381,7 @@ describe('IntegrationsComponent', () => {
         if (cmd === 'list_projects') {
           return {
             projects: [{ name: 'test-project', dir: '/tmp/test' }],
-            active_project: 'test-project',
+            default_project: 'test-project',
           };
         }
         if (cmd === 'get_integrations') return cloneMockIntegrations();
@@ -2440,7 +2440,7 @@ describe('IntegrationsComponent', () => {
         if (cmd === 'list_projects') {
           return {
             projects: [{ name: 'test-project', dir: '/tmp/test' }],
-            active_project: 'test-project',
+            default_project: 'test-project',
           };
         }
         if (cmd === 'get_integrations') return cloneMockIntegrations();
@@ -2472,7 +2472,7 @@ describe('IntegrationsComponent', () => {
         if (cmd === 'list_projects') {
           return {
             projects: [{ name: 'test-project', dir: '/tmp/test' }],
-            active_project: 'test-project',
+            default_project: 'test-project',
           };
         }
         if (cmd === 'get_integrations') return cloneMockIntegrations();

@@ -299,7 +299,7 @@ export class LogsViewComponent implements OnInit, OnDestroy {
   /** Distinct source names found in the current log set plus `'all'`. */
   readonly sources = computed<string[]>(() => {
     const distinct = new Set<string>(
-      composeLogSources(this.systemHealth.health(), this.projectState.activeProject())
+      composeLogSources(this.systemHealth.health(), this.projectState.viewProject())
     );
     for (const line of this.lines()) distinct.add(line.source);
     return [
@@ -402,14 +402,14 @@ export class LogsViewComponent implements OnInit, OnDestroy {
    */
   protected async refresh(silent = false): Promise<void> {
     if (silent && this.refreshInFlight) return;
-    const project = this.projectState.activeProject();
+    const project = this.projectState.viewProject();
     if (!project) {
       if (this.projectState.status() === 'loading') {
         if (!silent) this.loading.set(true);
         this.error.set('');
       } else if (!silent) {
         this.loading.set(false);
-        this.error.set('No active project');
+        this.error.set('No project selected');
       }
       return;
     }

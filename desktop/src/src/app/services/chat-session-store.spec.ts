@@ -11,8 +11,8 @@ import {
   NEW_CONVERSATION_AUTH,
   NEW_CONVERSATION_BUSY,
   NEW_CONVERSATION_FAILED,
-  NEW_CONVERSATION_NO_PROJECT,
   NEW_CONVERSATION_STREAMING,
+  projectBlockedReason,
   historyFitsTarget,
   isNotAuthenticatedError,
   mapContextOverflowError,
@@ -70,7 +70,7 @@ describe('ChatSessionStore', () => {
     mockTauri.invokeHandler = async (cmd: string) => {
       switch (cmd) {
         case 'list_projects':
-          return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
+          return { projects: [{ name: 'test', dir: '/tmp/test' }], default_project: 'test' };
         case 'get_bundle_reconcile_state':
           return MOCK_BUNDLE_RECONCILE_DONE;
         case 'run_system_check':
@@ -115,7 +115,7 @@ describe('ChatSessionStore', () => {
       slash: TestBed.inject(SlashService),
       ensureListeners: () => Promise.resolve(),
     };
-    store = new ChatSessionStore('test-tab-id', deps);
+    store = new ChatSessionStore('test-tab-id', 'test', deps);
 
     store._setState({ messages: [], currentBlocks: [], sessionStats: null });
     store.isStreaming = false;
@@ -167,8 +167,8 @@ describe('ChatSessionStore', () => {
   describe('sessionAwaitedFromState', () => {
     it('follows no project status on its own', () => {
       const projectState = TestBed.inject(ProjectStateService);
-      for (const status of ['loading', 'starting', 'switching', 'ready', 'error'] as const) {
-        projectState.status.set(status);
+      for (const status of ['loading', 'starting', 'ready', 'error'] as const) {
+        projectState.setStatus('test', status);
         expect(store.sessionAwaitedFromState()).toBe(false);
       }
     });
@@ -198,8 +198,9 @@ describe('ChatSessionStore', () => {
 
     it('is true while a container restart runs on a ready project', () => {
       const projectState = TestBed.inject(ProjectStateService);
-      projectState.status.set('ready');
+      projectState.setStatus('test', 'ready');
 
+      projectState.restartProject = 'test';
       projectState.restarting = true;
       expect(store.sessionAwaitedFromState()).toBe(true);
 
@@ -486,7 +487,7 @@ describe('ChatSessionStore', () => {
       mockTauri.invokeHandler = async (cmd: string) => {
         if (cmd === 'start_chat') throw new Error('chat backend crashed');
         if (cmd === 'list_projects')
-          return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
+          return { projects: [{ name: 'test', dir: '/tmp/test' }], default_project: 'test' };
         if (cmd === 'get_bundle_reconcile_state') return MOCK_BUNDLE_RECONCILE_DONE;
         if (cmd === 'check_containers_running') return true;
         return undefined;
@@ -495,7 +496,7 @@ describe('ChatSessionStore', () => {
       await store.init();
       await new Promise((r) => setTimeout(r, 0));
 
-      expect(projectState.status()).toBe('error');
+      expect(projectState.statusOf('test')).toBe('error');
       expect(projectState.error).toContain('chat backend crashed');
       expect(mockLogger.error).toHaveBeenCalledWith(
         expect.stringContaining('Failed to start chat session: Error: chat backend crashed')
@@ -510,7 +511,7 @@ describe('ChatSessionStore', () => {
       mockTauri.invokeHandler = async (cmd: string) => {
         if (cmd === 'start_chat') await pendingStart.promise;
         if (cmd === 'list_projects')
-          return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
+          return { projects: [{ name: 'test', dir: '/tmp/test' }], default_project: 'test' };
         if (cmd === 'get_bundle_reconcile_state') return MOCK_BUNDLE_RECONCILE_DONE;
         if (cmd === 'check_containers_running') return true;
         return undefined;
@@ -522,7 +523,7 @@ describe('ChatSessionStore', () => {
       pendingStart.reject(new Error('chat backend crashed'));
       await new Promise((r) => setTimeout(r, 0));
 
-      expect(projectState.status()).not.toBe('error');
+      expect(projectState.statusOf('test')).not.toBe('error');
       expect(mockLogger.error).not.toHaveBeenCalledWith(
         expect.stringContaining('Failed to start chat session')
       );
@@ -535,7 +536,7 @@ describe('ChatSessionStore', () => {
       mockTauri.invokeHandler = async (cmd: string) => {
         if (cmd === 'start_chat') throw new Error('not authenticated');
         if (cmd === 'list_projects')
-          return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
+          return { projects: [{ name: 'test', dir: '/tmp/test' }], default_project: 'test' };
         if (cmd === 'get_bundle_reconcile_state') return MOCK_BUNDLE_RECONCILE_DONE;
         if (cmd === 'check_containers_running') return true;
         return undefined;
@@ -544,7 +545,7 @@ describe('ChatSessionStore', () => {
       await store.init();
       await new Promise((r) => setTimeout(r, 0));
 
-      expect(projectState.status()).toBe('auth_required');
+      expect(projectState.statusOf('test')).toBe('auth_required');
       expect(mockLogger.error).not.toHaveBeenCalled();
     });
 
@@ -570,7 +571,7 @@ describe('ChatSessionStore', () => {
       return async (cmd: string) => {
         if (cmd === 'get_model_pin') return pin();
         if (cmd === 'list_projects')
-          return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
+          return { projects: [{ name: 'test', dir: '/tmp/test' }], default_project: 'test' };
         if (cmd === 'get_bundle_reconcile_state') return MOCK_BUNDLE_RECONCILE_DONE;
         if (cmd === 'check_containers_running') return true;
         return undefined;
@@ -837,7 +838,7 @@ describe('ChatSessionStore', () => {
           return undefined;
         }
         if (cmd === 'list_projects') {
-          return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
+          return { projects: [{ name: 'test', dir: '/tmp/test' }], default_project: 'test' };
         }
         return undefined;
       };
@@ -858,7 +859,7 @@ describe('ChatSessionStore', () => {
           return undefined;
         }
         if (cmd === 'list_projects') {
-          return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
+          return { projects: [{ name: 'test', dir: '/tmp/test' }], default_project: 'test' };
         }
         return undefined;
       };
@@ -883,7 +884,7 @@ describe('ChatSessionStore', () => {
         }
         if (cmd === 'start_chat') starts.push(args);
         if (cmd === 'list_projects') {
-          return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
+          return { projects: [{ name: 'test', dir: '/tmp/test' }], default_project: 'test' };
         }
         return undefined;
       };
@@ -898,6 +899,7 @@ describe('ChatSessionStore', () => {
       await projectState.init();
       const pendingRestart = createDeferred();
       const pendingResume = createDeferred();
+      projectState.restartProject = 'test';
       projectState.restartInFlight = pendingRestart.promise;
       const calls: string[] = [];
       mockTauri.invokeHandler = async (cmd: string) => {
@@ -909,7 +911,7 @@ describe('ChatSessionStore', () => {
           case 'get_conversation':
             return { session_id: 'sess-resumed', messages: [] };
           case 'list_projects':
-            return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
+            return { projects: [{ name: 'test', dir: '/tmp/test' }], default_project: 'test' };
           case 'get_bundle_reconcile_state':
             return MOCK_BUNDLE_RECONCILE_DONE;
           case 'check_containers_running':
@@ -948,7 +950,7 @@ describe('ChatSessionStore', () => {
         calls.push(cmd);
         if (cmd === 'start_chat') return pendingStart.promise;
         if (cmd === 'list_projects')
-          return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
+          return { projects: [{ name: 'test', dir: '/tmp/test' }], default_project: 'test' };
         if (cmd === 'get_bundle_reconcile_state') return MOCK_BUNDLE_RECONCILE_DONE;
         if (cmd === 'check_containers_running') return true;
         return undefined;
@@ -994,7 +996,7 @@ describe('ChatSessionStore', () => {
               messages: [{ role: 'assistant', content: 'Hello', timestamp: null, uuid: 'a-1' }],
             };
           case 'list_projects':
-            return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
+            return { projects: [{ name: 'test', dir: '/tmp/test' }], default_project: 'test' };
           case 'get_bundle_reconcile_state':
             return MOCK_BUNDLE_RECONCILE_DONE;
           case 'check_containers_running':
@@ -1033,41 +1035,6 @@ describe('ChatSessionStore', () => {
       });
     });
 
-    it('does not start its own session when a new chat begins while the retry looks up the project', async () => {
-      const projectState = TestBed.inject(ProjectStateService);
-      await projectState.init();
-      const pendingLookup = createDeferred();
-      const calls: string[] = [];
-      mockTauri.invokeHandler = async (cmd: string) => {
-        calls.push(cmd);
-        switch (cmd) {
-          case 'send_message':
-            throw new Error('session exited (exit status: 1)');
-          case 'list_projects':
-            if (calls.includes('send_message')) await pendingLookup.promise;
-            return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
-          case 'get_bundle_reconcile_state':
-            return MOCK_BUNDLE_RECONCILE_DONE;
-          case 'check_containers_running':
-            return true;
-          default:
-            return undefined;
-        }
-      };
-
-      const sending = store.sendMessage('written before New');
-      await vi.waitFor(() => {
-        expect(calls.lastIndexOf('list_projects')).toBeGreaterThan(calls.indexOf('send_message'));
-      });
-      store.resetForNewConversation();
-      await store.init();
-      pendingLookup.resolve();
-      await sending;
-
-      expect(calls.filter((c) => c === 'start_chat')).toHaveLength(1);
-      expect(calls.filter((c) => c === 'send_message')).toHaveLength(1);
-    });
-
     it("keeps a new chat's start in flight when the retry's own start ends after it, and does not resend", async () => {
       const projectState = TestBed.inject(ProjectStateService);
       await projectState.init();
@@ -1087,7 +1054,7 @@ describe('ChatSessionStore', () => {
               ? pendingRetryStart.promise
               : pendingNewStart.promise;
           case 'list_projects':
-            return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
+            return { projects: [{ name: 'test', dir: '/tmp/test' }], default_project: 'test' };
           case 'get_bundle_reconcile_state':
             return MOCK_BUNDLE_RECONCILE_DONE;
           case 'check_containers_running':
@@ -1134,7 +1101,7 @@ describe('ChatSessionStore', () => {
               ? pendingRetryStart.promise
               : pendingNewStart.promise;
           case 'list_projects':
-            return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
+            return { projects: [{ name: 'test', dir: '/tmp/test' }], default_project: 'test' };
           case 'get_bundle_reconcile_state':
             return MOCK_BUNDLE_RECONCILE_DONE;
           case 'check_containers_running':
@@ -1178,7 +1145,7 @@ describe('ChatSessionStore', () => {
             await pendingSend.promise;
             return undefined;
           case 'list_projects':
-            return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
+            return { projects: [{ name: 'test', dir: '/tmp/test' }], default_project: 'test' };
           case 'get_bundle_reconcile_state':
             return MOCK_BUNDLE_RECONCILE_DONE;
           case 'check_containers_running':
@@ -1229,6 +1196,7 @@ describe('ChatSessionStore', () => {
       const projectState = TestBed.inject(ProjectStateService);
       await projectState.init();
       const pendingRestart = createDeferred();
+      projectState.restartProject = 'test';
       projectState.restartInFlight = pendingRestart.promise;
       const calls: string[] = [];
       mockTauri.invokeHandler = async (cmd: string) => {
@@ -1240,7 +1208,7 @@ describe('ChatSessionStore', () => {
           case 'get_conversation':
             return { session_id: 'sess-resumed', messages: [] };
           case 'list_projects':
-            return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
+            return { projects: [{ name: 'test', dir: '/tmp/test' }], default_project: 'test' };
           case 'get_bundle_reconcile_state':
             return MOCK_BUNDLE_RECONCILE_DONE;
           case 'check_containers_running':
@@ -1266,103 +1234,6 @@ describe('ChatSessionStore', () => {
       });
     });
 
-    it('shows the no-active-project error when the backend has no active project', async () => {
-      const projectState = TestBed.inject(ProjectStateService);
-      await projectState.init();
-      const calls: string[] = [];
-      mockTauri.invokeHandler = async (cmd: string) => {
-        calls.push(cmd);
-        if (cmd === 'send_message') throw new Error('session exited (exit status: 1)');
-        if (cmd === 'list_projects') return { projects: [], active_project: null };
-        return undefined;
-      };
-
-      await store.sendMessage('hello');
-
-      expect(calls).not.toContain('start_chat');
-      const lastMsg = store.messages[store.messages.length - 1];
-      expect((lastMsg.blocks[0] as { content: string }).content).toContain('No active project');
-    });
-
-    it('does not start a session when the backend already moved to another project', async () => {
-      const projectState = TestBed.inject(ProjectStateService);
-      await projectState.init();
-      const { calls } = installFailingSendWithPendingRetryStart('other');
-
-      await store.sendMessage('written for test');
-
-      expect(calls).not.toContain('start_chat');
-      expect(calls.filter((c) => c === 'send_message')).toHaveLength(1);
-      expect(store.isStreaming).toBe(false);
-      const lastMsg = store.messages[store.messages.length - 1];
-      expect((lastMsg.blocks[0] as { content: string }).content).toContain(
-        "The active project is now 'other', not 'test'"
-      );
-    });
-
-    it('does not mark the project as needing sign-in after a switch failed back to it during the retry', async () => {
-      const projectState = TestBed.inject(ProjectStateService);
-      await projectState.init();
-      const { pendingRetryStart, calls } = installFailingSendWithPendingRetryStart();
-
-      const sending = store.sendMessage('written before the switch');
-      await vi.waitFor(() => {
-        expect(calls).toContain('start_chat');
-      });
-      mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
-      mockTauri.dispatchEvent('project_switch_failed', { project: 'test', error: 'switch failed' });
-      pendingRetryStart.reject(
-        new Error('Claude is not authenticated. Please authenticate first.')
-      );
-      await sending;
-
-      expect(projectState.isSettledOn('test')).toBe(true);
-      expect(projectState.status()).toBe('error');
-      expect(projectState.error).toBe('switch failed');
-    });
-
-    it('does not mark the new project as needing sign-in after a switch finished during the retry', async () => {
-      const projectState = TestBed.inject(ProjectStateService);
-      await projectState.init();
-      const { pendingRetryStart, calls } = installFailingSendWithPendingRetryStart();
-
-      const sending = store.sendMessage('written before the switch');
-      await vi.waitFor(() => {
-        expect(calls).toContain('start_chat');
-      });
-      mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
-      mockTauri.dispatchEvent('project_switch_succeeded', { project: 'other' });
-      await vi.waitFor(() => {
-        expect(projectState.status()).toBe('ready');
-      });
-      pendingRetryStart.reject(
-        new Error('Claude is not authenticated. Please authenticate first.')
-      );
-      await sending;
-
-      expect(projectState.activeProject()).toBe('other');
-      expect(projectState.status()).toBe('ready');
-    });
-
-    it('does not mark a project as needing sign-in for a retry that a project switch superseded', async () => {
-      const projectState = TestBed.inject(ProjectStateService);
-      await projectState.init();
-      const { pendingRetryStart, calls } = installFailingSendWithPendingRetryStart();
-
-      const sending = store.sendMessage('written before the switch');
-      await vi.waitFor(() => {
-        expect(calls).toContain('start_chat');
-      });
-      mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
-      pendingRetryStart.reject(
-        new Error('Claude is not authenticated. Please authenticate first.')
-      );
-      await sending;
-
-      expect(projectState.status()).toBe('switching');
-      expect(calls.filter((c) => c === 'send_message')).toHaveLength(1);
-    });
-
     it("marks the project as needing sign-in when the retry's own start fails after Stop", async () => {
       const projectState = TestBed.inject(ProjectStateService);
       await projectState.init();
@@ -1378,7 +1249,7 @@ describe('ChatSessionStore', () => {
       );
       await sending;
 
-      expect(projectState.status()).toBe('auth_required');
+      expect(projectState.statusOf('test')).toBe('auth_required');
       expect(calls.filter((c) => c === 'send_message')).toHaveLength(1);
       expect(store.isStreaming).toBe(false);
     });
@@ -1399,7 +1270,7 @@ describe('ChatSessionStore', () => {
           case 'list_projects':
             return {
               projects: [{ name: activeProject, dir: `/tmp/${activeProject}` }],
-              active_project: activeProject,
+              default_project: activeProject,
             };
           case 'get_bundle_reconcile_state':
             return MOCK_BUNDLE_RECONCILE_DONE;
@@ -1419,40 +1290,6 @@ describe('ChatSessionStore', () => {
       return { pendingRetryStart, calls };
     }
 
-    it('does not start a retry session when the project starts switching while the retry looks it up', async () => {
-      const projectState = TestBed.inject(ProjectStateService);
-      await projectState.init();
-      const pendingLookup = createDeferred();
-      const calls: string[] = [];
-      mockTauri.invokeHandler = async (cmd: string) => {
-        calls.push(cmd);
-        switch (cmd) {
-          case 'send_message':
-            throw new Error('session exited (exit status: 1)');
-          case 'list_projects':
-            if (calls.includes('send_message')) await pendingLookup.promise;
-            return { projects: [{ name: 'other', dir: '/tmp/other' }], active_project: 'other' };
-          case 'get_bundle_reconcile_state':
-            return MOCK_BUNDLE_RECONCILE_DONE;
-          case 'check_containers_running':
-            return true;
-          default:
-            return undefined;
-        }
-      };
-
-      const sending = store.sendMessage('written before the switch');
-      await vi.waitFor(() => {
-        expect(calls.lastIndexOf('list_projects')).toBeGreaterThan(calls.indexOf('send_message'));
-      });
-      mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
-      pendingLookup.resolve();
-      await sending;
-
-      expect(calls).not.toContain('start_chat');
-      expect(calls.filter((c) => c === 'send_message')).toHaveLength(1);
-    });
-
     it("does not resend after the user stops the turn during the retry's own start", async () => {
       const projectState = TestBed.inject(ProjectStateService);
       await projectState.init();
@@ -1469,7 +1306,7 @@ describe('ChatSessionStore', () => {
           case 'start_chat':
             return pendingRetryStart.promise;
           case 'list_projects':
-            return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
+            return { projects: [{ name: 'test', dir: '/tmp/test' }], default_project: 'test' };
           case 'get_bundle_reconcile_state':
             return MOCK_BUNDLE_RECONCILE_DONE;
           case 'check_containers_running':
@@ -1535,7 +1372,7 @@ describe('ChatSessionStore', () => {
               messages: [{ role: 'assistant', content: 'Hello', timestamp: null, uuid: 'a-1' }],
             };
           case 'list_projects':
-            return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
+            return { projects: [{ name: 'test', dir: '/tmp/test' }], default_project: 'test' };
           case 'get_bundle_reconcile_state':
             return MOCK_BUNDLE_RECONCILE_DONE;
           case 'check_containers_running':
@@ -1568,7 +1405,7 @@ describe('ChatSessionStore', () => {
           return undefined;
         }
         if (cmd === 'list_projects') {
-          return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
+          return { projects: [{ name: 'test', dir: '/tmp/test' }], default_project: 'test' };
         }
         return undefined;
       };
@@ -1582,7 +1419,6 @@ describe('ChatSessionStore', () => {
     it('shows error when retry itself fails', async () => {
       mockTauri.invokeHandler = async (cmd: string) => {
         if (cmd === 'send_message') throw new Error('session exited (exit status: 1)');
-        if (cmd === 'list_projects') throw new Error('backend crashed');
         return undefined;
       };
 
@@ -1595,16 +1431,13 @@ describe('ChatSessionStore', () => {
       expect((errorBlock as { type: 'error'; content: string }).content).toContain(
         'Failed to restart session'
       );
-      expect((errorBlock as { type: 'error'; content: string }).content).toContain(
-        'backend crashed'
-      );
     });
 
     it('skips retry when no active project on restart', async () => {
       mockTauri.invokeHandler = async (cmd: string) => {
         if (cmd === 'send_message') throw new Error('no active session');
         if (cmd === 'list_projects') {
-          return { projects: [], active_project: null };
+          return { projects: [], default_project: null };
         }
         return undefined;
       };
@@ -1637,7 +1470,7 @@ describe('ChatSessionStore', () => {
               messages: [{ role: 'assistant', content: 'earlier', timestamp: null, uuid: 'a-1' }],
             };
           case 'list_projects':
-            return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
+            return { projects: [{ name: 'test', dir: '/tmp/test' }], default_project: 'test' };
           case 'get_bundle_reconcile_state':
             return MOCK_BUNDLE_RECONCILE_DONE;
           case 'check_containers_running':
@@ -1878,7 +1711,7 @@ describe('ChatSessionStore', () => {
 
   describe('a typed /model command', () => {
     it('sets the tab model and persists the project default via restore_model_pin', async () => {
-      TestBed.inject(ProjectStateService).activeProject.set('test');
+      TestBed.inject(ProjectStateService).viewProject.set('test');
       mockTauri.invokeHandler = async () => undefined;
       const spy = vi.spyOn(mockTauri, 'invoke');
 
@@ -1892,7 +1725,7 @@ describe('ChatSessionStore', () => {
     });
 
     it('typing /model default sets the tab model to the alias and clears the project pin', async () => {
-      TestBed.inject(ProjectStateService).activeProject.set('test');
+      TestBed.inject(ProjectStateService).viewProject.set('test');
       mockTauri.invokeHandler = async () => undefined;
       const spy = vi.spyOn(mockTauri, 'invoke');
 
@@ -1903,7 +1736,7 @@ describe('ChatSessionStore', () => {
     });
 
     it('a typed /model the backend rejects leaves the tab model unchanged', async () => {
-      TestBed.inject(ProjectStateService).activeProject.set('test');
+      TestBed.inject(ProjectStateService).viewProject.set('test');
       mockTauri.invokeHandler = async (cmd: string) =>
         cmd === 'restore_model_pin'
           ? Promise.reject(new Error('settings.json is locked'))
@@ -1919,7 +1752,7 @@ describe('ChatSessionStore', () => {
     });
 
     it('a typed /model the backend accepts sets the tab model', async () => {
-      TestBed.inject(ProjectStateService).activeProject.set('test');
+      TestBed.inject(ProjectStateService).viewProject.set('test');
       mockTauri.invokeHandler = async () => undefined;
 
       await store.sendMessage({ text: '/model opus', attachments: [] });
@@ -2505,7 +2338,7 @@ describe('ChatSessionStore', () => {
     });
 
     it('footer total comes from get_conversation_cost (single aggregator), not a frontend sum', async () => {
-      TestBed.inject(ProjectStateService).activeProject.set('proj');
+      TestBed.inject(ProjectStateService).viewProject.set('test');
       let aggregatorTotal = 0.2;
       const spy = vi.spyOn(mockTauri, 'invoke');
       spy.mockImplementation(async (cmd: string) => {
@@ -2533,7 +2366,7 @@ describe('ChatSessionStore', () => {
     });
 
     it('sends all conversation response_ids (both turns) to get_conversation_cost', async () => {
-      TestBed.inject(ProjectStateService).activeProject.set('proj');
+      TestBed.inject(ProjectStateService).viewProject.set('test');
       let sentIds: string[] = [];
       const spy = vi.spyOn(mockTauri, 'invoke');
       spy.mockImplementation(async (cmd: string, args?: unknown) => {
@@ -2561,7 +2394,7 @@ describe('ChatSessionStore', () => {
     });
 
     it('sends every response of a turn with tools to get_conversation_cost', async () => {
-      TestBed.inject(ProjectStateService).activeProject.set('proj');
+      TestBed.inject(ProjectStateService).viewProject.set('test');
       let sentIds: string[] = [];
       const spy = vi.spyOn(mockTauri, 'invoke');
       spy.mockImplementation(async (cmd: string, args?: unknown) => {
@@ -2588,7 +2421,7 @@ describe('ChatSessionStore', () => {
     });
 
     it('a turn that ended in an error still counts its responses in get_conversation_cost', async () => {
-      TestBed.inject(ProjectStateService).activeProject.set('proj');
+      TestBed.inject(ProjectStateService).viewProject.set('test');
       let sentIds: string[] = [];
       const spy = vi.spyOn(mockTauri, 'invoke');
       spy.mockImplementation(async (cmd: string, args?: unknown) => {
@@ -2615,7 +2448,7 @@ describe('ChatSessionStore', () => {
     });
 
     it('a resumed turn counts every response of that turn in get_conversation_cost', async () => {
-      TestBed.inject(ProjectStateService).activeProject.set('proj');
+      TestBed.inject(ProjectStateService).viewProject.set('test');
       let sentIds: string[] = [];
       const spy = vi.spyOn(mockTauri, 'invoke');
       spy.mockImplementation(async (cmd: string, args?: unknown) => {
@@ -2652,7 +2485,7 @@ describe('ChatSessionStore', () => {
     });
 
     it('lagging proxy append (get_usage_for_response null) keeps live CC and skips get_conversation_cost', async () => {
-      TestBed.inject(ProjectStateService).activeProject.set('proj');
+      TestBed.inject(ProjectStateService).viewProject.set('test');
       const spy = vi.spyOn(mockTauri, 'invoke');
       spy.mockImplementation(async (cmd: string) => {
         if (cmd === 'get_usage_for_response') return null;
@@ -2670,7 +2503,7 @@ describe('ChatSessionStore', () => {
     });
 
     it('reconcile hides the per-message cost when the proxy SSOT is free/null', async () => {
-      TestBed.inject(ProjectStateService).activeProject.set('proj');
+      TestBed.inject(ProjectStateService).viewProject.set('test');
       vi.spyOn(mockTauri, 'invoke').mockImplementation(async (cmd: string) => {
         if (cmd === 'get_usage_for_response') return { cost_usd: null, cost_source: 'free' };
         return undefined;
@@ -2686,7 +2519,7 @@ describe('ChatSessionStore', () => {
     });
 
     it('subscription (null aggregator total) yields null footer ("—"), not CC estimate', async () => {
-      TestBed.inject(ProjectStateService).activeProject.set('proj');
+      TestBed.inject(ProjectStateService).viewProject.set('test');
       const spy = vi.spyOn(mockTauri, 'invoke');
       spy.mockImplementation(async (cmd: string) => {
         if (cmd === 'get_usage_for_response')
@@ -2704,7 +2537,7 @@ describe('ChatSessionStore', () => {
     });
 
     it('local provider suppresses the live CC cost preview (no $0.00x flicker)', async () => {
-      TestBed.inject(ProjectStateService).activeProject.set('proj');
+      TestBed.inject(ProjectStateService).viewProject.set('test');
       vi.spyOn(mockTauri, 'invoke').mockResolvedValue(undefined);
       (store as unknown as { _currentProvider: string | null })._currentProvider = 'local';
       store.handleStreamChunk({ chunk_type: 'Text', data: { content: 'a' } });
@@ -2721,7 +2554,7 @@ describe('ChatSessionStore', () => {
     it('re-reconciles a deferred OpenRouter cost once /generation prices it later', async () => {
       vi.useFakeTimers();
       try {
-        TestBed.inject(ProjectStateService).activeProject.set('proj');
+        TestBed.inject(ProjectStateService).viewProject.set('test');
         let priced = false;
         vi.spyOn(mockTauri, 'invoke').mockImplementation(async (cmd: string) => {
           if (cmd === 'get_usage_for_response') {
@@ -2766,7 +2599,7 @@ describe('ChatSessionStore', () => {
     it('deferred reconcile keeps the visible preview cost instead of blanking it', async () => {
       vi.useFakeTimers();
       try {
-        TestBed.inject(ProjectStateService).activeProject.set('proj');
+        TestBed.inject(ProjectStateService).viewProject.set('test');
         let priced = false;
         vi.spyOn(mockTauri, 'invoke').mockImplementation(async (cmd: string) => {
           if (cmd === 'get_usage_for_response') {
@@ -2805,7 +2638,7 @@ describe('ChatSessionStore', () => {
     it('picks up an OpenRouter cost that /generation prices only after ~30s', async () => {
       vi.useFakeTimers();
       try {
-        TestBed.inject(ProjectStateService).activeProject.set('proj');
+        TestBed.inject(ProjectStateService).viewProject.set('test');
         let elapsed = 0;
         vi.spyOn(mockTauri, 'invoke').mockImplementation(async (cmd: string) => {
           if (cmd === 'get_usage_for_response') {
@@ -2846,7 +2679,7 @@ describe('ChatSessionStore', () => {
     it('picks up an OpenRouter cost that /generation prices only after ~2.5 min', async () => {
       vi.useFakeTimers();
       try {
-        TestBed.inject(ProjectStateService).activeProject.set('proj');
+        TestBed.inject(ProjectStateService).viewProject.set('test');
         let elapsed = 0;
         vi.spyOn(mockTauri, 'invoke').mockImplementation(async (cmd: string) => {
           if (cmd === 'get_usage_for_response') {
@@ -2900,7 +2733,7 @@ describe('ChatSessionStore', () => {
       it('reconciles the footer a deferred cost left unpriced after its retries ran out', async () => {
         vi.useFakeTimers();
         try {
-          TestBed.inject(ProjectStateService).activeProject.set('proj');
+          TestBed.inject(ProjectStateService).viewProject.set('test');
           const state = { priced: false, usageCalls: 0 };
           vi.spyOn(mockTauri, 'invoke').mockImplementation(pricedLater(state));
           await store.init();
@@ -2931,7 +2764,7 @@ describe('ChatSessionStore', () => {
       });
 
       it('asks for no cost while a turn still streams', async () => {
-        TestBed.inject(ProjectStateService).activeProject.set('proj');
+        TestBed.inject(ProjectStateService).viewProject.set('test');
         const state = { priced: true, usageCalls: 0 };
         vi.spyOn(mockTauri, 'invoke').mockImplementation(pricedLater(state));
         await store.init();
@@ -2955,7 +2788,7 @@ describe('ChatSessionStore', () => {
       });
 
       it('asks for nothing in a conversation without an assistant reply', async () => {
-        TestBed.inject(ProjectStateService).activeProject.set('proj');
+        TestBed.inject(ProjectStateService).viewProject.set('test');
         const state = { priced: true, usageCalls: 0 };
         vi.spyOn(mockTauri, 'invoke').mockImplementation(pricedLater(state));
         await store.init();
@@ -2969,7 +2802,7 @@ describe('ChatSessionStore', () => {
     it('stops re-reconciling a deferred turn once a newer turn supersedes it', async () => {
       vi.useFakeTimers();
       try {
-        TestBed.inject(ProjectStateService).activeProject.set('proj');
+        TestBed.inject(ProjectStateService).viewProject.set('test');
         let calls = 0;
         vi.spyOn(mockTauri, 'invoke').mockImplementation(async (cmd: string) => {
           if (cmd === 'get_usage_for_response') {
@@ -3310,7 +3143,7 @@ describe('ChatSessionStore', () => {
     });
 
     it('a reset during an in-flight resume discards its transcript and starts fresh', async () => {
-      TestBed.inject(ProjectStateService).activeProject.set('test');
+      TestBed.inject(ProjectStateService).viewProject.set('test');
       let resolveTranscript: ((t: ConversationTranscript) => void) | null = null;
       mockTauri.invokeHandler = async (cmd: string) => {
         if (cmd === 'get_conversation')
@@ -3338,7 +3171,7 @@ describe('ChatSessionStore', () => {
     });
 
     it('an undisturbed resume still loads its transcript and seeds the session id', async () => {
-      TestBed.inject(ProjectStateService).activeProject.set('test');
+      TestBed.inject(ProjectStateService).viewProject.set('test');
       mockTauri.invokeHandler = async (cmd: string) => {
         if (cmd === 'get_conversation')
           return {
@@ -3414,7 +3247,7 @@ describe('ChatSessionStore', () => {
     });
 
     it('applyEffortSelection mid-stream queues the pick and applies it after the turn', async () => {
-      TestBed.inject(ProjectStateService).activeProject.set('test');
+      TestBed.inject(ProjectStateService).viewProject.set('test');
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
       store.handleStreamChunk({
         chunk_type: 'SystemInit',
@@ -3438,7 +3271,7 @@ describe('ChatSessionStore', () => {
     });
 
     it('applyEffortSelection in a conversation writes the pin, then applies it as a control request with no /effort input', async () => {
-      TestBed.inject(ProjectStateService).activeProject.set('test');
+      TestBed.inject(ProjectStateService).viewProject.set('test');
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
       store.handleStreamChunk({
         chunk_type: 'SystemInit',
@@ -3481,7 +3314,7 @@ describe('ChatSessionStore', () => {
     it('applyEffortSelection without a live session respawns the idle pre-first-turn process', async () => {
       const projectState = TestBed.inject(ProjectStateService);
       await projectState.init();
-      projectState.activeProject.set('test');
+      projectState.viewProject.set('test');
       await store.init();
       await new Promise((r) => setTimeout(r, 0));
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
@@ -3502,8 +3335,8 @@ describe('ChatSessionStore', () => {
     it('applyEffortSelection in a chat with neither a session id nor a conversation respawns it', async () => {
       const projectState = TestBed.inject(ProjectStateService);
       await projectState.init();
-      projectState.activeProject.set('test');
-      projectState.status.set('ready');
+      projectState.viewProject.set('test');
+      projectState.setStatus('test', 'ready');
       expect(store.hasConversation()).toBe(false);
       expect(store.lastKnownSessionId).toBeNull();
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
@@ -3518,8 +3351,8 @@ describe('ChatSessionStore', () => {
     it('applyEffortSelection on a session with an id but no conversation yet applies it without a respawn', async () => {
       const projectState = TestBed.inject(ProjectStateService);
       await projectState.init();
-      projectState.activeProject.set('test');
-      projectState.status.set('ready');
+      projectState.viewProject.set('test');
+      projectState.setStatus('test', 'ready');
       store.handleStreamChunk({
         chunk_type: 'SystemInit',
         data: { model: 'claude-fable-5', session_id: 'sess-idle' },
@@ -3538,7 +3371,7 @@ describe('ChatSessionStore', () => {
     });
 
     it('applyEffortSelection while the first turn streams before any session id queues it for the turn end', async () => {
-      TestBed.inject(ProjectStateService).activeProject.set('test');
+      TestBed.inject(ProjectStateService).viewProject.set('test');
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
       store.isStreaming = true;
 
@@ -3563,8 +3396,8 @@ describe('ChatSessionStore', () => {
       const LIVE = 'sess-live';
 
       function liveConversation(apply: () => Promise<unknown> = async () => undefined): void {
-        TestBed.inject(ProjectStateService).activeProject.set('test');
-        TestBed.inject(ProjectStateService).status.set('ready');
+        TestBed.inject(ProjectStateService).viewProject.set('test');
+        TestBed.inject(ProjectStateService).setStatus('test', 'ready');
         mockTauri.invokeHandler = async (cmd: string) =>
           cmd === 'apply_chat_effort' ? apply() : undefined;
         store.handleStreamChunk({
@@ -3695,7 +3528,7 @@ describe('ChatSessionStore', () => {
         liveConversation(rejected('no active session'));
         await Promise.resolve();
         await store.applyEffortSelection('max');
-        TestBed.inject(ProjectStateService).status.set('switching');
+        TestBed.inject(ProjectStateService).setStatus('test', 'starting');
         const invokeSpy = vi.spyOn(mockTauri, 'invoke');
 
         await store.restartForDeferredEffort();
@@ -3722,7 +3555,7 @@ describe('ChatSessionStore', () => {
         await store.applyEffortSelection('max');
         expect(store.deferredEffort()).toBe('max');
         store.clearSessionTracking();
-        TestBed.inject(ProjectStateService).status.set('ready');
+        TestBed.inject(ProjectStateService).setStatus('test', 'ready');
 
         await store.init();
         await new Promise((r) => setTimeout(r, 0));
@@ -3742,7 +3575,7 @@ describe('ChatSessionStore', () => {
         });
         overrideInvoke('list_projects', async () => ({
           projects: [{ name: 'test', dir: '/tmp/test' }],
-          active_project: 'test',
+          default_project: 'test',
         }));
 
         await store.sendMessage('next question');
@@ -3918,79 +3751,6 @@ describe('ChatSessionStore', () => {
         expect(store.modelSelectionError()).toContain('config is locked');
       });
 
-      it('a pick answered after the project changed shows no notice on the new project', async () => {
-        const answer = createDeferred<void>();
-        liveConversation(() => answer.promise);
-        await Promise.resolve();
-        const invokeSpy = vi.spyOn(mockTauri, 'invoke');
-
-        const pick = store.applyEffortSelection('low');
-        await vi.waitFor(() => {
-          expect(indexOfCall(invokeSpy.mock.calls, appliedEffort('low'))).toBeGreaterThan(-1);
-        });
-        TestBed.inject(ProjectStateService).activeProject.set('other');
-        answer.reject(new Error("control request 'apply_flag_settings' got no response"));
-        await pick;
-
-        expect(store.deferredEffort()).toBeNull();
-      });
-
-      it('a pick waiting behind another is never sent once the project changed', async () => {
-        const answer = createDeferred<void>();
-        let applies = 0;
-        liveConversation(async () => {
-          applies += 1;
-          if (applies === 1) await answer.promise;
-        });
-        await Promise.resolve();
-        const invokeSpy = vi.spyOn(mockTauri, 'invoke');
-
-        const first = store.applyEffortSelection('low');
-        await vi.waitFor(() => {
-          expect(indexOfCall(invokeSpy.mock.calls, appliedEffort('low'))).toBeGreaterThan(-1);
-        });
-        const second = store.applyEffortSelection('max');
-        await vi.waitFor(() => {
-          expect(
-            indexOfCall(
-              invokeSpy.mock.calls,
-              (cmd, args) => cmd === 'set_effort_pin' && (args as { level: string }).level === 'max'
-            )
-          ).toBeGreaterThan(-1);
-        });
-        await new Promise((r) => setTimeout(r, 0));
-        TestBed.inject(ProjectStateService).activeProject.set('other');
-        answer.resolve();
-        await Promise.all([first, second]);
-
-        expect(invokeSpy.mock.calls.filter(([cmd]) => cmd === 'apply_chat_effort')).toEqual([
-          ['apply_chat_effort', { project: 'test', tabId: store.tabId, level: 'low' }],
-        ]);
-        expect(store.deferredEffort()).toBeNull();
-      });
-
-      it('a pick made before a project change is saved for its own project and never queued for the new one', async () => {
-        liveConversation();
-        const pin = createDeferred<void>();
-        overrideInvoke('set_effort_pin', () => pin.promise);
-        await Promise.resolve();
-        store.isStreaming = true;
-        const invokeSpy = vi.spyOn(mockTauri, 'invoke');
-
-        const pick = store.applyEffortSelection('max');
-        TestBed.inject(ProjectStateService).activeProject.set('other');
-        pin.resolve();
-        await pick;
-        store.handleStreamChunk({ chunk_type: 'Result', data: { session_id: LIVE } } as never);
-        await new Promise((r) => setTimeout(r, 0));
-
-        expect(invokeSpy).toHaveBeenCalledWith('set_effort_pin', {
-          projectId: 'test',
-          level: 'max',
-        });
-        expect(indexOfCall(invokeSpy.mock.calls, (cmd) => cmd === 'apply_chat_effort')).toBe(-1);
-      });
-
       it('Stop sends the effort and model picks made during the stopped turn at once', async () => {
         liveConversation();
         await Promise.resolve();
@@ -4043,113 +3803,6 @@ describe('ChatSessionStore', () => {
         contextTokens: null,
       };
 
-      it('a pick answered while a project switch runs raises no notice', async () => {
-        const answer = createDeferred<void>();
-        liveConversation(() => answer.promise);
-        await Promise.resolve();
-        const invokeSpy = vi.spyOn(mockTauri, 'invoke');
-
-        const pick = store.applyEffortSelection('max');
-        await vi.waitFor(() => {
-          expect(indexOfCall(invokeSpy.mock.calls, appliedEffort('max'))).toBeGreaterThan(-1);
-        });
-        TestBed.inject(ProjectStateService).status.set('switching');
-        answer.reject(new Error('chat session ended before the control response'));
-        await pick;
-
-        expect(store.deferredEffort()).toBeNull();
-      });
-
-      it('a pick saved while a project switch runs is neither sent nor starts a session', async () => {
-        liveConversation();
-        const pin = createDeferred<void>();
-        overrideInvoke('set_effort_pin', () => pin.promise);
-        await Promise.resolve();
-        const invokeSpy = vi.spyOn(mockTauri, 'invoke');
-
-        const pick = store.applyEffortSelection('low');
-        TestBed.inject(ProjectStateService).status.set('switching');
-        pin.resolve();
-        await pick;
-
-        expect(indexOfCall(invokeSpy.mock.calls, (cmd) => cmd === 'apply_chat_effort')).toBe(-1);
-        expect(indexOfCall(invokeSpy.mock.calls, (cmd) => cmd === 'start_chat')).toBe(-1);
-      });
-
-      it('a pick made before a project switch that failed back is neither sent nor starts a session', async () => {
-        const projectState = TestBed.inject(ProjectStateService);
-        await projectState.init();
-        liveConversation();
-        const pin = createDeferred<void>();
-        overrideInvoke('set_effort_pin', () => pin.promise);
-        await Promise.resolve();
-        const invokeSpy = vi.spyOn(mockTauri, 'invoke');
-
-        const pick = store.applyEffortSelection('low');
-        mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
-        mockTauri.dispatchEvent('project_switch_failed', {
-          project: 'test',
-          error: 'switch failed',
-        });
-        expect(projectState.isSettledOn('test')).toBe(true);
-        pin.resolve();
-        await pick;
-        await new Promise((r) => setTimeout(r, 0));
-
-        const calls = invokeSpy.mock.calls;
-        expect(indexOfCall(calls, (cmd) => cmd === 'apply_chat_effort')).toBe(-1);
-        expect(indexOfCall(calls, (cmd) => cmd === 'start_chat')).toBe(-1);
-        expect(store.modelSelectionError()).toBe('');
-        expect(projectState.error).toBe('switch failed');
-      });
-
-      it('a model switch confirmed across a project switch that failed back is saved, with no chip and no error', async () => {
-        const projectState = TestBed.inject(ProjectStateService);
-        await projectState.init();
-        liveConversation();
-        const answer = createDeferred<ModelSwitchOutcome>();
-        overrideInvoke('switch_chat_model', () => answer.promise);
-        await Promise.resolve();
-        const messagesBefore = store.messagesFromState().length;
-        const invokeSpy = vi.spyOn(mockTauri, 'invoke');
-
-        const pick = store.applyModelSelection(haikuPick);
-        await vi.waitFor(() => {
-          expect(indexOfCall(invokeSpy.mock.calls, switchedModel)).toBeGreaterThan(-1);
-        });
-        mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
-        mockTauri.dispatchEvent('project_switch_failed', {
-          project: 'test',
-          error: 'switch failed',
-        });
-        answer.resolve({ outcome: 'confirmed' });
-        await pick;
-
-        expect(store.tabModel()).toBe('claude-haiku-4-5');
-        expect(store.messagesFromState()).toHaveLength(messagesBefore);
-        expect(store.modelSelectionError()).toBe('');
-      });
-
-      it('a model switch answered while a project switch runs adds no chip and no error', async () => {
-        liveConversation();
-        const answer = createDeferred<void>();
-        overrideInvoke('switch_chat_model', () => answer.promise);
-        await Promise.resolve();
-        const messagesBefore = store.messagesFromState().length;
-        const invokeSpy = vi.spyOn(mockTauri, 'invoke');
-
-        const pick = store.applyModelSelection(haikuPick);
-        await vi.waitFor(() => {
-          expect(indexOfCall(invokeSpy.mock.calls, switchedModel)).toBeGreaterThan(-1);
-        });
-        TestBed.inject(ProjectStateService).status.set('switching');
-        answer.reject(new Error('chat session ended before the control response'));
-        await pick;
-
-        expect(store.messagesFromState()).toHaveLength(messagesBefore);
-        expect(store.modelSelectionError()).toBe('');
-      });
-
       it('a superseded pick whose pin cannot be saved reports nothing', async () => {
         liveConversation();
         const lowPin = createDeferred<void>();
@@ -4178,8 +3831,8 @@ describe('ChatSessionStore', () => {
         starting: Promise<void>;
       } {
         const projectState = TestBed.inject(ProjectStateService);
-        projectState.activeProject.set('test');
-        projectState.status.set('ready');
+        projectState.viewProject.set('test');
+        projectState.setStatus('test', 'ready');
         const started = createDeferred<void>();
         mockTauri.invokeHandler = async (cmd: string) => {
           if (cmd === 'start_chat') return started.promise;
@@ -4986,8 +4639,8 @@ describe('ChatSessionStore', () => {
       });
 
       function failedFirstSend(): void {
-        TestBed.inject(ProjectStateService).activeProject.set('test');
-        TestBed.inject(ProjectStateService).status.set('ready');
+        TestBed.inject(ProjectStateService).viewProject.set('test');
+        TestBed.inject(ProjectStateService).setStatus('test', 'ready');
         store._setState({
           messages: [
             { role: 'user', blocks: [{ type: 'text', content: 'hello' }], timestamp: 1 },
@@ -5033,66 +4686,6 @@ describe('ChatSessionStore', () => {
         expect(rerender).toBeGreaterThan(-1);
         expect(indexOfCall(calls, (cmd) => cmd === 'start_chat')).toBeGreaterThan(rerender);
         expect(indexOfCall(calls, switchedModel)).toBe(-1);
-      });
-
-      it('a routed model save error that arrives after the project changed is not shown', async () => {
-        liveConversation();
-        const pin = createDeferred<void>();
-        overrideInvoke('set_provider_model', () => pin.promise);
-        await Promise.resolve();
-        const invokeSpy = vi.spyOn(mockTauri, 'invoke');
-
-        const pick = store.applyModelSelection({
-          ...haikuPick,
-          catalogId: 'llama4',
-          wireId: 'my-ollama/llama4',
-          providerId: 'my-ollama',
-          kind: 'local',
-        });
-        await vi.waitFor(() => {
-          expect(
-            indexOfCall(invokeSpy.mock.calls, (cmd) => cmd === 'set_provider_model')
-          ).toBeGreaterThan(-1);
-        });
-        TestBed.inject(ProjectStateService).activeProject.set('other');
-        pin.reject(new Error('config is locked'));
-        await pick;
-
-        expect(store.modelSelectionError()).toBe('');
-      });
-
-      it('a model pick whose project changed while its switch ran is saved for its own project and adds no chip', async () => {
-        liveConversation();
-        const answer = createDeferred<ModelSwitchOutcome>();
-        overrideInvoke('switch_chat_model', () => answer.promise);
-        await Promise.resolve();
-        const messagesBefore = store.messagesFromState().length;
-        const invokeSpy = vi.spyOn(mockTauri, 'invoke');
-
-        const pick = store.applyModelSelection(haikuPick);
-        await vi.waitFor(() => {
-          expect(indexOfCall(invokeSpy.mock.calls, switchedModel)).toBeGreaterThan(-1);
-        });
-        TestBed.inject(ProjectStateService).activeProject.set('other');
-        answer.resolve({ outcome: 'confirmed' });
-        await pick;
-
-        expect(store.tabModel()).toBe('claude-haiku-4-5');
-        expect(store.messagesFromState()).toHaveLength(messagesBefore);
-        expect(store.pendingModelOverride()).toBeNull();
-      });
-
-      it('a model pick made after the project changed is neither switched nor saved', async () => {
-        liveConversation();
-        await Promise.resolve();
-        const invokeSpy = vi.spyOn(mockTauri, 'invoke');
-        TestBed.inject(ProjectStateService).status.set('switching');
-
-        await store.applyModelSelection(haikuPick);
-
-        expect(indexOfCall(invokeSpy.mock.calls, switchedModel)).toBe(-1);
-        expect(indexOfCall(invokeSpy.mock.calls, (cmd) => cmd === 'set_model_pin')).toBe(-1);
-        expect(store.tabModel()).toBeNull();
       });
 
       describe('a live model pick Claude Code does not accept', () => {
@@ -5395,26 +4988,6 @@ describe('ChatSessionStore', () => {
         });
       });
 
-      it('a model switch answered after the project changed adds no chip and no error there', async () => {
-        liveConversation();
-        const answer = createDeferred<void>();
-        overrideInvoke('switch_chat_model', () => answer.promise);
-        await Promise.resolve();
-        const messagesBefore = store.messagesFromState().length;
-        const invokeSpy = vi.spyOn(mockTauri, 'invoke');
-
-        const pick = store.applyModelSelection(haikuPick);
-        await vi.waitFor(() => {
-          expect(indexOfCall(invokeSpy.mock.calls, switchedModel)).toBeGreaterThan(-1);
-        });
-        TestBed.inject(ProjectStateService).activeProject.set('other');
-        answer.reject(new Error('no chat session for this project'));
-        await pick;
-
-        expect(store.messagesFromState()).toHaveLength(messagesBefore);
-        expect(store.modelSelectionError()).toBe('');
-      });
-
       it('sends picks one at a time, in pick order, and drops one superseded while it waits', async () => {
         const firstAnswer = createDeferred<void>();
         let applies = 0;
@@ -5465,7 +5038,7 @@ describe('ChatSessionStore', () => {
       });
 
       it('sends a pick released at a turn end even before the session reported its id', async () => {
-        TestBed.inject(ProjectStateService).activeProject.set('test');
+        TestBed.inject(ProjectStateService).viewProject.set('test');
         store.isStreaming = true;
         const invokeSpy = vi.spyOn(mockTauri, 'invoke');
 
@@ -5481,7 +5054,7 @@ describe('ChatSessionStore', () => {
       });
 
       it('applies a pick made during a resume as soon as the resume completes', async () => {
-        TestBed.inject(ProjectStateService).activeProject.set('test');
+        TestBed.inject(ProjectStateService).viewProject.set('test');
         const resumed = createDeferred<void>();
         mockTauri.invokeHandler = async (cmd: string) => {
           if (cmd === 'resume_conversation') return resumed.promise;
@@ -5599,8 +5172,8 @@ describe('ChatSessionStore', () => {
     it('an idle model-pick respawn claims init() so a remount starts no second session', async () => {
       const projectState = TestBed.inject(ProjectStateService);
       await projectState.init();
-      projectState.activeProject.set('test');
-      projectState.status.set('ready');
+      projectState.viewProject.set('test');
+      projectState.setStatus('test', 'ready');
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
 
       await store.applyModelSelection({
@@ -5620,8 +5193,8 @@ describe('ChatSessionStore', () => {
     it('an idle effort-pick respawn claims init() so a remount starts no second session', async () => {
       const projectState = TestBed.inject(ProjectStateService);
       await projectState.init();
-      projectState.activeProject.set('test');
-      projectState.status.set('ready');
+      projectState.viewProject.set('test');
+      projectState.setStatus('test', 'ready');
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
 
       await store.applyEffortSelection('high');
@@ -5632,7 +5205,7 @@ describe('ChatSessionStore', () => {
     });
 
     it('picking the Default row sends the default alias and clears the project pin once confirmed', async () => {
-      TestBed.inject(ProjectStateService).activeProject.set('test');
+      TestBed.inject(ProjectStateService).viewProject.set('test');
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
       store.handleStreamChunk({
         chunk_type: 'SystemInit',
@@ -5697,7 +5270,7 @@ describe('ChatSessionStore', () => {
     });
 
     it('a confirmed live pick sets the tab model and persists the project default via set_model_pin', async () => {
-      TestBed.inject(ProjectStateService).activeProject.set('test');
+      TestBed.inject(ProjectStateService).viewProject.set('test');
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
       store.handleStreamChunk({
         chunk_type: 'SystemInit',
@@ -5728,7 +5301,7 @@ describe('ChatSessionStore', () => {
     });
 
     it('an unconfirmed Default-row pick records the tab override and clears the project pin', async () => {
-      TestBed.inject(ProjectStateService).activeProject.set('test');
+      TestBed.inject(ProjectStateService).viewProject.set('test');
       mockTauri.invokeHandler = async (cmd: string) =>
         cmd === 'switch_chat_model' ? { outcome: 'unconfirmed' } : undefined;
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
@@ -5758,7 +5331,7 @@ describe('ChatSessionStore', () => {
         if (cmd === 'set_model_pin') throw new Error('unknown Anthropic model');
         return original(cmd, args);
       };
-      TestBed.inject(ProjectStateService).activeProject.set('test');
+      TestBed.inject(ProjectStateService).viewProject.set('test');
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
       store.handleStreamChunk({
         chunk_type: 'SystemInit',
@@ -5841,7 +5414,7 @@ describe('ChatSessionStore', () => {
     });
 
     it('resumeConversation clears a queued mid-stream pick so a later SystemInit/Result sends no /model', async () => {
-      TestBed.inject(ProjectStateService).activeProject.set('test');
+      TestBed.inject(ProjectStateService).viewProject.set('test');
       mockTauri.invokeHandler = async () => undefined;
       store.handleStreamChunk({
         chunk_type: 'SystemInit',
@@ -5926,7 +5499,7 @@ describe('ChatSessionStore', () => {
     });
 
     it('re-reconciles the last assistant turn from the proxy SSOT on reload', async () => {
-      TestBed.inject(ProjectStateService).activeProject.set('proj');
+      TestBed.inject(ProjectStateService).viewProject.set('test');
       vi.spyOn(mockTauri, 'invoke').mockImplementation(async (cmd: string) => {
         if (cmd === 'get_usage_for_response') {
           return { cost_usd: 0.0858, cost_source: 'actual' };
@@ -6409,8 +5982,8 @@ describe('ChatSessionStore', () => {
   describe('auth error routing', () => {
     it('surfaces auth error as auth_required status', async () => {
       const projectState = TestBed.inject(ProjectStateService);
-      projectState.activeProject.set('test');
-      projectState.status.set('ready');
+      projectState.viewProject.set('test');
+      projectState.setStatus('test', 'ready');
 
       mockTauri.invokeHandler = async (cmd: string) => {
         if (cmd === 'start_chat')
@@ -6420,13 +5993,13 @@ describe('ChatSessionStore', () => {
 
       await store.init();
       await new Promise((r) => setTimeout(r, 0));
-      expect(projectState.status()).toBe('auth_required');
+      expect(projectState.statusOf('test')).toBe('auth_required');
     });
 
     it('routes auth error in sendMessage retry to auth_required', async () => {
       const projectState = TestBed.inject(ProjectStateService);
-      projectState.activeProject.set('test');
-      projectState.status.set('ready');
+      projectState.viewProject.set('test');
+      projectState.setStatus('test', 'ready');
 
       let callCount = 0;
       mockTauri.invokeHandler = async (cmd: string) => {
@@ -6438,7 +6011,7 @@ describe('ChatSessionStore', () => {
         }
         if (cmd === 'send_message') throw new Error('session exited');
         if (cmd === 'list_projects')
-          return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
+          return { projects: [{ name: 'test', dir: '/tmp/test' }], default_project: 'test' };
         return undefined;
       };
 
@@ -6447,7 +6020,7 @@ describe('ChatSessionStore', () => {
         expect(store.sessionStartInFlightFromState()).toBe(false);
       });
       await store.sendMessage('hello');
-      expect(projectState.status()).toBe('auth_required');
+      expect(projectState.statusOf('test')).toBe('auth_required');
     });
   });
 
@@ -6722,12 +6295,14 @@ describe('ChatSessionStore', () => {
       const invokeSpy = vi.spyOn(mockTauri, 'invoke').mockResolvedValue(undefined);
       const before = store.turnId;
       await store.retryLastAssistant();
-      expect(invokeSpy).toHaveBeenCalledWith('retry_last_turn', {
-        sessionId: '550e8400-e29b-41d4-a716-446655440000',
-        userUuid: 'msg_user_1',
-        tabId: store.tabId,
-        model: null,
-      });
+      expect(invokeSpy).toHaveBeenCalledWith(
+        'retry_last_turn',
+        expect.objectContaining({
+          sessionId: '550e8400-e29b-41d4-a716-446655440000',
+          userUuid: 'msg_user_1',
+          tabId: store.tabId,
+        })
+      );
       expect(store.messages).toHaveLength(1);
       expect(store.messages[0].role).toBe('user');
       expect(store.messages[0].edited_at).toBeDefined();
@@ -7362,7 +6937,7 @@ describe('ChatSessionStore', () => {
           case 'get_conversation':
             return { session_id: 'sess-resumed', messages: [] };
           case 'list_projects':
-            return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
+            return { projects: [{ name: 'test', dir: '/tmp/test' }], default_project: 'test' };
           case 'get_bundle_reconcile_state':
             return MOCK_BUNDLE_RECONCILE_DONE;
           case 'check_containers_running':
@@ -7608,21 +7183,6 @@ describe('ChatSessionStore', () => {
 
       await vi.waitFor(() => expect(sent()).toHaveLength(1));
       expect(sent()[0]).toMatchObject({ displayText: 'survives the reset' });
-    });
-
-    it('returns a held slot when a resume finds no active project', async () => {
-      const { done: failing } = await beginStart();
-      await store.queueMessage('no project to resume in');
-      startFails = 'chat backend crashed';
-      pendingStart.resolve();
-      await failing;
-      TestBed.inject(ProjectStateService).activeProject.set(null);
-
-      await store.resumeConversation('sess-resumed');
-      await new Promise((r) => setTimeout(r, 0));
-
-      expect(sent()).toEqual([]);
-      expect(store.returnedStartSlot()).toBe('no project to resume in');
     });
 
     it('queues to the backend as before when no start is in flight', async () => {
@@ -8148,8 +7708,8 @@ describe('ChatSessionStore', () => {
 
     beforeEach(() => {
       projectState = TestBed.inject(ProjectStateService);
-      projectState.activeProject.set('test');
-      projectState.status.set('ready');
+      projectState.viewProject.set('test');
+      projectState.setStatus('test', 'ready');
       store.isStreaming = true;
     });
 
@@ -8161,7 +7721,7 @@ describe('ChatSessionStore', () => {
       await vi.waitFor(() => expect(lastErrorBlock()?.kind).toBe('auth_required'));
 
       expect(invoked).toContain('get_auth_status');
-      expect(projectState.status()).toBe('auth_required');
+      expect(projectState.statusOf('test')).toBe('auth_required');
       expect(lastErrorBlock()?.content).toBe(
         'Your claude.ai session expired. Sign in again in Settings.'
       );
@@ -8205,7 +7765,7 @@ describe('ChatSessionStore', () => {
       answerWith(AUTH_REQUIRED_STATUS);
       const observed: boolean[] = [];
       projectState.onChange(() => {
-        if (projectState.status() === 'auth_required') observed.push(store.authFailed());
+        if (projectState.statusOf('test') === 'auth_required') observed.push(store.authFailed());
       });
 
       store.handleStreamChunk(AUTH_ERROR);
@@ -8257,7 +7817,7 @@ describe('ChatSessionStore', () => {
       await vi.waitFor(() => expect(invoked).toContain('get_auth_status'));
       await vi.waitFor(() => expect(store.authFailed()).toBe(false));
 
-      expect(projectState.status()).toBe('ready');
+      expect(projectState.statusOf('test')).toBe('ready');
       expect(lastErrorBlock()).toStrictEqual({
         type: 'error',
         content: 'Failed to authenticate: OAuth session expired and could not be refreshed',
@@ -8347,7 +7907,7 @@ describe('ChatSessionStore', () => {
 
   describe('resumeConversation transcript failure', () => {
     it('keeps the session live and shows a notice when get_conversation fails but resume succeeds', async () => {
-      TestBed.inject(ProjectStateService).activeProject.set('test');
+      TestBed.inject(ProjectStateService).viewProject.set('test');
       const calls: string[] = [];
       mockTauri.invokeHandler = async (cmd: string) => {
         calls.push(cmd);
@@ -8369,7 +7929,7 @@ describe('ChatSessionStore', () => {
     });
 
     it('shows no notice when the transcript loads successfully', async () => {
-      TestBed.inject(ProjectStateService).activeProject.set('test');
+      TestBed.inject(ProjectStateService).viewProject.set('test');
       mockTauri.invokeHandler = async (cmd: string) => {
         if (cmd === 'get_conversation') {
           return {
@@ -8395,12 +7955,39 @@ describe('ChatSessionStore', () => {
     });
   });
 
+  describe('the project a new conversation needs', () => {
+    it('asks for a project when the tab has none', () => {
+      const projectState = TestBed.inject(ProjectStateService);
+
+      expect(projectBlockedReason(projectState, null)).toBe('Open a project first.');
+      expect(projectBlockedReason(projectState, '')).toBe('Open a project first.');
+    });
+
+    it('tells a store without a project to open one instead of asking it to wait', async () => {
+      const projectState = TestBed.inject(ProjectStateService);
+      await projectState.init();
+      const projectless = new ChatSessionStore('projectless-tab', '', {
+        tauri: mockTauri,
+        projectState,
+        anthropicModels: TestBed.inject(AnthropicModelsService),
+        control: TestBed.inject(ClaudeControlService),
+        planUsage: TestBed.inject(PlanUsageService),
+        clipboard: TestBed.inject(Clipboard),
+        log: mockLogger,
+        slash: TestBed.inject(SlashService),
+        ensureListeners: () => Promise.resolve(),
+      });
+
+      expect(projectless.newConversationBlockedReason()).toBe('Open a project first.');
+    });
+  });
+
   describe('a fresh start', () => {
     function readyHandler(startChat: () => void) {
       return async (cmd: string) => {
         if (cmd === 'start_chat') return startChat();
         if (cmd === 'list_projects')
-          return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
+          return { projects: [{ name: 'test', dir: '/tmp/test' }], default_project: 'test' };
         if (cmd === 'get_bundle_reconcile_state') return MOCK_BUNDLE_RECONCILE_DONE;
         if (cmd === 'check_containers_running') return true;
         return undefined;
@@ -8460,7 +8047,7 @@ describe('ChatSessionStore', () => {
           case 'get_conversation':
             return { session_id: 'sess-resumed', messages: [] };
           case 'list_projects':
-            return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
+            return { projects: [{ name: 'test', dir: '/tmp/test' }], default_project: 'test' };
           case 'get_bundle_reconcile_state':
             return MOCK_BUNDLE_RECONCILE_DONE;
           case 'check_containers_running':
@@ -8509,7 +8096,7 @@ describe('ChatSessionStore', () => {
               messages: resumed ? [hello, goodbye] : [hello],
             };
           case 'list_projects':
-            return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
+            return { projects: [{ name: 'test', dir: '/tmp/test' }], default_project: 'test' };
           case 'get_bundle_reconcile_state':
             return MOCK_BUNDLE_RECONCILE_DONE;
           case 'check_containers_running':
@@ -8556,7 +8143,7 @@ describe('ChatSessionStore', () => {
               ],
             };
           case 'list_projects':
-            return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
+            return { projects: [{ name: 'test', dir: '/tmp/test' }], default_project: 'test' };
           case 'get_bundle_reconcile_state':
             return MOCK_BUNDLE_RECONCILE_DONE;
           case 'check_containers_running':
@@ -8624,7 +8211,7 @@ describe('ChatSessionStore', () => {
       expect(store.deferredEffort()).toBe('low');
 
       fail = false;
-      projectState.status.set('ready');
+      projectState.setStatus('test', 'ready');
       const spy = vi.spyOn(mockTauri, 'invoke');
       await startFresh();
       expect(spy.mock.calls.filter((c) => c[0] === 'start_chat').length).toBe(1);
@@ -8635,7 +8222,7 @@ describe('ChatSessionStore', () => {
       await projectState.init();
       mockTauri.invokeHandler = readyHandler(() => undefined);
       withOldMessage();
-      projectState.status.set('starting');
+      projectState.setStatus('test', 'starting');
       const spy = vi.spyOn(mockTauri, 'invoke');
 
       await startFresh();
@@ -8645,18 +8232,6 @@ describe('ChatSessionStore', () => {
         `Could not start a new conversation: ${NEW_CONVERSATION_BUSY}`,
       ]);
       expect(spy.mock.calls.filter((c) => c[0] === 'start_chat').length).toBe(0);
-    });
-
-    it('tells the user to open a project instead of asking them to wait', async () => {
-      const projectState = TestBed.inject(ProjectStateService);
-      await projectState.init();
-      projectState.activeProject.set(null);
-
-      await startFresh();
-
-      expect(errorTexts()).toEqual([
-        `Could not start a new conversation: ${NEW_CONVERSATION_NO_PROJECT}`,
-      ]);
     });
 
     it('refuses while a resume owns the session', async () => {
@@ -8718,82 +8293,7 @@ describe('ChatSessionStore', () => {
       expect(errorTexts()).toEqual([
         `Could not start a new conversation: ${NEW_CONVERSATION_AUTH}`,
       ]);
-      expect(projectState.status()).toBe('auth_required');
-    });
-  });
-
-  describe('a fresh start across a project switch', () => {
-    let projectState: ProjectStateService;
-    let calls: string[];
-    let started: Deferred;
-
-    beforeEach(async () => {
-      projectState = TestBed.inject(ProjectStateService);
-      await projectState.init();
-      projectState.activeProject.set('test');
-      projectState.status.set('ready');
-      await store.init();
-      await new Promise((r) => setTimeout(r, 0));
-      store.handleStreamChunk({
-        chunk_type: 'SystemInit',
-        data: { model: 'claude-fable-5', session_id: 'sess-live' },
-      });
-      store.handleStreamChunk({ chunk_type: 'Text', data: { content: 'Hello' } });
-      store.handleStreamChunk({
-        chunk_type: 'Result',
-        data: { session_id: 'sess-live' },
-      } as never);
-      calls = [];
-      started = createDeferred();
-      mockTauri.invokeHandler = async (cmd: string) => {
-        calls.push(cmd);
-        if (cmd === 'start_chat') return started.promise;
-        return undefined;
-      };
-    });
-
-    it('a fresh start after a restart that a switch overtakes leaves no error in the project switched to', async () => {
-      const fresh = (
-        store as unknown as { startFreshSession(): Promise<void> }
-      ).startFreshSession();
-      await vi.waitFor(() => expect(calls).toContain('start_chat'));
-      mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
-      mockTauri.dispatchEvent('project_switch_succeeded', { project: 'other' });
-      started.reject(new Error('failed to spawn claude'));
-      await fresh;
-
-      expect(JSON.stringify(store.messagesFromState())).not.toContain(
-        'Could not start a new conversation'
-      );
-    });
-    it('a fresh start that completed after the switch began leaves nothing staged for the other project', async () => {
-      const fresh = (
-        store as unknown as { startFreshSession(): Promise<void> }
-      ).startFreshSession();
-      await vi.waitFor(() => expect(calls).toContain('start_chat'));
-      mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
-      mockTauri.dispatchEvent('project_switch_succeeded', { project: 'other' });
-      started.resolve();
-      await fresh;
-
-      expect(store.messagesFromState()).toEqual([]);
-      expect(store.lastKnownSessionId).toBeNull();
-    });
-
-    it('a sign-in refusal of the old project never marks the project switched to', async () => {
-      const fresh = (
-        store as unknown as { startFreshSession(): Promise<void> }
-      ).startFreshSession();
-      await vi.waitFor(() => expect(calls).toContain('start_chat'));
-      mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
-      mockTauri.dispatchEvent('project_switch_succeeded', { project: 'other' });
-      await new Promise((r) => setTimeout(r, 0));
-      const statusOfTheOtherProject = projectState.status();
-      started.reject(new Error('Claude is not authenticated. Please authenticate first.'));
-      await fresh;
-
-      expect(projectState.status()).toBe(statusOfTheOtherProject);
-      expect(projectState.status()).not.toBe('auth_required');
+      expect(projectState.statusOf('test')).toBe('auth_required');
     });
   });
 
@@ -9011,11 +8511,8 @@ describe('ChatSessionStore', () => {
       const blocks = [{ type: 'turn_origin' as const, origin: 'task_notification' as const }];
       expect(stateBlocksToMessageBlocks(messageBlocksToState(blocks))).toEqual(blocks);
     });
-  });
 
-  describe('applyModelSelection', () => {
     it('writes a live routed pick through only after Claude Code accepted the switch', async () => {
-      TestBed.inject(ProjectStateService).activeProject.set('proj');
       const anthropicModels = TestBed.inject(AnthropicModelsService);
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
       const calls: string[] = [];
@@ -9063,9 +8560,11 @@ describe('ChatSessionStore', () => {
         0
       );
     });
+  });
 
+  describe('applyModelSelection', () => {
     it('a switch that answers after a new conversation started adds no chip to it', async () => {
-      TestBed.inject(ProjectStateService).activeProject.set('proj');
+      TestBed.inject(ProjectStateService).viewProject.set('test');
       const base = mockTauri.invokeHandler;
       let answer: (() => void) | null = null;
       mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
@@ -9090,7 +8589,7 @@ describe('ChatSessionStore', () => {
     });
 
     it('a switch the session refuses shows the error and adds no chip', async () => {
-      TestBed.inject(ProjectStateService).activeProject.set('proj');
+      TestBed.inject(ProjectStateService).viewProject.set('test');
       const base = mockTauri.invokeHandler;
       mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
         if (cmd === 'switch_chat_model') {
@@ -9110,7 +8609,7 @@ describe('ChatSessionStore', () => {
     });
 
     it('switches a live session with set_model: the chip shows at once and no turn starts', async () => {
-      TestBed.inject(ProjectStateService).activeProject.set('proj');
+      TestBed.inject(ProjectStateService).viewProject.set('test');
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
       store.handleStreamChunk({
         chunk_type: 'SystemInit',
@@ -9120,7 +8619,7 @@ describe('ChatSessionStore', () => {
       await pickHaiku(store);
 
       expect(invokeSpy).toHaveBeenCalledWith('switch_chat_model', {
-        project: 'proj',
+        project: 'test',
         tabId: store.tabId,
         model: 'claude-haiku-4-5',
       });
@@ -9149,7 +8648,7 @@ describe('ChatSessionStore', () => {
     }
 
     it('does not send the wire command when setProviderModel rejects', async () => {
-      TestBed.inject(ProjectStateService).activeProject.set('proj');
+      TestBed.inject(ProjectStateService).viewProject.set('test');
       const anthropicModels = TestBed.inject(AnthropicModelsService);
       vi.spyOn(anthropicModels, 'setProviderModel').mockRejectedValue(new Error('locked config'));
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
@@ -9209,7 +8708,7 @@ describe('ChatSessionStore', () => {
     });
 
     it('a still-session-less streaming pick waits unsaved, respawns nothing, and at the turn end switches, then saves the pin', async () => {
-      TestBed.inject(ProjectStateService).activeProject.set('test');
+      TestBed.inject(ProjectStateService).viewProject.set('test');
       store.isStreaming = true;
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
 
@@ -9338,13 +8837,13 @@ describe('ChatSessionStore', () => {
       expect(store.tabModel()).toBe('claude-opus-4-8');
       expect(store.pickedModel()).toBe('claude-opus-4-8');
       expect(invokeSpy).toHaveBeenCalledWith('set_model_pin', {
-        projectId: '',
+        projectId: 'test',
         model: 'claude-opus-4-8',
       });
       expect(setProviderModelSpy).not.toHaveBeenCalled();
     });
 
-    it('records the tab model, persists the project default, and sends nothing further when no session or project is active', async () => {
+    it('records the tab model, persists the project default, and sends no live switch when the tab has no session', async () => {
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
 
       await store.applyModelSelection({
@@ -9358,18 +8857,17 @@ describe('ChatSessionStore', () => {
 
       expect(store.tabModel()).toBe('claude-opus-4-8');
       expect(invokeSpy).toHaveBeenCalledWith('set_model_pin', {
-        projectId: '',
+        projectId: 'test',
         model: 'claude-opus-4-8',
       });
       expect(invokeSpy.mock.calls.filter(([cmd]) => cmd === 'switch_chat_model')).toHaveLength(0);
-      expect(invokeSpy.mock.calls.filter(([cmd]) => cmd === 'start_chat')).toHaveLength(0);
       expect(store.pendingModelOverride()).toBeNull();
     });
 
     it('an idle pre-first-turn anthropic pick respawns this tab with the picked model', async () => {
       const projectState = TestBed.inject(ProjectStateService);
       await projectState.init();
-      projectState.activeProject.set('test');
+      projectState.viewProject.set('test');
       await store.init();
       await new Promise((r) => setTimeout(r, 0));
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
@@ -9403,7 +8901,7 @@ describe('ChatSessionStore', () => {
     });
 
     it('a later resume in this tab still carries the tab model override', async () => {
-      TestBed.inject(ProjectStateService).activeProject.set('test');
+      TestBed.inject(ProjectStateService).viewProject.set('test');
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
 
       await store.applyModelSelection({
@@ -9428,7 +8926,7 @@ describe('ChatSessionStore', () => {
     it('a no-session routed pick re-renders the compose and respawns, so the next turn runs on it', async () => {
       const projectState = TestBed.inject(ProjectStateService);
       await projectState.init();
-      projectState.activeProject.set('test');
+      projectState.viewProject.set('test');
       await store.init();
       await new Promise((r) => setTimeout(r, 0));
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
@@ -9462,7 +8960,7 @@ describe('ChatSessionStore', () => {
     it('surfaces a failed re-render for a routed pick and leaves the session unspawned', async () => {
       const projectState = TestBed.inject(ProjectStateService);
       await projectState.init();
-      projectState.activeProject.set('test');
+      projectState.viewProject.set('test');
       await store.init();
       await new Promise((r) => setTimeout(r, 0));
       mockTauri.invokeHandler = async (cmd: string) => {
@@ -9488,9 +8986,10 @@ describe('ChatSessionStore', () => {
     it('tells the user to pick again when a restart is already running', async () => {
       const projectState = TestBed.inject(ProjectStateService);
       await projectState.init();
-      projectState.activeProject.set('test');
+      projectState.viewProject.set('test');
       await store.init();
       await new Promise((r) => setTimeout(r, 0));
+      projectState.restartProject = 'test';
       projectState.restarting = true;
       projectState.restartError = 'a failure from an older restart';
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
@@ -9515,33 +9014,8 @@ describe('ChatSessionStore', () => {
       expect(invokeSpy.mock.calls.filter(([cmd]) => cmd === 'start_chat')).toHaveLength(0);
     });
 
-    it('keeps a routed pick without an active project from respawning on an unchanged compose', async () => {
-      const projectState = TestBed.inject(ProjectStateService);
-      await projectState.init();
-      await store.init();
-      await new Promise((r) => setTimeout(r, 0));
-      projectState.activeProject.set(null);
-      const invokeSpy = vi.spyOn(mockTauri, 'invoke');
-
-      await store.applyModelSelection({
-        catalogId: 'llama4',
-        wireId: 'my-ollama/llama4',
-        providerId: 'my-ollama',
-        kind: 'local',
-        isDefault: false,
-        contextTokens: null,
-      });
-      await new Promise((r) => setTimeout(r, 0));
-
-      expect(invokeSpy.mock.calls.filter(([cmd]) => cmd === 'apply_pending_changes')).toHaveLength(
-        0
-      );
-      expect(invokeSpy.mock.calls.filter(([cmd]) => cmd === 'start_chat')).toHaveLength(0);
-      expect(store.modelSelectionError()).toBe(MODEL_SWITCH_NOT_APPLIED);
-    });
-
     it('a mid-stream routed pick on a live session queues the wire switch and leaves containers alone', async () => {
-      TestBed.inject(ProjectStateService).activeProject.set('proj');
+      TestBed.inject(ProjectStateService).viewProject.set('test');
       const anthropicModels = TestBed.inject(AnthropicModelsService);
       vi.spyOn(anthropicModels, 'setProviderModel').mockResolvedValue(undefined);
       store.handleStreamChunk({
@@ -9568,7 +9042,7 @@ describe('ChatSessionStore', () => {
     });
 
     it('a still-session-less streaming routed pick leaves the running turn alone, and at its end switches, then writes through', async () => {
-      TestBed.inject(ProjectStateService).activeProject.set('proj');
+      TestBed.inject(ProjectStateService).viewProject.set('test');
       store.isStreaming = true;
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
 
@@ -9594,14 +9068,14 @@ describe('ChatSessionStore', () => {
       } as never);
       await vi.waitFor(() => {
         expect(invokeSpy).toHaveBeenCalledWith('set_provider_model', {
-          projectId: 'proj',
+          projectId: 'test',
           providerId: 'my-ollama',
           model: 'llama4',
           contextTokens: null,
         });
       });
       expect(invokeSpy).toHaveBeenCalledWith('switch_chat_model', {
-        project: 'proj',
+        project: 'test',
         tabId: store.tabId,
         model: 'my-ollama/llama4',
       });
@@ -9626,7 +9100,7 @@ describe('ChatSessionStore', () => {
       beforeEach(async () => {
         const projectState = TestBed.inject(ProjectStateService);
         await projectState.init();
-        projectState.activeProject.set('test');
+        projectState.viewProject.set('test');
         await store.init();
         await new Promise((r) => setTimeout(r, 0));
         calls = [];
@@ -9686,74 +9160,6 @@ describe('ChatSessionStore', () => {
         expect(calls.indexOf('start_chat')).toBeGreaterThan(calls.indexOf('apply_pending_changes'));
       });
 
-      it('a project switch that lands while the pick is saving leaves the new project alone', async () => {
-        const saved = saveHeldOpen();
-        const projectState = TestBed.inject(ProjectStateService);
-        const pick = store.applyModelSelection(routedPick);
-        await vi.waitFor(() => expect(calls).toContain('set_provider_model'));
-
-        mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
-        mockTauri.dispatchEvent('project_switch_succeeded', { project: 'other' });
-        await vi.waitFor(() => expect(projectState.status()).toBe('ready'));
-        saved.resolve();
-        await pick;
-        await new Promise((r) => setTimeout(r, 0));
-
-        expect(projectState.activeProject()).toBe('other');
-        expect(calls).not.toContain('apply_pending_changes');
-        expect(calls).not.toContain('start_chat');
-        expect(store.modelSelectionError()).toBe('');
-      });
-
-      it('a project switch that starts while the pick is saving restarts nothing', async () => {
-        const saved = saveHeldOpen();
-        const pick = store.applyModelSelection(routedPick);
-        await vi.waitFor(() => expect(calls).toContain('set_provider_model'));
-
-        mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
-        saved.resolve();
-        await pick;
-        await new Promise((r) => setTimeout(r, 0));
-
-        expect(calls).not.toContain('apply_pending_changes');
-        expect(calls).not.toContain('start_chat');
-        expect(store.modelSelectionError()).toBe('');
-      });
-
-      function saveHeldOpen(): Deferred {
-        const saved = createDeferred();
-        mockTauri.invokeHandler = (cmd: string) => {
-          calls.push(cmd);
-          if (cmd === 'set_provider_model') return saved.promise;
-          if (cmd === 'get_auth_status') {
-            return Promise.resolve({
-              status: 'ready',
-              api_key_configured: false,
-              oauth_authenticated: false,
-              needs_anthropic_auth: false,
-              provider_configured: true,
-            });
-          }
-          return Promise.resolve(cmd === 'apply_pending_changes' ? APPLIED : undefined);
-        };
-        return saved;
-      }
-
-      it('a re-render that succeeds after a project switch started respawns nothing', async () => {
-        const pick = store.applyModelSelection(routedPick);
-        await vi.waitFor(() => expect(calls).toContain('apply_pending_changes'));
-        mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
-        mockTauri.dispatchEvent('project_switch_failed', {
-          project: 'test',
-          error: 'switch failed',
-        });
-        pendingRestart.resolve(APPLIED);
-        await pick;
-        await new Promise((r) => setTimeout(r, 0));
-
-        expect(callsAfterRestart()).not.toContain('start_chat');
-      });
-
       it('a routed pick that respawns after a newer pick leaves no record: its repeat re-renders', async () => {
         const first = store.applyModelSelection(routedPick);
         await vi.waitFor(() => expect(calls).toContain('apply_pending_changes'));
@@ -9766,26 +9172,6 @@ describe('ChatSessionStore', () => {
 
         await store.applyModelSelection(routedPick);
         await vi.waitFor(() => expect(count('start_chat')).toBe(2));
-
-        expect(count('apply_pending_changes')).toBe(2);
-      });
-
-      it('a re-render that ends after a project switch started leaves no record: back on the project the same pick re-renders', async () => {
-        const pick = store.applyModelSelection(routedPick);
-        await vi.waitFor(() => expect(calls).toContain('apply_pending_changes'));
-        mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
-        mockTauri.dispatchEvent('project_switch_failed', {
-          project: 'test',
-          error: 'switch failed',
-        });
-        pendingRestart.resolve(APPLIED);
-        await pick;
-        expect(callsAfterRestart()).not.toContain('start_chat');
-        TestBed.inject(ProjectStateService).status.set('ready');
-        everyCommandAnswers();
-
-        await store.applyModelSelection(routedPick);
-        await vi.waitFor(() => expect(count('start_chat')).toBe(1));
 
         expect(count('apply_pending_changes')).toBe(2);
       });
@@ -9901,22 +9287,6 @@ describe('ChatSessionStore', () => {
         expect(callsAfterRestart().filter((c) => c === 'start_chat')).toHaveLength(1);
         expect(calls).not.toContain('switch_chat_model');
         expect(store.pendingModelOverride()).toBeNull();
-      });
-
-      it('a re-render that ends after a project switch started respawns nothing and reports nothing', async () => {
-        const pick = store.applyModelSelection(routedPick);
-        await vi.waitFor(() => expect(calls).toContain('apply_pending_changes'));
-        mockTauri.dispatchEvent('project_switch_started', { project: 'other' });
-        mockTauri.dispatchEvent('project_switch_failed', {
-          project: 'test',
-          error: 'switch failed',
-        });
-        pendingRestart.reject(new Error('compose failed'));
-        await pick;
-        await new Promise((r) => setTimeout(r, 0));
-
-        expect(callsAfterRestart()).not.toContain('start_chat');
-        expect(store.modelSelectionError()).toBe('');
       });
 
       it('a start that begins when the re-render ends keeps the chat: no second start', async () => {
@@ -10045,7 +9415,7 @@ describe('ChatSessionStore', () => {
                 ],
               } satisfies ConversationTranscript;
             case 'list_projects':
-              return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
+              return { projects: [{ name: 'test', dir: '/tmp/test' }], default_project: 'test' };
             case 'get_bundle_reconcile_state':
               return MOCK_BUNDLE_RECONCILE_DONE;
             case 'check_containers_running':
@@ -10368,7 +9738,7 @@ describe('ChatSessionStore', () => {
               ],
             } satisfies ConversationTranscript;
           case 'list_projects':
-            return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
+            return { projects: [{ name: 'test', dir: '/tmp/test' }], default_project: 'test' };
           case 'get_bundle_reconcile_state':
             return MOCK_BUNDLE_RECONCILE_DONE;
           case 'check_containers_running':

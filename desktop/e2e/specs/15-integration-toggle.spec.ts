@@ -9,7 +9,7 @@
  * All assertions use data-testid attributes, never UX-volatile text.
  */
 
-import { switchToProject, activeProjectSlug, containersRunning } from '../helpers/projects';
+import { makeDefaultProject, defaultProjectSlug, containersRunning } from '../helpers/projects';
 import { applyPendingChangesAndWait, RESTART_WAIT_MS } from '../helpers/shell';
 import { openIntegrations, toggleIntegration, rowStatus } from '../helpers/llm';
 
@@ -21,8 +21,8 @@ describe('Integration Toggle', function () {
   describe('no-provider project defers (no containers)', function () {
     before(async function () {
       this.timeout(180_000);
-      if ((await activeProjectSlug()) !== NO_LLM_PROJECT) {
-        await switchToProject(NO_LLM_PROJECT);
+      if ((await defaultProjectSlug()) !== NO_LLM_PROJECT) {
+        await makeDefaultProject(NO_LLM_PROJECT);
       }
       await openIntegrations();
     });
@@ -54,8 +54,8 @@ describe('Integration Toggle', function () {
   describe('provider project restarts on toggle', function () {
     before(async function () {
       this.timeout(180_000);
-      await switchToProject(LLM_PROJECT);
-      expect(await activeProjectSlug()).toBe(LLM_PROJECT);
+      await makeDefaultProject(LLM_PROJECT);
+      expect(await defaultProjectSlug()).toBe(LLM_PROJECT);
       await openIntegrations();
     });
 

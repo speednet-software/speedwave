@@ -32,8 +32,8 @@ pub struct MachineSettings {
     /// All registered projects.
     #[serde(default)]
     pub projects: Vec<RegisteredProject>,
-    /// Name of the project Desktop has open.
-    pub active_project: Option<String>,
+    /// Name of the default project.
+    pub default_project: Option<String>,
     /// IDE selected for the bridge.
     pub selected_ide: Option<SelectedIde>,
     /// UI preferences.

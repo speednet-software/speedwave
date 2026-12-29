@@ -1,9 +1,10 @@
 import { describe, it, expect, beforeEach } from 'vitest';
+import { signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ControlChipComponent } from './control-chip.component';
 import { AnthropicModelsService } from '../../services/anthropic-models.service';
 import { ModelPickerService } from '../../services/model-picker.service';
-import { ProjectStateService } from '../../services/project-state.service';
+import { ChatStateService } from '../../services/chat-state.service';
 import { TauriService } from '../../services/tauri.service';
 import { MockTauriService } from '../../testing/mock-tauri.service';
 import type { AnthropicModel } from '../../models/llm';
@@ -59,7 +60,10 @@ describe('ControlChipComponent', () => {
     };
     await TestBed.configureTestingModule({
       imports: [ControlChipComponent],
-      providers: [{ provide: TauriService, useValue: mockTauri }],
+      providers: [
+        { provide: TauriService, useValue: mockTauri },
+        { provide: ChatStateService, useValue: { activeTabProject: signal('acme') } },
+      ],
     }).compileComponents();
 
     fixture = TestBed.createComponent(ControlChipComponent);
@@ -94,7 +98,6 @@ describe('ControlChipComponent', () => {
   });
 
   it('names a model the catalog lacks the way Claude Code lists it', async () => {
-    TestBed.inject(ProjectStateService).activeProject.set('acme');
     await TestBed.inject(ModelPickerService).refresh('acme');
 
     expect(chipText('model', 'claude-nova-1[1m]')).toBe('model -> Nova 1');
@@ -103,7 +106,6 @@ describe('ControlChipComponent', () => {
   it('resolves the default alias to the account default once the rows are known', async () => {
     expect(chipText('model', 'default')).toBe('model -> default');
 
-    TestBed.inject(ProjectStateService).activeProject.set('acme');
     await TestBed.inject(AnthropicModelsService).list();
     await TestBed.inject(ModelPickerService).refresh('acme');
     fixture.detectChanges();

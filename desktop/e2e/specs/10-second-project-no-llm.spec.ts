@@ -11,15 +11,15 @@
  * All assertions use data-testid attributes, never UX-volatile text.
  */
 
-import { switchToProject, activeProjectSlug } from '../helpers/projects';
+import { makeDefaultProject, defaultProjectSlug } from '../helpers/projects';
 
 const SECOND_PROJECT_NAME = 'e2e-second';
 
 describe('No-LLM Chat Gating (second project)', function () {
   before(async function () {
     this.timeout(180_000);
-    await switchToProject(SECOND_PROJECT_NAME);
-    expect(await activeProjectSlug()).toBe(SECOND_PROJECT_NAME);
+    await makeDefaultProject(SECOND_PROJECT_NAME);
+    expect(await defaultProjectSlug()).toBe(SECOND_PROJECT_NAME);
   });
 
   it('blocks /chat with the choose-a-provider surface', async function () {

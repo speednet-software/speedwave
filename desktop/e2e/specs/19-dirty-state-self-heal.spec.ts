@@ -6,7 +6,7 @@ import {
   assertLiveEntriesIntact,
 } from '../helpers/engine';
 import { waitForHealthy } from '../helpers/health';
-import { switchToProject, activeProjectSlug } from '../helpers/projects';
+import { makeDefaultProject, defaultProjectSlug } from '../helpers/projects';
 import { requestBackendRestart, RESTART_WAIT_MS } from '../helpers/shell';
 
 const PROJECT = 'e2e-test';
@@ -21,8 +21,8 @@ function projectEntries(snapshot: Map<string, string>): Map<string, string> {
 describe('Dirty-state self-heal', function () {
   before(async function () {
     this.timeout(180_000);
-    if ((await activeProjectSlug()) !== PROJECT) {
-      await switchToProject(PROJECT);
+    if ((await defaultProjectSlug()) !== PROJECT) {
+      await makeDefaultProject(PROJECT);
     }
   });
 

@@ -8,6 +8,7 @@ import {
   inject,
 } from '@angular/core';
 
+import { ProjectAccessService } from '../../services/project-access.service';
 import { ChatStateService } from '../../services/chat-state.service';
 import { TabSwitcherService } from '../../services/tab-switcher.service';
 import { ChatTabLabelComponent } from './chat-tab-label.component';
@@ -62,13 +63,21 @@ interface SwitcherItem {
 export class ChatTabSwitcherComponent {
   protected readonly switcher = inject(TabSwitcherService);
   private readonly chat = inject(ChatStateService);
+  private readonly access = inject(ProjectAccessService);
 
   protected readonly items = computed<readonly SwitcherItem[]>(() => {
     const tabs = this.chat.tabs();
     const activeId = this.chat.activeTabId();
     return this.switcher.entries().flatMap((id, index) => {
       const store = tabs.get(id);
-      return store ? [{ index, row: chatTabRow(id, store, id === activeId) }] : [];
+      return store
+        ? [
+            {
+              index,
+              row: chatTabRow(id, store, id === activeId, this.access.isReadOnly(store.project)),
+            },
+          ]
+        : [];
     });
   });
 

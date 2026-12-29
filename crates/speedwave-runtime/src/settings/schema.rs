@@ -62,7 +62,7 @@ mod tests {
         let schema = machine_settings_schema();
         for field in [
             "projects",
-            "active_project",
+            "default_project",
             "selected_ide",
             "ui",
             "telemetry",

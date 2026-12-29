@@ -71,7 +71,7 @@ function setupMockTauri(mockTauri: MockTauriService): void {
       case 'list_projects':
         return {
           projects: [{ name: 'test-project', dir: '/tmp/test' }],
-          active_project: 'test-project',
+          default_project: 'test-project',
         };
       case 'get_plugins':
         return cloneMockPlugins();
@@ -100,8 +100,8 @@ describe('PluginsComponent', () => {
     }).compileComponents();
 
     projectState = TestBed.inject(ProjectStateService);
-    projectState.activeProject.set('test-project');
-    projectState.status.set('ready');
+    projectState.viewProject.set('test-project');
+    projectState.setStatus(projectState.viewProject() ?? '', 'ready');
     refreshSpy = vi.spyOn(TestBed.inject(PendingChangesService), 'refresh').mockResolvedValue();
 
     fixture = TestBed.createComponent(PluginsComponent);
@@ -130,7 +130,7 @@ describe('PluginsComponent', () => {
 
   it('should set error when loadPlugins fails', async () => {
     mockTauri.invokeHandler = async (cmd: string) => {
-      if (cmd === 'list_projects') return { projects: [], active_project: 'test' };
+      if (cmd === 'list_projects') return { projects: [], default_project: 'test' };
       if (cmd === 'get_plugins') throw new Error('network error');
       return undefined;
     };
@@ -140,7 +140,7 @@ describe('PluginsComponent', () => {
 
   it('should not load plugins without active project', async () => {
     const projectState = TestBed.inject(ProjectStateService);
-    projectState.activeProject.set(null);
+    projectState.viewProject.set(null);
     const invokeSpy = vi.spyOn(mockTauri, 'invoke');
     await component.ngOnInit();
     expect(invokeSpy).not.toHaveBeenCalledWith('get_plugins', expect.anything());
@@ -234,7 +234,7 @@ describe('PluginsComponent', () => {
         if (cmd === 'list_projects')
           return {
             projects: [{ name: 'test-project', dir: '/tmp/test' }],
-            active_project: 'test-project',
+            default_project: 'test-project',
           };
         if (cmd === 'get_plugins')
           return {
@@ -377,12 +377,28 @@ describe('PluginsComponent', () => {
         if (cmd === 'list_projects')
           return {
             projects: [{ name: 'test-project', dir: '/tmp/test' }],
-            active_project: 'test-project',
+            default_project: 'test-project',
           };
         if (cmd === 'get_plugins') return cloneMockPlugins();
         return undefined;
       };
     }
+
+    it('installs into the project the view shows, not the default project', async () => {
+      await component.ngOnInit();
+      projectState.defaultProject.set('test-project');
+      projectState.viewProject.set('resql');
+      openMock.mockResolvedValue('/tmp/example-plugin-1.0.0.zip');
+      mockTauri.invokeHandler = defaultInstallHandler();
+      const invokeSpy = vi.spyOn(mockTauri, 'invoke');
+
+      await component.installPlugin();
+
+      const installs = invokeSpy.mock.calls.filter(([cmd]) => cmd === 'install_plugin');
+      expect(installs).toEqual([
+        ['install_plugin', { zipPath: '/tmp/example-plugin-1.0.0.zip', project: 'resql' }],
+      ]);
+    });
 
     it('peeks the manifest then invokes install_plugin', async () => {
       await component.ngOnInit();
@@ -395,6 +411,7 @@ describe('PluginsComponent', () => {
       });
       expect(invokeSpy).toHaveBeenCalledWith('install_plugin', {
         zipPath: '/tmp/example-plugin-1.0.0.zip',
+        project: 'test-project',
       });
       expect(component.success).toBe('Plugin installed');
       expect(refreshSpy).toHaveBeenCalledWith();
@@ -447,7 +464,7 @@ describe('PluginsComponent', () => {
         if (cmd === 'list_projects')
           return {
             projects: [{ name: 'test-project', dir: '/tmp/test' }],
-            active_project: 'test-project',
+            default_project: 'test-project',
           };
         if (cmd === 'get_plugins') return cloneMockPlugins();
         return undefined;
@@ -549,7 +566,7 @@ describe('PluginsComponent', () => {
         if (cmd === 'list_projects')
           return Promise.resolve({
             projects: [{ name: 'test-project', dir: '/tmp/test' }],
-            active_project: 'test-project',
+            default_project: 'test-project',
           });
         return Promise.resolve(undefined);
       };
@@ -586,8 +603,8 @@ describe('PluginsComponent', () => {
     });
   });
 
-  describe('project_switch_succeeded event', () => {
-    it('reloads active project and plugins on project_switch_succeeded', async () => {
+  describe('viewed project change', () => {
+    it('reloads the plugins of the newly viewed project', async () => {
       const projectState = TestBed.inject(ProjectStateService);
       await projectState.init();
       await component.ngOnInit();
@@ -598,7 +615,7 @@ describe('PluginsComponent', () => {
           case 'list_projects':
             return {
               projects: [{ name: 'other-project', dir: '/tmp/other' }],
-              active_project: 'other-project',
+              default_project: 'other-project',
             };
           case 'get_plugins':
             return { plugins: [] };
@@ -607,7 +624,7 @@ describe('PluginsComponent', () => {
         }
       };
 
-      mockTauri.dispatchEvent('project_switch_succeeded', { project: 'other-project' });
+      projectState.setViewProject('other-project');
       await fixture.whenStable();
       expect(component.activeProject).toBe('other-project');
       expect(component.plugins).toHaveLength(0);
@@ -646,7 +663,7 @@ describe('PluginsComponent', () => {
           case 'list_projects':
             return {
               projects: [{ name: 'test-project', dir: '/tmp/test' }],
-              active_project: 'test-project',
+              default_project: 'test-project',
             };
           case 'get_plugins':
             return { plugins: [] };
@@ -740,7 +757,7 @@ describe('PluginsComponent', () => {
           case 'list_projects':
             return {
               projects: [{ name: 'test-project', dir: '/tmp/test' }],
-              active_project: 'test-project',
+              default_project: 'test-project',
             };
           case 'get_plugins':
             return {

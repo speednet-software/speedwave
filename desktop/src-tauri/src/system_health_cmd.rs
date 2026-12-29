@@ -167,6 +167,16 @@ fn apply_managed_changes(projects: &[String]) -> Vec<String> {
 }
 
 fn apply_managed_change_now(project: &str) -> Vec<String> {
+    match crate::project_cmd::hold_project_for_apply(project) {
+        Ok(_registered) => apply_managed_change_held(project),
+        Err(refusal) => {
+            log::debug!("the organization change waits for the next read: {refusal}");
+            Vec::new()
+        }
+    }
+}
+
+fn apply_managed_change_held(project: &str) -> Vec<String> {
     let bridges = crate::reconcile::current_bridges_info();
     let result =
         settings::apply_managed_change(&runtime::detect_runtime(), project, Some(&bridges));

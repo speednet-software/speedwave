@@ -67,7 +67,7 @@ describe('PendingChangesBarComponent', () => {
       ],
     });
     projectState = TestBed.inject(ProjectStateService);
-    projectState.activeProject.set('test');
+    projectState.viewProject.set('test');
     fixture = TestBed.createComponent(PendingChangesBarComponent);
     fixture.detectChanges();
   });
@@ -196,7 +196,7 @@ describe('PendingChangesBarComponent', () => {
     await fixture.whenStable();
     expect(service.refresh).toHaveBeenCalledWith('test');
 
-    projectState.activeProject.set('other');
+    projectState.viewProject.set('other');
     await fixture.whenStable();
     fixture.detectChanges();
 

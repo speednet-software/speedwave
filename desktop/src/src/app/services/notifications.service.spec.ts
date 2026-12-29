@@ -1,12 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { Router } from '@angular/router';
 
 import { NotificationsService } from './notifications.service';
 import { TauriService } from './tauri.service';
 import { ChatStateService } from './chat-state.service';
-import { ProjectStateService } from './project-state.service';
 import { MockTauriService } from '../testing/mock-tauri.service';
 import { NOTIFICATION_ACTIVATED_EVENT } from '../models/notifications';
 
@@ -14,14 +12,12 @@ describe('NotificationsService', () => {
   let mockTauri: MockTauriService;
   let activateTab: ReturnType<typeof vi.fn>;
   let navigateByUrl: ReturnType<typeof vi.fn>;
-  const activeProject = signal<string | null>('demo');
 
   function createService(): NotificationsService {
     TestBed.configureTestingModule({
       providers: [
         { provide: TauriService, useValue: mockTauri },
         { provide: ChatStateService, useValue: { activateTab } },
-        { provide: ProjectStateService, useValue: { activeProject } },
         { provide: Router, useValue: { navigateByUrl } },
       ],
     });
@@ -36,7 +32,6 @@ describe('NotificationsService', () => {
     mockTauri = new MockTauriService();
     activateTab = vi.fn();
     navigateByUrl = vi.fn().mockResolvedValue(true);
-    activeProject.set('demo');
   });
 
   it('opens the chat view and the tab of a clicked notification', async () => {
@@ -50,16 +45,14 @@ describe('NotificationsService', () => {
     expect(activateTab).toHaveBeenCalledWith('t-2');
   });
 
-  it('leaves the view alone when the notification belongs to another project', async () => {
+  it('opens the chat and activates the tab whichever project the tab belongs to', async () => {
     const service = createService();
     await service.listenForActivation();
-    activeProject.set('other');
-
-    mockTauri.dispatchEvent(NOTIFICATION_ACTIVATED_EVENT, { project: 'demo', tab_id: 't-2' });
+    mockTauri.dispatchEvent(NOTIFICATION_ACTIVATED_EVENT, { project: 'other', tab_id: 't-2' });
     await settle();
 
-    expect(navigateByUrl).not.toHaveBeenCalled();
-    expect(activateTab).not.toHaveBeenCalled();
+    expect(navigateByUrl).toHaveBeenCalledWith('/chat');
+    expect(activateTab).toHaveBeenCalledWith('t-2');
   });
 
   it('stops routing clicks once unlistened', async () => {

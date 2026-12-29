@@ -4,7 +4,10 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use crate::cli_action::{CliAction, SchemaKind, Scope, SettingInput};
 
 const AFTER_HELP: &str = "\
-The active project is the one selected in Speedwave Desktop; `--project <p>`
+Without a command:
+  speedwave [--project <p>]  Start Claude Code for the default project (or <p>)
+
+The default project is the one marked as default in Speedwave Desktop; `--project <p>`
 overrides it. The working directory does not select the project.
 
 Most commands require Speedwave Desktop to be running.
@@ -65,7 +68,7 @@ enum Command {
     Login(OptionalProject),
     #[command(about = "Delete Claude Code credentials for the project")]
     Logout(OptionalProject),
-    #[command(about = "Rebuild container images for the project")]
+    #[command(about = "Rebuild container images for the default project (or <p>)")]
     Update(OptionalProject),
     #[command(about = "Download the latest speedwave CLI binary")]
     SelfUpdate,
@@ -643,7 +646,10 @@ mod tests {
             ] {
                 assert!(text.contains(command), "{command} missing from: {text}");
             }
-            assert!(text.contains("selected in Speedwave Desktop"), "{text}");
+            assert!(
+                text.contains("marked as default in Speedwave Desktop"),
+                "{text}"
+            );
             assert!(text.contains("https://speedwave.dev/docs"), "{text}");
             for line in [
                 "Exit codes:",
@@ -691,12 +697,12 @@ mod tests {
                 "settings",
                 "get",
                 "--machine",
-                "active_project",
+                "default_project",
                 "--json"
             ]),
             CliAction::SettingsGet {
                 scope: Scope::Machine,
-                path: Some("active_project".to_string()),
+                path: Some("default_project".to_string()),
                 json: true
             }
         );
@@ -740,12 +746,12 @@ mod tests {
                 "settings",
                 "set",
                 "--machine",
-                "active_project",
+                "default_project",
                 "acme"
             ]),
             CliAction::SettingsSet {
                 scope: Scope::Machine,
-                path: "active_project".to_string(),
+                path: "default_project".to_string(),
                 value: SettingInput::Argument("acme".to_string())
             }
         );
@@ -1156,6 +1162,21 @@ mod tests {
         ] {
             assert_eq!(parse_error(parts).exit_code(), 2, "{parts:?}");
         }
+    }
+
+    #[test]
+    fn help_names_the_default_project_for_start_and_update_and_never_the_active_one() {
+        let text = parse_error(&["speedwave", "--help"]).to_string();
+
+        assert!(
+            text.contains("Start Claude Code for the default project (or <p>)"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Rebuild container images for the default project (or <p>)"),
+            "{text}"
+        );
+        assert!(!text.contains("active"), "{text}");
     }
 
     #[test]

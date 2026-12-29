@@ -60,7 +60,10 @@ pub(super) fn split(legacy: &LegacyConfig) -> (MachineSettings, Vec<(String, Pro
                 dir: entry.dir.clone(),
             })
             .collect(),
-        active_project: legacy.active_project.clone(),
+        default_project: legacy
+            .active_project
+            .clone()
+            .filter(|name| legacy.projects.iter().any(|entry| &entry.name == name)),
         selected_ide: legacy.selected_ide.clone(),
         ui: legacy.ui.clone(),
         telemetry: legacy.telemetry.clone(),

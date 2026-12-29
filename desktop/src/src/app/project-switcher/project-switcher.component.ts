@@ -2,47 +2,35 @@ import {
   ChangeDetectionStrategy,
   ChangeDetectorRef,
   Component,
-  OnDestroy,
-  OnInit,
   computed,
   effect,
   inject,
   signal,
 } from '@angular/core';
 import { LoggerService } from '../services/logger.service';
-import { TauriService } from '../services/tauri.service';
-import { listProjects } from '../services/tauri-commands.generated';
+import { CHAT_TAB_LIMIT_NOTICE, ChatStateService } from '../services/chat-state.service';
 import { ProjectStateService } from '../services/project-state.service';
 import { UiStateService } from '../services/ui-state.service';
-import type { ProjectEntry, ProjectList } from '../models/update';
-import { CreateProjectModalComponent } from '../shared/create-project-modal/create-project-modal.component';
+import type { ProjectEntry } from '../models/update';
+import {
+  CreateProjectModalComponent,
+  type CreatedProject,
+} from '../shared/create-project-modal/create-project-modal.component';
 import { IconComponent } from '../shared/icon.component';
 import { SpinIconComponent } from '../shared/spin-icon.component';
 import { TooltipDirective } from '../shared/tooltip.directive';
-import { swatchFor } from './project-swatch';
+import { ProjectSquareComponent } from './project-square.component';
 
-/**
- * Sentinel prefix used by the runtime to mark "active project removal rejected".
- * Must match crates/speedwave-runtime/src/project.rs::REMOVE_ACTIVE_PROJECT_ERR_PREFIX.
- */
-const ACTIVE_PROJECT_ERR_PREFIX = 'active_project_removal: ';
-
-/**
- * Strips the runtime sentinel prefix so the user sees the human-readable message. Exported for unit testing.
- * @param msg - Raw backend error message that may carry the sentinel prefix.
- */
-export function cleanRemoveErrorMessage(msg: string): string {
-  const idx = msg.indexOf(ACTIVE_PROJECT_ERR_PREFIX);
-  return idx >= 0 ? msg.slice(idx + ACTIVE_PROJECT_ERR_PREFIX.length) : msg;
-}
-
-/**
- * Project switcher dropdown — toggled from the chat header / command palette; visibility is
- * wired to {@link UiStateService.projectSwitcherOpen}. `showAddForm` tracks the inline "Add project" form's own collapse state.
- */
+/** Project menu of the views outside the chat. */
 @Component({
   selector: 'app-project-switcher',
-  imports: [CreateProjectModalComponent, IconComponent, SpinIconComponent, TooltipDirective],
+  imports: [
+    CreateProjectModalComponent,
+    IconComponent,
+    ProjectSquareComponent,
+    SpinIconComponent,
+    TooltipDirective,
+  ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     @if (ui.projectSwitcherOpen()) {
@@ -78,7 +66,16 @@ export function cleanRemoveErrorMessage(msg: string): string {
                     role="alertdialog"
                     aria-label="Confirm remove project"
                   >
-                    <span class="mono truncate text-[11.5px] text-[var(--ink-dim)]">Sure?</span>
+                    <span class="mono truncate text-[11.5px] text-[var(--ink-dim)]"
+                      >Sure?
+                      @if (openTabCount(entry.project.name); as tabs) {
+                        <span
+                          [attr.data-testid]="'project-switcher-confirm-tabs-' + entry.project.name"
+                        >
+                          {{ tabs }} open {{ tabs === 1 ? 'tab' : 'tabs' }} will close.</span
+                        >
+                      }
+                    </span>
                     <div class="flex shrink-0 items-center gap-1">
                       <button
                         type="button"
@@ -106,15 +103,9 @@ export function cleanRemoveErrorMessage(msg: string): string {
                     [attr.data-testid]="'project-switcher-item-' + entry.project.name"
                     [disabled]="rowDisabled"
                     [attr.aria-current]="entry.isActive ? 'true' : null"
-                    (click)="switchProject(entry.project.name)"
+                    (click)="viewProject(entry.project.name)"
                   >
-                    <div
-                      class="mono inline-flex h-4 w-4 flex-shrink-0 items-center justify-center rounded-sm px-0.5 text-[8px] font-bold leading-none text-[#07090f]"
-                      [style.background]="entry.swatch"
-                      aria-hidden="true"
-                    >
-                      {{ entry.project.name.slice(0, 2).toLowerCase() }}
-                    </div>
+                    <app-project-square [name]="entry.project.name" />
                     <span
                       class="mono truncate text-[12px]"
                       [class]="entry.isActive ? 'text-[var(--ink-mute)]' : 'text-[var(--ink-dim)]'"
@@ -123,7 +114,25 @@ export function cleanRemoveErrorMessage(msg: string): string {
                     @if (entry.isActive) {
                       <span class="sr-only">current project</span>
                     }
+                    @if (entry.isDefault) {
+                      <span
+                        class="pill flex-shrink-0"
+                        [attr.data-testid]="'project-switcher-default-' + entry.project.name"
+                        >default</span
+                      >
+                    }
                   </button>
+                  @if (!entry.isDefault && removingName() === null) {
+                    <button
+                      type="button"
+                      class="mono flex shrink-0 items-center px-1 text-[10px] text-[var(--ink-mute)] opacity-0 hover:text-[var(--ink)] focus:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
+                      [attr.data-testid]="'project-switcher-make-default-' + entry.project.name"
+                      [attr.aria-label]="'Make ' + entry.project.name + ' the default project'"
+                      (click)="makeDefault(entry.project.name)"
+                    >
+                      make default
+                    </button>
+                  }
                   @if (removing) {
                     <span
                       class="mono inline-flex shrink-0 items-center gap-1 px-1 text-[10px] text-[var(--ink-mute)]"
@@ -176,6 +185,16 @@ export function cleanRemoveErrorMessage(msg: string): string {
             }
           </div>
 
+          @if (addNotice(); as notice) {
+            <div
+              class="mono border-t border-[var(--line)] px-3 py-2 text-[11px] text-[var(--amber)]"
+              data-testid="project-switcher-add-notice"
+              role="status"
+            >
+              {{ notice }}
+            </div>
+          }
+
           <!-- Footer: opens the shared create-project modal -->
           <div class="border-t border-[var(--line)] p-1">
             <button
@@ -195,16 +214,13 @@ export function cleanRemoveErrorMessage(msg: string): string {
       [open]="showAddForm()"
       [dismissible]="true"
       command="add_project"
-      (created)="onProjectAdded()"
+      (created)="onProjectAdded($event)"
       (closed)="closeAddForm()"
     />
   `,
 })
-export class ProjectSwitcherComponent implements OnInit, OnDestroy {
-  /** Backend-loaded list of projects, refreshed on settled events. */
-  readonly projects = signal<ProjectEntry[]>([]);
-  /** Slug of the currently active project — drives the "current" pill. */
-  readonly activeProject = signal<string | null>(null);
+export class ProjectSwitcherComponent {
+  readonly addNotice = signal<string>('');
 
   /** Whether the shared create-project modal is currently visible. */
   readonly showAddForm = signal<boolean>(false);
@@ -229,10 +245,10 @@ export class ProjectSwitcherComponent implements OnInit, OnDestroy {
   readonly visibleProjects = computed(() => this.projectsWithMeta());
 
   private cdr = inject(ChangeDetectorRef);
-  private tauri = inject(TauriService);
   private projectState = inject(ProjectStateService);
+  private chat = inject(ChatStateService);
   private logger = inject(LoggerService);
-  private unsubProjectSettled: (() => void) | null = null;
+  private readonly projects = this.projectState.projects;
 
   /** Registers reactive cleanup of transient pending/error state. */
   constructor() {
@@ -255,52 +271,53 @@ export class ProjectSwitcherComponent implements OnInit, OnDestroy {
     });
   }
 
-  /** Loads available projects from the backend on initialization. */
-  async ngOnInit(): Promise<void> {
-    try {
-      const result = await listProjects<ProjectList>(this.tauri);
-      this.projects.set(result.projects);
-      this.activeProject.set(result.active_project);
-    } catch {}
-
-    this.unsubProjectSettled = this.projectState.onProjectSettled(async () => {
-      try {
-        const result = await listProjects<ProjectList>(this.tauri);
-        this.projects.set(result.projects);
-        this.activeProject.set(result.active_project);
-      } catch (err) {
-        this.logger.error(`project settled: failed to refresh project list: ${String(err)}`);
-      }
-    });
-  }
-
-  /** Unsubscribes from the project settled listener. */
-  ngOnDestroy(): void {
-    if (this.unsubProjectSettled) {
-      this.unsubProjectSettled();
-      this.unsubProjectSettled = null;
-    }
+  /**
+   * Shows a project in the views outside the chat.
+   * @param name - The name of the project to show.
+   */
+  viewProject(name: string): void {
+    this.ui.closeProjectSwitcher();
+    this.showAddForm.set(false);
+    this.projectState.setViewProject(name);
+    this.cdr.markForCheck();
   }
 
   /**
-   * Switches the active project to the specified one and closes the dropdown.
-   * @param name - The name of the project to switch to.
+   * Makes a project the default.
+   * @param name - The project name.
    */
-  async switchProject(name: string): Promise<void> {
-    this.ui.closeProjectSwitcher();
-    this.showAddForm.set(false);
+  async makeDefault(name: string): Promise<void> {
     try {
-      await this.projectState.switchProject(name);
+      await this.projectState.makeDefault(name);
     } catch (err) {
-      this.logger.error(`Failed to switch project: ${String(err)}`);
+      this.logger.error(`Failed to set the default project: ${String(err)}`);
     }
     this.cdr.markForCheck();
   }
 
-  /** Resumes UI flow once the create-project modal has registered a new project. */
-  onProjectAdded(): void {
+  /**
+   * Counts the open tabs of a project.
+   * @param name - The project name.
+   */
+  openTabCount(name: string): number {
+    return Array.from(this.chat.tabs().values()).filter((store) => store.project === name).length;
+  }
+
+  /**
+   * Opens a tab in a project that was just added.
+   * @param created - The project that was registered.
+   */
+  async onProjectAdded(created: CreatedProject): Promise<void> {
     this.showAddForm.set(false);
     this.ui.closeProjectSwitcher();
+    await this.projectState.reloadProjects();
+    if (this.chat.canOpenTab()) {
+      this.addNotice.set('');
+      await this.chat.openTab(created.name);
+    } else {
+      this.addNotice.set(CHAT_TAB_LIMIT_NOTICE);
+      this.ui.toggleProjectSwitcher();
+    }
     this.cdr.markForCheck();
   }
 
@@ -312,6 +329,7 @@ export class ProjectSwitcherComponent implements OnInit, OnDestroy {
 
   /** Opens the shared create-project modal from the dropdown footer. */
   openAddForm(): void {
+    this.addNotice.set('');
     this.ui.closeProjectSwitcher();
     this.showAddForm.set(true);
     this.cdr.markForCheck();
@@ -351,7 +369,7 @@ export class ProjectSwitcherComponent implements OnInit, OnDestroy {
       this.removeError.set(null);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      this.removeError.set({ msg: cleanRemoveErrorMessage(msg), project: name });
+      this.removeError.set({ msg, project: name });
       this.logger.error(`Failed to remove project: ${msg}`);
     } finally {
       this.removingName.set(null);
@@ -359,17 +377,17 @@ export class ProjectSwitcherComponent implements OnInit, OnDestroy {
     this.cdr.markForCheck();
   }
 
-  /** Decorates the project list with swatch color and active flag. */
   private projectsWithMeta(): ReadonlyArray<{
     project: ProjectEntry;
-    swatch: string;
     isActive: boolean;
+    isDefault: boolean;
   }> {
-    const active = this.activeProject();
-    return this.projects().map((project, index) => ({
+    const viewed = this.projectState.viewProject();
+    const defaultProject = this.projectState.defaultProject();
+    return this.projects().map((project) => ({
       project,
-      swatch: swatchFor(index),
-      isActive: project.name === active,
+      isActive: project.name === viewed,
+      isDefault: project.name === defaultProject,
     }));
   }
 }

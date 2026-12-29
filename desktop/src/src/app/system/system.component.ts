@@ -109,7 +109,7 @@ const KEY_TARGETS = new Map<string, (index: number, count: number) => number>([
           type="button"
           class="mono flex-shrink-0 self-center rounded border border-[var(--line-strong)] bg-[var(--bg-2)] px-2 py-1 text-[11px] text-[var(--ink)] hover:bg-[var(--bg-3)] disabled:opacity-40 disabled:cursor-not-allowed"
           data-testid="logs-export"
-          [disabled]="diagnosticsExporting() || !projectState.activeProject()"
+          [disabled]="diagnosticsExporting() || !projectState.viewProject()"
           (click)="exportDiagnostics()"
           appTooltip="Collects app logs, container logs, and system info from the chosen time window into a sanitized ZIP (no tokens or secrets)."
           placement="bottom"
@@ -199,7 +199,7 @@ export class SystemComponent {
   }
 
   protected async exportDiagnostics(): Promise<void> {
-    const project = this.projectState.activeProject();
+    const project = this.projectState.viewProject();
     if (!project) return;
     this.diagnosticsExporting.set(true);
     this.diagnosticsPath.set('');

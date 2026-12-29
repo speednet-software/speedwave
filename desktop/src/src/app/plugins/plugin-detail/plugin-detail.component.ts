@@ -48,7 +48,7 @@ import { BridgeConnectionComponent } from '../bridge-connection/bridge-connectio
 export type PluginDetailTab = 'dashboard' | 'settings' | 'changelog' | 'logs';
 
 /** Shown when a mutation is attempted with no active project / loaded plugin. */
-const NO_ACTIVE_PROJECT_MSG = 'No active project — open or create a project first.';
+const NO_PROJECT_MSG = 'No project selected: open or create a project first.';
 
 /** Detail page for a single plugin with Dashboard / Settings / Changelog / Logs tabs. */
 @Component({
@@ -672,7 +672,7 @@ export class PluginDetailComponent implements OnInit, OnDestroy {
     successMsg: string
   ): Promise<boolean> {
     if (!this.plugin || !this.activeProject) {
-      this.error = NO_ACTIVE_PROJECT_MSG;
+      this.error = NO_PROJECT_MSG;
       this.cdr.markForCheck();
       return false;
     }
@@ -857,7 +857,7 @@ export class PluginDetailComponent implements OnInit, OnDestroy {
   }
 
   private loadActiveProject(): void {
-    this.activeProject = this.projectState.activeProject();
+    this.activeProject = this.projectState.viewProject();
   }
 
   private async loadPlugin(slug: string): Promise<void> {

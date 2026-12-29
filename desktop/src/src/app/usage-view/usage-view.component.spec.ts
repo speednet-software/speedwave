@@ -37,7 +37,8 @@ describe('UsageViewComponent', () => {
   async function setup(activeProject: string | null) {
     const invoke = vi.fn().mockResolvedValue(emptySummary());
     const projectState = {
-      activeProject: signal(activeProject),
+      viewProject: signal(activeProject),
+      defaultProject: signal(activeProject),
       projects: activeProject ? [{ name: activeProject }] : [],
       onChange: () => () => undefined,
       onProjectReady: () => () => undefined,
@@ -78,7 +79,7 @@ describe('UsageViewComponent', () => {
       providers: [{ provide: TauriService, useValue: { invoke, listen: vi.fn() } }],
     }).compileComponents();
     const projectState = TestBed.inject(ProjectStateService);
-    projectState.activeProject.set('alpha');
+    projectState.viewProject.set('alpha');
 
     const fixture = TestBed.createComponent(UsageViewComponent);
     fixture.autoDetectChanges();
@@ -86,7 +87,7 @@ describe('UsageViewComponent', () => {
     await flushMicrotasks();
     expect(invoke).toHaveBeenCalledWith('get_llm_usage', { project: 'alpha' });
 
-    projectState.activeProject.set('beta');
+    projectState.viewProject.set('beta');
     await fixture.whenStable();
     await flushMicrotasks();
     await fixture.whenStable();

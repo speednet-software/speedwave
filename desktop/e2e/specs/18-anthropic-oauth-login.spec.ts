@@ -16,7 +16,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
-import { switchToProject, activeProjectSlug, containersRunning } from '../helpers/projects';
+import { makeDefaultProject, defaultProjectSlug, containersRunning } from '../helpers/projects';
 import { openSettings } from '../helpers/llm';
 
 const NO_LLM_PROJECT = 'e2e-second';
@@ -35,8 +35,8 @@ function cliPath(): string {
 describe('Anthropic OAuth Login (no-provider first start)', function () {
   before(async function () {
     this.timeout(180_000);
-    if ((await activeProjectSlug()) !== NO_LLM_PROJECT) {
-      await switchToProject(NO_LLM_PROJECT);
+    if ((await defaultProjectSlug()) !== NO_LLM_PROJECT) {
+      await makeDefaultProject(NO_LLM_PROJECT);
     }
   });
 

@@ -1,10 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { ProjectSwitcherComponent, cleanRemoveErrorMessage } from './project-switcher.component';
+import { ProjectSwitcherComponent } from './project-switcher.component';
 import { LoggerService } from '../services/logger.service';
 import { TauriService } from '../services/tauri.service';
 import { ProjectStateService } from '../services/project-state.service';
+import { ChatStateService } from '../services/chat-state.service';
 import { UiStateService } from '../services/ui-state.service';
 import { MockTauriService } from '../testing/mock-tauri.service';
 import { createDeferred } from '../testing/deferred';
@@ -26,7 +27,7 @@ describe('ProjectSwitcherComponent', () => {
     mockTauri.invokeHandler = async (cmd: string) => {
       switch (cmd) {
         case 'list_projects':
-          return { projects: [], active_project: null };
+          return { projects: [], default_project: null };
         default:
           return undefined;
       }
@@ -36,7 +37,10 @@ describe('ProjectSwitcherComponent', () => {
       imports: [ProjectSwitcherComponent],
       providers: [
         { provide: TauriService, useValue: mockTauri },
-        { provide: LoggerService, useValue: { error: mockLogError } },
+        {
+          provide: LoggerService,
+          useValue: { error: mockLogError, debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
+        },
       ],
     }).compileComponents();
 
@@ -48,8 +52,8 @@ describe('ProjectSwitcherComponent', () => {
   });
 
   it('has correct initial state', () => {
-    expect(component.projects()).toEqual([]);
-    expect(component.activeProject()).toBeNull();
+    expect(projectState.projects()).toEqual([]);
+    expect(projectState.viewProject()).toBeNull();
     expect(component.showAddForm()).toBe(false);
     expect(component.pendingDeleteName()).toBeNull();
   });
@@ -92,8 +96,8 @@ describe('ProjectSwitcherComponent', () => {
     });
   });
 
-  describe('ngOnInit()', () => {
-    it('loads projects and sets active project', async () => {
+  describe('choosing a project', () => {
+    beforeEach(async () => {
       mockTauri.invokeHandler = async (cmd: string) => {
         if (cmd === 'list_projects')
           return {
@@ -101,56 +105,64 @@ describe('ProjectSwitcherComponent', () => {
               { name: 'alpha', dir: '/tmp/alpha' },
               { name: 'beta', dir: '/tmp/beta' },
             ],
-            active_project: 'beta',
+            default_project: 'alpha',
           };
         return undefined;
       };
-
-      const invokeSpy = vi.spyOn(mockTauri, 'invoke');
-      await component.ngOnInit();
-
-      expect(invokeSpy).toHaveBeenCalledWith('list_projects');
-      expect(component.projects()).toEqual([
-        { name: 'alpha', dir: '/tmp/alpha' },
-        { name: 'beta', dir: '/tmp/beta' },
-      ]);
-      expect(component.activeProject()).toBe('beta');
+      await projectState.init();
     });
 
-    it('keeps defaults when invoke fails', async () => {
-      mockTauri.invokeHandler = async () => {
-        throw new Error('not in tauri');
-      };
-
-      await component.ngOnInit();
-
-      expect(component.projects()).toEqual([]);
-      expect(component.activeProject()).toBeNull();
-    });
-  });
-
-  describe('switchProject()', () => {
-    it('invokes switch_project via ProjectStateService and closes dropdown', async () => {
+    it('viewProject() shows the project in the views and closes the dropdown without touching the backend', () => {
       ui.toggleProjectSwitcher();
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
 
-      await component.switchProject('acme');
+      component.viewProject('beta');
 
-      expect(invokeSpy).toHaveBeenCalledWith('switch_project', { name: 'acme' });
+      expect(projectState.viewProject()).toBe('beta');
+      expect(projectState.defaultProject()).toBe('alpha');
+      expect(invokeSpy).not.toHaveBeenCalled();
       expect(ui.projectSwitcherOpen()).toBe(false);
     });
 
-    it('logs error via plugin-log on failure', async () => {
+    it('marks the default project and offers "make default" on the others only', () => {
       ui.toggleProjectSwitcher();
+      fixture.detectChanges();
+
+      expect(
+        fixture.nativeElement.querySelector('[data-testid="project-switcher-default-alpha"]')
+      ).not.toBeNull();
+      expect(
+        fixture.nativeElement.querySelector('[data-testid="project-switcher-default-beta"]')
+      ).toBeNull();
+      expect(
+        fixture.nativeElement.querySelector('[data-testid="project-switcher-make-default-alpha"]')
+      ).toBeNull();
+      expect(
+        fixture.nativeElement.querySelector('[data-testid="project-switcher-make-default-beta"]')
+      ).not.toBeNull();
+    });
+
+    it('makeDefault() calls set_default_project and moves the default marker', async () => {
+      const invokeSpy = vi.spyOn(mockTauri, 'invoke');
+
+      await component.makeDefault('beta');
+
+      expect(invokeSpy).toHaveBeenCalledWith('set_default_project', { name: 'beta' });
+      expect(projectState.defaultProject()).toBe('beta');
+    });
+
+    it('makeDefault() logs the backend error and keeps the default', async () => {
       mockTauri.invokeHandler = async (cmd: string) => {
-        if (cmd === 'switch_project') throw new Error('switch failed');
+        if (cmd === 'set_default_project') throw new Error("Project 'nope' not found");
         return undefined;
       };
 
-      await component.switchProject('bad-project');
+      await component.makeDefault('nope');
 
-      expect(mockLogError).toHaveBeenCalledWith('Failed to switch project: Error: switch failed');
-      expect(ui.projectSwitcherOpen()).toBe(false);
+      expect(mockLogError).toHaveBeenCalledWith(
+        "Failed to set the default project: Error: Project 'nope' not found"
+      );
+      expect(projectState.defaultProject()).toBe('alpha');
     });
   });
 
@@ -171,12 +183,33 @@ describe('ProjectSwitcherComponent', () => {
       expect(ui.projectSwitcherOpen()).toBe(false);
     });
 
-    it('onProjectAdded() closes both the modal and the switcher dropdown', () => {
+    it('onProjectAdded() closes the modal and the dropdown and opens a tab in the new project', async () => {
       ui.toggleProjectSwitcher();
       component.openAddForm();
-      component.onProjectAdded();
+      const chat = TestBed.inject(ChatStateService);
+      const openTab = vi.spyOn(chat, 'openTab').mockResolvedValue('t1');
+
+      await component.onProjectAdded({ name: 'gamma', dir: '/tmp/gamma' });
+
       expect(component.showAddForm()).toBe(false);
       expect(ui.projectSwitcherOpen()).toBe(false);
+      expect(openTab).toHaveBeenCalledWith('gamma');
+    });
+
+    it('onProjectAdded() at the tab limit opens no tab and says so in the dropdown', async () => {
+      const chat = TestBed.inject(ChatStateService);
+      vi.spyOn(chat, 'canOpenTab').mockReturnValue(false);
+      const openTab = vi.spyOn(chat, 'openTab');
+
+      await component.onProjectAdded({ name: 'gamma', dir: '/tmp/gamma' });
+      fixture.detectChanges();
+
+      expect(openTab).not.toHaveBeenCalled();
+      expect(component.addNotice()).toBe('Maximum 10 tabs. Close a tab to open another.');
+      expect(
+        fixture.nativeElement.querySelector('[data-testid="project-switcher-add-notice"]')
+          ?.textContent
+      ).toContain('Maximum 10 tabs. Close a tab to open another.');
     });
   });
 
@@ -190,11 +223,11 @@ describe('ProjectSwitcherComponent', () => {
               { name: 'speedwave-plugins', dir: '/tmp/sw-plugins' },
               { name: 'experiments', dir: '/tmp/exp' },
             ],
-            active_project: 'speedwave',
+            default_project: 'speedwave',
           };
         return undefined;
       };
-      await component.ngOnInit();
+      await projectState.init();
     });
 
     it('returns every project unfiltered', () => {
@@ -242,56 +275,6 @@ describe('ProjectSwitcherComponent', () => {
     });
   });
 
-  describe('project_switch_succeeded event', () => {
-    it('refreshes project list on project_switch_succeeded', async () => {
-      mockTauri.invokeHandler = async (cmd: string) => {
-        if (cmd === 'list_projects')
-          return {
-            projects: [{ name: 'alpha', dir: '/tmp/alpha' }],
-            active_project: 'alpha',
-          };
-        return undefined;
-      };
-
-      await projectState.init();
-      await component.ngOnInit();
-      expect(component.activeProject()).toBe('alpha');
-
-      mockTauri.invokeHandler = async (cmd: string) => {
-        if (cmd === 'list_projects')
-          return {
-            projects: [
-              { name: 'alpha', dir: '/tmp/alpha' },
-              { name: 'beta', dir: '/tmp/beta' },
-            ],
-            active_project: 'beta',
-          };
-        return undefined;
-      };
-
-      mockTauri.dispatchEvent('project_switch_succeeded', { project: 'beta' });
-      await fixture.whenStable();
-
-      expect(component.projects()).toEqual([
-        { name: 'alpha', dir: '/tmp/alpha' },
-        { name: 'beta', dir: '/tmp/beta' },
-      ]);
-      expect(component.activeProject()).toBe('beta');
-    });
-
-    it('cleans up project settled listener on destroy', async () => {
-      await projectState.init();
-      await component.ngOnInit();
-      expect(
-        (component as unknown as { unsubProjectSettled: unknown })['unsubProjectSettled']
-      ).not.toBeNull();
-      component.ngOnDestroy();
-      expect(
-        (component as unknown as { unsubProjectSettled: unknown })['unsubProjectSettled']
-      ).toBeNull();
-    });
-  });
-
   describe('remove project', () => {
     beforeEach(async () => {
       mockTauri.invokeHandler = async (cmd: string) => {
@@ -301,12 +284,11 @@ describe('ProjectSwitcherComponent', () => {
               { name: 'alpha', dir: '/tmp/alpha' },
               { name: 'beta', dir: '/tmp/beta' },
             ],
-            active_project: 'alpha',
+            default_project: 'alpha',
           };
         return undefined;
       };
       await projectState.init();
-      await component.ngOnInit();
       ui.toggleProjectSwitcher();
       fixture.detectChanges();
     });
@@ -318,6 +300,43 @@ describe('ProjectSwitcherComponent', () => {
       expect(
         fixture.nativeElement.querySelector('[data-testid="project-switcher-confirm-beta"]')
       ).not.toBeNull();
+    });
+
+    it('the confirm prompt counts the open tabs of the project that goes', async () => {
+      const chat = TestBed.inject(ChatStateService);
+      await chat.openTab('beta');
+      await chat.openTab('beta');
+      await chat.openTab('alpha');
+      component.requestRemove('beta');
+      fixture.detectChanges();
+      const count = fixture.nativeElement.querySelector(
+        '[data-testid="project-switcher-confirm-tabs-beta"]'
+      );
+      expect(count.textContent.trim()).toBe('2 open tabs will close.');
+    });
+
+    it('the confirm prompt says "tab" for a single open tab', async () => {
+      const chat = TestBed.inject(ChatStateService);
+      await chat.openTab('beta');
+      component.requestRemove('beta');
+      fixture.detectChanges();
+      const count = fixture.nativeElement.querySelector(
+        '[data-testid="project-switcher-confirm-tabs-beta"]'
+      );
+      expect(count.textContent.trim()).toBe('1 open tab will close.');
+    });
+
+    it('the confirm prompt names no tabs when the project has none open', async () => {
+      const chat = TestBed.inject(ChatStateService);
+      await chat.openTab('alpha');
+      component.requestRemove('beta');
+      fixture.detectChanges();
+      expect(
+        fixture.nativeElement.querySelector('[data-testid="project-switcher-confirm-beta"]')
+      ).not.toBeNull();
+      expect(
+        fixture.nativeElement.querySelector('[data-testid="project-switcher-confirm-tabs-beta"]')
+      ).toBeNull();
     });
 
     it('cancelRemove() restores the row without invoking the backend', () => {
@@ -349,12 +368,11 @@ describe('ProjectSwitcherComponent', () => {
               { name: 'beta', dir: '/tmp/beta' },
               { name: 'gamma', dir: '/tmp/gamma' },
             ],
-            active_project: 'alpha',
+            default_project: 'alpha',
           };
         return undefined;
       };
-      mockTauri.dispatchEvent('project_switch_succeeded', { project: 'alpha' });
-      await fixture.whenStable();
+      await projectState.reloadProjects();
       component.requestRemove('beta');
       const inFlight = component.confirmRemove('beta');
       fixture.detectChanges();
@@ -412,33 +430,22 @@ describe('ProjectSwitcherComponent', () => {
       ).not.toBeNull();
     });
 
-    it('surfaces backend error inline and strips the runtime sentinel prefix', async () => {
+    it('confirmRemove() shows the backend error under the row and logs it', async () => {
       mockTauri.invokeHandler = async (cmd: string) => {
-        if (cmd === 'remove_project')
-          throw new Error(
-            "active_project_removal: Cannot remove the active project 'beta'. Switch first."
-          );
-        if (cmd === 'list_projects')
-          return {
-            projects: [
-              { name: 'alpha', dir: '/tmp/alpha' },
-              { name: 'beta', dir: '/tmp/beta' },
-            ],
-            active_project: 'alpha',
-          };
+        if (cmd === 'remove_project') throw new Error("Project 'beta' not found");
         return undefined;
       };
+
       await component.confirmRemove('beta');
       fixture.detectChanges();
-      expect(component.removeError()).toEqual({
-        msg: "Cannot remove the active project 'beta'. Switch first.",
-        project: 'beta',
-      });
+
       const inline = fixture.nativeElement.querySelector(
         '[data-testid="project-switcher-remove-error-beta"]'
       );
-      expect(inline).not.toBeNull();
-      expect(mockLogError).toHaveBeenCalled();
+      expect(inline?.textContent).toContain("Project 'beta' not found");
+      expect(mockLogError).toHaveBeenCalledWith(
+        "Failed to remove project: Project 'beta' not found"
+      );
     });
 
     it('clears pendingDeleteName and removeError when the dropdown closes', () => {
@@ -456,15 +463,11 @@ describe('ProjectSwitcherComponent', () => {
         if (cmd === 'list_projects')
           return {
             projects: [{ name: 'alpha', dir: '/tmp/alpha' }],
-            active_project: 'alpha',
+            default_project: 'alpha',
           };
         return undefined;
       };
-      const refreshed = await mockTauri.invoke<{
-        projects: { name: string; dir: string }[];
-        active_project: string;
-      }>('list_projects');
-      component.projects.set(refreshed.projects);
+      await projectState.reloadProjects();
       fixture.detectChanges();
       expect(component.pendingDeleteName()).toBeNull();
     });
@@ -479,20 +482,5 @@ describe('ProjectSwitcherComponent', () => {
       );
       expect(inactiveTrash).not.toBeNull();
     });
-  });
-});
-
-describe('cleanRemoveErrorMessage', () => {
-  it('strips the sentinel prefix', () => {
-    expect(
-      cleanRemoveErrorMessage("active_project_removal: Cannot remove the active project 'beta'.")
-    ).toBe("Cannot remove the active project 'beta'.");
-  });
-
-  it('returns the message unchanged when no sentinel prefix is present', () => {
-    expect(cleanRemoveErrorMessage('Some other backend failure')).toBe(
-      'Some other backend failure'
-    );
-    expect(cleanRemoveErrorMessage('')).toBe('');
   });
 });

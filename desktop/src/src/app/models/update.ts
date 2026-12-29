@@ -103,7 +103,7 @@ export interface ProjectEntry {
 /** Response from the list_projects Tauri command. */
 export interface ProjectList {
   projects: ProjectEntry[];
-  active_project: string | null;
+  default_project: string | null;
 }
 
 /** Result of a container update operation (rebuild + recreate). */
@@ -125,18 +125,4 @@ export interface BundleReconcileStatus {
   last_error: string | null;
   pending_running_projects: string[];
   applied_bundle_id: string | null;
-}
-
-/** Payload emitted with the `project_switch_failed` Tauri event, with optional CloudStorage failure context. */
-export interface ProjectSwitchFailedPayload {
-  /** The project name that was active before the failed switch (may be null). */
-  project: string | null;
-  /** Full error message (may be user-readable or prefix-encoded). */
-  error: string;
-  /** Structured error kind for frontend routing: `'cloudstorage_tcc_required'` = project dir in CloudStorage with no TCC; `undefined` = generic error, show normal banner. */
-  error_kind?: 'cloudstorage_tcc_required';
-  /** CloudStorage provider display name (e.g. "OneDrive") when error_kind is set. */
-  provider?: string;
-  /** Absolute path to the project directory that triggered the TCC failure. */
-  project_dir?: string;
 }

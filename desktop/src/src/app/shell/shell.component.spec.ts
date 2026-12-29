@@ -6,7 +6,7 @@ import { Router, RouterModule } from '@angular/router';
 import { ShellComponent } from './shell.component';
 import { TauriService } from '../services/tauri.service';
 import { ChatStateService } from '../services/chat-state.service';
-import { ProjectStateService } from '../services/project-state.service';
+import { ProjectStateService, type ProjectStatus } from '../services/project-state.service';
 import { PendingChangesService } from '../services/pending-changes.service';
 import { SecretStoreService } from '../services/secret-store.service';
 import { ThemeService } from '../services/theme.service';
@@ -57,7 +57,14 @@ class FakeChatState {
   readonly activeTabId = this._activeTabId.asReadonly();
   readonly canOpenTab = this._canOpenTab.asReadonly();
 
+  private readonly _hasProject = signal(true);
+  readonly newTabBlockedReason = computed(() =>
+    this._canOpenTab() && this._hasProject() ? '' : 'blocked'
+  );
+
   readonly openTab = vi.fn().mockResolvedValue('new-tab-id');
+  readonly openTabInCurrentProject = vi.fn().mockResolvedValue('new-tab-id');
+  readonly activeTabStatus = signal<ProjectStatus>('ready');
   readonly requestCloseTab = vi.fn().mockResolvedValue(undefined);
   readonly confirmCloseTab = vi.fn().mockResolvedValue(undefined);
   readonly cancelCloseTab = vi.fn();
@@ -70,6 +77,9 @@ class FakeChatState {
   }
   setCanOpenTab(v: boolean): void {
     this._canOpenTab.set(v);
+  }
+  setHasProject(v: boolean): void {
+    this._hasProject.set(v);
   }
   setCloseRequest(id: string | null): void {
     this._closeRequest.set(id);
@@ -108,7 +118,7 @@ describe('ShellComponent', () => {
     flags = new FakeFeatureFlagsService();
     mockTauri.invokeHandler = async (cmd: string) => {
       if (cmd === 'list_projects')
-        return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
+        return { projects: [{ name: 'test', dir: '/tmp/test' }], default_project: 'test' };
       if (cmd === 'get_bundle_reconcile_state') return MOCK_BUNDLE_RECONCILE_DONE;
       if (cmd === 'run_system_check') return undefined;
       if (cmd === 'check_containers_running') return true;
@@ -164,7 +174,7 @@ describe('ShellComponent', () => {
     await vi.waitFor(() =>
       expect(mockTauri.listenHandlers['notification_activated']).toBeDefined()
     );
-    projectState.activeProject.set('test');
+    projectState.viewProject.set('test');
 
     mockTauri.dispatchEvent('notification_activated', { project: 'test', tab_id: 't1' });
 
@@ -222,12 +232,12 @@ describe('ShellComponent', () => {
       if (cmd === 'get_secret_store_status') reads += 1;
       return previous(cmd, args);
     };
-    projectState.activeProject.set('first');
+    projectState.viewProject.set('first');
     fixture.detectChanges();
     await vi.waitFor(() => expect(reads).toBeGreaterThan(0));
     const before = reads;
 
-    projectState.activeProject.set('second');
+    projectState.viewProject.set('second');
     fixture.detectChanges();
 
     await vi.waitFor(() => expect(reads).toBeGreaterThan(before));
@@ -239,67 +249,25 @@ describe('ShellComponent', () => {
     expect(overlay.textContent).toContain('Loading...');
   });
 
-  it('shows blocking-overlay with switching message on project switch', async () => {
-    await component.ngOnInit();
-    mockTauri.dispatchEvent('project_switch_started', { project: 'new' });
-    component['cdr'].markForCheck();
-    fixture.detectChanges();
+  it.each(['checking', 'starting', 'rebuilding', 'error'] as const)(
+    'leaves the app unblocked while the project is %s, the tab shows it',
+    async (status) => {
+      await component.ngOnInit();
+      projectState.bootProject.set('test');
+      projectState.setStatus('test', status);
+      component['cdr'].markForCheck();
+      fixture.detectChanges();
 
-    const overlay = fixture.nativeElement.querySelector('[data-testid="blocking-overlay"]');
-    expect(overlay).not.toBeNull();
-    expect(overlay.textContent).toContain('Switching project...');
-  });
-
-  it('shows rebuilding overlay when reconcile in progress', async () => {
-    await component.ngOnInit();
-    await fixture.whenStable();
-    projectState.status.set('rebuilding');
-    component['cdr'].markForCheck();
-    fixture.detectChanges();
-
-    const overlay = fixture.nativeElement.querySelector('[data-testid="blocking-overlay"]');
-    expect(overlay).not.toBeNull();
-    expect(overlay.textContent).toContain('Rebuilding container images...');
-  });
-
-  it('shows checking overlay when containers checking', async () => {
-    await component.ngOnInit();
-    projectState.status.set('checking');
-    component['cdr'].markForCheck();
-    fixture.detectChanges();
-
-    const overlay = fixture.nativeElement.querySelector('[data-testid="blocking-overlay"]');
-    expect(overlay).not.toBeNull();
-    expect(overlay.textContent).toContain('Checking containers...');
-  });
-
-  it('shows starting overlay when containers starting', async () => {
-    await component.ngOnInit();
-    projectState.status.set('starting');
-    component['cdr'].markForCheck();
-    fixture.detectChanges();
-
-    const overlay = fixture.nativeElement.querySelector('[data-testid="blocking-overlay"]');
-    expect(overlay).not.toBeNull();
-    expect(overlay.textContent).toContain('Starting containers...');
-  });
-
-  it('shows error banner with retry on failure', async () => {
-    await component.ngOnInit();
-    mockTauri.dispatchEvent('project_switch_failed', { project: null, error: 'Switch failed' });
-    component['cdr'].markForCheck();
-    fixture.detectChanges();
-
-    const banner = fixture.nativeElement.querySelector('[data-testid="blocking-error"]');
-    expect(banner).not.toBeNull();
-    expect(banner.textContent).toContain('Switch failed');
-    expect(banner.querySelector('button')).not.toBeNull();
-  });
+      expect(fixture.nativeElement.querySelector('[data-testid="blocking-overlay"]')).toBeNull();
+      expect(fixture.nativeElement.querySelector('[data-testid="blocking-error"]')).toBeNull();
+    }
+  );
 
   it('hides overlay when ready', async () => {
     await component.ngOnInit();
     await fixture.whenStable();
-    projectState.status.set('ready');
+    projectState.bootProject.set('test');
+    projectState.setStatus('test', 'ready');
     component['cdr'].markForCheck();
     fixture.detectChanges();
 
@@ -310,7 +278,8 @@ describe('ShellComponent', () => {
   it('does not overlay no_provider (chat renders its own choose-provider surface)', async () => {
     await component.ngOnInit();
     await fixture.whenStable();
-    projectState.status.set('no_provider');
+    projectState.bootProject.set('test');
+    projectState.setStatus('test', 'no_provider');
     component['cdr'].markForCheck();
     fixture.detectChanges();
 
@@ -318,7 +287,8 @@ describe('ShellComponent', () => {
   });
 
   it('statusMessage returns the no-provider copy', () => {
-    projectState.status.set('no_provider');
+    projectState.bootProject.set('test');
+    projectState.setStatus('test', 'no_provider');
     expect(component.statusMessage).toBe('No LLM provider selected.');
   });
 
@@ -334,25 +304,12 @@ describe('ShellComponent', () => {
     expect(component).toBeTruthy();
   });
 
-  it('dismiss calls projectState.dismissError', async () => {
-    const spy = vi.spyOn(projectState, 'dismissError').mockResolvedValue();
-    await component.dismiss();
-    expect(spy).toHaveBeenCalled();
-    spy.mockRestore();
-  });
-
-  it('retry delegates to projectState.retry', async () => {
-    const spy = vi.spyOn(projectState, 'retry').mockResolvedValue();
-    component.retry();
-    expect(spy).toHaveBeenCalled();
-    spy.mockRestore();
-  });
-
   it('shows fullscreen blocking overlay on check_failed', async () => {
     await component.ngOnInit();
     await fixture.whenStable();
-    projectState.status.set('check_failed');
-    projectState.error = 'WSL2 is not available';
+    projectState.bootProject.set('test');
+    projectState.failStart('test', 'WSL2 is not available');
+    projectState.setStatus('test', 'check_failed');
     component['cdr'].markForCheck();
     fixture.detectChanges();
 
@@ -365,8 +322,9 @@ describe('ShellComponent', () => {
   it('check_failed overlay shows only Retry button, no Dismiss', async () => {
     await component.ngOnInit();
     await fixture.whenStable();
-    projectState.status.set('check_failed');
-    projectState.error = 'prereq failure';
+    projectState.bootProject.set('test');
+    projectState.failStart('test', 'prereq failure');
+    projectState.setStatus('test', 'check_failed');
     component['cdr'].markForCheck();
     fixture.detectChanges();
 
@@ -386,7 +344,8 @@ describe('ShellComponent', () => {
   it('shows spinner with system check message during system_check', async () => {
     await component.ngOnInit();
     await fixture.whenStable();
-    projectState.status.set('system_check');
+    projectState.bootProject.set('test');
+    projectState.setStatus('test', 'system_check');
     component['cdr'].markForCheck();
     fixture.detectChanges();
 
@@ -397,7 +356,8 @@ describe('ShellComponent', () => {
 
   it('does not show blocking overlay when auth_required', async () => {
     await component.ngOnInit();
-    projectState.status.set('auth_required');
+    projectState.bootProject.set('test');
+    projectState.setStatus('test', 'auth_required');
     component['cdr'].markForCheck();
     fixture.detectChanges();
 
@@ -409,7 +369,8 @@ describe('ShellComponent', () => {
 
   it('keeps the Chat nav link visible when status is auth_required', async () => {
     await component.ngOnInit();
-    projectState.status.set('auth_required');
+    projectState.bootProject.set('test');
+    projectState.setStatus('test', 'auth_required');
     component['cdr'].markForCheck();
     fixture.detectChanges();
 
@@ -430,7 +391,8 @@ describe('ShellComponent', () => {
   it('shows Chat nav link when status is ready', async () => {
     await component.ngOnInit();
     await fixture.whenStable();
-    projectState.status.set('ready');
+    projectState.bootProject.set('test');
+    projectState.setStatus('test', 'ready');
     component['cdr'].markForCheck();
     fixture.detectChanges();
 
@@ -451,8 +413,9 @@ describe('ShellComponent', () => {
   it('shows Chat nav link when status is error', async () => {
     await component.ngOnInit();
     await fixture.whenStable();
-    projectState.status.set('error');
-    projectState.error = 'something failed';
+    projectState.bootProject.set('test');
+    projectState.failStart('test', 'something failed');
+    projectState.setStatus('test', 'error');
     component['cdr'].markForCheck();
     fixture.detectChanges();
 
@@ -528,7 +491,7 @@ describe('ShellComponent', () => {
               last_apply_error: null,
             }
           : previous(cmd, args);
-      projectState.activeProject.set('test');
+      projectState.viewProject.set('test');
       await TestBed.inject(PendingChangesService).refresh('test');
       fixture.detectChanges();
     }
@@ -763,13 +726,13 @@ describe('ShellComponent', () => {
 
     it('opens a new tab under the cap', () => {
       pressCmdT();
-      expect(chatState.openTab).toHaveBeenCalled();
+      expect(chatState.openTabInCurrentProject).toHaveBeenCalled();
     });
 
     it('is inert at the tab cap, and never prevents the default browser action', () => {
       chatState.setCanOpenTab(false);
       const event = pressCmdT();
-      expect(chatState.openTab).not.toHaveBeenCalled();
+      expect(chatState.openTabInCurrentProject).not.toHaveBeenCalled();
       expect(event.defaultPrevented).toBe(false);
     });
   });
@@ -783,21 +746,54 @@ describe('ShellComponent', () => {
 
     it('opens a new tab under the cap, same guard as ⌘T', () => {
       pressCmdN();
-      expect(chatState.openTab).toHaveBeenCalled();
+      expect(chatState.openTabInCurrentProject).toHaveBeenCalled();
     });
 
     it('is inert at the tab cap, and never prevents the default browser action', () => {
       chatState.setCanOpenTab(false);
       const event = pressCmdN();
-      expect(chatState.openTab).not.toHaveBeenCalled();
+      expect(chatState.openTabInCurrentProject).not.toHaveBeenCalled();
+      expect(event.defaultPrevented).toBe(false);
+    });
+
+    it('opens nothing and leaves the default action alone when no project is registered', () => {
+      chatState.setHasProject(false);
+      const event = pressCmdN();
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 't', metaKey: true }));
+      expect(chatState.openTabInCurrentProject).not.toHaveBeenCalled();
       expect(event.defaultPrevented).toBe(false);
     });
 
     it('leaves ⌘T working too — two shortcuts, one action', () => {
       pressCmdN();
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 't', metaKey: true }));
-      expect(chatState.openTab).toHaveBeenCalledTimes(2);
+      expect(chatState.openTabInCurrentProject).toHaveBeenCalledTimes(2);
     });
+  });
+
+  describe('Cmd+Shift+N new-tab menu shortcut', () => {
+    it('asks the tab strip to open its project menu in the ready chat view', async () => {
+      await TestBed.inject(Router).navigate(['/chat']);
+      fixture.detectChanges();
+      const ui = TestBed.inject(UiStateService);
+      const before = ui.newTabMenuRequested();
+
+      pressCmdShiftN();
+
+      expect(ui.newTabMenuRequested()).not.toBe(before);
+      expect(chatState.openTabInCurrentProject).not.toHaveBeenCalled();
+    });
+
+    function pressCmdShiftN(): KeyboardEvent {
+      const event = new KeyboardEvent('keydown', {
+        key: 'n',
+        metaKey: true,
+        shiftKey: true,
+        cancelable: true,
+      });
+      document.dispatchEvent(event);
+      return event;
+    }
   });
 
   describe('Cmd+R / Ctrl+R restart-conversation shortcut', () => {
@@ -810,7 +806,8 @@ describe('ShellComponent', () => {
     it('requests a restart when the chat route is active and the project is ready — same gate as the header plus', async () => {
       const router = TestBed.inject(Router);
       await router.navigate(['/chat']);
-      projectState.status.set('ready');
+      projectState.bootProject.set('test');
+      projectState.setStatus('test', 'ready');
       fixture.detectChanges();
       const ui = TestBed.inject(UiStateService);
       const before = ui.restartRequested();
@@ -824,7 +821,8 @@ describe('ShellComponent', () => {
     it('is inert off the chat route (the header plus is not rendered there either)', async () => {
       const router = TestBed.inject(Router);
       await router.navigate(['/settings']);
-      projectState.status.set('ready');
+      projectState.bootProject.set('test');
+      projectState.setStatus('test', 'ready');
       fixture.detectChanges();
       const ui = TestBed.inject(UiStateService);
       const before = ui.restartRequested();
@@ -838,7 +836,9 @@ describe('ShellComponent', () => {
     it('is inert while the project is not ready (compact header, no plus rendered), and never prevents the default — lets WebView2 reload win', async () => {
       const router = TestBed.inject(Router);
       await router.navigate(['/chat']);
-      projectState.status.set('auth_required');
+      projectState.bootProject.set('test');
+      projectState.setStatus('test', 'auth_required');
+      chatState.activeTabStatus.set('auth_required');
       fixture.detectChanges();
       const ui = TestBed.inject(UiStateService);
       const before = ui.restartRequested();
@@ -859,7 +859,8 @@ describe('ShellComponent', () => {
     it('does not fire after the component is destroyed', async () => {
       const router = TestBed.inject(Router);
       await router.navigate(['/chat']);
-      projectState.status.set('ready');
+      projectState.bootProject.set('test');
+      projectState.setStatus('test', 'ready');
       fixture.detectChanges();
       const ui = TestBed.inject(UiStateService);
       const before = ui.restartRequested();
@@ -886,7 +887,8 @@ describe('ShellComponent', () => {
     it('asks the chat to open its find bar on the chat route with a ready project, and eats the key', async () => {
       const router = TestBed.inject(Router);
       await router.navigate(['/chat']);
-      projectState.status.set('ready');
+      projectState.bootProject.set('test');
+      projectState.setStatus('test', 'ready');
       fixture.detectChanges();
       const ui = TestBed.inject(UiStateService);
       const before = ui.findRequested();
@@ -900,7 +902,8 @@ describe('ShellComponent', () => {
     it('takes Ctrl+F the same way, for Windows', async () => {
       const router = TestBed.inject(Router);
       await router.navigate(['/chat']);
-      projectState.status.set('ready');
+      projectState.bootProject.set('test');
+      projectState.setStatus('test', 'ready');
       fixture.detectChanges();
       const ui = TestBed.inject(UiStateService);
       const before = ui.findRequested();
@@ -913,7 +916,8 @@ describe('ShellComponent', () => {
     it('is inert off the chat route and leaves the key to the webview', async () => {
       const router = TestBed.inject(Router);
       await router.navigate(['/settings']);
-      projectState.status.set('ready');
+      projectState.bootProject.set('test');
+      projectState.setStatus('test', 'ready');
       fixture.detectChanges();
       const ui = TestBed.inject(UiStateService);
       const before = ui.findRequested();
@@ -927,7 +931,9 @@ describe('ShellComponent', () => {
     it('is inert while the project is not ready (no message list rendered)', async () => {
       const router = TestBed.inject(Router);
       await router.navigate(['/chat']);
-      projectState.status.set('auth_required');
+      projectState.bootProject.set('test');
+      projectState.setStatus('test', 'auth_required');
+      chatState.activeTabStatus.set('auth_required');
       fixture.detectChanges();
       const ui = TestBed.inject(UiStateService);
       const before = ui.findRequested();
@@ -996,7 +1002,8 @@ describe('ShellComponent', () => {
 
     async function onChat(): Promise<void> {
       await TestBed.inject(Router).navigate(['/chat']);
-      projectState.status.set('ready');
+      projectState.bootProject.set('test');
+      projectState.setStatus('test', 'ready');
       chatState.setTabCount(3);
       fixture.detectChanges();
     }
@@ -1117,7 +1124,14 @@ describe('ShellComponent', () => {
         'the project switcher is open',
         () => TestBed.inject(UiStateService).toggleProjectSwitcher(),
       ],
-      ['the project is not ready', () => projectState.status.set('auth_required')],
+      [
+        'the project is not ready',
+        () => {
+          projectState.bootProject.set('test');
+          projectState.setStatus('test', 'auth_required');
+          chatState.activeTabStatus.set('auth_required');
+        },
+      ],
     ])('is inert while %s', async (_case, arrange) => {
       await onChat();
       arrange();
@@ -1131,7 +1145,8 @@ describe('ShellComponent', () => {
 
     it('is inert off the chat view', async () => {
       await TestBed.inject(Router).navigate(['/settings']);
-      projectState.status.set('ready');
+      projectState.bootProject.set('test');
+      projectState.setStatus('test', 'ready');
       fixture.detectChanges();
 
       press({ key: 'Tab', ctrlKey: true });
