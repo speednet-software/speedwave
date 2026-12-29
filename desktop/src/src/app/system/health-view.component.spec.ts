@@ -665,4 +665,348 @@ describe('HealthViewComponent', () => {
       expect(el('health-service-test-claude')).not.toBeNull();
     });
   });
+
+  describe('memory', () => {
+    const GB = 1024 ** 3;
+    const MB = 1024 ** 2;
+    const withMemory = (
+      overrides: Partial<SystemHealthReport['memory']> = {},
+      projects = [
+        projectWith('test', {
+          services: [
+            makeService('claude', { memory: { used: 2 * GB, limit: 14 * GB } }),
+            makeService('mcp-hub', { memory: { used: 256 * MB, limit: 512 * MB } }),
+          ],
+        }),
+      ]
+    ): SystemHealthReport => {
+      const base = makeSystemHealth({ projects });
+      return { ...base, memory: { ...base.memory, ...overrides } };
+    };
+
+    const memoryLines = (): string[] =>
+      Array.from(
+        fixture.nativeElement.querySelectorAll('[data-testid="health-memory-lines"] > div')
+      ).map((line) =>
+        Array.from((line as HTMLElement).children)
+          .map((part) => part.textContent?.trim())
+          .join(' ')
+      );
+
+    describe('service rows', () => {
+      it('shows used and limit with a bar', async () => {
+        await show(withMemory());
+
+        expect(text('health-service-test-claude')).toContain('2.0 GB / 14.0 GB');
+        expect(
+          el('health-service-test-claude')
+            ?.querySelector('[data-testid="health-service-memory"] i')
+            ?.getAttribute('style')
+        ).toContain('width: 14%');
+      });
+
+      it('says not running for a stopped service', async () => {
+        const stopped = makeServiceIn('mcp-hub', 'stopped');
+        await show(
+          withMemory({}, [projectWith('test', { services: [makeService('claude'), stopped] })])
+        );
+
+        expect(text('health-service-test-mcp-hub')).toContain('not running');
+      });
+
+      it('says memory unknown for a running service without a reading', async () => {
+        await show(withMemory({}, [projectWith('test')]));
+
+        expect(text('health-service-test-claude')).toContain('memory unknown');
+      });
+
+      it('shows a service from 80% of its limit in orange with its percent', async () => {
+        await show(
+          withMemory({}, [
+            projectWith('test', {
+              services: [makeService('claude', { memory: { used: 82, limit: 100 } })],
+            }),
+          ])
+        );
+
+        const row = el('health-service-test-claude') as HTMLElement;
+        expect(row.querySelector('.dot')?.getAttribute('style')).toContain('var(--amber)');
+        expect(text('health-service-test-claude')).toContain('82%');
+      });
+
+      it('keeps a service below 80% of its limit green', async () => {
+        await show(
+          withMemory({}, [
+            projectWith('test', {
+              services: [makeService('claude', { memory: { used: 79, limit: 100 } })],
+            }),
+          ])
+        );
+
+        const row = el('health-service-test-claude') as HTMLElement;
+        expect(row.querySelector('.dot')?.getAttribute('style')).toContain('var(--green)');
+        expect(text('health-service-test-claude')).not.toContain('79%');
+      });
+    });
+
+    describe('project header', () => {
+      it('shows the sum of the memory of its services', async () => {
+        await show(withMemory());
+
+        expect(text('health-project-test')).toContain('2.3 GB RAM');
+      });
+
+      it('shows no sum when no service reports memory', async () => {
+        await show(withMemory({}, [projectWith('test')]));
+
+        expect(el('health-project-memory')).toBeNull();
+      });
+
+      it('uses the colour of the project in the panel bar', async () => {
+        const a = makeService('claude', { memory: { used: GB, limit: 14 * GB } });
+        const b = makeService('claude', { memory: { used: GB, limit: 14 * GB } });
+        await show(
+          withMemory({}, [
+            projectWith('one', { services: [a] }),
+            projectWith('two', { services: [b] }),
+          ])
+        );
+
+        const chips = fixture.nativeElement.querySelectorAll(
+          '[data-testid="health-project-memory"] .dot'
+        );
+        const bar = el('health-memory-bar')?.querySelectorAll('i') as NodeListOf<HTMLElement>;
+        expect(chips[0].style.background).toBe(bar[0].style.background);
+        expect(chips[1].style.background).toBe(bar[1].style.background);
+        expect(chips[0].style.background).not.toBe(chips[1].style.background);
+      });
+    });
+
+    describe('panel', () => {
+      it('shows use of the VM with its percent, the split and the free space', async () => {
+        await show(withMemory({ vm_used: 4 * GB, vm_allocated: 8 * GB }));
+
+        expect(text('health-memory-title')).toBe('4.0 GB of 8.0 GB used in the VM 50%');
+        expect(text('health-memory-legend')).toContain('test 2.3 GB');
+        expect(text('health-memory-legend')).toContain('VM system and cache 1.8 GB');
+        expect(text('health-memory-legend')).toContain('free 4.0 GB');
+        expect(el('health-memory-warning')).toBeNull();
+      });
+
+      it('shows host RAM, the VM allocation and the memory of Desktop and mcp-os', async () => {
+        await show(withMemory());
+
+        expect(memoryLines()).toContain('Host RAM 16.0 GB');
+        expect(memoryLines()).toContain('VM allocation 8.0 GB');
+        expect(memoryLines()).toContain('Speedwave on the host Desktop 256.0 MB · mcp-os 64.0 MB');
+      });
+
+      it('explains the memory the VM process holds on the host', async () => {
+        await show(withMemory({ vm_host_resident: 3 * GB }));
+
+        expect(text('health-memory-vm-process')).toContain('holds 3.0 GB');
+        expect(text('health-memory-vm-process')).toContain('does not hand freed memory back');
+      });
+
+      it('hides the VM process line when the host reading is missing', async () => {
+        await show(withMemory({ vm_host_resident: null }));
+
+        expect(el('health-memory-vm-process')).toBeNull();
+      });
+
+      it('warns from 85% of the VM allocation', async () => {
+        await show(withMemory({ vm_used: 7 * GB, vm_allocated: 8 * GB }));
+
+        expect(text('health-memory-warning')).toBe('VM memory nearly full');
+        expect(el('health-vm')?.querySelector('.dot')?.getAttribute('style')).toContain(
+          'var(--amber)'
+        );
+      });
+
+      it('does not warn below 85% of the VM allocation', async () => {
+        await show(withMemory({ vm_used: 6.5 * GB, vm_allocated: 8 * GB }));
+
+        expect(el('health-memory-warning')).toBeNull();
+        expect(el('health-vm')?.querySelector('.dot')?.getAttribute('style')).toContain(
+          'var(--green)'
+        );
+      });
+    });
+
+    describe('host section', () => {
+      it('shows the VM allocation and use and the memory of mcp-os', async () => {
+        await show(withMemory());
+
+        expect(text('health-vm')).toContain('Lima · 8.0 GB · 2.0 GB used');
+        expect(text('health-mcpos')).toContain('64.0 MB');
+      });
+
+      it('shows no memory number on the PII NER detector and the IDE Bridge', async () => {
+        await show(withMemory());
+
+        expect(text('health-pii-ner')).not.toMatch(/\d+(\.\d)? (MB|GB)/);
+        expect(text('health-bridge')).not.toMatch(/\d+(\.\d)? (MB|GB)/);
+      });
+    });
+
+    describe('warnings', () => {
+      const hotReport = (): SystemHealthReport =>
+        withMemory({}, [
+          projectWith('quiet'),
+          projectWith('hot', {
+            services: [
+              makeService('claude', { memory: { used: 90, limit: 100 } }),
+              makeService('mcp-hub', { memory: { used: 10, limit: 100 } }),
+            ],
+          }),
+        ]);
+
+      it('Needs attention shows a service near its limit and hides the rest', async () => {
+        await show(hotReport());
+
+        await click('health-filter-attention');
+
+        expect(el('health-project-quiet')).toBeNull();
+        expect(el('health-service-hot-claude')).not.toBeNull();
+        expect(el('health-service-hot-mcp-hub')).toBeNull();
+      });
+
+      it('names a service near its limit in the summary', async () => {
+        await show(hotReport());
+
+        expect(text('health-summary-text')).toBe('1 service near the memory limit');
+      });
+
+      it('says the VM memory is the reason when no service needs attention', async () => {
+        await show(withMemory({ vm_used: 7 * GB, vm_allocated: 8 * GB }));
+
+        await click('health-filter-attention');
+
+        expect(text('health-no-projects')).toBe(
+          'No service needs attention. VM memory is nearly full.'
+        );
+      });
+
+      it('names the VM in the summary', async () => {
+        await show(withMemory({ vm_used: 7 * GB, vm_allocated: 8 * GB }));
+
+        expect(text('health-summary-text')).toBe('VM memory nearly full');
+      });
+    });
+
+    describe('reading failed', () => {
+      const failed = (): SystemHealthReport =>
+        withMemory(
+          {
+            read_error: 'nerdctl stats: exit status 1',
+            vm_used: null,
+            vm_host_resident: null,
+          },
+          [
+            projectWith('test', {
+              services: [makeService('claude'), makeServiceIn('mcp-hub', 'exited')],
+            }),
+          ]
+        );
+
+      it('shows the unavailable panel with the message, host RAM and the VM allocation', async () => {
+        await show(failed());
+
+        expect(text('health-memory-title')).toBe('Memory usage unavailable');
+        expect(text('health-memory-error')).toBe('nerdctl stats: exit status 1');
+        expect(memoryLines()).toContain('Host RAM 16.0 GB');
+        expect(memoryLines()).toContain('VM allocation 8.0 GB');
+        expect(el('health-memory-bar')).toBeNull();
+        expect(el('health-memory-vm-process')).toBeNull();
+      });
+
+      it('keeps the service states and shows memory unknown in the running rows', async () => {
+        await show(failed());
+
+        expect(text('health-service-test-claude')).toContain('running');
+        expect(text('health-service-test-claude')).toContain('memory unknown');
+        expect(text('health-service-test-mcp-hub')).toContain('exited (code 137)');
+        expect(el('health-restart-test-claude')).not.toBeNull();
+        expect(el('health-read-error')).toBeNull();
+      });
+
+      it('does not count memory warnings', async () => {
+        const report = failed();
+        await show({
+          ...report,
+          memory: { ...report.memory, vm_used: 90, vm_allocated: 100 },
+        });
+
+        expect(text('health-summary-text')).toBe('1 service ended unexpectedly');
+        expect(el('health-memory-warning')).toBeNull();
+        expect(el('health-vm')?.querySelector('.dot')?.getAttribute('style')).toContain(
+          'var(--green)'
+        );
+      });
+
+      it('shows the unavailable panel and unknown usage in the VM row when the whole stack read failed', async () => {
+        const report = withMemory(
+          {
+            read_error: 'nerdctl ps timed out',
+            vm_used: null,
+            vm_allocated: null,
+            vm_host_resident: null,
+          },
+          []
+        );
+        await show({ ...report, read_error: 'nerdctl ps timed out' });
+
+        expect(text('health-memory-title')).toBe('Memory usage unavailable');
+        expect(text('health-memory-error')).toBe('nerdctl ps timed out');
+        expect(memoryLines()).toEqual(['Host RAM 16.0 GB']);
+        expect(text('health-vm')).toContain('Lima · usage unknown');
+      });
+    });
+
+    describe('whole stack read failed with projects from the last read', () => {
+      it('keeps the services, shows their memory as unknown and counts no memory warning', async () => {
+        const report = withMemory(
+          { read_error: 'nerdctl ps timed out', vm_used: null, vm_allocated: null },
+          [
+            projectWith('test', {
+              services: [makeService('claude'), makeService('mcp-hub')],
+            }),
+          ]
+        );
+        await show({ ...report, read_error: 'nerdctl ps timed out' });
+
+        expect(text('health-service-test-claude')).toContain('memory unknown');
+        expect(text('health-service-test-mcp-hub')).toContain('memory unknown');
+        expect(text('health-summary-text')).toBe('The containers could not be read');
+        expect(el('health-memory-warning')).toBeNull();
+      });
+
+      it('says the containers could not be read even when a service still carries a hot reading', async () => {
+        const report = withMemory({}, [
+          projectWith('test', {
+            services: [makeService('claude', { memory: { used: 99, limit: 100 } })],
+          }),
+        ]);
+        await show({ ...report, read_error: 'nerdctl ps timed out' });
+
+        expect(text('health-summary-text')).toBe('The containers could not be read');
+      });
+    });
+
+    describe('VM stopped', () => {
+      it('shows the panel with host RAM and no VM figures', async () => {
+        const stopped = withMemory(
+          { vm_used: null, vm_allocated: null, vm_host_resident: null },
+          []
+        );
+        await show({ ...stopped, vm: { running: false, vm_type: 'Lima' } });
+
+        expect(text('health-memory-title')).toBe('The VM is not running');
+        expect(memoryLines()).toContain('Host RAM 16.0 GB');
+        expect(el('health-memory-bar')).toBeNull();
+        expect(text('health-vm')).toContain('Lima');
+        expect(text('health-vm')).not.toContain('usage unknown');
+      });
+    });
+  });
 });

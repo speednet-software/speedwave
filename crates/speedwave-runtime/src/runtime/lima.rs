@@ -188,6 +188,8 @@ const RETRY_DELAYS: [std::time::Duration; 3] = [
 
 const RETRY_MAX_ATTEMPTS: usize = 3;
 
+const VM_ALLOCATION_FORMAT: &str = "{{.Memory}}";
+
 fn is_eof_error(err: &anyhow::Error) -> bool {
     let msg = err.to_string();
     if msg.contains("fatal msg=EOF") {
@@ -407,6 +409,34 @@ impl ContainerRuntime for LimaRuntime {
         let mut args = vec!["inspect"];
         args.extend(ids.iter().map(String::as_str));
         self.nerdctl_bounded(&args)
+    }
+
+    fn engine_stats(&self, ids: &[String]) -> anyhow::Result<String> {
+        self.require_running()?;
+        self.nerdctl_bounded(&super::stats_args(ids))
+    }
+
+    fn vm_meminfo(&self) -> anyhow::Result<String> {
+        self.require_running()?;
+        self.runner.run_bounded(
+            "limactl",
+            &[
+                "shell",
+                consts::lima_vm_name(),
+                "--",
+                "cat",
+                "/proc/meminfo",
+            ],
+            consts::CONTAINER_EXEC_PROBE_TIMEOUT,
+        )
+    }
+
+    fn vm_host_footprint(&self) -> anyhow::Result<super::VmHostFootprint> {
+        let listing = self.read_vm_listing(VM_ALLOCATION_FORMAT)?;
+        Ok(super::VmHostFootprint {
+            allocated: listed_allocation(&listing),
+            resident: None,
+        })
     }
 
     fn compose_stop(&self, project: &str) -> anyhow::Result<()> {
@@ -993,6 +1023,14 @@ pub(crate) fn start_vm_unless_torn_down(
             .store(true, std::sync::atomic::Ordering::SeqCst);
     }
     started
+}
+
+fn listed_allocation(listing: &str) -> Option<u64> {
+    listing
+        .trim()
+        .parse::<u64>()
+        .ok()
+        .filter(|bytes| *bytes > 0)
 }
 
 fn unreadable_vm_status(vm: &str, cause: &anyhow::Error) -> anyhow::Error {
@@ -1663,6 +1701,71 @@ mod tests {
                 template,
             ]
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn engine_stats_asks_nerdctl_once_for_the_given_containers_without_streaming() {
+        let (recorded, runner) = make_recording_runner();
+        let rt = LimaRuntime::with_runner(runner);
+
+        rt.engine_stats(&["a1".to_string(), "b2".to_string()])
+            .unwrap();
+
+        let commands = recorded.lock().unwrap();
+        assert_eq!(commands.len(), 1);
+        let script = commands[0].split_once("sudo sh -c ").unwrap().1;
+        assert_eq!(
+            crate::runtime::test_support::args_seen_by_fake_nerdctl(script),
+            vec![
+                "stats",
+                "--no-stream",
+                "--no-trunc",
+                "--format",
+                "{{json .}}",
+                "a1",
+                "b2"
+            ]
+        );
+    }
+
+    #[test]
+    fn vm_meminfo_reads_proc_meminfo_inside_the_vm() {
+        let vm = consts::lima_vm_name();
+        let runner = MockRunner::new()
+            .with_response(
+                &format!("limactl list --format {{{{.Status}}}} {vm}"),
+                "Running",
+            )
+            .with_response(
+                &format!("limactl shell {vm} -- cat /proc/meminfo"),
+                "MemTotal: 1 kB\n",
+            );
+        let rt = LimaRuntime::with_runner(Box::new(runner));
+
+        assert_eq!(rt.vm_meminfo().unwrap(), "MemTotal: 1 kB\n");
+    }
+
+    #[test]
+    fn the_listing_of_an_instance_gives_its_memory_and_nothing_for_an_unset_value() {
+        assert_eq!(listed_allocation("17179869184\n"), Some(17_179_869_184));
+        assert_eq!(listed_allocation("0"), None);
+        assert_eq!(listed_allocation("<no value>"), None);
+    }
+
+    #[test]
+    fn the_footprint_of_a_vm_is_its_configured_memory_and_never_a_host_process() {
+        let vm = consts::lima_vm_name();
+        let runner = MockRunner::new().with_response(
+            &format!("limactl list --format {VM_ALLOCATION_FORMAT} {vm}"),
+            "8589934592",
+        );
+        let rt = LimaRuntime::with_runner(Box::new(runner));
+
+        let footprint = rt.vm_host_footprint().unwrap();
+
+        assert_eq!(footprint.allocated, Some(8_589_934_592));
+        assert_eq!(footprint.resident, None);
     }
 
     #[test]
