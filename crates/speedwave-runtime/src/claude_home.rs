@@ -11,24 +11,33 @@ pub fn claude_home_dir(data_dir: &Path, project: &str) -> PathBuf {
 
 /// Returns `<data_dir>/claude-home/<project>/.claude/`, the container's `~/.claude`.
 pub fn claude_config_dir(data_dir: &Path, project: &str) -> PathBuf {
-    claude_home_dir(data_dir, project).join(".claude")
+    claude_home_dir(data_dir, project).join(&crate::harness::claude_code().manifest().config_dir)
 }
 
 /// True when `.claude/.credentials.json` exists — evidence a sign-in happened, never a
 /// verdict: Claude Code keeps the file after clearing rejected or expired tokens.
 pub fn has_anthropic_oauth_credentials(data_dir: &Path, project: &str) -> bool {
-    claude_config_dir(data_dir, project)
-        .join(".credentials.json")
+    claude_home_dir(data_dir, project)
+        .join(
+            &crate::harness::claude_code()
+                .manifest()
+                .credentials
+                .login_proof,
+        )
         .exists()
 }
 
 /// Removes Claude Code's credential files (`.claude/.credentials.json` and `.claude.json`) from
 /// the project's claude-home dir. Returns the count removed; missing files are not an error.
 pub fn remove_claude_credentials(data_dir: &Path, project: &str) -> io::Result<usize> {
-    let targets = [
-        claude_config_dir(data_dir, project).join(".credentials.json"),
-        claude_home_dir(data_dir, project).join(".claude.json"),
-    ];
+    let home = claude_home_dir(data_dir, project);
+    let targets: Vec<PathBuf> = crate::harness::claude_code()
+        .manifest()
+        .credentials
+        .logout_files
+        .iter()
+        .map(|file| home.join(file))
+        .collect();
     let mut removed = 0usize;
     let mut errors: Vec<String> = Vec::new();
     for path in &targets {

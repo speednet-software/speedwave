@@ -296,6 +296,18 @@ fn render_proxy_config_full(
 ) -> String {
     let mut routes = Vec::new();
 
+    if !harness
+        .manifest()
+        .wire_formats
+        .contains(&crate::harness::WireFormat::AnthropicMessages)
+    {
+        log::warn!(
+            "harness '{}' does not speak a wire format the proxy routes, no routes rendered",
+            harness.manifest().slug
+        );
+        return render_routes(routes, ner, git_forges);
+    }
+
     let anthropic_kind = match llm.active_provider().map(|p| p.kind) {
         Some(LlmProviderKind::AnthropicApiKey) => LlmProviderKind::AnthropicApiKey.wire_str(),
         _ => LlmProviderKind::AnthropicOauth.wire_str(),
@@ -365,6 +377,14 @@ fn render_proxy_config_full(
         }
     }
 
+    render_routes(routes, ner, git_forges)
+}
+
+fn render_routes(
+    routes: Vec<RenderRoute>,
+    ner: Option<&super::pii_ner::NerRenderConfig>,
+    git_forges: &[GitForge],
+) -> String {
     serde_json::to_string(&RenderConfig {
         routes,
         ner,
@@ -440,6 +460,24 @@ mod tests {
         assert!(!prefixes.contains(&"anthropic"), "{rendered}");
         assert!(!rendered.contains("passthrough"), "{rendered}");
         assert!(prefixes.contains(&"openrouter"), "{rendered}");
+    }
+
+    #[test]
+    fn a_harness_that_speaks_no_wire_format_of_the_proxy_gets_no_routes() {
+        let mut manifest = crate::harness::claude_code().manifest().clone();
+        manifest.wire_formats.clear();
+        let silent = crate::harness::HarnessPlugin::new(manifest, crate::build::IMAGE_CLAUDE);
+
+        let rendered = render_proxy_config_full(
+            &full_provider_mix(),
+            None,
+            &[],
+            AnthropicEndpoint::of(None, "proj"),
+            &silent,
+        );
+
+        let parsed: serde_json::Value = serde_json::from_str(&rendered).unwrap();
+        assert_eq!(parsed["routes"].as_array().unwrap().len(), 0, "{rendered}");
     }
 
     #[test]
