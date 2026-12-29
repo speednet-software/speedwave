@@ -415,6 +415,16 @@ mod tests {
         load_machine_in(data_dir).unwrap().settings
     }
 
+    fn add_registered(
+        name: &str,
+        canonical: std::path::PathBuf,
+        canonical_str: String,
+        data_dir: &Path,
+    ) -> anyhow::Result<()> {
+        register_project(name, &canonical, &canonical_str, data_dir)?;
+        init_project_dirs_in(name, data_dir)
+    }
+
     #[test]
     fn a_committed_project_has_its_registry_entry_and_compose_file() {
         let tmp = tempfile::tempdir().unwrap();
@@ -948,7 +958,7 @@ mod tests {
     }
 
     #[test]
-    fn add_project_with_validated_dir_accepts_unc_style_canonical() {
+    fn a_unc_style_canonical_dir_is_registered_verbatim() {
         let tmp = tempfile::tempdir().unwrap();
         let project_dir = tmp.path().join("project");
         std::fs::create_dir_all(&project_dir).unwrap();
@@ -961,15 +971,13 @@ mod tests {
         let data_dir = tmp.path().join("data");
         std::fs::create_dir_all(&data_dir).unwrap();
 
-        let result = add_project_with_validated_dir(
+        add_registered(
             "luke-helm",
             canonical.clone(),
             unc_canonical_str.clone(),
             &data_dir,
-        );
-        if let Err(e) = &result {
-            panic!("registration must succeed: {}", e);
-        }
+        )
+        .unwrap();
 
         let machine = registry(&data_dir);
         let entry = machine
@@ -977,16 +985,6 @@ mod tests {
             .expect("project must be registered");
         assert_eq!(entry.dir, unc_canonical_str);
         assert_eq!(machine.active_project.as_deref(), Some("luke-helm"));
-
-        let compose_path = data_dir
-            .join("compose")
-            .join("luke-helm")
-            .join("compose.yml");
-        assert!(
-            compose_path.is_file(),
-            "compose.yml must be written without a provider, missing {compose_path:?}"
-        );
-
         assert!(data_dir.join("compose").join("luke-helm").is_dir());
         assert!(data_dir
             .join(crate::consts::CLAUDE_HOME_SUBDIR)
@@ -1006,14 +1004,14 @@ mod tests {
         let data_dir = tmp.path().join("data");
         std::fs::create_dir_all(&data_dir).unwrap();
 
-        add_project_with_validated_dir(
+        add_registered(
             "alpha",
             canon_a.clone(),
             canon_a.to_string_lossy().to_string(),
             &data_dir,
         )
         .unwrap();
-        add_project_with_validated_dir(
+        add_registered(
             "beta",
             canon_b.clone(),
             canon_b.to_string_lossy().to_string(),
@@ -1077,7 +1075,7 @@ mod tests {
         let data_dir = tmp.path().join("data");
         std::fs::create_dir_all(&data_dir).unwrap();
 
-        add_project_with_validated_dir(
+        add_registered(
             "first",
             canonical.clone(),
             canonical.to_string_lossy().to_string(),
@@ -1087,7 +1085,7 @@ mod tests {
         let other_dir = tmp.path().join("other");
         std::fs::create_dir_all(&other_dir).unwrap();
         let canon_other = std::fs::canonicalize(&other_dir).unwrap();
-        add_project_with_validated_dir(
+        add_registered(
             "second",
             canon_other.clone(),
             canon_other.to_string_lossy().to_string(),
@@ -1117,7 +1115,7 @@ mod tests {
         let data_dir = tmp.path().join("data");
         std::fs::create_dir_all(&data_dir).unwrap();
 
-        add_project_with_validated_dir(
+        add_registered(
             "only",
             canonical.clone(),
             canonical.to_string_lossy().to_string(),
@@ -1142,7 +1140,7 @@ mod tests {
             let pd = tmp.path().join(p);
             std::fs::create_dir_all(&pd).unwrap();
             let canonical = std::fs::canonicalize(&pd).unwrap();
-            add_project_with_validated_dir(
+            add_registered(
                 p,
                 canonical.clone(),
                 canonical.to_string_lossy().to_string(),
@@ -1188,7 +1186,7 @@ mod tests {
         let canonical = std::fs::canonicalize(&pd).unwrap();
         let data_dir = tmp.path().join("data");
         std::fs::create_dir_all(&data_dir).unwrap();
-        add_project_with_validated_dir(
+        add_registered(
             "real",
             canonical.clone(),
             canonical.to_string_lossy().to_string(),
@@ -1218,14 +1216,14 @@ mod tests {
         let data_dir = tmp.path().join("data");
         std::fs::create_dir_all(&data_dir).unwrap();
 
-        add_project_with_validated_dir(
+        add_registered(
             "first",
             canon_a.clone(),
             canon_a.to_string_lossy().to_string(),
             &data_dir,
         )
         .unwrap();
-        add_project_with_validated_dir(
+        add_registered(
             "second",
             canon_b.clone(),
             canon_b.to_string_lossy().to_string(),
@@ -1257,14 +1255,14 @@ mod tests {
         let data_dir = tmp.path().join("data");
         std::fs::create_dir_all(&data_dir).unwrap();
 
-        add_project_with_validated_dir(
+        add_registered(
             "victim",
             canonical.clone(),
             canonical.to_string_lossy().to_string(),
             &data_dir,
         )
         .unwrap();
-        add_project_with_validated_dir(
+        add_registered(
             "keeper",
             canon_other.clone(),
             canon_other.to_string_lossy().to_string(),
@@ -1311,9 +1309,7 @@ mod tests {
         let data_dir = tmp.path().join("data");
         std::fs::create_dir_all(&data_dir).unwrap();
 
-        if let Err(e) =
-            add_project_with_validated_dir("first", canonical.clone(), unc_str.clone(), &data_dir)
-        {
+        if let Err(e) = add_registered("first", canonical.clone(), unc_str.clone(), &data_dir) {
             panic!("first registration must succeed: {e}");
         }
 
