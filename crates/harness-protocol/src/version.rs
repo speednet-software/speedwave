@@ -24,7 +24,7 @@ impl fmt::Display for VersionError {
 impl std::error::Error for VersionError {}
 
 /// Accepts the version of the adapter's `ready` message or rejects it.
-pub fn check_version(announced: u32) -> Result<(), VersionError> {
+pub(crate) fn check_version(announced: u32) -> Result<(), VersionError> {
     if announced != PROTOCOL_VERSION {
         return Err(VersionError {
             announced,

@@ -29,7 +29,7 @@ const RESERVED_FLAGS: &[&str] = &[
 
 /// What the core asked for when it started the session.
 #[derive(Debug, Default, Clone, Copy)]
-pub struct Launch<'a> {
+pub(crate) struct Launch<'a> {
     /// Model for `--model`.
     pub model: Option<&'a str>,
     /// Level for `--effort`.
@@ -46,7 +46,7 @@ pub struct Launch<'a> {
 
 /// Why a launch is refused before `claude` starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LaunchRefused {
+pub(crate) enum LaunchRefused {
     /// A value that follows a flag starts with a dash.
     FlagLikeValue {
         /// Name of the launch field.
@@ -74,7 +74,7 @@ impl fmt::Display for LaunchRefused {
 impl std::error::Error for LaunchRefused {}
 
 /// Arguments of the `claude` process for one session, without the binary.
-pub fn claude_args(launch: &Launch<'_>) -> Result<Vec<String>, LaunchRefused> {
+pub(crate) fn claude_args(launch: &Launch<'_>) -> Result<Vec<String>, LaunchRefused> {
     check_launch(launch)?;
     let mut args: Vec<String> = FIXED_ARGS.iter().map(|a| a.to_string()).collect();
     push_pair(&mut args, "--resume", launch.resume_session_id);

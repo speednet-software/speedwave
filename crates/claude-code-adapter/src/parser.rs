@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 type CommandSource = Box<dyn Fn(&Value) -> Option<Vec<CommandInfo>> + Send>;
 
 /// A line for the session log.
-pub struct LogEntry {
+pub(crate) struct LogEntry {
     /// Category of the line.
     pub prefix: &'static str,
     /// Text of the line.
@@ -28,7 +28,7 @@ pub(crate) fn option_to_vec(
 }
 
 /// Turns the `stream-json` lines of one Claude Code session into protocol messages.
-pub struct StreamParser {
+pub(crate) struct StreamParser {
     active_blocks: HashMap<u64, (String, String)>,
     pub(crate) pending_assistant_uuid: Option<String>,
     pub(crate) pending_response_ids: Vec<String>,
@@ -54,7 +54,7 @@ impl Default for StreamParser {
 
 impl StreamParser {
     /// A parser at the start of a session.
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             active_blocks: HashMap::new(),
             pending_assistant_uuid: None,
@@ -73,7 +73,7 @@ impl StreamParser {
     }
 
     /// Gives the `session_init` message the commands this source finds in the `init` line.
-    pub fn set_command_source(
+    pub(crate) fn set_command_source(
         &mut self,
         source: impl Fn(&Value) -> Option<Vec<CommandInfo>> + Send + 'static,
     ) {
@@ -81,7 +81,7 @@ impl StreamParser {
     }
 
     /// Seeds the totals of a resumed session, so the first turn reports its own usage and cost.
-    pub fn restore_session_snapshot(
+    pub(crate) fn restore_session_snapshot(
         &mut self,
         usage: TurnUsage,
         total_cost: Option<f64>,
@@ -97,7 +97,7 @@ impl StreamParser {
     }
 
     /// Messages and the session log line for one `stream-json` line.
-    pub fn parse_line(
+    pub(crate) fn parse_line(
         &mut self,
         parsed: &serde_json::Value,
     ) -> (Vec<AdapterMessage>, Option<LogEntry>) {
@@ -239,7 +239,7 @@ impl StreamParser {
     }
 
     /// Forgets the tool blocks of an interrupted turn.
-    pub fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         self.active_blocks.clear();
     }
 

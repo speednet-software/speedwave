@@ -10,13 +10,13 @@ pub const MAX_ID_LEN: usize = 256;
 /// Longest model identifier, in bytes.
 pub const MAX_MODEL_LEN: usize = 128;
 /// Longest effort level, in bytes.
-pub const MAX_EFFORT_LEN: usize = 32;
+pub(crate) const MAX_EFFORT_LEN: usize = 32;
 /// Longest working directory, in bytes.
-pub const MAX_WORKING_DIR_LEN: usize = 4096;
+pub(crate) const MAX_WORKING_DIR_LEN: usize = 4096;
 /// Longest user message text, in bytes.
 pub const MAX_USER_MESSAGE_BYTES: usize = 1_000_000;
 /// Most content blocks in one user message.
-pub const MAX_USER_BLOCKS: usize = 64;
+pub(crate) const MAX_USER_BLOCKS: usize = 64;
 /// Longest answer to one question, in bytes.
 pub const MAX_ANSWER_BYTES: usize = 12 * 1024;
 /// Most questions in one question event.
