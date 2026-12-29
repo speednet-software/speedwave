@@ -112,6 +112,7 @@ mod tests {
         format!("\x1b[200~{quote}{}{quote} \x1b[201~", path.display()).into_bytes()
     }
 
+    #[cfg(unix)]
     fn pasted_names(project: &Path) -> Vec<String> {
         let mut names: Vec<String> = project
             .join(DATA_DIR)
