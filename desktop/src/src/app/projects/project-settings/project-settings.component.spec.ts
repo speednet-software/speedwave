@@ -11,7 +11,6 @@ import { IdeBridgeComponent } from '../../integrations/ide-bridge/ide-bridge.com
 import { PluginsComponent } from '../../plugins/plugins.component';
 import { PluginDetailComponent } from '../../plugins/plugin-detail/plugin-detail.component';
 import { ProjectGeneralComponent } from '../project-general/project-general.component';
-import { ChatStateService } from '../../services/chat-state.service';
 import { PendingChangesService } from '../../services/pending-changes.service';
 import { ProjectStateService } from '../../services/project-state.service';
 import { TauriService } from '../../services/tauri.service';
@@ -79,53 +78,6 @@ describe('ProjectSettingsComponent', () => {
       .replace(/\s+/g, ' ')
       .trim();
   }
-
-  describe('context bar', () => {
-    it('names the project, marks the default project and says other chat tabs stay unchanged', () => {
-      show('speedwave', 'general');
-
-      const bar = text('project-context');
-      expect(bar).toContain('Settings of speedwave');
-      expect(bar).toContain('Changing them does not change chat tabs of other projects.');
-      expect(
-        fixture.nativeElement.querySelector('[data-testid="project-context-default"]')
-      ).not.toBeNull();
-    });
-
-    it('shows no default badge for another project', () => {
-      show('resql', 'general');
-
-      expect(
-        fixture.nativeElement.querySelector('[data-testid="project-context-default"]')
-      ).toBeNull();
-      expect(text('project-context')).toContain('Settings of resql');
-    });
-
-    it('says no chat tab is open when the project has none', () => {
-      show('resql', 'general');
-
-      expect(text('project-context-tabs')).toBe('No chat tabs are open in this project.');
-    });
-
-    it('counts the chat tabs of the project only', async () => {
-      const chat = TestBed.inject(ChatStateService);
-      await chat.openTab('resql');
-      await chat.openTab('resql');
-      await chat.openTab('speedwave');
-
-      show('resql', 'general');
-
-      expect(text('project-context-tabs')).toBe('2 chat tabs of resql keep running.');
-    });
-
-    it('uses the singular for one chat tab', async () => {
-      await TestBed.inject(ChatStateService).openTab('resql');
-
-      show('resql', 'general');
-
-      expect(text('project-context-tabs')).toBe('1 chat tab of resql keeps running.');
-    });
-  });
 
   describe('subsection tabs', () => {
     it('lists the six subsections in order, each linking to the project route', () => {

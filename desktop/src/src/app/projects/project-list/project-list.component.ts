@@ -18,22 +18,17 @@ import { ChatStateService } from '../../services/chat-state.service';
 import { LoggerService } from '../../services/logger.service';
 import { ProjectStateService } from '../../services/project-state.service';
 import type { ProjectEntry } from '../../models/update';
-import {
-  CreateProjectModalComponent,
-  type CreatedProject,
-} from '../../shared/create-project-modal/create-project-modal.component';
 import { IconComponent } from '../../shared/icon.component';
 import { SpinIconComponent } from '../../shared/spin-icon.component';
 import { ProjectSquareComponent } from '../../project-switcher/project-square.component';
 
-/** Ordered list of the registered projects with default, reorder, add and remove. */
+/** Ordered list of the registered projects with default, reorder and remove. */
 @Component({
   selector: 'app-project-list',
   imports: [
     CdkDrag,
     CdkDragHandle,
     CdkDropList,
-    CreateProjectModalComponent,
     IconComponent,
     ProjectSquareComponent,
     SpinIconComponent,
@@ -204,33 +199,12 @@ import { ProjectSquareComponent } from '../../project-switcher/project-square.co
         {{ listError() }}
       </div>
     }
-
-    <div class="border-t border-[var(--line)] p-2">
-      <button
-        type="button"
-        class="mono flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-[11px] text-[var(--accent)] hover:bg-[var(--bg-2)]"
-        data-testid="project-list-add"
-        (click)="addOpen.set(true)"
-      >
-        <app-icon name="plus" class="h-3 w-3" />
-        Add project
-      </button>
-    </div>
-
-    <app-create-project-modal
-      [open]="addOpen()"
-      [dismissible]="true"
-      command="add_project"
-      (created)="onAdded($event)"
-      (closed)="addOpen.set(false)"
-    />
   `,
 })
 export class ProjectListComponent {
   readonly selected = input.required<string>();
   readonly selectedChange = output<string>();
 
-  protected readonly addOpen = signal(false);
   protected readonly pendingRemoval = signal<string | null>(null);
   protected readonly removing = signal<string | null>(null);
   protected readonly error = signal<{ project: string; message: string } | null>(null);
@@ -296,12 +270,6 @@ export class ProjectListComponent {
     } finally {
       this.removing.set(null);
     }
-  }
-
-  protected async onAdded(created: CreatedProject): Promise<void> {
-    this.addOpen.set(false);
-    await this.projectState.reloadProjects();
-    this.selectedChange.emit(created.name);
   }
 
   private async run(action: () => Promise<void>, what: string): Promise<void> {

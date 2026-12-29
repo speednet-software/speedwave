@@ -179,11 +179,10 @@ describe('ChatComponent', () => {
       expect(link).toBeTruthy();
       expect(link.getAttribute('href')).toBe('/projects/test/llm');
       expect(fixture.nativeElement.querySelector('app-chat-header')).toBeTruthy();
-      expect(fixture.nativeElement.querySelector('app-chat-header-project')).toBeTruthy();
       expect(fixture.nativeElement.querySelector('app-composer')).toBeNull();
     });
 
-    it('shows the project of the active tab when status is auth_required', async () => {
+    it('shows the blocked view with a link to the LLM settings when status is auth_required', async () => {
       setProject('test');
       projectState.setStatus(projectState.defaultProject() ?? 'test', 'auth_required');
       await component.ngOnInit();
@@ -193,7 +192,6 @@ describe('ChatComponent', () => {
       expect(view).toBeTruthy();
       expect(view.querySelector('a').getAttribute('href')).toBe('/projects/test/llm');
       expect(fixture.nativeElement.querySelector('app-chat-header')).toBeTruthy();
-      expect(fixture.nativeElement.querySelector('app-chat-header-project')).toBeTruthy();
       expect(fixture.nativeElement.querySelector('app-composer')).toBeNull();
     });
   });

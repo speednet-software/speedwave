@@ -7,6 +7,7 @@ import { ProjectsComponent } from './projects.component';
 import { ProjectListComponent } from './project-list/project-list.component';
 import { ProjectSettingsComponent } from './project-settings/project-settings.component';
 import { projectSectionGuard, projectPluginGuard } from '../guards/projects-route.guard';
+import { CreateProjectModalComponent } from '../shared/create-project-modal/create-project-modal.component';
 import { ChatStateService } from '../services/chat-state.service';
 import { ProjectStateService } from '../services/project-state.service';
 import { TauriService } from '../services/tauri.service';
@@ -156,5 +157,64 @@ describe('ProjectsComponent', () => {
       harness.routeNativeElement?.querySelector('[data-testid="projects-empty"]')
     ).not.toBeNull();
     expect(harness.fixture.debugElement.query(By.directive(ProjectSettingsComponent))).toBeNull();
+  });
+
+  describe('add project', () => {
+    function modal(): CreateProjectModalComponent {
+      return harness.fixture.debugElement.query(By.directive(CreateProjectModalComponent))
+        .componentInstance as CreateProjectModalComponent;
+    }
+
+    function addButton(): HTMLElement | null {
+      return harness.routeNativeElement?.querySelector('[data-testid="project-list-add"]') ?? null;
+    }
+
+    it('opens the add-project dialog with the add_project command from the top bar', async () => {
+      await open('/projects');
+      harness.detectChanges();
+      expect(modal().open()).toBe(false);
+
+      const button = addButton();
+      expect(button).not.toBeNull();
+      button?.click();
+      harness.detectChanges();
+
+      expect(modal().open()).toBe(true);
+      expect(modal().command()).toBe('add_project');
+    });
+
+    it('offers Add project while no project is registered', async () => {
+      projectState.projects.set([]);
+      projectState.defaultProject.set(null);
+
+      await open('/projects');
+      harness.detectChanges();
+
+      expect(addButton()).not.toBeNull();
+    });
+
+    it('reloads the projects and opens the added project', async () => {
+      mockTauri.invokeHandler = async (cmd: string) =>
+        cmd === 'list_projects'
+          ? {
+              projects: [
+                { name: 'speedwave', dir: '/Users/m/code/speedwave' },
+                { name: 'resql', dir: '/Users/m/code/resql' },
+                { name: 'acme', dir: '/Users/m/code/acme' },
+              ],
+              default_project: 'speedwave',
+            }
+          : undefined;
+      await open('/projects/speedwave/ide');
+      harness.detectChanges();
+
+      modal().created.emit({ name: 'acme', dir: '/Users/m/code/acme' });
+      await harness.fixture.whenStable();
+      harness.detectChanges();
+
+      expect(router.url).toBe('/projects/acme/ide');
+      expect(settings().project()).toBe('acme');
+      expect(modal().open()).toBe(false);
+    });
   });
 });
