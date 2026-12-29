@@ -5,7 +5,7 @@
 
 ## Decision
 
-Extract the shared bridge skeleton — loopback TCP listener, `0o600` lock file under `~/.speedwave/<name>-bridge/<port>.lock` (a plugin bridge: `~/.speedwave/plugin-bridge/<project>/<slug>/<port>.lock`), UUID auth token with constant-time compare, Origin/subprotocol policy, watchdog, graceful shutdown — into one audited `HostBridge` type. It supports two connection modes: **Endpoint** (one client, the handler runs for the connection lifetime — used by the IDE Bridge to proxy to the upstream IDE or answer MCP stubs) and **Pairing** (two declared roles connect and the bridge relays every text/binary frame between them verbatim, with a per-frame size cap that closes the pair with WebSocket status 1009).
+Extract the shared bridge skeleton, loopback TCP listener, `0o600` lock file under `~/.speedwave/<name>-bridge/<port>.lock` (a plugin bridge: `~/.speedwave/plugin-bridge/<project>/<slug>/<port>.lock`), UUID auth token with constant-time compare, Origin/subprotocol policy, watchdog, graceful shutdown, into one audited `HostBridge` type. It supports two connection modes: **Endpoint** (one client, the handler runs for the connection lifetime, used by the IDE Bridge to proxy to the upstream IDE or answer MCP stubs) and **Pairing** (two declared roles connect and the bridge relays every text/binary frame between them verbatim, with a per-frame size cap that closes the pair with WebSocket status 1009).
 
 ## Why
 
@@ -33,7 +33,7 @@ A plugin bridge runs once per project and plugin. It starts with the project's s
 ## Rejected alternatives
 
 - Duplicating the IDE Bridge skeleton per new bridge — multiplies the security surface (each new `0o600` lock file is another chance to get permissions wrong) and scatters the threat model across modules.
-- One bridge per plugin on a fixed `preferred_port` (the first design, which hard-failed when the port was busy) — one port and one token cannot serve two projects that enable the same plugin, and the pairing slot admits one pair at a time. A bridge per project and plugin on a kernel-assigned port replaces it; the address shown in the UI covers the changed port.
+- One bridge per plugin on a fixed `preferred_port` (the first design, which hard-failed when the port was busy), one port and one token cannot serve two projects that enable the same plugin, and the pairing slot admits one pair at a time. A bridge per project and plugin on a kernel-assigned port replaces it; the address shown in the UI covers the changed port.
 
 ## Related
 
