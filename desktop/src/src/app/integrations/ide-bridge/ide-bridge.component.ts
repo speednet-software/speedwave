@@ -1,12 +1,15 @@
 import {
   ChangeDetectionStrategy,
-  ChangeDetectorRef,
   Component,
   OnDestroy,
   OnInit,
+  computed,
+  effect,
   inject,
+  input,
+  signal,
+  untracked,
 } from '@angular/core';
-import { CommonModule } from '@angular/common';
 import { TauriService } from '../../services/tauri.service';
 import {
   disconnectIde,
@@ -15,24 +18,51 @@ import {
   selectIde,
 } from '../../services/tauri-commands.generated';
 import { LoggerService } from '../../services/logger.service';
+import { HealthStoreService } from '../../services/health-store.service';
+import { SystemHealthService } from '../../services/system-health.service';
+import { ModalOverlayComponent } from '../../shell/modal-overlay/modal-overlay.component';
 import { DetectedIde } from '../../models/health';
 
-/** Manages IDE Bridge detection, connection, and event display. */
+interface ChosenIde {
+  ide_name: string;
+  port: number;
+}
+
+interface IdeBridgeEvent {
+  project: string;
+  kind: string;
+  detail: string;
+}
+
+const POLL_INTERVAL_MS = 5000;
+const EVENT_VISIBLE_MS = 9000;
+const EVENT_FADE_MS = 1000;
+
+/** Manages the IDE window of one project: detection, selection and bridge state. */
 @Component({
   selector: 'app-ide-bridge',
-  imports: [CommonModule],
+  imports: [ModalOverlayComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <section id="ide-bridge" class="mb-6" data-testid="integrations-ide-bridge">
-      <h2 class="view-title view-title-section text-[var(--ink)]">IDE Bridge</h2>
+      <h2 class="view-title view-title-section text-[var(--ink)]">IDE</h2>
 
-      @if (lastEvent) {
+      <div class="mt-3 flex flex-wrap items-center gap-3" data-testid="ide-status">
+        <span class="pill" [class]="stateTone()" data-testid="ide-state">{{ stateLabel() }}</span>
+        @if (bridgePort() !== null) {
+          <span class="mono text-[12px] text-[var(--ink-dim)]" data-testid="ide-bridge-port"
+            >Bridge port: {{ bridgePort() }} (assigned at project start)</span
+          >
+        }
+      </div>
+
+      @if (lastEvent()) {
         <div
           class="mono mt-3 rounded border border-[var(--line)] bg-[var(--bg-1)] px-3 py-1.5 text-[11px] text-[var(--ink-mute)] transition-opacity duration-1000 ease-out"
-          [class.opacity-0]="eventFading"
+          [class.opacity-0]="eventFading()"
           data-testid="event-banner"
         >
-          {{ lastEvent }}
+          {{ lastEvent() }}
         </div>
       }
 
@@ -42,37 +72,54 @@ import { DetectedIde } from '../../models/health';
             <tr
               class="bg-[var(--bg-1)] text-[10px] uppercase tracking-widest text-[var(--ink-mute)]"
             >
-              <th class="px-3 py-2 text-left font-medium">ide</th>
+              <th class="px-3 py-2 text-left font-medium">detected IDE windows</th>
               <th class="px-3 py-2 text-left font-medium">port</th>
               <th class="px-3 py-2 text-right font-medium">status</th>
             </tr>
           </thead>
           <tbody class="divide-y divide-[var(--line)]">
-            @if (availableIdes.length === 0) {
+            @if (availableIdes().length === 0) {
               <tr>
                 <td colspan="3" class="px-3 py-3 text-[var(--ink-mute)]" data-testid="no-data">
-                  No IDE detected — open Cursor or VS Code with the Claude Code extension.
+                  No IDE detected. Open Cursor or VS Code with the Claude Code extension.
                 </td>
               </tr>
             } @else {
-              @for (ide of availableIdes; track ide.ide_name + ':' + ide.port) {
+              @for (ide of availableIdes(); track ide.ide_name + ':' + ide.port) {
                 <tr data-testid="ide-row">
-                  <td class="px-3 py-2 text-[var(--ink)]" data-testid="ide-row-name">
-                    {{ ide.ide_name }}
+                  <td class="px-3 py-2">
+                    <span class="text-[var(--ink)]" data-testid="ide-row-name">{{
+                      ide.ide_name
+                    }}</span>
+                    @if (ide.workspace_folders.length > 0) {
+                      <span class="ml-2 text-[var(--ink-mute)]">{{
+                        ide.workspace_folders.join(', ')
+                      }}</span>
+                    }
+                    @if (ide.suggested) {
+                      <span class="ml-2 text-[var(--accent)]" data-testid="ide-row-suggested"
+                        >(suggested, same folder as project)</span
+                      >
+                    }
+                    @if (ide.used_by) {
+                      <span class="ml-2 text-[var(--amber)]" data-testid="ide-row-used-by"
+                        >used by {{ ide.used_by }}</span
+                      >
+                    }
                   </td>
                   <td class="px-3 py-2 text-[var(--ink-dim)]">
                     @if (ide.port !== null) {
                       :{{ ide.port }}
                     } @else {
-                      —
+                      -
                     }
                   </td>
                   <td class="px-3 py-2 text-right">
-                    @if (selectedIde?.ide_name === ide.ide_name && selectedIde.port === ide.port) {
+                    @if (isSelected(ide)) {
                       <button
                         type="button"
                         class="pill green hover:bg-red-500/20 disabled:opacity-40 disabled:cursor-not-allowed"
-                        [disabled]="ideConnecting"
+                        [disabled]="ideConnecting()"
                         (click)="disconnectIde()"
                         data-testid="disconnect-btn"
                         data-active="true"
@@ -84,8 +131,8 @@ import { DetectedIde } from '../../models/health';
                       <button
                         type="button"
                         class="pill accent hover:bg-[var(--accent-soft)] disabled:opacity-40 disabled:cursor-not-allowed"
-                        [disabled]="ideConnecting"
-                        (click)="connectIde(ide)"
+                        [disabled]="ideConnecting()"
+                        (click)="choose(ide)"
                         data-testid="connect-btn"
                       >
                         connect →
@@ -99,68 +146,111 @@ import { DetectedIde } from '../../models/health';
         </table>
       </div>
 
-      @if (ideError) {
+      <p class="mt-3 text-[12px] text-[var(--ink-mute)]">
+        Each project has its own IDE bridge. Tabs of this project see only this IDE.
+      </p>
+
+      @if (ideError()) {
         <div
           class="mono mt-3 rounded border border-red-500/40 bg-red-500/5 px-3 py-2 text-[11px] text-red-300"
           data-testid="error-banner"
         >
-          {{ ideError }}
+          {{ ideError() }}
         </div>
       }
     </section>
+
+    <app-modal-overlay
+      [open]="pendingMove() !== null"
+      kicker="move IDE window"
+      kickerColor="amber"
+      modalTitle="Move IDE window"
+      [body]="moveQuestion()"
+      primaryLabel="Move"
+      secondaryLabel="Cancel"
+      testId="ide-move-confirm"
+      primaryTestId="ide-move-ok"
+      secondaryTestId="ide-move-cancel"
+      (primary)="confirmMove()"
+      (secondary)="cancelMove()"
+      (closed)="cancelMove()"
+    />
   `,
 })
 export class IdeBridgeComponent implements OnInit, OnDestroy {
-  /** IDEs detected by the IDE Bridge scanner. */
-  availableIdes: DetectedIde[] = [];
-  /** Currently connected IDE, or null if none. */
-  selectedIde: { ide_name: string; port: number } | null = null;
-  /** Whether an IDE connection attempt is in progress. */
-  ideConnecting = false;
-  /** IDE-specific error message. */
-  ideError: string | null = null;
-  /** Latest IDE Bridge event description. */
-  lastEvent: string | null = null;
-  /** Whether the event banner is fading out. */
-  eventFading = false;
+  readonly project = input.required<string>();
 
-  private cdr = inject(ChangeDetectorRef);
-  private tauri = inject(TauriService);
-  private log = inject(LoggerService);
+  protected readonly availableIdes = signal<DetectedIde[]>([]);
+  protected readonly ideConnecting = signal(false);
+  protected readonly ideError = signal<string | null>(null);
+  protected readonly lastEvent = signal<string | null>(null);
+  protected readonly eventFading = signal(false);
+  protected readonly pendingMove = signal<DetectedIde | null>(null);
+
+  private readonly selectedIde = signal<ChosenIde | null>(null);
+  private readonly tauri = inject(TauriService);
+  private readonly log = inject(LoggerService);
+  private readonly health = inject(HealthStoreService).health;
+  private readonly systemHealth = inject(SystemHealthService);
   private ideIntervalId: ReturnType<typeof setInterval> | null = null;
   private eventTimerId: ReturnType<typeof setTimeout> | null = null;
   private unlistenEvent: (() => void) | null = null;
 
-  /** Loads the selected IDE, starts polling, and subscribes to bridge events. */
-  async ngOnInit(): Promise<void> {
-    await this.loadSelectedIde();
-    this.pollIdes();
-    this.ideIntervalId = setInterval(() => this.pollIdes(), 5000);
+  protected readonly bridgePort = computed(() => this.ideBridgeRow()?.port ?? null);
+
+  protected readonly stateLabel = computed(() => {
+    const selected = this.selectedIde();
+    const connected = this.ideBridgeRow()?.state === 'connected';
+    let label = 'Not connected';
+    if (selected) label = connected ? `Connected: ${selected.ide_name}` : 'Waiting for IDE';
+    return label;
+  });
+
+  protected readonly stateTone = computed(() => {
+    const label = this.stateLabel();
+    let tone = '';
+    if (label.startsWith('Connected')) tone = 'green';
+    else if (label === 'Waiting for IDE') tone = 'amber';
+    return tone;
+  });
+
+  protected readonly moveQuestion = computed(() => {
+    const other = this.pendingMove()?.used_by;
+    return other
+      ? `Move this IDE window from ${other} to ${this.project()}? Tabs of ${other} lose the IDE connection.`
+      : '';
+  });
+
+  constructor() {
+    effect(() => {
+      const project = this.project();
+      untracked(() => {
+        this.selectedIde.set(null);
+        this.availableIdes.set([]);
+        this.pendingMove.set(null);
+        void this.loadSelectedIde(project);
+        void this.pollIdes();
+        void this.systemHealth.refresh();
+      });
+    });
+  }
+
+  /** Starts polling and subscribes to bridge events of this project. */
+  ngOnInit(): void {
+    this.ideIntervalId = setInterval(() => {
+      void this.pollIdes();
+      void this.systemHealth.refresh();
+    }, POLL_INTERVAL_MS);
 
     this.tauri
-      .listen<{ kind: string; detail: string }>('ide_bridge_event', (event) => {
-        this.lastEvent = `${event.payload.kind}: ${event.payload.detail}`;
-        this.eventFading = false;
-        this.cdr.markForCheck();
-        if (this.eventTimerId !== null) clearTimeout(this.eventTimerId);
-        this.eventTimerId = setTimeout(() => {
-          this.eventFading = true;
-          this.cdr.markForCheck();
-          this.eventTimerId = setTimeout(() => {
-            this.lastEvent = null;
-            this.eventFading = false;
-            this.cdr.markForCheck();
-            this.eventTimerId = null;
-          }, 1000);
-        }, 9000);
-      })
+      .listen<IdeBridgeEvent>('ide_bridge_event', (event) => this.onBridgeEvent(event.payload))
       .then((unlisten) => {
         this.unlistenEvent = unlisten;
       })
       .catch(() => {});
   }
 
-  /** Cleans up IDE polling interval, event fade timer, and Tauri event listener. */
+  /** Cleans up the polling interval, the event fade timer and the event listener. */
   ngOnDestroy(): void {
     if (this.ideIntervalId !== null) {
       clearInterval(this.ideIntervalId);
@@ -176,64 +266,111 @@ export class IdeBridgeComponent implements OnInit, OnDestroy {
     }
   }
 
-  /**
-   * Connects the IDE Bridge to the selected IDE instance.
-   * @param ide - The detected IDE to connect to via the bridge.
-   */
-  async connectIde(ide: DetectedIde): Promise<void> {
+  protected isSelected(ide: DetectedIde): boolean {
+    const selected = this.selectedIde();
+    return !!selected && selected.ide_name === ide.ide_name && selected.port === ide.port;
+  }
+
+  protected choose(ide: DetectedIde): void {
+    if (ide.used_by) {
+      this.pendingMove.set(ide);
+    } else {
+      void this.connectIde(ide, false);
+    }
+  }
+
+  protected confirmMove(): void {
+    const ide = this.pendingMove();
+    this.pendingMove.set(null);
+    if (ide) void this.connectIde(ide, true);
+  }
+
+  protected cancelMove(): void {
+    this.pendingMove.set(null);
+  }
+
+  protected async disconnectIde(): Promise<void> {
+    const project = this.project();
+    this.ideConnecting.set(true);
+    this.ideError.set(null);
+    try {
+      await disconnectIde(this.tauri, { project });
+      this.selectedIde.set(null);
+      void this.systemHealth.refresh();
+    } catch (err) {
+      this.ideError.set(`Failed to disconnect: ${err}`);
+    } finally {
+      this.ideConnecting.set(false);
+    }
+  }
+
+  private ideBridgeRow() {
+    const project = this.project();
+    return this.health()?.bridges.find((b) => b.project === project && b.bridge === 'ide');
+  }
+
+  private async connectIde(ide: DetectedIde, takeOver: boolean): Promise<void> {
     if (ide.port === null) {
-      this.ideError = `${ide.ide_name} has no port — cannot connect`;
-      this.cdr.markForCheck();
-      return;
-    }
-    this.ideConnecting = true;
-    this.ideError = null;
-    try {
-      await selectIde(this.tauri, { ideName: ide.ide_name, port: ide.port });
-      this.selectedIde = { ide_name: ide.ide_name, port: ide.port };
-    } catch (err) {
-      this.ideError = `Failed to connect to ${ide.ide_name}: ${err}`;
-    } finally {
-      this.ideConnecting = false;
-      this.cdr.markForCheck();
-    }
-  }
-
-  /** Disconnects the IDE Bridge and clears persisted selection. */
-  async disconnectIde(): Promise<void> {
-    this.ideConnecting = true;
-    this.ideError = null;
-    try {
-      await disconnectIde(this.tauri);
-      this.selectedIde = null;
-    } catch (err) {
-      this.ideError = `Failed to disconnect: ${err}`;
-    } finally {
-      this.ideConnecting = false;
-      this.cdr.markForCheck();
+      this.ideError.set(`${ide.ide_name} has no port, cannot connect`);
+    } else {
+      this.ideConnecting.set(true);
+      this.ideError.set(null);
+      try {
+        await selectIde(this.tauri, {
+          project: this.project(),
+          ideName: ide.ide_name,
+          port: ide.port,
+          takeOver,
+        });
+        this.selectedIde.set({ ide_name: ide.ide_name, port: ide.port });
+        void this.pollIdes();
+        void this.systemHealth.refresh();
+      } catch (err) {
+        this.ideError.set(`Failed to connect to ${ide.ide_name}: ${err}`);
+      } finally {
+        this.ideConnecting.set(false);
+      }
     }
   }
 
-  private async loadSelectedIde(): Promise<void> {
+  private onBridgeEvent(event: IdeBridgeEvent): void {
+    if (event.project !== this.project()) return;
+    this.lastEvent.set(`${event.kind}: ${event.detail}`);
+    this.eventFading.set(false);
+    if (this.eventTimerId !== null) clearTimeout(this.eventTimerId);
+    this.eventTimerId = setTimeout(() => {
+      this.eventFading.set(true);
+      this.eventTimerId = setTimeout(() => {
+        this.lastEvent.set(null);
+        this.eventFading.set(false);
+        this.eventTimerId = null;
+      }, EVENT_FADE_MS);
+    }, EVENT_VISIBLE_MS);
+    void this.systemHealth.refresh();
+  }
+
+  private async loadSelectedIde(project: string): Promise<void> {
     try {
-      const sel = await getSelectedIde<{ ide_name: string; port: number } | null>(this.tauri);
-      if (sel) this.selectedIde = { ide_name: sel.ide_name, port: sel.port };
+      const sel = await getSelectedIde<ChosenIde | null>(this.tauri, { project });
+      if (project === this.project()) {
+        this.selectedIde.set(sel ? { ide_name: sel.ide_name, port: sel.port } : null);
+      }
     } catch (e: unknown) {
       if (this.tauri.isRunningInTauri()) {
         this.log.warn(`loadSelectedIde failed: ${String(e)}`);
       }
     }
-    this.cdr.markForCheck();
   }
 
   private async pollIdes(): Promise<void> {
+    const project = this.project();
     try {
-      this.availableIdes = await listAvailableIdes<DetectedIde[]>(this.tauri);
+      const ides = await listAvailableIdes<DetectedIde[]>(this.tauri, { project });
+      if (project === this.project()) this.availableIdes.set(ides);
     } catch (e: unknown) {
       if (this.tauri.isRunningInTauri()) {
         this.log.warn(`pollIdes failed: ${String(e)}`);
       }
     }
-    this.cdr.markForCheck();
   }
 }

@@ -391,7 +391,9 @@ function dotColourFor(svc: IntegrationStatusEntry, index: number): string {
         }
 
         <div class="mt-6" data-testid="integrations-ide-bridge-slot">
-          <app-ide-bridge />
+          @if (activeProject) {
+            <app-ide-bridge [project]="activeProject" />
+          }
         </div>
 
         @if (osIntegrations.length > 0) {
