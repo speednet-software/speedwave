@@ -34,7 +34,7 @@ An administrator deploys `managed-config.json` to an admin-only location:
 
 The file has three parts, all optional:
 
-- `machine`: fields of the machine `settings.json` that the organization sets (`telemetry` and `ui`). The project registry, the active project and the selected IDE cannot be set here.
+- `machine`: fields of the machine `settings.json` that the organization sets (`telemetry` and `ui`). The project registry, the default project and the selected IDE cannot be set here.
 - `projects`: fields of a project `settings.json`, applied to every project. There are no rules per project name, because a user can rename a project.
 - `limits`: constraints that are not values of a settings field: `browser` (the highest level, no relaxed consent, no trusted sites, sensitive pages added to every project) and `llm_egress` (the gateway for the Anthropic route; when it is set, only Anthropic providers remain selectable).
 
