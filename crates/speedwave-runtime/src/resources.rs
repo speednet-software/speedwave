@@ -113,7 +113,7 @@ pub(crate) fn desired_vm_cpus(host_cores: u32) -> u32 {
 /// Exit code of a process killed by SIGKILL.
 pub const OOM_EXIT_CODE: i32 = 137;
 
-/// Returns `true` if `code` is the exit code of a SIGKILL, the code half of `is_oom_exit`.
+/// Returns `true` if `code` is the exit code of a SIGKILL.
 pub fn is_oom_exit_code(code: i32) -> bool {
     code == OOM_EXIT_CODE
 }

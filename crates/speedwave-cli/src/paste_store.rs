@@ -42,11 +42,7 @@ fn copy_into_pastes(project_dir: &Path, seq: u64, source: &Path) -> Result<Impor
     let dir = open_pastes_dir(project_dir)?;
     let name = drop_name(unix_millis(), seq, &file_name_of(source));
     let temp = format!("{name}{TEMP_SUFFIX}");
-    let written = write_copy(&dir, source, &temp, &name);
-    if written.is_err() {
-        let _ = dir.remove_file(&temp);
-    }
-    written.map(|bytes| Imported {
+    write_copy(&dir, source, &temp, &name).map(|bytes| Imported {
         container_path: container_paste_path(&name),
         bytes,
     })
@@ -55,9 +51,13 @@ fn copy_into_pastes(project_dir: &Path, seq: u64, source: &Path) -> Result<Impor
 fn write_copy(dir: &PinnedDir, source: &Path, temp: &str, name: &str) -> Result<u64, String> {
     let mut reader: File = open_regular_file_no_follow(source).map_err(|e| e.to_string())?;
     let mut file = dir.create_new_file(temp)?;
-    let bytes = std::io::copy(&mut reader, &mut file).map_err(|e| e.to_string())?;
-    dir.persist(file, temp, name)?;
-    Ok(bytes)
+    let copied = std::io::copy(&mut reader, &mut file)
+        .map_err(|e| e.to_string())
+        .and_then(|bytes| dir.persist(file, temp, name).map(|()| bytes));
+    if copied.is_err() {
+        let _ = dir.remove_file(temp);
+    }
+    copied
 }
 
 fn unix_millis() -> u128 {

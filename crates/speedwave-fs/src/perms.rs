@@ -354,12 +354,11 @@ pub fn sweep_stale_atomic_write_temp_files(dir: &Path) -> usize {
         .count()
 }
 
-/// Opens a regular file for reading without following a final-component link and without
-/// blocking on a FIFO; the file type is confirmed on the open handle.
+/// Opens a regular file for reading without following a final-component link or blocking on a FIFO.
 pub fn open_regular_file_no_follow(path: &Path) -> std::io::Result<std::fs::File> {
     let file = no_follow_open_options().open(path)?;
     let meta = file.metadata()?;
-    if meta.file_type().is_file() && !is_reparse_point(&meta) {
+    if meta.file_type().is_file() {
         Ok(file)
     } else {
         Err(std::io::Error::new(
@@ -417,18 +416,6 @@ fn no_follow_open_options() -> std::fs::OpenOptions {
         opts.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
     }
     opts
-}
-
-#[cfg(windows)]
-fn is_reparse_point(meta: &std::fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    meta.file_attributes() & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT
-        != 0
-}
-
-#[cfg(not(windows))]
-fn is_reparse_point(_: &std::fs::Metadata) -> bool {
-    false
 }
 
 /// `0o600` on Unix) and its parent dir if missing. SSOT lock primitive — callers

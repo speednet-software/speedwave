@@ -223,15 +223,9 @@ mod console {
     }
 
     pub(super) fn enable_vt() -> anyhow::Result<()> {
-        let original = ORIGINAL
-            .lock()
-            .ok()
-            .and_then(|saved| *saved)
-            .unwrap_or([None; 2]);
-        let enabled = STREAMS
-            .iter()
-            .zip(original)
-            .all(|(&(stream, flag), mode)| mode.is_some_and(|mode| set_mode(stream, mode | flag)));
+        let enabled = STREAMS.iter().all(|&(stream, flag)| {
+            mode_of(stream).is_some_and(|current| set_mode(stream, current | flag))
+        });
         if enabled {
             Ok(())
         } else {
