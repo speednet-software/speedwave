@@ -354,25 +354,27 @@ pub fn sweep_stale_atomic_write_temp_files(dir: &Path) -> usize {
         .count()
 }
 
+/// Opens a regular file for reading without following a final-component link and without
+/// blocking on a FIFO; the file type is confirmed on the open handle.
+pub fn open_regular_file_no_follow(path: &Path) -> std::io::Result<std::fs::File> {
+    let file = no_follow_open_options().open(path)?;
+    let meta = file.metadata()?;
+    if meta.file_type().is_file() && !is_reparse_point(&meta) {
+        Ok(file)
+    } else {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ))
+    }
+}
+
 /// Reads a file without following a final-component symlink (Unix `O_NOFOLLOW`; Windows
 /// `FILE_FLAG_OPEN_REPARSE_POINT` + handle reparse check); regular-file confirmed via the handle.
 pub fn read_regular_file_no_follow(path: &Path) -> Result<Option<String>, String> {
     use std::io::Read;
 
-    let mut opts = std::fs::OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(
-            (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32,
-        );
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        opts.custom_flags(0x0020_0000);
-    }
+    let opts = no_follow_open_options();
     let mut file = match opts.open(path) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -397,6 +399,36 @@ pub fn read_regular_file_no_follow(path: &Path) -> Result<Option<String>, String
     file.read_to_string(&mut buf)
         .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     Ok(Some(buf))
+}
+
+fn no_follow_open_options() -> std::fs::OpenOptions {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(
+            (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32,
+        );
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        opts.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    opts
+}
+
+#[cfg(windows)]
+fn is_reparse_point(meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    meta.file_attributes() & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT
+        != 0
+}
+
+#[cfg(not(windows))]
+fn is_reparse_point(_: &std::fs::Metadata) -> bool {
+    false
 }
 
 /// `0o600` on Unix) and its parent dir if missing. SSOT lock primitive — callers
@@ -555,6 +587,19 @@ mod tests {
             read_regular_file_no_follow(&path).unwrap(),
             Some("line1\nline2\n".to_string())
         );
+    }
+
+    #[test]
+    fn open_no_follow_opens_a_regular_file_and_refuses_a_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, "x").unwrap();
+
+        let opened = open_regular_file_no_follow(&path);
+        let refused = open_regular_file_no_follow(dir.path());
+
+        assert!(opened.is_ok());
+        assert!(refused.is_err());
     }
 
     #[test]
