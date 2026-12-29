@@ -877,6 +877,16 @@ describe('HealthViewComponent', () => {
         expect(text('health-summary-text')).toBe('1 service near the memory limit');
       });
 
+      it('says the VM memory is the reason when no service needs attention', async () => {
+        await show(withMemory({ vm_used: 7 * GB, vm_allocated: 8 * GB }));
+
+        await click('health-filter-attention');
+
+        expect(text('health-no-projects')).toBe(
+          'No service needs attention. VM memory is nearly full.'
+        );
+      });
+
       it('names the VM in the summary', async () => {
         await show(withMemory({ vm_used: 7 * GB, vm_allocated: 8 * GB }));
 
@@ -921,22 +931,50 @@ describe('HealthViewComponent', () => {
       });
 
       it('does not count memory warnings', async () => {
-        await show(failed());
+        const report = failed();
+        await show({
+          ...report,
+          memory: { ...report.memory, vm_used: 90, vm_allocated: 100 },
+        });
 
         expect(text('health-summary-text')).toBe('1 service ended unexpectedly');
         expect(el('health-memory-warning')).toBeNull();
+        expect(el('health-vm')?.querySelector('.dot')?.getAttribute('style')).toContain(
+          'var(--green)'
+        );
+      });
+
+      it('shows the unavailable panel and unknown usage in the VM row when the whole stack read failed', async () => {
+        const report = withMemory(
+          {
+            read_error: 'nerdctl ps timed out',
+            vm_used: null,
+            vm_allocated: null,
+            vm_host_resident: null,
+          },
+          []
+        );
+        await show({ ...report, read_error: 'nerdctl ps timed out' });
+
+        expect(text('health-memory-title')).toBe('Memory usage unavailable');
+        expect(text('health-memory-error')).toBe('nerdctl ps timed out');
+        expect(memoryLines()).toEqual(['Host RAM 16.0 GB']);
+        expect(text('health-vm')).toContain('Lima · usage unknown');
       });
     });
 
     describe('VM stopped', () => {
-      it('shows the panel with host RAM and the VM allocation without use', async () => {
-        const stopped = withMemory({ vm_used: null, vm_host_resident: null }, []);
+      it('shows the panel with host RAM and no VM figures', async () => {
+        const stopped = withMemory(
+          { vm_used: null, vm_allocated: null, vm_host_resident: null },
+          []
+        );
         await show({ ...stopped, vm: { running: false, vm_type: 'Lima' } });
 
         expect(text('health-memory-title')).toBe('The VM is not running');
         expect(memoryLines()).toContain('Host RAM 16.0 GB');
         expect(el('health-memory-bar')).toBeNull();
-        expect(text('health-vm')).toContain('Lima · 8.0 GB');
+        expect(text('health-vm')).toContain('Lima');
         expect(text('health-vm')).not.toContain('usage unknown');
       });
     });

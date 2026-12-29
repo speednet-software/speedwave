@@ -24,7 +24,7 @@ interface HealthSummary {
 }
 
 /**
- * Number of services that need attention across all projects, plus one when the VM memory is nearly full.
+ * Number of services that need attention across all projects.
  * @param report - Latest system health report, or null before the first fetch.
  */
 export function attentionCount(report: SystemHealthReport | null): number {
@@ -175,7 +175,7 @@ export function otherLogProjects(
 }
 
 /**
- * Whether a service needs the person's attention: it ended on its own, waits for a restart or nears its memory limit.
+ * Whether a service needs the person's attention.
  * @param service - Service of a project stack.
  */
 export function needsAttention(service: ServiceHealth): boolean {

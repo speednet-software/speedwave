@@ -1,9 +1,4 @@
-import type {
-  MemoryHealth,
-  ProjectHealth,
-  ServiceHealth,
-  SystemHealthReport,
-} from '../models/health';
+import type { ProjectHealth, ServiceHealth, SystemHealthReport } from '../models/health';
 import { formatBytes } from '../shared/format-bytes';
 
 const SERVICE_WARNING_RATIO = 0.8;
@@ -39,7 +34,7 @@ interface MemoryPanel {
 }
 
 /**
- * Whether a running service uses 80% or more of its memory limit.
+ * Whether a service nears its memory limit.
  * @param service - Service of a project stack.
  */
 export function serviceMemoryHot(service: ServiceHealth): boolean {
@@ -48,7 +43,7 @@ export function serviceMemoryHot(service: ServiceHealth): boolean {
 }
 
 /**
- * Whether the VM uses 85% or more of its memory allocation.
+ * Whether the VM nears its memory allocation.
  * @param report - Latest system health report.
  */
 export function vmMemoryHot(report: SystemHealthReport): boolean {
@@ -84,7 +79,7 @@ export function serviceMemoryCell(service: ServiceHealth): ServiceMemoryCell {
 }
 
 /**
- * Memory the services of a project use together, formatted; empty when no service reports memory.
+ * Memory the services of a project use together.
  * @param project - Project stack.
  */
 export function projectMemoryText(project: ProjectHealth): string {
@@ -108,7 +103,7 @@ export function memoryPanel(
   const percent = used !== null && allocated ? Math.round((100 * used) / allocated) : null;
   return {
     failure,
-    title: panelTitle(memory),
+    title: panelTitle(report),
     percent,
     hot,
     segments: failure === null ? memorySegments(report, colours) : [],
@@ -136,7 +131,7 @@ export function vmDetail(report: SystemHealthReport): string {
 }
 
 /**
- * Memory of the `mcp-os` process for the Host section; empty when unknown.
+ * Memory of the `mcp-os` process for the Host section.
  * @param report - Latest system health report.
  */
 export function mcpOsMemoryText(report: SystemHealthReport): string {
@@ -149,10 +144,12 @@ function projectMemoryBytes(project: ProjectHealth): number | null {
   return reported.length > 0 ? reported.reduce((sum, used) => sum + used, 0) : null;
 }
 
-function panelTitle(memory: MemoryHealth): string {
-  const { vm_used: used, vm_allocated: allocated, read_error: failure } = memory;
-  let title = 'The VM is not running';
-  if (failure !== null) {
+function panelTitle(report: SystemHealthReport): string {
+  const { vm_used: used, vm_allocated: allocated, read_error: failure } = report.memory;
+  let title = 'Memory usage unavailable';
+  if (!report.vm.running) {
+    title = 'The VM is not running';
+  } else if (failure !== null) {
     title = 'Memory usage unavailable';
   } else if (used !== null && allocated !== null) {
     title = `${formatBytes(used)} of ${formatBytes(allocated)} used in the VM`;

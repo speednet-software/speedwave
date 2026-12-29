@@ -419,6 +419,9 @@ interface OperationSpec {
             >
               @if (filter() === 'attention') {
                 No service needs attention.
+                @if (vmHot()) {
+                  VM memory is nearly full.
+                }
               } @else {
                 No project has containers in the VM.
               }
@@ -684,11 +687,16 @@ export class HealthViewComponent implements OnInit, OnDestroy {
     return pii ? piiNerDetail(pii) : '';
   });
 
+  protected readonly vmHot = computed(() => {
+    const report = this.report();
+    return !!report && vmMemoryHot(report);
+  });
+
   protected readonly vmColour = computed(() => {
     const report = this.report();
     const colours: [boolean, string][] = [
       [!report?.vm.running, 'var(--ink-mute)'],
-      [!!report && vmMemoryHot(report), 'var(--amber)'],
+      [this.vmHot(), 'var(--amber)'],
     ];
     return colours.find(([applies]) => applies)?.[1] ?? 'var(--green)';
   });

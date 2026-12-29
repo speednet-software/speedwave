@@ -95,7 +95,7 @@ export interface HostHealth {
   ide_bridge: IdeBridgeHealth;
 }
 
-/** Memory of the host, the VM and the Speedwave processes, in bytes; `null` when unknown. */
+/** Memory of the host, the VM and the Speedwave processes, in bytes. */
 export interface MemoryHealth {
   host_total: number | null;
   vm_allocated: number | null;
