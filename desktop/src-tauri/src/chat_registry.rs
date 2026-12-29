@@ -104,6 +104,16 @@ impl ChatSessions {
         self.lock_tabs().drain().map(|(_, e)| e).collect()
     }
 
+    pub(crate) fn drain_project(&self, project: &str) -> Vec<TabEntry> {
+        let mut tabs = self.lock_tabs();
+        let ids: Vec<String> = tabs
+            .iter()
+            .filter(|(_, e)| e.project == project)
+            .map(|(id, _)| id.clone())
+            .collect();
+        ids.iter().filter_map(|id| tabs.remove(id)).collect()
+    }
+
     pub(crate) fn entry_for_project(&self, project: &str) -> Option<TabEntry> {
         self.lock_tabs()
             .values()
@@ -450,6 +460,28 @@ mod tests {
         assert_eq!(reg.drain_all().len(), 2);
         assert!(reg.entry(TAB_A).is_none());
         assert!(reg.entry(TAB_B).is_none());
+    }
+
+    #[test]
+    fn drain_project_removes_only_the_tabs_of_that_project() {
+        let reg = ChatSessions::default();
+        reg.prepare(TAB_A, "acme").unwrap();
+        reg.prepare(TAB_B, "globex").unwrap();
+        reg.prepare(TAB_C, "acme").unwrap();
+        let drained = reg.drain_project("acme");
+        assert_eq!(drained.len(), 2);
+        assert!(drained.iter().all(|e| e.project == "acme"));
+        assert!(reg.entry(TAB_A).is_none());
+        assert!(reg.entry(TAB_C).is_none());
+        assert!(reg.entry(TAB_B).is_some());
+    }
+
+    #[test]
+    fn drain_project_of_a_project_without_tabs_changes_nothing() {
+        let reg = ChatSessions::default();
+        reg.prepare(TAB_A, "acme").unwrap();
+        assert!(reg.drain_project("globex").is_empty());
+        assert!(reg.entry(TAB_A).is_some());
     }
 
     #[test]

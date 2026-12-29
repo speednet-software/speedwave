@@ -96,8 +96,6 @@ use reconcile::{
     ExitCleanupContext, SharedAutoCheckHandle, SharedIdeBridge, SharedMcpOs, SharedPluginBridges,
 };
 
-pub(crate) use project_cmd::{clear_chat_sessions, rollback_and_emit_failed};
-
 pub(crate) fn join_with_exit_watchdog(handle: std::thread::JoinHandle<()>) {
     let watchdog = std::thread::spawn(|| {
         std::thread::sleep(std::time::Duration::from_secs(
@@ -1039,7 +1037,7 @@ fn main() {
             history_cmd::get_project_memory,
             chat_session_cmd::resume_conversation,
             project_cmd::list_projects,
-            project_cmd::switch_project,
+            project_cmd::set_default_project,
             containers_cmd::add_project,
             containers_cmd::remove_project,
             system_health_cmd::get_system_health,

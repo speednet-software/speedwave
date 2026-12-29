@@ -235,6 +235,7 @@ pub async fn peek_plugin_manifest(
 #[tauri::command]
 pub async fn install_plugin(
     zip_path: String,
+    project: Option<String>,
     app_handle: tauri::AppHandle,
 ) -> Result<String, String> {
     log::info!("installing plugin from {zip_path}");
@@ -267,12 +268,8 @@ pub async fn install_plugin(
     if should_auto_enable {
         let plugin_key = manifest.service_id.as_deref().unwrap_or(&manifest.slug);
         let plugin_key = plugin_key.to_string();
-        let active = settings::load_machine()
-            .map_err(|e| e.to_string())?
-            .settings
-            .active_project;
-        if let Some(active) = active {
-            set_plugin_enabled_in_config(&active, &plugin_key, true)?;
+        if let Some(project) = project.as_deref() {
+            set_plugin_enabled_in_config(project, &plugin_key, true)?;
         }
     }
 

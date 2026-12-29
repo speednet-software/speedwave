@@ -11,7 +11,7 @@ pub(crate) struct ProjectEntry {
 #[derive(Serialize, Deserialize)]
 pub(crate) struct ProjectList {
     pub(crate) projects: Vec<ProjectEntry>,
-    pub(crate) active_project: Option<String>,
+    pub(crate) default_project: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -127,8 +127,7 @@ pub(crate) struct LlmConfigUpdate {
     pub(crate) active: Option<speedwave_runtime::api::config::LlmActive>,
     #[serde(default)]
     pub(crate) proxy_enabled: Option<bool>,
-    #[serde(default)]
-    pub(crate) project: Option<String>,
+    pub(crate) project: String,
 }
 
 #[derive(Serialize, Default)]

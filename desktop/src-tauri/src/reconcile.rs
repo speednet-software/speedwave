@@ -420,8 +420,6 @@ fn reconcile_bundle_update_inner(app_handle: &tauri::AppHandle) -> Result<(), St
         state.applied_bundle_id.as_deref().unwrap_or("(none)"),
     );
 
-    let active_integrations = active_project_integrations();
-
     let rt = speedwave_runtime::api::runtime::detect_runtime();
 
     if reconcile_id_changed(&state, &manifest) {
@@ -446,7 +444,8 @@ fn reconcile_bundle_update_inner(app_handle: &tauri::AppHandle) -> Result<(), St
             )
         })?;
     } else {
-        let images_present = match build::images_exist(&rt, &active_integrations, &manifest, || {
+        let bundle_integrations = bundle_image_integrations(&state.pending_running_projects);
+        let images_present = match build::images_exist(&rt, &bundle_integrations, &manifest, || {
             !speedwave_runtime::api::runtime::engine_teardown_started()
         }) {
             Ok(present) => present,
@@ -544,7 +543,8 @@ fn reconcile_bundle_update_inner(app_handle: &tauri::AppHandle) -> Result<(), St
         .is_before(bundle::BundleReconcilePhase::ImagesBuilt)
     {
         log::info!("building images for bundle {}", manifest.bundle_id,);
-        let enabled = build::enabled_images(&active_integrations);
+        let bundle_integrations = bundle_image_integrations(&state.pending_running_projects);
+        let enabled = build::enabled_images(&bundle_integrations);
         match build::build_missing_images_locked(&rt, &enabled, &manifest) {
             Ok(built) => {
                 let skipped = enabled.len() as u32 - built;
@@ -587,11 +587,12 @@ fn reconcile_bundle_update_inner(app_handle: &tauri::AppHandle) -> Result<(), St
                 return Err(set_bundle_error(&mut state, msg));
             }
         }
-        let enabled_plugins: Vec<&str> = active_integrations.enabled_plugin_service_ids();
+        let enabled_plugins: Vec<&str> = bundle_integrations.enabled_plugin_service_ids();
         if let Err(e) = plugin::ensure_plugin_images(&rt, &enabled_plugins) {
             log::warn!("failed to rebuild some plugin images: {e}");
         }
-        if let Err(e) = build::prune_orphan_current_bundle_images_locked(&rt, &manifest, &enabled) {
+        let kept = build::enabled_images(&registered_projects_integrations());
+        if let Err(e) = build::prune_orphan_current_bundle_images_locked(&rt, &manifest, &kept) {
             log::warn!("orphan-tag prune failed: {e}");
         }
 
@@ -667,6 +668,68 @@ fn reconcile_bundle_update_inner(app_handle: &tauri::AppHandle) -> Result<(), St
 
     log::info!("reconcile complete, applied={}", manifest.bundle_id,);
     Ok(())
+}
+
+fn bundle_image_integrations(pending_running: &[String]) -> config::ResolvedIntegrationsConfig {
+    let mut projects = pending_running.to_vec();
+    projects.extend(
+        settings::load_machine()
+            .ok()
+            .and_then(|loaded| loaded.settings.default_project),
+    );
+    merged_integrations(&projects)
+}
+
+fn registered_projects_integrations() -> config::ResolvedIntegrationsConfig {
+    merged_integrations(&registered_project_names())
+}
+
+fn merged_integrations(projects: &[String]) -> config::ResolvedIntegrationsConfig {
+    let mut merged = config::ResolvedIntegrationsConfig::default();
+    for project in projects {
+        let config::ResolvedIntegrationsConfig {
+            slack,
+            sharepoint,
+            redmine,
+            gitlab,
+            github,
+            atlassian,
+            office,
+            playwright,
+            context7,
+            os_reminders,
+            os_calendar,
+            os_mail,
+            os_notes,
+            browser,
+            plugins,
+        } = project_integrations(project);
+        merged.slack |= slack;
+        merged.sharepoint |= sharepoint;
+        merged.redmine |= redmine;
+        merged.gitlab |= gitlab;
+        merged.github |= github;
+        merged.atlassian |= atlassian;
+        merged.office |= office;
+        merged.playwright |= playwright;
+        merged.context7 |= context7;
+        merged.os_reminders |= os_reminders;
+        merged.os_calendar |= os_calendar;
+        merged.os_mail |= os_mail;
+        merged.os_notes |= os_notes;
+        merged.browser |= browser;
+        for (service_id, enabled) in plugins {
+            *merged.plugins.entry(service_id).or_insert(false) |= enabled;
+        }
+    }
+    merged
+}
+
+pub(crate) fn project_integrations(project: &str) -> config::ResolvedIntegrationsConfig {
+    config::resolve_integrations(project).unwrap_or_else(|e| {
+        log::warn!("integrations of '{project}' not resolved, building core only: {e:#}");
+        config::ResolvedIntegrationsConfig::default()
+    })
 }
 
 pub(crate) fn reconcile_bundle_update(app_handle: &tauri::AppHandle) -> bool {
@@ -753,19 +816,18 @@ impl Drop for ComposePortReconcileGuard {
     }
 }
 
-pub(crate) fn active_project_integrations() -> config::ResolvedIntegrationsConfig {
-    let Some(name) = settings::load_machine()
-        .ok()
-        .and_then(|loaded| loaded.settings.active_project)
-    else {
-        return config::ResolvedIntegrationsConfig::default();
-    };
-    config::resolve_integrations(&name).unwrap_or_else(|e| {
-        log::warn!(
-            "integrations of active_project '{name}' not resolved, building core only: {e:#}"
-        );
-        config::ResolvedIntegrationsConfig::default()
-    })
+struct HostAddresses {
+    data_dir: std::path::PathBuf,
+    mcp_os_port: Option<u16>,
+    ner_port: Option<u16>,
+    browser_port: Option<u16>,
+}
+
+struct StackHooks<'a> {
+    host_addresses: &'a dyn Fn(&[String]) -> HostAddresses,
+    ner_enabled: &'a dyn Fn(&str) -> bool,
+    pending_services: &'a dyn Fn(&str) -> Vec<String>,
+    apply: &'a dyn Fn(&str, settings::Intent) -> bool,
 }
 
 pub(crate) fn reconcile_compose_port(app_handle: &tauri::AppHandle) {
@@ -773,98 +835,130 @@ pub(crate) fn reconcile_compose_port(app_handle: &tauri::AppHandle) {
     let settles = ComposePortReconcileGuard::begin();
     std::thread::spawn(move || {
         let _settles = settles;
-        let project = match settings::load_machine()
-            .ok()
-            .and_then(|loaded| loaded.settings.active_project)
-        {
-            Some(p) => p,
-            None => {
-                log::debug!("no active project, skipping compose port reconcile");
-                return;
-            }
-        };
-
         let rt = speedwave_runtime::api::runtime::detect_runtime();
         if !rt.is_available() {
             log::debug!("runtime not available, skipping compose port reconcile");
             return;
         }
-
-        let containers = match rt.compose_ps(&project) {
-            Ok(c) => c,
-            Err(e) => {
-                log::debug!("compose_ps failed while reconciling compose port: {e}");
-                return;
-            }
+        let hooks = StackHooks {
+            host_addresses: &current_host_addresses,
+            ner_enabled: &speedwave_runtime::api::pii_policy::pii_ner_enabled_for_project,
+            pending_services: &pending_host_address_services,
+            apply: &|project, intent| apply_reconcile(&rt, project, intent),
         };
-        if containers.is_empty() {
-            log::debug!("no containers running, skipping compose port reconcile");
-            return;
-        }
-
-        crate::pii_ner_service::ensure_for_start(&project);
-        crate::browser::sync_with_active_project();
-
-        let data_dir = speedwave_runtime::api::consts::data_dir();
-        let lock_path = data_dir.join(speedwave_runtime::api::consts::MCP_OS_LOCK_FILE);
-        let mcp_os_port = speedwave_runtime::api::host_mcp_process::lock::read(
-            &lock_path,
-            speedwave_runtime::api::host_mcp_process::lock::LockService::McpOs,
-        )
-        .map(|lock| lock.port);
-        let ner_port = speedwave_runtime::api::pii_policy::pii_ner_enabled_for_project(&project)
-            .then(|| recorded_pii_ner_service_in(data_dir).map(|recorded| recorded.port))
-            .flatten();
-
-        let compose_dir = data_dir.join("compose").join(&project);
-        let compose_path = compose_dir.join("compose.yml");
-        let compose_content = match std::fs::read_to_string(&compose_path) {
-            Ok(c) => c,
-            Err(e) => {
-                log::debug!("compose file read error, skipping compose port reconcile: {e}");
-                return;
-            }
-        };
-
-        let os_state = match mcp_os_port {
-            Some(port) => worker_os_url_state(&compose_content, port),
-            None => RenderedUrlState::Absent,
-        };
-        let ner_state = ner_url_state(&compose_content, ner_port);
-        let browser_port = crate::browser::endpoint_port();
-        let browser_state = browser_url_state(&compose_content, browser_port);
-        if os_state == RenderedUrlState::Stale
-            || ner_state == RenderedUrlState::Stale
-            || browser_state == RenderedUrlState::Stale
-        {
-            log::info!(
-                "compose host URLs are stale (mcp-os {os_state:?} port {mcp_os_port:?}, \
-                 pii-ner {ner_state:?} port {ner_port:?}, browser {browser_state:?} port \
-                 {browser_port:?}), regenerating"
-            );
-            if apply_reconcile(&rt, &project, settings::Intent::Recreate) {
-                log::info!(
-                    "containers recreated with mcp-os port {mcp_os_port:?} and pii-ner port \
-                     {ner_port:?}"
-                );
-                notify_reconciled(&handle, mcp_os_port);
-            }
-            return;
-        }
-        log::debug!(
-            "compose host URLs are current (mcp-os {os_state:?}, pii-ner {ner_state:?}, \
-             browser {browser_state:?})"
-        );
-
-        let services = pending_host_address_services(&project);
-        if services.is_empty() {
-            return;
-        }
-        log::info!("services wait for a host process address, applying {services:?}");
-        if apply_reconcile(&rt, &project, settings::Intent::Selected(services)) {
-            notify_reconciled(&handle, mcp_os_port);
+        let reconciled = reconcile_stacks(&rt, &registered_project_names(), &hooks);
+        if !reconciled.is_empty() {
+            notify_reconciled(&handle, running_mcp_os_port());
         }
     });
+}
+
+pub(crate) fn registered_project_names() -> Vec<String> {
+    settings::load_machine()
+        .map(|loaded| {
+            loaded
+                .settings
+                .projects
+                .into_iter()
+                .map(|p| p.name)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn reconcile_stacks(
+    rt: &speedwave_runtime::api::runtime::LockedRuntime,
+    projects: &[String],
+    hooks: &StackHooks<'_>,
+) -> Vec<String> {
+    let running: Vec<String> = projects
+        .iter()
+        .filter(|project| speedwave_runtime::api::runtime::project_stack_runs(rt, project))
+        .cloned()
+        .collect();
+    let mut reconciled = Vec::new();
+    if running.is_empty() {
+        log::debug!("no stack running, skipping compose port reconcile");
+    } else {
+        let host = (hooks.host_addresses)(&running);
+        for project in &running {
+            if reconcile_stack(project, &host, hooks) {
+                reconciled.push(project.clone());
+            }
+        }
+    }
+    reconciled
+}
+
+fn reconcile_stack(project: &str, host: &HostAddresses, hooks: &StackHooks<'_>) -> bool {
+    let compose_path = host
+        .data_dir
+        .join("compose")
+        .join(project)
+        .join("compose.yml");
+    let compose = match std::fs::read_to_string(&compose_path) {
+        Ok(compose) => compose,
+        Err(e) => {
+            log::debug!("compose file read error, skipping compose port reconcile: {e}");
+            return false;
+        }
+    };
+    let ner_port = (hooks.ner_enabled)(project)
+        .then_some(host.ner_port)
+        .flatten();
+    let os_state = match host.mcp_os_port {
+        Some(port) => worker_os_url_state(&compose, port),
+        None => RenderedUrlState::Absent,
+    };
+    let ner_state = ner_url_state(&compose, ner_port);
+    let browser_state = browser_url_state(&compose, host.browser_port);
+    let mut applied = false;
+    if os_state == RenderedUrlState::Stale
+        || ner_state == RenderedUrlState::Stale
+        || browser_state == RenderedUrlState::Stale
+    {
+        log::info!(
+            "compose host URLs of '{project}' are stale (mcp-os {os_state:?} port {:?}, \
+             pii-ner {ner_state:?} port {ner_port:?}, browser {browser_state:?} port {:?}), \
+             regenerating",
+            host.mcp_os_port,
+            host.browser_port
+        );
+        applied = (hooks.apply)(project, settings::Intent::Recreate);
+    } else {
+        let services = (hooks.pending_services)(project);
+        if !services.is_empty() {
+            log::info!(
+                "services of '{project}' wait for a host process address, applying {services:?}"
+            );
+            applied = (hooks.apply)(project, settings::Intent::Selected(services));
+        }
+    }
+    applied
+}
+
+fn current_host_addresses(running: &[String]) -> HostAddresses {
+    for project in running {
+        crate::pii_ner_service::ensure_for_start(project);
+    }
+    crate::browser::sync_with_default_project();
+    let data_dir = speedwave_runtime::api::consts::data_dir();
+    HostAddresses {
+        data_dir: data_dir.to_path_buf(),
+        mcp_os_port: running_mcp_os_port(),
+        ner_port: recorded_pii_ner_service_in(data_dir).map(|recorded| recorded.port),
+        browser_port: crate::browser::endpoint_port(),
+    }
+}
+
+fn running_mcp_os_port() -> Option<u16> {
+    let lock_path = speedwave_runtime::api::consts::data_dir()
+        .join(speedwave_runtime::api::consts::MCP_OS_LOCK_FILE);
+    speedwave_runtime::api::host_mcp_process::lock::read(
+        &lock_path,
+        speedwave_runtime::api::host_mcp_process::lock::LockService::McpOs,
+    )
+    .map(|lock| lock.port)
 }
 
 fn pending_host_address_services(project: &str) -> Vec<String> {
@@ -1187,7 +1281,7 @@ mod tests {
     #[test]
     fn reconcile_compose_port_decides_staleness_through_the_compose_ssot() {
         let source = include_str!("reconcile.rs");
-        let fn_body = extract_fn_body_braced(source, "pub(crate) fn reconcile_compose_port(");
+        let fn_body = extract_fn_body_braced(source, "fn reconcile_stack(");
         for verdict in [
             "worker_os_url_state(",
             "ner_url_state(",
@@ -1195,12 +1289,12 @@ mod tests {
         ] {
             assert!(
                 fn_body.contains(verdict),
-                "reconcile_compose_port must decide staleness via compose::{verdict}"
+                "reconcile_stack must decide staleness via compose::{verdict}"
             );
         }
         assert!(
             !fn_body.contains(".contains("),
-            "reconcile_compose_port must not probe the compose text for a port substring"
+            "reconcile_stack must not probe the compose text for a port substring"
         );
     }
 
@@ -1228,6 +1322,89 @@ mod tests {
             prune_body.contains("with_build_lock("),
             "the prune must hold the build lock so no build reads a tree it is changing"
         );
+    }
+
+    use speedwave_runtime::api::runtime::mock_runtime::MockRuntimeBuilder;
+
+    const STALE_OS_URL_COMPOSE: &str = "services:\n  mcp-hub:\n    environment:\n      - WORKER_OS_URL=http://host.docker.internal:1111\n";
+    const NO_OS_URL_COMPOSE: &str = "services:\n  mcp-hub:\n    environment:\n      - PORT=4000\n";
+
+    fn write_compose(data_dir: &std::path::Path, project: &str, compose: &str) {
+        let dir = data_dir.join("compose").join(project);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("compose.yml"), compose).unwrap();
+    }
+
+    fn reconcile_with_os_port(
+        rt: &speedwave_runtime::api::runtime::LockedRuntime,
+        data_dir: &std::path::Path,
+        projects: &[&str],
+    ) -> (Vec<String>, Vec<(String, bool)>) {
+        let applied = std::cell::RefCell::new(Vec::new());
+        let hooks = StackHooks {
+            host_addresses: &|_| HostAddresses {
+                data_dir: data_dir.to_path_buf(),
+                mcp_os_port: Some(54321),
+                ner_port: None,
+                browser_port: None,
+            },
+            ner_enabled: &|_| false,
+            pending_services: &|_| Vec::new(),
+            apply: &|project, intent| {
+                applied.borrow_mut().push((
+                    project.to_string(),
+                    matches!(intent, settings::Intent::Recreate),
+                ));
+                true
+            },
+        };
+        let projects: Vec<String> = projects.iter().map(|p| p.to_string()).collect();
+        let reconciled = reconcile_stacks(rt, &projects, &hooks);
+        (reconciled, applied.into_inner())
+    }
+
+    #[test]
+    fn every_running_stack_with_a_stale_mcp_os_address_is_recreated() {
+        let (rt, _handles) = MockRuntimeBuilder::new().build();
+        let tmp = tempfile::tempdir().unwrap();
+        write_compose(tmp.path(), "alpha", STALE_OS_URL_COMPOSE);
+        write_compose(tmp.path(), "beta", STALE_OS_URL_COMPOSE);
+
+        let (reconciled, applied) = reconcile_with_os_port(&rt, tmp.path(), &["alpha", "beta"]);
+
+        assert_eq!(reconciled, vec!["alpha", "beta"]);
+        assert_eq!(
+            applied,
+            vec![("alpha".to_string(), true), ("beta".to_string(), true)]
+        );
+    }
+
+    #[test]
+    fn a_running_stack_whose_address_did_not_change_is_not_recreated() {
+        let (rt, _handles) = MockRuntimeBuilder::new().build();
+        let tmp = tempfile::tempdir().unwrap();
+        write_compose(tmp.path(), "alpha", STALE_OS_URL_COMPOSE);
+        write_compose(tmp.path(), "beta", NO_OS_URL_COMPOSE);
+
+        let (reconciled, applied) = reconcile_with_os_port(&rt, tmp.path(), &["alpha", "beta"]);
+
+        assert_eq!(reconciled, vec!["alpha"]);
+        assert_eq!(applied, vec![("alpha".to_string(), true)]);
+    }
+
+    #[test]
+    fn a_stack_that_does_not_run_is_left_alone() {
+        let (rt, _handles) = MockRuntimeBuilder::new()
+            .push_exec_piped_failure("no such container")
+            .build();
+        let tmp = tempfile::tempdir().unwrap();
+        write_compose(tmp.path(), "alpha", STALE_OS_URL_COMPOSE);
+        write_compose(tmp.path(), "beta", STALE_OS_URL_COMPOSE);
+
+        let (reconciled, applied) = reconcile_with_os_port(&rt, tmp.path(), &["alpha", "beta"]);
+
+        assert_eq!(reconciled, vec!["beta"]);
+        assert_eq!(applied, vec![("beta".to_string(), true)]);
     }
 
     fn extract_fn_body_braced<'a>(source: &'a str, fn_signature: &'static str) -> &'a str {
@@ -2613,7 +2790,7 @@ mod tests {
         );
     }
 
-    const IMAGE_CHECK_CALL: &str = "build::images_exist(&rt, &active_integrations, &manifest";
+    const IMAGE_CHECK_CALL: &str = "build::images_exist(&rt, &bundle_integrations, &manifest";
 
     fn reconcile_inner_source() -> &'static str {
         let source = include_str!("reconcile.rs");

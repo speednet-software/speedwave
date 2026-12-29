@@ -1,7 +1,5 @@
 use speedwave_runtime::api::config;
-use speedwave_runtime::api::settings::{
-    self, Effective, Limits, MachineSettings, ProjectSettings, SettingsError,
-};
+use speedwave_runtime::api::settings::{self, Effective, Limits, ProjectSettings, SettingsError};
 use speedwave_secret_store::{SecretName, SecretStore};
 
 use crate::reconcile::{SharedIdeBridge, SharedMcpOs};
@@ -92,89 +90,6 @@ pub(crate) fn retry_bundle_reconcile(app_handle: tauri::AppHandle) -> bool {
     crate::reconcile::retry_bundle_reconcile_if_failed(&app_handle)
 }
 
-pub(crate) enum SwitchResult {
-    Succeeded,
-    Failed {
-        error: String,
-        cleanup_error: Option<String>,
-    },
-}
-
-impl SwitchResult {
-    pub(crate) fn failed(error: String, cleanup_error: Option<String>) -> Self {
-        Self::Failed {
-            error: speedwave_runtime::api::log_sanitizer::sanitize(&error),
-            cleanup_error: cleanup_error
-                .map(|cleanup| speedwave_runtime::api::log_sanitizer::sanitize(&cleanup)),
-        }
-    }
-}
-
-pub(crate) type StartedBySwitch = std::sync::Arc<std::sync::atomic::AtomicBool>;
-
-pub(crate) async fn finish_switch_task(
-    task: tokio::task::JoinHandle<SwitchResult>,
-    new_project: &str,
-    started_by_switch: &StartedBySwitch,
-    teardown: impl FnOnce(String) -> Option<String> + Send + 'static,
-) -> SwitchResult {
-    let join_error = match task.await {
-        Ok(result) => return result,
-        Err(join_error) => join_error,
-    };
-    log::error!("project switch task did not finish: {join_error}");
-    let mut cleanup_error = None;
-    if started_by_switch.load(std::sync::atomic::Ordering::SeqCst) {
-        let project = new_project.to_string();
-        cleanup_error = tokio::task::spawn_blocking(move || teardown(project))
-            .await
-            .unwrap_or_else(|je| Some(format!("teardown of '{new_project}' did not finish: {je}")));
-    }
-    SwitchResult::failed(
-        format!("Project switch did not finish: {join_error}"),
-        cleanup_error,
-    )
-}
-
-pub(crate) fn teardown_new_project(project: String) -> Option<String> {
-    teardown_only(&project, &speedwave_runtime::api::runtime::detect_runtime())
-}
-
-pub(crate) fn teardown_only(
-    new_project: &str,
-    rt: &speedwave_runtime::api::runtime::LockedRuntime,
-) -> Option<String> {
-    rt.compose_down(new_project).err().map(|e| {
-        log::warn!("failed to tear down new project '{new_project}': {e}");
-        format!("teardown of '{new_project}' failed: {e}")
-    })
-}
-
-pub(crate) fn switch_project_core(
-    new_project: &str,
-    rt: &speedwave_runtime::api::runtime::LockedRuntime,
-    started_by_switch: &StartedBySwitch,
-    sync_host_services_fn: &dyn Fn(&str),
-    recreate_fn: &dyn Fn(
-        &str,
-        &speedwave_runtime::api::runtime::LockedRuntime,
-    ) -> Result<(), String>,
-) -> SwitchResult {
-    let mut result = SwitchResult::Succeeded;
-    if let Err(e) = rt.ensure_ready() {
-        result = SwitchResult::failed(format!("Runtime not ready: {e}"), None);
-    } else if speedwave_runtime::api::runtime::project_stack_runs(rt, new_project) {
-        log::info!("stack of '{new_project}' is running, leaving it as it is");
-        sync_host_services_fn(new_project);
-    } else {
-        started_by_switch.store(true, std::sync::atomic::Ordering::SeqCst);
-        if let Err(e) = recreate_fn(new_project, rt) {
-            result = SwitchResult::failed(e, teardown_only(new_project, rt));
-        }
-    }
-    result
-}
-
 pub(crate) fn project_llm_is_unconfigured(project: &str) -> Result<bool, String> {
     let (resolved, _integrations) =
         config::resolve_project_config(project).map_err(|e| e.to_string())?;
@@ -242,7 +157,7 @@ fn prepare_for_apply(project: &str) -> Result<(), String> {
 
 fn prepare_running_stack(project: &str) {
     crate::pii_ner_service::ensure_for_start(project);
-    crate::browser::sync_with_active_project();
+    crate::browser::sync_with_default_project();
 }
 
 pub(crate) fn ensure_project_dir_readable(project: &str) -> Result<(), String> {
@@ -349,137 +264,35 @@ pub async fn link_cli() -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn add_project(
-    name: String,
-    dir: String,
-    app: tauri::AppHandle,
-    chat_state: tauri::State<'_, crate::chat_registry::SharedChatSessions>,
-    mcp_os: tauri::State<'_, SharedMcpOs>,
-    ide_bridge: tauri::State<'_, SharedIdeBridge>,
-) -> Result<(), String> {
+pub async fn add_project(name: String, dir: String) -> Result<(), String> {
     let Ok(_transition_guard) = crate::project_cmd::PROJECT_TRANSITION_LOCK.try_lock() else {
         return Err(crate::project_cmd::PROJECT_TRANSITION_BUSY_ERR.to_string());
     };
-    crate::ensure_mcp_os_running(&mcp_os, &app);
-    crate::ensure_ide_bridge_running(&ide_bridge, &app);
-    crate::session_refresh::start_sync(app.clone());
-
-    {
-        let dir_clone = dir.clone();
-        let preflight_result = tokio::task::spawn_blocking(move || {
-            speedwave_runtime::api::cloudstorage::check_project_readable_or_err(
-                std::path::Path::new(&dir_clone),
-            )
-        })
-        .await
-        .map_err(|e| e.to_string())?;
-        preflight_result?;
-    }
-
-    let previous = settings::load_machine()
-        .map_err(|e| e.to_string())?
-        .settings
-        .active_project;
-
-    tokio::task::spawn_blocking({
-        let name = name.clone();
-        let dir = dir.clone();
-        move || {
-            log::info!("adding project name={name}, dir={dir}");
-            speedwave_runtime::api::project::add_project(&name, &dir).map_err(|e| {
-                log::error!("failed to add project: {e}");
-                e.to_string()
-            })
-        }
+    tokio::task::spawn_blocking(move || {
+        speedwave_runtime::api::cloudstorage::check_project_readable_or_err(std::path::Path::new(
+            &dir,
+        ))?;
+        log::info!("adding project name={name}, dir={dir}");
+        speedwave_runtime::api::project::add_project(&name, &dir).map_err(|e| {
+            log::error!("failed to add project: {e}");
+            e.to_string()
+        })?;
+        crate::browser::sync_with_default_project();
+        Ok(())
     })
     .await
-    .map_err(|e| e.to_string())??;
-
-    use tauri::Emitter;
-    let _ = app.emit(
-        "project_switch_started",
-        serde_json::json!({ "project": name }),
-    );
-
-    let new_clone = name.clone();
-    let started_by_switch = StartedBySwitch::default();
-    let started_in_task = started_by_switch.clone();
-    let switch_task = tokio::task::spawn_blocking(move || {
-        if let Err(e) = ensure_images_ready() {
-            return SwitchResult::failed(e, None);
-        }
-        let rt = speedwave_runtime::api::runtime::detect_runtime();
-        switch_project_core(
-            &new_clone,
-            &rt,
-            &started_in_task,
-            &sync_host_services,
-            &|proj, rt| {
-                check_project(proj)?;
-                if let Err(sanitized) =
-                    crate::integrations_cmd::ensure_project_images_built(rt, proj)
-                {
-                    return Err(format!("Image build failed: {sanitized}"));
-                }
-                if project_llm_is_unconfigured(proj)? {
-                    log::info!("'{proj}' has no LLM provider — skipping container start");
-                    return Ok(());
-                }
-                sync_host_services_for_start(proj);
-                log::info!("starting containers for project={proj}");
-                setup_wizard::start_containers(proj).map_err(|e| {
-                    log::error!("failed to start containers: {e:#}");
-                    speedwave_runtime::api::build::user_facing_engine_error(&e)
-                })
-            },
-        )
-    });
-    let switch_result =
-        finish_switch_task(switch_task, &name, &started_by_switch, teardown_new_project).await;
-
-    if let SwitchResult::Failed {
-        error,
-        cleanup_error,
-    } = switch_result
-    {
-        let full_error =
-            crate::rollback_and_emit_failed(&app, previous, &error, cleanup_error.as_deref());
-        return Err(full_error);
-    }
-
-    let registry = chat_state.inner().clone();
-    if let Err(je) =
-        tokio::task::spawn_blocking(move || crate::clear_chat_sessions(&registry)).await
-    {
-        log::warn!("clearing the chat sessions after adding the project did not finish: {je}");
-    }
-
-    crate::browser::sync_with_active_project();
-
-    let _ = app.emit(
-        "project_switch_succeeded",
-        serde_json::json!({ "project": name }),
-    );
-    Ok(())
-}
-
-pub(crate) fn sync_host_services(project: &str) {
-    crate::pii_ner_service::ensure_for_attach(project);
-    crate::browser::sync_with_active_project();
-}
-
-fn sync_host_services_for_start(project: &str) {
-    crate::pii_ner_service::ensure_for_start(project);
-    crate::browser::sync_with_active_project();
+    .map_err(|e| e.to_string())?
 }
 
 pub(crate) fn remove_project_core(
     name: &str,
     rt: &speedwave_runtime::api::runtime::LockedRuntime,
     check_fn: &dyn Fn(&str) -> Result<(), String>,
+    close_tabs_fn: &dyn Fn(&str),
     remove_fn: &dyn Fn(&str) -> Result<(), String>,
 ) -> Result<(), String> {
     check_fn(name)?;
+    close_tabs_fn(name);
     rt.ensure_ready().map_err(|e| {
         log::error!("ensure_ready before removing '{name}' failed: {e:#}");
         format!(
@@ -506,16 +319,21 @@ pub(crate) fn remove_project_core(
 }
 
 #[tauri::command]
-pub async fn remove_project(name: String) -> Result<(), String> {
+pub async fn remove_project(
+    name: String,
+    chat_state: tauri::State<'_, crate::chat_registry::SharedChatSessions>,
+) -> Result<(), String> {
     let Ok(_transition_guard) = crate::project_cmd::PROJECT_TRANSITION_LOCK.try_lock() else {
         return Err(crate::project_cmd::PROJECT_TRANSITION_BUSY_ERR.to_string());
     };
+    let registry = chat_state.inner().clone();
     tokio::task::spawn_blocking(move || {
         let rt = speedwave_runtime::api::runtime::detect_runtime();
         remove_project_core(
             &name,
             &rt,
             &|n| speedwave_runtime::api::project::check_removable(n).map_err(|e| e.to_string()),
+            &|n| crate::project_cmd::close_project_chat_sessions(&registry, n),
             &|n| {
                 speedwave_runtime::api::project::remove_project(n).map_err(|e| {
                     log::error!("failed to remove project: {e}");
@@ -534,10 +352,11 @@ pub async fn is_setup_complete() -> Result<bool, String> {
 }
 
 #[tauri::command]
-pub async fn build_images() -> Result<(), String> {
-    tokio::task::spawn_blocking(|| {
+pub async fn build_images(project: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
         log::info!("building images");
-        setup_wizard::build_images().map_err(|e| {
+        check_project(&project)?;
+        setup_wizard::build_images(&project).map_err(|e| {
             log::error!("failed to build images: {e:#}");
             format!("{e:#}")
         })
@@ -562,7 +381,7 @@ pub async fn start_containers(
         ensure_images_ready()?;
         check_project(&project)?;
         crate::pii_ner_service::ensure_for_start(&project);
-        crate::browser::sync_with_active_project();
+        crate::browser::sync_with_default_project();
         if let Ok(loaded) = settings::load_machine() {
             if let Some(p) = loaded.settings.find_project(&project) {
                 speedwave_runtime::api::cloudstorage::check_project_readable_or_err(
@@ -680,31 +499,22 @@ pub async fn factory_reset(
     app.restart();
 }
 
-fn settings_project<'a>(
-    machine: &'a MachineSettings,
-    requested: Option<&'a str>,
-) -> Option<&'a str> {
-    requested.or(machine.active_project.as_deref())
-}
-
-fn loaded_project(project: Option<&str>) -> Result<Option<Effective<ProjectSettings>>, String> {
-    match project.map(settings::load) {
-        Some(Ok(loaded)) => Ok(Some(loaded)),
-        Some(Err(SettingsError::UnknownProject(_))) | None => Ok(None),
-        Some(Err(e)) => Err(e.to_string()),
+fn loaded_project(project: &str) -> Result<Option<Effective<ProjectSettings>>, String> {
+    match settings::load(project) {
+        Ok(loaded) => Ok(Some(loaded)),
+        Err(SettingsError::UnknownProject(_)) => Ok(None),
+        Err(e) => Err(e.to_string()),
     }
 }
 
 #[tauri::command]
-pub fn get_llm_config(project: Option<String>) -> Result<LlmConfigResponse, String> {
-    let machine = settings::load_machine().map_err(|e| e.to_string())?;
-    let project = settings_project(&machine.settings, project.as_deref());
-    let stored = loaded_project(project)?
+pub fn get_llm_config(project: String) -> Result<LlmConfigResponse, String> {
+    let stored = loaded_project(&project)?
         .map(|loaded| loaded.settings)
         .unwrap_or_default();
     Ok(llm_config_response(
         speedwave_runtime::api::consts::data_dir(),
-        project,
+        &project,
         &stored,
         &crate::llm_cmd::load_limits()?,
     ))
@@ -712,7 +522,7 @@ pub fn get_llm_config(project: Option<String>) -> Result<LlmConfigResponse, Stri
 
 fn llm_config_response(
     data_dir: &std::path::Path,
-    project: Option<&str>,
+    project: &str,
     stored: &ProjectSettings,
     limits: &Limits,
 ) -> LlmConfigResponse {
@@ -721,9 +531,7 @@ fn llm_config_response(
         .as_ref()
         .and_then(|c| c.llm.clone())
         .unwrap_or_default();
-    if let Some(name) = project {
-        llm.sync_has_api_key_from_disk_in(data_dir, name);
-    }
+    llm.sync_has_api_key_from_disk_in(data_dir, project);
     let managed_by_policy = speedwave_runtime::api::llm_policy::restrict_llm(&mut llm, limits);
     let default_base_url = llm
         .provider
@@ -1076,10 +884,8 @@ fn build_security_policy_response(
 }
 
 #[tauri::command]
-pub fn get_security_policy(project: Option<String>) -> Result<SecurityPolicyResponse, String> {
-    let machine = settings::load_machine().map_err(|e| e.to_string())?;
-    let project = settings_project(&machine.settings, project.as_deref());
-    let loaded = loaded_project(project)?;
+pub fn get_security_policy(project: String) -> Result<SecurityPolicyResponse, String> {
+    let loaded = loaded_project(&project)?;
     let policies_locked = loaded.as_ref().is_some_and(|l| l.pii_policies_locked());
     let policy = loaded.and_then(|l| l.settings.policy);
     security_policy_response(policy.as_ref(), policies_locked)
@@ -1235,14 +1041,17 @@ fn build_pii_policy_user_config(
 }
 
 #[tauri::command]
-pub fn update_security_policy(
+pub fn update_security_policy(update: SecurityPolicyUpdate, project: String) -> Result<(), String> {
+    update_security_policy_in(speedwave_runtime::api::consts::data_dir(), update, &project)
+}
+
+fn update_security_policy_in(
+    data_dir: &std::path::Path,
     update: SecurityPolicyUpdate,
-    project: Option<String>,
+    project: &str,
 ) -> Result<(), String> {
     let submitted = build_pii_policy_user_config(&update).map_err(|e| e.to_string())?;
-    let active = active_project_name()?;
-    ensure_saving_for_active_project(&active, project.as_deref()).map_err(|e| e.to_string())?;
-    let loaded = settings::load(&active).map_err(|e| e.to_string())?;
+    let loaded = settings::load_in(data_dir, project).map_err(|e| e.to_string())?;
     let policies_locked = loaded.pii_policies_locked();
     let forced: &[String] = match &loaded.settings.policy {
         Some(policy) if policies_locked => &policy.policies,
@@ -1251,7 +1060,7 @@ pub fn update_security_policy(
     let rejected =
         speedwave_runtime::api::pii_policy::rejected_forced_policies(&submitted.policies, forced);
     if rejected.is_empty() {
-        crate::settings_edit::edit_project(&active, |stored| {
+        crate::settings_edit::edit_project_in(data_dir, project, |stored| {
             stored.policy = Some(speedwave_runtime::api::pii_policy::policy_to_store(
                 submitted,
                 stored.policy.as_ref(),
@@ -1265,14 +1074,6 @@ pub fn update_security_policy(
             rejected.join(", ")
         ))
     }
-}
-
-fn active_project_name() -> Result<String, String> {
-    settings::load_machine()
-        .map_err(|e| e.to_string())?
-        .settings
-        .active_project
-        .ok_or_else(|| "No active project".to_string())
 }
 
 fn apply_llm_config(
@@ -1372,7 +1173,7 @@ pub(crate) trait ModelAutoDefaultProbe: Send + Sync {
 }
 
 struct LiveModelAutoDefaultProbe<'a> {
-    active_project: Option<&'a str>,
+    project: &'a str,
     transient_api_key: Option<&'a str>,
     transient_custom_headers: Option<&'a str>,
 }
@@ -1389,7 +1190,7 @@ impl ModelAutoDefaultProbe for LiveModelAutoDefaultProbe<'_> {
             base_url,
             self.transient_api_key,
             self.transient_custom_headers,
-            self.active_project,
+            Some(self.project),
         )
         .await?;
         result
@@ -1484,22 +1285,15 @@ async fn update_llm_config_in(
     update: LlmConfigUpdate,
     limits: &Limits,
 ) -> Result<(), String> {
-    let active_name = settings::load_machine()
-        .ok()
-        .and_then(|loaded| loaded.settings.active_project);
-    let loaded = active_name
-        .as_deref()
-        .and_then(|name| settings::load(name).ok())
-        .map(|loaded| loaded.settings);
-    let prepared =
-        prepare_llm_update(update, active_name.as_deref(), loaded.as_ref(), limits).await?;
-    let active = active_project_name()?;
-    ensure_saving_for_active_project(&active, prepared.update.project.as_deref())
-        .map_err(|e| e.to_string())?;
-    crate::settings_edit::edit_project(&active, |stored| {
-        persist_llm_update(data_dir, &active, stored, prepared, limits).map_err(|e| e.to_string())
+    let project = update.project.clone();
+    let loaded = settings::load_in(data_dir, &project)
+        .map_err(|e| e.to_string())?
+        .settings;
+    let prepared = prepare_llm_update(update, &project, &loaded, limits).await?;
+    crate::settings_edit::edit_project_in(data_dir, &project, |stored| {
+        persist_llm_update(data_dir, &project, stored, prepared, limits).map_err(|e| e.to_string())
     })?;
-    log::info!("persisted LLM config to active_project={active:?}");
+    log::info!("persisted LLM config to project={project}");
     Ok(())
 }
 
@@ -1512,12 +1306,13 @@ struct PreparedLlmUpdate {
 
 async fn prepare_llm_update(
     mut update: LlmConfigUpdate,
-    active_name: Option<&str>,
-    loaded: Option<&ProjectSettings>,
+    project: &str,
+    loaded: &ProjectSettings,
     limits: &Limits,
 ) -> Result<PreparedLlmUpdate, String> {
     let stored_providers = loaded
-        .and_then(|s| s.claude.as_ref())
+        .claude
+        .as_ref()
         .and_then(|c| c.llm.as_ref())
         .map(|llm| llm.providers.as_slice())
         .unwrap_or(&[]);
@@ -1530,10 +1325,6 @@ async fn prepare_llm_update(
         update.api_key.is_some() || update.custom_headers.is_some(),
         update.proxy_enabled == Some(false),
     )?;
-    if let Some(active) = active_name {
-        ensure_saving_for_active_project(active, update.project.as_deref())
-            .map_err(|e| e.to_string())?;
-    }
     if config::is_local_provider(update.provider.as_deref()) {
         if let Some(url) = update.base_url.as_deref() {
             update.base_url =
@@ -1550,7 +1341,7 @@ async fn prepare_llm_update(
         canonicalize_provider_base_urls(providers);
         preserve_stored_entry_models(providers, stored_providers);
         let probe = LiveModelAutoDefaultProbe {
-            active_project: active_name,
+            project,
             transient_api_key: transient_credential(&update.api_key),
             transient_custom_headers: transient_credential(&update.custom_headers),
         };
@@ -1642,7 +1433,7 @@ async fn prepare_llm_update(
 
 fn persist_llm_update(
     data_dir: &std::path::Path,
-    active: &str,
+    project: &str,
     stored_settings: &mut ProjectSettings,
     prepared: PreparedLlmUpdate,
     limits: &Limits,
@@ -1656,14 +1447,14 @@ fn persist_llm_update(
     let mut new_has_api_key = lookup_has_flag(stored_settings, |c| c.has_api_key);
     let mut new_has_custom_headers = lookup_has_flag(stored_settings, |c| c.has_custom_headers);
 
-    apply_credential_action(data_dir, active, "api_key", &api_key_action)?;
+    apply_credential_action(data_dir, project, "api_key", &api_key_action)?;
     match api_key_action {
         CredentialAction::Keep => {}
         CredentialAction::Delete => new_has_api_key = false,
         CredentialAction::Write(_) => new_has_api_key = true,
     }
 
-    apply_credential_action(data_dir, active, "custom_headers", &custom_headers_action)?;
+    apply_credential_action(data_dir, project, "custom_headers", &custom_headers_action)?;
     match custom_headers_action {
         CredentialAction::Keep => {}
         CredentialAction::Delete => new_has_custom_headers = false,
@@ -1830,20 +1621,11 @@ fn validate_provider_entries(
     Ok(())
 }
 
-fn ensure_saving_for_active_project(active: &str, expected: Option<&str>) -> anyhow::Result<()> {
-    match expected {
-        Some(project) if project != active => anyhow::bail!(
-            "the active project is now '{active}', not '{project}'; nothing was saved"
-        ),
-        _ => Ok(()),
-    }
-}
-
 #[tauri::command]
 pub async fn set_llm_provider_key(
     provider_id: String,
     key: Option<String>,
-    project: Option<String>,
+    project: String,
 ) -> Result<Option<String>, String> {
     tokio::task::spawn_blocking(move || {
         let limits = crate::llm_cmd::load_limits()?;
@@ -1851,7 +1633,7 @@ pub async fn set_llm_provider_key(
             speedwave_runtime::api::consts::data_dir(),
             &provider_id,
             key.as_deref(),
-            project.as_deref(),
+            &project,
             &limits,
             crate::integrations_cmd::restage_container_secrets_now,
         )
@@ -1864,21 +1646,21 @@ fn set_llm_provider_key_then(
     data_dir: &std::path::Path,
     provider_id: &str,
     key: Option<&str>,
-    project: Option<&str>,
+    project: &str,
     limits: &Limits,
     restage: impl FnOnce(&str) -> Result<(), String>,
 ) -> Result<Option<String>, String> {
-    let active = set_llm_provider_key_in(data_dir, provider_id, key, project, limits)?;
-    Ok(restage(&active).err())
+    set_llm_provider_key_in(data_dir, provider_id, key, project, limits)?;
+    Ok(restage(project).err())
 }
 
 fn set_llm_provider_key_in(
     data_dir: &std::path::Path,
     provider_id: &str,
     key: Option<&str>,
-    project: Option<&str>,
+    project: &str,
     limits: &Limits,
-) -> Result<String, String> {
+) -> Result<(), String> {
     speedwave_runtime::api::llm_policy::ensure_provider_allowed(limits, provider_id)?;
     log::info!(
         "setting LLM provider key provider_id={provider_id} action={}",
@@ -1888,14 +1670,11 @@ fn set_llm_provider_key_in(
             "delete"
         }
     );
-    let active = active_project_name()?;
-    ensure_saving_for_active_project(&active, project).map_err(|e| e.to_string())?;
-    crate::settings_edit::edit_project(&active, |stored| {
-        let has_key = store_provider_key(data_dir, &active, provider_id, key)?;
+    crate::settings_edit::edit_project_in(data_dir, project, |stored| {
+        let has_key = store_provider_key(data_dir, project, provider_id, key)?;
         mark_provider_key(stored, provider_id, has_key);
         Ok(())
-    })?;
-    Ok(active)
+    })
 }
 
 fn store_provider_key(
@@ -1938,13 +1717,9 @@ fn mark_provider_key(stored: &mut ProjectSettings, provider_id: &str, has_key: b
 }
 
 #[tauri::command]
-pub fn clear_active_llm_provider(project: Option<String>) -> Result<(), String> {
+pub fn clear_active_llm_provider(project: String) -> Result<(), String> {
     log::info!("clearing active LLM provider");
-    let machine = settings::load_machine().map_err(|e| e.to_string())?;
-    let name = settings_project(&machine.settings, project.as_deref())
-        .map(str::to_string)
-        .ok_or_else(|| "No active project".to_string())?;
-    crate::settings_edit::edit_project(&name, |stored| {
+    crate::settings_edit::edit_project(&project, |stored| {
         if let Some(llm) = stored.claude.as_mut().and_then(|c| c.llm.as_mut()) {
             llm.active = None;
         }
@@ -2058,127 +1833,18 @@ mod tests {
     use crate::types::{CustomPolicyDtoInput, SecurityPolicyCustomPatternInput};
     use config::{ClaudeOverrides, LlmConfig};
 
-    fn started_by_switch(value: bool) -> StartedBySwitch {
-        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(value))
-    }
-
-    fn recording_teardown(
-        result: Option<String>,
-    ) -> (
-        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
-        impl FnOnce(String) -> Option<String> + Send + 'static,
-    ) {
-        let torn_down = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let record = torn_down.clone();
-        (torn_down, move |project| {
-            record.lock().unwrap().push(project);
-            result
-        })
-    }
-
-    #[tokio::test]
-    async fn a_switch_task_that_panics_tears_the_new_project_down_and_fails() {
-        let (torn_down, teardown) = recording_teardown(None);
-        let started = started_by_switch(true);
-        let task =
-            tokio::task::spawn_blocking(|| -> SwitchResult { panic!("the switch step panicked") });
-        match finish_switch_task(task, "beta", &started, teardown).await {
-            SwitchResult::Failed {
-                error,
-                cleanup_error,
-            } => {
-                assert!(
-                    error.starts_with("Project switch did not finish"),
-                    "{error}"
-                );
-                assert_eq!(cleanup_error, None);
-            }
-            SwitchResult::Succeeded => {
-                panic!("a panicked switch must not read as a finished one")
-            }
-        }
-        assert_eq!(*torn_down.lock().unwrap(), vec!["beta".to_string()]);
-    }
-
-    #[tokio::test]
-    async fn a_failed_teardown_after_a_panicked_switch_is_reported() {
-        let (_, teardown) = recording_teardown(Some("teardown of 'beta' failed: boom".to_string()));
-        let started = started_by_switch(true);
-        let task =
-            tokio::task::spawn_blocking(|| -> SwitchResult { panic!("the switch step panicked") });
-        let SwitchResult::Failed { cleanup_error, .. } =
-            finish_switch_task(task, "beta", &started, teardown).await
-        else {
-            panic!("a panicked switch must fail");
-        };
-        assert_eq!(
-            cleanup_error.as_deref(),
-            Some("teardown of 'beta' failed: boom")
-        );
-    }
-
-    #[tokio::test]
-    async fn a_finished_switch_task_keeps_its_result_without_a_teardown() {
-        let (torn_down, teardown) = recording_teardown(None);
-        let started = started_by_switch(true);
-        let task = tokio::task::spawn_blocking(|| SwitchResult::Succeeded);
-        assert!(matches!(
-            finish_switch_task(task, "beta", &started, teardown).await,
-            SwitchResult::Succeeded
-        ));
-        assert!(torn_down.lock().unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn a_panicked_switch_leaves_a_stack_it_did_not_start_running() {
-        let (torn_down, teardown) = recording_teardown(None);
-        let started = started_by_switch(false);
-        let task =
-            tokio::task::spawn_blocking(|| -> SwitchResult { panic!("the switch step panicked") });
-        let SwitchResult::Failed { cleanup_error, .. } =
-            finish_switch_task(task, "beta", &started, teardown).await
-        else {
-            panic!("a panicked switch must fail");
-        };
-        assert_eq!(cleanup_error, None);
-        assert!(torn_down.lock().unwrap().is_empty());
-    }
-
-    #[test]
-    fn add_project_clears_the_chat_sessions_on_a_blocking_thread() {
-        let source = include_str!("containers_cmd.rs");
-        let body = &source[source
-            .find("pub async fn add_project(")
-            .expect("add_project must exist")..];
-        let body = &body[..body.find("\n}\n").expect("function end")];
-        let clear = body
-            .find("crate::clear_chat_sessions(")
-            .expect("add_project must clear the chat sessions");
-        let spawn = body[..clear]
-            .rfind("spawn_blocking(")
-            .expect("the clear must run on a blocking thread");
-        assert!(
-            !body[spawn..clear].contains(';'),
-            "the clear must be the body of its spawn_blocking closure"
-        );
-    }
-
     #[test]
     fn start_container_errors_route_through_the_owning_helper() {
         let source = include_str!("containers_cmd.rs");
-        for pat in [
-            "setup_wizard::start_containers(proj).map_err",
-            "setup_wizard::start_containers(&project).map_err",
-        ] {
-            let site = source
-                .find(pat)
-                .unwrap_or_else(|| panic!("call site '{pat}' must exist"));
-            let end = speedwave_runtime::api::build::char_boundary_at_or_after(source, site + 300);
-            assert!(
-                source[site..end].contains("user_facing_engine_error"),
-                "'{pat}' must route through build::user_facing_engine_error before Err(String)"
-            );
-        }
+        let pat = "setup_wizard::start_containers(&project).map_err";
+        let site = source
+            .find(pat)
+            .unwrap_or_else(|| panic!("call site '{pat}' must exist"));
+        let end = speedwave_runtime::api::build::char_boundary_at_or_after(source, site + 300);
+        assert!(
+            source[site..end].contains("user_facing_engine_error"),
+            "'{pat}' must route through build::user_facing_engine_error before Err(String)"
+        );
     }
 
     #[test]
@@ -2237,9 +1903,14 @@ mod tests {
     }
 
     async fn prepare(update: LlmConfigUpdate) -> Result<(), String> {
-        prepare_llm_update(update, None, None, &Limits::default())
-            .await
-            .map(|_| ())
+        prepare_llm_update(
+            update,
+            "alpha",
+            &ProjectSettings::default(),
+            &Limits::default(),
+        )
+        .await
+        .map(|_| ())
     }
 
     fn llm_of(project: &ProjectSettings) -> &LlmConfig {
@@ -2470,7 +2141,7 @@ mod tests {
         update: LlmConfigUpdate,
         limits: &Limits,
     ) -> Result<(), String> {
-        let prepared = prepare_llm_update(update, Some("alpha"), Some(&*stored), limits).await?;
+        let prepared = prepare_llm_update(update, "alpha", stored, limits).await?;
         let data_dir = tempfile::tempdir().unwrap();
         persist_llm_update(data_dir.path(), "alpha", stored, prepared, limits)
             .map_err(|e| e.to_string())
@@ -2488,8 +2159,8 @@ mod tests {
         .unwrap();
         let stored = local_model_settings("llama-beta");
 
-        let named = llm_config_response(tmp.path(), Some("beta"), &stored, &Limits::default());
-        let other = llm_config_response(tmp.path(), Some("alpha"), &stored, &Limits::default());
+        let named = llm_config_response(tmp.path(), "beta", &stored, &Limits::default());
+        let other = llm_config_response(tmp.path(), "alpha", &stored, &Limits::default());
 
         assert!(named.llm.providers[0].has_api_key);
         assert!(!other.llm.providers[0].has_api_key);
@@ -2501,22 +2172,13 @@ mod tests {
 
         let empty = llm_config_response(
             tmp.path(),
-            Some("gamma"),
+            "gamma",
             &ProjectSettings::default(),
             &Limits::default(),
         );
 
         assert!(empty.llm.providers.is_empty());
         assert!(empty.llm.active.is_none());
-    }
-
-    #[test]
-    fn a_named_project_outranks_the_active_one() {
-        let machine: MachineSettings =
-            serde_json::from_str(r#"{"active_project":"alpha"}"#).unwrap();
-        assert_eq!(settings_project(&machine, Some("beta")), Some("beta"));
-        assert_eq!(settings_project(&machine, None), Some("alpha"));
-        assert_eq!(settings_project(&MachineSettings::default(), None), None);
     }
 
     #[test]
@@ -2553,48 +2215,6 @@ mod tests {
         assert!(!without.enabled_policies.contains(&"strict".to_string()));
     }
 
-    #[tokio::test]
-    async fn a_save_for_the_project_a_switch_left_probes_no_server() {
-        let mut server = mockito::Server::new_async().await;
-        let models = server
-            .mock("GET", "/v1/models")
-            .expect(0)
-            .create_async()
-            .await;
-        let mut update = local_update_for("beta");
-        update.api_key = None;
-        if let Some(providers) = update.providers.as_mut() {
-            providers[0].base_url = Some(server.url());
-            providers[0].model = None;
-        }
-        update.active = Some(speedwave_runtime::api::config::LlmActive {
-            provider_id: "local".to_string(),
-            model: None,
-        });
-
-        let err = prepare_llm_update(update, Some("alpha"), None, &Limits::default())
-            .await
-            .err()
-            .unwrap();
-
-        assert!(err.contains("not 'beta'"), "{err}");
-        models.assert_async().await;
-    }
-
-    #[test]
-    fn a_save_for_the_active_project_or_for_no_named_project_goes_through() {
-        assert!(ensure_saving_for_active_project("alpha", Some("alpha")).is_ok());
-        assert!(ensure_saving_for_active_project("alpha", None).is_ok());
-    }
-
-    #[test]
-    fn a_save_for_a_project_that_is_no_longer_active_is_refused() {
-        let err = ensure_saving_for_active_project("beta", Some("alpha"))
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("'beta'") && err.contains("'alpha'"), "{err}");
-    }
-
     fn local_update_for(project: &str) -> LlmConfigUpdate {
         LlmConfigUpdate {
             provider: Some("local".to_string()),
@@ -2612,42 +2232,130 @@ mod tests {
                 provider_id: "local".to_string(),
                 model: Some("llama-new".to_string()),
             }),
-            project: Some(project.to_string()),
+            project: project.to_string(),
             ..Default::default()
         }
     }
 
-    #[tokio::test]
-    async fn a_settings_save_for_the_project_a_switch_left_is_refused_before_any_secret_is_written()
-    {
-        let stored = local_model_settings("llama-old");
+    fn two_registered_projects() -> tempfile::TempDir {
+        let tmp = tempfile::tempdir().unwrap();
+        for name in ["alpha", "beta"] {
+            speedwave_runtime::api::settings::register_project_in(
+                tmp.path(),
+                name,
+                &format!("/tmp/{name}"),
+            )
+            .unwrap();
+        }
+        tmp
+    }
 
-        let err = prepare_llm_update(
-            local_update_for("beta"),
-            Some("alpha"),
-            Some(&stored),
-            &Limits::default(),
-        )
-        .await
-        .err()
-        .unwrap();
-
-        assert!(err.contains("not 'beta'"), "{err}");
+    fn stored_in(data_dir: &std::path::Path, project: &str) -> ProjectSettings {
+        settings::load_in(data_dir, project).unwrap().settings
     }
 
     #[tokio::test]
-    async fn a_settings_save_for_the_active_project_is_applied() {
+    async fn an_llm_save_lands_in_the_project_of_the_update_only() {
+        let tmp = two_registered_projects();
+
+        update_llm_config_in(tmp.path(), local_update_for("beta"), &Limits::default())
+            .await
+            .unwrap();
+
+        assert_eq!(
+            llm_of(&stored_in(tmp.path(), "beta")).providers[0]
+                .model
+                .as_deref(),
+            Some("llama-new")
+        );
+        assert!(stored_in(tmp.path(), "alpha").claude.is_none());
+        let store = SecretStore::open(tmp.path()).unwrap();
+        assert!(store
+            .read(&SecretName::local_llm_api_key("beta").unwrap())
+            .unwrap()
+            .is_some());
+        assert!(store
+            .read(&SecretName::local_llm_api_key("alpha").unwrap())
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn an_llm_save_for_an_unregistered_project_is_refused() {
+        let tmp = two_registered_projects();
+
+        let err = update_llm_config_in(tmp.path(), local_update_for("nope"), &Limits::default())
+            .await
+            .unwrap_err();
+
+        assert!(err.contains("nope"), "{err}");
+        assert!(stored_in(tmp.path(), "alpha").claude.is_none());
+        assert!(stored_in(tmp.path(), "beta").claude.is_none());
+    }
+
+    #[test]
+    fn a_provider_key_is_written_for_the_named_project_only() {
+        let tmp = two_registered_projects();
+
+        set_llm_provider_key_in(
+            tmp.path(),
+            "openrouter",
+            Some("sk-or-typed"),
+            "beta",
+            &Limits::default(),
+        )
+        .unwrap();
+
+        let store = SecretStore::open(tmp.path()).unwrap();
+        assert!(store
+            .read(&SecretName::llm_provider_key("beta", "openrouter").unwrap())
+            .unwrap()
+            .is_some());
+        assert!(store
+            .read(&SecretName::llm_provider_key("alpha", "openrouter").unwrap())
+            .unwrap()
+            .is_none());
+    }
+
+    fn strict_policy_update() -> SecurityPolicyUpdate {
+        SecurityPolicyUpdate {
+            policies: vec!["strict".to_string()],
+            custom_policies: Vec::new(),
+            pii_ner_enabled: false,
+        }
+    }
+
+    #[test]
+    fn a_security_policy_save_lands_in_the_named_project_only() {
+        let tmp = two_registered_projects();
+
+        update_security_policy_in(tmp.path(), strict_policy_update(), "beta").unwrap();
+
+        let saved = stored_in(tmp.path(), "beta").policy.unwrap();
+        assert_eq!(saved.policies, vec!["strict".to_string()]);
+        assert!(stored_in(tmp.path(), "alpha").policy.is_none());
+    }
+
+    #[test]
+    fn a_security_policy_save_for_an_unregistered_project_is_refused() {
+        let tmp = two_registered_projects();
+
+        let err =
+            update_security_policy_in(tmp.path(), strict_policy_update(), "nope").unwrap_err();
+
+        assert!(err.contains("nope"), "{err}");
+        assert!(stored_in(tmp.path(), "alpha").policy.is_none());
+        assert!(stored_in(tmp.path(), "beta").policy.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_prepared_settings_save_is_applied() {
         let tmp = tempfile::tempdir().unwrap();
         let mut stored = local_model_settings("llama-old");
         let limits = Limits::default();
-        let prepared = prepare_llm_update(
-            local_update_for("alpha"),
-            Some("alpha"),
-            Some(&stored),
-            &limits,
-        )
-        .await
-        .unwrap();
+        let prepared = prepare_llm_update(local_update_for("alpha"), "alpha", &stored, &limits)
+            .await
+            .unwrap();
 
         persist_llm_update(tmp.path(), "alpha", &mut stored, prepared, &limits).unwrap();
 
@@ -2699,7 +2407,7 @@ mod tests {
             ..Default::default()
         };
         let limits = Limits::default();
-        let prepared = prepare_llm_update(update, Some("alpha"), Some(&snapshot), &limits)
+        let prepared = prepare_llm_update(update, "alpha", &snapshot, &limits)
             .await
             .unwrap();
         let data_dir = tempfile::tempdir().unwrap();
@@ -2972,7 +2680,7 @@ mod tests {
         let stored = stored_with_providers("openrouter");
         let policy = crate::llm_cmd::test_support::llm_egress_policy();
 
-        let resp = llm_config_response(tmp.path(), None, &stored, &policy);
+        let resp = llm_config_response(tmp.path(), "alpha", &stored, &policy);
 
         assert_eq!(provider_ids(&resp.llm), vec!["anthropic"]);
         assert!(resp.llm.active.is_none());
@@ -2987,7 +2695,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let stored = stored_with_providers("openrouter");
 
-        let resp = llm_config_response(tmp.path(), None, &stored, &Limits::default());
+        let resp = llm_config_response(tmp.path(), "alpha", &stored, &Limits::default());
 
         assert_eq!(provider_ids(&resp.llm), vec!["anthropic", "openrouter"]);
         assert!(serde_json::to_value(&resp)
@@ -3007,7 +2715,7 @@ mod tests {
             ..Default::default()
         };
 
-        let err = prepare_llm_update(update, Some("alpha"), Some(&stored), &policy)
+        let err = prepare_llm_update(update, "alpha", &stored, &policy)
             .await
             .err()
             .unwrap();
@@ -3039,8 +2747,9 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let policy = crate::llm_cmd::test_support::llm_egress_policy();
 
-        let err = set_llm_provider_key_in(tmp.path(), "openrouter", Some("sk-or-x"), None, &policy)
-            .unwrap_err();
+        let err =
+            set_llm_provider_key_in(tmp.path(), "openrouter", Some("sk-or-x"), "alpha", &policy)
+                .unwrap_err();
 
         assert_eq!(err, MANAGED_REFUSAL);
         assert!(!provider_key_exists(tmp.path(), "alpha", "openrouter"));
@@ -3641,7 +3350,7 @@ mod tests {
             .create_async()
             .await;
         let with_key = LiveModelAutoDefaultProbe {
-            active_project: None,
+            project: "alpha",
             transient_api_key: Some("sk-fresh"),
             transient_custom_headers: None,
         };
@@ -3660,7 +3369,7 @@ mod tests {
             .create_async()
             .await;
         let without_key = LiveModelAutoDefaultProbe {
-            active_project: None,
+            project: "alpha",
             transient_api_key: None,
             transient_custom_headers: None,
         };
@@ -4152,267 +3861,6 @@ mod tests {
     use speedwave_runtime::api::runtime::mock_runtime::MockRuntimeBuilder;
 
     #[test]
-    fn teardown_only_ok() {
-        let (rt, handles) = MockRuntimeBuilder::new().build();
-        let result = teardown_only("new_proj", &rt);
-        assert!(result.is_none());
-        assert_eq!(handles.down_projects(), vec!["new_proj"]);
-    }
-
-    #[test]
-    fn teardown_only_fails() {
-        let (rt, _handles) = MockRuntimeBuilder::new()
-            .with_fail_on_down(&["new_proj"])
-            .build();
-        let result = teardown_only("new_proj", &rt);
-        assert!(result.is_some());
-        let msg = result.unwrap();
-        assert!(
-            msg.contains("teardown of 'new_proj' failed"),
-            "expected teardown msg, got: {msg}"
-        );
-    }
-
-    fn stopped_stack() -> MockRuntimeBuilder {
-        MockRuntimeBuilder::new().push_exec_piped_failure("Error: No such container")
-    }
-
-    fn run_switch(
-        rt: &speedwave_runtime::api::runtime::LockedRuntime,
-        project: &str,
-        recreate_fn: &dyn Fn(
-            &str,
-            &speedwave_runtime::api::runtime::LockedRuntime,
-        ) -> Result<(), String>,
-    ) -> SwitchResult {
-        switch_project_core(
-            project,
-            rt,
-            &StartedBySwitch::default(),
-            &|_| {},
-            recreate_fn,
-        )
-    }
-
-    fn ok_recreate(
-        _proj: &str,
-        _rt: &speedwave_runtime::api::runtime::LockedRuntime,
-    ) -> Result<(), String> {
-        Ok(())
-    }
-
-    fn fail_recreate(
-        _proj: &str,
-        _rt: &speedwave_runtime::api::runtime::LockedRuntime,
-    ) -> Result<(), String> {
-        Err("recreate failed".to_string())
-    }
-
-    const LEAKY_ENGINE_ERROR: &str = "limactl failed: time=\"2026-09-16T10:00:00+02:00\" level=fatal msg=\"failed to run [nerdctl run -e=MCP_X_AUTH_TOKEN=abc image]: exit status 1\"";
-
-    #[test]
-    fn switch_core_redacts_worker_auth_tokens_from_the_start_error() {
-        let (rt, handles) = stopped_stack().build();
-        let result = run_switch(
-            &rt,
-            "new",
-            &|_proj, _rt| Err(LEAKY_ENGINE_ERROR.to_string()),
-        );
-        match result {
-            SwitchResult::Failed {
-                error,
-                cleanup_error,
-            } => {
-                assert!(!error.contains("MCP_X_AUTH_TOKEN=abc"), "leaked: {error}");
-                assert!(
-                    error.starts_with("limactl failed: time="),
-                    "engine detail must survive: {error}"
-                );
-                assert!(
-                    error.contains("MCP_X_AUTH_TOKEN=***REDACTED***"),
-                    "got: {error}"
-                );
-                assert!(cleanup_error.is_none(), "got: {cleanup_error:?}");
-            }
-            SwitchResult::Succeeded => panic!("expected Failed"),
-        }
-        assert_eq!(handles.down_projects(), vec!["new"]);
-    }
-
-    #[test]
-    fn switch_core_redacts_worker_auth_tokens_from_the_runtime_not_ready_error() {
-        let (rt, handles) = stopped_stack()
-            .with_ensure_ready_error(LEAKY_ENGINE_ERROR)
-            .build();
-        let result = run_switch(&rt, "new", &ok_recreate);
-        match result {
-            SwitchResult::Failed {
-                error,
-                cleanup_error,
-            } => {
-                assert!(
-                    error.starts_with("Runtime not ready: limactl failed: "),
-                    "got: {error}"
-                );
-                assert!(!error.contains("MCP_X_AUTH_TOKEN=abc"), "leaked: {error}");
-                assert!(cleanup_error.is_none(), "got: {cleanup_error:?}");
-            }
-            SwitchResult::Succeeded => panic!("expected Failed"),
-        }
-        assert!(handles.down_projects().is_empty());
-    }
-
-    #[test]
-    fn switch_result_failed_redacts_the_cleanup_error_too() {
-        let result = SwitchResult::failed(
-            "start failed".to_string(),
-            Some(format!("teardown of 'new' failed: {LEAKY_ENGINE_ERROR}")),
-        );
-        match result {
-            SwitchResult::Failed {
-                error,
-                cleanup_error,
-            } => {
-                assert_eq!(error, "start failed");
-                let cleanup = cleanup_error.expect("cleanup error must be kept");
-                assert!(
-                    cleanup.starts_with("teardown of 'new' failed: limactl failed: "),
-                    "got: {cleanup}"
-                );
-                assert!(
-                    !cleanup.contains("MCP_X_AUTH_TOKEN=abc"),
-                    "leaked: {cleanup}"
-                );
-            }
-            SwitchResult::Succeeded => panic!("expected Failed"),
-        }
-    }
-
-    #[test]
-    fn switch_result_failed_keeps_a_missing_cleanup_error_absent() {
-        match SwitchResult::failed("plain".to_string(), None) {
-            SwitchResult::Failed {
-                error,
-                cleanup_error,
-            } => {
-                assert_eq!(error, "plain");
-                assert!(cleanup_error.is_none());
-            }
-            SwitchResult::Succeeded => panic!("expected Failed"),
-        }
-    }
-
-    #[test]
-    fn switch_core_happy_path() {
-        let (rt, handles) = stopped_stack().build();
-        let result = run_switch(&rt, "new", &ok_recreate);
-        match result {
-            SwitchResult::Succeeded => {}
-            SwitchResult::Failed { error, .. } => panic!("expected Succeeded, got: {error}"),
-        }
-        assert!(handles.down_projects().is_empty());
-    }
-
-    #[test]
-    fn switch_core_brings_destination_up_without_recreate() {
-        let (rt, handles) = stopped_stack().build();
-        let up_closure =
-            |proj: &str,
-             rt: &speedwave_runtime::api::runtime::LockedRuntime|
-             -> Result<(), String> { rt.compose_up(proj).map_err(|e| e.to_string()) };
-
-        let result = run_switch(&rt, "new", &up_closure);
-
-        match result {
-            SwitchResult::Succeeded => {}
-            SwitchResult::Failed { error, .. } => panic!("expected Succeeded, got: {error}"),
-        }
-        assert!(
-            handles.down_projects().is_empty(),
-            "a switch that succeeds tears nothing down"
-        );
-        assert_eq!(
-            handles.up_projects(),
-            vec!["new"],
-            "destination brought up via compose_up"
-        );
-        assert!(
-            !handles.was_recreated(),
-            "switch must not force-recreate (config-hash handles changes)"
-        );
-    }
-
-    #[test]
-    fn switch_core_ensure_ready_fails() {
-        let (rt, handles) = stopped_stack()
-            .with_ensure_ready_error("VM not ready")
-            .build();
-        let result = run_switch(&rt, "new", &ok_recreate);
-        match result {
-            SwitchResult::Failed {
-                ref error,
-                ref cleanup_error,
-            } => {
-                assert!(error.contains("Runtime not ready"), "got: {error}");
-                assert!(cleanup_error.is_none());
-            }
-            SwitchResult::Succeeded => panic!("expected Failed"),
-        }
-        assert!(handles.down_projects().is_empty());
-        assert!(handles.up_projects().is_empty());
-    }
-
-    #[test]
-    fn switch_core_recreate_fails_teardown_fails() {
-        let (rt, handles) = stopped_stack().with_fail_on_down(&["new"]).build();
-        let result = run_switch(&rt, "new", &fail_recreate);
-        match result {
-            SwitchResult::Failed {
-                ref error,
-                ref cleanup_error,
-            } => {
-                assert!(error.contains("recreate failed"), "got: {error}");
-                let ce = cleanup_error.as_ref().expect("should have cleanup_error");
-                assert!(ce.contains("teardown of 'new' failed"), "got: {ce}");
-            }
-            SwitchResult::Succeeded => panic!("expected Failed"),
-        }
-        assert!(handles.up_projects().is_empty());
-    }
-
-    #[test]
-    fn switch_core_recreate_fails() {
-        let (rt, handles) = stopped_stack().build();
-        let result = run_switch(&rt, "new", &fail_recreate);
-        match result {
-            SwitchResult::Failed {
-                ref error,
-                ref cleanup_error,
-            } => {
-                assert!(error.contains("recreate failed"), "got: {error}");
-                assert!(cleanup_error.is_none(), "got: {cleanup_error:?}");
-            }
-            SwitchResult::Succeeded => panic!("expected Failed"),
-        }
-        assert_eq!(handles.down_projects(), vec!["new"]);
-        assert!(handles.up_projects().is_empty());
-    }
-
-    #[test]
-    fn switch_core_recreate_fails_via_closure() {
-        let (rt, handles) = stopped_stack().build();
-        let result = run_switch(&rt, "new", &|_proj, _rt| Err("render error".to_string()));
-        match result {
-            SwitchResult::Failed { ref error, .. } => {
-                assert!(error.contains("render error"), "got: {error}");
-            }
-            SwitchResult::Succeeded => panic!("expected Failed"),
-        }
-        assert_eq!(handles.down_projects(), vec!["new"]);
-        assert!(handles.up_projects().is_empty());
-    }
-
-    #[test]
     fn build_script_hashes_the_staged_context_through_the_ssot_resolver() {
         let source = include_str!("../build.rs");
         assert!(
@@ -4423,25 +3871,6 @@ mod tests {
             !source.contains(".join(input).exists()"),
             "a direct-path existence check misses the vendored containers/ layout and hashes \
              the repo root while the image builds from the staged tree"
-        );
-    }
-
-    #[test]
-    fn add_project_builds_missing_images_before_start() {
-        let source = include_str!("containers_cmd.rs");
-        let fn_start = source
-            .find("pub async fn add_project(")
-            .expect("add_project must exist");
-        let body = &source[fn_start..];
-        let build_pos = body
-            .find("ensure_project_images_built")
-            .expect("add_project closure must build project images");
-        let start_pos = body
-            .find("start_containers(proj)")
-            .expect("add_project closure must call start_containers");
-        assert!(
-            build_pos < start_pos,
-            "image build must precede start_containers (ADR-057/066)"
         );
     }
 
@@ -4462,154 +3891,6 @@ mod tests {
             exists_pos < ps_pos,
             "compose.yml existence check must precede compose_ps"
         );
-    }
-
-    #[test]
-    fn add_project_checks_no_provider_before_start() {
-        let source = include_str!("containers_cmd.rs");
-        let fn_start = source
-            .find("pub async fn add_project(")
-            .expect("add_project must exist");
-        let body = &source[fn_start..];
-        let check_pos = body
-            .find("project_llm_is_unconfigured(proj)")
-            .expect("add_project closure must pre-check for a missing provider");
-        let start_pos = body
-            .find("start_containers(proj)")
-            .expect("add_project closure must call start_containers");
-        assert!(
-            check_pos < start_pos,
-            "no-provider check must precede start_containers"
-        );
-    }
-
-    fn add_project_recreate(
-        proj: &str,
-        rt: &speedwave_runtime::api::runtime::LockedRuntime,
-    ) -> Result<(), String> {
-        rt.compose_up(proj).map_err(|e| e.to_string())
-    }
-
-    fn add_project_recreate_fail(
-        _proj: &str,
-        _rt: &speedwave_runtime::api::runtime::LockedRuntime,
-    ) -> Result<(), String> {
-        Err("start_containers failed".to_string())
-    }
-
-    #[test]
-    fn add_project_ensure_ready_fails() {
-        let (rt, handles) = stopped_stack()
-            .with_ensure_ready_error("VM not ready")
-            .build();
-        let result = run_switch(&rt, "new", &add_project_recreate);
-        match result {
-            SwitchResult::Failed {
-                ref error,
-                ref cleanup_error,
-            } => {
-                assert!(error.contains("Runtime not ready"), "got: {error}");
-                assert!(cleanup_error.is_none());
-            }
-            SwitchResult::Succeeded => panic!("expected Failed"),
-        }
-        assert!(
-            handles.down_projects().is_empty(),
-            "no compose calls when VM fails"
-        );
-        assert!(handles.up_projects().is_empty());
-    }
-
-    #[test]
-    fn add_project_happy_path() {
-        let (rt, handles) = stopped_stack().build();
-        let result = run_switch(&rt, "new", &add_project_recreate);
-        match result {
-            SwitchResult::Succeeded => {}
-            SwitchResult::Failed { error, .. } => panic!("expected Succeeded, got: {error}"),
-        }
-        assert!(handles.down_projects().is_empty());
-        assert_eq!(handles.up_projects(), vec!["new"]);
-    }
-
-    #[test]
-    fn add_project_start_containers_fails_previous_untouched() {
-        let (rt, handles) = stopped_stack().build();
-        let result = run_switch(&rt, "new", &add_project_recreate_fail);
-        match result {
-            SwitchResult::Failed {
-                ref error,
-                ref cleanup_error,
-            } => {
-                assert!(error.contains("start_containers failed"), "got: {error}");
-                assert!(cleanup_error.is_none(), "got: {cleanup_error:?}");
-            }
-            SwitchResult::Succeeded => panic!("expected Failed"),
-        }
-        assert_eq!(handles.down_projects(), vec!["new"]);
-        assert!(handles.up_projects().is_empty());
-    }
-
-    #[test]
-    fn add_project_skips_start_when_no_provider_configured() {
-        let (rt, handles) = stopped_stack().build();
-        let resolved = config::ResolvedClaudeConfig::default();
-        let recreate = |_proj: &str, _rt: &speedwave_runtime::api::runtime::LockedRuntime| {
-            if resolved.llm.is_unconfigured() {
-                return Ok(());
-            }
-            panic!("test project must be unconfigured");
-        };
-        let result = run_switch(&rt, "alpha", &recreate);
-        match result {
-            SwitchResult::Succeeded => {}
-            SwitchResult::Failed { error, .. } => panic!("expected Succeeded, got: {error}"),
-        }
-        assert!(
-            handles.down_projects().is_empty(),
-            "no-provider path must never attempt teardown"
-        );
-        assert!(
-            handles.up_projects().is_empty(),
-            "no-provider path must never attempt compose_up"
-        );
-    }
-
-    fn recreate_must_not_run(
-        _proj: &str,
-        _rt: &speedwave_runtime::api::runtime::LockedRuntime,
-    ) -> Result<(), String> {
-        panic!("a running stack must not be recreated");
-    }
-
-    #[test]
-    fn switch_core_onto_a_running_stack_changes_nothing_and_syncs_host_services() {
-        let (rt, handles) = MockRuntimeBuilder::new().build();
-        let started = StartedBySwitch::default();
-        let synced = std::sync::Mutex::new(Vec::<String>::new());
-        let result = switch_project_core(
-            "new",
-            &rt,
-            &started,
-            &|project| synced.lock().unwrap().push(project.to_string()),
-            &recreate_must_not_run,
-        );
-        assert!(matches!(result, SwitchResult::Succeeded));
-        assert_eq!(*synced.lock().unwrap(), ["new"]);
-        assert!(!started.load(std::sync::atomic::Ordering::SeqCst));
-        assert!(handles.up_projects().is_empty());
-        assert!(handles.down_projects().is_empty());
-        assert!(handles.build_tags().is_empty());
-        assert!(!handles.was_recreated());
-    }
-
-    #[test]
-    fn switch_core_onto_a_stopped_stack_marks_it_as_started_by_the_switch() {
-        let (rt, _handles) = stopped_stack().build();
-        let started = StartedBySwitch::default();
-        let result = switch_project_core("new", &rt, &started, &|_| {}, &ok_recreate);
-        assert!(matches!(result, SwitchResult::Succeeded));
-        assert!(started.load(std::sync::atomic::Ordering::SeqCst));
     }
 
     #[test]
@@ -4769,7 +4050,7 @@ mod tests {
     fn remove_project_core_happy_path() {
         let (rt, handles) = MockRuntimeBuilder::new().build();
         let removed = RefCell::new(Vec::<String>::new());
-        let result = remove_project_core("alpha", &rt, &ok_check, &|n| {
+        let result = remove_project_core("alpha", &rt, &ok_check, &|_| {}, &|n| {
             removed.borrow_mut().push(n.to_string());
             Ok(())
         });
@@ -4790,7 +4071,7 @@ mod tests {
             .with_remove_network_error("network is in use by container \"abc\"")
             .build();
         let remove_calls = RefCell::new(0u32);
-        let result = remove_project_core("alpha", &rt, &ok_check, &|_| {
+        let result = remove_project_core("alpha", &rt, &ok_check, &|_| {}, &|_| {
             *remove_calls.borrow_mut() += 1;
             Ok(())
         });
@@ -4811,7 +4092,7 @@ mod tests {
     fn remove_project_core_starts_a_stopped_engine_before_teardown() {
         let (rt, handles) = MockRuntimeBuilder::new().with_is_available(false).build();
         let removed = RefCell::new(Vec::<String>::new());
-        let result = remove_project_core("alpha", &rt, &ok_check, &|n| {
+        let result = remove_project_core("alpha", &rt, &ok_check, &|_| {}, &|n| {
             removed.borrow_mut().push(n.to_string());
             Ok(())
         });
@@ -4829,7 +4110,7 @@ mod tests {
             )
             .build();
         let remove_calls = RefCell::new(0u32);
-        let result = remove_project_core("alpha", &rt, &ok_check, &|_| {
+        let result = remove_project_core("alpha", &rt, &ok_check, &|_| {}, &|_| {
             *remove_calls.borrow_mut() += 1;
             Ok(())
         });
@@ -4848,31 +4129,50 @@ mod tests {
     }
 
     #[test]
-    fn remove_project_core_rejects_before_touching_the_engine() {
+    fn remove_project_core_rejects_before_touching_the_engine_or_the_tabs() {
         let (rt, handles) = MockRuntimeBuilder::new().build();
         let remove_calls = RefCell::new(0u32);
+        let closed_tabs = RefCell::new(Vec::<String>::new());
         let result = remove_project_core(
             "alpha",
             &rt,
-            &|n| {
-                Err(format!(
-                    "{}Cannot remove the active project '{n}'.",
-                    speedwave_runtime::api::project::REMOVE_ACTIVE_PROJECT_ERR_PREFIX
-                ))
-            },
+            &|n| Err(format!("Project '{n}' not found")),
+            &|n| closed_tabs.borrow_mut().push(n.to_string()),
             &|_| {
                 *remove_calls.borrow_mut() += 1;
                 Ok(())
             },
         );
-        let err = result.unwrap_err();
-        assert!(
-            err.starts_with(speedwave_runtime::api::project::REMOVE_ACTIVE_PROJECT_ERR_PREFIX),
-            "{err}"
-        );
+        assert_eq!(result.unwrap_err(), "Project 'alpha' not found");
         assert_eq!(handles.ensure_ready_count(), 0);
         assert!(handles.down_projects().is_empty());
+        assert!(closed_tabs.borrow().is_empty());
         assert_eq!(*remove_calls.borrow(), 0);
+    }
+
+    #[test]
+    fn remove_project_core_closes_the_project_tabs_before_it_stops_the_stack() {
+        let (rt, handles) = MockRuntimeBuilder::new().build();
+        let events = RefCell::new(Vec::<String>::new());
+        let result = remove_project_core(
+            "alpha",
+            &rt,
+            &ok_check,
+            &|n| {
+                assert!(handles.down_projects().is_empty());
+                events.borrow_mut().push(format!("close tabs of {n}"));
+            },
+            &|n| {
+                events.borrow_mut().push(format!("remove {n}"));
+                Ok(())
+            },
+        );
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(
+            *events.borrow(),
+            vec!["close tabs of alpha", "remove alpha"]
+        );
+        assert_eq!(handles.down_projects(), vec!["alpha"]);
     }
 
     #[test]
@@ -4881,7 +4181,7 @@ mod tests {
             .with_fail_on_down(&["alpha"])
             .build();
         let remove_calls = RefCell::new(0u32);
-        let result = remove_project_core("alpha", &rt, &ok_check, &|_| {
+        let result = remove_project_core("alpha", &rt, &ok_check, &|_| {}, &|_| {
             *remove_calls.borrow_mut() += 1;
             Ok(())
         });

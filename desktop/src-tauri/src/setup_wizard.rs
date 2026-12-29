@@ -145,11 +145,11 @@ pub fn is_setup_complete() -> bool {
     runtime::detect_runtime().is_installed()
 }
 
-pub fn build_images() -> anyhow::Result<()> {
+pub fn build_images(project: &str) -> anyhow::Result<()> {
     let rt = runtime::detect_runtime();
     rt.ensure_ready()?;
-    let active_integrations = crate::reconcile::active_project_integrations();
-    match build::build_enabled_images(&rt, &active_integrations) {
+    let integrations = crate::reconcile::project_integrations(project);
+    match build::build_enabled_images(&rt, &integrations) {
         Ok(_) => {}
         Err(e)
             if e.downcast_ref::<build::SnapshotterRecoveryFailed>()
@@ -157,7 +157,7 @@ pub fn build_images() -> anyhow::Result<()> {
         {
             log::warn!("snapshotter recovery failed after prune, restarting engine");
             rt.restart_container_engine()?;
-            build::build_enabled_images(&rt, &active_integrations)?;
+            build::build_enabled_images(&rt, &integrations)?;
         }
         Err(e) => return Err(e),
     }
@@ -192,6 +192,8 @@ pub fn start_containers(project: &str) -> anyhow::Result<()> {
 
     log::info!("ensuring runtime is ready");
     rt.ensure_ready()?;
+    crate::integrations_cmd::ensure_project_images_built(&rt, project)
+        .map_err(|sanitized| anyhow::anyhow!("Image build failed: {sanitized}"))?;
     log::info!("runtime ready, rendering compose");
 
     crate::containers_cmd::apply_to_stack(
@@ -3018,7 +3020,7 @@ networks:
             "build_images() must call restart_container_engine() on snapshotter recovery failure"
         );
 
-        let body = extract_fn_body(source, "pub fn build_images()");
+        let body = extract_fn_body(source, "pub fn build_images(");
 
         assert!(
             body.contains("downcast_ref::<build::SnapshotterRecoveryFailed>"),
@@ -3029,7 +3031,7 @@ networks:
             "build_images() must call restart_container_engine() in the recovery path"
         );
         assert!(
-            body.contains("build::build_enabled_images(&rt, &active_integrations)?"),
+            body.contains("build::build_enabled_images(&rt, &integrations)?"),
             "build_images() must retry build_enabled_images after engine restart"
         );
     }
@@ -3037,7 +3039,7 @@ networks:
     #[test]
     fn build_images_writes_bundle_state_after_success() {
         let source = include_str!("setup_wizard.rs");
-        let body = extract_fn_body(source, "pub fn build_images()");
+        let body = extract_fn_body(source, "pub fn build_images(");
 
         assert!(
             body.contains("sync_claude_resources"),

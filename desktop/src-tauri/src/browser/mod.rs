@@ -46,7 +46,7 @@ const NOT_RUNNING: &str = "The browser integration is not running.";
 pub(crate) struct BrowserStatus {
     running: bool,
     enabled: bool,
-    active_project: Option<String>,
+    default_project: Option<String>,
     bridge_mode: Option<&'static str>,
     pairing: PairingWindowView,
     pairings: Vec<PairingView>,
@@ -85,9 +85,9 @@ impl Drop for BrowserService {
 
 static SERVICE: Mutex<Option<BrowserService>> = Mutex::new(None);
 
-pub(crate) fn sync_with_active_project() {
+pub(crate) fn sync_with_default_project() {
     let machine = settings::load_machine().ok().map(|loaded| loaded.settings);
-    let active = machine.as_ref().and_then(|m| m.active_project.clone());
+    let default = machine.as_ref().and_then(|m| m.default_project.clone());
     let enabled = machine
         .as_ref()
         .map(|m| enabled_projects(m, browser_enabled))
@@ -95,13 +95,13 @@ pub(crate) fn sync_with_active_project() {
     let unregister = machine.is_some() && enabled.is_empty();
     let mut guard = service();
     match (enabled.is_empty(), guard.as_ref()) {
-        (false, None) => match BrowserService::start(consts::data_dir(), active, enabled) {
+        (false, None) => match BrowserService::start(consts::data_dir(), default, enabled) {
             Ok(started) => *guard = Some(started),
             Err(e) => log::error!("browser integration failed to start: {e:#}"),
         },
-        (false, Some(running)) => running.channel.set_projects(active, enabled),
+        (false, Some(running)) => running.channel.set_projects(default, enabled),
         (true, Some(running)) => {
-            running.channel.set_projects(active, enabled);
+            running.channel.set_projects(default, enabled);
             *guard = None;
             log::info!("browser integration stopped");
         }
@@ -129,7 +129,7 @@ pub(crate) fn unregister_native_host() {
 impl BrowserService {
     fn start(
         data_dir: &Path,
-        active: Option<String>,
+        default: Option<String>,
         enabled: BTreeSet<String>,
     ) -> anyhow::Result<Self> {
         let browser_dir = browser_dir(data_dir);
@@ -153,7 +153,7 @@ impl BrowserService {
                 call_time: CALL_TIME,
             },
         );
-        channel.set_projects(active, enabled);
+        channel.set_projects(default, enabled);
         native_host::register(&browser_dir);
         let endpoint = Endpoint::start(data_dir, Arc::clone(&channel), authorize(data_dir))?;
         let bridge = bridge::start(Arc::clone(&channel))?;
@@ -327,10 +327,10 @@ fn capped_to_link_level(mut view: BrowserSettingsView, act_available: bool) -> B
 
 fn status_of(guard: &Option<BrowserService>) -> BrowserStatus {
     let data_dir = consts::data_dir();
-    let active_project = settings::load_machine()
+    let default_project = settings::load_machine()
         .ok()
-        .and_then(|loaded| loaded.settings.active_project);
-    let enabled = active_project.as_deref().is_some_and(browser_enabled);
+        .and_then(|loaded| loaded.settings.default_project);
+    let enabled = default_project.as_deref().is_some_and(browser_enabled);
     let records = PairingStore::new(browser_dir(data_dir)).list();
     match guard {
         Some(running) => {
@@ -338,7 +338,7 @@ fn status_of(guard: &Option<BrowserService>) -> BrowserStatus {
             BrowserStatus {
                 running: true,
                 enabled,
-                active_project,
+                default_project,
                 bridge_mode: running.bridge_mode.map(bind_mode_name),
                 pairing: channel.pairing,
                 pairings: records
@@ -352,7 +352,7 @@ fn status_of(guard: &Option<BrowserService>) -> BrowserStatus {
         None => BrowserStatus {
             running: false,
             enabled,
-            active_project,
+            default_project,
             bridge_mode: None,
             pairing: PairingWindowView {
                 pending: false,
@@ -663,7 +663,7 @@ mod tests {
         BrowserStatus {
             running: true,
             enabled: true,
-            active_project: Some("demo".into()),
+            default_project: Some("demo".into()),
             bridge_mode: Some("ipv6"),
             pairing: PairingWindowView {
                 pending: true,

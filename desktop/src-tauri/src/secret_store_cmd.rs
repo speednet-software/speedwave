@@ -2,7 +2,6 @@ use std::path::Path;
 
 use serde::Serialize;
 use speedwave_migrations::MigrationReport;
-use speedwave_runtime::api::settings;
 use speedwave_secret_store::{
     discard_secrets_without_key, encrypted_integrations, secret_store_state, undiscardable_count,
     unreadable_integration_messages, SecretStoreState,
@@ -84,7 +83,12 @@ pub(crate) fn get_secret_store_status(
 ) -> SecretStoreStatus {
     let data_dir = speedwave_runtime::api::consts::data_dir();
     let state = secret_store_state(data_dir);
-    status_of(data_dir, &state, active_project().as_deref(), &notices.0)
+    status_of(
+        data_dir,
+        &state,
+        &crate::reconcile::registered_project_names(),
+        &notices.0,
+    )
 }
 
 #[tauri::command]
@@ -93,7 +97,12 @@ pub(crate) fn reset_secret_store(
     confirmed: bool,
 ) -> Result<SecretStoreStatus, String> {
     let data_dir = speedwave_runtime::api::consts::data_dir();
-    reset_in(data_dir, confirmed, active_project().as_deref(), &notices.0)
+    reset_in(
+        data_dir,
+        confirmed,
+        &crate::reconcile::registered_project_names(),
+        &notices.0,
+    )
 }
 
 pub(crate) fn ensure_ready_for_start() -> Result<(), String> {
@@ -114,7 +123,7 @@ fn refusal_for(state: &SecretStoreState) -> Option<String> {
 fn reset_in(
     data_dir: &Path,
     confirmed: bool,
-    active_project: Option<&str>,
+    projects: &[String],
     migration_notices: &[String],
 ) -> Result<SecretStoreStatus, String> {
     if !confirmed {
@@ -133,18 +142,13 @@ fn reset_in(
             "{remaining} {entries} in the secrets directory could not be removed automatically. Remove them by hand and try again."
         ));
     }
-    Ok(status_of(
-        data_dir,
-        &state,
-        active_project,
-        migration_notices,
-    ))
+    Ok(status_of(data_dir, &state, projects, migration_notices))
 }
 
 fn status_of(
     data_dir: &Path,
     state: &SecretStoreState,
-    active_project: Option<&str>,
+    projects: &[String],
     migration_notices: &[String],
 ) -> SecretStoreStatus {
     let integrations = match state {
@@ -157,10 +161,15 @@ fn status_of(
             .collect(),
         _ => Vec::new(),
     };
-    let unreadable = match (state, active_project) {
-        (SecretStoreState::Ready, Some(project)) => {
-            unreadable_integration_messages(data_dir, project)
-        }
+    let unreadable = match state {
+        SecretStoreState::Ready => projects
+            .iter()
+            .flat_map(|project| {
+                unreadable_integration_messages(data_dir, project)
+                    .into_iter()
+                    .map(move |message| format!("{project}: {message}"))
+            })
+            .collect(),
         _ => Vec::new(),
     };
     SecretStoreStatus {
@@ -169,12 +178,6 @@ fn status_of(
         unreadable,
         migration_notices: migration_notices.to_vec(),
     }
-}
-
-fn active_project() -> Option<String> {
-    settings::load_machine()
-        .ok()
-        .and_then(|loaded| loaded.settings.active_project)
 }
 
 #[cfg(test)]
@@ -268,7 +271,12 @@ mod tests {
         seed_enc(tmp.path(), "demo", "slack.refresh_token.enc");
         seed_enc(tmp.path(), "demo", "redmine.api_key.enc");
 
-        let status = status_of(tmp.path(), &SecretStoreState::KeyMissing, Some("demo"), &[]);
+        let status = status_of(
+            tmp.path(),
+            &SecretStoreState::KeyMissing,
+            &["demo".to_owned()],
+            &[],
+        );
 
         assert_eq!(status.state, SecretStoreStateName::KeyMissing);
         assert_eq!(
@@ -288,30 +296,47 @@ mod tests {
     }
 
     #[test]
-    fn status_of_ready_lists_unreadable_messages_of_the_active_project() {
+    fn status_of_ready_lists_unreadable_messages_of_every_registered_project() {
         let tmp = tempfile::tempdir().unwrap();
         let store = SecretStore::open(tmp.path()).unwrap();
-        store
-            .write(
-                &SecretName::integration("demo", "slack", "token").unwrap(),
-                "v",
-            )
-            .unwrap();
+        for project in ["demo", "other"] {
+            store
+                .write(
+                    &SecretName::integration(project, "slack", "token").unwrap(),
+                    "v",
+                )
+                .unwrap();
+        }
         std::fs::write(
             tmp.path().join("secrets/demo/redmine.api_key.enc"),
             "speedwave-secret:v1:broken",
         )
         .unwrap();
+        std::fs::write(
+            tmp.path().join("secrets/other/slack.token.enc"),
+            "speedwave-secret:v1:broken",
+        )
+        .unwrap();
 
-        let active = status_of(tmp.path(), &SecretStoreState::Ready, Some("demo"), &[]);
-        let other = status_of(tmp.path(), &SecretStoreState::Ready, Some("other"), &[]);
-        let none = status_of(tmp.path(), &SecretStoreState::Ready, None, &[]);
+        let both = status_of(
+            tmp.path(),
+            &SecretStoreState::Ready,
+            &["demo".to_owned(), "other".to_owned()],
+            &[],
+        );
+        let unregistered = status_of(tmp.path(), &SecretStoreState::Ready, &[], &[]);
 
-        assert_eq!(active.state, SecretStoreStateName::Ready);
-        assert_eq!(active.unreadable.len(), 1);
-        assert!(active.unreadable[0].contains("redmine"));
-        assert!(other.unreadable.is_empty());
-        assert!(none.unreadable.is_empty());
+        assert_eq!(both.state, SecretStoreStateName::Ready);
+        assert_eq!(both.unreadable.len(), 2, "{:?}", both.unreadable);
+        assert!(both
+            .unreadable
+            .iter()
+            .any(|m| m.starts_with("demo: ") && m.contains("redmine")));
+        assert!(both
+            .unreadable
+            .iter()
+            .any(|m| m.starts_with("other: ") && m.contains("slack")));
+        assert!(unregistered.unreadable.is_empty());
     }
 
     #[test]
@@ -325,7 +350,7 @@ mod tests {
             SecretStoreState::KeyUnreadable,
             SecretStoreState::StoreUnavailable,
         ] {
-            let status = status_of(tmp.path(), &state, None, &notices);
+            let status = status_of(tmp.path(), &state, &[], &notices);
             assert_eq!(status.migration_notices, notices);
         }
     }
@@ -366,7 +391,7 @@ mod tests {
             SecretStoreState::KeyUnreadable
         );
         assert!(ensure_ready_in(tmp.path()).unwrap_err().contains("damaged"));
-        assert!(reset_in(tmp.path(), true, None, &[]).is_err());
+        assert!(reset_in(tmp.path(), true, &[], &[]).is_err());
         assert_eq!(std::fs::read_to_string(&key).unwrap(), "");
     }
 
@@ -375,7 +400,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let secret = seed_enc(tmp.path(), "demo", "slack.token.enc");
 
-        assert!(reset_in(tmp.path(), false, None, &[]).is_err());
+        assert!(reset_in(tmp.path(), false, &[], &[]).is_err());
         assert!(secret.exists());
     }
 
@@ -385,7 +410,7 @@ mod tests {
         let secret = seed_enc(tmp.path(), "demo", "slack.token.enc");
         let notices = ["Startup migration x did not finish: y".to_owned()];
 
-        let status = reset_in(tmp.path(), true, Some("demo"), &notices).unwrap();
+        let status = reset_in(tmp.path(), true, &["demo".to_owned()], &notices).unwrap();
 
         assert_eq!(status.state, SecretStoreStateName::Ready);
         assert_eq!(status.migration_notices, notices);
@@ -400,7 +425,7 @@ mod tests {
         std::fs::create_dir(tmp.path().join("secrets/demo/dir.enc")).unwrap();
         std::fs::write(tmp.path().join("secrets").join("loose.enc"), "x").unwrap();
 
-        let err = reset_in(tmp.path(), true, None, &[]).unwrap_err();
+        let err = reset_in(tmp.path(), true, &[], &[]).unwrap_err();
 
         assert_eq!(
             err,
@@ -419,7 +444,7 @@ mod tests {
         std::fs::create_dir_all(tmp.path().join("secrets")).unwrap();
         std::os::unix::fs::symlink(outside.path(), tmp.path().join("secrets/linked")).unwrap();
 
-        let err = reset_in(tmp.path(), true, None, &[]).unwrap_err();
+        let err = reset_in(tmp.path(), true, &[], &[]).unwrap_err();
 
         assert!(err.starts_with("1 entry in the secrets directory could not be removed"));
         assert!(outside.path().join("other.enc").exists());
@@ -431,7 +456,7 @@ mod tests {
         seed_enc(tmp.path(), "demo", "slack.token.enc");
         std::fs::write(tmp.path().join("secrets").join(".DS_Store"), "x").unwrap();
 
-        let status = reset_in(tmp.path(), true, None, &[]).unwrap();
+        let status = reset_in(tmp.path(), true, &[], &[]).unwrap();
 
         assert_eq!(status.state, SecretStoreStateName::Ready);
         assert!(!tmp.path().join("secrets/.DS_Store").exists());
@@ -471,7 +496,7 @@ mod tests {
         let name = SecretName::integration("demo", "slack", "token").unwrap();
         store.write(&name, "v").unwrap();
 
-        assert!(reset_in(tmp.path(), true, None, &[]).is_err());
+        assert!(reset_in(tmp.path(), true, &[], &[]).is_err());
         assert_eq!(store.read(&name).unwrap().unwrap().as_str(), "v");
     }
 
@@ -481,7 +506,7 @@ mod tests {
         std::fs::write(tmp.path().join("secret-store.key"), "garbage").unwrap();
         let secret = seed_enc(tmp.path(), "demo", "slack.token.enc");
 
-        assert!(reset_in(tmp.path(), true, None, &[]).is_err());
+        assert!(reset_in(tmp.path(), true, &[], &[]).is_err());
         assert!(secret.exists());
     }
 
