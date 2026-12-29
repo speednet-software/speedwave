@@ -173,9 +173,9 @@ describe('Project Management', function () {
       await secondItem.click();
       await browser.waitUntil(
         async () =>
-          (await (await $('[data-testid="project-context"]')).getText()).includes(
-            SECOND_PROJECT_NAME
-          ),
+          (await (
+            await $(`[data-testid="project-list-select-${SECOND_PROJECT_NAME}"]`)
+          ).getAttribute('aria-current')) === 'true',
         {
           timeout: 30_000,
           timeoutMsg: 'palette project item did not open the project in the Projects view',
