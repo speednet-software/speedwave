@@ -43,7 +43,7 @@ import { isProjectSection, type ProjectSection } from './project-sections';
       </h1>
       <button
         type="button"
-        class="mono ml-auto flex items-center gap-2 rounded px-2 py-1.5 text-[11px] text-[var(--accent)] hover:bg-[var(--bg-2)]"
+        class="mono ml-auto flex flex-shrink-0 items-center gap-2 whitespace-nowrap rounded px-2 py-1.5 text-[11px] text-[var(--accent)] hover:bg-[var(--bg-2)]"
         data-testid="project-list-add"
         (click)="addOpen.set(true)"
       >

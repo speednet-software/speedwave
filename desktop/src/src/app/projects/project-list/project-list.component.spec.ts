@@ -9,8 +9,6 @@ import { TauriService } from '../../services/tauri.service';
 import { MockTauriService } from '../../testing/mock-tauri.service';
 import type { ProjectEntry } from '../../models/update';
 
-vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn() }));
-
 const THREE: ProjectEntry[] = [
   { name: 'speedwave', dir: '/Users/m/code/speedwave' },
   { name: 'resql', dir: '/Users/m/code/resql' },

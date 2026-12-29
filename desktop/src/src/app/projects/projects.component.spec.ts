@@ -172,7 +172,9 @@ describe('ProjectsComponent', () => {
       harness.detectChanges();
       expect(modal().open()).toBe(false);
 
-      addButton()?.click();
+      const button = addButton();
+      expect(button).not.toBeNull();
+      button?.click();
       harness.detectChanges();
 
       expect(modal().open()).toBe(true);
