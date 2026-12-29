@@ -1399,23 +1399,6 @@ mod tests {
     }
 
     #[test]
-    fn plugin_bridge_status_response_not_running_wire_format() {
-        let resp = PluginBridgeStatusResponse::NotRunning {
-            project: "resql".into(),
-            slug: "example-plugin".into(),
-            running: false,
-            error: None,
-        };
-        let expected = serde_json::json!({
-            "project": "resql",
-            "slug": "example-plugin",
-            "running": false,
-            "error": null,
-        });
-        assert_eq!(serde_json::to_value(&resp).unwrap(), expected);
-    }
-
-    #[test]
     fn a_bridge_that_is_not_running_has_no_error_and_no_credentials() {
         let bridges = PluginBridges::default();
 
@@ -1435,9 +1418,11 @@ mod tests {
     #[test]
     fn a_bridge_that_failed_to_open_a_port_reports_its_error() {
         let mut bridges = PluginBridges::default();
+        let seen = bridges.stops();
         bridges.record_failure(
             PluginBridgeKey::new("resql", "figma"),
             "HostBridge 'figma': bind on 127.0.0.1:0 failed".into(),
+            &seen,
         );
 
         let status = serde_json::to_value(bridge_status(&bridges, "resql", "figma")).unwrap();

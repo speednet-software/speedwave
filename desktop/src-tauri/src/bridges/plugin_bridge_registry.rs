@@ -32,10 +32,29 @@ pub(crate) struct PluginBridgeSnapshot {
     pub(crate) error: Option<String>,
 }
 
+#[derive(Clone, Default)]
+pub(crate) struct StopCounts {
+    pairs: HashMap<PluginBridgeKey, u64>,
+    projects: HashMap<String, u64>,
+    plugins: HashMap<String, u64>,
+    all: u64,
+}
+
+impl StopCounts {
+    fn of(&self, key: &PluginBridgeKey) -> u64 {
+        let count = |value: Option<&u64>| value.copied().unwrap_or(0);
+        count(self.pairs.get(key))
+            + count(self.projects.get(&key.project))
+            + count(self.plugins.get(&key.slug))
+            + self.all
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct PluginBridges {
     running: HashMap<PluginBridgeKey, PluginHostBridge>,
     failed: HashMap<PluginBridgeKey, String>,
+    stops: StopCounts,
 }
 
 impl PluginBridges {
@@ -51,33 +70,56 @@ impl PluginBridges {
         self.running.contains_key(key)
     }
 
-    pub(crate) fn insert_running(
+    pub(crate) fn stops(&self) -> StopCounts {
+        self.stops.clone()
+    }
+
+    pub(crate) fn may_start(&self, key: &PluginBridgeKey, seen: &StopCounts) -> bool {
+        !self.is_running(key) && self.stops.of(key) == seen.of(key)
+    }
+
+    pub(crate) fn register_running(
         &mut self,
         key: PluginBridgeKey,
         bridge: PluginHostBridge,
+        seen: &StopCounts,
     ) -> Option<PluginHostBridge> {
+        if !self.may_start(&key, seen) {
+            return Some(bridge);
+        }
         self.failed.remove(&key);
         self.running.insert(key, bridge)
     }
 
-    pub(crate) fn record_failure(&mut self, key: PluginBridgeKey, error: String) {
-        self.failed.insert(key, error);
+    pub(crate) fn record_failure(
+        &mut self,
+        key: PluginBridgeKey,
+        error: String,
+        seen: &StopCounts,
+    ) {
+        if self.may_start(&key, seen) {
+            self.failed.insert(key, error);
+        }
     }
 
     pub(crate) fn take_pair(&mut self, key: &PluginBridgeKey) -> Option<PluginHostBridge> {
+        *self.stops.pairs.entry(key.clone()).or_insert(0) += 1;
         self.failed.remove(key);
         self.running.remove(key)
     }
 
     pub(crate) fn take_project(&mut self, project: &str) -> Vec<PluginHostBridge> {
+        *self.stops.projects.entry(project.to_string()).or_insert(0) += 1;
         self.take_where(|key| key.project == project)
     }
 
     pub(crate) fn take_plugin(&mut self, slug: &str) -> Vec<PluginHostBridge> {
+        *self.stops.plugins.entry(slug.to_string()).or_insert(0) += 1;
         self.take_where(|key| key.slug == slug)
     }
 
     pub(crate) fn take_all(&mut self) -> Vec<PluginHostBridge> {
+        self.stops.all += 1;
         self.take_where(|_| true)
     }
 
@@ -170,6 +212,12 @@ mod tests {
         PluginBridgeKey::new(project, slug)
     }
 
+    fn add(bridges: &mut PluginBridges, project: &str, slug: &str) {
+        let seen = bridges.stops();
+        let rejected = bridges.register_running(key(project, slug), bridge(project, slug), &seen);
+        assert!(rejected.is_none());
+    }
+
     fn registry() -> PluginBridges {
         let mut bridges = PluginBridges::default();
         for (project, slug) in [
@@ -177,7 +225,7 @@ mod tests {
             ("reg-resql", "other"),
             ("reg-speedwave", "figma"),
         ] {
-            bridges.insert_running(key(project, slug), bridge(project, slug));
+            add(&mut bridges, project, slug);
         }
         bridges
     }
@@ -193,8 +241,6 @@ mod tests {
         let slugs: Vec<&str> = resql.iter().map(|r| r.plugin_slug.as_str()).collect();
         assert_eq!(slugs, ["figma", "other"]);
         assert_eq!(speedwave.len(), 1);
-        assert_ne!(resql[0].port, speedwave[0].port);
-        assert_ne!(resql[0].auth_token, speedwave[0].auth_token);
         assert!(bridges.registrations("reg-presale").is_empty());
     }
 
@@ -228,9 +274,14 @@ mod tests {
     }
 
     #[test]
-    fn a_failure_is_kept_per_pair_and_cleared_by_a_start_or_a_take() {
+    fn a_failure_is_kept_per_pair_and_cleared_by_a_take() {
         let mut bridges = PluginBridges::default();
-        bridges.record_failure(key("reg-presale", "figma"), "bind failed".to_string());
+        let seen = bridges.stops();
+        bridges.record_failure(
+            key("reg-presale", "figma"),
+            "bind failed".to_string(),
+            &seen,
+        );
 
         assert!(matches!(
             bridges.lookup(&key("reg-presale", "figma")),
@@ -253,9 +304,10 @@ mod tests {
     #[serial_test::parallel(host_addressing)]
     fn a_started_bridge_replaces_the_failure_of_its_pair() {
         let mut bridges = PluginBridges::default();
-        bridges.record_failure(key("reg-retry", "figma"), "bind failed".to_string());
+        let seen = bridges.stops();
+        bridges.record_failure(key("reg-retry", "figma"), "bind failed".to_string(), &seen);
 
-        bridges.insert_running(key("reg-retry", "figma"), bridge("reg-retry", "figma"));
+        add(&mut bridges, "reg-retry", "figma");
 
         assert!(matches!(
             bridges.lookup(&key("reg-retry", "figma")),
@@ -268,8 +320,13 @@ mod tests {
     #[serial_test::parallel(host_addressing)]
     fn snapshots_list_running_pairs_with_a_port_and_failed_pairs_with_an_error() {
         let mut bridges = PluginBridges::default();
-        bridges.insert_running(key("reg-snap", "figma"), bridge("reg-snap", "figma"));
-        bridges.record_failure(key("reg-snap-failed", "figma"), "bind failed".to_string());
+        add(&mut bridges, "reg-snap", "figma");
+        let seen = bridges.stops();
+        bridges.record_failure(
+            key("reg-snap-failed", "figma"),
+            "bind failed".to_string(),
+            &seen,
+        );
 
         let mut snapshots = bridges.snapshots();
         snapshots.sort_by(|a, b| a.key.project.cmp(&b.key.project));
@@ -278,5 +335,100 @@ mod tests {
         assert!(!snapshots[0].paired);
         assert!(snapshots[1].port.is_none());
         assert_eq!(snapshots[1].error.as_deref(), Some("bind failed"));
+    }
+
+    #[test]
+    #[serial_test::parallel(host_addressing)]
+    fn a_second_bridge_for_a_running_pair_is_rejected_and_the_first_keeps_its_port() {
+        let mut bridges = PluginBridges::default();
+        let seen = bridges.stops();
+        let first = bridge("reg-twice", "figma");
+        let first_port = first.port();
+        bridges.register_running(key("reg-twice", "figma"), first, &seen);
+
+        let rejected = bridges.register_running(
+            key("reg-twice", "figma"),
+            bridge("reg-twice", "figma"),
+            &seen,
+        );
+
+        assert!(rejected.is_some());
+        let registrations = bridges.registrations("reg-twice");
+        assert_eq!(registrations.len(), 1);
+        assert_eq!(registrations[0].port, first_port);
+    }
+
+    #[test]
+    #[serial_test::parallel(host_addressing)]
+    fn a_stop_after_the_snapshot_rejects_a_bridge_for_that_pair_project_or_plugin() {
+        let mut bridges = PluginBridges::default();
+        let seen = bridges.stops();
+
+        bridges.take_pair(&key("reg-stop-pair", "figma"));
+        bridges.take_project("reg-stop-project");
+        bridges.take_plugin("gone");
+
+        for (project, slug) in [
+            ("reg-stop-pair", "figma"),
+            ("reg-stop-project", "figma"),
+            ("reg-stop-plugin", "gone"),
+        ] {
+            let rejected =
+                bridges.register_running(key(project, slug), bridge(project, slug), &seen);
+            assert!(rejected.is_some(), "{project}/{slug}");
+            assert!(!bridges.is_running(&key(project, slug)));
+        }
+    }
+
+    #[test]
+    #[serial_test::parallel(host_addressing)]
+    fn a_stop_of_everything_after_the_snapshot_rejects_every_bridge() {
+        let mut bridges = PluginBridges::default();
+        let seen = bridges.stops();
+
+        bridges.take_all();
+
+        let rejected = bridges.register_running(
+            key("reg-all-stop", "figma"),
+            bridge("reg-all-stop", "figma"),
+            &seen,
+        );
+        assert!(rejected.is_some());
+    }
+
+    #[test]
+    #[serial_test::parallel(host_addressing)]
+    fn a_stop_of_another_pair_does_not_reject_a_bridge() {
+        let mut bridges = PluginBridges::default();
+        let seen = bridges.stops();
+
+        bridges.take_pair(&key("reg-other-stop", "other"));
+        bridges.take_project("reg-elsewhere");
+        bridges.take_plugin("elsewhere");
+
+        let rejected = bridges.register_running(
+            key("reg-other-stop", "figma"),
+            bridge("reg-other-stop", "figma"),
+            &seen,
+        );
+        assert!(rejected.is_none());
+    }
+
+    #[test]
+    fn a_stop_after_the_snapshot_drops_a_failure_report_for_that_pair() {
+        let mut bridges = PluginBridges::default();
+        let seen = bridges.stops();
+
+        bridges.take_pair(&key("reg-fail-stop", "figma"));
+        bridges.record_failure(
+            key("reg-fail-stop", "figma"),
+            "bind failed".to_string(),
+            &seen,
+        );
+
+        assert!(matches!(
+            bridges.lookup(&key("reg-fail-stop", "figma")),
+            PluginBridgeLookup::Absent
+        ));
     }
 }

@@ -377,21 +377,37 @@ pub async fn remove_project(
             &check_registered_project,
             &|n| crate::chat_registry::close_project_chat_sessions(&registry, n),
             &|n| {
-                crate::bridges::plugin_bridge_manager::stop_for_project(n);
-                speedwave_runtime::api::project::remove_project(n).map_err(|e| {
-                    log::error!("failed to remove project: {e}");
-                    e.to_string()
-                })?;
-                speedwave_runtime::api::plugin::remove_project_bridge_state(n).map_err(|e| {
-                    log::error!("failed to remove the bridge state of a removed project: {e:#}");
-                    e.to_string()
-                })
+                remove_project_and_bridge_state(
+                    n,
+                    &crate::bridges::plugin_bridge_manager::stop_for_project,
+                    &|n| {
+                        speedwave_runtime::api::project::remove_project(n).map_err(|e| {
+                            log::error!("failed to remove project: {e}");
+                            e.to_string()
+                        })
+                    },
+                    &speedwave_runtime::api::plugin::remove_project_bridge_state,
+                )
             },
             &crate::browser::sync_with_default_project,
         )
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+fn remove_project_and_bridge_state(
+    name: &str,
+    stop_bridges: &dyn Fn(&str),
+    remove_project: &dyn Fn(&str) -> Result<(), String>,
+    remove_bridge_state: &dyn Fn(&str) -> anyhow::Result<()>,
+) -> Result<(), String> {
+    stop_bridges(name);
+    let removed = remove_project(name);
+    if removed.is_ok() && remove_bridge_state(name).is_err() {
+        log::warn!("the bridge state of a removed project was not removed completely");
+    }
+    removed
 }
 
 #[tauri::command]
@@ -4104,6 +4120,56 @@ mod tests {
         assert!(!expected.is_empty());
         assert_eq!(handles.removed_networks(), expected);
         assert_eq!(*removed.borrow(), vec!["alpha"]);
+    }
+
+    #[test]
+    fn a_removed_project_stops_its_bridges_before_it_is_removed_and_loses_their_state_after() {
+        let calls = RefCell::new(Vec::<&str>::new());
+
+        let result = remove_project_and_bridge_state(
+            "alpha",
+            &|_| calls.borrow_mut().push("stop"),
+            &|_| {
+                calls.borrow_mut().push("remove");
+                Ok(())
+            },
+            &|_| {
+                calls.borrow_mut().push("state");
+                Ok(())
+            },
+        );
+
+        assert!(result.is_ok());
+        assert_eq!(*calls.borrow(), ["stop", "remove", "state"]);
+    }
+
+    #[test]
+    fn a_bridge_state_that_stays_does_not_fail_the_removal_of_the_project() {
+        let result = remove_project_and_bridge_state("alpha", &|_| {}, &|_| Ok(()), &|_| {
+            Err(anyhow::anyhow!(
+                "1 bridge state directories could not be removed"
+            ))
+        });
+
+        assert_eq!(result, Ok(()));
+    }
+
+    #[test]
+    fn a_project_that_stays_keeps_its_bridge_state() {
+        let state_calls = RefCell::new(0u32);
+
+        let result = remove_project_and_bridge_state(
+            "alpha",
+            &|_| {},
+            &|_| Err("registry locked".to_string()),
+            &|_| {
+                *state_calls.borrow_mut() += 1;
+                Ok(())
+            },
+        );
+
+        assert_eq!(result, Err("registry locked".to_string()));
+        assert_eq!(*state_calls.borrow(), 0);
     }
 
     #[test]

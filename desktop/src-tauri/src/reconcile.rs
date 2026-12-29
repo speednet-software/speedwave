@@ -1064,8 +1064,8 @@ pub(crate) fn run_exit_cleanup(ctx: &ExitCleanupContext) -> Option<std::thread::
         match plugin_bridges.lock() {
             Ok(mut bridges) => {
                 for mut bridge in bridges.take_all() {
-                    if let Err(e) = bridge.stop() {
-                        log::warn!("plugin bridge stop error: {e}");
+                    if bridge.stop().is_err() {
+                        log::warn!("plugin bridge stop failed");
                     }
                 }
             }

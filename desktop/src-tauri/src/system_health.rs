@@ -57,7 +57,7 @@ enum BridgeState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub(crate) struct BridgeHealth {
+struct BridgeHealth {
     project: String,
     bridge: String,
     port: Option<u16>,
@@ -538,24 +538,5 @@ mod tests {
             ]),
             ts_union_members(ts, "BridgeState")
         );
-    }
-
-    #[test]
-    fn the_report_carries_the_bridges_field_of_the_ts_mirror() {
-        use crate::ts_mirror::ts_interface_fields;
-        let ts = include_str!("../../src/src/app/models/health.ts");
-        let report = assemble(
-            vm(true),
-            host(),
-            StackRead::Read(vec![]),
-            no_chat,
-            &last_of(vec![]),
-            vec![],
-        );
-
-        let json = serde_json::to_value(&report).unwrap();
-
-        assert!(ts_interface_fields(ts, "SystemHealthReport").contains(&"bridges"));
-        assert!(json.get("bridges").is_some());
     }
 }

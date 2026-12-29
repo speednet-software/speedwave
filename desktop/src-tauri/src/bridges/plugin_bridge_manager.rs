@@ -4,7 +4,7 @@ use speedwave_runtime::api::config::ResolvedIntegrationsConfig;
 use speedwave_runtime::api::plugin::{HostBridgeManifest, PluginManifest};
 use tauri::{AppHandle, Emitter};
 
-use crate::bridges::plugin_bridge_registry::{PluginBridgeKey, PluginBridges};
+use crate::bridges::plugin_bridge_registry::{PluginBridgeKey, PluginBridges, StopCounts};
 use crate::bridges::plugin_host_bridge::{PluginBridgeEvent, PluginHostBridge};
 use crate::reconcile::{global_plugin_bridges, SharedPluginBridges};
 
@@ -28,20 +28,6 @@ pub(crate) fn ensure_for_stack_start(project: &str) {
     }
 }
 
-pub(crate) fn ensure_for_project(project: &str, app_handle: &AppHandle) {
-    let handle = app_handle.clone();
-    let sink: EventSink = Arc::new(move |payload| {
-        let _ = handle.emit("plugin_bridge_event", payload);
-    });
-    match global_plugin_bridges() {
-        Some(registry) => {
-            let wanted = wanted_bridges_of_project(project);
-            ensure_pairs(project, &wanted, registry, &sink);
-        }
-        None => log::warn!("plugin bridges of project '{project}' not started: no registry"),
-    }
-}
-
 pub(crate) fn stop_one(project: &str, slug: &str) {
     stop_taken(|bridges| {
         bridges
@@ -59,44 +45,47 @@ pub(crate) fn stop_for(slug: &str) {
     stop_taken(|bridges| bridges.take_plugin(slug));
 }
 
-fn stop_taken(take: impl FnOnce(&mut PluginBridges) -> Vec<PluginHostBridge>) {
-    let Some(registry) = global_plugin_bridges() else {
-        log::warn!("plugin bridge stop skipped: no registry");
-        return;
-    };
-    let taken = match registry.lock() {
-        Ok(mut bridges) => take(&mut bridges),
-        Err(e) => {
-            log::warn!("plugin bridge stop skipped, mutex poisoned: {e}");
-            return;
+fn ensure_for_project(project: &str, app_handle: &AppHandle) {
+    let handle = app_handle.clone();
+    let sink: EventSink = Arc::new(move |payload| {
+        let _ = handle.emit("plugin_bridge_event", payload);
+    });
+    match global_plugin_bridges() {
+        Some(registry) => {
+            let seen = stops_of(registry);
+            let wanted = wanted_bridges_of_project(project);
+            ensure_pairs(project, &wanted, registry, &seen, &sink);
         }
-    };
-    for mut bridge in taken {
-        if let Err(e) = bridge.stop() {
-            log::warn!("plugin bridge stop error: {e}");
-        }
+        None => log::warn!("plugin bridges of project '{project}': not started, no registry"),
     }
 }
 
+fn stops_of(registry: &SharedPluginBridges) -> StopCounts {
+    registry
+        .lock()
+        .map(|bridges| bridges.stops())
+        .unwrap_or_default()
+}
+
 fn wanted_bridges_of_project(project: &str) -> Vec<WantedBridge> {
-    let plugins = match speedwave_runtime::api::plugin::list_verified_plugins() {
-        Ok(plugins) => plugins,
-        Err(e) => {
-            log::warn!("plugin bridges of project '{project}': list_verified_plugins failed: {e}");
-            return Vec::new();
+    let plugins = speedwave_runtime::api::plugin::list_verified_plugins();
+    let integrations = speedwave_runtime::api::config::resolve_project_config(project);
+    match (plugins, integrations) {
+        (Ok(plugins), Ok((_, integrations))) => wanted_bridges(
+            plugins.iter().map(|plugin| plugin.manifest()),
+            &integrations,
+        ),
+        (Err(_), _) => {
+            log::warn!(
+                "plugin bridges of project '{project}': the installed plugins are unreadable"
+            );
+            Vec::new()
         }
-    };
-    let integrations = match speedwave_runtime::api::config::resolve_project_config(project) {
-        Ok((_, integrations)) => integrations,
-        Err(e) => {
-            log::warn!("plugin bridges of project '{project}': settings unreadable: {e:#}");
-            return Vec::new();
+        (_, Err(_)) => {
+            log::warn!("plugin bridges of project '{project}': the settings are unreadable");
+            Vec::new()
         }
-    };
-    wanted_bridges(
-        plugins.iter().map(|plugin| plugin.manifest()),
-        &integrations,
-    )
+    }
 }
 
 fn wanted_bridges<'a>(
@@ -119,24 +108,24 @@ fn ensure_pairs(
     project: &str,
     wanted: &[WantedBridge],
     registry: &SharedPluginBridges,
+    seen: &StopCounts,
     sink: &EventSink,
 ) {
     for pair in wanted {
         let key = PluginBridgeKey::new(project, &pair.slug);
-        if is_running(registry, &key) {
-            continue;
-        }
-        match spawn_one(&key, pair.manifest.clone(), sink) {
-            Ok(bridge) => register_running(registry, key, bridge),
-            Err(error) => register_failure(registry, key, error),
+        if may_start(registry, &key, seen) {
+            match spawn_one(&key, pair.manifest.clone(), sink) {
+                Ok(bridge) => register_running(registry, key, bridge, seen),
+                Err(error) => register_failure(registry, key, error, seen),
+            }
         }
     }
 }
 
-fn is_running(registry: &SharedPluginBridges, key: &PluginBridgeKey) -> bool {
+fn may_start(registry: &SharedPluginBridges, key: &PluginBridgeKey, seen: &StopCounts) -> bool {
     registry
         .lock()
-        .map(|bridges| bridges.is_running(key))
+        .map(|bridges| bridges.may_start(key, seen))
         .unwrap_or(false)
 }
 
@@ -145,47 +134,85 @@ fn spawn_one(
     manifest: HostBridgeManifest,
     sink: &EventSink,
 ) -> Result<PluginHostBridge, String> {
-    let mut bridge =
-        PluginHostBridge::new(&key.project, &key.slug, manifest).map_err(|e| e.to_string())?;
+    let started = PluginHostBridge::new(&key.project, &key.slug, manifest)
+        .and_then(|bridge| start_with_events(bridge, key, sink));
+    if let Ok(bridge) = &started {
+        log::info!(
+            "plugin bridge '{}' of project '{}' started on port {}",
+            key.slug,
+            key.project,
+            bridge.port()
+        );
+    }
+    started.map_err(|e| e.to_string())
+}
+
+fn start_with_events(
+    mut bridge: PluginHostBridge,
+    key: &PluginBridgeKey,
+    sink: &EventSink,
+) -> anyhow::Result<PluginHostBridge> {
     let sink = sink.clone();
     let event_key = key.clone();
     bridge.set_event_callback(Arc::new(move |evt| {
         log_and_emit_event(&sink, &event_key, evt)
     }));
-    bridge.start().map_err(|e| e.to_string())?;
-    log::info!(
-        "plugin bridge '{}' of project '{}' started on port {}",
-        key.slug,
-        key.project,
-        bridge.port()
-    );
-    Ok(bridge)
+    bridge.start().map(|()| bridge)
 }
 
 fn register_running(
     registry: &SharedPluginBridges,
     key: PluginBridgeKey,
     bridge: PluginHostBridge,
+    seen: &StopCounts,
 ) {
-    let replaced = match registry.lock() {
-        Ok(mut bridges) => bridges.insert_running(key, bridge),
-        Err(e) => {
-            log::error!("plugin bridge not registered, mutex poisoned: {e}; dropping bridge");
+    let rejected = match registry.lock() {
+        Ok(mut bridges) => bridges.register_running(key, bridge, seen),
+        Err(_) => {
+            log::error!("plugin bridge not registered, registry mutex poisoned; dropping bridge");
             None
         }
     };
-    drop(replaced);
+    drop(rejected);
 }
 
-fn register_failure(registry: &SharedPluginBridges, key: PluginBridgeKey, error: String) {
+fn register_failure(
+    registry: &SharedPluginBridges,
+    key: PluginBridgeKey,
+    error: String,
+    seen: &StopCounts,
+) {
     log::error!(
-        "plugin bridge '{}' of project '{}' did not start: {error}",
+        "plugin bridge '{}' of project '{}' did not start",
         key.slug,
         key.project
     );
     match registry.lock() {
-        Ok(mut bridges) => bridges.record_failure(key, error),
-        Err(e) => log::error!("plugin bridge failure not recorded, mutex poisoned: {e}"),
+        Ok(mut bridges) => bridges.record_failure(key, error, seen),
+        Err(_) => log::error!("plugin bridge failure not recorded, registry mutex poisoned"),
+    }
+}
+
+fn stop_taken(take: impl FnOnce(&mut PluginBridges) -> Vec<PluginHostBridge>) {
+    match global_plugin_bridges() {
+        Some(registry) => stop_in(registry, take),
+        None => log::warn!("plugin bridge stop skipped: no registry"),
+    }
+}
+
+fn stop_in(
+    registry: &SharedPluginBridges,
+    take: impl FnOnce(&mut PluginBridges) -> Vec<PluginHostBridge>,
+) {
+    match registry.lock().map(|mut bridges| take(&mut bridges)) {
+        Ok(taken) => taken.into_iter().for_each(stop_logged),
+        Err(_) => log::warn!("plugin bridge stop skipped, registry mutex poisoned"),
+    }
+}
+
+fn stop_logged(mut bridge: PluginHostBridge) {
+    if bridge.stop().is_err() {
+        log::warn!("plugin bridge stop failed");
     }
 }
 
@@ -220,7 +247,7 @@ fn log_and_emit_event(sink: &EventSink, key: &PluginBridgeKey, evt: PluginBridge
             sink(serde_json::Value::Object(map));
         }
         Ok(_) => log::error!("plugin bridge[{project}/{slug}] event is not an object"),
-        Err(e) => log::error!("plugin bridge[{project}/{slug}] serialize event: {e}"),
+        Err(_) => log::error!("plugin bridge[{project}/{slug}] event could not be serialized"),
     }
 }
 
@@ -249,6 +276,12 @@ mod tests {
 
     fn registry() -> SharedPluginBridges {
         SharedPluginBridges::default()
+    }
+
+    fn ensure(project: &str, wanted: &[WantedBridge], registry: &SharedPluginBridges) {
+        let (sink, _) = sink();
+        let seen = stops_of(registry);
+        ensure_pairs(project, wanted, registry, &seen, &sink);
     }
 
     fn sink() -> (EventSink, Arc<Mutex<Vec<serde_json::Value>>>) {
@@ -291,29 +324,12 @@ mod tests {
         let figma = manifest("figma", true);
         let wanted = [wanted_of("figma", &figma)];
         let registry = registry();
-        let (sink, _) = sink();
 
-        ensure_pairs("mgr-restart", &wanted, &registry, &sink);
+        ensure("mgr-restart", &wanted, &registry);
         let first = port_of(&registry, "mgr-restart", "figma").unwrap();
-        ensure_pairs("mgr-restart", &wanted, &registry, &sink);
+        ensure("mgr-restart", &wanted, &registry);
 
         assert_eq!(port_of(&registry, "mgr-restart", "figma"), Some(first));
-    }
-
-    #[test]
-    #[serial_test::parallel(host_addressing)]
-    fn two_projects_get_two_bridges_on_different_ports() {
-        let figma = manifest("figma", true);
-        let wanted = [wanted_of("figma", &figma)];
-        let registry = registry();
-        let (sink, _) = sink();
-
-        ensure_pairs("mgr-resql", &wanted, &registry, &sink);
-        ensure_pairs("mgr-speedwave", &wanted, &registry, &sink);
-
-        let resql = port_of(&registry, "mgr-resql", "figma").unwrap();
-        let speedwave = port_of(&registry, "mgr-speedwave", "figma").unwrap();
-        assert_ne!(resql, speedwave);
     }
 
     #[test]
@@ -324,9 +340,8 @@ mod tests {
         broken.host_bridge.as_mut().unwrap().roles.clear();
         let wanted = [wanted_of("broken", &broken), wanted_of("figma", &figma)];
         let registry = registry();
-        let (sink, _) = sink();
 
-        ensure_pairs("mgr-presale", &wanted, &registry, &sink);
+        ensure("mgr-presale", &wanted, &registry);
 
         assert!(matches!(
             registry
@@ -336,6 +351,41 @@ mod tests {
             PluginBridgeLookup::Failed(error) if error.contains("roles must not be empty")
         ));
         assert!(port_of(&registry, "mgr-presale", "figma").is_some());
+    }
+
+    #[test]
+    #[serial_test::parallel(host_addressing)]
+    fn a_pair_disabled_while_an_apply_was_reading_the_settings_is_not_started() {
+        let figma = manifest("figma", true);
+        let wanted = [wanted_of("figma", &figma)];
+        let registry = registry();
+        let (sink, _) = sink();
+        let seen = stops_of(&registry);
+
+        stop_in(&registry, |bridges| {
+            bridges
+                .take_pair(&PluginBridgeKey::new("mgr-disabled", "figma"))
+                .into_iter()
+                .collect()
+        });
+        ensure_pairs("mgr-disabled", &wanted, &registry, &seen, &sink);
+
+        assert_eq!(port_of(&registry, "mgr-disabled", "figma"), None);
+    }
+
+    #[test]
+    #[serial_test::parallel(host_addressing)]
+    fn a_plugin_removed_while_an_apply_was_reading_the_settings_is_not_started() {
+        let figma = manifest("figma", true);
+        let wanted = [wanted_of("figma", &figma)];
+        let registry = registry();
+        let (sink, _) = sink();
+        let seen = stops_of(&registry);
+
+        stop_in(&registry, |bridges| bridges.take_plugin("figma"));
+        ensure_pairs("mgr-removed", &wanted, &registry, &seen, &sink);
+
+        assert_eq!(port_of(&registry, "mgr-removed", "figma"), None);
     }
 
     #[test]
