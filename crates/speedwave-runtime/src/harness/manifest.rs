@@ -340,15 +340,11 @@ fn validate_probe_env(env: &BTreeMap<String, String>) -> anyhow::Result<()> {
         anyhow::bail!("auth_probe.env holds more than {ENV_VARS_MAX} variables");
     }
     for (name, value) in env {
-        let mut chars = name.chars();
-        let starts_well = chars
-            .next()
-            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
-        if !starts_well
-            || name.len() > ENV_NAME_MAX_BYTES
-            || !chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-        {
+        if !crate::consts::is_env_key_name(name) || name.len() > ENV_NAME_MAX_BYTES {
             anyhow::bail!("auth_probe.env name '{name}' is not a valid variable name");
+        }
+        if crate::consts::is_speedwave_owned_env_key(name) {
+            anyhow::bail!("auth_probe.env name '{name}' is set by Speedwave for the container");
         }
         if value.len() > ENV_VALUE_MAX_BYTES {
             anyhow::bail!("auth_probe.env value of '{name}' exceeds {ENV_VALUE_MAX_BYTES} bytes");
@@ -753,7 +749,7 @@ mod tests {
             let error = error_of(|v| v["auth_probe"]["env"] = json!({ name: "x" }));
             assert!(error.contains("reserved"), "{name}: {error}");
         }
-        for name in ["", "1A", "A=B", "A B", "A-B"] {
+        for name in ["", "1A", "A=B", "A B", "A-B", " A", "BASH_FUNC_f%%", "A\nB"] {
             let error = error_of(|v| v["auth_probe"]["env"] = json!({ name: "x" }));
             assert!(error.contains("auth_probe.env"), "{name:?}: {error}");
         }
@@ -761,6 +757,24 @@ mod tests {
             error_of(|v| v["auth_probe"]["env"] = json!({ "A": "x\ny" }))
                 .contains("auth_probe.env")
         );
+    }
+
+    #[test]
+    fn the_probe_environment_rejects_keys_speedwave_owns() {
+        for name in [
+            "SPEEDWAVE_HARNESS_SETUP",
+            "spw_ner_url",
+            "CLAUDE_VERSION",
+            "GIT_CONFIG_COUNT",
+            "GIT_CONFIG_KEY_0",
+            "GIT_CONFIG_VALUE_3",
+        ] {
+            let error = error_of(|v| v["auth_probe"]["env"] = json!({ name: "x" }));
+            assert!(error.contains("set by Speedwave"), "{name}: {error}");
+        }
+        let mut value = bundled();
+        value["auth_probe"]["env"] = json!({ "GIT_AUTHOR_NAME": "x" });
+        assert!(parse(&value).is_ok());
     }
 
     #[test]

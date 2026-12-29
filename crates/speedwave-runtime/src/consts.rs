@@ -1066,9 +1066,11 @@ const SPEEDWAVE_OWNED_ENV_KEYS: &[&str] = &[
     "CLAUDE_VERSION",
     "MCP_HUB_PORT",
     "CLAUDE_CODE_IDE_HOST_OVERRIDE",
+    "GIT_CONFIG_COUNT",
 ];
 
-const SPEEDWAVE_OWNED_ENV_PREFIXES: &[&str] = &["SPEEDWAVE_", "SPW_"];
+const SPEEDWAVE_OWNED_ENV_PREFIXES: &[&str] =
+    &["SPEEDWAVE_", "SPW_", "GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"];
 
 pub(crate) fn is_speedwave_owned_env_key(key: &str) -> bool {
     let upper = key.to_ascii_uppercase();
@@ -1076,6 +1078,18 @@ pub(crate) fn is_speedwave_owned_env_key(key: &str) -> bool {
         || SPEEDWAVE_OWNED_ENV_PREFIXES
             .iter()
             .any(|prefix| upper.starts_with(prefix))
+}
+
+pub(crate) fn is_env_key_name(key: &str) -> bool {
+    let mut chars = key.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+pub(crate) fn is_user_env_key(key: &str) -> bool {
+    is_env_key_name(key) && !is_speedwave_owned_env_key(key)
 }
 
 pub(crate) const PLUGIN_MEM_LIMIT_MAX_MIB: u64 = 16384;
@@ -1385,6 +1399,40 @@ mod tests {
             cpu <= PLUGIN_CPU_LIMIT_MAX,
             "PLUGIN_DEFAULT_CPU {cpu} exceeds cap {PLUGIN_CPU_LIMIT_MAX}"
         );
+    }
+
+    #[test]
+    fn an_env_key_is_a_plain_variable_name_that_speedwave_does_not_own() {
+        for key in [
+            "_x",
+            "a1",
+            "GIT_AUTHOR_NAME",
+            "ANTHROPIC_MODEL",
+            "GIT_CONFIGURED",
+        ] {
+            assert!(is_user_env_key(key), "{key}");
+        }
+        for key in [
+            "",
+            "1A",
+            " A",
+            "A ",
+            "A B",
+            "A=B",
+            "A-B",
+            "A.B",
+            "A\nB",
+            "BASH_FUNC_f%%",
+            "SPEEDWAVE_X",
+            " SPEEDWAVE_X",
+            "spw_x",
+            "CLAUDE_VERSION",
+            "GIT_CONFIG_COUNT",
+            "git_config_key_0",
+            "GIT_CONFIG_VALUE_12",
+        ] {
+            assert!(!is_user_env_key(key), "{key:?}");
+        }
     }
 
     #[test]

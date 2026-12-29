@@ -69,7 +69,7 @@ fn restrict(raw: &Value) -> Value {
 }
 
 fn repo_env_key_is_denied(key: &str) -> bool {
-    if crate::consts::is_speedwave_owned_env_key(key) {
+    if !crate::consts::is_user_env_key(key) {
         return true;
     }
     let telemetry_denied = std::iter::once(crate::telemetry_env::ENABLE_KEY).chain(
@@ -268,6 +268,42 @@ mod tests {
         assert!(repo_env_key_is_denied("ld_preload"));
         assert!(repo_env_key_is_denied("Anthropic_Base_Url"));
         assert!(!repo_env_key_is_denied("safe_var"));
+    }
+
+    #[test]
+    fn a_repo_file_cannot_set_a_key_that_is_not_a_plain_variable_name() {
+        let layer = layer_of(
+            r#"{"claude": {"env": {
+                "BASH_FUNC_evil%%": "() { :; }",
+                " SPEEDWAVE_HARNESS_SETUP": "/workspace/x.sh",
+                "A B": "1",
+                "1ABC": "1",
+                "WITH-DASH": "1",
+                "KEEP_1": "1"
+            }}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            layer.pointer("/claude/env"),
+            Some(&json!({ "KEEP_1": "1" }))
+        );
+    }
+
+    #[test]
+    fn a_repo_file_cannot_extend_the_git_config_the_entrypoint_builds() {
+        let layer = layer_of(
+            r#"{"claude": {"env": {
+                "GIT_CONFIG_COUNT": "1",
+                "GIT_CONFIG_KEY_0": "core.sshCommand",
+                "git_config_value_0": "evil",
+                "GIT_AUTHOR_NAME": "Ada"
+            }}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            layer.pointer("/claude/env"),
+            Some(&json!({ "GIT_AUTHOR_NAME": "Ada" }))
+        );
     }
 
     #[test]

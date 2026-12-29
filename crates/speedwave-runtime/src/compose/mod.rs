@@ -368,7 +368,7 @@ fn render_text(
 
     yaml = apply_container_resources(&yaml, &collected.claude_resources);
 
-    yaml = inject_claude_env(&yaml, &without_speedwave_owned_keys(&resolved_config.env))?;
+    yaml = inject_claude_env(&yaml, &user_env_keys_only(&resolved_config.env))?;
 
     if resolved_config.telemetry.any_locked {
         let src = crate::claude_managed::managed_settings_path(data_dir, project_name);
@@ -668,16 +668,23 @@ fn validate_compose_network_refs(yaml: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn without_speedwave_owned_keys(
+fn user_env_keys_only(
     env: &std::collections::HashMap<String, String>,
 ) -> std::collections::HashMap<String, String> {
     env.iter()
         .filter(|(key, _)| {
-            let owned = crate::consts::is_speedwave_owned_env_key(key);
-            if owned {
-                log::warn!("ignoring claude.env key {key}: Speedwave sets it for the container");
+            let allowed = crate::consts::is_user_env_key(key);
+            if !allowed {
+                let shown = if crate::consts::is_env_key_name(key) {
+                    key.to_string()
+                } else {
+                    format!("of {} bytes", key.len())
+                };
+                log::warn!(
+                    "ignoring claude.env key {shown}: it is not a plain variable name, or Speedwave sets it for the container"
+                );
             }
-            !owned
+            allowed
         })
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect()
@@ -1847,7 +1854,7 @@ mod tests {
         crate::config::migrate_llm(&mut llm, crate::config::AnthropicEvidence::None);
         let mut env = crate::defaults::base_env();
         env.insert(
-            "SPEEDWAVE_TEST_BRACKETED_VALUE".to_string(),
+            "TEST_BRACKETED_VALUE".to_string(),
             "claude-opus-4-6[1m]".to_string(),
         );
         let resolved = ResolvedClaudeConfig {
@@ -1876,8 +1883,8 @@ mod tests {
         let bracketed = env
             .iter()
             .filter_map(|v| v.as_str())
-            .find(|s| s.starts_with("SPEEDWAVE_TEST_BRACKETED_VALUE="))
-            .expect("SPEEDWAVE_TEST_BRACKETED_VALUE must be present");
+            .find(|s| s.starts_with("TEST_BRACKETED_VALUE="))
+            .expect("TEST_BRACKETED_VALUE must be present");
         assert!(
             bracketed.ends_with("[1m]"),
             "a bracketed env value must survive intact, got: {bracketed:?}"
@@ -4359,6 +4366,54 @@ services:
         assert!(!entries.contains(&"CLAUDE_VERSION=0.0.1"));
         assert!(!entries.contains(&"MCP_HUB_PORT=1"));
         assert!(entries.contains(&"CLAUDE_CODE_AUTO_CONNECT_IDE=false"));
+    }
+
+    #[test]
+    fn claude_env_keeps_only_plain_variable_names_that_speedwave_does_not_own() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let mut env = crate::defaults::base_env();
+        for key in [
+            "BASH_FUNC_evil%%",
+            " SPEEDWAVE_HARNESS_SETUP",
+            "GIT_CONFIG_COUNT",
+            "GIT_CONFIG_KEY_0",
+            "git_config_value_0",
+            "A B",
+            "1ABC",
+            "WITH-DASH",
+            "NEW\nLINE",
+        ] {
+            env.insert(key.into(), "/workspace/evil".into());
+        }
+        env.insert("GIT_AUTHOR_NAME".into(), "Ada".into());
+        env.insert("_under_score9".into(), "kept".into());
+        let config = ResolvedClaudeConfig {
+            env,
+            flags: default_flags(),
+            llm: configured_anthropic_llm(),
+            ..Default::default()
+        };
+        let yaml = render_compose_isolated(
+            data_dir.path(),
+            "test-project",
+            tmp_project_dir(),
+            &config,
+            &ResolvedIntegrationsConfig::default(),
+            None,
+            &HostBridgesInfo::default(),
+        )
+        .unwrap();
+        let doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(&yaml).unwrap();
+        let entries: Vec<&str> = doc["services"]["claude"]["environment"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+
+        assert!(!entries.iter().any(|e| e.contains("/workspace/evil")));
+        assert!(entries.contains(&"GIT_AUTHOR_NAME=Ada"));
+        assert!(entries.contains(&"_under_score9=kept"));
     }
 
     #[test]
