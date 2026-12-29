@@ -216,7 +216,7 @@ pub(super) fn launch(
         instance: request.instance.clone(),
         reap,
     };
-    let transport = spawn(runtime, &reaping)?;
+    let transport = spawn(runtime, &reaping, false)?;
     connect(transport, plan, timeouts, request.log, Some(reaping))
 }
 
@@ -225,15 +225,24 @@ pub(super) fn list_in_short_lived_adapter(
     project: &str,
     refresh: bool,
 ) -> Result<Vec<SlashCommand>, OperationError> {
+    list_with(runtime, project, refresh, reap_in_engine)
+}
+
+pub(super) fn list_with(
+    runtime: &crate::runtime::LockedRuntime,
+    project: &str,
+    refresh: bool,
+    reap: fn(&str, &str),
+) -> Result<Vec<SlashCommand>, OperationError> {
     let unavailable = |e: &dyn std::fmt::Display| {
         OperationError::new(OperationFailure::Unavailable, e.to_string())
     };
     let reaping = Reaping {
         container: crate::runtime::project_claude_container_name(project),
         instance: InstanceSlot::default(),
-        reap: reap_in_engine,
+        reap,
     };
-    let transport = spawn(runtime, &reaping).map_err(|e| unavailable(&e))?;
+    let transport = spawn(runtime, &reaping, true).map_err(|e| unavailable(&e))?;
     list_over(transport, Timeouts::default(), Some(reaping), refresh)
 }
 
@@ -420,6 +429,7 @@ fn spawn_stderr_drain(stderr: Box<dyn Read + Send>, mut log: Option<SessionLog>)
 fn spawn(
     runtime: &crate::runtime::LockedRuntime,
     reaping: &Reaping,
+    listing_only: bool,
 ) -> Result<Transport, OpenError> {
     let spawn_error = |e: &dyn std::fmt::Display| OpenError::Spawn(e.to_string());
     if let Some(old) = reaping.instance.take() {
@@ -429,7 +439,11 @@ fn spawn(
     }
     crate::session::reap_unconfirmed(runtime, &reaping.container).map_err(|e| spawn_error(&e))?;
     let instance_id = crate::session::new_instance_id();
-    let mut argv = crate::session::instance_env_argv(&instance_id);
+    let mut argv = if listing_only {
+        crate::session::listing_env_argv(&instance_id)
+    } else {
+        crate::session::instance_env_argv(&instance_id)
+    };
     argv.extend(
         crate::harness::claude_code()
             .manifest()

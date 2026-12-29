@@ -17,6 +17,14 @@ pub fn instance_env_argv(id: &str) -> Vec<String> {
     ]
 }
 
+/// [`instance_env_argv`] plus the discovery marker, for an adapter that only lists commands: the
+/// process scan that counts sessions skips it like a discovery process.
+pub(crate) fn listing_env_argv(id: &str) -> Vec<String> {
+    let mut argv = instance_env_argv(id);
+    argv.push(format!("{DISCOVERY_MARKER_ENV}=1"));
+    argv
+}
+
 /// Fresh per-spawn instance id for [`SESSION_INSTANCE_ENV`].
 pub fn new_instance_id() -> String {
     uuid::Uuid::new_v4().to_string()
@@ -456,6 +464,23 @@ mod tests {
         let environ = format!(
             "{SESSION_INSTANCE_ENV}=ddd-444\0{DISCOVERY_MARKER_ENV}=1\0HOME=/home/speedwave\0"
         );
+        std::fs::write(dir.join("environ"), environ).expect("the fake environ");
+
+        assert_eq!(list_instances_over(proc_root.path()), "aaa-111\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_scan_skips_an_adapter_started_only_to_list_commands() {
+        let proc_root = tempfile::tempdir().expect("a fake /proc");
+        plant_proc_entry(proc_root.path(), 11, "aaa-111");
+        let dir = proc_root.path().join("12");
+        std::fs::create_dir(&dir).expect("a listing adapter entry");
+        let environ: String = listing_env_argv("lll-999")
+            .iter()
+            .skip(1)
+            .map(|assignment| format!("{assignment}\0"))
+            .collect();
         std::fs::write(dir.join("environ"), environ).expect("the fake environ");
 
         assert_eq!(list_instances_over(proc_root.path()), "aaa-111\n");

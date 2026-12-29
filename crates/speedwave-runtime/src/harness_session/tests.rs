@@ -8,7 +8,7 @@ use super::launch::{
     assemble, soft_impose_target, validate_message_id, LaunchInputs, Plan, Provider,
 };
 use super::session::{
-    connect, launch, list_over, Process, Resume, SessionLog, SessionRequest, Transport,
+    connect, launch, list_over, list_with, Process, Resume, SessionLog, SessionRequest, Transport,
 };
 use super::*;
 use crate::config::LlmProviderKind;
@@ -1018,6 +1018,19 @@ fn opening_a_session_runs_the_adapter_in_the_project_container_under_the_exec_wr
     let adapter = &crate::harness::claude_code().manifest().adapter.command;
     assert_eq!(&call.argv[2..], adapter.as_slice());
     assert_eq!(instance.current(), None);
+}
+
+#[test]
+fn the_short_lived_adapter_that_lists_commands_is_marked_so_the_session_count_skips_it() {
+    let (runtime, handles) = crate::runtime::mock_runtime::MockRuntimeBuilder::new().build();
+
+    let result = list_with(&runtime, "acme", false, |_, _| {});
+
+    assert!(result.is_err(), "the mock adapter exits at once");
+    let calls = handles.exec_calls.lock().expect("calls").clone();
+    let call = calls.last().expect("the adapter was started");
+    assert!(call.argv[1].starts_with("SPW_SESSION_INSTANCE_ID="));
+    assert_eq!(call.argv[2], "SPW_SESSION_DISCOVERY=1");
 }
 
 fn inputs() -> LaunchInputs {
