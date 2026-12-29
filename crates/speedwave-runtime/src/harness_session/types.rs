@@ -29,8 +29,7 @@ pub struct SessionEnd {
     pub signal: Option<i32>,
     /// Whether the caller asked for the stop.
     pub stop_requested: bool,
-    /// Whether the core surfaced an error event for the end, because a turn was awaited and
-    /// nobody asked for the stop.
+    /// Whether the core surfaced an error event for the end, because a turn was awaited and nobody asked for the stop.
     pub error_surfaced: bool,
 }
 

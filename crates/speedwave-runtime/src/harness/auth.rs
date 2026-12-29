@@ -26,8 +26,7 @@ pub fn check_signed_in(
     Ok(signed_in)
 }
 
-/// Asks the harness in `container` whether it is signed in. The probe runs offline and ends
-/// within the shared exec probe timeout.
+/// Asks the harness in `container` whether it is signed in.
 pub fn probe_signed_in(
     plugin: &HarnessPlugin,
     runtime: &LockedRuntime,

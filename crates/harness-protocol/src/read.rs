@@ -5,7 +5,7 @@ use std::io::{self, BufRead};
 pub enum Line {
     /// The line, without its line break.
     Text(String),
-    /// The line was longer than the limit; its length in bytes. The rest of it is consumed.
+    /// The line was longer than the limit; its length in bytes.
     TooLong(usize),
 }
 

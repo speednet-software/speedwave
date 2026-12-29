@@ -54,8 +54,7 @@ const MAX_EXPORT_BYTES: usize = 32 * 1024 * 1024;
 
 const MAX_STDERR_LINE_BYTES: u64 = 16 * 1024;
 
-/// Id of the harness process of the session in the container, shared with whoever has to reap
-/// it when the application ends.
+/// Id of the harness process of the session in the container, shared with whoever has to reap it when the application ends.
 #[derive(Clone, Default)]
 pub struct InstanceSlot(Arc<Mutex<Option<String>>>);
 

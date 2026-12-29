@@ -94,8 +94,7 @@ impl Timeouts {
     }
 }
 
-/// How long a switch of the model of a live session can take before the chat input stops waiting
-/// for it.
+/// How long a switch of the model of a live session can take before the chat input stops waiting for it.
 pub const MODEL_SETTLE_WAIT: Duration = SET_MODEL_TIMEOUT.saturating_add(Duration::from_secs(1));
 
 /// Why a control operation failed.

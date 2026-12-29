@@ -156,7 +156,7 @@ impl ChatHistory {
         })
     }
 
-    /// The conversations that have messages, newest first. Needs no running container.
+    /// The conversations that have messages, newest first.
     pub fn list(&self) -> Result<Vec<ConversationSummary>, HistoryError> {
         self.store.sweep_temp_files();
         let mut summaries: Vec<ConversationSummary> = self
@@ -181,13 +181,12 @@ impl ChatHistory {
         })
     }
 
-    /// Whether the history holds the conversation, which is also what counts a conversation of
-    /// the harness as imported.
+    /// Whether the history holds the conversation, which is also what counts a conversation of the harness as imported.
     pub fn contains(&self, session_id: &str) -> bool {
         self.store.contains(session_id)
     }
 
-    /// Removes the conversation. A conversation that is not there is not an error.
+    /// Removes the conversation.
     pub fn delete(&self, session_id: &str) -> Result<(), HistoryError> {
         self.store.update(session_id, |_| (Change::Remove, ()))
     }
@@ -207,9 +206,7 @@ impl ChatHistory {
         }
     }
 
-    /// Starts recording a session. A conversation the session resumes is imported first when the
-    /// history does not hold it, and cut at `at_message` when that is set; when that fails the
-    /// session is not recorded and the conversation stays as the harness stored it.
+    /// Starts recording a session.
     pub fn begin_session(
         &self,
         start: SessionStart,

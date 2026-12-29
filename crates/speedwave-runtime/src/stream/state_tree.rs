@@ -26,7 +26,7 @@ pub enum MessageBlock {
         /// Accumulated thinking content.
         content: String,
     },
-    /// Tool invocation. The UI renders it by `tool_kind`.
+    /// Tool invocation.
     ToolUse {
         /// Tool-use id from the stream event.
         tool_id: String,

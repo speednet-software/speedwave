@@ -9,8 +9,7 @@ use std::sync::LazyLock;
 pub(super) const CLAUDE_CODE_MANIFEST: &str =
     include_str!("../../harnesses/claude-code/plugin.json");
 
-/// A harness plugin as Speedwave runs it: the manifest plus the name of the image Speedwave
-/// built for it. The image name comes from the build catalog, never from the manifest.
+/// A harness plugin as Speedwave runs it: the manifest plus the name of the image Speedwave built for it.
 #[derive(Debug)]
 pub struct HarnessPlugin {
     manifest: HarnessManifest,

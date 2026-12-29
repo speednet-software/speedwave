@@ -310,8 +310,7 @@ pub fn manifest_app_version_in(build_root: &Path) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Per-image hashes cover `hash_inputs` + build args; `claude_version` overrides the version build
-/// argument of the Claude Code image.
+/// Per-image hashes cover `hash_inputs` + build args; `claude_version` overrides the version build argument of the Claude Code image.
 pub fn generate_bundle_manifest(
     app_version: &str,
     claude_version: &str,

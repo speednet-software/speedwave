@@ -1,8 +1,7 @@
 use serde::Serialize;
 use speedwave_harness_protocol::{CommandInfo, CommandKind};
 
-/// Classification of a slash command, used by the UI to render an
-/// appropriate badge ("skill", "cmd", "plugin:<name>", "agent", "built-in").
+/// Classification of a slash command, used by the UI to render an appropriate badge ("skill", "cmd", "plugin:<name>", "agent", "built-in").
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum SlashKind {
     /// Built into Claude Code itself (`/help`, `/clear`, `/compact`, etc.).
@@ -20,14 +19,11 @@ pub enum SlashKind {
 /// One entry in the slash popover.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SlashCommand {
-    /// Command name exactly as Claude Code accepts it, without the leading
-    /// slash.
+    /// Command name exactly as Claude Code accepts it, without the leading slash.
     pub name: String,
-    /// Human-readable one-liner, enriched from the command's on-disk
-    /// frontmatter when possible.
+    /// Human-readable one-liner, enriched from the command's on-disk frontmatter when possible.
     pub description: Option<String>,
-    /// Hint shown after the command name when the user presses Tab or
-    /// selects the entry (e.g. `[file]`).
+    /// Hint shown after the command name when the user presses Tab or selects the entry.
     pub argument_hint: Option<String>,
     /// Classification used by the UI to render the badge.
     pub kind: SlashKind,

@@ -2,8 +2,7 @@ use super::HarnessPlugin;
 use crate::runtime::LockedRuntime;
 use std::process::ExitStatus;
 
-/// One interactive run of a harness in its container: the person works in the harness
-/// terminal UI, or signs in to it.
+/// One interactive run of a harness in its container: the person works in the harness terminal UI, or signs in to it.
 #[derive(Debug)]
 pub struct Interactive {
     instance_id: String,
@@ -19,8 +18,7 @@ impl Interactive {
         Self::stamped(plugin, command)
     }
 
-    /// The sign-in of `plugin`, started from the manifest login command with the
-    /// provider settings of the container cleared.
+    /// The sign-in of `plugin`, started from the manifest login command with the provider settings of the container cleared.
     pub fn login(plugin: &HarnessPlugin) -> Self {
         let command: Vec<&str> = plugin
             .manifest()

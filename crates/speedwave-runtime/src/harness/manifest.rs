@@ -30,8 +30,7 @@ const CONTAINER_PROGRAM_DIR: &str = "/usr/local/bin/";
 
 const CONTAINER_SCRIPT_DIR: &str = "/usr/local/lib/speedwave-harness/";
 
-/// Manifest of a harness plugin: the data Speedwave needs to build, start, log in to and
-/// describe one agent harness.
+/// Manifest of a harness plugin: the data Speedwave needs to build, start, log in to and describe one agent harness.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HarnessManifest {

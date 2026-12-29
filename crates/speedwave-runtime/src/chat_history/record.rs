@@ -57,7 +57,7 @@ impl Recorder {
         self.lock().user_message(text);
     }
 
-    /// Records one event of the conversation. The turn is written when its end event arrives.
+    /// Records one event of the conversation.
     pub fn record(&self, event: &StreamEvent) {
         self.lock().event(event);
     }

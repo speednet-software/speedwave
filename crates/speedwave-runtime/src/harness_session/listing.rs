@@ -12,9 +12,7 @@ type Listing = Result<Vec<SlashCommand>, OperationError>;
 
 static LISTINGS: LazyLock<Listings> = LazyLock::new(Listings::default);
 
-/// The commands the harness of the project accepts, listed by a short-lived adapter, so it works
-/// without a chat session and while one is busy. The answer is cached per project for ten minutes,
-/// a failure for thirty seconds, and callers that ask at the same time share one listing.
+/// The commands the harness of the project accepts, listed by a short-lived adapter, so it works without a chat session and while one is busy.
 pub fn list_commands_without_session(
     runtime: &crate::runtime::LockedRuntime,
     project: &str,
@@ -24,8 +22,7 @@ pub fn list_commands_without_session(
     })
 }
 
-/// Drops the cached listing of the project, retires a listing in flight for it, and makes the next
-/// listing bypass the adapter's own cache.
+/// Drops the cached listing of the project, retires a listing in flight for it, and makes the next listing bypass the adapter's own cache.
 pub fn invalidate_commands(project: &str) {
     LISTINGS.invalidate(project);
 }

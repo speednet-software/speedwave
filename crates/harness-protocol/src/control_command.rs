@@ -1,5 +1,4 @@
-/// Parses a control command (`/model <id>`, `/effort <level>`, `/rename <name>`) into
-/// `(command, argument)`.
+/// Parses a control command (`/model <id>`, `/effort <level>`, `/rename <name>`) into `(command, argument)`.
 pub fn parse_control_command(text: &str) -> Option<(&str, &str)> {
     let trimmed = text.trim();
     parse_rename(trimmed).or_else(|| parse_single_token(trimmed))

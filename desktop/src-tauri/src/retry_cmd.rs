@@ -73,7 +73,6 @@ impl SessionDriver for ChatSessionDriver<'_> {
     }
 }
 
-/// Driver abstraction over the session lifecycle, for tests.
 pub(crate) trait SessionDriver {
     fn stop(&mut self) -> Result<(), String>;
     fn start_with_retry(
@@ -84,8 +83,6 @@ pub(crate) trait SessionDriver {
     ) -> Result<(), String>;
 }
 
-/// Real driver backed by [`ChatSession`]. Swaps the session out of its tab's mutex so
-/// `stop()` (blocks on reader-thread drain) does not starve `send_message` et al.
 struct ChatSessionDriver<'a> {
     entry: TabEntry,
     tab_id: String,
@@ -141,7 +138,6 @@ pub async fn retry_last_turn(
     .map_err(|e| RetryError::ResumeFailed(format!("join error: {e}")))?
 }
 
-/// Pure core of `retry_last_turn` — does not touch Tauri types.
 pub(crate) fn retry_last_turn_inner(
     session_id: &str,
     user_uuid: &str,
