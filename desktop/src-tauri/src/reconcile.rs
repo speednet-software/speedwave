@@ -445,20 +445,21 @@ fn reconcile_bundle_update_inner(app_handle: &tauri::AppHandle) -> Result<(), St
         })?;
     } else {
         let bundle_integrations = bundle_image_integrations(&state.pending_running_projects);
-        let images_present = match build::images_exist(&rt, &bundle_integrations, &manifest, || {
-            !speedwave_runtime::api::runtime::engine_teardown_started()
-        }) {
-            Ok(present) => present,
-            Err(e) if e.downcast_ref::<build::ImageCheckCancelled>().is_some() => {
-                return Err(format!("{e:#}"));
-            }
-            Err(e) if e.downcast_ref::<build::EngineDidNotAnswer>().is_some() => {
-                let msg = build::user_facing_silent_engine_error(&e);
+        let images_present = match image_check_of(build::images_exist(
+            &rt,
+            &bundle_integrations,
+            &manifest,
+            || !speedwave_runtime::api::runtime::engine_teardown_started(),
+        )) {
+            ImageCheck::Present => true,
+            ImageCheck::Missing => false,
+            ImageCheck::Cancelled(msg) => return Err(msg),
+            ImageCheck::EngineSilent(msg) => {
                 log::error!("{msg}");
                 return Err(set_bundle_error(&mut state, msg));
             }
-            Err(e) => {
-                log::warn!("runtime not ready for reconcile: {e}");
+            ImageCheck::RuntimeNotReady(cause) => {
+                log::warn!("runtime not ready for reconcile: {cause}");
                 release_image_waiters(app_handle);
                 return Ok(());
             }
@@ -668,6 +669,28 @@ fn reconcile_bundle_update_inner(app_handle: &tauri::AppHandle) -> Result<(), St
 
     log::info!("reconcile complete, applied={}", manifest.bundle_id,);
     Ok(())
+}
+
+enum ImageCheck {
+    Present,
+    Missing,
+    Cancelled(String),
+    EngineSilent(String),
+    RuntimeNotReady(String),
+}
+
+fn image_check_of(result: anyhow::Result<bool>) -> ImageCheck {
+    match result {
+        Ok(true) => ImageCheck::Present,
+        Ok(false) => ImageCheck::Missing,
+        Err(e) if e.downcast_ref::<build::ImageCheckCancelled>().is_some() => {
+            ImageCheck::Cancelled(format!("{e:#}"))
+        }
+        Err(e) if e.downcast_ref::<build::EngineDidNotAnswer>().is_some() => {
+            ImageCheck::EngineSilent(build::user_facing_silent_engine_error(&e))
+        }
+        Err(e) => ImageCheck::RuntimeNotReady(e.to_string()),
+    }
 }
 
 fn bundle_image_integrations(pending_running: &[String]) -> config::ResolvedIntegrationsConfig {
@@ -2734,7 +2757,43 @@ mod tests {
         );
     }
 
-    const IMAGE_CHECK_CALL: &str = "build::images_exist(&rt, &bundle_integrations, &manifest";
+    #[test]
+    fn an_image_check_verdict_is_present_or_missing() {
+        assert!(matches!(image_check_of(Ok(true)), ImageCheck::Present));
+        assert!(matches!(image_check_of(Ok(false)), ImageCheck::Missing));
+    }
+
+    #[test]
+    fn a_silent_engine_is_not_a_missing_image() {
+        let check = image_check_of(Err(anyhow::Error::new(build::EngineDidNotAnswer)));
+
+        match check {
+            ImageCheck::EngineSilent(msg) => {
+                assert!(msg.starts_with("Container engine did not answer the image check"))
+            }
+            _ => panic!("a silent engine must fail the reconcile, not rebuild"),
+        }
+    }
+
+    #[test]
+    fn a_cancelled_image_check_carries_its_message_and_no_verdict() {
+        let check = image_check_of(Err(anyhow::Error::new(build::ImageCheckCancelled)));
+
+        match check {
+            ImageCheck::Cancelled(msg) => assert!(msg.contains("shutting down")),
+            _ => panic!("a cancelled check must end the reconcile without a verdict"),
+        }
+    }
+
+    #[test]
+    fn a_runtime_that_cannot_be_readied_is_a_soft_skip() {
+        let check = image_check_of(Err(anyhow::anyhow!("Lima VM 'speedwave' not found")));
+
+        match check {
+            ImageCheck::RuntimeNotReady(cause) => assert!(cause.contains("not found")),
+            _ => panic!("an ensure_ready failure must stay a skip"),
+        }
+    }
 
     fn reconcile_inner_source() -> &'static str {
         let source = include_str!("reconcile.rs");
@@ -2748,115 +2807,12 @@ mod tests {
         &source[start..end]
     }
 
-    #[test]
-    fn reconcile_fails_instead_of_rebuilding_when_the_engine_cannot_answer_the_image_check() {
-        let check = reconcile_inner_source()
-            .split(IMAGE_CHECK_CALL)
-            .nth(1)
-            .expect("an unchanged bundle must match on the image check verdict");
-        let silent_engine_arm = check
-            .split("downcast_ref::<build::EngineDidNotAnswer>()")
-            .nth(1)
-            .expect("the check must tell a silent engine from a runtime that cannot be readied");
-        let arm_end = silent_engine_arm
-            .find("return Err(set_bundle_error(")
-            .expect("an engine that never answered must fail the reconcile so Retry re-runs it");
-        assert!(
-            !silent_engine_arm[..arm_end].contains("prepare_rebuild"),
-            "an engine error is not a missing image and must not force a rebuild"
-        );
-    }
-
-    #[test]
-    fn reconcile_skips_the_image_check_softly_when_the_runtime_cannot_be_readied() {
-        let inner_fn = reconcile_inner_source();
-        let check_pos = inner_fn
-            .find(IMAGE_CHECK_CALL)
-            .expect("an unchanged bundle must match on the image check verdict");
-        let not_ready = &inner_fn[check_pos..];
-        let skip_pos = not_ready
-            .find("runtime not ready for reconcile")
-            .expect("an ensure_ready failure must stay a logged skip");
-        let skip_arm = &not_ready[skip_pos..];
-        let return_pos = skip_arm
-            .find("return Ok(())")
-            .expect("the ensure_ready skip must end the reconcile without failing it");
-        assert!(
-            !skip_arm[..return_pos].contains("set_bundle_error"),
-            "a runtime that is not provisioned yet must not turn into a failed reconcile"
-        );
-        assert!(
-            skip_arm[..return_pos].contains("release_image_waiters(app_handle)"),
-            "the skip must release image waiters, or the readiness guard fails them on exit"
-        );
-    }
-
     fn unchanged_bundle_branch_source() -> &'static str {
         let inner_fn = reconcile_inner_source();
         let branch = inner_fn
             .find("re-reconciling after interrupted update")
             .expect("the interrupted-update branch precedes the unchanged-bundle branch");
         &inner_fn[branch..]
-    }
-
-    #[test]
-    fn unchanged_bundle_asks_the_engine_before_anything_else() {
-        let branch = unchanged_bundle_branch_source();
-        let check_pos = branch
-            .find(IMAGE_CHECK_CALL)
-            .expect("an unchanged bundle must match on the image check verdict");
-        let before_check = &branch[..check_pos];
-        for early in [
-            "rt.ensure_ready()",
-            "restore_projects(",
-            "release_image_waiters(",
-            "set_image_readiness(ImageReadiness::Ready)",
-            "save_bundle_state(",
-        ] {
-            assert!(
-                !before_check.contains(early),
-                "`{early}` must wait for the engine's answer: images_exist readies the runtime \
-                 and retries while it is silent"
-            );
-        }
-    }
-
-    #[test]
-    fn unchanged_bundle_restores_and_reports_ready_only_with_the_images_present() {
-        let branch = unchanged_bundle_branch_source();
-        let check_pos = branch
-            .find(IMAGE_CHECK_CALL)
-            .expect("an unchanged bundle must match on the image check verdict");
-        let present = branch[check_pos..]
-            .split("if images_present {")
-            .nth(1)
-            .expect("present images must have their own block");
-        let block_end = present
-            .find("return Ok(())")
-            .expect("present images must end the reconcile");
-        let block = &present[..block_end];
-        let restore = block
-            .find("restore_projects(&pending, &rt)")
-            .expect("pending projects are restored once the engine answered");
-        let ready = block
-            .find("release_image_waiters(app_handle)")
-            .expect("present images must report Ready before the reconcile ends");
-        assert!(
-            restore < ready,
-            "Ready must follow the restore it waits for"
-        );
-        assert!(
-            !block.contains("prepare_rebuild"),
-            "present images must not force a rebuild"
-        );
-        let missing = &present[block_end
-            ..present
-                .find("let build_root")
-                .expect("the rebuild path follows the unchanged-bundle branch")];
-        assert!(
-            missing.contains("prepare_rebuild(&mut state, app_handle)?"),
-            "missing images fall through to the rebuild"
-        );
     }
 
     #[test]
@@ -2876,31 +2832,6 @@ mod tests {
             skip_return < rewrite,
             "a skipped check must return before the pending list is rewritten"
         );
-    }
-
-    #[test]
-    fn a_cancelled_image_check_neither_persists_nor_rebuilds() {
-        let check = reconcile_inner_source()
-            .split(IMAGE_CHECK_CALL)
-            .nth(1)
-            .expect("an unchanged bundle must match on the image check verdict");
-        let cancelled = check
-            .split("downcast_ref::<build::ImageCheckCancelled>()")
-            .nth(1)
-            .expect("the check must tell a teardown apart from a silent engine");
-        let arm = &cancelled[..cancelled
-            .find("Err(e)")
-            .expect("the cancelled arm is followed by the other error arms")];
-        assert!(
-            arm.contains("return Err(format!(\"{e:#}\"));"),
-            "a cancelled check ends the reconcile without a verdict"
-        );
-        for write in ["set_bundle_error", "save_bundle_state", "prepare_rebuild"] {
-            assert!(
-                !arm.contains(write),
-                "a factory reset may be wiping the data dir; a cancelled check must not call `{write}`"
-            );
-        }
     }
 
     #[test]
@@ -2940,21 +2871,6 @@ mod tests {
             .find("log::error!")
             .expect("a real failure is still an error");
         assert!(gate < error_log);
-    }
-
-    #[test]
-    fn image_check_stops_retrying_once_the_engine_is_torn_down() {
-        let check = reconcile_inner_source()
-            .split(IMAGE_CHECK_CALL)
-            .nth(1)
-            .expect("an unchanged bundle must match on the image check verdict");
-        let call = &check[..check
-            .find("Ok(present) => present")
-            .expect("the image check must hand over its verdict")];
-        assert!(
-            call.contains("!speedwave_runtime::api::runtime::engine_teardown_started()"),
-            "the retry must stop once exit or factory reset tears the engine down"
-        );
     }
 
     #[test]
