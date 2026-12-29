@@ -23,36 +23,47 @@ pub(crate) fn spawn(project: &str, session: HarnessSession, stopping: Arc<Atomic
 }
 
 fn import(project: &str, session: &HarnessSession, stopping: &AtomicBool) -> bool {
-    let history = match ChatHistory::open(consts::data_dir(), project) {
-        Ok(history) => history,
+    match ChatHistory::open(consts::data_dir(), project) {
+        Ok(history) => import_into(&history, project, session, stopping),
         Err(e) => {
             log::warn!("cannot open the chat history of project={project}: {e}");
-            return true;
+            true
         }
-    };
-    let sessions: Vec<LegacySession> = match claude_history::list_conversations(project) {
-        Ok(listed) => listed
-            .into_iter()
-            .map(|summary| LegacySession {
-                session_id: summary.session_id,
-                title: summary.title,
-            })
-            .collect(),
+    }
+}
+
+fn import_into(
+    history: &ChatHistory,
+    project: &str,
+    session: &HarnessSession,
+    stopping: &AtomicBool,
+) -> bool {
+    match claude_history::list_conversations(project) {
+        Ok(listed) => {
+            let sessions: Vec<LegacySession> = listed
+                .into_iter()
+                .map(|summary| LegacySession {
+                    session_id: summary.session_id,
+                    title: summary.title,
+                })
+                .collect();
+            let report =
+                history.import_legacy(&claude_code().manifest().slug, &sessions, session, &|| {
+                    !stopping.load(Ordering::SeqCst)
+                });
+            log::info!(
+                "chat history import for project={project}: {} imported, {} already there or empty, {} failed",
+                report.imported,
+                report.skipped,
+                report.failed
+            );
+            !report.stopped_early
+        }
         Err(e) => {
             log::warn!("cannot list the harness conversations of project={project}: {e}");
-            return false;
+            false
         }
-    };
-    let report = history.import_legacy(&claude_code().manifest().slug, &sessions, session, &|| {
-        !stopping.load(Ordering::SeqCst)
-    });
-    log::info!(
-        "chat history import for project={project}: {} imported, {} already there or empty, {} failed",
-        report.imported,
-        report.skipped,
-        report.failed
-    );
-    !report.stopped_early
+    }
 }
 
 fn claim(project: &str) -> bool {

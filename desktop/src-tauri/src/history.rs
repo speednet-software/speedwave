@@ -96,14 +96,14 @@ fn list_conversations_in(
         log::warn!("cannot list the chat history of project={project}: {e}");
         Vec::new()
     });
-    let legacy = match claude_history::list_conversations_impl(data_dir, project) {
-        Ok(legacy) => legacy,
-        Err(e) if kept.is_empty() => return Err(e),
-        Err(e) => {
+    let legacy = claude_history::list_conversations_impl(data_dir, project).or_else(|e| {
+        if kept.is_empty() {
+            Err(e)
+        } else {
             log::warn!("cannot list the harness conversations of project={project}: {e}");
-            Vec::new()
+            Ok(Vec::new())
         }
-    };
+    })?;
     let mut summaries: Vec<ConversationSummary> = kept
         .into_iter()
         .map(front_summary)

@@ -3,7 +3,7 @@ use serde::Serialize;
 use speedwave_runtime::api::harness_session::StreamEvent;
 use tauri::Emitter;
 
-pub(crate) fn sanitize_chunk(chunk: StreamEvent) -> StreamEvent {
+fn sanitize_chunk(chunk: StreamEvent) -> StreamEvent {
     use speedwave_runtime::api::log_sanitizer::sanitize;
     match chunk {
         StreamEvent::Text { content } => StreamEvent::Text {
@@ -228,7 +228,7 @@ fn detokenize_chunk(chunk: StreamEvent, policy: &DisplayPolicy) -> StreamEvent {
 }
 
 #[derive(Serialize, Debug, Clone)]
-pub(crate) struct TabStreamChunk<'a> {
+struct TabStreamChunk<'a> {
     pub(crate) tab_id: &'a str,
     #[serde(flatten)]
     pub(crate) chunk: StreamEvent,

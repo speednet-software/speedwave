@@ -1065,7 +1065,7 @@ pub fn get_project_memory(project: &str) -> anyhow::Result<String> {
     get_project_memory_impl(consts::data_dir(), project)
 }
 
-pub(crate) fn get_project_memory_impl(data_dir: &Path, project: &str) -> anyhow::Result<String> {
+fn get_project_memory_impl(data_dir: &Path, project: &str) -> anyhow::Result<String> {
     let path = sessions_dir_impl(data_dir, project)
         .join("memory")
         .join("MEMORY.md");
