@@ -266,30 +266,37 @@ pub fn load_current_bundle_manifest() -> anyhow::Result<BundleManifest> {
 
 fn load_current_bundle_manifest_from(build_root: &Path) -> anyhow::Result<BundleManifest> {
     let manifest_path = build_root.join(BUNDLE_MANIFEST_FILE);
-    let mut resources_version = None;
-    if manifest_path.exists() {
-        let data = std::fs::read_to_string(&manifest_path)?;
-        let manifest: BundleManifest = serde_json::from_str(&data)?;
-        if !manifest.image_hashes.is_empty() {
-            return Ok(manifest);
+    let existing = if manifest_path.exists() {
+        Some(read_bundle_manifest(&manifest_path)?)
+    } else {
+        None
+    };
+    match existing {
+        Some(manifest) if !manifest.image_hashes.is_empty() => Ok(manifest),
+        other => {
+            let resources_version = other.map(|manifest| manifest.app_version);
+            generate_bundle_manifest(
+                env!("SPEEDWAVE_VERSION"),
+                crate::harness::claude_code_version(),
+                build_root,
+            )
+            .map_err(|e| {
+                match resources_version.filter(|v| v != env!("SPEEDWAVE_VERSION")) {
+                    Some(v) => anyhow::anyhow!(
+                        "installed Desktop resources are v{v} but this binary is v{}: {e:#}. \
+                         Update Speedwave Desktop, then run `speedwave update`.",
+                        env!("SPEEDWAVE_VERSION")
+                    ),
+                    None => e,
+                }
+            })
         }
-        resources_version = Some(manifest.app_version);
     }
-    generate_bundle_manifest(
-        env!("SPEEDWAVE_VERSION"),
-        crate::harness::claude_code_version(),
-        build_root,
-    )
-    .map_err(
-        |e| match resources_version.filter(|v| v != env!("SPEEDWAVE_VERSION")) {
-            Some(v) => anyhow::anyhow!(
-                "installed Desktop resources are v{v} but this binary is v{}: {e:#}. \
-                 Update Speedwave Desktop, then run `speedwave update`.",
-                env!("SPEEDWAVE_VERSION")
-            ),
-            None => e,
-        },
-    )
+}
+
+fn read_bundle_manifest(manifest_path: &Path) -> anyhow::Result<BundleManifest> {
+    let data = std::fs::read_to_string(manifest_path)?;
+    Ok(serde_json::from_str(&data)?)
 }
 
 /// App version stamped in the on-disk manifest; `None` when absent/unreadable.

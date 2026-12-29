@@ -83,13 +83,14 @@ impl FakeExporter {
 impl HistoryExport for FakeExporter {
     fn export_history(&self, session_id: &str) -> Result<Vec<HistoryMessage>, ExportError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        if let Some(failure) = &self.failure {
-            return Err(failure.clone());
+        match &self.failure {
+            Some(failure) => Err(failure.clone()),
+            None => self
+                .sessions
+                .get(session_id)
+                .cloned()
+                .ok_or_else(|| ExportError::Failed("not found".to_string())),
         }
-        self.sessions
-            .get(session_id)
-            .cloned()
-            .ok_or_else(|| ExportError::Failed("not found".to_string()))
     }
 }
 

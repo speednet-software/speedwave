@@ -57,9 +57,8 @@ fn ask_user_message(request: &ControlRequest) -> Option<AdapterMessage> {
     let questions = parse_ask_user_questions(request);
     if questions.is_empty() {
         log::warn!("AskUserQuestion control_request had no usable questions");
-        return None;
     }
-    Some(AdapterMessage::AskUserQuestion {
+    (!questions.is_empty()).then(|| AdapterMessage::AskUserQuestion {
         tool_id: request.tool_use_id.clone(),
         questions,
         current_index: 0,
@@ -114,16 +113,16 @@ fn parse_ask_user_question(v: &Value) -> Option<Question> {
                 .collect()
         })
         .unwrap_or_default();
-    if question.trim().is_empty() {
+    let usable = !question.trim().is_empty();
+    if !usable {
         log::warn!(
             "dropping AskUserQuestion entry with empty question text \
              (header_present={}, options={})",
             !header.is_empty(),
             options.len()
         );
-        return None;
     }
-    Some(Question {
+    usable.then_some(Question {
         question,
         header,
         options,

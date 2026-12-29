@@ -83,16 +83,13 @@ pub(crate) fn read_conversation(
                 "the session file cannot be read",
             )
         })?;
-        let Some(parsed) = parse_jsonl_line(&line) else {
-            continue;
-        };
-        attach_tool_results(&parsed, &mut messages, &dedupe.calls);
-        if is_sidechain_event(&parsed) {
-            continue;
-        }
-        if let Some(msg) = parse_jsonl_entry(&parsed) {
-            if dedupe.admit(&parsed, &msg, messages.len()) {
-                messages.push(msg);
+        if let Some(parsed) = parse_jsonl_line(&line) {
+            attach_tool_results(&parsed, &mut messages, &dedupe.calls);
+            let entry = parse_jsonl_entry(&parsed).filter(|_| !is_sidechain_event(&parsed));
+            if let Some(msg) = entry {
+                if dedupe.admit(&parsed, &msg, messages.len()) {
+                    messages.push(msg);
+                }
             }
         }
     }
@@ -235,38 +232,50 @@ impl TranscriptDedupe {
 }
 
 fn parse_jsonl_entry(parsed: &serde_json::Value) -> Option<HistoryMessage> {
-    let msg_type = parsed["type"].as_str().unwrap_or("");
+    match parsed["type"].as_str().unwrap_or("") {
+        "user" => parse_user_entry(parsed),
+        "assistant" => parse_assistant_message(parsed),
+        "result" => parse_result_message(parsed),
+        _ => None,
+    }
+}
 
-    if msg_type == "user" {
-        if let Some(origin) = self_started_turn_origin(parsed) {
-            return Some(turn_origin_message(parsed, origin));
-        }
-        let meta_reason = if parsed["isMeta"].as_bool().unwrap_or(false) {
-            Some("isMeta")
-        } else if parsed["message"]["isMeta"].as_bool().unwrap_or(false) {
-            Some("message.isMeta")
-        } else {
-            None
-        };
-        if let Some(line) = command_line_from_synthetic_entry(parsed, meta_reason.is_some()) {
-            return Some(command_line_message(parsed, line));
-        }
-        let reason =
-            meta_reason.or_else(|| is_synthetic_user_entry(parsed).then_some("synthetic-content"));
-        if let Some(reason) = reason {
+fn parse_user_entry(parsed: &serde_json::Value) -> Option<HistoryMessage> {
+    match self_started_turn_origin(parsed) {
+        Some(origin) => Some(turn_origin_message(parsed, origin)),
+        None => parse_user_line_entry(parsed),
+    }
+}
+
+fn parse_user_line_entry(parsed: &serde_json::Value) -> Option<HistoryMessage> {
+    let meta_reason = if parsed["isMeta"].as_bool().unwrap_or(false) {
+        Some("isMeta")
+    } else if parsed["message"]["isMeta"].as_bool().unwrap_or(false) {
+        Some("message.isMeta")
+    } else {
+        None
+    };
+    match command_line_from_synthetic_entry(parsed, meta_reason.is_some()) {
+        Some(line) => Some(command_line_message(parsed, line)),
+        None => parse_plain_user_entry(parsed, meta_reason),
+    }
+}
+
+fn parse_plain_user_entry(
+    parsed: &serde_json::Value,
+    meta_reason: Option<&str>,
+) -> Option<HistoryMessage> {
+    let reason =
+        meta_reason.or_else(|| is_synthetic_user_entry(parsed).then_some("synthetic-content"));
+    match reason {
+        Some(reason) => {
             log::debug!(
                 "skipping synthetic user JSONL entry reason={reason} uuid={}",
                 parsed["uuid"].as_str().unwrap_or("?")
             );
-            return None;
+            None
         }
-    }
-
-    match msg_type {
-        "user" => parse_user_message(parsed),
-        "assistant" => parse_assistant_message(parsed),
-        "result" => parse_result_message(parsed),
-        _ => None,
+        None => parse_user_message(parsed),
     }
 }
 
@@ -305,32 +314,36 @@ fn is_synthetic_user_entry(parsed: &serde_json::Value) -> bool {
 }
 
 fn command_line_from_synthetic_entry(parsed: &serde_json::Value, is_meta: bool) -> Option<String> {
-    let content = &parsed["message"]["content"];
-    let text = match content.as_str() {
-        Some(s) => s.to_string(),
-        None => content
-            .as_array()?
-            .iter()
-            .filter(|b| b["type"].as_str() == Some("text"))
-            .filter_map(|b| b["text"].as_str())
-            .collect::<Vec<_>>()
-            .join("\n"),
-    };
-    if !text_is_synthetic(&text) {
-        return None;
+    let text = synthetic_entry_text(&parsed["message"]["content"])?;
+    let line = command_line_of(&text)?;
+    let is_control = parse_control_command(&line).is_some();
+    (is_control || !is_meta).then_some(line)
+}
+
+fn synthetic_entry_text(content: &serde_json::Value) -> Option<String> {
+    match content.as_str() {
+        Some(s) => Some(s.to_string()),
+        None => Some(
+            content
+                .as_array()?
+                .iter()
+                .filter(|b| b["type"].as_str() == Some("text"))
+                .filter_map(|b| b["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ),
     }
-    let name = tag_body(&text, "command-name")?.trim();
-    if name.is_empty() {
-        return None;
-    }
-    let args = tag_body(&text, "command-args").unwrap_or("").trim();
-    let line = if args.is_empty() {
+}
+
+fn command_line_of(text: &str) -> Option<String> {
+    Some(text).filter(|t| text_is_synthetic(t))?;
+    let name = Some(tag_body(text, "command-name")?.trim()).filter(|n| !n.is_empty())?;
+    let args = tag_body(text, "command-args").unwrap_or("").trim();
+    Some(if args.is_empty() {
         name.to_string()
     } else {
         format!("{name} {args}")
-    };
-    let is_control = parse_control_command(&line).is_some();
-    (is_control || !is_meta).then_some(line)
+    })
 }
 
 fn text_is_synthetic(s: &str) -> bool {
@@ -381,46 +394,41 @@ fn parse_user_blocks(
     parsed: &serde_json::Value,
     raw_blocks: &[serde_json::Value],
 ) -> Option<HistoryMessage> {
-    if raw_blocks
+    let only_tool_results = raw_blocks
         .iter()
-        .all(|b| b["type"].as_str().unwrap_or("") == "tool_result")
-    {
-        return None;
-    }
+        .all(|b| b["type"].as_str().unwrap_or("") == "tool_result");
     let texts: Vec<&str> = raw_blocks
         .iter()
         .filter(|b| b["type"].as_str() == Some("text"))
         .filter_map(|b| b["text"].as_str())
         .collect();
-    if texts.is_empty() {
-        return None;
-    }
-    Some(plain_message(
-        parsed,
-        HistoryRole::User,
-        texts.join("\n"),
-        texts
-            .iter()
-            .map(|t| HistoryBlock::Text {
-                content: (*t).to_string(),
-            })
-            .collect(),
-    ))
+    (!only_tool_results && !texts.is_empty()).then(|| {
+        plain_message(
+            parsed,
+            HistoryRole::User,
+            texts.join("\n"),
+            texts
+                .iter()
+                .map(|t| HistoryBlock::Text {
+                    content: (*t).to_string(),
+                })
+                .collect(),
+        )
+    })
 }
 
 fn parse_assistant_message(parsed: &serde_json::Value) -> Option<HistoryMessage> {
-    let message = &parsed["message"];
-    let line_uuid = parsed["uuid"].as_str().map(String::from);
-
-    let rich_blocks: Vec<HistoryBlock> = message["content"]
+    let rich_blocks: Vec<HistoryBlock> = parsed["message"]["content"]
         .as_array()?
         .iter()
         .filter_map(assistant_block)
         .collect();
-    if rich_blocks.is_empty() {
-        return None;
-    }
+    (!rich_blocks.is_empty()).then(|| assistant_message(parsed, rich_blocks))
+}
 
+fn assistant_message(parsed: &serde_json::Value, rich_blocks: Vec<HistoryBlock>) -> HistoryMessage {
+    let message = &parsed["message"];
+    let line_uuid = parsed["uuid"].as_str().map(String::from);
     let model = message["model"].as_str().map(String::from);
     let main_thread = !is_sidechain_event(parsed);
     let response_id = message["id"]
@@ -437,7 +445,7 @@ fn parse_assistant_message(parsed: &serde_json::Value) -> Option<HistoryMessage>
         (line_uuid, None, None)
     };
 
-    Some(HistoryMessage {
+    HistoryMessage {
         role: HistoryRole::Assistant,
         content: assistant_flat_content(&rich_blocks),
         blocks: Some(rich_blocks),
@@ -446,7 +454,7 @@ fn parse_assistant_message(parsed: &serde_json::Value) -> Option<HistoryMessage>
         model,
         usage,
         response_ids,
-    })
+    }
 }
 
 fn assistant_block(block: &serde_json::Value) -> Option<HistoryBlock> {
@@ -472,10 +480,10 @@ fn assistant_block(block: &serde_json::Value) -> Option<HistoryBlock> {
 
 fn parse_result_message(parsed: &serde_json::Value) -> Option<HistoryMessage> {
     let result_text = parsed["result"].as_str().unwrap_or("");
-    if result_text.trim().is_empty() {
-        return None;
-    }
+    (!result_text.trim().is_empty()).then(|| result_message(parsed, result_text))
+}
 
+fn result_message(parsed: &serde_json::Value, result_text: &str) -> HistoryMessage {
     let block = if parsed["is_error"].as_bool().unwrap_or(false) {
         HistoryBlock::Error {
             content: result_text.to_string(),
@@ -492,7 +500,7 @@ fn parse_result_message(parsed: &serde_json::Value) -> Option<HistoryMessage> {
         vec![block],
     );
     message.uuid = None;
-    Some(message)
+    message
 }
 
 fn plain_message(
@@ -516,24 +524,25 @@ fn plain_message(
 fn fold_history_control_chips(messages: &mut Vec<HistoryMessage>) {
     let mut i = 0;
     while i < messages.len() {
-        let chip = match messages[i].blocks.as_deref() {
-            Some([HistoryBlock::Text { content }]) if is_control_chip_user(&messages[i]) => {
-                parse_control_command(content)
-                    .map(|(command, argument)| (command.to_string(), argument.to_string()))
-            }
-            _ => None,
-        };
-        let Some((command, argument)) = chip else {
-            i += 1;
-            continue;
-        };
-        messages[i].blocks = Some(vec![HistoryBlock::ControlChip { command, argument }]);
+        if let Some((command, argument)) = control_chip_at(messages, i) {
+            messages[i].blocks = Some(vec![HistoryBlock::ControlChip { command, argument }]);
 
-        let next_is_synthetic = messages.get(i + 1).is_some_and(is_synthetic_chip_reply);
-        if next_is_synthetic {
-            messages.remove(i + 1);
+            let next_is_synthetic = messages.get(i + 1).is_some_and(is_synthetic_chip_reply);
+            if next_is_synthetic {
+                messages.remove(i + 1);
+            }
         }
         i += 1;
+    }
+}
+
+fn control_chip_at(messages: &[HistoryMessage], i: usize) -> Option<(String, String)> {
+    match messages.get(i)?.blocks.as_deref() {
+        Some([HistoryBlock::Text { content }]) if is_control_chip_user(&messages[i]) => {
+            parse_control_command(content)
+                .map(|(command, argument)| (command.to_string(), argument.to_string()))
+        }
+        _ => None,
     }
 }
 
@@ -619,55 +628,58 @@ fn sum_usage(a: TurnUsage, b: TurnUsage) -> TurnUsage {
 
 fn read_subagent_calls(session_dir: &Path) -> HashMap<String, Vec<SubagentCall>> {
     let mut by_parent: HashMap<String, Vec<SubagentCall>> = HashMap::new();
-    let Ok(entries) = fs::read_dir(session_dir.join("subagents")) else {
-        return by_parent;
-    };
-    let mut metas: Vec<PathBuf> = entries
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.ends_with(".meta.json"))
-        })
-        .collect();
-    metas.sort();
-    for meta_path in metas {
-        let parent = fs::read_to_string(&meta_path)
-            .ok()
-            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-            .and_then(|meta| meta["toolUseId"].as_str().map(String::from))
-            .filter(|id| !id.is_empty());
-        let Some(parent) = parent else {
-            continue;
-        };
-        let transcript = meta_path.with_file_name(
-            meta_path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or_default()
-                .replace(".meta.json", ".jsonl"),
-        );
-        let Ok(file) = fs::File::open(&transcript) else {
-            log::debug!("subagent meta file has no transcript file next to it");
-            continue;
-        };
-        let calls = BufReader::new(file)
-            .lines()
-            .take(MAX_TRANSCRIPT_LINES)
-            .map_while(Result::ok)
-            .filter_map(|line| parse_jsonl_line(&line))
-            .filter(|parsed| parsed["type"].as_str() == Some("assistant"))
-            .flat_map(|parsed| subagent_calls(&parsed))
-            .map(|call| SubagentCall {
-                kind: tool_kind(&call.tool_name),
-                input: normalize_tool_input(&call.tool_name, &call.input_json),
-                tool_id: call.tool_id,
-                tool_name: call.tool_name,
-            });
-        by_parent.entry(parent).or_default().extend(calls);
+    if let Ok(entries) = fs::read_dir(session_dir.join("subagents")) {
+        let mut metas: Vec<PathBuf> = entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.ends_with(".meta.json"))
+            })
+            .collect();
+        metas.sort();
+        for (parent, calls) in metas
+            .iter()
+            .filter_map(|meta| subagent_transcript_calls(meta))
+        {
+            by_parent.entry(parent).or_default().extend(calls);
+        }
     }
     by_parent
+}
+
+fn subagent_transcript_calls(meta_path: &Path) -> Option<(String, Vec<SubagentCall>)> {
+    let parent = fs::read_to_string(meta_path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|meta| meta["toolUseId"].as_str().map(String::from))
+        .filter(|id| !id.is_empty())?;
+    let transcript = meta_path.with_file_name(
+        meta_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default()
+            .replace(".meta.json", ".jsonl"),
+    );
+    let file = fs::File::open(&transcript)
+        .map_err(|_| log::debug!("subagent meta file has no transcript file next to it"))
+        .ok()?;
+    let calls = BufReader::new(file)
+        .lines()
+        .take(MAX_TRANSCRIPT_LINES)
+        .map_while(Result::ok)
+        .filter_map(|line| parse_jsonl_line(&line))
+        .filter(|parsed| parsed["type"].as_str() == Some("assistant"))
+        .flat_map(|parsed| subagent_calls(&parsed))
+        .map(|call| SubagentCall {
+            kind: tool_kind(&call.tool_name),
+            input: normalize_tool_input(&call.tool_name, &call.input_json),
+            tool_id: call.tool_id,
+            tool_name: call.tool_name,
+        })
+        .collect();
+    Some((parent, calls))
 }
 
 fn parse_jsonl_line(line: &str) -> Option<serde_json::Value> {

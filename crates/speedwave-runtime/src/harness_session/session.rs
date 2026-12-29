@@ -126,13 +126,16 @@ impl Process for ChildProcess {
 
     fn wait(&mut self, limit: Duration) -> bool {
         let started = Instant::now();
-        loop {
+        let mut exited = false;
+        let mut timed_out = false;
+        while !exited && !timed_out {
             match self.0.try_wait() {
-                Ok(Some(_)) | Err(_) => break true,
-                Ok(None) if started.elapsed() >= limit => break false,
+                Ok(Some(_)) | Err(_) => exited = true,
+                Ok(None) if started.elapsed() >= limit => timed_out = true,
                 Ok(None) => std::thread::sleep(POLL),
             }
         }
+        exited
     }
 }
 
@@ -260,17 +263,21 @@ pub(super) fn connect(
     };
     let (session, events) = attach(transport, plan.provider, timeouts, log, reaping, launched)?;
     let shared = session.shared();
-    if let Err(e) = shared.write(&plan.start) {
-        session.stop();
-        return Err(OpenError::Start(e));
-    }
-    if let Some(model) = plan.spawn_impose {
-        shared.gate.close();
-        if !shared.impose(&model, true) {
-            shared.gate.release();
+    match shared.write(&plan.start) {
+        Err(e) => {
+            session.stop();
+            Err(OpenError::Start(e))
+        }
+        Ok(()) => {
+            if let Some(model) = plan.spawn_impose {
+                shared.gate.close();
+                if !shared.impose(&model, true) {
+                    shared.gate.release();
+                }
+            }
+            Ok((session, events))
         }
     }
-    Ok((session, events))
 }
 
 fn attach(
@@ -306,11 +313,13 @@ fn attach(
         Err(mpsc::RecvTimeoutError::Timeout) => Err(OpenError::ReadyTimeout(timeouts.ready)),
         Err(mpsc::RecvTimeoutError::Disconnected) => Err(OpenError::EndedBeforeReady),
     };
-    if let Err(e) = ready {
-        session.stop();
-        return Err(e);
+    match ready {
+        Err(e) => {
+            session.stop();
+            Err(e)
+        }
+        Ok(()) => Ok((session, SessionEvents::new(event_rx))),
     }
-    Ok((session, SessionEvents::new(event_rx)))
 }
 
 fn spawn_reader(
@@ -423,19 +432,21 @@ fn spawn(
     let stdin = child.stdin.take();
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
-    let (Some(writer), Some(reader)) = (stdin, stdout) else {
-        let mut process = ChildProcess(child);
-        process.kill();
-        return Err(OpenError::Spawn(
-            "the adapter process has no standard input or output".to_string(),
-        ));
-    };
-    Ok(Transport {
-        writer: Box::new(writer),
-        reader: Box::new(reader),
-        stderr: stderr.map(|s| Box::new(s) as Box<dyn Read + Send>),
-        process: Box::new(ChildProcess(child)),
-    })
+    match (stdin, stdout) {
+        (Some(writer), Some(reader)) => Ok(Transport {
+            writer: Box::new(writer),
+            reader: Box::new(reader),
+            stderr: stderr.map(|s| Box::new(s) as Box<dyn Read + Send>),
+            process: Box::new(ChildProcess(child)),
+        }),
+        _ => {
+            let mut process = ChildProcess(child);
+            process.kill();
+            Err(OpenError::Spawn(
+                "the adapter process has no standard input or output".to_string(),
+            ))
+        }
+    }
 }
 
 fn next_stderr_line(reader: &mut BufReader<Box<dyn Read + Send>>, line: &mut Vec<u8>) -> bool {
@@ -451,17 +462,19 @@ fn next_stderr_line(reader: &mut BufReader<Box<dyn Read + Send>>, line: &mut Vec
 
 fn skip_rest_of_line(reader: &mut BufReader<Box<dyn Read + Send>>) -> bool {
     let mut skipped = Vec::new();
-    loop {
+    let mut ended = None;
+    while ended.is_none() {
         skipped.clear();
-        match (&mut *reader)
+        ended = match (&mut *reader)
             .take(MAX_STDERR_LINE_BYTES)
             .read_until(b'\n', &mut skipped)
         {
-            Ok(0) | Err(_) => break false,
-            Ok(_) if skipped.last() == Some(&b'\n') => break true,
-            Ok(_) => {}
-        }
+            Ok(0) | Err(_) => Some(false),
+            Ok(_) if skipped.last() == Some(&b'\n') => Some(true),
+            Ok(_) => None,
+        };
     }
+    ended == Some(true)
 }
 
 impl HarnessSession {
@@ -642,9 +655,10 @@ impl HarnessSession {
         let deadline = Instant::now() + shared.timeouts.export_history;
         let mut collected = Vec::new();
         let mut bytes = 0usize;
-        loop {
+        let mut ended = None;
+        while ended.is_none() {
             let left = deadline.saturating_duration_since(Instant::now());
-            let finished = match pending.next(left) {
+            ended = match pending.next(left) {
                 Ok(Reply::History { messages, last }) => {
                     bytes = messages.iter().fold(bytes, |sum, message| {
                         sum.saturating_add(
@@ -663,10 +677,8 @@ impl HarnessSession {
                 }
                 other => Some(Err(operation_failure(other))),
             };
-            if let Some(done) = finished {
-                break done.map(|()| collected);
-            }
         }
+        ended.unwrap_or(Ok(())).map(|()| collected)
     }
 
     /// The id of the conversation the harness runs, when there is one.

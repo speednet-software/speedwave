@@ -79,30 +79,18 @@ impl Listings {
     fn role(&self, project: &str) -> Role {
         let mut state = self.lock();
         let generation = state.generations.get(project).copied().unwrap_or(0);
-        if let Some(entry) = state
+        let answered = state
             .entries
             .get(project)
             .filter(|e| e.is_fresh(Instant::now()))
-        {
-            return Role::Answered(entry.result.clone());
+            .map(|entry| entry.result.clone());
+        match answered {
+            Some(result) => Role::Answered(result),
+            None => match followed_flight(&state, project, generation) {
+                Some(flight) => Role::Follower(flight),
+                None => lead_flight(&mut state, project, generation),
+            },
         }
-        if let Some(flight) = state
-            .in_flight
-            .get(project)
-            .filter(|flight| flight.generation == generation)
-        {
-            return Role::Follower(Arc::clone(flight));
-        }
-        let flight = Arc::new(Flight {
-            generation,
-            result: Mutex::new(None),
-            ready: Condvar::new(),
-        });
-        state
-            .in_flight
-            .insert(project.to_string(), Arc::clone(&flight));
-        let refresh = state.refresh_next.remove(project);
-        Role::Leader { flight, refresh }
     }
 
     fn lead(&self, project: &str, flight: &Arc<Flight>, run: impl FnOnce() -> Listing) -> Listing {
@@ -119,6 +107,34 @@ impl Listings {
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+fn followed_flight(state: &State, project: &str, generation: u64) -> Option<Arc<Flight>> {
+    state
+        .in_flight
+        .get(project)
+        .filter(|flight| flight.generation == generation)
+        .map(Arc::clone)
+}
+
+fn lead_flight(state: &mut State, project: &str, generation: u64) -> Role {
+    let flight = Arc::new(Flight {
+        generation,
+        result: Mutex::new(None),
+        ready: Condvar::new(),
+    });
+    state
+        .in_flight
+        .insert(project.to_string(), Arc::clone(&flight));
+    let refresh = state.refresh_next.remove(project);
+    Role::Leader { flight, refresh }
+}
+
+fn unfinished() -> Listing {
+    Err(OperationError::new(
+        OperationFailure::Unavailable,
+        "the command listing did not finish",
+    ))
 }
 
 struct Leading<'a> {
@@ -148,10 +164,7 @@ impl Leading<'_> {
 
 impl Drop for Leading<'_> {
     fn drop(&mut self) {
-        self.flight.deliver(Err(OperationError::new(
-            OperationFailure::Unavailable,
-            "the command listing did not finish",
-        )));
+        self.flight.deliver(unfinished());
         let mut state = self.listings.lock();
         if state
             .in_flight
@@ -173,18 +186,12 @@ impl Flight {
     }
 
     fn wait(&self) -> Listing {
-        let mut slot = self.result.lock().unwrap_or_else(PoisonError::into_inner);
-        loop {
-            match slot.as_ref() {
-                Some(result) => break result.clone(),
-                None => {
-                    slot = self
-                        .ready
-                        .wait(slot)
-                        .unwrap_or_else(PoisonError::into_inner);
-                }
-            }
-        }
+        let slot = self.result.lock().unwrap_or_else(PoisonError::into_inner);
+        let slot = self
+            .ready
+            .wait_while(slot, |result| result.is_none())
+            .unwrap_or_else(PoisonError::into_inner);
+        slot.clone().unwrap_or_else(unfinished)
     }
 }
 

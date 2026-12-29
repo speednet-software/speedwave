@@ -72,35 +72,48 @@ pub(crate) fn claude_args(launch: &Launch<'_>) -> Result<Vec<String>, LaunchRefu
 }
 
 fn check_launch(launch: &Launch<'_>) -> Result<(), LaunchRefused> {
+    match launch_refusal(launch) {
+        Some(refused) => Err(refused),
+        None => Ok(()),
+    }
+}
+
+fn launch_refusal(launch: &Launch<'_>) -> Option<LaunchRefused> {
+    flag_like_field(launch)
+        .map(|field| LaunchRefused::FlagLikeValue { field })
+        .or_else(|| {
+            launch
+                .extra_flags
+                .first()
+                .is_some_and(|first| !first.starts_with('-'))
+                .then_some(LaunchRefused::ArgsNotStartingWithFlag)
+        })
+        .or_else(|| {
+            launch
+                .extra_flags
+                .iter()
+                .any(|a| is_reserved_flag(a))
+                .then_some(LaunchRefused::ReservedFlag)
+        })
+        .or_else(|| {
+            let settings_ok = launch.settings.is_none_or(|s| {
+                serde_json::from_str::<serde_json::Value>(s).is_ok_and(|v| v.is_object())
+            });
+            (!settings_ok).then_some(LaunchRefused::SettingsNotObject)
+        })
+}
+
+fn flag_like_field(launch: &Launch<'_>) -> Option<&'static str> {
     let values = [
         ("model", launch.model),
         ("effort", launch.effort),
         ("resume_session_id", launch.resume_session_id),
         ("resume_at_message", launch.resume_at_message),
     ];
-    let flag_like = values
+    values
         .iter()
-        .find(|(_, value)| value.is_some_and(|v| v.starts_with('-')));
-    if let Some((field, _)) = flag_like {
-        return Err(LaunchRefused::FlagLikeValue { field });
-    }
-    if launch
-        .extra_flags
-        .first()
-        .is_some_and(|first| !first.starts_with('-'))
-    {
-        return Err(LaunchRefused::ArgsNotStartingWithFlag);
-    }
-    if launch.extra_flags.iter().any(|a| is_reserved_flag(a)) {
-        return Err(LaunchRefused::ReservedFlag);
-    }
-    let settings_ok = launch
-        .settings
-        .is_none_or(|s| serde_json::from_str::<serde_json::Value>(s).is_ok_and(|v| v.is_object()));
-    if !settings_ok {
-        return Err(LaunchRefused::SettingsNotObject);
-    }
-    Ok(())
+        .find(|(_, value)| value.is_some_and(|v| v.starts_with('-')))
+        .map(|(field, _)| *field)
 }
 
 fn is_reserved_flag(arg: &str) -> bool {

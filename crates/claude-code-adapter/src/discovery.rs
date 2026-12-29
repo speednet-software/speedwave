@@ -108,25 +108,34 @@ fn read_discovery(plan: &Discovery, mut child: Child, stdout: ChildStdout) -> Di
 fn read_until_init(stdout: ChildStdout, catalog: &CommandCatalog) -> Reading {
     let mut reader = BufReader::new(stdout);
     let mut saw_lines = false;
-    loop {
-        let finished = match read_line(&mut reader, OUTPUT_LINE_LIMIT) {
-            Ok(Some(Line::Text(text))) => {
-                saw_lines = true;
-                let parsed = serde_json::from_str::<serde_json::Value>(text.trim()).ok();
-                parsed
-                    .and_then(|value| catalog.for_discovery(&value))
-                    .map(Reading::Found)
-            }
-            Ok(Some(Line::TooLong(_))) => {
-                saw_lines = true;
-                None
-            }
-            Ok(None) => Some(Reading::Ended { saw_lines }),
-            Err(error) => Some(Reading::Failed(error.kind())),
-        };
-        if let Some(reading) = finished {
-            break reading;
+    let mut reading = None;
+    while reading.is_none() {
+        reading = read_step(&mut reader, catalog, &mut saw_lines);
+    }
+    reading.unwrap_or(Reading::Ended { saw_lines })
+}
+
+fn read_step(
+    reader: &mut BufReader<ChildStdout>,
+    catalog: &CommandCatalog,
+    saw_lines: &mut bool,
+) -> Option<Reading> {
+    match read_line(reader, OUTPUT_LINE_LIMIT) {
+        Ok(Some(Line::Text(text))) => {
+            *saw_lines = true;
+            let parsed = serde_json::from_str::<serde_json::Value>(text.trim()).ok();
+            parsed
+                .and_then(|value| catalog.for_discovery(&value))
+                .map(Reading::Found)
         }
+        Ok(Some(Line::TooLong(_))) => {
+            *saw_lines = true;
+            None
+        }
+        Ok(None) => Some(Reading::Ended {
+            saw_lines: *saw_lines,
+        }),
+        Err(error) => Some(Reading::Failed(error.kind())),
     }
 }
 

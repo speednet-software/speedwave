@@ -1488,15 +1488,13 @@ mod tests {
             let containerfile = root.join(img.containerfile);
             let content = std::fs::read_to_string(&containerfile)
                 .unwrap_or_else(|e| panic!("read {}: {e}", containerfile.display()));
-            for line in content.lines() {
-                let line = line.trim();
-                let Some(rest) = line.strip_prefix("FROM ") else {
-                    continue;
-                };
-                let image_ref = rest.split_whitespace().next().unwrap_or("");
-                let external = image_ref.contains('/') || image_ref.contains(':');
-                if external && !image_ref.contains("@sha256:") {
-                    violations.push(format!("{}: {line}", img.containerfile));
+            for line in content.lines().map(str::trim) {
+                if let Some(rest) = line.strip_prefix("FROM ") {
+                    let image_ref = rest.split_whitespace().next().unwrap_or("");
+                    let external = image_ref.contains('/') || image_ref.contains(':');
+                    if external && !image_ref.contains("@sha256:") {
+                        violations.push(format!("{}: {line}", img.containerfile));
+                    }
                 }
             }
         }
@@ -1513,33 +1511,27 @@ mod tests {
             let content = std::fs::read_to_string(repo_root().join(img.containerfile))
                 .unwrap_or_else(|e| panic!("{}: cannot read containerfile: {e}", img.name));
             let mut sources: Vec<String> = vec![img.containerfile.to_string()];
-            for line in content.lines() {
-                let line = line.trim();
-                let Some(rest) = line
+            for line in content.lines().map(str::trim) {
+                let copy = line
                     .strip_prefix("COPY ")
                     .or_else(|| line.strip_prefix("ADD "))
-                else {
-                    continue;
-                };
-                let tokens: Vec<&str> = rest.split_whitespace().collect();
-                if tokens.iter().any(|t| t.starts_with("--from=")) {
-                    continue;
-                }
-                let args: Vec<&str> = tokens
+                    .map(|rest| rest.split_whitespace().collect::<Vec<&str>>())
+                    .filter(|tokens| !tokens.iter().any(|t| t.starts_with("--from=")));
+                let args: Vec<&str> = copy
+                    .unwrap_or_default()
                     .into_iter()
                     .filter(|t| !t.starts_with("--"))
                     .collect();
-                if args.len() < 2 {
-                    continue;
-                }
-                for src in &args[..args.len() - 1] {
-                    let src = src.trim_start_matches("./");
-                    if src.starts_with("crates/")
-                        || (img.context_dir == "containers" && src.starts_with("mcp-servers/"))
-                    {
-                        sources.push(src.to_string());
-                    } else {
-                        sources.push(format!("{}/{src}", img.context_dir));
+                if args.len() >= 2 {
+                    for src in &args[..args.len() - 1] {
+                        let src = src.trim_start_matches("./");
+                        if src.starts_with("crates/")
+                            || (img.context_dir == "containers" && src.starts_with("mcp-servers/"))
+                        {
+                            sources.push(src.to_string());
+                        } else {
+                            sources.push(format!("{}/{src}", img.context_dir));
+                        }
                     }
                 }
             }
@@ -2188,24 +2180,21 @@ mod tests {
     #[test]
     fn test_every_worker_image_maps_to_a_toggleable_service() {
         for img in IMAGES.iter() {
-            let Some(suffix) = img.name.strip_prefix(MCP_IMAGE_PREFIX) else {
-                assert!(
+            match img.name.strip_prefix(MCP_IMAGE_PREFIX) {
+                None => assert!(
                     img.name == IMAGE_CLAUDE || img.name == IMAGE_PROXY,
                     "only speedwave-claude and proxy lack the prefix, got '{}'",
                     img.name
-                );
-                continue;
-            };
-            if suffix == "hub" {
-                continue;
+                ),
+                Some("hub") => {}
+                Some(suffix) => assert!(
+                    crate::consts::TOGGLEABLE_MCP_SERVICES
+                        .iter()
+                        .any(|s| s.config_key == suffix),
+                    "image '{}' has no matching TOGGLEABLE_MCP_SERVICES entry for key '{suffix}'",
+                    img.name
+                ),
             }
-            assert!(
-                crate::consts::TOGGLEABLE_MCP_SERVICES
-                    .iter()
-                    .any(|s| s.config_key == suffix),
-                "image '{}' has no matching TOGGLEABLE_MCP_SERVICES entry for key '{suffix}'",
-                img.name
-            );
         }
     }
 
@@ -2910,13 +2899,11 @@ mod tests {
             .split_whitespace()
             .collect();
 
-        for img in IMAGES.iter() {
-            let Some(suffix) = img.name.strip_prefix(MCP_IMAGE_PREFIX) else {
-                continue;
-            };
-            if suffix == "hub" {
-                continue;
-            }
+        let suffixes = IMAGES
+            .iter()
+            .filter_map(|img| Some((img, img.name.strip_prefix(MCP_IMAGE_PREFIX)?)))
+            .filter(|(_, suffix)| *suffix != "hub");
+        for (img, suffix) in suffixes {
             assert!(
                 sh_services.contains(suffix),
                 "IMAGES entry '{}' (suffix '{suffix}') is missing from MCP_SERVICES in \

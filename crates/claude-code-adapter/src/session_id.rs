@@ -29,13 +29,14 @@ impl std::error::Error for SessionIdError {}
 /// Accepts the session id shape Claude Code writes: a lowercase UUID.
 pub fn check_session_id(id: &str) -> Result<(), SessionIdError> {
     let parts: Vec<&str> = id.split('-').collect();
-    if parts.len() != SEGMENT_LENS.len() {
-        return Err(SessionIdError::Shape);
+    if parts.len() == SEGMENT_LENS.len() {
+        parts
+            .iter()
+            .zip(SEGMENT_LENS)
+            .try_for_each(|(part, len)| check_segment(part, len))
+    } else {
+        Err(SessionIdError::Shape)
     }
-    parts
-        .iter()
-        .zip(SEGMENT_LENS)
-        .try_for_each(|(part, len)| check_segment(part, len))
 }
 
 fn check_segment(part: &str, len: usize) -> Result<(), SessionIdError> {

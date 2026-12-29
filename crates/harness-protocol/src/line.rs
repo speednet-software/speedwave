@@ -115,14 +115,17 @@ pub fn encode_core_line(message: &CoreMessage) -> Result<String, LineError> {
 
 fn decode<T: DeserializeOwned>(line: &str) -> Result<T, LineError> {
     let line = line.trim_end_matches(['\r', '\n']);
-    if line.len() > MAX_LINE_BYTES {
-        return Err(LineError::TooLong { len: line.len() });
-    }
-    if line.trim().is_empty() {
-        return Err(LineError::Empty);
-    }
-    serde_json::from_str(line).map_err(|error| LineError::Malformed {
-        column: error.column(),
+    let bounds = if line.len() > MAX_LINE_BYTES {
+        Err(LineError::TooLong { len: line.len() })
+    } else if line.trim().is_empty() {
+        Err(LineError::Empty)
+    } else {
+        Ok(())
+    };
+    bounds.and_then(|()| {
+        serde_json::from_str(line).map_err(|error| LineError::Malformed {
+            column: error.column(),
+        })
     })
 }
 
@@ -130,8 +133,9 @@ fn encode<T: Serialize>(message: &T) -> Result<String, LineError> {
     let mut line =
         serde_json::to_string(message).map_err(|_| LineError::Malformed { column: 0 })?;
     if line.len() > MAX_LINE_BYTES {
-        return Err(LineError::TooLong { len: line.len() });
+        Err(LineError::TooLong { len: line.len() })
+    } else {
+        line.push('\n');
+        Ok(line)
     }
-    line.push('\n');
-    Ok(line)
 }

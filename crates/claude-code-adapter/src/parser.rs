@@ -130,7 +130,7 @@ impl StreamParser {
                     && self.seen_unknown_types.insert(label.to_string())
                 {
                     log::debug!("ignored unknown stream-json type '{label}'");
-                    return (
+                    (
                         Vec::new(),
                         Some(LogEntry {
                             prefix: "STREAM",
@@ -138,9 +138,10 @@ impl StreamParser {
                                 "unknown stream-json type '{label}' ignored (logged once per session)"
                             ),
                         }),
-                    );
+                    )
+                } else {
+                    (Vec::new(), None)
                 }
-                (Vec::new(), None)
             }
         }
     }
@@ -373,29 +374,34 @@ fn non_empty_field(block: &serde_json::Value, key: &str) -> Option<String> {
 }
 
 fn tool_result_messages(blocks: &[serde_json::Value]) -> (Vec<AdapterMessage>, Option<LogEntry>) {
-    let mut messages = Vec::new();
-    let mut log_lines = Vec::new();
-    for block in blocks {
-        if block["type"].as_str().unwrap_or("") != "tool_result" {
-            continue;
-        }
-        let Some(tool_use_id) = block["tool_use_id"].as_str().filter(|s| !s.is_empty()) else {
-            log::warn!("user message tool_result block missing 'tool_use_id'");
-            continue;
-        };
-        let is_error = block["is_error"].as_bool().unwrap_or(false);
-        log_lines.push(format!("result: {} error={}", tool_use_id, is_error));
-        messages.push(AdapterMessage::ToolResult {
-            tool_id: tool_use_id.to_string(),
-            content: capped(tool_result_text(block)),
-            is_error,
-        });
-    }
+    let (messages, log_lines): (Vec<AdapterMessage>, Vec<String>) = blocks
+        .iter()
+        .filter(|block| block["type"].as_str().unwrap_or("") == "tool_result")
+        .filter_map(tool_result_message)
+        .unzip();
     let log_entry = (!log_lines.is_empty()).then(|| LogEntry {
         prefix: "TOOL",
         message: log_lines.join("; "),
     });
     (messages, log_entry)
+}
+
+fn tool_result_message(block: &serde_json::Value) -> Option<(AdapterMessage, String)> {
+    let tool_use_id = block["tool_use_id"].as_str().filter(|s| !s.is_empty());
+    if tool_use_id.is_none() {
+        log::warn!("user message tool_result block missing 'tool_use_id'");
+    }
+    tool_use_id.map(|tool_use_id| {
+        let is_error = block["is_error"].as_bool().unwrap_or(false);
+        (
+            AdapterMessage::ToolResult {
+                tool_id: tool_use_id.to_string(),
+                content: capped(tool_result_text(block)),
+                is_error,
+            },
+            format!("result: {} error={}", tool_use_id, is_error),
+        )
+    })
 }
 
 fn capped(mut text: String) -> String {

@@ -156,15 +156,14 @@ pub(super) fn soft_impose_target(
     observed_model: &str,
 ) -> Option<String> {
     if kind.is_anthropic() {
-        return None;
+        None
+    } else {
+        let model = entry_model?;
+        let expected = crate::model_id::wire_model_id(kind, entry_id, model);
+        let observed = crate::model_id::normalize_observed(observed_model, entry_id);
+        let matches = observed == crate::model_id::normalize_observed(&expected, entry_id);
+        (!matches).then_some(expected)
     }
-    let model = entry_model?;
-    let expected = crate::model_id::wire_model_id(kind, entry_id, model);
-    let observed = crate::model_id::normalize_observed(observed_model, entry_id);
-    if observed == crate::model_id::normalize_observed(&expected, entry_id) {
-        return None;
-    }
-    Some(expected)
 }
 
 fn launch_effort_level(effort_pin: Option<&str>) -> Option<String> {

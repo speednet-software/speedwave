@@ -21,9 +21,13 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--max-turns") {
         discover(&config, &args);
-        return;
+    } else {
+        serve(&config, &args);
     }
-    fs::write(ARGS_FILE, serde_json::to_string(&args).unwrap()).unwrap();
+}
+
+fn serve(config: &Value, args: &[String]) {
+    fs::write(ARGS_FILE, serde_json::to_string(args).unwrap()).unwrap();
     let mut record = OpenOptions::new()
         .create(true)
         .append(true)
@@ -36,12 +40,12 @@ fn main() {
         let parsed: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
         match parsed["type"].as_str() {
             Some("user") => {
-                play_turn(&config, &mut out);
+                play_turn(config, &mut out);
                 if let Some(code) = config["exit_after_turn"].as_i64() {
                     std::process::exit(i32::try_from(code).unwrap());
                 }
             }
-            Some("control_request") => answer_control(&config, &parsed, &mut out),
+            Some("control_request") => answer_control(config, &parsed, &mut out),
             _ => {}
         }
     }
@@ -62,8 +66,12 @@ fn discover(config: &Value, args: &[String]) {
     let plan = &config["discovery"];
     if plan["block"].as_bool() == Some(true) {
         std::thread::sleep(std::time::Duration::from_secs(60));
-        return;
+    } else {
+        answer_discovery(plan);
     }
+}
+
+fn answer_discovery(plan: &Value) {
     if let Some(init) = plan.get("init") {
         let mut out = io::stdout().lock();
         writeln!(out, "{init}").unwrap();
@@ -91,17 +99,16 @@ fn answer_control(config: &Value, request: &Value, out: &mut impl Write) {
     let silent = config["silent"]
         .as_array()
         .is_some_and(|list| list.iter().any(|s| s.as_str() == Some(subtype)));
-    if silent || subtype == "interrupt" {
-        return;
+    if !silent && subtype != "interrupt" {
+        let reply = json!({
+            "type": "control_response",
+            "response": {
+                "subtype": "success",
+                "request_id": request["request_id"],
+                "response": { "echo": subtype },
+            },
+        });
+        writeln!(out, "{reply}").unwrap();
+        out.flush().unwrap();
     }
-    let reply = json!({
-        "type": "control_response",
-        "response": {
-            "subtype": "success",
-            "request_id": request["request_id"],
-            "response": { "echo": subtype },
-        },
-    });
-    writeln!(out, "{reply}").unwrap();
-    out.flush().unwrap();
 }

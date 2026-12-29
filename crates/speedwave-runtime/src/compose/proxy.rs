@@ -1,5 +1,5 @@
 use crate::config::{
-    GitRepositoryLists, LlmConfig, LlmProviderKind, ResolvedClaudeConfig,
+    GitRepositoryLists, LlmConfig, LlmProviderEntry, LlmProviderKind, ResolvedClaudeConfig,
     ResolvedIntegrationsConfig,
 };
 use crate::git_allowlist::{enforced_entries, forge_host_in, GitForgeService, GitHost};
@@ -294,19 +294,28 @@ fn render_proxy_config_full(
     anthropic: AnthropicEndpoint,
     harness: &crate::harness::HarnessPlugin,
 ) -> String {
-    let mut routes = Vec::new();
-
-    if !harness
+    let speaks_anthropic = harness
         .manifest()
         .wire_formats
-        .contains(&crate::harness::WireFormat::AnthropicMessages)
-    {
+        .contains(&crate::harness::WireFormat::AnthropicMessages);
+    let routes = if speaks_anthropic {
+        harness_routes(llm, anthropic, harness)
+    } else {
         log::warn!(
             "harness '{}' does not speak a wire format the proxy routes, no routes rendered",
             harness.manifest().slug
         );
-        return render_routes(routes, ner, git_forges);
-    }
+        Vec::new()
+    };
+    render_routes(routes, ner, git_forges)
+}
+
+fn harness_routes(
+    llm: &LlmConfig,
+    anthropic: AnthropicEndpoint,
+    harness: &crate::harness::HarnessPlugin,
+) -> Vec<RenderRoute> {
+    let mut routes = Vec::new();
 
     let anthropic_kind = match llm.active_provider().map(|p| p.kind) {
         Some(LlmProviderKind::AnthropicApiKey) => LlmProviderKind::AnthropicApiKey.wire_str(),
@@ -324,60 +333,71 @@ fn render_proxy_config_full(
         });
     }
 
-    for entry in &llm.providers {
-        if !crate::plugin::is_valid_slug(&entry.id) {
-            log::warn!("skipping provider with invalid id");
-            continue;
-        }
+    routes.extend(llm.providers.iter().filter_map(provider_route));
+    routes
+}
+
+fn provider_route(entry: &LlmProviderEntry) -> Option<RenderRoute> {
+    if crate::plugin::is_valid_slug(&entry.id) {
         match entry.kind {
-            LlmProviderKind::AnthropicOauth | LlmProviderKind::AnthropicApiKey => {}
-            LlmProviderKind::OpenRouter => {
-                routes.push(RenderRoute {
-                    prefix: entry.id.clone(),
-                    base_url: "https://openrouter.ai/api".into(),
-                    auth: RouteAuth::Swap {
-                        swap_env: spw_key_env_name(&entry.id),
-                        scheme: "bearer",
-                    },
-                    provider_kind: "openrouter",
-                    provider_id: entry.id.clone(),
-                    headers: BTreeMap::new(),
-                });
-            }
-            LlmProviderKind::Local => {
-                let Some(base_url) = entry.base_url.as_deref() else {
-                    log::warn!("provider '{}' has no base_url — skipped", entry.id);
-                    continue;
-                };
-                let base_url = super::llm::strip_trailing_v1(base_url);
-                if let Err(e) = super::llm::validate_base_url(&base_url) {
-                    log::warn!(
-                        "provider '{}' has invalid base_url — skipped: {e}",
-                        entry.id
-                    );
-                    continue;
-                }
-                let auth = if entry.has_api_key {
-                    RouteAuth::Swap {
-                        swap_env: spw_key_env_name(&entry.id),
-                        scheme: "bearer",
-                    }
-                } else {
-                    RouteAuth::Bare("none")
-                };
-                routes.push(RenderRoute {
-                    prefix: entry.id.clone(),
-                    base_url,
-                    auth,
-                    provider_kind: "local",
-                    provider_id: entry.id.clone(),
-                    headers: BTreeMap::new(),
-                });
-            }
+            LlmProviderKind::AnthropicOauth | LlmProviderKind::AnthropicApiKey => None,
+            LlmProviderKind::OpenRouter => Some(RenderRoute {
+                prefix: entry.id.clone(),
+                base_url: "https://openrouter.ai/api".into(),
+                auth: RouteAuth::Swap {
+                    swap_env: spw_key_env_name(&entry.id),
+                    scheme: "bearer",
+                },
+                provider_kind: "openrouter",
+                provider_id: entry.id.clone(),
+                headers: BTreeMap::new(),
+            }),
+            LlmProviderKind::Local => local_route(entry),
+        }
+    } else {
+        log::warn!("skipping provider with invalid id");
+        None
+    }
+}
+
+fn local_route(entry: &LlmProviderEntry) -> Option<RenderRoute> {
+    match entry.base_url.as_deref() {
+        Some(base_url) => checked_local_route(entry, super::llm::strip_trailing_v1(base_url)),
+        None => {
+            log::warn!("provider '{}' has no base_url — skipped", entry.id);
+            None
         }
     }
+}
 
-    render_routes(routes, ner, git_forges)
+fn checked_local_route(entry: &LlmProviderEntry, base_url: String) -> Option<RenderRoute> {
+    match super::llm::validate_base_url(&base_url) {
+        Ok(()) => {
+            let auth = if entry.has_api_key {
+                RouteAuth::Swap {
+                    swap_env: spw_key_env_name(&entry.id),
+                    scheme: "bearer",
+                }
+            } else {
+                RouteAuth::Bare("none")
+            };
+            Some(RenderRoute {
+                prefix: entry.id.clone(),
+                base_url,
+                auth,
+                provider_kind: "local",
+                provider_id: entry.id.clone(),
+                headers: BTreeMap::new(),
+            })
+        }
+        Err(e) => {
+            log::warn!(
+                "provider '{}' has invalid base_url — skipped: {e}",
+                entry.id
+            );
+            None
+        }
+    }
 }
 
 fn render_routes(
@@ -498,7 +518,7 @@ mod tests {
             "rule literal drifted from PROXY_CALLER_AUTH_HEADER: {out}"
         );
     }
-    use crate::config::{LlmActive, LlmProviderEntry};
+    use crate::config::LlmActive;
 
     fn entry(id: &str, kind: LlmProviderKind) -> LlmProviderEntry {
         LlmProviderEntry {

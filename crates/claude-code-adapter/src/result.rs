@@ -2,7 +2,7 @@ use crate::parser::{LogEntry, StreamParser};
 use crate::usage::{
     compute_turn_usage_from_result, dominant_model_by_output_tokens, usage_info_from_result,
 };
-use speedwave_harness_protocol::AdapterMessage;
+use speedwave_harness_protocol::{AdapterMessage, TurnErrorKind};
 
 impl StreamParser {
     pub(crate) fn parse_result(
@@ -16,53 +16,70 @@ impl StreamParser {
         let is_error = parsed["is_error"].as_bool().unwrap_or(false);
 
         if is_error {
-            let result_text = parsed["result"].as_str().unwrap_or("");
-            let error_text = if result_text.trim().is_empty() {
-                if let Some(message) = startup_failure_message(parsed) {
-                    log::warn!("result message reports a startup failure");
-                    message
-                } else {
-                    log::warn!(
-                        "result message has is_error=true but empty result text; \
-                     returning placeholder error message"
-                    );
-                    log::debug!(
-                        "empty-error result payload: subtype={:?} fields={:?}",
-                        parsed["subtype"].as_str(),
-                        parsed
-                            .as_object()
-                            .map(|o| o.keys().cloned().collect::<Vec<_>>())
-                            .unwrap_or_default()
-                    );
-                    "The LLM returned an error without details. \
-                     Check the provider server logs or try a different model."
-                        .to_string()
-                }
+            Self::error_result(parsed, turn_error_kind, response_ids)
+        } else {
+            self.turn_end_result(parsed, assistant_uuid, response_ids)
+        }
+    }
+
+    fn error_result(
+        parsed: &serde_json::Value,
+        turn_error_kind: Option<TurnErrorKind>,
+        response_ids: Vec<String>,
+    ) -> (Option<AdapterMessage>, Option<LogEntry>) {
+        let result_text = parsed["result"].as_str().unwrap_or("");
+        let error_text = if result_text.trim().is_empty() {
+            if let Some(message) = startup_failure_message(parsed) {
+                log::warn!("result message reports a startup failure");
+                message
             } else {
                 log::warn!(
-                    "turn ended with an API error ({} chars)",
-                    result_text.chars().count()
+                    "result message has is_error=true but empty result text; \
+                 returning placeholder error message"
                 );
-                result_text.to_string()
-            };
-            let log_message = format!(
-                "error: {} chars, kind={turn_error_kind:?}",
-                error_text.chars().count()
+                log::debug!(
+                    "empty-error result payload: subtype={:?} fields={:?}",
+                    parsed["subtype"].as_str(),
+                    parsed
+                        .as_object()
+                        .map(|o| o.keys().cloned().collect::<Vec<_>>())
+                        .unwrap_or_default()
+                );
+                "The LLM returned an error without details. \
+                 Check the provider server logs or try a different model."
+                    .to_string()
+            }
+        } else {
+            log::warn!(
+                "turn ended with an API error ({} chars)",
+                result_text.chars().count()
             );
-            return (
-                Some(AdapterMessage::Error {
-                    content: error_text,
-                    turn_ended: true,
-                    kind: turn_error_kind,
-                    response_ids,
-                }),
-                Some(LogEntry {
-                    prefix: "RESULT",
-                    message: log_message,
-                }),
-            );
-        }
+            result_text.to_string()
+        };
+        let log_message = format!(
+            "error: {} chars, kind={turn_error_kind:?}",
+            error_text.chars().count()
+        );
+        (
+            Some(AdapterMessage::Error {
+                content: error_text,
+                turn_ended: true,
+                kind: turn_error_kind,
+                response_ids,
+            }),
+            Some(LogEntry {
+                prefix: "RESULT",
+                message: log_message,
+            }),
+        )
+    }
 
+    fn turn_end_result(
+        &mut self,
+        parsed: &serde_json::Value,
+        assistant_uuid: Option<String>,
+        response_ids: Vec<String>,
+    ) -> (Option<AdapterMessage>, Option<LogEntry>) {
         let session_id = parsed["session_id"]
             .as_str()
             .filter(|s| !s.is_empty())

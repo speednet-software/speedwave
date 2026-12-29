@@ -45,39 +45,39 @@ pub(super) fn import_all(
         }
         if store.contains(&session.session_id) {
             report.skipped += 1;
-            continue;
-        }
-        if exported_before {
-            std::thread::sleep(PAUSE_BETWEEN_EXPORTS);
-        }
-        exported_before = true;
-        let exported = exporter.export_history(&session.session_id);
-        match exported {
-            Ok(messages) => match import_session(
-                store,
-                harness,
-                &session.session_id,
-                session.title.as_deref(),
-                messages,
-            ) {
-                Ok(Imported::Written) => report.imported += 1,
-                Ok(Imported::Present | Imported::Empty) => report.skipped += 1,
-                Err(e) => {
-                    log::warn!("could not store an imported conversation: {e}");
+        } else {
+            if exported_before {
+                std::thread::sleep(PAUSE_BETWEEN_EXPORTS);
+            }
+            exported_before = true;
+            let exported = exporter.export_history(&session.session_id);
+            match exported {
+                Ok(messages) => match import_session(
+                    store,
+                    harness,
+                    &session.session_id,
+                    session.title.as_deref(),
+                    messages,
+                ) {
+                    Ok(Imported::Written) => report.imported += 1,
+                    Ok(Imported::Present | Imported::Empty) => report.skipped += 1,
+                    Err(e) => {
+                        log::warn!("could not store an imported conversation: {e}");
+                        report.failed += 1;
+                    }
+                },
+                Err(e @ ExportError::Unavailable(_)) => {
+                    log::warn!("the history import stopped: {}", export_failure_text(&e));
+                    report.stopped_early = true;
+                    break;
+                }
+                Err(e @ ExportError::Failed(_)) => {
+                    log::warn!(
+                        "a conversation could not be exported: {}",
+                        export_failure_text(&e)
+                    );
                     report.failed += 1;
                 }
-            },
-            Err(e @ ExportError::Unavailable(_)) => {
-                log::warn!("the history import stopped: {}", export_failure_text(&e));
-                report.stopped_early = true;
-                break;
-            }
-            Err(e @ ExportError::Failed(_)) => {
-                log::warn!(
-                    "a conversation could not be exported: {}",
-                    export_failure_text(&e)
-                );
-                report.failed += 1;
             }
         }
     }

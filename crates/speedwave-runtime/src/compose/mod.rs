@@ -1891,22 +1891,19 @@ mod tests {
         );
 
         let services = doc["services"].as_mapping().expect("services mapping");
-        for (_, svc) in services {
-            let Some(env) = svc.get("environment").and_then(|e| e.as_sequence()) else {
-                continue;
-            };
-            for v in env {
-                let Some(entry) = v.as_str() else { continue };
-                if !env_entry_needs_quoting(entry) {
-                    continue;
-                }
-                let quoted = format!("- {}", serde_json::to_string(entry).unwrap());
-                assert!(
-                    yaml.contains(&quoted),
-                    "env entry {entry:?} carries a flow indicator but is not a quoted \
-                     scalar in the rendered YAML; expected a line containing {quoted:?}"
-                );
-            }
+        let quoted_entries = services
+            .iter()
+            .filter_map(|(_, svc)| svc.get("environment").and_then(|e| e.as_sequence()))
+            .flatten()
+            .filter_map(|v| v.as_str())
+            .filter(|entry| env_entry_needs_quoting(entry));
+        for entry in quoted_entries {
+            let quoted = format!("- {}", serde_json::to_string(entry).unwrap());
+            assert!(
+                yaml.contains(&quoted),
+                "env entry {entry:?} carries a flow indicator but is not a quoted \
+                 scalar in the rendered YAML; expected a line containing {quoted:?}"
+            );
         }
     }
 

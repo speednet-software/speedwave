@@ -151,24 +151,23 @@ fn normalize_workflow(parsed: &Value, input_json: &str) -> Option<NormalizedTool
     let usable = [&name, &script, &script_path]
         .iter()
         .any(|value| usable_string(value.as_deref()));
-    if !usable {
-        return None;
-    }
-    let script_name = script.as_deref().and_then(meta_name);
-    let title = if usable_string(name.as_deref()) {
-        name
-    } else {
-        script_name
-    }
-    .filter(|title| !title.is_empty())
-    .unwrap_or_else(|| WORKFLOW_FALLBACK_TITLE.to_string());
-    Some(NormalizedToolInput::Workflow {
-        title,
-        description: strict_string(&parsed["description"]),
-        args: workflow_args(input_json),
-        script,
-        script_path,
-        resume_from_run_id: strict_string(&parsed["resumeFromRunId"]),
+    usable.then(|| {
+        let script_name = script.as_deref().and_then(meta_name);
+        let title = if usable_string(name.as_deref()) {
+            name
+        } else {
+            script_name
+        }
+        .filter(|title| !title.is_empty())
+        .unwrap_or_else(|| WORKFLOW_FALLBACK_TITLE.to_string());
+        NormalizedToolInput::Workflow {
+            title,
+            description: strict_string(&parsed["description"]),
+            args: workflow_args(input_json),
+            script,
+            script_path,
+            resume_from_run_id: strict_string(&parsed["resumeFromRunId"]),
+        }
     })
 }
 

@@ -291,14 +291,16 @@ impl Inner {
 
     fn set_title(&mut self, title: &str) {
         let title = clip(title.trim());
-        if title.is_empty() || self.disabled {
-            return;
+        if !title.is_empty() && !self.disabled {
+            self.title = Some(title.clone());
+            if let Some(id) = self.session_id.clone() {
+                self.write_title(&id, title);
+            }
         }
-        self.title = Some(title.clone());
-        let Some(id) = self.session_id.clone() else {
-            return;
-        };
-        let stored = self.store.update(&id, |stored| {
+    }
+
+    fn write_title(&self, id: &str, title: String) {
+        let stored = self.store.update(id, |stored| {
             if stored.exists {
                 stored.meta.title = Some(title);
                 (Change::Save, ())
@@ -446,19 +448,20 @@ impl Turn {
         let response_ids = std::mem::take(&mut self.response_ids);
         self.bytes = 0;
         if blocks.is_empty() {
-            return None;
+            None
+        } else {
+            let (usage, uuid) = end.map_or((None, None), |e| (e.usage, e.uuid));
+            Some(HistoryMessage {
+                role: HistoryRole::Assistant,
+                content: flat_content(&blocks),
+                blocks: Some(blocks),
+                timestamp: Some(now()),
+                uuid,
+                model,
+                usage,
+                response_ids: (!response_ids.is_empty()).then_some(response_ids),
+            })
         }
-        let (usage, uuid) = end.map_or((None, None), |e| (e.usage, e.uuid));
-        Some(HistoryMessage {
-            role: HistoryRole::Assistant,
-            content: flat_content(&blocks),
-            blocks: Some(blocks),
-            timestamp: Some(now()),
-            uuid,
-            model,
-            usage,
-            response_ids: (!response_ids.is_empty()).then_some(response_ids),
-        })
     }
 }
 

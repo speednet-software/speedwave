@@ -52,29 +52,39 @@ impl PartialAnswers {
         question_index: usize,
         answer: &str,
     ) -> Result<Fill, AnswerError> {
+        match self.fill_refusal(question_index) {
+            Some(reason) => Err(refuse(reason)),
+            None => {
+                if let Some(slot) = self.answers.get_mut(question_index) {
+                    *slot = Some(answer.to_string());
+                }
+                let complete = self.answers.iter().all(Option::is_some);
+                Ok(if complete {
+                    Fill::Complete
+                } else {
+                    Fill::Pending
+                })
+            }
+        }
+    }
+
+    fn fill_refusal(&self, question_index: usize) -> Option<String> {
         let tool_use_id = &self.request.tool_use_id;
         if question_index >= self.questions.len() {
-            return Err(refuse(format!(
+            Some(format!(
                 "invalid question index {question_index} for tool_use_id: {tool_use_id}"
-            )));
-        }
-        let Some(slot) = self.answers.get_mut(question_index) else {
-            return Err(refuse(format!(
-                "answers/questions length mismatch for tool_use_id: {tool_use_id}"
-            )));
-        };
-        if slot.is_some() {
-            return Err(refuse(format!(
-                "question {question_index} already answered for tool_use_id: {tool_use_id}"
-            )));
-        }
-        *slot = Some(answer.to_string());
-        let complete = self.answers.iter().all(Option::is_some);
-        Ok(if complete {
-            Fill::Complete
+            ))
         } else {
-            Fill::Pending
-        })
+            match self.answers.get(question_index) {
+                None => Some(format!(
+                    "answers/questions length mismatch for tool_use_id: {tool_use_id}"
+                )),
+                Some(Some(_)) => Some(format!(
+                    "question {question_index} already answered for tool_use_id: {tool_use_id}"
+                )),
+                Some(None) => None,
+            }
+        }
     }
 
     pub(crate) fn clear(&mut self, question_index: usize) {

@@ -84,12 +84,11 @@ impl Loop {
     }
 
     fn next_matching(&mut self, found: impl Fn(&AdapterMessage) -> bool) -> AdapterMessage {
-        loop {
-            let message = self.next();
-            if found(&message) {
-                return message;
-            }
+        let mut message = self.next();
+        while !found(&message) {
+            message = self.next();
         }
+        message
     }
 
     fn start_session(&mut self, resume: Option<(&str, &str)>) {
@@ -248,13 +247,11 @@ fn a_user_message_goes_to_claude_and_the_turn_comes_back() {
     session.send(&text("read the file"));
 
     let mut seen = Vec::new();
-    let end = loop {
-        let message = session.next();
-        if matches!(message, AdapterMessage::TurnEnd { .. }) {
-            break message;
-        }
-        seen.push(message);
-    };
+    let mut end = session.next();
+    while !matches!(end, AdapterMessage::TurnEnd { .. }) {
+        seen.push(end);
+        end = session.next();
+    }
     assert!(seen
         .iter()
         .any(|m| matches!(m, AdapterMessage::Text { content } if content == "I'll read ")));

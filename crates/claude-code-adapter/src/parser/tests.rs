@@ -31,23 +31,19 @@ fn parse_line_str(parser: &mut StreamParser, line: &str) -> Option<AdapterMessag
 }
 
 fn parse_line_all_str(parser: &mut StreamParser, line: &str) -> Vec<AdapterMessage> {
-    let parsed: serde_json::Value = match serde_json::from_str(line) {
-        Ok(v) => v,
-        Err(_) => return Vec::new(),
-    };
-    parser.parse_line(&parsed).0
+    serde_json::from_str::<serde_json::Value>(line)
+        .map(|parsed| parser.parse_line(&parsed).0)
+        .unwrap_or_default()
 }
 
 fn parse_line_full(
     parser: &mut StreamParser,
     line: &str,
 ) -> (Option<AdapterMessage>, Option<LogEntry>) {
-    let parsed = match serde_json::from_str::<serde_json::Value>(line) {
-        Ok(v) => v,
-        Err(_) => return (None, None),
-    };
-    let (chunks, log) = parser.parse_line(&parsed);
-    (chunks.into_iter().next(), log)
+    serde_json::from_str::<serde_json::Value>(line).map_or((None, None), |parsed| {
+        let (chunks, log) = parser.parse_line(&parsed);
+        (chunks.into_iter().next(), log)
+    })
 }
 
 fn try_parse_control_request_str(line: &str) -> Option<ControlRequest> {
@@ -2737,17 +2733,13 @@ fn control_request_turn_fixture_produces_expected_chunks() {
     let mut chunks: Vec<AdapterMessage> = Vec::new();
 
     for line in fixture.lines() {
-        if let Some(ctrl) = try_parse_control_request_str(line) {
-            if ctrl.tool_name == ASK_USER_TOOL_NAME {
-                if let Some(chunk) = control_request_message(&ctrl) {
-                    chunks.push(chunk);
-                }
-            }
-            continue;
-        }
-        if let Some(chunk) = parse_line_str(&mut parser, line) {
-            chunks.push(chunk);
-        }
+        let chunk = match try_parse_control_request_str(line) {
+            Some(ctrl) => Some(ctrl)
+                .filter(|ctrl| ctrl.tool_name == ASK_USER_TOOL_NAME)
+                .and_then(|ctrl| control_request_message(&ctrl)),
+            None => parse_line_str(&mut parser, line),
+        };
+        chunks.extend(chunk);
     }
 
     assert_eq!(chunks.len(), 4, "expected 4 chunks, got {}", chunks.len());

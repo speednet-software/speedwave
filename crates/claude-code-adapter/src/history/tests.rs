@@ -272,10 +272,11 @@ fn fold_history_control_chips_classification_matches_parse_control_command_direc
         "the paired synthetic confirmation must be folded away"
     );
 
-    for (idx, (role, _model, text)) in source.iter().enumerate() {
-        if *role != "user" {
-            continue;
-        }
+    for (idx, (_role, _model, text)) in source
+        .iter()
+        .enumerate()
+        .filter(|(_, (role, _, _))| *role == "user")
+    {
         let live_path_is_chip = parse_control_command(text).is_some();
         let history_side_msg = history_side
             .iter()

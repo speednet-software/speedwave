@@ -44,14 +44,15 @@ impl Replies {
         let (tx, rx) = mpsc::channel();
         let mut table = self.lock();
         if table.closed {
-            return None;
+            None
+        } else {
+            table.waiting.insert(request_id.clone(), tx);
+            Some(Pending {
+                replies: Arc::clone(self),
+                request_id,
+                rx,
+            })
         }
-        table.waiting.insert(request_id.clone(), tx);
-        Some(Pending {
-            replies: Arc::clone(self),
-            request_id,
-            rx,
-        })
     }
 
     pub(super) fn deliver(&self, request_id: &str, reply: Reply) -> bool {

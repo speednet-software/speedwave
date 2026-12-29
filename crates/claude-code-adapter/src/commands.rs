@@ -6,6 +6,7 @@ use serde::Deserialize;
 
 use speedwave_harness_protocol::{CommandInfo, CommandKind, MAX_COMMANDS};
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 const FRONTMATTER_READ_LIMIT: u64 = 64 * 1024;
@@ -65,14 +66,7 @@ struct PluginEntry {
 }
 
 fn parse_init(value: &serde_json::Value, require_commands: bool) -> Option<RawDiscovery> {
-    let obj = value.as_object()?;
-    if obj.get("type")?.as_str()? != "system" {
-        return None;
-    }
-    if obj.get("subtype")?.as_str()? != "init" {
-        return None;
-    }
-
+    let obj = init_object(value)?;
     let slash_commands: Option<Vec<String>> = obj
         .get("slash_commands")
         .and_then(|v| v.as_array())
@@ -81,10 +75,19 @@ fn parse_init(value: &serde_json::Value, require_commands: bool) -> Option<RawDi
                 .filter_map(|v| v.as_str().map(str::to_string))
                 .collect()
         });
-    if require_commands && slash_commands.is_none() {
-        return None;
-    }
+    (!require_commands || slash_commands.is_some()).then(|| raw_discovery(obj, slash_commands))
+}
 
+fn init_object(value: &serde_json::Value) -> Option<&serde_json::Map<String, serde_json::Value>> {
+    let obj = value.as_object()?;
+    let is_init = obj.get("type")?.as_str()? == "system" && obj.get("subtype")?.as_str()? == "init";
+    is_init.then_some(obj)
+}
+
+fn raw_discovery(
+    obj: &serde_json::Map<String, serde_json::Value>,
+    slash_commands: Option<Vec<String>>,
+) -> RawDiscovery {
     let plugins = obj
         .get("plugins")
         .and_then(|v| v.as_array())
@@ -110,11 +113,11 @@ fn parse_init(value: &serde_json::Value, require_commands: bool) -> Option<RawDi
         })
         .unwrap_or_default();
 
-    Some(RawDiscovery {
+    RawDiscovery {
         slash_commands: slash_commands.unwrap_or_default(),
         plugins,
         agents,
-    })
+    }
 }
 
 fn enrich_with_dirs(
@@ -122,106 +125,128 @@ fn enrich_with_dirs(
     roots: &CommandRoots,
     unlisted: UnlistedNames,
 ) -> Vec<CommandInfo> {
-    let project_dir = roots.project_dir.as_path();
-    let personal_dir = roots.personal_dir.as_path();
     let resource_dirs: Vec<PathBuf> = roots
         .plugin_dirs
         .iter()
         .chain(std::iter::once(&roots.resources_dir))
         .cloned()
         .collect();
-    let mut commands: Vec<CommandInfo> = Vec::new();
-
-    for name in raw.slash_commands {
-        let (clean_name, plugin) = split_plugin_prefix(&name);
-        let is_agent = raw.agents.iter().any(|a| a == clean_name);
-        let native = if plugin.is_none() && !is_agent {
-            native_command(clean_name)
-        } else {
-            None
-        };
-
-        if let Some(native) = native {
-            let (on_disk, _origin) = lookup_frontmatter(
-                clean_name,
-                None,
-                project_dir,
-                &[],
-                Some(personal_dir),
-                &raw.plugins,
-            );
-            if matches!(on_disk.user_invocable, Some(false)) {
-                continue;
-            }
-            if native.show {
-                let description = on_disk
-                    .description
-                    .map(|d| d.trim().to_string())
-                    .or_else(|| Some(native.description.to_string()));
-                commands.push(CommandInfo {
-                    name: name.clone(),
-                    description,
-                    argument_hint: on_disk.argument_hint,
-                    kind: native.badge,
-                    plugin: None,
-                });
-            }
-            continue;
-        }
-
-        let kind = classify_kind(clean_name, plugin.as_deref(), &raw.agents);
-        let unprefixed = plugin.is_none();
-        let (frontmatter, origin) = lookup_frontmatter(
-            clean_name,
-            plugin.as_deref(),
-            project_dir,
-            if unprefixed { &resource_dirs } else { &[] },
-            unprefixed.then_some(personal_dir),
-            &raw.plugins,
-        );
-
-        let (frontmatter, kind) = if plugin.is_some() || is_agent {
-            (frontmatter, kind)
-        } else if let Some(origin) = origin {
-            (frontmatter, kind_for_origin(origin))
-        } else if let Some((fm, origin)) =
-            lookup_integration_frontmatter(clean_name, &roots.resources_dir)
-        {
-            (fm, kind_for_origin(origin))
-        } else if unlisted == UnlistedNames::Keep {
-            (frontmatter, kind)
-        } else {
-            continue;
-        };
-
-        if matches!(frontmatter.user_invocable, Some(false)) {
-            continue;
-        }
-
-        commands.push(CommandInfo {
-            name: name.clone(),
-            description: frontmatter.description.map(|d| d.trim().to_string()),
-            argument_hint: frontmatter.argument_hint,
-            kind,
-            plugin,
-        });
-    }
+    let mut commands: Vec<CommandInfo> = raw
+        .slash_commands
+        .iter()
+        .filter_map(|name| command_info(name, &raw, roots, &resource_dirs, unlisted))
+        .collect();
 
     for agent in raw.agents {
-        if commands.iter().any(|c| c.name == agent) {
-            continue;
+        if !commands.iter().any(|c| c.name == agent) {
+            commands.push(CommandInfo {
+                name: agent,
+                description: None,
+                argument_hint: None,
+                kind: CommandKind::Agent,
+                plugin: None,
+            });
         }
-        commands.push(CommandInfo {
-            name: agent,
-            description: None,
-            argument_hint: None,
-            kind: CommandKind::Agent,
-            plugin: None,
-        });
     }
 
     commands.sort_by(|a, b| a.name.cmp(&b.name));
     commands
+}
+
+fn command_info(
+    name: &str,
+    raw: &RawDiscovery,
+    roots: &CommandRoots,
+    resource_dirs: &[PathBuf],
+    unlisted: UnlistedNames,
+) -> Option<CommandInfo> {
+    let (clean_name, plugin) = split_plugin_prefix(name);
+    let is_agent = raw.agents.iter().any(|a| a == clean_name);
+    let native = if plugin.is_none() && !is_agent {
+        native_command(clean_name)
+    } else {
+        None
+    };
+    match native {
+        Some(native) => native_command_info(name, clean_name, native, raw, roots),
+        None => listed_command_info(name, raw, roots, resource_dirs, unlisted),
+    }
+}
+
+fn native_command_info(
+    name: &str,
+    clean_name: &str,
+    native: &native::NativeSlashCommand,
+    raw: &RawDiscovery,
+    roots: &CommandRoots,
+) -> Option<CommandInfo> {
+    let (on_disk, _origin) = lookup_frontmatter(
+        clean_name,
+        None,
+        roots.project_dir.as_path(),
+        &[],
+        Some(roots.personal_dir.as_path()),
+        &raw.plugins,
+    );
+    let visible = !matches!(on_disk.user_invocable, Some(false)) && native.show;
+    visible.then(|| {
+        let description = on_disk
+            .description
+            .map(|d| d.trim().to_string())
+            .or_else(|| Some(native.description.to_string()));
+        CommandInfo {
+            name: name.to_string(),
+            description,
+            argument_hint: on_disk.argument_hint,
+            kind: native.badge,
+            plugin: None,
+        }
+    })
+}
+
+fn listed_command_info(
+    name: &str,
+    raw: &RawDiscovery,
+    roots: &CommandRoots,
+    resource_dirs: &[PathBuf],
+    unlisted: UnlistedNames,
+) -> Option<CommandInfo> {
+    let (clean_name, plugin) = split_plugin_prefix(name);
+    let is_agent = raw.agents.iter().any(|a| a == clean_name);
+    let kind = classify_kind(clean_name, plugin.as_deref(), &raw.agents);
+    let unprefixed = plugin.is_none();
+    let (frontmatter, origin) = lookup_frontmatter(
+        clean_name,
+        plugin.as_deref(),
+        roots.project_dir.as_path(),
+        if unprefixed { resource_dirs } else { &[] },
+        unprefixed.then_some(roots.personal_dir.as_path()),
+        &raw.plugins,
+    );
+
+    let resolved = if plugin.is_some() || is_agent {
+        Some((frontmatter, kind))
+    } else if let Some(origin) = origin {
+        Some((frontmatter, kind_for_origin(origin)))
+    } else if let Some((fm, origin)) =
+        lookup_integration_frontmatter(clean_name, &roots.resources_dir)
+    {
+        Some((fm, kind_for_origin(origin)))
+    } else if unlisted == UnlistedNames::Keep {
+        Some((frontmatter, kind))
+    } else {
+        None
+    };
+
+    resolved
+        .filter(|(frontmatter, _)| !matches!(frontmatter.user_invocable, Some(false)))
+        .map(|(frontmatter, kind)| CommandInfo {
+            name: name.to_string(),
+            description: frontmatter.description.map(|d| d.trim().to_string()),
+            argument_hint: frontmatter.argument_hint,
+            kind,
+            plugin,
+        })
 }
 
 fn split_plugin_prefix(name: &str) -> (&str, Option<String>) {
@@ -282,10 +307,7 @@ fn lookup_frontmatter(
             }
         }
     }
-    for plugin_entry in plugins {
-        if Some(plugin_entry.name.as_str()) == plugin {
-            continue;
-        }
+    for plugin_entry in plugins.iter().filter(|p| Some(p.name.as_str()) != plugin) {
         if let Some(path) = &plugin_entry.path {
             push_skill_candidates(path, name, &mut candidates);
         }
@@ -363,7 +385,6 @@ fn first_frontmatter(
 }
 
 fn read_frontmatter_head(path: &Path) -> std::io::Result<String> {
-    use std::io::Read;
     if !std::fs::metadata(path)?.is_file() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -396,18 +417,25 @@ fn parse_frontmatter(contents: &str) -> Option<SlashFrontmatter> {
     let trimmed = contents.trim_start_matches('\u{feff}');
     let mut lines = trimmed.lines();
     let first = lines.next()?;
-    if first.trim() != "---" {
-        return None;
-    }
+    (first.trim() == "---")
+        .then(|| frontmatter_yaml(lines))
+        .flatten()
+}
+
+fn frontmatter_yaml<'a>(lines: impl Iterator<Item = &'a str>) -> Option<SlashFrontmatter> {
     let mut yaml = String::new();
+    let mut closed = false;
     for line in lines {
         if line.trim() == "---" {
-            return serde_yaml_ng::from_str::<SlashFrontmatter>(&yaml).ok();
+            closed = true;
+            break;
         }
         yaml.push_str(line);
         yaml.push('\n');
     }
-    None
+    closed
+        .then(|| serde_yaml_ng::from_str::<SlashFrontmatter>(&yaml).ok())
+        .flatten()
 }
 
 #[cfg(test)]

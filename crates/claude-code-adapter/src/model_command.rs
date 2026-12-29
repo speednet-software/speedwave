@@ -48,11 +48,11 @@ impl TypedModelCommand {
             .filter_map(|block| block["text"].as_str())
             .collect::<Vec<_>>()
             .join("\n");
-        if text.is_empty() || self.stage != Stage::Running {
-            return None;
+        let refused = !text.is_empty() && self.stage == Stage::Running;
+        if refused {
+            self.stage = Stage::Idle;
         }
-        self.stage = Stage::Idle;
-        (!text.starts_with(SWITCHED_PREFIX)).then_some(text)
+        (refused && !text.starts_with(SWITCHED_PREFIX)).then_some(text)
     }
 }
 

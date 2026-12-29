@@ -216,11 +216,13 @@ impl ChatHistory {
         exporter: Box<dyn HistoryExport + Send>,
     ) -> Recorder {
         let store = self.store.clone();
-        let Some(resume) = start.resume else {
-            return Recorder::new(store, start.harness, None, false);
-        };
-        let prepared = self.prepare_resume(&start.harness, &resume, exporter);
-        Recorder::new(store, start.harness, Some(resume.session_id), !prepared)
+        match start.resume {
+            None => Recorder::new(store, start.harness, None, false),
+            Some(resume) => {
+                let prepared = self.prepare_resume(&start.harness, &resume, exporter);
+                Recorder::new(store, start.harness, Some(resume.session_id), !prepared)
+            }
+        }
     }
 
     /// Imports the conversations the harness stored before Speedwave kept its own history.
@@ -240,23 +242,29 @@ impl ChatHistory {
         resume: &ResumeFrom,
         exporter: Box<dyn HistoryExport + Send>,
     ) -> bool {
-        let id = &resume.session_id;
-        if !self.contains(id) && !self.import_resumed(harness, resume, exporter) {
-            return false;
+        if !self.contains(&resume.session_id) && !self.import_resumed(harness, resume, exporter) {
+            false
+        } else {
+            match &resume.at_message {
+                None => true,
+                Some(at_message) => self.cut_at(&resume.session_id, at_message),
+            }
         }
-        let Some(at_message) = &resume.at_message else {
-            return true;
-        };
+    }
+
+    fn cut_at(&self, id: &str, at_message: &str) -> bool {
         let cut = self.store.update(id, |stored| {
-            let Some(at) = stored
+            match stored
                 .messages
                 .iter()
                 .position(|m| m.uuid.as_deref() == Some(at_message))
-            else {
-                return (Change::Keep, false);
-            };
-            stored.messages.truncate(at + 1);
-            (Change::Save, true)
+            {
+                None => (Change::Keep, false),
+                Some(at) => {
+                    stored.messages.truncate(at + 1);
+                    (Change::Save, true)
+                }
+            }
         });
         match cut {
             Ok(true) => true,

@@ -4,7 +4,7 @@ const FABLE_SLOGAN: &str = "Most capable for your hardest and longest-running ta
 
 pub(super) fn picker_settings_arg(user_picker: Option<&serde_json::Value>) -> Option<String> {
     let fable = catalog_entry(&resolve_model_alias("fable"))?;
-    let mut picker = match user_picker.and_then(serde_json::Value::as_object) {
+    let picker = match user_picker.and_then(serde_json::Value::as_object) {
         Some(own) if own.get("options").is_some_and(serde_json::Value::is_array) => own.clone(),
         _ => serde_json::Map::new(),
     };
@@ -22,8 +22,16 @@ pub(super) fn picker_settings_arg(user_picker: Option<&serde_json::Value>) -> Op
             })
         });
     if replaces_built_in || listed {
-        return None;
+        None
+    } else {
+        with_fable(picker, fable)
     }
+}
+
+fn with_fable(
+    mut picker: serde_json::Map<String, serde_json::Value>,
+    fable: &AnthropicModelInfo,
+) -> Option<String> {
     picker
         .entry("options")
         .or_insert_with(|| serde_json::json!([]))
@@ -42,11 +50,11 @@ fn ascii_json(json: &str) -> String {
     for c in json.chars() {
         if c.is_ascii() {
             out.push(c);
-            continue;
-        }
-        let mut units = [0u16; 2];
-        for unit in c.encode_utf16(&mut units) {
-            out.push_str(&format!("\\u{unit:04x}"));
+        } else {
+            let mut units = [0u16; 2];
+            for unit in c.encode_utf16(&mut units) {
+                out.push_str(&format!("\\u{unit:04x}"));
+            }
         }
     }
     out

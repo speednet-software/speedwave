@@ -22,12 +22,12 @@ fn the_schema_file_is_current() {
     if std::env::var_os(REGENERATE_ENV).is_some() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, generated).unwrap();
-        return;
+    } else {
+        let committed = std::fs::read_to_string(&path).unwrap_or_default();
+        assert!(
+            committed == generated,
+            "{SCHEMA_FILE} differs from what the types produce; regenerate it with \
+             `{REGENERATE_ENV}=1 cargo test -p speedwave-harness-protocol --test generated` and commit it"
+        );
     }
-    let committed = std::fs::read_to_string(&path).unwrap_or_default();
-    assert!(
-        committed == generated,
-        "{SCHEMA_FILE} differs from what the types produce; regenerate it with \
-         `{REGENERATE_ENV}=1 cargo test -p speedwave-harness-protocol --test generated` and commit it"
-    );
 }

@@ -162,34 +162,25 @@ impl PendingControls {
 
     pub(crate) fn route(&mut self, parsed: &Value) -> Routed {
         let response = &parsed["response"];
-        let Some(request_id) = response["request_id"].as_str() else {
-            log::debug!("dropped a control_response without a request id");
-            return Routed::Malformed;
-        };
-        if self.by_id.remove(request_id).is_none() {
-            log::debug!("dropped a control_response for an unknown request id");
-            return Routed::Unmatched;
+        match response["request_id"].as_str() {
+            Some(request_id) => self.route_response(request_id, response),
+            None => {
+                log::debug!("dropped a control_response without a request id");
+                Routed::Malformed
+            }
         }
-        let result = match response["subtype"].as_str() {
-            Some("success") => ControlResult::Success {
-                value: response["response"].clone(),
+    }
+
+    fn route_response(&mut self, request_id: &str, response: &Value) -> Routed {
+        match self.by_id.remove(request_id) {
+            Some(_) => Routed::Reply {
+                request_id: request_id.to_string(),
+                result: response_result(response),
             },
-            Some("error") => failure(ControlError::Rejected {
-                message: response["error"]
-                    .as_str()
-                    .unwrap_or("no error text")
-                    .to_string(),
-            }),
-            other => failure(ControlError::Rejected {
-                message: format!(
-                    "unknown control_response subtype {}",
-                    other.unwrap_or("<none>")
-                ),
-            }),
-        };
-        Routed::Reply {
-            request_id: request_id.to_string(),
-            result,
+            None => {
+                log::debug!("dropped a control_response for an unknown request id");
+                Routed::Unmatched
+            }
         }
     }
 
@@ -235,6 +226,26 @@ pub(crate) fn is_control_response(parsed: &Value) -> bool {
 
 pub(crate) fn failure(error: ControlError) -> ControlResult {
     ControlResult::Failure { error }
+}
+
+fn response_result(response: &Value) -> ControlResult {
+    match response["subtype"].as_str() {
+        Some("success") => ControlResult::Success {
+            value: response["response"].clone(),
+        },
+        Some("error") => failure(ControlError::Rejected {
+            message: response["error"]
+                .as_str()
+                .unwrap_or("no error text")
+                .to_string(),
+        }),
+        other => failure(ControlError::Rejected {
+            message: format!(
+                "unknown control_response subtype {}",
+                other.unwrap_or("<none>")
+            ),
+        }),
+    }
 }
 
 #[cfg(test)]

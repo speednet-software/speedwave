@@ -131,13 +131,13 @@ impl Shared {
     pub(super) fn write(&self, message: &CoreMessage) -> Result<(), SessionError> {
         let line = encode_core_line(message).map_err(|e| SessionError::Invalid(e.to_string()))?;
         let mut guard = lock(&self.writer);
-        let Some(writer) = guard.as_mut() else {
-            return Err(self.not_running());
-        };
-        writer
-            .write_all(line.as_bytes())
-            .and_then(|()| writer.flush())
-            .map_err(|e| SessionError::Write(e.to_string()))
+        match guard.as_mut() {
+            Some(writer) => writer
+                .write_all(line.as_bytes())
+                .and_then(|()| writer.flush())
+                .map_err(|e| SessionError::Write(e.to_string())),
+            None => Err(self.not_running()),
+        }
     }
 
     fn not_running(&self) -> SessionError {

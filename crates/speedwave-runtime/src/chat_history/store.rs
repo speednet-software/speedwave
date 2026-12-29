@@ -231,12 +231,12 @@ impl Store {
     pub(super) fn header(&self, id: &str) -> Option<Meta> {
         let file = std::fs::File::open(self.path(id)).ok()?;
         let mut reader = BufReader::new(file);
-        let RawLine::Text(text) = next_line(&mut reader).ok()?? else {
-            return None;
-        };
-        match parse_line(&text)? {
-            Parsed::Meta(meta) if meta.session_id == id => Some(meta),
-            _ => None,
+        match next_line(&mut reader).ok()?? {
+            RawLine::Text(text) => match parse_line(&text)? {
+                Parsed::Meta(meta) if meta.session_id == id => Some(meta),
+                _ => None,
+            },
+            RawLine::Skipped => None,
         }
     }
 
@@ -347,8 +347,7 @@ fn read_file(path: &Path, id: &str) -> Result<Option<Stored>, HistoryError> {
 }
 
 fn read_open_file(file: std::fs::File, id: &str) -> Result<Stored, HistoryError> {
-    let is_file = file.metadata().is_ok_and(|m| m.is_file());
-    if !is_file {
+    if !file.metadata().is_ok_and(|m| m.is_file()) {
         return Err(HistoryError::Io("not a regular file".to_string()));
     }
     let limit = (MAX_FILE_BYTES + MAX_LINE_BYTES) as u64;
@@ -405,33 +404,39 @@ fn next_line(reader: &mut impl BufRead) -> std::io::Result<Option<RawLine>> {
         .take(MAX_LINE_BYTES as u64 + 1)
         .read_until(b'\n', &mut buf)?;
     if read == 0 {
-        return Ok(None);
+        Ok(None)
+    } else {
+        line_from(reader, buf).map(Some)
     }
+}
+
+fn line_from(reader: &mut impl BufRead, mut buf: Vec<u8>) -> std::io::Result<RawLine> {
     let terminated = buf.ends_with(b"\n");
     if !terminated && buf.len() > MAX_LINE_BYTES {
         discard_rest_of_line(reader)?;
-        return Ok(Some(RawLine::Skipped));
+        Ok(RawLine::Skipped)
+    } else {
+        if terminated {
+            buf.pop();
+        }
+        if buf.ends_with(b"\r") {
+            buf.pop();
+        }
+        Ok(match String::from_utf8(buf) {
+            Ok(text) => RawLine::Text(text),
+            Err(_) => RawLine::Skipped,
+        })
     }
-    if terminated {
-        buf.pop();
-    }
-    if buf.ends_with(b"\r") {
-        buf.pop();
-    }
-    Ok(Some(match String::from_utf8(buf) {
-        Ok(text) => RawLine::Text(text),
-        Err(_) => RawLine::Skipped,
-    }))
 }
 
 fn discard_rest_of_line(reader: &mut impl BufRead) -> std::io::Result<()> {
-    loop {
+    let mut done = false;
+    while !done {
         let chunk = reader.fill_buf()?;
         let newline = chunk.iter().position(|&b| b == b'\n');
         let used = newline.map_or(chunk.len(), |at| at + 1);
         reader.consume(used);
-        if newline.is_some() || used == 0 {
-            break Ok(());
-        }
+        done = newline.is_some() || used == 0;
     }
+    Ok(())
 }

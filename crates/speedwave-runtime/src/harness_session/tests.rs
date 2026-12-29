@@ -764,13 +764,11 @@ fn an_adapter_stderr_line_without_an_end_is_cut_in_the_log() {
     let (session, _events) =
         connect(transport, plan(), fast(), Some(log), None).expect("the session starts");
     let started_at = std::time::Instant::now();
-    let content = loop {
-        let content = std::fs::read_to_string(&log_path).expect("log text");
-        if content.contains("after") || started_at.elapsed() > Duration::from_secs(5) {
-            break content;
-        }
+    let mut content = std::fs::read_to_string(&log_path).expect("log text");
+    while !content.contains("after") && started_at.elapsed() <= Duration::from_secs(5) {
         std::thread::sleep(ms(20));
-    };
+        content = std::fs::read_to_string(&log_path).expect("log text");
+    }
     session.stop();
     assert!(content.contains("ADAPTER: after"));
     assert!(content.lines().all(|line| line.len() < 20 * 1024));

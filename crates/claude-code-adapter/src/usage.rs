@@ -41,22 +41,26 @@ pub(crate) fn compute_turn_usage_from_result(
     flat: Option<&UsageInfo>,
     snapshot: &mut TurnUsage,
 ) -> Option<TurnUsage> {
-    if let Some(u) = flat {
-        let delta = turn_usage_from_info(u);
-        snapshot.input_tokens = snapshot.input_tokens.saturating_add(delta.input_tokens);
-        snapshot.output_tokens = snapshot.output_tokens.saturating_add(delta.output_tokens);
-        snapshot.cache_read_tokens = snapshot
-            .cache_read_tokens
-            .saturating_add(delta.cache_read_tokens);
-        snapshot.cache_write_tokens = snapshot
-            .cache_write_tokens
-            .saturating_add(delta.cache_write_tokens);
-        return Some(delta);
+    match flat {
+        Some(u) => {
+            let delta = turn_usage_from_info(u);
+            snapshot.input_tokens = snapshot.input_tokens.saturating_add(delta.input_tokens);
+            snapshot.output_tokens = snapshot.output_tokens.saturating_add(delta.output_tokens);
+            snapshot.cache_read_tokens = snapshot
+                .cache_read_tokens
+                .saturating_add(delta.cache_read_tokens);
+            snapshot.cache_write_tokens = snapshot
+                .cache_write_tokens
+                .saturating_add(delta.cache_write_tokens);
+            Some(delta)
+        }
+        None => {
+            let cumulative = extract_cumulative_usage(parsed)?;
+            let delta = turn_usage_delta(&cumulative, snapshot);
+            *snapshot = cumulative;
+            Some(delta)
+        }
     }
-    let cumulative = extract_cumulative_usage(parsed)?;
-    let delta = turn_usage_delta(&cumulative, snapshot);
-    *snapshot = cumulative;
-    Some(delta)
 }
 
 fn turn_usage_delta(current: &TurnUsage, previous: &TurnUsage) -> TurnUsage {
@@ -82,10 +86,9 @@ fn turn_usage_from_info(usage: &UsageInfo) -> TurnUsage {
 }
 
 pub(crate) fn extract_cumulative_usage(parsed: &serde_json::Value) -> Option<TurnUsage> {
-    let model_usage = parsed["modelUsage"].as_object()?;
-    if model_usage.is_empty() {
-        return None;
-    }
+    let model_usage = parsed["modelUsage"]
+        .as_object()
+        .filter(|usage| !usage.is_empty())?;
     let mut total = TurnUsage::default();
     let mut any_field = false;
     for stats in model_usage.values() {

@@ -280,9 +280,10 @@ fn word(field: &'static str, value: &str, max: usize) -> Checked {
 fn argument(field: &'static str, value: &str, max: usize) -> Checked {
     text(field, value, max)?;
     if value.contains('\0') {
-        return Err(violation(field, Reason::BadCharacter));
+        Err(violation(field, Reason::BadCharacter))
+    } else {
+        Ok(())
     }
-    Ok(())
 }
 
 fn text(field: &'static str, value: &str, max: usize) -> Checked {
