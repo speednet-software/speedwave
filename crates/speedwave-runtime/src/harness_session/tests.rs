@@ -254,6 +254,35 @@ fn an_invalid_line_gives_an_error_event_without_its_content_and_the_session_goes
 }
 
 #[test]
+fn an_invalid_line_during_a_turn_ends_the_turn_with_a_visible_error() {
+    let (session, mut events, mut adapter) = started(fast());
+    session.send_message(&text("hello")).expect("sent");
+    assert!(matches!(adapter.hear(), CoreMessage::UserMessage { .. }));
+
+    adapter.say("not json, maybe the turn end");
+
+    let error = next_stream(&mut events);
+    assert_eq!(error["chunk_type"], "Error");
+    assert_eq!(error["data"]["turn_ended"], true);
+    adapter.say(r#"{"type":"text","content":"late"}"#);
+    session.stop();
+}
+
+#[test]
+fn a_second_invalid_line_after_the_ended_turn_does_not_end_another_turn() {
+    let (session, mut events, mut adapter) = started(fast());
+    session.send_message(&text("hello")).expect("sent");
+    assert!(matches!(adapter.hear(), CoreMessage::UserMessage { .. }));
+
+    adapter.say("garbage one");
+    adapter.say("garbage two");
+
+    assert_eq!(next_stream(&mut events)["data"]["turn_ended"], true);
+    assert!(next_stream(&mut events)["data"].get("turn_ended").is_none());
+    session.stop();
+}
+
+#[test]
 fn an_oversize_line_is_dropped_with_an_error_event_and_the_next_line_is_read() {
     let (session, mut events, mut adapter) = started(fast());
     let mut out = adapter.to_core.take().expect("connected");

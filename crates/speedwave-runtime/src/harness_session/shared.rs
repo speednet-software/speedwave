@@ -19,6 +19,8 @@ const UNEXPECTED_END: &str =
     "Claude session ended unexpectedly. Check the session log for details.";
 const LINE_DROPPED: &str =
     "Speedwave dropped a message of the harness that it could not read. Check the session log for details.";
+const LINE_DROPPED_TURN_ENDED: &str =
+    "Speedwave could not read a message of the harness and ended the turn. Check the session log for details.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct ExitInfo {
@@ -63,6 +65,7 @@ pub(super) struct Shared {
     pub(super) replies: Arc<Replies>,
     events: Sender<SessionEvent>,
     awaited: AtomicBool,
+    turn_open: AtomicBool,
     stopping: AtomicBool,
     ended: Mutex<Option<ExitInfo>>,
     pub(super) gate: ModelGate,
@@ -87,6 +90,7 @@ impl Shared {
             replies: Arc::new(Replies::default()),
             events,
             awaited: AtomicBool::new(true),
+            turn_open: AtomicBool::new(false),
             stopping: AtomicBool::new(false),
             ended: Mutex::new(None),
             gate: ModelGate::open(),
@@ -114,6 +118,7 @@ impl Shared {
 
     pub(super) fn awaiting_turn(&self) {
         self.awaited.store(true, Ordering::SeqCst);
+        self.turn_open.store(true, Ordering::SeqCst);
     }
 
     pub(super) fn settle_model(&self) {
@@ -198,6 +203,9 @@ impl Shared {
 
     fn on_stream(self: &Arc<Self>, event: StreamEvent) {
         self.awaited.store(!event.ends_awaiting(), Ordering::SeqCst);
+        if event.ends_awaiting() {
+            self.turn_open.store(false, Ordering::SeqCst);
+        }
         if let StreamEvent::SystemInit { model, .. } = &event {
             self.impose_after_init(model);
         }
@@ -280,9 +288,19 @@ impl Shared {
 
     pub(super) fn bad_line(&self, error: &LineError) {
         log::warn!("dropped a line of the harness adapter: {error}");
-        self.emit(SessionEvent::Stream(Box::new(StreamEvent::error(
-            LINE_DROPPED,
-        ))));
+        let turn_ended = self.turn_open.swap(false, Ordering::SeqCst);
+        let content = if turn_ended {
+            self.awaited.store(false, Ordering::SeqCst);
+            LINE_DROPPED_TURN_ENDED
+        } else {
+            LINE_DROPPED
+        };
+        self.emit(SessionEvent::Stream(Box::new(StreamEvent::Error {
+            content: content.to_string(),
+            turn_ended,
+            kind: None,
+            response_ids: Vec::new(),
+        })));
     }
 
     pub(super) fn end(&self, exit: ExitInfo) {
