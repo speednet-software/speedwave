@@ -13,6 +13,7 @@ export class UiStateService {
   private readonly projectSwitcherTopSignal = signal<number>(DEFAULT_SWITCHER_TOP_PX);
   private readonly restartRequestedSignal = signal<number>(0);
   private readonly findRequestedSignal = signal<number>(0);
+  private readonly newTabMenuRequestedSignal = signal<number>(0);
 
   /** Read-only signal reflecting the conversations sidebar drawer's open state. */
   readonly sidebarOpen: Signal<boolean> = this.sidebarOpenSignal.asReadonly();
@@ -40,6 +41,12 @@ export class UiStateService {
    * turns into opening the active tab's find bar.
    */
   readonly findRequested: Signal<number> = this.findRequestedSignal.asReadonly();
+
+  /**
+   * Shell-to-tab-strip channel: a counter bumped by {@link requestNewTabMenu} (⌘⇧N), which the
+   * chat tab strip turns into opening its project list for a new tab.
+   */
+  readonly newTabMenuRequested: Signal<number> = this.newTabMenuRequestedSignal.asReadonly();
 
   /** Flips the conversations sidebar drawer; closes the memory drawer first (shared left-edge anchor). */
   toggleSidebar(): void {
@@ -103,5 +110,10 @@ export class UiStateService {
   /** Bumps {@link findRequested}, asking the chat view to open the find bar of its active tab. */
   requestFind(): void {
     this.findRequestedSignal.update((n) => n + 1);
+  }
+
+  /** Bumps {@link newTabMenuRequested}, asking the tab strip to open its list of projects. */
+  requestNewTabMenu(): void {
+    this.newTabMenuRequestedSignal.update((n) => n + 1);
   }
 }

@@ -78,7 +78,7 @@ function buildMockTauri(): MockTauriService {
   mock.invokeHandler = async (cmd: string) => {
     switch (cmd) {
       case 'list_projects':
-        return { projects: [{ name: 'demo', dir: '/tmp/demo' }], active_project: 'demo' };
+        return { projects: [{ name: 'demo', dir: '/tmp/demo' }], default_project: 'demo' };
       case 'get_llm_config':
         return { provider: 'anthropic', model: null, base_url: null, api_key_env: null };
       case 'get_update_settings':

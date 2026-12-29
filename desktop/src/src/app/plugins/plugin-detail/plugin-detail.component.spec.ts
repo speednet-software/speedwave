@@ -109,7 +109,7 @@ function defaultInvokeHandler(cmd: string): Promise<unknown> {
     case 'list_projects':
       return Promise.resolve({
         projects: [{ name: 'test-project', dir: '/tmp/test' }],
-        active_project: 'test-project',
+        default_project: 'test-project',
       });
     case 'get_plugins':
       return Promise.resolve(JSON.parse(JSON.stringify(MOCK_PLUGINS)));
@@ -167,8 +167,8 @@ describe('PluginDetailComponent', () => {
     });
 
     const projectState = TestBed.inject(ProjectStateService);
-    projectState.activeProject.set('test-project');
-    projectState.status.set('ready');
+    projectState.viewProject.set('test-project');
+    projectState.setStatus(projectState.viewProject() ?? '', 'ready');
     refreshSpy = vi.spyOn(TestBed.inject(PendingChangesService), 'refresh').mockResolvedValue();
 
     const fixture = TestBed.createComponent(PluginDetailComponent);
@@ -520,7 +520,7 @@ describe('PluginDetailComponent', () => {
       if (cmd === 'list_projects')
         return {
           projects: [{ name: 'test-project', dir: '/tmp/test' }],
-          active_project: 'test-project',
+          default_project: 'test-project',
         };
       if (cmd === 'get_plugins') throw new Error('load failed');
       if (cmd === 'plugin_load_settings') return {};
@@ -608,7 +608,7 @@ describe('PluginDetailComponent', () => {
       if (cmd === 'list_projects')
         return {
           projects: [{ name: 'test-project', dir: '/tmp/test' }],
-          active_project: 'test-project',
+          default_project: 'test-project',
         };
       if (cmd === 'get_plugins') return JSON.parse(JSON.stringify(MOCK_PLUGINS_NO_SP));
       if (cmd === 'plugin_load_settings') return {};
@@ -1031,7 +1031,7 @@ describe('PluginDetailComponent', () => {
       const { component, fixture } = setup();
       await initAndDetect(component, fixture);
       const projectState = TestBed.inject(ProjectStateService);
-      projectState.status.set('ready');
+      projectState.setStatus(projectState.viewProject() ?? '', 'ready');
 
       await component.onConfirmUninstall();
 
@@ -1149,7 +1149,7 @@ describe('PluginDetailComponent', () => {
           case 'list_projects':
             return Promise.resolve({
               projects: [{ name: 'test-project', dir: '/tmp/test' }],
-              active_project: 'test-project',
+              default_project: 'test-project',
             });
           case 'get_plugins':
             return Promise.resolve(JSON.parse(JSON.stringify(PLUGIN_WITH_AUTH)));
@@ -1172,7 +1172,7 @@ describe('PluginDetailComponent', () => {
       });
 
       const projectState = TestBed.inject(ProjectStateService);
-      projectState.activeProject.set('test-project');
+      projectState.viewProject.set('test-project');
       refreshSpy = vi.spyOn(TestBed.inject(PendingChangesService), 'refresh').mockResolvedValue();
 
       const fixture = TestBed.createComponent(PluginDetailComponent);
@@ -1208,7 +1208,7 @@ describe('PluginDetailComponent', () => {
           case 'list_projects':
             return Promise.resolve({
               projects: [{ name: 'test-project', dir: '/tmp/test' }],
-              active_project: 'test-project',
+              default_project: 'test-project',
             });
           case 'get_plugins':
             return Promise.resolve(JSON.parse(JSON.stringify(MOCK_PLUGINS_NO_SP)));
@@ -1230,8 +1230,8 @@ describe('PluginDetailComponent', () => {
         ],
       });
       const projectState = TestBed.inject(ProjectStateService);
-      projectState.activeProject.set('test-project');
-      projectState.status.set('ready');
+      projectState.viewProject.set('test-project');
+      projectState.setStatus(projectState.viewProject() ?? '', 'ready');
 
       const fixture = TestBed.createComponent(PluginDetailComponent);
       const component = fixture.componentInstance;
@@ -1300,7 +1300,7 @@ describe('PluginDetailComponent', () => {
       const { component, fixture } = setupWithAuth();
       await initAndDetect(component, fixture);
       const projectState = TestBed.inject(ProjectStateService);
-      projectState.status.set('ready');
+      projectState.setStatus(projectState.viewProject() ?? '', 'ready');
 
       await component.onSaveCredentials({ credentials: { example_pat: 'tok_X' } });
 
@@ -1390,7 +1390,7 @@ describe('PluginDetailComponent', () => {
       const { component, fixture } = setupWithAuth();
       await initAndDetect(component, fixture);
       const projectState = TestBed.inject(ProjectStateService);
-      projectState.status.set('ready');
+      projectState.setStatus(projectState.viewProject() ?? '', 'ready');
 
       await component.onResetCredentials();
 
@@ -1454,7 +1454,7 @@ describe('PluginDetailComponent', () => {
           case 'list_projects':
             return Promise.resolve({
               projects: [{ name: 'test-project', dir: '/tmp/test' }],
-              active_project: 'test-project',
+              default_project: 'test-project',
             });
           case 'get_plugins':
             return Promise.resolve(withConfigured);
@@ -1475,7 +1475,7 @@ describe('PluginDetailComponent', () => {
         ],
       });
       const projectState = TestBed.inject(ProjectStateService);
-      projectState.activeProject.set('test-project');
+      projectState.viewProject.set('test-project');
       const fixture = TestBed.createComponent(PluginDetailComponent);
       const component = fixture.componentInstance;
       await initAndDetect(component, fixture);
@@ -1506,7 +1506,7 @@ describe('PluginDetailComponent', () => {
           case 'list_projects':
             return Promise.resolve({
               projects: [{ name: 'test-project', dir: '/tmp/test' }],
-              active_project: 'test-project',
+              default_project: 'test-project',
             });
           case 'get_plugins':
             return Promise.resolve(withValue);
@@ -1527,7 +1527,7 @@ describe('PluginDetailComponent', () => {
         ],
       });
       const projectState = TestBed.inject(ProjectStateService);
-      projectState.activeProject.set('test-project');
+      projectState.viewProject.set('test-project');
       const fixture = TestBed.createComponent(PluginDetailComponent);
       const component = fixture.componentInstance;
       await initAndDetect(component, fixture);
@@ -1549,7 +1549,7 @@ describe('PluginDetailComponent', () => {
           case 'list_projects':
             return Promise.resolve({
               projects: [{ name: 'test-project', dir: '/tmp/test' }],
-              active_project: 'test-project',
+              default_project: 'test-project',
             });
           case 'get_plugins':
             return Promise.resolve(unverified);
@@ -1571,8 +1571,8 @@ describe('PluginDetailComponent', () => {
         ],
       });
       const projectState = TestBed.inject(ProjectStateService);
-      projectState.activeProject.set('test-project');
-      projectState.status.set('ready');
+      projectState.viewProject.set('test-project');
+      projectState.setStatus(projectState.viewProject() ?? '', 'ready');
 
       const fixture = TestBed.createComponent(PluginDetailComponent);
       const component = fixture.componentInstance;

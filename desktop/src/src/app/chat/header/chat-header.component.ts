@@ -1,7 +1,7 @@
 import { ChangeDetectionStrategy, Component, input, output } from '@angular/core';
-import { ProjectPillComponent } from '../../project-switcher/project-pill.component';
 import { IconComponent } from '../../shared/icon.component';
 import { TooltipDirective } from '../../shared/tooltip.directive';
+import { ChatHeaderProjectComponent } from './chat-header-project.component';
 import { ChatTabsComponent } from '../chat-tabs/chat-tabs.component';
 
 /**
@@ -10,7 +10,7 @@ import { ChatTabsComponent } from '../chat-tabs/chat-tabs.component';
  */
 @Component({
   selector: 'app-chat-header',
-  imports: [ProjectPillComponent, IconComponent, TooltipDirective, ChatTabsComponent],
+  imports: [ChatHeaderProjectComponent, IconComponent, TooltipDirective, ChatTabsComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block flex-shrink-0' },
   template: `
@@ -59,7 +59,7 @@ import { ChatTabsComponent } from '../chat-tabs/chat-tabs.component';
       }
 
       <div class="ml-auto flex flex-shrink-0 items-center gap-3">
-        <app-project-pill />
+        <app-chat-header-project />
       </div>
     </div>
   `,

@@ -44,7 +44,7 @@ describe('CommandPaletteComponent', () => {
             { name: 'speedwave-plugins', dir: '/tmp/sw-plugins' },
             { name: 'experiments', dir: '/tmp/exp' },
           ],
-          active_project: 'speedwave',
+          default_project: 'speedwave',
         };
       return undefined;
     };
@@ -113,7 +113,7 @@ describe('CommandPaletteComponent', () => {
 
   describe('items + sections', () => {
     beforeEach(async () => {
-      await component.ngOnInit();
+      await projectState.init();
       ui.togglePalette();
       fixture.detectChanges();
     });
@@ -194,7 +194,7 @@ describe('CommandPaletteComponent', () => {
 
   describe('filter', () => {
     beforeEach(async () => {
-      await component.ngOnInit();
+      await projectState.init();
       ui.togglePalette();
       fixture.detectChanges();
     });
@@ -228,7 +228,7 @@ describe('CommandPaletteComponent', () => {
 
   describe('keyboard navigation', () => {
     beforeEach(async () => {
-      await component.ngOnInit();
+      await projectState.init();
       ui.togglePalette();
       fixture.detectChanges();
     });
@@ -274,7 +274,7 @@ describe('CommandPaletteComponent', () => {
 
   describe('actions', () => {
     beforeEach(async () => {
-      await component.ngOnInit();
+      await projectState.init();
       ui.togglePalette();
       fixture.detectChanges();
     });
@@ -297,8 +297,8 @@ describe('CommandPaletteComponent', () => {
       expect(ui.sidebarOpen()).toBe(!before);
     });
 
-    it('clicking a project row calls projectState.switchProject', async () => {
-      const spy = vi.spyOn(projectState, 'switchProject').mockResolvedValue();
+    it('clicking a project row shows that project in the views', async () => {
+      const spy = vi.spyOn(projectState, 'setViewProject');
       const btn = q('[data-testid="palette-item-project-experiments"]') as HTMLElement;
       btn.click();
       await fixture.whenStable();
@@ -309,20 +309,8 @@ describe('CommandPaletteComponent', () => {
   });
 
   describe('lifecycle', () => {
-    it('cleans up the project settled listener on destroy', async () => {
-      await component.ngOnInit();
-      expect(
-        (component as unknown as { unsubProjectSettled: unknown })['unsubProjectSettled']
-      ).not.toBeNull();
-      component.ngOnDestroy();
-      expect(
-        (component as unknown as { unsubProjectSettled: unknown })['unsubProjectSettled']
-      ).toBeNull();
-    });
-
-    it('refreshes the project list on project_switch_succeeded events', async () => {
+    it('lists the projects the project state reloads', async () => {
       await projectState.init();
-      await component.ngOnInit();
 
       mockTauri.invokeHandler = async (cmd: string) => {
         if (cmd === 'list_projects')
@@ -331,18 +319,17 @@ describe('CommandPaletteComponent', () => {
               { name: 'alpha', dir: '/tmp/alpha' },
               { name: 'beta', dir: '/tmp/beta' },
             ],
-            active_project: 'alpha',
+            default_project: 'alpha',
           };
         return undefined;
       };
-
-      mockTauri.dispatchEvent('project_switch_succeeded', { project: 'alpha' });
-      await fixture.whenStable();
+      await projectState.reloadProjects();
 
       ui.togglePalette();
       fixture.detectChanges();
 
       expect(q('[data-testid="palette-item-project-beta"]')).not.toBeNull();
+      expect(q('[data-testid="palette-item-project-alpha"]')).toBeNull();
     });
   });
 });

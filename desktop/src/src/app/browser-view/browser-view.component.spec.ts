@@ -15,7 +15,7 @@ const STATUS: BrowserStatus = {
   bridge_mode: 'ipv6',
   pairing: { pending: false, expires_in_s: 0, unpacked: false },
   pairings: [],
-  active_project: 'alpha',
+  default_project: 'alpha',
   connected: false,
   sessions: [],
 };
@@ -78,7 +78,7 @@ describe('BrowserViewComponent', () => {
       }
       if (cmd === 'get_integration_access')
         return { mode: 'full', global_read_only: false, global_locked: false };
-      if (cmd === 'list_projects') return { projects: [], active_project: null };
+      if (cmd === 'list_projects') return { projects: [], default_project: null };
       return undefined;
     };
     await TestBed.configureTestingModule({
@@ -86,7 +86,7 @@ describe('BrowserViewComponent', () => {
       providers: [{ provide: TauriService, useValue: mockTauri }, provideRouter([])],
     }).compileComponents();
     projectState = TestBed.inject(ProjectStateService);
-    projectState.activeProject.set('alpha');
+    projectState.viewProject.set('alpha');
     fixture = TestBed.createComponent(BrowserViewComponent);
   });
 
@@ -128,7 +128,7 @@ describe('BrowserViewComponent', () => {
     const before = root().querySelector('app-browser-integration');
     expect(before).not.toBeNull();
 
-    projectState.activeProject.set('beta');
+    projectState.viewProject.set('beta');
     fixture.detectChanges();
     await settle();
 
@@ -140,7 +140,7 @@ describe('BrowserViewComponent', () => {
   });
 
   it('renders the browser integration without a project when none is active', async () => {
-    projectState.activeProject.set(null);
+    projectState.viewProject.set(null);
     fixture.detectChanges();
     await settle();
     expect(root().querySelector('[data-testid="browser-integration"]')).not.toBeNull();

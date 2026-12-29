@@ -25,6 +25,7 @@ import {
 } from '../services/tauri-commands.generated';
 import { ChatStateService } from '../services/chat-state.service';
 import { PlanUsageService } from '../services/plan-usage.service';
+import { SpinIconComponent } from '../shared/spin-icon.component';
 import { ProjectStateService } from '../services/project-state.service';
 import { UiStateService } from '../services/ui-state.service';
 import { LoggerService } from '../services/logger.service';
@@ -62,6 +63,7 @@ import { onRequestCounter } from '../shared/request-counter';
     AgentPanelComponent,
     ConversationsSidebarComponent,
     ModalOverlayComponent,
+    SpinIconComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './chat.component.html',
@@ -109,11 +111,37 @@ export class ChatComponent implements OnInit, OnDestroy {
 
   readonly usageClock = signal(Date.now());
   readonly planLimits = computed(() =>
-    this.planUsage.limits(this.projectState.activeProject(), this.usageClock())
+    this.planUsage.limits(this.chat.activeTabProject(), this.usageClock())
   );
   readonly planLimitSignal = computed(() =>
-    this.planUsage.lastSignal(this.projectState.activeProject())
+    this.planUsage.lastSignal(this.chat.activeTabProject())
   );
+
+  protected readonly startProgress = computed(() => {
+    switch (this.chat.activeTabStatus()) {
+      case 'checking':
+        return 'Checking containers...';
+      case 'starting':
+        return 'Starting containers...';
+      case 'rebuilding':
+        return 'Rebuilding container images...';
+      default:
+        return 'Preparing the project...';
+    }
+  });
+
+  protected readonly startFailedStep = computed(() => {
+    switch (this.chat.activeStore().projectStart().failedStep) {
+      case 'checking':
+        return 'checking containers failed';
+      case 'starting':
+        return 'starting containers failed';
+      case 'rebuilding':
+        return 'rebuilding images failed';
+      default:
+        return 'project start failed';
+    }
+  });
 
   readonly contextOverflowOpen = signal(false);
   private contextOverflowResolve: ((choice: 'resume' | 'fresh') => void) | null = null;
@@ -178,13 +206,23 @@ export class ChatComponent implements OnInit, OnDestroy {
       this.cdr.markForCheck();
     });
     effect(() => {
+      void this.chat.activeTabProject();
       if (this.ui.memoryOpen()) void this.loadProjectMemory();
     });
 
     effect(() => {
       void this.chat.activeTabId();
-      void this.projectState.activeProject();
+      void this.chat.activeTabProject();
       untracked(() => this.closeWorkSteps());
+    });
+
+    effect(() => {
+      void this.chat.activeTabProject();
+      untracked(() => {
+        this.conversations = [];
+        this.cdr.markForCheck();
+        if (this.showHistory) void this.loadConversations();
+      });
     });
 
     effect(() => {
@@ -293,7 +331,7 @@ export class ChatComponent implements OnInit, OnDestroy {
     this.cdr.markForCheck();
 
     this.unsubAuthWatch = this.projectState.onChange(() => {
-      if (this.projectState.status() === 'auth_required' && !this.chat.sessionAuthFailed()) {
+      if (this.chat.activeTabStatus() === 'auth_required' && !this.chat.sessionAuthFailed()) {
         this.router.navigate(['/settings']);
       }
     });
@@ -321,7 +359,7 @@ export class ChatComponent implements OnInit, OnDestroy {
   private gitBranchLastReadAt = 0;
 
   private async refreshGitBranch(force = false): Promise<void> {
-    const project = this.projectState.activeProject();
+    const project = this.chat.activeTabProject();
     if (!project) {
       this.gitBranch.set(null);
       return;
@@ -459,7 +497,7 @@ export class ChatComponent implements OnInit, OnDestroy {
     this.historyError = '';
     this.cdr.markForCheck();
     try {
-      const project = this.projectState.activeProject();
+      const project = this.chat.activeTabProject();
       if (!project) {
         this.conversations = [];
         return;
@@ -493,7 +531,7 @@ export class ChatComponent implements OnInit, OnDestroy {
    * @param sessionId - session UUID to delete.
    */
   async deleteConversation(sessionId: string): Promise<void> {
-    const project = this.projectState.activeProject();
+    const project = this.chat.activeTabProject();
     if (!project) return;
     const wasActive = this.currentViewSessionId === sessionId;
     this.historyError = '';
@@ -511,6 +549,22 @@ export class ChatComponent implements OnInit, OnDestroy {
     } finally {
       this.cdr.markForCheck();
     }
+  }
+
+  /** Starts the stack of the active tab's project again after a failed start. */
+  protected retryStart(): void {
+    void this.projectState.retry(this.chat.activeTabProject());
+  }
+
+  /** Points the screens outside the chat at the project of the active tab. */
+  protected showTabProject(): void {
+    const project = this.chat.activeTabProject();
+    if (project) this.projectState.setViewProject(project);
+  }
+
+  /** Closes the active tab. */
+  protected closeActiveTab(): void {
+    void this.chat.requestCloseTab(this.chat.activeTabId());
   }
 
   /**
@@ -573,7 +627,7 @@ export class ChatComponent implements OnInit, OnDestroy {
   async loadProjectMemory(): Promise<void> {
     this.memoryError = '';
     try {
-      const project = this.projectState.activeProject();
+      const project = this.chat.activeTabProject();
       if (!project) {
         this.projectMemory = '';
         return;

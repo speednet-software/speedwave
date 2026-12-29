@@ -50,8 +50,8 @@ describe('PendingChangesService', () => {
       ],
     });
     projectState = TestBed.inject(ProjectStateService);
-    projectState.activeProject.set('test');
-    projectState.status.set('ready');
+    projectState.viewProject.set('test');
+    projectState.setStatus(projectState.viewProject() ?? '', 'ready');
     service = TestBed.inject(PendingChangesService);
   });
 
@@ -67,7 +67,7 @@ describe('PendingChangesService', () => {
 
     it('reads the plan of the project it is given', async () => {
       const spy = vi.spyOn(mockTauri, 'invoke');
-      projectState.activeProject.set('other');
+      projectState.viewProject.set('other');
 
       await service.refresh('other');
 
@@ -76,7 +76,7 @@ describe('PendingChangesService', () => {
 
     it('clears the plan when there is no active project', async () => {
       await service.refresh();
-      projectState.activeProject.set(null);
+      projectState.viewProject.set(null);
 
       await service.refresh();
 
@@ -88,7 +88,7 @@ describe('PendingChangesService', () => {
       mockTauri.invokeHandler = async () => late.promise;
 
       const refreshing = service.refresh('test');
-      projectState.activeProject.set('other');
+      projectState.viewProject.set('other');
       late.resolve(plan);
       await refreshing;
 
@@ -123,7 +123,7 @@ describe('PendingChangesService', () => {
       mockTauri.invokeHandler = async () => {
         throw new Error('backend gone');
       };
-      projectState.activeProject.set('other');
+      projectState.viewProject.set('other');
 
       await service.refresh('other');
 
@@ -160,7 +160,7 @@ describe('PendingChangesService', () => {
       await service.apply();
       await vi.waitFor(() => expect(service.staleNotice()).not.toBeNull());
 
-      projectState.activeProject.set('other');
+      projectState.viewProject.set('other');
 
       expect(service.staleNotice()).toBeNull();
     });
@@ -297,11 +297,11 @@ describe('PendingChangesService', () => {
     it('is false while a project switch or an apply runs, or the project is not ready', async () => {
       await service.refresh();
 
-      projectState.status.set('switching');
+      projectState.setStatus(projectState.viewProject() ?? '', 'loading');
       expect(service.canApply()).toBe(false);
-      projectState.status.set('no_provider');
+      projectState.setStatus(projectState.viewProject() ?? '', 'no_provider');
       expect(service.canApply()).toBe(false);
-      projectState.status.set('auth_required');
+      projectState.setStatus(projectState.viewProject() ?? '', 'auth_required');
       expect(service.canApply()).toBe(true);
       projectState.restarting = true;
       expect(service.canApply()).toBe(false);
@@ -309,7 +309,7 @@ describe('PendingChangesService', () => {
 
     it('does not apply when it is false', async () => {
       await service.refresh();
-      projectState.status.set('switching');
+      projectState.setStatus(projectState.viewProject() ?? '', 'loading');
       const spy = vi.spyOn(mockTauri, 'invoke');
 
       await service.apply();

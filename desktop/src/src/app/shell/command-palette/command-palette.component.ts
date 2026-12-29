@@ -7,7 +7,6 @@ import {
   ChangeDetectorRef,
   Component,
   OnDestroy,
-  OnInit,
   TemplateRef,
   computed,
   effect,
@@ -17,11 +16,10 @@ import {
 } from '@angular/core';
 import { Router } from '@angular/router';
 import { TauriService } from '../../services/tauri.service';
-import { checkForUpdate, listProjects } from '../../services/tauri-commands.generated';
+import { checkForUpdate } from '../../services/tauri-commands.generated';
 import { ProjectStateService } from '../../services/project-state.service';
 import { UiStateService } from '../../services/ui-state.service';
 import { FeatureFlagsService } from '../../services/feature-flags.service';
-import type { ProjectEntry, ProjectList } from '../../models/update';
 
 /** Section heading rendered above a contiguous run of items. */
 type ItemSection = 'navigate' | 'actions' | 'projects';
@@ -144,7 +142,7 @@ interface DecoratedItem extends PaletteItem {
     </ng-template>
   `,
 })
-export class CommandPaletteComponent implements OnInit, OnDestroy {
+export class CommandPaletteComponent implements OnDestroy {
   /** UI state service — exposes `paletteOpen()` for the visibility binding. */
   readonly ui = inject(UiStateService);
 
@@ -153,11 +151,6 @@ export class CommandPaletteComponent implements OnInit, OnDestroy {
 
   /** Index of the highlighted item in `filteredItems()`. */
   readonly activeIndex = signal<number>(0);
-
-  /** Live list of projects fetched on init and refreshed on settled events. */
-  private readonly projects = signal<readonly ProjectEntry[]>([]);
-  /** Slug of the currently active project — drives the projects section. */
-  private readonly activeProject = signal<string | null>(null);
 
   /** Template containing the palette card — handed to CDK Dialog. */
   protected readonly content = viewChild.required<TemplateRef<unknown>>('content');
@@ -173,8 +166,6 @@ export class CommandPaletteComponent implements OnInit, OnDestroy {
   private dialogRef: DialogRef<unknown, unknown> | null = null;
   /** True while programmatically closing the dialog, to prevent re-entry. */
   private closingProgrammatically = false;
-
-  private unsubProjectSettled: (() => void) | null = null;
 
   /** Static catalog of navigate + actions items — projects are appended dynamically. */
   private readonly staticItems = computed<readonly PaletteItem[]>(() => {
@@ -241,8 +232,8 @@ export class CommandPaletteComponent implements OnInit, OnDestroy {
 
   /** Static + dynamic project items, filtered by the query. */
   readonly filteredItems = computed<readonly PaletteItem[]>(() => {
-    const projects = this.projects();
-    const active = this.activeProject();
+    const projects = this.projectState.projects();
+    const active = this.projectState.viewProject();
     const projectItems: readonly PaletteItem[] = projects
       .filter((p) => p.name !== active)
       .map<PaletteItem>((project) => ({
@@ -252,7 +243,7 @@ export class CommandPaletteComponent implements OnInit, OnDestroy {
         glyphColor: 'violet',
         label: `switch to ${project.name}`,
         action: () => {
-          void this.projectState.switchProject(project.name);
+          this.projectState.setViewProject(project.name);
           this.ui.closePalette();
         },
       }));
@@ -298,20 +289,8 @@ export class CommandPaletteComponent implements OnInit, OnDestroy {
     });
   }
 
-  /** Loads the project list once and subscribes to settled events for refresh. */
-  async ngOnInit(): Promise<void> {
-    await this.refreshProjects();
-    this.unsubProjectSettled = this.projectState.onProjectSettled(() => {
-      void this.refreshProjects();
-    });
-  }
-
-  /** Releases the project-settled subscription and any open dialog ref. */
+  /** Releases any open dialog ref. */
   ngOnDestroy(): void {
-    if (this.unsubProjectSettled) {
-      this.unsubProjectSettled();
-      this.unsubProjectSettled = null;
-    }
     this.closeDialog();
   }
 
@@ -442,14 +421,6 @@ export class CommandPaletteComponent implements OnInit, OnDestroy {
     if (this.dialogRef === null) return;
     this.closingProgrammatically = true;
     this.dialogRef.close();
-  }
-
-  private async refreshProjects(): Promise<void> {
-    try {
-      const result = await listProjects<ProjectList>(this.tauri);
-      this.projects.set(result.projects);
-      this.activeProject.set(result.active_project);
-    } catch {}
   }
 
   private async invokeCheckForUpdate(): Promise<void> {

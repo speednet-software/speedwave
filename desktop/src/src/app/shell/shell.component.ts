@@ -20,7 +20,7 @@ import { ProjectSwitcherComponent } from '../project-switcher/project-switcher.c
 import { UpdateNotificationComponent } from '../update-notification/update-notification.component';
 import { ChatStateService } from '../services/chat-state.service';
 import { NotificationsService } from '../services/notifications.service';
-import { ProjectStateService } from '../services/project-state.service';
+import { ProjectStateService, type ProjectStatus } from '../services/project-state.service';
 import { SecretStoreService } from '../services/secret-store.service';
 import { TabSwitcherService } from '../services/tab-switcher.service';
 import { TranscriptionService } from '../services/transcription.service';
@@ -35,6 +35,11 @@ import { CloudStorageModalComponent } from '../shared/cloudstorage-modal/cloudst
 import { SecretStoreDialogComponent } from './secret-store-dialog/secret-store-dialog.component';
 import { SecretStoreNoticeComponent } from './secret-store-notice/secret-store-notice.component';
 
+const APP_BLOCKING: ReadonlySet<ProjectStatus> = new Set([
+  'loading',
+  'system_check',
+  'check_failed',
+]);
 const TRANSCRIPTION_ENTRY_ID = 'meeting-transcription';
 const BROWSER_ENTRY_ID = 'browser';
 
@@ -63,11 +68,7 @@ const BROWSER_ENTRY_ID = 'browser';
     <div
       class="flex h-screen flex-col border-t border-[var(--line)] bg-[var(--bg)] text-[var(--ink)]"
     >
-      @if (
-        projectState.status() !== 'ready' &&
-        projectState.status() !== 'auth_required' &&
-        projectState.status() !== 'no_provider'
-      ) {
+      @if (appBlocked()) {
         @if (projectState.status() === 'check_failed') {
           <div
             class="fixed inset-0 z-[9999] flex flex-col items-center justify-center bg-[var(--bg)]"
@@ -87,29 +88,6 @@ const BROWSER_ENTRY_ID = 'browser';
             >
               Retry
             </button>
-          </div>
-        } @else if (projectState.status() === 'error') {
-          <div
-            class="mono flex items-center justify-between border-b border-red-500/40 bg-red-500/10 px-4 py-2 text-[13px] text-red-300"
-            data-testid="blocking-error"
-          >
-            <span>{{ projectState.error }}</span>
-            <div class="flex gap-2">
-              <button
-                type="button"
-                class="cursor-pointer rounded border border-red-500/50 bg-transparent px-2.5 py-0.5 text-xs text-red-300"
-                (click)="retry()"
-              >
-                Retry
-              </button>
-              <button
-                type="button"
-                class="cursor-pointer rounded border border-[var(--line)] bg-transparent px-2.5 py-0.5 text-xs text-[var(--ink-mute)]"
-                (click)="dismiss()"
-              >
-                Dismiss
-              </button>
-            </div>
           </div>
         } @else {
           <div
@@ -259,6 +237,8 @@ export class ShellComponent implements OnInit, OnDestroy {
     return match?.id ?? '';
   });
 
+  protected readonly appBlocked = computed(() => APP_BLOCKING.has(this.projectState.status()));
+
   /** Human-readable copy for the blocking overlay, keyed off projectState.status. */
   get statusMessage(): string {
     switch (this.projectState.status()) {
@@ -270,8 +250,6 @@ export class ShellComponent implements OnInit, OnDestroy {
         return 'Checking containers...';
       case 'starting':
         return 'Starting containers...';
-      case 'switching':
-        return 'Switching project...';
       case 'rebuilding':
         return 'Rebuilding container images...';
       case 'no_provider':
@@ -284,7 +262,7 @@ export class ShellComponent implements OnInit, OnDestroy {
   /** Re-reads the secret store status whenever the active project changes. */
   constructor() {
     effect(() => {
-      if (this.projectState.activeProject() === null) return;
+      if (this.projectState.viewProject() === null) return;
       untracked(() => {
         void this.secretStore.refresh();
       });
@@ -387,9 +365,12 @@ export class ShellComponent implements OnInit, OnDestroy {
         return;
       case 't':
       case 'n':
-        if (this.chat.canOpenTab()) {
-          event.preventDefault();
-          void this.chat.openTab();
+        if (!this.chat.canOpenTab()) return;
+        event.preventDefault();
+        if (event.shiftKey && key.toLowerCase() === 'n') {
+          if (this.chatViewReady()) this.ui.requestNewTabMenu();
+        } else {
+          void this.chat.openTabInCurrentProject();
         }
         return;
       case 'w':
@@ -405,20 +386,9 @@ export class ShellComponent implements OnInit, OnDestroy {
     }
   }
 
-  /** Retries the container lifecycle (used by the error banner). */
-  retry(): void {
-    void this.projectState.retry();
-  }
-
   /** Retries the system check (prereqs + security) on check_failed. */
   retryCheck(): void {
     this.projectState.ensureContainersRunning();
-  }
-
-  /** Clears the active error banner. */
-  async dismiss(): Promise<void> {
-    await this.projectState.dismissError();
-    this.cdr.markForCheck();
   }
 
   /** Tears down the projectState, router, notification-click and Ctrl+Tab key subscriptions. */
@@ -489,6 +459,6 @@ export class ShellComponent implements OnInit, OnDestroy {
   }
 
   private chatViewReady(): boolean {
-    return this.activeViewId() === 'chat' && this.projectState.status() === 'ready';
+    return this.activeViewId() === 'chat' && this.chat.activeTabStatus() === 'ready';
   }
 }

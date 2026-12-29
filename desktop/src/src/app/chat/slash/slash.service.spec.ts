@@ -507,27 +507,18 @@ describe('SlashService refresh on project ready', () => {
   });
 
   function signIn(): void {
-    state.forceUnconfigured();
-    state.applyAuthStatus(READY);
+    state.forceUnconfigured('acme');
+    state.applyAuthStatus('acme', READY);
   }
 
   it('refreshes the active project once per project-ready event', () => {
-    state.activeProject.set('acme');
-
     signIn();
 
     expect(tauri.invokeMock).toHaveBeenCalledTimes(1);
     expect(tauri.invokeMock).toHaveBeenCalledWith('list_slash_commands', { projectId: 'acme' });
   });
 
-  it('does not refresh on project ready without an active project', () => {
-    signIn();
-
-    expect(tauri.invokeMock).not.toHaveBeenCalled();
-  });
-
   it('stops refreshing once its injector is destroyed', () => {
-    state.activeProject.set('acme');
     TestBed.resetTestingModule();
 
     signIn();

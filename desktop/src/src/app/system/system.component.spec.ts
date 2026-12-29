@@ -26,7 +26,7 @@ describe('SystemComponent', () => {
       providers: [{ provide: TauriService, useValue: mockTauri }, provideRouter([])],
     }).compileComponents();
 
-    TestBed.inject(ProjectStateService).activeProject.set('demo');
+    TestBed.inject(ProjectStateService).viewProject.set('demo');
     fixture = TestBed.createComponent(SystemComponent);
     component = fixture.componentInstance;
   });

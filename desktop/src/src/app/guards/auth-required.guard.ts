@@ -7,5 +7,7 @@ import { ProjectStateService } from '../services/project-state.service';
 export const authRequiredGuard: CanActivateFn = () => {
   const router = inject(Router);
   const projectState = inject(ProjectStateService);
-  return projectState.status() === 'auth_required' ? router.createUrlTree(['/settings']) : true;
+  return projectState.statusOf(projectState.viewProject()) === 'auth_required'
+    ? router.createUrlTree(['/settings'])
+    : true;
 };

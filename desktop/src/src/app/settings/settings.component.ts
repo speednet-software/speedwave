@@ -251,7 +251,7 @@ const MODE_CARDS: readonly ModeCard[] = THEME_MODES.map((id) => ({
   `,
 })
 export class SettingsComponent implements OnInit, OnDestroy {
-  readonly activeProject = computed(() => this.projectState.activeProject());
+  readonly activeProject = computed(() => this.projectState.viewProject());
   error = '';
   llmProvider = 'anthropic';
 

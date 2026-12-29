@@ -10,7 +10,7 @@ import {
 import { Clipboard } from '@angular/cdk/clipboard';
 import { TauriService } from './tauri.service';
 import { closeChatTab, resetChatTabs, tabOwningTranscript } from './tauri-commands.generated';
-import { ProjectStateService } from './project-state.service';
+import { ProjectStateService, type ProjectStatus } from './project-state.service';
 import { AnthropicModelsService } from './anthropic-models.service';
 import { ClaudeControlService } from './claude-control.service';
 import { PlanUsageService } from './plan-usage.service';
@@ -106,7 +106,7 @@ export class ChatStateService {
   private readonly deps: ChatStoreDeps;
 
   private listenerSetup: Promise<void> | null = null;
-  private _sawSwitching = false;
+  private readonly noTab: ChatSessionStore;
   private _resumeDecider: (() => Promise<'resume' | 'fresh'>) | null = null;
   private _backendTabsReset = false;
   private _recentTabIds: readonly string[] = [];
@@ -129,11 +129,17 @@ export class ChatStateService {
   /** Tab id currently shown in the UI. */
   readonly activeTabId: Signal<string> = this._activeTabId.asReadonly();
   /** Store backing the active tab; every facade delegation flows through this. */
-  readonly activeStore: Signal<ChatSessionStore> = computed(() => {
-    const store = this._tabs().get(this._activeTabId());
-    if (!store) throw new Error(`[chat-state] no store for active tab ${this._activeTabId()}`);
-    return store;
-  });
+  readonly activeStore: Signal<ChatSessionStore> = computed(
+    () => this._tabs().get(this._activeTabId()) ?? this.noTab
+  );
+  /** Project of the active tab; null while no tab is open. */
+  readonly activeTabProject: Signal<string | null> = computed(
+    () => this.activeStore().project || null
+  );
+  /** Start status of the active tab's project. */
+  readonly activeTabStatus: Signal<ProjectStatus> = computed(() =>
+    this.projectState.statusOf(this.activeTabProject())
+  );
   readonly canOpenTab: Signal<boolean> = computed(() => this._tabs().size < MAX_CHAT_TABS);
   private readonly _lastTitleChange = signal<ChatTitleChangedEvent | null>(null);
   readonly lastTitleChange: Signal<ChatTitleChangedEvent | null> =
@@ -156,12 +162,17 @@ export class ChatStateService {
       slash: this.slash,
       ensureListeners: () => this.ensureListeners(),
     };
-    const initial = this.makeStore();
-    this._tabs.set(new Map([[initial.tabId, initial]]));
-    this.setActiveTab(initial.tabId);
+    this.noTab = new ChatSessionStore('', '', this.deps);
 
     effect(() => {
-      const project = this.projectState.activeProject();
+      const project = this.projectState.defaultProject();
+      if (project !== null && this._tabs().size === 0) {
+        untracked(() => this.openInitialTab(project));
+      }
+    });
+
+    effect(() => {
+      const project = this.activeTabProject();
       if (!project || this.control.sessionInfoState(project).state !== 'ready') return;
       untracked(() => void this.activeStore().refreshControlData());
     });
@@ -174,8 +185,16 @@ export class ChatStateService {
     });
   }
 
-  private makeStore(): ChatSessionStore {
-    return new ChatSessionStore(crypto.randomUUID(), this.deps);
+  private makeStore(project: string): ChatSessionStore {
+    return new ChatSessionStore(crypto.randomUUID(), project, this.deps);
+  }
+
+  private openInitialTab(project: string): ChatSessionStore {
+    const store = this.makeStore(project);
+    store.setResumeDecider(this._resumeDecider);
+    this._tabs.set(new Map([[store.tabId, store]]));
+    this.setActiveTab(store.tabId);
+    return store;
   }
 
   private addStore(store: ChatSessionStore): void {
@@ -215,15 +234,16 @@ export class ChatStateService {
   }
 
   /**
-   * Creates a new tab, eagerly starts its backend session, and activates it.
+   * Creates a new tab in a project, eagerly starts its backend session, and activates it.
+   * @param project - The project the tab belongs to for its whole life.
    * @returns The new tab's id.
    */
-  async openTab(): Promise<string> {
+  async openTab(project: string): Promise<string> {
     if (this._closingTabs.size > 0) await this.closingTabsSettled();
     if (!this.canOpenTab()) {
       throw new Error(`Cannot open more than ${MAX_CHAT_TABS} chat tabs`);
     }
-    const store = this.makeStore();
+    const store = this.makeStore(project);
     store.setResumeDecider(this._resumeDecider);
     this.addStore(store);
     await store.init();
@@ -231,8 +251,16 @@ export class ChatStateService {
     return store.tabId;
   }
 
-  private async openTabResuming(sessionId: string): Promise<void> {
-    const store = this.makeStore();
+  /**
+   * Opens a tab in the project of the active tab, else in the default project.
+   * @returns The new tab's id.
+   */
+  openTabInCurrentProject(): Promise<string> {
+    return this.openTab(this.activeTabProject() ?? this.projectState.defaultProject() ?? '');
+  }
+
+  private async openTabResuming(sessionId: string, project: string): Promise<void> {
+    const store = this.makeStore(project);
     store.setResumeDecider(this._resumeDecider);
     this.addStore(store);
     await this.ensureListeners();
@@ -271,7 +299,7 @@ export class ChatStateService {
     const teardown = this.trackClosing(this.teardownTab(store));
 
     if (remaining.size === 0) {
-      const fresh = this.makeStore();
+      const fresh = this.makeStore(this.projectState.defaultProject() ?? store.project);
       fresh.setResumeDecider(this._resumeDecider);
       const transitional = new Map(this._tabs());
       transitional.set(fresh.tabId, fresh);
@@ -389,7 +417,7 @@ export class ChatStateService {
       return;
     }
     if (this.canOpenTab()) {
-      await this.openTabResuming(sessionId);
+      await this.openTabResuming(sessionId, this.activeTabProject() ?? '');
       return;
     }
     await this.activeStore().resumeConversation(sessionId);
@@ -529,7 +557,7 @@ export class ChatStateService {
 
   readonly newChatBlockedReason: Signal<string> = computed(() => {
     if (!this.canOpenTab()) return NEW_CHAT_TAB_LIMIT;
-    return projectBlockedReason(this.projectState);
+    return projectBlockedReason(this.projectState, this.activeTabProject());
   });
 
   readonly sessionStartInFlightFromState: Signal<boolean> = computed(() =>
@@ -594,7 +622,7 @@ export class ChatStateService {
       await this.setupTitleChangedListener();
       this.setupProjectStateListeners();
       this.setupRestartResumeListeners();
-      void this.activeStore().refreshLlmConfigCache();
+      void this.refreshLlmConfigCacheAll();
     })().catch((err: unknown) => {
       this.listenerSetup = null;
       throw err;
@@ -612,6 +640,10 @@ export class ChatStateService {
         this.log.warn(`[chat-state] init: reset_chat_tabs invoke failed: ${String(err)}`);
       }
     }
+    if (this._tabs().size === 0) {
+      const project = this.projectState.defaultProject();
+      if (project !== null) this.openInitialTab(project);
+    }
     return this.activeStore().init();
   }
 
@@ -622,7 +654,7 @@ export class ChatStateService {
   async openNewChat(): Promise<string> {
     const blocked = this.newChatBlockedReason();
     if (blocked) throw new Error(blocked);
-    return this.openTab();
+    return this.openTabInCurrentProject();
   }
 
   /**
@@ -739,33 +771,25 @@ export class ChatStateService {
 
   private setupProjectStateListeners(): void {
     this.projectState.onChange(() => {
-      const status = this.projectState.status();
-      const project = this.projectState.activeProject();
-      if (project && (status === 'no_provider' || status === 'auth_required')) {
-        this.planUsage.drop(project);
-      }
-      if (status === 'switching') {
-        this._sawSwitching = true;
-        this.resetTabsForProjectSwitch();
-      } else if (status === 'ready') {
-        for (const store of this._tabs().values()) store.releaseAuthFailure();
-        void this.refreshLlmConfigCache();
-        if (this._sawSwitching) {
-          this._sawSwitching = false;
-          void this.activeStore().startChatSession();
+      for (const store of this._tabs().values()) {
+        const status = this.projectState.statusOf(store.project);
+        if (status === 'no_provider' || status === 'auth_required') {
+          this.planUsage.drop(store.project);
         }
       }
     });
-  }
-
-  private resetTabsForProjectSwitch(): void {
-    for (const store of this._tabs().values()) {
-      store.dispose();
-    }
-    const fresh = this.makeStore();
-    fresh.setResumeDecider(this._resumeDecider);
-    this._tabs.set(new Map([[fresh.tabId, fresh]]));
-    this.setActiveTab(fresh.tabId);
+    this.projectState.onProjectRemoved((project) => {
+      for (const store of Array.from(this._tabs().values())) {
+        if (store.project === project) void this.closeTab(store.tabId);
+      }
+    });
+    this.projectState.onProjectReady((project) => {
+      for (const store of this._tabs().values()) {
+        if (store.project !== project) continue;
+        store.releaseAuthFailure();
+        void store.refreshLlmConfigCache();
+      }
+    });
   }
 
   private setupRestartResumeListeners(): void {
@@ -795,8 +819,7 @@ export class ChatStateService {
       await this.tauri.listen<ClaudeModelSwitchFailedEvent>(
         CLAUDE_MODEL_SWITCH_FAILED_EVENT,
         (event) => {
-          const { project, tab_id, model, reason } = event.payload;
-          if (project !== this.projectState.activeProject()) return;
+          const { tab_id, model, reason } = event.payload;
           this._tabs().get(tab_id)?.reportModelSwitchFailed(model, reason);
         }
       );
@@ -808,8 +831,7 @@ export class ChatStateService {
   private async setupSessionEventListener(): Promise<void> {
     try {
       await this.tauri.listen<ChatSessionEvent>(CHAT_SESSION_EVENT, (event) => {
-        const { project, tab_id, kind } = event.payload;
-        if (project !== this.projectState.activeProject()) return;
+        const { tab_id, kind } = event.payload;
         if (tab_id === this._activeTabId() && this.activeTabSeen()) return;
         this._tabs().get(tab_id)?.markUnseen(kind);
       });
@@ -822,7 +844,6 @@ export class ChatStateService {
     try {
       await this.tauri.listen<ChatTitleChangedEvent>(CHAT_TITLE_CHANGED_EVENT, (event) => {
         const change = event.payload;
-        if (change.project !== this.projectState.activeProject()) return;
         this._tabs().get(change.tab_id)?.applyTitle(change.session_id, change.title);
         this._lastTitleChange.set(change);
       });
@@ -840,8 +861,10 @@ export class ChatStateService {
     } catch (err) {
       if (this.tauri.isRunningInTauri()) {
         this.log.error(`[chat-state] Failed to set up stream listener: ${String(err)}`);
-        this.projectState.status.set('error');
-        this.projectState.error = `Failed to set up stream listener: ${err}`;
+        this.projectState.failStart(
+          this.projectState.defaultProject() ?? '',
+          `Failed to set up stream listener: ${err}`
+        );
       }
     }
   }

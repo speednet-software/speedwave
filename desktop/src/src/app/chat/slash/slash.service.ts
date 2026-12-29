@@ -80,10 +80,7 @@ export class SlashService {
   /** Refreshes the active project once per project-ready event, for the app's lifetime. */
   constructor() {
     const projectState = inject(ProjectStateService);
-    const unsubscribe = projectState.onProjectReady(() => {
-      const id = projectState.activeProject();
-      if (id) void this.refresh(id);
-    });
+    const unsubscribe = projectState.onProjectReady((project) => void this.refresh(project));
     inject(DestroyRef).onDestroy(unsubscribe);
   }
 

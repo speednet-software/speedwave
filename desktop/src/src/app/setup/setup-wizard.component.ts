@@ -145,15 +145,15 @@ export class SetupWizardComponent {
       status: 'pending',
     },
     {
-      id: 'build_images',
-      title: 'build images',
-      description: 'Build container images',
-      status: 'pending',
-    },
-    {
       id: 'create_project',
       title: 'create your first project',
       description: 'Pick the folder Claude will work in',
+      status: 'pending',
+    },
+    {
+      id: 'build_images',
+      title: 'build images',
+      description: 'Build container images',
       status: 'pending',
     },
     {
@@ -252,27 +252,27 @@ export class SetupWizardComponent {
   }
 
   /**
-   * Marks step 3 done and continues auto-steps after the project is created.
+   * Marks the project step done and continues auto-steps after the project is created.
    * @param payload - Name and directory of the freshly created project.
    */
   async onProjectCreated(payload: CreatedProject): Promise<void> {
     this.projectName.set(payload.name);
     this.projectDir.set(payload.dir);
-    this.setStep(3, 'done');
-    this.currentStepIndexSig.set(4);
+    this.setStep(2, 'done');
+    this.currentStepIndexSig.set(3);
     this.phase.set('progress');
     this.cdr.markForCheck();
-    await this.runFromStep(4);
+    await this.runFromStep(3);
   }
 
   private async runAutoSteps(): Promise<void> {
     try {
       const result = await listProjects<{
         projects: Array<{ name: string; dir: string }>;
-        active_project: string | null;
+        default_project: string | null;
       }>(this.tauri);
       this.existingProjects = result.projects;
-      this.activeProject = result.active_project;
+      this.activeProject = result.default_project;
     } catch {
       this.existingProjects = [];
       this.activeProject = null;
@@ -285,17 +285,17 @@ export class SetupWizardComponent {
     for (let i = start; i < list.length; i++) {
       this.currentStepIndexSig.set(i);
 
-      if (i === 3) {
+      if (i === 2) {
         if (this.existingProjects.length > 0) {
           const active = this.existingProjects.find((p) => p.name === this.activeProject);
           const selected = active ?? this.existingProjects[0];
           this.projectName.set(selected.name);
           this.projectDir.set(selected.dir);
-          this.setStep(3, 'done', `Using existing project: ${this.projectName()}`);
+          this.setStep(2, 'done', `Using existing project: ${this.projectName()}`);
           continue;
         }
         this.phase.set('project');
-        this.setStep(3, 'active', 'Waiting for project details...');
+        this.setStep(2, 'active', 'Waiting for project details...');
         return;
       }
 
@@ -333,9 +333,9 @@ export class SetupWizardComponent {
           await initVm(this.tauri);
           this.setStep(1, 'done');
           break;
-        case 2:
-          await buildImages(this.tauri);
-          this.setStep(2, 'done');
+        case 3:
+          await buildImages(this.tauri, { project: this.projectName() });
+          this.setStep(3, 'done');
           break;
         case 4:
           await deferContainerStart(this.tauri, { project: this.projectName() });
@@ -362,7 +362,7 @@ export class SetupWizardComponent {
         return 'Detecting container runtime...';
       case 1:
         return 'Initializing virtual machine...';
-      case 2:
+      case 3:
         return 'Building container images for enabled integrations (this may take a few minutes)...';
       case 4:
         return 'Deferring container start...';

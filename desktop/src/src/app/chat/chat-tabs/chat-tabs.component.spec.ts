@@ -7,8 +7,20 @@ import { ChatTabsComponent } from './chat-tabs.component';
 import { ChatStateService, MAX_CHAT_TABS } from '../../services/chat-state.service';
 import type { ChatMessage } from '../../models/chat';
 import type { ChatSessionEventKind } from '../../models/notifications';
+import { ProjectAccessService } from '../../services/project-access.service';
+import { ProjectStateService, type ProjectStart } from '../../services/project-state.service';
+import { TauriService } from '../../services/tauri.service';
+import { LoggerService } from '../../services/logger.service';
+import { UiStateService } from '../../services/ui-state.service';
+import { MockTauriService } from '../../testing/mock-tauri.service';
+import { makeMockLogger } from '../../testing/mock-logger';
 
 class FakeStore {
+  readonly projectStart = signal<ProjectStart>({
+    status: 'ready',
+    error: '',
+    failedStep: null,
+  });
   private readonly _messages = signal<readonly ChatMessage[]>([]);
   private readonly _streaming = signal(false);
   private readonly _ended = signal(false);
@@ -19,6 +31,8 @@ class FakeStore {
   readonly sessionEnded = this._ended.asReadonly();
   readonly unseenEvent = this._unseen.asReadonly();
   readonly title = this._title.asReadonly();
+
+  constructor(readonly project = 'acme') {}
 
   setMessages(msgs: readonly ChatMessage[]): void {
     this._messages.set(msgs);
@@ -48,9 +62,11 @@ class FakeChatState {
 
   readonly tabs = this._tabs.asReadonly();
   readonly activeTabId = this._activeTabId.asReadonly();
+  readonly activeTabProject = signal('acme');
   readonly canOpenTab = this._canOpenTab.asReadonly();
 
   readonly openTab = vi.fn().mockResolvedValue('new-tab-id');
+  readonly openTabInCurrentProject = vi.fn().mockResolvedValue('new-tab-id');
   readonly requestCloseTab = vi.fn().mockResolvedValue(undefined);
   readonly activateTab = vi.fn((id: string) => this._activeTabId.set(id));
   readonly moveTab = vi.fn();
@@ -88,7 +104,11 @@ describe('ChatTabsComponent', () => {
     chat = new FakeChatState();
     await TestBed.configureTestingModule({
       imports: [ChatTabsComponent],
-      providers: [{ provide: ChatStateService, useValue: chat }],
+      providers: [
+        { provide: ChatStateService, useValue: chat },
+        { provide: TauriService, useValue: new MockTauriService() },
+        { provide: LoggerService, useValue: makeMockLogger() },
+      ],
     }).compileComponents();
 
     fixture = TestBed.createComponent(ChatTabsComponent);
@@ -363,7 +383,7 @@ describe('ChatTabsComponent', () => {
     expect(tabEls()[0].querySelector('[data-testid="chat-tab-ended"]')).not.toBeNull();
   });
 
-  it('opens a new tab when the plus button is clicked', () => {
+  it("opens a new tab in the current tab's project when the plus button is clicked", () => {
     const store = new FakeStore();
     chat.setTabs([['t1', store]]);
     fixture.detectChanges();
@@ -373,7 +393,8 @@ describe('ChatTabsComponent', () => {
     ) as HTMLButtonElement;
     plus.click();
 
-    expect(chat.openTab).toHaveBeenCalled();
+    expect(chat.openTabInCurrentProject).toHaveBeenCalled();
+    expect(chat.openTab).not.toHaveBeenCalled();
   });
 
   it('disables the plus button at the tab cap and shows a tooltip', () => {
@@ -386,10 +407,10 @@ describe('ChatTabsComponent', () => {
       '[data-testid="chat-tabs-new"]'
     ) as HTMLButtonElement;
     expect(plus.disabled).toBe(true);
-    expect(plus.title).toBe(`Maximum ${MAX_CHAT_TABS} tabs`);
+    expect(plus.title).toBe(`Maximum ${MAX_CHAT_TABS} tabs. Close a tab to open another.`);
   });
 
-  it('leaves the plus button enabled with a "New tab (⌘N)" tooltip below the cap', () => {
+  it('leaves the plus button enabled with a tooltip naming the project below the cap', () => {
     const store = new FakeStore();
     chat.setTabs([['t1', store]]);
     chat.setCanOpenTab(true);
@@ -399,7 +420,7 @@ describe('ChatTabsComponent', () => {
       '[data-testid="chat-tabs-new"]'
     ) as HTMLButtonElement;
     expect(plus.disabled).toBe(false);
-    expect(plus.title).toBe('New tab (⌘N)');
+    expect(plus.title).toBe('New tab in acme (⌘N)');
   });
 
   it('exposes tab semantics for accessibility (role on the focusable button, labels)', () => {
@@ -768,5 +789,116 @@ describe('ChatTabsComponent', () => {
     expect(host.classList.contains('flex-1')).toBe(true);
     expect(host.classList.contains('min-w-0')).toBe(true);
     expect(host.getAttribute('data-testid')).toBe('chat-tabs');
+  });
+  describe('project of a tab', () => {
+    it("shows the project square with the initials of the tab's project", () => {
+      chat.setTabs([
+        ['t1', new FakeStore('acme-bank-core')],
+        ['t2', new FakeStore('resql')],
+      ]);
+      fixture.detectChanges();
+
+      const squares = fixture.nativeElement.querySelectorAll('[data-testid="project-square"]');
+      expect(Array.from(squares).map((el) => (el as HTMLElement).textContent!.trim())).toEqual([
+        'ab',
+        're',
+      ]);
+    });
+
+    it('shows a padlock only on tabs of a read-only project', () => {
+      TestBed.inject(ProjectAccessService).record('locked', true);
+      TestBed.inject(ProjectAccessService).record('open', false);
+      chat.setTabs([
+        ['t1', new FakeStore('locked')],
+        ['t2', new FakeStore('open')],
+      ]);
+      fixture.detectChanges();
+
+      const [first, second] = tabEls();
+      expect(first.querySelector('[data-testid="chat-tab-read-only"]')).not.toBeNull();
+      expect(second.querySelector('[data-testid="chat-tab-read-only"]')).toBeNull();
+    });
+
+    it('marks a tab whose project failed to start, also when it is not the active tab', () => {
+      const failed = new FakeStore('acme');
+      failed.projectStart.set({ status: 'error', error: 'boom', failedStep: 'starting' });
+      chat.setTabs([
+        ['t1', new FakeStore('other')],
+        ['t2', failed],
+      ]);
+      chat.setActive('t1');
+      fixture.detectChanges();
+
+      const [first, second] = tabEls();
+      expect(first.querySelector('[data-testid="chat-tab-failed"]')).toBeNull();
+      expect(second.querySelector('[data-testid="chat-tab-failed"]')).not.toBeNull();
+    });
+  });
+
+  describe('new tab menu', () => {
+    function arrow(): HTMLButtonElement {
+      return fixture.nativeElement.querySelector(
+        '[data-testid="chat-tabs-new-menu"]'
+      ) as HTMLButtonElement;
+    }
+
+    function items(): HTMLElement[] {
+      return Array.from(
+        fixture.nativeElement.querySelectorAll('[data-testid="chat-tabs-menu-item"]')
+      );
+    }
+
+    beforeEach(() => {
+      const state = TestBed.inject(ProjectStateService);
+      state.projects.set([
+        { name: 'zeta', dir: '/z' },
+        { name: 'alpha', dir: '/a' },
+        { name: 'mid', dir: '/m' },
+      ]);
+      state.defaultProject.set('alpha');
+      chat.setTabs([['t1', new FakeStore()]]);
+    });
+
+    it('lists the projects in registry order and marks the default', () => {
+      fixture.detectChanges();
+      arrow().click();
+      fixture.detectChanges();
+
+      expect(items().map((el) => el.dataset['project'])).toEqual(['zeta', 'alpha', 'mid']);
+      expect(items().map((el) => el.dataset['default'] ?? null)).toEqual([null, 'true', null]);
+    });
+
+    it('opens a tab in the chosen project and closes the menu', () => {
+      fixture.detectChanges();
+      arrow().click();
+      fixture.detectChanges();
+
+      items()[2].click();
+      fixture.detectChanges();
+
+      expect(chat.openTab).toHaveBeenCalledWith('mid');
+      expect(fixture.nativeElement.querySelector('[data-testid="chat-tabs-menu"]')).toBeNull();
+    });
+
+    it('opens when the shell requests it with the keyboard shortcut', () => {
+      fixture.detectChanges();
+
+      TestBed.inject(UiStateService).requestNewTabMenu();
+      fixture.detectChanges();
+
+      expect(items()).toHaveLength(3);
+    });
+
+    it('is disabled at the tab limit with the limit tooltip, and the shortcut opens nothing', () => {
+      chat.setCanOpenTab(false);
+      fixture.detectChanges();
+
+      expect(arrow().disabled).toBe(true);
+      expect(arrow().title).toBe(`Maximum ${MAX_CHAT_TABS} tabs. Close a tab to open another.`);
+
+      TestBed.inject(UiStateService).requestNewTabMenu();
+      fixture.detectChanges();
+      expect(items()).toHaveLength(0);
+    });
   });
 });
