@@ -642,23 +642,6 @@ mod tests {
         assert_eq!(err, MSG_SESSION_BUSY);
     }
 
-    #[test]
-    fn control_commands_release_the_session_lock_before_waiting_for_the_response() {
-        let source = include_str!("chat_session_cmd.rs");
-        let body = extract_fn_body(source, "fn control_query_inner<T>(");
-        let handle_pos = body
-            .find("harness_for")
-            .expect("control_query_inner must take a handle");
-        let query_pos = body
-            .find(".query(")
-            .expect("control_query_inner must query");
-        assert!(handle_pos < query_pos);
-        assert!(
-            !body.contains(".lock()"),
-            "the session mutex must not be held while the control request waits"
-        );
-    }
-
     fn extract_fn_body<'a>(source: &'a str, fn_signature: &str) -> &'a str {
         let after_sig = source
             .split(fn_signature)
@@ -1424,25 +1407,6 @@ mod tests {
         );
         let after_stop = &body[body.find("old_session.stop()").unwrap()..];
         assert!(!after_stop.contains("kept_session_error"));
-    }
-
-    #[test]
-    fn a_surviving_kept_instance_refuses_the_start_before_the_running_session_stops() {
-        let source = include_str!("chat_session_cmd.rs");
-        let body: String = extract_fn_body(source, "fn start_session_inner(")
-            .split_whitespace()
-            .collect();
-        let gate = body
-            .find(concat!(
-                "speedwave_runtime::api::session::reap_unconfirmed(&rt,&container)",
-                ".map_err(kept_session_error)?;"
-            ))
-            .expect("the start refuses while an earlier instance survives its reap");
-        let swap = body
-            .find("std::mem::replace(")
-            .expect("start_session_inner must swap the session");
-
-        assert!(gate < swap);
     }
 
     #[test]

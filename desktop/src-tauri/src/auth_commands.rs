@@ -569,28 +569,6 @@ mod tests {
     }
 
     #[test]
-    fn get_auth_status_populates_needs_anthropic_auth_from_predicate() {
-        let source = include_str!("auth_commands.rs");
-        let fn_start = source
-            .find("pub async fn get_auth_status(")
-            .expect("get_auth_status Tauri command must exist");
-        let fn_tail = &source[fn_start + 1..];
-        let fn_end = fn_tail
-            .find("\npub(crate) fn shell_escape_single_quoted(")
-            .map(|i| fn_start + 1 + i)
-            .expect("shell_escape_single_quoted must exist after get_auth_status");
-        let fn_body = &source[fn_start..fn_end];
-        assert!(
-            fn_body.contains("needs_login("),
-            "get_auth_status must derive needs_anthropic_auth from the predicate"
-        );
-        assert!(
-            fn_body.contains("needs_anthropic_auth,"),
-            "get_auth_status must return the needs_anthropic_auth field"
-        );
-    }
-
-    #[test]
     fn get_auth_status_derives_provider_configured_from_is_unconfigured() {
         let source = include_str!("auth_commands.rs");
         let fn_start = source

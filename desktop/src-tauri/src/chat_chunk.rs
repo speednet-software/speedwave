@@ -320,23 +320,136 @@ mod tests {
         assert_eq!(ts_chunk_type_tags(body), vec!["Bar", "Baz"]);
     }
 
+    const EVENT_VARIANTS: usize = 18;
+
+    fn variant_index(event: &StreamEvent) -> usize {
+        match event {
+            StreamEvent::Text { .. } => 0,
+            StreamEvent::Thinking { .. } => 1,
+            StreamEvent::ToolStart { .. } => 2,
+            StreamEvent::ToolInputDelta { .. } => 3,
+            StreamEvent::ToolInputComplete { .. } => 4,
+            StreamEvent::ToolResult { .. } => 5,
+            StreamEvent::Result { .. } => 6,
+            StreamEvent::AskUserQuestion { .. } => 7,
+            StreamEvent::Error { .. } => 8,
+            StreamEvent::SystemInit { .. } => 9,
+            StreamEvent::RateLimit { .. } => 10,
+            StreamEvent::UserMessageCommit { .. } => 11,
+            StreamEvent::ControlChip { .. } => 12,
+            StreamEvent::QueueDrained { .. } => 13,
+            StreamEvent::TurnStarted { .. } => 14,
+            StreamEvent::SubagentActivity { .. } => 15,
+            StreamEvent::TaskStatus { .. } => 16,
+            StreamEvent::WorkflowProgress { .. } => 17,
+        }
+    }
+
+    fn one_event_of_each_variant() -> Vec<StreamEvent> {
+        let id = || "t1".to_string();
+        vec![
+            StreamEvent::Text { content: id() },
+            StreamEvent::Thinking { content: id() },
+            StreamEvent::ToolStart {
+                tool_id: id(),
+                tool_name: id(),
+                kind: ToolKind::Read,
+            },
+            StreamEvent::ToolInputDelta {
+                tool_id: id(),
+                partial_json: id(),
+            },
+            StreamEvent::ToolInputComplete {
+                tool_id: id(),
+                input: generic_input("{}"),
+            },
+            StreamEvent::ToolResult {
+                tool_id: id(),
+                content: id(),
+                is_error: false,
+            },
+            StreamEvent::Result {
+                session_id: id(),
+                total_cost: None,
+                usage: None,
+                result_text: None,
+                context_window_size: None,
+                assistant_uuid: None,
+                turn_usage: None,
+                turn_cost: None,
+                model: None,
+                context_usage: None,
+                response_ids: Vec::new(),
+            },
+            StreamEvent::AskUserQuestion {
+                tool_id: id(),
+                questions: Vec::new(),
+                current_index: 0,
+            },
+            StreamEvent::Error {
+                content: id(),
+                turn_ended: false,
+                kind: None,
+                response_ids: Vec::new(),
+            },
+            StreamEvent::SystemInit {
+                model: id(),
+                session_id: None,
+                slash_commands: None,
+            },
+            StreamEvent::RateLimit {
+                status: id(),
+                rate_limit_type: None,
+                utilization_percent: None,
+                resets_at: None,
+                overage_status: None,
+                is_using_overage: None,
+            },
+            StreamEvent::UserMessageCommit { uuid: id() },
+            StreamEvent::ControlChip {
+                command: id(),
+                argument: id(),
+                uuid: None,
+            },
+            StreamEvent::QueueDrained {
+                session_id: id(),
+                text: id(),
+            },
+            StreamEvent::TurnStarted {
+                origin: TurnOrigin::User,
+            },
+            StreamEvent::SubagentActivity {
+                parent_tool_id: id(),
+                tool_id: id(),
+                tool_name: id(),
+                kind: ToolKind::Read,
+                input: generic_input("{}"),
+            },
+            StreamEvent::TaskStatus {
+                tool_id: id(),
+                status: TaskState::Running,
+                summary: id(),
+            },
+            StreamEvent::WorkflowProgress {
+                tool_id: id(),
+                phases: Vec::new(),
+                agents: Vec::new(),
+            },
+        ]
+    }
+
     #[test]
     fn stream_chunk_variant_set_matches_ts_union() {
-        let rust_src =
-            include_str!("../../../crates/speedwave-runtime/src/harness_session/events.rs");
-        let start = rust_src
-            .find("pub enum StreamEvent {")
-            .expect("events.rs must declare `pub enum StreamEvent`");
-        let mut rust: Vec<String> = rust_src[start..]
-            .lines()
-            .skip(1)
-            .take_while(|l| *l != "}")
-            .filter(|l| l.starts_with("    ") && !l.starts_with("     "))
-            .map(|l| l.trim())
-            .filter(|l| !l.starts_with("//") && !l.starts_with('#'))
-            .filter_map(|l| l.split(|c: char| !c.is_alphanumeric()).next())
-            .filter(|s| !s.is_empty())
-            .map(String::from)
+        let events = one_event_of_each_variant();
+        let mut indexes: Vec<usize> = events.iter().map(variant_index).collect();
+        indexes.sort_unstable();
+        assert_eq!(indexes, (0..EVENT_VARIANTS).collect::<Vec<_>>());
+        let mut rust: Vec<String> = events
+            .iter()
+            .map(|event| {
+                let wire = serde_json::to_value(event).unwrap();
+                wire["chunk_type"].as_str().unwrap().to_string()
+            })
             .collect();
         rust.sort();
 
