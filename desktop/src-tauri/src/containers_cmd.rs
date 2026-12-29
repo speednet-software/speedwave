@@ -443,6 +443,7 @@ pub async fn add_project(
     {
         log::warn!("clearing the chat sessions after adding the project did not finish: {je}");
     }
+    crate::chat_cards_cmd::close_all_cards().await;
 
     crate::browser::sync_with_active_project();
 

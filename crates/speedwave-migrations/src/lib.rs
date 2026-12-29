@@ -3,6 +3,7 @@
 
 mod legacy_files;
 mod secrets_at_rest;
+mod session_id_files;
 mod settings_files;
 
 use std::path::Path;
@@ -15,6 +16,7 @@ const MIGRATIONS: &[Migration] = &[
     secrets_at_rest::MIGRATION,
     settings_files::MIGRATION,
     legacy_files::MIGRATION,
+    session_id_files::MIGRATION,
 ];
 
 struct Migration {
@@ -119,7 +121,12 @@ mod tests {
 
         assert_eq!(
             report.executed,
-            vec!["secrets_at_rest", "settings_files", "legacy_files"]
+            vec![
+                "secrets_at_rest",
+                "settings_files",
+                "legacy_files",
+                "session_id_files"
+            ]
         );
         assert!(report.failed().is_empty());
         assert!(report.failures.is_empty());
@@ -205,7 +212,12 @@ mod tests {
 
         assert_eq!(
             report.executed,
-            vec!["secrets_at_rest", "settings_files", "legacy_files"]
+            vec![
+                "secrets_at_rest",
+                "settings_files",
+                "legacy_files",
+                "session_id_files"
+            ]
         );
         assert!(!tmp.path().join("mcp-os-pid").exists());
     }
@@ -355,7 +367,12 @@ mod tests {
         );
         assert_eq!(
             report.executed,
-            vec!["secrets_at_rest", "settings_files", "legacy_files"]
+            vec![
+                "secrets_at_rest",
+                "settings_files",
+                "legacy_files",
+                "session_id_files"
+            ]
         );
         assert!(!legacy.exists());
         holder.join().unwrap();
@@ -387,7 +404,12 @@ mod tests {
             let report = handle.join().unwrap().unwrap();
             assert_eq!(
                 report.executed,
-                vec!["secrets_at_rest", "settings_files", "legacy_files"]
+                vec![
+                    "secrets_at_rest",
+                    "settings_files",
+                    "legacy_files",
+                    "session_id_files"
+                ]
             );
             assert!(report.failed().is_empty());
         }

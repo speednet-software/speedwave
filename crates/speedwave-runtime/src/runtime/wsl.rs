@@ -50,6 +50,9 @@ const ROOT_SCRIPT_FILE_PREFIX: &str = "/run/speedwave-vm-exec";
 
 const UNC_SEPARATORS: [char; 2] = ['\\', '/'];
 
+#[cfg(windows)]
+const WSL_VM_PROCESS_IMAGES: [&str; 2] = ["vmmemWSL", "vmmem"];
+
 #[cfg(any(target_os = "windows", test))]
 fn lists_no_distributions(err: &anyhow::Error) -> bool {
     let msg = err.to_string();
@@ -531,6 +534,25 @@ impl ContainerRuntime for WslRuntime {
         self.nerdctl_bounded(&args)
     }
 
+    fn engine_stats(&self, ids: &[String]) -> anyhow::Result<String> {
+        self.nerdctl_bounded(&super::stats_args(ids))
+    }
+
+    fn vm_meminfo(&self) -> anyhow::Result<String> {
+        self.runner.run_bounded(
+            "wsl.exe",
+            &["-d", self.distro(), "--", "cat", "/proc/meminfo"],
+            consts::CONTAINER_EXEC_PROBE_TIMEOUT,
+        )
+    }
+
+    fn vm_host_footprint(&self) -> anyhow::Result<super::VmHostFootprint> {
+        Ok(super::VmHostFootprint {
+            allocated: None,
+            resident: vm_process_resident_bytes(),
+        })
+    }
+
     fn compose_stop(&self, project: &str) -> anyhow::Result<()> {
         let compose_file = wsl_compose_file_path(project)?;
         self.run_in_distro(
@@ -908,6 +930,18 @@ impl ContainerRuntime for WslRuntime {
             }
         }
     }
+}
+
+#[cfg(windows)]
+fn vm_process_resident_bytes() -> Option<u64> {
+    WSL_VM_PROCESS_IMAGES
+        .iter()
+        .find_map(|image| crate::host_memory::resident_bytes_of_image(image))
+}
+
+#[cfg(all(test, not(windows)))]
+fn vm_process_resident_bytes() -> Option<u64> {
+    None
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -1675,6 +1709,39 @@ mod tests {
             .unwrap();
 
         assert_eq!(output, "\"a1\"");
+    }
+
+    #[test]
+    fn engine_stats_asks_nerdctl_once_for_the_given_containers_without_streaming() {
+        let key = nerdctl_key(&[
+            "stats",
+            "--no-stream",
+            "--no-trunc",
+            "--format",
+            "{{json .}}",
+            "a1",
+            "b2",
+        ]);
+        let rt = WslRuntime::with_runner(Box::new(MockRunner::new().with_response(&key, "rows")));
+
+        let output = rt
+            .engine_stats(&["a1".to_string(), "b2".to_string()])
+            .unwrap();
+
+        assert_eq!(output, "rows");
+    }
+
+    #[test]
+    fn vm_meminfo_reads_proc_meminfo_inside_the_distro() {
+        let key = format!(
+            "wsl.exe -d {} -- cat /proc/meminfo",
+            consts::wsl_distro_name()
+        );
+        let rt = WslRuntime::with_runner(Box::new(
+            MockRunner::new().with_response(&key, "MemTotal: 1 kB\n"),
+        ));
+
+        assert_eq!(rt.vm_meminfo().unwrap(), "MemTotal: 1 kB\n");
     }
 
     #[test]

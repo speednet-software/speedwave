@@ -1,4 +1,4 @@
-use super::report::{runs_as_claude, ServiceReport, ServiceState, StackProject};
+use super::report::{runs_as_claude, ServiceMemory, ServiceReport, ServiceState, StackProject};
 use serde::Deserialize;
 use std::collections::{BTreeSet, HashMap};
 
@@ -163,6 +163,7 @@ fn service_of(
             started_at: None,
             finished_at: None,
             restart_needed: None,
+            memory: None,
         };
     };
     let timing = timings.get(&container.id).cloned().unwrap_or_default();
@@ -178,6 +179,22 @@ fn service_of(
         started_at: timing.started_at,
         finished_at: if running { None } else { timing.finished_at },
         restart_needed: None,
+        memory: None,
+    }
+}
+
+pub(super) fn with_memory(
+    projects: &mut [StackProject],
+    containers: &EngineContainers,
+    memory: &HashMap<String, ServiceMemory>,
+) {
+    for project in projects {
+        for service in &mut project.services {
+            service.memory = containers
+                .of_service(&project.name, &service.name)
+                .and_then(|container| memory.get(&container.id))
+                .copied();
+        }
     }
 }
 
@@ -226,6 +243,14 @@ impl EngineContainers {
 
     pub(super) fn ids(&self) -> Vec<String> {
         self.0.iter().map(|c| c.id.clone()).collect()
+    }
+
+    pub(super) fn running_ids(&self) -> Vec<String> {
+        self.0
+            .iter()
+            .filter(|c| c.state == ServiceState::Running)
+            .map(|c| c.id.clone())
+            .collect()
     }
 }
 

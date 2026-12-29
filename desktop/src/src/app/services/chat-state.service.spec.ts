@@ -323,6 +323,296 @@ describe('ChatStateService', () => {
     });
   });
 
+  describe('saved chat cards', () => {
+    const CARD_A = '550e8400-e29b-41d4-a716-446655440000';
+    const CARD_B = '550e8400-e29b-41d4-a716-446655440001';
+    const CARD_C = '550e8400-e29b-41d4-a716-446655440002';
+    const SESSION_A = '6ba7b810-9dad-11d1-80b4-00c04fd430c8';
+    const SESSION_B = '6ba7b810-9dad-11d1-80b4-00c04fd430c9';
+
+    type SavedCard = {
+      card_id: string;
+      project: string;
+      session_id: string | null;
+      turn_in_progress: boolean;
+    };
+
+    function card(id: string, session: string | null, turn = false, project = 'test'): SavedCard {
+      return { card_id: id, project, session_id: session, turn_in_progress: turn };
+    }
+
+    let calls: { cmd: string; args?: Record<string, unknown> }[];
+    let failingSessions: string[];
+
+    function answerWith(saved: SavedCard[], active: string | null): void {
+      calls = [];
+      failingSessions = [];
+      const base = mockTauri.invokeHandler;
+      mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
+        calls.push({ cmd, args });
+        switch (cmd) {
+          case 'load_open_cards':
+            return { cards: saved, active_card_id: active };
+          case 'resume_conversation':
+            if (failingSessions.includes(args?.['sessionId'] as string)) {
+              throw new Error('transcript gone');
+            }
+            return undefined;
+          case 'get_conversation':
+            return { session_id: args?.['sessionId'], messages: [] };
+          default:
+            return base(cmd, args);
+        }
+      };
+    }
+
+    function invoked(cmd: string): Record<string, unknown>[] {
+      return calls.filter((c) => c.cmd === cmd).map((c) => c.args ?? {});
+    }
+
+    async function startApp(): Promise<void> {
+      await TestBed.inject(ProjectStateService).init();
+      await service.init();
+      await vi.waitFor(() => expect(service.tabs().size).toBeGreaterThan(0));
+      await new Promise((r) => setTimeout(r, 20));
+    }
+
+    function savedSnapshots(): { cards: SavedCard[]; active_card_id: string | null }[] {
+      return invoked('save_open_cards').map(
+        (a) => a['open'] as { cards: SavedCard[]; active_card_id: string | null }
+      );
+    }
+
+    describe('restore on start', () => {
+      it('brings back every card in the saved order with the saved active card', async () => {
+        answerWith([card(CARD_A, SESSION_A), card(CARD_B, null), card(CARD_C, SESSION_B)], CARD_B);
+
+        await startApp();
+
+        expect(Array.from(service.tabs().keys())).toEqual([CARD_A, CARD_B, CARD_C]);
+        expect(service.activeTabId()).toBe(CARD_B);
+        expect(invoked('resume_conversation')).toEqual([
+          expect.objectContaining({ sessionId: SESSION_A, tabId: CARD_A }),
+          expect.objectContaining({ sessionId: SESSION_B, tabId: CARD_C }),
+        ]);
+        expect(invoked('start_chat')).toEqual([expect.objectContaining({ tabId: CARD_B })]);
+      });
+
+      it('shows a card cut off mid-turn as interrupted and does not send its prompt again', async () => {
+        answerWith([card(CARD_A, SESSION_A, true)], CARD_A);
+
+        await startApp();
+
+        const last = service.tabs().get(CARD_A)!.messages.at(-1);
+        expect(last?.blocks[0]).toEqual(
+          expect.objectContaining({ type: 'error', kind: 'generic' })
+        );
+        expect(invoked('send_message')).toEqual([]);
+      });
+
+      it('leaves a card without an interrupted turn unmarked', async () => {
+        answerWith([card(CARD_A, SESSION_A, false)], CARD_A);
+
+        await startApp();
+
+        expect(service.tabs().get(CARD_A)!.messages).toEqual([]);
+      });
+
+      it('skips a card whose session cannot be resumed and keeps the others', async () => {
+        answerWith([card(CARD_A, SESSION_A), card(CARD_B, SESSION_B)], CARD_A);
+        failingSessions.push(SESSION_A);
+
+        await startApp();
+
+        expect(Array.from(service.tabs().keys())).toEqual([CARD_B]);
+        expect(service.activeTabId()).toBe(CARD_B);
+        expect(invoked('close_chat_tab')).toEqual([expect.objectContaining({ tabId: CARD_A })]);
+        expect(mockLogger.warn).toHaveBeenCalledWith(expect.stringContaining('skipped a card'));
+      });
+
+      it('opens one empty card when no saved card comes back', async () => {
+        answerWith([card(CARD_A, SESSION_A)], CARD_A);
+        failingSessions.push(SESSION_A);
+
+        await startApp();
+
+        expect(service.tabs().size).toBe(1);
+        expect(service.tabs().has(CARD_A)).toBe(false);
+        expect(invoked('start_chat')).toEqual([
+          expect.objectContaining({ tabId: service.activeTabId() }),
+        ]);
+      });
+
+      it('skips cards that belong to another project', async () => {
+        answerWith([card(CARD_A, SESSION_A, false, 'other'), card(CARD_B, SESSION_B)], CARD_A);
+
+        await startApp();
+
+        expect(Array.from(service.tabs().keys())).toEqual([CARD_B]);
+        expect(invoked('resume_conversation')).toEqual([
+          expect.objectContaining({ sessionId: SESSION_B }),
+        ]);
+      });
+
+      it('starts with one empty card when nothing was saved', async () => {
+        answerWith([], null);
+
+        await startApp();
+
+        expect(service.tabs().size).toBe(1);
+        expect(invoked('resume_conversation')).toEqual([]);
+        expect(invoked('start_chat')).toHaveLength(1);
+      });
+
+      it('starts with one empty card when the saved cards cannot be loaded', async () => {
+        answerWith([], null);
+        const answer = mockTauri.invokeHandler;
+        mockTauri.invokeHandler = async (cmd, args) => {
+          if (cmd === 'load_open_cards') throw new Error('unreadable');
+          return answer(cmd, args);
+        };
+
+        await startApp();
+
+        expect(service.tabs().size).toBe(1);
+        expect(mockLogger.warn).toHaveBeenCalledWith(expect.stringContaining('load_open_cards'));
+      });
+
+      it('does not start the placeholder card while the saved cards come back', async () => {
+        answerWith([card(CARD_A, SESSION_A)], CARD_A);
+        await TestBed.inject(ProjectStateService).init();
+
+        await Promise.all([service.init(), service.init()]);
+        await new Promise((r) => setTimeout(r, 20));
+
+        expect(invoked('start_chat')).toEqual([]);
+        expect(invoked('resume_conversation')).toHaveLength(1);
+      });
+    });
+
+    describe('saving', () => {
+      async function startFresh(): Promise<void> {
+        answerWith([], null);
+        await startApp();
+        TestBed.tick();
+        await vi.waitFor(() => expect(savedSnapshots().length).toBeGreaterThan(0));
+      }
+
+      function latest(): { cards: SavedCard[]; active_card_id: string | null } {
+        return savedSnapshots().at(-1)!;
+      }
+
+      async function settle(): Promise<void> {
+        TestBed.tick();
+        await new Promise((r) => setTimeout(r, 0));
+      }
+
+      it('saves the first card with the active card', async () => {
+        await startFresh();
+
+        expect(latest()).toEqual({
+          cards: [card(service.activeTabId(), null)],
+          active_card_id: service.activeTabId(),
+        });
+      });
+
+      it('saves an opened card, its place and the new active card', async () => {
+        await startFresh();
+        const first = service.activeTabId();
+
+        const second = await service.openTab();
+        await settle();
+
+        expect(latest().cards.map((c) => c.card_id)).toEqual([first, second]);
+        expect(latest().active_card_id).toBe(second);
+      });
+
+      it('saves a closed card out of the list', async () => {
+        await startFresh();
+        const first = service.activeTabId();
+        const second = await service.openTab();
+
+        await service.requestCloseTab(first);
+        await settle();
+
+        expect(latest().cards.map((c) => c.card_id)).toEqual([second]);
+      });
+
+      it('saves a reorder and a change of the active card', async () => {
+        await startFresh();
+        const first = service.activeTabId();
+        const second = await service.openTab();
+
+        service.moveTab(second, 0);
+        service.activateTab(first);
+        await settle();
+
+        expect(latest().cards.map((c) => c.card_id)).toEqual([second, first]);
+        expect(latest().active_card_id).toBe(first);
+      });
+
+      it('saves the session of a card once it has one', async () => {
+        await startFresh();
+
+        service.seedSessionId(SESSION_A);
+        await settle();
+
+        expect(latest().cards[0].session_id).toBe(SESSION_A);
+      });
+
+      it('saves a running turn and the end of it', async () => {
+        await startFresh();
+        service.seedSessionId(SESSION_A);
+
+        service.handleStreamChunk({ chunk_type: 'Text', data: { content: 'partial' } });
+        await settle();
+        expect(latest().cards[0].turn_in_progress).toBe(true);
+
+        service.handleStreamChunk({
+          chunk_type: 'Result',
+          data: {
+            session_id: SESSION_A,
+            total_cost: 0,
+            duration_ms: 1,
+            usage: null,
+            model_usage: null,
+          },
+        } as never);
+        await settle();
+        expect(latest().cards[0].turn_in_progress).toBe(false);
+      });
+
+      it('writes nothing new while the cards do not change', async () => {
+        await startFresh();
+        const before = savedSnapshots().length;
+
+        service.activateTab(service.activeTabId());
+        await settle();
+
+        expect(savedSnapshots()).toHaveLength(before);
+      });
+
+      it('writes nothing while the saved cards are still coming back', async () => {
+        answerWith([card(CARD_A, SESSION_A)], CARD_A);
+        const resumed = createDeferred<void>();
+        const answer = mockTauri.invokeHandler;
+        mockTauri.invokeHandler = async (cmd, args) => {
+          if (cmd === 'resume_conversation') await resumed.promise;
+          return answer(cmd, args);
+        };
+        await TestBed.inject(ProjectStateService).init();
+
+        await service.init();
+        await settle();
+
+        expect(savedSnapshots()).toEqual([]);
+        resumed.resolve();
+        await vi.waitFor(() => expect(savedSnapshots().length).toBeGreaterThan(0));
+        expect(latest().cards).toEqual([card(CARD_A, SESSION_A)]);
+      });
+    });
+  });
+
   describe('tab registry', () => {
     describe('per-tab model selection', () => {
       it('a pick in one tab never leaks into a sibling tab or its spawn', async () => {
@@ -1480,7 +1770,7 @@ describe('ChatStateService', () => {
         await new Promise((r) => setTimeout(r, 0));
       }
 
-      it('flags a background tab with a session as sessionEnded and resumes only the active tab', async () => {
+      it('resumes a background tab with a session as well as the active tab', async () => {
         const projectState = TestBed.inject(ProjectStateService);
         await projectState.init();
         projectState.activeProject.set('test');
@@ -1490,11 +1780,38 @@ describe('ChatStateService', () => {
         service.activateTab(tab1);
         const store2 = service.tabs().get(tab2)!;
         store2.seedSessionId('bg-session');
+        const invokeSpy = vi.spyOn(mockTauri, 'invoke');
 
         await fireRestart(projectState);
 
-        expect(store2.sessionEnded()).toBe(true);
+        await vi.waitFor(() =>
+          expect(invokeSpy).toHaveBeenCalledWith(
+            'resume_conversation',
+            expect.objectContaining({ sessionId: 'bg-session', tabId: tab2 })
+          )
+        );
+        expect(store2.sessionEnded()).toBe(false);
         expect(service.tabs().get(tab1)!.sessionEnded()).toBe(false);
+      });
+
+      it('flags a background tab whose resume fails as sessionEnded', async () => {
+        const projectState = TestBed.inject(ProjectStateService);
+        await projectState.init();
+        projectState.activeProject.set('test');
+        await service.init();
+        const tab1 = service.activeTabId();
+        const tab2 = await service.openTab();
+        service.activateTab(tab1);
+        const store2 = service.tabs().get(tab2)!;
+        store2.seedSessionId('bg-session');
+        mockTauri.invokeHandler = async (cmd: string) => {
+          if (cmd === 'resume_conversation') throw new Error('transcript gone');
+          return undefined;
+        };
+
+        await fireRestart(projectState);
+
+        await vi.waitFor(() => expect(store2.sessionEnded()).toBe(true));
       });
 
       it('does not flag a fresh never-used background tab', async () => {
@@ -1514,7 +1831,7 @@ describe('ChatStateService', () => {
         expect(store2.sessionEnded()).toBe(false);
       });
 
-      it('clears the stream state of a flagged streaming background tab', async () => {
+      it('ends the running turn of a streaming background tab before it resumes', async () => {
         const projectState = TestBed.inject(ProjectStateService);
         await projectState.init();
         projectState.activeProject.set('test');
@@ -1526,13 +1843,16 @@ describe('ChatStateService', () => {
         store2.seedSessionId('bg-streaming');
         store2.handleStreamChunk({ chunk_type: 'Text', data: { content: 'partial' } });
         expect(store2.isStreaming).toBe(true);
+        mockTauri.invokeHandler = async (cmd: string) => {
+          if (cmd === 'resume_conversation') throw new Error('transcript gone');
+          return undefined;
+        };
 
         await fireRestart(projectState);
 
-        expect(store2.sessionEnded()).toBe(true);
+        await vi.waitFor(() => expect(store2.sessionEnded()).toBe(true));
         expect(store2.isStreaming).toBe(false);
         expect(store2.currentBlocks).toEqual([]);
-        expect(store2.messages.at(-1)?.blocks).toEqual([{ type: 'text', content: 'partial' }]);
       });
     });
   });

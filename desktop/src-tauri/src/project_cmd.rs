@@ -107,6 +107,7 @@ pub(crate) async fn switch_project(
     if let Err(je) = tokio::task::spawn_blocking(move || clear_chat_sessions(&registry)).await {
         log::warn!("clearing the chat sessions after the project switch did not finish: {je}");
     }
+    crate::chat_cards_cmd::close_all_cards().await;
 
     crate::browser::sync_with_active_project();
 
