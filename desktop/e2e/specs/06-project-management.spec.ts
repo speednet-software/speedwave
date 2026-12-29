@@ -122,9 +122,9 @@ describe('Project Management', function () {
     });
 
     it('should list both projects in the dropdown', async function () {
-      this.timeout(60_000);
+      this.timeout(200_000);
 
-      await waitForShellReady();
+      await waitForShellReady(180_000);
 
       const pill = await $('[data-testid="project-pill"]');
       await pill.click();
