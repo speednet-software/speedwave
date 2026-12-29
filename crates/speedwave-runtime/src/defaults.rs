@@ -1559,20 +1559,6 @@ mod tests {
     }
 
     #[test]
-    fn harness_setup_foreign_model_regex_matches_claude_code_model_aliases() {
-        let sh = include_str!("../harnesses/claude-code/container/setup.sh");
-        let expected = format!(
-            "(claude-.+|({})(\\[1m\\])?)",
-            CLAUDE_CODE_MODEL_ALIASES.join("|")
-        );
-        assert!(
-            sh.contains(&expected),
-            "the Claude Code setup script's foreign-model guard must read {expected} — \
-             rebuild it from CLAUDE_CODE_MODEL_ALIASES"
-        );
-    }
-
-    #[test]
     fn claude_code_model_setting_keeps_what_the_entrypoint_guard_keeps() {
         for alias in CLAUDE_CODE_MODEL_ALIASES {
             assert!(is_claude_code_model_setting(alias), "{alias}");

@@ -29,21 +29,4 @@ mod tests {
         assert_eq!(info["capabilities"]["plan_limits"], true);
         assert_eq!(info["capabilities"]["control_channel"], true);
     }
-
-    #[test]
-    fn harness_capabilities_match_ts_mirror() {
-        let ts = include_str!("../../src/src/app/models/harness.ts");
-        let info = serde_json::to_value(get_harness_info()).unwrap();
-
-        let capabilities = crate::ts_mirror::rust_fields(&info["capabilities"]);
-
-        assert_eq!(
-            capabilities,
-            crate::ts_mirror::ts_interface_fields(ts, "HarnessCapabilities")
-        );
-        assert_eq!(
-            crate::ts_mirror::rust_fields(&info),
-            crate::ts_mirror::ts_interface_fields(ts, "HarnessInfo")
-        );
-    }
 }

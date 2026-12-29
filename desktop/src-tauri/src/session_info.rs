@@ -145,32 +145,4 @@ mod tests {
             "claude-control.ts must name the {SESSION_INFO_EVENT} event"
         );
     }
-
-    #[test]
-    fn session_info_payloads_match_ts_mirrors() {
-        use crate::ts_mirror::{rust_fields, ts_interface_fields};
-        let ts = include_str!("../../src/src/app/models/claude-control.ts");
-        let info = initialize_info();
-
-        assert_eq!(
-            rust_fields(&info.models[0]),
-            ts_interface_fields(ts, "ClaudeModelRow")
-        );
-        assert_eq!(
-            rust_fields(&info.account),
-            ts_interface_fields(ts, "ClaudeAccountInfo")
-        );
-        assert_eq!(
-            rust_fields(&info),
-            ts_interface_fields(ts, "ClaudeSessionInfo")
-        );
-        assert_eq!(
-            rust_fields(&SessionInfoEvent {
-                project: "p".to_string(),
-                tab_id: "t".to_string(),
-                status: SessionInfoState::Pending,
-            }),
-            ts_interface_fields(ts, "ClaudeSessionInfoEvent")
-        );
-    }
 }

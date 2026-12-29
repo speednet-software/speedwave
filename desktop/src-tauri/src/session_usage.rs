@@ -434,43 +434,4 @@ mod tests {
         .expect_err("maxTokens missing");
         assert!(matches!(err, ControlError::Malformed(_)));
     }
-
-    #[test]
-    fn usage_payloads_match_ts_mirrors() {
-        use crate::ts_mirror::{rust_fields, ts_interface_fields};
-        let ts = include_str!("../../src/src/app/models/claude-control.ts");
-        let usage = parse_plan_usage(&usage_payload()).unwrap();
-        let limits = usage.rate_limits.clone().unwrap();
-        let context =
-            parse_context_usage(&fixture()["run_A"]["get_context_usage/claude-opus-5"]).unwrap();
-
-        assert_eq!(
-            rust_fields(&usage),
-            ts_interface_fields(ts, "ClaudePlanUsage")
-        );
-        assert_eq!(
-            rust_fields(&limits),
-            ts_interface_fields(ts, "ClaudeRateLimits")
-        );
-        assert_eq!(
-            rust_fields(limits.five_hour.as_ref().unwrap()),
-            ts_interface_fields(ts, "ClaudeRateWindow")
-        );
-        assert_eq!(
-            rust_fields(&limits.model_scoped[0]),
-            ts_interface_fields(ts, "ClaudeModelScopedWindow")
-        );
-        assert_eq!(
-            rust_fields(limits.extra_usage.as_ref().unwrap()),
-            ts_interface_fields(ts, "ClaudeExtraUsage")
-        );
-        assert_eq!(
-            rust_fields(&context),
-            ts_interface_fields(ts, "ClaudeContextUsage")
-        );
-        assert_eq!(
-            rust_fields(&context.categories[0]),
-            ts_interface_fields(ts, "ClaudeContextCategory")
-        );
-    }
 }

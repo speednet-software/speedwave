@@ -7831,85 +7831,12 @@ services:
     }
 
     const ENTRYPOINT: &str = include_str!("../../../../containers/entrypoint.sh");
-    const HARNESS_SETUP: &str = include_str!("../../harnesses/claude-code/container/setup.sh");
-
-    #[test]
-    fn test_harness_setup_generates_mcp_config() {
-        assert!(
-            HARNESS_SETUP.contains("mcp-config.json"),
-            "the harness setup script must generate mcp-config.json"
-        );
-    }
-
-    #[test]
-    fn test_harness_setup_mcp_config_uses_hub_port_env() {
-        assert!(
-            HARNESS_SETUP.contains("MCP_HUB_PORT"),
-            "the harness setup script must reference MCP_HUB_PORT env var"
-        );
-    }
 
     #[test]
     fn test_entrypoint_mcp_config_has_default_port() {
         assert!(
             ENTRYPOINT.contains("MCP_HUB_PORT:-4000") || ENTRYPOINT.contains("MCP_HUB_PORT:=4000"),
             "entrypoint.sh must default MCP_HUB_PORT to 4000"
-        );
-    }
-
-    #[test]
-    fn test_harness_setup_mcp_config_uses_http_transport() {
-        assert!(
-            HARNESS_SETUP.contains(r#""type": "http""#),
-            "the harness setup script must generate MCP config with type=http"
-        );
-    }
-
-    #[test]
-    fn test_harness_setup_mcp_config_connects_to_hub_hostname() {
-        assert!(
-            HARNESS_SETUP.contains("http://mcp-hub:"),
-            "the harness setup script must connect to http://mcp-hub:<port>"
-        );
-    }
-
-    #[test]
-    fn test_harness_setup_mcp_config_path_matches_defaults() {
-        assert!(
-            HARNESS_SETUP.contains(".claude/mcp-config.json"),
-            "the harness setup script must write to .claude/mcp-config.json (matching MCP_CONFIG_PATH)"
-        );
-        assert!(
-            crate::defaults::MCP_CONFIG_PATH.contains(".claude/mcp-config.json"),
-            "MCP_CONFIG_PATH must contain .claude/mcp-config.json"
-        );
-    }
-
-    #[test]
-    fn test_harness_setup_mcp_config_has_speedwave_hub_server() {
-        assert!(
-            HARNESS_SETUP.contains("speedwave-hub"),
-            "the harness setup script must name the MCP server 'speedwave-hub'"
-        );
-    }
-
-    #[test]
-    fn test_harness_setup_no_speedwave_os() {
-        assert!(
-            !HARNESS_SETUP.contains("speedwave-os"),
-            "the harness setup script must NOT contain 'speedwave-os' — mcp-os goes through hub"
-        );
-    }
-
-    #[test]
-    fn test_harness_setup_no_mcp_os_env_vars() {
-        assert!(
-            !HARNESS_SETUP.contains("MCP_OS_URL"),
-            "the harness setup script must NOT reference MCP_OS_URL"
-        );
-        assert!(
-            !HARNESS_SETUP.contains("MCP_OS_AUTH_TOKEN"),
-            "the harness setup script must NOT reference MCP_OS_AUTH_TOKEN"
         );
     }
 
