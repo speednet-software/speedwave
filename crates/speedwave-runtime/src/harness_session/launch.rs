@@ -17,12 +17,12 @@ pub(super) struct Provider {
 }
 
 pub(super) struct LaunchInputs {
-    pub(super) flags: Vec<String>,
-    pub(super) provider: Provider,
-    pub(super) model_pin: Option<String>,
-    pub(super) model_picker: Option<serde_json::Value>,
-    pub(super) effort_pin: Option<String>,
-    pub(super) rendered_model: Option<String>,
+    flags: Vec<String>,
+    provider: Provider,
+    model_pin: Option<String>,
+    model_picker: Option<serde_json::Value>,
+    effort_pin: Option<String>,
+    rendered_model: Option<String>,
 }
 
 pub(super) struct Plan {
@@ -209,3 +209,6 @@ pub fn validate_message_id(uuid: &str) -> Result<(), String> {
         None => Ok(()),
     }
 }
+
+#[cfg(test)]
+mod tests;

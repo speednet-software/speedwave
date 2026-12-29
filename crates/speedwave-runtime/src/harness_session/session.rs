@@ -131,7 +131,7 @@ pub struct SessionRequest {
     pub instance: InstanceSlot,
 }
 
-pub(super) trait Process: Send {
+trait Process: Send {
     fn kill(&mut self);
     fn wait(&mut self, limit: Duration) -> bool;
 }
@@ -160,14 +160,14 @@ impl Process for ChildProcess {
     }
 }
 
-pub(super) struct Transport {
-    pub(super) writer: Box<dyn Write + Send>,
-    pub(super) reader: Box<dyn Read + Send>,
-    pub(super) stderr: Option<Box<dyn Read + Send>>,
-    pub(super) process: Box<dyn Process>,
+struct Transport {
+    writer: Box<dyn Write + Send>,
+    reader: Box<dyn Read + Send>,
+    stderr: Option<Box<dyn Read + Send>>,
+    process: Box<dyn Process>,
 }
 
-pub(super) struct Reaping {
+struct Reaping {
     container: String,
     instance: InstanceSlot,
     reap: fn(&str, &str),
@@ -203,7 +203,7 @@ pub fn open(
     launch(runtime, request, plan, Timeouts::default(), reap_in_engine)
 }
 
-pub(super) fn launch(
+fn launch(
     runtime: &crate::runtime::LockedRuntime,
     request: SessionRequest,
     plan: Plan,
@@ -227,7 +227,7 @@ pub(super) fn list_in_short_lived_adapter(
     list_with(runtime, project, refresh, reap_in_engine)
 }
 
-pub(super) fn list_with(
+fn list_with(
     runtime: &crate::runtime::LockedRuntime,
     project: &str,
     refresh: bool,
@@ -245,7 +245,7 @@ pub(super) fn list_with(
     list_over(transport, Timeouts::default(), Some(reaping), refresh)
 }
 
-pub(super) fn list_over(
+fn list_over(
     transport: Transport,
     timeouts: Timeouts,
     reaping: Option<Reaping>,
@@ -270,7 +270,7 @@ pub(super) fn list_over(
     listed
 }
 
-pub(super) fn connect(
+fn connect(
     transport: Transport,
     plan: Plan,
     timeouts: Timeouts,
@@ -804,3 +804,6 @@ fn operation_failure(outcome: Result<Reply, WaitError>) -> OperationError {
         Err(WaitError::TimedOut) => OperationError::timed_out(),
     }
 }
+
+#[cfg(test)]
+mod tests;

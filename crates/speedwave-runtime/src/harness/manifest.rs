@@ -313,8 +313,9 @@ fn validate_probe_env(env: &BTreeMap<String, String>) -> anyhow::Result<()> {
 )]
 mod tests {
     use super::*;
-    use crate::harness::plugin::CLAUDE_CODE_MANIFEST;
     use serde_json::{json, Value};
+
+    const CLAUDE_CODE_MANIFEST: &str = include_str!("../../harnesses/claude-code/plugin.json");
 
     fn bundled() -> Value {
         serde_json::from_str(CLAUDE_CODE_MANIFEST).unwrap()

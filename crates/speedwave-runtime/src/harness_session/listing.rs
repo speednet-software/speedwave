@@ -66,7 +66,7 @@ impl Listings {
         }
     }
 
-    pub(super) fn invalidate(&self, project: &str) {
+    fn invalidate(&self, project: &str) {
         let mut state = self.lock();
         state.entries.remove(project);
         *state.generations.entry(project.to_string()).or_insert(0) += 1;
