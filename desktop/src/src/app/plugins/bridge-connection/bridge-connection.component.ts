@@ -105,6 +105,7 @@ import { LoggerService } from '../../services/logger.service';
   `,
 })
 export class BridgeConnectionComponent implements OnInit {
+  readonly project = input.required<string>();
   readonly slug = input.required<string>();
 
   private readonly bridgeService = inject(PluginBridgeService);
@@ -117,7 +118,7 @@ export class BridgeConnectionComponent implements OnInit {
   readonly error = signal<string | null>(null);
   readonly copyError = signal<string | null>(null);
 
-  readonly status = computed(() => this.bridgeService.status(this.slug())());
+  readonly status = computed(() => this.bridgeService.status(this.project(), this.slug())());
 
   readonly dotColor = computed(() => {
     const s = this.status();
@@ -136,8 +137,8 @@ export class BridgeConnectionComponent implements OnInit {
   /** Loads the initial snapshot and credentials for the bound slug. */
   async ngOnInit(): Promise<void> {
     try {
-      await this.bridgeService.refresh(this.slug());
-      const creds = await this.bridgeService.credentials(this.slug());
+      await this.bridgeService.refresh(this.project(), this.slug());
+      const creds = await this.bridgeService.credentials(this.project(), this.slug());
       this.url.set(creds.url);
       this.token.set(creds.token);
       this.error.set(null);

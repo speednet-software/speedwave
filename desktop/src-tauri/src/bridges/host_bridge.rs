@@ -101,6 +101,7 @@ pub struct HostBridgeConfig {
     pub stale_probe_timeout: Duration,
     pub container_facing_lock: bool,
     pub host_only: bool,
+    pub lock_dir: Option<PathBuf>,
 }
 
 impl HostBridgeConfig {
@@ -117,6 +118,7 @@ impl HostBridgeConfig {
             stale_probe_timeout: Duration::from_millis(200),
             container_facing_lock: false,
             host_only: false,
+            lock_dir: None,
         }
     }
 }
@@ -133,6 +135,7 @@ pub struct HostBridgeConfigBuilder {
     stale_probe_timeout: Duration,
     container_facing_lock: bool,
     host_only: bool,
+    lock_dir: Option<PathBuf>,
 }
 
 impl HostBridgeConfigBuilder {
@@ -170,6 +173,11 @@ impl HostBridgeConfigBuilder {
 
     pub fn host_only(mut self, v: bool) -> Self {
         self.host_only = v;
+        self
+    }
+
+    pub fn lock_dir(mut self, dir: PathBuf) -> Self {
+        self.lock_dir = Some(dir);
         self
     }
 
@@ -249,6 +257,7 @@ impl HostBridgeConfigBuilder {
             stale_probe_timeout: self.stale_probe_timeout,
             container_facing_lock: self.container_facing_lock,
             host_only: self.host_only,
+            lock_dir: self.lock_dir,
         })
     }
 }
@@ -384,8 +393,10 @@ impl HostBridge {
         let port = local_addr.port();
         let token = load_or_create_persistent_token(opts.persistent_token_path.as_deref())?;
 
-        let data_dir = consts::data_dir();
-        let lock_dir = data_dir.join(format!("{}-bridge", &config.name));
+        let lock_dir = config
+            .lock_dir
+            .clone()
+            .unwrap_or_else(|| consts::data_dir().join(format!("{}-bridge", &config.name)));
         let lock_file_path = lock_dir.join(lock_file_name(port, config.container_facing_lock));
 
         Ok(Self {
@@ -774,6 +785,7 @@ impl HostBridgeConfig {
             stale_probe_timeout: self.stale_probe_timeout,
             container_facing_lock: self.container_facing_lock,
             host_only: self.host_only,
+            lock_dir: self.lock_dir.clone(),
         }
     }
 }
@@ -1836,7 +1848,7 @@ mod tests {
             .path()
             .join("plugin-state")
             .join("xyz")
-            .join(crate::bridges::plugin_host_bridge::BRIDGE_TOKEN_FILENAME);
+            .join("bridge-token");
         let opts = HostBridgeNewOptions {
             preferred_port: None,
             persistent_token_path: Some(token_path.clone()),
@@ -1861,7 +1873,7 @@ mod tests {
             .path()
             .join("plugin-state")
             .join("xyz")
-            .join(crate::bridges::plugin_host_bridge::BRIDGE_TOKEN_FILENAME);
+            .join("bridge-token");
         let opts = HostBridgeNewOptions {
             preferred_port: None,
             persistent_token_path: Some(token_path.clone()),
@@ -1883,7 +1895,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let token_dir = tmp.path().join("plugin-state").join("xyz");
         std::fs::create_dir_all(&token_dir).unwrap();
-        let token_path = token_dir.join(crate::bridges::plugin_host_bridge::BRIDGE_TOKEN_FILENAME);
+        let token_path = token_dir.join("bridge-token");
         std::fs::write(&token_path, "not-a-uuid\n").unwrap();
         let opts = HostBridgeNewOptions {
             preferred_port: None,
@@ -2593,6 +2605,29 @@ mod tests {
         assert!(lock_path.exists(), "lock file present after start");
         bridge.stop().unwrap();
         assert!(!lock_path.exists(), "lock file removed after stop");
+    }
+
+    #[test]
+    #[serial_test::parallel(host_addressing)]
+    fn a_configured_lock_dir_holds_the_lock_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lock_dir = tmp.path().join("plugin-bridge").join("resql").join("figma");
+        let cfg = HostBridgeConfig::builder("figma")
+            .endpoint(AuthScheme::Header("x-test-auth"))
+            .origin_policy(OriginPolicy::RejectIfPresent)
+            .lock_dir(lock_dir.clone())
+            .lock_body(|ctx| serde_json::json!({ "port": ctx.port }))
+            .build()
+            .unwrap();
+        let mut bridge = HostBridge::new(cfg).unwrap();
+        let handler: ConnectionHandler = Arc::new(|_, _| Box::pin(async {}));
+
+        bridge.start_endpoint(handler).unwrap();
+
+        assert_eq!(bridge.lock_file_path().parent(), Some(lock_dir.as_path()));
+        assert!(bridge.lock_file_path().exists());
+        bridge.stop().unwrap();
+        assert!(!bridge.lock_file_path().exists());
     }
 
     #[cfg(unix)]

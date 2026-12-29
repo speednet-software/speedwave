@@ -289,8 +289,8 @@ const NO_PROJECT_MSG = 'No project selected: open or create a project first.';
                 </div>
               }
 
-              @if (plugin.has_host_bridge) {
-                <app-bridge-connection [slug]="plugin.slug" />
+              @if (plugin.has_host_bridge && activeProject) {
+                <app-bridge-connection [project]="activeProject" [slug]="plugin.slug" />
               }
 
               <div

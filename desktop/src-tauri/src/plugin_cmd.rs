@@ -279,8 +279,6 @@ pub async fn install_plugin(
         )?;
     }
 
-    crate::bridges::plugin_bridge_manager::respawn_for(&manifest.slug, &app_handle);
-
     Ok(match outcome {
         plugin::InstallOutcome::Installed(m) => {
             format!("Plugin '{}' v{} installed successfully", m.name, m.version)
@@ -394,7 +392,19 @@ pub fn set_plugin_enabled(
         }
     }
 
-    set_plugin_enabled_in_config(&project, &service_id, enabled)
+    let saved = set_plugin_enabled_in_config(&project, &service_id, enabled);
+    if saved.is_ok() && !enabled {
+        crate::bridges::plugin_bridge_manager::stop_one(&project, &slug_of_service(&service_id));
+    }
+    saved
+}
+
+fn slug_of_service(service_id: &str) -> String {
+    plugin::list_for_ui()
+        .iter()
+        .filter_map(|entry| entry.manifest.as_ref())
+        .find(|m| m.service_id.as_deref() == Some(service_id) || m.slug == service_id)
+        .map_or_else(|| service_id.to_string(), |m| m.slug.clone())
 }
 
 fn enable_in_project(

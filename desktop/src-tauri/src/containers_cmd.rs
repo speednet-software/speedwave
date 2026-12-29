@@ -154,7 +154,8 @@ fn apply_prepared(
     project: &str,
     input: settings::ApplyInput<'_>,
 ) -> Result<settings::Applied, settings::ApplyError> {
-    let bridges = crate::reconcile::current_bridges_info();
+    crate::bridges::plugin_bridge_manager::ensure_for_stack_start(project);
+    let bridges = crate::reconcile::current_bridges_info(project);
     let applied = settings::apply_with(rt, project, &input.with_bridges(&bridges))?;
     crate::pending_changes_cmd::clear_last_apply_error(project);
     Ok(applied)
@@ -178,7 +179,7 @@ fn ensure_exec_healthy_holding<G>(
     container: &str,
     hold: impl FnOnce(&str) -> Result<G, String>,
 ) -> anyhow::Result<()> {
-    let bridges = crate::reconcile::current_bridges_info();
+    let bridges = crate::reconcile::current_bridges_info(project);
     let recovery = settings::ApplyInput::new(settings::Intent::Recreate).with_bridges(&bridges);
     speedwave_runtime::api::runtime::ensure_exec_healthy_guarded(
         rt,
@@ -376,8 +377,13 @@ pub async fn remove_project(
             &check_registered_project,
             &|n| crate::chat_registry::close_project_chat_sessions(&registry, n),
             &|n| {
+                crate::bridges::plugin_bridge_manager::stop_for_project(n);
                 speedwave_runtime::api::project::remove_project(n).map_err(|e| {
                     log::error!("failed to remove project: {e}");
+                    e.to_string()
+                })?;
+                speedwave_runtime::api::plugin::remove_project_bridge_state(n).map_err(|e| {
+                    log::error!("failed to remove the bridge state of a removed project: {e:#}");
                     e.to_string()
                 })
             },

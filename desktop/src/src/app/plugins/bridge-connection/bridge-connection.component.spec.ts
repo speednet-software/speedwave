@@ -6,11 +6,13 @@ import { PluginBridgeService } from '../../services/plugin-bridge.service';
 import type { PluginBridgeStatus, PluginBridgeCredentials } from '../../models/plugin';
 
 const SLUG = 'example-plugin';
+const PROJECT = 'resql';
 
 function running(
   overrides: Partial<Extract<PluginBridgeStatus, { running: true }>> = {}
 ): PluginBridgeStatus {
   return {
+    project: PROJECT,
     slug: SLUG,
     running: true,
     port: 60123,
@@ -33,7 +35,7 @@ describe('BridgeConnectionComponent', () => {
 
   beforeEach(() => {
     statusSig = signal<PluginBridgeStatus | null>(null);
-    creds = { slug: SLUG, url: 'ws://127.0.0.1:60123/', token: 'uuid-token' };
+    creds = { project: PROJECT, slug: SLUG, url: 'ws://127.0.0.1:60123/', token: 'uuid-token' };
     serviceStub = {
       status: vi.fn().mockReturnValue(statusSig.asReadonly()),
       refresh: vi.fn().mockResolvedValue(undefined),
@@ -44,6 +46,7 @@ describe('BridgeConnectionComponent', () => {
       providers: [{ provide: PluginBridgeService, useValue: serviceStub }],
     });
     fixture = TestBed.createComponent(BridgeConnectionComponent);
+    fixture.componentRef.setInput('project', PROJECT);
     fixture.componentRef.setInput('slug', SLUG);
   });
 
@@ -76,6 +79,8 @@ describe('BridgeConnectionComponent', () => {
   it('populates url and token after ngOnInit', async () => {
     const cmp = fixture.componentInstance;
     await cmp.ngOnInit();
+    expect(serviceStub.refresh).toHaveBeenCalledWith(PROJECT, SLUG);
+    expect(serviceStub.credentials).toHaveBeenCalledWith(PROJECT, SLUG);
     expect(cmp.url()).toBe('ws://127.0.0.1:60123/');
     expect(cmp.token()).toBe('uuid-token');
     expect(cmp.error()).toBeNull();
