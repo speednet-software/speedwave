@@ -6,7 +6,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 
 const FILE_EXTENSION: &str = "jsonl";
-const LOCK_FILE: &str = ".lock";
+const LOCK_EXTENSION: &str = "lock";
 const MAX_ID_LEN: usize = 128;
 const HEADER_ALLOWANCE: usize = 4096;
 const LABEL_MAX_CHARS: usize = 200;
@@ -239,7 +239,7 @@ impl Store {
         check_id(id)?;
         self.ensure_dir()?;
         let path = self.path(id);
-        let outcome = speedwave_fs::with_file_lock_in(&self.dir.join(LOCK_FILE), || {
+        let outcome = speedwave_fs::with_file_lock_in(&self.lock_path(id), || {
             let mut stored = read_file(&path, id)?.unwrap_or_else(|| Stored::absent(id));
             let (change, out) = edit(&mut stored);
             match change {
@@ -273,6 +273,11 @@ impl Store {
 
     fn path(&self, id: &str) -> PathBuf {
         self.dir.join(format!("{id}.{FILE_EXTENSION}"))
+    }
+
+    fn lock_path(&self, id: &str) -> PathBuf {
+        self.dir
+            .join(format!("{id}.{FILE_EXTENSION}.{LOCK_EXTENSION}"))
     }
 }
 
