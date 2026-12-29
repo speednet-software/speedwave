@@ -177,7 +177,7 @@ describe('ChatComponent', () => {
       expect(view.textContent).toContain('No LLM provider selected');
       const link = view.querySelector('a');
       expect(link).toBeTruthy();
-      expect(link.getAttribute('href')).toBe('/settings');
+      expect(link.getAttribute('href')).toBe('/projects/test/llm');
       expect(fixture.nativeElement.querySelector('app-chat-header')).toBeTruthy();
       expect(fixture.nativeElement.querySelector('app-chat-header-project')).toBeTruthy();
       expect(fixture.nativeElement.querySelector('app-composer')).toBeNull();
@@ -191,6 +191,7 @@ describe('ChatComponent', () => {
 
       const view = fixture.nativeElement.querySelector('[data-testid="chat-view-blocked"]');
       expect(view).toBeTruthy();
+      expect(view.querySelector('a').getAttribute('href')).toBe('/projects/test/llm');
       expect(fixture.nativeElement.querySelector('app-chat-header')).toBeTruthy();
       expect(fixture.nativeElement.querySelector('app-chat-header-project')).toBeTruthy();
       expect(fixture.nativeElement.querySelector('app-composer')).toBeNull();
@@ -1706,9 +1707,9 @@ describe('ChatComponent', () => {
       setProject('test');
     });
 
-    it('navigates to /settings when projectState becomes auth_required', async () => {
+    it('navigates to the LLM provider of the tab project when projectState becomes auth_required', async () => {
       const router = TestBed.inject(Router);
-      const navigateSpy = vi.spyOn(router, 'navigate').mockResolvedValue(true);
+      const navigateSpy = vi.spyOn(router, 'navigateByUrl').mockResolvedValue(true);
 
       projectState.setStatus(projectState.defaultProject() ?? 'test', 'ready');
       await component.ngOnInit();
@@ -1717,7 +1718,7 @@ describe('ChatComponent', () => {
       projectState.setStatus(projectState.defaultProject() ?? 'test', 'auth_required');
       projectState['notifyChange']();
 
-      expect(navigateSpy).toHaveBeenCalledWith(['/settings']);
+      expect(navigateSpy).toHaveBeenCalledWith('/projects/test/llm');
       navigateSpy.mockRestore();
     });
 

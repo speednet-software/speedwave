@@ -36,10 +36,10 @@ describe('No-LLM Chat Gating (second project)', function () {
     expect(await $('[data-testid="chat-view"]').isExisting()).toBe(false);
   });
 
-  it('offers a settings link out of the blocked state', async function () {
+  it('offers a link to the LLM provider of the project out of the blocked state', async function () {
     this.timeout(15_000);
     const link = await $('[data-testid="chat-view-no-provider"] a');
-    expect(await link.getAttribute('href')).toContain('/settings');
+    expect(await link.getAttribute('href')).toContain(`/projects/${SECOND_PROJECT_NAME}/llm`);
   });
 
   it('shows the block on a direct /chat navigation too', async function () {
@@ -49,7 +49,7 @@ describe('No-LLM Chat Gating (second project)', function () {
     await blocked.waitForExist({ timeout: 30_000 });
   });
 
-  it('navigates to settings from the block link', async function () {
+  it('opens the LLM provider of the project from the block link', async function () {
     this.timeout(30_000);
     await browser.waitUntil(
       async () => {
@@ -62,6 +62,6 @@ describe('No-LLM Chat Gating (second project)', function () {
       },
       { timeout: 15_000, interval: 500 }
     );
-    await $('[data-testid="settings-title"]').waitForExist({ timeout: 30_000 });
+    await $('[data-testid="settings-llm-provider-anthropic"]').waitForExist({ timeout: 30_000 });
   });
 });

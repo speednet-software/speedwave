@@ -129,6 +129,9 @@ export class ChatComponent implements OnInit, OnDestroy {
     this.planUsage.lastSignal(this.chat.activeTabProject())
   );
 
+  protected readonly llmPath = computed(() =>
+    projectSectionPath(this.chat.activeTabProject(), 'llm')
+  );
   protected readonly integrationsPath = computed(() =>
     projectSectionPath(this.chat.activeTabProject(), 'integrations')
   );
@@ -330,7 +333,7 @@ export class ChatComponent implements OnInit, OnDestroy {
 
     this.unsubAuthWatch = this.projectState.onChange(() => {
       if (this.chat.activeTabStatus() === 'auth_required' && !this.chat.sessionAuthFailed()) {
-        this.router.navigate(['/settings']);
+        void this.router.navigateByUrl(this.llmPath());
       }
     });
 

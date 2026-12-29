@@ -211,7 +211,7 @@
         <p class="text-[var(--amber)]">⚠ auth required</p>
         <p class="mt-2">Sign in to Anthropic or configure an API key to start chatting.</p>
         <a
-          routerLink="/settings"
+          [routerLink]="llmPath()"
           class="mono mt-4 inline-block text-[var(--accent)] hover:underline"
           >open settings →</a
         >
@@ -229,7 +229,7 @@
         <p class="text-[var(--amber)]">⚠ no LLM provider</p>
         <p class="mt-2">No LLM provider selected. Choose a provider to start chatting.</p>
         <a
-          routerLink="/settings"
+          [routerLink]="llmPath()"
           class="mono mt-4 inline-block text-[var(--accent)] hover:underline"
           >open settings →</a
         >
