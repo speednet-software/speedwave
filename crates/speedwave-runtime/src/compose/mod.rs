@@ -327,7 +327,7 @@ fn render_text(
         &secret_slots::project_secrets_root(project_name),
     );
     yaml = yaml.replace("${NETWORK_NAME}", &network_name);
-    yaml = yaml.replace("${CLAUDE_VERSION}", defaults::CLAUDE_VERSION);
+    yaml = yaml.replace("${CLAUDE_VERSION}", crate::harness::claude_code_version());
     yaml = yaml.replace("${BUNDLED_PLUGINS}", &defaults::BUNDLED_PLUGINS.join(","));
     yaml = yaml.replace(
         "${BUNDLED_PLUGIN_MARKETPLACE}",
@@ -3100,7 +3100,7 @@ services:
             build::IMAGES.len(),
             "one placeholder entry per catalogue image"
         );
-        for img in build::IMAGES {
+        for img in build::IMAGES.iter() {
             assert!(
                 IMAGE_PLACEHOLDERS.iter().any(|(_, name)| *name == img.name),
                 "catalogue image '{}' has no placeholder entry",
@@ -7740,7 +7740,7 @@ services:
             &HostBridgesInfo::default(),
         );
         let yaml = result.expect("render_compose must succeed in test env");
-        let expected = format!("CLAUDE_VERSION={}", crate::defaults::CLAUDE_VERSION);
+        let expected = format!("CLAUDE_VERSION={}", crate::harness::claude_code_version());
         assert!(
             yaml.contains(&expected),
             "render_compose must inject {expected} (rendered length: {} chars)",

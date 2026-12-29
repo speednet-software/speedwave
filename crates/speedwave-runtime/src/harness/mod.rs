@@ -1,0 +1,9 @@
+mod manifest;
+mod plugin;
+mod trust;
+
+pub use manifest::{
+    HarnessAdapter, HarnessAuthProbe, HarnessCapabilities, HarnessCredentials, HarnessImage,
+    HarnessInteractive, HarnessLogin, HarnessManifest, ModelAccess, WireFormat,
+};
+pub use plugin::{claude_code, claude_code_version, HarnessPlugin};

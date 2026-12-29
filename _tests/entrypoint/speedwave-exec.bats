@@ -5,7 +5,10 @@ bats_require_minimum_version 1.5.0
 EXEC="$BATS_TEST_DIRNAME/../../containers/speedwave-exec.sh"
 ENTRYPOINT="$BATS_TEST_DIRNAME/../../containers/entrypoint.sh"
 LIBRARY="$BATS_TEST_DIRNAME/../../containers/speedwave-secret-env.sh"
-DEFAULTS_RS="$BATS_TEST_DIRNAME/../../crates/speedwave-runtime/src/defaults.rs"
+CLAUDE_CODE_MANIFEST="$BATS_TEST_DIRNAME/../../crates/speedwave-runtime/harnesses/claude-code/plugin.json"
+
+PINNED_VERSION="$(sed -n 's/^ *"version_pin": *"\([^"]*\)".*/\1/p' "$CLAUDE_CODE_MANIFEST")"
+[[ -n "$PINNED_VERSION" ]] || { echo "ERROR: could not extract the version pin from the Claude Code plugin manifest" >&2; exit 1; }
 
 setup() {
     SECRETS_DIR="$(mktemp -d)"
@@ -99,14 +102,14 @@ show_secret_env() {
     PATCHED="$(mktemp)"
     mkdir -p "$TEST_HOME/.claude" "$TEST_HOME/stubs"
     printf '#!/bin/bash\necho "%s (Claude Code)"\n' \
-        "$(grep 'pub const CLAUDE_VERSION' "$DEFAULTS_RS" | sed 's/.*"\(.*\)".*/\1/')" > "$TEST_HOME/stubs/claude"
+        "$PINNED_VERSION" > "$TEST_HOME/stubs/claude"
     chmod +x "$TEST_HOME/stubs/claude"
     sed "s|/usr/local/bin/speedwave-secret-env.sh|${LIBRARY}|" "$ENTRYPOINT" > "$PATCHED"
     printf 'k1\n' > "$SECRETS_DIR/anthropic-api-key"
     printf 'g1' > "$SECRETS_DIR/caller-token"
     HOME="$TEST_HOME" PATH="$TEST_HOME/stubs:$PATH" SPEEDWAVE_SKIP_HUB_WAIT=1 \
         CLAUDE_READY_MARKER="$TEST_HOME/ready" SPEEDWAVE_RESOURCES="$TEST_HOME/res" \
-        CLAUDE_VERSION="$(grep 'pub const CLAUDE_VERSION' "$DEFAULTS_RS" | sed 's/.*"\(.*\)".*/\1/')" \
+        CLAUDE_VERSION="$PINNED_VERSION" \
         run bash "$PATCHED" sh -c "$(declare -f show_secret_env); show_secret_env"
     [[ "$output" == *"key=[k1] token=[unset] headers=[unset] caller=[g1]" ]]
 }
@@ -116,13 +119,13 @@ show_secret_env() {
     PATCHED="$(mktemp)"
     mkdir -p "$TEST_HOME/.claude" "$TEST_HOME/stubs"
     printf '#!/bin/bash\necho "%s (Claude Code)"\n' \
-        "$(grep 'pub const CLAUDE_VERSION' "$DEFAULTS_RS" | sed 's/.*"\(.*\)".*/\1/')" > "$TEST_HOME/stubs/claude"
+        "$PINNED_VERSION" > "$TEST_HOME/stubs/claude"
     chmod +x "$TEST_HOME/stubs/claude"
     sed "s|/usr/local/bin/speedwave-secret-env.sh|${LIBRARY}|" "$ENTRYPOINT" > "$PATCHED"
     printf 'caller-secret-777' > "$SECRETS_DIR/caller-token"
     HOME="$TEST_HOME" PATH="$TEST_HOME/stubs:$PATH" SPEEDWAVE_SKIP_HUB_WAIT=1 \
         CLAUDE_READY_MARKER="$TEST_HOME/ready" SPEEDWAVE_RESOURCES="$TEST_HOME/res" \
-        CLAUDE_VERSION="$(grep 'pub const CLAUDE_VERSION' "$DEFAULTS_RS" | sed 's/.*"\(.*\)".*/\1/')" \
+        CLAUDE_VERSION="$PINNED_VERSION" \
         run bash "$PATCHED" sh -c 'printf "%s" "$SPEEDWAVE_CALLER_TOKEN"'
     [ "$status" -eq 0 ]
     [[ "$output" == *"caller-secret-777" ]]

@@ -1,8 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-/// Pinned Claude Code version installed inside the container.
-pub const CLAUDE_VERSION: &str = "2.1.352";
 /// Path inside the container where entrypoint.sh generates the MCP config.
 pub const MCP_CONFIG_PATH: &str = "/home/speedwave/.claude/mcp-config.json";
 
@@ -550,18 +548,6 @@ fn default_models_env_from(catalog: &[AnthropicModelInfo]) -> HashMap<String, St
 )]
 mod tests {
     use super::*;
-
-    #[test]
-    fn claude_version_is_pinned_semver() {
-        assert_ne!(CLAUDE_VERSION, "latest", "must not be 'latest'");
-        assert_ne!(CLAUDE_VERSION, "stable", "must not be 'stable'");
-        let re = regex::Regex::new(r"^[0-9]+\.[0-9]+\.[0-9]+$").unwrap();
-        assert!(
-            re.is_match(CLAUDE_VERSION),
-            "CLAUDE_VERSION must be a semver (e.g. '2.1.76'), got: '{}'",
-            CLAUDE_VERSION
-        );
-    }
 
     #[test]
     fn bundled_plugins_are_valid_slugs() {

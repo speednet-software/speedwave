@@ -143,7 +143,7 @@ pub(crate) fn build_diagnostics_zip(
         std::env::consts::OS,
         std::env::consts::ARCH,
         env!("SPEEDWAVE_VERSION"),
-        speedwave_runtime::api::defaults::CLAUDE_VERSION,
+        speedwave_runtime::api::harness::claude_code_version(),
         window.as_str(),
         speedwave_runtime::api::log_ts::format_log_timestamp(&since),
     );
@@ -356,7 +356,7 @@ mod tests {
         assert!(
             sys_info.contains(&format!(
                 "claude_pinned: {}",
-                speedwave_runtime::api::defaults::CLAUDE_VERSION
+                speedwave_runtime::api::harness::claude_code_version()
             )),
             "system info should carry the pinned Claude Code version"
         );

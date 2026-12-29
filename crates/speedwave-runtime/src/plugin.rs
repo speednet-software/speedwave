@@ -938,6 +938,64 @@ fn validate_speedwave_compat(compat: Option<&str>) -> anyhow::Result<()> {
     check_speedwave_compat_against(compat, &current_version)
 }
 
+pub(crate) fn validate_slug_not_reserved(slug: &str) -> anyhow::Result<()> {
+    if consts::BUILT_IN_SERVICE_IDS.contains(&slug) {
+        anyhow::bail!(
+            "Plugin slug '{}' conflicts with a built-in service ID",
+            slug
+        );
+    }
+
+    let derived_compose = derive_compose_name(slug);
+    if consts::BUILT_IN_SERVICES.contains(&derived_compose.as_str()) {
+        anyhow::bail!(
+            "Plugin slug '{}' derives compose name '{}' which is reserved by a built-in service",
+            slug,
+            derived_compose
+        );
+    }
+    if consts::BUILT_IN_SERVICES.contains(&slug) {
+        anyhow::bail!(
+            "Plugin slug '{}' is itself a built-in compose service name",
+            slug
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_env_vars<'a>(
+    field: &str,
+    vars: impl Iterator<Item = (&'a String, &'a String)>,
+) -> anyhow::Result<()> {
+    for (k, v) in vars {
+        if consts::RESERVED_ENV_KEYS
+            .iter()
+            .any(|reserved| reserved.eq_ignore_ascii_case(k))
+        {
+            anyhow::bail!(
+                "{field} key '{}' is reserved (auto-injected by Speedwave or a dangerous runtime hijack vector)",
+                k
+            );
+        }
+        if k.contains('=') {
+            anyhow::bail!("{field} key must not contain '=' (key: '{}')", k);
+        }
+        if k.contains('\n')
+            || k.contains('\r')
+            || k.contains('\0')
+            || v.contains('\n')
+            || v.contains('\r')
+            || v.contains('\0')
+        {
+            anyhow::bail!(
+                "{field} key/value must not contain newlines, carriage returns, or null bytes (key: '{}')",
+                k
+            );
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_manifest(
     manifest: &PluginManifest,
     plugin_dir: &Path,
@@ -964,27 +1022,7 @@ pub(crate) fn validate_manifest(
         }
     }
 
-    if consts::BUILT_IN_SERVICE_IDS.contains(&manifest.slug.as_str()) {
-        anyhow::bail!(
-            "Plugin slug '{}' conflicts with a built-in service ID",
-            manifest.slug
-        );
-    }
-
-    let derived_compose = derive_compose_name(&manifest.slug);
-    if consts::BUILT_IN_SERVICES.contains(&derived_compose.as_str()) {
-        anyhow::bail!(
-            "Plugin slug '{}' derives compose name '{}' which is reserved by a built-in service",
-            manifest.slug,
-            derived_compose
-        );
-    }
-    if consts::BUILT_IN_SERVICES.contains(&manifest.slug.as_str()) {
-        anyhow::bail!(
-            "Plugin slug '{}' is itself a built-in compose service name",
-            manifest.slug
-        );
-    }
+    validate_slug_not_reserved(&manifest.slug)?;
 
     if manifest.service_id.is_some() && !plugin_dir.join("Containerfile").exists() {
         anyhow::bail!(
@@ -1089,32 +1127,7 @@ pub(crate) fn validate_manifest(
     }
 
     if let Some(ref env) = manifest.extra_env {
-        for (k, v) in env {
-            if consts::RESERVED_ENV_KEYS
-                .iter()
-                .any(|reserved| reserved.eq_ignore_ascii_case(k))
-            {
-                anyhow::bail!(
-                    "extra_env key '{}' is reserved (auto-injected by Speedwave or a dangerous runtime hijack vector)",
-                    k
-                );
-            }
-            if k.contains('=') {
-                anyhow::bail!("extra_env key must not contain '=' (key: '{}')", k);
-            }
-            if k.contains('\n')
-                || k.contains('\r')
-                || k.contains('\0')
-                || v.contains('\n')
-                || v.contains('\r')
-                || v.contains('\0')
-            {
-                anyhow::bail!(
-                    "extra_env key/value must not contain newlines, carriage returns, or null bytes (key: '{}')",
-                    k
-                );
-            }
-        }
+        validate_env_vars("extra_env", env.iter())?;
     }
 
     if matches!(manifest.token_mount, TokenMount::ReadWrite { .. }) {

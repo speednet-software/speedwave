@@ -22,6 +22,7 @@ mod firewall;
 mod fs_security;
 mod git_allowlist;
 mod gitlab_connection_test;
+mod harness;
 mod host_listener;
 mod host_mcp_process;
 mod http_client;
@@ -198,8 +199,8 @@ pub mod api {
         pub use crate::defaults::{
             anthropic_wire_model_id, canonical_anthropic_model_id, resolve_model_alias,
             AnthropicModelInfo, AnthropicPlan, ModelPricing, OneMillionContext, ANTHROPIC_MODELS,
-            CLAUDE_CODE_MODEL_ALIASES, CLAUDE_VERSION, DEFAULT_FLAGS, DEFAULT_MODEL_ALIAS,
-            EFFORT_LEVELS, MCP_CONFIG_PATH, ONE_MILLION_SUFFIX,
+            CLAUDE_CODE_MODEL_ALIASES, DEFAULT_FLAGS, DEFAULT_MODEL_ALIAS, EFFORT_LEVELS,
+            MCP_CONFIG_PATH, ONE_MILLION_SUFFIX,
         };
     }
     /// Items of `diagnostic_sources` that other crates use.
@@ -238,6 +239,14 @@ pub mod api {
     /// Items of `gitlab_connection_test` that other crates use.
     pub mod gitlab_connection_test {
         pub use crate::gitlab_connection_test::{test_gitlab_connection, GitLabTestResult};
+    }
+    /// Items of `harness` that other crates use.
+    pub mod harness {
+        pub use crate::harness::{
+            claude_code, claude_code_version, HarnessAdapter, HarnessAuthProbe,
+            HarnessCapabilities, HarnessCredentials, HarnessImage, HarnessInteractive,
+            HarnessLogin, HarnessManifest, HarnessPlugin, ModelAccess, WireFormat,
+        };
     }
     /// Items of `host_listener` that other crates use.
     pub mod host_listener {

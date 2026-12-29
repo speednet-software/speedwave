@@ -2589,7 +2589,7 @@ mod tests {
 
     #[test]
     fn test_build_image_passes_build_args() {
-        let version = crate::defaults::CLAUDE_VERSION;
+        let version = "2.1.0";
         let ba = format!("CLAUDE_VERSION={version}");
         let remote = crate::runtime::shell_quote_argv(&[
             "nerdctl",

@@ -277,7 +277,7 @@ fn load_current_bundle_manifest_from(build_root: &Path) -> anyhow::Result<Bundle
     }
     generate_bundle_manifest(
         env!("SPEEDWAVE_VERSION"),
-        crate::defaults::CLAUDE_VERSION,
+        crate::harness::claude_code_version(),
         build_root,
     )
     .map_err(
@@ -303,8 +303,9 @@ pub fn manifest_app_version_in(build_root: &Path) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Per-image hashes cover `hash_inputs` + build args; `claude_version` overrides `CLAUDE_VERSION`
-/// so callers (desktop build.rs, CLI fallback, tests) control the pin (ADR-072).
+/// Per-image hashes cover `hash_inputs` + build args; `claude_version` overrides the version build
+/// argument of the Claude Code image so callers (desktop build.rs, CLI fallback, tests) control the
+/// pin (ADR-072).
 pub fn generate_bundle_manifest(
     app_version: &str,
     claude_version: &str,
@@ -313,7 +314,7 @@ pub fn generate_bundle_manifest(
     let mut component_cache: std::collections::HashMap<&str, String> =
         std::collections::HashMap::new();
     let mut image_hashes = std::collections::BTreeMap::new();
-    for img in build::IMAGES {
+    for img in build::IMAGES.iter() {
         let mut components: Vec<(&str, &str)> = Vec::with_capacity(img.hash_inputs.len());
         for input in img.hash_inputs {
             if !component_cache.contains_key(input) {
@@ -330,7 +331,7 @@ pub fn generate_bundle_manifest(
             .map(|(k, v)| {
                 (
                     *k,
-                    if *k == "CLAUDE_VERSION" {
+                    if img.version_arg == Some(*k) {
                         claude_version
                     } else {
                         *v
@@ -1433,7 +1434,7 @@ mod tests {
 
     fn write_build_tree(root: &Path) {
         write_resource_tree(root);
-        for img in build::IMAGES {
+        for img in build::IMAGES.iter() {
             for input in img.hash_inputs {
                 let path = root.join(input);
                 if Path::new(input).extension().is_some() {
@@ -1564,7 +1565,7 @@ mod tests {
 
         assert_eq!(a, b);
         assert_eq!(a.bundle_id.len(), 16);
-        for img in build::IMAGES {
+        for img in build::IMAGES.iter() {
             let hash = a.image_hashes.get(img.name).expect("hash for every image");
             assert_eq!(hash.len(), 16, "16-char hash for {}", img.name);
         }
@@ -1613,7 +1614,7 @@ mod tests {
         let changed = changed_images(&before, &after);
         assert!(!changed.contains(&build::IMAGE_CLAUDE.to_string()));
         assert!(!changed.contains(&build::IMAGE_MCP_PLAYWRIGHT.to_string()));
-        for img in build::IMAGES {
+        for img in build::IMAGES.iter() {
             let is_shared_consumer = img.hash_inputs.contains(&"mcp-servers/shared");
             assert_eq!(
                 changed.contains(&img.name.to_string()),
@@ -1690,7 +1691,7 @@ mod tests {
     #[test]
     fn for_tests_covers_every_catalogue_image() {
         let manifest = BundleManifest::for_tests("t1");
-        for img in build::IMAGES {
+        for img in build::IMAGES.iter() {
             assert!(manifest.image_hashes.contains_key(img.name));
         }
     }

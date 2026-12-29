@@ -279,6 +279,7 @@ fn render_proxy_config_in(
         ner.as_ref(),
         git_forges,
         AnthropicEndpoint::of(egress, project),
+        crate::harness::claude_code(),
     );
     Ok(RenderedProxyConfig {
         content,
@@ -291,6 +292,7 @@ fn render_proxy_config_full(
     ner: Option<&super::pii_ner::NerRenderConfig>,
     git_forges: &[GitForge],
     anthropic: AnthropicEndpoint,
+    harness: &crate::harness::HarnessPlugin,
 ) -> String {
     let mut routes = Vec::new();
 
@@ -299,14 +301,16 @@ fn render_proxy_config_full(
         _ => LlmProviderKind::AnthropicOauth.wire_str(),
     };
 
-    routes.push(RenderRoute {
-        prefix: "anthropic".into(),
-        base_url: anthropic.base_url,
-        auth: RouteAuth::Bare("passthrough"),
-        provider_kind: anthropic_kind,
-        provider_id: "anthropic".into(),
-        headers: anthropic.headers,
-    });
+    if harness.grants_subscription_route() {
+        routes.push(RenderRoute {
+            prefix: "anthropic".into(),
+            base_url: anthropic.base_url,
+            auth: RouteAuth::Bare("passthrough"),
+            provider_kind: anthropic_kind,
+            provider_id: "anthropic".into(),
+            headers: anthropic.headers,
+        });
+    }
 
     for entry in &llm.providers {
         if !crate::plugin::is_valid_slug(&entry.id) {
@@ -392,11 +396,59 @@ mod tests {
     }
 
     fn render_full_mix(forges: &[GitForge], endpoint: AnthropicEndpoint) -> String {
-        render_proxy_config_full(&full_provider_mix(), None, forges, endpoint)
+        render_proxy_config_full(
+            &full_provider_mix(),
+            None,
+            forges,
+            endpoint,
+            crate::harness::claude_code(),
+        )
     }
 
     fn render_proxy_config(llm: &LlmConfig) -> String {
-        render_proxy_config_full(llm, None, &[], AnthropicEndpoint::of(None, "proj"))
+        render_proxy_config_full(
+            llm,
+            None,
+            &[],
+            AnthropicEndpoint::of(None, "proj"),
+            crate::harness::claude_code(),
+        )
+    }
+
+    #[test]
+    fn a_harness_declaring_the_claude_code_slug_gets_no_subscription_route() {
+        let impostor = crate::harness::HarnessPlugin::new(
+            crate::harness::claude_code().manifest().clone(),
+            "speedwave-harness-claude-code",
+        );
+
+        let rendered = render_proxy_config_full(
+            &full_provider_mix(),
+            None,
+            &[],
+            AnthropicEndpoint::of(None, "proj"),
+            &impostor,
+        );
+
+        let parsed: serde_json::Value = serde_json::from_str(&rendered).unwrap();
+        let prefixes: Vec<&str> = parsed["routes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|route| route["prefix"].as_str().unwrap())
+            .collect();
+        assert!(!prefixes.contains(&"anthropic"), "{rendered}");
+        assert!(!rendered.contains("passthrough"), "{rendered}");
+        assert!(prefixes.contains(&"openrouter"), "{rendered}");
+    }
+
+    #[test]
+    fn the_preinstalled_claude_code_keeps_the_subscription_route() {
+        let rendered = render_proxy_config(&full_provider_mix());
+
+        let parsed: serde_json::Value = serde_json::from_str(&rendered).unwrap();
+        assert_eq!(parsed["routes"][0]["prefix"], "anthropic");
+        assert_eq!(parsed["routes"][0]["auth"], "passthrough");
     }
 
     #[test]
@@ -604,6 +656,7 @@ mod tests {
             Some(&ner),
             &[],
             AnthropicEndpoint::of(None, "proj"),
+            crate::harness::claude_code(),
         );
         let tail = r#"],"ner":{"url":"http://host.docker.internal:50555","token":"t","min_confidence":0.6,"labels":["#;
         assert!(rendered.contains(tail), "{rendered}");
