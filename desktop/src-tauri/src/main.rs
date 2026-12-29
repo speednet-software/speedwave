@@ -497,7 +497,6 @@ fn main() {
 
     let cleanup_ctx = ExitCleanupContext {
         ide_bridge: ide_bridge.clone(),
-        plugin_bridges: plugin_bridges.clone(),
         mcp_os: mcp_os.clone(),
         pii_ner: pii_ner.clone(),
         auto_check_handle: auto_check_handle.clone(),
@@ -680,9 +679,9 @@ fn main() {
                 speedwave_runtime::api::consts::data_dir(),
             );
             crate::bridges::plugin_bridge_manager::remember_app_handle(app.handle());
+            crate::ide_bridges::remember_app_handle(app.handle());
 
             if setup_started {
-
                 let script = speedwave_runtime::api::build::resolve_mcp_os_script();
                 if let Some(script_path) = script {
                     let script_str = script_path.to_string_lossy().to_string();

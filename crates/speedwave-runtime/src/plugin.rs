@@ -3064,6 +3064,18 @@ mod tests {
     }
 
     #[test]
+    fn validate_manifest_rejects_ide_as_slug() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut manifest = manifest_with_validation(None);
+        manifest.slug = "ide".to_string();
+        manifest.service_id = None;
+        let err = validate_manifest(&manifest, tmp.path())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("built-in service ID"), "{err}");
+    }
+
+    #[test]
     fn test_slug_must_equal_service_id() {
         let manifest = PluginManifest {
             name: "test".to_string(),

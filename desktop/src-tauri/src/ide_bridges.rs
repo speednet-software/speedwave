@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashMap};
+use std::sync::OnceLock;
 
 use crate::bridges::ide_bridge::IdeBridge;
 use crate::health;
@@ -6,10 +7,26 @@ use crate::reconcile::SharedIdeBridge;
 use crate::system_health::{BridgeHealth, IdeBridgeSnapshot};
 use crate::types::check_project;
 use speedwave_runtime::api::settings;
+use tauri::Manager;
+
+static APP_HANDLE: OnceLock<tauri::AppHandle> = OnceLock::new();
 
 pub(crate) enum BridgeSlot {
     Running(Box<IdeBridge>),
     Failed(String),
+}
+
+pub(crate) fn remember_app_handle(app_handle: &tauri::AppHandle) {
+    let _ = APP_HANDLE.set(app_handle.clone());
+}
+
+pub(crate) fn ensure_for_stack_start(project: &str) {
+    match APP_HANDLE.get() {
+        Some(app_handle) => {
+            ensure_ide_bridge_running(&app_handle.state::<SharedIdeBridge>(), app_handle, project)
+        }
+        None => log::warn!("IDE Bridge of project '{project}' not started: no app handle"),
+    }
 }
 
 pub(crate) fn ensure_ide_bridge_running(

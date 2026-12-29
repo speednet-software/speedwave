@@ -43,7 +43,6 @@ pub(crate) type SharedAutoCheckHandle = Arc<Mutex<Option<tauri::async_runtime::J
 #[derive(Clone)]
 pub(crate) struct ExitCleanupContext {
     pub(crate) ide_bridge: SharedIdeBridge,
-    pub(crate) plugin_bridges: SharedPluginBridges,
     pub(crate) mcp_os: SharedMcpOs,
     pub(crate) pii_ner: Arc<speedwave_runtime::api::pii_ner_service::DetectorHost>,
     pub(crate) auto_check_handle: SharedAutoCheckHandle,
@@ -1033,7 +1032,6 @@ pub(crate) fn run_exit_cleanup(ctx: &ExitCleanupContext) -> Option<std::thread::
     crate::session_refresh::stop_sync();
 
     let ide_bridge = ctx.ide_bridge.clone();
-    let plugin_bridges = ctx.plugin_bridges.clone();
     let mcp_os = ctx.mcp_os.clone();
     let pii_ner = ctx.pii_ner.clone();
     let auto_check = ctx.auto_check_handle.clone();
@@ -1052,16 +1050,7 @@ pub(crate) fn run_exit_cleanup(ctx: &ExitCleanupContext) -> Option<std::thread::
         run_container_cleanup(&rt, &projects, speedwave_runtime::api::consts::data_dir());
 
         crate::ide_bridges::stop_all_ide_bridges(&ide_bridge);
-        match plugin_bridges.lock() {
-            Ok(mut bridges) => {
-                for (_, mut bridge) in bridges.take_all() {
-                    if bridge.stop().is_err() {
-                        log::warn!("plugin bridge stop failed");
-                    }
-                }
-            }
-            Err(e) => log::warn!("plugin bridges cleanup skipped, mutex poisoned: {e}"),
-        }
+        crate::bridges::plugin_bridge_manager::stop_all();
         crate::pii_ner_service::stop_guardian();
         pii_ner.release_at_exit();
         crate::browser::stop_service();
@@ -2665,7 +2654,6 @@ mod tests {
         let _undo_teardown = UndoEngineTeardownOnDrop;
         let ctx = ExitCleanupContext {
             ide_bridge: SharedIdeBridge::default(),
-            plugin_bridges: SharedPluginBridges::default(),
             mcp_os: SharedMcpOs::default(),
             auto_check_handle: SharedAutoCheckHandle::default(),
             pii_ner: Arc::new(

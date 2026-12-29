@@ -550,8 +550,12 @@ mod tests {
             plugin_snapshot("resql", "figma", Some(3), false, None),
             plugin_snapshot("resql", "bridge-b", Some(4), false, None),
             plugin_snapshot("ghost", "figma", Some(6), false, None),
-            plugin_snapshot("resql", "ide", Some(7), false, None),
         ];
+        let ide = ide_rows(
+            vec![ide_snapshot("resql", 52811, None)],
+            &BTreeMap::new(),
+            |_| true,
+        );
 
         let report = assemble(
             vm(true),
@@ -560,7 +564,8 @@ mod tests {
             no_chat,
             &last,
             snapshots,
-        );
+        )
+        .with_ide_bridges(ide);
 
         assert_eq!(
             bridge_order(&report),

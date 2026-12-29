@@ -100,11 +100,10 @@ pub(crate) async fn start_project(
     project: String,
     app: tauri::AppHandle,
     mcp_os: State<'_, SharedMcpOs>,
-    ide_bridge: State<'_, SharedIdeBridge>,
 ) -> Result<(), String> {
     check_project(&project)?;
     let _registered = crate::project_cmd::hold_registered_project(&project).await?;
-    start_host_services(&app, &mcp_os, &ide_bridge, &project);
+    start_host_services(&app, &mcp_os);
     run_blocking(move || {
         let (rt, _) = prepared_for_start(&project)?;
         crate::containers_cmd::apply_to_stack(
@@ -135,11 +134,10 @@ pub(crate) async fn restart_project(
     project: String,
     app: tauri::AppHandle,
     mcp_os: State<'_, SharedMcpOs>,
-    ide_bridge: State<'_, SharedIdeBridge>,
 ) -> Result<(), String> {
     check_project(&project)?;
     let _registered = crate::project_cmd::hold_registered_project(&project).await?;
-    start_host_services(&app, &mcp_os, &ide_bridge, &project);
+    start_host_services(&app, &mcp_os);
     run_blocking(move || {
         let (rt, _) = prepared_for_start(&project)?;
         crate::containers_cmd::apply_to_stack(
@@ -154,14 +152,8 @@ pub(crate) async fn restart_project(
     .await
 }
 
-fn start_host_services(
-    app: &tauri::AppHandle,
-    mcp_os: &SharedMcpOs,
-    ide_bridge: &SharedIdeBridge,
-    project: &str,
-) {
+fn start_host_services(app: &tauri::AppHandle, mcp_os: &SharedMcpOs) {
     crate::ensure_mcp_os_running(mcp_os, app);
-    crate::ide_bridges::ensure_ide_bridge_running(ide_bridge, app, project);
     crate::session_refresh::start_sync(app.clone());
 }
 

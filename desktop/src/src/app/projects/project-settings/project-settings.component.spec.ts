@@ -224,7 +224,8 @@ describe('ProjectSettingsComponent', () => {
     it('IDE shows the IDE bridge', () => {
       show('resql', 'ide');
 
-      expect(fixture.debugElement.query(By.directive(IdeBridgeComponent))).not.toBeNull();
+      const ideBridge = fixture.debugElement.query(By.directive(IdeBridgeComponent));
+      expect(ideBridge.componentInstance.project()).toBe('resql');
     });
 
     it('shows one subsection at a time', () => {

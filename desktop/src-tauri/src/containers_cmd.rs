@@ -154,6 +154,7 @@ fn apply_prepared(
     project: &str,
     input: settings::ApplyInput<'_>,
 ) -> Result<settings::Applied, settings::ApplyError> {
+    crate::ide_bridges::ensure_for_stack_start(project);
     crate::bridges::plugin_bridge_manager::ensure_for_stack_start(project);
     let bridges = crate::reconcile::current_bridges_info(project);
     let applied = settings::apply_with(rt, project, &input.with_bridges(&bridges))?;
@@ -442,11 +443,9 @@ pub async fn start_containers(
     project: String,
     app: tauri::AppHandle,
     mcp_os: tauri::State<'_, SharedMcpOs>,
-    ide_bridge: tauri::State<'_, SharedIdeBridge>,
 ) -> Result<(), String> {
     let _registered = hold_registered_project(&project).await?;
     crate::ensure_mcp_os_running(&mcp_os, &app);
-    crate::ide_bridges::ensure_ide_bridge_running(&ide_bridge, &app, &project);
     crate::session_refresh::start_sync(app.clone());
 
     tokio::task::spawn_blocking(move || {

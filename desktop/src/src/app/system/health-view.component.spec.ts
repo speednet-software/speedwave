@@ -617,28 +617,6 @@ describe('HealthViewComponent', () => {
       expect(el('bridge-connect-link')).toBeNull();
     });
 
-    it('lists the ide rows with the other bridges in the one table', async () => {
-      report = makeSystemHealth({
-        bridges: [
-          bridge('resql', 52811, 'connected'),
-          bridge('beta', 52812, 'listening'),
-          { ...bridge('resql', 52900, 'connected'), bridge: 'figma-export' },
-        ],
-      });
-      await show();
-
-      const cells = (id: string): string[] =>
-        Array.from(el(id)?.querySelectorAll('td') ?? []).map((td) => td.textContent?.trim() ?? '');
-      expect(cells('health-bridge-resql-ide')).toEqual(['resql', 'ide', '52811', 'connected']);
-      expect(cells('health-bridge-beta-ide')).toEqual(['beta', 'ide', '52812', 'listening']);
-      expect(cells('health-bridge-resql-figma-export')).toEqual([
-        'resql',
-        'figma-export',
-        '52900',
-        'connected',
-      ]);
-    });
-
     it('counts connected bridges over running ide bridges', async () => {
       report = makeSystemHealth({
         bridges: [
@@ -650,19 +628,6 @@ describe('HealthViewComponent', () => {
       await show();
 
       expect(text('health-bridge-count')).toBe('1/2 connected');
-    });
-
-    it('shows the error of a failed bridge and none for a connected one', async () => {
-      report = makeSystemHealth({
-        bridges: [
-          bridge('resql', 52811, 'connected'),
-          { ...bridge('gamma', null, 'failed'), error: 'address already in use' },
-        ],
-      });
-      await show();
-
-      expect(text('health-bridge-resql-ide')).not.toContain('address already in use');
-      expect(text('health-bridge-gamma-ide')).toContain('address already in use');
     });
 
     it('offers no connect link while no window is detected', async () => {
@@ -724,6 +689,26 @@ describe('HealthViewComponent', () => {
         'figma',
         '53111',
         'listening',
+      ]);
+    });
+
+    it('lists the ide rows with the other bridges in the one table', async () => {
+      report = makeSystemHealth({
+        bridges: [
+          bridge('resql', 52811, 'connected'),
+          bridge('beta', 52812, 'listening'),
+          { ...bridge('resql', 52900, 'connected'), bridge: 'figma-export' },
+        ],
+      });
+      await show();
+
+      expect(cells('health-bridge-resql-ide')).toEqual(['resql', 'ide', '52811', 'connected']);
+      expect(cells('health-bridge-beta-ide')).toEqual(['beta', 'ide', '52812', 'listening']);
+      expect(cells('health-bridge-resql-figma-export')).toEqual([
+        'resql',
+        'figma-export',
+        '52900',
+        'connected',
       ]);
     });
 

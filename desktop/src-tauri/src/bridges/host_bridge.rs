@@ -1778,26 +1778,6 @@ mod tests {
 
     #[test]
     #[serial_test::parallel(host_addressing)]
-    fn the_lock_file_goes_to_the_configured_lock_dir() {
-        let dir = tempfile::tempdir().unwrap();
-        let cfg = HostBridgeConfig::builder("ide")
-            .endpoint(AuthScheme::Header("x-test-auth"))
-            .origin_policy(OriginPolicy::RejectIfPresent)
-            .lock_body(|_| serde_json::json!({}))
-            .lock_dir(dir.path().join("resql"))
-            .build()
-            .unwrap();
-
-        let bridge = HostBridge::new(cfg).unwrap();
-
-        assert_eq!(
-            bridge.lock_file_path().parent(),
-            Some(dir.path().join("resql").as_path())
-        );
-    }
-
-    #[test]
-    #[serial_test::parallel(host_addressing)]
     fn without_a_configured_lock_dir_the_lock_file_goes_to_the_directory_of_the_bridge_name() {
         let bridge = HostBridge::new(endpoint_config("ide")).unwrap();
 

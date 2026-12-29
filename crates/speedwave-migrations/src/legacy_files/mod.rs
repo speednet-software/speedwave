@@ -502,7 +502,7 @@ mod tests {
                 .join("glpi")
                 .join("image_pending"),
             data_dir.join("plugins").join("figma").join("plugin.json"),
-            data_dir.join("ide-bridge").join("5000.lock"),
+            data_dir.join("ide-bridge").join("resql").join("5000.lock"),
             data_dir.join("browser-bridge").join("5001.lock"),
             data_dir
                 .join("plugin-state")
