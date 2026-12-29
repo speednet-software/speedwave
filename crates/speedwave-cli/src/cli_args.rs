@@ -36,6 +36,13 @@ where
     Cli::try_parse_from(args).map(CliAction::from)
 }
 
+fn session_id(value: &str) -> Result<String, String> {
+    if !speedwave_runtime::api::session::is_session_id(value) {
+        return Err("expected a session id (a lowercase UUID)".to_string());
+    }
+    Ok(value.to_string())
+}
+
 fn diagnostic(error: &clap::Error) -> Option<String> {
     error.use_stderr().then(|| error.render().to_string())
 }
@@ -51,6 +58,13 @@ fn diagnostic(error: &clap::Error) -> Option<String> {
 struct Cli {
     #[arg(long, value_name = "PROJECT", value_parser = NonEmptyStringValueParser::new())]
     project: Option<String>,
+    #[arg(
+        long,
+        value_name = "SESSION_ID",
+        value_parser = session_id,
+        help = "Continue the conversation with this session id"
+    )]
+    resume: Option<String>,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -256,7 +270,10 @@ enum IntegrationCommand {
 impl From<Cli> for CliAction {
     fn from(cli: Cli) -> Self {
         match cli.command {
-            None => CliAction::Run(cli.project),
+            None => CliAction::Run {
+                project: cli.project,
+                resume: cli.resume,
+            },
             Some(command) => command.into(),
         }
     }
@@ -439,21 +456,65 @@ mod tests {
         Some(name.to_string())
     }
 
+    fn run(project: Option<String>, resume: Option<String>) -> CliAction {
+        CliAction::Run { project, resume }
+    }
+
     #[test]
     fn no_arguments_start_the_session() {
-        assert_eq!(parse(&["speedwave"]), CliAction::Run(None));
+        assert_eq!(parse(&["speedwave"]), run(None, None));
     }
 
     #[test]
     fn project_flag_starts_the_session_for_that_project() {
         assert_eq!(
             parse(&["speedwave", "--project", "beta"]),
-            CliAction::Run(some("beta"))
+            run(some("beta"), None)
         );
         assert_eq!(
             parse(&["speedwave", "--project=acme"]),
-            CliAction::Run(some("acme"))
+            run(some("acme"), None)
         );
+    }
+
+    #[test]
+    fn resume_flag_takes_a_session_id_with_or_without_a_project() {
+        let id = "550e8400-e29b-41d4-a716-446655440000";
+        assert_eq!(parse(&["speedwave", "--resume", id]), run(None, some(id)));
+        assert_eq!(
+            parse(&["speedwave", "--project", "acme", &format!("--resume={id}")]),
+            run(some("acme"), some(id))
+        );
+    }
+
+    #[test]
+    fn resume_flag_with_a_missing_or_invalid_id_is_a_usage_error() {
+        for parts in [
+            &["speedwave", "--resume"][..],
+            &["speedwave", "--resume="],
+            &["speedwave", "--resume", "not-a-uuid"],
+            &[
+                "speedwave",
+                "--resume",
+                "550E8400-E29B-41D4-A716-446655440000",
+            ],
+            &["speedwave", "--resume", "../../etc/passwd"],
+            &["speedwave", "--resume", "\u{1b}]0;x\u{7}"],
+            &["speedwave", "--project", "acme", "--resume", "latest"],
+        ] {
+            assert_eq!(parse_error(parts).exit_code(), 2, "{parts:?}");
+        }
+    }
+
+    #[test]
+    fn resume_flag_is_not_a_flag_of_the_subcommands() {
+        let id = "550e8400-e29b-41d4-a716-446655440000";
+        for parts in [
+            &["speedwave", "login", "--resume", id][..],
+            &["speedwave", "--resume", id, "login"],
+        ] {
+            assert_eq!(parse_error(parts).exit_code(), 2, "{parts:?}");
+        }
     }
 
     #[test]

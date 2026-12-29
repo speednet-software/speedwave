@@ -19,7 +19,11 @@ use crate::project_command::Prepared;
 
 pub(crate) fn run(action: &CliAction, mut prepared: Prepared) -> anyhow::Result<()> {
     match action {
-        CliAction::Run(_) => session::run(prepared.take_project()?, prepared.take_runtime()?),
+        CliAction::Run { resume, .. } => session::run(
+            prepared.take_project()?,
+            prepared.take_runtime()?,
+            resume.as_deref(),
+        ),
         CliAction::Login(_) => login::run(prepared.take_project()?, prepared.take_runtime()?),
         CliAction::Update(_) => update::run(prepared.take_project()?, prepared.take_runtime()?),
         CliAction::Check => check::run(prepared.take_project()?, prepared.take_runtime()?),

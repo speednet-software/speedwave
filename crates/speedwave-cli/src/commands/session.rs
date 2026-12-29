@@ -8,6 +8,7 @@ use speedwave_runtime::api::oauth_refresh::{self, RefreshOutcome};
 use speedwave_runtime::api::runtime::{
     ensure_exec_healthy, project_claude_container_name, project_stack_runs, LockedRuntime,
 };
+use speedwave_runtime::api::session;
 use speedwave_runtime::api::settings::{self, ApplyError, ApplyInput, Intent};
 
 use super::compose_inputs;
@@ -87,7 +88,11 @@ impl ReconnectWarnings {
     }
 }
 
-pub(super) fn run(project: ProjectContext, runtime: LockedRuntime) -> anyhow::Result<()> {
+pub(super) fn run(
+    project: ProjectContext,
+    runtime: LockedRuntime,
+    resume: Option<&str>,
+) -> anyhow::Result<()> {
     let attached = attach_to_running_stack(&project, &runtime, || {
         config::resolve_project_config(&project.name).map(|(resolved, _)| resolved.flags)
     })?;
@@ -113,9 +118,10 @@ pub(super) fn run(project: ProjectContext, runtime: LockedRuntime) -> anyhow::Re
         }
     });
 
-    let instance_id = speedwave_runtime::api::session::new_instance_id();
+    let instance_id = session::new_instance_id();
     let mut tail = vec![consts::CLAUDE_BINARY.to_string()];
     tail.extend(started.flags.iter().cloned());
+    tail.extend(resume_argv(resume));
     let exec_argv = stamped_exec_argv(&instance_id, tail);
     let exec_cmd: Vec<&str> = exec_argv.iter().map(String::as_str).collect();
     reconnect_warnings.hold();
@@ -126,6 +132,7 @@ pub(super) fn run(project: ProjectContext, runtime: LockedRuntime) -> anyhow::Re
     terminal_restore::sanitize_host_terminal();
     drop(terminal);
     reap_instance(&runtime, &started.container_name, &instance_id);
+    let session_id = take_current_session_id(&project.name, &instance_id);
     for message in reconnect_warnings.release() {
         err!("{message}");
     }
@@ -135,9 +142,34 @@ pub(super) fn run(project: ProjectContext, runtime: LockedRuntime) -> anyhow::Re
     if is_oom {
         err!("{}", speedwave_runtime::api::resources::OOM_MESSAGE);
     }
+    err!("{}", resume_hint(&project.name, session_id.as_deref()));
     let code = status.code().unwrap_or(if is_oom { 137 } else { 1 });
     started.release_detector_at_exit();
     std::process::exit(code)
+}
+
+fn take_current_session_id(project: &str, instance_id: &str) -> Option<String> {
+    let data_dir = consts::data_dir();
+    let session_id = session::read_current_session_id(data_dir, project, instance_id);
+    session::remove_current_session_id(data_dir, project, instance_id);
+    session_id
+}
+
+fn resume_argv(resume: Option<&str>) -> Vec<String> {
+    resume
+        .map(|id| vec!["--resume".to_string(), id.to_string()])
+        .unwrap_or_default()
+}
+
+fn resume_hint(project: &str, session_id: Option<&str>) -> String {
+    match session_id {
+        Some(id) => {
+            format!("Resume this session with: speedwave --project {project} --resume {id}")
+        }
+        None => format!(
+            "Run `speedwave --project {project}` and type /resume to continue a conversation"
+        ),
+    }
 }
 
 fn attach_to_running_stack(
@@ -395,6 +427,35 @@ mod tests {
             .unwrap();
         assert!(started.is_none());
         assert!(handles.up_projects().is_empty());
+    }
+
+    #[test]
+    fn the_resume_hint_names_the_command_that_returns_to_the_session() {
+        assert_eq!(
+            resume_hint("acme", Some("550e8400-e29b-41d4-a716-446655440000")),
+            "Resume this session with: speedwave --project acme --resume 550e8400-e29b-41d4-a716-446655440000"
+        );
+    }
+
+    #[test]
+    fn the_resume_hint_without_a_session_id_points_to_the_resume_command_of_claude_code() {
+        assert_eq!(
+            resume_hint("acme", None),
+            "Run `speedwave --project acme` and type /resume to continue a conversation"
+        );
+    }
+
+    #[test]
+    fn resume_adds_the_session_flag_after_the_configured_flags() {
+        let id = "550e8400-e29b-41d4-a716-446655440000";
+        let mut tail = vec![consts::CLAUDE_BINARY.to_string(), "--flag".to_string()];
+        tail.extend(resume_argv(Some(id)));
+
+        assert_eq!(
+            stamped_exec_argv("id-3", tail)[2..],
+            [consts::CLAUDE_BINARY, "--flag", "--resume", id]
+        );
+        assert!(resume_argv(None).is_empty());
     }
 
     #[test]
