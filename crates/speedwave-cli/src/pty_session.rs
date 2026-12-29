@@ -16,7 +16,6 @@ const EXIT_POLL: Duration = Duration::from_millis(50);
 const OUTPUT_GRACE: Duration = Duration::from_millis(200);
 const OUTPUT_CLOSE_WAIT: Duration = Duration::from_millis(300);
 const FALLBACK_SIZE: (u16, u16) = (80, 24);
-const FALLBACK_EXIT_CODE: u32 = 1;
 
 static PANIC_HOOK: Once = Once::new();
 
@@ -47,16 +46,17 @@ struct RawMode;
 impl RawMode {
     fn enter() -> anyhow::Result<Self> {
         install_panic_hook();
+        console::save_modes();
         crossterm::terminal::enable_raw_mode().context("failed to enable raw mode")?;
         let guard = Self;
-        enable_vt_modes()?;
+        console::enable_vt()?;
         Ok(guard)
     }
 }
 
 impl Drop for RawMode {
     fn drop(&mut self) {
-        let _ = crossterm::terminal::disable_raw_mode();
+        restore_terminal();
     }
 }
 
@@ -64,50 +64,15 @@ fn install_panic_hook() {
     PANIC_HOOK.call_once(|| {
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
-            let _ = crossterm::terminal::disable_raw_mode();
+            restore_terminal();
             previous(info);
         }));
     });
 }
 
-#[cfg(windows)]
-fn enable_vt_modes() -> anyhow::Result<()> {
-    use windows_sys::Win32::System::Console::{
-        ENABLE_VIRTUAL_TERMINAL_INPUT, ENABLE_VIRTUAL_TERMINAL_PROCESSING, STD_INPUT_HANDLE,
-        STD_OUTPUT_HANDLE,
-    };
-    let enabled = add_console_flag(STD_INPUT_HANDLE, ENABLE_VIRTUAL_TERMINAL_INPUT)
-        && add_console_flag(STD_OUTPUT_HANDLE, ENABLE_VIRTUAL_TERMINAL_PROCESSING);
-    if enabled {
-        Ok(())
-    } else {
-        Err(anyhow::anyhow!("failed to set the console mode"))
-    }
-}
-
-#[cfg(windows)]
-#[expect(
-    unsafe_code,
-    reason = "Win32 console mode calls on the process's own standard handles"
-)]
-fn add_console_flag(
-    which: windows_sys::Win32::System::Console::STD_HANDLE,
-    flag: windows_sys::Win32::System::Console::CONSOLE_MODE,
-) -> bool {
-    use windows_sys::Win32::System::Console::{GetConsoleMode, GetStdHandle, SetConsoleMode};
-    let mut mode = 0u32;
-    // SAFETY: GetStdHandle takes no pointers; the handle belongs to this process and is only
-    // passed to the console calls below, never closed.
-    let handle = unsafe { GetStdHandle(which) };
-    // SAFETY: `handle` comes from GetStdHandle and `mode` is a valid, writable u32.
-    let read = unsafe { GetConsoleMode(handle, &mut mode) } != 0;
-    // SAFETY: `handle` comes from GetStdHandle; the call only sets the console mode word.
-    read && unsafe { SetConsoleMode(handle, mode | flag) } != 0
-}
-
-#[cfg(not(windows))]
-fn enable_vt_modes() -> anyhow::Result<()> {
-    Ok(())
+fn restore_terminal() {
+    let _ = crossterm::terminal::disable_raw_mode();
+    console::restore();
 }
 
 fn command_builder(command: &Command) -> anyhow::Result<CommandBuilder> {
@@ -203,17 +168,15 @@ fn wait_forwarding_resize(
     initial: (u16, u16),
 ) -> anyhow::Result<ExitStatus> {
     let mut last = initial;
-    let mut exited = child
-        .try_wait()
-        .context("failed to wait for the session process")?;
-    while exited.is_none() {
+    let mut polled = child.try_wait();
+    while matches!(polled, Ok(None)) {
         std::thread::sleep(EXIT_POLL);
         last = forward_resize(master, last);
-        exited = child
-            .try_wait()
-            .context("failed to wait for the session process")?;
+        polled = child.try_wait();
     }
-    Ok(exited.unwrap_or_else(|| ExitStatus::with_exit_code(FALLBACK_EXIT_CODE)))
+    polled
+        .context("failed to wait for the session process")
+        .and_then(|status| status.context("the session process did not report an exit status"))
 }
 
 fn forward_resize(master: &dyn MasterPty, last: (u16, u16)) -> (u16, u16) {
@@ -231,6 +194,90 @@ fn finish_output(done: Receiver<()>, master: Box<dyn MasterPty + Send>) {
         drop(master);
         let _ = done.recv_timeout(OUTPUT_CLOSE_WAIT);
     }
+}
+
+#[cfg(windows)]
+#[expect(
+    unsafe_code,
+    reason = "Win32 console mode calls on the process's own standard handles; every block carries a SAFETY comment"
+)]
+mod console {
+    use std::sync::Mutex;
+
+    use windows_sys::Win32::System::Console::{
+        GetConsoleMode, GetStdHandle, SetConsoleMode, CONSOLE_MODE, ENABLE_VIRTUAL_TERMINAL_INPUT,
+        ENABLE_VIRTUAL_TERMINAL_PROCESSING, STD_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+    };
+
+    const STREAMS: [(STD_HANDLE, CONSOLE_MODE); 2] = [
+        (STD_INPUT_HANDLE, ENABLE_VIRTUAL_TERMINAL_INPUT),
+        (STD_OUTPUT_HANDLE, ENABLE_VIRTUAL_TERMINAL_PROCESSING),
+    ];
+
+    static ORIGINAL: Mutex<Option<[Option<CONSOLE_MODE>; 2]>> = Mutex::new(None);
+
+    pub(super) fn save_modes() {
+        if let Ok(mut saved) = ORIGINAL.lock() {
+            *saved = Some(STREAMS.map(|(stream, _)| mode_of(stream)));
+        }
+    }
+
+    pub(super) fn enable_vt() -> anyhow::Result<()> {
+        let original = ORIGINAL
+            .lock()
+            .ok()
+            .and_then(|saved| *saved)
+            .unwrap_or([None; 2]);
+        let enabled = STREAMS
+            .iter()
+            .zip(original)
+            .all(|(&(stream, flag), mode)| mode.is_some_and(|mode| set_mode(stream, mode | flag)));
+        if enabled {
+            Ok(())
+        } else {
+            Err(anyhow::anyhow!("failed to set the console mode"))
+        }
+    }
+
+    pub(super) fn restore() {
+        let saved = ORIGINAL
+            .lock()
+            .ok()
+            .and_then(|mut saved| saved.take())
+            .unwrap_or([None; 2]);
+        for (&(stream, _), mode) in STREAMS.iter().zip(saved) {
+            if let Some(mode) = mode {
+                let _ = set_mode(stream, mode);
+            }
+        }
+    }
+
+    fn mode_of(stream: STD_HANDLE) -> Option<CONSOLE_MODE> {
+        let mut mode: CONSOLE_MODE = 0;
+        // SAFETY: GetStdHandle takes no pointers; the handle belongs to this process and is never closed here.
+        let handle = unsafe { GetStdHandle(stream) };
+        // SAFETY: `handle` comes from GetStdHandle and `mode` is a valid, writable u32 for the call.
+        let read = unsafe { GetConsoleMode(handle, &mut mode) };
+        (read != 0).then_some(mode)
+    }
+
+    fn set_mode(stream: STD_HANDLE, mode: CONSOLE_MODE) -> bool {
+        // SAFETY: GetStdHandle takes no pointers; the handle belongs to this process and is never closed here.
+        let handle = unsafe { GetStdHandle(stream) };
+        // SAFETY: `handle` comes from GetStdHandle; the call only sets the console mode word.
+        unsafe { SetConsoleMode(handle, mode) != 0 }
+    }
+}
+
+#[cfg(not(windows))]
+mod console {
+    pub(super) fn save_modes() {}
+
+    pub(super) fn enable_vt() -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    pub(super) fn restore() {}
 }
 
 #[cfg(test)]

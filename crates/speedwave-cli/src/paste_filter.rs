@@ -5,10 +5,8 @@ const PASTE_END: &[u8] = b"\x1b[201~";
 const MIN_HELD_START_BYTES: usize = 3;
 const MIN_HELD_END_BYTES: usize = 1;
 const MIN_UNMARKED_BYTES: usize = 2;
-const MAX_NAME_CHARS: usize = 120;
-const FALLBACK_NAME: &str = "file";
-const PART_SUFFIX: &str = ".part";
 const FILE_URL_PREFIX: &str = "file://";
+const FILE_URL_LOCAL_HOST: &str = "localhost";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Dialect {
@@ -164,31 +162,6 @@ impl InputFilter {
     }
 }
 
-pub(crate) fn drop_name(millis: u128, seq: u64, original: &str) -> String {
-    format!("{millis}-{seq}-{}", clean_name(original))
-}
-
-fn clean_name(original: &str) -> String {
-    let replaced: String = original
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let mut kept = replaced[replaced.len().saturating_sub(MAX_NAME_CHARS)..].to_string();
-    if kept.is_empty() {
-        kept.push_str(FALLBACK_NAME);
-    }
-    if kept.ends_with(PART_SUFFIX) {
-        kept.push('_');
-    }
-    kept
-}
-
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack
         .windows(needle.len())
@@ -218,7 +191,10 @@ fn looks_like_paths(data: &[u8], dialect: Dialect) -> bool {
 }
 
 fn existing_files(trimmed: &str, dialect: Dialect, store: &impl DropStore) -> Option<Vec<PathBuf>> {
-    let tokens = split_tokens(trimmed, dialect).filter(|tokens| !tokens.is_empty())?;
+    let tokens = Some(trimmed)
+        .filter(|text| is_plain_list(text, dialect))
+        .and_then(|text| split_tokens(text, dialect))
+        .filter(|tokens| !tokens.is_empty())?;
     let paths: Vec<PathBuf> = tokens
         .iter()
         .map(|token| token_path(token, dialect))
@@ -227,6 +203,12 @@ fn existing_files(trimmed: &str, dialect: Dialect, store: &impl DropStore) -> Op
         .iter()
         .all(|path| store.holds_file(path))
         .then_some(paths)
+}
+
+fn is_plain_list(text: &str, dialect: Dialect) -> bool {
+    let single_spaced = text.chars().all(|c| c == ' ' || !c.is_whitespace());
+    let has_comment = dialect == Dialect::Unix && text.split(' ').any(|word| word.starts_with('#'));
+    single_spaced && !has_comment
 }
 
 fn import_all(sources: &[PathBuf], store: &mut impl DropStore) -> Option<Vec<Imported>> {
@@ -270,10 +252,22 @@ fn split_windows(text: &str) -> Option<Vec<String>> {
 
 fn token_path(token: &str, dialect: Dialect) -> PathBuf {
     let text = match token.strip_prefix(FILE_URL_PREFIX) {
-        Some(rest) => url_path(&percent_decode(rest), dialect),
+        Some(rest) => url_path(&percent_decode(without_local_host(rest)), dialect),
         None => token.to_string(),
     };
     PathBuf::from(text)
+}
+
+fn without_local_host(rest: &str) -> &str {
+    let host_len = FILE_URL_LOCAL_HOST.len();
+    let local = rest.len() > host_len
+        && rest.as_bytes()[host_len] == b'/'
+        && rest[..host_len].eq_ignore_ascii_case(FILE_URL_LOCAL_HOST);
+    if local {
+        &rest[host_len..]
+    } else {
+        rest
+    }
 }
 
 fn url_path(decoded: &str, dialect: Dialect) -> String {
@@ -301,9 +295,11 @@ fn percent_decode(text: &str) -> String {
 
 fn hex_byte(bytes: &[u8], at: usize) -> Option<u8> {
     let escape = bytes.get(at..at + 3).filter(|chunk| chunk[0] == b'%')?;
-    std::str::from_utf8(&escape[1..])
-        .ok()
-        .and_then(|hex| u8::from_str_radix(hex, 16).ok())
+    let digits = [escape[1], escape[2]].map(|digit| char::from(digit).to_digit(16));
+    match digits {
+        [Some(high), Some(low)] => u8::try_from(high * 16 + low).ok(),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -496,6 +492,56 @@ mod tests {
     }
 
     #[test]
+    fn a_file_url_with_the_local_host_is_decoded_and_replaced() {
+        let mut store = FakeStore::with(&["/Users/a/b.png"]);
+
+        let (out, _) = unix(&mut store, &[&bracketed("file://localhost/Users/a/b.png")]);
+
+        assert_eq!(out, bracketed(&format!("{MOUNT}/1")));
+    }
+
+    #[test]
+    fn a_file_url_with_another_host_passes_through_unchanged() {
+        let mut store = FakeStore::with(&["/Users/a/b.png"]);
+        let paste = bracketed("file://nas/Users/a/b.png");
+
+        let (out, _) = unix(&mut store, &[&paste]);
+
+        assert_eq!(out, paste);
+    }
+
+    #[test]
+    fn a_comment_after_the_path_leaves_the_paste_unchanged() {
+        let mut store = FakeStore::with(&["/tmp/a.png"]);
+        let paste = bracketed("/tmp/a.png # note");
+
+        let (out, events) = unix(&mut store, &[&paste]);
+
+        assert_eq!(out, paste);
+        assert!(events.is_empty());
+    }
+
+    #[test]
+    fn paths_on_separate_lines_leave_the_paste_unchanged() {
+        let mut store = FakeStore::with(&["/tmp/a.png", "/tmp/b.png"]);
+        let paste = bracketed("/tmp/a.png\n/tmp/b.png\n");
+
+        let (out, events) = unix(&mut store, &[&paste]);
+
+        assert_eq!(out, paste);
+        assert!(events.is_empty());
+    }
+
+    #[test]
+    fn a_hash_inside_a_word_is_not_a_comment() {
+        let mut store = FakeStore::with(&["/tmp/a#1.png"]);
+
+        let (out, _) = unix(&mut store, &[&bracketed("/tmp/a#1.png")]);
+
+        assert_eq!(out, bracketed(&format!("{MOUNT}/1")));
+    }
+
+    #[test]
     fn markers_split_between_reads_are_still_recognised_at_every_cut() {
         let stream = [b"ab".as_slice(), START, b"/tmp/a.png ", END, b"cd"].concat();
         let start_at = 2;
@@ -659,32 +705,6 @@ mod tests {
         assert_eq!(percent_decode("a%2"), "a%2");
         assert_eq!(percent_decode("a%zzb%41"), "a%zzbA");
         assert_eq!(percent_decode("%e2%82%ac"), "\u{20ac}");
-    }
-
-    #[test]
-    fn a_name_keeps_letters_digits_dot_dash_and_underscore_only() {
-        assert_eq!(
-            drop_name(5, 2, "Zrzut ekranu (1).png"),
-            "5-2-Zrzut_ekranu__1_.png"
-        );
-        assert_eq!(drop_name(5, 2, "a/b\\c.txt"), "5-2-a_b_c.txt");
-    }
-
-    #[test]
-    fn a_name_never_equals_the_clipboard_file_or_ends_with_the_upload_suffix() {
-        assert_ne!(drop_name(1, 0, "clip.png"), "clip.png");
-        assert!(drop_name(1, 0, "x.part").ends_with("x.part_"));
-        assert!(!drop_name(1, 0, ".part").ends_with(".part"));
-    }
-
-    #[test]
-    fn an_empty_name_gets_a_fallback_and_a_long_one_keeps_its_extension() {
-        assert_eq!(drop_name(1, 0, ""), "1-0-file");
-        let long = format!("{}.png", "a".repeat(400));
-
-        let name = drop_name(1, 0, &long);
-
-        assert!(name.ends_with("a.png"));
-        assert_eq!(name.len(), "1-0-".len() + MAX_NAME_CHARS);
+        assert_eq!(percent_decode("a%+1b%-1"), "a%+1b%-1");
     }
 }

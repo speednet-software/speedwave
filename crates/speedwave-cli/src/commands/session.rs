@@ -7,6 +7,7 @@ use std::time::Duration;
 use speedwave_runtime::api::config;
 use speedwave_runtime::api::consts;
 use speedwave_runtime::api::oauth_refresh::{self, RefreshOutcome};
+use speedwave_runtime::api::resources;
 use speedwave_runtime::api::runtime::{
     ensure_exec_healthy, project_claude_container_name, project_stack_runs, LockedRuntime,
 };
@@ -20,7 +21,6 @@ use crate::project_command::ProjectContext;
 use crate::{cli_logger, pty_session, redact_err, terminal_restore};
 
 const START_REFRESH_TIMEOUT: Duration = Duration::from_secs(5);
-const OOM_EXIT_CODE: i32 = 137;
 
 pub(super) struct Started {
     pub(super) container_name: String,
@@ -143,38 +143,15 @@ pub(super) fn run(
     let exit = exit_result?;
 
     if exit.oom {
-        err!("{}", speedwave_runtime::api::resources::OOM_MESSAGE);
+        err!("{}", resources::OOM_MESSAGE);
     }
     let cli = consts::derive_cli_binary_name_from(consts::data_dir());
     err!(
         "{}",
         resume_hint(&cli, &project.name, session_id.as_deref())
     );
-    let code = exit.code.unwrap_or(if exit.oom { 137 } else { 1 });
     started.release_detector_at_exit();
-    std::process::exit(code)
-}
-
-struct SessionExit {
-    code: Option<i32>,
-    oom: bool,
-}
-
-impl SessionExit {
-    fn of_status(status: &ExitStatus) -> Self {
-        Self {
-            code: status.code(),
-            oom: speedwave_runtime::api::resources::is_oom_exit(status),
-        }
-    }
-
-    fn of_code(code: u32) -> Self {
-        let code = code as i32;
-        Self {
-            code: Some(code),
-            oom: code == OOM_EXIT_CODE,
-        }
-    }
+    std::process::exit(exit.code)
 }
 
 fn run_exec(mut command: Command, project: &ProjectContext) -> anyhow::Result<SessionExit> {
@@ -191,6 +168,31 @@ fn run_exec(mut command: Command, project: &ProjectContext) -> anyhow::Result<Se
 
 fn stdio_is_terminal() -> bool {
     std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
+}
+
+struct SessionExit {
+    code: i32,
+    oom: bool,
+}
+
+impl SessionExit {
+    fn of_status(status: &ExitStatus) -> Self {
+        let oom = resources::is_oom_exit(status);
+        Self {
+            code: status
+                .code()
+                .unwrap_or(if oom { resources::OOM_EXIT_CODE } else { 1 }),
+            oom,
+        }
+    }
+
+    fn of_code(code: u32) -> Self {
+        let code = code as i32;
+        Self {
+            code,
+            oom: resources::is_oom_exit_code(code),
+        }
+    }
 }
 
 fn take_current_session_id(project: &str, instance_id: &str) -> Option<String> {
@@ -433,15 +435,15 @@ mod tests {
         let killed = SessionExit::of_code(137);
         let failed = SessionExit::of_code(2);
 
-        assert_eq!((killed.code, killed.oom), (Some(137), true));
-        assert_eq!((failed.code, failed.oom), (Some(2), false));
+        assert_eq!((killed.code, killed.oom), (137, true));
+        assert_eq!((failed.code, failed.oom), (2, false));
     }
 
     #[test]
     fn a_windows_status_above_i32_max_keeps_its_bits() {
         assert_eq!(
             SessionExit::of_code(0xC000_013A).code,
-            Some(0xC000_013Au32 as i32)
+            0xC000_013Au32 as i32
         );
     }
 

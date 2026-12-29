@@ -2,12 +2,15 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use speedwave_runtime::api::pastes::{container_paste_path, open_pastes_dir};
+use speedwave_fs::open_regular_file_no_follow;
+use speedwave_runtime::api::pastes::{container_paste_path, open_pastes_dir, UPLOAD_PART_SUFFIX};
 use speedwave_runtime::api::pinned_dir::PinnedDir;
 
-use crate::paste_filter::{drop_name, DropStore, Imported};
+use crate::paste_filter::{DropStore, Imported};
 
 const TEMP_SUFFIX: &str = ".tmp";
+const MAX_NAME_CHARS: usize = 120;
+const FALLBACK_NAME: &str = "file";
 
 pub(crate) struct PastesStore {
     project_dir: PathBuf,
@@ -21,39 +24,40 @@ impl PastesStore {
             seq: 0,
         }
     }
-
-    fn copy(&mut self, source: &Path) -> Result<Imported, String> {
-        let dir = open_pastes_dir(&self.project_dir)?;
-        let name = drop_name(unix_millis(), self.seq, &file_name_of(source));
-        self.seq += 1;
-        let temp = format!("{name}{TEMP_SUFFIX}");
-        let written = write_copy(&dir, source, &temp, &name);
-        if written.is_err() {
-            let _ = dir.remove_file(&temp);
-        }
-        written.map(|bytes| Imported {
-            container_path: container_paste_path(&name),
-            bytes,
-        })
-    }
-}
-
-fn write_copy(dir: &PinnedDir, source: &Path, temp: &str, name: &str) -> Result<u64, String> {
-    let mut reader = File::open(source).map_err(|e| e.to_string())?;
-    let mut file = dir.create_new_file(temp)?;
-    let bytes = std::io::copy(&mut reader, &mut file).map_err(|e| e.to_string())?;
-    dir.persist(file, temp, name)?;
-    Ok(bytes)
 }
 
 impl DropStore for PastesStore {
     fn holds_file(&self, path: &Path) -> bool {
-        path.is_absolute() && path.is_file()
+        path.is_absolute() && std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
     }
 
     fn import(&mut self, source: &Path) -> Option<Imported> {
-        self.copy(source).ok()
+        let seq = self.seq;
+        self.seq += 1;
+        copy_into_pastes(&self.project_dir, seq, source).ok()
     }
+}
+
+fn copy_into_pastes(project_dir: &Path, seq: u64, source: &Path) -> Result<Imported, String> {
+    let dir = open_pastes_dir(project_dir)?;
+    let name = drop_name(unix_millis(), seq, &file_name_of(source));
+    let temp = format!("{name}{TEMP_SUFFIX}");
+    let written = write_copy(&dir, source, &temp, &name);
+    if written.is_err() {
+        let _ = dir.remove_file(&temp);
+    }
+    written.map(|bytes| Imported {
+        container_path: container_paste_path(&name),
+        bytes,
+    })
+}
+
+fn write_copy(dir: &PinnedDir, source: &Path, temp: &str, name: &str) -> Result<u64, String> {
+    let mut reader: File = open_regular_file_no_follow(source).map_err(|e| e.to_string())?;
+    let mut file = dir.create_new_file(temp)?;
+    let bytes = std::io::copy(&mut reader, &mut file).map_err(|e| e.to_string())?;
+    dir.persist(file, temp, name)?;
+    Ok(bytes)
 }
 
 fn unix_millis() -> u128 {
@@ -66,6 +70,31 @@ fn file_name_of(path: &Path) -> String {
     path.file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default()
+}
+
+fn drop_name(millis: u128, seq: u64, original: &str) -> String {
+    format!("{millis}-{seq}-{}", clean_name(original))
+}
+
+fn clean_name(original: &str) -> String {
+    let replaced: String = original
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let mut kept = replaced[replaced.len().saturating_sub(MAX_NAME_CHARS)..].to_string();
+    if kept.is_empty() {
+        kept.push_str(FALLBACK_NAME);
+    }
+    if kept.ends_with(UPLOAD_PART_SUFFIX) {
+        kept.push('_');
+    }
+    kept
 }
 
 #[cfg(test)]
@@ -83,31 +112,37 @@ mod tests {
         format!("\x1b[200~{quote}{}{quote} \x1b[201~", path.display()).into_bytes()
     }
 
+    fn pasted_names(project: &Path) -> Vec<String> {
+        let mut names: Vec<String> = project
+            .join(DATA_DIR)
+            .join(PASTES_DIR)
+            .read_dir()
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
     #[test]
-    fn a_dropped_file_is_copied_into_the_pastes_directory_and_replaced_by_its_container_path() {
+    fn a_file_is_copied_into_the_pastes_directory_under_its_container_path() {
         let tmp = tempfile::tempdir().unwrap();
         let project = tmp.path().join("project");
         std::fs::create_dir(&project).unwrap();
         let source = tmp.path().join("My File.txt");
         std::fs::write(&source, "hello").unwrap();
-        let mut filter = InputFilter::new(Dialect::NATIVE);
         let mut store = PastesStore::new(project.clone());
 
-        let fed = filter.feed(&paste_of(&source), &mut store);
+        let imported = store.import(&source).unwrap();
 
-        let text = String::from_utf8(fed.output).unwrap();
-        let container_path = text
-            .strip_prefix("\x1b[200~")
-            .and_then(|rest| rest.strip_suffix(" \x1b[201~"))
-            .unwrap();
-        let name = container_path
+        let name = imported
+            .container_path
             .strip_prefix("/workspace/.speedwave/pastes/")
             .unwrap();
         assert!(name.ends_with("-My_File.txt"));
         let copied = project.join(DATA_DIR).join(PASTES_DIR).join(name);
         assert_eq!(std::fs::read_to_string(copied).unwrap(), "hello");
-        assert_eq!(fed.events.len(), 1);
-        assert_eq!(fed.events[0].line(), "pasted files copied: count=1 bytes=5");
+        assert_eq!(imported.bytes, 5);
     }
 
     #[test]
@@ -131,6 +166,64 @@ mod tests {
         let second = store.import(&source).unwrap();
 
         assert_ne!(first.container_path, second.container_path);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_is_not_a_file_to_copy_and_is_not_followed_by_a_copy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("secret.txt");
+        std::fs::write(&target, "secret").unwrap();
+        let link = tmp.path().join("link.txt");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let mut store = PastesStore::new(tmp.path().to_path_buf());
+
+        assert!(!store.holds_file(&link));
+        assert!(store.import(&link).is_none());
+        assert_eq!(pasted_names(tmp.path()), vec![".gitignore".to_string()]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_is_neither_a_file_to_copy_nor_a_reason_to_block() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fifo = tmp.path().join("pipe");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let mut store = PastesStore::new(tmp.path().to_path_buf());
+
+        assert!(!store.holds_file(&fifo));
+        assert!(store.import(&fifo).is_none());
+    }
+
+    #[test]
+    fn a_name_keeps_letters_digits_dot_dash_and_underscore_only() {
+        assert_eq!(
+            drop_name(5, 2, "Zrzut ekranu (1).png"),
+            "5-2-Zrzut_ekranu__1_.png"
+        );
+        assert_eq!(drop_name(5, 2, "a/b\\c.txt"), "5-2-a_b_c.txt");
+    }
+
+    #[test]
+    fn a_name_never_equals_the_clipboard_file_or_ends_with_the_upload_suffix() {
+        assert_ne!(drop_name(1, 0, "clip.png"), "clip.png");
+        assert!(drop_name(1, 0, "x.part").ends_with("x.part_"));
+        assert!(!drop_name(1, 0, ".part").ends_with(".part"));
+    }
+
+    #[test]
+    fn an_empty_name_gets_a_fallback_and_a_long_one_keeps_its_extension() {
+        assert_eq!(drop_name(1, 0, ""), "1-0-file");
+        let long = format!("{}.png", "a".repeat(400));
+
+        let name = drop_name(1, 0, &long);
+
+        assert!(name.ends_with("a.png"));
+        assert_eq!(name.len(), "1-0-".len() + MAX_NAME_CHARS);
     }
 
     #[test]
