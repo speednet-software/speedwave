@@ -303,13 +303,18 @@ impl Shared {
         })));
     }
 
-    pub(super) fn end(&self, exit: ExitInfo) {
-        {
-            let mut ended = lock(&self.ended);
-            if ended.is_some() {
-                return;
-            }
+    fn first_end(&self, exit: ExitInfo) -> bool {
+        let mut ended = lock(&self.ended);
+        let first = ended.is_none();
+        if first {
             *ended = Some(exit);
+        }
+        first
+    }
+
+    pub(super) fn end(&self, exit: ExitInfo) {
+        if !self.first_end(exit) {
+            return;
         }
         self.replies.close();
         self.close_writer();

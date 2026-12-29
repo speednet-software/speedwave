@@ -348,38 +348,40 @@ pub(super) fn classify(message: AdapterMessage) -> Incoming {
 }
 
 fn stream_event(message: AdapterMessage) -> Option<StreamEvent> {
-    let event = match message {
-        AdapterMessage::Text { content } => StreamEvent::Text { content },
-        AdapterMessage::Thinking { content } => StreamEvent::Thinking { content },
+    match message {
+        AdapterMessage::Text { content } => Some(StreamEvent::Text { content }),
+        AdapterMessage::Thinking { content } => Some(StreamEvent::Thinking { content }),
         AdapterMessage::ToolStart {
             tool_id,
             tool_name,
             kind,
-        } => StreamEvent::ToolStart {
+        } => Some(StreamEvent::ToolStart {
             tool_id,
             tool_name,
             kind,
-        },
+        }),
         AdapterMessage::ToolInputDelta {
             tool_id,
             partial_json,
-        } => StreamEvent::ToolInputDelta {
+        } => Some(StreamEvent::ToolInputDelta {
             tool_id,
             partial_json,
-        },
-        AdapterMessage::ToolInputComplete { tool_id, input } => StreamEvent::ToolInputComplete {
-            tool_id,
-            input: ToolInput(input),
-        },
+        }),
+        AdapterMessage::ToolInputComplete { tool_id, input } => {
+            Some(StreamEvent::ToolInputComplete {
+                tool_id,
+                input: ToolInput(input),
+            })
+        }
         AdapterMessage::ToolResult {
             tool_id,
             content,
             is_error,
-        } => StreamEvent::ToolResult {
+        } => Some(StreamEvent::ToolResult {
             tool_id,
             content,
             is_error,
-        },
+        }),
         AdapterMessage::TurnEnd {
             session_id,
             total_cost,
@@ -392,7 +394,7 @@ fn stream_event(message: AdapterMessage) -> Option<StreamEvent> {
             model,
             context_usage,
             response_ids,
-        } => StreamEvent::Result {
+        } => Some(StreamEvent::Result {
             session_id: session_id.unwrap_or_default(),
             total_cost,
             usage: usage.map(Box::new),
@@ -404,41 +406,41 @@ fn stream_event(message: AdapterMessage) -> Option<StreamEvent> {
             model,
             context_usage,
             response_ids,
-        },
+        }),
         AdapterMessage::AskUserQuestion {
             tool_id,
             questions,
             current_index,
-        } => StreamEvent::AskUserQuestion {
+        } => Some(StreamEvent::AskUserQuestion {
             tool_id,
             questions: questions.into_iter().map(question_item).collect(),
             current_index,
-        },
+        }),
         AdapterMessage::Error {
             content,
             turn_ended,
             kind,
             response_ids,
-        } => StreamEvent::Error {
+        } => Some(StreamEvent::Error {
             content,
             turn_ended,
             kind: kind.map(error_kind),
             response_ids,
-        },
+        }),
         AdapterMessage::ModelCommandRefused { reason } => {
             log::warn!("the harness did not switch the model for a typed /model command");
-            StreamEvent::error(reason)
+            Some(StreamEvent::error(reason))
         }
         AdapterMessage::SessionInit {
             model,
             session_id,
             slash_commands,
-        } => StreamEvent::SystemInit {
+        } => Some(StreamEvent::SystemInit {
             model,
             session_id,
             slash_commands: slash_commands
                 .map(|commands| commands.into_iter().map(SlashCommand::from).collect()),
-        },
+        }),
         AdapterMessage::RateLimit {
             status,
             rate_limit_type,
@@ -446,59 +448,59 @@ fn stream_event(message: AdapterMessage) -> Option<StreamEvent> {
             resets_at,
             overage_status,
             is_using_overage,
-        } => StreamEvent::RateLimit {
+        } => Some(StreamEvent::RateLimit {
             status,
             rate_limit_type,
             utilization_percent,
             resets_at,
             overage_status,
             is_using_overage,
-        },
-        AdapterMessage::UserMessageCommit { uuid } => StreamEvent::UserMessageCommit { uuid },
+        }),
+        AdapterMessage::UserMessageCommit { uuid } => Some(StreamEvent::UserMessageCommit { uuid }),
         AdapterMessage::ControlChip {
             command,
             argument,
             uuid,
-        } => StreamEvent::ControlChip {
+        } => Some(StreamEvent::ControlChip {
             command,
             argument,
             uuid,
-        },
+        }),
         AdapterMessage::QueueDrained { session_id, text } => {
-            StreamEvent::QueueDrained { session_id, text }
+            Some(StreamEvent::QueueDrained { session_id, text })
         }
-        AdapterMessage::TurnStarted { origin } => StreamEvent::TurnStarted { origin },
+        AdapterMessage::TurnStarted { origin } => Some(StreamEvent::TurnStarted { origin }),
         AdapterMessage::SubagentActivity {
             parent_tool_id,
             tool_id,
             tool_name,
             kind,
             input,
-        } => StreamEvent::SubagentActivity {
+        } => Some(StreamEvent::SubagentActivity {
             parent_tool_id,
             tool_id,
             tool_name,
             kind,
             input: ToolInput(input),
-        },
+        }),
         AdapterMessage::TaskStatus {
             tool_id,
             status,
             summary,
-        } => StreamEvent::TaskStatus {
+        } => Some(StreamEvent::TaskStatus {
             tool_id,
             status,
             summary,
-        },
+        }),
         AdapterMessage::WorkflowProgress {
             tool_id,
             phases,
             agents,
-        } => StreamEvent::WorkflowProgress {
+        } => Some(StreamEvent::WorkflowProgress {
             tool_id,
             phases,
             agents,
-        },
+        }),
         AdapterMessage::Ready { .. }
         | AdapterMessage::SessionEnded { .. }
         | AdapterMessage::PermissionRequest { .. }
@@ -506,9 +508,8 @@ fn stream_event(message: AdapterMessage) -> Option<StreamEvent> {
         | AdapterMessage::CommandList { .. }
         | AdapterMessage::HistoryChunk { .. }
         | AdapterMessage::CurrentSession { .. }
-        | AdapterMessage::OperationFailed { .. } => return None,
-    };
-    Some(event)
+        | AdapterMessage::OperationFailed { .. } => None,
+    }
 }
 
 fn question_item(question: protocol::Question) -> AskUserQuestionItem {

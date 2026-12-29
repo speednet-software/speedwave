@@ -153,11 +153,10 @@ fn bounded_line(message: &HistoryMessage) -> Option<String> {
     let mut value = tagged(message, MESSAGE_LINE);
     let mut line = value.to_string();
     for cap in STRING_CAPS {
-        if line.len() <= MAX_LINE_BYTES {
-            return Some(line);
+        if line.len() > MAX_LINE_BYTES {
+            shrink_strings(&mut value, cap);
+            line = value.to_string();
         }
-        shrink_strings(&mut value, cap);
-        line = value.to_string();
     }
     (line.len() <= MAX_LINE_BYTES).then_some(line)
 }
@@ -243,16 +242,10 @@ impl Store {
             let mut stored = read_file(&path, id)?.unwrap_or_else(|| Stored::absent(id));
             let (change, out) = edit(&mut stored);
             match change {
-                Change::Keep => {}
-                Change::Save => {
-                    speedwave_fs::write_restricted_file_atomic(&path, &stored.render())?;
-                }
-                Change::Remove => match std::fs::remove_file(&path) {
-                    Ok(()) => {}
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(e) => return Err(HistoryError::Io(e.to_string()).into()),
-                },
-            }
+                Change::Keep => Ok(()),
+                Change::Save => speedwave_fs::write_restricted_file_atomic(&path, &stored.render()),
+                Change::Remove => remove_if_present(&path),
+            }?;
             Ok(out)
         });
         outcome.map_err(|e| {
@@ -350,7 +343,7 @@ fn discard_rest_of_line(reader: &mut impl BufRead) -> std::io::Result<()> {
         let used = newline.map_or(chunk.len(), |at| at + 1);
         reader.consume(used);
         if newline.is_some() || used == 0 {
-            return Ok(());
+            break Ok(());
         }
     }
 }
@@ -371,12 +364,23 @@ fn parse_line(text: &str) -> Option<Parsed> {
     }
 }
 
+fn remove_if_present(path: &Path) -> anyhow::Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(HistoryError::Io(e.to_string()).into()),
+    }
+}
+
 fn read_file(path: &Path, id: &str) -> Result<Option<Stored>, HistoryError> {
-    let file = match std::fs::File::open(path) {
-        Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(HistoryError::Io(e.to_string())),
-    };
+    match std::fs::File::open(path) {
+        Ok(file) => read_open_file(file, id).map(Some),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(HistoryError::Io(e.to_string())),
+    }
+}
+
+fn read_open_file(file: std::fs::File, id: &str) -> Result<Stored, HistoryError> {
     let is_file = file.metadata().is_ok_and(|m| m.is_file());
     if !is_file {
         return Err(HistoryError::Io("not a regular file".to_string()));
@@ -409,10 +413,10 @@ fn read_file(path: &Path, id: &str) -> Result<Option<Stored>, HistoryError> {
         derived.refresh(&messages);
         derived
     });
-    Ok(Some(Stored {
+    Ok(Stored {
         meta,
         messages,
         exists: true,
         skipped_lines,
-    }))
+    })
 }

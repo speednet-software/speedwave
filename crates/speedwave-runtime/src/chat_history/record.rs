@@ -286,11 +286,12 @@ impl Inner {
             return;
         };
         let stored = self.store.update(&id, |stored| {
-            if !stored.exists {
-                return (Change::Keep, ());
+            if stored.exists {
+                stored.meta.title = Some(title);
+                (Change::Save, ())
+            } else {
+                (Change::Keep, ())
             }
-            stored.meta.title = Some(title);
-            (Change::Save, ())
         });
         if let Err(e) = stored {
             log::warn!("could not write the title to the chat history: {e}");

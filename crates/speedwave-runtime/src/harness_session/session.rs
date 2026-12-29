@@ -105,8 +105,8 @@ impl Process for ChildProcess {
         let started = Instant::now();
         loop {
             match self.0.try_wait() {
-                Ok(Some(_)) | Err(_) => return true,
-                Ok(None) if started.elapsed() >= limit => return false,
+                Ok(Some(_)) | Err(_) => break true,
+                Ok(None) if started.elapsed() >= limit => break false,
                 Ok(None) => std::thread::sleep(POLL),
             }
         }
@@ -355,11 +355,20 @@ fn read_loop(
 ) {
     let mut adapter = AdapterReader::new();
     let mut announced = false;
-    loop {
-        let line = match speedwave_harness_protocol::read_line(&mut reader, MAX_LINE_BYTES) {
-            Ok(Some(Line::Text(text))) => adapter.accept(&text),
-            Ok(Some(Line::TooLong(len))) => Err(LineError::TooLong { len }),
-            Ok(None) | Err(_) => {
+    let mut reading = true;
+    while reading {
+        match next_adapter_line(&mut reader, &mut adapter) {
+            Some(Ok(AdapterMessage::Ready { .. })) if !announced => {
+                announced = true;
+                let _ = ready.send(Ok(()));
+            }
+            Some(Ok(message)) => shared.on_message(message),
+            Some(Err(error)) if announced => shared.bad_line(&error),
+            Some(Err(error)) => {
+                let _ = ready.send(Err(open_error(error)));
+                reading = false;
+            }
+            None => {
                 if announced {
                     shared.end(ExitInfo {
                         exit_code: None,
@@ -368,21 +377,20 @@ fn read_loop(
                 } else {
                     let _ = ready.send(Err(OpenError::EndedBeforeReady));
                 }
-                return;
-            }
-        };
-        match line {
-            Ok(AdapterMessage::Ready { .. }) if !announced => {
-                announced = true;
-                let _ = ready.send(Ok(()));
-            }
-            Ok(message) => shared.on_message(message),
-            Err(error) if announced => shared.bad_line(&error),
-            Err(error) => {
-                let _ = ready.send(Err(open_error(error)));
-                return;
+                reading = false;
             }
         }
+    }
+}
+
+fn next_adapter_line(
+    reader: &mut impl BufRead,
+    adapter: &mut AdapterReader,
+) -> Option<Result<AdapterMessage, LineError>> {
+    match speedwave_harness_protocol::read_line(reader, MAX_LINE_BYTES) {
+        Ok(Some(Line::Text(text))) => Some(adapter.accept(&text)),
+        Ok(Some(Line::TooLong(len))) => Some(Err(LineError::TooLong { len })),
+        Ok(None) | Err(_) => None,
     }
 }
 
@@ -400,22 +408,22 @@ fn spawn_stderr_drain(
     std::thread::spawn(move || {
         let mut reader = BufReader::new(stderr);
         let mut line = Vec::new();
-        loop {
-            line.clear();
-            match (&mut reader)
-                .take(MAX_STDERR_LINE_BYTES)
-                .read_until(b'\n', &mut line)
-            {
-                Ok(0) | Err(_) => return,
-                Ok(_) => {}
-            }
-            if line.last() != Some(&b'\n') && !skip_rest_of_line(&mut reader) {
-                return;
-            }
+        while next_stderr_line(&mut reader, &mut line) {
             let text = String::from_utf8_lossy(&line);
             log_file::write_log_line(&mut log, "ADAPTER", text.trim_end_matches(['\n', '\r']));
         }
     })
+}
+
+fn next_stderr_line(reader: &mut BufReader<Box<dyn Read + Send>>, line: &mut Vec<u8>) -> bool {
+    line.clear();
+    match (&mut *reader)
+        .take(MAX_STDERR_LINE_BYTES)
+        .read_until(b'\n', line)
+    {
+        Ok(0) | Err(_) => false,
+        Ok(_) => line.last() == Some(&b'\n') || skip_rest_of_line(reader),
+    }
 }
 
 fn skip_rest_of_line(reader: &mut BufReader<Box<dyn Read + Send>>) -> bool {
@@ -426,8 +434,8 @@ fn skip_rest_of_line(reader: &mut BufReader<Box<dyn Read + Send>>) -> bool {
             .take(MAX_STDERR_LINE_BYTES)
             .read_until(b'\n', &mut skipped)
         {
-            Ok(0) | Err(_) => return false,
-            Ok(_) if skipped.last() == Some(&b'\n') => return true,
+            Ok(0) | Err(_) => break false,
+            Ok(_) if skipped.last() == Some(&b'\n') => break true,
             Ok(_) => {}
         }
     }
@@ -613,7 +621,7 @@ impl HarnessSession {
         let mut bytes = 0usize;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
-            match pending.next(left) {
+            let finished = match pending.next(left) {
                 Ok(Reply::History { messages, last }) => {
                     bytes = messages.iter().fold(bytes, |sum, message| {
                         sum.saturating_add(
@@ -622,16 +630,18 @@ impl HarnessSession {
                     });
                     collected.extend(messages);
                     if collected.len() > MAX_EXPORT_MESSAGES || bytes > MAX_EXPORT_BYTES {
-                        return Err(OperationError::new(
+                        Some(Err(OperationError::new(
                             OperationFailure::Unreadable,
                             "the conversation is larger than the export limit",
-                        ));
-                    }
-                    if last {
-                        return Ok(collected);
+                        )))
+                    } else {
+                        last.then_some(Ok(()))
                     }
                 }
-                other => return Err(operation_failure(other)),
+                other => Some(Err(operation_failure(other))),
+            };
+            if let Some(done) = finished {
+                break done.map(|()| collected);
             }
         }
     }

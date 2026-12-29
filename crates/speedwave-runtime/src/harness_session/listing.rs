@@ -175,13 +175,15 @@ impl Flight {
     fn wait(&self) -> Listing {
         let mut slot = self.result.lock().unwrap_or_else(PoisonError::into_inner);
         loop {
-            if let Some(result) = slot.as_ref() {
-                return result.clone();
+            match slot.as_ref() {
+                Some(result) => break result.clone(),
+                None => {
+                    slot = self
+                        .ready
+                        .wait(slot)
+                        .unwrap_or_else(PoisonError::into_inner);
+                }
             }
-            slot = self
-                .ready
-                .wait(slot)
-                .unwrap_or_else(PoisonError::into_inner);
         }
     }
 }

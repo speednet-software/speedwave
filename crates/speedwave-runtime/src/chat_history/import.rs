@@ -24,17 +24,18 @@ pub(super) fn import_session(
     }
     store.update(id, |stored| {
         if stored.exists {
-            return (Change::Keep, Imported::Present);
+            (Change::Keep, Imported::Present)
+        } else {
+            stored.meta.harness = Some(harness.to_string());
+            stored.meta.title = title.map(super::store::clip);
+            stored.meta.model = messages
+                .iter()
+                .rev()
+                .filter(|m| m.role == HistoryRole::Assistant)
+                .find_map(|m| m.model.clone());
+            stored.messages = messages;
+            (Change::Save, Imported::Written)
         }
-        stored.meta.harness = Some(harness.to_string());
-        stored.meta.title = title.map(super::store::clip);
-        stored.meta.model = messages
-            .iter()
-            .rev()
-            .filter(|m| m.role == HistoryRole::Assistant)
-            .find_map(|m| m.model.clone());
-        stored.messages = messages;
-        (Change::Save, Imported::Written)
     })
 }
 
