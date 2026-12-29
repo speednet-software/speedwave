@@ -1149,10 +1149,15 @@ mod tests {
     fn a_project_name_with_underscore_and_dot_gets_a_valid_bridge() {
         let tmp = tempfile::tempdir().unwrap();
 
-        let bridge =
-            IdeBridge::with_lock_dir("acme_bank.core", tmp.path().join("acme_bank.core")).unwrap();
+        let lock_dir = tmp.path().join("acme_bank.core");
+        let mut bridge = IdeBridge::with_lock_dir("acme_bank.core", lock_dir.clone()).unwrap();
+
+        bridge.start().unwrap();
 
         assert!(bridge.tcp_port > 0);
+        assert_eq!(bridge.lock_file_path.parent(), Some(lock_dir.as_path()));
+        assert!(bridge.lock_file_path.exists());
+        bridge.stop().unwrap();
     }
 
     #[test]
