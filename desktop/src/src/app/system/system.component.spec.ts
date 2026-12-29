@@ -135,6 +135,25 @@ describe('SystemComponent', () => {
       });
     });
 
+    it('counts services near their memory limit and a VM near its allocation', async () => {
+      mockTauri.invokeHandler = async (cmd: string) => {
+        if (cmd !== 'get_system_health') return undefined;
+        const report = makeSystemHealth({
+          projects: [
+            makeProject('demo', {
+              services: [makeService('claude', { memory: { used: 90, limit: 100 } })],
+            }),
+          ],
+        });
+        return { ...report, memory: { ...report.memory, vm_used: 90, vm_allocated: 100 } };
+      };
+      fixture.detectChanges();
+      await vi.waitFor(() => {
+        fixture.detectChanges();
+        expect(count()?.textContent?.trim()).toBe('2');
+      });
+    });
+
     it('is also shown while the Logs tab is open', async () => {
       mockTauri.invokeHandler = async (cmd: string) => {
         if (cmd === 'get_all_logs') return '';
