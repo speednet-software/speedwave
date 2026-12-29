@@ -42,10 +42,6 @@ impl TabEntry {
 }
 
 impl ChatSessions {
-    fn lock_tabs(&self) -> std::sync::MutexGuard<'_, HashMap<String, TabEntry>> {
-        self.tabs.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     pub(crate) fn prepare(&self, tab_id: &str, project: &str) -> Result<TabEntry, String> {
         let (entry, replaced) = {
             let mut tabs = self.lock_tabs();
@@ -93,10 +89,6 @@ impl ChatSessions {
         Ok(entry)
     }
 
-    pub(crate) fn entry(&self, tab_id: &str) -> Option<TabEntry> {
-        self.lock_tabs().get(tab_id).cloned()
-    }
-
     pub(crate) fn remove(&self, tab_id: &str) -> Option<Arc<Mutex<ChatSession>>> {
         self.lock_tabs().remove(tab_id).map(|e| e.session)
     }
@@ -122,6 +114,14 @@ impl ChatSessions {
             .filter(|entry| entry.project == project)
             .filter_map(|entry| entry.instance.current())
             .collect()
+    }
+
+    fn lock_tabs(&self) -> std::sync::MutexGuard<'_, HashMap<String, TabEntry>> {
+        self.tabs.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn entry(&self, tab_id: &str) -> Option<TabEntry> {
+        self.lock_tabs().get(tab_id).cloned()
     }
 
     pub(crate) fn any_for_project(&self, project: &str) -> Option<Arc<Mutex<ChatSession>>> {

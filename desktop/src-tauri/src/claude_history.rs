@@ -11,70 +11,6 @@ use speedwave_runtime::api::consts;
 use speedwave_runtime::api::harness::claude_code_tool;
 use speedwave_runtime::api::harness_session::{self, TurnOrigin, TurnUsage};
 
-pub(crate) fn sessions_dir_impl(data_dir: &Path, project: &str) -> PathBuf {
-    let projects_dir =
-        speedwave_runtime::api::claude_home::claude_config_dir(data_dir, project).join("projects");
-    resolve_workspace_dir(&projects_dir)
-}
-
-fn resolve_workspace_dir(projects_dir: &Path) -> PathBuf {
-    let default = projects_dir.join("-workspace");
-    if default.is_dir() {
-        return default;
-    }
-    if projects_dir.is_dir() {
-        if let Ok(entries) = fs::read_dir(projects_dir) {
-            let mut candidates: Vec<PathBuf> = entries
-                .filter_map(|e| e.ok())
-                .map(|e| e.path())
-                .filter(|p| p.is_dir())
-                .collect();
-            if candidates.len() == 1 {
-                log::info!(
-                    "workspace dir fallback: using '{}' (only subdir in '{}')",
-                    candidates[0].display(),
-                    projects_dir.display()
-                );
-                return candidates.remove(0);
-            }
-            if candidates.len() > 1 {
-                candidates.sort_by(|a, b| {
-                    let ma = a.metadata().and_then(|m| m.modified()).ok();
-                    let mb = b.metadata().and_then(|m| m.modified()).ok();
-                    mb.cmp(&ma).then_with(|| a.cmp(b))
-                });
-                log::warn!(
-                    "multiple project dirs in '{}', using newest: '{}'",
-                    projects_dir.display(),
-                    candidates[0].display()
-                );
-                return candidates.remove(0);
-            }
-        }
-    }
-    default
-}
-
-fn checked_session_id(id: &str) -> anyhow::Result<()> {
-    harness_session::validate_session_id(id).map_err(|e| anyhow::anyhow!(e))
-}
-
-fn parse_jsonl_line(line: &str) -> Option<serde_json::Value> {
-    match serde_json::from_str(line) {
-        Ok(v) => Some(v),
-        Err(e) => {
-            log::debug!("skipping malformed JSONL line: {e}");
-            None
-        }
-    }
-}
-
-#[derive(Default)]
-struct TranscriptDedupe {
-    last_assistant_content: Option<String>,
-    calls: HashMap<String, (usize, usize)>,
-}
-
 impl TranscriptDedupe {
     fn admit(
         &mut self,
@@ -98,36 +34,30 @@ impl TranscriptDedupe {
                     })
                     .collect()
             };
-        if msg.role == "assistant" {
-            let has_new_call = tool_ids.iter().any(|(_, id)| !self.calls.contains_key(*id));
-            let repeats_previous = self
-                .last_assistant_content
-                .as_ref()
-                .is_some_and(|prev| prev.contains(&msg.content));
-            if !has_new_call && repeats_previous {
-                return false;
+        let duplicate = self.repeats_previous_reply(msg, &tool_ids);
+        if !duplicate {
+            self.last_assistant_content = (msg.role == "assistant").then(|| msg.content.clone());
+            for (index, tool_id) in tool_ids {
+                self.calls
+                    .entry(tool_id.to_string())
+                    .or_insert((position, index));
             }
-            self.last_assistant_content = Some(msg.content.clone());
-        } else {
-            self.last_assistant_content = None;
         }
-        for (index, tool_id) in tool_ids {
-            self.calls
-                .entry(tool_id.to_string())
-                .or_insert((position, index));
-        }
-        true
+        !duplicate
     }
-}
 
-#[derive(Default)]
-struct HeadTally {
-    last_timestamp: Option<String>,
-    preview: String,
-    message_count: usize,
-    user_message_count: usize,
-    previous: Option<ConversationMessage>,
-    dedupe: TranscriptDedupe,
+    fn repeats_previous_reply(
+        &self,
+        msg: &ConversationMessage,
+        tool_ids: &[(usize, &str)],
+    ) -> bool {
+        let has_new_call = tool_ids.iter().any(|(_, id)| !self.calls.contains_key(*id));
+        let repeats_previous = self
+            .last_assistant_content
+            .as_ref()
+            .is_some_and(|prev| prev.contains(&msg.content));
+        msg.role == "assistant" && !has_new_call && repeats_previous
+    }
 }
 
 impl HeadTally {
@@ -170,63 +100,6 @@ fn counted_candidate(line: &str) -> Option<(serde_json::Value, ConversationMessa
     parsed.zip(msg)
 }
 
-fn is_control_chip_user(msg: &ConversationMessage) -> bool {
-    msg.role == "user"
-        && speedwave_runtime::api::slash::parse_control_command(&msg.content).is_some()
-}
-
-fn is_synthetic_chip_reply(msg: &ConversationMessage) -> bool {
-    msg.role == "assistant" && msg.model.as_deref() == Some(crate::session_model::SYNTHETIC_MODEL)
-}
-
-fn parse_jsonl_entry(parsed: &serde_json::Value) -> Option<ConversationMessage> {
-    let msg_type = parsed["type"].as_str().unwrap_or("");
-
-    if msg_type == "user" {
-        if let Some(origin) = self_started_turn_origin(parsed) {
-            return Some(turn_origin_message(parsed, origin));
-        }
-        let meta_reason = if parsed["isMeta"].as_bool().unwrap_or(false) {
-            Some("isMeta")
-        } else if parsed["message"]["isMeta"].as_bool().unwrap_or(false) {
-            Some("message.isMeta")
-        } else {
-            None
-        };
-        if let Some(line) = command_line_from_synthetic_entry(parsed, meta_reason.is_some()) {
-            return Some(command_line_message(parsed, line));
-        }
-        let reason =
-            meta_reason.or_else(|| is_synthetic_user_entry(parsed).then_some("synthetic-content"));
-        if let Some(reason) = reason {
-            log::debug!(
-                "skipping synthetic user JSONL entry reason={reason} uuid={}",
-                parsed["uuid"].as_str().unwrap_or("?")
-            );
-            return None;
-        }
-    }
-
-    match msg_type {
-        "user" => parse_user_message(parsed),
-        "assistant" => parse_assistant_message(parsed),
-        "result" => parse_result_message(parsed),
-        _ => None,
-    }
-}
-
-const MAX_SCAN_LINES: usize = 50;
-const MAX_HEAD_LINE_BYTES: usize = 1024 * 1024;
-const TAIL_READ_BYTES: u64 = 64 * 1024;
-const LABEL_MAX_CHARS: usize = 200;
-
-#[derive(Default)]
-struct SessionTitles {
-    custom: Option<String>,
-    ai: Option<String>,
-    malformed: bool,
-}
-
 impl SessionTitles {
     fn record(&mut self, line: &str) {
         if !line.contains("-title") {
@@ -235,14 +108,16 @@ impl SessionTitles {
         let Ok(parsed) = serde_json::from_str::<serde_json::Value>(line) else {
             return;
         };
-        let (slot, key) = match parsed["type"].as_str() {
-            Some("custom-title") => (&mut self.custom, "customTitle"),
-            Some("ai-title") => (&mut self.ai, "aiTitle"),
-            _ => return,
+        let target = match parsed["type"].as_str() {
+            Some("custom-title") => Some((&mut self.custom, "customTitle")),
+            Some("ai-title") => Some((&mut self.ai, "aiTitle")),
+            _ => None,
         };
-        match parsed[key].as_str() {
-            Some(title) => *slot = Some(title.to_string()),
-            None => self.malformed = true,
+        if let Some((slot, key)) = target {
+            match parsed[key].as_str() {
+                Some(title) => *slot = Some(title.to_string()),
+                None => self.malformed = true,
+            }
         }
     }
 
@@ -262,11 +137,6 @@ impl SessionTitles {
             .find(|title| !title.is_empty())
             .map(|title| truncate_preview(&title, LABEL_MAX_CHARS))
     }
-}
-
-struct TailScan {
-    timestamp: Option<String>,
-    titles: SessionTitles,
 }
 
 fn scan_tail(path: &Path) -> std::io::Result<TailScan> {
@@ -294,441 +164,29 @@ fn scan_tail(path: &Path) -> std::io::Result<TailScan> {
     Ok(TailScan { timestamp, titles })
 }
 
-fn self_started_turn_origin(parsed: &serde_json::Value) -> Option<TurnOrigin> {
-    if parsed["promptSource"].as_str() != Some("system") {
-        return None;
-    }
-    match parsed["turnOrigin"].as_str()? {
-        "scheduled" => Some(TurnOrigin::Scheduled),
-        "task_notification" => Some(TurnOrigin::TaskNotification),
-        _ => None,
-    }
-}
-
-fn turn_origin_message(parsed: &serde_json::Value, origin: TurnOrigin) -> ConversationMessage {
-    ConversationMessage {
-        role: "user".to_string(),
-        content: String::new(),
-        blocks: Some(vec![MessageBlock::TurnOrigin { origin }]),
-        timestamp: parsed["timestamp"].as_str().map(String::from),
-        uuid: parsed["uuid"].as_str().map(String::from),
-        model: None,
-        usage: None,
-        response_ids: None,
-    }
-}
-
-fn is_synthetic_user_entry(parsed: &serde_json::Value) -> bool {
-    let content = &parsed["message"]["content"];
-    if let Some(s) = content.as_str() {
-        text_is_synthetic(s)
-    } else if let Some(arr) = content.as_array() {
-        arr.iter()
-            .filter(|b| b["type"].as_str() == Some("text"))
-            .filter_map(|b| b["text"].as_str())
-            .any(text_is_synthetic)
-    } else {
-        false
-    }
-}
-
-fn text_is_synthetic(s: &str) -> bool {
-    let trimmed = s.trim();
-    trimmed.starts_with("<command-name>")
-        || trimmed.starts_with("<command-message>")
-        || trimmed.starts_with("<command-args>")
-        || trimmed.starts_with("<command-result>")
-        || trimmed.starts_with("<local-command-stdout>")
-        || trimmed.starts_with("<local-command-stderr>")
-        || trimmed.starts_with("Commands are in the form `/command [args]`")
-}
-
-fn command_line_from_synthetic_entry(parsed: &serde_json::Value, is_meta: bool) -> Option<String> {
-    let content = &parsed["message"]["content"];
-    let text = match content.as_str() {
-        Some(s) => s.to_string(),
-        None => content
-            .as_array()?
-            .iter()
-            .filter(|b| b["type"].as_str() == Some("text"))
-            .filter_map(|b| b["text"].as_str())
-            .collect::<Vec<_>>()
-            .join("\n"),
-    };
-    if !text_is_synthetic(&text) {
-        return None;
-    }
-    let name = tag_body(&text, "command-name")?.trim();
-    if name.is_empty() {
-        return None;
-    }
-    let args = tag_body(&text, "command-args").unwrap_or("").trim();
-    let line = if args.is_empty() {
-        name.to_string()
-    } else {
-        format!("{name} {args}")
-    };
-    let is_control = speedwave_runtime::api::slash::parse_control_command(&line).is_some();
-    (is_control || !is_meta).then_some(line)
-}
-
-fn tag_body<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
-    let open = format!("<{tag}>");
-    let start = text.find(&open)? + open.len();
-    let end = text[start..].find(&format!("</{tag}>"))? + start;
-    Some(&text[start..end])
-}
-
-fn command_line_message(parsed: &serde_json::Value, line: String) -> ConversationMessage {
-    ConversationMessage {
-        role: "user".to_string(),
-        content: line.clone(),
-        blocks: Some(vec![MessageBlock::Text { content: line }]),
-        timestamp: parsed["timestamp"].as_str().map(String::from),
-        uuid: parsed["uuid"].as_str().map(String::from),
-        model: None,
-        usage: None,
-        response_ids: None,
-    }
-}
-
-fn parse_user_message(parsed: &serde_json::Value) -> Option<ConversationMessage> {
-    let message = &parsed["message"];
-    let content = &message["content"];
-    let timestamp = parsed["timestamp"].as_str().map(String::from);
-    let uuid = parsed["uuid"].as_str().map(String::from);
-
-    if let Some(text) = content.as_str() {
-        if text.is_empty() {
-            return None;
-        }
-        return Some(ConversationMessage {
-            role: "user".to_string(),
-            content: text.to_string(),
-            blocks: Some(vec![MessageBlock::Text {
-                content: text.to_string(),
-            }]),
-            timestamp,
-            uuid,
-            model: None,
-            usage: None,
-            response_ids: None,
-        });
-    }
-
-    if let Some(raw_blocks) = content.as_array() {
-        let has_non_tool_result = raw_blocks
-            .iter()
-            .any(|b| b["type"].as_str().unwrap_or("") != "tool_result");
-        if !has_non_tool_result {
-            return None;
-        }
-
-        let mut text_parts = Vec::new();
-        let mut rich_blocks = Vec::new();
-        for block in raw_blocks {
-            let block_type = block["type"].as_str().unwrap_or("");
-            if block_type == "text" {
-                if let Some(t) = block["text"].as_str() {
-                    text_parts.push(t.to_string());
-                    rich_blocks.push(MessageBlock::Text {
-                        content: t.to_string(),
-                    });
-                }
-            }
-        }
-
-        if text_parts.is_empty() {
-            return None;
-        }
-
-        return Some(ConversationMessage {
-            role: "user".to_string(),
-            content: text_parts.join("\n"),
-            blocks: Some(rich_blocks),
-            timestamp,
-            uuid,
-            model: None,
-            usage: None,
-            response_ids: None,
-        });
-    }
-
-    None
-}
-
-fn parse_assistant_message(parsed: &serde_json::Value) -> Option<ConversationMessage> {
-    let message = &parsed["message"];
-    let content = &message["content"];
-    let timestamp = parsed["timestamp"].as_str().map(String::from);
-    let line_uuid = parsed["uuid"].as_str().map(String::from);
-
-    let raw_blocks = content.as_array()?;
-
-    let mut rich_blocks = Vec::new();
-    for block in raw_blocks {
-        let block_type = block["type"].as_str().unwrap_or("");
-        match block_type {
-            "text" => {
-                if let Some(t) = block["text"].as_str() {
-                    rich_blocks.push(MessageBlock::Text {
-                        content: t.to_string(),
-                    });
-                }
-            }
-            "thinking" => {
-                if let Some(t) = block["thinking"].as_str() {
-                    rich_blocks.push(MessageBlock::Thinking {
-                        content: t.to_string(),
-                    });
-                }
-            }
-            "tool_use" => {
-                if let Some(name) = block["name"].as_str() {
-                    let (tool_kind, input) = claude_code_tool(name, &block["input"].to_string());
-                    rich_blocks.push(MessageBlock::ToolUse {
-                        tool_id: block["id"].as_str().unwrap_or_default().to_string(),
-                        tool_name: name.to_string(),
-                        tool_kind,
-                        input: input.into(),
-                        result: None,
-                        is_error: false,
-                        activities: Vec::new(),
-                    });
-                }
-            }
-            _ => {}
-        }
-    }
-
-    if rich_blocks.is_empty() {
-        return None;
-    }
-
-    let model = message["model"].as_str().map(String::from);
-    let main_thread = !crate::claude_history_lines::is_sidechain_event(parsed);
-    let response_id = message["id"]
-        .as_str()
-        .filter(|id| !id.is_empty())
-        .map(String::from);
-    let (uuid, response_ids, usage) = if main_thread {
-        (
-            response_id.clone().or(line_uuid),
-            Some(response_id.into_iter().collect::<Vec<_>>()),
-            message
-                .get("usage")
-                .and_then(crate::claude_history_lines::turn_usage_from_jsonl),
-        )
-    } else {
-        (line_uuid, None, None)
-    };
-
-    Some(ConversationMessage {
-        role: "assistant".to_string(),
-        content: assistant_flat_content(&rich_blocks),
-        blocks: Some(rich_blocks),
-        timestamp,
-        uuid,
-        model,
-        usage,
-        response_ids,
-    })
-}
-
-fn assistant_flat_content(blocks: &[MessageBlock]) -> String {
-    let parts: Vec<String> = blocks
-        .iter()
-        .filter_map(|block| match block {
-            MessageBlock::Text { content } => Some(content.clone()),
-            MessageBlock::ToolUse { tool_name, .. } => Some(format!("[Tool: {tool_name}]")),
-            _ => None,
-        })
-        .collect();
-    if parts.is_empty() {
-        "[thinking]".to_string()
-    } else {
-        parts.join("\n")
-    }
-}
-
-fn parse_result_message(parsed: &serde_json::Value) -> Option<ConversationMessage> {
-    let is_error = parsed["is_error"].as_bool().unwrap_or(false);
-    let result_text = parsed["result"].as_str().unwrap_or("");
-
-    if result_text.trim().is_empty() {
-        return None;
-    }
-
-    let timestamp = parsed["timestamp"].as_str().map(String::from);
-    let uuid = None;
-
-    if is_error {
-        return Some(ConversationMessage {
-            role: "assistant".to_string(),
-            content: result_text.to_string(),
-            blocks: Some(vec![MessageBlock::Error {
-                content: result_text.to_string(),
-            }]),
-            timestamp,
-            uuid: uuid.clone(),
-            model: None,
-            usage: None,
-            response_ids: None,
-        });
-    }
-
-    Some(ConversationMessage {
-        role: "assistant".to_string(),
-        content: result_text.to_string(),
-        blocks: Some(vec![MessageBlock::Text {
-            content: result_text.to_string(),
-        }]),
-        timestamp,
-        uuid,
-        model: None,
-        usage: None,
-        response_ids: None,
-    })
-}
-
-fn attach_tool_results(
-    parsed: &serde_json::Value,
-    messages: &mut [ConversationMessage],
-    calls: &HashMap<String, (usize, usize)>,
-) {
-    let Some(blocks) = parsed["message"]["content"].as_array() else {
-        return;
-    };
-    let main_thread = !crate::claude_history_lines::is_sidechain_event(parsed);
-    for block in blocks
-        .iter()
-        .filter(|b| b["type"].as_str() == Some("tool_result"))
-    {
-        let tool_use_id = block["tool_use_id"].as_str().unwrap_or_default();
-        let call = match calls.get(tool_use_id) {
-            Some(&(message, index)) if main_thread => messages
-                .get_mut(message)
-                .and_then(|m| m.blocks.as_mut())
-                .and_then(|blocks| blocks.get_mut(index)),
-            _ => None,
-        };
-        match call {
-            Some(MessageBlock::ToolUse {
-                result, is_error, ..
-            }) => {
-                *result = Some(crate::claude_history_lines::tool_result_text(block));
-                *is_error = block["is_error"].as_bool().unwrap_or(false);
-            }
-            _ => log::debug!(
-                "skipping tool_result without a matching main-thread tool_use tool_use_id={tool_use_id}"
-            ),
-        }
-    }
-}
-
-const MAX_TRANSCRIPT_LINES: usize = 10_000;
-
-fn read_subagent_calls(session_dir: &Path) -> HashMap<String, Vec<SubagentCall>> {
-    let mut by_parent: HashMap<String, Vec<SubagentCall>> = HashMap::new();
-    let Ok(entries) = fs::read_dir(session_dir.join("subagents")) else {
-        return by_parent;
-    };
-    let mut metas: Vec<PathBuf> = entries
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.ends_with(".meta.json"))
-        })
-        .collect();
-    metas.sort();
-    for meta_path in metas {
-        let parent = fs::read_to_string(&meta_path)
-            .ok()
-            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-            .and_then(|meta| meta["toolUseId"].as_str().map(String::from))
-            .filter(|id| !id.is_empty());
-        let Some(parent) = parent else {
-            continue;
-        };
-        let transcript = meta_path.with_file_name(
-            meta_path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or_default()
-                .replace(".meta.json", ".jsonl"),
-        );
-        let Ok(file) = fs::File::open(&transcript) else {
-            log::debug!(
-                "subagent has no transcript file next to {}",
-                meta_path.display()
-            );
-            continue;
-        };
-        let calls = BufReader::new(file)
-            .lines()
-            .take(MAX_TRANSCRIPT_LINES)
-            .map_while(Result::ok)
-            .filter_map(|line| parse_jsonl_line(&line))
-            .filter(|parsed| parsed["type"].as_str() == Some("assistant"))
-            .flat_map(|parsed| crate::claude_history_lines::subagent_calls(&parsed));
-        by_parent.entry(parent).or_default().extend(calls);
-    }
-    by_parent
-}
-
-fn attach_subagent_calls(
-    messages: &mut [ConversationMessage],
-    mut by_parent: HashMap<String, Vec<SubagentCall>>,
-) {
-    for message in messages {
-        for block in message.blocks.iter_mut().flatten() {
-            if let MessageBlock::ToolUse {
-                tool_id,
-                activities,
-                ..
-            } = block
-            {
-                if let Some(calls) = by_parent.remove(tool_id.as_str()) {
-                    *activities = calls;
-                }
-            }
-        }
-    }
+#[derive(Default)]
+struct TranscriptDedupe {
+    last_assistant_content: Option<String>,
+    calls: HashMap<String, (usize, usize)>,
 }
 
 fn truncate_preview(s: &str, max_chars: usize) -> String {
-    let char_count = s.chars().count();
-    if char_count <= max_chars {
-        return s.to_string();
+    if s.chars().count() <= max_chars {
+        s.to_string()
+    } else {
+        let end: String = s.chars().take(max_chars).collect();
+        format!("{end}...")
     }
-    let end: String = s.chars().take(max_chars).collect();
-    format!("{end}...")
 }
 
-fn fold_history_control_chips(messages: &mut Vec<ConversationMessage>) {
-    let mut i = 0;
-    while i < messages.len() {
-        let chip = match messages[i].blocks.as_deref() {
-            Some([MessageBlock::Text { content }]) if is_control_chip_user(&messages[i]) => {
-                speedwave_runtime::api::slash::parse_control_command(content)
-                    .map(|(command, argument)| (command.to_string(), argument.to_string()))
-            }
-            _ => None,
-        };
-        let Some((command, argument)) = chip else {
-            i += 1;
-            continue;
-        };
-        messages[i].blocks = Some(vec![MessageBlock::ControlChip { command, argument }]);
-
-        let next_is_synthetic = messages.get(i + 1).is_some_and(is_synthetic_chip_reply);
-        if next_is_synthetic {
-            messages.remove(i + 1);
-        }
-        i += 1;
-    }
+#[derive(Default)]
+struct HeadTally {
+    last_timestamp: Option<String>,
+    preview: String,
+    message_count: usize,
+    user_message_count: usize,
+    previous: Option<ConversationMessage>,
+    dedupe: TranscriptDedupe,
 }
 
 pub fn list_conversations(project: &str) -> anyhow::Result<Vec<ConversationSummary>> {
@@ -740,82 +198,20 @@ pub(crate) fn list_conversations_impl(
     project: &str,
 ) -> anyhow::Result<Vec<ConversationSummary>> {
     let dir = sessions_dir_impl(data_dir, project);
-    if !dir.is_dir() {
-        return Ok(Vec::new());
+    if dir.is_dir() {
+        summarize_sessions(&dir)
+    } else {
+        Ok(Vec::new())
     }
+}
 
-    let mut summaries = Vec::new();
-    let mut malformed_title_sessions: usize = 0;
-
+fn summarize_sessions(dir: &Path) -> anyhow::Result<Vec<ConversationSummary>> {
     let entries =
-        fs::read_dir(&dir).map_err(|e| anyhow::anyhow!("cannot read sessions dir: {e}"))?;
-    for entry in entries {
-        let entry = match entry {
-            Ok(e) => e,
-            Err(e) => {
-                log::debug!("skipping unreadable dir entry: {e}");
-                continue;
-            }
-        };
-        let path = entry.path();
-
-        if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
-            continue;
-        }
-
-        let session_id = match path.file_stem().and_then(|s| s.to_str()) {
-            Some(s) => s.to_string(),
-            None => continue,
-        };
-
-        if checked_session_id(&session_id).is_err() {
-            continue;
-        }
-
-        let mut tally = HeadTally::default();
-
-        let scan = match scan_head_and_tail(&path, |line| tally.record(line)) {
-            Ok(scan) => scan,
-            Err(e) => {
-                log::debug!("cannot read session file {}: {e}", path.display());
-                continue;
-            }
-        };
-        let HeadTally {
-            mut last_timestamp,
-            preview,
-            message_count,
-            user_message_count,
-            ..
-        } = tally;
-        if scan.tail_timestamp.is_some() {
-            last_timestamp = scan.tail_timestamp;
-        }
-        let titles = scan.titles;
-        let head_saw_whole_file = scan.head_saw_whole_file;
-
-        if message_count == 0 {
-            continue;
-        }
-
-        if head_saw_whole_file
-            && user_message_count == 1
-            && speedwave_runtime::api::slash::is_bare_slash(&preview)
-        {
-            continue;
-        }
-
-        if titles.malformed {
-            malformed_title_sessions += 1;
-        }
-        summaries.push(ConversationSummary {
-            session_id,
-            timestamp: last_timestamp,
-            title: titles.label(),
-            preview,
-            message_count,
-        });
-    }
+        fs::read_dir(dir).map_err(|e| anyhow::anyhow!("cannot read sessions dir: {e}"))?;
+    let found: Vec<(ConversationSummary, bool)> = entries.filter_map(session_summary).collect();
+    let malformed_title_sessions = found.iter().filter(|(_, malformed)| *malformed).count();
+    let mut summaries: Vec<ConversationSummary> =
+        found.into_iter().map(|(summary, _)| summary).collect();
 
     if malformed_title_sessions > 0 {
         log::warn!(
@@ -834,6 +230,52 @@ pub(crate) fn list_conversations_impl(
     }
 
     Ok(summaries)
+}
+
+fn session_summary(entry: std::io::Result<fs::DirEntry>) -> Option<(ConversationSummary, bool)> {
+    let path = entry
+        .map_err(|e| log::debug!("skipping unreadable dir entry: {e}"))
+        .ok()?
+        .path();
+    let session_id = Some(&path)
+        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("jsonl"))
+        .and_then(|p| p.file_stem())
+        .and_then(|s| s.to_str())
+        .filter(|id| checked_session_id(id).is_ok())?
+        .to_string();
+
+    let mut tally = HeadTally::default();
+    let scan = scan_head_and_tail(&path, |line| tally.record(line))
+        .map_err(|e| log::debug!("cannot read session file {}: {e}", path.display()))
+        .ok()?;
+    let HeadTally {
+        mut last_timestamp,
+        preview,
+        message_count,
+        user_message_count,
+        ..
+    } = tally;
+    if scan.tail_timestamp.is_some() {
+        last_timestamp = scan.tail_timestamp;
+    }
+    let titles = scan.titles;
+    let malformed = titles.malformed;
+    let bare_slash_only = scan.head_saw_whole_file
+        && user_message_count == 1
+        && speedwave_runtime::api::slash::is_bare_slash(&preview);
+
+    (message_count != 0 && !bare_slash_only).then(|| {
+        (
+            ConversationSummary {
+                session_id,
+                timestamp: last_timestamp,
+                title: titles.label(),
+                preview,
+                message_count,
+            },
+            malformed,
+        )
+    })
 }
 
 pub(crate) fn read_session_title(
@@ -860,18 +302,6 @@ fn read_session_title_impl(
             Err(e)
         }
     }
-}
-
-struct SessionScan {
-    titles: SessionTitles,
-    head_saw_whole_file: bool,
-    tail_timestamp: Option<String>,
-}
-
-enum HeadLine {
-    Text(String),
-    TooLong,
-    End,
 }
 
 fn scan_head_and_tail(
@@ -924,6 +354,18 @@ fn scan_head_and_tail(
     })
 }
 
+const MAX_SCAN_LINES: usize = 50;
+const MAX_HEAD_LINE_BYTES: usize = 1024 * 1024;
+const TAIL_READ_BYTES: u64 = 64 * 1024;
+const LABEL_MAX_CHARS: usize = 200;
+
+#[derive(Default)]
+struct SessionTitles {
+    custom: Option<String>,
+    ai: Option<String>,
+    malformed: bool,
+}
+
 fn read_head_line(reader: &mut impl BufRead) -> std::io::Result<HeadLine> {
     use std::io::Read;
     let mut buf = Vec::new();
@@ -949,6 +391,11 @@ fn read_head_line(reader: &mut impl BufRead) -> std::io::Result<HeadLine> {
         HeadLine::Text(text)
     };
     Ok(line)
+}
+
+struct TailScan {
+    timestamp: Option<String>,
+    titles: SessionTitles,
 }
 
 fn discard_rest_of_line(reader: &mut impl BufRead) -> std::io::Result<()> {
@@ -987,17 +434,8 @@ pub(crate) fn get_conversation_impl(
     let mut dedupe = TranscriptDedupe::default();
     for line in reader.lines().take(MAX_TRANSCRIPT_LINES) {
         let line = line.map_err(|e| anyhow::anyhow!("io error reading session: {e}"))?;
-        let Some(parsed) = parse_jsonl_line(&line) else {
-            continue;
-        };
-        attach_tool_results(&parsed, &mut messages, &dedupe.calls);
-        if crate::claude_history_lines::is_sidechain_event(&parsed) {
-            continue;
-        }
-        if let Some(msg) = parse_jsonl_entry(&parsed) {
-            if dedupe.admit(&parsed, &msg, messages.len()) {
-                messages.push(msg);
-            }
+        if let Some(parsed) = parse_jsonl_line(&line) {
+            absorb_transcript_line(&parsed, &mut messages, &mut dedupe);
         }
     }
 
@@ -1012,6 +450,477 @@ pub(crate) fn get_conversation_impl(
         session_id: session_id.to_string(),
         messages,
     })
+}
+
+fn read_subagent_calls(session_dir: &Path) -> HashMap<String, Vec<SubagentCall>> {
+    let mut by_parent: HashMap<String, Vec<SubagentCall>> = HashMap::new();
+    if let Ok(entries) = fs::read_dir(session_dir.join("subagents")) {
+        let mut metas: Vec<PathBuf> = entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.ends_with(".meta.json"))
+            })
+            .collect();
+        metas.sort();
+        for (parent, calls) in metas
+            .iter()
+            .filter_map(|meta| subagent_transcript_calls(meta))
+        {
+            by_parent.entry(parent).or_default().extend(calls);
+        }
+    }
+    by_parent
+}
+
+fn subagent_transcript_calls(meta_path: &Path) -> Option<(String, Vec<SubagentCall>)> {
+    let parent = fs::read_to_string(meta_path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|meta| meta["toolUseId"].as_str().map(String::from))
+        .filter(|id| !id.is_empty())?;
+    let transcript = meta_path.with_file_name(
+        meta_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default()
+            .replace(".meta.json", ".jsonl"),
+    );
+    let file = fs::File::open(&transcript)
+        .map_err(|_| {
+            log::debug!(
+                "subagent has no transcript file next to {}",
+                meta_path.display()
+            )
+        })
+        .ok()?;
+    let calls = BufReader::new(file)
+        .lines()
+        .take(MAX_TRANSCRIPT_LINES)
+        .map_while(Result::ok)
+        .filter_map(|line| parse_jsonl_line(&line))
+        .filter(|parsed| parsed["type"].as_str() == Some("assistant"))
+        .flat_map(|parsed| crate::claude_history_lines::subagent_calls(&parsed))
+        .collect();
+    Some((parent, calls))
+}
+
+fn parse_jsonl_line(line: &str) -> Option<serde_json::Value> {
+    match serde_json::from_str(line) {
+        Ok(v) => Some(v),
+        Err(e) => {
+            log::debug!("skipping malformed JSONL line: {e}");
+            None
+        }
+    }
+}
+
+fn attach_subagent_calls(
+    messages: &mut [ConversationMessage],
+    mut by_parent: HashMap<String, Vec<SubagentCall>>,
+) {
+    for message in messages {
+        for block in message.blocks.iter_mut().flatten() {
+            if let MessageBlock::ToolUse {
+                tool_id,
+                activities,
+                ..
+            } = block
+            {
+                if let Some(calls) = by_parent.remove(tool_id.as_str()) {
+                    *activities = calls;
+                }
+            }
+        }
+    }
+}
+
+fn fold_history_control_chips(messages: &mut Vec<ConversationMessage>) {
+    let mut i = 0;
+    while i < messages.len() {
+        if let Some((command, argument)) = control_chip_at(messages, i) {
+            messages[i].blocks = Some(vec![MessageBlock::ControlChip { command, argument }]);
+            let next_is_synthetic = messages.get(i + 1).is_some_and(is_synthetic_chip_reply);
+            if next_is_synthetic {
+                messages.remove(i + 1);
+            }
+        }
+        i += 1;
+    }
+}
+
+fn is_synthetic_chip_reply(msg: &ConversationMessage) -> bool {
+    msg.role == "assistant" && msg.model.as_deref() == Some(crate::session_model::SYNTHETIC_MODEL)
+}
+
+fn control_chip_at(messages: &[ConversationMessage], i: usize) -> Option<(String, String)> {
+    match messages[i].blocks.as_deref() {
+        Some([MessageBlock::Text { content }]) if is_control_chip_user(&messages[i]) => {
+            speedwave_runtime::api::slash::parse_control_command(content)
+                .map(|(command, argument)| (command.to_string(), argument.to_string()))
+        }
+        _ => None,
+    }
+}
+
+fn is_control_chip_user(msg: &ConversationMessage) -> bool {
+    msg.role == "user"
+        && speedwave_runtime::api::slash::parse_control_command(&msg.content).is_some()
+}
+
+fn absorb_transcript_line(
+    parsed: &serde_json::Value,
+    messages: &mut Vec<ConversationMessage>,
+    dedupe: &mut TranscriptDedupe,
+) {
+    attach_tool_results(parsed, messages, &dedupe.calls);
+    if !crate::claude_history_lines::is_sidechain_event(parsed) {
+        if let Some(msg) = parse_jsonl_entry(parsed) {
+            if dedupe.admit(parsed, &msg, messages.len()) {
+                messages.push(msg);
+            }
+        }
+    }
+}
+
+fn parse_jsonl_entry(parsed: &serde_json::Value) -> Option<ConversationMessage> {
+    match parsed["type"].as_str().unwrap_or("") {
+        "user" => parse_user_entry(parsed),
+        "assistant" => parse_assistant_message(parsed),
+        "result" => parse_result_message(parsed),
+        _ => None,
+    }
+}
+
+fn parse_user_entry(parsed: &serde_json::Value) -> Option<ConversationMessage> {
+    let meta_reason = synthetic_meta_reason(parsed);
+    if let Some(origin) = self_started_turn_origin(parsed) {
+        Some(turn_origin_message(parsed, origin))
+    } else if let Some(line) = command_line_from_synthetic_entry(parsed, meta_reason.is_some()) {
+        Some(command_line_message(parsed, line))
+    } else if let Some(reason) =
+        meta_reason.or_else(|| is_synthetic_user_entry(parsed).then_some("synthetic-content"))
+    {
+        log::debug!(
+            "skipping synthetic user JSONL entry reason={reason} uuid={}",
+            parsed["uuid"].as_str().unwrap_or("?")
+        );
+        None
+    } else {
+        parse_user_message(parsed)
+    }
+}
+
+fn synthetic_meta_reason(parsed: &serde_json::Value) -> Option<&'static str> {
+    if parsed["isMeta"].as_bool().unwrap_or(false) {
+        Some("isMeta")
+    } else if parsed["message"]["isMeta"].as_bool().unwrap_or(false) {
+        Some("message.isMeta")
+    } else {
+        None
+    }
+}
+
+fn self_started_turn_origin(parsed: &serde_json::Value) -> Option<TurnOrigin> {
+    if parsed["promptSource"].as_str() != Some("system") {
+        return None;
+    }
+    match parsed["turnOrigin"].as_str()? {
+        "scheduled" => Some(TurnOrigin::Scheduled),
+        "task_notification" => Some(TurnOrigin::TaskNotification),
+        _ => None,
+    }
+}
+
+const MAX_TRANSCRIPT_LINES: usize = 10_000;
+
+fn turn_origin_message(parsed: &serde_json::Value, origin: TurnOrigin) -> ConversationMessage {
+    ConversationMessage {
+        role: "user".to_string(),
+        content: String::new(),
+        blocks: Some(vec![MessageBlock::TurnOrigin { origin }]),
+        timestamp: parsed["timestamp"].as_str().map(String::from),
+        uuid: parsed["uuid"].as_str().map(String::from),
+        model: None,
+        usage: None,
+        response_ids: None,
+    }
+}
+
+fn is_synthetic_user_entry(parsed: &serde_json::Value) -> bool {
+    let content = &parsed["message"]["content"];
+    if let Some(s) = content.as_str() {
+        text_is_synthetic(s)
+    } else if let Some(arr) = content.as_array() {
+        arr.iter()
+            .filter(|b| b["type"].as_str() == Some("text"))
+            .filter_map(|b| b["text"].as_str())
+            .any(text_is_synthetic)
+    } else {
+        false
+    }
+}
+
+fn command_line_from_synthetic_entry(parsed: &serde_json::Value, is_meta: bool) -> Option<String> {
+    let content = &parsed["message"]["content"];
+    let text = match content.as_str() {
+        Some(s) => s.to_string(),
+        None => content
+            .as_array()?
+            .iter()
+            .filter(|b| b["type"].as_str() == Some("text"))
+            .filter_map(|b| b["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+    };
+    let name = Some(text.as_str())
+        .filter(|t| text_is_synthetic(t))
+        .and_then(|t| tag_body(t, "command-name"))
+        .map(str::trim)
+        .filter(|name| !name.is_empty())?;
+    let args = tag_body(&text, "command-args").unwrap_or("").trim();
+    let line = if args.is_empty() {
+        name.to_string()
+    } else {
+        format!("{name} {args}")
+    };
+    let is_control = speedwave_runtime::api::slash::parse_control_command(&line).is_some();
+    (is_control || !is_meta).then_some(line)
+}
+
+fn text_is_synthetic(s: &str) -> bool {
+    let trimmed = s.trim();
+    trimmed.starts_with("<command-name>")
+        || trimmed.starts_with("<command-message>")
+        || trimmed.starts_with("<command-args>")
+        || trimmed.starts_with("<command-result>")
+        || trimmed.starts_with("<local-command-stdout>")
+        || trimmed.starts_with("<local-command-stderr>")
+        || trimmed.starts_with("Commands are in the form `/command [args]`")
+}
+
+fn tag_body<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
+    let open = format!("<{tag}>");
+    let start = text.find(&open)? + open.len();
+    let end = text[start..].find(&format!("</{tag}>"))? + start;
+    Some(&text[start..end])
+}
+
+fn command_line_message(parsed: &serde_json::Value, line: String) -> ConversationMessage {
+    ConversationMessage {
+        role: "user".to_string(),
+        content: line.clone(),
+        blocks: Some(vec![MessageBlock::Text { content: line }]),
+        timestamp: parsed["timestamp"].as_str().map(String::from),
+        uuid: parsed["uuid"].as_str().map(String::from),
+        model: None,
+        usage: None,
+        response_ids: None,
+    }
+}
+
+fn parse_user_message(parsed: &serde_json::Value) -> Option<ConversationMessage> {
+    let content = &parsed["message"]["content"];
+    let parts = if let Some(text) = content.as_str() {
+        (!text.is_empty()).then(|| {
+            (
+                text.to_string(),
+                vec![MessageBlock::Text {
+                    content: text.to_string(),
+                }],
+            )
+        })
+    } else {
+        content.as_array().and_then(|raw| user_text_parts(raw))
+    };
+    parts.map(|(content, blocks)| ConversationMessage {
+        role: "user".to_string(),
+        content,
+        blocks: Some(blocks),
+        timestamp: parsed["timestamp"].as_str().map(String::from),
+        uuid: parsed["uuid"].as_str().map(String::from),
+        model: None,
+        usage: None,
+        response_ids: None,
+    })
+}
+
+fn user_text_parts(raw_blocks: &[serde_json::Value]) -> Option<(String, Vec<MessageBlock>)> {
+    let has_non_tool_result = raw_blocks
+        .iter()
+        .any(|b| b["type"].as_str().unwrap_or("") != "tool_result");
+    let texts: Vec<&str> = raw_blocks
+        .iter()
+        .filter(|b| b["type"].as_str().unwrap_or("") == "text")
+        .filter_map(|b| b["text"].as_str())
+        .collect();
+    (has_non_tool_result && !texts.is_empty()).then(|| {
+        let blocks = texts
+            .iter()
+            .map(|t| MessageBlock::Text {
+                content: t.to_string(),
+            })
+            .collect();
+        (texts.join("\n"), blocks)
+    })
+}
+
+fn parse_assistant_message(parsed: &serde_json::Value) -> Option<ConversationMessage> {
+    let raw_blocks = parsed["message"]["content"].as_array()?;
+    let rich_blocks = assistant_blocks(raw_blocks);
+    (!rich_blocks.is_empty()).then(|| assistant_message(parsed, rich_blocks))
+}
+
+fn assistant_blocks(raw_blocks: &[serde_json::Value]) -> Vec<MessageBlock> {
+    let mut rich_blocks = Vec::new();
+    for block in raw_blocks {
+        let block_type = block["type"].as_str().unwrap_or("");
+        match block_type {
+            "text" => {
+                if let Some(t) = block["text"].as_str() {
+                    rich_blocks.push(MessageBlock::Text {
+                        content: t.to_string(),
+                    });
+                }
+            }
+            "thinking" => {
+                if let Some(t) = block["thinking"].as_str() {
+                    rich_blocks.push(MessageBlock::Thinking {
+                        content: t.to_string(),
+                    });
+                }
+            }
+            "tool_use" => {
+                if let Some(name) = block["name"].as_str() {
+                    let (tool_kind, input) = claude_code_tool(name, &block["input"].to_string());
+                    rich_blocks.push(MessageBlock::ToolUse {
+                        tool_id: block["id"].as_str().unwrap_or_default().to_string(),
+                        tool_name: name.to_string(),
+                        tool_kind,
+                        input: input.into(),
+                        result: None,
+                        is_error: false,
+                        activities: Vec::new(),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    rich_blocks
+}
+
+fn assistant_message(
+    parsed: &serde_json::Value,
+    rich_blocks: Vec<MessageBlock>,
+) -> ConversationMessage {
+    let message = &parsed["message"];
+    let timestamp = parsed["timestamp"].as_str().map(String::from);
+    let line_uuid = parsed["uuid"].as_str().map(String::from);
+    let model = message["model"].as_str().map(String::from);
+    let main_thread = !crate::claude_history_lines::is_sidechain_event(parsed);
+    let response_id = message["id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .map(String::from);
+    let (uuid, response_ids, usage) = if main_thread {
+        (
+            response_id.clone().or(line_uuid),
+            Some(response_id.into_iter().collect::<Vec<_>>()),
+            message
+                .get("usage")
+                .and_then(crate::claude_history_lines::turn_usage_from_jsonl),
+        )
+    } else {
+        (line_uuid, None, None)
+    };
+
+    ConversationMessage {
+        role: "assistant".to_string(),
+        content: assistant_flat_content(&rich_blocks),
+        blocks: Some(rich_blocks),
+        timestamp,
+        uuid,
+        model,
+        usage,
+        response_ids,
+    }
+}
+
+fn parse_result_message(parsed: &serde_json::Value) -> Option<ConversationMessage> {
+    let result_text = parsed["result"].as_str().unwrap_or("");
+    (!result_text.trim().is_empty()).then(|| {
+        let content = result_text.to_string();
+        let block = if parsed["is_error"].as_bool().unwrap_or(false) {
+            MessageBlock::Error {
+                content: content.clone(),
+            }
+        } else {
+            MessageBlock::Text {
+                content: content.clone(),
+            }
+        };
+        ConversationMessage {
+            role: "assistant".to_string(),
+            content,
+            blocks: Some(vec![block]),
+            timestamp: parsed["timestamp"].as_str().map(String::from),
+            uuid: None,
+            model: None,
+            usage: None,
+            response_ids: None,
+        }
+    })
+}
+
+struct SessionScan {
+    titles: SessionTitles,
+    head_saw_whole_file: bool,
+    tail_timestamp: Option<String>,
+}
+
+enum HeadLine {
+    Text(String),
+    TooLong,
+    End,
+}
+
+fn attach_tool_results(
+    parsed: &serde_json::Value,
+    messages: &mut [ConversationMessage],
+    calls: &HashMap<String, (usize, usize)>,
+) {
+    let Some(blocks) = parsed["message"]["content"].as_array() else {
+        return;
+    };
+    let main_thread = !crate::claude_history_lines::is_sidechain_event(parsed);
+    for block in blocks
+        .iter()
+        .filter(|b| b["type"].as_str() == Some("tool_result"))
+    {
+        let tool_use_id = block["tool_use_id"].as_str().unwrap_or_default();
+        let call = match calls.get(tool_use_id) {
+            Some(&(message, index)) if main_thread => messages
+                .get_mut(message)
+                .and_then(|m| m.blocks.as_mut())
+                .and_then(|blocks| blocks.get_mut(index)),
+            _ => None,
+        };
+        match call {
+            Some(MessageBlock::ToolUse {
+                result, is_error, ..
+            }) => {
+                *result = Some(crate::claude_history_lines::tool_result_text(block));
+                *is_error = block["is_error"].as_bool().unwrap_or(false);
+            }
+            _ => log::debug!(
+                "skipping tool_result without a matching main-thread tool_use tool_use_id={tool_use_id}"
+            ),
+        }
+    }
 }
 
 fn fold_assistant_turns(messages: &mut Vec<ConversationMessage>) {
@@ -1061,6 +970,22 @@ fn absorb_response(turn: &mut ConversationMessage, next: ConversationMessage) {
     turn.model = next.model.or(turn.model.take());
 }
 
+fn assistant_flat_content(blocks: &[MessageBlock]) -> String {
+    let parts: Vec<String> = blocks
+        .iter()
+        .filter_map(|block| match block {
+            MessageBlock::Text { content } => Some(content.clone()),
+            MessageBlock::ToolUse { tool_name, .. } => Some(format!("[Tool: {tool_name}]")),
+            _ => None,
+        })
+        .collect();
+    if parts.is_empty() {
+        "[thinking]".to_string()
+    } else {
+        parts.join("\n")
+    }
+}
+
 pub fn get_project_memory(project: &str) -> anyhow::Result<String> {
     get_project_memory_impl(consts::data_dir(), project)
 }
@@ -1088,17 +1013,6 @@ pub(crate) fn delete_conversation_impl(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(anyhow::anyhow!("cannot delete session {session_id}: {e}")),
     }
-}
-
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct ResumeSnapshot {
-    pub input_tokens: u64,
-    pub output_tokens: u64,
-    pub cache_read_tokens: u64,
-    pub cache_write_tokens: u64,
-    pub total_cost: Option<f64>,
-    pub model: Option<String>,
-    pub context_usage: Option<TurnUsage>,
 }
 
 impl ResumeSnapshot {
@@ -1135,8 +1049,6 @@ pub fn compute_resume_snapshot(project: &str, session_id: &str) -> anyhow::Resul
     compute_resume_snapshot_impl(consts::data_dir(), project, session_id)
 }
 
-const LAST_SESSION_MODEL_SCAN_CAP: usize = 20;
-
 pub(crate) fn last_session_model_impl(
     data_dir: &Path,
     project: &str,
@@ -1164,70 +1076,34 @@ pub(crate) fn last_session_model_impl(
 
 fn session_start_model(path: &Path) -> Option<String> {
     let file = fs::File::open(path).ok()?;
-    for line in BufReader::new(file)
+    BufReader::new(file)
         .lines()
         .take(10_000)
         .map_while(Result::ok)
-    {
-        let parsed: serde_json::Value = match serde_json::from_str(&line) {
-            Ok(v) => v,
-            Err(_) => continue,
-        };
-        let model = match parsed["type"].as_str().unwrap_or("") {
-            "system" if parsed["subtype"].as_str() == Some("init") => parsed["model"].as_str(),
-            "assistant" => parsed["message"]["model"].as_str(),
-            _ => None,
-        };
-        match model {
-            Some(m) if !m.is_empty() && m != crate::session_model::SYNTHETIC_MODEL => {
-                return Some(m.to_string());
-            }
-            _ => {}
-        }
-    }
-    None
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(&line).ok())
+        .find_map(|parsed| start_model_of(&parsed))
 }
 
-const COST_STATE_LINE: &str = "cost-state";
-
-const MAX_RESTORED_COST_USD: f64 = 1e9;
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CostState {
-    session_id: String,
-    #[serde(rename = "totalCostUSD")]
-    total_cost_usd: f64,
-    #[serde(rename = "totalAPIDuration")]
-    total_api_duration: f64,
-    #[serde(rename = "totalAPIDurationWithoutRetries")]
-    total_api_duration_without_retries: f64,
-    total_tool_duration: f64,
-    total_lines_added: f64,
-    total_lines_removed: f64,
-    total_duration: f64,
-    start_time: f64,
-    model_usage: std::collections::BTreeMap<String, CostStateModelUsage>,
-    #[serde(
-        rename = "hasUnknownModelCost",
-        default,
-        deserialize_with = "zod_optional_not_nullable"
-    )]
-    _has_unknown_model_cost: Option<bool>,
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ResumeSnapshot {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub total_cost: Option<f64>,
+    pub model: Option<String>,
+    pub context_usage: Option<TurnUsage>,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CostStateModelUsage {
-    input_tokens: f64,
-    output_tokens: f64,
-    #[serde(default, deserialize_with = "zod_optional_not_nullable")]
-    thinking_tokens: Option<f64>,
-    cache_read_input_tokens: f64,
-    cache_creation_input_tokens: f64,
-    web_search_requests: f64,
-    #[serde(rename = "costUSD")]
-    cost_usd: f64,
+fn start_model_of(parsed: &serde_json::Value) -> Option<String> {
+    let model = match parsed["type"].as_str().unwrap_or("") {
+        "system" if parsed["subtype"].as_str() == Some("init") => parsed["model"].as_str(),
+        "assistant" => parsed["message"]["model"].as_str(),
+        _ => None,
+    };
+    model
+        .filter(|m| !m.is_empty() && *m != crate::session_model::SYNTHETIC_MODEL)
+        .map(str::to_string)
 }
 
 fn zod_optional_not_nullable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
@@ -1240,9 +1116,7 @@ where
         .ok_or_else(|| serde::de::Error::custom("null in a field Claude Code allows only to omit"))
 }
 
-fn is_count(value: f64) -> bool {
-    value.is_finite() && value >= 0.0
-}
+const LAST_SESSION_MODEL_SCAN_CAP: usize = 20;
 
 fn is_unicode_format_char(c: char) -> bool {
     matches!(
@@ -1269,13 +1143,6 @@ fn is_unicode_format_char(c: char) -> bool {
             | '\u{E0001}'
             | '\u{E0020}'..='\u{E007F}'
     )
-}
-
-fn is_model_usage_key(key: &str) -> bool {
-    !key.is_empty()
-        && !key
-            .chars()
-            .any(|c| c.is_control() || is_unicode_format_char(c))
 }
 
 impl CostStateModelUsage {
@@ -1336,58 +1203,57 @@ impl CostState {
     }
 }
 
-fn restored_cost_state(parsed: &serde_json::Value, session_id: &str) -> Option<CostState> {
-    CostState::deserialize(parsed)
-        .ok()
-        .filter(|state| state.restores(session_id))
+const COST_STATE_LINE: &str = "cost-state";
+
+const MAX_RESTORED_COST_USD: f64 = 1e9;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CostState {
+    session_id: String,
+    #[serde(rename = "totalCostUSD")]
+    total_cost_usd: f64,
+    #[serde(rename = "totalAPIDuration")]
+    total_api_duration: f64,
+    #[serde(rename = "totalAPIDurationWithoutRetries")]
+    total_api_duration_without_retries: f64,
+    total_tool_duration: f64,
+    total_lines_added: f64,
+    total_lines_removed: f64,
+    total_duration: f64,
+    start_time: f64,
+    model_usage: std::collections::BTreeMap<String, CostStateModelUsage>,
+    #[serde(
+        rename = "hasUnknownModelCost",
+        default,
+        deserialize_with = "zod_optional_not_nullable"
+    )]
+    _has_unknown_model_cost: Option<bool>,
 }
 
-fn snapshot_reads(line: &str) -> bool {
-    [COST_STATE_LINE, "\"assistant\"", "\"system\""]
-        .into_iter()
-        .any(|marker| line.contains(marker))
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CostStateModelUsage {
+    input_tokens: f64,
+    output_tokens: f64,
+    #[serde(default, deserialize_with = "zod_optional_not_nullable")]
+    thinking_tokens: Option<f64>,
+    cache_read_input_tokens: f64,
+    cache_creation_input_tokens: f64,
+    web_search_requests: f64,
+    #[serde(rename = "costUSD")]
+    cost_usd: f64,
 }
 
-const RESUME_SCAN_CHUNK_BYTES: usize = 64 * 1024;
-
-fn joined_line<'a>(head: &'a [u8], tail: &mut Vec<Vec<u8>>) -> std::borrow::Cow<'a, [u8]> {
-    if tail.is_empty() {
-        return std::borrow::Cow::Borrowed(head);
-    }
-    let mut line = head.to_vec();
-    for piece in tail.drain(..).rev() {
-        line.extend_from_slice(&piece);
-    }
-    std::borrow::Cow::Owned(line)
+fn is_count(value: f64) -> bool {
+    value.is_finite() && value >= 0.0
 }
 
-fn for_each_line_from_end(
-    file: &mut fs::File,
-    chunk_bytes: usize,
-    mut visit: impl FnMut(&[u8]) -> std::ops::ControlFlow<()>,
-) -> std::io::Result<()> {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut end = file.metadata()?.len();
-    let mut tail: Vec<Vec<u8>> = Vec::new();
-    while end > 0 {
-        let start = end.saturating_sub(chunk_bytes.max(1) as u64);
-        let mut chunk = vec![0; (end - start) as usize];
-        file.seek(SeekFrom::Start(start))?;
-        file.read_exact(&mut chunk)?;
-        end = start;
-        let mut line_end = chunk.len();
-        while let Some(newline) = chunk[..line_end].iter().rposition(|&b| b == b'\n') {
-            let line = joined_line(&chunk[newline + 1..line_end], &mut tail);
-            if visit(&line).is_break() {
-                return Ok(());
-            }
-            line_end = newline;
-        }
-        chunk.truncate(line_end);
-        tail.push(chunk);
-    }
-    let _ = visit(&joined_line(&[], &mut tail));
-    Ok(())
+fn is_model_usage_key(key: &str) -> bool {
+    !key.is_empty()
+        && !key
+            .chars()
+            .any(|c| c.is_control() || is_unicode_format_char(c))
 }
 
 fn compute_resume_snapshot_impl(
@@ -1402,6 +1268,56 @@ fn compute_resume_snapshot_impl(
         .map_err(|e| anyhow::anyhow!("cannot read session {session_id}: {e}"))?;
 
     resume_snapshot_from_end(&mut file, session_id, RESUME_SCAN_CHUNK_BYTES)
+}
+
+pub(crate) fn sessions_dir_impl(data_dir: &Path, project: &str) -> PathBuf {
+    let projects_dir =
+        speedwave_runtime::api::claude_home::claude_config_dir(data_dir, project).join("projects");
+    resolve_workspace_dir(&projects_dir)
+}
+
+fn resolve_workspace_dir(projects_dir: &Path) -> PathBuf {
+    let default = projects_dir.join("-workspace");
+    if default.is_dir() {
+        default
+    } else {
+        fallback_workspace_dir(projects_dir).unwrap_or(default)
+    }
+}
+
+fn fallback_workspace_dir(projects_dir: &Path) -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = fs::read_dir(projects_dir)
+        .ok()?
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    let mut chosen = None;
+    if candidates.len() == 1 {
+        log::info!(
+            "workspace dir fallback: using '{}' (only subdir in '{}')",
+            candidates[0].display(),
+            projects_dir.display()
+        );
+        chosen = Some(candidates.remove(0));
+    } else if candidates.len() > 1 {
+        candidates.sort_by(|a, b| {
+            let ma = a.metadata().and_then(|m| m.modified()).ok();
+            let mb = b.metadata().and_then(|m| m.modified()).ok();
+            mb.cmp(&ma).then_with(|| a.cmp(b))
+        });
+        log::warn!(
+            "multiple project dirs in '{}', using newest: '{}'",
+            projects_dir.display(),
+            candidates[0].display()
+        );
+        chosen = Some(candidates.remove(0));
+    }
+    chosen
+}
+
+fn checked_session_id(id: &str) -> anyhow::Result<()> {
+    harness_session::validate_session_id(id).map_err(|e| anyhow::anyhow!(e))
 }
 
 fn resume_snapshot_from_end(
@@ -1474,6 +1390,65 @@ fn resume_snapshot_from_end(
     snap.model = tracker.resolve().map(str::to_string).or(cost_state_model);
     snap.context_usage = context_usage;
     Ok(snap)
+}
+
+const RESUME_SCAN_CHUNK_BYTES: usize = 64 * 1024;
+
+fn restored_cost_state(parsed: &serde_json::Value, session_id: &str) -> Option<CostState> {
+    CostState::deserialize(parsed)
+        .ok()
+        .filter(|state| state.restores(session_id))
+}
+
+fn snapshot_reads(line: &str) -> bool {
+    [COST_STATE_LINE, "\"assistant\"", "\"system\""]
+        .into_iter()
+        .any(|marker| line.contains(marker))
+}
+
+fn for_each_line_from_end(
+    file: &mut fs::File,
+    chunk_bytes: usize,
+    mut visit: impl FnMut(&[u8]) -> std::ops::ControlFlow<()>,
+) -> std::io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut end = file.metadata()?.len();
+    let mut tail: Vec<Vec<u8>> = Vec::new();
+    let mut stopped = false;
+    while end > 0 && !stopped {
+        let start = end.saturating_sub(chunk_bytes.max(1) as u64);
+        let mut chunk = vec![0; (end - start) as usize];
+        file.seek(SeekFrom::Start(start))?;
+        file.read_exact(&mut chunk)?;
+        end = start;
+        let mut line_end = chunk.len();
+        while let Some(newline) = chunk[..line_end]
+            .iter()
+            .rposition(|&b| b == b'\n')
+            .filter(|_| !stopped)
+        {
+            let line = joined_line(&chunk[newline + 1..line_end], &mut tail);
+            stopped = visit(&line).is_break();
+            line_end = newline;
+        }
+        chunk.truncate(line_end);
+        tail.push(chunk);
+    }
+    if !stopped {
+        let _ = visit(&joined_line(&[], &mut tail));
+    }
+    Ok(())
+}
+
+fn joined_line<'a>(head: &'a [u8], tail: &mut Vec<Vec<u8>>) -> std::borrow::Cow<'a, [u8]> {
+    if tail.is_empty() {
+        return std::borrow::Cow::Borrowed(head);
+    }
+    let mut line = head.to_vec();
+    for piece in tail.drain(..).rev() {
+        line.extend_from_slice(&piece);
+    }
+    std::borrow::Cow::Owned(line)
 }
 
 #[cfg(test)]
@@ -1690,10 +1665,11 @@ mod tests {
             "the paired synthetic confirmation must be folded away"
         );
 
-        for (idx, (role, _model, text)) in source.iter().enumerate() {
-            if *role != "user" {
-                continue;
-            }
+        for (idx, (_role, _model, text)) in source
+            .iter()
+            .enumerate()
+            .filter(|(_, (role, _, _))| *role == "user")
+        {
             let live_path_is_chip =
                 speedwave_runtime::api::slash::parse_control_command(text).is_some();
             let history_side_msg = history_side

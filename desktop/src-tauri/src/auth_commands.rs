@@ -54,12 +54,6 @@ fn cached_verdict_with(
     Ok(verdict)
 }
 
-pub(crate) fn cached_sign_in_verdict(project: &str) -> Result<Option<bool>, String> {
-    cached_verdict_with(project, SIGN_IN_VERDICT_TTL, || {
-        setup_wizard::claude_sign_in_verdict(project).map_err(|e| e.to_string())
-    })
-}
-
 pub(crate) fn invalidate_sign_in_verdict(project: &str) {
     SIGN_IN_VERDICTS
         .lock()
@@ -205,19 +199,6 @@ pub async fn anthropic_logout(project: String) -> Result<(), String> {
     .map_err(|e| e.to_string())?
 }
 
-fn migrated_llm_for(
-    project_settings: &ProjectSettings,
-    evidence: speedwave_runtime::api::config::AnthropicEvidence,
-) -> speedwave_runtime::api::config::LlmConfig {
-    let mut llm = project_settings
-        .claude
-        .as_ref()
-        .and_then(|c| c.llm.clone())
-        .unwrap_or_default();
-    speedwave_runtime::api::config::migrate_llm(&mut llm, evidence);
-    llm
-}
-
 pub(crate) fn project_llm_configured_in(
     data_dir: &std::path::Path,
     project_settings: &ProjectSettings,
@@ -225,21 +206,6 @@ pub(crate) fn project_llm_configured_in(
 ) -> bool {
     let evidence = speedwave_runtime::api::config::AnthropicEvidence::detect_in(data_dir, project);
     !migrated_llm_for(project_settings, evidence).is_unconfigured()
-}
-
-pub(crate) fn oauth_sign_in_from(
-    needs_anthropic_auth: bool,
-    verdict: Option<bool>,
-    saved: bool,
-) -> OauthSignIn {
-    match (needs_anthropic_auth, verdict, saved) {
-        (true, Some(true), _) => OauthSignIn::Verified,
-        (true, Some(false), _) => OauthSignIn::None,
-        (true, None, true) => OauthSignIn::SavedUnverified,
-        (true, None, false) => OauthSignIn::None,
-        (false, _, true) => OauthSignIn::SavedUnverified,
-        (false, _, false) => OauthSignIn::None,
-    }
 }
 
 #[tauri::command]
@@ -284,6 +250,40 @@ pub async fn get_auth_status(project: String) -> Result<AuthStatusResponse, Stri
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+pub(crate) fn cached_sign_in_verdict(project: &str) -> Result<Option<bool>, String> {
+    cached_verdict_with(project, SIGN_IN_VERDICT_TTL, || {
+        setup_wizard::claude_sign_in_verdict(project).map_err(|e| e.to_string())
+    })
+}
+
+fn migrated_llm_for(
+    project_settings: &ProjectSettings,
+    evidence: speedwave_runtime::api::config::AnthropicEvidence,
+) -> speedwave_runtime::api::config::LlmConfig {
+    let mut llm = project_settings
+        .claude
+        .as_ref()
+        .and_then(|c| c.llm.clone())
+        .unwrap_or_default();
+    speedwave_runtime::api::config::migrate_llm(&mut llm, evidence);
+    llm
+}
+
+pub(crate) fn oauth_sign_in_from(
+    needs_anthropic_auth: bool,
+    verdict: Option<bool>,
+    saved: bool,
+) -> OauthSignIn {
+    match (needs_anthropic_auth, verdict, saved) {
+        (true, Some(true), _) => OauthSignIn::Verified,
+        (true, Some(false), _) => OauthSignIn::None,
+        (true, None, true) => OauthSignIn::SavedUnverified,
+        (true, None, false) => OauthSignIn::None,
+        (false, _, true) => OauthSignIn::SavedUnverified,
+        (false, _, false) => OauthSignIn::None,
+    }
 }
 
 pub(crate) fn shell_escape_single_quoted(s: &str) -> String {

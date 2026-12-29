@@ -55,126 +55,10 @@ impl FirstTurnGate {
     }
 }
 
-fn gate_following(session: &HarnessSession) -> FirstTurnGate {
-    if session.wait_until_settled(Duration::ZERO) {
-        return FirstTurnGate::open();
-    }
-    let gate = FirstTurnGate::closed();
-    let follower = session.clone();
-    let released = gate.clone();
-    std::thread::spawn(move || {
-        follower.wait_until_settled(FIRST_TURN_WAIT);
-        released.release();
-    });
-    gate
-}
-
-fn emit_session_info(
-    app_handle: &AppHandle,
-    project: &str,
-    tab_id: &str,
-    status: SessionInfoState,
-) {
-    let event = SessionInfoEvent {
-        project: project.to_string(),
-        tab_id: tab_id.to_string(),
-        status,
-    };
-    if let Err(e) = app_handle.emit(SESSION_INFO_EVENT, event) {
-        log::warn!("failed to emit the chat session info event: {e}");
-    }
-}
-
 type SessionInfoEmitter = Arc<dyn Fn(SessionInfoState) + Send + Sync>;
-
-fn probe_session_info(
-    query: impl FnOnce() -> Result<SessionInfo, ControlError>,
-    slot: &Mutex<SessionInfoState>,
-    stopping: &AtomicBool,
-    prepare: impl FnOnce(&SessionInfoState),
-    emit: impl FnOnce(SessionInfoState),
-) -> Option<SessionInfoState> {
-    let status = session_info_state_from(query());
-    if stopping.load(Ordering::SeqCst) {
-        return None;
-    }
-    prepare(&status);
-    let mut slot = slot.lock().unwrap_or_else(PoisonError::into_inner);
-    if stopping.load(Ordering::SeqCst) || *slot != SessionInfoState::Pending {
-        return None;
-    }
-    *slot = status.clone();
-    emit(status.clone());
-    Some(status)
-}
-
-fn log_tag(tab_id: &str, stream: &str) -> String {
-    let short = tab_id.get(..8).unwrap_or(tab_id);
-    format!("{stream}:{short}")
-}
-
-fn announce_pending_session_info(
-    slot: &Mutex<SessionInfoState>,
-    emit: impl FnOnce(SessionInfoState),
-) {
-    let slot = slot.lock().unwrap_or_else(PoisonError::into_inner);
-    if *slot == SessionInfoState::Pending {
-        emit(SessionInfoState::Pending);
-    }
-}
-
-fn end_session_info(slot: &Mutex<SessionInfoState>, emit: Option<&SessionInfoEmitter>) {
-    let mut slot = slot.lock().unwrap_or_else(PoisonError::into_inner);
-    let reported = *slot != SessionInfoState::Unavailable;
-    *slot = SessionInfoState::Unavailable;
-    if let Some(emit) = emit.filter(|_| reported) {
-        emit(SessionInfoState::Unavailable);
-    }
-}
-
-fn turn_end_notification(event: &StreamEvent) -> Option<Notification> {
-    match event {
-        StreamEvent::Result { .. } => Some(Notification::TurnFinished),
-        StreamEvent::Error {
-            turn_ended: true, ..
-        } => Some(Notification::SessionError),
-        _ => None,
-    }
-}
-
-fn unless_next_turn_started(
-    event: Option<Notification>,
-    next_turn_started: bool,
-) -> Option<Notification> {
-    event.filter(|e| !(next_turn_started && *e == Notification::TurnFinished))
-}
-
-fn transcript_id_of(event: &StreamEvent) -> Option<&str> {
-    match event {
-        StreamEvent::SystemInit {
-            session_id: Some(id),
-            ..
-        } => Some(id),
-        StreamEvent::Result { session_id, .. } if !session_id.is_empty() => Some(session_id),
-        _ => None,
-    }
-}
 
 #[derive(Clone, Default)]
 struct TurnHold(Arc<Mutex<Option<crate::keep_awake::Hold>>>);
-
-impl TurnHold {
-    fn hold(&self) {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get_or_insert_with(|| crate::keep_awake::hold("a chat turn"));
-    }
-
-    fn release(&self) {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).take();
-    }
-}
 
 struct Reader {
     app: AppHandle,
@@ -189,113 +73,6 @@ struct Reader {
     title: Arc<crate::session_title::TitleState>,
     policy: DisplayPolicy,
     recorder: Option<Recorder>,
-}
-
-impl Reader {
-    fn run(self, events: SessionEvents) {
-        for event in events {
-            match event {
-                SessionEvent::Stream(event) => self.on_stream(*event),
-                SessionEvent::ModelSwitchFailed { model, reason } => {
-                    self.on_model_switch_failed(model, reason)
-                }
-                SessionEvent::Ended(end) => self.on_end(&end),
-            }
-        }
-    }
-
-    fn on_stream(&self, event: StreamEvent) {
-        if self.stopping.load(Ordering::SeqCst) {
-            return;
-        }
-        let turn_end = turn_end_notification(&event);
-        let ended_in_error = turn_end == Some(Notification::SessionError);
-        let result_session_id = match &event {
-            StreamEvent::Result { session_id, .. } if !session_id.is_empty() => {
-                Some(session_id.clone())
-            }
-            _ => None,
-        };
-        let asks_the_person = matches!(event, StreamEvent::AskUserQuestion { .. });
-        if let Some(id) = transcript_id_of(&event) {
-            *self
-                .transcript
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = Some(id.to_string());
-        }
-        if turn_end.is_some() {
-            self.hold.release();
-        }
-        let recorded = self.recorder.as_ref().map(|_| event.clone());
-        emit_chunk(&self.app, &self.tab_id, event, &self.policy);
-        if let (Some(recorder), Some(event)) = (&self.recorder, &recorded) {
-            recorder.record(event);
-        }
-        if asks_the_person {
-            self.hold.release();
-            self.notify(Notification::AwaitingInput);
-        }
-        if turn_end.is_none() {
-            return;
-        }
-        self.title
-            .refresh_at_result(result_session_id.as_deref(), ended_in_error);
-        let next_turn_started = result_session_id
-            .as_deref()
-            .is_some_and(|id| self.drain_queued_message(id));
-        if let Some(notification) = unless_next_turn_started(turn_end, next_turn_started) {
-            self.notify(notification);
-        }
-    }
-
-    fn drain_queued_message(&self, session_id: &str) -> bool {
-        let queue = self
-            .app
-            .state::<speedwave_runtime::api::session::QueuedMessageService>();
-        let Some(drained) = queue.take(session_id) else {
-            return false;
-        };
-        self.hold.hold();
-        if let Err(e) = self.session.send_queued_message(session_id, &drained.text) {
-            log::warn!("failed to send the queued message: {e}");
-            self.hold.release();
-            return false;
-        }
-        self.title.request_for_message(&drained.text, &self.session);
-        log::debug!("queue drained: {} bytes for session", drained.text.len());
-        true
-    }
-
-    fn on_model_switch_failed(&self, model: String, reason: String) {
-        if self.stopping.load(Ordering::SeqCst) {
-            log::info!("the session stopped before the switch to {model} was answered");
-            return;
-        }
-        let event = ModelSwitchFailedEvent {
-            project: self.project.clone(),
-            tab_id: self.tab_id.clone(),
-            model,
-            reason,
-        };
-        if let Err(e) = self.app.emit(MODEL_SWITCH_FAILED_EVENT, event) {
-            log::warn!("failed to emit the model switch failure event: {e}");
-        }
-    }
-
-    fn on_end(&self, end: &SessionEnd) {
-        if let Some(recorder) = &self.recorder {
-            recorder.finish_turn();
-        }
-        self.hold.release();
-        end_session_info(&self.info, self.info_emitter.as_ref());
-        if end.error_surfaced {
-            self.notify(Notification::SessionError);
-        }
-    }
-
-    fn notify(&self, event: Notification) {
-        notify_session_event(&self.app, &self.project, &self.tab_id, event);
-    }
 }
 
 pub struct ChatSession {
@@ -348,12 +125,6 @@ impl ChatSession {
 
     pub(crate) fn first_turn_gate(&self) -> FirstTurnGate {
         self.first_turn_gate.clone()
-    }
-
-    pub(crate) fn harness(&self) -> anyhow::Result<HarnessSession> {
-        self.session
-            .clone()
-            .ok_or_else(|| anyhow::anyhow!("no active session"))
     }
 
     pub(crate) fn session_info_state(&self) -> SessionInfoState {
@@ -495,6 +266,54 @@ impl ChatSession {
         Ok(())
     }
 
+    pub fn send_message(&self, blocks: &[WireContentBlock]) -> anyhow::Result<()> {
+        let session = self.harness()?;
+        let joined: String = blocks
+            .iter()
+            .map(|WireContentBlock::Text { text }| text.as_str())
+            .collect();
+        self.turn_hold.hold();
+        if let Some(recorder) = &self.recorder {
+            recorder.record_user_message(&joined);
+        }
+        let sent = session.send_message(blocks);
+        if sent.is_ok() {
+            self.title_state.request_for_message(&joined, &session);
+        } else {
+            self.turn_hold.release();
+            if let Some(recorder) = &self.recorder {
+                recorder.forget_last_user_message();
+            }
+        }
+        sent.map_err(Into::into)
+    }
+
+    pub fn submit_question_answer(
+        &self,
+        tool_use_id: &str,
+        question_idx: usize,
+        answer: &str,
+    ) -> anyhow::Result<()> {
+        let session = self.harness()?;
+        self.turn_hold.hold();
+        let answered = session.answer_question(tool_use_id, question_idx, answer);
+        if answered.is_err() {
+            self.turn_hold.release();
+        }
+        answered.map_err(Into::into)
+    }
+
+    pub fn interrupt(&self) -> anyhow::Result<()> {
+        self.harness()?.interrupt()?;
+        Ok(())
+    }
+
+    pub(crate) fn harness(&self) -> anyhow::Result<HarnessSession> {
+        self.session
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("no active session"))
+    }
+
     fn open_history(&self) -> Option<ChatHistory> {
         match ChatHistory::open(consts::data_dir(), &self.project_name) {
             Ok(history) => Some(history),
@@ -508,14 +327,32 @@ impl ChatSession {
         }
     }
 
-    fn resume_snapshot(&self, session_id: &str) -> Option<harness_session::ResumeSnapshot> {
-        match claude_history::compute_resume_snapshot(&self.project_name, session_id) {
-            Ok(snapshot) => Some(snapshot.for_harness()),
-            Err(e) => {
-                log::warn!("resume snapshot for session {session_id} unavailable: {e}");
-                None
+    fn stop_running_session(&mut self) {
+        if self.session.is_some() {
+            if let Err(e) = self.stop() {
+                log::warn!("failed to stop the previous session before a start: {e}");
             }
         }
+    }
+
+    pub fn stop(&mut self) -> anyhow::Result<()> {
+        self.stopping.store(true, Ordering::SeqCst);
+        let session = self.session.take();
+        if let Some(session) = &session {
+            session.stop();
+        }
+        self.turn_hold.release();
+        end_session_info(&self.session_info, self.session_info_emitter.as_ref());
+        self.join_threads();
+        if let Some(log_path) = self.session_log_path.take() {
+            let mut file = speedwave_runtime::api::log_file::open_log_file(&log_path);
+            speedwave_runtime::api::log_file::write_log_line(
+                &mut file,
+                &log_tag(&self.tab_id, "SESSION"),
+                "stopped",
+            );
+        }
+        Ok(())
     }
 
     fn open_session_log(&self, allow_truncate: bool) -> std::path::PathBuf {
@@ -533,6 +370,16 @@ impl ChatSession {
             "started",
         );
         path
+    }
+
+    fn resume_snapshot(&self, session_id: &str) -> Option<harness_session::ResumeSnapshot> {
+        match claude_history::compute_resume_snapshot(&self.project_name, session_id) {
+            Ok(snapshot) => Some(snapshot.for_harness()),
+            Err(e) => {
+                log::warn!("resume snapshot for session {session_id} unavailable: {e}");
+                None
+            }
+        }
     }
 
     fn spawn_session_info_probe(
@@ -569,75 +416,6 @@ impl ChatSession {
         self.drain_handles.push(handle);
     }
 
-    pub fn send_message(&self, blocks: &[WireContentBlock]) -> anyhow::Result<()> {
-        let session = self.harness()?;
-        let joined: String = blocks
-            .iter()
-            .map(|WireContentBlock::Text { text }| text.as_str())
-            .collect();
-        self.turn_hold.hold();
-        if let Some(recorder) = &self.recorder {
-            recorder.record_user_message(&joined);
-        }
-        if let Err(e) = session.send_message(blocks) {
-            self.turn_hold.release();
-            if let Some(recorder) = &self.recorder {
-                recorder.forget_last_user_message();
-            }
-            return Err(e.into());
-        }
-        self.title_state.request_for_message(&joined, &session);
-        Ok(())
-    }
-
-    pub fn submit_question_answer(
-        &self,
-        tool_use_id: &str,
-        question_idx: usize,
-        answer: &str,
-    ) -> anyhow::Result<()> {
-        let session = self.harness()?;
-        self.turn_hold.hold();
-        if let Err(e) = session.answer_question(tool_use_id, question_idx, answer) {
-            self.turn_hold.release();
-            return Err(e.into());
-        }
-        Ok(())
-    }
-
-    pub fn interrupt(&self) -> anyhow::Result<()> {
-        self.harness()?.interrupt()?;
-        Ok(())
-    }
-
-    fn stop_running_session(&mut self) {
-        if self.session.is_some() {
-            if let Err(e) = self.stop() {
-                log::warn!("failed to stop the previous session before a start: {e}");
-            }
-        }
-    }
-
-    pub fn stop(&mut self) -> anyhow::Result<()> {
-        self.stopping.store(true, Ordering::SeqCst);
-        let session = self.session.take();
-        if let Some(session) = &session {
-            session.stop();
-        }
-        self.turn_hold.release();
-        end_session_info(&self.session_info, self.session_info_emitter.as_ref());
-        self.join_threads();
-        if let Some(log_path) = self.session_log_path.take() {
-            let mut file = speedwave_runtime::api::log_file::open_log_file(&log_path);
-            speedwave_runtime::api::log_file::write_log_line(
-                &mut file,
-                &log_tag(&self.tab_id, "SESSION"),
-                "stopped",
-            );
-        }
-        Ok(())
-    }
-
     fn join_threads(&mut self) {
         const READER_GRACE: Duration = Duration::from_millis(200);
         const READER_POLL: Duration = Duration::from_millis(10);
@@ -646,15 +424,15 @@ impl ChatSession {
             while !handle.is_finished() && std::time::Instant::now() < deadline {
                 std::thread::sleep(READER_POLL);
             }
-            if !handle.is_finished() {
+            if handle.is_finished() {
+                if let Err(e) = handle.join() {
+                    log::warn!("reader thread panicked during stop: {e:?}");
+                }
+            } else {
                 log::warn!(
                     "reader thread {:?} still running after {READER_GRACE:?} grace on stop, detaching",
                     handle.thread().id()
                 );
-                continue;
-            }
-            if let Err(e) = handle.join() {
-                log::warn!("reader thread panicked during stop: {e:?}");
             }
         }
     }
@@ -666,11 +444,251 @@ impl Drop for ChatSession {
     }
 }
 
+impl Reader {
+    fn run(self, events: SessionEvents) {
+        for event in events {
+            match event {
+                SessionEvent::Stream(event) => self.on_stream(*event),
+                SessionEvent::ModelSwitchFailed { model, reason } => {
+                    self.on_model_switch_failed(model, reason)
+                }
+                SessionEvent::Ended(end) => self.on_end(&end),
+            }
+        }
+    }
+
+    fn on_stream(&self, event: StreamEvent) {
+        if self.stopping.load(Ordering::SeqCst) {
+            return;
+        }
+        let turn_end = turn_end_notification(&event);
+        let ended_in_error = turn_end == Some(Notification::SessionError);
+        let result_session_id = match &event {
+            StreamEvent::Result { session_id, .. } if !session_id.is_empty() => {
+                Some(session_id.clone())
+            }
+            _ => None,
+        };
+        let asks_the_person = matches!(event, StreamEvent::AskUserQuestion { .. });
+        if let Some(id) = transcript_id_of(&event) {
+            *self
+                .transcript
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(id.to_string());
+        }
+        if turn_end.is_some() {
+            self.hold.release();
+        }
+        let recorded = self.recorder.as_ref().map(|_| event.clone());
+        emit_chunk(&self.app, &self.tab_id, event, &self.policy);
+        if let (Some(recorder), Some(event)) = (&self.recorder, &recorded) {
+            recorder.record(event);
+        }
+        if asks_the_person {
+            self.hold.release();
+            self.notify(Notification::AwaitingInput);
+        }
+        if turn_end.is_some() {
+            self.on_turn_end(turn_end, result_session_id.as_deref(), ended_in_error);
+        }
+    }
+
+    fn on_turn_end(
+        &self,
+        turn_end: Option<Notification>,
+        result_session_id: Option<&str>,
+        ended_in_error: bool,
+    ) {
+        self.title
+            .refresh_at_result(result_session_id, ended_in_error);
+        let next_turn_started = result_session_id.is_some_and(|id| self.drain_queued_message(id));
+        if let Some(notification) = unless_next_turn_started(turn_end, next_turn_started) {
+            self.notify(notification);
+        }
+    }
+
+    fn on_model_switch_failed(&self, model: String, reason: String) {
+        if self.stopping.load(Ordering::SeqCst) {
+            log::info!("the session stopped before the switch to {model} was answered");
+            return;
+        }
+        let event = ModelSwitchFailedEvent {
+            project: self.project.clone(),
+            tab_id: self.tab_id.clone(),
+            model,
+            reason,
+        };
+        if let Err(e) = self.app.emit(MODEL_SWITCH_FAILED_EVENT, event) {
+            log::warn!("failed to emit the model switch failure event: {e}");
+        }
+    }
+
+    fn on_end(&self, end: &SessionEnd) {
+        if let Some(recorder) = &self.recorder {
+            recorder.finish_turn();
+        }
+        self.hold.release();
+        end_session_info(&self.info, self.info_emitter.as_ref());
+        if end.error_surfaced {
+            self.notify(Notification::SessionError);
+        }
+    }
+
+    fn drain_queued_message(&self, session_id: &str) -> bool {
+        let queue = self
+            .app
+            .state::<speedwave_runtime::api::session::QueuedMessageService>();
+        queue
+            .take(session_id)
+            .is_some_and(|drained| self.send_drained(session_id, &drained.text))
+    }
+
+    fn send_drained(&self, session_id: &str, text: &str) -> bool {
+        self.hold.hold();
+        let sent = self.session.send_queued_message(session_id, text);
+        match &sent {
+            Ok(()) => {
+                self.title.request_for_message(text, &self.session);
+                log::debug!("queue drained: {} bytes for session", text.len());
+            }
+            Err(e) => {
+                log::warn!("failed to send the queued message: {e}");
+                self.hold.release();
+            }
+        }
+        sent.is_ok()
+    }
+
+    fn notify(&self, event: Notification) {
+        notify_session_event(&self.app, &self.project, &self.tab_id, event);
+    }
+}
+
+impl TurnHold {
+    fn hold(&self) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert_with(|| crate::keep_awake::hold("a chat turn"));
+    }
+
+    fn release(&self) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take();
+    }
+}
+
+fn gate_following(session: &HarnessSession) -> FirstTurnGate {
+    if session.wait_until_settled(Duration::ZERO) {
+        return FirstTurnGate::open();
+    }
+    let gate = FirstTurnGate::closed();
+    let follower = session.clone();
+    let released = gate.clone();
+    std::thread::spawn(move || {
+        follower.wait_until_settled(FIRST_TURN_WAIT);
+        released.release();
+    });
+    gate
+}
+
+fn emit_session_info(
+    app_handle: &AppHandle,
+    project: &str,
+    tab_id: &str,
+    status: SessionInfoState,
+) {
+    let event = SessionInfoEvent {
+        project: project.to_string(),
+        tab_id: tab_id.to_string(),
+        status,
+    };
+    if let Err(e) = app_handle.emit(SESSION_INFO_EVENT, event) {
+        log::warn!("failed to emit the chat session info event: {e}");
+    }
+}
+
+fn probe_session_info(
+    query: impl FnOnce() -> Result<SessionInfo, ControlError>,
+    slot: &Mutex<SessionInfoState>,
+    stopping: &AtomicBool,
+    prepare: impl FnOnce(&SessionInfoState),
+    emit: impl FnOnce(SessionInfoState),
+) -> Option<SessionInfoState> {
+    let status = session_info_state_from(query());
+    let mut reported = None;
+    if !stopping.load(Ordering::SeqCst) {
+        prepare(&status);
+        let mut slot = slot.lock().unwrap_or_else(PoisonError::into_inner);
+        if !stopping.load(Ordering::SeqCst) && *slot == SessionInfoState::Pending {
+            *slot = status.clone();
+            emit(status.clone());
+            reported = Some(status);
+        }
+    }
+    reported
+}
+
+fn announce_pending_session_info(
+    slot: &Mutex<SessionInfoState>,
+    emit: impl FnOnce(SessionInfoState),
+) {
+    let slot = slot.lock().unwrap_or_else(PoisonError::into_inner);
+    if *slot == SessionInfoState::Pending {
+        emit(SessionInfoState::Pending);
+    }
+}
+
+fn end_session_info(slot: &Mutex<SessionInfoState>, emit: Option<&SessionInfoEmitter>) {
+    let mut slot = slot.lock().unwrap_or_else(PoisonError::into_inner);
+    let reported = *slot != SessionInfoState::Unavailable;
+    *slot = SessionInfoState::Unavailable;
+    if let Some(emit) = emit.filter(|_| reported) {
+        emit(SessionInfoState::Unavailable);
+    }
+}
+
+fn log_tag(tab_id: &str, stream: &str) -> String {
+    let short = tab_id.get(..8).unwrap_or(tab_id);
+    format!("{stream}:{short}")
+}
+
+fn turn_end_notification(event: &StreamEvent) -> Option<Notification> {
+    match event {
+        StreamEvent::Result { .. } => Some(Notification::TurnFinished),
+        StreamEvent::Error {
+            turn_ended: true, ..
+        } => Some(Notification::SessionError),
+        _ => None,
+    }
+}
+
+fn transcript_id_of(event: &StreamEvent) -> Option<&str> {
+    match event {
+        StreamEvent::SystemInit {
+            session_id: Some(id),
+            ..
+        } => Some(id),
+        StreamEvent::Result { session_id, .. } if !session_id.is_empty() => Some(session_id),
+        _ => None,
+    }
+}
+
+fn unless_next_turn_started(
+    event: Option<Notification>,
+    next_turn_started: bool,
+) -> Option<Notification> {
+    event.filter(|e| !(next_turn_started && *e == Notification::TurnFinished))
+}
+
 #[cfg(test)]
-impl ChatSession {
-    pub(crate) fn hold_first_turn(&mut self) -> FirstTurnGate {
-        self.first_turn_gate = FirstTurnGate::closed();
-        self.first_turn_gate.clone()
+pub(crate) mod test_support {
+    use super::*;
+
+    impl ChatSession {
+        pub(crate) fn hold_first_turn(&mut self) -> FirstTurnGate {
+            self.first_turn_gate = FirstTurnGate::closed();
+            self.first_turn_gate.clone()
+        }
     }
 }
 

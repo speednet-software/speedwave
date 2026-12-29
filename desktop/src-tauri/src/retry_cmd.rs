@@ -32,51 +32,6 @@ impl std::fmt::Display for RetryError {
 
 impl std::error::Error for RetryError {}
 
-/// Pure core of `retry_last_turn` — does not touch Tauri types.
-pub(crate) fn retry_last_turn_inner(
-    session_id: &str,
-    user_uuid: &str,
-    model: Option<&str>,
-    start_serialize: &std::sync::Mutex<()>,
-    driver: &mut dyn SessionDriver,
-) -> Result<(), RetryError> {
-    if validate_session_id(session_id).is_err() {
-        return Err(RetryError::SessionNotFound);
-    }
-    if validate_message_id(user_uuid).is_err() {
-        return Err(RetryError::NoAssistantTurn);
-    }
-
-    let _serialize = start_serialize
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    driver.stop().map_err(RetryError::ResumeFailed)?;
-    driver
-        .start_with_retry(session_id, user_uuid, model)
-        .map_err(RetryError::ResumeFailed)?;
-    Ok(())
-}
-
-/// Driver abstraction over the session lifecycle, for tests.
-pub(crate) trait SessionDriver {
-    fn stop(&mut self) -> Result<(), String>;
-    fn start_with_retry(
-        &mut self,
-        session_id: &str,
-        user_uuid: &str,
-        model: Option<&str>,
-    ) -> Result<(), String>;
-}
-
-/// Real driver backed by [`ChatSession`]. Swaps the session out of its tab's mutex so
-/// `stop()` (blocks on reader-thread drain) does not starve `send_message` et al.
-struct ChatSessionDriver<'a> {
-    entry: TabEntry,
-    tab_id: String,
-    registry: SharedChatSessions,
-    app_handle: &'a AppHandle,
-}
-
 impl SessionDriver for ChatSessionDriver<'_> {
     fn stop(&mut self) -> Result<(), String> {
         let mut old = {
@@ -116,6 +71,26 @@ impl SessionDriver for ChatSessionDriver<'_> {
             )
             .map_err(|e| e.to_string())
     }
+}
+
+/// Driver abstraction over the session lifecycle, for tests.
+pub(crate) trait SessionDriver {
+    fn stop(&mut self) -> Result<(), String>;
+    fn start_with_retry(
+        &mut self,
+        session_id: &str,
+        user_uuid: &str,
+        model: Option<&str>,
+    ) -> Result<(), String>;
+}
+
+/// Real driver backed by [`ChatSession`]. Swaps the session out of its tab's mutex so
+/// `stop()` (blocks on reader-thread drain) does not starve `send_message` et al.
+struct ChatSessionDriver<'a> {
+    entry: TabEntry,
+    tab_id: String,
+    registry: SharedChatSessions,
+    app_handle: &'a AppHandle,
 }
 
 fn tab_entry_for_retry(
@@ -164,6 +139,31 @@ pub async fn retry_last_turn(
     })
     .await
     .map_err(|e| RetryError::ResumeFailed(format!("join error: {e}")))?
+}
+
+/// Pure core of `retry_last_turn` — does not touch Tauri types.
+pub(crate) fn retry_last_turn_inner(
+    session_id: &str,
+    user_uuid: &str,
+    model: Option<&str>,
+    start_serialize: &std::sync::Mutex<()>,
+    driver: &mut dyn SessionDriver,
+) -> Result<(), RetryError> {
+    if validate_session_id(session_id).is_err() {
+        return Err(RetryError::SessionNotFound);
+    }
+    if validate_message_id(user_uuid).is_err() {
+        return Err(RetryError::NoAssistantTurn);
+    }
+
+    let _serialize = start_serialize
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    driver.stop().map_err(RetryError::ResumeFailed)?;
+    driver
+        .start_with_retry(session_id, user_uuid, model)
+        .map_err(RetryError::ResumeFailed)?;
+    Ok(())
 }
 
 #[cfg(test)]

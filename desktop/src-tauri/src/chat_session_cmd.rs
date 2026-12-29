@@ -14,8 +14,58 @@ use speedwave_runtime::api::harness_session::{
 
 const MSG_SESSION_KEPT: &str = "the running chat session was kept";
 
-fn kept_session_error(e: impl std::fmt::Display) -> String {
-    format!("{MSG_SESSION_KEPT}: {e}")
+#[tauri::command]
+pub(crate) async fn start_chat(
+    project: String,
+    tab_id: String,
+    model: Option<String>,
+    app_handle: tauri::AppHandle,
+    state: tauri::State<'_, SharedChatSessions>,
+) -> Result<(), String> {
+    check_project(&project)?;
+    chat_registry::validate_tab_id(&tab_id)?;
+    log::info!("starting chat for project={project}");
+    let registry = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        start_session_inner(
+            &project,
+            &tab_id,
+            None,
+            model.as_deref(),
+            registry,
+            app_handle,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn resume_conversation(
+    project: String,
+    session_id: String,
+    tab_id: String,
+    model: Option<String>,
+    app_handle: tauri::AppHandle,
+    state: tauri::State<'_, SharedChatSessions>,
+) -> Result<(), String> {
+    check_project(&project)?;
+    harness_session::validate_session_id(&session_id)?;
+    chat_registry::validate_tab_id(&tab_id)?;
+    log::info!("resuming conversation for project={project}");
+    let registry = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        start_session_inner(
+            &project,
+            &tab_id,
+            Some(&session_id),
+            model.as_deref(),
+            registry,
+            app_handle,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 fn start_session_inner(
@@ -89,6 +139,10 @@ fn start_session_inner(
     })
 }
 
+fn kept_session_error(e: impl std::fmt::Display) -> String {
+    format!("{MSG_SESSION_KEPT}: {e}")
+}
+
 fn start_then_await_first_turn(
     session_arc: &Arc<Mutex<ChatSession>>,
     start: impl FnOnce(&mut ChatSession) -> Result<(), String>,
@@ -106,60 +160,6 @@ fn start_then_await_first_turn(
         log::warn!("the new session's model switch did not settle before the first turn");
     }
     Ok(())
-}
-
-#[tauri::command]
-pub(crate) async fn start_chat(
-    project: String,
-    tab_id: String,
-    model: Option<String>,
-    app_handle: tauri::AppHandle,
-    state: tauri::State<'_, SharedChatSessions>,
-) -> Result<(), String> {
-    check_project(&project)?;
-    chat_registry::validate_tab_id(&tab_id)?;
-    log::info!("starting chat for project={project}");
-    let registry = state.inner().clone();
-    tokio::task::spawn_blocking(move || {
-        start_session_inner(
-            &project,
-            &tab_id,
-            None,
-            model.as_deref(),
-            registry,
-            app_handle,
-        )
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
-pub(crate) async fn resume_conversation(
-    project: String,
-    session_id: String,
-    tab_id: String,
-    model: Option<String>,
-    app_handle: tauri::AppHandle,
-    state: tauri::State<'_, SharedChatSessions>,
-) -> Result<(), String> {
-    check_project(&project)?;
-    harness_session::validate_session_id(&session_id)?;
-    chat_registry::validate_tab_id(&tab_id)?;
-    log::info!("resuming conversation for project={project}");
-    let registry = state.inner().clone();
-    tokio::task::spawn_blocking(move || {
-        start_session_inner(
-            &project,
-            &tab_id,
-            Some(&session_id),
-            model.as_deref(),
-            registry,
-            app_handle,
-        )
-    })
-    .await
-    .map_err(|e| e.to_string())?
 }
 
 fn close_chat_tab_inner(registry: &SharedChatSessions, tab_id: &str) -> Result<(), String> {
@@ -204,17 +204,6 @@ pub(crate) async fn reset_chat_tabs(
 
 const MSG_NO_SESSION_FOR_TAB: &str = "no active session for this tab";
 
-fn tab_session(
-    registry: &SharedChatSessions,
-    tab_id: &str,
-) -> Result<Arc<Mutex<ChatSession>>, String> {
-    chat_registry::validate_tab_id(tab_id)?;
-    registry
-        .entry(tab_id)
-        .map(|e| e.session)
-        .ok_or_else(|| MSG_NO_SESSION_FOR_TAB.to_string())
-}
-
 #[tauri::command]
 pub(crate) async fn send_message(
     tab_id: String,
@@ -258,11 +247,12 @@ fn write_after<T>(
         log::warn!("writing before the session's model switch settled");
     }
     let session = lock_session_for_input(session_arc)?;
-    if !session.first_turn_gate().is(first_turn) {
+    if session.first_turn_gate().is(first_turn) {
+        input(&session)
+    } else {
         log::info!("the chat session was replaced while an input waited for its first turn");
-        return Err(MSG_SESSION_REPLACED.to_string());
+        Err(MSG_SESSION_REPLACED.to_string())
     }
-    input(&session)
 }
 
 #[tauri::command]
@@ -284,11 +274,15 @@ pub(crate) async fn submit_question_answer(
     .map_err(|e| e.to_string())?
 }
 
-fn stop_chat_inner(session_arc: Arc<Mutex<ChatSession>>) -> Result<(), String> {
-    let session = session_arc
-        .lock()
-        .map_err(|e| format!("Lock poisoned: {e}"))?;
-    session.interrupt().map_err(|e| e.to_string())
+fn tab_session(
+    registry: &SharedChatSessions,
+    tab_id: &str,
+) -> Result<Arc<Mutex<ChatSession>>, String> {
+    chat_registry::validate_tab_id(tab_id)?;
+    registry
+        .entry(tab_id)
+        .map(|e| e.session)
+        .ok_or_else(|| MSG_NO_SESSION_FOR_TAB.to_string())
 }
 
 #[tauri::command]
@@ -301,6 +295,13 @@ pub(crate) async fn stop_chat(
     tokio::task::spawn_blocking(move || stop_chat_inner(session_arc))
         .await
         .map_err(|e| e.to_string())?
+}
+
+fn stop_chat_inner(session_arc: Arc<Mutex<ChatSession>>) -> Result<(), String> {
+    let session = session_arc
+        .lock()
+        .map_err(|e| format!("Lock poisoned: {e}"))?;
+    session.interrupt().map_err(|e| e.to_string())
 }
 
 const MSG_SESSION_BUSY: &str = "chat session is busy";
@@ -350,33 +351,6 @@ pub(crate) fn session_info_state_inner(
     }
 }
 
-fn harness_for(registry: &SharedChatSessions, project: &str) -> Result<HarnessSession, String> {
-    let session_arc = registry
-        .any_for_project(project)
-        .ok_or_else(|| MSG_NO_SESSION_FOR_PROJECT.to_string())?;
-    session_harness(&session_arc)
-}
-
-fn session_harness(session_arc: &Arc<Mutex<ChatSession>>) -> Result<HarnessSession, String> {
-    let session = session_arc
-        .try_lock()
-        .map_err(|_| MSG_SESSION_BUSY.to_string())?;
-    session.harness().map_err(|e| e.to_string())
-}
-
-fn control_query_inner<T>(
-    registry: &SharedChatSessions,
-    project: &str,
-    query: ControlQuery,
-    parse: fn(&serde_json::Value) -> Result<T, ControlError>,
-) -> Result<T, String> {
-    let session = harness_for(registry, project)?;
-    session
-        .query(query)
-        .and_then(|value| parse(&value))
-        .map_err(|e| e.to_string())
-}
-
 #[tauri::command]
 pub(crate) async fn tab_owning_transcript(
     session_id: String,
@@ -395,6 +369,34 @@ pub(crate) async fn get_chat_session_info(
     Ok(session_info_state_inner(state.inner(), &project))
 }
 
+fn tab_session_for_project(
+    registry: &SharedChatSessions,
+    tab_id: &str,
+    project: &str,
+) -> Result<Arc<Mutex<ChatSession>>, String> {
+    chat_registry::validate_tab_id(tab_id)?;
+    match registry.entry(tab_id) {
+        Some(entry) if entry.project == project => Ok(entry.session),
+        Some(_) => Err(MSG_NO_SESSION_FOR_PROJECT.to_string()),
+        None => Err(MSG_NO_SESSION_FOR_TAB.to_string()),
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn switch_chat_model(
+    project: String,
+    tab_id: String,
+    model: String,
+    state: tauri::State<'_, SharedChatSessions>,
+) -> Result<ModelSwitchOutcome, String> {
+    check_project(&project)?;
+    validate_model_pick(&model)?;
+    let session_arc = tab_session_for_project(state.inner(), &tab_id, &project)?;
+    tokio::task::spawn_blocking(move || switch_model_inner(&session_arc, &model))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 fn validate_model_pick(model: &str) -> Result<(), String> {
     if model.is_empty() {
         return Err("model must not be empty".to_string());
@@ -411,25 +413,23 @@ fn validate_model_pick(model: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn tab_session_for_project(
-    registry: &SharedChatSessions,
-    tab_id: &str,
-    project: &str,
-) -> Result<Arc<Mutex<ChatSession>>, String> {
-    chat_registry::validate_tab_id(tab_id)?;
-    match registry.entry(tab_id) {
-        Some(entry) if entry.project == project => Ok(entry.session),
-        Some(_) => Err(MSG_NO_SESSION_FOR_PROJECT.to_string()),
-        None => Err(MSG_NO_SESSION_FOR_TAB.to_string()),
-    }
-}
-
-fn live_session_input<T>(
+fn switch_model_inner(
     session_arc: &Arc<Mutex<ChatSession>>,
-    take: impl FnOnce(&ChatSession) -> anyhow::Result<T>,
-) -> Result<T, String> {
-    let session = lock_session_for_input(session_arc)?;
-    take(&session).map_err(|e| e.to_string())
+    model: &str,
+) -> Result<ModelSwitchOutcome, String> {
+    let session = session_after_first_turn(session_arc, ChatSession::harness)?;
+    log::info!("switching the chat session to {model}");
+    let outcome = session.switch_model(model).map_err(|e| e.to_string())?;
+    match &outcome {
+        ModelSwitchOutcome::Confirmed => log::info!("Claude Code switched the session to {model}"),
+        ModelSwitchOutcome::Unconfirmed => {
+            log::warn!("Claude Code did not answer the switch to {model} in time");
+        }
+        ModelSwitchOutcome::Refused { reason } => {
+            log::warn!("Claude Code refused the switch to {model}: {reason}");
+        }
+    }
+    Ok(outcome)
 }
 
 fn session_after_first_turn<T>(
@@ -454,36 +454,17 @@ fn session_after_first_turn<T>(
     }
 }
 
-fn switch_model_inner(
-    session_arc: &Arc<Mutex<ChatSession>>,
-    model: &str,
-) -> Result<ModelSwitchOutcome, String> {
-    let session = session_after_first_turn(session_arc, ChatSession::harness)?;
-    log::info!("switching the chat session to {model}");
-    let outcome = session.switch_model(model).map_err(|e| e.to_string())?;
-    match &outcome {
-        ModelSwitchOutcome::Confirmed => log::info!("Claude Code switched the session to {model}"),
-        ModelSwitchOutcome::Unconfirmed => {
-            log::warn!("Claude Code did not answer the switch to {model} in time");
-        }
-        ModelSwitchOutcome::Refused { reason } => {
-            log::warn!("Claude Code refused the switch to {model}: {reason}");
-        }
-    }
-    Ok(outcome)
-}
-
 #[tauri::command]
-pub(crate) async fn switch_chat_model(
+pub(crate) async fn apply_chat_effort(
     project: String,
     tab_id: String,
-    model: String,
+    level: String,
     state: tauri::State<'_, SharedChatSessions>,
-) -> Result<ModelSwitchOutcome, String> {
+) -> Result<(), String> {
     check_project(&project)?;
-    validate_model_pick(&model)?;
+    crate::pin_cmd::validate_effort_level(&level)?;
     let session_arc = tab_session_for_project(state.inner(), &tab_id, &project)?;
-    tokio::task::spawn_blocking(move || switch_model_inner(&session_arc, &model))
+    tokio::task::spawn_blocking(move || apply_effort_inner(&session_arc, &level))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -500,19 +481,12 @@ fn apply_effort_inner(session_arc: &Arc<Mutex<ChatSession>>, level: &str) -> Res
     Ok(())
 }
 
-#[tauri::command]
-pub(crate) async fn apply_chat_effort(
-    project: String,
-    tab_id: String,
-    level: String,
-    state: tauri::State<'_, SharedChatSessions>,
-) -> Result<(), String> {
-    check_project(&project)?;
-    crate::pin_cmd::validate_effort_level(&level)?;
-    let session_arc = tab_session_for_project(state.inner(), &tab_id, &project)?;
-    tokio::task::spawn_blocking(move || apply_effort_inner(&session_arc, &level))
-        .await
-        .map_err(|e| e.to_string())?
+fn live_session_input<T>(
+    session_arc: &Arc<Mutex<ChatSession>>,
+    take: impl FnOnce(&ChatSession) -> anyhow::Result<T>,
+) -> Result<T, String> {
+    let session = lock_session_for_input(session_arc)?;
+    take(&session).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -532,6 +506,26 @@ pub(crate) async fn get_plan_usage(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+fn control_query_inner<T>(
+    registry: &SharedChatSessions,
+    project: &str,
+    query: ControlQuery,
+    parse: fn(&serde_json::Value) -> Result<T, ControlError>,
+) -> Result<T, String> {
+    let session = harness_for(registry, project)?;
+    session
+        .query(query)
+        .and_then(|value| parse(&value))
+        .map_err(|e| e.to_string())
+}
+
+fn harness_for(registry: &SharedChatSessions, project: &str) -> Result<HarnessSession, String> {
+    let session_arc = registry
+        .any_for_project(project)
+        .ok_or_else(|| MSG_NO_SESSION_FOR_PROJECT.to_string())?;
+    session_harness(&session_arc)
 }
 
 #[tauri::command]
@@ -554,6 +548,13 @@ fn context_usage_inner(session_arc: &Arc<Mutex<ChatSession>>) -> Result<ContextU
         .and_then(|value| session_usage::parse_context_usage(&value))
         .map_err(|e| e.to_string())
         .map(ContextUsage::drawn_categories_only)
+}
+
+fn session_harness(session_arc: &Arc<Mutex<ChatSession>>) -> Result<HarnessSession, String> {
+    let session = session_arc
+        .try_lock()
+        .map_err(|_| MSG_SESSION_BUSY.to_string())?;
+    session.harness().map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
