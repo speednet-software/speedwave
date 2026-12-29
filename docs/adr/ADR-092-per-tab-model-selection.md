@@ -40,7 +40,7 @@ Between 2026-09-24 and 2026-10-10 this ADR moved the project default into a `Pro
 
 ## Amendment (2026-12-29, [ADR-143](ADR-143-harness-plugins-and-the-harness-protocol.md)): code location
 
-`launch_model_id`, `validate_launch_model` and `MAX_MODEL_ID_LEN` are in `crates/speedwave-runtime/src/harness_session/launch.rs`; the `chat.rs` names above are the old location. The decisions hold unchanged.
+`launch_model_id` is in `crates/speedwave-runtime/src/harness_session/launch.rs`, `validate_launch_model` is `HarnessPlugin::validate_model` (`harness/claude_code_rules.rs`) and `MAX_MODEL_ID_LEN` is the protocol's `MAX_MODEL_LEN`; the `chat.rs` names above are the old location. The decisions hold unchanged.
 
 [^1]: ADR-073, "Verified on the pinned binary" table: "`/model` in `-p`/stream-json mode (Desktop chat)" is "for this session only"; nothing is persisted.
 
