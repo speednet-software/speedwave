@@ -1676,6 +1676,9 @@ fn remove_plugin_with_base(
             );
         }
     }
+    if let Some(data_dir) = plugins_dir.parent() {
+        crate::plugin_bridge::remove_plugin_lock_dirs_in(data_dir, slug);
+    }
     log::info!("Removed plugin '{}'", slug);
 
     if let (Some(rt), Some(manifest)) = (runtime, manifest_for_image) {
@@ -5110,6 +5113,21 @@ mod tests {
 
         remove_plugin_with_base("no-runtime", &plugins_dir, None).unwrap();
         assert!(!plugins_dir.join("no-runtime").exists());
+    }
+
+    #[test]
+    fn test_remove_plugin_removes_its_empty_bridge_lock_directories() {
+        let tmp = tempfile::tempdir().unwrap();
+        let plugins_dir = tmp.path().join("plugins");
+        write_plugin_dir(&plugins_dir, "bridged", false);
+        let lock_root = tmp.path().join("plugin-bridge");
+        std::fs::create_dir_all(lock_root.join("resql").join("bridged")).unwrap();
+        std::fs::create_dir_all(lock_root.join("resql").join("other")).unwrap();
+
+        remove_plugin_with_base("bridged", &plugins_dir, None).unwrap();
+
+        assert!(!lock_root.join("resql").join("bridged").exists());
+        assert!(lock_root.join("resql").join("other").exists());
     }
 
     #[test]

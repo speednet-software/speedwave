@@ -139,10 +139,24 @@ fn remove_bridge_state_in(data_dir: &Path, project: &str, slug: &str) -> anyhow:
         .parent()
         .into_iter()
         .chain(std::iter::once(storage.lock_dir()))
-        .filter(|dir| is_real_dir(dir))
+        .filter(|dir| is_real_dir_in_real_dir(dir))
         .map(Path::to_path_buf)
         .collect();
     ensure_removed(&dirs, 0)
+}
+
+pub(crate) fn remove_plugin_lock_dirs_in(data_dir: &Path, slug: &str) {
+    let projects = std::fs::read_dir(data_dir.join(LOCK_DIR))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()));
+    for project in projects {
+        let lock_dir = project.path().join(slug);
+        if is_real_dir(&lock_dir) {
+            let _ = std::fs::remove_dir(&lock_dir);
+        }
+    }
 }
 
 fn remove_project_bridge_state_in(data_dir: &Path, project: &str) -> anyhow::Result<()> {
@@ -176,9 +190,13 @@ fn project_bridge_dirs(data_dir: &Path, project: &str) -> (Vec<PathBuf>, usize) 
         .map(|entry| entry.path().join(STATE_PROJECTS_DIR).join(project));
     let dirs = std::iter::once(data_dir.join(LOCK_DIR).join(project))
         .chain(state_dirs)
-        .filter(|dir| is_real_dir(dir) && dir.parent().is_some_and(is_real_dir))
+        .filter(|dir| is_real_dir_in_real_dir(dir))
         .collect();
     (dirs, unreadable)
+}
+
+fn is_real_dir_in_real_dir(path: &Path) -> bool {
+    is_real_dir(path) && path.parent().is_some_and(is_real_dir)
 }
 
 fn is_real_dir(path: &Path) -> bool {
@@ -472,5 +490,57 @@ mod tests {
             "1 bridge state directories could not be removed"
         );
         assert!(!state_exists(tmp.path(), "resql", "other"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn removing_one_bridge_does_not_follow_a_symlinked_parent_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data");
+        let outside = tmp.path().join("outside");
+        let victim = outside.join("resql");
+        std::fs::create_dir_all(&victim).unwrap();
+        std::fs::write(victim.join("keep"), "x").unwrap();
+        let state = plugin_state_base_in(&data).join("figma");
+        std::fs::create_dir_all(&state).unwrap();
+        std::os::unix::fs::symlink(&outside, state.join(STATE_PROJECTS_DIR)).unwrap();
+        let locked = outside.join("locks");
+        std::fs::create_dir_all(locked.join("figma")).unwrap();
+        std::fs::create_dir_all(data.join(LOCK_DIR)).unwrap();
+        std::os::unix::fs::symlink(&locked, data.join(LOCK_DIR).join("resql")).unwrap();
+
+        remove_bridge_state_in(&data, "resql", "figma").unwrap();
+
+        assert!(victim.join("keep").exists());
+        assert!(locked.join("figma").exists());
+    }
+
+    #[test]
+    fn removing_the_lock_directories_of_a_plugin_keeps_other_plugins_and_non_empty_ones() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lock_root = tmp.path().join(LOCK_DIR);
+        for dir in [
+            "resql/figma",
+            "speedwave/figma",
+            "resql/other",
+            "busy/figma",
+        ] {
+            std::fs::create_dir_all(lock_root.join(dir)).unwrap();
+        }
+        std::fs::write(lock_root.join("busy/figma/1.lock"), "{}").unwrap();
+
+        remove_plugin_lock_dirs_in(tmp.path(), "figma");
+
+        assert!(!lock_root.join("resql/figma").exists());
+        assert!(!lock_root.join("speedwave/figma").exists());
+        assert!(lock_root.join("resql/other").exists());
+        assert!(lock_root.join("busy/figma/1.lock").exists());
+    }
+
+    #[test]
+    fn removing_the_lock_directories_of_a_plugin_without_any_succeeds() {
+        let tmp = tempfile::tempdir().unwrap();
+
+        remove_plugin_lock_dirs_in(tmp.path(), "figma");
     }
 }

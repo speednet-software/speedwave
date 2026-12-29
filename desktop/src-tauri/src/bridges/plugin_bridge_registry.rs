@@ -68,16 +68,16 @@ impl PluginBridges {
         }
     }
 
-    fn is_running(&self, key: &PluginBridgeKey) -> bool {
-        self.running.contains_key(key)
-    }
-
     pub(crate) fn stops(&self) -> StopCounts {
         self.stops.clone()
     }
 
     pub(crate) fn may_start(&self, key: &PluginBridgeKey, seen: &StopCounts) -> bool {
         !self.is_running(key) && self.stops.of(key) == seen.of(key)
+    }
+
+    fn is_running(&self, key: &PluginBridgeKey) -> bool {
+        self.running.contains_key(key)
     }
 
     pub(crate) fn register_running(
@@ -98,10 +98,12 @@ impl PluginBridges {
         key: PluginBridgeKey,
         error: String,
         seen: &StopCounts,
-    ) {
-        if self.may_start(&key, seen) {
+    ) -> bool {
+        let accepted = self.may_start(&key, seen);
+        if accepted {
             self.failed.insert(key, error);
         }
+        accepted
     }
 
     pub(crate) fn take_pair(&mut self, key: &PluginBridgeKey) -> Option<TakenBridge> {
@@ -476,5 +478,27 @@ mod tests {
             bridges.lookup(&key("reg-fail-stop", "figma")),
             PluginBridgeLookup::Absent
         ));
+    }
+
+    #[test]
+    fn a_failure_is_accepted_until_its_pair_project_or_plugin_is_stopped() {
+        let mut bridges = PluginBridges::default();
+        let seen = bridges.stops();
+
+        let before = bridges.record_failure(key("reg-ack", "figma"), "e".to_string(), &seen);
+        bridges.take_pair(&key("reg-ack-pair", "figma"));
+        bridges.take_project("reg-ack-project");
+        bridges.take_plugin("gone");
+        let outcomes: Vec<bool> = [
+            ("reg-ack-pair", "figma"),
+            ("reg-ack-project", "figma"),
+            ("reg-ack-plugin", "gone"),
+        ]
+        .iter()
+        .map(|(project, slug)| bridges.record_failure(key(project, slug), "e".to_string(), &seen))
+        .collect();
+
+        assert!(before);
+        assert_eq!(outcomes, [false, false, false]);
     }
 }

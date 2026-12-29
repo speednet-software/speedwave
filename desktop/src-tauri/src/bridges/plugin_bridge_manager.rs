@@ -208,12 +208,15 @@ fn register_failure(
         key.slug,
         key.project
     );
-    if plugin::remove_bridge_state(&key.project, &key.slug).is_err() {
-        log::warn!("the state of a plugin bridge that did not start was not removed completely");
-    }
-    match registry.lock() {
-        Ok(mut bridges) => bridges.record_failure(key, error, seen),
-        Err(_) => log::error!("plugin bridge failure not recorded, registry mutex poisoned"),
+    let accepted = match registry.lock() {
+        Ok(mut bridges) => bridges.record_failure(key.clone(), error, seen),
+        Err(_) => {
+            log::error!("plugin bridge failure not recorded, registry mutex poisoned");
+            true
+        }
+    };
+    if !accepted {
+        discard_state_of_removed_pair(&key);
     }
 }
 
@@ -472,24 +475,49 @@ mod tests {
 
     #[test]
     #[serial_test::parallel(host_addressing)]
-    fn a_pair_whose_start_fails_after_its_token_was_written_leaves_no_token() {
+    fn a_pair_whose_start_fails_keeps_its_previously_saved_token() {
         let figma = manifest("figma", true);
         let wanted = [wanted_of("figma", &figma)];
+        let key = PluginBridgeKey::new("mgr-start-fails", "figma");
         let registry = registry();
+        let (sink, _) = sink();
+        let mut saved = spawn_one(&key, figma.host_bridge.clone().unwrap(), &sink).unwrap();
+        saved.stop().unwrap();
         let storage = plugin::bridge_storage("mgr-start-fails", "figma").unwrap();
+        let token = std::fs::read(storage.token_path()).unwrap();
         let blocker = storage.lock_dir().parent().unwrap().to_path_buf();
-        std::fs::create_dir_all(blocker.parent().unwrap()).unwrap();
+        let _ = std::fs::remove_dir_all(&blocker);
         std::fs::write(&blocker, b"not a directory").unwrap();
 
         ensure("mgr-start-fails", &wanted, &registry);
 
         std::fs::remove_file(&blocker).unwrap();
         assert!(matches!(
-            registry
-                .lock()
-                .unwrap()
-                .lookup(&PluginBridgeKey::new("mgr-start-fails", "figma")),
+            registry.lock().unwrap().lookup(&key),
             PluginBridgeLookup::Failed(_)
+        ));
+        assert_eq!(std::fs::read(storage.token_path()).unwrap(), token);
+    }
+
+    #[test]
+    #[serial_test::parallel(host_addressing)]
+    fn a_failure_recorded_for_a_pair_removed_after_the_snapshot_leaves_no_state() {
+        let figma = manifest("figma", true);
+        let key = PluginBridgeKey::new("mgr-failed-removed", "figma");
+        let registry = registry();
+        let (sink, _) = sink();
+        let seen = stops_of(&registry);
+        let mut saved = spawn_one(&key, figma.host_bridge.clone().unwrap(), &sink).unwrap();
+        saved.stop().unwrap();
+        let storage = plugin::bridge_storage("mgr-failed-removed", "figma").unwrap();
+        assert!(storage.token_path().exists());
+
+        stop_in(&registry, |bridges| bridges.take_plugin("figma"));
+        register_failure(&registry, key.clone(), "bind failed".to_string(), &seen);
+
+        assert!(matches!(
+            registry.lock().unwrap().lookup(&key),
+            PluginBridgeLookup::Absent
         ));
         assert!(!storage.token_path().exists());
     }
