@@ -281,14 +281,11 @@ fn meta_start_at(chars: &[char], start: usize) -> Option<usize> {
 }
 
 fn literal_at(chars: &[char], at: usize, literal: &str) -> Option<usize> {
-    let mut i = at;
-    for expected in literal.chars() {
-        if chars.get(i) != Some(&expected) {
-            return None;
-        }
-        i += 1;
-    }
-    Some(i)
+    let matches = literal
+        .chars()
+        .enumerate()
+        .all(|(offset, expected)| chars.get(at + offset) == Some(&expected));
+    matches.then(|| at + literal.chars().count())
 }
 
 fn skip_space(chars: &[char], at: usize, least: usize) -> Option<usize> {

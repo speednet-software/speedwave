@@ -382,22 +382,25 @@ fn command_line_message(parsed: &serde_json::Value, line: String) -> HistoryMess
 
 fn parse_user_message(parsed: &serde_json::Value) -> Option<HistoryMessage> {
     let content = &parsed["message"]["content"];
-
-    if let Some(text) = content.as_str() {
-        if text.is_empty() {
-            return None;
-        }
-        return Some(plain_message(
-            parsed,
-            HistoryRole::User,
-            text.to_string(),
-            vec![HistoryBlock::Text {
-                content: text.to_string(),
-            }],
-        ));
+    match content.as_str() {
+        Some(text) => (!text.is_empty()).then(|| {
+            plain_message(
+                parsed,
+                HistoryRole::User,
+                text.to_string(),
+                vec![HistoryBlock::Text {
+                    content: text.to_string(),
+                }],
+            )
+        }),
+        None => parse_user_blocks(parsed, content.as_array()?),
     }
+}
 
-    let raw_blocks = content.as_array()?;
+fn parse_user_blocks(
+    parsed: &serde_json::Value,
+    raw_blocks: &[serde_json::Value],
+) -> Option<HistoryMessage> {
     if raw_blocks
         .iter()
         .all(|b| b["type"].as_str().unwrap_or("") == "tool_result")

@@ -151,15 +151,7 @@ pub(crate) fn check_adapter(message: &AdapterMessage) -> Checked {
             request_id, error, ..
         } => {
             id("request_id", request_id)?;
-            if error.message.len() > MAX_ERROR_MESSAGE_BYTES {
-                return Err(violation(
-                    "message",
-                    Reason::TooLong {
-                        max: MAX_ERROR_MESSAGE_BYTES,
-                    },
-                ));
-            }
-            Ok(())
+            bytes("message", error.message.len(), MAX_ERROR_MESSAGE_BYTES)
         }
         AdapterMessage::Ready { .. }
         | AdapterMessage::SessionEnded { .. }
@@ -197,13 +189,12 @@ pub(crate) fn check_core(message: &CoreMessage) -> Checked {
             resume_at_message
                 .as_deref()
                 .map_or(Ok(()), |m| id("resume_at_message", m))?;
-            if resume_at_message.is_some() && resume_session_id.is_none() {
-                return Err(violation("resume_at_message", Reason::Inconsistent));
-            }
+            consistent(
+                "resume_at_message",
+                resume_at_message.is_none() || resume_session_id.is_some(),
+            )?;
             if let Some(snapshot) = resume_snapshot {
-                if resume_session_id.is_none() {
-                    return Err(violation("resume_snapshot", Reason::Inconsistent));
-                }
+                consistent("resume_snapshot", resume_session_id.is_some())?;
                 snapshot
                     .model
                     .as_deref()
@@ -220,19 +211,11 @@ pub(crate) fn check_core(message: &CoreMessage) -> Checked {
         }
         CoreMessage::UserMessage { blocks } => {
             count("blocks", blocks.len(), MAX_USER_BLOCKS)?;
-            let bytes: usize = blocks
+            let total: usize = blocks
                 .iter()
                 .map(|WireContentBlock::Text { text }| text.len())
                 .sum();
-            if bytes > MAX_USER_MESSAGE_BYTES {
-                return Err(violation(
-                    "blocks",
-                    Reason::TooLong {
-                        max: MAX_USER_MESSAGE_BYTES,
-                    },
-                ));
-            }
-            Ok(())
+            bytes("blocks", total, MAX_USER_MESSAGE_BYTES)
         }
         CoreMessage::SetModel { request_id, model } => {
             id("request_id", request_id)?;
@@ -246,15 +229,7 @@ pub(crate) fn check_core(message: &CoreMessage) -> Checked {
             tool_id, answer, ..
         } => {
             id("tool_id", tool_id)?;
-            if answer.len() > MAX_ANSWER_BYTES {
-                return Err(violation(
-                    "answer",
-                    Reason::TooLong {
-                        max: MAX_ANSWER_BYTES,
-                    },
-                ));
-            }
-            Ok(())
+            bytes("answer", answer.len(), MAX_ANSWER_BYTES)
         }
         CoreMessage::AnswerPermission { request_id, .. }
         | CoreMessage::ControlQuery { request_id, .. }
@@ -321,6 +296,22 @@ fn argument(field: &'static str, value: &str, max: usize) -> Checked {
         return Err(violation(field, Reason::BadCharacter));
     }
     Ok(())
+}
+
+fn bytes(field: &'static str, len: usize, max: usize) -> Checked {
+    if len > max {
+        Err(violation(field, Reason::TooLong { max }))
+    } else {
+        Ok(())
+    }
+}
+
+fn consistent(field: &'static str, holds: bool) -> Checked {
+    if holds {
+        Ok(())
+    } else {
+        Err(violation(field, Reason::Inconsistent))
+    }
 }
 
 fn count(field: &'static str, len: usize, max: usize) -> Checked {

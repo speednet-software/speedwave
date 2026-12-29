@@ -85,24 +85,7 @@ impl PartialAnswers {
 
     pub(crate) fn response(&self) -> Result<Value, AnswerError> {
         let mut updated_input = self.request.input.clone();
-        let mut answers = serde_json::Map::with_capacity(self.questions.len());
-        let mut seen_keys: HashSet<&str> = HashSet::new();
-        for (question, slot) in self.questions.iter().zip(self.answers.iter()) {
-            let key = question.question.as_str();
-            if !seen_keys.insert(key) {
-                log::warn!(
-                    "AskUserQuestion request has duplicate question text, refusing to emit a lossy answers map"
-                );
-                return Err(refuse(
-                    "AskUserQuestion request contained duplicate question text, cannot build a complete answers map",
-                ));
-            }
-            answers.insert(
-                key.to_string(),
-                Value::String(slot.as_deref().unwrap_or("").to_string()),
-            );
-        }
-        updated_input["answers"] = Value::Object(answers);
+        updated_input["answers"] = Value::Object(self.answers_map()?);
         let response = json!({
             "type": "control_response",
             "response": {
@@ -116,11 +99,38 @@ impl PartialAnswers {
         });
         let size = response.to_string().len();
         if size > MAX_ASK_USER_WIRE_BYTES {
-            return Err(refuse(format!(
+            Err(refuse(format!(
                 "AskUserQuestion response exceeds {MAX_ASK_USER_WIRE_BYTES} byte cap (got {size})"
-            )));
+            )))
+        } else {
+            Ok(response)
         }
-        Ok(response)
+    }
+
+    fn answers_map(&self) -> Result<serde_json::Map<String, Value>, AnswerError> {
+        let mut answers = serde_json::Map::with_capacity(self.questions.len());
+        let mut seen_keys: HashSet<&str> = HashSet::new();
+        self.questions
+            .iter()
+            .zip(self.answers.iter())
+            .try_for_each(|(question, slot)| {
+                let key = question.question.as_str();
+                if seen_keys.insert(key) {
+                    answers.insert(
+                        key.to_string(),
+                        Value::String(slot.as_deref().unwrap_or("").to_string()),
+                    );
+                    Ok(())
+                } else {
+                    log::warn!(
+                        "AskUserQuestion request has duplicate question text, refusing to emit a lossy answers map"
+                    );
+                    Err(refuse(
+                        "AskUserQuestion request contained duplicate question text, cannot build a complete answers map",
+                    ))
+                }
+            })?;
+        Ok(answers)
     }
 }
 

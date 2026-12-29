@@ -75,16 +75,15 @@ impl AdapterReader {
     /// Decodes and validates the next line of the adapter.
     pub fn accept(&mut self, line: &str) -> Result<AdapterMessage, LineError> {
         let message = decode_adapter_line(line)?;
-        match (&message, self.ready) {
-            (AdapterMessage::Ready { protocol_version }, false) => {
-                check_version(*protocol_version).map_err(LineError::UnsupportedVersion)?;
-                self.ready = true;
-            }
-            (AdapterMessage::Ready { .. }, true) => return Err(LineError::ReadyRepeated),
-            (_, false) => return Err(LineError::ReadyExpected),
-            (_, true) => {}
-        }
-        Ok(message)
+        let accepted = match (&message, self.ready) {
+            (AdapterMessage::Ready { protocol_version }, false) => check_version(*protocol_version)
+                .map_err(LineError::UnsupportedVersion)
+                .map(|()| self.ready = true),
+            (AdapterMessage::Ready { .. }, true) => Err(LineError::ReadyRepeated),
+            (_, false) => Err(LineError::ReadyExpected),
+            (_, true) => Ok(()),
+        };
+        accepted.map(|()| message)
     }
 }
 

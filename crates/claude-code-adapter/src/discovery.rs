@@ -4,7 +4,7 @@ use speedwave_harness_protocol::{
 };
 use std::io::BufReader;
 use std::path::PathBuf;
-use std::process::{ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -45,8 +45,12 @@ enum Reading {
 }
 
 fn discover(plan: &Discovery) -> Discovered {
+    open_claude(plan).and_then(|(child, stdout)| read_discovery(plan, child, stdout))
+}
+
+fn open_claude(plan: &Discovery) -> Result<(Child, ChildStdout), OperationError> {
     // SSOT-allow: runs on Linux inside the harness container as a standalone crate, so it cannot use the host-side binary:: helpers of speedwave-runtime.
-    let spawned = Command::new(&plan.binary)
+    let mut child = Command::new(&plan.binary)
         .args(DISCOVERY_ARGS)
         .current_dir(&plan.project_dir)
         .env(DISCOVERY_MARKER_ENV, "1")
@@ -54,22 +58,25 @@ fn discover(plan: &Discovery) -> Discovered {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .spawn();
-    let mut child = match spawned {
-        Ok(child) => child,
-        Err(error) => {
+        .spawn()
+        .map_err(|error| {
             log::warn!(
                 "could not start claude for command discovery: {}",
                 error.kind()
             );
-            return Err(unavailable("could not start claude to list commands"));
+            unavailable("could not start claude to list commands")
+        })?;
+    match child.stdout.take() {
+        Some(stdout) => Ok((child, stdout)),
+        None => {
+            let _ = child.kill();
+            let _ = child.wait();
+            Err(unavailable("could not open the output of claude"))
         }
-    };
-    let Some(stdout) = child.stdout.take() else {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(unavailable("could not open the output of claude"));
-    };
+    }
+}
+
+fn read_discovery(plan: &Discovery, mut child: Child, stdout: ChildStdout) -> Discovered {
     let (sender, receiver) = mpsc::channel();
     let catalog = plan.catalog.clone();
     std::thread::spawn(move || {
@@ -103,17 +110,23 @@ fn read_until_init(stdout: ChildStdout, catalog: &CommandCatalog) -> Reading {
     let mut reader = BufReader::new(stdout);
     let mut saw_lines = false;
     loop {
-        match read_line(&mut reader, OUTPUT_LINE_LIMIT) {
+        let finished = match read_line(&mut reader, OUTPUT_LINE_LIMIT) {
             Ok(Some(Line::Text(text))) => {
                 saw_lines = true;
                 let parsed = serde_json::from_str::<serde_json::Value>(text.trim()).ok();
-                if let Some(commands) = parsed.and_then(|value| catalog.for_discovery(&value)) {
-                    return Reading::Found(commands);
-                }
+                parsed
+                    .and_then(|value| catalog.for_discovery(&value))
+                    .map(Reading::Found)
             }
-            Ok(Some(Line::TooLong(_))) => saw_lines = true,
-            Ok(None) => return Reading::Ended { saw_lines },
-            Err(error) => return Reading::Failed(error.kind()),
+            Ok(Some(Line::TooLong(_))) => {
+                saw_lines = true;
+                None
+            }
+            Ok(None) => Some(Reading::Ended { saw_lines }),
+            Err(error) => Some(Reading::Failed(error.kind())),
+        };
+        if let Some(reading) = finished {
+            break reading;
         }
     }
 }

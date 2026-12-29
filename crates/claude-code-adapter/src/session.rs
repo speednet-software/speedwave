@@ -12,13 +12,13 @@ use crate::parser::StreamParser;
 use serde_json::Value;
 use speedwave_harness_protocol::{
     decode_core_line, encode_adapter_line, read_line, AdapterMessage, ControlError, ControlResult,
-    CoreMessage, Line, LineError, Operation, OperationError, OperationErrorCode,
+    CoreMessage, HistoryMessage, Line, LineError, Operation, OperationError, OperationErrorCode,
     PermissionDecision, ResumeSnapshot, MAX_LINE_BYTES, PROTOCOL_VERSION,
 };
 use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
@@ -96,6 +96,11 @@ fn is_plugin_slug(slug: &str) -> bool {
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
+enum Answered {
+    Complete,
+    Pending,
+}
+
 enum Event {
     Core(Line),
     CoreClosed,
@@ -108,6 +113,13 @@ struct Live {
     generation: u64,
     child: Child,
     stdin: ChildStdin,
+}
+
+struct Spawned {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: ChildStdout,
+    stderr: ChildStderr,
 }
 
 /// Runs the adapter: writes `ready`, then serves the messages of the core on `input` until it closes.
@@ -136,54 +148,6 @@ where
         adapter.expire()?;
     }
     adapter.shutdown()
-}
-
-fn spawn_core_reader<R: BufRead + Send + 'static>(mut input: R, events: Sender<Event>) {
-    std::thread::spawn(move || {
-        loop {
-            match read_line(&mut input, MAX_LINE_BYTES) {
-                Ok(Some(line)) => {
-                    if events.send(Event::Core(line)).is_err() {
-                        return;
-                    }
-                }
-                Ok(None) => break,
-                Err(error) => {
-                    log::warn!("reading the core input failed: {}", error.kind());
-                    break;
-                }
-            }
-        }
-        let _ = events.send(Event::CoreClosed);
-    });
-}
-
-fn spawn_claude_reader(stdout: std::process::ChildStdout, generation: u64, events: Sender<Event>) {
-    std::thread::spawn(move || {
-        let mut reader = io::BufReader::new(stdout);
-        loop {
-            match read_line(&mut reader, CLAUDE_LINE_LIMIT) {
-                Ok(Some(line)) => {
-                    if events.send(Event::Claude { generation, line }).is_err() {
-                        return;
-                    }
-                }
-                Ok(None) => break,
-                Err(error) => {
-                    log::warn!("reading claude output failed: {}", error.kind());
-                    break;
-                }
-            }
-        }
-        let _ = events.send(Event::ClaudeClosed { generation });
-    });
-}
-
-fn spawn_claude_stderr_drain(stderr: std::process::ChildStderr) {
-    std::thread::spawn(move || {
-        let mut stderr = stderr;
-        let _ = io::copy(&mut stderr, &mut io::sink());
-    });
 }
 
 struct Adapter<W: Write> {
@@ -224,9 +188,10 @@ impl<W: Write> Adapter<W> {
     }
 
     fn handle(&mut self, event: Event) -> io::Result<bool> {
+        let mut open = true;
         match event {
             Event::Core(line) => self.handle_core_line(line)?,
-            Event::CoreClosed => return Ok(false),
+            Event::CoreClosed => open = false,
             Event::Claude { generation, line } => {
                 if self.is_current(generation) {
                     self.handle_claude_line(line)?;
@@ -239,7 +204,7 @@ impl<W: Write> Adapter<W> {
             }
             Event::Discovered(result) => self.discovered(result)?,
         }
-        Ok(true)
+        Ok(open)
     }
 
     fn is_current(&self, generation: u64) -> bool {
@@ -265,16 +230,13 @@ impl<W: Write> Adapter<W> {
     }
 
     fn handle_core_line(&mut self, line: Line) -> io::Result<()> {
-        let text = match line {
-            Line::Text(text) => text,
-            Line::TooLong(len) => {
-                return self.reject(&LineError::TooLong { len });
-            }
-        };
-        match decode_core_line(&text) {
-            Ok(message) => self.handle_core(message),
-            Err(LineError::Empty) => Ok(()),
-            Err(error) => self.reject(&error),
+        match line {
+            Line::Text(text) => match decode_core_line(&text) {
+                Ok(message) => self.handle_core(message),
+                Err(LineError::Empty) => Ok(()),
+                Err(error) => self.reject(&error),
+            },
+            Line::TooLong(len) => self.reject(&LineError::TooLong { len }),
         }
     }
 
@@ -412,13 +374,14 @@ impl<W: Write> Adapter<W> {
                 code: OperationErrorCode::NoSession,
                 message: NO_SESSION.to_string(),
             };
-            return self.operation_failed(request_id, Operation::CurrentSessionId, error);
+            self.operation_failed(request_id, Operation::CurrentSessionId, error)
+        } else {
+            let session_id = self.session_id.clone();
+            self.send(&AdapterMessage::CurrentSession {
+                request_id,
+                session_id,
+            })
         }
-        let session_id = self.session_id.clone();
-        self.send(&AdapterMessage::CurrentSession {
-            request_id,
-            session_id,
-        })
     }
 
     fn operation_failed(
@@ -440,38 +403,52 @@ impl<W: Write> Adapter<W> {
         working_dir: &str,
         snapshot: Option<ResumeSnapshot>,
     ) -> io::Result<()> {
-        if self.live.is_some() {
-            return self.fail("a session is already running".to_string());
+        match self.spawn_claude(launch, working_dir) {
+            Ok(spawned) => {
+                self.attach(spawned, snapshot);
+                Ok(())
+            }
+            Err(message) => self.fail(message),
         }
-        let args = match claude_args(launch) {
-            Ok(args) => args,
-            Err(error) => return self.fail(format!("refused to start the session: {error}")),
-        };
+    }
+
+    fn spawn_claude(&self, launch: &Launch<'_>, working_dir: &str) -> Result<Spawned, String> {
+        if self.live.is_some() {
+            return Err("a session is already running".to_string());
+        }
+        let args = claude_args(launch)
+            .map_err(|error| format!("refused to start the session: {error}"))?;
         // SSOT-allow: see discovery.rs, standalone adapter crate in the harness container.
-        let spawned = Command::new(&self.config.claude_binary)
+        let mut child = Command::new(&self.config.claude_binary)
             .args(args)
             .current_dir(working_dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .spawn();
-        let mut child = match spawned {
-            Ok(child) => child,
-            Err(error) => {
+            .spawn()
+            .map_err(|error| {
                 log::error!("could not start claude: {}", error.kind());
-                return self.fail(format!("could not start claude: {}", error.kind()));
+                format!("could not start claude: {}", error.kind())
+            })?;
+        match (child.stdin.take(), child.stdout.take(), child.stderr.take()) {
+            (Some(stdin), Some(stdout), Some(stderr)) => Ok(Spawned {
+                child,
+                stdin,
+                stdout,
+                stderr,
+            }),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                Err("could not open the pipes of claude".to_string())
             }
-        };
-        let (Some(stdin), Some(stdout), Some(stderr)) =
-            (child.stdin.take(), child.stdout.take(), child.stderr.take())
-        else {
-            let _ = child.kill();
-            let _ = child.wait();
-            return self.fail("could not open the pipes of claude".to_string());
-        };
+        }
+    }
+
+    fn attach(&mut self, spawned: Spawned, snapshot: Option<ResumeSnapshot>) {
         self.generation += 1;
-        spawn_claude_reader(stdout, self.generation, self.events.clone());
-        spawn_claude_stderr_drain(stderr);
+        spawn_claude_reader(spawned.stdout, self.generation, self.events.clone());
+        spawn_claude_stderr_drain(spawned.stderr);
         self.parser = self.new_parser();
         self.typed_model = TypedModelCommand::default();
         if let Some(snapshot) = snapshot {
@@ -486,10 +463,9 @@ impl<W: Write> Adapter<W> {
         self.session_id = None;
         self.live = Some(Live {
             generation: self.generation,
-            child,
-            stdin,
+            child: spawned.child,
+            stdin: spawned.stdin,
         });
-        Ok(())
     }
 
     fn new_parser(&self) -> StreamParser {
@@ -515,20 +491,26 @@ impl<W: Write> Adapter<W> {
     }
 
     fn control(&mut self, request_id: String, request: &Request<'_>) -> io::Result<()> {
-        let registered =
-            self.pending
-                .register(&request_id, request, &self.config.timeouts, Instant::now());
-        if let Err(error) = registered {
-            return self.reply(request_id, failure(error));
+        match self.start_control(&request_id, request) {
+            Ok(()) => Ok(()),
+            Err(error) => self.reply(request_id, failure(error)),
         }
-        if let Err(error) = self.write_claude(&request.payload(&request_id)) {
-            self.pending.forget(&request_id);
-            let error = ControlError::Write {
-                message: error.to_string(),
-            };
-            return self.reply(request_id, failure(error));
-        }
-        Ok(())
+    }
+
+    fn start_control(
+        &mut self,
+        request_id: &str,
+        request: &Request<'_>,
+    ) -> Result<(), ControlError> {
+        self.pending
+            .register(request_id, request, &self.config.timeouts, Instant::now())?;
+        self.write_claude(&request.payload(request_id))
+            .map_err(|error| {
+                self.pending.forget(request_id);
+                ControlError::Write {
+                    message: error.to_string(),
+                }
+            })
     }
 
     fn reply(&mut self, request_id: String, result: ControlResult) -> io::Result<()> {
@@ -541,33 +523,54 @@ impl<W: Write> Adapter<W> {
         question_index: usize,
         answer: &str,
     ) -> io::Result<()> {
-        let Some(mut partial) = self.questions.remove(tool_id) else {
-            return self.fail(format!("no pending question for tool call {tool_id}"));
-        };
-        let filled = match partial.fill(question_index, answer) {
-            Ok(filled) => filled,
-            Err(error) => {
-                self.questions.insert(tool_id.to_string(), partial);
-                return self.fail(error.to_string());
+        match self.fill_answer(tool_id, question_index, answer) {
+            Ok(()) => Ok(()),
+            Err(message) => self.fail(message),
+        }
+    }
+
+    fn fill_answer(
+        &mut self,
+        tool_id: &str,
+        question_index: usize,
+        answer: &str,
+    ) -> Result<(), String> {
+        let mut partial = self
+            .questions
+            .remove(tool_id)
+            .ok_or_else(|| format!("no pending question for tool call {tool_id}"))?;
+        let outcome = self.apply_answer(&mut partial, question_index, answer);
+        if !matches!(outcome, Ok(Answered::Complete)) {
+            self.questions.insert(tool_id.to_string(), partial);
+        }
+        outcome.map(|_| ())
+    }
+
+    fn apply_answer(
+        &mut self,
+        partial: &mut PartialAnswers,
+        question_index: usize,
+        answer: &str,
+    ) -> Result<Answered, String> {
+        let filled = partial
+            .fill(question_index, answer)
+            .map_err(|error| error.to_string())?;
+        let mut answered = Answered::Pending;
+        if !matches!(filled, Fill::Pending) {
+            let written = partial
+                .response()
+                .map_err(|error| error.to_string())
+                .and_then(|response| {
+                    self.write_claude(&response)
+                        .map_err(|error| format!("could not write the answer to claude: {error}"))
+                });
+            if written.is_err() {
+                partial.clear(question_index);
             }
-        };
-        if matches!(filled, Fill::Pending) {
-            self.questions.insert(tool_id.to_string(), partial);
-            return Ok(());
+            written?;
+            answered = Answered::Complete;
         }
-        let written = partial
-            .response()
-            .map_err(|error| error.to_string())
-            .and_then(|response| {
-                self.write_claude(&response)
-                    .map_err(|error| format!("could not write the answer to claude: {error}"))
-            });
-        if let Err(message) = written {
-            partial.clear(question_index);
-            self.questions.insert(tool_id.to_string(), partial);
-            return self.fail(message);
-        }
-        Ok(())
+        Ok(answered)
     }
 
     fn answer_permission(
@@ -575,29 +578,46 @@ impl<W: Write> Adapter<W> {
         request_id: &str,
         decision: &PermissionDecision,
     ) -> io::Result<()> {
-        let Some(request) = self.permissions.remove(request_id) else {
-            return self.fail(format!("no pending permission request {request_id}"));
-        };
-        let response = permission_response(&request, decision);
-        if let Err(error) = self.write_claude(&response) {
-            self.permissions.insert(request_id.to_string(), request);
-            return self.fail(format!("could not write the decision to claude: {error}"));
+        match self.write_decision(request_id, decision) {
+            Ok(()) => Ok(()),
+            Err(message) => self.fail(message),
         }
-        Ok(())
+    }
+
+    fn write_decision(
+        &mut self,
+        request_id: &str,
+        decision: &PermissionDecision,
+    ) -> Result<(), String> {
+        let request = self
+            .permissions
+            .remove(request_id)
+            .ok_or_else(|| format!("no pending permission request {request_id}"))?;
+        let response = permission_response(&request, decision);
+        let written = self
+            .write_claude(&response)
+            .map_err(|error| format!("could not write the decision to claude: {error}"));
+        if written.is_err() {
+            self.permissions.insert(request_id.to_string(), request);
+        }
+        written
     }
 
     fn export_history(&mut self, request_id: String, session_id: &str) -> io::Result<()> {
         let config_dir = self.config.home.join(".claude");
-        let messages = match read_conversation(&config_dir, session_id) {
-            Ok(messages) => messages,
+        match read_conversation(&config_dir, session_id) {
+            Ok(messages) => self.send_history(request_id, messages),
             Err(error) => {
-                return self.operation_failed(
-                    request_id,
-                    Operation::ExportHistory,
-                    error.failure(),
-                );
+                self.operation_failed(request_id, Operation::ExportHistory, error.failure())
             }
-        };
+        }
+    }
+
+    fn send_history(
+        &mut self,
+        request_id: String,
+        messages: Vec<HistoryMessage>,
+    ) -> io::Result<()> {
         let chunks = history_chunks(messages);
         let total = chunks.len();
         for (index, messages) in chunks.into_iter().enumerate() {
@@ -623,16 +643,20 @@ impl<W: Write> Adapter<W> {
             return Ok(());
         };
         if is_control_response(&parsed) {
-            return self.route_control_response(&parsed);
+            self.route_control_response(&parsed)
+        } else if let Some(request) = try_parse_control_request(&parsed) {
+            self.handle_control_request(request)
+        } else {
+            self.handle_stream_line(&parsed)
         }
-        if let Some(request) = try_parse_control_request(&parsed) {
-            return self.handle_control_request(request);
-        }
-        if let Some(reason) = self.typed_model.refusal(&parsed) {
+    }
+
+    fn handle_stream_line(&mut self, parsed: &Value) -> io::Result<()> {
+        if let Some(reason) = self.typed_model.refusal(parsed) {
             log::warn!("Claude Code did not switch the model for a typed /model command");
             self.send(&AdapterMessage::ModelCommandRefused { reason })?;
         }
-        let (messages, entry) = self.parser.parse_line(&parsed);
+        let (messages, entry) = self.parser.parse_line(parsed);
         if let Some(entry) = entry {
             log::debug!("{}: {}", entry.prefix, entry.message);
         }
@@ -683,19 +707,22 @@ impl<W: Write> Adapter<W> {
                     .insert(request.request_id.clone(), request.clone());
             }
         }
-        if self.deliver(&message)? {
-            return Ok(());
+        if !self.deliver(&message)? {
+            self.deny_undeliverable(&request);
         }
+        Ok(())
+    }
+
+    fn deny_undeliverable(&mut self, request: &ControlRequest) {
         self.questions.remove(&request.tool_use_id);
         self.permissions.remove(&request.request_id);
         let denial = PermissionDecision::Deny {
             message: UNDELIVERABLE.to_string(),
         };
-        let response = permission_response(&request, &denial);
+        let response = permission_response(request, &denial);
         if let Err(error) = self.write_claude(&response) {
             log::warn!("could not deny an undeliverable request: {error}");
         }
-        Ok(())
     }
 
     fn handle_claude_exit(&mut self) -> io::Result<()> {
@@ -738,6 +765,48 @@ impl<W: Write> Adapter<W> {
             }
         }
     }
+}
+
+fn spawn_core_reader<R: BufRead + Send + 'static>(mut input: R, events: Sender<Event>) {
+    std::thread::spawn(move || {
+        let mut reading = true;
+        while reading {
+            reading = match read_line(&mut input, MAX_LINE_BYTES) {
+                Ok(Some(line)) => events.send(Event::Core(line)).is_ok(),
+                Ok(None) => false,
+                Err(error) => {
+                    log::warn!("reading the core input failed: {}", error.kind());
+                    false
+                }
+            };
+        }
+        let _ = events.send(Event::CoreClosed);
+    });
+}
+
+fn spawn_claude_reader(stdout: ChildStdout, generation: u64, events: Sender<Event>) {
+    std::thread::spawn(move || {
+        let mut reader = io::BufReader::new(stdout);
+        let mut reading = true;
+        while reading {
+            reading = match read_line(&mut reader, CLAUDE_LINE_LIMIT) {
+                Ok(Some(line)) => events.send(Event::Claude { generation, line }).is_ok(),
+                Ok(None) => false,
+                Err(error) => {
+                    log::warn!("reading claude output failed: {}", error.kind());
+                    false
+                }
+            };
+        }
+        let _ = events.send(Event::ClaudeClosed { generation });
+    });
+}
+
+fn spawn_claude_stderr_drain(stderr: ChildStderr) {
+    std::thread::spawn(move || {
+        let mut stderr = stderr;
+        let _ = io::copy(&mut stderr, &mut io::sink());
+    });
 }
 
 fn exit_parts(status: Option<io::Result<ExitStatus>>) -> (Option<i32>, Option<i32>) {

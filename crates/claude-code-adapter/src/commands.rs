@@ -232,12 +232,12 @@ fn split_plugin_prefix(name: &str) -> (&str, Option<String>) {
 
 fn classify_kind(name: &str, plugin: Option<&str>, agents: &[String]) -> CommandKind {
     if plugin.is_some() {
-        return CommandKind::Plugin;
+        CommandKind::Plugin
+    } else if agents.iter().any(|a| a == name) {
+        CommandKind::Agent
+    } else {
+        CommandKind::Command
     }
-    if agents.iter().any(|a| a == name) {
-        return CommandKind::Agent;
-    }
-    CommandKind::Command
 }
 
 fn kind_for_origin(origin: FrontmatterOrigin) -> CommandKind {
@@ -288,17 +288,24 @@ fn lookup_frontmatter(
         }
     }
 
-    for (candidate, origin) in candidates {
-        match read_frontmatter_head(&candidate) {
-            Ok(contents) => {
-                let frontmatter = parse_frontmatter(&contents).unwrap_or_default();
-                return (frontmatter, Some(origin));
-            }
-            Err(err) => log_unreadable(&err),
-        }
-    }
+    first_frontmatter(candidates).map_or(
+        (SlashFrontmatter::default(), None),
+        |(frontmatter, origin)| (frontmatter, Some(origin)),
+    )
+}
 
-    (SlashFrontmatter::default(), None)
+fn first_frontmatter(
+    candidates: impl IntoIterator<Item = (PathBuf, FrontmatterOrigin)>,
+) -> Option<(SlashFrontmatter, FrontmatterOrigin)> {
+    candidates.into_iter().find_map(
+        |(candidate, origin)| match read_frontmatter_head(&candidate) {
+            Ok(contents) => Some((parse_frontmatter(&contents).unwrap_or_default(), origin)),
+            Err(err) => {
+                log_unreadable(&err);
+                None
+            }
+        },
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -364,16 +371,7 @@ fn lookup_integration_frontmatter(
         ),
     ];
 
-    for (candidate, origin) in candidates {
-        match read_frontmatter_head(&candidate) {
-            Ok(contents) => {
-                return Some((parse_frontmatter(&contents).unwrap_or_default(), origin));
-            }
-            Err(err) => log_unreadable(&err),
-        }
-    }
-
-    None
+    first_frontmatter(candidates)
 }
 
 fn log_unreadable(err: &std::io::Error) {

@@ -32,8 +32,13 @@ impl TypedModelCommand {
             if self.stage == Stage::Written {
                 self.stage = Stage::Running;
             }
-            return None;
+            None
+        } else {
+            self.refused_text(line)
         }
+    }
+
+    fn refused_text(&mut self, line: &Value) -> Option<String> {
         if line["type"] != "assistant" || line["message"]["model"] != SYNTHETIC_MODEL {
             return None;
         }
