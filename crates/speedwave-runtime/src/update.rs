@@ -369,7 +369,7 @@ fn render_fresh_compose_for_rollback(
     let (resolved, integrations) = config::resolve_project_config(project)
         .map_err(|e| log::warn!("rollback forward-fix: settings unreadable: {e:#}"))
         .ok()?;
-    let host_bridges = compose::host_bridges_from_disk();
+    let host_bridges = compose::host_bridges_from_disk(project);
     let compose_yml = compose::render_compose(
         project,
         project_dir,

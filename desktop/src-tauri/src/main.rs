@@ -31,6 +31,7 @@ mod installer_hooks;
 mod system_health;
 mod system_health_cmd;
 use bridges::ide_bridge;
+use bridges::plugin_bridge_registry::{PluginBridgeKey, PluginBridgeLookup, PluginBridges};
 mod github_oauth_cmd;
 mod ide_bridge_cmd;
 mod integrations_cmd;
@@ -199,6 +200,7 @@ fn init_and_start_ide_bridge_inner(app_handle: &tauri::AppHandle) -> Option<ide_
 
 #[derive(Serialize)]
 struct PluginBridgeCredentialsResponse {
+    project: String,
     slug: String,
     url: String,
     token: String,
@@ -208,6 +210,7 @@ struct PluginBridgeCredentialsResponse {
 #[serde(untagged)]
 enum PluginBridgeStatusResponse {
     Running {
+        project: String,
         slug: String,
         running: bool,
         port: u16,
@@ -216,40 +219,63 @@ enum PluginBridgeStatusResponse {
         display_name: String,
     },
     NotRunning {
+        project: String,
         slug: String,
         running: bool,
+        error: Option<String>,
     },
 }
 
 #[tauri::command]
 fn plugin_bridge_get_credentials(
+    project: String,
     slug: String,
     plugin_bridges: tauri::State<SharedPluginBridges>,
 ) -> Result<PluginBridgeCredentialsResponse, String> {
     let guard = plugin_bridges
         .lock()
         .map_err(|e| format!("mutex poisoned: {e}"))?;
-    let bridge = guard
-        .get(&slug)
-        .ok_or_else(|| format!("plugin bridge '{slug}' not running"))?;
-    let creds = bridge.credentials_for_local_ui();
-    Ok(PluginBridgeCredentialsResponse {
-        slug,
-        url: creds.local_ui_url,
-        token: creds.token,
-    })
+    bridge_credentials(&guard, &project, &slug)
 }
 
 #[tauri::command]
 fn plugin_bridge_get_status(
+    project: String,
     slug: String,
     plugin_bridges: tauri::State<SharedPluginBridges>,
 ) -> Result<PluginBridgeStatusResponse, String> {
     let guard = plugin_bridges
         .lock()
         .map_err(|e| format!("mutex poisoned: {e}"))?;
-    Ok(match guard.get(&slug) {
-        Some(bridge) => PluginBridgeStatusResponse::Running {
+    Ok(bridge_status(&guard, &project, &slug))
+}
+
+fn bridge_credentials(
+    bridges: &PluginBridges,
+    project: &str,
+    slug: &str,
+) -> Result<PluginBridgeCredentialsResponse, String> {
+    match bridges.lookup(&PluginBridgeKey::new(project, slug)) {
+        PluginBridgeLookup::Running(bridge) => {
+            let creds = bridge.credentials_for_local_ui();
+            Ok(PluginBridgeCredentialsResponse {
+                project: project.to_string(),
+                slug: slug.to_string(),
+                url: creds.local_ui_url,
+                token: creds.token,
+            })
+        }
+        PluginBridgeLookup::Failed(_) | PluginBridgeLookup::Absent => Err(format!(
+            "plugin bridge '{slug}' of project '{project}' not running"
+        )),
+    }
+}
+
+fn bridge_status(bridges: &PluginBridges, project: &str, slug: &str) -> PluginBridgeStatusResponse {
+    let (project, slug) = (project.to_string(), slug.to_string());
+    match bridges.lookup(&PluginBridgeKey::new(&project, &slug)) {
+        PluginBridgeLookup::Running(bridge) => PluginBridgeStatusResponse::Running {
+            project,
             slug,
             running: true,
             port: bridge.port(),
@@ -257,11 +283,19 @@ fn plugin_bridge_get_status(
             partner_connected: bridge.has_partner(),
             display_name: bridge.manifest().display_name.clone(),
         },
-        None => PluginBridgeStatusResponse::NotRunning {
+        PluginBridgeLookup::Failed(error) => PluginBridgeStatusResponse::NotRunning {
+            project,
             slug,
             running: false,
+            error: Some(error.to_string()),
         },
-    })
+        PluginBridgeLookup::Absent => PluginBridgeStatusResponse::NotRunning {
+            project,
+            slug,
+            running: false,
+            error: None,
+        },
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -507,8 +541,7 @@ fn main() {
 
     let ide_bridge: SharedIdeBridge = Arc::new(Mutex::new(None));
     let clipboard_bridge_slot: clipboard_bridge::SharedClipboardBridge = Arc::new(Mutex::new(None));
-    let plugin_bridges: SharedPluginBridges =
-        Arc::new(Mutex::new(std::collections::HashMap::new()));
+    let plugin_bridges: SharedPluginBridges = Arc::new(Mutex::new(PluginBridges::default()));
     let mcp_os: SharedMcpOs = Arc::new(Mutex::new(None));
     let pii_ner =
         Arc::new(speedwave_runtime::api::pii_ner_service::DetectorHost::with_firewall_rule());
@@ -705,14 +738,10 @@ fn main() {
             slack_message_footer::write_effective_files_at_start(
                 speedwave_runtime::api::consts::data_dir(),
             );
+            crate::bridges::plugin_bridge_manager::remember_app_handle(app.handle());
 
             if setup_started {
                 init_and_start_ide_bridge(&ide_bridge, app.handle());
-
-                crate::bridges::plugin_bridge_manager::init_and_start(
-                    &plugin_bridges,
-                    app.handle(),
-                );
 
                 let script = speedwave_runtime::api::build::resolve_mcp_os_script();
                 if let Some(script_path) = script {
@@ -1333,11 +1362,13 @@ mod tests {
     #[test]
     fn plugin_bridge_credentials_response_wire_format() {
         let resp = PluginBridgeCredentialsResponse {
+            project: "resql".into(),
             slug: "example-plugin".into(),
             url: "ws://127.0.0.1:60123/".into(),
             token: "uuid-token".into(),
         };
         let expected = serde_json::json!({
+            "project": "resql",
             "slug": "example-plugin",
             "url": "ws://127.0.0.1:60123/",
             "token": "uuid-token",
@@ -1348,6 +1379,7 @@ mod tests {
     #[test]
     fn plugin_bridge_status_response_running_wire_format() {
         let resp = PluginBridgeStatusResponse::Running {
+            project: "resql".into(),
             slug: "example-plugin".into(),
             running: true,
             port: 60123,
@@ -1356,6 +1388,7 @@ mod tests {
             display_name: "Example Plugin Bridge".into(),
         };
         let expected = serde_json::json!({
+            "project": "resql",
             "slug": "example-plugin",
             "running": true,
             "port": 60123,
@@ -1367,16 +1400,45 @@ mod tests {
     }
 
     #[test]
-    fn plugin_bridge_status_response_not_running_wire_format() {
-        let resp = PluginBridgeStatusResponse::NotRunning {
-            slug: "example-plugin".into(),
-            running: false,
-        };
-        let expected = serde_json::json!({
-            "slug": "example-plugin",
-            "running": false,
-        });
-        assert_eq!(serde_json::to_value(&resp).unwrap(), expected);
+    fn a_bridge_that_is_not_running_has_no_error_and_no_credentials() {
+        let bridges = PluginBridges::default();
+
+        let status = serde_json::to_value(bridge_status(&bridges, "resql", "figma")).unwrap();
+        let credentials = bridge_credentials(&bridges, "resql", "figma");
+
+        assert_eq!(
+            status,
+            serde_json::json!({"project": "resql", "slug": "figma", "running": false, "error": null})
+        );
+        assert_eq!(
+            credentials.err().as_deref(),
+            Some("plugin bridge 'figma' of project 'resql' not running")
+        );
+    }
+
+    #[test]
+    fn a_bridge_that_failed_to_open_a_port_reports_its_error() {
+        let mut bridges = PluginBridges::default();
+        let seen = bridges.stops();
+        bridges.record_failure(
+            PluginBridgeKey::new("resql", "figma"),
+            "HostBridge 'figma': bind on 127.0.0.1:0 failed".into(),
+            &seen,
+        );
+
+        let status = serde_json::to_value(bridge_status(&bridges, "resql", "figma")).unwrap();
+        let credentials = bridge_credentials(&bridges, "resql", "figma");
+
+        assert_eq!(
+            status,
+            serde_json::json!({
+                "project": "resql",
+                "slug": "figma",
+                "running": false,
+                "error": "HostBridge 'figma': bind on 127.0.0.1:0 failed",
+            })
+        );
+        assert!(credentials.is_err());
     }
 
     #[test]

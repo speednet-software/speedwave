@@ -25,6 +25,7 @@ export function makeSystemHealth(overrides: Partial<SystemHealthReport> = {}): S
     },
     read_error: null,
     projects: [makeProject('test')],
+    bridges: [],
     mdm_applied: [],
     ...overrides,
   };
