@@ -36,21 +36,10 @@ fn replace_key(machine: &mut Map<String, Value>) {
     let registered = old
         .as_ref()
         .and_then(Value::as_str)
-        .filter(|name| is_registered(machine, name));
+        .filter(|name| crate::machine::is_registered(machine, name));
     if let (false, Some(name)) = (has_default, registered) {
         machine.insert(NEW_KEY.to_string(), Value::String(name.to_string()));
     }
-}
-
-pub(super) fn is_registered(machine: &Map<String, Value>, name: &str) -> bool {
-    machine
-        .get("projects")
-        .and_then(Value::as_array)
-        .is_some_and(|projects| {
-            projects
-                .iter()
-                .any(|project| project.get("name").and_then(Value::as_str) == Some(name))
-        })
 }
 
 #[cfg(test)]

@@ -4,6 +4,7 @@
 mod default_project;
 mod ide_selection_per_project;
 mod legacy_files;
+mod machine;
 mod secrets_at_rest;
 mod settings_files;
 

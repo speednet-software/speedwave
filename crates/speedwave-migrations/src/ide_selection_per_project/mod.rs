@@ -4,7 +4,6 @@ use serde_json::Value;
 use speedwave_runtime::api::config::SelectedIde;
 use speedwave_runtime::api::settings::{migrate_machine_file, migrate_project_file, SettingsError};
 
-use crate::default_project;
 use crate::Migration;
 
 pub(super) const MIGRATION: Migration = Migration {
@@ -58,7 +57,7 @@ fn selection_of(machine: &Value) -> Option<Selection> {
     let project = fields
         .get("default_project")
         .and_then(Value::as_str)
-        .filter(|name| default_project::is_registered(fields, name))?;
+        .filter(|name| crate::machine::is_registered(fields, name))?;
     let value = fields
         .get(KEY)
         .filter(|value| serde_json::from_value::<SelectedIde>((*value).clone()).is_ok())?;
