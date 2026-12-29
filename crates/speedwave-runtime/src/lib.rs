@@ -383,7 +383,8 @@ pub mod api {
     /// Items of `project` that other crates use.
     pub mod project {
         pub use crate::project::{
-            add_project, check_removable, remove_project, set_default_project,
+            add_project, check_registered, registered_project_names, remove_project,
+            set_default_project,
         };
     }
     /// Items of `provision` that other crates use.
@@ -439,9 +440,9 @@ pub mod api {
         pub use crate::settings::{
             apply, apply_managed_change, apply_with, import_legacy_config, limits, load, load_in,
             load_machine, load_telemetry, load_user, machine_file_exists, machine_settings_schema,
-            managed_config_schema, plan, plan_with, project_settings_schema, update, update_in,
-            update_machine, Applied, ApplyError, ApplyInput, Change, Effective, Intent, Limits,
-            Locks, MachineSettings, ManagedApplied, Plan, PlanId, ProjectSettings,
+            managed_config_schema, plan, plan_with, project_settings_schema, rewrite_machine_file,
+            update, update_in, update_machine, Applied, ApplyError, ApplyInput, Change, Effective,
+            Intent, Limits, Locks, MachineSettings, ManagedApplied, Plan, PlanId, ProjectSettings,
             RegisteredProject, RestartNeeded, Saved, ServicePlan, SettingsError, Stop,
             TelemetryLayers, LEGACY_CONFIG_FILE,
         };

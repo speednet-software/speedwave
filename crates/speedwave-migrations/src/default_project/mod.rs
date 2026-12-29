@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use serde_json::{Map, Value};
+use speedwave_runtime::api::settings::rewrite_machine_file;
 
 use crate::Migration;
 
@@ -9,45 +10,15 @@ pub(super) const MIGRATION: Migration = Migration {
     run: migrate,
 };
 
-const MACHINE_FILE: &str = "settings.json";
 const OLD_KEY: &str = "active_project";
 const NEW_KEY: &str = "default_project";
 
 fn migrate(data_dir: &Path, _messages: &mut Vec<String>) -> Result<(), String> {
-    let path = data_dir.join(MACHINE_FILE);
-    let mut result = Ok(());
-    if path.exists() {
-        let lock = path.with_extension("lock");
-        result = speedwave_fs::with_file_lock_in(&lock, || Ok(rewrite(&path)))
-            .map_err(|e| format!("cannot take the settings lock: {e:#}"))
-            .and_then(|rewritten| rewritten);
-    }
-    result
-}
-
-fn rewrite(path: &Path) -> Result<(), String> {
-    let text = std::fs::read_to_string(path)
-        .map_err(|e| format!("cannot read {MACHINE_FILE}: {}", e.kind()))?;
-    let mut value: Value = serde_json::from_str(&text).map_err(|e| {
-        format!(
-            "{MACHINE_FILE} is not valid JSON at line {} column {}",
-            e.line(),
-            e.column()
-        )
-    })?;
-    let mut result = Ok(());
-    if let Some(machine) = value.as_object_mut() {
-        if machine.contains_key(OLD_KEY) {
-            replace_key(machine);
-            result = serde_json::to_string_pretty(&value)
-                .map_err(|_| format!("cannot serialise {MACHINE_FILE}"))
-                .and_then(|content| {
-                    speedwave_fs::write_restricted_file_atomic(path, &content)
-                        .map_err(|_| format!("cannot write {MACHINE_FILE}"))
-                });
-        }
-    }
-    result
+    rewrite_machine_file(data_dir, |value| {
+        let machine = value.as_object_mut().filter(|m| m.contains_key(OLD_KEY));
+        machine.map(replace_key).is_some()
+    })
+    .map_err(|e| e.to_string())
 }
 
 fn replace_key(machine: &mut Map<String, Value>) {
@@ -81,6 +52,8 @@ fn is_registered(machine: &Map<String, Value>, name: &str) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    const MACHINE_FILE: &str = "settings.json";
 
     fn write_machine(data_dir: &Path, machine: &Value) {
         std::fs::write(data_dir.join(MACHINE_FILE), machine.to_string()).unwrap();

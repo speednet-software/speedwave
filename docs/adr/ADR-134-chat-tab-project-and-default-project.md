@@ -11,7 +11,7 @@
 3. **`default_project` replaces `active_project`.** It is an optional project name in `settings.json` (`MachineSettings.default_project`) and is set on purpose:
    - `project::set_default_project(name)` and the Tauri command `set_default_project` write it. An unknown name fails with `Project '<name>' not found`. The command stops no stack and closes no tab.
    - `project::add_project` sets it only when it is empty. Adding a project in Desktop (`containers_cmd::add_project`) registers it, starts no stack and closes no tab.
-   - When the default project is removed, `project::remove_project` assigns the first remaining project of the list, or clears the field when none remains. Removing the default project is allowed, and `check_removable` rejects only an unknown name.
+   - When the default project is removed, `project::remove_project` assigns the first remaining project of the list, or clears the field when none remains. Removing the default project is allowed, and `check_registered` rejects only an unknown name.
    - `list_projects` returns `default_project` instead of `active_project`.
    - The managed config does not set it, as it did not set `active_project` (ADR-131).
 4. **What the default project is for.** Desktop opens its first tab in it, and so does a tab opened after the last one was closed. The CLI uses it when `--project` is not given and falls back to the first project of the list when it is empty. The browser integration service takes it as its project for a session. Views outside the chat have their own view project that starts as the default project and is not saved.

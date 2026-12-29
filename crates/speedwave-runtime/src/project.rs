@@ -251,9 +251,23 @@ pub fn remove_project(name: &str) -> anyhow::Result<()> {
     remove_project_with_data_dir(name, crate::consts::data_dir())
 }
 
-/// Rejects an unknown project name before any removal work.
-pub fn check_removable(name: &str) -> anyhow::Result<()> {
-    check_removable_in(name, crate::consts::data_dir())
+/// Rejects a project name that is not registered.
+pub fn check_registered(name: &str) -> anyhow::Result<()> {
+    check_registered_in(name, crate::consts::data_dir())
+}
+
+/// Names of the registered projects.
+pub fn registered_project_names() -> Vec<String> {
+    settings::load_machine()
+        .map(|loaded| {
+            loaded
+                .settings
+                .projects
+                .into_iter()
+                .map(|p| p.name)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Sets the default project.
@@ -274,7 +288,7 @@ fn remove_project_with_data_dir(name: &str, data_dir: &Path) -> anyhow::Result<(
     Ok(())
 }
 
-fn check_removable_in(name: &str, data_dir: &Path) -> anyhow::Result<()> {
+fn check_registered_in(name: &str, data_dir: &Path) -> anyhow::Result<()> {
     validation::validate_project_name(name)?;
     let machine = settings::load_machine_in(data_dir)?;
     removable_position(&machine.settings, name).map(|_| ())
@@ -1124,18 +1138,18 @@ mod tests {
     }
 
     #[test]
-    fn check_removable_accepts_every_registered_project_and_rejects_unknown_names() {
+    fn check_registered_accepts_every_registered_project_and_rejects_unknown_names() {
         let tmp = tempfile::tempdir().unwrap();
         let data_dir = tmp.path().join("data");
         add_two(tmp.path(), &data_dir);
 
-        check_removable_in("first", &data_dir).unwrap();
-        check_removable_in("second", &data_dir).unwrap();
-        let unknown = check_removable_in("ghost", &data_dir)
+        check_registered_in("first", &data_dir).unwrap();
+        check_registered_in("second", &data_dir).unwrap();
+        let unknown = check_registered_in("ghost", &data_dir)
             .unwrap_err()
             .to_string();
         assert!(unknown.contains("not found"), "{unknown}");
-        assert!(check_removable_in("../escape", &data_dir).is_err());
+        assert!(check_registered_in("../escape", &data_dir).is_err());
         assert_eq!(registry(&data_dir).projects.len(), 2);
     }
 
