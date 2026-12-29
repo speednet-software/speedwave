@@ -197,29 +197,6 @@ const COMPOSE_LOGS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs
 static COMPOSE_LOGS_IN_FLIGHT: std::sync::Mutex<std::collections::BTreeSet<String>> =
     std::sync::Mutex::new(std::collections::BTreeSet::new());
 
-async fn fetch_compose_logs_bounded(projects: Vec<String>, tail: u32) -> String {
-    compose_logs_of(projects, tail, COMPOSE_LOGS_TIMEOUT, read_compose_logs).await
-}
-
-async fn compose_logs_of(
-    projects: Vec<String>,
-    tail: u32,
-    timeout: std::time::Duration,
-    read: fn(&str, u32) -> String,
-) -> String {
-    let mut combined = String::new();
-    for (index, project) in projects.iter().enumerate() {
-        let raw = project_compose_logs(project, tail, timeout, read).await;
-        combined.push_str(&if index == 0 {
-            raw
-        } else {
-            qualify_compose_sources(&raw, project)
-        });
-        combined.push('\n');
-    }
-    combined
-}
-
 async fn project_compose_logs(
     project: &str,
     tail: u32,
@@ -263,21 +240,6 @@ fn compose_busy_marker() -> String {
     )
 }
 
-fn qualify_compose_sources(raw: &str, project: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    for line in raw.split('\n').filter(|line| !line.is_empty()) {
-        match split_compose_line(line) {
-            Some((container, rest)) => {
-                let service = compose_service(container, project);
-                out.push_str(&format!("{project}.{service} | {rest}"));
-            }
-            None => out.push_str(line),
-        }
-        out.push('\n');
-    }
-    out
-}
-
 struct InFlightGuard(String);
 
 impl InFlightGuard {
@@ -303,23 +265,18 @@ impl Drop for InFlightGuard {
 pub(crate) async fn get_all_logs(
     project: Option<String>,
     tail: Option<u32>,
-    also_projects: Option<Vec<String>>,
 ) -> Result<String, String> {
     let tail = tail.unwrap_or(200).min(10_000);
     match project {
-        Some(project) => project_logs(project, tail, also_projects).await,
+        Some(project) => project_logs(project, tail).await,
         None => all_projects_logs(tail).await,
     }
 }
 
-async fn project_logs(
-    project: String,
-    tail: u32,
-    also_projects: Option<Vec<String>>,
-) -> Result<String, String> {
+async fn project_logs(project: String, tail: u32) -> Result<String, String> {
     check_project(&project)?;
-    let compose_projects = log_projects(&project, also_projects)?;
-    let compose = fetch_compose_logs_bounded(compose_projects, tail).await;
+    let compose =
+        project_compose_logs(&project, tail, COMPOSE_LOGS_TIMEOUT, read_compose_logs).await;
 
     tokio::task::spawn_blocking(move || {
         let data_dir = speedwave_runtime::api::consts::data_dir();
@@ -433,17 +390,6 @@ fn scope_lines(project: &str, lines: &str) -> String {
         out.push('\n');
     }
     out
-}
-
-fn log_projects(project: &str, also: Option<Vec<String>>) -> Result<Vec<String>, String> {
-    let mut projects = vec![project.to_string()];
-    for other in also.unwrap_or_default() {
-        check_project(&other)?;
-        if !projects.contains(&other) {
-            projects.push(other);
-        }
-    }
-    Ok(projects)
 }
 
 #[cfg(test)]
@@ -995,56 +941,6 @@ mod tests {
     }
 
     #[test]
-    fn qualify_compose_sources_names_the_project_before_the_service() {
-        let prefix = speedwave_runtime::api::consts::compose_prefix();
-        let raw = format!("{prefix}_acme_mcp-hub | [14:34:02] INFO  hello\ncontinued line\n");
-
-        let out = qualify_compose_sources(&raw, "acme");
-
-        assert_eq!(
-            out,
-            "acme.mcp-hub | [14:34:02] INFO  hello\ncontinued line\n"
-        );
-    }
-
-    #[test]
-    fn compose_lines_of_the_engine_get_the_compose_service_name() {
-        let prefix = speedwave_runtime::api::consts::compose_prefix();
-        let raw = format!(
-            "{prefix}_alpha_mcp_slack |{{\"level\":\"info\"}}\n{prefix}_alpha_claude   | ready\n"
-        );
-
-        assert_eq!(
-            prefix_lines("compose", &raw, Some("alpha")),
-            "mcp-slack | {\"level\":\"info\"}\nclaude | ready\n"
-        );
-        assert_eq!(
-            qualify_compose_sources(&raw, "alpha"),
-            "alpha.mcp-slack | {\"level\":\"info\"}\nalpha.claude | ready\n"
-        );
-    }
-
-    #[test]
-    fn log_projects_lists_the_primary_first_without_duplicates() {
-        let projects = log_projects(
-            "acme",
-            Some(vec![
-                "globex".to_string(),
-                "acme".to_string(),
-                "globex".to_string(),
-            ]),
-        )
-        .unwrap();
-
-        assert_eq!(projects, vec!["acme", "globex"]);
-    }
-
-    #[test]
-    fn log_projects_refuses_an_invalid_project_name() {
-        assert!(log_projects("acme", Some(vec!["../x".to_string()])).is_err());
-    }
-
-    #[test]
     fn compose_busy_marker_has_parseable_shape() {
         let marker = compose_busy_marker();
         assert!(marker.starts_with("compose | 2"), "got: {marker}");
@@ -1072,11 +968,24 @@ mod tests {
     }
 
     #[test]
+    fn compose_lines_of_the_engine_get_the_compose_service_name() {
+        let prefix = speedwave_runtime::api::consts::compose_prefix();
+        let raw = format!(
+            "{prefix}_alpha_mcp_slack |{{\"level\":\"info\"}}\n{prefix}_alpha_claude   | ready\n"
+        );
+
+        assert_eq!(
+            prefix_lines("compose", &raw, Some("alpha")),
+            "mcp-slack | {\"level\":\"info\"}\nclaude | ready\n"
+        );
+    }
+
+    #[test]
     fn a_project_whose_fetch_is_in_flight_gets_the_busy_marker() {
         let _held = InFlightGuard::claim("busy-p").unwrap();
 
-        let out = block_on(compose_logs_of(
-            vec!["busy-p".to_string()],
+        let out = block_on(project_compose_logs(
+            "busy-p",
             10,
             std::time::Duration::from_secs(1),
             mock_compose_logs,
@@ -1086,32 +995,9 @@ mod tests {
     }
 
     #[test]
-    fn a_busy_project_does_not_drop_the_lines_of_the_others() {
-        let _held = InFlightGuard::claim("busy2-p").unwrap();
-
-        let out = block_on(compose_logs_of(
-            vec![
-                "first-p".to_string(),
-                "busy2-p".to_string(),
-                "third-p".to_string(),
-            ],
-            10,
-            std::time::Duration::from_secs(1),
-            mock_compose_logs,
-        ));
-
-        assert!(out.contains("line of first-p"), "got: {out}");
-        assert!(
-            out.contains("third-p.claude | line of third-p"),
-            "got: {out}"
-        );
-        assert!(out.contains("container logs unavailable"), "got: {out}");
-    }
-
-    #[test]
-    fn a_project_that_times_out_is_skipped_for_that_poll_only() {
-        let out = block_on(compose_logs_of(
-            vec!["slow-p".to_string(), "fast-p".to_string()],
+    fn a_project_that_times_out_gets_the_busy_marker_for_that_poll() {
+        let out = block_on(project_compose_logs(
+            "slow-p",
             10,
             std::time::Duration::from_millis(50),
             mock_compose_logs,
@@ -1119,7 +1005,6 @@ mod tests {
 
         assert!(!out.contains("slow line"), "got: {out}");
         assert!(out.contains("container logs unavailable"), "got: {out}");
-        assert!(out.contains("fast-p.claude | line of fast-p"), "got: {out}");
     }
 
     #[test]
