@@ -372,7 +372,10 @@ mod tests {
             (r#"{"limits": {"browsr": {}}}"#, "browsr"),
             (r#"{"limits": {"llm-egress": {}}}"#, "llm-egress"),
             (r#"{"machine": {"projects": []}}"#, "projects"),
-            (r#"{"machine": {"active_project": "x"}}"#, "active_project"),
+            (
+                r#"{"machine": {"default_project": "x"}}"#,
+                "default_project",
+            ),
         ] {
             let message = parsed(text).unwrap_err().to_string();
             assert!(message.contains(key), "{text}: {message}");

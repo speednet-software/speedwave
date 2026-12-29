@@ -838,7 +838,7 @@ mod tests {
                 }
             ]
         );
-        assert_eq!(machine.active_project.as_deref(), Some("beta"));
+        assert_eq!(machine.default_project.as_deref(), Some("beta"));
         assert_eq!(machine.selected_ide.unwrap().port, 9);
         assert_eq!(
             machine.telemetry.unwrap().endpoint.as_deref(),
@@ -872,6 +872,26 @@ mod tests {
     fn write_legacy(data_dir: &Path, legacy: &Value) {
         std::fs::create_dir_all(data_dir).unwrap();
         std::fs::write(data_dir.join("config.json"), legacy.to_string()).unwrap();
+    }
+
+    #[test]
+    fn a_legacy_active_project_that_is_not_registered_leaves_no_default_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        write_legacy(
+            &data_dir,
+            &json!({
+                "projects": [{"name": "acme", "dir": "/work/acme"}],
+                "active_project": "nope",
+            }),
+        );
+
+        import_legacy_config(&data_dir).unwrap();
+
+        let machine = load_machine_with(&data_dir, &Managed::default())
+            .unwrap()
+            .settings;
+        assert_eq!(machine.default_project, None);
     }
 
     #[test]
@@ -1009,7 +1029,7 @@ mod tests {
         std::fs::write(&legacy, "{\n  \"projects\": 5\n}").unwrap();
 
         let refused = update_machine_in(&data_dir, |machine| {
-            machine.active_project = Some("acme".into());
+            machine.default_project = Some("acme".into());
         });
 
         match refused.unwrap_err() {
@@ -1032,7 +1052,7 @@ mod tests {
         write_legacy(&data_dir, &legacy_config(tmp.path()));
 
         update_machine_in(&data_dir, |machine| {
-            machine.active_project = Some("acme".into());
+            machine.default_project = Some("acme".into());
         })
         .unwrap();
 
@@ -1040,7 +1060,7 @@ mod tests {
             .unwrap()
             .settings;
         assert_eq!(machine.projects.len(), 2);
-        assert_eq!(machine.active_project.as_deref(), Some("acme"));
+        assert_eq!(machine.default_project.as_deref(), Some("acme"));
         assert!(io::exists(&io::project_path(&data_dir, "acme").unwrap()));
     }
 

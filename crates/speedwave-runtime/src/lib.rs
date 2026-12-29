@@ -383,7 +383,7 @@ pub mod api {
     /// Items of `project` that other crates use.
     pub mod project {
         pub use crate::project::{
-            add_project, check_removable, remove_project, REMOVE_ACTIVE_PROJECT_ERR_PREFIX,
+            add_project, check_removable, remove_project, set_default_project,
         };
     }
     /// Items of `provision` that other crates use.

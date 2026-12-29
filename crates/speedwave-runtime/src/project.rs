@@ -144,11 +144,11 @@ fn add_project_with_validated_dir(
 
     cleanup_project_dirs_in(name, data_dir);
 
-    let previous_active = register_project(name, &canonical, &canonical_str, data_dir)?;
+    register_project(name, &canonical, &canonical_str, data_dir)?;
     let committed = render_new_project(name, &canonical_str, data_dir)
         .and_then(|yaml| commit_new_project(name, yaml.as_deref(), data_dir));
     if committed.is_err() {
-        if let Err(e) = unregister_project(name, previous_active, data_dir) {
+        if let Err(e) = unregister_project(name, data_dir) {
             log::warn!("add_project: failed to roll back the registration of '{name}': {e}");
         }
         cleanup_project_dirs_in(name, data_dir);
@@ -190,32 +190,24 @@ fn register_project(
     canonical: &Path,
     canonical_str: &str,
     data_dir: &Path,
-) -> anyhow::Result<Option<String>> {
-    let mut registered = Ok(None);
+) -> anyhow::Result<()> {
+    let mut registered = Ok(());
     settings::update_machine_in(data_dir, |machine| {
         registered = check_unregistered(machine, name, canonical, canonical_str).map(|()| {
             machine.projects.push(RegisteredProject {
                 name: name.to_string(),
                 dir: canonical_str.to_string(),
             });
-            machine.active_project.replace(name.to_string())
+            if machine.default_project.is_none() {
+                machine.default_project = Some(name.to_string());
+            }
         });
     })?;
     registered
 }
 
-fn unregister_project(
-    name: &str,
-    previous_active: Option<String>,
-    data_dir: &Path,
-) -> Result<(), settings::SettingsError> {
-    settings::update_machine_in(data_dir, |machine| {
-        machine.projects.retain(|p| p.name != name);
-        if machine.active_project.as_deref() == Some(name) {
-            machine.active_project = previous_active;
-        }
-    })
-    .map(|_| ())
+fn unregister_project(name: &str, data_dir: &Path) -> Result<(), settings::SettingsError> {
+    settings::update_machine_in(data_dir, |machine| drop_project(machine, name)).map(|_| ())
 }
 
 fn render_new_project(
@@ -254,19 +246,32 @@ fn commit_new_project(
     })
 }
 
-/// Sentinel prefix on the error message when the caller tried to remove the active project.
-/// Stable string — UI may match on it to surface a tailored toast.
-pub const REMOVE_ACTIVE_PROJECT_ERR_PREFIX: &str = "active_project_removal: ";
-
 /// Unregisters a project and cleans its Speedwave-managed dirs. Source tree on disk is not touched.
 pub fn remove_project(name: &str) -> anyhow::Result<()> {
     remove_project_with_data_dir(name, crate::consts::data_dir())
 }
 
-/// Pre-flight shared with the Desktop teardown that precedes a removal: rejects the
-/// active project (sentinel-prefixed) and an unknown name before any engine work.
+/// Rejects an unknown project name before any removal work.
 pub fn check_removable(name: &str) -> anyhow::Result<()> {
     check_removable_in(name, crate::consts::data_dir())
+}
+
+/// Sets the default project.
+pub fn set_default_project(name: &str) -> anyhow::Result<()> {
+    set_default_project_in(name, crate::consts::data_dir())
+}
+
+fn remove_project_with_data_dir(name: &str, data_dir: &Path) -> anyhow::Result<()> {
+    validation::validate_project_name(name)?;
+
+    let mut removed = Ok(());
+    settings::update_machine_in(data_dir, |machine| {
+        removed = removable_position(machine, name).map(|_| drop_project(machine, name));
+    })?;
+    removed?;
+
+    cleanup_project_dirs_in(name, data_dir);
+    Ok(())
 }
 
 fn check_removable_in(name: &str, data_dir: &Path) -> anyhow::Result<()> {
@@ -275,14 +280,21 @@ fn check_removable_in(name: &str, data_dir: &Path) -> anyhow::Result<()> {
     removable_position(&machine.settings, name).map(|_| ())
 }
 
+fn set_default_project_in(name: &str, data_dir: &Path) -> anyhow::Result<()> {
+    let mut chosen = Ok(());
+    settings::update_machine_in(data_dir, |machine| {
+        chosen = match machine.find_project(name) {
+            Some(_) => {
+                machine.default_project = Some(name.to_string());
+                Ok(())
+            }
+            None => Err(anyhow::anyhow!("Project '{}' not found", name)),
+        };
+    })?;
+    chosen
+}
+
 fn removable_position(machine: &MachineSettings, name: &str) -> anyhow::Result<usize> {
-    if machine.active_project.as_deref() == Some(name) {
-        anyhow::bail!(
-            "{}Cannot remove the active project '{}'. Switch to a different project first.",
-            REMOVE_ACTIVE_PROJECT_ERR_PREFIX,
-            name
-        );
-    }
     machine
         .projects
         .iter()
@@ -290,19 +302,11 @@ fn removable_position(machine: &MachineSettings, name: &str) -> anyhow::Result<u
         .ok_or_else(|| anyhow::anyhow!("Project '{}' not found", name))
 }
 
-fn remove_project_with_data_dir(name: &str, data_dir: &Path) -> anyhow::Result<()> {
-    validation::validate_project_name(name)?;
-
-    let mut removed = Ok(());
-    settings::update_machine_in(data_dir, |machine| {
-        removed = removable_position(machine, name).map(|pos| {
-            machine.projects.remove(pos);
-        });
-    })?;
-    removed?;
-
-    cleanup_project_dirs_in(name, data_dir);
-    Ok(())
+fn drop_project(machine: &mut MachineSettings, name: &str) {
+    machine.projects.retain(|p| p.name != name);
+    if machine.default_project.as_deref() == Some(name) {
+        machine.default_project = machine.projects.first().map(|p| p.name.clone());
+    }
 }
 
 #[cfg(test)]
@@ -396,7 +400,7 @@ mod tests {
 
         let machine = registry(&data_dir);
         assert!(machine.find_project("myproject").is_some());
-        assert_eq!(machine.active_project.as_deref(), Some("myproject"));
+        assert_eq!(machine.default_project.as_deref(), Some("myproject"));
         assert!(
             !data_dir
                 .join("compose")
@@ -408,7 +412,7 @@ mod tests {
         assert!(data_dir.join("compose").join("myproject").is_dir());
     }
 
-    fn register(data_dir: &Path, active: Option<&str>, projects: &[(&str, &str)]) {
+    fn register(data_dir: &Path, default: Option<&str>, projects: &[(&str, &str)]) {
         std::fs::create_dir_all(data_dir).unwrap();
         update_machine_in(data_dir, |machine| {
             machine.projects = projects
@@ -418,7 +422,7 @@ mod tests {
                     dir: dir.to_string(),
                 })
                 .collect();
-            machine.active_project = active.map(str::to_string);
+            machine.default_project = default.map(str::to_string);
         })
         .unwrap();
     }
@@ -437,7 +441,7 @@ mod tests {
             &[("existing", "/work/existing")],
         );
 
-        let previous_active = register_project(
+        register_project(
             "newproj",
             Path::new("/work/newproj"),
             "/work/newproj",
@@ -446,9 +450,8 @@ mod tests {
         .unwrap();
         commit_new_project("newproj", Some("services: {}\n"), &data_dir).unwrap();
 
-        assert_eq!(previous_active.as_deref(), Some("existing"));
         let machine = registry(&data_dir);
-        assert_eq!(machine.active_project.as_deref(), Some("newproj"));
+        assert_eq!(machine.default_project.as_deref(), Some("existing"));
         assert!(machine.find_project("newproj").is_some());
         assert_eq!(
             std::fs::read_to_string(data_dir.join("compose").join("newproj").join("compose.yml"))
@@ -486,9 +489,9 @@ mod tests {
         assert!(machine.find_project("newproj").is_none());
         assert_eq!(machine.projects.len(), 1);
         assert_eq!(
-            machine.active_project.as_deref(),
+            machine.default_project.as_deref(),
             Some("existing"),
-            "a failed add must not leave the new project active"
+            "a failed add must not leave the new project as the default"
         );
         assert!(!data_dir.join("projects").join("newproj").exists());
         assert!(!data_dir.join("context").join("newproj").exists());
@@ -988,7 +991,7 @@ mod tests {
             .find_project("luke-helm")
             .expect("project must be registered");
         assert_eq!(entry.dir, unc_canonical_str);
-        assert_eq!(machine.active_project.as_deref(), Some("luke-helm"));
+        assert_eq!(machine.default_project.as_deref(), Some("luke-helm"));
 
         let compose_path = data_dir
             .join("compose")
@@ -1058,7 +1061,7 @@ mod tests {
 
         let machine = registry(&data_dir);
         assert!(machine.find_project("alpha").is_none());
-        assert_eq!(machine.active_project.as_deref(), Some("beta"));
+        assert_eq!(machine.default_project.as_deref(), Some("beta"));
         for sub in &[
             "tokens",
             "compose",
@@ -1121,59 +1124,12 @@ mod tests {
     }
 
     #[test]
-    fn remove_project_rejects_active() {
-        let tmp = tempfile::tempdir().unwrap();
-        let pd = tmp.path().join("proj");
-        std::fs::create_dir_all(&pd).unwrap();
-        let canonical = std::fs::canonicalize(&pd).unwrap();
-        let data_dir = tmp.path().join("data");
-        std::fs::create_dir_all(&data_dir).unwrap();
-
-        add_project_with_validated_dir(
-            "only",
-            canonical.clone(),
-            canonical.to_string_lossy().to_string(),
-            &data_dir,
-        )
-        .unwrap();
-
-        let result = remove_project_with_data_dir("only", &data_dir);
-        let err = result.unwrap_err().to_string();
-        assert!(err.starts_with(REMOVE_ACTIVE_PROJECT_ERR_PREFIX));
-        let machine = registry(&data_dir);
-        assert!(machine.find_project("only").is_some());
-        assert_eq!(machine.active_project.as_deref(), Some("only"));
-    }
-
-    #[test]
-    fn check_removable_rejects_active_and_unknown_but_accepts_inactive() {
+    fn check_removable_accepts_every_registered_project_and_rejects_unknown_names() {
         let tmp = tempfile::tempdir().unwrap();
         let data_dir = tmp.path().join("data");
-        std::fs::create_dir_all(&data_dir).unwrap();
-        for p in ["first", "second"] {
-            let pd = tmp.path().join(p);
-            std::fs::create_dir_all(&pd).unwrap();
-            let canonical = std::fs::canonicalize(&pd).unwrap();
-            add_project_with_validated_dir(
-                p,
-                canonical.clone(),
-                canonical.to_string_lossy().to_string(),
-                &data_dir,
-            )
-            .unwrap();
-        }
-        update_machine_in(&data_dir, |machine| {
-            machine.active_project = Some("first".to_string());
-        })
-        .unwrap();
+        add_two(tmp.path(), &data_dir);
 
-        let active = check_removable_in("first", &data_dir)
-            .unwrap_err()
-            .to_string();
-        assert!(
-            active.starts_with(REMOVE_ACTIVE_PROJECT_ERR_PREFIX),
-            "{active}"
-        );
+        check_removable_in("first", &data_dir).unwrap();
         check_removable_in("second", &data_dir).unwrap();
         let unknown = check_removable_in("ghost", &data_dir)
             .unwrap_err()
@@ -1218,40 +1174,147 @@ mod tests {
         assert!(registry(&data_dir).find_project("real").is_some());
     }
 
+    fn add_two(tmp: &Path, data_dir: &Path) {
+        std::fs::create_dir_all(data_dir).unwrap();
+        for name in ["first", "second"] {
+            let dir = tmp.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            let canonical = std::fs::canonicalize(&dir).unwrap();
+            add_project_with_validated_dir(
+                name,
+                canonical.clone(),
+                canonical.to_string_lossy().to_string(),
+                data_dir,
+            )
+            .unwrap();
+        }
+    }
+
     #[test]
-    fn remove_project_preserves_other_active_project() {
+    fn add_project_sets_the_default_project_only_when_there_is_none() {
         let tmp = tempfile::tempdir().unwrap();
-        let dir_a = tmp.path().join("a");
-        let dir_b = tmp.path().join("b");
-        std::fs::create_dir_all(&dir_a).unwrap();
-        std::fs::create_dir_all(&dir_b).unwrap();
-        let canon_a = std::fs::canonicalize(&dir_a).unwrap();
-        let canon_b = std::fs::canonicalize(&dir_b).unwrap();
         let data_dir = tmp.path().join("data");
-        std::fs::create_dir_all(&data_dir).unwrap();
+
+        add_two(tmp.path(), &data_dir);
+
+        let machine = registry(&data_dir);
+        assert_eq!(machine.projects.len(), 2);
+        assert_eq!(machine.default_project.as_deref(), Some("first"));
+    }
+
+    #[test]
+    fn add_project_fills_an_empty_default_project_when_projects_are_already_registered() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        register(&data_dir, None, &[("existing", "/work/existing")]);
+        let dir = tmp.path().join("fresh");
+        std::fs::create_dir_all(&dir).unwrap();
+        let canonical = std::fs::canonicalize(&dir).unwrap();
 
         add_project_with_validated_dir(
-            "first",
-            canon_a.clone(),
-            canon_a.to_string_lossy().to_string(),
+            "fresh",
+            canonical.clone(),
+            canonical.to_string_lossy().to_string(),
             &data_dir,
         )
         .unwrap();
-        add_project_with_validated_dir(
-            "second",
-            canon_b.clone(),
-            canon_b.to_string_lossy().to_string(),
-            &data_dir,
-        )
-        .unwrap();
+
+        assert_eq!(
+            registry(&data_dir).default_project.as_deref(),
+            Some("fresh")
+        );
+    }
+
+    #[test]
+    fn remove_project_keeps_the_default_project_when_another_project_goes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        add_two(tmp.path(), &data_dir);
+
+        remove_project_with_data_dir("second", &data_dir).unwrap();
+
         let machine = registry(&data_dir);
-        assert_eq!(machine.active_project.as_deref(), Some("second"));
+        assert!(machine.find_project("second").is_none());
+        assert_eq!(machine.default_project.as_deref(), Some("first"));
+        assert!(data_dir.join("compose").join("first").exists());
+    }
+
+    #[test]
+    fn removing_the_default_project_hands_the_default_to_the_first_remaining_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        add_two(tmp.path(), &data_dir);
+        let third = tmp.path().join("third");
+        std::fs::create_dir_all(&third).unwrap();
+        let canonical = std::fs::canonicalize(&third).unwrap();
+        add_project_with_validated_dir(
+            "third",
+            canonical.clone(),
+            canonical.to_string_lossy().to_string(),
+            &data_dir,
+        )
+        .unwrap();
 
         remove_project_with_data_dir("first", &data_dir).unwrap();
+
+        assert_eq!(
+            registry(&data_dir).default_project.as_deref(),
+            Some("second")
+        );
+    }
+
+    #[test]
+    fn removing_the_last_project_clears_the_default_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pd = tmp.path().join("proj");
+        std::fs::create_dir_all(&pd).unwrap();
+        let canonical = std::fs::canonicalize(&pd).unwrap();
+        let data_dir = tmp.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        add_project_with_validated_dir(
+            "only",
+            canonical.clone(),
+            canonical.to_string_lossy().to_string(),
+            &data_dir,
+        )
+        .unwrap();
+
+        remove_project_with_data_dir("only", &data_dir).unwrap();
+
         let machine = registry(&data_dir);
-        assert!(machine.find_project("first").is_none());
-        assert_eq!(machine.active_project.as_deref(), Some("second"));
-        assert!(data_dir.join("compose").join("second").exists());
+        assert!(machine.projects.is_empty());
+        assert_eq!(machine.default_project, None);
+    }
+
+    #[test]
+    fn set_default_project_stores_a_registered_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        add_two(tmp.path(), &data_dir);
+
+        set_default_project_in("second", &data_dir).unwrap();
+
+        assert_eq!(
+            registry(&data_dir).default_project.as_deref(),
+            Some("second")
+        );
+    }
+
+    #[test]
+    fn set_default_project_rejects_an_unknown_project_and_keeps_the_default() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        add_two(tmp.path(), &data_dir);
+
+        let error = set_default_project_in("nope", &data_dir)
+            .unwrap_err()
+            .to_string();
+
+        assert_eq!(error, "Project 'nope' not found");
+        assert_eq!(
+            registry(&data_dir).default_project.as_deref(),
+            Some("first")
+        );
     }
 
     #[cfg(unix)]
