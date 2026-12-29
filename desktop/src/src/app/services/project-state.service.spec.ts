@@ -106,6 +106,25 @@ describe('ProjectStateService', () => {
       expect(service.status()).toBe('ready');
     });
 
+    it('shows the stopped stack message without an Error prefix at startup', async () => {
+      pendingChanges = planOf(false, false);
+
+      await service.init();
+
+      expect(service.status()).toBe('error');
+      expect(service.error).toBe('Containers are not running. Click Retry to start them.');
+    });
+
+    it('shows the stopped stack message without an Error prefix after a switch', async () => {
+      await service.init();
+      pendingChanges = planOf(false, false);
+
+      mockTauri.dispatchEvent('project_switch_succeeded', { project: 'test' });
+      await vi.waitFor(() => expect(service.status()).toBe('error'));
+
+      expect(service.error).toBe('Containers are not running. Click Retry to start them.');
+    });
+
     it('does not fire ready for a project that waits for apply after a switch', async () => {
       await service.init();
       pendingChanges = planOf(true, true);
@@ -765,7 +784,7 @@ describe('ProjectStateService', () => {
       await new Promise((r) => setTimeout(r, 0));
 
       expect(service.status()).toBe('error');
-      expect(service.error).toBe('Error: container not ready');
+      expect(service.error).toBe('container not ready');
     });
 
     it('project_switch_succeeded auth failure fires onProjectFailed + onProjectSettled (parity with other error paths)', async () => {

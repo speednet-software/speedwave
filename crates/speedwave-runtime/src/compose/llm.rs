@@ -48,18 +48,18 @@ pub fn ensure_provider_selected(project: &str) -> anyhow::Result<()> {
 
 fn ensure_llm_selected(llm: &LlmConfig) -> anyhow::Result<()> {
     if llm.is_logged_out() {
-        anyhow::bail!(
+        Err(anyhow::anyhow!(
             "No LLM provider selected. Run `speedwave login` to use your Anthropic \
              subscription, or choose a provider in Desktop Settings → LLM providers."
-        );
-    }
-    if llm.is_unconfigured() {
-        anyhow::bail!(
+        ))
+    } else if llm.is_unconfigured() {
+        Err(anyhow::anyhow!(
             "No LLM provider configured for this project. Open Speedwave Desktop → \
              Settings → LLM providers to choose one."
-        );
+        ))
+    } else {
+        Ok(())
     }
-    Ok(())
 }
 
 enum LlmRoute {

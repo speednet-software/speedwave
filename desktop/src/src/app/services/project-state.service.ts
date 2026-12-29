@@ -316,7 +316,7 @@ export class ProjectStateService {
       this.setStatus(await this.readiness(this.activeProject() ?? '', auth));
     } catch (err) {
       this.setStatus('error');
-      this.error = String(err);
+      this.error = errorMessage(err);
     }
     this.notifyChange();
     if (this.status() === 'ready') {
@@ -334,23 +334,24 @@ export class ProjectStateService {
   async ensureContainersRunning(): Promise<void> {
     if (this.status() === 'apply_required') {
       await this.recheckApplyRequired();
-      return;
+    } else if (!this.containerFlowBlocked()) {
+      this.ensureInFlight = true;
+      try {
+        await this.ensureContainersRunningInner();
+      } finally {
+        this.ensureInFlight = false;
+      }
     }
-    if (
+  }
+
+  private containerFlowBlocked(): boolean {
+    return (
       this.ensureInFlight ||
       this.status() === 'system_check' ||
       this.status() === 'checking' ||
       this.status() === 'starting' ||
       this.status() === 'auth_required'
-    ) {
-      return;
-    }
-    this.ensureInFlight = true;
-    try {
-      await this.ensureContainersRunningInner();
-    } finally {
-      this.ensureInFlight = false;
-    }
+    );
   }
 
   /** Body of [ensureContainersRunning]; only the latched wrapper may call it. */
@@ -394,7 +395,7 @@ export class ProjectStateService {
       }
       this.setStatus(await this.readiness(project, auth));
     } catch (err) {
-      const msg = String(err);
+      const msg = errorMessage(err);
       if (msg.startsWith('System check failed:')) {
         this.setStatus('check_failed');
         this.errorKind = undefined;
@@ -494,7 +495,7 @@ export class ProjectStateService {
   }
 
   private failedOutcome(err: unknown): ProviderOutcome {
-    return { status: 'error', failure: err instanceof Error ? err.message : String(err) };
+    return { status: 'error', failure: errorMessage(err) };
   }
 
   /**
@@ -860,6 +861,10 @@ function providerOutcome(plan: PendingPlan): ProviderOutcome {
     outcome = { status: 'apply_required', failure: '' };
   }
   return outcome;
+}
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
 }
 
 function projectServicesRunning(report: SystemHealthReport, project: string): boolean {

@@ -370,6 +370,7 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial(host_addressing)]
     fn add_project_without_llm_provider_renders_compose() {
         let tmp = tempfile::tempdir().unwrap();
         let data_dir = tmp.path().join("data");
@@ -456,6 +457,7 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial(host_addressing)]
     fn a_failing_add_rolls_back_the_registry_entry_and_the_project_dirs() {
         let tmp = tempfile::tempdir().unwrap();
         let data_dir = tmp.path().join("data");
@@ -597,6 +599,7 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial(host_addressing)]
     fn add_project_precleans_stale_dirs_from_same_name() {
         let tmp = tempfile::tempdir().unwrap();
         let data_dir = tmp.path().join("data");
@@ -718,6 +721,7 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial(host_addressing)]
     fn stored_wsl_unc_dir_is_never_canonicalized_and_does_not_false_match() {
         let tmp = tempfile::tempdir().unwrap();
         let new_dir = tmp.path().join("fresh-project");
@@ -765,6 +769,7 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial(host_addressing)]
     fn a_stored_wsl_unc_dir_with_forward_slashes_does_not_false_match() {
         let tmp = tempfile::tempdir().unwrap();
         let new_dir = tmp.path().join("fresh-project");
@@ -784,6 +789,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    #[serial_test::serial(host_addressing)]
     fn rollback_cleans_up_dirs_on_config_save_failure() {
         use std::os::unix::fs::PermissionsExt;
 
