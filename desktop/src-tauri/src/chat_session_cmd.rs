@@ -116,6 +116,7 @@ pub(crate) async fn start_chat(
 ) -> Result<(), String> {
     check_project(&project)?;
     chat_registry::validate_tab_id(&tab_id)?;
+    let _registered = crate::project_cmd::hold_registered_project(&project).await?;
     log::info!("starting chat for project={project}");
     let registry = state.inner().clone();
     tokio::task::spawn_blocking(move || {

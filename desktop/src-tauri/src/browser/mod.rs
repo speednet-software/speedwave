@@ -375,9 +375,9 @@ fn session_open_error(code: ErrorCode) -> String {
         ErrorCode::BrowserNotConnected => {
             "This browser is not connected. Open Chrome with the Speedwave extension."
         }
-        ErrorCode::NoProject => "Turn the browser integration on for the active project first.",
+        ErrorCode::NoProject => "Turn the browser integration on for the default project first.",
         ErrorCode::SessionBusy => {
-            "This browser or the active project already has a Speedwave session. End it first."
+            "This browser or the default project already has a Speedwave session. End it first."
         }
         _ => "The session could not be started.",
     }

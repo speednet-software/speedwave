@@ -2,11 +2,14 @@ use speedwave_runtime::api::config;
 use speedwave_runtime::api::settings::{self, Effective, Limits, ProjectSettings, SettingsError};
 use speedwave_secret_store::{SecretName, SecretStore};
 
+use crate::project_cmd::{
+    begin_project_list_change, check_registered_project, hold_registered_project,
+};
 use crate::reconcile::{SharedIdeBridge, SharedMcpOs};
 use crate::setup_wizard;
 use crate::types::{
-    check_project, check_registered_project, CustomPolicyDto, LlmConfigResponse, LlmConfigUpdate,
-    PiiRuleInfo, SecurityPolicyResponse, SecurityPolicyTemplateInfo, SecurityPolicyUpdate,
+    check_project, CustomPolicyDto, LlmConfigResponse, LlmConfigUpdate, PiiRuleInfo,
+    SecurityPolicyResponse, SecurityPolicyTemplateInfo, SecurityPolicyUpdate,
     TelemetryConfigResponse, TelemetryConfigUpdate, TelemetryLocks,
 };
 
@@ -80,10 +83,6 @@ pub(crate) fn validate_custom_headers(value: &str) -> Result<String, String> {
 }
 
 const RECONCILE_WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
-
-static PROJECT_TRANSITION_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-const PROJECT_TRANSITION_BUSY_ERR: &str = "Another project operation is already in progress";
 
 pub(crate) fn ensure_images_ready() -> Result<(), String> {
     crate::reconcile::wait_for_images_ready(RECONCILE_WAIT_TIMEOUT)
@@ -269,9 +268,7 @@ pub async fn link_cli() -> Result<(), String> {
 
 #[tauri::command]
 pub async fn add_project(name: String, dir: String) -> Result<(), String> {
-    let Ok(_transition_guard) = PROJECT_TRANSITION_LOCK.try_lock() else {
-        return Err(PROJECT_TRANSITION_BUSY_ERR.to_string());
-    };
+    let _list_change = begin_project_list_change()?;
     tokio::task::spawn_blocking(move || {
         speedwave_runtime::api::cloudstorage::check_project_readable_or_err(std::path::Path::new(
             &dir,
@@ -294,6 +291,7 @@ pub(crate) fn remove_project_core(
     check_fn: &dyn Fn(&str) -> Result<(), String>,
     close_tabs_fn: &dyn Fn(&str),
     remove_fn: &dyn Fn(&str) -> Result<(), String>,
+    sync_fn: &dyn Fn(),
 ) -> Result<(), String> {
     check_fn(name)?;
     close_tabs_fn(name);
@@ -319,7 +317,11 @@ pub(crate) fn remove_project_core(
         )
     })?;
     log::info!("removing project name={name}");
-    remove_fn(name)
+    let removed = remove_fn(name);
+    if removed.is_ok() {
+        sync_fn();
+    }
+    removed
 }
 
 #[tauri::command]
@@ -327,16 +329,14 @@ pub async fn remove_project(
     name: String,
     chat_state: tauri::State<'_, crate::chat_registry::SharedChatSessions>,
 ) -> Result<(), String> {
-    let Ok(_transition_guard) = PROJECT_TRANSITION_LOCK.try_lock() else {
-        return Err(PROJECT_TRANSITION_BUSY_ERR.to_string());
-    };
+    let _list_change = begin_project_list_change()?;
     let registry = chat_state.inner().clone();
     tokio::task::spawn_blocking(move || {
         let rt = speedwave_runtime::api::runtime::detect_runtime();
         remove_project_core(
             &name,
             &rt,
-            &|n| speedwave_runtime::api::project::check_registered(n).map_err(|e| e.to_string()),
+            &check_registered_project,
             &|n| crate::chat_registry::close_project_chat_sessions(&registry, n),
             &|n| {
                 speedwave_runtime::api::project::remove_project(n).map_err(|e| {
@@ -344,6 +344,7 @@ pub async fn remove_project(
                     e.to_string()
                 })
             },
+            &crate::browser::sync_with_default_project,
         )
     })
     .await
@@ -376,6 +377,7 @@ pub async fn start_containers(
     mcp_os: tauri::State<'_, SharedMcpOs>,
     ide_bridge: tauri::State<'_, SharedIdeBridge>,
 ) -> Result<(), String> {
+    let _registered = hold_registered_project(&project).await?;
     crate::ensure_mcp_os_running(&mcp_os, &app);
     crate::ensure_ide_bridge_running(&ide_bridge, &app);
     crate::session_refresh::start_sync(app.clone());
@@ -383,7 +385,6 @@ pub async fn start_containers(
     tokio::task::spawn_blocking(move || {
         crate::secret_store_cmd::ensure_ready_for_start()?;
         ensure_images_ready()?;
-        check_registered_project(&project)?;
         crate::pii_ner_service::ensure_for_start(&project);
         crate::browser::sync_with_default_project();
         if let Ok(loaded) = settings::load_machine() {
@@ -4054,10 +4055,17 @@ mod tests {
     fn remove_project_core_happy_path() {
         let (rt, handles) = MockRuntimeBuilder::new().build();
         let removed = RefCell::new(Vec::<String>::new());
-        let result = remove_project_core("alpha", &rt, &ok_check, &|_| {}, &|n| {
-            removed.borrow_mut().push(n.to_string());
-            Ok(())
-        });
+        let result = remove_project_core(
+            "alpha",
+            &rt,
+            &ok_check,
+            &|_| {},
+            &|n| {
+                removed.borrow_mut().push(n.to_string());
+                Ok(())
+            },
+            &|| {},
+        );
         assert!(result.is_ok(), "{result:?}");
         assert_eq!(handles.ensure_ready_count(), 1);
         assert_eq!(handles.down_projects(), vec!["alpha"]);
@@ -4075,10 +4083,17 @@ mod tests {
             .with_remove_network_error("network is in use by container \"abc\"")
             .build();
         let remove_calls = RefCell::new(0u32);
-        let result = remove_project_core("alpha", &rt, &ok_check, &|_| {}, &|_| {
-            *remove_calls.borrow_mut() += 1;
-            Ok(())
-        });
+        let result = remove_project_core(
+            "alpha",
+            &rt,
+            &ok_check,
+            &|_| {},
+            &|_| {
+                *remove_calls.borrow_mut() += 1;
+                Ok(())
+            },
+            &|| {},
+        );
         let err = result.unwrap_err();
         assert!(
             err.contains("Failed to remove the networks of 'alpha'") && err.contains("in use"),
@@ -4096,10 +4111,17 @@ mod tests {
     fn remove_project_core_starts_a_stopped_engine_before_teardown() {
         let (rt, handles) = MockRuntimeBuilder::new().with_is_available(false).build();
         let removed = RefCell::new(Vec::<String>::new());
-        let result = remove_project_core("alpha", &rt, &ok_check, &|_| {}, &|n| {
-            removed.borrow_mut().push(n.to_string());
-            Ok(())
-        });
+        let result = remove_project_core(
+            "alpha",
+            &rt,
+            &ok_check,
+            &|_| {},
+            &|n| {
+                removed.borrow_mut().push(n.to_string());
+                Ok(())
+            },
+            &|| {},
+        );
         assert!(result.is_ok(), "{result:?}");
         assert_eq!(handles.ensure_ready_count(), 1);
         assert_eq!(handles.down_projects(), vec!["alpha"]);
@@ -4114,10 +4136,17 @@ mod tests {
             )
             .build();
         let remove_calls = RefCell::new(0u32);
-        let result = remove_project_core("alpha", &rt, &ok_check, &|_| {}, &|_| {
-            *remove_calls.borrow_mut() += 1;
-            Ok(())
-        });
+        let result = remove_project_core(
+            "alpha",
+            &rt,
+            &ok_check,
+            &|_| {},
+            &|_| {
+                *remove_calls.borrow_mut() += 1;
+                Ok(())
+            },
+            &|| {},
+        );
         let err = result.unwrap_err();
         assert!(
             err.contains("Failed to start the container engine to clean up 'alpha'")
@@ -4146,6 +4175,7 @@ mod tests {
                 *remove_calls.borrow_mut() += 1;
                 Ok(())
             },
+            &|| {},
         );
         assert_eq!(result.unwrap_err(), "Project 'alpha' not found");
         assert_eq!(handles.ensure_ready_count(), 0);
@@ -4155,7 +4185,7 @@ mod tests {
     }
 
     #[test]
-    fn remove_project_core_closes_the_project_tabs_before_it_stops_the_stack() {
+    fn remove_project_core_closes_tabs_then_stops_the_stack_then_removes_then_syncs_the_browser() {
         let (rt, handles) = MockRuntimeBuilder::new().build();
         let events = RefCell::new(Vec::<String>::new());
         let result = remove_project_core(
@@ -4170,11 +4200,12 @@ mod tests {
                 events.borrow_mut().push(format!("remove {n}"));
                 Ok(())
             },
+            &|| events.borrow_mut().push("sync the browser".to_string()),
         );
         assert!(result.is_ok(), "{result:?}");
         assert_eq!(
             *events.borrow(),
-            vec!["close tabs of alpha", "remove alpha"]
+            vec!["close tabs of alpha", "remove alpha", "sync the browser"]
         );
         assert_eq!(handles.down_projects(), vec!["alpha"]);
     }
@@ -4185,10 +4216,17 @@ mod tests {
             .with_fail_on_down(&["alpha"])
             .build();
         let remove_calls = RefCell::new(0u32);
-        let result = remove_project_core("alpha", &rt, &ok_check, &|_| {}, &|_| {
-            *remove_calls.borrow_mut() += 1;
-            Ok(())
-        });
+        let result = remove_project_core(
+            "alpha",
+            &rt,
+            &ok_check,
+            &|_| {},
+            &|_| {
+                *remove_calls.borrow_mut() += 1;
+                Ok(())
+            },
+            &|| {},
+        );
         assert!(result.is_err());
         let err = result.unwrap_err();
         assert!(

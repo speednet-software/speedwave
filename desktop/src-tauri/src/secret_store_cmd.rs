@@ -86,7 +86,7 @@ pub(crate) fn get_secret_store_status(
     status_of(
         data_dir,
         &state,
-        &speedwave_runtime::api::project::registered_project_names(),
+        &crate::project_cmd::registered_project_names_or_empty(),
         &notices.0,
     )
 }
@@ -97,12 +97,9 @@ pub(crate) fn reset_secret_store(
     confirmed: bool,
 ) -> Result<SecretStoreStatus, String> {
     let data_dir = speedwave_runtime::api::consts::data_dir();
-    reset_in(
-        data_dir,
-        confirmed,
-        &speedwave_runtime::api::project::registered_project_names(),
-        &notices.0,
-    )
+    let projects = speedwave_runtime::api::project::registered_project_names()
+        .map_err(|_| "The registered projects could not be read".to_string())?;
+    reset_in(data_dir, confirmed, &projects, &notices.0)
 }
 
 pub(crate) fn ensure_ready_for_start() -> Result<(), String> {

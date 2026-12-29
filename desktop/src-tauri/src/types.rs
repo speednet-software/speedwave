@@ -366,10 +366,6 @@ pub(crate) fn check_project(name: &str) -> Result<(), String> {
     speedwave_runtime::api::validation::validate_project_name(name).map_err(|e| e.to_string())
 }
 
-pub(crate) fn check_registered_project(name: &str) -> Result<(), String> {
-    speedwave_runtime::api::project::check_registered(name).map_err(|e| e.to_string())
-}
-
 #[cfg(test)]
 pub(crate) mod test_support {
     pub(crate) fn files_containing(

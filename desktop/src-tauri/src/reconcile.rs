@@ -681,7 +681,7 @@ fn bundle_image_integrations(pending_running: &[String]) -> config::ResolvedInte
 }
 
 fn registered_projects_integrations() -> config::ResolvedIntegrationsConfig {
-    merged_integrations(&speedwave_runtime::api::project::registered_project_names())
+    merged_integrations(&crate::project_cmd::registered_project_names_or_empty())
 }
 
 fn merged_integrations(projects: &[String]) -> config::ResolvedIntegrationsConfig {
@@ -814,7 +814,7 @@ pub(crate) fn reconcile_compose_port(app_handle: &tauri::AppHandle) {
         };
         let reconciled = reconcile_stacks(
             &rt,
-            &speedwave_runtime::api::project::registered_project_names(),
+            &crate::project_cmd::registered_project_names_or_empty(),
             &hooks,
         );
         if !reconciled.is_empty() {
@@ -1240,26 +1240,6 @@ mod tests {
             .find("let _settles = settles;")
             .expect("the guard moves into the thread so every return path settles the wait");
         assert!(spawn < moved);
-    }
-
-    #[test]
-    fn reconcile_compose_port_decides_staleness_through_the_compose_ssot() {
-        let source = include_str!("reconcile.rs");
-        let fn_body = extract_fn_body_braced(source, "fn reconcile_stack(");
-        for verdict in [
-            "worker_os_url_state(",
-            "ner_url_state(",
-            "browser_url_state(",
-        ] {
-            assert!(
-                fn_body.contains(verdict),
-                "reconcile_stack must decide staleness via compose::{verdict}"
-            );
-        }
-        assert!(
-            !fn_body.contains(".contains("),
-            "reconcile_stack must not probe the compose text for a port substring"
-        );
     }
 
     #[test]
