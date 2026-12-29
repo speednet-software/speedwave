@@ -8253,6 +8253,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "speedwave-claude-code-adapter"
+version = "0.0.0"
+dependencies = [
+ "log",
+ "serde",
+ "serde_json",
+ "speedwave-harness-protocol",
+]
+
+[[package]]
 name = "speedwave-crypto"
 version = "0.0.0"
 dependencies = [
@@ -8339,6 +8349,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "speedwave-harness-protocol"
+version = "0.0.0"
+dependencies = [
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "speedwave-migrations"
 version = "0.0.0"
 dependencies = [
@@ -8409,6 +8428,7 @@ dependencies = [
  "speedwave-access-policy",
  "speedwave-browser-policy",
  "speedwave-browser-protocol",
+ "speedwave-claude-code-adapter",
  "speedwave-crypto",
  "speedwave-fs",
  "speedwave-pii-engine",

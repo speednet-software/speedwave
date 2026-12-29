@@ -1,0 +1,27 @@
+[package]
+name = "speedwave-claude-code-adapter"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Harness adapter that runs Claude Code and speaks the Speedwave harness protocol"
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[lib]
+name = "speedwave_claude_code_adapter"
+path = "src/lib.rs"
+
+[[bin]]
+name = "speedwave-claude-adapter"
+path = "src/main.rs"
+
+[dependencies]
+log = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+speedwave-harness-protocol = { path = "../harness-protocol" }
+
+[lints]
+workspace = true

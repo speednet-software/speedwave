@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 /// Path inside the container where entrypoint.sh generates the MCP config.
-pub const MCP_CONFIG_PATH: &str = "/home/speedwave/.claude/mcp-config.json";
+pub const MCP_CONFIG_PATH: &str = speedwave_claude_code_adapter::MCP_CONFIG_PATH;
 
 pub(crate) const BUNDLED_PLUGIN_MARKETPLACE: &str = "claude-plugins-official";
 
@@ -478,15 +478,7 @@ pub const ANTHROPIC_MODELS: &[AnthropicModelInfo] = &[
 ];
 
 /// Default Claude Code CLI flags applied to every session.
-pub const DEFAULT_FLAGS: &[&str] = &[
-    "--dangerously-skip-permissions",
-    "--mcp-config",
-    MCP_CONFIG_PATH,
-    "--strict-mcp-config",
-    "--thinking-display",
-    "summarized",
-    "--ide",
-];
+pub const DEFAULT_FLAGS: &[&str] = speedwave_claude_code_adapter::DEFAULT_FLAGS;
 
 pub(crate) fn base_env() -> HashMap<String, String> {
     let mut env = HashMap::new();
