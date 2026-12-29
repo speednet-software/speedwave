@@ -132,35 +132,22 @@ export function piiNerDetail(pii: PiiNerHealth): string {
 }
 
 /**
- * Compose log sources of every project; another project's are prefixed with `<project>.`.
+ * Compose log sources of a project, or of every project prefixed with `<project>/`.
  * @param report - Latest system health report, or null.
- * @param activeProject - Name of the active project.
+ * @param project - Name of the project, or null for every project.
  */
 export function composeLogSources(
   report: SystemHealthReport | null,
-  activeProject: string | null
-): string[] {
-  if (!report) return [];
-  return report.projects.flatMap((p) =>
-    p.services
-      .filter((s) => s.state !== 'not_created')
-      .map((s) => (p.name === activeProject ? s.name : `${p.name}.${s.name}`))
-  );
-}
-
-/**
- * Names of the projects with containers whose logs the log command reads besides the active one.
- * @param report - Latest system health report, or null.
- * @param activeProject - Name of the active project.
- */
-export function otherLogProjects(
-  report: SystemHealthReport | null,
-  activeProject: string | null
+  project: string | null
 ): string[] {
   if (!report) return [];
   return report.projects
-    .filter((p) => p.name !== activeProject && p.services.some((s) => s.state !== 'not_created'))
-    .map((p) => p.name);
+    .filter((p) => project === null || p.name === project)
+    .flatMap((p) =>
+      p.services
+        .filter((s) => s.state !== 'not_created')
+        .map((s) => (project === null ? `${p.name}/${s.name}` : s.name))
+    );
 }
 
 /**

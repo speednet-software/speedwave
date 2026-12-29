@@ -41,9 +41,9 @@ describe('LogsViewComponent', () => {
     }).compileComponents();
 
     projectState = TestBed.inject(ProjectStateService);
-    projectState.viewProject.set('test');
 
     fixture = TestBed.createComponent(LogsViewComponent);
+    fixture.componentRef.setInput('project', 'test');
     component = fixture.componentInstance;
   });
 
@@ -231,39 +231,14 @@ describe('LogsViewComponent', () => {
     expect(error?.getAttribute('role')).toBe('alert');
   });
 
-  it('shows "No project selected" error when viewProject is null and the lifecycle has settled', async () => {
-    projectState.viewProject.set(null);
-    projectState.bootProject.set('booting');
-    projectState.setStatus('booting', 'error');
-
-    await component.ngOnInit();
-    fixture.detectChanges();
-
-    const error = fixture.nativeElement.querySelector('[data-testid="logs-error"]');
-    expect(error?.textContent).toContain('No project selected');
-  });
-
-  it('stays in loading state without an error when project lifecycle is still booting', async () => {
-    projectState.viewProject.set(null);
-    projectState.setStatus(projectState.viewProject() ?? '', 'loading');
-
-    await component.ngOnInit();
-    fixture.detectChanges();
-
-    expect(component.error()).toBe('');
-    expect(component.loading()).toBe(true);
-    expect(fixture.nativeElement.querySelector('[data-testid="logs-error"]')).toBeNull();
-  });
-
-  it('refetches logs once the project lifecycle settles after mount', async () => {
-    projectState.viewProject.set(null);
-    projectState.setStatus(projectState.viewProject() ?? '', 'loading');
+  it('refetches logs when a project settles after mount', async () => {
+    mockTauri.invokeHandler = async () => '';
     await component.ngOnInit();
     fixture.detectChanges();
     expect(component.lines()).toHaveLength(0);
 
-    projectState.viewProject.set('test');
-    projectState.setStatus(projectState.viewProject() ?? '', 'ready');
+    mockTauri.invokeHandler = async (cmd: string) =>
+      cmd === 'get_all_logs' ? MOCK_LOGS : undefined;
     (projectState as unknown as { settledListeners: Array<() => void> }).settledListeners.forEach(
       (cb) => cb()
     );
@@ -587,7 +562,6 @@ describe('LogsViewComponent — live tail and report sources', () => {
   let component: LogsViewComponent;
   let fixture: ComponentFixture<LogsViewComponent>;
   let mockTauri: MockTauriService;
-  let projectState: ProjectStateService;
 
   beforeEach(async () => {
     mockTauri = new MockTauriService();
@@ -602,10 +576,8 @@ describe('LogsViewComponent — live tail and report sources', () => {
       providers: [{ provide: TauriService, useValue: mockTauri }, provideRouter([])],
     }).compileComponents();
 
-    projectState = TestBed.inject(ProjectStateService);
-    projectState.viewProject.set('demo');
-
     fixture = TestBed.createComponent(LogsViewComponent);
+    fixture.componentRef.setInput('project', 'demo');
     component = fixture.componentInstance;
   });
 
@@ -659,32 +631,64 @@ describe('LogsViewComponent — live tail and report sources', () => {
       };
     });
 
-    it('lists the services of every project, the active project unqualified', async () => {
+    it('lists the services of the chosen project unqualified', async () => {
       await component.ngOnInit();
       fixture.detectChanges();
 
-      expect(optionValues()).toEqual(['all', 'claude', 'mcp-hub', 'other.claude']);
+      expect(optionValues()).toEqual(['all', 'claude', 'mcp-hub']);
     });
 
-    it('asks for the logs of the other projects of the report', async () => {
+    it('asks for the logs of the chosen project only', async () => {
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
 
       await component.ngOnInit();
 
-      expect(invokeSpy).toHaveBeenCalledWith('get_all_logs', {
-        project: 'demo',
-        tail: 500,
-        alsoProjects: ['other'],
-      });
+      expect(invokeSpy).toHaveBeenCalledWith('get_all_logs', { project: 'demo', tail: 500 });
+    });
+
+    it('asks for the logs of every project with a null project and prefixes the sources', async () => {
+      fixture.componentRef.setInput('project', null);
+      const invokeSpy = vi.spyOn(mockTauri, 'invoke');
+
+      await component.ngOnInit();
+      fixture.detectChanges();
+
+      expect(invokeSpy).toHaveBeenCalledWith('get_all_logs', { project: null, tail: 500 });
+      expect(optionValues()).toEqual(['all', 'demo/claude', 'demo/mcp-hub', 'other/claude']);
+    });
+
+    it('parses and filters lines whose source is a project and a service', async () => {
+      fixture.componentRef.setInput('project', null);
+      mockTauri.invokeHandler = async (cmd: string) =>
+        cmd === 'get_all_logs'
+          ? [
+              'resql/compose | [10:00:00] INFO  up',
+              'speedwave/claude | [10:00:01] INFO  ready',
+              'desktop | [10:00:02] INFO  shared',
+            ].join('\n')
+          : undefined;
+
+      await component.ngOnInit();
+      fixture.detectChanges();
+      expect(component.lines().map((l) => l.source)).toEqual([
+        'resql/compose',
+        'speedwave/claude',
+        'desktop',
+      ]);
+
+      component['setSource']('resql/compose');
+      fixture.detectChanges();
+
+      expect(component.visibleLines().map((l) => l.message)).toEqual(['up']);
     });
 
     it('keeps a selected source that has no log lines yet', async () => {
       await component.ngOnInit();
-      component['setSource']('other.claude');
+      component['setSource']('claude');
 
       await component['refresh']();
 
-      expect(component.filters().source).toBe('other.claude');
+      expect(component.filters().source).toBe('claude');
     });
   });
 

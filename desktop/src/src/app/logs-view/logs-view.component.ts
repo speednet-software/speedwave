@@ -9,6 +9,7 @@ import {
   afterNextRender,
   computed,
   inject,
+  input,
   signal,
 } from '@angular/core';
 import { TauriService } from '../services/tauri.service';
@@ -16,7 +17,7 @@ import { getAllLogs } from '../services/tauri-commands.generated';
 import { ProjectStateService } from '../services/project-state.service';
 import { HEALTH_REFRESH_INTERVAL_MS, SystemHealthService } from '../services/system-health.service';
 import { TooltipDirective } from '../shared/tooltip.directive';
-import { composeLogSources, otherLogProjects } from '../system/health-summary';
+import { composeLogSources } from '../system/health-summary';
 
 /** Log severity levels recognised by the logs-view filter chips. */
 export type LogLevel = 'all' | 'debug' | 'info' | 'warn' | 'error';
@@ -41,7 +42,7 @@ export const LOGS_TAIL_LINES = 500;
 /** Available level chips rendered in the toolbar. */
 export const LEVEL_CHIPS: readonly LogLevel[] = ['all', 'debug', 'info', 'warn', 'error'];
 
-const COMPOSE_RE = /^([\w.-]+)\s*\|\s*(.*)$/;
+const COMPOSE_RE = /^([\w./-]+)\s*\|\s*(.*)$/;
 const BRACKETED_TIME_RE =
   /^\[(\d{2}:\d{2}:\d{2}(?:\.\d+)?|\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)\]\s*(.*)$/;
 const ISO_TIME_RE =
@@ -285,6 +286,8 @@ export function sortLogLinesByTime(lines: LogLine[]): LogLine[] {
   },
 })
 export class LogsViewComponent implements OnInit, OnDestroy {
+  readonly project = input<string | null>(null);
+
   @ViewChild('logScroll') private logScroll: ElementRef<HTMLDivElement> | null = null;
 
   /** All parsed log lines from the most recent fetch. */
@@ -298,9 +301,7 @@ export class LogsViewComponent implements OnInit, OnDestroy {
   private readonly systemHealth = inject(SystemHealthService);
   /** Distinct source names found in the current log set plus `'all'`. */
   readonly sources = computed<string[]>(() => {
-    const distinct = new Set<string>(
-      composeLogSources(this.systemHealth.health(), this.projectState.viewProject())
-    );
+    const distinct = new Set<string>(composeLogSources(this.systemHealth.health(), this.project()));
     for (const line of this.lines()) distinct.add(line.source);
     return [
       'all',
@@ -402,25 +403,13 @@ export class LogsViewComponent implements OnInit, OnDestroy {
    */
   protected async refresh(silent = false): Promise<void> {
     if (silent && this.refreshInFlight) return;
-    const project = this.projectState.viewProject();
-    if (!project) {
-      if (this.projectState.status() === 'loading') {
-        if (!silent) this.loading.set(true);
-        this.error.set('');
-      } else if (!silent) {
-        this.loading.set(false);
-        this.error.set('No project selected');
-      }
-      return;
-    }
     const stickToBottom = silent ? this.isAtBottom() : true;
     if (!silent) this.loading.set(true);
     this.refreshInFlight = true;
     try {
       const raw = await getAllLogs<string>(this.tauri, {
-        project,
+        project: this.project(),
         tail: LOGS_TAIL_LINES,
-        alsoProjects: otherLogProjects(this.systemHealth.health(), project),
       });
       this.error.set('');
       if (silent && raw === this.lastRaw) return;
