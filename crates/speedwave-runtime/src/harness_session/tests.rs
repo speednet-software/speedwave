@@ -1,7 +1,6 @@
 #![expect(
     clippy::expect_used,
-    clippy::panic,
-    reason = "test assertions may unwrap, expect and panic freely"
+    reason = "test assertions may unwrap and expect freely"
 )]
 
 use super::control::{generated_title, Timeouts};

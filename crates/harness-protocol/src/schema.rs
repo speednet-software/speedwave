@@ -12,10 +12,11 @@ use crate::to_adapter::CoreMessage;
 use crate::to_core::AdapterMessage;
 
 #[derive(JsonSchema)]
-#[expect(dead_code, reason = "read by the schema generator only")]
 struct Messages {
-    adapter_to_core: AdapterMessage,
-    core_to_adapter: CoreMessage,
+    #[schemars(rename = "adapter_to_core")]
+    _adapter_to_core: AdapterMessage,
+    #[schemars(rename = "core_to_adapter")]
+    _core_to_adapter: CoreMessage,
 }
 
 /// JSON Schema of the protocol: both message directions and the limits the core enforces.

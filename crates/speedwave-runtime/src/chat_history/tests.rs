@@ -1,8 +1,4 @@
-#![expect(
-    clippy::unwrap_used,
-    clippy::panic,
-    reason = "test assertions may unwrap and panic freely"
-)]
+#![expect(clippy::unwrap_used, reason = "test assertions may unwrap freely")]
 
 use super::*;
 use crate::harness_session::{StreamEvent, ToolInput};
