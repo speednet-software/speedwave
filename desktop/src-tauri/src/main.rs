@@ -12,6 +12,8 @@ mod chat;
 mod chat_chunk;
 mod chat_registry;
 mod chat_session_cmd;
+mod claude_history;
+mod claude_history_lines;
 mod clipboard_bridge;
 mod cloudstorage_cmd;
 mod container_logs_cmd;
@@ -25,7 +27,7 @@ mod gitlab_connection_cmd;
 mod health;
 mod history;
 mod history_cmd;
-mod history_lines;
+mod history_import;
 mod http_util;
 #[cfg(test)]
 mod installer_hooks;

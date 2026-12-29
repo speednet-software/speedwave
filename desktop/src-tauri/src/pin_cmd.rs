@@ -90,7 +90,9 @@ fn get_model_hint_in(data_dir: &Path, project: &str) -> Option<String> {
         .map(|pin| speedwave_runtime::api::defaults::resolve_model_alias(&pin))
         .filter(|model| model.starts_with("claude-"));
     pin.or_else(|| {
-        crate::history::last_session_model_impl(data_dir, project, |m| m.starts_with("claude-"))
+        crate::claude_history::last_session_model_impl(data_dir, project, |m| {
+            m.starts_with("claude-")
+        })
     })
 }
 
@@ -173,7 +175,7 @@ mod tests {
     }
 
     fn write_transcript_session(data_dir: &Path, project: &str, model: &str) {
-        let dir = crate::history::sessions_dir_impl(data_dir, project);
+        let dir = crate::claude_history::sessions_dir_impl(data_dir, project);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("s1.jsonl"),

@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 
+use speedwave_runtime::api::chat_history::Recorder;
 use speedwave_runtime::api::harness_session::{ControlError, HarnessSession, PendingTitle};
 
 const TITLE_CHANGED_EVENT: &str = "chat_title_changed";
@@ -37,6 +38,7 @@ pub(crate) struct TitleState {
     known: Mutex<KnownTitle>,
     request: Mutex<RequestSlot>,
     app: Mutex<Option<AppHandle>>,
+    recorder: Mutex<Option<Recorder>>,
 }
 
 impl TitleState {
@@ -52,18 +54,20 @@ impl TitleState {
             known: Mutex::new(KnownTitle::default()),
             request: Mutex::new(RequestSlot::default()),
             app: Mutex::new(None),
+            recorder: Mutex::new(None),
         })
     }
 
-    pub(crate) fn restart(&self, app: AppHandle) {
+    pub(crate) fn restart(&self, app: AppHandle, recorder: Option<Recorder>) {
         self.reset();
         *self.app.lock().unwrap_or_else(PoisonError::into_inner) = Some(app);
+        *self.recorder.lock().unwrap_or_else(PoisonError::into_inner) = recorder;
     }
 
     pub(crate) fn refresh(&self, session_id: &str) -> bool {
         self.refresh_with(
             session_id,
-            |id| crate::history::read_session_title(&self.project, id),
+            |id| crate::claude_history::read_session_title(&self.project, id),
             self.emitter(),
         )
     }
@@ -80,7 +84,7 @@ impl TitleState {
         self.refresh_at_result_with(
             result_session_id,
             ended_in_error,
-            |id| crate::history::read_session_title(&self.project, id),
+            |id| crate::claude_history::read_session_title(&self.project, id),
             self.emitter(),
         )
     }
@@ -164,7 +168,7 @@ impl TitleState {
     fn announce_once_persisted(&self) {
         poll_persisted_title(
             |session_id| {
-                crate::history::read_session_title(&self.project, session_id)
+                crate::claude_history::read_session_title(&self.project, session_id)
                     .ok()
                     .flatten()
             },
@@ -233,6 +237,9 @@ impl TitleState {
         let Some(title) = self.record(session_id, title) else {
             return false;
         };
+        if let Some(title) = &title {
+            self.keep_in_history(title);
+        }
         let event = TitleChangedEvent {
             project: self.project.clone(),
             tab_id: self.tab_id.clone(),
@@ -254,6 +261,17 @@ impl TitleState {
         known.session_id = Some(session_id.to_string());
         known.title.clone_from(&title);
         Some(title)
+    }
+
+    fn keep_in_history(&self, title: &str) {
+        let recorder = self
+            .recorder
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(recorder) = recorder {
+            recorder.set_title(title);
+        }
     }
 
     fn lock(&self) -> MutexGuard<'_, KnownTitle> {

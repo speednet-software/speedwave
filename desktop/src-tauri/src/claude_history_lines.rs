@@ -1,17 +1,10 @@
-use serde::{Deserialize, Serialize};
+use crate::history::SubagentCall;
 use speedwave_runtime::api::harness_session::TurnUsage;
 
 const USAGE_INPUT_TOKENS: &str = "input_tokens";
 const USAGE_OUTPUT_TOKENS: &str = "output_tokens";
 const USAGE_CACHE_READ_TOKENS: &str = "cache_read_input_tokens";
 const USAGE_CACHE_WRITE_TOKENS: &str = "cache_creation_input_tokens";
-
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SubagentCall {
-    pub(crate) tool_id: String,
-    pub(crate) tool_name: String,
-    pub(crate) input_json: String,
-}
 
 pub(crate) fn subagent_calls(parsed: &serde_json::Value) -> Vec<SubagentCall> {
     let Some(blocks) = parsed["message"]["content"].as_array() else {

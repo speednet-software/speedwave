@@ -1,16 +1,17 @@
 use crate::chat_chunk::emit_chunk;
-use crate::history;
+use crate::claude_history;
 use crate::notifications::{notify_session_event, SessionEvent as Notification};
 use crate::pii_display::DisplayPolicy;
 use crate::session_info::{
     session_info_state_from, ModelSwitchFailedEvent, SessionInfoEvent, SessionInfoState,
     MODEL_SWITCH_FAILED_EVENT, SESSION_INFO_EVENT,
 };
+use speedwave_runtime::api::chat_history::{ChatHistory, Recorder, ResumeFrom, SessionStart};
 use speedwave_runtime::api::harness_session::{
     self, ControlError, HarnessSession, InstanceSlot, Resume, SessionEnd, SessionEvent,
     SessionEvents, SessionInfo, SessionRequest, StreamEvent, WireContentBlock, MODEL_SETTLE_WAIT,
 };
-use speedwave_runtime::api::{config, consts, runtime};
+use speedwave_runtime::api::{config, consts, harness, runtime};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -187,6 +188,7 @@ struct Reader {
     info_emitter: Option<SessionInfoEmitter>,
     title: Arc<crate::session_title::TitleState>,
     policy: DisplayPolicy,
+    recorder: Option<Recorder>,
 }
 
 impl Reader {
@@ -224,7 +226,11 @@ impl Reader {
         if turn_end.is_some() {
             self.hold.release();
         }
+        let recorded = self.recorder.as_ref().map(|_| event.clone());
         emit_chunk(&self.app, &self.tab_id, event, &self.policy);
+        if let (Some(recorder), Some(event)) = (&self.recorder, &recorded) {
+            recorder.record(event);
+        }
         if asks_the_person {
             self.hold.release();
             self.notify(Notification::AwaitingInput);
@@ -277,6 +283,9 @@ impl Reader {
     }
 
     fn on_end(&self, end: &SessionEnd) {
+        if let Some(recorder) = &self.recorder {
+            recorder.finish_turn();
+        }
         self.hold.release();
         end_session_info(&self.info, self.info_emitter.as_ref());
         if end.error_surfaced {
@@ -303,6 +312,7 @@ pub struct ChatSession {
     turn_hold: TurnHold,
     first_turn_gate: FirstTurnGate,
     title_state: Arc<crate::session_title::TitleState>,
+    recorder: Option<Recorder>,
 }
 
 impl ChatSession {
@@ -323,6 +333,7 @@ impl ChatSession {
             turn_hold: TurnHold::default(),
             first_turn_gate: FirstTurnGate::open(),
             title_state,
+            recorder: None,
         }
     }
 
@@ -377,6 +388,11 @@ impl ChatSession {
         model_override: Option<&str>,
     ) -> anyhow::Result<()> {
         let rt = runtime::detect_runtime();
+        let harness_slug = harness::claude_code().manifest().slug.clone();
+        let history = self.open_history();
+        if let (Some(history), Some(id)) = (&history, resume_session_id) {
+            history.check_resume(id, &harness_slug)?;
+        }
         crate::pin_cmd::ensure_effort_pin_migrated(&self.project_name)
             .map_err(|e| anyhow::anyhow!(e))?;
         let provider_kind = config::resolve_claude_config(&self.project_name)?
@@ -430,7 +446,23 @@ impl ChatSession {
             emit
         });
 
-        self.title_state.restart(app_handle.clone());
+        self.recorder = history.map(|history| {
+            history.begin_session(
+                SessionStart {
+                    harness: harness_slug,
+                    resume: resume_session_id.map(|id| ResumeFrom {
+                        session_id: id.to_string(),
+                        at_message: resume_at_uuid.map(str::to_string),
+                        title: claude_history::read_session_title(&self.project_name, id)
+                            .ok()
+                            .flatten(),
+                    }),
+                },
+                Box::new(session.clone()),
+            )
+        });
+        self.title_state
+            .restart(app_handle.clone(), self.recorder.clone());
         if let Some(id) = resume_session_id {
             self.title_state.refresh(id);
         }
@@ -447,6 +479,7 @@ impl ChatSession {
             info_emitter: self.session_info_emitter.clone(),
             title: self.title_state.clone(),
             policy: crate::pii_display::load_display_policy(consts::data_dir(), &self.project_name),
+            recorder: self.recorder.clone(),
         };
         self.drain_handles
             .push(std::thread::spawn(move || reader.run(events)));
@@ -455,13 +488,28 @@ impl ChatSession {
             self.spawn_session_info_probe(&session, emit, provider_kind);
         }
 
+        crate::history_import::spawn(&self.project_name, session.clone(), self.stopping.clone());
+
         self.session_log_path = Some(session_log_path);
         self.session = Some(session);
         Ok(())
     }
 
+    fn open_history(&self) -> Option<ChatHistory> {
+        match ChatHistory::open(consts::data_dir(), &self.project_name) {
+            Ok(history) => Some(history),
+            Err(e) => {
+                log::warn!(
+                    "the chat history of project={} is not kept: {e}",
+                    self.project_name
+                );
+                None
+            }
+        }
+    }
+
     fn resume_snapshot(&self, session_id: &str) -> Option<harness_session::ResumeSnapshot> {
-        match history::compute_resume_snapshot(&self.project_name, session_id) {
+        match claude_history::compute_resume_snapshot(&self.project_name, session_id) {
             Ok(snapshot) => Some(snapshot.for_harness()),
             Err(e) => {
                 log::warn!("resume snapshot for session {session_id} unavailable: {e}");
@@ -523,15 +571,21 @@ impl ChatSession {
 
     pub fn send_message(&self, blocks: &[WireContentBlock]) -> anyhow::Result<()> {
         let session = self.harness()?;
-        self.turn_hold.hold();
-        if let Err(e) = session.send_message(blocks) {
-            self.turn_hold.release();
-            return Err(e.into());
-        }
         let joined: String = blocks
             .iter()
             .map(|WireContentBlock::Text { text }| text.as_str())
             .collect();
+        self.turn_hold.hold();
+        if let Some(recorder) = &self.recorder {
+            recorder.record_user_message(&joined);
+        }
+        if let Err(e) = session.send_message(blocks) {
+            self.turn_hold.release();
+            if let Some(recorder) = &self.recorder {
+                recorder.forget_last_user_message();
+            }
+            return Err(e.into());
+        }
         self.title_state.request_for_message(&joined, &session);
         Ok(())
     }

@@ -3,66 +3,12 @@ use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
+use crate::history::{
+    ConversationMessage, ConversationSummary, ConversationTranscript, MessageBlock, SubagentCall,
+};
+use serde::Deserialize;
 use speedwave_runtime::api::consts;
 use speedwave_runtime::api::harness_session::{self, TurnOrigin, TurnUsage};
-
-#[derive(Serialize, Deserialize, Debug, Clone)]
-pub struct ConversationSummary {
-    pub session_id: String,
-    pub timestamp: Option<String>,
-    pub title: Option<String>,
-    pub preview: String,
-    pub message_count: usize,
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone)]
-#[serde(tag = "type")]
-pub enum MessageBlock {
-    #[serde(rename = "text")]
-    Text { content: String },
-    #[serde(rename = "thinking")]
-    Thinking { content: String },
-    #[serde(rename = "tool_use")]
-    ToolUse {
-        tool_id: String,
-        tool_name: String,
-        input: String,
-        result: Option<String>,
-        is_error: bool,
-        #[serde(default)]
-        activities: Vec<crate::history_lines::SubagentCall>,
-    },
-    #[serde(rename = "error")]
-    Error { content: String },
-    #[serde(rename = "control_chip")]
-    ControlChip { command: String, argument: String },
-    #[serde(rename = "turn_origin")]
-    TurnOrigin { origin: TurnOrigin },
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone)]
-pub struct ConversationMessage {
-    pub role: String,
-    pub content: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub blocks: Option<Vec<MessageBlock>>,
-    pub timestamp: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub uuid: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub usage: Option<TurnUsage>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub response_ids: Option<Vec<String>>,
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone)]
-pub struct ConversationTranscript {
-    pub session_id: String,
-    pub messages: Vec<ConversationMessage>,
-}
 
 pub(crate) fn sessions_dir_impl(data_dir: &Path, project: &str) -> PathBuf {
     let projects_dir =
@@ -135,21 +81,22 @@ impl TranscriptDedupe {
         msg: &ConversationMessage,
         position: usize,
     ) -> bool {
-        let tool_ids: Vec<(usize, &str)> = if crate::history_lines::is_sidechain_event(parsed) {
-            Vec::new()
-        } else {
-            msg.blocks
-                .iter()
-                .flatten()
-                .enumerate()
-                .filter_map(|(index, block)| match block {
-                    MessageBlock::ToolUse { tool_id, .. } if !tool_id.is_empty() => {
-                        Some((index, tool_id.as_str()))
-                    }
-                    _ => None,
-                })
-                .collect()
-        };
+        let tool_ids: Vec<(usize, &str)> =
+            if crate::claude_history_lines::is_sidechain_event(parsed) {
+                Vec::new()
+            } else {
+                msg.blocks
+                    .iter()
+                    .flatten()
+                    .enumerate()
+                    .filter_map(|(index, block)| match block {
+                        MessageBlock::ToolUse { tool_id, .. } if !tool_id.is_empty() => {
+                            Some((index, tool_id.as_str()))
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            };
         if msg.role == "assistant" {
             let has_new_call = tool_ids.iter().any(|(_, id)| !self.calls.contains_key(*id));
             let repeats_previous = self
@@ -216,7 +163,8 @@ impl HeadTally {
 }
 
 fn counted_candidate(line: &str) -> Option<(serde_json::Value, ConversationMessage)> {
-    let parsed = parse_jsonl_line(line).filter(|p| !crate::history_lines::is_sidechain_event(p));
+    let parsed =
+        parse_jsonl_line(line).filter(|p| !crate::claude_history_lines::is_sidechain_event(p));
     let msg = parsed.as_ref().and_then(parse_jsonl_entry);
     parsed.zip(msg)
 }
@@ -555,7 +503,7 @@ fn parse_assistant_message(parsed: &serde_json::Value) -> Option<ConversationMes
     }
 
     let model = message["model"].as_str().map(String::from);
-    let main_thread = !crate::history_lines::is_sidechain_event(parsed);
+    let main_thread = !crate::claude_history_lines::is_sidechain_event(parsed);
     let response_id = message["id"]
         .as_str()
         .filter(|id| !id.is_empty())
@@ -566,7 +514,7 @@ fn parse_assistant_message(parsed: &serde_json::Value) -> Option<ConversationMes
             Some(response_id.into_iter().collect::<Vec<_>>()),
             message
                 .get("usage")
-                .and_then(crate::history_lines::turn_usage_from_jsonl),
+                .and_then(crate::claude_history_lines::turn_usage_from_jsonl),
         )
     } else {
         (line_uuid, None, None)
@@ -648,7 +596,7 @@ fn attach_tool_results(
     let Some(blocks) = parsed["message"]["content"].as_array() else {
         return;
     };
-    let main_thread = !crate::history_lines::is_sidechain_event(parsed);
+    let main_thread = !crate::claude_history_lines::is_sidechain_event(parsed);
     for block in blocks
         .iter()
         .filter(|b| b["type"].as_str() == Some("tool_result"))
@@ -665,7 +613,7 @@ fn attach_tool_results(
             Some(MessageBlock::ToolUse {
                 result, is_error, ..
             }) => {
-                *result = Some(crate::history_lines::tool_result_text(block));
+                *result = Some(crate::claude_history_lines::tool_result_text(block));
                 *is_error = block["is_error"].as_bool().unwrap_or(false);
             }
             _ => log::debug!(
@@ -677,10 +625,8 @@ fn attach_tool_results(
 
 const MAX_TRANSCRIPT_LINES: usize = 10_000;
 
-fn read_subagent_calls(
-    session_dir: &Path,
-) -> HashMap<String, Vec<crate::history_lines::SubagentCall>> {
-    let mut by_parent: HashMap<String, Vec<crate::history_lines::SubagentCall>> = HashMap::new();
+fn read_subagent_calls(session_dir: &Path) -> HashMap<String, Vec<SubagentCall>> {
+    let mut by_parent: HashMap<String, Vec<SubagentCall>> = HashMap::new();
     let Ok(entries) = fs::read_dir(session_dir.join("subagents")) else {
         return by_parent;
     };
@@ -723,7 +669,7 @@ fn read_subagent_calls(
             .map_while(Result::ok)
             .filter_map(|line| parse_jsonl_line(&line))
             .filter(|parsed| parsed["type"].as_str() == Some("assistant"))
-            .flat_map(|parsed| crate::history_lines::subagent_calls(&parsed));
+            .flat_map(|parsed| crate::claude_history_lines::subagent_calls(&parsed));
         by_parent.entry(parent).or_default().extend(calls);
     }
     by_parent
@@ -731,7 +677,7 @@ fn read_subagent_calls(
 
 fn attach_subagent_calls(
     messages: &mut [ConversationMessage],
-    mut by_parent: HashMap<String, Vec<crate::history_lines::SubagentCall>>,
+    mut by_parent: HashMap<String, Vec<SubagentCall>>,
 ) {
     for message in messages {
         for block in message.blocks.iter_mut().flatten() {
@@ -786,7 +732,7 @@ pub fn list_conversations(project: &str) -> anyhow::Result<Vec<ConversationSumma
     list_conversations_impl(consts::data_dir(), project)
 }
 
-fn list_conversations_impl(
+pub(crate) fn list_conversations_impl(
     data_dir: &Path,
     project: &str,
 ) -> anyhow::Result<Vec<ConversationSummary>> {
@@ -1022,11 +968,7 @@ fn is_turn_origin_message(msg: &ConversationMessage) -> bool {
     )
 }
 
-pub fn get_conversation(project: &str, session_id: &str) -> anyhow::Result<ConversationTranscript> {
-    get_conversation_impl(consts::data_dir(), project, session_id)
-}
-
-fn get_conversation_impl(
+pub(crate) fn get_conversation_impl(
     data_dir: &Path,
     project: &str,
     session_id: &str,
@@ -1046,7 +988,7 @@ fn get_conversation_impl(
             continue;
         };
         attach_tool_results(&parsed, &mut messages, &dedupe.calls);
-        if crate::history_lines::is_sidechain_event(&parsed) {
+        if crate::claude_history_lines::is_sidechain_event(&parsed) {
             continue;
         }
         if let Some(msg) = parse_jsonl_entry(&parsed) {
@@ -1103,7 +1045,7 @@ fn absorb_response(turn: &mut ConversationMessage, next: ConversationMessage) {
     }
     if !already_counted {
         turn.usage = match (turn.usage, next.usage) {
-            (Some(counted), Some(added)) => Some(crate::history_lines::plus(counted, added)),
+            (Some(counted), Some(added)) => Some(crate::claude_history_lines::plus(counted, added)),
             (counted, added) => counted.or(added),
         };
     }
@@ -1120,7 +1062,7 @@ pub fn get_project_memory(project: &str) -> anyhow::Result<String> {
     get_project_memory_impl(consts::data_dir(), project)
 }
 
-fn get_project_memory_impl(data_dir: &Path, project: &str) -> anyhow::Result<String> {
+pub(crate) fn get_project_memory_impl(data_dir: &Path, project: &str) -> anyhow::Result<String> {
     let path = sessions_dir_impl(data_dir, project)
         .join("memory")
         .join("MEMORY.md");
@@ -1131,11 +1073,7 @@ fn get_project_memory_impl(data_dir: &Path, project: &str) -> anyhow::Result<Str
     }
 }
 
-pub fn delete_conversation(project: &str, session_id: &str) -> anyhow::Result<()> {
-    delete_conversation_impl(consts::data_dir(), project, session_id)
-}
-
-fn delete_conversation_impl(
+pub(crate) fn delete_conversation_impl(
     data_dir: &Path,
     project: &str,
     session_id: &str,
@@ -1501,16 +1439,17 @@ fn resume_snapshot_from_end(
                     }
                 }
             }
-            "assistant" if !crate::history_lines::is_sidechain_event(&parsed) => {
+            "assistant" if !crate::claude_history_lines::is_sidechain_event(&parsed) => {
                 if tracker.resolve().is_none() {
                     if let Some(model) = parsed["message"]["model"].as_str() {
                         tracker.observe_assistant(model);
                     }
                 }
                 if context_usage.is_none() {
-                    context_usage =
-                        crate::history_lines::turn_usage_from_jsonl(&parsed["message"]["usage"])
-                            .filter(|u| *u != TurnUsage::default());
+                    context_usage = crate::claude_history_lines::turn_usage_from_jsonl(
+                        &parsed["message"]["usage"],
+                    )
+                    .filter(|u| *u != TurnUsage::default());
                 }
             }
             _ => {}
@@ -3944,26 +3883,6 @@ mod tests {
     }
 
     #[test]
-    fn conversation_message_fields_match_ts_mirror() {
-        let ts = include_str!("../../src/src/app/models/chat.ts");
-        let message = ConversationMessage {
-            role: "assistant".to_string(),
-            content: String::new(),
-            blocks: Some(Vec::new()),
-            timestamp: None,
-            uuid: Some("msg_1".to_string()),
-            model: Some("claude-a".to_string()),
-            usage: Some(TurnUsage::default()),
-            response_ids: Some(vec!["msg_1".to_string()]),
-        };
-        let ts_fields: Vec<&str> = crate::ts_mirror::ts_interface_fields(ts, "ConversationMessage")
-            .into_iter()
-            .map(|f| f.trim_end_matches('?'))
-            .collect();
-        assert_eq!(crate::ts_mirror::rust_fields(&message), ts_fields);
-    }
-
-    #[test]
     fn get_conversation_keeps_a_repeated_tool_call_after_its_result() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = setup_sessions_dir(tmp.path(), "proj");
@@ -4126,9 +4045,7 @@ mod tests {
 
     const SUBAGENT_META: &str = r#"{"agentType":"general-purpose","description":"d","toolUseId":"toolu_agent","spawnDepth":1,"requestShape":"foreground"}"#;
 
-    fn agent_activities(
-        transcript: &ConversationTranscript,
-    ) -> Vec<crate::history_lines::SubagentCall> {
+    fn agent_activities(transcript: &ConversationTranscript) -> Vec<SubagentCall> {
         transcript
             .messages
             .iter()
@@ -4167,7 +4084,7 @@ mod tests {
         );
         assert_eq!(
             agent_activities(&transcript),
-            vec![crate::history_lines::SubagentCall {
+            vec![SubagentCall {
                 tool_id: "toolu_sub".to_string(),
                 tool_name: "Bash".to_string(),
                 input_json: r#"{"command":"ls"}"#.to_string(),
@@ -4237,20 +4154,6 @@ mod tests {
     }
 
     #[test]
-    fn subagent_call_fields_match_ts_mirror() {
-        let ts = include_str!("../../src/src/app/models/chat.ts");
-        let call = crate::history_lines::SubagentCall {
-            tool_id: String::new(),
-            tool_name: String::new(),
-            input_json: String::new(),
-        };
-        assert_eq!(
-            crate::ts_mirror::rust_fields(&call),
-            crate::ts_mirror::ts_interface_fields(ts, "SubagentCall")
-        );
-    }
-
-    #[test]
     fn get_conversation_keeps_the_text_of_a_user_message_that_also_holds_a_tool_result() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = setup_sessions_dir(tmp.path(), "proj");
@@ -4309,84 +4212,6 @@ mod tests {
             keys
         };
         assert_eq!(fields(&history), fields(&live));
-    }
-
-    #[test]
-    fn history_tool_use_fields_match_ts_mirror() {
-        let ts = include_str!("../../src/src/app/models/state-tree.ts");
-        let block = MessageBlock::ToolUse {
-            tool_id: "toolu_1".to_string(),
-            tool_name: "Read".to_string(),
-            input: "{}".to_string(),
-            result: None,
-            is_error: false,
-            activities: Vec::new(),
-        };
-        let mut expected: Vec<&str> = crate::ts_mirror::ts_interface_fields(ts, "ToolUseState");
-        expected.push("type");
-        expected.push("activities");
-        expected.sort_unstable();
-        assert_eq!(crate::ts_mirror::rust_fields(&block), expected);
-        assert!(
-            include_str!("../../src/src/app/models/chat.ts")
-                .contains("  activities: readonly SubagentCall[];"),
-            "HistoryToolUse must declare the activities of a subagent call"
-        );
-    }
-
-    #[test]
-    fn history_message_block_variants_match_ts_mirror() {
-        let ts = include_str!("../../src/src/app/models/chat.ts");
-        let samples = [
-            MessageBlock::Text {
-                content: String::new(),
-            },
-            MessageBlock::Thinking {
-                content: String::new(),
-            },
-            MessageBlock::Error {
-                content: String::new(),
-            },
-            MessageBlock::ControlChip {
-                command: String::new(),
-                argument: String::new(),
-            },
-            MessageBlock::TurnOrigin {
-                origin: TurnOrigin::Scheduled,
-            },
-            MessageBlock::ToolUse {
-                tool_id: String::new(),
-                tool_name: String::new(),
-                input: String::new(),
-                result: None,
-                is_error: false,
-                activities: Vec::new(),
-            },
-        ];
-        let union = crate::ts_mirror::ts_tagged_union(ts, "HistoryMessageBlock");
-        assert_eq!(union.named, ["HistoryToolUse"]);
-        let mut rust_tags = Vec::new();
-        for sample in &samples {
-            let json = serde_json::to_value(sample).unwrap();
-            let tag = json["type"].as_str().unwrap().to_string();
-            if tag == "tool_use" {
-                assert!(ts.contains(
-                    "export interface HistoryToolUse extends ToolUseState {\n  type: 'tool_use';"
-                ));
-            } else {
-                assert_eq!(
-                    union.inline.get(&tag),
-                    Some(&crate::ts_mirror::rust_fields(sample)),
-                    "HistoryMessageBlock member `{tag}` must carry the fields of the Rust variant"
-                );
-            }
-            rust_tags.push(tag);
-        }
-        let mut ts_tags: Vec<String> = union.inline.keys().cloned().collect();
-        ts_tags.push("tool_use".to_string());
-        ts_tags.sort_unstable();
-        rust_tags.sort_unstable();
-        assert_eq!(rust_tags, ts_tags);
     }
 
     const RESUME_TRANSCRIPT: &str =
@@ -5715,22 +5540,6 @@ mod tests {
         assert!(
             ts.contains("type: 'chip'"),
             "TS normalizeHistoryBlocks must map control_chip to the chip view-model (type: 'chip')"
-        );
-    }
-
-    #[test]
-    fn conversation_summary_fields_match_ts_mirror() {
-        let ts = include_str!("../../src/src/app/models/chat.ts");
-        let summary = ConversationSummary {
-            session_id: "s1".to_string(),
-            timestamp: None,
-            title: None,
-            preview: String::new(),
-            message_count: 0,
-        };
-        assert_eq!(
-            crate::ts_mirror::rust_fields(&summary),
-            crate::ts_mirror::ts_interface_fields(ts, "ConversationSummary")
         );
     }
 
