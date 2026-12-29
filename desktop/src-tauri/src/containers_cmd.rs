@@ -106,7 +106,25 @@ pub(crate) fn apply_to_stack(
     intent: settings::Intent,
     stop: settings::Stop,
 ) -> Result<(), settings::ApplyError> {
-    let _registered = hold_project_for_apply(project).map_err(prepare_error)?;
+    apply_to_stack_holding(rt, project, intent, stop, hold_project_for_apply)
+}
+
+pub(crate) fn apply_converging(
+    rt: &speedwave_runtime::api::runtime::LockedRuntime,
+    project: &str,
+    expected: Option<settings::PlanId>,
+) -> Result<settings::Applied, settings::ApplyError> {
+    apply_converging_holding(rt, project, expected, hold_project_for_apply)
+}
+
+fn apply_to_stack_holding<G>(
+    rt: &speedwave_runtime::api::runtime::LockedRuntime,
+    project: &str,
+    intent: settings::Intent,
+    stop: settings::Stop,
+    hold: impl FnOnce(&str) -> Result<G, String>,
+) -> Result<(), settings::ApplyError> {
+    let _held = hold(project).map_err(prepare_error)?;
     prepare_for_apply(project).map_err(prepare_error)?;
     apply_prepared(
         rt,
@@ -116,12 +134,13 @@ pub(crate) fn apply_to_stack(
     .map(|_| ())
 }
 
-pub(crate) fn apply_converging(
+fn apply_converging_holding<G>(
     rt: &speedwave_runtime::api::runtime::LockedRuntime,
     project: &str,
     expected: Option<settings::PlanId>,
+    hold: impl FnOnce(&str) -> Result<G, String>,
 ) -> Result<settings::Applied, settings::ApplyError> {
-    let _registered = hold_project_for_apply(project).map_err(prepare_error)?;
+    let _held = hold(project).map_err(prepare_error)?;
     prepare_running_stack(project);
     apply_prepared(
         rt,
@@ -150,10 +169,24 @@ pub(crate) fn ensure_exec_healthy(
     project: &str,
     container: &str,
 ) -> anyhow::Result<()> {
-    let _registered = hold_project_for_apply(project).map_err(anyhow::Error::msg)?;
+    ensure_exec_healthy_holding(rt, project, container, hold_project_for_apply)
+}
+
+fn ensure_exec_healthy_holding<G>(
+    rt: &speedwave_runtime::api::runtime::LockedRuntime,
+    project: &str,
+    container: &str,
+    hold: impl FnOnce(&str) -> Result<G, String>,
+) -> anyhow::Result<()> {
     let bridges = crate::reconcile::current_bridges_info();
     let recovery = settings::ApplyInput::new(settings::Intent::Recreate).with_bridges(&bridges);
-    speedwave_runtime::api::runtime::ensure_exec_healthy(rt, project, container, &recovery)
+    speedwave_runtime::api::runtime::ensure_exec_healthy_guarded(
+        rt,
+        project,
+        container,
+        &recovery,
+        || hold(project).map_err(anyhow::Error::msg),
+    )
 }
 
 fn prepare_for_apply(project: &str) -> Result<(), String> {
@@ -4118,21 +4151,31 @@ mod tests {
         assert_eq!(*removed.borrow(), vec!["alpha"]);
     }
 
-    static PROJECT_LIST_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    fn serialise_project_list_tests() -> std::sync::MutexGuard<'static, ()> {
-        PROJECT_LIST_TESTS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    fn change_in_progress(_: &str) -> Result<(), String> {
+        Err("A project change is in progress. Try again when it has finished.".to_string())
     }
 
     #[test]
-    fn an_exec_recovery_is_refused_while_a_project_removal_holds_the_list() {
-        let _serial = serialise_project_list_tests();
+    fn a_healthy_container_is_probed_while_a_project_change_runs() {
         let (rt, handles) = MockRuntimeBuilder::new().build();
-        let removal = begin_project_list_change().unwrap();
 
-        let refused = ensure_exec_healthy(&rt, "alpha", "speedwave-alpha-claude").unwrap_err();
+        let probed =
+            ensure_exec_healthy_holding(&rt, "alpha", "speedwave-alpha-claude", change_in_progress);
+
+        assert!(probed.is_ok(), "{probed:?}");
+        assert!(handles.down_projects().is_empty());
+        assert!(!handles.was_recreated());
+    }
+
+    #[test]
+    fn an_exec_recovery_is_refused_while_a_project_change_runs() {
+        let (rt, handles) = MockRuntimeBuilder::new()
+            .push_exec_piped_failure("cannot exec in a stopped state")
+            .build();
+
+        let refused =
+            ensure_exec_healthy_holding(&rt, "alpha", "speedwave-alpha-claude", change_in_progress)
+                .unwrap_err();
 
         assert!(
             refused
@@ -4140,19 +4183,23 @@ mod tests {
                 .contains("project change is in progress"),
             "{refused}"
         );
-        assert!(handles.down_projects().is_empty());
-        drop(removal);
+        assert!(!handles.was_recreated());
     }
 
     #[test]
-    fn a_stack_apply_is_refused_while_a_project_removal_holds_the_list() {
-        let _serial = serialise_project_list_tests();
+    fn a_stack_apply_is_refused_while_a_project_change_runs() {
         let (rt, handles) = MockRuntimeBuilder::new().build();
-        let removal = begin_project_list_change().unwrap();
 
-        let started = apply_to_stack(&rt, "alpha", settings::Intent::Start, settings::Stop::Never)
-            .unwrap_err();
-        let converged = apply_converging(&rt, "alpha", None).unwrap_err();
+        let started = apply_to_stack_holding(
+            &rt,
+            "alpha",
+            settings::Intent::Start,
+            settings::Stop::Never,
+            change_in_progress,
+        )
+        .unwrap_err();
+        let converged =
+            apply_converging_holding(&rt, "alpha", None, change_in_progress).unwrap_err();
 
         assert!(
             started
@@ -4167,7 +4214,6 @@ mod tests {
             "{converged}"
         );
         assert!(handles.down_projects().is_empty());
-        drop(removal);
     }
 
     #[test]

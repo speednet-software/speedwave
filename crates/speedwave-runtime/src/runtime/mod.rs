@@ -793,7 +793,20 @@ pub fn ensure_exec_healthy(
     container: &str,
     recovery: &crate::settings::ApplyInput<'_>,
 ) -> anyhow::Result<()> {
+    ensure_exec_healthy_guarded(runtime, project, container, recovery, || Ok(()))
+}
+
+/// Like `ensure_exec_healthy`, but `guard` runs only when a recovery is needed and
+/// its result is held while the stack is recovered. A healthy container never calls it.
+pub fn ensure_exec_healthy_guarded<G>(
+    runtime: &LockedRuntime,
+    project: &str,
+    container: &str,
+    recovery: &crate::settings::ApplyInput<'_>,
+    guard: impl FnOnce() -> anyhow::Result<G>,
+) -> anyhow::Result<()> {
     ensure_exec_healthy_with(runtime, project, container, |runtime| {
+        let _held = guard()?;
         crate::settings::apply_with(runtime, project, recovery)
             .map(|_| ())
             .map_err(anyhow::Error::from)
@@ -3007,6 +3020,34 @@ services:
             !handles.was_recreated(),
             "compose_up_recreate should NOT be called when container is healthy"
         );
+    }
+
+    #[test]
+    fn test_ensure_exec_healthy_guarded_never_runs_the_guard_for_a_healthy_container() {
+        let (rt, handles) = MockRuntimeBuilder::new().build();
+        let guard_runs = std::cell::Cell::new(0);
+        let recovery = crate::settings::ApplyInput::new(crate::settings::Intent::Recreate);
+        ensure_exec_healthy_guarded(&rt, "proj", "container", &recovery, || {
+            guard_runs.set(guard_runs.get() + 1);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(guard_runs.get(), 0);
+        assert!(!handles.was_recreated());
+    }
+
+    #[test]
+    fn test_ensure_exec_healthy_guarded_refused_guard_stops_the_recovery() {
+        let (rt, handles) = MockRuntimeBuilder::new()
+            .push_exec_piped_failure(STALE_MOUNT_STDERR)
+            .build();
+        let recovery = crate::settings::ApplyInput::new(crate::settings::Intent::Recreate);
+        let err = ensure_exec_healthy_guarded(&rt, "proj", "container", &recovery, || {
+            Err::<(), _>(anyhow::anyhow!("a project change is in progress"))
+        })
+        .unwrap_err();
+        assert!(err.to_string().contains("a project change is in progress"));
+        assert!(!handles.was_recreated());
     }
 
     #[test]
