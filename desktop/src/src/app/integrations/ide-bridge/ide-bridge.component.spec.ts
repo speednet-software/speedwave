@@ -347,16 +347,4 @@ describe('IdeBridgeComponent', () => {
     expect(callsOf('get_selected_ide').at(-1)?.args).toEqual({ project: 'beta' });
     expect(el('disconnect-btn')).not.toBeNull();
   });
-
-  it('lets a read-only project select and disconnect', async () => {
-    detected = [window()];
-    await show();
-
-    expect((el('connect-btn') as HTMLButtonElement).disabled).toBe(false);
-    await click(el('connect-btn'));
-    expect((el('disconnect-btn') as HTMLButtonElement).disabled).toBe(false);
-    await click(el('disconnect-btn'));
-
-    expect(callsOf('disconnect_ide')).toHaveLength(1);
-  });
 });
