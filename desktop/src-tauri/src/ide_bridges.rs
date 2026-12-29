@@ -8,7 +8,7 @@ use crate::types::check_project;
 use speedwave_runtime::api::settings;
 
 pub(crate) enum BridgeSlot {
-    Running(IdeBridge),
+    Running(Box<IdeBridge>),
     Failed(String),
 }
 
@@ -128,7 +128,7 @@ fn place(
     match started {
         Ok(bridge) if running => Some(bridge),
         Ok(bridge) => {
-            bridges.insert(project.to_string(), BridgeSlot::Running(bridge));
+            bridges.insert(project.to_string(), BridgeSlot::Running(Box::new(bridge)));
             None
         }
         Err(_) if running => None,
@@ -198,6 +198,7 @@ fn stop(bridge: &mut IdeBridge, project: &str) {
 }
 
 #[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "test code asserts via unwrap")]
 mod tests {
     use super::*;
 

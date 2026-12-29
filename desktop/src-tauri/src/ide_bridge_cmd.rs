@@ -165,6 +165,7 @@ fn project_to_release(
 }
 
 #[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "test code asserts via unwrap")]
 mod tests {
     use super::*;
 
