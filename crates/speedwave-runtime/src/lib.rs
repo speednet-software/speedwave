@@ -418,8 +418,8 @@ pub mod api {
             HistoryBlock, HistoryMessage, HistoryRole, InstanceSlot, ModelRow, ModelSwitchOutcome,
             NormalizedToolInput, OpenError, OperationError, OperationFailure, PendingTitle, Resume,
             ResumeSnapshot, SessionEnd, SessionError, SessionEvent, SessionEvents, SessionInfo,
-            SessionLog, SessionRequest, SlashCommand, SlashKind, StreamEvent, SubagentCall, TaskState,
-            ToolInput, ToolKind, TurnOrigin, TurnUsage, WireContentBlock, WorkflowAgent,
+            SessionLog, SessionRequest, SlashCommand, SlashKind, StreamEvent, SubagentCall,
+            TaskState, ToolInput, ToolKind, TurnOrigin, TurnUsage, WireContentBlock, WorkflowAgent,
             WorkflowPhase, MAX_MODEL_LEN, MODEL_SETTLE_WAIT,
         };
     }
