@@ -1,19 +1,13 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { By } from '@angular/platform-browser';
 import { Router, RouterModule } from '@angular/router';
 import { SettingsComponent } from './settings.component';
-import { LlmProviderComponent } from './llm-provider/llm-provider.component';
-import { SecuritySectionComponent } from './security-section/security-section.component';
 import { TauriService } from '../services/tauri.service';
 import { FeatureFlagsService } from '../services/feature-flags.service';
-import { ProjectStateService } from '../services/project-state.service';
-import { PendingChangesService } from '../services/pending-changes.service';
 import { ThemeService, THEME_IDS, THEME_MODES } from '../services/theme.service';
 import { MockTauriService } from '../testing/mock-tauri.service';
 import { FakeFeatureFlagsService } from '../testing/fake-feature-flags.service';
-import { createDeferred } from '../testing/deferred';
 import { SettingsDirtyService } from './settings-dirty.service';
 
 function setupMockTauri(mockTauri: MockTauriService): void {
@@ -81,16 +75,6 @@ describe('SettingsComponent', () => {
     expect(fixture.nativeElement.querySelector('app-pending-changes-bar')).toBeNull();
   });
 
-  it('viewProject starts as null', () => {
-    expect(component.viewProject()).toBeNull();
-  });
-
-  it('viewProject reflects the project state service signal', () => {
-    const projectState = TestBed.inject(ProjectStateService);
-    projectState.viewProject.set('test-project');
-    expect(component.viewProject()).toBe('test-project');
-  });
-
   it('renders the system-health link in the header (mockup-aligned)', async () => {
     component.ngOnInit();
     await fixture.whenStable();
@@ -111,13 +95,23 @@ describe('SettingsComponent', () => {
     expect(healthEl).toBeNull();
   });
 
-  it('renders LlmProviderComponent', async () => {
+  it('renders no project settings sections', async () => {
     component.ngOnInit();
     await fixture.whenStable();
     fixture.changeDetectorRef.markForCheck();
     fixture.detectChanges();
-    const llmEl = fixture.nativeElement.querySelector('app-llm-provider');
-    expect(llmEl).not.toBeNull();
+    for (const selector of ['app-llm-provider', 'app-security-section', 'app-access-section']) {
+      expect(fixture.nativeElement.querySelector(selector)).toBeNull();
+    }
+  });
+
+  it('renders the link to the settings of one project next to the system-health link', async () => {
+    fixture.detectChanges();
+    const link = fixture.nativeElement.querySelector('[data-testid="settings-projects-link"]');
+    expect(link.getAttribute('href')).toBe('/projects');
+    expect(link.nextElementSibling?.nextElementSibling?.getAttribute('data-testid')).toBe(
+      'settings-system-health-link'
+    );
   });
 
   it('renders AdvancedSectionComponent', () => {
@@ -130,8 +124,8 @@ describe('SettingsComponent', () => {
     ['transcription', 'app-transcription-section'],
     ['notifications', 'app-notifications-section'],
     ['sleep', 'app-sleep-section'],
-    ['read-only integrations', 'app-access-section'],
-    ['security', 'app-security-section'],
+    ['plugin catalog', 'app-plugin-catalog'],
+    ['update', 'app-update-section'],
     ['experimental features', 'app-experimental-section'],
   ])('renders the %s section whichever flags are on', (_name, selector) => {
     fixture.detectChanges();
@@ -163,16 +157,23 @@ describe('SettingsComponent', () => {
     expect(fixture.nativeElement.querySelector('app-telemetry-section')).toBeNull();
   });
 
-  it('places Experimental features after Update and directly above Advanced', () => {
+  it('renders the sections in the specified order', () => {
+    flags.setFlag('telemetry_settings', true);
     fixture.detectChanges();
     const tags = Array.from(
       (fixture.nativeElement as HTMLElement).querySelectorAll(
-        'app-update-section, app-experimental-section, app-advanced-section'
+        'app-plugin-catalog, app-update-section, app-notifications-section, app-sleep-section, app-transcription-section, [data-testid="settings-section-appearance"], app-experimental-section, app-telemetry-section, app-advanced-section'
       )
-    ).map((el) => el.tagName.toLowerCase());
+    ).map((el) => el.getAttribute('data-testid') ?? el.tagName.toLowerCase());
     expect(tags).toEqual([
+      'app-plugin-catalog',
       'app-update-section',
+      'app-notifications-section',
+      'app-sleep-section',
+      'app-transcription-section',
+      'settings-section-appearance',
       'app-experimental-section',
+      'app-telemetry-section',
       'app-advanced-section',
     ]);
   });
@@ -244,280 +245,6 @@ describe('SettingsComponent', () => {
     }
   });
 
-  it('viewing another project updates the child project input', () => {
-    const projectState = TestBed.inject(ProjectStateService);
-    projectState.viewProject.set('test-project');
-    fixture.detectChanges();
-
-    projectState.viewProject.set('other-project');
-    fixture.detectChanges();
-
-    const llmProvider = fixture.debugElement.query(By.directive(LlmProviderComponent));
-    expect(llmProvider.componentInstance.activeProject()).toBe('other-project');
-  });
-
-  describe('project-scoped sections across a project switch', () => {
-    const configs: Record<string, unknown> = {
-      'no-llm': {
-        provider: 'anthropic',
-        model: null,
-        base_url: null,
-        default_base_url: null,
-        providers: [],
-      },
-      'with-openrouter': {
-        provider: 'anthropic',
-        model: 'openai/gpt-4o-mini',
-        base_url: null,
-        default_base_url: null,
-        providers: [
-          {
-            id: 'openrouter',
-            kind: 'open_router',
-            model: 'openai/gpt-4o-mini',
-            has_api_key: true,
-            context_tokens: 128000,
-          },
-        ],
-        active: { provider_id: 'openrouter', model: 'openai/gpt-4o-mini' },
-      },
-    };
-    const emptyPolicy = {
-      enabled_policies: [],
-      forced_policies: [],
-      effective_rules: [],
-      custom_policies: [],
-    };
-    let backendProject = 'no-llm';
-    let configLoads: string[] = [];
-    let policyLoads: string[] = [];
-    let authCalls: string[] = [];
-    let authStatus: (project: string) => Promise<unknown>;
-    let updateLlmConfig: (update: Record<string, unknown>) => Promise<unknown>;
-    let updateSecurityPolicy: (project: unknown) => Promise<unknown>;
-
-    function refuseUnlessActive(project: unknown): void {
-      if (project != null && project !== backendProject) {
-        throw new Error(
-          `the active project is now '${backendProject}', not '${String(project)}'; nothing was saved`
-        );
-      }
-    }
-
-    beforeEach(() => {
-      backendProject = 'no-llm';
-      configLoads = [];
-      policyLoads = [];
-      authCalls = [];
-      authStatus = async () => ({ api_key_configured: false, oauth_authenticated: false });
-      updateLlmConfig = async (update) => refuseUnlessActive(update['project']);
-      updateSecurityPolicy = async (project) => refuseUnlessActive(project);
-      const base = mockTauri.invokeHandler;
-      mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
-        switch (cmd) {
-          case 'get_llm_config': {
-            const project = String(args?.['project'] ?? backendProject);
-            configLoads.push(project);
-            return configs[project];
-          }
-          case 'get_security_policy':
-            policyLoads.push(String(args?.['project'] ?? backendProject));
-            return emptyPolicy;
-          case 'list_pii_rules':
-          case 'list_security_policy_templates':
-            return [];
-          case 'discover_llm_models':
-            return { models: [{ id: 'openai/gpt-4o-mini', context_length: 128000 }] };
-          case 'get_auth_status':
-            authCalls.push(String(args?.['project']));
-            return authStatus(String(args?.['project']));
-          case 'update_llm_config':
-            return updateLlmConfig(args?.['update'] as Record<string, unknown>);
-          case 'update_security_policy':
-            return updateSecurityPolicy(args?.['project']);
-          default:
-            return base(cmd, args);
-        }
-      };
-    });
-
-    async function settle(on: ComponentFixture<SettingsComponent> = fixture): Promise<void> {
-      on.detectChanges();
-      await on.whenStable();
-      await new Promise((resolve) => setTimeout(resolve));
-    }
-
-    async function showProject(project: string): Promise<LlmProviderComponent> {
-      backendProject = project;
-      TestBed.inject(ProjectStateService).viewProject.set(project);
-      await settle();
-      return llmForm();
-    }
-
-    function llmForm(on: ComponentFixture<SettingsComponent> = fixture): LlmProviderComponent {
-      return on.debugElement.query(By.directive(LlmProviderComponent))
-        .componentInstance as LlmProviderComponent;
-    }
-
-    function securitySection(): SecuritySectionComponent {
-      return fixture.debugElement.query(By.directive(SecuritySectionComponent))
-        .componentInstance as SecuritySectionComponent;
-    }
-
-    it('loads the provider form of the project a switch lands on, keeping nothing from the one it left', async () => {
-      const before = await showProject('no-llm');
-      before.onExtraKeyInput(before.extraProviders()[0], 'sk-or-typed-for-the-project-left');
-
-      const after = await showProject('with-openrouter');
-
-      expect(after).not.toBe(before);
-      expect(configLoads).toEqual(['no-llm', 'with-openrouter']);
-      const openrouter = after.extraProviders().find((p) => p.id === 'openrouter');
-      expect(openrouter?.model).toBe('openai/gpt-4o-mini');
-      expect(openrouter?.hasKey).toBe(true);
-      expect(openrouter?.contextTokens).toBe(128000);
-      expect(openrouter?.keyInput).toBe('');
-      expect(openrouter?.keyTouched).toBe(false);
-    });
-
-    it('applies a sign-in status that lands after Settings is left while the app stays on its project', async () => {
-      const late = { api_key_configured: true, oauth_authenticated: true };
-      const status = createDeferred();
-      authStatus = () => status.promise.then(() => late);
-      const applied = vi.spyOn(TestBed.inject(ProjectStateService), 'applyAuthStatus');
-      await showProject('no-llm');
-
-      fixture.destroy();
-      status.resolve();
-      await new Promise((resolve) => setTimeout(resolve));
-
-      expect(authCalls).toEqual(['no-llm']);
-      expect(applied).toHaveBeenCalledWith('no-llm', late);
-    });
-
-    it('applies a sign-in status to the project it was fetched for', async () => {
-      const left = { api_key_configured: true, oauth_authenticated: true };
-      const status = createDeferred();
-      authStatus = (project) =>
-        project === 'no-llm'
-          ? status.promise.then(() => left)
-          : Promise.resolve({ api_key_configured: false, oauth_authenticated: false });
-      const applied = vi.spyOn(TestBed.inject(ProjectStateService), 'applyAuthStatus');
-
-      await showProject('no-llm');
-      await showProject('with-openrouter');
-      status.resolve();
-      await settle();
-
-      expect(authCalls).toEqual(['no-llm', 'with-openrouter']);
-      expect(applied).toHaveBeenCalledWith('no-llm', left);
-    });
-
-    it('still refreshes the pending changes of a save that lands after Settings is left', async () => {
-      const save = createDeferred();
-      updateLlmConfig = () => save.promise;
-      const refresh = vi
-        .spyOn(TestBed.inject(PendingChangesService), 'refresh')
-        .mockResolvedValue();
-      const warn = vi.spyOn(console, 'warn');
-      const form = await showProject('with-openrouter');
-      refresh.mockClear();
-
-      const saving = form.saveConfig();
-      await settle();
-      fixture.destroy();
-      save.resolve();
-      await saving;
-
-      expect(refresh.mock.calls).toEqual([['with-openrouter']]);
-      expect(
-        warn.mock.calls.filter((args) => args.some((a) => String(a).includes('NG0953')))
-      ).toEqual([]);
-    });
-
-    it('refreshes the pending changes of the project a replaced form saved', async () => {
-      const save = createDeferred();
-      updateLlmConfig = () => save.promise;
-      const refresh = vi
-        .spyOn(TestBed.inject(PendingChangesService), 'refresh')
-        .mockResolvedValue();
-      const before = await showProject('with-openrouter');
-      refresh.mockClear();
-
-      const saving = before.saveConfig();
-      await settle();
-      await showProject('no-llm');
-      refresh.mockClear();
-      save.resolve();
-      await saving;
-
-      expect(refresh.mock.calls).toEqual([['with-openrouter']]);
-    });
-
-    it('recreates the security section for the project a switch lands on', async () => {
-      await showProject('no-llm');
-      const before = securitySection();
-
-      await showProject('with-openrouter');
-
-      expect(securitySection()).not.toBe(before);
-      expect(policyLoads).toEqual(['no-llm', 'with-openrouter']);
-    });
-
-    it('refreshes the pending changes of the project a security save belongs to after a switch', async () => {
-      const save = createDeferred();
-      const sent: unknown[] = [];
-      updateSecurityPolicy = (project) => {
-        sent.push(project);
-        return save.promise;
-      };
-      const refresh = vi
-        .spyOn(TestBed.inject(PendingChangesService), 'refresh')
-        .mockResolvedValue();
-      await showProject('with-openrouter');
-      refresh.mockClear();
-
-      const saving = securitySection().save();
-      await settle();
-      await showProject('no-llm');
-      refresh.mockClear();
-      save.resolve();
-      await saving;
-
-      expect(sent).toEqual(['with-openrouter']);
-      expect(refresh.mock.calls).toEqual([['with-openrouter']]);
-    });
-
-    it('still refreshes the pending changes of a security save that lands after Settings is left', async () => {
-      const save = createDeferred();
-      updateSecurityPolicy = () => save.promise;
-      const refresh = vi
-        .spyOn(TestBed.inject(PendingChangesService), 'refresh')
-        .mockResolvedValue();
-      await showProject('with-openrouter');
-      refresh.mockClear();
-
-      const saving = securitySection().save();
-      await settle();
-      fixture.destroy();
-      save.resolve();
-      await saving;
-
-      expect(refresh.mock.calls).toEqual([['with-openrouter']]);
-    });
-
-    it('recreates the forms without the dev-mode warning about a re-created collection', async () => {
-      const warn = vi.spyOn(console, 'warn');
-      await showProject('no-llm');
-      await showProject('with-openrouter');
-
-      const recreationWarnings = warn.mock.calls.filter((args) =>
-        args.some((a) => String(a).includes('NG0956'))
-      );
-      expect(recreationWarnings).toEqual([]);
-    });
-  });
-
   describe('terminal-minimal restyle', () => {
     it('renders the title in the 44px header band as a view-title', () => {
       fixture.detectChanges();
@@ -527,10 +254,10 @@ describe('SettingsComponent', () => {
       expect(title.classList.contains('view-title')).toBe(true);
     });
 
-    it('renders the shared project pill in the header right slot', () => {
+    it('renders no project button in the header', () => {
       fixture.detectChanges();
       const pill = fixture.nativeElement.querySelector('app-project-pill');
-      expect(pill).not.toBeNull();
+      expect(pill).toBeNull();
     });
 
     it('does not render the legacy Project info section (project info now lives in the project-pill tooltip)', () => {
