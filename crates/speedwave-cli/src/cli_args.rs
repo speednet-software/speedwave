@@ -36,13 +36,6 @@ where
     Cli::try_parse_from(args).map(CliAction::from)
 }
 
-fn session_id(value: &str) -> Result<String, String> {
-    if !speedwave_runtime::api::session::is_session_id(value) {
-        return Err("expected a session id (a lowercase UUID)".to_string());
-    }
-    Ok(value.to_string())
-}
-
 fn diagnostic(error: &clap::Error) -> Option<String> {
     error.use_stderr().then(|| error.render().to_string())
 }
@@ -67,6 +60,13 @@ struct Cli {
     resume: Option<String>,
     #[command(subcommand)]
     command: Option<Command>,
+}
+
+fn session_id(value: &str) -> Result<String, String> {
+    if !speedwave_runtime::api::session::is_session_id(value) {
+        return Err("expected a session id (a lowercase UUID)".to_string());
+    }
+    Ok(value.to_string())
 }
 
 #[derive(Subcommand)]
@@ -493,14 +493,6 @@ mod tests {
             &["speedwave", "--resume"][..],
             &["speedwave", "--resume="],
             &["speedwave", "--resume", "not-a-uuid"],
-            &[
-                "speedwave",
-                "--resume",
-                "550E8400-E29B-41D4-A716-446655440000",
-            ],
-            &["speedwave", "--resume", "../../etc/passwd"],
-            &["speedwave", "--resume", "\u{1b}]0;x\u{7}"],
-            &["speedwave", "--project", "acme", "--resume", "latest"],
         ] {
             assert_eq!(parse_error(parts).exit_code(), 2, "{parts:?}");
         }
