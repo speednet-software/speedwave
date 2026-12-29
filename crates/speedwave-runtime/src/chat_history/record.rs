@@ -328,32 +328,6 @@ struct Turn {
 }
 
 impl Turn {
-    fn admit(&mut self, text: &str) -> String {
-        let room = MAX_LINE_BYTES.saturating_sub(self.bytes);
-        if text.len() <= room {
-            self.bytes += text.len();
-            text.to_string()
-        } else if room == 0 {
-            String::new()
-        } else {
-            let mut end = room.saturating_sub(TRUNCATION_MARK.len());
-            while !text.is_char_boundary(end) {
-                end -= 1;
-            }
-            self.bytes = MAX_LINE_BYTES;
-            format!("{}{TRUNCATION_MARK}", &text[..end])
-        }
-    }
-
-    fn admit_input(&mut self, input: &NormalizedToolInput) -> bool {
-        let size = serde_json::to_string(input).map_or(MAX_LINE_BYTES, |json| json.len());
-        let fits = self.bytes.saturating_add(size) <= MAX_LINE_BYTES;
-        if fits {
-            self.bytes += size;
-        }
-        fits
-    }
-
     fn push_text(&mut self, content: &str) {
         let kept = self.admit(content);
         if !kept.is_empty() {
@@ -422,6 +396,32 @@ impl Turn {
             if let Some(HistoryBlock::ToolUse { activities, .. }) = self.tool_mut(parent_tool_id) {
                 activities.push(call);
             }
+        }
+    }
+
+    fn admit_input(&mut self, input: &NormalizedToolInput) -> bool {
+        let size = serde_json::to_string(input).map_or(MAX_LINE_BYTES, |json| json.len());
+        let fits = self.bytes.saturating_add(size) <= MAX_LINE_BYTES;
+        if fits {
+            self.bytes += size;
+        }
+        fits
+    }
+
+    fn admit(&mut self, text: &str) -> String {
+        let room = MAX_LINE_BYTES.saturating_sub(self.bytes);
+        if text.len() <= room {
+            self.bytes += text.len();
+            text.to_string()
+        } else if room == 0 {
+            String::new()
+        } else {
+            let mut end = room.saturating_sub(TRUNCATION_MARK.len());
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            self.bytes = MAX_LINE_BYTES;
+            format!("{}{TRUNCATION_MARK}", &text[..end])
         }
     }
 

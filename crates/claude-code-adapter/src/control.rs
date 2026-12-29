@@ -224,10 +224,6 @@ pub(crate) fn is_control_response(parsed: &Value) -> bool {
     parsed["type"].as_str() == Some(MSG_TYPE_CONTROL_RESPONSE)
 }
 
-pub(crate) fn failure(error: ControlError) -> ControlResult {
-    ControlResult::Failure { error }
-}
-
 fn response_result(response: &Value) -> ControlResult {
     match response["subtype"].as_str() {
         Some("success") => ControlResult::Success {
@@ -246,6 +242,10 @@ fn response_result(response: &Value) -> ControlResult {
             ),
         }),
     }
+}
+
+pub(crate) fn failure(error: ControlError) -> ControlResult {
+    ControlResult::Failure { error }
 }
 
 #[cfg(test)]

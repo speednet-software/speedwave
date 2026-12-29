@@ -327,15 +327,15 @@ impl ChatHistory {
         }
     }
 
+    fn meta_of_checked(&self, id: &str) -> Result<Option<store::Meta>, HistoryError> {
+        store::check_id(id)?;
+        Ok(self.meta_of(id))
+    }
+
     fn meta_of(&self, id: &str) -> Option<store::Meta> {
         self.store
             .header(id)
             .or_else(|| self.store.read(id).ok().flatten().map(|stored| stored.meta))
-    }
-
-    fn meta_of_checked(&self, id: &str) -> Result<Option<store::Meta>, HistoryError> {
-        store::check_id(id)?;
-        Ok(self.meta_of(id))
     }
 }
 
