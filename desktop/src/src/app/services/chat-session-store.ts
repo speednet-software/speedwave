@@ -191,8 +191,7 @@ export const NEW_CONVERSATION_PROJECT_CHANGED =
 
 export const SESSION_KEPT_MARKER = 'the running chat session was kept';
 
-const TURN_CUT_OFF_MESSAGE =
-  'The response was cut off when Speedwave stopped. The content above may be incomplete.';
+const TURN_CUT_OFF_MESSAGE = 'The response was interrupted when Speedwave stopped.';
 
 function withoutSessionKeptMarker(message: string): string {
   return message.replace(`${SESSION_KEPT_MARKER}: `, '');
