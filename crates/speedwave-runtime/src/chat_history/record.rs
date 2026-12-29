@@ -5,10 +5,13 @@ use speedwave_harness_protocol::{
     HistoryBlock, HistoryMessage, HistoryRole, NormalizedToolInput, SubagentCall, ToolKind,
     TurnOrigin, TurnUsage,
 };
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 const MAX_PENDING_MESSAGES: usize = 1000;
 const MAX_ACTIVITIES_PER_TOOL: usize = 500;
+const MAX_RESPONSE_IDS_PER_TURN: usize = 256;
+const BLOCK_OVERHEAD_BYTES: usize = 128;
 
 /// Writes the conversation of one session to the chat history while the session runs.
 #[derive(Clone)]
@@ -138,9 +141,7 @@ impl Inner {
                 response_ids,
                 ..
             } => {
-                self.turn.blocks.push(HistoryBlock::Error {
-                    content: content.clone(),
-                });
+                self.turn.push_error(content);
                 self.turn.add_response_ids(response_ids);
                 if *turn_ended {
                     self.close_turn(None);
@@ -323,6 +324,7 @@ struct TurnEnd {
 #[derive(Default)]
 struct Turn {
     blocks: Vec<HistoryBlock>,
+    tools: HashMap<String, usize>,
     response_ids: Vec<String>,
     bytes: usize,
 }
@@ -348,21 +350,29 @@ impl Turn {
         }
     }
 
-    fn start_tool(&mut self, tool_id: &str, tool_name: &str, kind: ToolKind) {
-        if self.tool_mut(tool_id).is_some() {
-            return;
+    fn push_error(&mut self, content: &str) {
+        if self.reserve(BLOCK_OVERHEAD_BYTES) {
+            let kept = self.admit(content);
+            self.blocks.push(HistoryBlock::Error { content: kept });
         }
-        self.blocks.push(HistoryBlock::ToolUse {
-            tool_id: tool_id.to_string(),
-            tool_name: tool_name.to_string(),
-            kind,
-            input: NormalizedToolInput::Generic {
-                raw_json: "{}".to_string(),
-            },
-            result: None,
-            is_error: false,
-            activities: Vec::new(),
-        });
+    }
+
+    fn start_tool(&mut self, tool_id: &str, tool_name: &str, kind: ToolKind) {
+        let size = BLOCK_OVERHEAD_BYTES + tool_id.len() + tool_name.len();
+        if !self.tools.contains_key(tool_id) && self.reserve(size) {
+            self.tools.insert(tool_id.to_string(), self.blocks.len());
+            self.blocks.push(HistoryBlock::ToolUse {
+                tool_id: tool_id.to_string(),
+                tool_name: tool_name.to_string(),
+                kind,
+                input: NormalizedToolInput::Generic {
+                    raw_json: "{}".to_string(),
+                },
+                result: None,
+                is_error: false,
+                activities: Vec::new(),
+            });
+        }
     }
 
     fn complete_tool(&mut self, tool_id: &str, complete: &NormalizedToolInput) {
@@ -400,6 +410,10 @@ impl Turn {
 
     fn admit_input(&mut self, input: &NormalizedToolInput) -> bool {
         let size = serde_json::to_string(input).map_or(MAX_LINE_BYTES, |json| json.len());
+        self.reserve(size)
+    }
+
+    fn reserve(&mut self, size: usize) -> bool {
         let fits = self.bytes.saturating_add(size) <= MAX_LINE_BYTES;
         if fits {
             self.bytes += size;
@@ -426,16 +440,17 @@ impl Turn {
 
     fn add_response_ids(&mut self, ids: &[String]) {
         for id in ids {
-            if !self.response_ids.contains(id) {
+            let listed = self.response_ids.len() < MAX_RESPONSE_IDS_PER_TURN
+                && !self.response_ids.contains(id);
+            if listed && self.reserve(id.len()) {
                 self.response_ids.push(id.clone());
             }
         }
     }
 
     fn tool_mut(&mut self, tool_id: &str) -> Option<&mut HistoryBlock> {
-        self.blocks.iter_mut().rev().find(
-            |block| matches!(block, HistoryBlock::ToolUse { tool_id: id, .. } if id == tool_id),
-        )
+        let index = *self.tools.get(tool_id)?;
+        self.blocks.get_mut(index)
     }
 
     fn take_message(
@@ -445,6 +460,7 @@ impl Turn {
     ) -> Option<HistoryMessage> {
         let blocks = std::mem::take(&mut self.blocks);
         let response_ids = std::mem::take(&mut self.response_ids);
+        self.tools.clear();
         self.bytes = 0;
         if blocks.is_empty() {
             None

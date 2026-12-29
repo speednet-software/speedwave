@@ -72,13 +72,13 @@ fn thinking_a_tool_result_and_text_share_the_turn_budget() {
     let recorder = recorder(&dir);
     let big = "t".repeat(MAX_LINE_BYTES * 2);
 
-    recorder.record(&StreamEvent::Thinking {
-        content: big.clone(),
-    });
     recorder.record(&StreamEvent::ToolStart {
         tool_id: "t1".to_string(),
         tool_name: "Bash".to_string(),
         kind: speedwave_harness_protocol::ToolKind::Bash,
+    });
+    recorder.record(&StreamEvent::Thinking {
+        content: big.clone(),
     });
     recorder.record(&StreamEvent::ToolResult {
         tool_id: "t1".to_string(),
@@ -161,4 +161,78 @@ fn messages_that_wait_for_a_session_id_stop_being_kept_over_the_file_limit() {
     let inner = recorder.lock();
     assert!(inner.disabled);
     assert!(inner.ready.is_empty());
+}
+
+#[test]
+fn tool_starts_without_a_limit_on_their_number_stop_at_the_turn_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let recorder = recorder(&dir);
+
+    for index in 0..MAX_LINE_BYTES {
+        recorder.record(&StreamEvent::ToolStart {
+            tool_id: format!("t{index}"),
+            tool_name: "Bash".to_string(),
+            kind: speedwave_harness_protocol::ToolKind::Bash,
+        });
+    }
+
+    let inner = recorder.lock();
+    assert!(inner.turn.blocks.len() <= MAX_LINE_BYTES / BLOCK_OVERHEAD_BYTES);
+    assert!(inner.turn.bytes <= MAX_LINE_BYTES);
+}
+
+#[test]
+fn a_tool_started_twice_is_one_block() {
+    let dir = tempfile::tempdir().unwrap();
+    let recorder = recorder(&dir);
+    let start = StreamEvent::ToolStart {
+        tool_id: "t1".to_string(),
+        tool_name: "Bash".to_string(),
+        kind: speedwave_harness_protocol::ToolKind::Bash,
+    };
+
+    recorder.record(&start);
+    recorder.record(&start);
+
+    assert_eq!(recorder.lock().turn.blocks.len(), 1);
+}
+
+#[test]
+fn errors_that_do_not_end_the_turn_stop_at_the_turn_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let recorder = recorder(&dir);
+
+    for _ in 0..MAX_LINE_BYTES {
+        recorder.record(&StreamEvent::Error {
+            content: "e".to_string(),
+            turn_ended: false,
+            kind: None,
+            response_ids: Vec::new(),
+        });
+    }
+
+    let inner = recorder.lock();
+    assert!(inner.turn.blocks.len() <= MAX_LINE_BYTES / BLOCK_OVERHEAD_BYTES);
+    assert!(inner.turn.bytes <= MAX_LINE_BYTES);
+}
+
+#[test]
+fn the_response_ids_of_a_turn_are_distinct_and_capped() {
+    let dir = tempfile::tempdir().unwrap();
+    let recorder = recorder(&dir);
+    let ids: Vec<String> = (0..MAX_RESPONSE_IDS_PER_TURN * 4)
+        .map(|index| format!("msg_{index}"))
+        .collect();
+
+    for _ in 0..2 {
+        recorder.record(&StreamEvent::Error {
+            content: "e".to_string(),
+            turn_ended: false,
+            kind: None,
+            response_ids: ids.clone(),
+        });
+    }
+
+    let inner = recorder.lock();
+    assert_eq!(inner.turn.response_ids, ids[..MAX_RESPONSE_IDS_PER_TURN]);
 }
