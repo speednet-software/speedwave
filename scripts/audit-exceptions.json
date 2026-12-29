@@ -9,5 +9,7 @@
   { "id": "RUSTSEC-2026-0547", "expires": "2027-01-28", "jira": "SPEED-970" },
   { "id": "RUSTSEC-2026-0548", "expires": "2027-01-28", "jira": "SPEED-970" },
   { "id": "CVE-2026-137940", "expires": "2027-01-12", "jira": "RM-87580" },
-  { "id": "GHSA-wp8c-jm64-5g84", "expires": "2027-01-12", "jira": "RM-87580" }
+  { "id": "GHSA-wp8c-jm64-5g84", "expires": "2027-01-12", "jira": "RM-87580" },
+  { "id": "GHSA-42h4-gpjh-8xhf", "expires": "2027-01-28", "jira": "RM-87613" },
+  { "id": "GHSA-67qx-9g9r-35qr", "expires": "2027-01-28", "jira": "RM-87613" }
 ]
