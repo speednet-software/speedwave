@@ -145,12 +145,13 @@ export function foldWorkflows(
   const views = new Map<string, WorkflowView>();
   for (const call of calls) {
     const run = runs.get(call.tool_id);
-    if (call.tool_kind !== 'workflow' || run === undefined) continue;
-    views.set(call.tool_id, {
-      status: statusOf(call, run),
-      phaseCounter: phaseCounter(run.phases, run.agents),
-      phases: phaseViews(run.phases, run.agents),
-    });
+    if (call.tool_kind === 'workflow' && run !== undefined) {
+      views.set(call.tool_id, {
+        status: statusOf(call, run),
+        phaseCounter: phaseCounter(run.phases, run.agents),
+        phases: phaseViews(run.phases, run.agents),
+      });
+    }
   }
   return views;
 }

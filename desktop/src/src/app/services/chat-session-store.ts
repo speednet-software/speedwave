@@ -842,12 +842,13 @@ export class ChatSessionStore {
     if (!this.isNewestModelPick(pick)) return;
     this._modelSelectionError.set(modelSwitchRefused(this.deps.harness.name(), reason));
     const confirmed = this._confirmedModel;
-    if (this._pickedModel() !== pick.sel.catalogId) return;
-    this._pickedModel.set(
-      confirmed !== null && confirmed.generation === this._sessionGeneration
-        ? confirmed.catalogId
-        : ''
-    );
+    if (this._pickedModel() === pick.sel.catalogId) {
+      this._pickedModel.set(
+        confirmed !== null && confirmed.generation === this._sessionGeneration
+          ? confirmed.catalogId
+          : ''
+      );
+    }
   }
 
   private appendControlChip(command: string, argument: string, uuid?: string | null): void {
@@ -1108,16 +1109,17 @@ export class ChatSessionStore {
   async refreshControlData(): Promise<void> {
     if (this._activeKind === null) await this.refreshLlmConfigCache();
     const project = this.deps.projectState.activeProject();
-    if (!project) return;
-    if (this._activeKind === 'anthropic_oauth' && this.deps.harness.reports('plan_limits')) {
-      void this.deps.planUsage.refresh(project);
-    }
-    if (
-      this._activeKind &&
-      isAnthropicKind(this._activeKind) &&
-      this.deps.harness.reports('control_channel')
-    ) {
-      void this.refreshContextUsage(project);
+    if (project) {
+      if (this._activeKind === 'anthropic_oauth' && this.deps.harness.reports('plan_limits')) {
+        void this.deps.planUsage.refresh(project);
+      }
+      if (
+        this._activeKind &&
+        isAnthropicKind(this._activeKind) &&
+        this.deps.harness.reports('control_channel')
+      ) {
+        void this.refreshContextUsage(project);
+      }
     }
   }
 
@@ -1802,6 +1804,7 @@ export class ChatSessionStore {
    * @param chunk - The stream chunk to handle.
    */
   handleStreamChunk(chunk: StreamChunk): void {
+    let changed = true;
     switch (chunk.chunk_type) {
       case 'Text':
         this.isStreaming = true;
@@ -2024,8 +2027,11 @@ export class ChatSessionStore {
       }
 
       case 'TurnStarted':
-        if (chunk.data.origin === 'user' || this.isStreaming) return;
-        this.openTurn([{ type: 'turn_origin', origin: chunk.data.origin }]);
+        if (chunk.data.origin === 'user' || this.isStreaming) {
+          changed = false;
+        } else {
+          this.openTurn([{ type: 'turn_origin', origin: chunk.data.origin }]);
+        }
         break;
 
       case 'SubagentActivity': {
@@ -2033,20 +2039,23 @@ export class ChatSessionStore {
         this._subagentRuns.update((runs) =>
           withAgentActivity(runs, parent_tool_id, { tool_id, tool_name, kind, input })
         );
-        return;
+        changed = false;
+        break;
       }
 
       case 'TaskStatus': {
         const { tool_id, status, summary } = chunk.data;
         this._subagentRuns.update((runs) => withAgentStatus(runs, tool_id, status, summary));
         this._workflowRuns.update((runs) => withWorkflowStatus(runs, tool_id, status));
-        return;
+        changed = false;
+        break;
       }
 
       case 'WorkflowProgress': {
         const { tool_id, phases, agents } = chunk.data;
         this._workflowRuns.update((runs) => withWorkflowProgress(runs, tool_id, phases, agents));
-        return;
+        changed = false;
+        break;
       }
 
       case 'QueueDrained': {
@@ -2059,9 +2068,10 @@ export class ChatSessionStore {
       }
 
       default:
-        return;
+        changed = false;
+        break;
     }
-    this.notifyChange();
+    if (changed) this.notifyChange();
   }
 
   private async handleAuthenticationFailure(failed: ChatMessage): Promise<void> {
@@ -3220,19 +3230,25 @@ export function toChatMessages(transcript: ConversationTranscript): ChatMessage[
 }
 
 function historyBlockToMessageBlock(block: HistoryMessageBlock): MessageBlock {
+  let converted: MessageBlock;
   switch (block.type) {
     case 'text':
-      return { type: 'text', content: block.content };
+      converted = { type: 'text', content: block.content };
+      break;
     case 'thinking':
-      return { type: 'thinking', content: block.content, collapsed: true };
+      converted = { type: 'thinking', content: block.content, collapsed: true };
+      break;
     case 'error':
-      return { type: 'error', content: block.content };
+      converted = { type: 'error', content: block.content };
+      break;
     case 'control_chip':
-      return { type: 'chip', command: block.command, argument: block.argument };
+      converted = { type: 'chip', command: block.command, argument: block.argument };
+      break;
     case 'turn_origin':
-      return { type: 'turn_origin', origin: block.origin };
+      converted = { type: 'turn_origin', origin: block.origin };
+      break;
     case 'tool_use':
-      return {
+      converted = {
         type: 'tool_use',
         tool: finishedTool(
           {
@@ -3245,5 +3261,7 @@ function historyBlockToMessageBlock(block: HistoryMessageBlock): MessageBlock {
           block.is_error
         ),
       };
+      break;
   }
+  return converted;
 }

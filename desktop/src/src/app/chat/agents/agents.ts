@@ -112,20 +112,21 @@ export function foldAgents(calls: readonly AgentCall[], runs: AgentRuns): readon
   const agents: AgentView[] = [];
   for (const call of calls) {
     const input = call.input;
-    if (input.kind !== 'agent') continue;
-    const run = runs.get(call.tool_id) ?? NO_RUN;
-    const background = input.run_in_background === true;
-    const last = run.activities[run.activities.length - 1];
-    agents.push({
-      id: call.tool_id,
-      label: input.description || input.subagent_type || 'subagent',
-      type: input.subagent_type ?? null,
-      background,
-      status: statusOf(call, run, background),
-      toolCount: run.activities.length,
-      lastActivity: last ? describeActivity(last) : '',
-      result: run.summary || (background ? null : call.result),
-    });
+    if (input.kind === 'agent') {
+      const run = runs.get(call.tool_id) ?? NO_RUN;
+      const background = input.run_in_background === true;
+      const last = run.activities[run.activities.length - 1];
+      agents.push({
+        id: call.tool_id,
+        label: input.description || input.subagent_type || 'subagent',
+        type: input.subagent_type ?? null,
+        background,
+        status: statusOf(call, run, background),
+        toolCount: run.activities.length,
+        lastActivity: last ? describeActivity(last) : '',
+        result: run.summary || (background ? null : call.result),
+      });
+    }
   }
   return agents;
 }

@@ -20,8 +20,7 @@ export function foldTaskPlan(calls: readonly TaskToolCall[]): readonly PlannedTa
   let plan: PlannedTask[] = [];
   let family: 'todo' | 'task' | null = null;
   let created = 0;
-  for (const call of calls) {
-    if (call.is_error) continue;
+  for (const call of calls.filter((c) => !c.is_error)) {
     const input = call.input;
     switch (input.kind) {
       case 'todo_write':

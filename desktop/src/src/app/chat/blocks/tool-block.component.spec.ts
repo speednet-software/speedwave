@@ -38,25 +38,16 @@ describe('ToolBlockComponent', () => {
       tool_kind: input.kind,
       input,
     };
+    const result = (overrides['result'] as string) ?? '';
+    let outcome: Record<string, unknown>;
     if (overrides['status'] === 'running') {
-      return { ...base, status: 'running', ...overrides } as ToolUseBlock;
+      outcome = { status: 'running' };
+    } else if (overrides['status'] === 'error' || overrides['result_is_error'] === true) {
+      outcome = { status: 'error', result, result_is_error: true };
+    } else {
+      outcome = { status: 'done', result, result_is_error: false };
     }
-    if (overrides['status'] === 'error' || overrides['result_is_error'] === true) {
-      return {
-        ...base,
-        status: 'error',
-        result: (overrides['result'] as string) ?? '',
-        result_is_error: true,
-        ...overrides,
-      } as ToolUseBlock;
-    }
-    return {
-      ...base,
-      status: 'done',
-      result: (overrides['result'] as string) ?? '',
-      result_is_error: false,
-      ...overrides,
-    } as ToolUseBlock;
+    return { ...base, ...outcome, ...overrides } as ToolUseBlock;
   }
 
   let mockLogger: ReturnType<typeof makeMockLogger>;

@@ -574,27 +574,26 @@ export class ModelSelectorComponent {
    */
   select(opt: ModelOption): void {
     const summary = this.summary();
-    if (!summary) return;
     if (
-      opt.requiresUsageCredits &&
-      !confirm(
-        `${opt.label} requires usage credits for this account. Speedwave runs ${this.harness.name()} non-interactively, so Anthropic may charge those credits without another prompt. Continue?`
-      )
+      summary &&
+      (!opt.requiresUsageCredits ||
+        confirm(
+          `${opt.label} requires usage credits for this account. Speedwave runs ${this.harness.name()} non-interactively, so Anthropic may charge those credits without another prompt. Continue?`
+        ))
     ) {
-      return;
+      const wireId = isAnthropicKind(summary.kind)
+        ? opt.wireId
+        : wireModelId(summary.kind, summary.provider_id, opt.id);
+      this.modelSelected.emit({
+        catalogId: opt.id,
+        wireId,
+        providerId: summary.provider_id,
+        kind: summary.kind,
+        isDefault: opt.isDefault,
+        contextTokens: opt.contextTokens,
+      });
+      this.open.set(false);
     }
-    const wireId = isAnthropicKind(summary.kind)
-      ? opt.wireId
-      : wireModelId(summary.kind, summary.provider_id, opt.id);
-    this.modelSelected.emit({
-      catalogId: opt.id,
-      wireId,
-      providerId: summary.provider_id,
-      kind: summary.kind,
-      isDefault: opt.isDefault,
-      contextTokens: opt.contextTokens,
-    });
-    this.open.set(false);
   }
 
   private async loadSummary(projectId: string): Promise<void> {
