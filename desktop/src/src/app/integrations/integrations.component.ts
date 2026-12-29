@@ -556,11 +556,10 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
       });
   }
 
-  /** Cleans up event listeners. */
+  /** Cancels a running OAuth flow and removes the event listeners. */
   ngOnDestroy(): void {
     if (this.activeOAuthRequestId || this.oauthStatus === 'starting') {
       void this.handleCancelOAuth();
-      this.slackFeatureError.set('');
     }
     if (this.unlistenOAuth) {
       this.unlistenOAuth();
