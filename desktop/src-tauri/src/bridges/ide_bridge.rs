@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use super::host_bridge::{
-    AuthScheme, ConnectionContext, ConnectionHandler, HostBridge, HostBridgeConfig,
-    LockBodyContext, OriginPolicy, SubprotocolPolicy,
+    ensure_lock_dir, AuthScheme, ConnectionContext, ConnectionHandler, HostBridge,
+    HostBridgeConfig, LockBodyContext, OriginPolicy, SubprotocolPolicy,
 };
 
 pub(crate) use super::host_bridge::AuthState;
@@ -271,10 +271,11 @@ pub struct IdeBridge {
 
 impl IdeBridge {
     pub fn new(project: &str, data_dir: &std::path::Path) -> anyhow::Result<Self> {
-        Self::with_lock_dir(
-            project,
-            speedwave_runtime::api::compose::ide_lock_dir(data_dir, project),
-        )
+        let lock_dir = speedwave_runtime::api::compose::ide_lock_dir(data_dir, project);
+        if let Some(root) = lock_dir.parent() {
+            ensure_lock_dir(root)?;
+        }
+        Self::with_lock_dir(project, lock_dir)
     }
 
     fn with_lock_dir(project: &str, lock_dir: PathBuf) -> anyhow::Result<Self> {
@@ -1190,6 +1191,23 @@ mod tests {
         assert!(names
             .iter()
             .all(|name| crate::bridges::host_bridge::validate_bridge_name(name)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::parallel(host_addressing)]
+    fn the_ide_bridge_directory_of_a_new_bridge_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let data_dir = tempfile::tempdir().unwrap();
+
+        let _bridge = IdeBridge::new("resql", data_dir.path()).unwrap();
+
+        let mode = std::fs::metadata(data_dir.path().join("ide-bridge"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o700);
     }
 
     #[test]
