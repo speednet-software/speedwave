@@ -93,7 +93,7 @@ export type {
 
 export type { CredentialFields, Credentials } from './credentials.js';
 
-export { createClientGetter, NotConfiguredError } from './client-getter.js';
+export { createClientGetter, clientIfConfigured, NotConfiguredError } from './client-getter.js';
 export type { GetClient } from './client-getter.js';
 
 export { TIMEOUTS } from './timeouts.js';

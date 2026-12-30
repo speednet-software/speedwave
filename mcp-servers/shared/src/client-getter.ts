@@ -44,3 +44,20 @@ export function createClientGetter<C>(opts: ClientGetterOptions<C>): GetClient<C
     return cached.client;
   };
 }
+
+/**
+ * The client from `getClient`, or `undefined` when not configured.
+ * @param getClient - Reads the credential files and returns the client
+ * @throws {CredentialsReadError} when a credential file exists but cannot be read
+ */
+export async function clientIfConfigured<C>(getClient: GetClient<C>): Promise<C | undefined> {
+  let client: C | undefined;
+  try {
+    client = await getClient();
+  } catch (error) {
+    if (!(error instanceof NotConfiguredError)) {
+      throw error;
+    }
+  }
+  return client;
+}

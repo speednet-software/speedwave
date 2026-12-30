@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createClientGetter, NotConfiguredError } from './client-getter.js';
+import { createClientGetter, clientIfConfigured, NotConfiguredError } from './client-getter.js';
 import { notConfiguredMessage } from './errors.js';
 
 describe('createClientGetter', () => {
@@ -96,5 +96,25 @@ describe('createClientGetter', () => {
     writeFileSync(join(dir, 'token'), 'abc');
     const second = await getClient();
     expect(second).not.toBe(first);
+  });
+});
+
+describe('clientIfConfigured', () => {
+  it('returns the client the getter returned', async () => {
+    expect(await clientIfConfigured(async () => 'client')).toBe('client');
+  });
+
+  it('returns undefined when the getter says not configured', async () => {
+    const getClient = async () => {
+      throw new NotConfiguredError('Test');
+    };
+    expect(await clientIfConfigured(getClient)).toBeUndefined();
+  });
+
+  it('rethrows any other error', async () => {
+    const getClient = async () => {
+      throw new Error('unreadable');
+    };
+    await expect(clientIfConfigured(getClient)).rejects.toThrow('unreadable');
   });
 });
