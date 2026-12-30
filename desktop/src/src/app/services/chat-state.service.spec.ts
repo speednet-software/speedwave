@@ -523,12 +523,21 @@ describe('ChatStateService', () => {
       return { card_id: id, project, session_id: session, turn_in_progress: turn };
     }
 
+    const NO_PROVIDER = {
+      api_key_configured: false,
+      oauth_authenticated: false,
+      needs_anthropic_auth: false,
+      provider_configured: false,
+    };
+
     let calls: { cmd: string; args?: Record<string, unknown> }[];
     let failingSessions: string[];
+    let projectAnswers: Record<string, Record<string, () => unknown>>;
 
     function answerWith(saved: SavedCard[], active: string | null): void {
       calls = [];
       failingSessions = [];
+      projectAnswers = {};
       const base = mockTauri.invokeHandler;
       mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
         calls.push({ cmd, args });
@@ -542,10 +551,16 @@ describe('ChatStateService', () => {
             return undefined;
           case 'get_conversation':
             return { session_id: args?.['sessionId'], messages: [] };
-          default:
-            return base(cmd, args);
+          default: {
+            const own = projectAnswers[args?.['project'] as string]?.[cmd];
+            return own ? own() : base(cmd, args);
+          }
         }
       };
+    }
+
+    function indexOfCall(cmd: string, project: string): number {
+      return calls.findIndex((c) => c.cmd === cmd && c.args?.['project'] === project);
     }
 
     function invoked(cmd: string): Record<string, unknown>[] {
@@ -633,10 +648,198 @@ describe('ChatStateService', () => {
         expect(Array.from(service.tabs().keys())).toEqual([CARD_A, CARD_B]);
         expect(service.tabs().get(CARD_A)!.project).toBe('other');
         expect(service.tabs().get(CARD_B)!.project).toBe('test');
+        expect(invoked('resume_conversation')).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ sessionId: SESSION_A, project: 'other' }),
+            expect.objectContaining({ sessionId: SESSION_B, project: 'test' }),
+          ])
+        );
+      });
+
+      it('resumes a card of a project nothing started only after that project is started and ready', async () => {
+        answerWith([card(CARD_A, SESSION_A, true, 'other'), card(CARD_B, SESSION_B)], CARD_B);
+        const started = createDeferred<void>();
+        projectAnswers['other'] = {
+          check_containers_running: () => false,
+          start_containers: () => started.promise,
+        };
+        const projectState = TestBed.inject(ProjectStateService);
+        const ensureStarted = vi.spyOn(projectState, 'ensureStarted');
+
+        await startApp();
+
+        expect(ensureStarted).toHaveBeenCalledWith('other');
+        expect(projectState.statusOf('other')).toBe('starting');
         expect(invoked('resume_conversation')).toEqual([
-          expect.objectContaining({ sessionId: SESSION_A }),
           expect.objectContaining({ sessionId: SESSION_B }),
         ]);
+        expect(service.tabs().get(CARD_A)!.lastKnownSessionId).toBe(SESSION_A);
+
+        started.resolve();
+        await vi.waitFor(() => expect(service.tabs().get(CARD_A)!.sessionEnded()).toBe(false));
+
+        expect(indexOfCall('start_containers', 'other')).toBeGreaterThanOrEqual(0);
+        expect(indexOfCall('start_containers', 'other')).toBeLessThan(
+          indexOfCall('resume_conversation', 'other')
+        );
+        expect(invoked('resume_conversation')[1]).toEqual(
+          expect.objectContaining({ sessionId: SESSION_A, tabId: CARD_A, project: 'other' })
+        );
+        expect(service.tabs().get(CARD_A)!.sessionEnded()).toBe(false);
+        expect(service.tabs().get(CARD_A)!.messages.at(-1)?.blocks[0]).toEqual(
+          expect.objectContaining({ type: 'error', kind: 'generic' })
+        );
+      });
+
+      it('saves a held card cut off mid-turn as cut off until its resume marks it once', async () => {
+        answerWith([card(CARD_A, SESSION_A, true, 'other')], CARD_A);
+        projectAnswers['other'] = { get_auth_status: () => NO_PROVIDER };
+        const projectState = TestBed.inject(ProjectStateService);
+
+        await startApp();
+        TestBed.tick();
+        await vi.waitFor(() => expect(savedSnapshots().length).toBeGreaterThan(0));
+
+        expect(savedSnapshots().at(-1)!.cards).toEqual([card(CARD_A, SESSION_A, true, 'other')]);
+
+        projectState.applyAuthStatus('other', {
+          ...NO_PROVIDER,
+          provider_configured: true,
+        } as never);
+        await vi.waitFor(() => expect(service.tabs().get(CARD_A)!.sessionEnded()).toBe(false));
+        TestBed.tick();
+        await vi.waitFor(() =>
+          expect(savedSnapshots().at(-1)!.cards).toEqual([card(CARD_A, SESSION_A, false, 'other')])
+        );
+
+        const marks = service
+          .tabs()
+          .get(CARD_A)!
+          .messages.filter((m) => m.blocks.some((b) => b.type === 'error'));
+        expect(marks).toHaveLength(1);
+      });
+
+      it('saves a new conversation in a held cut-off card whose resume failed as not cut off', async () => {
+        answerWith([card(CARD_A, SESSION_A, true, 'other')], CARD_A);
+        projectAnswers['other'] = { get_auth_status: () => NO_PROVIDER };
+        failingSessions.push(SESSION_A);
+        const projectState = TestBed.inject(ProjectStateService);
+        await startApp();
+        const store = service.tabs().get(CARD_A)!;
+        projectState.applyAuthStatus('other', {
+          ...NO_PROVIDER,
+          provider_configured: true,
+        } as never);
+        await vi.waitFor(() => expect(indexOfCall('resume_conversation', 'other')).not.toBe(-1));
+        await vi.waitFor(() => expect(store.sessionStartInFlightFromState()).toBe(false));
+
+        store.resetForNewConversation();
+        store.clearSessionTracking();
+        store.seedSessionId(SESSION_B);
+
+        await vi.waitFor(() => {
+          TestBed.tick();
+          expect(savedSnapshots().at(-1)?.cards).toEqual([card(CARD_A, SESSION_B, false, 'other')]);
+        });
+      });
+
+      it('keeps a held card open with the error when its resume fails once the project is ready', async () => {
+        answerWith([card(CARD_A, SESSION_A, false, 'other'), card(CARD_B, SESSION_B)], CARD_B);
+        projectAnswers['other'] = { get_auth_status: () => NO_PROVIDER };
+        failingSessions.push(SESSION_A);
+        const projectState = TestBed.inject(ProjectStateService);
+        await startApp();
+
+        projectState.applyAuthStatus('other', {
+          ...NO_PROVIDER,
+          provider_configured: true,
+        } as never);
+        await vi.waitFor(() =>
+          expect(service.tabs().get(CARD_A)!.messages.at(-1)?.blocks[0]).toEqual(
+            expect.objectContaining({
+              type: 'error',
+              content: expect.stringContaining('Failed to resume session'),
+            })
+          )
+        );
+
+        expect(indexOfCall('resume_conversation', 'other')).not.toBe(-1);
+        expect(Array.from(service.tabs().keys())).toEqual([CARD_A, CARD_B]);
+        expect(service.tabs().get(CARD_A)!.sessionEnded()).toBe(true);
+        expect(service.tabs().get(CARD_A)!.lastKnownSessionId).toBe(SESSION_A);
+        expect(invoked('close_chat_tab')).toEqual([]);
+      });
+
+      it('keeps a card open and unresumed when its project fails to start', async () => {
+        answerWith([card(CARD_A, SESSION_A, false, 'other'), card(CARD_B, SESSION_B)], CARD_A);
+        projectAnswers['other'] = {
+          check_containers_running: () => false,
+          start_containers: () => Promise.reject(new Error('engine down')),
+        };
+
+        await startApp();
+        TestBed.tick();
+        await vi.waitFor(() => expect(savedSnapshots().length).toBeGreaterThan(0));
+
+        expect(TestBed.inject(ProjectStateService).statusOf('other')).toBe('error');
+        expect(Array.from(service.tabs().keys())).toEqual([CARD_A, CARD_B]);
+        expect(service.activeTabId()).toBe(CARD_A);
+        expect(service.activeTabStatus()).toBe('error');
+        expect(indexOfCall('resume_conversation', 'other')).toBe(-1);
+        expect(invoked('close_chat_tab')).toEqual([]);
+        expect(invoked('get_auth_status').filter((a) => a['project'] === 'other')).toEqual([]);
+        expect(savedSnapshots().at(-1)!.cards[0]).toEqual(card(CARD_A, SESSION_A, false, 'other'));
+      });
+
+      it('keeps a card of a project without a provider open and resumes it once the project is ready', async () => {
+        answerWith([card(CARD_A, SESSION_A, false, 'other')], CARD_A);
+        projectAnswers['other'] = { get_auth_status: () => NO_PROVIDER };
+        const projectState = TestBed.inject(ProjectStateService);
+
+        await startApp();
+
+        expect(projectState.statusOf('other')).toBe('no_provider');
+        expect(Array.from(service.tabs().keys())).toEqual([CARD_A]);
+        expect(invoked('resume_conversation')).toEqual([]);
+        expect(invoked('close_chat_tab')).toEqual([]);
+
+        projectState.applyAuthStatus('other', {
+          ...NO_PROVIDER,
+          provider_configured: true,
+        } as never);
+        await vi.waitFor(() => expect(invoked('resume_conversation')).toHaveLength(1));
+
+        expect(invoked('resume_conversation')[0]).toEqual(
+          expect.objectContaining({ sessionId: SESSION_A, tabId: CARD_A, project: 'other' })
+        );
+      });
+
+      it('restores the cards of another project while the default project has no provider', async () => {
+        answerWith([card(CARD_A, SESSION_A, false, 'other'), card(CARD_B, SESSION_B)], CARD_A);
+        projectAnswers['test'] = { get_auth_status: () => NO_PROVIDER };
+
+        await startApp();
+        await vi.waitFor(() => expect(indexOfCall('resume_conversation', 'other')).not.toBe(-1));
+
+        expect(TestBed.inject(ProjectStateService).status()).toBe('no_provider');
+        expect(Array.from(service.tabs().keys())).toEqual([CARD_A, CARD_B]);
+        expect(indexOfCall('resume_conversation', 'test')).toBe(-1);
+      });
+
+      it('leaves a held card alone when it was closed before its project became ready', async () => {
+        answerWith([card(CARD_A, SESSION_A, false, 'other'), card(CARD_B, SESSION_B)], CARD_B);
+        projectAnswers['other'] = { get_auth_status: () => NO_PROVIDER };
+        const projectState = TestBed.inject(ProjectStateService);
+        await startApp();
+
+        await service.requestCloseTab(CARD_A);
+        projectState.applyAuthStatus('other', {
+          ...NO_PROVIDER,
+          provider_configured: true,
+        } as never);
+        await Promise.resolve();
+
+        expect(indexOfCall('resume_conversation', 'other')).toBe(-1);
       });
 
       it('starts with one empty card when nothing was saved', async () => {
@@ -649,7 +852,7 @@ describe('ChatStateService', () => {
         expect(invoked('start_chat')).toHaveLength(1);
       });
 
-      it('starts with one empty card when the saved cards cannot be loaded', async () => {
+      it('opens a card in the default project when the saved cards cannot be loaded', async () => {
         answerWith([], null);
         const answer = mockTauri.invokeHandler;
         mockTauri.invokeHandler = async (cmd, args) => {
@@ -661,6 +864,111 @@ describe('ChatStateService', () => {
 
         expect(service.tabs().size).toBe(1);
         expect(mockLogger.warn).toHaveBeenCalledWith(expect.stringContaining('load_open_cards'));
+      });
+
+      it('saves nothing in a session whose saved cards could not be loaded', async () => {
+        answerWith([], null);
+        const answer = mockTauri.invokeHandler;
+        mockTauri.invokeHandler = async (cmd, args) => {
+          if (cmd === 'load_open_cards')
+            throw new Error('the registered projects could not be read');
+          return answer(cmd, args);
+        };
+
+        await startApp();
+        const opened = await service.openTab('test');
+        TestBed.tick();
+        await vi.waitFor(() => expect(invoked('start_chat')).toHaveLength(2));
+
+        expect(service.tabs().has(opened)).toBe(true);
+        expect(invoked('save_open_cards')).toEqual([]);
+      });
+
+      describe('while tabs are already open', () => {
+        let loaded: Deferred<void>;
+
+        async function startWithPendingRestore(saved: SavedCard[], active: string): Promise<void> {
+          answerWith(saved, active);
+          loaded = createDeferred<void>();
+          const answer = mockTauri.invokeHandler;
+          mockTauri.invokeHandler = async (cmd, args) => {
+            if (cmd === 'load_open_cards') await loaded.promise;
+            return answer(cmd, args);
+          };
+          await TestBed.inject(ProjectStateService).init();
+          void service.init();
+        }
+
+        async function finishRestore(): Promise<void> {
+          loaded.resolve();
+          await vi.waitFor(() => {
+            TestBed.tick();
+            expect(savedSnapshots().length).toBeGreaterThan(0);
+          });
+        }
+
+        it('replaces the placeholder card nobody touched without closing a backend tab', async () => {
+          await startWithPendingRestore([card(CARD_A, SESSION_A)], CARD_A);
+          const placeholder = service.activeStore();
+          const dispose = vi.spyOn(placeholder, 'dispose');
+
+          await finishRestore();
+
+          expect(Array.from(service.tabs().keys())).toEqual([CARD_A]);
+          expect(service.activeTabId()).toBe(CARD_A);
+          expect(dispose).toHaveBeenCalledTimes(1);
+          expect(invoked('close_chat_tab')).toEqual([]);
+        });
+
+        it('keeps a tab opened in another project and leaves it active', async () => {
+          await startWithPendingRestore([card(CARD_A, SESSION_A), card(CARD_B, null)], CARD_B);
+          const opened = await service.openTab('other');
+          const store = service.tabs().get(opened)!;
+          const dispose = vi.spyOn(store, 'dispose');
+
+          await finishRestore();
+
+          expect(Array.from(service.tabs().keys())).toEqual([CARD_A, CARD_B, opened]);
+          expect(service.tabs().get(opened)).toBe(store);
+          expect(dispose).not.toHaveBeenCalled();
+          expect(invoked('close_chat_tab')).toEqual([]);
+          expect(service.activeTabId()).toBe(opened);
+          expect(invoked('resume_conversation')).toEqual([
+            expect.objectContaining({ sessionId: SESSION_A, tabId: CARD_A }),
+          ]);
+        });
+
+        it('keeps the placeholder card once something was typed into it and starts its session', async () => {
+          await startWithPendingRestore([card(CARD_A, SESSION_A)], CARD_A);
+          const placeholder = service.activeStore();
+          placeholder.composerDraft.set('half a thought');
+
+          await finishRestore();
+
+          expect(Array.from(service.tabs().keys())).toEqual([CARD_A, placeholder.tabId]);
+          expect(service.activeTabId()).toBe(placeholder.tabId);
+          expect(invoked('start_chat')).toEqual([
+            expect.objectContaining({ tabId: placeholder.tabId }),
+          ]);
+        });
+
+        it('drops the saved cards that do not fit beside the open tabs', async () => {
+          const saved = Array.from({ length: MAX_CHAT_TABS }, (_, i) =>
+            card(`550e8400-e29b-41d4-a716-${String(i).padStart(12, '0')}`, null)
+          );
+          await startWithPendingRestore(saved, saved[0].card_id);
+          const first = await service.openTab('other');
+          const second = await service.openTab('other');
+
+          await finishRestore();
+
+          const kept = saved.slice(0, MAX_CHAT_TABS - 2).map((c) => c.card_id);
+          expect(Array.from(service.tabs().keys())).toEqual([...kept, first, second]);
+          expect(service.tabs().size).toBe(MAX_CHAT_TABS);
+          expect(mockLogger.warn).toHaveBeenCalledWith(
+            expect.stringContaining('skipped 2 saved cards')
+          );
+        });
       });
 
       it('does not start the placeholder card while the saved cards come back', async () => {
@@ -775,6 +1083,46 @@ describe('ChatStateService', () => {
         await settle();
 
         expect(savedSnapshots()).toHaveLength(before);
+      });
+
+      it('saves a card while the default project has no provider', async () => {
+        answerWith([], null);
+        projectAnswers['test'] = { get_auth_status: () => NO_PROVIDER };
+
+        await startApp();
+        TestBed.tick();
+        await vi.waitFor(() => expect(savedSnapshots().length).toBeGreaterThan(0));
+        const opened = await service.openTab('other');
+        await settle();
+
+        expect(TestBed.inject(ProjectStateService).status()).toBe('no_provider');
+        expect(latest().cards.map((c) => c.card_id)).toEqual([
+          service.tabs().keys().next().value,
+          opened,
+        ]);
+        expect(latest().active_card_id).toBe(opened);
+      });
+
+      it('keeps saving the cards of another project after the default project was removed', async () => {
+        await startFresh();
+        const kept = await service.openTab('other');
+        const answer = mockTauri.invokeHandler;
+        mockTauri.invokeHandler = async (cmd, args) =>
+          cmd === 'list_projects'
+            ? { projects: [{ name: 'other', dir: '/tmp/other' }], default_project: 'other' }
+            : answer(cmd, args);
+
+        await TestBed.inject(ProjectStateService).removeProject('test');
+        await settle();
+        const opened = await service.openTab('other');
+        await settle();
+
+        expect(TestBed.inject(ProjectStateService).status()).toBe('stopped');
+        expect(latest().cards).toEqual([
+          card(kept, null, false, 'other'),
+          card(opened, null, false, 'other'),
+        ]);
+        expect(latest().active_card_id).toBe(opened);
       });
 
       it('writes nothing while the saved cards are still coming back', async () => {

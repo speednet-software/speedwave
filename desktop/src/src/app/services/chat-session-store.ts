@@ -1024,8 +1024,18 @@ export class ChatSessionStore {
     this._stagedTranscript.set(null);
   }
 
-  /** Adds the mark of a turn the app stopped in the middle of to a conversation restored from disk. */
-  markTurnCutOff(): void {
+  private readonly _turnCutOffSession = signal<string | null>(null);
+
+  /**
+   * Records that the app stopped a turn of a saved session, so its resume shows the mark.
+   * @param sessionId - The session whose turn was cut off.
+   */
+  expectTurnCutOff(sessionId: string): void {
+    this._turnCutOffSession.set(sessionId);
+  }
+
+  private markTurnCutOff(): void {
+    this._turnCutOffSession.set(null);
     this._messages = [
       ...this._messages,
       {
@@ -1144,16 +1154,36 @@ export class ChatSessionStore {
   readonly isStreamingFromState: Signal<boolean> = computed(() => this._state().is_streaming);
 
   readonly card: Signal<CardState> = computed(
-    () => ({
-      sessionId: this.lastKnownSessionIdSignal(),
-      turnInProgress: this.isStreamingFromState(),
-    }),
+    () => {
+      const sessionId = this.lastKnownSessionIdSignal();
+      const cutOff = sessionId !== null && sessionId === this._turnCutOffSession();
+      return { sessionId, turnInProgress: this.isStreamingFromState() || cutOff };
+    },
     {
       equal: (a, b) => a.sessionId === b.sessionId && a.turnInProgress === b.turnInProgress,
     }
   );
 
   readonly hasConversation: Signal<boolean> = computed(() => this._state().entries.length > 0);
+
+  /**
+   * Whether nothing happened in this tab yet.
+   * @returns true while it has no session, no turn, no message and an empty composer.
+   */
+  isUntouched(): boolean {
+    return (
+      !this.initialized &&
+      this._lastKnownSessionId === null &&
+      this._optimisticSessionId === null &&
+      !this.chatBusy() &&
+      this._messages.length === 0 &&
+      this.pendingQueue === null &&
+      this.composerDraft() === '' &&
+      this.composerPromptDraft() === '' &&
+      this.composerAttachments.records().length === 0 &&
+      this._stagedTranscript() === null
+    );
+  }
 
   readonly newConversationBlockedReason: Signal<string> = computed(() => {
     if (this.isStreamingFromState()) return NEW_CONVERSATION_STREAMING;
@@ -2490,6 +2520,7 @@ export class ChatSessionStore {
     }
     if (gen !== this._sessionGeneration || this._disposed) return false;
     if (outcome === 'started') {
+      if (this._turnCutOffSession() === sessionId) this.markTurnCutOff();
       this.releaseForReadySession();
       return true;
     }
