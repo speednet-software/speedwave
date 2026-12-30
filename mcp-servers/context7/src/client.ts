@@ -51,6 +51,8 @@ export class Context7Error extends Error {
   }
 }
 
+export const CONTEXT7_CREDENTIALS: CredentialFields = { required: [], optional: ['api_key'] };
+
 /** Retryable transient statuses (5xx). */
 const RETRY_STATUS = new Set([500, 502, 503, 504]);
 
@@ -59,6 +61,22 @@ const MAX_RETRIES = 3;
 
 /** Base for exponential backoff. */
 const RETRY_BASE_DELAY_MS = 1_000;
+
+/**
+ * Builds the Context7 client from the credential values.
+ * @param credentials - Values read for {@link CONTEXT7_CREDENTIALS}
+ */
+export function createContext7Client(credentials: Credentials): Context7Client {
+  return new Context7Client({ apiKey: credentials.api_key });
+}
+
+/**
+ * Message of a failed tool call.
+ * @param error - Anything thrown while reading the credentials or calling Context7
+ */
+export function formatContext7Error(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
 
 /**
  * REST client wrapping Context7's search and context endpoints.
@@ -381,22 +399,4 @@ async function readBodyLimited(
     chunks.push(buf);
   }
   return Buffer.concat(chunks).toString('utf-8');
-}
-
-export const CONTEXT7_CREDENTIALS: CredentialFields = { required: [], optional: ['api_key'] };
-
-/**
- * Builds the Context7 client from the credential values.
- * @param credentials - Values read for {@link CONTEXT7_CREDENTIALS}
- */
-export function createContext7Client(credentials: Credentials): Context7Client {
-  return new Context7Client({ apiKey: credentials.api_key });
-}
-
-/**
- * Message of a failed tool call.
- * @param error - Anything thrown while reading the credentials or calling Context7
- */
-export function formatContext7Error(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }

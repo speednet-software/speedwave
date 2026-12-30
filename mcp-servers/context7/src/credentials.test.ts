@@ -1,9 +1,9 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { platform, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MockAgent, getGlobalDispatcher, setGlobalDispatcher, type Dispatcher } from 'undici';
-import { createClientGetter } from '@speedwave/mcp-shared';
+import { bootWorker } from '@speedwave/mcp-shared';
 import type { ToolDefinition } from '@speedwave/mcp-shared';
 import { CONTEXT7_CREDENTIALS, createContext7Client } from './client.js';
 import { createToolDefinitions } from './tools/index.js';
@@ -41,14 +41,29 @@ describe('Context7 worker credentials', () => {
     }
   });
 
+  let booted: ToolDefinition[] = [];
+
+  beforeAll(async () => {
+    vi.stubEnv('PORT', '0');
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    await bootWorker({
+      serverName: 'mcp-context7-credentials-test',
+      version: '0.0.0',
+      displayName: 'Context7',
+      credentials: CONTEXT7_CREDENTIALS,
+      makeClient: createContext7Client,
+      makeTools: (getClient) => {
+        booted = createToolDefinitions(getClient);
+        return booted;
+      },
+    });
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+  });
+
   function tools(): ToolDefinition[] {
-    return createToolDefinitions(
-      createClientGetter({
-        displayName: 'Context7',
-        fields: CONTEXT7_CREDENTIALS,
-        makeClient: createContext7Client,
-      })
-    );
+    return booted;
   }
 
   async function authorizationSent(all: ToolDefinition[]): Promise<string> {
