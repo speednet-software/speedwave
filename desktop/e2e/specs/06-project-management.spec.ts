@@ -105,7 +105,7 @@ describe('Project Management', function () {
 
       await browser.waitUntil(
         async () => {
-          const errorBanner = await modal.$('[data-testid="create-project-error"]');
+          const errorBanner = await $('[data-testid="create-project-error"]');
           if (await errorBanner.isExisting()) {
             const errorText = await errorBanner.getText();
             throw new Error(`Add project failed with error: ${errorText}`);
