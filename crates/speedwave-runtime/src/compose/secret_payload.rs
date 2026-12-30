@@ -84,18 +84,6 @@ impl WorkerCredentials {
         .map(Some)
     }
 
-    pub(super) fn sealed_files(
-        &self,
-        project: &str,
-        tokens_dir: &Path,
-        store: &SecretStore,
-    ) -> anyhow::Result<Vec<SecretFile>> {
-        self.files_with(project, tokens_dir, |field| {
-            let name = SecretName::integration(project, &self.service, field)?;
-            Ok(store.sealed_bytes(&name)?)
-        })
-    }
-
     fn files_with(
         &self,
         project: &str,
