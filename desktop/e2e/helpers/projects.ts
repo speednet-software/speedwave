@@ -31,10 +31,12 @@ export async function makeDefaultProject(slug: string, timeoutMs = 180_000): Pro
   await waitForShellReady();
   await openProjects();
   if ((await defaultProjectSlug()) !== slug) {
-    // The star is invisible (opacity 0) until the row is hovered or focused.
+    // The star has opacity 0 until its row is hovered, and WebDriver treats that as not
+    // displayed (waitForClickable never passes), so wait for it to exist and let click() move
+    // the pointer onto it, like the remove button in spec 06.
     await (await $(`[data-testid="project-list-item-${slug}"]`)).moveTo();
     const makeDefault = await $(`[data-testid="project-list-make-default-${slug}"]`);
-    await makeDefault.waitForClickable({ timeout: 10_000 });
+    await makeDefault.waitForExist({ timeout: 10_000 });
     await makeDefault.click();
   }
   await browser.waitUntil(async () => (await defaultProjectSlug()) === slug, {
