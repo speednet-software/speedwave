@@ -1,10 +1,8 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-/// Pinned Claude Code version installed inside the container.
-pub const CLAUDE_VERSION: &str = "2.1.352";
-/// Path inside the container where entrypoint.sh generates the MCP config.
-pub const MCP_CONFIG_PATH: &str = "/home/speedwave/.claude/mcp-config.json";
+/// Path inside the container where the Claude Code setup script generates the MCP config.
+pub const MCP_CONFIG_PATH: &str = speedwave_claude_code_adapter::MCP_CONFIG_PATH;
 
 pub(crate) const BUNDLED_PLUGIN_MARKETPLACE: &str = "claude-plugins-official";
 
@@ -187,7 +185,6 @@ pub fn anthropic_wire_model_id(catalog_id: &str, plan: AnthropicPlan) -> String 
 pub const DEFAULT_MODEL_ALIAS: &str = "default";
 
 /// Claude Code's built-in `--model` aliases, in the order Claude Code's docs list them;
-/// `containers/entrypoint.sh`'s settings.json foreign-model guard mirrors this list.
 pub const CLAUDE_CODE_MODEL_ALIASES: &[&str] = &[
     DEFAULT_MODEL_ALIAS,
     "best",
@@ -480,15 +477,7 @@ pub const ANTHROPIC_MODELS: &[AnthropicModelInfo] = &[
 ];
 
 /// Default Claude Code CLI flags applied to every session.
-pub const DEFAULT_FLAGS: &[&str] = &[
-    "--dangerously-skip-permissions",
-    "--mcp-config",
-    MCP_CONFIG_PATH,
-    "--strict-mcp-config",
-    "--thinking-display",
-    "summarized",
-    "--ide",
-];
+pub const DEFAULT_FLAGS: &[&str] = speedwave_claude_code_adapter::DEFAULT_FLAGS;
 
 pub(crate) fn base_env() -> HashMap<String, String> {
     let mut env = HashMap::new();
@@ -550,18 +539,6 @@ fn default_models_env_from(catalog: &[AnthropicModelInfo]) -> HashMap<String, St
 )]
 mod tests {
     use super::*;
-
-    #[test]
-    fn claude_version_is_pinned_semver() {
-        assert_ne!(CLAUDE_VERSION, "latest", "must not be 'latest'");
-        assert_ne!(CLAUDE_VERSION, "stable", "must not be 'stable'");
-        let re = regex::Regex::new(r"^[0-9]+\.[0-9]+\.[0-9]+$").unwrap();
-        assert!(
-            re.is_match(CLAUDE_VERSION),
-            "CLAUDE_VERSION must be a semver (e.g. '2.1.76'), got: '{}'",
-            CLAUDE_VERSION
-        );
-    }
 
     #[test]
     fn bundled_plugins_are_valid_slugs() {
@@ -1578,20 +1555,6 @@ mod tests {
     fn resolve_model_alias_fable_1m_is_selectable_because_latest_fable_has_a_1m_price() {
         let resolved = resolve_model_alias("fable[1m]");
         assert!(is_selectable_anthropic_model_id(&resolved));
-    }
-
-    #[test]
-    fn entrypoint_foreign_model_regex_matches_claude_code_model_aliases() {
-        let sh = include_str!("../../../containers/entrypoint.sh");
-        let expected = format!(
-            "(claude-.+|({})(\\[1m\\])?)",
-            CLAUDE_CODE_MODEL_ALIASES.join("|")
-        );
-        assert!(
-            sh.contains(&expected),
-            "entrypoint.sh's foreign-model guard must read {expected} — \
-             rebuild it from CLAUDE_CODE_MODEL_ALIASES"
-        );
     }
 
     #[test]

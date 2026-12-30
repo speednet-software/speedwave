@@ -114,6 +114,15 @@ pub(crate) fn detokenize_summaries(summaries: &mut [ConversationSummary], policy
 mod tests {
     use super::*;
     use speedwave_pii_engine::{default_policy_json, scan_text};
+    use speedwave_runtime::api::harness_session::{NormalizedToolInput, ToolInput, ToolKind};
+
+    fn read_input(path: &str) -> ToolInput {
+        ToolInput::from(NormalizedToolInput::Read {
+            file_path: path.to_string(),
+            offset: None,
+            limit: None,
+        })
+    }
 
     fn full_policy() -> speedwave_pii_engine::CompiledPolicy {
         compile_policy_v3(&default_policy_json()).expect("default policy compiles")
@@ -284,7 +293,8 @@ mod tests {
                     MessageBlock::ToolUse {
                         tool_id: "toolu_1".to_string(),
                         tool_name: "Read".to_string(),
-                        input: tokenized.clone(),
+                        tool_kind: ToolKind::Read,
+                        input: read_input(&tokenized),
                         result: Some(tokenized.clone()),
                         is_error: false,
                         activities: Vec::new(),
@@ -317,7 +327,8 @@ mod tests {
         match &blocks[3] {
             MessageBlock::ToolUse { input, result, .. } => {
                 assert_eq!(
-                    input, &tokenized,
+                    input,
+                    &read_input(&tokenized),
                     "ToolUse.input must be left tokenized (not display prose)"
                 );
                 assert_eq!(result.as_deref(), Some("jan@example.com"));
@@ -425,7 +436,8 @@ mod tests {
                 blocks: Some(vec![MessageBlock::ToolUse {
                     tool_id: "toolu_1".to_string(),
                     tool_name: "Read".to_string(),
-                    input: "{\"q\":\"brandex\"}".to_string(),
+                    tool_kind: ToolKind::Read,
+                    input: read_input("brandex"),
                     result: Some("brandex done".to_string()),
                     is_error: false,
                     activities: Vec::new(),
@@ -445,7 +457,7 @@ mod tests {
         let blocks = msg.blocks.as_ref().unwrap();
         match &blocks[0] {
             MessageBlock::ToolUse { input, result, .. } => {
-                assert_eq!(input, "{\"q\":\"brandex\"}");
+                assert_eq!(input, &read_input("brandex"));
                 assert_eq!(result.as_deref(), Some("coca-cola done"));
             }
             other => panic!("expected ToolUse, got {other:?}"),

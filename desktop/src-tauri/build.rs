@@ -44,7 +44,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     let manifest = speedwave_runtime::api::bundle::generate_bundle_manifest(
         &version,
-        speedwave_runtime::api::defaults::CLAUDE_VERSION,
+        speedwave_runtime::api::harness::claude_code_version(),
         &hash_root,
     )?;
     std::fs::create_dir_all(&build_context)?;

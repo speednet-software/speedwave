@@ -3,17 +3,17 @@ use crate::config::ResolvedIntegrationsConfig;
 use crate::runtime::{EngineTearingDown, VmNotFound, VmStatusUnreadable};
 use std::path::PathBuf;
 
+#[derive(Clone)]
 pub struct ImageDef {
     pub(crate) name: &'static str,
     context_dir: &'static str,
     containerfile: &'static str,
     pub(crate) build_args: &'static [(&'static str, &'static str)],
+    pub(crate) version_arg: Option<&'static str>,
     pub(crate) hash_inputs: &'static [&'static str],
 }
 
 const MCP_IMAGE_PREFIX: &str = "speedwave-mcp-";
-
-const CLAUDE_BUILD_ARGS: &[(&str, &str)] = &[("CLAUDE_VERSION", crate::defaults::CLAUDE_VERSION)];
 
 pub(crate) const IMAGE_CLAUDE: &str = "speedwave-claude";
 pub(crate) const IMAGE_PROXY: &str = "proxy";
@@ -28,28 +28,13 @@ pub(crate) const IMAGE_MCP_OFFICE: &str = "speedwave-mcp-office";
 pub(crate) const IMAGE_MCP_PLAYWRIGHT: &str = "speedwave-mcp-playwright";
 pub(crate) const IMAGE_MCP_CONTEXT7: &str = "speedwave-mcp-context7";
 
-pub(crate) const IMAGES: &[ImageDef] = &[
-    ImageDef {
-        name: IMAGE_CLAUDE,
-        context_dir: "containers",
-        containerfile: "containers/Containerfile.claude",
-        build_args: CLAUDE_BUILD_ARGS,
-        hash_inputs: &[
-            "containers/Containerfile.claude",
-            "containers/entrypoint.sh",
-            "containers/install-claude.sh",
-            "containers/osc52-copy.sh",
-            "containers/git-transport.sh",
-            "containers/git-credential-speedwave.sh",
-            "containers/speedwave-secret-env.sh",
-            "containers/speedwave-exec.sh",
-        ],
-    },
+const OTHER_IMAGES: &[ImageDef] = &[
     ImageDef {
         name: IMAGE_PROXY,
         context_dir: "containers",
         containerfile: "containers/Containerfile.proxy",
         build_args: &[],
+        version_arg: None,
         hash_inputs: &[
             "containers/Containerfile.proxy",
             "containers/proxy",
@@ -64,6 +49,7 @@ pub(crate) const IMAGES: &[ImageDef] = &[
         context_dir: "mcp-servers",
         containerfile: "mcp-servers/hub/Containerfile",
         build_args: &[],
+        version_arg: None,
         hash_inputs: &[
             "mcp-servers/hub",
             "mcp-servers/shared",
@@ -78,6 +64,7 @@ pub(crate) const IMAGES: &[ImageDef] = &[
         context_dir: "mcp-servers",
         containerfile: "mcp-servers/slack/Dockerfile",
         build_args: &[],
+        version_arg: None,
         hash_inputs: &[
             "mcp-servers/slack",
             "mcp-servers/shared",
@@ -91,6 +78,7 @@ pub(crate) const IMAGES: &[ImageDef] = &[
         context_dir: "mcp-servers",
         containerfile: "mcp-servers/sharepoint/Dockerfile",
         build_args: &[],
+        version_arg: None,
         hash_inputs: &[
             "mcp-servers/sharepoint",
             "mcp-servers/shared",
@@ -104,6 +92,7 @@ pub(crate) const IMAGES: &[ImageDef] = &[
         context_dir: "mcp-servers",
         containerfile: "mcp-servers/redmine/Dockerfile",
         build_args: &[],
+        version_arg: None,
         hash_inputs: &[
             "mcp-servers/redmine",
             "mcp-servers/shared",
@@ -117,6 +106,7 @@ pub(crate) const IMAGES: &[ImageDef] = &[
         context_dir: "mcp-servers",
         containerfile: "mcp-servers/gitlab/Dockerfile",
         build_args: &[],
+        version_arg: None,
         hash_inputs: &[
             "mcp-servers/gitlab",
             "mcp-servers/shared",
@@ -130,6 +120,7 @@ pub(crate) const IMAGES: &[ImageDef] = &[
         context_dir: "mcp-servers",
         containerfile: "mcp-servers/github/Dockerfile",
         build_args: &[],
+        version_arg: None,
         hash_inputs: &[
             "mcp-servers/github",
             "mcp-servers/shared",
@@ -143,6 +134,7 @@ pub(crate) const IMAGES: &[ImageDef] = &[
         context_dir: "mcp-servers",
         containerfile: "mcp-servers/atlassian/Dockerfile",
         build_args: &[],
+        version_arg: None,
         hash_inputs: &[
             "mcp-servers/atlassian",
             "mcp-servers/shared",
@@ -156,6 +148,7 @@ pub(crate) const IMAGES: &[ImageDef] = &[
         context_dir: "mcp-servers",
         containerfile: "mcp-servers/office/Dockerfile",
         build_args: &[],
+        version_arg: None,
         hash_inputs: &[
             "mcp-servers/office",
             "mcp-servers/shared",
@@ -169,6 +162,7 @@ pub(crate) const IMAGES: &[ImageDef] = &[
         context_dir: "mcp-servers",
         containerfile: "mcp-servers/playwright/Containerfile",
         build_args: &[],
+        version_arg: None,
         hash_inputs: &["mcp-servers/playwright"],
     },
     ImageDef {
@@ -176,6 +170,7 @@ pub(crate) const IMAGES: &[ImageDef] = &[
         context_dir: "mcp-servers",
         containerfile: "mcp-servers/context7/Dockerfile",
         build_args: &[],
+        version_arg: None,
         hash_inputs: &[
             "mcp-servers/context7",
             "mcp-servers/shared",
@@ -185,6 +180,37 @@ pub(crate) const IMAGES: &[ImageDef] = &[
         ],
     },
 ];
+
+pub(crate) static IMAGES: std::sync::LazyLock<Vec<ImageDef>> = std::sync::LazyLock::new(|| {
+    let mut images = vec![harness_image(crate::harness::claude_code())];
+    images.extend(OTHER_IMAGES.iter().cloned());
+    images
+});
+
+fn harness_image(plugin: &'static crate::harness::HarnessPlugin) -> ImageDef {
+    let manifest = plugin.manifest();
+    let version_arg: &'static str = &manifest.image.version_arg;
+    let version: &'static str = &manifest.version_pin;
+    let build_args: &'static [(&'static str, &'static str)] =
+        Box::leak(Box::new([(version_arg, version)]));
+    let hash_inputs: &'static [&'static str] = Box::leak(
+        manifest
+            .image
+            .hash_inputs
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .into_boxed_slice(),
+    );
+    ImageDef {
+        name: plugin.image_name(),
+        context_dir: &manifest.image.context_dir,
+        containerfile: &manifest.image.containerfile,
+        build_args,
+        version_arg: Some(version_arg),
+        hash_inputs,
+    }
+}
 
 /// Build set for the given integrations: `claude` + `mcp-hub` always, plus each enabled built-in
 /// MCP worker image. Plugin images go through `plugin::ensure_plugin_images`; `os` has no image.
@@ -1439,7 +1465,7 @@ mod tests {
 
     #[test]
     fn hash_inputs_exist_in_repo() {
-        for img in IMAGES {
+        for img in IMAGES.iter() {
             assert!(
                 !img.hash_inputs.is_empty(),
                 "{}: hash_inputs must not be empty",
@@ -1458,19 +1484,17 @@ mod tests {
     fn every_base_image_is_digest_pinned() {
         let root = repo_root();
         let mut violations = Vec::new();
-        for img in IMAGES {
+        for img in IMAGES.iter() {
             let containerfile = root.join(img.containerfile);
             let content = std::fs::read_to_string(&containerfile)
                 .unwrap_or_else(|e| panic!("read {}: {e}", containerfile.display()));
-            for line in content.lines() {
-                let line = line.trim();
-                let Some(rest) = line.strip_prefix("FROM ") else {
-                    continue;
-                };
-                let image_ref = rest.split_whitespace().next().unwrap_or("");
-                let external = image_ref.contains('/') || image_ref.contains(':');
-                if external && !image_ref.contains("@sha256:") {
-                    violations.push(format!("{}: {line}", img.containerfile));
+            for line in content.lines().map(str::trim) {
+                if let Some(rest) = line.strip_prefix("FROM ") {
+                    let image_ref = rest.split_whitespace().next().unwrap_or("");
+                    let external = image_ref.contains('/') || image_ref.contains(':');
+                    if external && !image_ref.contains("@sha256:") {
+                        violations.push(format!("{}: {line}", img.containerfile));
+                    }
                 }
             }
         }
@@ -1483,37 +1507,31 @@ mod tests {
 
     #[test]
     fn hash_inputs_cover_copy_sources() {
-        for img in IMAGES {
+        for img in IMAGES.iter() {
             let content = std::fs::read_to_string(repo_root().join(img.containerfile))
                 .unwrap_or_else(|e| panic!("{}: cannot read containerfile: {e}", img.name));
             let mut sources: Vec<String> = vec![img.containerfile.to_string()];
-            for line in content.lines() {
-                let line = line.trim();
-                let Some(rest) = line
+            for line in content.lines().map(str::trim) {
+                let copy = line
                     .strip_prefix("COPY ")
                     .or_else(|| line.strip_prefix("ADD "))
-                else {
-                    continue;
-                };
-                let tokens: Vec<&str> = rest.split_whitespace().collect();
-                if tokens.iter().any(|t| t.starts_with("--from=")) {
-                    continue;
-                }
-                let args: Vec<&str> = tokens
+                    .map(|rest| rest.split_whitespace().collect::<Vec<&str>>())
+                    .filter(|tokens| !tokens.iter().any(|t| t.starts_with("--from=")));
+                let args: Vec<&str> = copy
+                    .unwrap_or_default()
                     .into_iter()
                     .filter(|t| !t.starts_with("--"))
                     .collect();
-                if args.len() < 2 {
-                    continue;
-                }
-                for src in &args[..args.len() - 1] {
-                    let src = src.trim_start_matches("./");
-                    if src.starts_with("crates/")
-                        || (img.context_dir == "containers" && src.starts_with("mcp-servers/"))
-                    {
-                        sources.push(src.to_string());
-                    } else {
-                        sources.push(format!("{}/{src}", img.context_dir));
+                if args.len() >= 2 {
+                    for src in &args[..args.len() - 1] {
+                        let src = src.trim_start_matches("./");
+                        if src.starts_with("crates/")
+                            || (img.context_dir == "containers" && src.starts_with("mcp-servers/"))
+                        {
+                            sources.push(src.to_string());
+                        } else {
+                            sources.push(format!("{}/{src}", img.context_dir));
+                        }
                     }
                 }
             }
@@ -1565,7 +1583,7 @@ mod tests {
 
     #[test]
     fn test_image_names_are_unversioned() {
-        for img in IMAGES {
+        for img in IMAGES.iter() {
             assert!(
                 !img.name.contains(':'),
                 "image name '{}' should not contain a tag suffix",
@@ -1579,7 +1597,7 @@ mod tests {
         let _guard = crate::binary::tests::ENV_LOCK.lock().unwrap();
         std::env::remove_var(crate::consts::BUNDLE_RESOURCES_ENV);
         let root = resolve_build_root_with_home(None).unwrap();
-        for img in IMAGES {
+        for img in IMAGES.iter() {
             let path = root.join(img.containerfile);
             assert!(
                 path.exists(),
@@ -1595,7 +1613,7 @@ mod tests {
         let _guard = crate::binary::tests::ENV_LOCK.lock().unwrap();
         std::env::remove_var(crate::consts::BUNDLE_RESOURCES_ENV);
         let root = resolve_build_root_with_home(None).unwrap();
-        for img in IMAGES {
+        for img in IMAGES.iter() {
             let path = root.join(img.context_dir);
             assert!(
                 path.is_dir(),
@@ -1632,7 +1650,12 @@ mod tests {
                 .find(|s| s.ends_with(".sh"))
                 .unwrap_or_else(|| panic!("cannot parse .sh source from COPY line: {line}"));
 
-            let script_path = root.join("containers").join(src);
+            let vendored = root.join("containers").join(src);
+            let script_path = if vendored.is_file() {
+                vendored
+            } else {
+                root.join(src)
+            };
             let content = std::fs::read_to_string(&script_path)
                 .unwrap_or_else(|_| panic!("cannot read COPY'd script: {}", script_path.display()));
 
@@ -2156,25 +2179,22 @@ mod tests {
 
     #[test]
     fn test_every_worker_image_maps_to_a_toggleable_service() {
-        for img in IMAGES {
-            let Some(suffix) = img.name.strip_prefix(MCP_IMAGE_PREFIX) else {
-                assert!(
+        for img in IMAGES.iter() {
+            match img.name.strip_prefix(MCP_IMAGE_PREFIX) {
+                None => assert!(
                     img.name == IMAGE_CLAUDE || img.name == IMAGE_PROXY,
                     "only speedwave-claude and proxy lack the prefix, got '{}'",
                     img.name
-                );
-                continue;
-            };
-            if suffix == "hub" {
-                continue;
+                ),
+                Some("hub") => {}
+                Some(suffix) => assert!(
+                    crate::consts::TOGGLEABLE_MCP_SERVICES
+                        .iter()
+                        .any(|s| s.config_key == suffix),
+                    "image '{}' has no matching TOGGLEABLE_MCP_SERVICES entry for key '{suffix}'",
+                    img.name
+                ),
             }
-            assert!(
-                crate::consts::TOGGLEABLE_MCP_SERVICES
-                    .iter()
-                    .any(|s| s.config_key == suffix),
-                "image '{}' has no matching TOGGLEABLE_MCP_SERVICES entry for key '{suffix}'",
-                img.name
-            );
         }
     }
 
@@ -2319,7 +2339,7 @@ mod tests {
         let expected_refs: Vec<&str> = expected.iter().map(String::as_str).collect();
         assert_eq!(tags, expected_refs, "each image built exactly once");
 
-        for img in IMAGES {
+        for img in IMAGES.iter() {
             let tag = image_ref(img.name, bundle_id);
             let call = calls
                 .iter()
@@ -2353,7 +2373,10 @@ mod tests {
             .unwrap();
         assert_eq!(claude_img.build_args.len(), 1);
         assert_eq!(claude_img.build_args[0].0, "CLAUDE_VERSION");
-        assert_eq!(claude_img.build_args[0].1, crate::defaults::CLAUDE_VERSION);
+        assert_eq!(
+            claude_img.build_args[0].1,
+            crate::harness::claude_code_version()
+        );
     }
 
     #[test]
@@ -2433,7 +2456,7 @@ mod tests {
     fn create_fake_build_root() -> (tempfile::TempDir, PathBuf) {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().to_path_buf();
-        for img in IMAGES {
+        for img in IMAGES.iter() {
             let containerfile = root.join(img.containerfile);
             std::fs::create_dir_all(containerfile.parent().unwrap()).unwrap();
             std::fs::write(&containerfile, "FROM scratch").unwrap();
@@ -2451,7 +2474,7 @@ mod tests {
     ) {
         let mut b = crate::runtime::mock_runtime::MockRuntimeBuilder::new()
             .with_prepare_build_context_root(build_root);
-        for img in IMAGES {
+        for img in IMAGES.iter() {
             if present.iter().any(|p| img.name.contains(p)) {
                 let tag = image_ref(img.name, "b1");
                 b = b.with_image_exists(&tag, true);
@@ -2876,13 +2899,11 @@ mod tests {
             .split_whitespace()
             .collect();
 
-        for img in IMAGES {
-            let Some(suffix) = img.name.strip_prefix(MCP_IMAGE_PREFIX) else {
-                continue;
-            };
-            if suffix == "hub" {
-                continue;
-            }
+        let suffixes = IMAGES
+            .iter()
+            .filter_map(|img| Some((img, img.name.strip_prefix(MCP_IMAGE_PREFIX)?)))
+            .filter(|(_, suffix)| *suffix != "hub");
+        for (img, suffix) in suffixes {
             assert!(
                 sh_services.contains(suffix),
                 "IMAGES entry '{}' (suffix '{suffix}') is missing from MCP_SERVICES in \
@@ -3809,7 +3830,7 @@ mod tests {
         };
         let keep = enabled_images(&cfg);
         let mut builder = crate::runtime::mock_runtime::MockRuntimeBuilder::new();
-        for img in IMAGES {
+        for img in IMAGES.iter() {
             builder = builder.with_image_exists(&image_ref(img.name, "cur123"), true);
         }
         let (rt, handles) = builder.build();
@@ -3991,7 +4012,7 @@ mod tests {
         assert_eq!(result.unwrap(), IMAGES.len() as u32);
 
         assert_eq!(count_builds(&handles), IMAGES.len());
-        for img in IMAGES {
+        for img in IMAGES.iter() {
             let tag = image_ref(img.name, "test-bundle");
             assert_eq!(
                 count_builds_for(&handles, &tag),

@@ -10,13 +10,14 @@ mod bridges;
 mod browser;
 mod chat;
 mod chat_cards_cmd;
+mod chat_chunk;
 mod chat_registry;
 mod chat_session_cmd;
+mod claude_history;
 mod clipboard_bridge;
 mod cloudstorage_cmd;
 mod container_logs_cmd;
 mod containers_cmd;
-mod control_channel;
 mod diagnostics;
 #[cfg(any(test, feature = "e2e"))]
 mod e2e_support;
@@ -24,9 +25,11 @@ mod git_cmd;
 mod git_repositories_cmd;
 mod github_oauth_cmd;
 mod gitlab_connection_cmd;
+mod harness_cmd;
 mod health;
 mod history;
 mod history_cmd;
+mod history_import;
 mod http_util;
 mod ide_bridge_cmd;
 mod ide_bridges;
@@ -58,9 +61,10 @@ mod reconcile;
 mod redmine_api_cmd;
 mod retry_cmd;
 mod secret_store_cmd;
-mod session_model;
+mod session_info;
 mod session_refresh;
 mod session_title;
+mod session_usage;
 mod settings_edit;
 mod setup_wizard;
 mod slack_features;
@@ -80,7 +84,6 @@ mod update_commands;
 mod updater;
 mod url_validation;
 mod window;
-mod workflow_progress;
 
 use types::check_project;
 
@@ -1001,6 +1004,7 @@ fn main() {
             transcription_cmd::list_transcription_models,
             transcription_cmd::download_transcription_model,
             transcription_cmd::delete_transcription_model,
+            harness_cmd::get_harness_info,
             history_cmd::list_conversations,
             history_cmd::get_conversation,
             history_cmd::delete_conversation,

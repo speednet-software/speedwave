@@ -113,7 +113,7 @@ impl LockedRuntime {
         with_acquired(project, || {
             self.start_isolated(project, TokenRotation::WhenSessionStopped, || {
                 let result = self.inner.compose_up(project);
-                crate::slash::invalidate_cache(project);
+                crate::harness_session::invalidate_commands(project);
                 result
             })
         })
@@ -130,7 +130,7 @@ impl LockedRuntime {
         with_acquired(project, || {
             self.start_isolated(project, TokenRotation::Rotate, || {
                 let result = self.inner.compose_up_recreate(project);
-                crate::slash::invalidate_cache(project);
+                crate::harness_session::invalidate_commands(project);
                 result
             })
         })
@@ -166,7 +166,7 @@ impl LockedRuntime {
             self.release_dead_ip_reservations(project);
             let result = self.inner.compose_up_service(project, service);
             if service == crate::consts::CLAUDE_COMPOSE_SERVICE {
-                crate::slash::invalidate_cache(project);
+                crate::harness_session::invalidate_commands(project);
             }
             result
         })
@@ -377,16 +377,21 @@ impl LockedRuntime {
         let legacy = self.isolate_egress_less_networks(project)?;
         self.release_dead_ip_reservations(project);
         if legacy.is_empty() {
-            return up();
+            up()
+        } else {
+            self.recreate_legacy_networks(project, &legacy)
         }
+    }
+
+    fn recreate_legacy_networks(&self, project: &str, legacy: &[String]) -> anyhow::Result<()> {
         log::warn!(
             "project {project} still has the compose-created networks {legacy:?} of a release \
              before the isolated pre-create; recreating every container so none stays on them"
         );
-        let result = self.inner.compose_up_recreate(project);
-        crate::slash::invalidate_cache(project);
-        result?;
-        for name in &legacy {
+        let recreated = self.inner.compose_up_recreate(project);
+        crate::harness_session::invalidate_commands(project);
+        recreated?;
+        for name in legacy {
             self.inner.remove_network(name).map_err(|e| {
                 e.context(format!(
                     "the containers of {project} were recreated, but the network {name} could \

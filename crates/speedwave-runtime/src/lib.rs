@@ -6,6 +6,7 @@ mod audit;
 mod binary;
 mod build;
 mod bundle;
+mod chat_history;
 mod claude_home;
 mod claude_managed;
 mod claude_settings;
@@ -22,11 +23,12 @@ mod firewall;
 mod fs_security;
 mod git_allowlist;
 mod gitlab_connection_test;
+mod harness;
+mod harness_session;
 mod host_listener;
 mod host_mcp_process;
 mod host_memory;
 mod http_client;
-mod http_debug_collator;
 mod llm_egress;
 mod llm_policy;
 mod log_file;
@@ -37,7 +39,6 @@ mod mcp_os_process;
 mod message_footer;
 mod mirror_relay;
 mod model_id;
-mod native_slash;
 mod oauth_login;
 mod oauth_persist;
 mod oauth_refresh;
@@ -114,6 +115,13 @@ pub mod api {
             BundleReconcilePhase, BundleState, BundledAssetKind, BUNDLE_MANIFEST_FILE,
         };
     }
+    /// Items of `chat_history` that other crates use.
+    pub mod chat_history {
+        pub use crate::chat_history::{
+            ChatHistory, Conversation, ConversationSummary, ExportError, HistoryError,
+            HistoryExport, ImportReport, LegacySession, Recorder, ResumeFrom, SessionStart,
+        };
+    }
     /// Items of `claude_home` that other crates use.
     pub mod claude_home {
         pub use crate::claude_home::{
@@ -179,11 +187,10 @@ pub mod api {
             data_dir_from_cli_exe, derive_cli_binary_name_from, find_mcp_service,
             find_slack_feature, installed_cli_filename, lima_vm_name,
             strip_compose_container_prefix, wsl_distro_name, FieldStorage, SlackFeature,
-            BROWSER_MCP_LOCK_FILE, BUNDLE_RESOURCES_ENV, CLAUDE_BINARY,
-            CLAUDE_DISABLE_NONESSENTIAL_TRAFFIC_ENV, CLAUDE_HOME_SUBDIR,
-            CLAUDE_OFFLINE_HTTPS_PROXY, CLI_BINARY, CLI_BIN_SUBDIR, CLOUDSTORAGE_TCC_PREFIX,
-            COMPOSE_PREFIX, CONTAINER_EXEC_PROBE_TIMEOUT, DATA_DIR, DATA_DIR_ENV,
-            EXIT_CLEANUP_TIMEOUT_SECS, GITHUB_OAUTH_CLIENT_ID, GITHUB_OAUTH_SCOPES,
+            BROWSER_MCP_LOCK_FILE, BUNDLE_RESOURCES_ENV, CLAUDE_DISABLE_NONESSENTIAL_TRAFFIC_ENV,
+            CLAUDE_HOME_SUBDIR, CLAUDE_OFFLINE_HTTPS_PROXY, CLI_BINARY, CLI_BIN_SUBDIR,
+            CLOUDSTORAGE_TCC_PREFIX, COMPOSE_PREFIX, CONTAINER_EXEC_PROBE_TIMEOUT, DATA_DIR,
+            DATA_DIR_ENV, EXIT_CLEANUP_TIMEOUT_SECS, GITHUB_OAUTH_CLIENT_ID, GITHUB_OAUTH_SCOPES,
             HOST_GATEWAY_ALIAS, HTTP_MAX_RESPONSE_BODY_BYTES, HTTP_REQUEST_TIMEOUT,
             LIMA_VZ_HOST_IP, MAX_CREDENTIAL_BYTES, MCP_OS_LOCK_FILE, MCP_OS_LOG_FILE,
             MIRROR_RELAY_GATEWAY_IP, NODEJS_SUBDIR, OAUTH_SUBDIR, OPENROUTER_DEFAULT_MODEL,
@@ -201,8 +208,8 @@ pub mod api {
         pub use crate::defaults::{
             anthropic_wire_model_id, canonical_anthropic_model_id, resolve_model_alias,
             AnthropicModelInfo, AnthropicPlan, ModelPricing, OneMillionContext, ANTHROPIC_MODELS,
-            CLAUDE_CODE_MODEL_ALIASES, CLAUDE_VERSION, DEFAULT_FLAGS, DEFAULT_MODEL_ALIAS,
-            EFFORT_LEVELS, MCP_CONFIG_PATH, ONE_MILLION_SUFFIX,
+            CLAUDE_CODE_MODEL_ALIASES, DEFAULT_FLAGS, DEFAULT_MODEL_ALIAS, EFFORT_LEVELS,
+            MCP_CONFIG_PATH, ONE_MILLION_SUFFIX,
         };
     }
     /// Items of `diagnostic_sources` that other crates use.
@@ -242,6 +249,15 @@ pub mod api {
     pub mod gitlab_connection_test {
         pub use crate::gitlab_connection_test::{test_gitlab_connection, GitLabTestResult};
     }
+    /// Items of `harness` that other crates use.
+    pub mod harness {
+        pub use crate::harness::{
+            check_signed_in, claude_code, claude_code_conversation, claude_code_sessions_dir,
+            claude_code_version, needs_login, probe_signed_in, summarize_transcript_head,
+            HarnessCapabilities, HarnessManifest, HarnessPlugin, Interactive, TranscriptHead,
+            TranscriptTail,
+        };
+    }
     /// Items of `host_listener` that other crates use.
     pub mod host_listener {
         pub use crate::host_listener::{
@@ -264,10 +280,6 @@ pub mod api {
     pub mod http_client {
         pub use crate::http_client::{build_hardened_client, error_chain, read_body_limited};
     }
-    /// Items of `http_debug_collator` that other crates use.
-    pub mod http_debug_collator {
-        pub use crate::http_debug_collator::Collator;
-    }
     /// Items of `llm_policy` that other crates use.
     pub mod llm_policy {
         pub use crate::llm_policy::{
@@ -277,7 +289,7 @@ pub mod api {
     }
     /// Items of `log_file` that other crates use.
     pub mod log_file {
-        pub use crate::log_file::{open_log_file, truncate_if_oversized, write_log_line};
+        pub use crate::log_file::{open_log_file, tab_tag, truncate_if_oversized, write_log_line};
     }
     /// Items of `log_sanitizer` that other crates use.
     pub mod log_sanitizer {
@@ -412,6 +424,19 @@ pub mod api {
             ensure_wsl_distro_metadata, ensure_wslconfig_vpn_compat, init_vm_windows,
         };
     }
+    /// Items of `harness_session` that other crates use.
+    pub mod harness_session {
+        pub use crate::harness_session::{
+            invalidate_commands, list_commands_without_session, open, validate_message_id,
+            validate_session_id, AccountInfo, ControlError, ControlQuery, HarnessSession,
+            HistoryBlock, HistoryMessage, HistoryRole, InstanceSlot, ModelRow, ModelSwitchOutcome,
+            NormalizedToolInput, OpenError, OperationError, OperationFailure, PendingTitle, Resume,
+            ResumeSnapshot, SessionEnd, SessionError, SessionEvent, SessionEvents, SessionInfo,
+            SessionLog, SessionRequest, SlashCommand, SlashKind, StreamEvent, SubagentCall,
+            TaskState, ToolInput, ToolKind, TurnOrigin, TurnUsage, WireContentBlock, WorkflowAgent,
+            WorkflowPhase, MAX_MODEL_LEN, MODEL_SETTLE_WAIT,
+        };
+    }
     /// Items of `resources` that other crates use.
     pub mod resources {
         pub use crate::resources::{
@@ -467,10 +492,8 @@ pub mod api {
     }
     /// Items of `slash` that other crates use.
     pub mod slash {
-        pub use crate::slash::{
-            discover_slash_commands, invalidate_cache, is_bare_slash, parse_control_command,
-            ProjectHandle, SessionSlash, SlashCommand, SlashDiscovery, SlashKind,
-        };
+        pub use crate::slash::is_bare_slash;
+        pub use speedwave_harness_protocol::parse_control_command;
     }
     /// Stack reads and operations.
     pub mod stacks {
@@ -482,7 +505,7 @@ pub mod api {
     /// Items of `stream` that other crates use.
     pub mod stream {
         pub use crate::stream::{
-            classify_turn_error, AskUserOption, AskUserQuestionItem, QueuedMessage, TurnErrorKind,
+            AskUserOption, AskUserQuestionItem, QueuedMessage, TurnErrorKind,
             MAX_ASK_USER_QUESTIONS, MAX_ASK_USER_WIRE_BYTES,
         };
         /// Items of `stream::state_tree` that other crates use.

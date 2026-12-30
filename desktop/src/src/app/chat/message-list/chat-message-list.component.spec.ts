@@ -3,7 +3,6 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { DebugElement } from '@angular/core';
 import { ChatMessageListComponent } from './chat-message-list.component';
 import { ChatMessageComponent } from '../message/chat-message.component';
-import { ToolNormalizerService } from '../../services/tool-normalizer.service';
 import type { ChatMessage, MessageBlock } from '../../models/chat';
 import { DEFAULT_FIND_STATE, type ChatFindState } from '../find/chat-find';
 
@@ -14,7 +13,6 @@ describe('ChatMessageListComponent', () => {
   beforeEach(async () => {
     await TestBed.configureTestingModule({
       imports: [ChatMessageListComponent],
-      providers: [ToolNormalizerService],
     }).compileComponents();
 
     fixture = TestBed.createComponent(ChatMessageListComponent);

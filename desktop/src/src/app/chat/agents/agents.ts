@@ -1,6 +1,5 @@
 import type { ConversationTranscript, SubagentCall, TaskState } from '../../models/chat';
 import type { ToolUseState } from '../../models/state-tree';
-import { normalizeToolInput } from '../../models/tool-input';
 import { toolSummary } from '../blocks/tool-summary';
 
 /** What the session knows about one subagent beyond its tool block. */
@@ -101,7 +100,7 @@ function statusOf(call: AgentCall, run: AgentRun, background: boolean): TaskStat
 }
 
 function describeActivity(call: SubagentCall): string {
-  return `${call.tool_name} ${toolSummary(normalizeToolInput(call.tool_name, call.input_json))}`.trim();
+  return `${call.tool_name} ${toolSummary(call.input)}`.trim();
 }
 
 /**
@@ -112,21 +111,22 @@ function describeActivity(call: SubagentCall): string {
 export function foldAgents(calls: readonly AgentCall[], runs: AgentRuns): readonly AgentView[] {
   const agents: AgentView[] = [];
   for (const call of calls) {
-    const input = normalizeToolInput(call.tool_name, call.input);
-    if (input.kind !== 'agent') continue;
-    const run = runs.get(call.tool_id) ?? NO_RUN;
-    const background = input.run_in_background === true;
-    const last = run.activities[run.activities.length - 1];
-    agents.push({
-      id: call.tool_id,
-      label: input.description || input.subagent_type || 'subagent',
-      type: input.subagent_type ?? null,
-      background,
-      status: statusOf(call, run, background),
-      toolCount: run.activities.length,
-      lastActivity: last ? describeActivity(last) : '',
-      result: run.summary || (background ? null : call.result),
-    });
+    const input = call.input;
+    if (input.kind === 'agent') {
+      const run = runs.get(call.tool_id) ?? NO_RUN;
+      const background = input.run_in_background === true;
+      const last = run.activities[run.activities.length - 1];
+      agents.push({
+        id: call.tool_id,
+        label: input.description || input.subagent_type || 'subagent',
+        type: input.subagent_type ?? null,
+        background,
+        status: statusOf(call, run, background),
+        toolCount: run.activities.length,
+        lastActivity: last ? describeActivity(last) : '',
+        result: run.summary || (background ? null : call.result),
+      });
+    }
   }
   return agents;
 }

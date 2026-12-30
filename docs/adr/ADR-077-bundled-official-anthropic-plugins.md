@@ -49,6 +49,8 @@ The official `php-lsp` plugin's language server is Intelephense, which is propri
 - The pre-baked TypeScript server is version-pinned via `ARG`; bumping it edits the Containerfile and rebuilds the image.
 - This mechanism is independent of the Speedwave sibling-repo plugin system (`SPEEDWAVE_PLUGINS`); the two do not interact.
 
+> **Amendment (2026-12-29, [ADR-143](ADR-143-harness-plugins-and-the-harness-protocol.md)):** The entrypoint steps of this ADR (marketplace add, plugin installs, `installed_plugins.json` read) run in `crates/speedwave-runtime/harnesses/claude-code/container/setup.sh`, sourced by `containers/entrypoint.sh`. The Claude Code pin is `version_pin` in `harnesses/claude-code/plugin.json`, not `defaults.rs::CLAUDE_VERSION`.
+
 [^1]: Claude Code plugins overview - https://code.claude.com/docs/en/plugins
 
 [^2]: Discover and install plugins - https://code.claude.com/docs/en/discover-plugins

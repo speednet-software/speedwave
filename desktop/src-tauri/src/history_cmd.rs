@@ -1,3 +1,4 @@
+use crate::claude_history;
 use crate::history;
 use crate::types::check_project;
 
@@ -65,7 +66,7 @@ pub(crate) async fn get_project_memory(project: String) -> Result<String, String
     tokio::task::spawn_blocking(move || {
         check_project(&project)?;
         log::info!("getting project memory for project={project}");
-        history::get_project_memory(&project).map_err(|e| {
+        claude_history::get_project_memory(&project).map_err(|e| {
             log::error!("failed to get project memory for project={project}: {e}");
             e.to_string()
         })

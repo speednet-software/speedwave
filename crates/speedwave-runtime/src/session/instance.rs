@@ -1,12 +1,11 @@
 use std::time::Duration;
 
 use crate::consts;
+use speedwave_harness_protocol::DISCOVERY_MARKER_ENV;
 
 /// Env var carrying the per-spawn instance id into the container process.
 /// Lands in `/proc/<pid>/environ`, matched by [`kill_by_instance_command`].
 pub const SESSION_INSTANCE_ENV: &str = "SPW_SESSION_INSTANCE_ID";
-
-pub(crate) const DISCOVERY_MARKER_ENV: &str = "SPW_SESSION_DISCOVERY";
 
 /// argv prefix that runs the command under [`consts::SPEEDWAVE_EXEC_WRAPPER`] stamped with
 /// `id`. Prepend to the claude argv so the marker is inherited into the process environment
@@ -16,6 +15,12 @@ pub fn instance_env_argv(id: &str) -> Vec<String> {
         consts::SPEEDWAVE_EXEC_WRAPPER.to_string(),
         format!("{SESSION_INSTANCE_ENV}={id}"),
     ]
+}
+
+pub(crate) fn listing_env_argv(id: &str) -> Vec<String> {
+    let mut argv = instance_env_argv(id);
+    argv.push(format!("{DISCOVERY_MARKER_ENV}=1"));
+    argv
 }
 
 /// Fresh per-spawn instance id for [`SESSION_INSTANCE_ENV`].
@@ -457,6 +462,23 @@ mod tests {
         let environ = format!(
             "{SESSION_INSTANCE_ENV}=ddd-444\0{DISCOVERY_MARKER_ENV}=1\0HOME=/home/speedwave\0"
         );
+        std::fs::write(dir.join("environ"), environ).expect("the fake environ");
+
+        assert_eq!(list_instances_over(proc_root.path()), "aaa-111\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_scan_skips_an_adapter_started_only_to_list_commands() {
+        let proc_root = tempfile::tempdir().expect("a fake /proc");
+        plant_proc_entry(proc_root.path(), 11, "aaa-111");
+        let dir = proc_root.path().join("12");
+        std::fs::create_dir(&dir).expect("a listing adapter entry");
+        let environ: String = listing_env_argv("lll-999")
+            .iter()
+            .skip(1)
+            .map(|assignment| format!("{assignment}\0"))
+            .collect();
         std::fs::write(dir.join("environ"), environ).expect("the fake environ");
 
         assert_eq!(list_instances_over(proc_root.path()), "aaa-111\n");

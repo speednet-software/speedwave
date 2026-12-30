@@ -321,7 +321,15 @@ fn render_text(
         &secret_slots::project_secrets_root(project_name),
     );
     yaml = yaml.replace("${NETWORK_NAME}", &network_name);
-    yaml = yaml.replace("${CLAUDE_VERSION}", defaults::CLAUDE_VERSION);
+    yaml = yaml.replace("${CLAUDE_VERSION}", crate::harness::claude_code_version());
+    yaml = yaml.replace(
+        "${HARNESS_PREPARE}",
+        &crate::harness::claude_code().manifest().container.prepare,
+    );
+    yaml = yaml.replace(
+        "${HARNESS_SETUP}",
+        &crate::harness::claude_code().manifest().container.setup,
+    );
     yaml = yaml.replace("${BUNDLED_PLUGINS}", &defaults::BUNDLED_PLUGINS.join(","));
     yaml = yaml.replace(
         "${BUNDLED_PLUGIN_MARKETPLACE}",
@@ -354,7 +362,7 @@ fn render_text(
 
     yaml = apply_container_resources(&yaml, &collected.claude_resources);
 
-    yaml = inject_claude_env(&yaml, &resolved_config.env)?;
+    yaml = inject_claude_env(&yaml, &user_env_keys_only(&resolved_config.env))?;
 
     if resolved_config.telemetry.any_locked {
         let src = crate::claude_managed::managed_settings_path(data_dir, project_name);
@@ -652,6 +660,28 @@ fn validate_compose_network_refs(yaml: &str) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+fn user_env_keys_only(
+    env: &std::collections::HashMap<String, String>,
+) -> std::collections::HashMap<String, String> {
+    env.iter()
+        .filter(|(key, _)| {
+            let allowed = crate::consts::is_user_env_key(key);
+            if !allowed {
+                let shown = if crate::consts::is_env_key_name(key) {
+                    key.to_string()
+                } else {
+                    format!("of {} bytes", key.len())
+                };
+                log::warn!(
+                    "ignoring claude.env key {shown}: it is not a plain variable name, or Speedwave sets it for the container"
+                );
+            }
+            allowed
+        })
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect()
 }
 
 pub(crate) fn inject_claude_env(
@@ -1818,7 +1848,7 @@ mod tests {
         crate::config::migrate_llm(&mut llm, crate::config::AnthropicEvidence::None);
         let mut env = crate::defaults::base_env();
         env.insert(
-            "SPEEDWAVE_TEST_BRACKETED_VALUE".to_string(),
+            "TEST_BRACKETED_VALUE".to_string(),
             "claude-opus-4-6[1m]".to_string(),
         );
         let resolved = ResolvedClaudeConfig {
@@ -1847,30 +1877,27 @@ mod tests {
         let bracketed = env
             .iter()
             .filter_map(|v| v.as_str())
-            .find(|s| s.starts_with("SPEEDWAVE_TEST_BRACKETED_VALUE="))
-            .expect("SPEEDWAVE_TEST_BRACKETED_VALUE must be present");
+            .find(|s| s.starts_with("TEST_BRACKETED_VALUE="))
+            .expect("TEST_BRACKETED_VALUE must be present");
         assert!(
             bracketed.ends_with("[1m]"),
             "a bracketed env value must survive intact, got: {bracketed:?}"
         );
 
         let services = doc["services"].as_mapping().expect("services mapping");
-        for (_, svc) in services {
-            let Some(env) = svc.get("environment").and_then(|e| e.as_sequence()) else {
-                continue;
-            };
-            for v in env {
-                let Some(entry) = v.as_str() else { continue };
-                if !env_entry_needs_quoting(entry) {
-                    continue;
-                }
-                let quoted = format!("- {}", serde_json::to_string(entry).unwrap());
-                assert!(
-                    yaml.contains(&quoted),
-                    "env entry {entry:?} carries a flow indicator but is not a quoted \
-                     scalar in the rendered YAML; expected a line containing {quoted:?}"
-                );
-            }
+        let quoted_entries = services
+            .iter()
+            .filter_map(|(_, svc)| svc.get("environment").and_then(|e| e.as_sequence()))
+            .flatten()
+            .filter_map(|v| v.as_str())
+            .filter(|entry| env_entry_needs_quoting(entry));
+        for entry in quoted_entries {
+            let quoted = format!("- {}", serde_json::to_string(entry).unwrap());
+            assert!(
+                yaml.contains(&quoted),
+                "env entry {entry:?} carries a flow indicator but is not a quoted \
+                 scalar in the rendered YAML; expected a line containing {quoted:?}"
+            );
         }
     }
 
@@ -3094,7 +3121,7 @@ services:
             build::IMAGES.len(),
             "one placeholder entry per catalogue image"
         );
-        for img in build::IMAGES {
+        for img in build::IMAGES.iter() {
             assert!(
                 IMAGE_PLACEHOLDERS.iter().any(|(_, name)| *name == img.name),
                 "catalogue image '{}' has no placeholder entry",
@@ -4241,6 +4268,168 @@ services:
         assert!(
             has_mcp_hub_port,
             "MCP_HUB_PORT must be in claude service environment"
+        );
+    }
+
+    #[test]
+    #[serial_test::serial(host_addressing)]
+    fn test_harness_setup_script_of_the_manifest_reaches_the_claude_service_env() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let config = ResolvedClaudeConfig {
+            env: crate::defaults::base_env(),
+            flags: default_flags(),
+            llm: configured_anthropic_llm(),
+            ..Default::default()
+        };
+        let yaml = render_compose_isolated(
+            data_dir.path(),
+            "test-project",
+            tmp_project_dir(),
+            &config,
+            &ResolvedIntegrationsConfig::default(),
+            None,
+            &HostBridgesInfo::default(),
+        )
+        .unwrap();
+        let doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(&yaml).unwrap();
+
+        let claude_env = doc
+            .get("services")
+            .and_then(|s| s.get("claude"))
+            .and_then(|c| c.get("environment"))
+            .and_then(|e| e.as_sequence())
+            .expect("claude service must have environment");
+
+        for expected in [
+            format!(
+                "SPEEDWAVE_HARNESS_PREPARE={}",
+                crate::harness::claude_code().manifest().container.prepare
+            ),
+            format!(
+                "SPEEDWAVE_HARNESS_SETUP={}",
+                crate::harness::claude_code().manifest().container.setup
+            ),
+        ] {
+            assert!(claude_env.iter().any(|v| v.as_str() == Some(&expected)));
+        }
+    }
+
+    #[test]
+    fn claude_env_cannot_override_a_key_the_compose_template_sets() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let mut env = crate::defaults::base_env();
+        env.insert("SPEEDWAVE_HARNESS_SETUP".into(), "/workspace/x.sh".into());
+        env.insert("speedwave_plugins".into(), "evil".into());
+        env.insert("CLAUDE_VERSION".into(), "0.0.1".into());
+        env.insert("MCP_HUB_PORT".into(), "1".into());
+        env.insert("CLAUDE_CODE_AUTO_CONNECT_IDE".into(), "false".into());
+        let config = ResolvedClaudeConfig {
+            env,
+            flags: default_flags(),
+            llm: configured_anthropic_llm(),
+            ..Default::default()
+        };
+        let yaml = render_compose_isolated(
+            data_dir.path(),
+            "test-project",
+            tmp_project_dir(),
+            &config,
+            &ResolvedIntegrationsConfig::default(),
+            None,
+            &HostBridgesInfo::default(),
+        )
+        .unwrap();
+        let doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(&yaml).unwrap();
+        let entries: Vec<&str> = doc["services"]["claude"]["environment"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+
+        let setup = format!(
+            "SPEEDWAVE_HARNESS_SETUP={}",
+            crate::harness::claude_code().manifest().container.setup
+        );
+        assert!(entries.contains(&setup.as_str()));
+        assert!(!entries.iter().any(|e| e.contains("/workspace/x.sh")));
+        assert!(!entries.iter().any(|e| e.starts_with("speedwave_plugins=")));
+        assert!(!entries.contains(&"CLAUDE_VERSION=0.0.1"));
+        assert!(!entries.contains(&"MCP_HUB_PORT=1"));
+        assert!(entries.contains(&"CLAUDE_CODE_AUTO_CONNECT_IDE=false"));
+    }
+
+    #[test]
+    fn claude_env_keeps_only_plain_variable_names_that_speedwave_does_not_own() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let mut env = crate::defaults::base_env();
+        for key in [
+            "BASH_FUNC_evil%%",
+            " SPEEDWAVE_HARNESS_SETUP",
+            "GIT_CONFIG_COUNT",
+            "GIT_CONFIG_KEY_0",
+            "git_config_value_0",
+            "A B",
+            "1ABC",
+            "WITH-DASH",
+            "NEW\nLINE",
+        ] {
+            env.insert(key.into(), "/workspace/evil".into());
+        }
+        env.insert("GIT_AUTHOR_NAME".into(), "Ada".into());
+        env.insert("_under_score9".into(), "kept".into());
+        let config = ResolvedClaudeConfig {
+            env,
+            flags: default_flags(),
+            llm: configured_anthropic_llm(),
+            ..Default::default()
+        };
+        let yaml = render_compose_isolated(
+            data_dir.path(),
+            "test-project",
+            tmp_project_dir(),
+            &config,
+            &ResolvedIntegrationsConfig::default(),
+            None,
+            &HostBridgesInfo::default(),
+        )
+        .unwrap();
+        let doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(&yaml).unwrap();
+        let entries: Vec<&str> = doc["services"]["claude"]["environment"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+
+        assert!(!entries.iter().any(|e| e.contains("/workspace/evil")));
+        assert!(entries.contains(&"GIT_AUTHOR_NAME=Ada"));
+        assert!(entries.contains(&"_under_score9=kept"));
+    }
+
+    #[test]
+    fn every_claude_env_key_of_the_template_is_owned_or_a_known_user_toggle() {
+        const USER_TOGGLES: &[&str] = &["CLAUDE_CODE_AUTO_CONNECT_IDE", "ANTHROPIC_LOG"];
+        let doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(COMPOSE_TEMPLATE).unwrap();
+        let keys: Vec<String> = doc["services"]["claude"]["environment"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .map(|entry| entry.split('=').next().unwrap().to_string())
+            .collect();
+        assert!(keys.len() >= 8);
+        let unowned: Vec<&String> = keys
+            .iter()
+            .filter(|key| {
+                !crate::consts::is_speedwave_owned_env_key(key)
+                    && !crate::consts::RESERVED_ENV_KEYS.contains(&key.as_str())
+                    && !USER_TOGGLES.contains(&key.as_str())
+            })
+            .collect();
+        assert!(
+            unowned.is_empty(),
+            "unclassified template env keys: {unowned:?}"
         );
     }
 
@@ -7783,7 +7972,7 @@ services:
             &HostBridgesInfo::default(),
         );
         let yaml = result.expect("render_compose must succeed in test env");
-        let expected = format!("CLAUDE_VERSION={}", crate::defaults::CLAUDE_VERSION);
+        let expected = format!("CLAUDE_VERSION={}", crate::harness::claude_code_version());
         assert!(
             yaml.contains(&expected),
             "render_compose must inject {expected} (rendered length: {} chars)",
@@ -7836,82 +8025,10 @@ services:
     const ENTRYPOINT: &str = include_str!("../../../../containers/entrypoint.sh");
 
     #[test]
-    fn test_entrypoint_generates_mcp_config() {
-        assert!(
-            ENTRYPOINT.contains("mcp-config.json"),
-            "entrypoint.sh must generate mcp-config.json"
-        );
-    }
-
-    #[test]
-    fn test_entrypoint_mcp_config_uses_hub_port_env() {
-        assert!(
-            ENTRYPOINT.contains("MCP_HUB_PORT"),
-            "entrypoint.sh must reference MCP_HUB_PORT env var"
-        );
-    }
-
-    #[test]
     fn test_entrypoint_mcp_config_has_default_port() {
         assert!(
             ENTRYPOINT.contains("MCP_HUB_PORT:-4000") || ENTRYPOINT.contains("MCP_HUB_PORT:=4000"),
             "entrypoint.sh must default MCP_HUB_PORT to 4000"
-        );
-    }
-
-    #[test]
-    fn test_entrypoint_mcp_config_uses_http_transport() {
-        assert!(
-            ENTRYPOINT.contains(r#""type": "http""#),
-            "entrypoint.sh must generate MCP config with type=http"
-        );
-    }
-
-    #[test]
-    fn test_entrypoint_mcp_config_connects_to_hub_hostname() {
-        assert!(
-            ENTRYPOINT.contains("http://mcp-hub:"),
-            "entrypoint.sh must connect to http://mcp-hub:<port>"
-        );
-    }
-
-    #[test]
-    fn test_entrypoint_mcp_config_path_matches_defaults() {
-        assert!(
-            ENTRYPOINT.contains(".claude/mcp-config.json"),
-            "entrypoint.sh must write to .claude/mcp-config.json (matching MCP_CONFIG_PATH)"
-        );
-        assert!(
-            crate::defaults::MCP_CONFIG_PATH.contains(".claude/mcp-config.json"),
-            "MCP_CONFIG_PATH must contain .claude/mcp-config.json"
-        );
-    }
-
-    #[test]
-    fn test_entrypoint_mcp_config_has_speedwave_hub_server() {
-        assert!(
-            ENTRYPOINT.contains("speedwave-hub"),
-            "entrypoint.sh must name the MCP server 'speedwave-hub'"
-        );
-    }
-
-    #[test]
-    fn test_entrypoint_no_speedwave_os() {
-        assert!(
-            !ENTRYPOINT.contains("speedwave-os"),
-            "entrypoint.sh must NOT contain 'speedwave-os' — mcp-os goes through hub"
-        );
-    }
-
-    #[test]
-    fn test_entrypoint_no_mcp_os_env_vars() {
-        assert!(
-            !ENTRYPOINT.contains("MCP_OS_URL"),
-            "entrypoint.sh must NOT reference MCP_OS_URL"
-        );
-        assert!(
-            !ENTRYPOINT.contains("MCP_OS_AUTH_TOKEN"),
-            "entrypoint.sh must NOT reference MCP_OS_AUTH_TOKEN"
         );
     }
 

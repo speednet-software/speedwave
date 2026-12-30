@@ -9,11 +9,11 @@ export type TurnErrorKind = 'authentication_failed';
 export type StreamChunk =
   | { chunk_type: 'Text'; data: { content: string } }
   | { chunk_type: 'Thinking'; data: { content: string } }
-  | { chunk_type: 'ToolStart'; data: { tool_id: string; tool_name: string } }
+  | { chunk_type: 'ToolStart'; data: { tool_id: string; tool_name: string; kind: ToolKind } }
   | { chunk_type: 'ToolInputDelta'; data: { tool_id: string; partial_json: string } }
   | {
       chunk_type: 'ToolInputComplete';
-      data: { tool_id: string; input_json: string };
+      data: { tool_id: string; input: NormalizedToolInput };
     }
   | { chunk_type: 'ToolResult'; data: { tool_id: string; content: string; is_error: boolean } }
   | {
@@ -72,7 +72,13 @@ export type StreamChunk =
   | { chunk_type: 'TurnStarted'; data: { origin: TurnOrigin } }
   | {
       chunk_type: 'SubagentActivity';
-      data: { parent_tool_id: string; tool_id: string; tool_name: string; input_json: string };
+      data: {
+        parent_tool_id: string;
+        tool_id: string;
+        tool_name: string;
+        kind: ToolKind;
+        input: NormalizedToolInput;
+      };
     }
   | {
       chunk_type: 'TaskStatus';
@@ -250,14 +256,16 @@ export type ToolUseBlock =
       type: 'tool_use';
       tool_id: string;
       tool_name: string;
-      input_json: string;
+      tool_kind: ToolKind;
+      input: NormalizedToolInput;
       status: 'running';
     }
   | {
       type: 'tool_use';
       tool_id: string;
       tool_name: string;
-      input_json: string;
+      tool_kind: ToolKind;
+      input: NormalizedToolInput;
       status: 'done';
       result: string;
       result_is_error: false;
@@ -266,13 +274,33 @@ export type ToolUseBlock =
       type: 'tool_use';
       tool_id: string;
       tool_name: string;
-      input_json: string;
+      tool_kind: ToolKind;
+      input: NormalizedToolInput;
       status: 'error';
       result: string;
       result_is_error: true;
     };
 
-/** Normalized tool input for display */
+/** Mirror of Rust `harness_protocol::ToolKind`: how the UI renders a tool call. */
+export type ToolKind =
+  | 'bash'
+  | 'read'
+  | 'edit'
+  | 'write'
+  | 'glob'
+  | 'grep'
+  | 'todo_write'
+  | 'task_create'
+  | 'task_update'
+  | 'task_list'
+  | 'task_get'
+  | 'web_search'
+  | 'web_fetch'
+  | 'agent'
+  | 'workflow'
+  | 'generic';
+
+/** Normalized tool input for display. */
 export type NormalizedToolInput =
   | { kind: 'bash'; command: string }
   | { kind: 'read'; file_path: string; offset?: number; limit?: number }
@@ -369,7 +397,8 @@ export interface ConversationTranscript {
 export interface SubagentCall {
   tool_id: string;
   tool_name: string;
-  input_json: string;
+  kind: ToolKind;
+  input: NormalizedToolInput;
 }
 
 /** A tool call in a transcript, paired with its result; `result` is null when the call was never answered. */

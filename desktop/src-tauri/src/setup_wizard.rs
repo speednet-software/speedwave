@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use speedwave_runtime::api::{binary, build, bundle, consts, project, runtime};
+use speedwave_runtime::api::{build, bundle, consts, project, runtime};
 use std::path::PathBuf;
 
 #[derive(Serialize, Deserialize, Default, Clone, Debug)]
@@ -222,7 +222,7 @@ pub fn start_containers(project: &str) -> anyhow::Result<()> {
     )?;
     log::info!("containers started, verifying health");
 
-    let claude_container = crate::chat::claude_container_name(project);
+    let claude_container = runtime::project_claude_container_name(project);
     crate::containers_cmd::ensure_exec_healthy(&rt, project, &claude_container)?;
 
     let mut state = SetupState::load();
@@ -232,84 +232,23 @@ pub fn start_containers(project: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub(crate) fn lookup_project_provider(
-    project_settings: &speedwave_runtime::api::settings::ProjectSettings,
-) -> Option<&str> {
-    project_settings
-        .claude
-        .as_ref()
-        .and_then(|c| c.llm.as_ref())
-        .and_then(|l| l.provider.as_deref())
-}
-
-pub(crate) fn project_needs_anthropic_auth(
-    project_settings: &speedwave_runtime::api::settings::ProjectSettings,
-) -> bool {
-    use speedwave_runtime::api::config::LlmProviderKind;
-    let llm = project_settings
-        .claude
-        .as_ref()
-        .and_then(|c| c.llm.as_ref());
-    if let Some(llm) = llm {
-        if !llm.providers.is_empty() {
-            return match llm.active_provider().map(|e| e.kind) {
-                Some(LlmProviderKind::AnthropicOauth) => true,
-                Some(_) => false,
-                None => false,
-            };
-        }
-        if llm.schema_version.is_some() {
-            return false;
-        }
-    }
-    match lookup_project_provider(project_settings) {
-        Some(provider) => !speedwave_runtime::api::config::is_local_provider(Some(provider)),
-        None => false,
-    }
-}
-
-fn auth_status_exec_argv() -> Vec<String> {
-    vec![
-        consts::SPEEDWAVE_EXEC_WRAPPER.to_string(),
-        format!("{}=1", consts::CLAUDE_DISABLE_NONESSENTIAL_TRAFFIC_ENV),
-        format!("https_proxy={}", consts::CLAUDE_OFFLINE_HTTPS_PROXY),
-        format!("HTTPS_PROXY={}", consts::CLAUDE_OFFLINE_HTTPS_PROXY),
-        "no_proxy=".to_string(),
-        "NO_PROXY=".to_string(),
-        consts::CLAUDE_BINARY.to_string(),
-        "auth".to_string(),
-        "status".to_string(),
-    ]
-}
-
 fn probe_claude_sign_in(rt: &runtime::LockedRuntime, project: &str) -> anyhow::Result<bool> {
-    let container_name = crate::chat::claude_container_name(project);
-    log::info!("checking Claude auth in container {container_name}");
+    let container_name = runtime::project_claude_container_name(project);
     crate::containers_cmd::ensure_exec_healthy(rt, project, &container_name)?;
-    log::info!("container {container_name} healthy, checking auth");
-    let argv = auth_status_exec_argv();
-    let argv_refs: Vec<&str> = argv.iter().map(String::as_str).collect();
-    let mut cmd = rt.container_exec_piped(&container_name, &argv_refs)?;
-    let output = binary::run_with_timeout_capture(&mut cmd, consts::CONTAINER_EXEC_PROBE_TIMEOUT)?;
-    log::info!(
-        "auth status check for {container_name} exited with {}",
-        output.status
-    );
-    Ok(output.status.success())
+    speedwave_runtime::api::harness::probe_signed_in(
+        speedwave_runtime::api::harness::claude_code(),
+        rt,
+        &container_name,
+    )
 }
 
 pub fn check_claude_auth(project: &str) -> anyhow::Result<bool> {
-    let mut project_settings =
-        speedwave_runtime::api::settings::load_user(project).unwrap_or_else(|e| {
-            log::warn!("failed to load the project settings, defaulting to anthropic path: {e}");
-            speedwave_runtime::api::settings::ProjectSettings::default()
-        });
-    crate::llm_cmd::restrict_to_llm_policy(&mut project_settings).map_err(anyhow::Error::msg)?;
-    if !project_needs_anthropic_auth(&project_settings) {
-        log::info!("non-OAuth provider — skipping Anthropic OAuth check");
-        return Ok(true);
-    }
-    probe_claude_sign_in(&runtime::detect_runtime(), project)
+    speedwave_runtime::api::harness::check_signed_in(
+        speedwave_runtime::api::harness::claude_code(),
+        &runtime::detect_runtime(),
+        project,
+        |rt, container| crate::containers_cmd::ensure_exec_healthy(rt, project, container),
+    )
 }
 
 pub(crate) fn claude_sign_in_verdict(project: &str) -> anyhow::Result<Option<bool>> {
@@ -926,9 +865,7 @@ fn link_cli_from(
 mod tests {
     use super::*;
     use speedwave_runtime::api::compose;
-    use speedwave_runtime::api::config::{ClaudeOverrides, LlmConfig};
     use speedwave_runtime::api::runtime::decode_wsl_output;
-    use speedwave_runtime::api::settings::ProjectSettings;
 
     impl SetupState {
         fn current_step(&self) -> u8 {
@@ -952,192 +889,6 @@ mod tests {
             }
             6
         }
-    }
-
-    #[test]
-    fn auth_status_argv_runs_the_claude_binary_offline_with_nonessential_traffic_off() {
-        assert_eq!(
-            auth_status_exec_argv(),
-            vec![
-                "/usr/local/bin/speedwave-exec",
-                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
-                "https_proxy=http://127.0.0.1:1",
-                "HTTPS_PROXY=http://127.0.0.1:1",
-                "no_proxy=",
-                "NO_PROXY=",
-                "/usr/local/bin/claude",
-                "auth",
-                "status",
-            ]
-        );
-    }
-
-    #[test]
-    fn auth_status_argv_routes_every_https_proxy_variable_to_a_closed_local_port() {
-        let argv = auth_status_exec_argv();
-        let binary_pos = argv
-            .iter()
-            .position(|a| a == consts::CLAUDE_BINARY)
-            .expect("argv must contain the Claude binary path");
-        let assignments = &argv[..binary_pos];
-
-        let mut seen_https_proxy_keys = Vec::new();
-        for assignment in assignments {
-            let Some((key, value)) = assignment.split_once('=') else {
-                continue;
-            };
-            if key.to_lowercase() == "https_proxy" {
-                assert_eq!(
-                    value,
-                    consts::CLAUDE_OFFLINE_HTTPS_PROXY,
-                    "{key} must route to the closed local port"
-                );
-                seen_https_proxy_keys.push(key.to_string());
-            }
-        }
-        assert!(
-            seen_https_proxy_keys.contains(&"https_proxy".to_string()),
-            "lowercase https_proxy must be present"
-        );
-        assert!(
-            seen_https_proxy_keys.contains(&"HTTPS_PROXY".to_string()),
-            "uppercase HTTPS_PROXY must be present"
-        );
-
-        assert!(
-            assignments.contains(&"no_proxy=".to_string()),
-            "no_proxy must be present and empty"
-        );
-        assert!(
-            assignments.contains(&"NO_PROXY=".to_string()),
-            "NO_PROXY must be present and empty"
-        );
-    }
-
-    #[test]
-    fn auth_status_argv_puts_the_env_assignments_before_the_binary() {
-        let argv = auth_status_exec_argv();
-        assert_eq!(
-            argv.first().map(String::as_str),
-            Some(consts::SPEEDWAVE_EXEC_WRAPPER)
-        );
-
-        let binary_pos = argv
-            .iter()
-            .position(|a| a == consts::CLAUDE_BINARY)
-            .expect("argv must contain the Claude binary path");
-        for (i, entry) in argv.iter().enumerate() {
-            if entry.contains('=') {
-                assert!(
-                    i < binary_pos,
-                    "env assignment {entry:?} must come before the binary path"
-                );
-            }
-        }
-
-        assert_eq!(
-            argv[argv.len() - 2..],
-            ["auth".to_string(), "status".to_string()]
-        );
-    }
-
-    fn project_with_provider(provider: Option<&str>) -> ProjectSettings {
-        ProjectSettings {
-            claude: Some(ClaudeOverrides {
-                env: None,
-                settings: None,
-                llm: Some(LlmConfig {
-                    provider: provider.map(str::to_string),
-                    ..Default::default()
-                }),
-            }),
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn lookup_provider_returns_ollama() {
-        let cfg = project_with_provider(Some("ollama"));
-        assert_eq!(lookup_project_provider(&cfg), Some("ollama"));
-    }
-
-    #[test]
-    fn lookup_provider_returns_lmstudio() {
-        let cfg = project_with_provider(Some("lmstudio"));
-        assert_eq!(lookup_project_provider(&cfg), Some("lmstudio"));
-    }
-
-    #[test]
-    fn lookup_provider_returns_llamacpp() {
-        let cfg = project_with_provider(Some("llamacpp"));
-        assert_eq!(lookup_project_provider(&cfg), Some("llamacpp"));
-    }
-
-    #[test]
-    fn lookup_provider_returns_anthropic() {
-        let cfg = project_with_provider(Some("anthropic"));
-        assert_eq!(lookup_project_provider(&cfg), Some("anthropic"));
-    }
-
-    #[test]
-    fn lookup_provider_returns_none_when_claude_section_missing() {
-        assert_eq!(lookup_project_provider(&ProjectSettings::default()), None);
-    }
-
-    #[test]
-    fn lookup_provider_returns_none_when_llm_section_missing() {
-        let cfg = ProjectSettings {
-            claude: Some(ClaudeOverrides::default()),
-            ..Default::default()
-        };
-        assert_eq!(lookup_project_provider(&cfg), None);
-    }
-
-    #[test]
-    fn lookup_provider_returns_none_when_provider_field_missing() {
-        let cfg = project_with_provider(None);
-        assert_eq!(lookup_project_provider(&cfg), None);
-    }
-
-    #[test]
-    fn local_provider_branch_covers_ollama_lmstudio_llamacpp() {
-        use speedwave_runtime::api::config::is_local_provider;
-        assert!(is_local_provider(Some("ollama")));
-        assert!(is_local_provider(Some("lmstudio")));
-        assert!(is_local_provider(Some("llamacpp")));
-        assert!(!is_local_provider(Some("anthropic")));
-        assert!(!is_local_provider(None));
-    }
-
-    #[test]
-    fn check_claude_auth_and_claude_sign_in_verdict_delegate_to_probe_claude_sign_in() {
-        let source = include_str!("setup_wizard.rs");
-
-        let probe_body = extract_fn_body(source, "fn probe_claude_sign_in(");
-        assert!(
-            probe_body.contains("auth_status_exec_argv()"),
-            "probe_claude_sign_in must run the offline auth-status probe"
-        );
-
-        let check_body = extract_fn_body(source, "pub fn check_claude_auth(");
-        assert!(
-            check_body.contains("probe_claude_sign_in("),
-            "check_claude_auth must delegate to probe_claude_sign_in"
-        );
-        assert!(
-            !check_body.contains("auth_status_exec_argv"),
-            "check_claude_auth must not run the probe directly"
-        );
-
-        let verdict_body = extract_fn_body(source, "pub(crate) fn claude_sign_in_verdict(");
-        assert!(
-            verdict_body.contains("probe_claude_sign_in("),
-            "claude_sign_in_verdict must delegate to probe_claude_sign_in"
-        );
-        assert!(
-            !verdict_body.contains("auth_status_exec_argv"),
-            "claude_sign_in_verdict must not run the probe directly"
-        );
     }
 
     #[test]
@@ -1180,22 +931,6 @@ mod tests {
     }
 
     #[test]
-    fn claude_sign_in_verdict_never_applies_the_provider_gate() {
-        let source = include_str!("setup_wizard.rs");
-        let verdict_body = extract_fn_body(source, "pub(crate) fn claude_sign_in_verdict(");
-        assert!(
-            !verdict_body.contains("project_needs_anthropic_auth"),
-            "claude_sign_in_verdict must not re-apply the provider gate"
-        );
-
-        let check_body = extract_fn_body(source, "pub fn check_claude_auth(");
-        assert!(
-            check_body.contains("project_needs_anthropic_auth"),
-            "check_claude_auth must keep the provider gate"
-        );
-    }
-
-    #[test]
     fn probe_claude_sign_in_reports_true_when_the_container_is_healthy_and_signed_in() {
         use speedwave_runtime::api::runtime::mock_runtime::MockRuntimeBuilder;
         let (rt, _handles) = MockRuntimeBuilder::new().build();
@@ -1210,112 +945,6 @@ mod tests {
             .build();
         let err = probe_claude_sign_in(&rt, "proj").unwrap_err();
         assert!(err.to_string().contains("boom"));
-    }
-
-    #[test]
-    fn probe_claude_sign_in_uses_the_bounded_exec_timeout_helper() {
-        let source = include_str!("setup_wizard.rs");
-        let probe_body = extract_fn_body(source, "fn probe_claude_sign_in(");
-        assert!(
-            probe_body.contains("run_with_timeout_capture("),
-            "probe_claude_sign_in must bound the auth-status exec with the shared timeout helper"
-        );
-        assert!(
-            probe_body.contains("CONTAINER_EXEC_PROBE_TIMEOUT"),
-            "probe_claude_sign_in must use the shared exec-probe timeout constant"
-        );
-        assert!(
-            !probe_body.contains(".output()"),
-            "probe_claude_sign_in must not call the unbounded Command::output() directly"
-        );
-    }
-
-    fn project_with_v2_kind(
-        kind: speedwave_runtime::api::config::LlmProviderKind,
-    ) -> ProjectSettings {
-        use speedwave_runtime::api::config::{LlmActive, LlmProviderEntry};
-        ProjectSettings {
-            claude: Some(ClaudeOverrides {
-                env: None,
-                settings: None,
-                llm: Some(LlmConfig {
-                    schema_version: Some(speedwave_runtime::api::config::LLM_SCHEMA_VERSION),
-                    providers: vec![LlmProviderEntry {
-                        id: "p1".to_string(),
-                        kind,
-                        base_url: None,
-                        model: None,
-                        has_api_key: false,
-                        context_tokens: None,
-                        has_custom_headers: false,
-                    }],
-                    active: Some(LlmActive {
-                        provider_id: "p1".to_string(),
-                        model: None,
-                    }),
-                    ..Default::default()
-                }),
-            }),
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn needs_anthropic_auth_by_v2_kind() {
-        use speedwave_runtime::api::config::LlmProviderKind as K;
-        for (kind, expected) in [
-            (K::AnthropicOauth, true),
-            (K::AnthropicApiKey, false),
-            (K::Local, false),
-            (K::OpenRouter, false),
-        ] {
-            let cfg = project_with_v2_kind(kind);
-            assert_eq!(
-                project_needs_anthropic_auth(&cfg),
-                expected,
-                "kind {kind:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn needs_anthropic_auth_legacy_fallback() {
-        for (provider, expected) in [
-            (Some("ollama"), false),
-            (Some("local"), false),
-            (Some("anthropic"), true),
-            (None, false),
-        ] {
-            let cfg = project_with_provider(provider);
-            assert_eq!(
-                project_needs_anthropic_auth(&cfg),
-                expected,
-                "legacy provider {provider:?}"
-            );
-        }
-        assert!(!project_needs_anthropic_auth(&ProjectSettings::default()));
-    }
-
-    #[test]
-    fn needs_anthropic_auth_dangling_active_does_not_force_oauth() {
-        use speedwave_runtime::api::config::LlmActive;
-        let mut entry =
-            project_with_v2_kind(speedwave_runtime::api::config::LlmProviderKind::OpenRouter);
-        if let Some(c) = entry.claude.as_mut() {
-            if let Some(l) = c.llm.as_mut() {
-                l.active = Some(LlmActive {
-                    provider_id: "ghost".to_string(),
-                    model: None,
-                });
-            }
-        }
-        let cfg = entry;
-        assert!(!project_needs_anthropic_auth(&cfg));
-    }
-
-    #[test]
-    fn needs_anthropic_auth_fresh_project_does_not_force_oauth() {
-        assert!(!project_needs_anthropic_auth(&ProjectSettings::default()));
     }
 
     #[test]

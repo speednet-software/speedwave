@@ -2,11 +2,12 @@
 //! `--resume-session-at` flag (ADR-046).
 
 use serde::{Deserialize, Serialize};
+
 use tauri::AppHandle;
 
-use crate::chat::validate_retry_uuid;
 use crate::chat_registry::{self, SharedChatSessions, TabEntry};
-use crate::history::validate_session_id;
+
+use speedwave_runtime::api::harness_session::{validate_message_id, validate_session_id};
 
 /// Errors surfaced to the frontend from `retry_last_turn`, serialised as a
 /// tagged enum (`{ "kind": "NoAssistantTurn" }` etc.) for kind-only matching.
@@ -33,32 +34,6 @@ impl std::fmt::Display for RetryError {
 
 impl std::error::Error for RetryError {}
 
-/// Pure core of `retry_last_turn` — does not touch Tauri types.
-pub(crate) fn retry_last_turn_inner(
-    session_id: &str,
-    user_uuid: &str,
-    model: Option<&str>,
-    start_serialize: &std::sync::Mutex<()>,
-    driver: &mut dyn SessionDriver,
-) -> Result<(), RetryError> {
-    if validate_session_id(session_id).is_err() {
-        return Err(RetryError::SessionNotFound);
-    }
-    if validate_retry_uuid(user_uuid).is_err() {
-        return Err(RetryError::NoAssistantTurn);
-    }
-
-    let _serialize = start_serialize
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    driver.stop().map_err(RetryError::ResumeFailed)?;
-    driver
-        .start_with_retry(session_id, user_uuid, model)
-        .map_err(RetryError::ResumeFailed)?;
-    Ok(())
-}
-
-/// Driver abstraction over the session lifecycle, for tests.
 pub(crate) trait SessionDriver {
     fn stop(&mut self) -> Result<(), String>;
     fn start_with_retry(
@@ -69,8 +44,6 @@ pub(crate) trait SessionDriver {
     ) -> Result<(), String>;
 }
 
-/// Real driver backed by [`ChatSession`]. Swaps the session out of its tab's mutex so
-/// `stop()` (blocks on reader-thread drain) does not starve `send_message` et al.
 struct ChatSessionDriver<'a> {
     entry: TabEntry,
     tab_id: String,
@@ -119,16 +92,6 @@ impl SessionDriver for ChatSessionDriver<'_> {
     }
 }
 
-fn tab_entry_for_retry(
-    registry: &SharedChatSessions,
-    tab_id: &str,
-) -> Result<TabEntry, RetryError> {
-    if chat_registry::validate_tab_id(tab_id).is_err() {
-        return Err(RetryError::SessionNotFound);
-    }
-    registry.entry(tab_id).ok_or(RetryError::SessionNotFound)
-}
-
 /// Tauri command — retry the last assistant turn in the given tab's session, rewinding
 /// to the frontend-supplied `session_id`/`user_uuid` (ADR-046).
 #[tauri::command]
@@ -165,6 +128,40 @@ pub async fn retry_last_turn(
     })
     .await
     .map_err(|e| RetryError::ResumeFailed(format!("join error: {e}")))?
+}
+
+pub(crate) fn retry_last_turn_inner(
+    session_id: &str,
+    user_uuid: &str,
+    model: Option<&str>,
+    start_serialize: &std::sync::Mutex<()>,
+    driver: &mut dyn SessionDriver,
+) -> Result<(), RetryError> {
+    if validate_session_id(session_id).is_err() {
+        return Err(RetryError::SessionNotFound);
+    }
+    if validate_message_id(user_uuid).is_err() {
+        return Err(RetryError::NoAssistantTurn);
+    }
+
+    let _serialize = start_serialize
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    driver.stop().map_err(RetryError::ResumeFailed)?;
+    driver
+        .start_with_retry(session_id, user_uuid, model)
+        .map_err(RetryError::ResumeFailed)?;
+    Ok(())
+}
+
+fn tab_entry_for_retry(
+    registry: &SharedChatSessions,
+    tab_id: &str,
+) -> Result<TabEntry, RetryError> {
+    if chat_registry::validate_tab_id(tab_id).is_err() {
+        return Err(RetryError::SessionNotFound);
+    }
+    registry.entry(tab_id).ok_or(RetryError::SessionNotFound)
 }
 
 #[cfg(test)]

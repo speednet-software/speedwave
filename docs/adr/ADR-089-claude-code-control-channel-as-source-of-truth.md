@@ -145,6 +145,10 @@ Rejected: `ANTHROPIC_CUSTOM_MODEL_OPTION`, which holds one row and would take th
 - **Keeping the catalog as the model list.** It cannot know the account, and its 1M flag is wrong for a bare id on the pinned binary.
 - **Showing both window variants.** The product owner decided on one row per model; the window is an implementation detail Speedwave can choose correctly from the plan.
 
+## Amendment (2026-12-29, [ADR-143](ADR-143-harness-plugins-and-the-harness-protocol.md)): the control channel lives in the adapter
+
+`control_channel.rs` is gone. The control requests (`initialize`, `get_usage`, `get_context_usage`, `set_model`, `apply_flag_settings`, `generate_session_title`, `interrupt`) are written and matched to their answers by the adapter (`crates/claude-code-adapter/src/control.rs`), and the core sends them as protocol control queries through `harness_session::HarnessSession` (`query`, `switch_model`, `apply_effort`, `generate_title`). The decisions above hold unchanged: which providers send which queries, timeouts and their texts, no query from a proxy-routed session except `set_model`, `apply_flag_settings` and `generate_session_title`. File and function names in this ADR (`control_channel.rs`, `ControlChannel`, `chat.rs`) name the old location.
+
 [^1]: Claude Code model configuration: the `default` value, extended context by model and plan (plan table for Opus and Sonnet 4.6), the `[1m]` suffix, the Sonnet 5 context window, and the LLM-gateway behaviour for 1M context and usage credits. https://code.claude.com/docs/en/model-config
 
 [^2]: Agent SDK reference, TypeScript: `Query` methods `initializationResult()`, `supportedModels()`, `accountInfo()`, `setModel()` and `getContextUsage()` with the `detail` option. https://code.claude.com/docs/en/agent-sdk/typescript

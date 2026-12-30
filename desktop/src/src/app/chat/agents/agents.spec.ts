@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import type { ConversationTranscript, SubagentCall } from '../../models/chat';
+import type { ConversationTranscript, NormalizedToolInput, SubagentCall } from '../../models/chat';
 import {
   NO_AGENT_RUNS,
   agentRunsFromTranscript,
@@ -17,16 +17,22 @@ type AgentCall = Parameters<typeof foldAgents>[0][number];
 
 function agentCall(
   tool_id: string,
-  input: Record<string, unknown>,
+  fields: { description?: string; subagent_type?: string; run_in_background?: boolean },
   result: string | null = null,
   tool_name = 'Agent',
   is_error = false
 ): AgentCall {
-  return { tool_id, tool_name, input: JSON.stringify(input), result, is_error };
+  const input: NormalizedToolInput = { kind: 'agent', description: '', ...fields };
+  return { tool_id, tool_name, input, result, is_error };
+}
+
+function bashCall(tool_id: string): AgentCall {
+  const input: NormalizedToolInput = { kind: 'bash', command: 'ls' };
+  return { tool_id, tool_name: 'Bash', input, result: '', is_error: false };
 }
 
 function bash(tool_id: string, command: string): SubagentCall {
-  return { tool_id, tool_name: 'Bash', input_json: JSON.stringify({ command }) };
+  return { tool_id, tool_name: 'Bash', kind: 'bash', input: { kind: 'bash', command } };
 }
 
 function runs(entries: Record<string, Partial<AgentRun>>): AgentRuns {
@@ -41,10 +47,10 @@ function runs(entries: Record<string, Partial<AgentRun>>): AgentRuns {
 describe('foldAgents', () => {
   it('has no agents without an Agent or Task call', () => {
     expect(foldAgents([], NO_AGENT_RUNS)).toEqual([]);
-    expect(foldAgents([agentCall('b1', { command: 'ls' }, '', 'Bash')], NO_AGENT_RUNS)).toEqual([]);
+    expect(foldAgents([bashCall('b1')], NO_AGENT_RUNS)).toEqual([]);
   });
 
-  it('reads an agent from the Agent call and from the Task call alike', () => {
+  it('reads an agent from its normalized input whatever the call is named', () => {
     const input = { description: 'Explore code', subagent_type: 'Explore' };
     const [agent, task] = foldAgents(
       [agentCall('a1', input), agentCall('a2', input, null, 'Task')],
@@ -127,7 +133,14 @@ describe('foldAgents', () => {
       runs({
         a1: { activities: [bash('s1', 'ls'), bash('s2', 'make test')] },
         a2: {
-          activities: [{ tool_id: 's3', tool_name: 'Read', input_json: '{"file_path":"/x"}' }],
+          activities: [
+            {
+              tool_id: 's3',
+              tool_name: 'Read',
+              kind: 'read',
+              input: { kind: 'read', file_path: '/x' },
+            },
+          ],
         },
       })
     );
@@ -137,17 +150,28 @@ describe('foldAgents', () => {
     ]);
   });
 
-  it('names a tool the normalizer does not know by its name alone', () => {
+  it('names a tool of the generic kind by its name alone', () => {
     const [agent] = foldAgents(
       [agentCall('a1', {})],
-      runs({ a1: { activities: [{ tool_id: 's1', tool_name: 'Mystery', input_json: '{}' }] } })
+      runs({
+        a1: {
+          activities: [
+            {
+              tool_id: 's1',
+              tool_name: 'Mystery',
+              kind: 'generic',
+              input: { kind: 'generic', raw_json: '{}' },
+            },
+          ],
+        },
+      })
     );
     expect(agent.lastActivity).toBe('Mystery');
   });
 
   it('keeps the call order', () => {
     const agents = foldAgents(
-      [agentCall('a2', {}), agentCall('b1', {}, '', 'Bash'), agentCall('a1', {})],
+      [agentCall('a2', {}), bashCall('b1'), agentCall('a1', {})],
       NO_AGENT_RUNS
     );
     expect(agents.map((a) => a.id)).toEqual(['a2', 'a1']);
@@ -189,7 +213,8 @@ describe('agent runs', () => {
               type: 'tool_use',
               tool_id: 'a1',
               tool_name: 'Agent',
-              input: '{}',
+              tool_kind: 'agent',
+              input: { kind: 'agent', description: '' },
               result: null,
               is_error: false,
               activities: [bash('s1', 'ls')],
@@ -198,7 +223,8 @@ describe('agent runs', () => {
               type: 'tool_use',
               tool_id: 'b1',
               tool_name: 'Bash',
-              input: '{}',
+              tool_kind: 'bash',
+              input: { kind: 'bash', command: '' },
               result: null,
               is_error: false,
               activities: [],

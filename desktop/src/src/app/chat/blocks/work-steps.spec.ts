@@ -16,13 +16,21 @@ const tool = (id: string, status: ToolUseBlock['status'] = 'done'): MessageBlock
   type: 'tool_use',
   tool:
     status === 'running'
-      ? { type: 'tool_use', tool_id: id, tool_name: 'Read', input_json: '{}', status }
+      ? {
+          type: 'tool_use',
+          tool_id: id,
+          tool_name: 'Read',
+          tool_kind: 'read',
+          input: { kind: 'read', file_path: '' },
+          status,
+        }
       : status === 'done'
         ? {
             type: 'tool_use',
             tool_id: id,
             tool_name: 'Read',
-            input_json: '{}',
+            tool_kind: 'read',
+            input: { kind: 'read', file_path: '' },
             status,
             result: 'ok',
             result_is_error: false,
@@ -31,7 +39,8 @@ const tool = (id: string, status: ToolUseBlock['status'] = 'done'): MessageBlock
             type: 'tool_use',
             tool_id: id,
             tool_name: 'Bash',
-            input_json: '{}',
+            tool_kind: 'bash',
+            input: { kind: 'bash', command: '' },
             status,
             result: 'boom',
             result_is_error: true,
@@ -109,7 +118,14 @@ describe('splitTurn', () => {
   it('counts Agent and Workflow tool calls as steps', () => {
     const agent = (id: string, name: string): MessageBlock => ({
       type: 'tool_use',
-      tool: { type: 'tool_use', tool_id: id, tool_name: name, input_json: '{}', status: 'running' },
+      tool: {
+        type: 'tool_use',
+        tool_id: id,
+        tool_name: name,
+        tool_kind: 'generic',
+        input: { kind: 'generic', raw_json: '{}' },
+        status: 'running',
+      },
     });
     expect(groupOf([agent('a', 'Agent'), agent('w', 'Workflow')], true)?.stepCount).toBe(2);
   });

@@ -43,9 +43,9 @@ const FIXTURE_AGENTS: WorkflowAgent[] = [
 function call(
   result: string | null = null,
   is_error = false,
-  tool_name = 'Workflow'
+  tool_kind: WorkflowCall['tool_kind'] = 'workflow'
 ): WorkflowCall {
-  return { tool_id: 'w1', tool_name, result, is_error };
+  return { tool_id: 'w1', tool_kind, result, is_error };
 }
 
 function agent(overrides: Partial<WorkflowAgent>): WorkflowAgent {
@@ -73,7 +73,7 @@ describe('foldWorkflows', () => {
   it('has no view without a Workflow call or without a run', () => {
     const runs = withWorkflowProgress(NO_WORKFLOW_RUNS, 'w1', PHASES, []);
     expect(foldWorkflows([], runs).size).toBe(0);
-    expect(foldWorkflows([call('x', false, 'Agent')], runs).size).toBe(0);
+    expect(foldWorkflows([call('x', false, 'agent')], runs).size).toBe(0);
     expect(foldWorkflows([call()], NO_WORKFLOW_RUNS).size).toBe(0);
   });
 

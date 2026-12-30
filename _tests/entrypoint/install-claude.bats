@@ -1,10 +1,10 @@
 #!/usr/bin/env bats
 
 INSTALL_SCRIPT="$BATS_TEST_DIRNAME/../../containers/install-claude.sh"
-DEFAULTS_RS="$BATS_TEST_DIRNAME/../../crates/speedwave-runtime/src/defaults.rs"
+CLAUDE_CODE_MANIFEST="$BATS_TEST_DIRNAME/../../crates/speedwave-runtime/harnesses/claude-code/plugin.json"
 
-PINNED_VERSION="$(grep 'pub const CLAUDE_VERSION' "$DEFAULTS_RS" | sed 's/.*"\(.*\)".*/\1/')"
-[[ -n "$PINNED_VERSION" ]] || { echo "ERROR: could not extract CLAUDE_VERSION from defaults.rs" >&2; exit 1; }
+PINNED_VERSION="$(sed -n 's/^ *"version_pin": *"\([^"]*\)".*/\1/p' "$CLAUDE_CODE_MANIFEST")"
+[[ -n "$PINNED_VERSION" ]] || { echo "ERROR: could not extract the version pin from the Claude Code plugin manifest" >&2; exit 1; }
 
 setup() {
     TEST_HOME="$(mktemp -d)"

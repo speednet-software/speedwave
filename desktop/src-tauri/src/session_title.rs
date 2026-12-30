@@ -3,9 +3,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 
-use crate::control_channel::{
-    self, ControlChannel, ControlError, ControlHandle, PendingControl, GENERATE_TITLE_TIMEOUT,
-};
+use speedwave_runtime::api::chat_history::Recorder;
+use speedwave_runtime::api::harness_session::{ControlError, HarnessSession, PendingTitle};
 
 const TITLE_CHANGED_EVENT: &str = "chat_title_changed";
 const DESCRIPTION_MAX_CHARS: usize = 1000;
@@ -39,6 +38,7 @@ pub(crate) struct TitleState {
     known: Mutex<KnownTitle>,
     request: Mutex<RequestSlot>,
     app: Mutex<Option<AppHandle>>,
+    recorder: Mutex<Option<Recorder>>,
 }
 
 impl TitleState {
@@ -54,30 +54,26 @@ impl TitleState {
             known: Mutex::new(KnownTitle::default()),
             request: Mutex::new(RequestSlot::default()),
             app: Mutex::new(None),
+            recorder: Mutex::new(None),
         })
     }
 
-    pub(crate) fn restart(&self, app: AppHandle) {
+    pub(crate) fn restart(&self, app: AppHandle, recorder: Option<Recorder>) {
         self.reset();
         *self.app.lock().unwrap_or_else(PoisonError::into_inner) = Some(app);
+        *self.recorder.lock().unwrap_or_else(PoisonError::into_inner) = recorder;
     }
 
     pub(crate) fn refresh(&self, session_id: &str) -> bool {
         self.refresh_with(
             session_id,
-            |id| crate::history::read_session_title(&self.project, id),
+            |id| crate::claude_history::read_session_title(&self.project, id),
             self.emitter(),
         )
     }
 
-    pub(crate) fn request_for_message(
-        self: &Arc<Self>,
-        text: &str,
-        control: &ControlChannel,
-        stdin: &Arc<Mutex<std::process::ChildStdin>>,
-    ) {
-        let handle = ControlHandle::new(control.clone(), stdin.clone());
-        self.maybe_request(text, |description| handle.begin_generate_title(description));
+    pub(crate) fn request_for_message(self: &Arc<Self>, text: &str, session: &HarnessSession) {
+        self.maybe_request(text, |description| session.generate_title(description));
     }
 
     pub(crate) fn refresh_at_result(
@@ -88,7 +84,7 @@ impl TitleState {
         self.refresh_at_result_with(
             result_session_id,
             ended_in_error,
-            |id| crate::history::read_session_title(&self.project, id),
+            |id| crate::claude_history::read_session_title(&self.project, id),
             self.emitter(),
         )
     }
@@ -96,7 +92,7 @@ impl TitleState {
     fn maybe_request(
         self: &Arc<Self>,
         text: &str,
-        request: impl FnOnce(&str) -> Result<PendingControl, ControlError>,
+        request: impl FnOnce(&str) -> Result<PendingTitle, ControlError>,
     ) {
         let Some(description) = description_for(text) else {
             return;
@@ -119,13 +115,10 @@ impl TitleState {
         }
     }
 
-    fn spawn_waiter(self: &Arc<Self>, pending: PendingControl, epoch: u64) {
+    fn spawn_waiter(self: &Arc<Self>, pending: PendingTitle, epoch: u64) {
         let state = Arc::clone(self);
         std::thread::spawn(move || {
-            match pending
-                .wait(GENERATE_TITLE_TIMEOUT)
-                .map(|answer| control_channel::generated_title(&answer))
-            {
+            match pending.wait() {
                 Ok(Some(title)) => {
                     log::info!(
                         "Claude Code generated a session title of {} characters",
@@ -175,7 +168,7 @@ impl TitleState {
     fn announce_once_persisted(&self) {
         poll_persisted_title(
             |session_id| {
-                crate::history::read_session_title(&self.project, session_id)
+                crate::claude_history::read_session_title(&self.project, session_id)
                     .ok()
                     .flatten()
             },
@@ -244,6 +237,9 @@ impl TitleState {
         let Some(title) = self.record(session_id, title) else {
             return false;
         };
+        if let Some(title) = &title {
+            self.keep_in_history(title);
+        }
         let event = TitleChangedEvent {
             project: self.project.clone(),
             tab_id: self.tab_id.clone(),
@@ -265,6 +261,17 @@ impl TitleState {
         known.session_id = Some(session_id.to_string());
         known.title.clone_from(&title);
         Some(title)
+    }
+
+    fn keep_in_history(&self, title: &str) {
+        let recorder = self
+            .recorder
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(recorder) = recorder {
+            recorder.set_title(title);
+        }
     }
 
     fn lock(&self) -> MutexGuard<'_, KnownTitle> {
@@ -497,22 +504,15 @@ mod tests {
     #[test]
     fn a_plain_message_asks_for_a_title_once_and_a_command_never() {
         let state = state();
-        let channel = control_channel::ControlChannel::default();
-        let mut sink = Vec::new();
+        let mut descriptions = Vec::new();
         state.maybe_request("/model claude-sonnet-5", |_| {
             panic!("a command asks for no title")
         });
         state.maybe_request("  pierwsza  ", |description| {
-            assert_eq!(description, "pierwsza");
-            channel.send_generate_title(&mut sink, description)
+            descriptions.push(description.to_string());
+            Err(ControlError::SessionEnded)
         });
-        state.maybe_request("druga, gdy pierwsze żądanie trwa", |_| {
-            panic!("one request at a time")
-        });
-        channel.close();
-        let written = String::from_utf8(sink).unwrap();
-        assert!(written.contains("\"subtype\":\"generate_session_title\""));
-        assert!(written.contains("\"persist\":true"));
+        assert_eq!(descriptions, ["pierwsza"]);
     }
 
     #[test]
@@ -681,8 +681,8 @@ mod tests {
             ControlError::Rejected("SENTINEL-997-rejected".into()),
             ControlError::Malformed("SENTINEL-997-malformed".into()),
             ControlError::Timeout {
-                subtype: "generate_session_title",
-                timeout: GENERATE_TITLE_TIMEOUT,
+                subtype: "generate_session_title".to_string(),
+                timeout: Duration::from_secs(30),
             },
             ControlError::SessionEnded,
         ];
