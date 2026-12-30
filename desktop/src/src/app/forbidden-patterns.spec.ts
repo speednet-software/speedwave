@@ -81,11 +81,8 @@ const FORBIDDEN: readonly ForbiddenPattern[] = [
     extensions: ['.ts', '.html', '.css'],
     ignoreFiles: ['forbidden-patterns.spec.ts'],
     lineExemptions: [
-      'input_json: \'{"pattern":"TODO"}\'',
       "expect(component.headerSummary).toBe('TODO')",
-      'service.normalize(\'Grep\', \'{"pattern":"TODO"',
-      "expect(result).toEqual({ kind: 'grep', pattern: 'TODO'",
-      'input_json: \'{"pattern":"TODO","include":"*.rs"}\'',
+      "input: { kind: 'grep', pattern: 'TODO', include: '*.rs' }",
       "expect(el.querySelector('[data-testid=\"pattern\"]')?.textContent?.trim()).toBe('TODO')",
     ],
   },

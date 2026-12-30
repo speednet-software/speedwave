@@ -121,6 +121,8 @@ Two consequences follow, and neither is a leak to the model provider:
 
 ## Footnotes
 
+**Amendment (2026-12-29, [ADR-143](ADR-143-harness-plugins-and-the-harness-protocol.md)):** `chat.rs::detokenize_chunk` is `desktop/src-tauri/src/chat_chunk.rs::detokenize_chunk`, and the transcript Claude Code writes is read through `speedwave_runtime::api::harness::claude_code_conversation`; Speedwave's own copy of a conversation is the neutral transcript `<data_dir>/chat-history/<project>/<session>.jsonl`, which holds the same plaintext as the display pass shows and is owner-only.
+
 [^1]: [RFC 5297: Synthetic Initialization Vector (SIV) Authenticated Encryption Using the Advanced Encryption Standard (AES)](https://www.rfc-editor.org/rfc/rfc5297), IETF. Defines AES-SIV as a deterministic, misuse-resistant authenticated encryption mode: encrypting the same (key, associated data, plaintext) always produces the same ciphertext, and any authentication-tag mismatch on decryption is rejected rather than yielding a plaintext. Both properties are why the tokenization scheme uses it: deterministic sealing gives repeated PII values a stable token, and the authentication tag is what makes a corrupted or wrong-category token fail closed instead of decoding to garbage.
 
 [^2]: [wasm-pack documentation](https://rustwasm.github.io/docs/wasm-pack/), Rust and WebAssembly working group. `wasm-pack build --target nodejs` compiles a Rust crate to a WebAssembly module plus a Node-compatible JS wrapper package, which is how `crates/pii-engine-wasm` becomes an importable Node module for the hub without a native (`napi-rs`-style) per-platform binary.

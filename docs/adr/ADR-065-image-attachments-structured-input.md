@@ -15,9 +15,9 @@ Pasted and dropped images are **never inlined as base64 on the wire**. The compo
 
 ## Wire shape
 
-- The wire content block is **text-only**: `WireContentBlock` has a single `Text { text }` variant — no `Image` variant, no `ImageSource`/`Base64` type anywhere. Defined in `desktop/src-tauri/src/chat.rs` (`WireContentBlock`, `build_user_message`, `text_only`). TS mirror is `WireContentBlock = WireTextBlock` in `desktop/src/src/app/models/chat.ts`.
-- The user envelope stays `{"type":"user","message":{"role":"user","content":[…]}}` with no `parent_tool_use_id` field (that tag is output-side, for tool-use correlation). The test `build_user_message_produces_correct_json_structure` (`chat.rs:2554-2556`) pins its absence.
-- `build_user_message_snapshot_wire_format` pins the text-only envelope and asserts no `"image"` block and no inline base64 ever appears — it is a regression guard against re-introducing the OOM path, not a `media_type` check (there is no `media_type` field on the wire).
+- The wire content block is **text-only**: `WireContentBlock` has a single `Text { text }` variant — no `Image` variant, no `ImageSource`/`Base64` type anywhere. Defined in `crates/harness-protocol/src/payload.rs` (`WireContentBlock`); the adapter builds the user envelope in `user_message` (`crates/claude-code-adapter/src/answers.rs`). TS mirror is `WireContentBlock = WireTextBlock` in `desktop/src/src/app/models/chat.ts`.
+- The user envelope stays `{"type":"user","message":{"role":"user","content":[…]}}` with no `parent_tool_use_id` field (that tag is output-side, for tool-use correlation). The test `a_user_message_has_the_stream_json_shape` (`crates/claude-code-adapter/src/answers/tests.rs`) pins its absence.
+- `a_user_message_keeps_special_characters_and_paste_references` pins the text-only envelope and asserts no `"image"` block appears — it is a regression guard against re-introducing the OOM path, not a `media_type` check (there is no `media_type` field on the wire).
 
 ## State tree (history)
 

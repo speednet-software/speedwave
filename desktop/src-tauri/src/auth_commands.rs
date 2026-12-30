@@ -54,12 +54,6 @@ fn cached_verdict_with(
     Ok(verdict)
 }
 
-pub(crate) fn cached_sign_in_verdict(project: &str) -> Result<Option<bool>, String> {
-    cached_verdict_with(project, SIGN_IN_VERDICT_TTL, || {
-        setup_wizard::claude_sign_in_verdict(project).map_err(|e| e.to_string())
-    })
-}
-
 pub(crate) fn invalidate_sign_in_verdict(project: &str) {
     SIGN_IN_VERDICTS
         .lock()
@@ -205,6 +199,56 @@ pub async fn anthropic_logout(project: String) -> Result<(), String> {
     .map_err(|e| e.to_string())?
 }
 
+#[tauri::command]
+pub async fn get_auth_status(project: String) -> Result<AuthStatusResponse, String> {
+    check_project(&project)?;
+    tokio::task::spawn_blocking(move || {
+        crate::containers_cmd::ensure_images_ready()?;
+        log::info!("resolving auth status for project {project}");
+        let api_key_configured =
+            auth::has_api_key_in(speedwave_runtime::api::consts::data_dir(), &project);
+        let oauth_saved = speedwave_runtime::api::claude_home::has_anthropic_oauth_credentials(
+            speedwave_runtime::api::consts::data_dir().as_path(),
+            &project,
+        );
+        let mut project_settings = settings::load_user(&project).unwrap_or_default();
+        crate::llm_cmd::restrict_to_llm_policy(&mut project_settings)?;
+        let needs_anthropic_auth = speedwave_runtime::api::harness::needs_login(
+            speedwave_runtime::api::harness::claude_code(),
+            &project_settings,
+        );
+        let verdict = if needs_anthropic_auth {
+            cached_sign_in_verdict(&project)?
+        } else {
+            None
+        };
+        let oauth_sign_in = oauth_sign_in_from(needs_anthropic_auth, verdict, oauth_saved);
+        let evidence = if api_key_configured {
+            speedwave_runtime::api::config::AnthropicEvidence::ApiKey
+        } else if oauth_saved {
+            speedwave_runtime::api::config::AnthropicEvidence::Oauth
+        } else {
+            speedwave_runtime::api::config::AnthropicEvidence::None
+        };
+        let migrated = migrated_llm_for(&project_settings, evidence);
+        let provider_configured = !migrated.is_unconfigured();
+        Ok(AuthStatusResponse::from_flags(
+            api_key_configured,
+            oauth_sign_in,
+            needs_anthropic_auth,
+            provider_configured,
+        ))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+pub(crate) fn cached_sign_in_verdict(project: &str) -> Result<Option<bool>, String> {
+    cached_verdict_with(project, SIGN_IN_VERDICT_TTL, || {
+        setup_wizard::claude_sign_in_verdict(project).map_err(|e| e.to_string())
+    })
+}
+
 fn migrated_llm_for(
     project_settings: &ProjectSettings,
     evidence: speedwave_runtime::api::config::AnthropicEvidence,
@@ -231,47 +275,6 @@ pub(crate) fn oauth_sign_in_from(
         (false, _, true) => OauthSignIn::SavedUnverified,
         (false, _, false) => OauthSignIn::None,
     }
-}
-
-#[tauri::command]
-pub async fn get_auth_status(project: String) -> Result<AuthStatusResponse, String> {
-    check_project(&project)?;
-    tokio::task::spawn_blocking(move || {
-        crate::containers_cmd::ensure_images_ready()?;
-        log::info!("resolving auth status for project {project}");
-        let api_key_configured =
-            auth::has_api_key_in(speedwave_runtime::api::consts::data_dir(), &project);
-        let oauth_saved = speedwave_runtime::api::claude_home::has_anthropic_oauth_credentials(
-            speedwave_runtime::api::consts::data_dir().as_path(),
-            &project,
-        );
-        let mut project_settings = settings::load_user(&project).unwrap_or_default();
-        crate::llm_cmd::restrict_to_llm_policy(&mut project_settings)?;
-        let needs_anthropic_auth = setup_wizard::project_needs_anthropic_auth(&project_settings);
-        let verdict = if needs_anthropic_auth {
-            cached_sign_in_verdict(&project)?
-        } else {
-            None
-        };
-        let oauth_sign_in = oauth_sign_in_from(needs_anthropic_auth, verdict, oauth_saved);
-        let evidence = if api_key_configured {
-            speedwave_runtime::api::config::AnthropicEvidence::ApiKey
-        } else if oauth_saved {
-            speedwave_runtime::api::config::AnthropicEvidence::Oauth
-        } else {
-            speedwave_runtime::api::config::AnthropicEvidence::None
-        };
-        let migrated = migrated_llm_for(&project_settings, evidence);
-        let provider_configured = !migrated.is_unconfigured();
-        Ok(AuthStatusResponse::from_flags(
-            api_key_configured,
-            oauth_sign_in,
-            needs_anthropic_auth,
-            provider_configured,
-        ))
-    })
-    .await
-    .map_err(|e| e.to_string())?
 }
 
 pub(crate) fn shell_escape_single_quoted(s: &str) -> String {
@@ -542,9 +545,9 @@ mod tests {
         let source = include_str!("auth_commands.rs");
         let fn_start = source.find("pub async fn get_auth_status(").unwrap();
         let fn_end = source[fn_start..]
-            .find("#[cfg(test)]")
+            .find("\npub(crate) fn cached_sign_in_verdict(")
             .map(|i| fn_start + i)
-            .unwrap_or(source.len());
+            .expect("cached_sign_in_verdict must exist after get_auth_status");
         let fn_body = &source[fn_start..fn_end];
         assert!(
             fn_body.contains("cached_sign_in_verdict("),
@@ -553,28 +556,6 @@ mod tests {
         assert!(
             !fn_body.contains("claude_sign_in_verdict("),
             "get_auth_status must not call the raw container probe directly"
-        );
-    }
-
-    #[test]
-    fn get_auth_status_populates_needs_anthropic_auth_from_predicate() {
-        let source = include_str!("auth_commands.rs");
-        let fn_start = source
-            .find("pub async fn get_auth_status(")
-            .expect("get_auth_status Tauri command must exist");
-        let fn_tail = &source[fn_start + 1..];
-        let fn_end = fn_tail
-            .find("\npub(crate) fn shell_escape_single_quoted(")
-            .map(|i| fn_start + 1 + i)
-            .expect("shell_escape_single_quoted must exist after get_auth_status");
-        let fn_body = &source[fn_start..fn_end];
-        assert!(
-            fn_body.contains("project_needs_anthropic_auth"),
-            "get_auth_status must derive needs_anthropic_auth from the predicate"
-        );
-        assert!(
-            fn_body.contains("needs_anthropic_auth,"),
-            "get_auth_status must return the needs_anthropic_auth field"
         );
     }
 
@@ -837,7 +818,10 @@ mod tests {
             ..Default::default()
         };
 
-        let needs_anthropic_auth = setup_wizard::project_needs_anthropic_auth(&user_config);
+        let needs_anthropic_auth = speedwave_runtime::api::harness::needs_login(
+            speedwave_runtime::api::harness::claude_code(),
+            &user_config,
+        );
         assert!(needs_anthropic_auth, "legacy v1 anthropic needs OAuth");
 
         let migrated = migrated_llm_for(

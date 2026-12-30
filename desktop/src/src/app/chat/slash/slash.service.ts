@@ -14,8 +14,7 @@ export function isBareSlash(text: string): boolean {
 }
 
 /**
- * True when `text` is blank or is the bare slash-menu trigger. Mirrors Rust SSOT
- * `chat.rs::is_blank_or_slash_only` (Rust side operates on wire blocks, not raw text).
+ * True when `text` is blank or is the bare slash-menu trigger.
  * @param text - Raw composer text to test.
  */
 export function isBlankOrSlashOnly(text: string): boolean {

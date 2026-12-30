@@ -19,6 +19,7 @@ import {
 } from '../../../services/tauri-commands.generated';
 import { AnthropicModelsService } from '../../../services/anthropic-models.service';
 import { ClaudeControlService } from '../../../services/claude-control.service';
+import { HarnessService } from '../../../services/harness.service';
 import { DEFAULT_ALIAS, ModelPickerService } from '../../../services/model-picker.service';
 import { DiscoveredModelsService } from '../../../services/discovered-models.service';
 import { LoggerService } from '../../../services/logger.service';
@@ -247,6 +248,7 @@ export class ModelSelectorComponent {
   private readonly tauri = inject(TauriService);
   private readonly anthropicModels = inject(AnthropicModelsService);
   private readonly control = inject(ClaudeControlService);
+  private readonly harness = inject(HarnessService);
   private readonly picker = inject(ModelPickerService);
   private readonly discovered = inject(DiscoveredModelsService);
   private readonly log = inject(LoggerService);
@@ -290,7 +292,9 @@ export class ModelSelectorComponent {
 
   protected readonly isAnthropic = computed(() => {
     const summary = this.summary();
-    return summary !== null && isAnthropicKind(summary.kind);
+    return (
+      summary !== null && isAnthropicKind(summary.kind) && this.harness.reports('control_channel')
+    );
   });
 
   private readonly providerKnown = computed(() => this.summary() !== null);
@@ -570,27 +574,26 @@ export class ModelSelectorComponent {
    */
   select(opt: ModelOption): void {
     const summary = this.summary();
-    if (!summary) return;
     if (
-      opt.requiresUsageCredits &&
-      !confirm(
-        `${opt.label} requires usage credits for this account. Speedwave runs Claude Code non-interactively, so Anthropic may charge those credits without another prompt. Continue?`
-      )
+      summary &&
+      (!opt.requiresUsageCredits ||
+        confirm(
+          `${opt.label} requires usage credits for this account. Speedwave runs ${this.harness.name()} non-interactively, so Anthropic may charge those credits without another prompt. Continue?`
+        ))
     ) {
-      return;
+      const wireId = isAnthropicKind(summary.kind)
+        ? opt.wireId
+        : wireModelId(summary.kind, summary.provider_id, opt.id);
+      this.modelSelected.emit({
+        catalogId: opt.id,
+        wireId,
+        providerId: summary.provider_id,
+        kind: summary.kind,
+        isDefault: opt.isDefault,
+        contextTokens: opt.contextTokens,
+      });
+      this.open.set(false);
     }
-    const wireId = isAnthropicKind(summary.kind)
-      ? opt.wireId
-      : wireModelId(summary.kind, summary.provider_id, opt.id);
-    this.modelSelected.emit({
-      catalogId: opt.id,
-      wireId,
-      providerId: summary.provider_id,
-      kind: summary.kind,
-      isDefault: opt.isDefault,
-      contextTokens: opt.contextTokens,
-    });
-    this.open.set(false);
   }
 
   private async loadSummary(projectId: string): Promise<void> {

@@ -56,6 +56,8 @@ Session ids are validated as lowercase UUID hex before any file access (path-tra
 
 ## References
 
+> **Amendment (2026-12-29, [ADR-143](ADR-143-harness-plugins-and-the-harness-protocol.md)):** `stream-json` is parsed and written by the Claude Code adapter in the harness container (`crates/claude-code-adapter`), not by Desktop. `StreamParser` and the `StreamChunk` enum are replaced by the adapter's `parser` and the protocol's events (`crates/harness-protocol`); Desktop's `chat.rs` reads protocol events, and `chat_chunk.rs::sanitize_chunk` and `detokenize_chunk` work on them. `history.rs` shows the conversations of the neutral transcript (`chat_history`) and, until imported, the Claude Code files read by `claude_history.rs`, which lists them and reads titles and resume snapshots, while the conversation rebuild is `crates/claude-code-adapter/src/history.rs`, read through `speedwave_runtime::api::harness::claude_code_conversation`; `sessions_dir_impl` is `claude_code_sessions_dir`. The decisions above hold; names of moved code describe the old location.
+
 [^1]: Claude Code headless mode: `-p`/`--print`, `--output-format stream-json`, `--verbose`, `--include-partial-messages`. https://code.claude.com/docs/en/headless
 
 [^2]: Claude Code CLI reference: `--input-format`, `--output-format`, `--include-partial-messages`, `--permission-prompt-tool`, `--resume`, `--dangerously-skip-permissions`, `--mcp-config`, `--strict-mcp-config`. https://code.claude.com/docs/en/cli-reference

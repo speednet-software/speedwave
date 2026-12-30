@@ -17,6 +17,7 @@ import {
   startOauthLogin,
 } from '../services/tauri-commands.generated';
 import { LoggerService } from '../services/logger.service';
+import { HarnessService } from '../services/harness.service';
 
 /**
  * OAuth login instructions card.
@@ -30,8 +31,8 @@ import { LoggerService } from '../services/logger.service';
     <div class="mt-3 rounded border border-[var(--line)] bg-[var(--bg-1)] p-4">
       <p class="text-[12.5px] leading-relaxed text-[var(--ink-dim)]">
         Click the button below — Speedwave opens a terminal and starts Anthropic sign-in. Follow the
-        prompt to authorize. Claude Code saves your credentials inside the container so the next
-        start skips the login flow.
+        prompt to authorize. {{ harness.name() }} saves your credentials inside the container so the
+        next start skips the login flow.
       </p>
       <div class="mt-3 flex items-center gap-2">
         <button
@@ -83,6 +84,8 @@ import { LoggerService } from '../services/logger.service';
   `,
 })
 export class AuthTerminalComponent implements OnInit, OnDestroy {
+  protected readonly harness = inject(HarnessService);
+
   /** Project name for auth status polling. */
   readonly project = input('');
   /** Emits when the OAuth session finishes. */

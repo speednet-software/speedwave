@@ -18,6 +18,67 @@ pub const DATA_DIR: &str = ".speedwave";
 pub const CLAUDE_HOME_SUBDIR: &str = "claude-home";
 pub(crate) const CLI_SESSION_LOCK_FILE: &str = "cli-session.lock";
 pub(crate) const CLAUDE_MANAGED_SUBDIR: &str = "claude-managed";
+pub(crate) const CHAT_HISTORY_SUBDIR: &str = "chat-history";
+pub(crate) struct ProjectDataRoot {
+    pub(crate) subdir: &'static str,
+    #[cfg_attr(
+        not(unix),
+        expect(dead_code, reason = "read only by the unix-cfg protected_roots")
+    )]
+    pub(crate) owner_only: bool,
+}
+
+pub(crate) const PROJECT_DATA_ROOTS: &[ProjectDataRoot] = &[
+    ProjectDataRoot {
+        subdir: "tokens",
+        owner_only: true,
+    },
+    ProjectDataRoot {
+        subdir: "compose",
+        owner_only: false,
+    },
+    ProjectDataRoot {
+        subdir: "context",
+        owner_only: false,
+    },
+    ProjectDataRoot {
+        subdir: CLAUDE_HOME_SUBDIR,
+        owner_only: false,
+    },
+    ProjectDataRoot {
+        subdir: "policies",
+        owner_only: false,
+    },
+    ProjectDataRoot {
+        subdir: "proxy",
+        owner_only: false,
+    },
+    ProjectDataRoot {
+        subdir: "snapshots",
+        owner_only: true,
+    },
+    ProjectDataRoot {
+        subdir: "usage",
+        owner_only: false,
+    },
+    ProjectDataRoot {
+        subdir: OAUTH_SUBDIR,
+        owner_only: true,
+    },
+    ProjectDataRoot {
+        subdir: "projects",
+        owner_only: false,
+    },
+    ProjectDataRoot {
+        subdir: CLAUDE_MANAGED_SUBDIR,
+        owner_only: true,
+    },
+    ProjectDataRoot {
+        subdir: CHAT_HISTORY_SUBDIR,
+        owner_only: true,
+    },
+];
+
 pub(crate) const MANAGED_SETTINGS_FILE: &str = "managed-settings.json";
 pub(crate) const MANAGED_CONFIG_VENDOR_DIR: &str = "Speedwave";
 const MANAGED_CONFIG_FILE_STEM: &str = "managed-config";
@@ -74,8 +135,6 @@ pub(crate) const AUDIT_HUB_FILE: &str = "audit-hub.jsonl";
 pub(crate) const CLAUDE_SESSION_LOG_FILE: &str = "claude-session.log";
 pub(crate) const CLI_LOG_FILE: &str = "cli.log";
 const ENTRYPOINT_LOG_FILE: &str = ".speedwave-entrypoint.log";
-/// Path to the Claude Code binary inside the container.
-pub const CLAUDE_BINARY: &str = "/usr/local/bin/claude";
 /// Path inside the container to the wrapper that loads the claude secret files into the
 /// environment and then runs `env` with its arguments (`containers/speedwave-exec.sh`).
 pub const SPEEDWAVE_EXEC_WRAPPER: &str = "/usr/local/bin/speedwave-exec";
@@ -85,7 +144,6 @@ pub const CLAUDE_DISABLE_NONESSENTIAL_TRAFFIC_ENV: &str =
 /// Proxy URL with no listener (closed local port): short-lived Claude Code invocations get it as
 /// `https_proxy`/`HTTPS_PROXY` so a startup OAuth refresh cannot leave the container (ADR-052).
 pub const CLAUDE_OFFLINE_HTTPS_PROXY: &str = "http://127.0.0.1:1";
-pub(crate) const CLAUDE_OFFLINE_BASE_URL: &str = CLAUDE_OFFLINE_HTTPS_PROXY;
 
 /// Upper bound for one in-container exec probe (`true`, `claude auth status`): a stalled container
 /// runtime surfaces as an error instead of freezing the caller (measured stalls: ~10 min).
@@ -1010,6 +1068,36 @@ pub(crate) const RESERVED_ENV_KEYS: &[&str] = &[
     "ENV",
 ];
 
+const SPEEDWAVE_OWNED_ENV_KEYS: &[&str] = &[
+    "CLAUDE_VERSION",
+    "MCP_HUB_PORT",
+    "CLAUDE_CODE_IDE_HOST_OVERRIDE",
+    "GIT_CONFIG_COUNT",
+];
+
+const SPEEDWAVE_OWNED_ENV_PREFIXES: &[&str] =
+    &["SPEEDWAVE_", "SPW_", "GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"];
+
+pub(crate) fn is_speedwave_owned_env_key(key: &str) -> bool {
+    let upper = key.to_ascii_uppercase();
+    SPEEDWAVE_OWNED_ENV_KEYS.contains(&upper.as_str())
+        || SPEEDWAVE_OWNED_ENV_PREFIXES
+            .iter()
+            .any(|prefix| upper.starts_with(prefix))
+}
+
+pub(crate) fn is_env_key_name(key: &str) -> bool {
+    let mut chars = key.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+pub(crate) fn is_user_env_key(key: &str) -> bool {
+    is_env_key_name(key) && !is_speedwave_owned_env_key(key)
+}
+
 pub(crate) const PLUGIN_MEM_LIMIT_MAX_MIB: u64 = 16384;
 
 pub(crate) const PLUGIN_CPU_LIMIT_MAX: f32 = 4.0;
@@ -1317,6 +1405,40 @@ mod tests {
             cpu <= PLUGIN_CPU_LIMIT_MAX,
             "PLUGIN_DEFAULT_CPU {cpu} exceeds cap {PLUGIN_CPU_LIMIT_MAX}"
         );
+    }
+
+    #[test]
+    fn an_env_key_is_a_plain_variable_name_that_speedwave_does_not_own() {
+        for key in [
+            "_x",
+            "a1",
+            "GIT_AUTHOR_NAME",
+            "ANTHROPIC_MODEL",
+            "GIT_CONFIGURED",
+        ] {
+            assert!(is_user_env_key(key), "{key}");
+        }
+        for key in [
+            "",
+            "1A",
+            " A",
+            "A ",
+            "A B",
+            "A=B",
+            "A-B",
+            "A.B",
+            "A\nB",
+            "BASH_FUNC_f%%",
+            "SPEEDWAVE_X",
+            " SPEEDWAVE_X",
+            "spw_x",
+            "CLAUDE_VERSION",
+            "GIT_CONFIG_COUNT",
+            "git_config_key_0",
+            "GIT_CONFIG_VALUE_12",
+        ] {
+            assert!(!is_user_env_key(key), "{key:?}");
+        }
     }
 
     #[test]
@@ -2997,6 +3119,9 @@ mod tests {
         let pii_engine = include_str!("../../pii-engine/Cargo.toml");
         let access_policy = include_str!("../../access-policy/Cargo.toml");
         let crypto = include_str!("../../speedwave-crypto/Cargo.toml");
+        let harness_protocol = include_str!("../../harness-protocol/Cargo.toml");
+        let claude_adapter_lib = include_str!("../../claude-code-adapter/Cargo.toml");
+        let claude_adapter_build = include_str!("../../../containers/claude-adapter/Cargo.toml");
         let tauri_commands = include_str!("../../tauri-commands/Cargo.toml");
 
         let root_clippy = lint_table(root, "[workspace.lints.clippy]");
@@ -3022,6 +3147,9 @@ mod tests {
             ("pii-engine", pii_engine),
             ("access-policy", access_policy),
             ("speedwave-crypto", crypto),
+            ("harness-protocol", harness_protocol),
+            ("claude-code-adapter", claude_adapter_lib),
+            ("claude-adapter", claude_adapter_build),
             ("tauri-commands", tauri_commands),
         ] {
             assert_eq!(
@@ -3033,6 +3161,7 @@ mod tests {
         for (name, src) in [
             ("desktop", desktop),
             ("proxy", proxy),
+            ("claude-adapter", claude_adapter_build),
             ("cli", cli),
             ("tauri-commands", tauri_commands),
         ] {
@@ -3046,6 +3175,8 @@ mod tests {
             ("pii-engine", pii_engine),
             ("access-policy", access_policy),
             ("speedwave-crypto", crypto),
+            ("harness-protocol", harness_protocol),
+            ("claude-code-adapter", claude_adapter_lib),
         ] {
             assert_eq!(
                 root_rust,

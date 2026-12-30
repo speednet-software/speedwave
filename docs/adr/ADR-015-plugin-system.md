@@ -66,6 +66,10 @@ There are two plugin types: an **MCP service plugin** has a `service_id` and a r
 
 The browser integration ([ADR-122](ADR-122-browser-mcp-endpoint-in-the-desktop-process.md)) is a built-in integration, not a plugin: it has no manifest, no signature, no container and no `plugin-state/`, and Desktop serves its tools. `browser` joins `consts::BUILT_IN_SERVICE_IDS`, so a plugin with the slug or service id `browser` is refused at install and at render. The reason is the lock directory: a plugin's host bridge is named after its slug, so a plugin `browser` with a `host_bridge` block would write into `<data_dir>/browser-bridge/`, the lock directory of the browser bridge ([ADR-123](ADR-123-browser-channel-and-pairing.md)).
 
+## Amendment (2026-12-29, [ADR-143](ADR-143-harness-plugins-and-the-harness-protocol.md)): a harness plugin type
+
+A plugin is either a resource plugin (the type this ADR describes) or a harness plugin. A harness plugin has no MCP worker and no Claude resources: it is a manifest (`harnesses/<slug>/plugin.json`, parsed by `harness/manifest.rs`) and an adapter process in the harness container that speaks the harness protocol. A harness manifest does not parse as a resource plugin manifest and the reverse. The subscription route of the proxy is bound to a trusted harness (slug plus the image Speedwave built), not to a plugin's own claim. The sections above describe resource plugins.
+
 ## Amendment (2026-12-29): the lock directory of a plugin bridge
 
 A plugin's host bridge keeps its lock in `<data_dir>/plugin-bridge/<project>/<slug>/` ([ADR-063](ADR-063-host-bridge-generic.md)), not in `<data_dir>/<slug>-bridge/`, so the collision with `<data_dir>/browser-bridge/` described above cannot happen any more. The persisted host-bridge `bridge-token` named under mutable state moved to `plugin-state/<slug>/projects/<project>/bridge-token`. The slug and service id `browser` stay refused at install and at render, because `browser` is a built-in name.

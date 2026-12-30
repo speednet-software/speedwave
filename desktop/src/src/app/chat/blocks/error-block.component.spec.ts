@@ -4,6 +4,7 @@ import { Router } from '@angular/router';
 import { ErrorBlockComponent } from './error-block.component';
 import { ChatStateService } from '../../services/chat-state.service';
 import type { ErrorBlockKind } from '../../models/chat';
+import { HarnessService } from '../../services/harness.service';
 
 describe('ErrorBlockComponent', () => {
   let component: ErrorBlockComponent;
@@ -17,6 +18,7 @@ describe('ErrorBlockComponent', () => {
       providers: [
         { provide: Router, useValue: { navigateByUrl: navigate } },
         { provide: ChatStateService, useValue: { activeTabProject: () => 'acme' } },
+        { provide: HarnessService, useValue: { name: () => 'Codex' } },
       ],
     }).compileComponents();
 
@@ -203,7 +205,7 @@ describe('ErrorBlockComponent', () => {
       ],
       [
         'response_stalled',
-        'The API stopped sending the response and Claude Code stopped waiting for it. The content above may be incomplete. Retry the message.',
+        'The API stopped sending the response and Codex stopped waiting for it. The content above may be incomplete. Retry the message.',
       ],
       [
         'host_slept',

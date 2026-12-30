@@ -10,21 +10,6 @@ pub(crate) struct DiagnosticsInput {
     proxy_usage_log: Option<std::path::PathBuf>,
 }
 
-fn write_sanitized_entry(
-    zip: &mut zip::ZipWriter<std::fs::File>,
-    options: zip::write::SimpleFileOptions,
-    name: &str,
-    raw: &str,
-) -> anyhow::Result<()> {
-    use std::io::Write;
-    let sanitized = speedwave_runtime::api::log_sanitizer::sanitize(raw);
-    zip.start_file(name, options)?;
-    zip.write_all(sanitized.as_bytes())?;
-    Ok(())
-}
-
-const COMPOSE_LOGS_EXPORT_TAIL: u32 = 1_000_000;
-
 fn source_for(
     key: &str,
 ) -> anyhow::Result<&'static speedwave_runtime::api::diagnostic_sources::DiagnosticSource> {
@@ -34,16 +19,53 @@ fn source_for(
         .ok_or_else(|| anyhow::anyhow!("unknown diagnostic source '{key}'"))
 }
 
-fn within_window<'a>(
-    key: &str,
-    raw: &'a str,
-    since: chrono::DateTime<chrono::Utc>,
-) -> anyhow::Result<std::borrow::Cow<'a, str>> {
-    Ok(speedwave_runtime::api::export_window::apply(
-        raw,
-        source_for(key)?.retention,
-        since,
-    ))
+const COMPOSE_LOGS_EXPORT_TAIL: u32 = 1_000_000;
+
+#[tauri::command]
+pub(crate) async fn export_diagnostics(project: String, window: String) -> Result<String, String> {
+    super::check_project(&project)?;
+
+    tokio::task::spawn_blocking(move || -> anyhow::Result<String> {
+        let timestamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+
+        let downloads = dirs::download_dir()
+            .or_else(dirs::home_dir)
+            .ok_or_else(|| anyhow::anyhow!("cannot determine downloads directory"))?;
+
+        let zip_path = downloads.join(format!("speedwave-diagnostics-{timestamp}.zip"));
+
+        let log_dir = crate::logging_cmd::desktop_log_dir();
+
+        let rt = speedwave_runtime::api::runtime::detect_runtime();
+        let container_logs = rt.compose_logs(&project, COMPOSE_LOGS_EXPORT_TAIL).ok();
+
+        let data_dir = speedwave_runtime::api::consts::data_dir();
+        let resolve = |key: &str| {
+            speedwave_runtime::api::diagnostic_sources::resolve_file_path(key, data_dir, &project)
+        };
+
+        let input = DiagnosticsInput {
+            log_dir,
+            serial_log: resolve("lima"),
+            container_logs,
+            mcp_os_log: resolve("mcp-os"),
+            compose_path: resolve("compose-yml"),
+            claude_session_log: resolve("claude"),
+            cli_log: resolve("cli"),
+            entrypoint_log: resolve("entrypoint"),
+            proxy_usage_log: resolve("proxy-usage"),
+        };
+
+        build_diagnostics_zip(&zip_path, &input, &window, chrono::Utc::now())?;
+
+        Ok(zip_path.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
 }
 
 pub(crate) fn build_diagnostics_zip(
@@ -72,19 +94,18 @@ pub(crate) fn build_diagnostics_zip(
             log_paths.sort();
             for path in &log_paths {
                 let file_name = path.file_name().unwrap_or_default().to_string_lossy();
-                if speedwave_runtime::api::export_window::rotated_file_ends_before(
+                if !speedwave_runtime::api::export_window::rotated_file_ends_before(
                     &file_name, since,
                 ) {
-                    continue;
-                }
-                if let Ok(content) = std::fs::read_to_string(path) {
-                    let content = within_window("desktop", &content, since)?;
-                    write_sanitized_entry(
-                        &mut zip,
-                        options,
-                        &format!("logs/{file_name}"),
-                        &content,
-                    )?;
+                    if let Ok(content) = std::fs::read_to_string(path) {
+                        let content = within_window("desktop", &content, since)?;
+                        write_sanitized_entry(
+                            &mut zip,
+                            options,
+                            &format!("logs/{file_name}"),
+                            &content,
+                        )?;
+                    }
                 }
             }
         }
@@ -143,7 +164,7 @@ pub(crate) fn build_diagnostics_zip(
         std::env::consts::OS,
         std::env::consts::ARCH,
         env!("SPEEDWAVE_VERSION"),
-        speedwave_runtime::api::defaults::CLAUDE_VERSION,
+        speedwave_runtime::api::harness::claude_code_version(),
         window.as_str(),
         speedwave_runtime::api::log_ts::format_log_timestamp(&since),
     );
@@ -154,51 +175,29 @@ pub(crate) fn build_diagnostics_zip(
     Ok(())
 }
 
-#[tauri::command]
-pub(crate) async fn export_diagnostics(project: String, window: String) -> Result<String, String> {
-    super::check_project(&project)?;
+fn write_sanitized_entry(
+    zip: &mut zip::ZipWriter<std::fs::File>,
+    options: zip::write::SimpleFileOptions,
+    name: &str,
+    raw: &str,
+) -> anyhow::Result<()> {
+    use std::io::Write;
+    let sanitized = speedwave_runtime::api::log_sanitizer::sanitize(raw);
+    zip.start_file(name, options)?;
+    zip.write_all(sanitized.as_bytes())?;
+    Ok(())
+}
 
-    tokio::task::spawn_blocking(move || -> anyhow::Result<String> {
-        let timestamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-
-        let downloads = dirs::download_dir()
-            .or_else(dirs::home_dir)
-            .ok_or_else(|| anyhow::anyhow!("cannot determine downloads directory"))?;
-
-        let zip_path = downloads.join(format!("speedwave-diagnostics-{timestamp}.zip"));
-
-        let log_dir = crate::logging_cmd::desktop_log_dir();
-
-        let rt = speedwave_runtime::api::runtime::detect_runtime();
-        let container_logs = rt.compose_logs(&project, COMPOSE_LOGS_EXPORT_TAIL).ok();
-
-        let data_dir = speedwave_runtime::api::consts::data_dir();
-        let resolve = |key: &str| {
-            speedwave_runtime::api::diagnostic_sources::resolve_file_path(key, data_dir, &project)
-        };
-
-        let input = DiagnosticsInput {
-            log_dir,
-            serial_log: resolve("lima"),
-            container_logs,
-            mcp_os_log: resolve("mcp-os"),
-            compose_path: resolve("compose-yml"),
-            claude_session_log: resolve("claude"),
-            cli_log: resolve("cli"),
-            entrypoint_log: resolve("entrypoint"),
-            proxy_usage_log: resolve("proxy-usage"),
-        };
-
-        build_diagnostics_zip(&zip_path, &input, &window, chrono::Utc::now())?;
-
-        Ok(zip_path.to_string_lossy().to_string())
-    })
-    .await
-    .map_err(|e| e.to_string())?
-    .map_err(|e| e.to_string())
+fn within_window<'a>(
+    key: &str,
+    raw: &'a str,
+    since: chrono::DateTime<chrono::Utc>,
+) -> anyhow::Result<std::borrow::Cow<'a, str>> {
+    Ok(speedwave_runtime::api::export_window::apply(
+        raw,
+        source_for(key)?.retention,
+        since,
+    ))
 }
 
 #[cfg(test)]
@@ -356,7 +355,7 @@ mod tests {
         assert!(
             sys_info.contains(&format!(
                 "claude_pinned: {}",
-                speedwave_runtime::api::defaults::CLAUDE_VERSION
+                speedwave_runtime::api::harness::claude_code_version()
             )),
             "system info should carry the pinned Claude Code version"
         );

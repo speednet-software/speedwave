@@ -2784,7 +2784,7 @@ mod tests {
     fn test_build_image_passes_build_args() {
         let (recorded, runner) = make_recording_runner();
         let rt = LimaRuntime::with_runner(runner);
-        let version = crate::defaults::CLAUDE_VERSION;
+        let version = "2.1.0";
         rt.build_image(
             "my-image:latest",
             "/ctx",

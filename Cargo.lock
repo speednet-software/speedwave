@@ -6570,6 +6570,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "speedwave-claude-code-adapter"
+version = "0.0.0"
+dependencies = [
+ "log",
+ "regex",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "speedwave-harness-protocol",
+ "tempfile",
+]
+
+[[package]]
 name = "speedwave-cli"
 version = "0.0.0"
 dependencies = [
@@ -6627,6 +6640,15 @@ dependencies = [
  "tempfile",
  "tokio",
  "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "speedwave-harness-protocol"
+version = "0.0.0"
+dependencies = [
+ "schemars",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -6715,8 +6737,10 @@ dependencies = [
  "speedwave-access-policy",
  "speedwave-browser-policy",
  "speedwave-browser-protocol",
+ "speedwave-claude-code-adapter",
  "speedwave-crypto",
  "speedwave-fs",
+ "speedwave-harness-protocol",
  "speedwave-pii-engine",
  "speedwave-pii-ner",
  "speedwave-secret-store",

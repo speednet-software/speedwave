@@ -2,6 +2,7 @@
 paths:
   - 'containers/claude-resources/skills/**'
   - 'containers/entrypoint.sh'
+  - 'crates/speedwave-runtime/harnesses/claude-code/container/**'
   - 'crates/speedwave-runtime/tests/bundled_skills_guards.rs'
   - 'crates/speedwave-runtime/src/defaults.rs'
   - 'desktop/src-tauri/licenses-static/**'
@@ -9,7 +10,7 @@ paths:
 
 # Bundled Skills
 
-Rules for the Claude Code skills Speedwave ships in the container: `containers/claude-resources/skills/`, linked into `~/.claude/skills/` by `containers/entrypoint.sh` on every start (ADR-022). The decisions behind the vendored set are in ADR-087.
+Rules for the Claude Code skills Speedwave ships in the container: `containers/claude-resources/skills/`, linked into `~/.claude/skills/` by the Claude Code setup script (`crates/speedwave-runtime/harnesses/claude-code/container/setup.sh`, sourced by `containers/entrypoint.sh`) on every start (ADR-022). The decisions behind the vendored set are in ADR-087.
 
 ## Vocabulary
 
@@ -52,4 +53,4 @@ There is deliberately no re-sync script, cron or freshness test (ADR-087).
 
 ## Retired bundled plugins
 
-`superpowers` left `defaults.rs::BUNDLED_PLUGINS` with ADR-087 because its skills and SessionStart hook competed with the vendored set. `containers/entrypoint.sh` uninstalls it once, only when the v2 bundled-plugins marker records that Speedwave installed it (a plugin Claude Code already reported installed is recorded as `<id>#found` and never retired), then drops the marker line; a failed removal keeps the line and the bundled-install pass carries it into its rebuilt marker. The uninstall is bounded by `timeout` and non-fatal. Because the uninstall step has to name the plugin, the repo-wide grep for that name legitimately hits the entrypoint, its bats tests, the `defaults.rs` doc comment and test, `.gitignore` and the git-workflow rule (the host-side plugin still writes `docs/superpowers/`), this rule, the ADR index and ADR-077/087, nothing else.
+`superpowers` left `defaults.rs::BUNDLED_PLUGINS` with ADR-087 because its skills and SessionStart hook competed with the vendored set. the Claude Code setup script uninstalls it once, only when the v2 bundled-plugins marker records that Speedwave installed it (a plugin Claude Code already reported installed is recorded as `<id>#found` and never retired), then drops the marker line; a failed removal keeps the line and the bundled-install pass carries it into its rebuilt marker. The uninstall is bounded by `timeout` and non-fatal. Because the uninstall step has to name the plugin, the repo-wide grep for that name legitimately hits the entrypoint, its bats tests, the `defaults.rs` doc comment and test, `.gitignore` and the git-workflow rule (the host-side plugin still writes `docs/superpowers/`), this rule, the ADR index and ADR-077/087, nothing else.

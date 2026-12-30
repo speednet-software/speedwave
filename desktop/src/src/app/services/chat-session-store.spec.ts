@@ -30,6 +30,7 @@ import { LoggerService } from './logger.service';
 import { SlashService } from '../chat/slash/slash.service';
 import { makeStagedImage } from '../testing/attachments';
 import { PlanUsageService } from './plan-usage.service';
+import { HarnessService } from './harness.service';
 import { MockTauriService, MOCK_BUNDLE_RECONCILE_DONE } from '../testing/mock-tauri.service';
 import { createDeferred, type Deferred } from '../testing/deferred';
 import { makeMockLogger } from '../testing/mock-logger';
@@ -44,6 +45,7 @@ import type {
   TaskState,
   WorkflowAgent,
   ToolUseBlock,
+  NormalizedToolInput,
 } from '../models/chat';
 import type { ModelSwitchOutcome } from '../models/claude-control';
 import { DEFAULT_CONTEXT_TOKENS } from '../models/llm';
@@ -113,6 +115,7 @@ describe('ChatSessionStore', () => {
       anthropicModels: TestBed.inject(AnthropicModelsService),
       control: TestBed.inject(ClaudeControlService),
       planUsage: TestBed.inject(PlanUsageService),
+      harness: TestBed.inject(HarnessService),
       clipboard: TestBed.inject(Clipboard),
       log: mockLogger,
       slash: TestBed.inject(SlashService),
@@ -353,7 +356,8 @@ describe('ChatSessionStore', () => {
               type: 'tool_use',
               tool_id: 't1',
               tool_name: 'Bash',
-              input_json: '{}',
+              tool_kind: 'bash',
+              input: { kind: 'bash', command: '' },
               status: 'running',
             },
           },
@@ -1829,11 +1833,14 @@ describe('ChatSessionStore', () => {
     const SAMPLES: { [K in StreamChunk['chunk_type']]: Extract<StreamChunk, { chunk_type: K }> } = {
       Text: { chunk_type: 'Text', data: { content: 'x' } },
       Thinking: { chunk_type: 'Thinking', data: { content: 'x' } },
-      ToolStart: { chunk_type: 'ToolStart', data: { tool_id: 't1', tool_name: 'Read' } },
+      ToolStart: {
+        chunk_type: 'ToolStart',
+        data: { tool_id: 't1', tool_name: 'Read', kind: 'read' },
+      },
       ToolInputDelta: { chunk_type: 'ToolInputDelta', data: { tool_id: 't1', partial_json: '{' } },
       ToolInputComplete: {
         chunk_type: 'ToolInputComplete',
-        data: { tool_id: 't1', input_json: '{}' },
+        data: { tool_id: 't1', input: { kind: 'generic', raw_json: '{}' } },
       },
       ToolResult: {
         chunk_type: 'ToolResult',
@@ -1856,7 +1863,13 @@ describe('ChatSessionStore', () => {
       TurnStarted: { chunk_type: 'TurnStarted', data: { origin: 'user' } },
       SubagentActivity: {
         chunk_type: 'SubagentActivity',
-        data: { parent_tool_id: 'p1', tool_id: 't1', tool_name: 'Read', input_json: '{}' },
+        data: {
+          parent_tool_id: 'p1',
+          tool_id: 't1',
+          tool_name: 'Read',
+          kind: 'read',
+          input: { kind: 'read', file_path: '' },
+        },
       },
       TaskStatus: {
         chunk_type: 'TaskStatus',
@@ -1936,7 +1949,7 @@ describe('ChatSessionStore', () => {
     it('handles ToolStart chunk', () => {
       const chunk: StreamChunk = {
         chunk_type: 'ToolStart',
-        data: { tool_id: 't1', tool_name: 'Read' },
+        data: { tool_id: 't1', tool_name: 'Read', kind: 'read' },
       };
       store.handleStreamChunk(chunk);
 
@@ -1953,12 +1966,18 @@ describe('ChatSessionStore', () => {
     it('leaves the blocks untouched on a SubagentActivity chunk', () => {
       store.handleStreamChunk({
         chunk_type: 'ToolStart',
-        data: { tool_id: 'p1', tool_name: 'Agent' },
+        data: { tool_id: 'p1', tool_name: 'Agent', kind: 'agent' },
       });
       const before = store.currentBlocks;
       store.handleStreamChunk({
         chunk_type: 'SubagentActivity',
-        data: { parent_tool_id: 'p1', tool_id: 's1', tool_name: 'Read', input_json: '{}' },
+        data: {
+          parent_tool_id: 'p1',
+          tool_id: 's1',
+          tool_name: 'Read',
+          kind: 'read',
+          input: { kind: 'read', file_path: '' },
+        },
       });
 
       expect(store.currentBlocks).toBe(before);
@@ -1967,7 +1986,7 @@ describe('ChatSessionStore', () => {
     it('handles ToolInputDelta chunk', () => {
       store.handleStreamChunk({
         chunk_type: 'ToolStart',
-        data: { tool_id: 't1', tool_name: 'Read' },
+        data: { tool_id: 't1', tool_name: 'Read', kind: 'read' },
       });
       store.handleStreamChunk({
         chunk_type: 'ToolInputDelta',
@@ -1980,14 +1999,14 @@ describe('ChatSessionStore', () => {
 
       const block = store.currentBlocks[0];
       if (block.type === 'tool_use') {
-        expect(block.tool.input_json).toBe('{"file":"a.ts"}');
+        expect(block.tool.input).toEqual({ kind: 'generic', raw_json: '{"file":"a.ts"}' });
       }
     });
 
-    it('assembles complete tool input_json from multiple ToolInputDelta chunks', () => {
+    it('assembles the raw tool input from multiple ToolInputDelta chunks', () => {
       store.handleStreamChunk({
         chunk_type: 'ToolStart',
-        data: { tool_id: 't1', tool_name: 'Bash' },
+        data: { tool_id: 't1', tool_name: 'Bash', kind: 'bash' },
       });
 
       store.handleStreamChunk({
@@ -2011,16 +2030,17 @@ describe('ChatSessionStore', () => {
       const block = store.currentBlocks[0];
       expect(block.type).toBe('tool_use');
       if (block.type === 'tool_use') {
-        expect(block.tool.input_json).toBe('{"command":"ls -la"}');
-        const parsed = JSON.parse(block.tool.input_json);
-        expect(parsed).toEqual({ command: 'ls -la' });
+        expect(block.tool.input).toEqual({
+          kind: 'generic',
+          raw_json: '{"command":"ls -la"}',
+        });
       }
     });
 
     it('handles ToolResult chunk', () => {
       store.handleStreamChunk({
         chunk_type: 'ToolStart',
-        data: { tool_id: 't1', tool_name: 'Read' },
+        data: { tool_id: 't1', tool_name: 'Read', kind: 'read' },
       });
       store.handleStreamChunk({
         chunk_type: 'ToolResult',
@@ -2037,7 +2057,7 @@ describe('ChatSessionStore', () => {
     it('handles ToolResult with error', () => {
       store.handleStreamChunk({
         chunk_type: 'ToolStart',
-        data: { tool_id: 't1', tool_name: 'Bash' },
+        data: { tool_id: 't1', tool_name: 'Bash', kind: 'bash' },
       });
       store.handleStreamChunk({
         chunk_type: 'ToolResult',
@@ -2053,7 +2073,14 @@ describe('ChatSessionStore', () => {
 
     describe('tool input completion and parse warnings', () => {
       const TRUNCATED = '{"to": "ab97ec49c3f64e4c0"';
-      const COMPLETE = '{"to":"ab97ec49c3f64e4c0","message":"Any progress?"}';
+      const COMPLETE: NormalizedToolInput = {
+        kind: 'generic',
+        raw_json: '{"to":"ab97ec49c3f64e4c0","message":"Any progress?"}',
+      };
+      const streamedJson = (): string => {
+        const input = toolBlock().input;
+        return input.kind === 'generic' ? input.raw_json : '';
+      };
 
       function toolBlock(index = 0): ToolUseBlock {
         const block = store.currentBlocks[index];
@@ -2064,7 +2091,7 @@ describe('ChatSessionStore', () => {
       function startTool(inputDelta: string, toolName = 'SendMessage'): void {
         store.handleStreamChunk({
           chunk_type: 'ToolStart',
-          data: { tool_id: 't1', tool_name: toolName },
+          data: { tool_id: 't1', tool_name: toolName, kind: 'generic' },
         });
         if (inputDelta) {
           store.handleStreamChunk({
@@ -2074,10 +2101,10 @@ describe('ChatSessionStore', () => {
         }
       }
 
-      function complete(inputJson: string, toolId = 't1'): void {
+      function complete(input: NormalizedToolInput, toolId = 't1'): void {
         store.handleStreamChunk({
           chunk_type: 'ToolInputComplete',
-          data: { tool_id: toolId, input_json: inputJson },
+          data: { tool_id: toolId, input },
         });
       }
 
@@ -2088,10 +2115,10 @@ describe('ChatSessionStore', () => {
         });
       }
 
-      it('ToolInputComplete replaces the delta-assembled input_json', () => {
+      it('ToolInputComplete replaces the delta-assembled input', () => {
         startTool(TRUNCATED);
         complete(COMPLETE);
-        expect(toolBlock().input_json).toBe(COMPLETE);
+        expect(toolBlock().input).toEqual(COMPLETE);
         expect(toolBlock().status).toBe('running');
       });
 
@@ -2105,32 +2132,31 @@ describe('ChatSessionStore', () => {
         expect(message).toContain('incomplete after streaming');
       });
 
-      it('ToolInputComplete keeps a streamed input that parses and stays silent', () => {
-        const streamed = '{"to": "ab97ec49c3f64e4c0", "message": "Any progress?"}';
-        startTool(streamed);
+      it('ToolInputComplete replaces a streamed input that parses and stays silent', () => {
+        startTool('{"to": "ab97ec49c3f64e4c0", "message": "Any progress?"}');
         complete(COMPLETE);
-        expect(toolBlock().input_json).toBe(streamed);
+        expect(toolBlock().input).toEqual(COMPLETE);
         expect(mockLogger.warn).not.toHaveBeenCalled();
       });
 
       it('ToolInputComplete treats an empty streamed input completed to {} as a no-argument tool', () => {
         startTool('', 'TodoRead');
-        complete('{}');
-        expect(toolBlock().input_json).toBe('{}');
+        complete({ kind: 'generic', raw_json: '{}' });
+        expect(toolBlock().input).toEqual({ kind: 'generic', raw_json: '{}' });
         expect(mockLogger.warn).not.toHaveBeenCalled();
       });
 
       it('ToolInputComplete warns when an empty streamed input is completed with real arguments', () => {
         startTool('', 'Bash');
-        complete('{"command":"ls"}');
-        expect(toolBlock().input_json).toBe('{"command":"ls"}');
+        complete({ kind: 'bash', command: 'ls' });
+        expect(toolBlock().input).toEqual({ kind: 'bash', command: 'ls' });
         expect(mockLogger.warn).toHaveBeenCalledTimes(1);
       });
 
       it('ToolInputComplete for an unknown tool id leaves blocks untouched and stays silent', () => {
         startTool(TRUNCATED);
         const before = store.currentBlocks;
-        complete('{}', 'toolu_subagent');
+        complete({ kind: 'generic', raw_json: '{}' }, 'toolu_subagent');
         expect(store.currentBlocks).toEqual(before);
         expect(mockLogger.warn).not.toHaveBeenCalled();
       });
@@ -2139,7 +2165,7 @@ describe('ChatSessionStore', () => {
         startTool(TRUNCATED);
         result();
         expect(toolBlock().status).toBe('done');
-        expect(toolBlock().input_json).toBe(TRUNCATED);
+        expect(streamedJson()).toBe(TRUNCATED);
         expect(mockLogger.warn).toHaveBeenCalledTimes(1);
         expect(mockLogger.warn).toHaveBeenCalledWith(
           expect.stringContaining('Failed to parse tool input for "SendMessage"')
@@ -2186,7 +2212,7 @@ describe('ChatSessionStore', () => {
         expect(mockLogger.warn).toHaveBeenCalledTimes(1);
       });
 
-      it('ToolResult does not warn when input_json parses', () => {
+      it('ToolResult does not warn when the streamed input parses', () => {
         startTool('{"file_path":"/a.ts"}', 'Read');
         result();
         expect(toolBlock().status).toBe('done');
@@ -2204,7 +2230,7 @@ describe('ChatSessionStore', () => {
         complete(COMPLETE);
         result();
         expect(toolBlock().status).toBe('done');
-        expect(toolBlock().input_json).toBe(COMPLETE);
+        expect(toolBlock().input).toEqual(COMPLETE);
         expect(mockLogger.warn).toHaveBeenCalledTimes(1);
         expect(mockLogger.warn).not.toHaveBeenCalledWith(
           expect.stringContaining('Failed to parse')
@@ -2857,7 +2883,7 @@ describe('ChatSessionStore', () => {
     it('Result with result_text appends after tool blocks', () => {
       store.handleStreamChunk({
         chunk_type: 'ToolStart',
-        data: { tool_id: 't1', tool_name: 'Read' },
+        data: { tool_id: 't1', tool_name: 'Read', kind: 'read' },
       });
       store.handleStreamChunk({
         chunk_type: 'ToolResult',
@@ -2951,7 +2977,7 @@ describe('ChatSessionStore', () => {
       });
       store.handleStreamChunk({
         chunk_type: 'ToolStart',
-        data: { tool_id: 't1', tool_name: 'Read' },
+        data: { tool_id: 't1', tool_name: 'Read', kind: 'read' },
       });
       store.handleStreamChunk({
         chunk_type: 'ToolInputDelta',
@@ -4172,7 +4198,9 @@ describe('ChatSessionStore', () => {
           expect(indexOfCall(invokeSpy.mock.calls, appliedEffort('max'))).toBeGreaterThan(-1);
         });
         expect(pin()).toBe('claude-sonnet-5');
-        expect(store.modelSelectionError()).toBe(modelSwitchRefused('model not available'));
+        expect(store.modelSelectionError()).toBe(
+          modelSwitchRefused(TestBed.inject(HarnessService).name(), 'model not available')
+        );
       });
 
       it('a restored pick Claude Code confirms after a kept resume saves its pin again', async () => {
@@ -4274,7 +4302,9 @@ describe('ChatSessionStore', () => {
         turnEnds();
 
         await vi.waitFor(() => {
-          expect(store.modelSelectionError()).toBe(modelSwitchRefused('model is still loading'));
+          expect(store.modelSelectionError()).toBe(
+            modelSwitchRefused(TestBed.inject(HarnessService).name(), 'model is still loading')
+          );
         });
         expect(provider).toEqual({ model: 'qwen3', contextTokens: 8192 });
       });
@@ -4690,7 +4720,10 @@ describe('ChatSessionStore', () => {
           expect(tabModelWrites()).toEqual([]);
           expect(indexOfCall(invokeSpy.mock.calls, touchesProjectPin)).toBe(-1);
           expect(store.modelSelectionError()).toBe(
-            modelSwitchRefused('API Error: 429 Usage credits are required')
+            modelSwitchRefused(
+              TestBed.inject(HarnessService).name(),
+              'API Error: 429 Usage credits are required'
+            )
           );
           expect(store.pickedModel()).toBe('');
           expect(store.messagesFromState()).toHaveLength(messagesBefore);
@@ -4853,7 +4886,9 @@ describe('ChatSessionStore', () => {
           });
 
           expect(setProviderModel).not.toHaveBeenCalled();
-          expect(store.modelSelectionError()).toBe(modelSwitchRefused('model not found'));
+          expect(store.modelSelectionError()).toBe(
+            modelSwitchRefused(TestBed.inject(HarnessService).name(), 'model not found')
+          );
         });
 
         it('an unconfirmed pick is saved, adds no chip and says the session did not confirm it', async () => {
@@ -4910,7 +4945,9 @@ describe('ChatSessionStore', () => {
           store.handleStreamChunk({ chunk_type: 'Result', data: { session_id: LIVE } } as never);
 
           await vi.waitFor(() => {
-            expect(store.modelSelectionError()).toBe(modelSwitchRefused('model not changed'));
+            expect(store.modelSelectionError()).toBe(
+              modelSwitchRefused(TestBed.inject(HarnessService).name(), 'model not changed')
+            );
           });
           expect(tabModelWrites()).toEqual([]);
           expect(indexOfCall(invokeSpy.mock.calls, touchesProjectPin)).toBe(-1);
@@ -5595,7 +5632,7 @@ describe('ChatSessionStore', () => {
       const originalBlocks = store.currentBlocks;
       store.handleStreamChunk({
         chunk_type: 'ToolStart',
-        data: { tool_id: 't1', tool_name: 'Read' },
+        data: { tool_id: 't1', tool_name: 'Read', kind: 'read' },
       });
       expect(store.currentBlocks).not.toBe(originalBlocks);
     });
@@ -6110,7 +6147,8 @@ describe('ChatSessionStore', () => {
                   type: 'tool_use',
                   tool_id: 't',
                   tool_name: 'Read',
-                  input_json: '{}',
+                  tool_kind: 'read',
+                  input: { kind: 'read', file_path: '' },
                   status: 'done',
                   result: 'ok',
                   result_is_error: false,
@@ -7931,6 +7969,7 @@ describe('ChatSessionStore', () => {
         anthropicModels: TestBed.inject(AnthropicModelsService),
         control: TestBed.inject(ClaudeControlService),
         planUsage: TestBed.inject(PlanUsageService),
+        harness: TestBed.inject(HarnessService),
         clipboard: TestBed.inject(Clipboard),
         log: mockLogger,
         slash: TestBed.inject(SlashService),
@@ -8376,7 +8415,8 @@ describe('ChatSessionStore', () => {
         type: 'tool_use',
         tool_id: 'toolu_1',
         tool_name: 'Bash',
-        input: '{"command":"ls"}',
+        tool_kind: 'bash',
+        input: { kind: 'bash', command: 'ls' },
         result: null,
         is_error: false,
         activities: [],
@@ -8397,7 +8437,8 @@ describe('ChatSessionStore', () => {
             type: 'tool_use',
             tool_id: 'toolu_read',
             tool_name: 'Read',
-            input_json: '{"command":"ls"}',
+            tool_kind: 'bash',
+            input: { kind: 'bash', command: 'ls' },
             status: 'done',
             result: 'file contents',
             result_is_error: false,
@@ -8417,7 +8458,8 @@ describe('ChatSessionStore', () => {
             type: 'tool_use',
             tool_id: 'toolu_1',
             tool_name: 'Bash',
-            input_json: '{"command":"ls"}',
+            tool_kind: 'bash',
+            input: { kind: 'bash', command: 'ls' },
             status: 'error',
             result: 'command not found',
             result_is_error: true,
@@ -8435,7 +8477,8 @@ describe('ChatSessionStore', () => {
             type: 'tool_use',
             tool_id: 'toolu_1',
             tool_name: 'Bash',
-            input_json: '{"command":"ls"}',
+            tool_kind: 'bash',
+            input: { kind: 'bash', command: 'ls' },
             status: 'done',
             result: '',
             result_is_error: false,
@@ -9263,15 +9306,16 @@ describe('ChatSessionStore', () => {
   describe('task plan', () => {
     function taskTool(
       tool_id: string,
-      tool_name: string,
-      input: Record<string, unknown>,
+      kind: 'task_create' | 'task_update' | 'todo_write',
+      fields: Record<string, unknown>,
       result: string | null
     ): MessageBlock {
       const base = {
         type: 'tool_use' as const,
         tool_id,
-        tool_name,
-        input_json: JSON.stringify(input),
+        tool_name: kind,
+        tool_kind: kind,
+        input: { kind, ...fields } as NormalizedToolInput,
       };
       return {
         type: 'tool_use',
@@ -9296,18 +9340,25 @@ describe('ChatSessionStore', () => {
             blocks: [
               taskTool(
                 'c1',
-                'TaskCreate',
+                'task_create',
                 { subject: 'Read' },
                 'Task #1 created successfully: Read'
               ),
-              taskTool('c2', 'TaskCreate', { subject: 'Fix' }, 'Task #2 created successfully: Fix'),
+              taskTool(
+                'c2',
+                'task_create',
+                { subject: 'Fix' },
+                'Task #2 created successfully: Fix'
+              ),
             ],
             timestamp: 2,
             uuid: 'msg_a1',
             uuid_status: 'Committed',
           },
         ],
-        currentBlocks: [taskTool('u1', 'TaskUpdate', { taskId: '1', status: 'in_progress' }, null)],
+        currentBlocks: [
+          taskTool('u1', 'task_update', { task_id: '1', status: 'in_progress' }, null),
+        ],
       });
 
       expect(store.taskPlan()).toEqual([
@@ -9319,14 +9370,14 @@ describe('ChatSessionStore', () => {
     it('follows a new streaming call without a new message', () => {
       store.isStreaming = true;
       store._setState({
-        currentBlocks: [taskTool('c1', 'TaskCreate', { subject: 'Read' }, null)],
+        currentBlocks: [taskTool('c1', 'task_create', { subject: 'Read' }, null)],
       });
       expect(store.taskPlan()?.map((t) => t.subject)).toEqual(['Read']);
 
       store._setState({
         currentBlocks: [
-          taskTool('c1', 'TaskCreate', { subject: 'Read' }, 'Task #1 created successfully: Read'),
-          taskTool('c2', 'TaskCreate', { subject: 'Fix' }, null),
+          taskTool('c1', 'task_create', { subject: 'Read' }, 'Task #1 created successfully: Read'),
+          taskTool('c2', 'task_create', { subject: 'Fix' }, null),
         ],
       });
       expect(store.taskPlan()?.map((t) => t.subject)).toEqual(['Read', 'Fix']);
@@ -9335,15 +9386,16 @@ describe('ChatSessionStore', () => {
     describe('after a conversation is resumed', () => {
       function historyTask(
         tool_id: string,
-        tool_name: string,
-        input: Record<string, unknown>,
+        kind: 'task_create' | 'task_update' | 'todo_write',
+        fields: Record<string, unknown>,
         result: string | null
       ): HistoryToolUse {
         return {
           type: 'tool_use',
           tool_id,
-          tool_name,
-          input: JSON.stringify(input),
+          tool_name: kind,
+          tool_kind: kind,
+          input: { kind, ...fields } as NormalizedToolInput,
           result,
           is_error: false,
           activities: [],
@@ -9378,12 +9430,17 @@ describe('ChatSessionStore', () => {
         await resumeWith([
           historyTask(
             'c1',
-            'TaskCreate',
+            'task_create',
             { subject: 'Read' },
             'Task #4 created successfully: Read'
           ),
-          historyTask('c2', 'TaskCreate', { subject: 'Fix' }, 'Task #5 created successfully: Fix'),
-          historyTask('u1', 'TaskUpdate', { taskId: '5', status: 'completed' }, 'Updated task #5'),
+          historyTask('c2', 'task_create', { subject: 'Fix' }, 'Task #5 created successfully: Fix'),
+          historyTask(
+            'u1',
+            'task_update',
+            { task_id: '5', status: 'completed' },
+            'Updated task #5'
+          ),
         ]);
 
         expect(store.taskPlan()).toEqual([
@@ -9394,8 +9451,8 @@ describe('ChatSessionStore', () => {
 
       it('numbers a task by creation order when its history result is missing', async () => {
         await resumeWith([
-          historyTask('c1', 'TaskCreate', { subject: 'Read' }, null),
-          historyTask('u1', 'TaskUpdate', { taskId: '1', status: 'completed' }, null),
+          historyTask('c1', 'task_create', { subject: 'Read' }, null),
+          historyTask('u1', 'task_update', { task_id: '1', status: 'completed' }, null),
         ]);
 
         expect(store.taskPlan()).toEqual([
@@ -9451,7 +9508,7 @@ describe('ChatSessionStore', () => {
   describe('subagents', () => {
     function agentTool(
       tool_id: string,
-      input: Record<string, unknown>,
+      fields: { description?: string; subagent_type?: string; run_in_background?: boolean },
       result: string | null,
       tool_name = 'Agent'
     ): MessageBlock {
@@ -9459,7 +9516,8 @@ describe('ChatSessionStore', () => {
         type: 'tool_use' as const,
         tool_id,
         tool_name,
-        input_json: JSON.stringify(input),
+        tool_kind: 'agent' as const,
+        input: { kind: 'agent' as const, description: '', ...fields },
       };
       return {
         type: 'tool_use',
@@ -9477,7 +9535,8 @@ describe('ChatSessionStore', () => {
           parent_tool_id: parent,
           tool_id,
           tool_name: 'Bash',
-          input_json: JSON.stringify({ command }),
+          kind: 'bash',
+          input: { kind: 'bash', command },
         },
       });
     }
@@ -9497,7 +9556,21 @@ describe('ChatSessionStore', () => {
     }
 
     it('has no agents and no panel without a subagent call', () => {
-      store._setState({ currentBlocks: [agentTool('b1', {}, null, 'Bash')] });
+      store._setState({
+        currentBlocks: [
+          {
+            type: 'tool_use',
+            tool: {
+              type: 'tool_use',
+              tool_id: 'b1',
+              tool_name: 'Bash',
+              tool_kind: 'bash',
+              input: { kind: 'bash', command: 'ls' },
+              status: 'running',
+            },
+          },
+        ],
+      });
       expect(store.agentsById().size).toBe(0);
       expect(store.agentPanel()).toEqual([]);
     });
@@ -9672,11 +9745,17 @@ describe('ChatSessionStore', () => {
                       type: 'tool_use',
                       tool_id: 'a1',
                       tool_name: 'Agent',
-                      input: '{"description":"Watch","run_in_background":true}',
+                      tool_kind: 'agent',
+                      input: { kind: 'agent', description: 'Watch', run_in_background: true },
                       result: 'Async agent launched',
                       is_error: false,
                       activities: [
-                        { tool_id: 's1', tool_name: 'Bash', input_json: '{"command":"ls"}' },
+                        {
+                          tool_id: 's1',
+                          tool_name: 'Bash',
+                          kind: 'bash',
+                          input: { kind: 'bash', command: 'ls' },
+                        },
                       ],
                     },
                   ],
@@ -9725,7 +9804,8 @@ describe('ChatSessionStore', () => {
         type: 'tool_use' as const,
         tool_id,
         tool_name: 'Workflow',
-        input_json: JSON.stringify({ name: 'rec-wf2' }),
+        tool_kind: 'workflow' as const,
+        input: { kind: 'workflow' as const, title: 'rec-wf2', args: [] },
       };
       return {
         type: 'tool_use',
@@ -9803,7 +9883,8 @@ describe('ChatSessionStore', () => {
               type: 'tool_use',
               tool_id: 'a1',
               tool_name: 'Agent',
-              input_json: JSON.stringify({ description: 'Explore', run_in_background: true }),
+              tool_kind: 'agent',
+              input: { kind: 'agent', description: 'Explore', run_in_background: true },
               status: 'done',
               result: 'Async agent launched',
               result_is_error: false,

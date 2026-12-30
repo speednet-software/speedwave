@@ -888,6 +888,64 @@ fn validate_speedwave_compat(compat: Option<&str>) -> anyhow::Result<()> {
     check_speedwave_compat_against(compat, &current_version)
 }
 
+pub(crate) fn validate_slug_not_reserved(slug: &str) -> anyhow::Result<()> {
+    if consts::BUILT_IN_SERVICE_IDS.contains(&slug) {
+        anyhow::bail!(
+            "Plugin slug '{}' conflicts with a built-in service ID",
+            slug
+        );
+    }
+
+    let derived_compose = derive_compose_name(slug);
+    if consts::BUILT_IN_SERVICES.contains(&derived_compose.as_str()) {
+        anyhow::bail!(
+            "Plugin slug '{}' derives compose name '{}' which is reserved by a built-in service",
+            slug,
+            derived_compose
+        );
+    }
+    if consts::BUILT_IN_SERVICES.contains(&slug) {
+        anyhow::bail!(
+            "Plugin slug '{}' is itself a built-in compose service name",
+            slug
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_env_vars<'a>(
+    field: &str,
+    vars: impl Iterator<Item = (&'a String, &'a String)>,
+) -> anyhow::Result<()> {
+    for (k, v) in vars {
+        if consts::RESERVED_ENV_KEYS
+            .iter()
+            .any(|reserved| reserved.eq_ignore_ascii_case(k))
+        {
+            anyhow::bail!(
+                "{field} key '{}' is reserved (auto-injected by Speedwave or a dangerous runtime hijack vector)",
+                k
+            );
+        }
+        if k.contains('=') {
+            anyhow::bail!("{field} key must not contain '=' (key: '{}')", k);
+        }
+        if k.contains('\n')
+            || k.contains('\r')
+            || k.contains('\0')
+            || v.contains('\n')
+            || v.contains('\r')
+            || v.contains('\0')
+        {
+            anyhow::bail!(
+                "{field} key/value must not contain newlines, carriage returns, or null bytes (key: '{}')",
+                k
+            );
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_manifest(
     manifest: &PluginManifest,
     plugin_dir: &Path,
@@ -914,27 +972,7 @@ pub(crate) fn validate_manifest(
         }
     }
 
-    if consts::BUILT_IN_SERVICE_IDS.contains(&manifest.slug.as_str()) {
-        anyhow::bail!(
-            "Plugin slug '{}' conflicts with a built-in service ID",
-            manifest.slug
-        );
-    }
-
-    let derived_compose = derive_compose_name(&manifest.slug);
-    if consts::BUILT_IN_SERVICES.contains(&derived_compose.as_str()) {
-        anyhow::bail!(
-            "Plugin slug '{}' derives compose name '{}' which is reserved by a built-in service",
-            manifest.slug,
-            derived_compose
-        );
-    }
-    if consts::BUILT_IN_SERVICES.contains(&manifest.slug.as_str()) {
-        anyhow::bail!(
-            "Plugin slug '{}' is itself a built-in compose service name",
-            manifest.slug
-        );
-    }
+    validate_slug_not_reserved(&manifest.slug)?;
 
     if manifest.service_id.is_some() && !plugin_dir.join("Containerfile").exists() {
         anyhow::bail!(
@@ -1039,32 +1077,7 @@ pub(crate) fn validate_manifest(
     }
 
     if let Some(ref env) = manifest.extra_env {
-        for (k, v) in env {
-            if consts::RESERVED_ENV_KEYS
-                .iter()
-                .any(|reserved| reserved.eq_ignore_ascii_case(k))
-            {
-                anyhow::bail!(
-                    "extra_env key '{}' is reserved (auto-injected by Speedwave or a dangerous runtime hijack vector)",
-                    k
-                );
-            }
-            if k.contains('=') {
-                anyhow::bail!("extra_env key must not contain '=' (key: '{}')", k);
-            }
-            if k.contains('\n')
-                || k.contains('\r')
-                || k.contains('\0')
-                || v.contains('\n')
-                || v.contains('\r')
-                || v.contains('\0')
-            {
-                anyhow::bail!(
-                    "extra_env key/value must not contain newlines, carriage returns, or null bytes (key: '{}')",
-                    k
-                );
-            }
-        }
+        validate_env_vars("extra_env", env.iter())?;
     }
 
     if matches!(manifest.token_mount, TokenMount::ReadWrite { .. }) {
@@ -2027,26 +2040,6 @@ pub(crate) fn list_for_ui_from_dir(plugins_dir: &Path) -> Vec<PluginListEntry> {
         out.push(entry_record);
     }
     out
-}
-
-pub(crate) fn enabled_claude_resources_dirs(
-    plugins_dir: &Path,
-    enabled_keys: &[String],
-) -> Vec<PathBuf> {
-    let mut linked: Vec<PluginListEntry> = list_for_ui_from_dir(plugins_dir)
-        .into_iter()
-        .filter(|e| e.verification_status == VerificationStatus::Verified)
-        .filter(|e| {
-            e.manifest
-                .as_ref()
-                .is_some_and(|m| enabled_keys.iter().any(|k| k == m.config_key()))
-        })
-        .collect();
-    linked.sort_by(|a, b| a.slug.cmp(&b.slug));
-    linked
-        .iter()
-        .map(|e| plugin_claude_resources_dir(&e.dir))
-        .collect()
 }
 
 fn classify_plugin_for_ui(plugin_dir: &Path, dir_name: &str) -> PluginListEntry {
@@ -4794,10 +4787,6 @@ mod tests {
         assert_eq!(plugins_base_dir_in(tmp.path()), tmp.path().join("plugins"));
     }
 
-    fn keys(keys: &[&str]) -> Vec<String> {
-        keys.iter().map(|k| k.to_string()).collect()
-    }
-
     #[test]
     fn config_key_is_the_service_id_of_an_mcp_plugin_and_the_slug_otherwise() {
         let mut manifest: PluginManifest = serde_json::from_str(
@@ -4807,81 +4796,6 @@ mod tests {
         assert_eq!(manifest.config_key(), "acme-tools");
         manifest.service_id = Some("acme".into());
         assert_eq!(manifest.config_key(), "acme");
-    }
-
-    #[test]
-    fn enabled_claude_resources_dirs_lists_enabled_verified_plugins_in_slug_order() {
-        let _g = UnsignedBypassGuard::new();
-        let tmp = tempfile::tempdir().unwrap();
-        let plugins = tmp.path().join("plugins");
-        make_resource_only_plugin_dir(&plugins, "zeta", "1.0.0");
-        make_resource_only_plugin_dir(&plugins, "alpha", "1.0.0");
-
-        assert_eq!(
-            enabled_claude_resources_dirs(&plugins, &keys(&["zeta", "alpha"])),
-            vec![
-                plugins.join("alpha").join("claude-resources"),
-                plugins.join("zeta").join("claude-resources"),
-            ]
-        );
-    }
-
-    #[test]
-    fn enabled_claude_resources_dirs_skips_a_plugin_not_enabled_in_the_project() {
-        let _g = UnsignedBypassGuard::new();
-        let tmp = tempfile::tempdir().unwrap();
-        let plugins = tmp.path().join("plugins");
-        make_resource_only_plugin_dir(&plugins, "on", "1.0.0");
-        make_resource_only_plugin_dir(&plugins, "off", "1.0.0");
-        assert_eq!(list_for_ui_from_dir(&plugins).len(), 2);
-
-        assert_eq!(
-            enabled_claude_resources_dirs(&plugins, &keys(&["on"])),
-            vec![plugins.join("on").join("claude-resources")]
-        );
-        assert!(enabled_claude_resources_dirs(&plugins, &[]).is_empty());
-    }
-
-    #[test]
-    fn enabled_claude_resources_dirs_includes_an_enabled_mcp_plugin() {
-        let _g = UnsignedBypassGuard::new();
-        let tmp = tempfile::tempdir().unwrap();
-        let plugins = tmp.path().join("plugins");
-        make_mcp_plugin_dir(&plugins, "acme", "1.0.0");
-        assert_eq!(
-            list_for_ui_from_dir(&plugins)[0].verification_status,
-            VerificationStatus::Verified
-        );
-
-        assert_eq!(
-            enabled_claude_resources_dirs(&plugins, &keys(&["acme"])),
-            vec![plugins.join("acme").join("claude-resources")]
-        );
-    }
-
-    #[test]
-    fn enabled_claude_resources_dirs_skips_a_plugin_that_fails_verification() {
-        let _g = unsigned_env_lock();
-        std::env::remove_var("SPEEDWAVE_ALLOW_UNSIGNED");
-        let tmp = tempfile::tempdir().unwrap();
-        let plugins = tmp.path().join("plugins");
-        make_resource_only_plugin_dir(&plugins, "unsigned", "1.0.0");
-        std::fs::create_dir_all(plugins.join("unsigned").join("claude-resources/skills/s"))
-            .unwrap();
-        assert_eq!(
-            list_for_ui_from_dir(&plugins)[0].verification_status,
-            VerificationStatus::MissingSignature
-        );
-
-        assert!(enabled_claude_resources_dirs(&plugins, &keys(&["unsigned"])).is_empty());
-    }
-
-    #[test]
-    fn enabled_claude_resources_dirs_is_empty_without_a_plugins_dir() {
-        let tmp = tempfile::tempdir().unwrap();
-        assert!(
-            enabled_claude_resources_dirs(&tmp.path().join("plugins"), &keys(&["any"])).is_empty()
-        );
     }
 
     #[test]

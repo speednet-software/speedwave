@@ -1,5 +1,5 @@
 use crate::config::{
-    GitRepositoryLists, LlmConfig, LlmProviderKind, ResolvedClaudeConfig,
+    GitRepositoryLists, LlmConfig, LlmProviderEntry, LlmProviderKind, ResolvedClaudeConfig,
     ResolvedIntegrationsConfig,
 };
 use crate::git_allowlist::{enforced_entries, forge_host_in, GitForgeService, GitHost};
@@ -279,6 +279,7 @@ fn render_proxy_config_in(
         ner.as_ref(),
         git_forges,
         AnthropicEndpoint::of(egress, project),
+        crate::harness::claude_code(),
     );
     Ok(RenderedProxyConfig {
         content,
@@ -291,16 +292,31 @@ fn render_proxy_config_full(
     ner: Option<&super::pii_ner::NerRenderConfig>,
     git_forges: &[GitForge],
     anthropic: AnthropicEndpoint,
+    harness: &crate::harness::HarnessPlugin,
 ) -> String {
+    let speaks_anthropic = harness
+        .manifest()
+        .wire_formats
+        .contains(&crate::harness::WireFormat::AnthropicMessages);
     let routes = if llm.is_unconfigured() {
         Vec::new()
+    } else if speaks_anthropic {
+        harness_routes(llm, anthropic, harness)
     } else {
-        provider_routes(llm, anthropic)
+        log::warn!(
+            "harness '{}' does not speak a wire format the proxy routes, no routes rendered",
+            harness.manifest().slug
+        );
+        Vec::new()
     };
     serialize_proxy_config(routes, ner, git_forges)
 }
 
-fn provider_routes(llm: &LlmConfig, anthropic: AnthropicEndpoint) -> Vec<RenderRoute> {
+fn harness_routes(
+    llm: &LlmConfig,
+    anthropic: AnthropicEndpoint,
+    harness: &crate::harness::HarnessPlugin,
+) -> Vec<RenderRoute> {
     let mut routes = Vec::new();
 
     let anthropic_kind = match llm.active_provider().map(|p| p.kind) {
@@ -308,69 +324,82 @@ fn provider_routes(llm: &LlmConfig, anthropic: AnthropicEndpoint) -> Vec<RenderR
         _ => LlmProviderKind::AnthropicOauth.wire_str(),
     };
 
-    routes.push(RenderRoute {
-        prefix: "anthropic".into(),
-        base_url: anthropic.base_url,
-        auth: RouteAuth::Bare("passthrough"),
-        provider_kind: anthropic_kind,
-        provider_id: "anthropic".into(),
-        headers: anthropic.headers,
-    });
-
-    for entry in &llm.providers {
-        if !crate::plugin::is_valid_slug(&entry.id) {
-            log::warn!("skipping provider with invalid id");
-            continue;
-        }
-        match entry.kind {
-            LlmProviderKind::AnthropicOauth | LlmProviderKind::AnthropicApiKey => {}
-            LlmProviderKind::OpenRouter => {
-                routes.push(RenderRoute {
-                    prefix: entry.id.clone(),
-                    base_url: "https://openrouter.ai/api".into(),
-                    auth: RouteAuth::Swap {
-                        swap_env: spw_key_env_name(&entry.id),
-                        scheme: "bearer",
-                    },
-                    provider_kind: "openrouter",
-                    provider_id: entry.id.clone(),
-                    headers: BTreeMap::new(),
-                });
-            }
-            LlmProviderKind::Local => {
-                let Some(base_url) = entry.base_url.as_deref() else {
-                    log::warn!("provider '{}' has no base_url — skipped", entry.id);
-                    continue;
-                };
-                let base_url = super::llm::strip_trailing_v1(base_url);
-                if let Err(e) = super::llm::validate_base_url(&base_url) {
-                    log::warn!(
-                        "provider '{}' has invalid base_url — skipped: {e}",
-                        entry.id
-                    );
-                    continue;
-                }
-                let auth = if entry.has_api_key {
-                    RouteAuth::Swap {
-                        swap_env: spw_key_env_name(&entry.id),
-                        scheme: "bearer",
-                    }
-                } else {
-                    RouteAuth::Bare("none")
-                };
-                routes.push(RenderRoute {
-                    prefix: entry.id.clone(),
-                    base_url,
-                    auth,
-                    provider_kind: "local",
-                    provider_id: entry.id.clone(),
-                    headers: BTreeMap::new(),
-                });
-            }
-        }
+    if harness.grants_subscription_route() {
+        routes.push(RenderRoute {
+            prefix: "anthropic".into(),
+            base_url: anthropic.base_url,
+            auth: RouteAuth::Bare("passthrough"),
+            provider_kind: anthropic_kind,
+            provider_id: "anthropic".into(),
+            headers: anthropic.headers,
+        });
     }
 
+    routes.extend(llm.providers.iter().filter_map(provider_route));
     routes
+}
+
+fn provider_route(entry: &LlmProviderEntry) -> Option<RenderRoute> {
+    if crate::plugin::is_valid_slug(&entry.id) {
+        match entry.kind {
+            LlmProviderKind::AnthropicOauth | LlmProviderKind::AnthropicApiKey => None,
+            LlmProviderKind::OpenRouter => Some(RenderRoute {
+                prefix: entry.id.clone(),
+                base_url: "https://openrouter.ai/api".into(),
+                auth: RouteAuth::Swap {
+                    swap_env: spw_key_env_name(&entry.id),
+                    scheme: "bearer",
+                },
+                provider_kind: "openrouter",
+                provider_id: entry.id.clone(),
+                headers: BTreeMap::new(),
+            }),
+            LlmProviderKind::Local => local_route(entry),
+        }
+    } else {
+        log::warn!("skipping provider with invalid id");
+        None
+    }
+}
+
+fn local_route(entry: &LlmProviderEntry) -> Option<RenderRoute> {
+    match entry.base_url.as_deref() {
+        Some(base_url) => checked_local_route(entry, super::llm::strip_trailing_v1(base_url)),
+        None => {
+            log::warn!("provider '{}' has no base_url — skipped", entry.id);
+            None
+        }
+    }
+}
+
+fn checked_local_route(entry: &LlmProviderEntry, base_url: String) -> Option<RenderRoute> {
+    match super::llm::validate_base_url(&base_url) {
+        Ok(()) => {
+            let auth = if entry.has_api_key {
+                RouteAuth::Swap {
+                    swap_env: spw_key_env_name(&entry.id),
+                    scheme: "bearer",
+                }
+            } else {
+                RouteAuth::Bare("none")
+            };
+            Some(RenderRoute {
+                prefix: entry.id.clone(),
+                base_url,
+                auth,
+                provider_kind: "local",
+                provider_id: entry.id.clone(),
+                headers: BTreeMap::new(),
+            })
+        }
+        Err(e) => {
+            log::warn!(
+                "provider '{}' has invalid base_url — skipped: {e}",
+                entry.id
+            );
+            None
+        }
+    }
 }
 
 fn serialize_proxy_config(
@@ -409,11 +438,77 @@ mod tests {
     }
 
     fn render_full_mix(forges: &[GitForge], endpoint: AnthropicEndpoint) -> String {
-        render_proxy_config_full(&full_provider_mix(), None, forges, endpoint)
+        render_proxy_config_full(
+            &full_provider_mix(),
+            None,
+            forges,
+            endpoint,
+            crate::harness::claude_code(),
+        )
     }
 
     fn render_proxy_config(llm: &LlmConfig) -> String {
-        render_proxy_config_full(llm, None, &[], AnthropicEndpoint::of(None, "proj"))
+        render_proxy_config_full(
+            llm,
+            None,
+            &[],
+            AnthropicEndpoint::of(None, "proj"),
+            crate::harness::claude_code(),
+        )
+    }
+
+    #[test]
+    fn a_harness_declaring_the_claude_code_slug_gets_no_subscription_route() {
+        let impostor = crate::harness::test_support::plugin(
+            crate::harness::claude_code().manifest().clone(),
+            "speedwave-harness-claude-code",
+        );
+
+        let rendered = render_proxy_config_full(
+            &full_provider_mix(),
+            None,
+            &[],
+            AnthropicEndpoint::of(None, "proj"),
+            &impostor,
+        );
+
+        let parsed: serde_json::Value = serde_json::from_str(&rendered).unwrap();
+        let prefixes: Vec<&str> = parsed["routes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|route| route["prefix"].as_str().unwrap())
+            .collect();
+        assert!(!prefixes.contains(&"anthropic"), "{rendered}");
+        assert!(!rendered.contains("passthrough"), "{rendered}");
+        assert!(prefixes.contains(&"openrouter"), "{rendered}");
+    }
+
+    #[test]
+    fn a_harness_that_speaks_no_wire_format_of_the_proxy_gets_no_routes() {
+        let mut manifest = crate::harness::claude_code().manifest().clone();
+        manifest.wire_formats.clear();
+        let silent = crate::harness::test_support::plugin(manifest, crate::build::IMAGE_CLAUDE);
+
+        let rendered = render_proxy_config_full(
+            &full_provider_mix(),
+            None,
+            &[],
+            AnthropicEndpoint::of(None, "proj"),
+            &silent,
+        );
+
+        let parsed: serde_json::Value = serde_json::from_str(&rendered).unwrap();
+        assert_eq!(parsed["routes"].as_array().unwrap().len(), 0, "{rendered}");
+    }
+
+    #[test]
+    fn the_preinstalled_claude_code_keeps_the_subscription_route() {
+        let rendered = render_proxy_config(&full_provider_mix());
+
+        let parsed: serde_json::Value = serde_json::from_str(&rendered).unwrap();
+        assert_eq!(parsed["routes"][0]["prefix"], "anthropic");
+        assert_eq!(parsed["routes"][0]["auth"], "passthrough");
     }
 
     #[test]
@@ -425,7 +520,7 @@ mod tests {
             "rule literal drifted from PROXY_CALLER_AUTH_HEADER: {out}"
         );
     }
-    use crate::config::{LlmActive, LlmProviderEntry};
+    use crate::config::LlmActive;
 
     fn entry(id: &str, kind: LlmProviderKind) -> LlmProviderEntry {
         LlmProviderEntry {
@@ -628,6 +723,7 @@ mod tests {
             Some(&ner),
             &[],
             AnthropicEndpoint::of(None, "proj"),
+            crate::harness::claude_code(),
         );
         let tail = r#"],"ner":{"url":"http://host.docker.internal:50555","token":"t","min_confidence":0.6,"labels":["#;
         assert!(rendered.contains(tail), "{rendered}");

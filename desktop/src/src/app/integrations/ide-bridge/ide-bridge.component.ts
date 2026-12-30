@@ -18,6 +18,7 @@ import {
   selectIde,
 } from '../../services/tauri-commands.generated';
 import { LoggerService } from '../../services/logger.service';
+import { HarnessService } from '../../services/harness.service';
 import { HealthStoreService } from '../../services/health-store.service';
 import { SystemHealthService } from '../../services/system-health.service';
 import { ModalOverlayComponent } from '../../shell/modal-overlay/modal-overlay.component';
@@ -81,7 +82,7 @@ const EVENT_FADE_MS = 1000;
             @if (availableIdes().length === 0) {
               <tr>
                 <td colspan="3" class="px-3 py-3 text-[var(--ink-mute)]" data-testid="no-data">
-                  No IDE detected. Open Cursor or VS Code with the Claude Code extension.
+                  No IDE detected. Open Cursor or VS Code with the {{ harness.name() }} extension.
                 </td>
               </tr>
             } @else {
@@ -186,6 +187,8 @@ export class IdeBridgeComponent implements OnInit, OnDestroy {
   protected readonly lastEvent = signal<string | null>(null);
   protected readonly eventFading = signal(false);
   protected readonly pendingMove = signal<DetectedIde | null>(null);
+
+  protected readonly harness = inject(HarnessService);
 
   private readonly selectedIde = signal<ChosenIde | null>(null);
   private readonly tauri = inject(TauriService);

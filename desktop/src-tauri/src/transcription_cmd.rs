@@ -31,7 +31,7 @@ const NO_WHISPER_MODEL: &str =
     "no Whisper model is downloaded; download it in Settings → Meeting transcription";
 
 fn parse_transcript_id(s: &str) -> Result<Uuid, String> {
-    crate::history::validate_session_id(s).map_err(|e| e.to_string())?;
+    speedwave_runtime::api::harness_session::validate_session_id(s)?;
     Uuid::parse_str(s).map_err(|e| format!("invalid transcript id: {e}"))
 }
 

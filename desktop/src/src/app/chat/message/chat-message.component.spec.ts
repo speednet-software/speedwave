@@ -1,8 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ChatMessageComponent } from './chat-message.component';
-import type { MessageBlock } from '../../models/chat';
-import { ToolNormalizerService } from '../../services/tool-normalizer.service';
+import type { MessageBlock, NormalizedToolInput } from '../../models/chat';
 
 describe('ChatMessageComponent', () => {
   let component: ChatMessageComponent;
@@ -11,7 +10,6 @@ describe('ChatMessageComponent', () => {
   beforeEach(async () => {
     await TestBed.configureTestingModule({
       imports: [ChatMessageComponent],
-      providers: [ToolNormalizerService],
     }).compileComponents();
 
     fixture = TestBed.createComponent(ChatMessageComponent);
@@ -56,19 +54,20 @@ describe('ChatMessageComponent', () => {
   const tool = (
     id: string,
     name: string,
-    input: string,
+    input: NormalizedToolInput,
     status: 'running' | 'done' | 'error' = 'done'
   ): MessageBlock => ({
     type: 'tool_use',
     tool:
       status === 'running'
-        ? { type: 'tool_use', tool_id: id, tool_name: name, input_json: input, status }
+        ? { type: 'tool_use', tool_id: id, tool_name: name, tool_kind: input.kind, input, status }
         : status === 'done'
           ? {
               type: 'tool_use',
               tool_id: id,
               tool_name: name,
-              input_json: input,
+              tool_kind: input.kind,
+              input,
               status,
               result: '',
               result_is_error: false,
@@ -77,7 +76,8 @@ describe('ChatMessageComponent', () => {
               type: 'tool_use',
               tool_id: id,
               tool_name: name,
-              input_json: input,
+              tool_kind: input.kind,
+              input,
               status,
               result: 'boom',
               result_is_error: true,
@@ -103,9 +103,9 @@ describe('ChatMessageComponent', () => {
   it('shows one pill with the step and error counts and the closing text, and no step rows', () => {
     const el = render([
       { type: 'thinking', content: 'hmm', collapsed: true },
-      tool('t1', 'Read', '{"file_path":"/a.ts"}'),
-      tool('t2', 'Grep', '{"pattern":"x"}'),
-      tool('t3', 'Bash', '{"command":"make"}', 'error'),
+      tool('t1', 'Read', { kind: 'read', file_path: '/a.ts' }),
+      tool('t2', 'Grep', { kind: 'grep', pattern: 'x' }),
+      tool('t3', 'Bash', { kind: 'bash', command: 'make' }, 'error'),
       { type: 'text', content: 'All done' },
     ]);
 
@@ -120,7 +120,7 @@ describe('ChatMessageComponent', () => {
   });
 
   it('shows a singular step label and no error part for a clean single step', () => {
-    const el = render([tool('t1', 'Read', '{"file_path":"/a.ts"}')]);
+    const el = render([tool('t1', 'Read', { kind: 'read', file_path: '/a.ts' })]);
 
     expect(pillText(pills(el)[0])).toBe('1 step');
     expect(el.querySelector('[data-testid="work-steps-errors"]')).toBeNull();
@@ -129,10 +129,10 @@ describe('ChatMessageComponent', () => {
   it('shows one pill below interleaved text, with both texts and no step rows', () => {
     const el = render([
       { type: 'thinking', content: 'hmm', collapsed: true },
-      tool('t1', 'Read', '{}'),
+      tool('t1', 'Read', { kind: 'read', file_path: '' }),
       { type: 'text', content: 'first text' },
-      tool('t2', 'Grep', '{}'),
-      tool('t3', 'Bash', '{}', 'error'),
+      tool('t2', 'Grep', { kind: 'grep', pattern: '' }),
+      tool('t3', 'Bash', { kind: 'bash', command: '' }, 'error'),
       { type: 'text', content: 'last text' },
     ]);
 
@@ -146,9 +146,9 @@ describe('ChatMessageComponent', () => {
   it('keeps one pill, the last line, when text arrives between steps of a streaming turn', () => {
     const el = render(
       [
-        tool('t1', 'Read', '{}'),
+        tool('t1', 'Read', { kind: 'read', file_path: '' }),
         { type: 'text', content: 'in between' },
-        tool('t2', 'Read', '{}', 'running'),
+        tool('t2', 'Read', { kind: 'read', file_path: '' }, 'running'),
       ],
       true
     );
@@ -159,9 +159,9 @@ describe('ChatMessageComponent', () => {
 
   it('keeps error, ask_user, permission and chip blocks in the chat without a second pill', () => {
     const el = render([
-      tool('t1', 'Read', '{}'),
+      tool('t1', 'Read', { kind: 'read', file_path: '' }),
       { type: 'error', content: 'turn failed' },
-      tool('t2', 'Read', '{}'),
+      tool('t2', 'Read', { kind: 'read', file_path: '' }),
       { type: 'chip', command: 'model', argument: 'claude-sonnet-5' },
       { type: 'permission_prompt', command: 'ls' },
       {
@@ -173,7 +173,7 @@ describe('ChatMessageComponent', () => {
           answers: [null],
         },
       },
-      tool('t3', 'Read', '{}'),
+      tool('t3', 'Read', { kind: 'read', file_path: '' }),
     ]);
 
     expect(pills(el).map(pillText)).toEqual(['3 steps']);
@@ -190,8 +190,8 @@ describe('ChatMessageComponent', () => {
   it('shows a spinner and "working… · step N" on the pill of a streaming turn', () => {
     const el = render(
       [
-        tool('t1', 'Read', '{"file_path":"/a.ts"}'),
-        tool('t2', 'Bash', '{"command":"make test-angular"}', 'running'),
+        tool('t1', 'Read', { kind: 'read', file_path: '/a.ts' }),
+        tool('t2', 'Bash', { kind: 'bash', command: 'make test-angular' }, 'running'),
       ],
       true
     );
@@ -209,12 +209,16 @@ describe('ChatMessageComponent', () => {
   });
 
   it('keeps the same pill element when another step arrives', () => {
-    const blocks: MessageBlock[] = [tool('t1', 'Read', '{}', 'running')];
+    const blocks: MessageBlock[] = [tool('t1', 'Read', { kind: 'read', file_path: '' }, 'running')];
     const before = pills(render(blocks, true))[0];
 
     const after = pills(
       render(
-        [tool('t1', 'Read', '{}'), { type: 'text', content: 'x' }, tool('t2', 'Read', '{}')],
+        [
+          tool('t1', 'Read', { kind: 'read', file_path: '' }),
+          { type: 'text', content: 'x' },
+          tool('t2', 'Read', { kind: 'read', file_path: '' }),
+        ],
         true
       )
     )[0];
@@ -224,7 +228,10 @@ describe('ChatMessageComponent', () => {
   });
 
   it('shows the finished label when the turn ends, also an interrupted one', () => {
-    const blocks: MessageBlock[] = [tool('t1', 'Read', '{}'), tool('t2', 'Bash', '{}', 'error')];
+    const blocks: MessageBlock[] = [
+      tool('t1', 'Read', { kind: 'read', file_path: '' }),
+      tool('t2', 'Bash', { kind: 'bash', command: '' }, 'error'),
+    ];
     const el = render(blocks, true);
     expect(pillText(pills(el)[0])).toBe('working… · step 2');
 
@@ -237,10 +244,10 @@ describe('ChatMessageComponent', () => {
   it('shows a finished pill, without spinner, for an entry loaded from history', () => {
     fixture.componentRef.setInput('entry', {
       role: 'assistant',
-      blocks: [tool('t1', 'Read', '{}')],
+      blocks: [tool('t1', 'Read', { kind: 'read', file_path: '' })],
       timestamp: 5,
     });
-    const el = render([tool('t1', 'Read', '{}')]);
+    const el = render([tool('t1', 'Read', { kind: 'read', file_path: '' })]);
 
     expect(pills(el)).toHaveLength(1);
     expect(pills(el)[0].hasAttribute('data-running')).toBe(false);
@@ -248,7 +255,7 @@ describe('ChatMessageComponent', () => {
   });
 
   it('hides the message-level cursor while the message has a pill', () => {
-    const el = render([tool('t1', 'Read', '{}', 'running')], true);
+    const el = render([tool('t1', 'Read', { kind: 'read', file_path: '' }, 'running')], true);
 
     expect(pills(el)).toHaveLength(1);
     expect(el.querySelector('[data-testid="cursor"]')).toBeNull();
@@ -257,7 +264,10 @@ describe('ChatMessageComponent', () => {
   it('emits the group when the pill is clicked', () => {
     const opened: number[] = [];
     component.stepsOpened.subscribe((g) => opened.push(g.stepCount));
-    const el = render([{ type: 'text', content: 'a' }, tool('t1', 'Read', '{}')]);
+    const el = render([
+      { type: 'text', content: 'a' },
+      tool('t1', 'Read', { kind: 'read', file_path: '' }),
+    ]);
 
     pills(el)[0].click();
 

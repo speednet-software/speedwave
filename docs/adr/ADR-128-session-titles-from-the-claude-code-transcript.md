@@ -51,6 +51,10 @@
 
 ## References
 
+## Amendment (2026-12-29, [ADR-143](ADR-143-harness-plugins-and-the-harness-protocol.md)): the title the GUI reads
+
+The Claude Code transcript is no longer what the conversation list reads. The GUI reads the title in the header of the neutral transcript (`chat_history`); `session_title.rs` copies the title lines of the harness transcript (`claude_history.rs::SessionTitles`, read from the harness file) into that header. The harness file stays the resume copy and the place Claude Code writes `ai-title` and `custom-title`. Decisions 1 to 3 hold with that change: one reader, no second title store written by Speedwave beyond the copy in the header.
+
 [^1]: Anthropic, Claude Code docs, "Manage sessions", section "Name your sessions": the generated title "is a short summary of your first prompt, written by a background request to the small/fast model, normally a Haiku-class model. A `claude -p` run you start directly from a shell or script doesn't get one." https://code.claude.com/docs/en/sessions#name-your-sessions
 
 [^2]: Anthropic, Claude Code docs, "Manage sessions", sections "Name your sessions" (`/rename auth-refactor` during a session, `Ctrl+R` in the picker) and "Use the session picker" ("Each row shows the session name if you set one, otherwise the AI-generated session title, conversation summary, or first prompt"). https://code.claude.com/docs/en/sessions#use-the-session-picker

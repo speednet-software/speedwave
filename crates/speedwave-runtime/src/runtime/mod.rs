@@ -905,7 +905,11 @@ pub fn project_stack_runs(runtime: &LockedRuntime, project: &str) -> bool {
 
 /// Name of the project's claude container.
 pub fn project_claude_container_name(project: &str) -> String {
-    format!("{}_{project}_claude", consts::compose_prefix())
+    format!(
+        "{}_{project}_{}",
+        consts::compose_prefix(),
+        consts::CLAUDE_COMPOSE_SERVICE
+    )
 }
 
 const COMPOSE_UP_TIMEOUT_SECS: u64 = 180;

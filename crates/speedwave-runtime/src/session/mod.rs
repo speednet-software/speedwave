@@ -13,6 +13,6 @@ pub use instance::{
     instance_env_argv, kill_by_instance_command, new_instance_id, reap_instance, reap_unconfirmed,
     SESSION_INSTANCE_ENV,
 };
-pub(crate) use instance::{list_instances_command, parse_instance_ids, DISCOVERY_MARKER_ENV};
+pub(crate) use instance::{list_instances_command, listing_env_argv, parse_instance_ids};
 pub use open_cards::{read_open_cards, write_open_cards, OpenCard, OpenCards};
 pub use queue::QueuedMessageService;

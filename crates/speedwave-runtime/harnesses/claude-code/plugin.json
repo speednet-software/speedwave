@@ -1,0 +1,55 @@
+{
+  "kind": "harness",
+  "slug": "claude-code",
+  "name": "Claude Code",
+  "version_pin": "2.1.352",
+  "image": {
+    "context_dir": "containers",
+    "containerfile": "containers/Containerfile.claude",
+    "version_arg": "CLAUDE_VERSION",
+    "hash_inputs": [
+      "containers/Containerfile.claude",
+      "containers/entrypoint.sh",
+      "containers/install-claude.sh",
+      "containers/osc52-copy.sh",
+      "containers/git-transport.sh",
+      "containers/git-credential-speedwave.sh",
+      "containers/speedwave-secret-env.sh",
+      "containers/speedwave-exec.sh",
+      "containers/claude-adapter",
+      "crates/claude-code-adapter",
+      "crates/harness-protocol",
+      "crates/speedwave-runtime/harnesses/claude-code/container"
+    ]
+  },
+  "adapter": {
+    "command": ["/usr/local/bin/speedwave-claude-adapter"]
+  },
+  "container": {
+    "prepare": "/usr/local/lib/speedwave-harness/prepare.sh",
+    "setup": "/usr/local/lib/speedwave-harness/setup.sh"
+  },
+  "interactive": {
+    "command": ["/usr/local/bin/claude"]
+  },
+  "wire_formats": ["anthropic-messages"],
+  "model_access": ["producer_subscription", "api_key"],
+  "capabilities": {
+    "control_channel": true,
+    "plan_limits": true
+  },
+  "config_dir": ".claude",
+  "credentials": {
+    "login_proof": ".claude/.credentials.json",
+    "logout_files": [".claude/.credentials.json", ".claude.json"]
+  },
+  "login": {
+    "command": ["/usr/local/bin/claude", "auth", "login", "--claudeai"]
+  },
+  "auth_probe": {
+    "command": ["/usr/local/bin/claude", "auth", "status"],
+    "env": {
+      "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"
+    }
+  }
+}

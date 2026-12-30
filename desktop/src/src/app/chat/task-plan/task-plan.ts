@@ -1,5 +1,4 @@
 import type { ToolUseState } from '../../models/state-tree';
-import { normalizeToolInput } from '../../models/tool-input';
 
 /** One task of the current plan. */
 export interface PlannedTask {
@@ -9,7 +8,7 @@ export interface PlannedTask {
   activeForm?: string;
 }
 
-type TaskToolCall = Pick<ToolUseState, 'tool_name' | 'input' | 'result' | 'is_error'>;
+type TaskToolCall = Pick<ToolUseState, 'input' | 'result' | 'is_error'>;
 
 const CREATED_TASK_ID = /#(\d+)/;
 
@@ -21,9 +20,8 @@ export function foldTaskPlan(calls: readonly TaskToolCall[]): readonly PlannedTa
   let plan: PlannedTask[] = [];
   let family: 'todo' | 'task' | null = null;
   let created = 0;
-  for (const call of calls) {
-    if (call.is_error) continue;
-    const input = normalizeToolInput(call.tool_name, call.input);
+  for (const call of calls.filter((c) => !c.is_error)) {
+    const input = call.input;
     switch (input.kind) {
       case 'todo_write':
         family = 'todo';
