@@ -347,7 +347,7 @@ describe('HealthViewComponent', () => {
       await click('health-stop-project-a');
       await click('health-restart-project-a');
 
-      expect(commands).toEqual([
+      expect(commands.filter((c) => c.name.endsWith('_project'))).toEqual([
         { name: 'stop_project', args: { project: 'a' } },
         { name: 'restart_project', args: { project: 'a' } },
       ]);

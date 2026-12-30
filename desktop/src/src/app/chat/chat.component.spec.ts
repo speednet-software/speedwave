@@ -250,6 +250,31 @@ describe('ChatComponent', () => {
       );
     });
 
+    it('says that the project is stopped and starts it from the tab', () => {
+      projectState.markStopped('acme');
+      fixture.detectChanges();
+      const ensureStarted = vi.spyOn(projectState, 'ensureStarted').mockResolvedValue();
+
+      const view = fixture.nativeElement.querySelector('[data-testid="chat-view-starting"]');
+      expect(view.querySelector('[data-testid="chat-start-stopped"]').textContent.trim()).toBe(
+        'The containers of acme are stopped.'
+      );
+      expect(view.querySelector('[data-testid="chat-start-progress"]')).toBeNull();
+      view.querySelector('[data-testid="chat-start-stopped-start"]').click();
+
+      expect(ensureStarted).toHaveBeenCalledWith('acme');
+    });
+
+    it('closes the tab of a stopped project', () => {
+      projectState.markStopped('acme');
+      fixture.detectChanges();
+      const close = vi.spyOn(chatState, 'requestCloseTab').mockResolvedValue();
+
+      fixture.nativeElement.querySelector('[data-testid="chat-start-stopped-close-tab"]').click();
+
+      expect(close).toHaveBeenCalledWith(chatState.activeTabId());
+    });
+
     it('retries the start of the tab project', () => {
       projectState.failStart('acme', 'Start failed');
       fixture.detectChanges();

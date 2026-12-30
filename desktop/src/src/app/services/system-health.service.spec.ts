@@ -5,6 +5,7 @@ import { TauriService } from './tauri.service';
 import { LoggerService } from './logger.service';
 import { HealthStoreService } from './health-store.service';
 import { PendingChangesService } from './pending-changes.service';
+import { ProjectStateService } from './project-state.service';
 import { MockTauriService } from '../testing/mock-tauri.service';
 import type { SystemHealthReport } from '../models/health';
 import { makeMockLogger } from '../testing/mock-logger';
@@ -190,6 +191,54 @@ describe('SystemHealthService', () => {
       await expect(service.restartProject('test')).rejects.toThrow('engine down');
 
       expect(refresh).toHaveBeenCalledWith('test');
+    });
+
+    it('marks a stopped project so that the next tab opened in it starts it', async () => {
+      const projectState = TestBed.inject(ProjectStateService);
+      projectState.setStatus('test', 'ready');
+
+      await service.stopProject('test');
+
+      expect(projectState.statusOf('test')).toBe('stopped');
+    });
+
+    it('leaves the start state alone when the stop fails', async () => {
+      const projectState = TestBed.inject(ProjectStateService);
+      projectState.setStatus('test', 'ready');
+      mockTauri.invokeHandler = async (cmd: string) => {
+        if (cmd === 'stop_project') throw new Error('engine down');
+        return cmd === 'get_system_health' ? makeSystemHealth() : undefined;
+      };
+
+      await expect(service.stopProject('test')).rejects.toThrow('engine down');
+
+      expect(projectState.statusOf('test')).toBe('ready');
+    });
+
+    it.each(['startProject', 'restartProject'] as const)(
+      '%s makes a stopped project ready again',
+      async (operation) => {
+        const projectState = TestBed.inject(ProjectStateService);
+        mockTauri.invokeHandler = async (cmd: string) => {
+          if (cmd === 'get_system_health') return makeSystemHealth();
+          if (cmd === 'check_containers_running') return true;
+          return cmd === 'get_auth_status' ? { status: 'ready' } : undefined;
+        };
+        projectState.markStopped('test');
+
+        await service[operation]('test');
+
+        expect(projectState.statusOf('test')).toBe('ready');
+      }
+    );
+
+    it('starts no project that was never opened in a tab', async () => {
+      const invoked = vi.spyOn(mockTauri, 'invoke');
+
+      await service.startProject('test');
+
+      expect(invoked).not.toHaveBeenCalledWith('start_containers', expect.anything());
+      expect(TestBed.inject(ProjectStateService).statusOf('test')).toBe('loading');
     });
 
     it('refreshes the report and rethrows when an operation fails', async () => {

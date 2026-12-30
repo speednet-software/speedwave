@@ -937,6 +937,116 @@ describe('ProjectStateService', () => {
     });
   });
 
+  describe('a stack that went down', () => {
+    const RECONCILE_DONE = {
+      phase: 'done',
+      in_progress: false,
+      last_error: null,
+      pending_running_projects: [],
+      applied_bundle_id: null,
+    };
+
+    function containersDown(): void {
+      const handler = mockTauri.invokeHandler;
+      mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) =>
+        cmd === 'check_containers_running' ? false : handler(cmd, args);
+    }
+
+    it('starts a removed project again when it is added back and a tab opens in it', async () => {
+      await service.init();
+      await service.ensureStarted('other');
+      expect(service.statusOf('other')).toBe('ready');
+
+      await service.removeProject('other');
+      await service.addProject('other', '/tmp/other');
+      containersDown();
+      const invoked = vi.spyOn(mockTauri, 'invoke');
+
+      await service.ensureStarted('other');
+
+      expect(invoked).toHaveBeenCalledWith('start_containers', { project: 'other' });
+      expect(service.statusOf('other')).toBe('ready');
+    });
+
+    it('leaves the start state alone when remove_project fails', async () => {
+      await service.init();
+      const handler = mockTauri.invokeHandler;
+      mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === 'remove_project') throw new Error('engine down');
+        return handler(cmd, args);
+      };
+
+      await expect(service.removeProject('test')).rejects.toThrow('engine down');
+
+      expect(service.statusOf('test')).toBe('ready');
+    });
+
+    it('starts a stopped project when a tab opens in it', async () => {
+      await service.init();
+      await service.ensureStarted('other');
+      const changed = vi.fn();
+      service.onChange(changed);
+
+      service.markStopped('other');
+
+      expect(service.statusOf('other')).toBe('stopped');
+      expect(changed).toHaveBeenCalled();
+      containersDown();
+      const invoked = vi.spyOn(mockTauri, 'invoke');
+      await service.ensureStarted('other');
+      expect(invoked).toHaveBeenCalledWith('start_containers', { project: 'other' });
+      expect(service.statusOf('other')).toBe('ready');
+    });
+
+    it('starts the stopped boot project again without the loading state that blocks the app', async () => {
+      await service.init();
+
+      service.markStopped('test');
+
+      expect(service.status()).toBe('stopped');
+      containersDown();
+      const invoked = vi.spyOn(mockTauri, 'invoke');
+      await service.ensureStarted('test');
+      expect(invoked).toHaveBeenCalledWith('start_containers', { project: 'test' });
+      expect(service.status()).toBe('ready');
+    });
+
+    it('leaves a ready project alone', async () => {
+      await service.init();
+      const invoked = vi.spyOn(mockTauri, 'invoke');
+
+      await service.ensureStarted('test');
+
+      expect(invoked).not.toHaveBeenCalled();
+    });
+
+    it('leaves a stopped project stopped through an image rebuild', async () => {
+      await service.init();
+      service.markStopped('test');
+      const invoked = vi.spyOn(mockTauri, 'invoke');
+
+      mockTauri.dispatchEvent('bundle_reconcile_status', { ...RECONCILE_DONE, in_progress: true });
+      mockTauri.dispatchEvent('bundle_reconcile_status', RECONCILE_DONE);
+
+      expect(service.statusOf('test')).toBe('stopped');
+      expect(invoked).not.toHaveBeenCalled();
+    });
+
+    it('leaves a stopped project stopped when an auth status arrives', async () => {
+      await service.init();
+      service.markStopped('test');
+
+      service.applyAuthStatus('test', {
+        api_key_configured: false,
+        oauth_authenticated: false,
+        needs_anthropic_auth: true,
+        provider_configured: true,
+      });
+
+      expect(service.statusOf('test')).toBe('stopped');
+    });
+  });
+
   describe('auth gate', () => {
     it('transitions to auth_required when Claude is not authenticated', async () => {
       mockTauri.invokeHandler = async (cmd: string) => {

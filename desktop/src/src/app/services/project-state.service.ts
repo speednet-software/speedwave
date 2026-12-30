@@ -56,6 +56,7 @@ export type ProjectStatus =
   | 'auth_required'
   | 'no_provider'
   | 'ready'
+  | 'stopped'
   | 'error';
 
 /** Start state of one project. */
@@ -349,8 +350,18 @@ export class ProjectStateService {
    * @param project - The project name.
    */
   async ensureStarted(project: string): Promise<void> {
-    if (this.statusOf(project) !== 'loading' || project === this.bootProject()) return;
-    await this.ensureContainersRunning(project);
+    const status = this.statusOf(project);
+    const neverStarted = status === 'loading' && project !== this.bootProject();
+    if (status === 'stopped' || neverStarted) await this.ensureContainersRunning(project);
+  }
+
+  /**
+   * Records that the stack of a project is down, so the next tab opened in it starts it.
+   * @param project - The project name.
+   */
+  markStopped(project: string): void {
+    this.setStatus(project, 'stopped');
+    this.notifyChange();
   }
 
   /**
@@ -366,6 +377,7 @@ export class ProjectStateService {
 
   private applyVerifiedStatus(project: string, next: ProjectStatus): void {
     const current = this.statusOf(project);
+    if (current === 'stopped') return;
     if (next === 'ready' && (current === 'auth_required' || current === 'no_provider')) {
       this.setStatus(project, 'ready');
       this.notifyChange();
@@ -576,6 +588,7 @@ export class ProjectStateService {
    */
   async removeProject(name: string): Promise<void> {
     await removeProject(this.tauri, { name });
+    this.setStatus(name, 'stopped');
     await this.reloadProjects();
     for (const cb of this.removedListeners) cb(name);
     this.notifySettled(null);
@@ -602,14 +615,15 @@ export class ProjectStateService {
 
   private followBundleReconcile(project: string, status: BundleReconcileStatus): void {
     const current = this.statusOf(project);
-    const busy =
+    const untouched =
       current === 'starting' ||
       current === 'checking' ||
       current === 'system_check' ||
       current === 'check_failed' ||
       current === 'loading' ||
+      current === 'stopped' ||
       current === 'auth_required';
-    if (busy) return;
+    if (untouched) return;
     if (status.in_progress) {
       this.setStatus(project, 'rebuilding');
       this.notifyChange();

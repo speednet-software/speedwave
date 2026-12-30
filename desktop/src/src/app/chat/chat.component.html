@@ -282,6 +282,30 @@
             </button>
           </div>
         </div>
+      } @else if (chat.activeTabStatus() === 'stopped') {
+        <div class="mono max-w-md text-center text-[12.5px] text-[var(--ink-dim)]">
+          <p class="text-[var(--ink)]" data-testid="chat-start-stopped">
+            The containers of {{ chat.activeTabProject() }} are stopped.
+          </p>
+          <div class="mt-4 flex flex-wrap items-center justify-center gap-3">
+            <button
+              type="button"
+              class="mono cursor-pointer rounded border border-[var(--line)] bg-transparent px-3 py-1 text-[12px] text-[var(--ink)] hover:border-[var(--accent)]"
+              data-testid="chat-start-stopped-start"
+              (click)="startStopped()"
+            >
+              Start
+            </button>
+            <button
+              type="button"
+              class="mono cursor-pointer border-none bg-transparent p-0 text-[var(--accent)] hover:underline"
+              data-testid="chat-start-stopped-close-tab"
+              (click)="closeActiveTab()"
+            >
+              close tab
+            </button>
+          </div>
+        </div>
       } @else {
         <div class="mono max-w-md text-center text-[12.5px] text-[var(--ink-dim)]">
           <app-spin-icon class="mx-auto block h-6 w-6 text-[var(--accent)]" />
