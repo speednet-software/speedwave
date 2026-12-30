@@ -7,6 +7,7 @@ import {
   DESTRUCTIVE_ANNOTATIONS,
   META_KEYS,
   teachingErrorResult,
+  type GetClient,
 } from '@speedwave/mcp-shared';
 import { GitLabClient } from '../client.js';
 import type { DraftNoteInput, PublishDraftNotesInput } from '../client.js';
@@ -422,13 +423,13 @@ const publishMrDraftNotesTool = writeTool({
 
 /**
  * Tool handler function
- * @param client - GitLab client instance
+ * @param getClient - Reads the credential files and returns the current GitLab client
  */
-export function createDiscussionTools(client: GitLabClient | null): ToolDefinition[] {
+export function createDiscussionTools(getClient: GetClient<GitLabClient>): ToolDefinition[] {
   return [
     {
       tool: listMrDiscussionsTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { project_id, mr_iid, limit } = params as {
           project_id: string | number;
           mr_iid: number;
@@ -440,7 +441,7 @@ export function createDiscussionTools(client: GitLabClient | null): ToolDefiniti
     },
     {
       tool: createMrDiscussionTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { project_id, mr_iid, body, path, line, end_line, side } = params as MrParams &
           DiffAnchor & { body: string };
         const orphan = droppedAnchorError({ path, line, end_line, side });
@@ -456,7 +457,7 @@ export function createDiscussionTools(client: GitLabClient | null): ToolDefiniti
     },
     {
       tool: createMrDiscussionNoteTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { project_id, mr_iid, discussion_id, body } = params as MrParams & {
           discussion_id: string;
           body: string;
@@ -467,7 +468,7 @@ export function createDiscussionTools(client: GitLabClient | null): ToolDefiniti
     },
     {
       tool: updateMrDiscussionNoteTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { project_id, mr_iid, discussion_id, note_id, body } = params as MrParams & {
           discussion_id: string;
           note_id: number;
@@ -485,7 +486,7 @@ export function createDiscussionTools(client: GitLabClient | null): ToolDefiniti
     },
     {
       tool: deleteMrDiscussionNoteTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { project_id, mr_iid, discussion_id, note_id } = params as MrParams & {
           discussion_id: string;
           note_id: number;
@@ -496,7 +497,7 @@ export function createDiscussionTools(client: GitLabClient | null): ToolDefiniti
     },
     {
       tool: resolveMrDiscussionTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { project_id, mr_iid, discussion_id, resolved } = params as MrParams & {
           discussion_id: string;
           resolved: boolean;
@@ -507,7 +508,7 @@ export function createDiscussionTools(client: GitLabClient | null): ToolDefiniti
     },
     {
       tool: createMrDraftNoteTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { project_id, mr_iid, ...input } = params as MrParams & DraftNoteInput;
         const orphan = droppedAnchorError(input);
         if (orphan) return orphan;
@@ -517,7 +518,7 @@ export function createDiscussionTools(client: GitLabClient | null): ToolDefiniti
     },
     {
       tool: updateMrDraftNoteTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { project_id, mr_iid, draft_note_id, note } = params as MrParams & {
           draft_note_id: number;
           note: string;
@@ -528,7 +529,7 @@ export function createDiscussionTools(client: GitLabClient | null): ToolDefiniti
     },
     {
       tool: deleteMrDraftNoteTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { project_id, mr_iid, draft_note_id } = params as MrParams & {
           draft_note_id: number;
         };
@@ -538,7 +539,7 @@ export function createDiscussionTools(client: GitLabClient | null): ToolDefiniti
     },
     {
       tool: listMrDraftNotesTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { project_id, mr_iid } = params as MrParams;
         const draft_notes = await c.listMrDraftNotes(project_id, mr_iid);
         return jsonResult({ success: true, draft_notes, count: draft_notes.length });
@@ -546,7 +547,7 @@ export function createDiscussionTools(client: GitLabClient | null): ToolDefiniti
     },
     {
       tool: publishMrDraftNoteTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { project_id, mr_iid, draft_note_id } = params as MrParams & {
           draft_note_id: number;
         };
@@ -556,7 +557,7 @@ export function createDiscussionTools(client: GitLabClient | null): ToolDefiniti
     },
     {
       tool: publishMrDraftNotesTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { project_id, mr_iid, ...options } = params as MrParams & PublishDraftNotesInput;
         await c.publishMrDraftNotes(project_id, mr_iid, options);
         return jsonResult({ success: true });

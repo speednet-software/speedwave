@@ -3,7 +3,12 @@
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { notConfiguredMessage, withSetupGuidance } from '@speedwave/mcp-shared';
 import { createMrNotesTools } from './mr-notes-tools.js';
-import { expectNotFoundTeachingError, expectPermissionTeachingError } from './test-helpers.js';
+import {
+  expectNotFoundTeachingError,
+  expectPermissionTeachingError,
+  clientOf,
+  unconfiguredClient,
+} from './test-helpers.js';
 import type { GitLabClient } from '../client.js';
 
 type MockClient = {
@@ -50,7 +55,7 @@ describe('createMrNotesTools', () => {
 
       mockClient.listMrCommits.mockResolvedValue(mockCommits);
 
-      const tools = createMrNotesTools(mockClient as unknown as GitLabClient);
+      const tools = createMrNotesTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'listMrCommits');
       const result = await tool!.handler({ project_id: 'group/project', mr_iid: 10 });
 
@@ -75,7 +80,7 @@ describe('createMrNotesTools', () => {
 
       mockClient.listMrCommits.mockResolvedValue(mockCommits);
 
-      const tools = createMrNotesTools(mockClient as unknown as GitLabClient);
+      const tools = createMrNotesTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'listMrCommits');
       const result = await tool!.handler({ project_id: 123, mr_iid: 5, limit: 10 });
 
@@ -88,7 +93,7 @@ describe('createMrNotesTools', () => {
     it('should handle numeric project_id', async () => {
       mockClient.listMrCommits.mockResolvedValue([]);
 
-      const tools = createMrNotesTools(mockClient as unknown as GitLabClient);
+      const tools = createMrNotesTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'listMrCommits');
       await tool!.handler({ project_id: 456, mr_iid: 20 });
 
@@ -98,7 +103,7 @@ describe('createMrNotesTools', () => {
     it('should handle string project_id', async () => {
       mockClient.listMrCommits.mockResolvedValue([]);
 
-      const tools = createMrNotesTools(mockClient as unknown as GitLabClient);
+      const tools = createMrNotesTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'listMrCommits');
       await tool!.handler({ project_id: 'namespace/repo', mr_iid: 15 });
 
@@ -108,7 +113,7 @@ describe('createMrNotesTools', () => {
     it('should handle empty commits array', async () => {
       mockClient.listMrCommits.mockResolvedValue([]);
 
-      const tools = createMrNotesTools(mockClient as unknown as GitLabClient);
+      const tools = createMrNotesTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'listMrCommits');
       const result = await tool!.handler({ project_id: 1, mr_iid: 1 });
 
@@ -120,7 +125,7 @@ describe('createMrNotesTools', () => {
     it('should handle client errors with 404', async () => {
       mockClient.listMrCommits.mockRejectedValue(new Error('404: Not found'));
 
-      const tools = createMrNotesTools(mockClient as unknown as GitLabClient);
+      const tools = createMrNotesTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'listMrCommits');
       const result = await tool!.handler({ project_id: 1, mr_iid: 1 });
 
@@ -130,7 +135,7 @@ describe('createMrNotesTools', () => {
     it('should accept a numeric-string mr_iid', async () => {
       mockClient.listMrCommits.mockResolvedValue([]);
 
-      const tools = createMrNotesTools(mockClient as unknown as GitLabClient);
+      const tools = createMrNotesTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'listMrCommits');
       await tool!.handler({ project_id: 1, mr_iid: '15' });
 
@@ -138,7 +143,7 @@ describe('createMrNotesTools', () => {
     });
 
     it('should return a teaching error for a non-numeric mr_iid without calling the client', async () => {
-      const tools = createMrNotesTools(mockClient as unknown as GitLabClient);
+      const tools = createMrNotesTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'listMrCommits');
       const result = await tool!.handler({ project_id: 1, mr_iid: 'bad' });
 
@@ -149,7 +154,7 @@ describe('createMrNotesTools', () => {
     it('should handle authentication errors', async () => {
       mockClient.listMrCommits.mockRejectedValue(new Error('401: Unauthorized'));
 
-      const tools = createMrNotesTools(mockClient as unknown as GitLabClient);
+      const tools = createMrNotesTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'listMrCommits');
       const result = await tool!.handler({ project_id: 1, mr_iid: 1 });
 
@@ -190,7 +195,7 @@ describe('createMrNotesTools', () => {
 
       mockClient.listMrPipelines.mockResolvedValue(mockPipelines);
 
-      const tools = createMrNotesTools(mockClient as unknown as GitLabClient);
+      const tools = createMrNotesTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'listMrPipelines');
       const result = await tool!.handler({ project_id: 'group/project', mr_iid: 10 });
 
@@ -215,7 +220,7 @@ describe('createMrNotesTools', () => {
 
       mockClient.listMrPipelines.mockResolvedValue(mockPipelines);
 
-      const tools = createMrNotesTools(mockClient as unknown as GitLabClient);
+      const tools = createMrNotesTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'listMrPipelines');
       const result = await tool!.handler({ project_id: 789, mr_iid: 3, limit: 5 });
 
@@ -228,7 +233,7 @@ describe('createMrNotesTools', () => {
     it('should handle numeric project_id', async () => {
       mockClient.listMrPipelines.mockResolvedValue([]);
 
-      const tools = createMrNotesTools(mockClient as unknown as GitLabClient);
+      const tools = createMrNotesTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'listMrPipelines');
       await tool!.handler({ project_id: 100, mr_iid: 50 });
 
@@ -238,7 +243,7 @@ describe('createMrNotesTools', () => {
     it('should handle string project_id', async () => {
       mockClient.listMrPipelines.mockResolvedValue([]);
 
-      const tools = createMrNotesTools(mockClient as unknown as GitLabClient);
+      const tools = createMrNotesTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'listMrPipelines');
       await tool!.handler({ project_id: 'org/repo', mr_iid: 25 });
 
@@ -248,7 +253,7 @@ describe('createMrNotesTools', () => {
     it('should handle empty pipelines array', async () => {
       mockClient.listMrPipelines.mockResolvedValue([]);
 
-      const tools = createMrNotesTools(mockClient as unknown as GitLabClient);
+      const tools = createMrNotesTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'listMrPipelines');
       const result = await tool!.handler({ project_id: 1, mr_iid: 1 });
 
@@ -260,7 +265,7 @@ describe('createMrNotesTools', () => {
     it('should handle network errors', async () => {
       mockClient.listMrPipelines.mockRejectedValue(new Error('Network error'));
 
-      const tools = createMrNotesTools(mockClient as unknown as GitLabClient);
+      const tools = createMrNotesTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'listMrPipelines');
       const result = await tool!.handler({ project_id: 1, mr_iid: 1 });
 
@@ -278,7 +283,7 @@ describe('createMrNotesTools', () => {
     it('should handle permission errors', async () => {
       mockClient.listMrPipelines.mockRejectedValue(new Error('403: Forbidden'));
 
-      const tools = createMrNotesTools(mockClient as unknown as GitLabClient);
+      const tools = createMrNotesTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'listMrPipelines');
       const result = await tool!.handler({ project_id: 1, mr_iid: 1 });
 
@@ -288,7 +293,7 @@ describe('createMrNotesTools', () => {
     it('should accept a "#"-prefixed mr_iid', async () => {
       mockClient.listMrPipelines.mockResolvedValue([]);
 
-      const tools = createMrNotesTools(mockClient as unknown as GitLabClient);
+      const tools = createMrNotesTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'listMrPipelines');
       await tool!.handler({ project_id: 1, mr_iid: '#1' });
 
@@ -296,7 +301,7 @@ describe('createMrNotesTools', () => {
     });
 
     it('should return a teaching error and skip the client call for an invalid mr_iid', async () => {
-      const tools = createMrNotesTools(mockClient as unknown as GitLabClient);
+      const tools = createMrNotesTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'listMrPipelines');
       const result = await tool!.handler({ project_id: 1, mr_iid: 'abc' });
 
@@ -329,7 +334,7 @@ describe('createMrNotesTools', () => {
 
       mockClient.listMrNotes.mockResolvedValue(mockNotes);
 
-      const tools = createMrNotesTools(mockClient as unknown as GitLabClient);
+      const tools = createMrNotesTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'listMrNotes');
       const result = await tool!.handler({ project_id: 'group/project', mr_iid: 10 });
 
@@ -353,7 +358,7 @@ describe('createMrNotesTools', () => {
 
       mockClient.listMrNotes.mockResolvedValue(mockNotes);
 
-      const tools = createMrNotesTools(mockClient as unknown as GitLabClient);
+      const tools = createMrNotesTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'listMrNotes');
       const result = await tool!.handler({ project_id: 123, mr_iid: 7, limit: 15 });
 
@@ -377,7 +382,7 @@ describe('createMrNotesTools', () => {
 
       mockClient.listMrNotes.mockResolvedValue(mockNotes);
 
-      const tools = createMrNotesTools(mockClient as unknown as GitLabClient);
+      const tools = createMrNotesTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'listMrNotes');
       const result = await tool!.handler({ project_id: 1, mr_iid: 1 });
 
@@ -389,7 +394,7 @@ describe('createMrNotesTools', () => {
     it('should handle numeric project_id', async () => {
       mockClient.listMrNotes.mockResolvedValue([]);
 
-      const tools = createMrNotesTools(mockClient as unknown as GitLabClient);
+      const tools = createMrNotesTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'listMrNotes');
       await tool!.handler({ project_id: 200, mr_iid: 30 });
 
@@ -399,7 +404,7 @@ describe('createMrNotesTools', () => {
     it('should handle string project_id', async () => {
       mockClient.listMrNotes.mockResolvedValue([]);
 
-      const tools = createMrNotesTools(mockClient as unknown as GitLabClient);
+      const tools = createMrNotesTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'listMrNotes');
       await tool!.handler({ project_id: 'team/app', mr_iid: 40 });
 
@@ -409,7 +414,7 @@ describe('createMrNotesTools', () => {
     it('should handle empty notes array', async () => {
       mockClient.listMrNotes.mockResolvedValue([]);
 
-      const tools = createMrNotesTools(mockClient as unknown as GitLabClient);
+      const tools = createMrNotesTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'listMrNotes');
       const result = await tool!.handler({ project_id: 1, mr_iid: 1 });
 
@@ -421,7 +426,7 @@ describe('createMrNotesTools', () => {
     it('should handle generic errors', async () => {
       mockClient.listMrNotes.mockRejectedValue(new Error('Something went wrong'));
 
-      const tools = createMrNotesTools(mockClient as unknown as GitLabClient);
+      const tools = createMrNotesTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'listMrNotes');
       const result = await tool!.handler({ project_id: 1, mr_iid: 1 });
 
@@ -436,7 +441,7 @@ describe('createMrNotesTools', () => {
       Object.assign(error, { response: { status: 500 } });
       mockClient.listMrNotes.mockRejectedValue(error);
 
-      const tools = createMrNotesTools(mockClient as unknown as GitLabClient);
+      const tools = createMrNotesTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'listMrNotes');
       const result = await tool!.handler({ project_id: 1, mr_iid: 1 });
 
@@ -447,7 +452,7 @@ describe('createMrNotesTools', () => {
     });
 
     it('should return a teaching error and skip the client call for an invalid mr_iid', async () => {
-      const tools = createMrNotesTools(mockClient as unknown as GitLabClient);
+      const tools = createMrNotesTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'listMrNotes');
       const result = await tool!.handler({ project_id: 1, mr_iid: 'abc' });
 
@@ -469,7 +474,7 @@ describe('createMrNotesTools', () => {
 
       mockClient.createMrNote.mockResolvedValue(mockNote);
 
-      const tools = createMrNotesTools(mockClient as unknown as GitLabClient);
+      const tools = createMrNotesTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'createMrNote');
       const result = await tool!.handler({
         project_id: 'group/project',
@@ -499,7 +504,7 @@ describe('createMrNotesTools', () => {
 
       mockClient.createMrNote.mockResolvedValue(mockNote);
 
-      const tools = createMrNotesTools(mockClient as unknown as GitLabClient);
+      const tools = createMrNotesTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'createMrNote');
       const result = await tool!.handler({
         project_id: 456,
@@ -530,7 +535,7 @@ describe('createMrNotesTools', () => {
 
       mockClient.createMrNote.mockResolvedValue(mockNote);
 
-      const tools = createMrNotesTools(mockClient as unknown as GitLabClient);
+      const tools = createMrNotesTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'createMrNote');
       await tool!.handler({
         project_id: 'org/repo',
@@ -553,7 +558,7 @@ describe('createMrNotesTools', () => {
 
       mockClient.createMrNote.mockResolvedValue(mockNote);
 
-      const tools = createMrNotesTools(mockClient as unknown as GitLabClient);
+      const tools = createMrNotesTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'createMrNote');
       await tool!.handler({ project_id: 789, mr_iid: 15, body: 'Comment' });
 
@@ -572,7 +577,7 @@ describe('createMrNotesTools', () => {
 
       mockClient.createMrNote.mockResolvedValue(mockNote);
 
-      const tools = createMrNotesTools(mockClient as unknown as GitLabClient);
+      const tools = createMrNotesTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'createMrNote');
       await tool!.handler({ project_id: 'team/service', mr_iid: 25, body: 'Note' });
 
@@ -591,7 +596,7 @@ describe('createMrNotesTools', () => {
 
       mockClient.createMrNote.mockResolvedValue(mockNote);
 
-      const tools = createMrNotesTools(mockClient as unknown as GitLabClient);
+      const tools = createMrNotesTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'createMrNote');
       await tool!.handler({ project_id: 1, mr_iid: 1, body: '' });
 
@@ -601,7 +606,7 @@ describe('createMrNotesTools', () => {
     it('should accept a numeric-string mr_iid', async () => {
       mockClient.createMrNote.mockResolvedValue({ id: 1, body: 'Note' });
 
-      const tools = createMrNotesTools(mockClient as unknown as GitLabClient);
+      const tools = createMrNotesTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'createMrNote');
       await tool!.handler({ project_id: 1, mr_iid: '1', body: 'Note' });
 
@@ -609,7 +614,7 @@ describe('createMrNotesTools', () => {
     });
 
     it('should return a teaching error for a non-numeric mr_iid without calling the client', async () => {
-      const tools = createMrNotesTools(mockClient as unknown as GitLabClient);
+      const tools = createMrNotesTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'createMrNote');
       const result = await tool!.handler({ project_id: 1, mr_iid: 'oops', body: 'Note' });
 
@@ -618,7 +623,7 @@ describe('createMrNotesTools', () => {
     });
 
     it('states in its description that the note is posted as the authenticated user', () => {
-      const tools = createMrNotesTools(mockClient as unknown as GitLabClient);
+      const tools = createMrNotesTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'createMrNote')?.tool;
 
       expect(tool?.description).toContain('authenticated GitLab user');
@@ -627,7 +632,7 @@ describe('createMrNotesTools', () => {
     it('should handle generic errors', async () => {
       mockClient.createMrNote.mockRejectedValue(new Error('Validation failed'));
 
-      const tools = createMrNotesTools(mockClient as unknown as GitLabClient);
+      const tools = createMrNotesTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'createMrNote');
       const result = await tool!.handler({ project_id: 1, mr_iid: 1, body: 'test' });
 
@@ -640,7 +645,7 @@ describe('createMrNotesTools', () => {
     it('should handle connection errors', async () => {
       mockClient.createMrNote.mockRejectedValue(new Error('ECONNREFUSED'));
 
-      const tools = createMrNotesTools(mockClient as unknown as GitLabClient);
+      const tools = createMrNotesTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'createMrNote');
       const result = await tool!.handler({ project_id: 1, mr_iid: 1, body: 'test' });
 
@@ -658,7 +663,7 @@ describe('createMrNotesTools', () => {
 
   describe('unconfigured client', () => {
     it('should return error for list_mr_commits when client is null', async () => {
-      const tools = createMrNotesTools(null);
+      const tools = createMrNotesTools(unconfiguredClient);
       const tool = tools.find((t) => t.tool.name === 'listMrCommits');
       const result = await tool!.handler({ project_id: 1, mr_iid: 1 });
 
@@ -674,7 +679,7 @@ describe('createMrNotesTools', () => {
     });
 
     it('should return error for list_mr_pipelines when client is null', async () => {
-      const tools = createMrNotesTools(null);
+      const tools = createMrNotesTools(unconfiguredClient);
       const tool = tools.find((t) => t.tool.name === 'listMrPipelines');
       const result = await tool!.handler({ project_id: 1, mr_iid: 1 });
 
@@ -690,7 +695,7 @@ describe('createMrNotesTools', () => {
     });
 
     it('should return error for list_mr_notes when client is null', async () => {
-      const tools = createMrNotesTools(null);
+      const tools = createMrNotesTools(unconfiguredClient);
       const tool = tools.find((t) => t.tool.name === 'listMrNotes');
       const result = await tool!.handler({ project_id: 1, mr_iid: 1 });
 
@@ -706,7 +711,7 @@ describe('createMrNotesTools', () => {
     });
 
     it('should return error for create_mr_note when client is null', async () => {
-      const tools = createMrNotesTools(null);
+      const tools = createMrNotesTools(unconfiguredClient);
       const tool = tools.find((t) => t.tool.name === 'createMrNote');
       const result = await tool!.handler({ project_id: 1, mr_iid: 1, body: 'test' });
 
@@ -722,7 +727,7 @@ describe('createMrNotesTools', () => {
     });
 
     it('should return 4 tool definitions when client is null', () => {
-      const tools = createMrNotesTools(null);
+      const tools = createMrNotesTools(unconfiguredClient);
 
       expect(tools).toHaveLength(4);
       expect(tools.map((t) => t.tool.name)).toEqual([
@@ -736,7 +741,7 @@ describe('createMrNotesTools', () => {
 
   describe('tool definitions', () => {
     it('should return 4 tool definitions when client is configured', () => {
-      const tools = createMrNotesTools(mockClient as unknown as GitLabClient);
+      const tools = createMrNotesTools(clientOf(mockClient));
 
       expect(tools).toHaveLength(4);
       expect(tools.map((t) => t.tool.name)).toEqual([
@@ -748,7 +753,7 @@ describe('createMrNotesTools', () => {
     });
 
     it('should have correct schema for list_mr_commits', () => {
-      const tools = createMrNotesTools(mockClient as unknown as GitLabClient);
+      const tools = createMrNotesTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'listMrCommits');
 
       expect(tool!.tool.inputSchema).toEqual({
@@ -766,7 +771,7 @@ describe('createMrNotesTools', () => {
     });
 
     it('should have correct schema for list_mr_pipelines', () => {
-      const tools = createMrNotesTools(mockClient as unknown as GitLabClient);
+      const tools = createMrNotesTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'listMrPipelines');
 
       expect(tool!.tool.inputSchema).toEqual({
@@ -784,7 +789,7 @@ describe('createMrNotesTools', () => {
     });
 
     it('should have correct schema for list_mr_notes', () => {
-      const tools = createMrNotesTools(mockClient as unknown as GitLabClient);
+      const tools = createMrNotesTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'listMrNotes');
 
       expect(tool!.tool.inputSchema).toEqual({
@@ -802,7 +807,7 @@ describe('createMrNotesTools', () => {
     });
 
     it('should have correct schema for create_mr_note', () => {
-      const tools = createMrNotesTools(mockClient as unknown as GitLabClient);
+      const tools = createMrNotesTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'createMrNote');
 
       expect(tool!.tool.inputSchema).toEqual({
@@ -820,7 +825,7 @@ describe('createMrNotesTools', () => {
     });
 
     it('should have correct descriptions', () => {
-      const tools = createMrNotesTools(mockClient as unknown as GitLabClient);
+      const tools = createMrNotesTools(clientOf(mockClient));
 
       expect(tools[0].tool.description).toBe('List commits in a merge request');
       expect(tools[1].tool.description).toBe('List pipelines associated with a merge request');

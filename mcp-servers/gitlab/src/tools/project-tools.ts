@@ -8,6 +8,7 @@ import {
   jsonResult,
   READ_ONLY_ANNOTATIONS,
   META_KEYS,
+  type GetClient,
 } from '@speedwave/mcp-shared';
 import { GitLabClient } from '../client.js';
 import { withValidation } from './validation.js';
@@ -189,13 +190,13 @@ const searchCodeTool: Tool = {
 
 /**
  * Tool handler function
- * @param client - GitLab client instance
+ * @param getClient - Reads the credential files and returns the current GitLab client
  */
-export function createProjectTools(client: GitLabClient | null): ToolDefinition[] {
+export function createProjectTools(getClient: GetClient<GitLabClient>): ToolDefinition[] {
   return [
     {
       tool: listProjectIdsTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const result = await c.listProjects(
           params as {
             search?: string;
@@ -217,7 +218,7 @@ export function createProjectTools(client: GitLabClient | null): ToolDefinition[
     },
     {
       tool: getProjectFullTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { project_id, include = [] } = params as {
           project_id: string | number;
           include?: string[];
@@ -231,7 +232,7 @@ export function createProjectTools(client: GitLabClient | null): ToolDefinition[
     },
     {
       tool: searchCodeTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { query, ...options } = params as { query: string; project_id?: string | number };
         const result = await c.searchCode(query, options);
         return jsonResult(result);

@@ -9,6 +9,7 @@ import {
   READ_ONLY_ANNOTATIONS,
   DESTRUCTIVE_ANNOTATIONS,
   META_KEYS,
+  type GetClient,
 } from '@speedwave/mcp-shared';
 import { GitLabClient } from '../client.js';
 import { withValidation } from './validation.js';
@@ -152,13 +153,13 @@ const deleteArtifactsTool: Tool = {
 
 /**
  * Tool handler function
- * @param client - GitLab client instance
+ * @param getClient - Reads the credential files and returns the current GitLab client
  */
-export function createArtifactTools(client: GitLabClient | null): ToolDefinition[] {
+export function createArtifactTools(getClient: GetClient<GitLabClient>): ToolDefinition[] {
   return [
     {
       tool: listArtifactsTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { project_id, pipeline_id } = params as {
           project_id: string | number;
           pipeline_id: number;
@@ -169,7 +170,7 @@ export function createArtifactTools(client: GitLabClient | null): ToolDefinition
     },
     {
       tool: downloadArtifactTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { project_id, job_id, tail_lines } = params as {
           project_id: string | number;
           job_id: number;
@@ -181,7 +182,7 @@ export function createArtifactTools(client: GitLabClient | null): ToolDefinition
     },
     {
       tool: deleteArtifactsTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { project_id, job_id } = params as { project_id: string | number; job_id: number };
         await c.deleteArtifacts(project_id, job_id);
         return jsonResult({ success: true, message: 'Artifacts deleted' });

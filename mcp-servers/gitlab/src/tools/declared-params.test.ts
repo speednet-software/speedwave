@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { notConfiguredMessage, type ToolsCallResult } from '@speedwave/mcp-shared';
 import { createToolDefinitions } from './index.js';
 import type { GitLabClient } from '../client.js';
+import { clientOf, unconfiguredClient } from './test-helpers.js';
 
 const textOf = (result: ToolsCallResult): string => (result.content[0] as { text: string }).text;
 
@@ -13,11 +14,10 @@ const createMockClient = () => ({
 });
 
 const handlerFor = (client: ReturnType<typeof createMockClient>, name: string) =>
-  createToolDefinitions(client as unknown as GitLabClient).find((d) => d.tool.name === name)!
-    .handler;
+  createToolDefinitions(clientOf(client)).find((d) => d.tool.name === name)!.handler;
 
 describe('GitLab declared-parameter guard', () => {
-  describe.each(createToolDefinitions(null).map((d) => [d.tool.name, d] as const))(
+  describe.each(createToolDefinitions(unconfiguredClient).map((d) => [d.tool.name, d] as const))(
     '%s',
     (_name, def) => {
       it('rejects an undeclared argument before the handler runs', async () => {

@@ -8,6 +8,7 @@ import {
   jsonResult,
   READ_ONLY_ANNOTATIONS,
   META_KEYS,
+  type GetClient,
 } from '@speedwave/mcp-shared';
 import { GitLabClient } from '../client.js';
 import { withValidation } from './validation.js';
@@ -52,13 +53,13 @@ const getCurrentUserTool: Tool = {
 
 /**
  * Builds the GitLab user tool definitions.
- * @param client - GitLab client instance
+ * @param getClient - Reads the credential files and returns the current GitLab client
  */
-export function createUserTools(client: GitLabClient | null): ToolDefinition[] {
+export function createUserTools(getClient: GetClient<GitLabClient>): ToolDefinition[] {
   return [
     {
       tool: getCurrentUserTool,
-      handler: withValidation(client, async (c) => {
+      handler: withValidation(getClient, async (c) => {
         const result = await c.getCurrentUser();
         return jsonResult({ success: true, ...result });
       }),

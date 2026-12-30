@@ -9,6 +9,7 @@ import {
   READ_ONLY_ANNOTATIONS,
   WRITE_ANNOTATIONS,
   META_KEYS,
+  type GetClient,
 } from '@speedwave/mcp-shared';
 import { GitLabClient } from '../client.js';
 import { withValidation } from './validation.js';
@@ -211,13 +212,13 @@ const createMrNoteTool: Tool = {
 
 /**
  * Tool handler function
- * @param client - GitLab client instance
+ * @param getClient - Reads the credential files and returns the current GitLab client
  */
-export function createMrNotesTools(client: GitLabClient | null): ToolDefinition[] {
+export function createMrNotesTools(getClient: GetClient<GitLabClient>): ToolDefinition[] {
   return [
     {
       tool: listMrCommitsTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { project_id, mr_iid, limit } = params as {
           project_id: string | number;
           mr_iid: number;
@@ -229,7 +230,7 @@ export function createMrNotesTools(client: GitLabClient | null): ToolDefinition[
     },
     {
       tool: listMrPipelinesTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { project_id, mr_iid, limit } = params as {
           project_id: string | number;
           mr_iid: number;
@@ -241,7 +242,7 @@ export function createMrNotesTools(client: GitLabClient | null): ToolDefinition[
     },
     {
       tool: listMrNotesTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { project_id, mr_iid, limit } = params as {
           project_id: string | number;
           mr_iid: number;
@@ -253,7 +254,7 @@ export function createMrNotesTools(client: GitLabClient | null): ToolDefinition[
     },
     {
       tool: createMrNoteTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { project_id, mr_iid, body } = params as {
           project_id: string | number;
           mr_iid: number;

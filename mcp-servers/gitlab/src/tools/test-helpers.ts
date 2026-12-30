@@ -5,7 +5,13 @@
  */
 
 import { expect } from 'vitest';
-import type { Tool, ToolsCallResult } from '@speedwave/mcp-shared';
+import {
+  NotConfiguredError,
+  type GetClient,
+  type Tool,
+  type ToolsCallResult,
+} from '@speedwave/mcp-shared';
+import type { GitLabClient } from '../client.js';
 
 /** Minimal JSON Schema node shape for navigating a tool's outputSchema in tests. */
 export type SchemaNode = {
@@ -52,4 +58,17 @@ export function expectEmittedKeysDeclared(
   const declared = Object.keys(tool.outputSchema!.properties as Record<string, unknown>);
   expect(declared).toEqual(expect.arrayContaining(Object.keys(emitted)));
   return emitted;
+}
+
+/**
+ * A getter that returns the given mock client.
+ * @param mock - Mock standing in for the client
+ */
+export function clientOf(mock: unknown): GetClient<GitLabClient> {
+  return async () => mock as GitLabClient;
+}
+
+/** A getter whose token file is missing. */
+export async function unconfiguredClient(): Promise<GitLabClient> {
+  throw new NotConfiguredError('GitLab');
 }

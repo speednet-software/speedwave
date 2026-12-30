@@ -10,6 +10,7 @@ import {
   WRITE_ANNOTATIONS,
   DESTRUCTIVE_ANNOTATIONS,
   META_KEYS,
+  type GetClient,
 } from '@speedwave/mcp-shared';
 import { GitLabClient } from '../client.js';
 import { withValidation } from './validation.js';
@@ -477,13 +478,13 @@ const getMrChangesTool: Tool = {
 
 /**
  * Tool handler function
- * @param client - GitLab client instance
+ * @param getClient - Reads the credential files and returns the current GitLab client
  */
-export function createMrTools(client: GitLabClient | null): ToolDefinition[] {
+export function createMrTools(getClient: GetClient<GitLabClient>): ToolDefinition[] {
   return [
     {
       tool: listMrIdsTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { project_id, ...options } = params as {
           project_id: string | number;
           state?: string;
@@ -505,7 +506,7 @@ export function createMrTools(client: GitLabClient | null): ToolDefinition[] {
     },
     {
       tool: getMrFullTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { project_id, mr_iid } = params as { project_id: string | number; mr_iid: number };
         const result = await c.showMergeRequest(project_id, mr_iid);
         return jsonResult(result);
@@ -513,7 +514,7 @@ export function createMrTools(client: GitLabClient | null): ToolDefinition[] {
     },
     {
       tool: createMergeRequestTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { project_id, ...options } = params as {
           project_id: string | number;
           source_branch: string;
@@ -529,7 +530,7 @@ export function createMrTools(client: GitLabClient | null): ToolDefinition[] {
     },
     {
       tool: approveMergeRequestTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { project_id, mr_iid } = params as { project_id: string | number; mr_iid: number };
         await c.approveMergeRequest(project_id, mr_iid);
         return jsonResult({ success: true, message: 'Merge request approved' });
@@ -537,7 +538,7 @@ export function createMrTools(client: GitLabClient | null): ToolDefinition[] {
     },
     {
       tool: mergeMergeRequestTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { project_id, mr_iid, ...options } = params as {
           project_id: string | number;
           mr_iid: number;
@@ -552,7 +553,7 @@ export function createMrTools(client: GitLabClient | null): ToolDefinition[] {
     },
     {
       tool: updateMergeRequestTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { project_id, mr_iid, ...options } = params as {
           project_id: string | number;
           mr_iid: number;
@@ -568,7 +569,7 @@ export function createMrTools(client: GitLabClient | null): ToolDefinition[] {
     },
     {
       tool: getMrChangesTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { project_id, mr_iid } = params as { project_id: string | number; mr_iid: number };
         const result = await c.getMrChanges(project_id, mr_iid);
         return jsonResult(result);

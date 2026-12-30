@@ -6,8 +6,9 @@
 import { describe, it, expect } from 'vitest';
 import { META_KEYS } from '@speedwave/mcp-shared';
 import { createToolDefinitions } from './index.js';
+import { unconfiguredClient } from './test-helpers.js';
 
-const ALL_TOOLS = createToolDefinitions(null).map((td) => td.tool);
+const ALL_TOOLS = createToolDefinitions(unconfiguredClient).map((td) => td.tool);
 
 const EXPECTED_TOOL_COUNT = 60;
 

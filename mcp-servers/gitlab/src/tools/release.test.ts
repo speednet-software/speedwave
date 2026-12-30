@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { notConfiguredMessage } from '@speedwave/mcp-shared';
 import { createReleaseTools } from './release-tools.js';
-import { expectNotFoundTeachingError } from './test-helpers.js';
+import { expectNotFoundTeachingError, clientOf, unconfiguredClient } from './test-helpers.js';
 import type { GitLabClient } from '../client.js';
 
 type MockClient = {
@@ -34,7 +34,7 @@ describe('release-tools', () => {
 
       mockClient.listTags.mockResolvedValue(mockTags);
 
-      const tools = createReleaseTools(mockClient as unknown as GitLabClient);
+      const tools = createReleaseTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listTags')?.handler;
 
       const result = await handler!({ project_id: 'my-project' });
@@ -50,7 +50,7 @@ describe('release-tools', () => {
     it('filters tags by search pattern and limit', async () => {
       mockClient.listTags.mockResolvedValue([]);
 
-      const tools = createReleaseTools(mockClient as unknown as GitLabClient);
+      const tools = createReleaseTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listTags')?.handler;
 
       await handler!({ project_id: 'my-project', search: 'v1.', limit: 5 });
@@ -61,7 +61,7 @@ describe('release-tools', () => {
     it('works with numeric project_id', async () => {
       mockClient.listTags.mockResolvedValue([]);
 
-      const tools = createReleaseTools(mockClient as unknown as GitLabClient);
+      const tools = createReleaseTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listTags')?.handler;
 
       await handler!({ project_id: 123 });
@@ -72,7 +72,7 @@ describe('release-tools', () => {
     it('handles errors gracefully', async () => {
       mockClient.listTags.mockRejectedValue(new Error('404 not found'));
 
-      const tools = createReleaseTools(mockClient as unknown as GitLabClient);
+      const tools = createReleaseTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listTags')?.handler;
 
       const result = await handler!({ project_id: 'missing-project' });
@@ -96,7 +96,7 @@ describe('release-tools', () => {
 
       mockClient.createTag.mockResolvedValue(mockTag);
 
-      const tools = createReleaseTools(mockClient as unknown as GitLabClient);
+      const tools = createReleaseTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createTag')?.handler;
 
       const result = await handler!({
@@ -135,7 +135,7 @@ describe('release-tools', () => {
 
       mockClient.createTag.mockResolvedValue(mockTag);
 
-      const tools = createReleaseTools(mockClient as unknown as GitLabClient);
+      const tools = createReleaseTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createTag')?.handler;
 
       const result = await handler!({
@@ -173,7 +173,7 @@ describe('release-tools', () => {
 
       mockClient.createTag.mockResolvedValue(mockTag);
 
-      const tools = createReleaseTools(mockClient as unknown as GitLabClient);
+      const tools = createReleaseTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createTag')?.handler;
 
       const result = await handler!({
@@ -210,7 +210,7 @@ describe('release-tools', () => {
 
       mockClient.createTag.mockResolvedValue(mockTag);
 
-      const tools = createReleaseTools(mockClient as unknown as GitLabClient);
+      const tools = createReleaseTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createTag')?.handler;
 
       const result = await handler!({
@@ -238,7 +238,7 @@ describe('release-tools', () => {
     it('handles tag already exists error', async () => {
       mockClient.createTag.mockRejectedValue(new Error('Tag already exists'));
 
-      const tools = createReleaseTools(mockClient as unknown as GitLabClient);
+      const tools = createReleaseTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createTag')?.handler;
 
       const result = await handler!({
@@ -256,7 +256,7 @@ describe('release-tools', () => {
     it('handles invalid ref error', async () => {
       mockClient.createTag.mockRejectedValue(new Error('Invalid reference name'));
 
-      const tools = createReleaseTools(mockClient as unknown as GitLabClient);
+      const tools = createReleaseTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createTag')?.handler;
 
       const result = await handler!({
@@ -276,7 +276,7 @@ describe('release-tools', () => {
         new Error('Permission denied. Your GitLab token may not have sufficient permissions.')
       );
 
-      const tools = createReleaseTools(mockClient as unknown as GitLabClient);
+      const tools = createReleaseTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createTag')?.handler;
 
       const result = await handler!({
@@ -299,7 +299,7 @@ describe('release-tools', () => {
     it('handles not found error', async () => {
       mockClient.createTag.mockRejectedValue(new Error('404 not found'));
 
-      const tools = createReleaseTools(mockClient as unknown as GitLabClient);
+      const tools = createReleaseTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createTag')?.handler;
 
       const result = await handler!({
@@ -318,7 +318,7 @@ describe('release-tools', () => {
         deleted_tag: { name: 'v1.0.0', target: 'abc123' },
       });
 
-      const tools = createReleaseTools(mockClient as unknown as GitLabClient);
+      const tools = createReleaseTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'deleteTag')?.handler;
 
       const result = await handler!({
@@ -348,7 +348,7 @@ describe('release-tools', () => {
     it('deletes tag with numeric project_id', async () => {
       mockClient.deleteTag.mockResolvedValue({ deleted_tag: undefined });
 
-      const tools = createReleaseTools(mockClient as unknown as GitLabClient);
+      const tools = createReleaseTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'deleteTag')?.handler;
 
       const result = await handler!({
@@ -378,7 +378,7 @@ describe('release-tools', () => {
     it('deletes tag with special characters', async () => {
       mockClient.deleteTag.mockResolvedValue({ deleted_tag: undefined });
 
-      const tools = createReleaseTools(mockClient as unknown as GitLabClient);
+      const tools = createReleaseTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'deleteTag')?.handler;
 
       const result = await handler!({
@@ -408,7 +408,7 @@ describe('release-tools', () => {
     it('handles tag not found error', async () => {
       mockClient.deleteTag.mockRejectedValue(new Error('Tag not found'));
 
-      const tools = createReleaseTools(mockClient as unknown as GitLabClient);
+      const tools = createReleaseTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'deleteTag')?.handler;
 
       const result = await handler!({
@@ -424,7 +424,7 @@ describe('release-tools', () => {
         new Error('Permission denied. Your GitLab token may not have sufficient permissions.')
       );
 
-      const tools = createReleaseTools(mockClient as unknown as GitLabClient);
+      const tools = createReleaseTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'deleteTag')?.handler;
 
       const result = await handler!({
@@ -446,7 +446,7 @@ describe('release-tools', () => {
     it('handles protected tag error', async () => {
       mockClient.deleteTag.mockRejectedValue(new Error('Protected tag cannot be deleted'));
 
-      const tools = createReleaseTools(mockClient as unknown as GitLabClient);
+      const tools = createReleaseTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'deleteTag')?.handler;
 
       const result = await handler!({
@@ -463,7 +463,7 @@ describe('release-tools', () => {
     it('handles not found error', async () => {
       mockClient.deleteTag.mockRejectedValue(new Error('404 not found'));
 
-      const tools = createReleaseTools(mockClient as unknown as GitLabClient);
+      const tools = createReleaseTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'deleteTag')?.handler;
 
       const result = await handler!({
@@ -491,7 +491,7 @@ describe('release-tools', () => {
 
       mockClient.createRelease.mockResolvedValue(mockRelease);
 
-      const tools = createReleaseTools(mockClient as unknown as GitLabClient);
+      const tools = createReleaseTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createRelease')?.handler;
 
       const result = await handler!({
@@ -527,7 +527,7 @@ describe('release-tools', () => {
 
       mockClient.createRelease.mockResolvedValue(mockRelease);
 
-      const tools = createReleaseTools(mockClient as unknown as GitLabClient);
+      const tools = createReleaseTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createRelease')?.handler;
 
       const result = await handler!({
@@ -562,7 +562,7 @@ describe('release-tools', () => {
 
       mockClient.createRelease.mockResolvedValue(mockRelease);
 
-      const tools = createReleaseTools(mockClient as unknown as GitLabClient);
+      const tools = createReleaseTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createRelease')?.handler;
 
       const result = await handler!({
@@ -604,7 +604,7 @@ describe('release-tools', () => {
 
       mockClient.createRelease.mockResolvedValue(mockRelease);
 
-      const tools = createReleaseTools(mockClient as unknown as GitLabClient);
+      const tools = createReleaseTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createRelease')?.handler;
 
       const result = await handler!({
@@ -632,7 +632,7 @@ describe('release-tools', () => {
     it('handles tag not found error', async () => {
       mockClient.createRelease.mockRejectedValue(new Error('Tag does not exist'));
 
-      const tools = createReleaseTools(mockClient as unknown as GitLabClient);
+      const tools = createReleaseTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createRelease')?.handler;
 
       const result = await handler!({
@@ -650,7 +650,7 @@ describe('release-tools', () => {
     it('handles release already exists error', async () => {
       mockClient.createRelease.mockRejectedValue(new Error('Release already exists'));
 
-      const tools = createReleaseTools(mockClient as unknown as GitLabClient);
+      const tools = createReleaseTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createRelease')?.handler;
 
       const result = await handler!({
@@ -670,7 +670,7 @@ describe('release-tools', () => {
         new Error('Permission denied. Your GitLab token may not have sufficient permissions.')
       );
 
-      const tools = createReleaseTools(mockClient as unknown as GitLabClient);
+      const tools = createReleaseTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createRelease')?.handler;
 
       const result = await handler!({
@@ -693,7 +693,7 @@ describe('release-tools', () => {
     it('handles not found error', async () => {
       mockClient.createRelease.mockRejectedValue(new Error('404 not found'));
 
-      const tools = createReleaseTools(mockClient as unknown as GitLabClient);
+      const tools = createReleaseTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createRelease')?.handler;
 
       const result = await handler!({
@@ -708,7 +708,7 @@ describe('release-tools', () => {
 
   describe('unconfigured client', () => {
     it('returns error for all tools when client is null', async () => {
-      const tools = createReleaseTools(null);
+      const tools = createReleaseTools(unconfiguredClient);
 
       expect(tools).toHaveLength(4);
 
@@ -727,7 +727,7 @@ describe('release-tools', () => {
     });
 
     it('returns error for list_tags when client is null', async () => {
-      const tools = createReleaseTools(null);
+      const tools = createReleaseTools(unconfiguredClient);
       const handler = tools.find((t) => t.tool.name === 'listTags')?.handler;
 
       const result = await handler!({ project_id: 'test' });
@@ -744,7 +744,7 @@ describe('release-tools', () => {
     });
 
     it('returns error for create_tag when client is null', async () => {
-      const tools = createReleaseTools(null);
+      const tools = createReleaseTools(unconfiguredClient);
       const handler = tools.find((t) => t.tool.name === 'createTag')?.handler;
 
       const result = await handler!({
@@ -765,7 +765,7 @@ describe('release-tools', () => {
     });
 
     it('returns error for delete_tag when client is null', async () => {
-      const tools = createReleaseTools(null);
+      const tools = createReleaseTools(unconfiguredClient);
       const handler = tools.find((t) => t.tool.name === 'deleteTag')?.handler;
 
       const result = await handler!({
@@ -785,7 +785,7 @@ describe('release-tools', () => {
     });
 
     it('returns error for create_release when client is null', async () => {
-      const tools = createReleaseTools(null);
+      const tools = createReleaseTools(unconfiguredClient);
       const handler = tools.find((t) => t.tool.name === 'createRelease')?.handler;
 
       const result = await handler!({

@@ -6,6 +6,8 @@ import {
   expectNotFoundTeachingError,
   expectPermissionTeachingError,
   type SchemaNode,
+  clientOf,
+  unconfiguredClient,
 } from './test-helpers.js';
 import type { GitLabClient } from '../client.js';
 
@@ -57,7 +59,7 @@ describe('issue-tools', () => {
 
       mockClient.listIssues.mockResolvedValue(mockIssues);
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listIssues')?.handler;
 
       const result = await handler!({ project_id: 'test/project' });
@@ -76,7 +78,7 @@ describe('issue-tools', () => {
     it('filters issues by state', async () => {
       mockClient.listIssues.mockResolvedValue([]);
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listIssues')?.handler;
 
       await handler!({ project_id: 123, state: 'closed' });
@@ -89,7 +91,7 @@ describe('issue-tools', () => {
     it('filters issues by labels', async () => {
       mockClient.listIssues.mockResolvedValue([]);
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listIssues')?.handler;
 
       await handler!({
@@ -105,7 +107,7 @@ describe('issue-tools', () => {
     it('filters issues by assignee_username', async () => {
       mockClient.listIssues.mockResolvedValue([]);
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listIssues')?.handler;
 
       await handler!({
@@ -121,7 +123,7 @@ describe('issue-tools', () => {
     it('filters issues by identity scope without needing a username ("issues assigned to me")', async () => {
       mockClient.listIssues.mockResolvedValue([]);
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listIssues')?.handler;
 
       await handler!({
@@ -135,7 +137,7 @@ describe('issue-tools', () => {
     });
 
     it('declares scope in the input schema and mentions getCurrentUser in its description', () => {
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'listIssues')?.tool;
 
       expect(tool?.inputSchema.properties).toHaveProperty('scope');
@@ -145,7 +147,7 @@ describe('issue-tools', () => {
     it('applies limit parameter', async () => {
       mockClient.listIssues.mockResolvedValue([]);
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listIssues')?.handler;
 
       await handler!({
@@ -161,7 +163,7 @@ describe('issue-tools', () => {
     it('combines multiple filters', async () => {
       mockClient.listIssues.mockResolvedValue([]);
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listIssues')?.handler;
 
       await handler!({
@@ -183,7 +185,7 @@ describe('issue-tools', () => {
     it('handles empty results', async () => {
       mockClient.listIssues.mockResolvedValue([]);
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listIssues')?.handler;
 
       const result = await handler!({ project_id: 'test/project' });
@@ -201,7 +203,7 @@ describe('issue-tools', () => {
     it('handles API errors gracefully', async () => {
       mockClient.listIssues.mockRejectedValue(new Error('Network error'));
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listIssues')?.handler;
 
       const result = await handler!({ project_id: 'test/project' });
@@ -220,7 +222,7 @@ describe('issue-tools', () => {
     it('handles project not found error', async () => {
       mockClient.listIssues.mockRejectedValue(new Error('404 Project Not Found'));
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listIssues')?.handler;
 
       const result = await handler!({ project_id: 'nonexistent/project' });
@@ -241,7 +243,7 @@ describe('issue-tools', () => {
       };
       mockClient.listIssues.mockResolvedValue([issue]);
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const list = tools.find((t) => t.tool.name === 'listIssues')!;
       const get = tools.find((t) => t.tool.name === 'getIssue')!;
       const listProps = list.tool.outputSchema!.properties as Record<string, SchemaNode>;
@@ -282,7 +284,7 @@ describe('issue-tools', () => {
 
       mockClient.getIssue.mockResolvedValue(mockIssue);
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getIssue')?.handler;
 
       const result = await handler!({
@@ -306,7 +308,7 @@ describe('issue-tools', () => {
 
       mockClient.getIssue.mockResolvedValue(mockIssue);
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getIssue')?.handler;
 
       const result = await handler!({
@@ -328,7 +330,7 @@ describe('issue-tools', () => {
     it('handles non-existent issue (formatError, not a silent null)', async () => {
       mockClient.getIssue.mockRejectedValue(new Error('404 Issue Not Found'));
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getIssue')?.handler;
 
       const result = await handler!({
@@ -346,7 +348,7 @@ describe('issue-tools', () => {
         .fn()
         .mockResolvedValue([]);
 
-      const tools = createIssueTools(realClient);
+      const tools = createIssueTools(clientOf(realClient));
       const handler = tools.find((t) => t.tool.name === 'getIssue')?.handler;
 
       const result = await handler!({ project_id: 'my-group/my-project', issue_iid: 999 });
@@ -363,7 +365,7 @@ describe('issue-tools', () => {
     it('accepts a numeric-string issue_iid', async () => {
       mockClient.getIssue.mockResolvedValue({ id: 1, iid: 42, title: 'Issue' });
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getIssue')?.handler;
 
       await handler!({ project_id: 'test/project', issue_iid: '42' });
@@ -374,7 +376,7 @@ describe('issue-tools', () => {
     it('accepts a "#"-prefixed issue_iid', async () => {
       mockClient.getIssue.mockResolvedValue({ id: 1, iid: 42, title: 'Issue' });
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getIssue')?.handler;
 
       await handler!({ project_id: 'test/project', issue_iid: '#42' });
@@ -383,7 +385,7 @@ describe('issue-tools', () => {
     });
 
     it('returns a teaching error for a non-numeric issue_iid without calling the client', async () => {
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getIssue')?.handler;
 
       const result = await handler!({ project_id: 'test/project', issue_iid: 'not-a-number' });
@@ -396,7 +398,7 @@ describe('issue-tools', () => {
     it.each(['', '   ', '#'])(
       'returns a teaching error for issue_iid %j instead of coercing to 0, without calling the client',
       async (issue_iid) => {
-        const tools = createIssueTools(mockClient as unknown as GitLabClient);
+        const tools = createIssueTools(clientOf(mockClient));
         const handler = tools.find((t) => t.tool.name === 'getIssue')?.handler;
 
         const result = await handler!({ project_id: 'test/project', issue_iid });
@@ -410,7 +412,7 @@ describe('issue-tools', () => {
     it('handles permission errors', async () => {
       mockClient.getIssue.mockRejectedValue(new Error('403 Forbidden'));
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getIssue')?.handler;
 
       const result = await handler!({
@@ -435,7 +437,7 @@ describe('issue-tools', () => {
 
       mockClient.createIssue.mockResolvedValue(mockCreatedIssue);
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createIssue')?.handler;
 
       const result = await handler!({
@@ -471,7 +473,7 @@ describe('issue-tools', () => {
 
       mockClient.createIssue.mockResolvedValue(mockCreatedIssue);
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createIssue')?.handler;
 
       const result = await handler!({
@@ -503,7 +505,7 @@ describe('issue-tools', () => {
     it('creates issue with numeric project_id', async () => {
       mockClient.createIssue.mockResolvedValue({ id: 1, iid: 1, title: 'Issue' });
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createIssue')?.handler;
 
       await handler!({
@@ -519,7 +521,7 @@ describe('issue-tools', () => {
     it('creates issue with description only', async () => {
       mockClient.createIssue.mockResolvedValue({ id: 1, iid: 1, title: 'Bug Fix' });
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createIssue')?.handler;
 
       await handler!({
@@ -537,7 +539,7 @@ describe('issue-tools', () => {
     it('creates issue with labels only', async () => {
       mockClient.createIssue.mockResolvedValue({ id: 1, iid: 1, title: 'Issue' });
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createIssue')?.handler;
 
       await handler!({
@@ -555,7 +557,7 @@ describe('issue-tools', () => {
     it('creates issue with assignee_ids array', async () => {
       mockClient.createIssue.mockResolvedValue({ id: 1, iid: 1, title: 'Task' });
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createIssue')?.handler;
 
       await handler!({
@@ -575,7 +577,7 @@ describe('issue-tools', () => {
         new Error('Validation failed: Title cannot be blank')
       );
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createIssue')?.handler;
 
       const result = await handler!({
@@ -592,7 +594,7 @@ describe('issue-tools', () => {
     it('handles permission errors', async () => {
       mockClient.createIssue.mockRejectedValue(new Error('403 Forbidden'));
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createIssue')?.handler;
 
       const result = await handler!({
@@ -616,7 +618,7 @@ describe('issue-tools', () => {
 
       mockClient.updateIssue.mockResolvedValue(mockUpdatedIssue);
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'updateIssue')?.handler;
 
       const result = await handler!({
@@ -641,7 +643,7 @@ describe('issue-tools', () => {
     it('updates issue description', async () => {
       mockClient.updateIssue.mockResolvedValue({ id: 1, iid: 10 });
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'updateIssue')?.handler;
 
       await handler!({
@@ -658,7 +660,7 @@ describe('issue-tools', () => {
     it('updates issue labels', async () => {
       mockClient.updateIssue.mockResolvedValue({ id: 1, iid: 10 });
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'updateIssue')?.handler;
 
       await handler!({
@@ -679,7 +681,7 @@ describe('issue-tools', () => {
         state: 'closed',
       });
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'updateIssue')?.handler;
 
       await handler!({
@@ -700,7 +702,7 @@ describe('issue-tools', () => {
         state: 'opened',
       });
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'updateIssue')?.handler;
 
       await handler!({
@@ -723,7 +725,7 @@ describe('issue-tools', () => {
         labels: ['bug', 'fixed'],
       });
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'updateIssue')?.handler;
 
       await handler!({
@@ -744,7 +746,7 @@ describe('issue-tools', () => {
     it('forwards replacement assignee_ids to the client', async () => {
       mockClient.updateIssue.mockResolvedValue({ id: 1, iid: 42, assignees: [{ id: 7 }] });
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'updateIssue')?.handler;
       await handler!({ project_id: 'test/project', issue_iid: 42, assignee_ids: [7] });
 
@@ -756,7 +758,7 @@ describe('issue-tools', () => {
     it('unassigns with an empty assignee_ids array', async () => {
       mockClient.updateIssue.mockResolvedValue({ id: 1, iid: 42, assignees: [] });
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'updateIssue')?.handler;
       await handler!({ project_id: 'test/project', issue_iid: 42, assignee_ids: [] });
 
@@ -766,7 +768,7 @@ describe('issue-tools', () => {
     });
 
     it('declares the identity trio because assignees depend on the caller', () => {
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'updateIssue')?.tool;
       const meta = tool?._meta as Record<string, unknown>;
 
@@ -785,7 +787,7 @@ describe('issue-tools', () => {
     it('works with numeric project_id', async () => {
       mockClient.updateIssue.mockResolvedValue({ id: 1, iid: 5 });
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'updateIssue')?.handler;
 
       await handler!({
@@ -802,7 +804,7 @@ describe('issue-tools', () => {
     it('handles non-existent issue', async () => {
       mockClient.updateIssue.mockRejectedValue(new Error('404 Issue Not Found'));
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'updateIssue')?.handler;
 
       const result = await handler!({
@@ -817,7 +819,7 @@ describe('issue-tools', () => {
     it('accepts a numeric-string issue_iid', async () => {
       mockClient.updateIssue.mockResolvedValue({ id: 1, iid: 5 });
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'updateIssue')?.handler;
 
       await handler!({ project_id: 'test/project', issue_iid: '5', title: 'Updated' });
@@ -828,7 +830,7 @@ describe('issue-tools', () => {
     });
 
     it('returns a teaching error for a non-numeric issue_iid without calling the client', async () => {
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'updateIssue')?.handler;
 
       const result = await handler!({
@@ -844,7 +846,7 @@ describe('issue-tools', () => {
     it('handles permission errors', async () => {
       mockClient.updateIssue.mockRejectedValue(new Error('403 Forbidden'));
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'updateIssue')?.handler;
 
       const result = await handler!({
@@ -859,7 +861,7 @@ describe('issue-tools', () => {
     it('handles validation errors', async () => {
       mockClient.updateIssue.mockRejectedValue(new Error('Validation failed: Invalid state_event'));
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'updateIssue')?.handler;
 
       const result = await handler!({
@@ -888,7 +890,7 @@ describe('issue-tools', () => {
 
       mockClient.closeIssue.mockResolvedValue(mockClosedIssue);
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'closeIssue')?.handler;
 
       const result = await handler!({
@@ -916,7 +918,7 @@ describe('issue-tools', () => {
 
       mockClient.closeIssue.mockResolvedValue(mockClosedIssue);
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'closeIssue')?.handler;
 
       const result = await handler!({
@@ -938,7 +940,7 @@ describe('issue-tools', () => {
     it('handles non-existent issue', async () => {
       mockClient.closeIssue.mockRejectedValue(new Error('404 Issue Not Found'));
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'closeIssue')?.handler;
 
       const result = await handler!({
@@ -952,7 +954,7 @@ describe('issue-tools', () => {
     it('accepts a "#"-prefixed issue_iid', async () => {
       mockClient.closeIssue.mockResolvedValue({ id: 1, iid: 42, state: 'closed' });
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'closeIssue')?.handler;
 
       await handler!({ project_id: 'test/project', issue_iid: '#42' });
@@ -961,7 +963,7 @@ describe('issue-tools', () => {
     });
 
     it('returns a teaching error for a non-numeric issue_iid without calling the client', async () => {
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'closeIssue')?.handler;
 
       const result = await handler!({ project_id: 'test/project', issue_iid: 'bad' });
@@ -973,7 +975,7 @@ describe('issue-tools', () => {
     it('handles permission errors', async () => {
       mockClient.closeIssue.mockRejectedValue(new Error('403 Forbidden'));
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'closeIssue')?.handler;
 
       const result = await handler!({
@@ -991,7 +993,7 @@ describe('issue-tools', () => {
         state: 'closed',
       });
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'closeIssue')?.handler;
 
       const result = await handler!({
@@ -1013,7 +1015,7 @@ describe('issue-tools', () => {
     it('handles network errors', async () => {
       mockClient.closeIssue.mockRejectedValue(new Error('Network timeout'));
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'closeIssue')?.handler;
 
       const result = await handler!({
@@ -1035,7 +1037,7 @@ describe('issue-tools', () => {
 
   describe('listIssueNotes', () => {
     it('exposes read-only metadata mirroring listMrNotes', () => {
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'listIssueNotes')?.tool;
 
       expect(tool?.name).toBe('listIssueNotes');
@@ -1048,7 +1050,7 @@ describe('issue-tools', () => {
     });
 
     it('declares the prefixed defer-loading key and no legacy key', () => {
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const meta = tools.find((t) => t.tool.name === 'listIssueNotes')?.tool._meta as Record<
         string,
         unknown
@@ -1078,7 +1080,7 @@ describe('issue-tools', () => {
 
       mockClient.listIssueNotes.mockResolvedValue(mockNotes);
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listIssueNotes')?.handler;
 
       const result = await handler!({ project_id: 'test/project', issue_iid: 42 });
@@ -1092,7 +1094,7 @@ describe('issue-tools', () => {
     it('forwards the limit parameter and a numeric project_id', async () => {
       mockClient.listIssueNotes.mockResolvedValue([]);
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listIssueNotes')?.handler;
 
       const result = await handler!({ project_id: 123, issue_iid: 7, limit: 15 });
@@ -1106,7 +1108,7 @@ describe('issue-tools', () => {
     it('accepts a numeric-string issue_iid', async () => {
       mockClient.listIssueNotes.mockResolvedValue([]);
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listIssueNotes')?.handler;
 
       await handler!({ project_id: 'test/project', issue_iid: '42' });
@@ -1117,7 +1119,7 @@ describe('issue-tools', () => {
     it('accepts a "#"-prefixed issue_iid', async () => {
       mockClient.listIssueNotes.mockResolvedValue([]);
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listIssueNotes')?.handler;
 
       await handler!({ project_id: 'test/project', issue_iid: '#42' });
@@ -1128,7 +1130,7 @@ describe('issue-tools', () => {
     it('accepts a large issue_iid', async () => {
       mockClient.listIssueNotes.mockResolvedValue([]);
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listIssueNotes')?.handler;
 
       await handler!({ project_id: 'test/project', issue_iid: 2147483647 });
@@ -1139,7 +1141,7 @@ describe('issue-tools', () => {
     it('forwards an absent project_id and issue_iid unchanged, leaving rejection to the API', async () => {
       mockClient.listIssueNotes.mockResolvedValue([]);
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listIssueNotes')?.handler;
 
       await handler!({});
@@ -1148,7 +1150,7 @@ describe('issue-tools', () => {
     });
 
     it('returns a teaching error for a non-numeric issue_iid without calling the client', async () => {
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listIssueNotes')?.handler;
 
       const result = await handler!({ project_id: 'test/project', issue_iid: 'not-a-number' });
@@ -1161,7 +1163,7 @@ describe('issue-tools', () => {
     it.each(['', '   ', '#'])(
       'returns a teaching error for issue_iid %j instead of coercing to 0, without calling the client',
       async (issue_iid) => {
-        const tools = createIssueTools(mockClient as unknown as GitLabClient);
+        const tools = createIssueTools(clientOf(mockClient));
         const handler = tools.find((t) => t.tool.name === 'listIssueNotes')?.handler;
 
         const result = await handler!({ project_id: 'test/project', issue_iid });
@@ -1175,7 +1177,7 @@ describe('issue-tools', () => {
     it('handles generic errors', async () => {
       mockClient.listIssueNotes.mockRejectedValue(new Error('Something went wrong'));
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listIssueNotes')?.handler;
 
       const result = await handler!({ project_id: 'test/project', issue_iid: 1 });
@@ -1189,7 +1191,7 @@ describe('issue-tools', () => {
     it('handles a non-Error rejection', async () => {
       mockClient.listIssueNotes.mockRejectedValue('plain string failure');
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listIssueNotes')?.handler;
 
       const result = await handler!({ project_id: 'test/project', issue_iid: 1 });
@@ -1203,7 +1205,7 @@ describe('issue-tools', () => {
     it('handles not-found errors', async () => {
       mockClient.listIssueNotes.mockRejectedValue(new Error('404 Issue Not Found'));
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listIssueNotes')?.handler;
 
       const result = await handler!({ project_id: 'test/project', issue_iid: 9999 });
@@ -1214,7 +1216,7 @@ describe('issue-tools', () => {
 
   describe('createIssueNote', () => {
     it('exposes write metadata mirroring createMrNote', () => {
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'createIssueNote')?.tool;
 
       expect(tool?.name).toBe('createIssueNote');
@@ -1229,7 +1231,7 @@ describe('issue-tools', () => {
     });
 
     it('declares the identity trio so the caller can resolve the posting user', () => {
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const meta = tools.find((t) => t.tool.name === 'createIssueNote')?.tool._meta as Record<
         string,
         unknown
@@ -1251,7 +1253,7 @@ describe('issue-tools', () => {
 
       mockClient.createIssueNote.mockResolvedValue(mockNote);
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createIssueNote')?.handler;
 
       const result = await handler!({
@@ -1274,7 +1276,7 @@ describe('issue-tools', () => {
       const body = '**Ważne**: sprawdź logi 🔍\nDruga linia\nTrzecia linia';
       mockClient.createIssueNote.mockResolvedValue({ id: 2, body });
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createIssueNote')?.handler;
 
       await handler!({ project_id: 456, issue_iid: 20, body });
@@ -1285,7 +1287,7 @@ describe('issue-tools', () => {
     it('forwards an empty body verbatim', async () => {
       mockClient.createIssueNote.mockResolvedValue({ id: 3, body: '' });
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createIssueNote')?.handler;
 
       await handler!({ project_id: 1, issue_iid: 1, body: '' });
@@ -1296,7 +1298,7 @@ describe('issue-tools', () => {
     it('forwards an absent body and project_id unchanged, leaving rejection to the API', async () => {
       mockClient.createIssueNote.mockResolvedValue({ id: 4 });
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createIssueNote')?.handler;
 
       await handler!({ issue_iid: 5 });
@@ -1307,7 +1309,7 @@ describe('issue-tools', () => {
     it('accepts a numeric-string issue_iid', async () => {
       mockClient.createIssueNote.mockResolvedValue({ id: 5, body: 'Note' });
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createIssueNote')?.handler;
 
       await handler!({ project_id: 1, issue_iid: '1', body: 'Note' });
@@ -1318,7 +1320,7 @@ describe('issue-tools', () => {
     it('accepts a large issue_iid', async () => {
       mockClient.createIssueNote.mockResolvedValue({ id: 6, body: 'Note' });
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createIssueNote')?.handler;
 
       await handler!({ project_id: 1, issue_iid: 2147483647, body: 'Note' });
@@ -1327,7 +1329,7 @@ describe('issue-tools', () => {
     });
 
     it('returns a teaching error for a non-numeric issue_iid without calling the client', async () => {
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createIssueNote')?.handler;
 
       const result = await handler!({ project_id: 1, issue_iid: 'oops', body: 'Note' });
@@ -1340,7 +1342,7 @@ describe('issue-tools', () => {
     it('handles generic errors', async () => {
       mockClient.createIssueNote.mockRejectedValue(new Error('Validation failed'));
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createIssueNote')?.handler;
 
       const result = await handler!({ project_id: 1, issue_iid: 1, body: 'test' });
@@ -1354,7 +1356,7 @@ describe('issue-tools', () => {
     it('handles a non-Error rejection', async () => {
       mockClient.createIssueNote.mockRejectedValue({ nope: true });
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createIssueNote')?.handler;
 
       const result = await handler!({ project_id: 1, issue_iid: 1, body: 'test' });
@@ -1368,7 +1370,7 @@ describe('issue-tools', () => {
     it('handles connection errors', async () => {
       mockClient.createIssueNote.mockRejectedValue(new Error('ECONNREFUSED'));
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createIssueNote')?.handler;
 
       const result = await handler!({ project_id: 1, issue_iid: 1, body: 'test' });
@@ -1387,7 +1389,7 @@ describe('issue-tools', () => {
     it('handles permission errors', async () => {
       mockClient.createIssueNote.mockRejectedValue(new Error('403 Forbidden'));
 
-      const tools = createIssueTools(mockClient as unknown as GitLabClient);
+      const tools = createIssueTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createIssueNote')?.handler;
 
       const result = await handler!({ project_id: 'private/project', issue_iid: 1, body: 'hi' });
@@ -1398,7 +1400,7 @@ describe('issue-tools', () => {
 
   describe('unconfigured client', () => {
     it('returns error for all tools when client is null', async () => {
-      const tools = createIssueTools(null);
+      const tools = createIssueTools(unconfiguredClient);
 
       expect(tools).toHaveLength(7);
 
@@ -1419,7 +1421,7 @@ describe('issue-tools', () => {
     });
 
     it('returns correct tool names when unconfigured', () => {
-      const tools = createIssueTools(null);
+      const tools = createIssueTools(unconfiguredClient);
 
       const toolNames = tools.map((t) => t.tool.name);
 
@@ -1435,7 +1437,7 @@ describe('issue-tools', () => {
     });
 
     it('does not call client methods when unconfigured', async () => {
-      const tools = createIssueTools(null);
+      const tools = createIssueTools(unconfiguredClient);
 
       for (const { handler } of tools) {
         await handler({ project_id: 'test', issue_iid: 1 });

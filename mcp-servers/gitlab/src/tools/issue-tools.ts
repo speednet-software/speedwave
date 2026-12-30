@@ -9,6 +9,7 @@ import {
   READ_ONLY_ANNOTATIONS,
   WRITE_ANNOTATIONS,
   META_KEYS,
+  type GetClient,
 } from '@speedwave/mcp-shared';
 import { GitLabClient } from '../client.js';
 import { withValidation } from './validation.js';
@@ -398,13 +399,13 @@ const createIssueNoteTool: Tool = {
 
 /**
  * Tool handler function
- * @param client - GitLab client instance
+ * @param getClient - Reads the credential files and returns the current GitLab client
  */
-export function createIssueTools(client: GitLabClient | null): ToolDefinition[] {
+export function createIssueTools(getClient: GetClient<GitLabClient>): ToolDefinition[] {
   return [
     {
       tool: listIssuesTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { project_id, ...options } = params as {
           project_id: string | number;
           state?: string;
@@ -419,7 +420,7 @@ export function createIssueTools(client: GitLabClient | null): ToolDefinition[] 
     },
     {
       tool: getIssueTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { project_id, issue_iid } = params as {
           project_id: string | number;
           issue_iid: number;
@@ -430,7 +431,7 @@ export function createIssueTools(client: GitLabClient | null): ToolDefinition[] 
     },
     {
       tool: createIssueTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { project_id, ...options } = params as {
           project_id: string | number;
           title: string;
@@ -445,7 +446,7 @@ export function createIssueTools(client: GitLabClient | null): ToolDefinition[] 
     },
     {
       tool: updateIssueTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { project_id, issue_iid, ...options } = params as {
           project_id: string | number;
           issue_iid: number;
@@ -461,7 +462,7 @@ export function createIssueTools(client: GitLabClient | null): ToolDefinition[] 
     },
     {
       tool: closeIssueTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { project_id, issue_iid } = params as {
           project_id: string | number;
           issue_iid: number;
@@ -472,7 +473,7 @@ export function createIssueTools(client: GitLabClient | null): ToolDefinition[] 
     },
     {
       tool: listIssueNotesTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { project_id, issue_iid, limit } = params as {
           project_id: string | number;
           issue_iid: number;
@@ -484,7 +485,7 @@ export function createIssueTools(client: GitLabClient | null): ToolDefinition[] 
     },
     {
       tool: createIssueNoteTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { project_id, issue_iid, body } = params as {
           project_id: string | number;
           issue_iid: number;

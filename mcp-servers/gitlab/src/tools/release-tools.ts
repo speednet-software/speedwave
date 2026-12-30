@@ -10,6 +10,7 @@ import {
   WRITE_ANNOTATIONS,
   DESTRUCTIVE_ANNOTATIONS,
   META_KEYS,
+  type GetClient,
 } from '@speedwave/mcp-shared';
 import { GitLabClient } from '../client.js';
 import { withValidation } from './validation.js';
@@ -228,13 +229,13 @@ const createReleaseTool: Tool = {
 
 /**
  * Builds the GitLab release tool definitions.
- * @param client - GitLab client instance
+ * @param getClient - Reads the credential files and returns the current GitLab client
  */
-export function createReleaseTools(client: GitLabClient | null): ToolDefinition[] {
+export function createReleaseTools(getClient: GetClient<GitLabClient>): ToolDefinition[] {
   return [
     {
       tool: listTagsTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { project_id, ...options } = params as {
           project_id: string | number;
           search?: string;
@@ -246,7 +247,7 @@ export function createReleaseTools(client: GitLabClient | null): ToolDefinition[
     },
     {
       tool: createTagTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { project_id, ...options } = params as {
           project_id: string | number;
           tag_name: string;
@@ -259,7 +260,7 @@ export function createReleaseTools(client: GitLabClient | null): ToolDefinition[
     },
     {
       tool: deleteTagTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { project_id, tag_name } = params as {
           project_id: string | number;
           tag_name: string;
@@ -274,7 +275,7 @@ export function createReleaseTools(client: GitLabClient | null): ToolDefinition[
     },
     {
       tool: createReleaseTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { project_id, ...options } = params as {
           project_id: string | number;
           tag_name: string;
