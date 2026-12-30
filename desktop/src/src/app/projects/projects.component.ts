@@ -8,6 +8,7 @@ import {
 } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router } from '@angular/router';
+import { CHAT_TAB_LIMIT_NOTICE, ChatStateService } from '../services/chat-state.service';
 import { ProjectStateService } from '../services/project-state.service';
 import {
   CreateProjectModalComponent,
@@ -51,6 +52,15 @@ import { isProjectSection, type ProjectSection } from './project-sections';
         Add project
       </button>
     </div>
+    @if (addNotice(); as notice) {
+      <div
+        class="mono flex-shrink-0 border-b border-[var(--line)] px-4 py-2 text-[11px] text-[var(--amber)] md:px-6"
+        data-testid="projects-add-notice"
+        role="status"
+      >
+        {{ notice }}
+      </div>
+    }
     <div class="flex min-h-0 flex-1">
       <app-project-list [selected]="project() ?? ''" (selectedChange)="select($event)" />
       @if (project(); as name) {
@@ -75,10 +85,12 @@ import { isProjectSection, type ProjectSection } from './project-sections';
 })
 export class ProjectsComponent {
   protected readonly addOpen = signal(false);
+  protected readonly addNotice = signal('');
 
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
   private readonly projectState = inject(ProjectStateService);
+  private readonly chat = inject(ChatStateService);
 
   private readonly params = toSignal(this.route.paramMap, {
     initialValue: this.route.snapshot.paramMap,
@@ -114,6 +126,8 @@ export class ProjectsComponent {
     this.addOpen.set(false);
     await this.projectState.reloadProjects();
     this.select(created.name);
+    this.addNotice.set(this.chat.canOpenTab() ? '' : CHAT_TAB_LIMIT_NOTICE);
+    if (this.chat.canOpenTab()) await this.chat.openTab(created.name);
   }
 
   private isRegistered(name: string): boolean {

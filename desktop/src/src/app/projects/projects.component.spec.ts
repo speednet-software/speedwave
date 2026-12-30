@@ -220,5 +220,60 @@ describe('ProjectsComponent', () => {
       expect(settings().project()).toBe('acme');
       expect(modal().open()).toBe(false);
     });
+
+    it('opens a chat tab in the added project', async () => {
+      const chat = TestBed.inject(ChatStateService);
+      await open('/projects');
+      harness.detectChanges();
+
+      modal().created.emit({ name: 'acme', dir: '/Users/m/code/acme' });
+      await harness.fixture.whenStable();
+      harness.detectChanges();
+
+      expect(chat.activeStore().project).toBe('acme');
+      expect(
+        Array.from(chat.tabs().values()).filter((store) => store.project === 'acme')
+      ).toHaveLength(1);
+      expect(
+        harness.routeNativeElement?.querySelector('[data-testid="projects-add-notice"]')
+      ).toBeNull();
+    });
+
+    it('opens no tab at the tab limit and says so', async () => {
+      const chat = TestBed.inject(ChatStateService);
+      for (let i = 0; i < 10; i++) await chat.openTab('speedwave');
+      await open('/projects');
+      harness.detectChanges();
+
+      modal().created.emit({ name: 'acme', dir: '/Users/m/code/acme' });
+      await harness.fixture.whenStable();
+      harness.detectChanges();
+
+      expect(Array.from(chat.tabs().values()).map((store) => store.project)).not.toContain('acme');
+      expect(
+        harness.routeNativeElement
+          ?.querySelector('[data-testid="projects-add-notice"]')
+          ?.textContent?.trim()
+      ).toBe('Maximum 10 tabs. Close a tab to open another.');
+    });
+
+    it('drops the tab limit message after a project is added with a free tab', async () => {
+      const chat = TestBed.inject(ChatStateService);
+      for (let i = 0; i < 10; i++) await chat.openTab('speedwave');
+      await open('/projects');
+      harness.detectChanges();
+      modal().created.emit({ name: 'acme', dir: '/Users/m/code/acme' });
+      await harness.fixture.whenStable();
+      await chat.requestCloseTab(chat.activeTabId());
+
+      modal().created.emit({ name: 'resql2', dir: '/Users/m/code/resql2' });
+      await harness.fixture.whenStable();
+      harness.detectChanges();
+
+      expect(chat.activeStore().project).toBe('resql2');
+      expect(
+        harness.routeNativeElement?.querySelector('[data-testid="projects-add-notice"]')
+      ).toBeNull();
+    });
   });
 });
