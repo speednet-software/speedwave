@@ -32,17 +32,6 @@ teardown() {
     [ "$(cat "$BRIDGE")" = "$url" ]
 }
 
-@test "invoked through an xdg-open symlink in the directory of both scripts" {
-    local bindir="$TMP_HOME/bin"
-    mkdir -p "$bindir"
-    cp "$SCRIPT" "$bindir/url-to-clipboard.sh"
-    cp "$OSC52" "$bindir/osc52-copy.sh"
-    ln -s url-to-clipboard.sh "$bindir/xdg-open"
-    run bash -c "HOME='$TMP_HOME' bash '$bindir/xdg-open' 'https://example.com/via-symlink'"
-    [ "$status" -eq 0 ]
-    [ "$(cat "$BRIDGE")" = "https://example.com/via-symlink" ]
-}
-
 @test "invoked through a symlink in another directory resolves the real script directory" {
     local realdir="$TMP_HOME/real" linkdir="$TMP_HOME/link"
     mkdir -p "$realdir" "$linkdir"
@@ -52,4 +41,30 @@ teardown() {
     run bash -c "HOME='$TMP_HOME' bash '$linkdir/xdg-open' 'https://example.com/far'"
     [ "$status" -eq 0 ]
     [ "$(cat "$BRIDGE")" = "https://example.com/far" ]
+}
+
+@test "option-like argument is written to the bridge as text and nothing reaches stdout" {
+    local clip="$TMP_HOME/clip.png"
+    printf 'PNGDATA' > "$clip"
+    run env HOME="$TMP_HOME" SPEEDWAVE_CLIP_FILE="$clip" bash "$SCRIPT" -o
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+    [ "$(cat "$BRIDGE")" = "-o" ]
+}
+
+@test "multi-line argument reaches the bridge byte-faithfully" {
+    local arg=$'line1\nline2'
+    run env HOME="$TMP_HOME" bash "$SCRIPT" "$arg"
+    [ "$status" -eq 0 ]
+    [ "$(wc -c < "$BRIDGE" | tr -d ' ')" -eq 11 ]
+    [ "$(cat "$BRIDGE")" = "$arg" ]
+}
+
+@test "missing osc52-copy.sh next to the script still exits 0" {
+    local dir="$TMP_HOME/alone"
+    mkdir -p "$dir"
+    cp "$SCRIPT" "$dir/url-to-clipboard.sh"
+    run env HOME="$TMP_HOME" bash "$dir/url-to-clipboard.sh" 'https://example.com/x'
+    [ "$status" -eq 0 ]
+    [ ! -e "$BRIDGE" ]
 }
