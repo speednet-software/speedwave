@@ -10,7 +10,7 @@ pub(super) const MIGRATION: Migration = Migration {
     run: migrate,
 };
 
-const OLD_KEY: &str = "active_project";
+pub(super) const OLD_KEY: &str = "active_project";
 const NEW_KEY: &str = "default_project";
 
 fn migrate(data_dir: &Path, _messages: &mut Vec<String>) -> Result<(), String> {

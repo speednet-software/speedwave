@@ -47,6 +47,7 @@ fn move_selection(data_dir: &Path) -> Result<(), String> {
     migrate_machine_file(data_dir, |machine| {
         machine
             .as_object_mut()
+            .filter(|fields| !fields.contains_key(crate::default_project::OLD_KEY))
             .is_some_and(|fields| fields.remove(KEY).is_some())
     })
     .map_err(|e| failure_text(&e))
@@ -227,6 +228,47 @@ mod tests {
             json!({"selected_ide": chosen})
         );
         assert!(read_json(&machine_path(tmp.path())).get(KEY).is_none());
+    }
+
+    #[test]
+    fn the_selection_stays_while_the_active_project_is_not_yet_the_default_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let machine = json!({
+            "projects": projects(),
+            "active_project": "resql",
+            "selected_ide": ide(),
+        });
+        write_json(&machine_path(tmp.path()), &machine);
+
+        assert_eq!(run(tmp.path()), Ok(()));
+
+        assert_eq!(read_json(&machine_path(tmp.path())), machine);
+        assert!(!tmp.path().join("projects").exists());
+    }
+
+    #[test]
+    fn the_selection_that_stayed_moves_once_the_default_project_is_set() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_json(
+            &machine_path(tmp.path()),
+            &json!({"projects": projects(), "active_project": "resql", "selected_ide": ide()}),
+        );
+        assert_eq!(run(tmp.path()), Ok(()));
+
+        assert_eq!(
+            (crate::default_project::MIGRATION.run)(tmp.path(), &mut Vec::new()),
+            Ok(())
+        );
+        assert_eq!(run(tmp.path()), Ok(()));
+
+        assert_eq!(
+            read_json(&machine_path(tmp.path())),
+            json!({"projects": projects(), "default_project": "resql"})
+        );
+        assert_eq!(
+            read_json(&project_path(tmp.path(), "resql")),
+            json!({"selected_ide": ide()})
+        );
     }
 
     #[test]
