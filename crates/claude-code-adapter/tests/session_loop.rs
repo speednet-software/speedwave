@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Mutex, Once};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const WAIT: Duration = Duration::from_secs(20);
 const SESSION: &str = "550e8400-e29b-41d4-a716-446655440000";
@@ -785,11 +785,18 @@ fn control_request_line(request: Value) -> String {
 }
 
 fn denials(session: &Loop) -> Vec<Value> {
-    session
-        .recorded_stdin()
-        .into_iter()
-        .filter(|l| l["type"] == "control_response")
-        .collect()
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let responses: Vec<Value> = session
+            .recorded_stdin()
+            .into_iter()
+            .filter(|l| l["type"] == "control_response")
+            .collect();
+        if !responses.is_empty() || Instant::now() >= deadline {
+            return responses;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 #[test]
