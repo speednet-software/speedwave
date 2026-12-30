@@ -11,6 +11,16 @@ multi-ecosystem-groups:
       prefix: 'chore(deps)'
     labels:
       - dependencies
+  rust:
+    schedule:
+      interval: cron
+      cronjob: '0 6 * * 1'
+      timezone: Europe/Warsaw
+    target-branch: dev
+    commit-message:
+      prefix: 'chore(deps)'
+    labels:
+      - dependencies
 
 updates:
   - package-ecosystem: cargo
@@ -35,8 +45,6 @@ updates:
         versions: ['>=0.9']
       - dependency-name: 'burn'
         versions: ['>=0.22']
-      - dependency-name: 'parking_lot'
-        versions: ['>=0.13']
 
   - package-ecosystem: npm
     directory: /
@@ -137,3 +145,15 @@ updates:
         versions: ['>=25']
       - dependency-name: 'python'
         versions: ['>=3.14']
+
+  - package-ecosystem: rust-toolchain
+    directory: /
+    patterns: ['*']
+    multi-ecosystem-group: rust
+
+  - package-ecosystem: docker
+    directory: /containers
+    patterns: ['*']
+    multi-ecosystem-group: rust
+    allow:
+      - dependency-name: 'rust'

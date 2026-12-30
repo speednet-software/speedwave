@@ -48,7 +48,7 @@ fn newest_first(lock_dir: &Path) -> Vec<BridgeLock> {
         .filter(|path| path.extension().is_some_and(|ext| ext == "lock"))
         .filter_map(|path| read_lock(&path))
         .collect();
-    locks.sort_by(|a, b| b.0.cmp(&a.0));
+    locks.sort_by_key(|lock| std::cmp::Reverse(lock.0));
     locks.into_iter().map(|(_, lock)| lock).collect()
 }
 
