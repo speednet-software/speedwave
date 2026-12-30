@@ -1,6 +1,6 @@
 /**
  * Isolated Slack client for mcp-slack worker (@module slack/client): only accesses the Slack user access token (`/tokens/access_token`, RO), rewritten by the host (ADR-071). All calls run as the signed-in user.
- * Error convention: `initializeSlackClients` returns a `_tokensStatus:'missing'` container on config failures (never throws); instance methods throw on API failures.
+ * Error convention: a missing access token is the not-configured error of the call that needed it; instance methods throw on API failures.
  */
 
 import { createReadStream } from 'fs';
@@ -28,9 +28,6 @@ import {
 import {
   ts,
   withSetupGuidance,
-  ConnectionStatusTracker,
-  backgroundConnectionTest,
-  loadTokenFile,
   authedSdkCall,
   RefreshLock,
   OAuthRefreshError,
@@ -40,26 +37,19 @@ import {
   workspaceRoot,
   WorkspaceFileError,
   type AuthedTokenState,
+  type CredentialFields,
+  type Credentials,
   type WorkspaceFile,
   type WorkspaceFileErrorKind,
 } from '@speedwave/mcp-shared';
 
-/** Whether the Slack access token was loadable at startup. */
-export type SlackTokensStatus = 'present' | 'missing';
-
-/**
- * Container for the Slack user WebClient plus its refresh plumbing. Returned in **every** state, including when the token is
- * absent — check `_tokensStatus === 'missing'` rather than null; `user` is recreated by {@link slackCall} on rotation. `statusTracker` is optional only for tool-level unit-test mocking; runtime always populates it.
- */
+/** The Slack user WebClient with its refresh plumbing. */
 export interface SlackClients {
   user: WebClient;
   /** Mutable holder for the current rotating access token. */
   tokenState: AuthedTokenState;
   /** Serializes refreshes so concurrent auth failures trigger one refresh. */
   lock: RefreshLock;
-  statusTracker?: ConnectionStatusTracker;
-  /** Whether the access token was loaded — drives "not configured" semantics. */
-  _tokensStatus: SlackTokensStatus;
   /** Lazy users.list cache (see user-directory.ts) — created on first use. */
   _userDirectory?: UserDirectoryCache;
 }
@@ -140,56 +130,19 @@ export interface SlackCurrentUser extends SlackUser {
   team_id?: string;
 }
 
+export const SLACK_CREDENTIALS: CredentialFields = { required: ['access_token'] };
+
 /**
- * Initialize the Slack client from `access_token` in /tokens/ (written at sign-in by Desktop, rewritten by the host on refresh).
- * Returns a `'missing'` container (never throws) when absent — graceful degradation so the server starts unconfigured. DO NOT change to throw.
+ * Build the Slack client container from the credential files.
+ * @param credentials - Values read for {@link SLACK_CREDENTIALS}
  */
-export async function initializeSlackClients(): Promise<SlackClients> {
-  const tokensMissing = (): SlackClients => ({
-    user: new WebClient('xoxp-not-configured'),
-    tokenState: { accessToken: '' },
+export function createSlackClients(credentials: Credentials): SlackClients {
+  const accessToken = credentials.access_token;
+  return {
+    user: new WebClient(accessToken),
+    tokenState: { accessToken },
     lock: new RefreshLock(),
-    statusTracker: new ConnectionStatusTracker(),
-    _tokensStatus: 'missing',
-  });
-
-  try {
-    const accessToken = await loadTokenFile('access_token');
-    if (!accessToken) {
-      console.warn(
-        `${ts()} ${withSetupGuidance('Slack access token is empty or missing. Sign in with Slack in Speedwave Desktop.')}`
-      );
-      return tokensMissing();
-    }
-
-    console.log(`${ts()} ✅ Slack: Access token loaded`);
-
-    const statusTracker = new ConnectionStatusTracker();
-    const clients: SlackClients = {
-      user: new WebClient(accessToken),
-      tokenState: { accessToken },
-      lock: new RefreshLock(),
-      statusTracker,
-      _tokensStatus: 'present',
-    };
-    backgroundConnectionTest(
-      statusTracker,
-      async () => {
-        const res = await slackCall(clients, (c) => c.auth.test());
-        if (!res.ok) {
-          throw new Error(res.error ?? 'auth.test reported not ok');
-        }
-      },
-      'Slack'
-    );
-
-    return clients;
-  } catch (error) {
-    console.warn(
-      `${ts()} ${withSetupGuidance(`Failed to load Slack access token: ${error instanceof Error ? error.message : 'Unknown error'}.`)}`
-    );
-    return tokensMissing();
-  }
+  };
 }
 
 /** Slack platform errors that mean "token stale" → refresh + retry once. */

@@ -3,6 +3,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
+import { clientOf } from './test-helpers.js';
 import { createChannelTools } from './channel-tools.js';
 import { createDmTools } from './dm-tools.js';
 import { createFileTools } from './file-tools.js';
@@ -21,15 +22,14 @@ const stubClients: SlackClients = {
   user: {} as any,
   tokenState: { accessToken: '' },
   lock: new RefreshLock(),
-  _tokensStatus: 'missing',
 };
 
 const allTools: ToolDefinition[] = [
-  ...createChannelTools(stubClients),
-  ...createDmTools(stubClients),
-  ...createFileTools(stubClients),
-  ...createScheduledTools(stubClients),
-  ...createUserTools(stubClients),
+  ...createChannelTools(clientOf(stubClients)),
+  ...createDmTools(clientOf(stubClients)),
+  ...createFileTools(clientOf(stubClients)),
+  ...createScheduledTools(clientOf(stubClients)),
+  ...createUserTools(clientOf(stubClients)),
 ];
 
 /** Every tool that MUST declare speedwave.pl/user-scoped: true. */

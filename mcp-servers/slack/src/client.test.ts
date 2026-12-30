@@ -5,7 +5,7 @@ import {
   isSlackAuthExpiredError,
   slackCall,
   SlackClients,
-  initializeSlackClients,
+  createSlackClients,
   sendChannel,
   readChannel,
   readThread,
@@ -75,7 +75,6 @@ function presentClients(): SlackClients {
     } as unknown as WebClient,
     tokenState: { accessToken: 'xoxe.xoxp-test' },
     lock: new RefreshLock(),
-    _tokensStatus: 'present',
   };
 }
 
@@ -290,88 +289,12 @@ describe('slack client', () => {
     });
   });
 
-  describe('initializeSlackClients', () => {
-    beforeEach(() => {
-      vi.clearAllMocks();
-      vi.spyOn(console, 'log').mockImplementation(() => {});
-      vi.spyOn(console, 'error').mockImplementation(() => {});
-      vi.spyOn(console, 'warn').mockImplementation(() => {});
-    });
+  describe('createSlackClients', () => {
+    it('builds the clients from the access token', () => {
+      const clients = createSlackClients({ access_token: 'xoxe.xoxp-access-token-123' });
 
-    afterEach(() => {
-      vi.restoreAllMocks();
-    });
-
-    it('successfully initializes the client with a valid access token', async () => {
-      vi.mocked(fs.readFile).mockResolvedValueOnce('xoxe.xoxp-access-token-123\n');
-
-      const clients = await initializeSlackClients();
-
-      expect(clients._tokensStatus).toBe('present');
-      expect(clients.user).toBeDefined();
-      expect(clients.tokenState.accessToken).toBe('xoxe.xoxp-access-token-123');
-      expect(console.log).toHaveBeenCalledWith(
-        expect.stringContaining('✅ Slack: Access token loaded')
-      );
-    });
-
-    it('returns _tokensStatus=missing when the access token is empty', async () => {
-      vi.mocked(fs.readFile).mockResolvedValueOnce('  \n');
-
-      const result = await initializeSlackClients();
-      expect(result._tokensStatus).toBe('missing');
-      expect(console.warn).toHaveBeenCalledWith(
-        expect.stringContaining('Slack access token is empty or missing')
-      );
-    });
-
-    it('returns _tokensStatus=missing when the token cannot be read', async () => {
-      vi.mocked(fs.readFile).mockRejectedValueOnce(new Error('ENOENT: no such file'));
-
-      const result = await initializeSlackClients();
-      expect(result._tokensStatus).toBe('missing');
-      expect(console.warn).toHaveBeenCalledWith(
-        expect.stringContaining('Failed to load Slack access token')
-      );
-    });
-
-    it('wraps a non-Error fs rejection into an errno-aware message (still returns missing)', async () => {
-      vi.mocked(fs.readFile).mockRejectedValueOnce('plain string failure');
-
-      const result = await initializeSlackClients();
-      expect(result._tokensStatus).toBe('missing');
-      expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('plain string failure'));
-    });
-
-    it('trims whitespace from the access token', async () => {
-      vi.mocked(fs.readFile).mockResolvedValueOnce('  xoxe.xoxp-access-token-123  \n');
-
-      const clients = await initializeSlackClients();
-
-      expect(clients._tokensStatus).toBe('present');
       expect(WebClient).toHaveBeenCalledWith('xoxe.xoxp-access-token-123');
-    });
-
-    it('background auth.test failure marks tracker failed (covers !res.ok throw path)', async () => {
-      vi.mocked(fs.readFile).mockResolvedValueOnce('xoxe.xoxp-access-token-123');
-      mockWebClientInstance.auth.test.mockResolvedValueOnce({
-        ok: false,
-        error: 'account_inactive',
-      });
-
-      const clients = await initializeSlackClients();
-      expect(clients._tokensStatus).toBe('present');
-      await vi.waitFor(() => expect(clients.statusTracker!.getStatus()).toBe('failed'));
-      expect(clients.statusTracker!.getError()).toContain('account_inactive');
-    });
-
-    it('background auth.test reporting not-ok without explicit error uses fallback message', async () => {
-      vi.mocked(fs.readFile).mockResolvedValueOnce('xoxe.xoxp-access-token-123');
-      mockWebClientInstance.auth.test.mockResolvedValueOnce({ ok: false });
-
-      const clients = await initializeSlackClients();
-      await vi.waitFor(() => expect(clients.statusTracker!.getStatus()).toBe('failed'));
-      expect(clients.statusTracker!.getError()).toContain('auth.test reported not ok');
+      expect(clients.tokenState.accessToken).toBe('xoxe.xoxp-access-token-123');
     });
   });
 

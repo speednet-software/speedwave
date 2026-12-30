@@ -5,6 +5,8 @@
 import {
   withResultValidation,
   notConfiguredMessage,
+  clientIfConfigured,
+  type GetClient,
   teachingToolResult,
   type ToolResult,
   type ToolsCallResult,
@@ -15,22 +17,19 @@ import { InvalidParamError } from '../invalid-param.js';
 export type { ToolResult };
 
 /**
- * Gate: returns NOT_CONFIGURED when clients._tokensStatus is 'missing'.
- * @param clients - Slack client container
+ * Gate: NOT_CONFIGURED when the access token file is missing.
+ * @param getClient - Reads the credential files and returns the Slack client container
  */
-export function withClients(clients: SlackClients) {
+export function withClients(getClient: GetClient<SlackClients>) {
   return <T>(handler: (c: SlackClients, p: T) => Promise<ToolResult>) =>
     async (params: T): Promise<ToolResult> => {
-      if (clients._tokensStatus === 'missing') {
-        return {
-          success: false,
-          error: {
-            code: 'NOT_CONFIGURED',
-            message: notConfiguredMessage('Slack'),
-          },
-        };
-      }
-      return handler(clients, params);
+      const clients = await clientIfConfigured(getClient);
+      return clients
+        ? handler(clients, params)
+        : {
+            success: false,
+            error: { code: 'NOT_CONFIGURED', message: notConfiguredMessage('Slack') },
+          };
     };
 }
 
