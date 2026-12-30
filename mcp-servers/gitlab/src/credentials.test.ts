@@ -60,7 +60,7 @@ describe('GitLab worker credentials', () => {
     const result = await handler({}, {} as never);
     return result.isError
       ? `error: ${result.content[0].text}`
-      : JSON.parse(result.content[0].text).username;
+      : JSON.parse(result.content[0].text!).username;
   }
 
   it('uses a token file changed between two tool calls on the second call', async () => {

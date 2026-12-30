@@ -12,7 +12,6 @@ import {
   clientOf,
   unconfiguredClient,
 } from './test-helpers.js';
-import type { GitLabClient } from '../client.js';
 
 const CLIENT_METHODS = [
   'listMrDiscussions',

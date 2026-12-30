@@ -1,7 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { notConfiguredMessage, type ToolsCallResult } from '@speedwave/mcp-shared';
 import { createToolDefinitions } from './index.js';
-import type { GitLabClient } from '../client.js';
 import { clientOf, unconfiguredClient } from './test-helpers.js';
 
 const textOf = (result: ToolsCallResult): string => (result.content[0] as { text: string }).text;

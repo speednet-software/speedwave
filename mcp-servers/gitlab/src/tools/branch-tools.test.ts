@@ -7,7 +7,6 @@ import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { notConfiguredMessage } from '@speedwave/mcp-shared';
 import { createBranchTools } from './branch-tools.js';
 import { expectNotFoundTeachingError, clientOf, unconfiguredClient } from './test-helpers.js';
-import type { GitLabClient } from '../client.js';
 
 type MockClient = {
   listBranches: Mock;

@@ -6,7 +6,6 @@
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { notConfiguredMessage, META_KEYS } from '@speedwave/mcp-shared';
 import { createUserTools } from './user-tools.js';
-import type { GitLabClient } from '../client.js';
 import { clientOf, unconfiguredClient } from './test-helpers.js';
 
 type MockClient = {

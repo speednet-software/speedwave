@@ -1717,8 +1717,7 @@ export const GITLAB_CREDENTIALS: CredentialFields = {
 const DEFAULT_GITLAB_HOST = 'https://gitlab.com';
 
 /**
- * Builds the GitLab client from the current credential files; the host is `host_url`, else the
- * `GITLAB_URL` env var, else https://gitlab.com.
+ * Builds the GitLab client from the credential files.
  * @param credentials - Values read for {@link GITLAB_CREDENTIALS}
  */
 export function createGitLabClient(credentials: Credentials): GitLabClient {

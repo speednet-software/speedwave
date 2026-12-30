@@ -9,7 +9,6 @@ import {
   clientOf,
   unconfiguredClient,
 } from './test-helpers.js';
-import type { GitLabClient } from '../client.js';
 
 type MockClient = {
   listIssues: Mock;
