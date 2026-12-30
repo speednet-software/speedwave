@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use super::host_bridge::{
-    ensure_lock_dir, AuthScheme, ConnectionContext, ConnectionHandler, HostBridge,
-    HostBridgeConfig, LockBodyContext, OriginPolicy, SubprotocolPolicy,
+    AuthScheme, ConnectionContext, ConnectionHandler, HostBridge, HostBridgeConfig,
+    LockBodyContext, OriginPolicy, SubprotocolPolicy,
 };
 
 pub(crate) use super::host_bridge::AuthState;
@@ -271,10 +271,7 @@ pub struct IdeBridge {
 
 impl IdeBridge {
     pub fn new(project: &str, data_dir: &std::path::Path) -> anyhow::Result<Self> {
-        let lock_dir = speedwave_runtime::api::compose::ide_lock_dir(data_dir, project);
-        if let Some(root) = lock_dir.parent() {
-            ensure_lock_dir(root)?;
-        }
+        let lock_dir = speedwave_runtime::api::compose::prepare_ide_lock_dir(data_dir, project)?;
         Self::with_lock_dir(project, lock_dir)
     }
 

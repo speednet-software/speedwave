@@ -3,7 +3,7 @@ use crate::{compose, config, runtime, validation};
 use std::path::Path;
 
 fn cleanup_project_dirs_in(project: &str, data_dir: &Path) {
-    for sub in &[
+    let dirs = [
         "tokens",
         "compose",
         "context",
@@ -12,11 +12,13 @@ fn cleanup_project_dirs_in(project: &str, data_dir: &Path) {
         "proxy",
         "snapshots",
         "usage",
-        "ide-bridge",
         crate::consts::OAUTH_SUBDIR,
         "projects",
-    ] {
-        let dir = data_dir.join(sub).join(project);
+    ]
+    .iter()
+    .map(|sub| data_dir.join(sub).join(project))
+    .chain(std::iter::once(compose::ide_lock_dir(data_dir, project)));
+    for dir in dirs {
         if let Err(e) = std::fs::remove_dir_all(&dir) {
             if e.kind() != std::io::ErrorKind::NotFound {
                 log::warn!(
@@ -1162,20 +1164,16 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let data_dir = tmp.path().join("data");
         add_two(tmp.path(), &data_dir);
-        for project in ["first", "second"] {
-            let lock_dir = data_dir.join("ide-bridge").join(project);
-            std::fs::create_dir_all(&lock_dir).unwrap();
+        let [first, second] = ["first", "second"].map(|project| {
+            let lock_dir = compose::prepare_ide_lock_dir(&data_dir, project).unwrap();
             std::fs::write(lock_dir.join("4711.lock"), b"{}").unwrap();
-        }
+            lock_dir
+        });
 
         remove_project_with_data_dir("first", &data_dir).unwrap();
 
-        assert!(!data_dir.join("ide-bridge").join("first").exists());
-        assert!(data_dir
-            .join("ide-bridge")
-            .join("second")
-            .join("4711.lock")
-            .exists());
+        assert!(!first.exists());
+        assert!(second.join("4711.lock").exists());
     }
 
     #[test]

@@ -140,14 +140,15 @@ pub mod api {
             anthropic_login_unset_keys, browser_endpoint_bearer, browser_url_state,
             canonicalize_local_base_url, compose_output_path_in, container_facing_port,
             container_facing_port_for, default_base_url, host_addressing, host_bind_address,
-            host_bind_port_for_container_facing, host_bridges_from_disk, ide_lock_dir,
+            host_bind_port_for_container_facing, host_bridges_from_disk,
             invalidate_host_addressing_cache, mirror_relay_port, ner_url_state,
-            read_local_llm_token_opt_in, recorded_pii_ner_service_in, remove_llm_provider_key_in,
-            render_compose, rendered_service_env_in, save_compose_in, strip_trailing_v1,
-            validate_base_url, worker_os_url_state, write_llm_provider_key_in, HostAddressing,
-            HostAddressingComputer, HostBridgeRegistration, HostBridgesInfo, RenderedUrlState,
-            SecurityCheck, SecurityExpectedPaths, SecurityRule, SecurityViolation,
-            DEFAULT_NER_LABELS, HOST_ONLY_BIND_IPV4_FALLBACK, HOST_ONLY_BIND_IPV6, PROXY_BASE_URL,
+            prepare_ide_lock_dir, read_local_llm_token_opt_in, recorded_pii_ner_service_in,
+            remove_llm_provider_key_in, render_compose, rendered_service_env_in, save_compose_in,
+            strip_trailing_v1, validate_base_url, worker_os_url_state, write_llm_provider_key_in,
+            HostAddressing, HostAddressingComputer, HostBridgeRegistration, HostBridgesInfo,
+            RenderedUrlState, SecurityCheck, SecurityExpectedPaths, SecurityRule,
+            SecurityViolation, DEFAULT_NER_LABELS, HOST_ONLY_BIND_IPV4_FALLBACK,
+            HOST_ONLY_BIND_IPV6, PROXY_BASE_URL,
         };
         #[cfg(any(test, feature = "test-support"))]
         pub use crate::compose::{

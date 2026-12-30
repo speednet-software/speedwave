@@ -25,7 +25,8 @@ mod security_check;
 mod tokens;
 mod workers;
 
-pub use prepare::ide_lock_dir;
+pub(crate) use prepare::ide_lock_dir;
+pub use prepare::prepare_ide_lock_dir;
 pub(crate) use proxy::enabled_git_forge_kinds_in;
 pub use proxy::{remove_llm_provider_key_in, write_llm_provider_key_in, PROXY_BASE_URL};
 
