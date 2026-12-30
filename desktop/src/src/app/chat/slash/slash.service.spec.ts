@@ -526,8 +526,8 @@ describe('SlashService refresh on project ready', () => {
   });
 
   function signIn(): Promise<void> {
-    state.forceUnconfigured();
-    return state.applyAuthStatus(READY);
+    state.forceUnconfigured('acme');
+    return state.applyAuthStatus('acme', READY);
   }
 
   function slashRefreshes(): unknown[][] {
@@ -535,21 +535,12 @@ describe('SlashService refresh on project ready', () => {
   }
 
   it('refreshes the active project once per project-ready event', async () => {
-    state.activeProject.set('acme');
-
     await signIn();
 
     expect(slashRefreshes()).toEqual([['list_slash_commands', { projectId: 'acme' }]]);
   });
 
-  it('does not refresh on project ready without an active project', async () => {
-    await signIn();
-
-    expect(slashRefreshes()).toEqual([]);
-  });
-
   it('stops refreshing once its injector is destroyed', async () => {
-    state.activeProject.set('acme');
     TestBed.resetTestingModule();
 
     await signIn();

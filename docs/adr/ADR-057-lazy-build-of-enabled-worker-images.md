@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted; superseded in part by [ADR-132](ADR-132-settings-plan-and-apply.md): a failed build no longer rolls the toggle back
+Accepted; superseded in part by [ADR-132](ADR-132-settings-plan-and-apply.md): a failed build no longer rolls the toggle back; and by [ADR-135](ADR-135-chat-tab-project-and-default-project.md): there is no project switch and no active project, so the "active project" and "project switch" in decisions 3, 6 and 7 and in the consequences read as the default project and the first tab of a project
 
 ## Context
 

@@ -69,6 +69,7 @@ export class SystemHealthService implements OnDestroy {
    */
   async startProject(project: string): Promise<void> {
     await this.run(project, () => startProject<void>(this.tauri, { project }));
+    await this.followStart(project);
   }
 
   /**
@@ -76,7 +77,10 @@ export class SystemHealthService implements OnDestroy {
    * @param project - Project name.
    */
   async stopProject(project: string): Promise<void> {
-    await this.run(project, () => stopProject<void>(this.tauri, { project }));
+    await this.run(project, async () => {
+      await stopProject<void>(this.tauri, { project });
+      this.projectState.markStopped(project);
+    });
   }
 
   /**
@@ -85,6 +89,7 @@ export class SystemHealthService implements OnDestroy {
    */
   async restartProject(project: string): Promise<void> {
     await this.run(project, () => restartProject<void>(this.tauri, { project }));
+    await this.followStart(project);
   }
 
   /** Cancels the polling timer and the project-settled subscription. */
@@ -98,6 +103,12 @@ export class SystemHealthService implements OnDestroy {
       this.unsubProjectSettled = null;
     }
     this.started = false;
+  }
+
+  private async followStart(project: string): Promise<void> {
+    if (this.projectState.statusOf(project) === 'stopped') {
+      await this.projectState.ensureStarted(project);
+    }
   }
 
   private async run(project: string, operation: () => Promise<void>): Promise<void> {

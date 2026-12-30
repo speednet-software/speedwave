@@ -9,10 +9,18 @@ import {
 } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { HealthStoreService } from '../services/health-store.service';
+import { projectSectionPath } from '../projects/project-sections';
 import { SystemHealthService } from '../services/system-health.service';
 import { IconComponent } from '../shared/icon.component';
 import { ModalOverlayComponent } from '../shell/modal-overlay/modal-overlay.component';
-import type { PiiNerState, ProjectHealth, ServiceHealth, ServiceState } from '../models/health';
+import type {
+  BridgeHealth,
+  BridgeState,
+  PiiNerState,
+  ProjectHealth,
+  ServiceHealth,
+  ServiceState,
+} from '../models/health';
 import {
   confirmationBody,
   elapsedSince,
@@ -55,6 +63,12 @@ const PII_COLOURS: Record<PiiNerState, string> = {
   failed: 'var(--red)',
   loading: 'var(--amber)',
   stopped: 'var(--ink-mute)',
+};
+
+const BRIDGE_COLOURS: Record<BridgeState, string> = {
+  connected: 'var(--green)',
+  listening: 'var(--amber)',
+  failed: 'var(--red)',
 };
 
 const PROJECT_COLOURS = [
@@ -370,29 +384,90 @@ interface OperationSpec {
               <div class="flex items-center gap-2 text-[13px] font-medium">
                 <span
                   class="dot"
-                  [style.background]="bridgeConnected() ? 'var(--green)' : 'var(--ink-mute)'"
+                  [style.background]="
+                    bridgeCount().connected > 0 ? 'var(--green)' : 'var(--ink-mute)'
+                  "
                   aria-hidden="true"
                 ></span>
-                IDE Bridge
-                <span class="mono text-[11.5px] font-normal text-[var(--ink-dim)]">{{
-                  bridgeConnected() ? 'connected' : 'disconnected'
-                }}</span>
+                IDE bridge
+                <span
+                  class="mono text-[11.5px] font-normal text-[var(--ink-dim)]"
+                  data-testid="health-bridge-count"
+                  >{{ bridgeCount().connected }}/{{ bridgeCount().running }} connected</span
+                >
               </div>
               <div class="mono mt-1 text-[11.5px] text-[var(--ink-mute)]">
-                {{ bridgeDetail() }}
-                @if (bridgeShowConnectLink()) {
-                  <a
-                    routerLink="/integrations"
-                    fragment="ide-bridge"
-                    class="ml-1 text-[var(--accent)] hover:underline"
-                    data-testid="bridge-connect-link"
-                    >connect</a
-                  >
-                }
+                {{
+                  r.host.detected_ides.length === 0
+                    ? 'no IDE detected'
+                    : r.host.detected_ides.length + ' detected'
+                }}
               </div>
             </div>
           </div>
         </section>
+
+        @if (bridges().length > 0) {
+          <section aria-labelledby="health-bridges-title">
+            <h2
+              id="health-bridges-title"
+              class="mono mb-2 text-[11px] font-semibold uppercase tracking-widest text-[var(--ink-mute)]"
+            >
+              Bridges
+            </h2>
+            <div class="overflow-x-auto rounded border border-[var(--line)]">
+              <table class="w-full text-left text-[12.5px]" data-testid="health-bridges">
+                <thead class="mono bg-[var(--bg-1)] text-[11px] text-[var(--ink-mute)]">
+                  <tr>
+                    <th scope="col" class="px-3 py-2 font-medium">project</th>
+                    <th scope="col" class="px-3 py-2 font-medium">bridge</th>
+                    <th scope="col" class="px-3 py-2 font-medium">port</th>
+                    <th scope="col" class="px-3 py-2 font-medium">status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  @for (b of bridges(); track b.project + '/' + b.bridge) {
+                    <tr
+                      class="border-t border-[var(--line)]"
+                      [attr.data-testid]="'health-bridge-' + b.project + '-' + b.bridge"
+                    >
+                      <td class="px-3 py-2">{{ b.project }}</td>
+                      <td class="mono px-3 py-2">{{ b.bridge }}</td>
+                      <td class="mono px-3 py-2" data-testid="health-bridge-port">
+                        {{ b.port ?? '' }}
+                      </td>
+                      <td class="px-3 py-2">
+                        <span class="flex items-center gap-2">
+                          <span
+                            class="dot"
+                            [style.background]="bridgeColour(b)"
+                            aria-hidden="true"
+                          ></span>
+                          <span class="mono" data-testid="health-bridge-state">{{ b.state }}</span>
+                        </span>
+                        @if (b.state === 'failed' && b.error) {
+                          <span
+                            class="mono mt-0.5 block break-words text-[11.5px] text-[var(--ink-dim)]"
+                            data-testid="health-bridge-error"
+                            >{{ b.error }}</span
+                          >
+                        }
+                        @if (b.bridge === 'ide' && b.state === 'listening' && hasDetectedIde()) {
+                          <a
+                            [routerLink]="idePath(b.project)"
+                            class="mono text-[11.5px] text-[var(--accent)] hover:underline"
+                            data-testid="bridge-connect-link"
+                            >connect</a
+                          >
+                        }
+                      </td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </div>
+          </section>
+        }
 
         <section aria-labelledby="health-projects-title">
           <h2
@@ -677,6 +752,8 @@ export class HealthViewComponent implements OnInit, OnDestroy {
       : projects.filter((p) => p.services.some(needsAttention));
   });
 
+  readonly bridges = computed<BridgeHealth[]>(() => this.report()?.bridges ?? []);
+
   readonly piiColour = computed(() => {
     const state = this.report()?.host.pii_ner.state;
     return state ? PII_COLOURS[state] : TONE_COLOURS.neutral;
@@ -686,6 +763,10 @@ export class HealthViewComponent implements OnInit, OnDestroy {
     const pii = this.report()?.host.pii_ner;
     return pii ? piiNerDetail(pii) : '';
   });
+
+  readonly ideBridges = computed(() =>
+    (this.report()?.bridges ?? []).filter((b) => b.bridge === 'ide')
+  );
 
   protected readonly vmHot = computed(() => {
     const report = this.report();
@@ -726,20 +807,19 @@ export class HealthViewComponent implements OnInit, OnDestroy {
     return report ? memoryPanel(report, this.projectColours()) : null;
   });
 
-  readonly bridgeConnected = computed(() => !!this.report()?.host.ide_bridge.selected_ide);
-
-  readonly bridgeDetail = computed(() => {
-    const bridge = this.report()?.host.ide_bridge;
-    const selected = bridge?.selected_ide;
-    const detected = bridge?.detected_ides.length ?? 0;
-    const unselected = detected === 0 ? 'no IDE detected' : `${detected} detected`;
-    return selected ? `${selected.ide_name} :${selected.port ?? '-'}` : unselected;
+  readonly bridgeCount = computed(() => {
+    const rows = this.ideBridges();
+    return {
+      connected: rows.filter((b) => b.state === 'connected').length,
+      running: rows.filter((b) => b.state !== 'failed').length,
+    };
   });
 
-  readonly bridgeShowConnectLink = computed(() => {
-    const bridge = this.report()?.host.ide_bridge;
-    return !!bridge && !bridge.selected_ide && bridge.detected_ides.length > 0;
-  });
+  readonly hasDetectedIde = computed(() => (this.report()?.host.detected_ides.length ?? 0) > 0);
+
+  protected idePath(project: string): string {
+    return projectSectionPath(project, 'ide');
+  }
 
   /** Starts polling and the duration clock. */
   ngOnInit(): void {
@@ -794,6 +874,10 @@ export class HealthViewComponent implements OnInit, OnDestroy {
       [projectRuns(project), 'var(--green)'],
     ];
     return colours.find(([applies]) => applies)?.[1] ?? 'var(--ink-mute)';
+  }
+
+  protected bridgeColour(bridge: BridgeHealth): string {
+    return BRIDGE_COLOURS[bridge.state];
   }
 
   protected serviceColour(service: ServiceHealth): string {

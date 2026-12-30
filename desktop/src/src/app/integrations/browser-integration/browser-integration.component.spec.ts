@@ -63,7 +63,7 @@ function status(overrides: Partial<BrowserStatus> = {}): BrowserStatus {
     bridge_mode: 'ipv6',
     pairing: { pending: false, expires_in_s: 0, unpacked: false },
     pairings: [],
-    active_project: 'demo',
+    default_project: 'demo',
     connected: false,
     sessions: [],
     ...overrides,

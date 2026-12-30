@@ -4,9 +4,19 @@ pub(crate) fn edit_project<T>(
     project: &str,
     edit: impl FnOnce(&mut ProjectSettings) -> Result<T, String>,
 ) -> Result<T, String> {
+    edit_project_in(speedwave_runtime::api::consts::data_dir(), project, edit)
+}
+
+pub(crate) fn edit_project_in<T>(
+    data_dir: &std::path::Path,
+    project: &str,
+    edit: impl FnOnce(&mut ProjectSettings) -> Result<T, String>,
+) -> Result<T, String> {
     let mut outcome = None;
-    settings::update(project, |stored| outcome = Some(committed(stored, edit)))
-        .map_err(|e| e.to_string())?;
+    settings::update_in(data_dir, project, |stored| {
+        outcome = Some(committed(stored, edit))
+    })
+    .map_err(|e| e.to_string())?;
     outcome.unwrap_or_else(|| Err("the settings edit did not run".to_string()))
 }
 

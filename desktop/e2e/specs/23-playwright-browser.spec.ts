@@ -18,7 +18,7 @@
 
 import { composePrefix, engineExec } from '../helpers/engine';
 import { openIntegrations, toggleIntegration, rowStatus } from '../helpers/llm';
-import { switchToProject, activeProjectSlug } from '../helpers/projects';
+import { makeDefaultProject, defaultProjectSlug } from '../helpers/projects';
 import { applyPendingChangesAndWait } from '../helpers/shell';
 
 const PROJECT = 'e2e-test';
@@ -162,10 +162,10 @@ describe('Playwright browser', function () {
 
   before(async function () {
     this.timeout(180_000);
-    if ((await activeProjectSlug()) !== PROJECT) {
-      await switchToProject(PROJECT);
+    if ((await defaultProjectSlug()) !== PROJECT) {
+      await makeDefaultProject(PROJECT);
     }
-    expect(await activeProjectSlug()).toBe(PROJECT);
+    expect(await defaultProjectSlug()).toBe(PROJECT);
     await openIntegrations();
   });
 

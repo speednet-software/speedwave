@@ -117,6 +117,10 @@ Tauri commands that mutate plugin state (`set_plugin_enabled` for enable, `save_
 
 **Signed plugins shipped as zips and never extracted.** Rejected — the bind-mount model requires file paths into the host filesystem (claude-resources, plugins/<slug>/Containerfile build context). Mount-from-zip would require a FUSE layer that breaks the OWASP container hardening.
 
+## Amendment (2026-12-29): the bridge token is per project
+
+The host-bridge `bridge-token` named under mutable state above is stored per project and plugin at `plugin-state/<slug>/projects/<project>/bridge-token` ([ADR-063](ADR-063-host-bridge-generic.md)). It still lives outside the signed tree.
+
 ## Footnotes
 
 [^1]: Internet Engineering Task Force, _RFC 8032: Edwards-Curve Digital Signature Algorithm (EdDSA)_. <https://datatracker.ietf.org/doc/html/rfc8032>

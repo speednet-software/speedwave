@@ -16,24 +16,14 @@ export interface McpOsHealth {
   running: boolean;
 }
 
-/** An IDE instance detected on the host for bridge proxying. */
+/** An IDE window detected on the host for bridge proxying. */
 export interface DetectedIde {
   ide_name: string;
   port: number | null;
   ws_url: string | null;
-}
-
-/** Health status of the IDE bridge including detected upstream IDEs. */
-export interface IdeBridgeHealth {
-  running: boolean;
-  port: number | null;
-  ws_url: string | null;
-  detected_ides: DetectedIde[];
-  /**
-   * SSOT for "is an IDE actively connected to the bridge"; `null` means not connected (no IDE selected, selected IDE no longer detected, or config read failed).
-   * `port`/`ws_url` above describe the first detected IDE and may differ from `selected_ide` — prefer `selected_ide.{port, ws_url}` when present.
-   */
-  selected_ide: DetectedIde | null;
+  workspace_folders: string[];
+  suggested: boolean;
+  used_by: string | null;
 }
 
 /** State of the PII NER detector as the host sees it. */
@@ -92,7 +82,19 @@ export interface ProjectHealth {
 export interface HostHealth {
   pii_ner: PiiNerHealth;
   mcp_os: McpOsHealth;
-  ide_bridge: IdeBridgeHealth;
+  detected_ides: DetectedIde[];
+}
+
+/** State of one host bridge of a project. */
+export type BridgeState = 'listening' | 'connected' | 'failed';
+
+/** One host bridge of one project, as the report lists it. */
+export interface BridgeHealth {
+  project: string;
+  bridge: string;
+  port: number | null;
+  state: BridgeState;
+  error: string | null;
 }
 
 /** Memory of the host, the VM and the Speedwave processes, in bytes. */
@@ -113,5 +115,6 @@ export interface SystemHealthReport {
   memory: MemoryHealth;
   read_error: string | null;
   projects: ProjectHealth[];
+  bridges: BridgeHealth[];
   mdm_applied: string[];
 }

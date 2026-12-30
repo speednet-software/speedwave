@@ -3,6 +3,8 @@
 > **Status:** Accepted
 > **Date:** 2026-09-15
 > **Amendment (2026-12-22):** the detector no longer lives and dies with the Desktop app's active project. It is a service of `speedwave-runtime` that the Desktop or the CLI starts when any running project with the PII NER switch on needs it, and that another process takes over when the holder exits; a proxy without a detector refuses requests instead of sending them with rules only. The sections "Discovery", "Precedence, failure and audit", "The switch, and who holds it" and "Consequences" below describe the current behaviour.
+>
+> **Amendment (2026-12-29):** [ADR-135](ADR-135-chat-tab-project-and-default-project.md) removes the project switch and the active project. Where the sections below say "switching the active project" or "a project switch onto a running stack", read the open of the first tab of a project whose stack runs; the detector is ensured there and nothing is rendered, as before.
 > **Context:** ADR-095 gives Speedwave a neural PII detector in pure Rust. It has to run where a GPU is reachable (the host), while PII tokenization has to stay where the per-project AES-SIV key lives (the proxy container, ADR-073). This ADR records how the two meet without moving the key or widening the container's mounts.
 
 ## Decision

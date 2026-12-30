@@ -49,6 +49,7 @@ mod pii_policy;
 mod pinned_dir;
 mod pkce;
 mod plugin;
+mod plugin_bridge;
 mod project;
 mod prompts;
 mod provision;
@@ -142,12 +143,13 @@ pub mod api {
             container_facing_port_for, default_base_url, ensure_provider_selected, host_addressing,
             host_bind_address, host_bind_port_for_container_facing, host_bridges_from_disk,
             invalidate_host_addressing_cache, mirror_relay_port, ner_url_state,
-            read_local_llm_token_opt_in, recorded_pii_ner_service_in, remove_llm_provider_key_in,
-            render_compose, rendered_service_env_in, save_compose_in, strip_trailing_v1,
-            validate_base_url, worker_os_url_state, write_llm_provider_key_in, HostAddressing,
-            HostAddressingComputer, HostBridgeRegistration, HostBridgesInfo, RenderedUrlState,
-            SecurityCheck, SecurityExpectedPaths, SecurityRule, SecurityViolation,
-            DEFAULT_NER_LABELS, HOST_ONLY_BIND_IPV4_FALLBACK, HOST_ONLY_BIND_IPV6, PROXY_BASE_URL,
+            prepare_ide_lock_dir, read_local_llm_token_opt_in, recorded_pii_ner_service_in,
+            remove_llm_provider_key_in, render_compose, rendered_service_env_in, save_compose_in,
+            strip_trailing_v1, validate_base_url, worker_os_url_state, write_llm_provider_key_in,
+            HostAddressing, HostAddressingComputer, HostBridgeRegistration, HostBridgesInfo,
+            RenderedUrlState, SecurityCheck, SecurityExpectedPaths, SecurityRule,
+            SecurityViolation, DEFAULT_NER_LABELS, HOST_ONLY_BIND_IPV4_FALLBACK,
+            HOST_ONLY_BIND_IPV6, PROXY_BASE_URL,
         };
         #[cfg(any(test, feature = "test-support"))]
         pub use crate::compose::{
@@ -227,7 +229,7 @@ pub mod api {
     }
     /// Items of `fs_security` that other crates use.
     pub mod fs_security {
-        pub use crate::fs_security::ensure_data_dir_permissions;
+        pub use crate::fs_security::{ensure_data_dir_permissions, is_bridge_lock_root};
     }
     /// Items of `git_allowlist` that other crates use.
     pub mod git_allowlist {
@@ -372,25 +374,30 @@ pub mod api {
     pub mod plugin {
         pub use crate::plugin::{
             audit_all, audit_failure_fix, blocks_plugin_readiness, ensure_plugin_images,
-            install_plugin, is_valid_slug, list_for_ui, list_installed_from_dir,
-            list_installed_plugins, list_verified_plugins, missing_required_credentials_in,
-            oauth_seed_file_in, oauth_seed_keys_in, oauth_state_file, oauth_state_file_in,
-            peek_plugin_manifest, plugin_credential_present_in, plugin_state_dir,
-            read_oauth_seed_in, remove_plugin, remove_plugin_oauth_data_in,
-            remove_plugin_secret_in, remove_plugin_secrets_in, require_verified_manifest,
-            resolve_oauth_endpoints, save_plugin_credentials_in, set_plugin_enabled, token_dir_in,
-            validate_credential_field, validate_credential_value, write_settings_file,
-            AuthFieldDef, AuthFieldValidation, HostBridgeCollisionPolicy, HostBridgeManifest,
-            HostBridgeOriginPolicy, HostBridgeRoleAuth, InstallOutcome, OAuthAuthStyle,
-            OAuthGrantType, OAuthRedirectHost, PluginListEntry, PluginManifest,
-            PluginManifestSummary, PluginOAuthSpec, TokenMount, VerificationStatus,
-            BRIDGE_TOKEN_FILENAME,
+            entry_for_key, install_plugin, is_installed_in, is_valid_slug, list_for_ui,
+            list_installed_from_dir, list_installed_plugins, list_verified_plugins,
+            missing_required_credentials_in, oauth_seed_file_in, oauth_seed_keys_in,
+            oauth_state_file, oauth_state_file_in, peek_plugin_manifest,
+            plugin_credential_present_in, read_oauth_seed_in, remove_plugin,
+            remove_plugin_oauth_data_in, remove_plugin_secret_in, remove_plugin_secrets_in,
+            require_verified_manifest, resolve_oauth_endpoints, save_plugin_credentials_in,
+            set_plugin_enabled, slug_for_key, token_dir_in, validate_credential_field,
+            validate_credential_value, write_settings_file, AuthFieldDef, AuthFieldValidation,
+            HostBridgeCollisionPolicy, HostBridgeManifest, HostBridgeOriginPolicy,
+            HostBridgeRoleAuth, InstallOutcome, OAuthAuthStyle, OAuthGrantType, OAuthRedirectHost,
+            PluginListEntry, PluginManifest, PluginManifestSummary, PluginOAuthSpec, TokenMount,
+            VerificationStatus,
+        };
+        pub use crate::plugin_bridge::{
+            bridge_storage, lock_body, remove_bridge_state, remove_project_bridge_state,
+            BridgeStorage,
         };
     }
     /// Items of `project` that other crates use.
     pub mod project {
         pub use crate::project::{
-            add_project, check_removable, remove_project, REMOVE_ACTIVE_PROJECT_ERR_PREFIX,
+            add_project, check_registered, registered_project_names, remove_project,
+            reorder_projects, set_default_project,
         };
     }
     /// Items of `provision` that other crates use.
@@ -416,8 +423,9 @@ pub mod api {
         pub use crate::runtime::wsl::is_wsl_unc;
         pub use crate::runtime::{
             begin_engine_teardown, compose_validate_with_retry, decode_wsl_output, detect_runtime,
-            engine_teardown_started, ensure_exec_healthy, project_claude_container_name,
-            project_has_compose_file, project_stack_runs, LockedRuntime,
+            engine_teardown_started, ensure_exec_healthy, ensure_exec_healthy_guarded,
+            project_claude_container_name, project_has_compose_file, project_stack_runs,
+            LockedRuntime,
         };
         #[cfg(any(test, feature = "test-support"))]
         pub use crate::runtime::{
@@ -450,11 +458,11 @@ pub mod api {
         pub use crate::settings::{
             apply, apply_managed_change, apply_with, import_legacy_config, limits, load, load_in,
             load_machine, load_telemetry, load_user, machine_file_exists, machine_settings_schema,
-            managed_config_schema, plan, plan_with, project_settings_schema, update,
-            update_machine, Applied, ApplyError, ApplyInput, Change, Effective, Intent, Limits,
-            Locks, MachineSettings, ManagedApplied, Plan, PlanId, ProjectSettings,
-            RegisteredProject, RestartNeeded, Saved, ServicePlan, SettingsError, Stop,
-            TelemetryLayers, LEGACY_CONFIG_FILE,
+            managed_config_schema, migrate_machine_file, migrate_project_file, plan, plan_with,
+            project_settings_schema, update, update_in, update_machine, Applied, ApplyError,
+            ApplyInput, Change, Effective, Intent, Limits, Locks, MachineSettings, ManagedApplied,
+            Plan, PlanId, ProjectSettings, RegisteredProject, RestartNeeded, Saved, ServicePlan,
+            SettingsError, Stop, TelemetryLayers, LEGACY_CONFIG_FILE,
         };
     }
     /// Items of `slash` that other crates use.

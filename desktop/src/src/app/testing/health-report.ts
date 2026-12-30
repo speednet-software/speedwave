@@ -15,13 +15,7 @@ export function makeSystemHealth(overrides: Partial<SystemHealthReport> = {}): S
     host: {
       pii_ner: { state: 'stopped', port: null, holder: null },
       mcp_os: { running: true },
-      ide_bridge: {
-        running: true,
-        port: null,
-        ws_url: null,
-        detected_ides: [],
-        selected_ide: null,
-      },
+      detected_ides: [],
     },
     memory: {
       host_total: 17_179_869_184,
@@ -34,6 +28,7 @@ export function makeSystemHealth(overrides: Partial<SystemHealthReport> = {}): S
     },
     read_error: null,
     projects: [makeProject('test')],
+    bridges: [],
     mdm_applied: [],
     ...overrides,
   };

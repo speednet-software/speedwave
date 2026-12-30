@@ -33,7 +33,7 @@ export async function restartAppAndReconnect(
     await new Promise((resolve) => setTimeout(resolve, 1_000));
   }
 
-  await $('[data-testid="project-pill"]').waitForExist({
+  await $('[data-testid="nav-projects"]').waitForExist({
     timeout: timeoutMs,
     timeoutMsg: 'shell never remounted after the app restart',
   });

@@ -1,6 +1,6 @@
 import { ChangeDetectionStrategy, Component, computed, inject, input } from '@angular/core';
 import { ModelPickerService } from '../../services/model-picker.service';
-import { ProjectStateService } from '../../services/project-state.service';
+import { ChatStateService } from '../../services/chat-state.service';
 
 /** Renders a `/model`/`/effort` control message as a compact system chip. */
 @Component({
@@ -19,7 +19,7 @@ import { ProjectStateService } from '../../services/project-state.service';
 })
 export class ControlChipComponent {
   private readonly labels = inject(ModelPickerService);
-  private readonly projectState = inject(ProjectStateService);
+  private readonly chat = inject(ChatStateService);
 
   readonly command = input.required<string>();
 
@@ -27,7 +27,7 @@ export class ControlChipComponent {
 
   protected readonly shownArgument = computed<string>(() =>
     this.command() === 'model'
-      ? this.labels.label(this.argument(), this.projectState.activeProject())
+      ? this.labels.label(this.argument(), this.chat.activeTabProject())
       : this.argument()
   );
 }

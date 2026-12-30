@@ -432,10 +432,10 @@ describe('BrowserSettingsComponent', () => {
     );
     const link = el('browser-level-settings-link') as HTMLAnchorElement;
     expect(link.textContent?.trim()).toBe('for this project');
-    expect(link.getAttribute('href')).toBe('/settings#section-access');
-    const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+    expect(link.getAttribute('href')).toBe('/projects/demo/security');
+    const navigate = vi.spyOn(TestBed.inject(Router), 'navigateByUrl').mockResolvedValue(true);
     link.click();
-    expect(navigate).toHaveBeenCalledWith(['/settings'], { fragment: 'section-access' });
+    expect(navigate).toHaveBeenCalledWith('/projects/demo/security');
   });
 
   it('says when the organization locks the levels', async () => {
@@ -1168,7 +1168,7 @@ describe('BrowserSettingsComponent', () => {
       "Screenshots are off while this project's PII policy is on. Change it in Security settings."
     );
     const link = el('browser-screenshot-pii-link') as HTMLAnchorElement;
-    expect(link.getAttribute('href')).toBe('/settings#section-security');
+    expect(link.getAttribute('href')).toBe('/projects/demo/security');
     expect(el('browser-summary')?.textContent).not.toContain('screenshots');
   });
 

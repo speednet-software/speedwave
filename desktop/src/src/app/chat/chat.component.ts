@@ -25,7 +25,12 @@ import {
 } from '../services/tauri-commands.generated';
 import { ChatStateService } from '../services/chat-state.service';
 import { PlanUsageService } from '../services/plan-usage.service';
-import { ProjectStateService } from '../services/project-state.service';
+import { SpinIconComponent } from '../shared/spin-icon.component';
+import {
+  ProjectStateService,
+  START_PROGRESS_LABEL,
+  type ProjectStatus,
+} from '../services/project-state.service';
 import { UiStateService } from '../services/ui-state.service';
 import { LoggerService } from '../services/logger.service';
 import type { ConversationSummary, ChatAttachment, StagedTranscript } from '../models/chat';
@@ -44,6 +49,13 @@ import { ConversationsSidebarComponent } from './conversations-sidebar/conversat
 import { ModalOverlayComponent } from '../shell/modal-overlay/modal-overlay.component';
 import { capitalizeLevel } from './composer/model-selector/effort-slider.component';
 import { onRequestCounter } from '../shared/request-counter';
+import { projectSectionPath } from '../projects/project-sections';
+
+const START_FAILED_LABEL: Partial<Record<ProjectStatus, string>> = {
+  checking: 'checking containers failed',
+  starting: 'starting containers failed',
+  rebuilding: 'rebuilding images failed',
+};
 
 /** Chat component that handles message rendering, user input, and streaming responses from Claude. */
 @Component({
@@ -62,6 +74,7 @@ import { onRequestCounter } from '../shared/request-counter';
     AgentPanelComponent,
     ConversationsSidebarComponent,
     ModalOverlayComponent,
+    SpinIconComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './chat.component.html',
@@ -73,6 +86,7 @@ import { onRequestCounter } from '../shared/request-counter';
 })
 export class ChatComponent implements OnInit, OnDestroy {
   conversations: readonly ConversationSummary[] = [];
+  conversationsProject: string | null = null;
   historyLoading = false;
   historyError = '';
   projectMemory = '';
@@ -109,11 +123,26 @@ export class ChatComponent implements OnInit, OnDestroy {
 
   readonly usageClock = signal(Date.now());
   readonly planLimits = computed(() =>
-    this.planUsage.limits(this.projectState.activeProject(), this.usageClock())
+    this.planUsage.limits(this.chat.activeTabProject(), this.usageClock())
   );
   readonly planLimitSignal = computed(() =>
-    this.planUsage.lastSignal(this.projectState.activeProject())
+    this.planUsage.lastSignal(this.chat.activeTabProject())
   );
+
+  protected readonly llmPath = computed(() =>
+    projectSectionPath(this.chat.activeTabProject(), 'llm')
+  );
+  protected readonly integrationsPath = computed(() =>
+    projectSectionPath(this.chat.activeTabProject(), 'integrations')
+  );
+  protected readonly startProgress = computed(
+    () => START_PROGRESS_LABEL[this.chat.activeTabStatus()] ?? 'Preparing the project...'
+  );
+
+  protected readonly startFailedStep = computed(() => {
+    const step = this.chat.activeStore().projectStart().failedStep;
+    return (step && START_FAILED_LABEL[step]) || 'project start failed';
+  });
 
   readonly contextOverflowOpen = signal(false);
   private contextOverflowResolve: ((choice: 'resume' | 'fresh') => void) | null = null;
@@ -178,13 +207,23 @@ export class ChatComponent implements OnInit, OnDestroy {
       this.cdr.markForCheck();
     });
     effect(() => {
+      void this.chat.activeTabProject();
       if (this.ui.memoryOpen()) void this.loadProjectMemory();
     });
 
     effect(() => {
       void this.chat.activeTabId();
-      void this.projectState.activeProject();
+      void this.chat.activeTabProject();
       untracked(() => this.closeWorkSteps());
+    });
+
+    effect(() => {
+      void this.chat.activeTabProject();
+      untracked(() => {
+        this.conversations = [];
+        this.cdr.markForCheck();
+        if (this.showHistory) void this.loadConversations();
+      });
     });
 
     effect(() => {
@@ -293,8 +332,8 @@ export class ChatComponent implements OnInit, OnDestroy {
     this.cdr.markForCheck();
 
     this.unsubAuthWatch = this.projectState.onChange(() => {
-      if (this.projectState.status() === 'auth_required' && !this.chat.sessionAuthFailed()) {
-        this.router.navigate(['/settings']);
+      if (this.chat.activeTabStatus() === 'auth_required' && !this.chat.sessionAuthFailed()) {
+        void this.router.navigateByUrl(this.llmPath());
       }
     });
 
@@ -321,7 +360,7 @@ export class ChatComponent implements OnInit, OnDestroy {
   private gitBranchLastReadAt = 0;
 
   private async refreshGitBranch(force = false): Promise<void> {
-    const project = this.projectState.activeProject();
+    const project = this.chat.activeTabProject();
     if (!project) {
       this.gitBranch.set(null);
       return;
@@ -453,20 +492,18 @@ export class ChatComponent implements OnInit, OnDestroy {
     this.cdr.markForCheck();
   }
 
-  /** Fetches the active project's past sessions; clears state if no active project. */
+  /** Fetches the past sessions of the active tab's project. */
   async loadConversations(): Promise<void> {
     this.historyLoading = true;
     this.historyError = '';
     this.cdr.markForCheck();
     try {
-      const project = this.projectState.activeProject();
-      if (!project) {
-        this.conversations = [];
-        return;
-      }
-      this.conversations = await listConversations<ConversationSummary[]>(this.tauri, {
-        project,
-      });
+      const project = this.chat.activeTabProject();
+      const listed = project
+        ? await listConversations<ConversationSummary[]>(this.tauri, { project })
+        : [];
+      this.conversations = listed;
+      this.conversationsProject = project;
     } catch (err) {
       this.log.error(`[chat] loadConversations failed: ${String(err)}`);
       this.historyError = `Failed to load conversations: ${err}`;
@@ -480,11 +517,15 @@ export class ChatComponent implements OnInit, OnDestroy {
   /**
    * Delegates to the service, which owns resume so it keeps working even if this component unmounts mid-resume.
    * @param sessionId - session UUID to resume.
+   * @param project - project whose conversation list the session was chosen from.
    */
-  async resumeConversation(sessionId: string): Promise<void> {
+  async resumeConversation(
+    sessionId: string,
+    project: string | null = this.chat.activeTabProject()
+  ): Promise<void> {
     this.ui.closeSidebar();
     this.closeWorkSteps();
-    await this.chat.resumeConversation(sessionId);
+    await this.chat.resumeConversation(sessionId, project);
     this.cdr.markForCheck();
   }
 
@@ -493,7 +534,7 @@ export class ChatComponent implements OnInit, OnDestroy {
    * @param sessionId - session UUID to delete.
    */
   async deleteConversation(sessionId: string): Promise<void> {
-    const project = this.projectState.activeProject();
+    const project = this.chat.activeTabProject();
     if (!project) return;
     const wasActive = this.currentViewSessionId === sessionId;
     this.historyError = '';
@@ -511,6 +552,19 @@ export class ChatComponent implements OnInit, OnDestroy {
     } finally {
       this.cdr.markForCheck();
     }
+  }
+
+  protected retryStart(): void {
+    void this.projectState.retry(this.chat.activeTabProject());
+  }
+
+  protected startStopped(): void {
+    const project = this.chat.activeTabProject();
+    if (project !== null) void this.projectState.ensureStarted(project);
+  }
+
+  protected closeActiveTab(): void {
+    void this.chat.requestCloseTab(this.chat.activeTabId());
   }
 
   /**
@@ -573,7 +627,7 @@ export class ChatComponent implements OnInit, OnDestroy {
   async loadProjectMemory(): Promise<void> {
     this.memoryError = '';
     try {
-      const project = this.projectState.activeProject();
+      const project = this.chat.activeTabProject();
       if (!project) {
         this.projectMemory = '';
         return;

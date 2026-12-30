@@ -16,11 +16,14 @@ import { NavigationEnd, Router, RouterOutlet } from '@angular/router';
 import type { UnlistenFn } from '@tauri-apps/api/event';
 import type { Subscription } from 'rxjs';
 import { filter } from 'rxjs/operators';
-import { ProjectSwitcherComponent } from '../project-switcher/project-switcher.component';
 import { UpdateNotificationComponent } from '../update-notification/update-notification.component';
 import { ChatStateService } from '../services/chat-state.service';
 import { NotificationsService } from '../services/notifications.service';
-import { ProjectStateService } from '../services/project-state.service';
+import {
+  ProjectStateService,
+  START_PROGRESS_LABEL,
+  type ProjectStatus,
+} from '../services/project-state.service';
 import { SecretStoreService } from '../services/secret-store.service';
 import { TabSwitcherService } from '../services/tab-switcher.service';
 import { TranscriptionService } from '../services/transcription.service';
@@ -29,12 +32,24 @@ import { UiStateService } from '../services/ui-state.service';
 import { CommandPaletteComponent } from './command-palette/command-palette.component';
 import { ModalOverlayComponent } from './modal-overlay/modal-overlay.component';
 import { NavRailComponent, type NavRailEntry } from './nav-rail/nav-rail.component';
+import { UnsavedChangesModalComponent } from '../settings/unsaved-changes-modal.component';
 import { PendingChangesBarComponent } from '../shared/pending-changes-bar/pending-changes-bar.component';
 import { SpinIconComponent } from '../shared/spin-icon.component';
 import { CloudStorageModalComponent } from '../shared/cloudstorage-modal/cloudstorage-modal.component';
 import { SecretStoreDialogComponent } from './secret-store-dialog/secret-store-dialog.component';
 import { SecretStoreNoticeComponent } from './secret-store-notice/secret-store-notice.component';
 
+const APP_BLOCKING: ReadonlySet<ProjectStatus> = new Set([
+  'loading',
+  'system_check',
+  'check_failed',
+]);
+const BLOCKING_STATUS_MESSAGE: Partial<Record<ProjectStatus, string>> = {
+  loading: 'Loading...',
+  system_check: 'Running system checks...',
+  ...START_PROGRESS_LABEL,
+  no_provider: 'No LLM provider selected.',
+};
 const TRANSCRIPTION_ENTRY_ID = 'meeting-transcription';
 const BROWSER_ENTRY_ID = 'browser';
 
@@ -46,11 +61,11 @@ const BROWSER_ENTRY_ID = 'browser';
   selector: 'app-shell',
   imports: [
     RouterOutlet,
-    ProjectSwitcherComponent,
     UpdateNotificationComponent,
     NavRailComponent,
     ModalOverlayComponent,
     CommandPaletteComponent,
+    UnsavedChangesModalComponent,
     SpinIconComponent,
     CloudStorageModalComponent,
     SecretStoreDialogComponent,
@@ -63,12 +78,7 @@ const BROWSER_ENTRY_ID = 'browser';
     <div
       class="flex h-screen flex-col border-t border-[var(--line)] bg-[var(--bg)] text-[var(--ink)]"
     >
-      @if (
-        projectState.status() !== 'ready' &&
-        projectState.status() !== 'auth_required' &&
-        projectState.status() !== 'no_provider' &&
-        projectState.status() !== 'apply_required'
-      ) {
+      @if (appBlocked()) {
         @if (projectState.status() === 'check_failed') {
           <div
             class="fixed inset-0 z-[9999] flex flex-col items-center justify-center bg-[var(--bg)]"
@@ -88,29 +98,6 @@ const BROWSER_ENTRY_ID = 'browser';
             >
               Retry
             </button>
-          </div>
-        } @else if (projectState.status() === 'error') {
-          <div
-            class="mono flex items-center justify-between border-b border-red-500/40 bg-red-500/10 px-4 py-2 text-[13px] text-red-300"
-            data-testid="blocking-error"
-          >
-            <span>{{ projectState.error }}</span>
-            <div class="flex gap-2">
-              <button
-                type="button"
-                class="cursor-pointer rounded border border-red-500/50 bg-transparent px-2.5 py-0.5 text-xs text-red-300"
-                (click)="retry()"
-              >
-                Retry
-              </button>
-              <button
-                type="button"
-                class="cursor-pointer rounded border border-[var(--line)] bg-transparent px-2.5 py-0.5 text-xs text-[var(--ink-mute)]"
-                (click)="dismiss()"
-              >
-                Dismiss
-              </button>
-            </div>
           </div>
         } @else {
           <div
@@ -167,11 +154,9 @@ const BROWSER_ENTRY_ID = 'browser';
         </div>
       </div>
 
-      <!-- Project switcher dropdown — anchored to viewport, toggled by chat header / palette. -->
-      <app-project-switcher />
-
       <!-- Command palette modal — ⌘K opens, ESC (handled in shell) closes. -->
       <app-command-palette />
+      <app-unsaved-changes-modal />
     </div>
   `,
 })
@@ -198,18 +183,11 @@ export class ShellComponent implements OnInit, OnDestroy {
   private readonly entryCatalog: readonly NavRailEntry[] = [
     { id: 'chat', label: 'Chat', route: '/chat', iconName: 'message-circle', shortcut: '⌘1' },
     {
-      id: 'integrations',
-      label: 'Integrations',
-      route: '/integrations',
-      iconName: 'code',
+      id: 'projects',
+      label: 'Projects',
+      route: '/projects',
+      iconName: 'folder',
       shortcut: '⌘2',
-    },
-    {
-      id: 'plugins',
-      label: 'Plugins',
-      route: '/plugins',
-      iconName: 'cube',
-      shortcut: '⌘3',
     },
     {
       id: TRANSCRIPTION_ENTRY_ID,
@@ -260,32 +238,17 @@ export class ShellComponent implements OnInit, OnDestroy {
     return match?.id ?? '';
   });
 
+  protected readonly appBlocked = computed(() => APP_BLOCKING.has(this.projectState.status()));
+
   /** Human-readable copy for the blocking overlay, keyed off projectState.status. */
   get statusMessage(): string {
-    switch (this.projectState.status()) {
-      case 'loading':
-        return 'Loading...';
-      case 'system_check':
-        return 'Running system checks...';
-      case 'checking':
-        return 'Checking containers...';
-      case 'starting':
-        return 'Starting containers...';
-      case 'switching':
-        return 'Switching project...';
-      case 'rebuilding':
-        return 'Rebuilding container images...';
-      case 'no_provider':
-        return 'No LLM provider selected.';
-      default:
-        return '';
-    }
+    return BLOCKING_STATUS_MESSAGE[this.projectState.status()] ?? '';
   }
 
   /** Re-reads the secret store status whenever the active project changes. */
   constructor() {
     effect(() => {
-      if (this.projectState.activeProject() === null) return;
+      if (this.projectState.defaultProject() === null) return;
       untracked(() => {
         void this.secretStore.refresh();
       });
@@ -314,16 +277,8 @@ export class ShellComponent implements OnInit, OnDestroy {
     const key = event.key;
 
     if (key === 'Escape') {
-      let consumed = false;
       if (this.ui.paletteOpen()) {
         this.ui.closePalette();
-        consumed = true;
-      }
-      if (this.ui.projectSwitcherOpen()) {
-        this.ui.closeProjectSwitcher();
-        consumed = true;
-      }
-      if (consumed) {
         event.preventDefault();
       }
       return;
@@ -346,11 +301,7 @@ export class ShellComponent implements OnInit, OnDestroy {
         return;
       case '2':
         event.preventDefault();
-        void this.router.navigateByUrl('/integrations');
-        return;
-      case '3':
-        event.preventDefault();
-        void this.router.navigateByUrl('/plugins');
+        void this.router.navigateByUrl('/projects');
         return;
       case '4':
         event.preventDefault();
@@ -388,9 +339,13 @@ export class ShellComponent implements OnInit, OnDestroy {
         return;
       case 't':
       case 'n':
-        if (this.chat.canOpenTab()) {
+        if (this.chat.newTabBlockedReason() === '') {
           event.preventDefault();
-          void this.chat.openTab();
+          if (event.shiftKey && key.toLowerCase() === 'n') {
+            if (this.chatViewReady()) this.ui.requestNewTabMenu();
+          } else {
+            void this.chat.openTabInCurrentProject();
+          }
         }
         return;
       case 'w':
@@ -406,20 +361,9 @@ export class ShellComponent implements OnInit, OnDestroy {
     }
   }
 
-  /** Retries the container lifecycle (used by the error banner). */
-  retry(): void {
-    void this.projectState.retry();
-  }
-
   /** Retries the system check (prereqs + security) on check_failed. */
   retryCheck(): void {
     this.projectState.ensureContainersRunning();
-  }
-
-  /** Clears the active error banner. */
-  async dismiss(): Promise<void> {
-    await this.projectState.dismissError();
-    this.cdr.markForCheck();
   }
 
   /** Tears down the projectState, router, notification-click and Ctrl+Tab key subscriptions. */
@@ -483,13 +427,12 @@ export class ShellComponent implements OnInit, OnDestroy {
       !event.altKey &&
       this.chatViewReady() &&
       !this.ui.paletteOpen() &&
-      !this.ui.projectSwitcherOpen() &&
       this.dialogs.openDialogs.length === 0 &&
       this.document.querySelector('[aria-modal="true"], .cdk-overlay-backdrop-showing') === null
     );
   }
 
   private chatViewReady(): boolean {
-    return this.activeViewId() === 'chat' && this.projectState.status() === 'ready';
+    return this.activeViewId() === 'chat' && this.chat.activeTabStatus() === 'ready';
   }
 }

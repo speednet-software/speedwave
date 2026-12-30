@@ -139,13 +139,7 @@ mod tests {
         let machine = read_json(&tmp.path().join("settings.json"));
         assert_eq!(
             keys(&machine),
-            vec![
-                "active_project",
-                "projects",
-                "selected_ide",
-                "telemetry",
-                "ui"
-            ]
+            vec!["default_project", "projects", "telemetry", "ui"]
         );
         assert_eq!(
             machine["projects"],
@@ -155,11 +149,7 @@ mod tests {
                 {"name": "sandbox", "dir": "/work/sandbox"},
             ])
         );
-        assert_eq!(machine["active_project"], json!("acme-billing"));
-        assert_eq!(
-            machine["selected_ide"],
-            json!({"ide_name": "Example IDE", "port": 41234})
-        );
+        assert_eq!(machine["default_project"], json!("acme-billing"));
         assert_eq!(
             machine["ui"],
             json!({
@@ -266,7 +256,14 @@ mod tests {
         assert_eq!(integrations["slack_message_footer"], json!(false));
 
         let billing = read_json(&tmp.path().join("projects/acme-billing/settings.json"));
-        assert_eq!(keys(&billing), vec!["claude", "integrations"]);
+        assert_eq!(
+            keys(&billing),
+            vec!["claude", "integrations", "selected_ide"]
+        );
+        assert_eq!(
+            billing["selected_ide"],
+            json!({"ide_name": "Example IDE", "port": 41234})
+        );
         assert_eq!(billing["claude"]["env"], json!({"TEAM": "billing"}));
         assert_eq!(billing["claude"]["llm"]["provider"], json!("anthropic"));
         assert_eq!(

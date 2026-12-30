@@ -10,7 +10,6 @@ import {
   setNotificationPrefs,
 } from './tauri-commands.generated';
 import { ChatStateService } from './chat-state.service';
-import { ProjectStateService } from './project-state.service';
 import {
   NOTIFICATION_ACTIVATED_EVENT,
   type NotificationPermission,
@@ -25,7 +24,6 @@ export class NotificationsService {
   private readonly tauri = inject(TauriService);
   private readonly router = inject(Router);
   private readonly chat = inject(ChatStateService);
-  private readonly projectState = inject(ProjectStateService);
 
   /**
    * Reads the switches and the OS permission; never prompts.
@@ -61,7 +59,7 @@ export class NotificationsService {
   }
 
   /**
-   * Routes every clicked notification to its chat tab; one from another project leaves the view as it is.
+   * Routes every clicked notification to its chat tab.
    * @returns Stops listening.
    */
   listenForActivation(): Promise<UnlistenFn> {
@@ -71,7 +69,6 @@ export class NotificationsService {
   }
 
   private async openTarget(target: NotificationTarget): Promise<void> {
-    if (target.project !== this.projectState.activeProject()) return;
     await this.router.navigateByUrl('/chat');
     this.chat.activateTab(target.tab_id);
   }

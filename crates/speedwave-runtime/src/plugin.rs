@@ -296,8 +296,7 @@ impl PluginManifest {
     }
 }
 
-/// Host-bridge declaration in `plugin.json`. Desktop reads this at startup and spawns a
-/// `HostBridge` per these fields; `compose::apply_plugins_from_verified` injects `{url_env}`/`{token_env}`.
+/// Host-bridge declaration in `plugin.json`.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct HostBridgeManifest {
     /// Env var name for the bridge URL injected into the container worker.
@@ -321,10 +320,10 @@ pub struct HostBridgeManifest {
     pub pending_slot_timeout_secs: Option<u64>,
     /// Display name written into the lock file's `ideName` field.
     pub display_name: String,
-    /// Preferred loopback port. Hard-fails if busy. `None` → kernel picks.
+    /// Ignored, kept so older manifests load.
     #[serde(default)]
     pub preferred_port: Option<u16>,
-    /// Persist token in `plugin-state/<slug>/bridge-token` (chmod 0600).
+    /// Ignored, kept so older manifests load.
     #[serde(default)]
     pub persistent_token: bool,
 }
@@ -422,55 +421,6 @@ fn plugin_state_base_for(plugins_dir: &Path) -> PathBuf {
 
 fn plugin_state_dir_for(plugins_dir: &Path, slug: &str) -> PathBuf {
     plugin_state_base_for(plugins_dir).join(slug)
-}
-
-/// Public SSOT for a plugin's mutable state directory.
-pub fn plugin_state_dir(slug: &str) -> PathBuf {
-    match plugins_base_dir() {
-        Ok(p) => plugin_state_dir_for(&p, slug),
-        Err(e) => {
-            log::warn!(
-                "plugin_state_dir[{slug}]: plugins_base_dir failed ({e}); using data_dir fallback"
-            );
-            consts::data_dir().join("plugin-state").join(slug)
-        }
-    }
-}
-
-/// Filename of a plugin's persisted host-bridge auth token under `plugin-state/<slug>/`. SSOT:
-/// Desktop's `HostBridge` writes it, the CLI compose builder reads it back (ADR-063, ADR-074).
-pub const BRIDGE_TOKEN_FILENAME: &str = "bridge-token";
-
-pub(crate) fn read_persistent_bridge_token_from(plugins_dir: &Path, slug: &str) -> Option<String> {
-    read_bridge_token_at(&plugin_state_dir_for(plugins_dir, slug).join(BRIDGE_TOKEN_FILENAME))
-}
-
-fn read_bridge_token_at(path: &Path) -> Option<String> {
-    if path
-        .symlink_metadata()
-        .is_ok_and(|m| m.file_type().is_symlink())
-    {
-        log::warn!("bridge token at {} is a symlink; ignoring", path.display());
-        return None;
-    }
-    let raw = match std::fs::read_to_string(path) {
-        Ok(s) => s,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
-        Err(e) => {
-            log::warn!("bridge token unreadable at {}: {e}", path.display());
-            return None;
-        }
-    };
-    let token = raw.trim();
-    if token.is_empty() {
-        log::warn!("bridge token at {} is empty; ignoring", path.display());
-        return None;
-    }
-    if uuid::Uuid::parse_str(token).is_err() {
-        log::warn!("bridge token at {} is not a UUID; ignoring", path.display());
-        return None;
-    }
-    Some(token.to_string())
 }
 
 fn image_pending_marker_for(plugins_dir: &Path, slug: &str) -> PathBuf {
@@ -1411,16 +1361,6 @@ fn validate_host_bridge_manifest(bridge: &HostBridgeManifest) -> anyhow::Result<
             );
         }
     }
-    if let Some(port) = bridge.preferred_port {
-        if port <= 1023 {
-            anyhow::bail!("host_bridge.preferred_port must be > 1023, got {port}");
-        }
-    }
-    if bridge.persistent_token && bridge.preferred_port.is_none() {
-        log::warn!(
-            "host_bridge: persistent_token=true without preferred_port — companion app's saved URL becomes stale on every Speedwave restart"
-        );
-    }
     Ok(())
 }
 
@@ -1736,6 +1676,9 @@ fn remove_plugin_with_base(
             );
         }
     }
+    if let Some(data_dir) = plugins_dir.parent() {
+        crate::plugin_bridge::remove_plugin_lock_dirs_in(data_dir, slug);
+    }
     log::info!("Removed plugin '{}'", slug);
 
     if let (Some(rt), Some(manifest)) = (runtime, manifest_for_image) {
@@ -1971,6 +1914,47 @@ pub fn list_for_ui() -> Vec<PluginListEntry> {
             Vec::new()
         }
     }
+}
+
+/// Entry of the plugin named by `key`, a service id or a slug.
+pub fn entry_for_key<'a>(entries: &'a [PluginListEntry], key: &str) -> Option<&'a PluginListEntry> {
+    entries.iter().find(|entry| {
+        entry
+            .manifest
+            .as_ref()
+            .is_some_and(|m| m.service_id.as_deref() == Some(key) || m.slug == key)
+    })
+}
+
+/// Slug of the installed plugin named by `key`.
+pub fn slug_for_key(key: &str) -> Option<String> {
+    entry_for_key(&list_for_ui(), key).map(|entry| entry.slug.clone())
+}
+
+/// Whether the plugin `slug` is installed under `data_dir`. An unreadable plugins directory and
+/// an install of the plugin in progress are errors.
+pub fn is_installed_in(data_dir: &Path, slug: &str) -> anyhow::Result<bool> {
+    let entries = match std::fs::read_dir(plugins_base_dir_in(data_dir)) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => anyhow::bail!("the plugins directory is unreadable: {e}"),
+    };
+    let names = entries
+        .map(|entry| entry.map(|entry| entry.file_name().to_string_lossy().into_owned()))
+        .collect::<std::io::Result<Vec<String>>>()?;
+    let installed = names.iter().any(|name| name == slug);
+    let in_progress = names.iter().any(|name| is_install_step_of(name, slug));
+    anyhow::ensure!(
+        installed || !in_progress,
+        "an install of plugin '{slug}' is in progress"
+    );
+    Ok(installed)
+}
+
+fn is_install_step_of(dir_name: &str, slug: &str) -> bool {
+    dir_name
+        .strip_prefix(slug)
+        .is_some_and(|rest| rest.starts_with(".installing.") || rest.starts_with(".removing."))
 }
 
 /// Manifest of an installed plugin whose signature verified.
@@ -2934,71 +2918,6 @@ mod tests {
         }
     }
 
-    const FIXTURE_UUID: &str = "11111111-2222-3333-4444-555555555555";
-
-    #[test]
-    fn bridge_token_filename_is_stable_on_disk_contract() {
-        assert_eq!(BRIDGE_TOKEN_FILENAME, "bridge-token");
-    }
-
-    #[test]
-    fn bridge_token_reader_validates_and_resolves_plugin_state_path() {
-        let dir = tempfile::tempdir().unwrap();
-        let plugins_dir = dir.path().join("plugins");
-        let slug = "example-plugin";
-
-        assert_eq!(read_persistent_bridge_token_from(&plugins_dir, slug), None);
-
-        let wrong = plugins_dir.join(slug);
-        std::fs::create_dir_all(&wrong).unwrap();
-        std::fs::write(wrong.join(BRIDGE_TOKEN_FILENAME), FIXTURE_UUID).unwrap();
-        assert_eq!(read_persistent_bridge_token_from(&plugins_dir, slug), None);
-
-        let state = plugin_state_dir_for(&plugins_dir, slug);
-        std::fs::create_dir_all(&state).unwrap();
-        let token_path = state.join(BRIDGE_TOKEN_FILENAME);
-        std::fs::write(&token_path, format!("{FIXTURE_UUID}\n")).unwrap();
-        assert_eq!(
-            read_persistent_bridge_token_from(&plugins_dir, slug).as_deref(),
-            Some(FIXTURE_UUID)
-        );
-
-        std::fs::write(&token_path, "   \n").unwrap();
-        assert_eq!(read_persistent_bridge_token_from(&plugins_dir, slug), None);
-
-        std::fs::write(&token_path, "not-a-uuid\ninjected: value").unwrap();
-        assert_eq!(read_persistent_bridge_token_from(&plugins_dir, slug), None);
-    }
-
-    #[test]
-    fn bridge_token_reader_returns_none_on_non_notfound_error() {
-        let dir = tempfile::tempdir().unwrap();
-        let plugins_dir = dir.path().join("plugins");
-        let state = plugin_state_dir_for(&plugins_dir, "example-plugin");
-        std::fs::create_dir_all(state.join(BRIDGE_TOKEN_FILENAME)).unwrap();
-        assert_eq!(
-            read_persistent_bridge_token_from(&plugins_dir, "example-plugin"),
-            None
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn bridge_token_reader_rejects_symlink() {
-        let dir = tempfile::tempdir().unwrap();
-        let plugins_dir = dir.path().join("plugins");
-        let state = plugin_state_dir_for(&plugins_dir, "example-plugin");
-        std::fs::create_dir_all(&state).unwrap();
-        let target = dir.path().join("real-token");
-        std::fs::write(&target, FIXTURE_UUID).unwrap();
-        std::os::unix::fs::symlink(&target, state.join(BRIDGE_TOKEN_FILENAME)).unwrap();
-        assert_eq!(
-            read_persistent_bridge_token_from(&plugins_dir, "example-plugin"),
-            None
-        );
-        assert_eq!(read_bridge_token_at(&target).as_deref(), Some(FIXTURE_UUID));
-    }
-
     #[test]
     fn test_manifest_serde_roundtrip() {
         let manifest = PluginManifest {
@@ -3163,6 +3082,18 @@ mod tests {
             .to_string();
         assert!(err.contains("built-in service ID"), "{err}");
 
+        manifest.service_id = None;
+        let err = validate_manifest(&manifest, tmp.path())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("built-in service ID"), "{err}");
+    }
+
+    #[test]
+    fn validate_manifest_rejects_ide_as_slug() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut manifest = manifest_with_validation(None);
+        manifest.slug = "ide".to_string();
         manifest.service_id = None;
         let err = validate_manifest(&manifest, tmp.path())
             .unwrap_err()
@@ -4525,6 +4456,47 @@ mod tests {
         );
     }
 
+    fn listed(slug: &str, service_id: Option<&str>) -> PluginListEntry {
+        let manifest: PluginManifest = serde_json::from_value(serde_json::json!({
+            "name": slug,
+            "slug": slug,
+            "service_id": service_id,
+            "version": "1.0.0",
+            "description": "x",
+        }))
+        .unwrap();
+        PluginListEntry::verified(slug.to_string(), PathBuf::from(slug), manifest, None)
+    }
+
+    #[test]
+    fn a_key_names_the_plugin_by_its_service_id_or_its_slug() {
+        let entries = vec![listed("figma", Some("figma-mcp")), listed("plain", None)];
+
+        let by_service_id = entry_for_key(&entries, "figma-mcp").map(|e| e.slug.as_str());
+        let by_slug = entry_for_key(&entries, "figma").map(|e| e.slug.as_str());
+        let plain = entry_for_key(&entries, "plain").map(|e| e.slug.as_str());
+
+        assert_eq!(by_service_id, Some("figma"));
+        assert_eq!(by_slug, Some("figma"));
+        assert_eq!(plain, Some("plain"));
+    }
+
+    #[test]
+    fn a_key_that_names_no_plugin_or_a_plugin_without_a_manifest_matches_nothing() {
+        let mut entries = vec![listed("figma", Some("figma-mcp"))];
+        entries.push(PluginListEntry::failed(
+            "broken".to_string(),
+            PathBuf::from("broken"),
+            VerificationStatus::ManifestInvalid,
+            "bad".to_string(),
+            None,
+        ));
+
+        assert!(entry_for_key(&entries, "ghost").is_none());
+        assert!(entry_for_key(&entries, "broken").is_none());
+        assert!(entry_for_key(&[], "figma").is_none());
+    }
+
     #[test]
     fn test_list_for_ui_reports_dir_slug_mismatch() {
         let _g = UnsignedBypassGuard::new();
@@ -4651,6 +4623,44 @@ mod tests {
 
         list_verified_from_dir(&plugins)
             .expect_err("list_verified must reject when any plugin's signature is invalid");
+    }
+
+    #[test]
+    fn a_plugin_is_installed_when_its_directory_exists() {
+        let tmp = tempfile::tempdir().unwrap();
+        let plugins = plugins_base_dir_in(tmp.path());
+        std::fs::create_dir_all(plugins.join("figma")).unwrap();
+        std::fs::create_dir_all(plugins.join("figma-pro.installing.abc")).unwrap();
+
+        assert!(is_installed_in(tmp.path(), "figma").unwrap());
+        assert!(!is_installed_in(tmp.path(), "other").unwrap());
+        assert!(!is_installed_in(tmp.path(), "fig").unwrap());
+    }
+
+    #[test]
+    fn no_plugin_is_installed_without_a_plugins_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+
+        assert!(!is_installed_in(tmp.path(), "figma").unwrap());
+    }
+
+    #[test]
+    fn whether_a_plugin_is_installed_is_unknown_while_its_update_swaps_the_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let plugins = plugins_base_dir_in(tmp.path());
+        std::fs::create_dir_all(plugins.join("figma.removing.abc")).unwrap();
+        std::fs::create_dir_all(plugins.join("figma.installing.def")).unwrap();
+
+        assert!(is_installed_in(tmp.path(), "figma").is_err());
+        assert!(!is_installed_in(tmp.path(), "other").unwrap());
+    }
+
+    #[test]
+    fn whether_a_plugin_is_installed_is_unknown_when_the_plugins_directory_is_unreadable() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(plugins_base_dir_in(tmp.path()), "not a directory").unwrap();
+
+        assert!(is_installed_in(tmp.path(), "figma").is_err());
     }
 
     #[test]
@@ -5179,6 +5189,21 @@ mod tests {
 
         remove_plugin_with_base("no-runtime", &plugins_dir, None).unwrap();
         assert!(!plugins_dir.join("no-runtime").exists());
+    }
+
+    #[test]
+    fn test_remove_plugin_removes_its_empty_bridge_lock_directories() {
+        let tmp = tempfile::tempdir().unwrap();
+        let plugins_dir = tmp.path().join("plugins");
+        write_plugin_dir(&plugins_dir, "bridged", false);
+        let lock_root = tmp.path().join("plugin-bridge");
+        std::fs::create_dir_all(lock_root.join("resql").join("bridged")).unwrap();
+        std::fs::create_dir_all(lock_root.join("resql").join("other")).unwrap();
+
+        remove_plugin_with_base("bridged", &plugins_dir, None).unwrap();
+
+        assert!(!lock_root.join("resql").join("bridged").exists());
+        assert!(lock_root.join("resql").join("other").exists());
     }
 
     #[test]
@@ -7372,15 +7397,6 @@ mod tests {
     }
 
     #[test]
-    fn test_validate_manifest_accepts_preferred_port_60123() {
-        let mut bridge = fixture_host_bridge_manifest_with(valid_roles(), "X_URL", "X_TOKEN", "X");
-        bridge.preferred_port = Some(60123);
-        let manifest = fixture_manifest_with_host_bridge(bridge);
-        let tmp = tempfile::tempdir().unwrap();
-        validate_manifest(&manifest, tmp.path()).expect("preferred_port 60123 must pass");
-    }
-
-    #[test]
     fn test_plugin_state_dir_returns_plugin_state_path_for_slug() {
         let tmp = tempfile::tempdir().unwrap();
         let plugins_dir = tmp.path().join("plugins");
@@ -7393,36 +7409,28 @@ mod tests {
         assert!(dir.ends_with("my-plugin"));
     }
 
-    #[test]
-    fn test_validate_manifest_accepts_preferred_port_1024() {
+    fn bridge_manifest_validates_with(preferred_port: Option<u16>, persistent_token: bool) {
         let mut bridge = fixture_host_bridge_manifest_with(valid_roles(), "X_URL", "X_TOKEN", "X");
-        bridge.preferred_port = Some(1024);
+        bridge.preferred_port = preferred_port;
+        bridge.persistent_token = persistent_token;
         let manifest = fixture_manifest_with_host_bridge(bridge);
         let tmp = tempfile::tempdir().unwrap();
-        validate_manifest(&manifest, tmp.path()).expect("preferred_port 1024 boundary must pass");
+        validate_manifest(&manifest, tmp.path()).unwrap();
     }
 
     #[test]
-    fn test_validate_manifest_rejects_preferred_port_below_1024() {
-        let mut bridge = fixture_host_bridge_manifest_with(valid_roles(), "X_URL", "X_TOKEN", "X");
-        bridge.preferred_port = Some(80);
-        let manifest = fixture_manifest_with_host_bridge(bridge);
-        let tmp = tempfile::tempdir().unwrap();
-        let err = validate_manifest(&manifest, tmp.path())
-            .expect_err("preferred_port 80 must be rejected");
-        assert!(
-            err.to_string().contains("> 1023"),
-            "expected port-range rejection, got: {err}"
-        );
+    fn a_preferred_port_and_a_persistent_token_validate() {
+        bridge_manifest_validates_with(Some(60123), true);
     }
 
     #[test]
-    fn test_validate_manifest_accepts_persistent_token_true() {
-        let mut bridge = fixture_host_bridge_manifest_with(valid_roles(), "X_URL", "X_TOKEN", "X");
-        bridge.persistent_token = true;
-        let manifest = fixture_manifest_with_host_bridge(bridge);
-        let tmp = tempfile::tempdir().unwrap();
-        validate_manifest(&manifest, tmp.path()).expect("persistent_token true must pass");
+    fn a_persistent_token_without_a_preferred_port_validates() {
+        bridge_manifest_validates_with(None, true);
+    }
+
+    #[test]
+    fn a_preferred_port_below_1024_validates() {
+        bridge_manifest_validates_with(Some(80), false);
     }
 
     #[test]

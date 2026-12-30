@@ -1,3 +1,4 @@
+use crate::project_cmd::check_registered_project;
 use crate::types::check_project;
 use speedwave_runtime::api::config;
 use speedwave_runtime::api::consts;
@@ -235,9 +236,13 @@ pub async fn peek_plugin_manifest(
 #[tauri::command]
 pub async fn install_plugin(
     zip_path: String,
+    project: Option<String>,
     app_handle: tauri::AppHandle,
 ) -> Result<String, String> {
     log::info!("installing plugin from {zip_path}");
+    if let Some(project) = project.as_deref() {
+        check_registered_project(project)?;
+    }
     let path = std::path::PathBuf::from(&zip_path);
     if !path.exists() {
         return Err(format!("File not found: {}", zip_path));
@@ -267,16 +272,12 @@ pub async fn install_plugin(
     if should_auto_enable {
         let plugin_key = manifest.service_id.as_deref().unwrap_or(&manifest.slug);
         let plugin_key = plugin_key.to_string();
-        let active = settings::load_machine()
-            .map_err(|e| e.to_string())?
-            .settings
-            .active_project;
-        if let Some(active) = active {
-            set_plugin_enabled_in_config(&active, &plugin_key, true)?;
-        }
+        enable_in_project(
+            project.as_deref(),
+            &plugin_key,
+            &set_plugin_enabled_in_config,
+        )?;
     }
-
-    crate::bridges::plugin_bridge_manager::respawn_for(&manifest.slug, &app_handle);
 
     Ok(match outcome {
         plugin::InstallOutcome::Installed(m) => {
@@ -306,6 +307,7 @@ pub fn remove_plugin(slug: String) -> Result<(), String> {
     let rt_ref: Option<&speedwave_runtime::api::runtime::LockedRuntime> =
         if rt.is_available() { Some(&rt) } else { None };
     plugin::remove_plugin(&slug, rt_ref).map_err(|e| e.to_string())?;
+    crate::bridges::plugin_bridge_manager::stop_for(&slug);
 
     let project_names: Vec<String> = settings::load_machine()
         .map_err(|e| e.to_string())?
@@ -365,13 +367,7 @@ pub fn set_plugin_enabled(
 
     if enabled {
         let entries = plugin::list_for_ui();
-        let matches_id = |m: &plugin::PluginManifest| {
-            m.service_id.as_deref() == Some(&service_id) || m.slug == service_id
-        };
-        let candidate = entries
-            .iter()
-            .find(|e| e.manifest.as_ref().map(matches_id).unwrap_or(false));
-        match candidate {
+        match plugin::entry_for_key(&entries, &service_id) {
             None => {
                 return Err(format!(
                     "no installed plugin with service_id '{}'",
@@ -391,7 +387,26 @@ pub fn set_plugin_enabled(
         }
     }
 
-    set_plugin_enabled_in_config(&project, &service_id, enabled)
+    let saved = set_plugin_enabled_in_config(&project, &service_id, enabled);
+    if saved.is_ok() && !enabled {
+        stop_bridge_of(&project, &service_id);
+    }
+    saved
+}
+
+fn stop_bridge_of(project: &str, plugin_key: &str) {
+    match plugin::slug_for_key(plugin_key) {
+        Some(slug) => crate::bridges::plugin_bridge_manager::stop_one(project, &slug),
+        None => log::warn!("no installed plugin to stop the bridge of in project '{project}'"),
+    }
+}
+
+fn enable_in_project(
+    project: Option<&str>,
+    plugin_key: &str,
+    enable: &dyn Fn(&str, &str, bool) -> Result<(), String>,
+) -> Result<(), String> {
+    project.map_or(Ok(()), |project| enable(project, plugin_key, true))
 }
 
 pub(crate) fn set_plugin_enabled_in_config(
@@ -557,6 +572,37 @@ mod tests {
     use speedwave_secret_store::{secret_exists_in, SecretName, SecretStore};
 
     const SENTINEL: &str = "SENTINEL-997-plugins";
+
+    #[test]
+    fn an_installed_plugin_is_enabled_in_the_given_project_only() {
+        let enabled = std::cell::RefCell::new(Vec::<(String, String, bool)>::new());
+
+        let result = enable_in_project(Some("alpha"), "svc", &|project, key, on| {
+            enabled
+                .borrow_mut()
+                .push((project.to_string(), key.to_string(), on));
+            Ok(())
+        });
+
+        assert_eq!(result, Ok(()));
+        assert_eq!(
+            *enabled.borrow(),
+            vec![("alpha".to_string(), "svc".to_string(), true)]
+        );
+    }
+
+    #[test]
+    fn an_installed_plugin_is_enabled_in_no_project_when_none_is_given() {
+        let calls = std::cell::Cell::new(0u32);
+
+        let result = enable_in_project(None, "svc", &|_, _, _| {
+            calls.set(calls.get() + 1);
+            Ok(())
+        });
+
+        assert_eq!(result, Ok(()));
+        assert_eq!(calls.get(), 0);
+    }
 
     fn plain_field(key: &str, oauth_flow: bool, pattern: Option<&str>) -> plugin::AuthFieldDef {
         plugin::AuthFieldDef {
@@ -1093,16 +1139,6 @@ mod tests {
         assert!(!seed.starts_with(&tokens), "seed must not be under tokens/");
         assert!(seed.starts_with(base.join(consts::OAUTH_SUBDIR)));
         assert!(seed.to_string_lossy().ends_with("my-plugin.seed.json"));
-    }
-
-    #[test]
-    fn set_plugin_enabled_rejects_unknown_service_id() {
-        let service_id = "nonexistent-plugin";
-        let manifests: Vec<plugin::PluginManifest> = vec![];
-        let found = manifests
-            .iter()
-            .any(|m| m.service_id.as_deref() == Some(service_id) || m.slug == service_id);
-        assert!(!found, "unknown service_id should not match any manifest");
     }
 
     #[test]
