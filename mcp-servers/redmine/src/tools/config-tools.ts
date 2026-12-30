@@ -66,7 +66,7 @@ const getMappingsTool: Tool = {
 const getConfigTool: Tool = {
   name: 'getConfig',
   description:
-    'Get project configuration (default project_id, project_name, Redmine URL). project_name is auto-fetched from the Redmine API at startup when absent from config.',
+    'Get project configuration (default project_id, project_name, Redmine URL). project_name is fetched from the Redmine API on first use when absent from config.',
   annotations: READ_ONLY_ANNOTATIONS,
   _meta: { [META_KEYS.DEFER_LOADING]: true },
   keywords: ['redmine', 'config', 'configuration', 'project', 'url', 'settings'],
