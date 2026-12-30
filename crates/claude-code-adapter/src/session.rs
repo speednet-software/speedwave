@@ -123,6 +123,51 @@ impl Config {
     }
 }
 
+/// Runs the adapter: writes `ready`, then serves the messages of the core on `input` until it closes.
+pub fn run<R, W>(config: Config, input: R, output: W) -> io::Result<()>
+where
+    R: BufRead + Send + 'static,
+    W: Write,
+{
+    let (events, inbox) = mpsc::channel();
+    spawn_core_reader(input, events.clone());
+    let mut adapter = Adapter::new(config, output, events);
+    adapter.send(&AdapterMessage::Ready {
+        protocol_version: PROTOCOL_VERSION,
+    })?;
+    let mut open = true;
+    while open {
+        let wait = adapter
+            .pending
+            .next_deadline()
+            .map_or(IDLE_WAIT, |d| d.saturating_duration_since(Instant::now()));
+        match inbox.recv_timeout(wait) {
+            Ok(event) => open = adapter.handle(event)?,
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => open = false,
+        }
+        adapter.expire()?;
+    }
+    adapter.shutdown()
+}
+
+fn spawn_core_reader<R: BufRead + Send + 'static>(mut input: R, events: Sender<Event>) {
+    std::thread::spawn(move || {
+        let mut reading = true;
+        while reading {
+            reading = match read_line(&mut input, MAX_LINE_BYTES) {
+                Ok(Some(line)) => events.send(Event::Core(line)).is_ok(),
+                Ok(None) => false,
+                Err(error) => {
+                    log::warn!("reading the core input failed: {}", error.kind());
+                    false
+                }
+            };
+        }
+        let _ = events.send(Event::CoreClosed);
+    });
+}
+
 impl<W: Write> Adapter<W> {
     fn new(config: Config, out: W, events: Sender<Event>) -> Self {
         let mut pending = PendingControls::default();
@@ -808,51 +853,6 @@ fn is_plugin_slug(slug: &str) -> bool {
     chars.next().is_some_and(|c| c.is_ascii_lowercase())
         && slug.len() <= 64
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-}
-
-/// Runs the adapter: writes `ready`, then serves the messages of the core on `input` until it closes.
-pub fn run<R, W>(config: Config, input: R, output: W) -> io::Result<()>
-where
-    R: BufRead + Send + 'static,
-    W: Write,
-{
-    let (events, inbox) = mpsc::channel();
-    spawn_core_reader(input, events.clone());
-    let mut adapter = Adapter::new(config, output, events);
-    adapter.send(&AdapterMessage::Ready {
-        protocol_version: PROTOCOL_VERSION,
-    })?;
-    let mut open = true;
-    while open {
-        let wait = adapter
-            .pending
-            .next_deadline()
-            .map_or(IDLE_WAIT, |d| d.saturating_duration_since(Instant::now()));
-        match inbox.recv_timeout(wait) {
-            Ok(event) => open = adapter.handle(event)?,
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => open = false,
-        }
-        adapter.expire()?;
-    }
-    adapter.shutdown()
-}
-
-fn spawn_core_reader<R: BufRead + Send + 'static>(mut input: R, events: Sender<Event>) {
-    std::thread::spawn(move || {
-        let mut reading = true;
-        while reading {
-            reading = match read_line(&mut input, MAX_LINE_BYTES) {
-                Ok(Some(line)) => events.send(Event::Core(line)).is_ok(),
-                Ok(None) => false,
-                Err(error) => {
-                    log::warn!("reading the core input failed: {}", error.kind());
-                    false
-                }
-            };
-        }
-        let _ = events.send(Event::CoreClosed);
-    });
 }
 
 fn spawn_claude_reader(stdout: ChildStdout, generation: u64, events: Sender<Event>) {

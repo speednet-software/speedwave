@@ -12,21 +12,6 @@ type Listing = Result<Vec<SlashCommand>, OperationError>;
 
 static LISTINGS: LazyLock<Listings> = LazyLock::new(Listings::default);
 
-/// The commands the harness of the project accepts, listed by a short-lived adapter, so it works without a chat session and while one is busy.
-pub fn list_commands_without_session(
-    runtime: &crate::runtime::LockedRuntime,
-    project: &str,
-) -> Result<Vec<SlashCommand>, OperationError> {
-    LISTINGS.list(project, |refresh| {
-        list_in_short_lived_adapter(runtime, project, refresh)
-    })
-}
-
-/// Drops the cached listing of the project, retires a listing in flight for it, and makes the next listing bypass the adapter's own cache.
-pub fn invalidate_commands(project: &str) {
-    LISTINGS.invalidate(project);
-}
-
 #[derive(Default)]
 struct Listings {
     state: Mutex<State>,
@@ -55,6 +40,27 @@ enum Role {
     Answered(Listing),
     Leader { flight: Arc<Flight>, refresh: bool },
     Follower(Arc<Flight>),
+}
+
+struct Leading<'a> {
+    listings: &'a Listings,
+    project: &'a str,
+    flight: &'a Arc<Flight>,
+}
+
+/// The commands the harness of the project accepts, listed by a short-lived adapter, so it works without a chat session and while one is busy.
+pub fn list_commands_without_session(
+    runtime: &crate::runtime::LockedRuntime,
+    project: &str,
+) -> Result<Vec<SlashCommand>, OperationError> {
+    LISTINGS.list(project, |refresh| {
+        list_in_short_lived_adapter(runtime, project, refresh)
+    })
+}
+
+/// Drops the cached listing of the project, retires a listing in flight for it, and makes the next listing bypass the adapter's own cache.
+pub fn invalidate_commands(project: &str) {
+    LISTINGS.invalidate(project);
 }
 
 impl Listings {
@@ -125,12 +131,6 @@ fn lead_flight(state: &mut State, project: &str, generation: u64) -> Role {
         .insert(project.to_string(), Arc::clone(&flight));
     let refresh = state.refresh_next.remove(project);
     Role::Leader { flight, refresh }
-}
-
-struct Leading<'a> {
-    listings: &'a Listings,
-    project: &'a str,
-    flight: &'a Arc<Flight>,
 }
 
 impl Leading<'_> {

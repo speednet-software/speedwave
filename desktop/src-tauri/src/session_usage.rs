@@ -78,16 +78,6 @@ pub(crate) struct ContextCategory {
     pub(crate) kind: Option<ContextKind>,
 }
 
-impl ContextCategory {
-    fn is_drawn(&self) -> bool {
-        self.tokens > 0
-            && match self.kind {
-                Some(kind) => kind == ContextKind::Used,
-                None => self.name != FREE_SPACE_CATEGORY && !self.is_deferred,
-            }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct ContextUsage {
     pub(crate) model: String,
@@ -101,6 +91,16 @@ pub(crate) struct ContextUsage {
 }
 
 const FREE_SPACE_CATEGORY: &str = "Free space";
+
+impl ContextCategory {
+    fn is_drawn(&self) -> bool {
+        self.tokens > 0
+            && match self.kind {
+                Some(kind) => kind == ContextKind::Used,
+                None => self.name != FREE_SPACE_CATEGORY && !self.is_deferred,
+            }
+    }
+}
 
 impl ContextUsage {
     pub(crate) fn drawn_categories_only(mut self) -> Self {

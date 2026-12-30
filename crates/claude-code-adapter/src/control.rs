@@ -30,6 +30,35 @@ pub struct Timeouts {
     pub generate_title: Duration,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Request<'a> {
+    Query(ControlQuery),
+    SetModel(&'a str),
+    ApplyEffort(&'a str),
+    GenerateTitle(&'a str),
+}
+
+struct Waiting {
+    subtype: &'static str,
+    timeout: Duration,
+    deadline: Instant,
+}
+
+pub(crate) enum Routed {
+    Reply {
+        request_id: String,
+        result: ControlResult,
+    },
+    Unmatched,
+    Malformed,
+}
+
+#[derive(Default)]
+pub(crate) struct PendingControls {
+    by_id: HashMap<String, Waiting>,
+    closed: bool,
+}
+
 impl Default for Timeouts {
     fn default() -> Self {
         Self {
@@ -41,14 +70,6 @@ impl Default for Timeouts {
             generate_title: Duration::from_secs(30),
         }
     }
-}
-
-#[derive(Clone, Copy)]
-pub(crate) enum Request<'a> {
-    Query(ControlQuery),
-    SetModel(&'a str),
-    ApplyEffort(&'a str),
-    GenerateTitle(&'a str),
 }
 
 impl Request<'_> {
@@ -105,27 +126,6 @@ impl Request<'_> {
             }),
         }
     }
-}
-
-struct Waiting {
-    subtype: &'static str,
-    timeout: Duration,
-    deadline: Instant,
-}
-
-pub(crate) enum Routed {
-    Reply {
-        request_id: String,
-        result: ControlResult,
-    },
-    Unmatched,
-    Malformed,
-}
-
-#[derive(Default)]
-pub(crate) struct PendingControls {
-    by_id: HashMap<String, Waiting>,
-    closed: bool,
 }
 
 impl PendingControls {

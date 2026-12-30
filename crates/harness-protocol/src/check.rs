@@ -43,6 +43,8 @@ pub struct Violation {
     pub reason: Reason,
 }
 
+type Checked = Result<(), Violation>;
+
 impl fmt::Display for Violation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.reason {
@@ -62,8 +64,6 @@ impl fmt::Display for Violation {
 }
 
 impl std::error::Error for Violation {}
-
-type Checked = Result<(), Violation>;
 
 pub(crate) fn check_adapter(message: &AdapterMessage) -> Checked {
     match message {

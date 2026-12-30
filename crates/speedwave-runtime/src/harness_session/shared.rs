@@ -33,6 +33,31 @@ pub(super) struct ModelGate {
     changed: Condvar,
 }
 
+pub(super) struct Shared {
+    writer: Mutex<Option<Box<dyn Write + Send>>>,
+    pub(super) replies: Arc<Replies>,
+    events: Sender<SessionEvent>,
+    awaited: AtomicBool,
+    turn_open: AtomicBool,
+    discarding: AtomicBool,
+    stopping: AtomicBool,
+    ended: Mutex<Option<ExitInfo>>,
+    pub(super) gate: ModelGate,
+    settled: AtomicBool,
+    provider: Provider,
+    pub(super) timeouts: Timeouts,
+}
+
+pub(super) struct PendingControl {
+    pending: Pending,
+    subtype: &'static str,
+    timeout: Duration,
+    margin: Duration,
+}
+
+/// A request for a session title that waits for its answer.
+pub struct PendingTitle(pub(super) PendingControl);
+
 impl ModelGate {
     fn open() -> Self {
         Self {
@@ -58,21 +83,6 @@ impl ModelGate {
             .unwrap_or_else(PoisonError::into_inner);
         *guard
     }
-}
-
-pub(super) struct Shared {
-    writer: Mutex<Option<Box<dyn Write + Send>>>,
-    pub(super) replies: Arc<Replies>,
-    events: Sender<SessionEvent>,
-    awaited: AtomicBool,
-    turn_open: AtomicBool,
-    discarding: AtomicBool,
-    stopping: AtomicBool,
-    ended: Mutex<Option<ExitInfo>>,
-    pub(super) gate: ModelGate,
-    settled: AtomicBool,
-    provider: Provider,
-    pub(super) timeouts: Timeouts,
 }
 
 pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -352,13 +362,6 @@ impl Shared {
     }
 }
 
-pub(super) struct PendingControl {
-    pending: Pending,
-    subtype: &'static str,
-    timeout: Duration,
-    margin: Duration,
-}
-
 impl PendingControl {
     pub(super) fn wait(self) -> Result<Value, ControlError> {
         match self.pending.next(self.timeout + self.margin) {
@@ -374,9 +377,6 @@ impl PendingControl {
         }
     }
 }
-
-/// A request for a session title that waits for its answer.
-pub struct PendingTitle(pub(super) PendingControl);
 
 impl PendingTitle {
     /// Waits for the title; `None` when the harness generated none.

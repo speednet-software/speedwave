@@ -23,63 +23,7 @@ const FRONT_KEYS: [(&str, &str); 3] = [
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolInput(NormalizedToolInput);
 
-impl ToolInput {
-    /// The input as the adapter sent it.
-    pub fn normalized(&self) -> &NormalizedToolInput {
-        &self.0
-    }
-}
-
-impl From<NormalizedToolInput> for ToolInput {
-    fn from(input: NormalizedToolInput) -> Self {
-        Self(input)
-    }
-}
-
-impl Serialize for ToolInput {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut value = serde_json::to_value(&self.0).map_err(S::Error::custom)?;
-        camel_case_front_keys(&mut value);
-        value.serialize(serializer)
-    }
-}
-
-impl<'de> Deserialize<'de> for ToolInput {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let mut value = Value::deserialize(deserializer)?;
-        snake_case_front_keys(&mut value);
-        serde_json::from_value(value)
-            .map(Self)
-            .map_err(D::Error::custom)
-    }
-}
-
-fn camel_case_front_keys(value: &mut Value) {
-    rename_front_keys(value, |(snake, camel)| (snake, camel));
-}
-
-fn snake_case_front_keys(value: &mut Value) {
-    rename_front_keys(value, |(snake, camel)| (camel, snake));
-}
-
 type KeyPair = (&'static str, &'static str);
-
-fn rename_front_keys(value: &mut Value, direction: fn(KeyPair) -> KeyPair) {
-    let Value::Object(map) = value else {
-        return;
-    };
-    for pair in FRONT_KEYS {
-        let (from, to) = direction(pair);
-        if let Some(moved) = map.remove(from) {
-            map.insert(to.to_string(), moved);
-        }
-    }
-    if let Some(Value::Array(todos)) = map.get_mut("todos") {
-        todos
-            .iter_mut()
-            .for_each(|todo| rename_front_keys(todo, direction));
-    }
-}
 
 /// One event of the conversation, serialized like the stream chunks the front reads.
 #[derive(Debug, Clone, Serialize)]
@@ -269,6 +213,76 @@ pub enum StreamEvent {
     },
 }
 
+pub(super) enum Incoming {
+    Stream(StreamEvent),
+    Reply {
+        request_id: String,
+        reply: Reply,
+    },
+    Permission(PermissionAsk),
+    Ended {
+        exit_code: Option<i32>,
+        signal: Option<i32>,
+    },
+    Ignored,
+}
+
+impl ToolInput {
+    /// The input as the adapter sent it.
+    pub fn normalized(&self) -> &NormalizedToolInput {
+        &self.0
+    }
+}
+
+impl From<NormalizedToolInput> for ToolInput {
+    fn from(input: NormalizedToolInput) -> Self {
+        Self(input)
+    }
+}
+
+impl Serialize for ToolInput {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut value = serde_json::to_value(&self.0).map_err(S::Error::custom)?;
+        camel_case_front_keys(&mut value);
+        value.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for ToolInput {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut value = Value::deserialize(deserializer)?;
+        snake_case_front_keys(&mut value);
+        serde_json::from_value(value)
+            .map(Self)
+            .map_err(D::Error::custom)
+    }
+}
+
+fn camel_case_front_keys(value: &mut Value) {
+    rename_front_keys(value, |(snake, camel)| (snake, camel));
+}
+
+fn snake_case_front_keys(value: &mut Value) {
+    rename_front_keys(value, |(snake, camel)| (camel, snake));
+}
+
+fn rename_front_keys(value: &mut Value, direction: fn(KeyPair) -> KeyPair) {
+    let Value::Object(map) = value else {
+        return;
+    };
+    for pair in FRONT_KEYS {
+        let (from, to) = direction(pair);
+        if let Some(moved) = map.remove(from) {
+            map.insert(to.to_string(), moved);
+        }
+    }
+    if let Some(Value::Array(todos)) = map.get_mut("todos") {
+        todos
+            .iter_mut()
+            .for_each(|todo| rename_front_keys(todo, direction));
+    }
+}
+
 impl StreamEvent {
     pub(super) fn error(content: impl Into<String>) -> Self {
         Self::Error {
@@ -305,20 +319,6 @@ impl StreamEvent {
                 }
         )
     }
-}
-
-pub(super) enum Incoming {
-    Stream(StreamEvent),
-    Reply {
-        request_id: String,
-        reply: Reply,
-    },
-    Permission(PermissionAsk),
-    Ended {
-        exit_code: Option<i32>,
-        signal: Option<i32>,
-    },
-    Ignored,
 }
 
 pub(super) fn classify(message: AdapterMessage) -> Incoming {

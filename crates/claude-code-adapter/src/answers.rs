@@ -12,14 +12,6 @@ const MAX_ASK_USER_WIRE_BYTES: usize = 64 * 1024;
 #[derive(Debug)]
 pub(crate) struct AnswerError(String);
 
-impl fmt::Display for AnswerError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.0)
-    }
-}
-
-impl std::error::Error for AnswerError {}
-
 #[derive(Debug, Clone)]
 pub(crate) struct PartialAnswers {
     request: ControlRequest,
@@ -32,6 +24,14 @@ pub(crate) enum Fill {
     Pending,
     Complete,
 }
+
+impl fmt::Display for AnswerError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl std::error::Error for AnswerError {}
 
 impl PartialAnswers {
     pub(crate) fn new(request: ControlRequest, questions: Vec<Question>) -> Self {

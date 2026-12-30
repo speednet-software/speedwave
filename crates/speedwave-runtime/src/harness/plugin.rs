@@ -22,6 +22,16 @@ pub(super) trait HarnessRules: std::fmt::Debug + Sync {
     fn picker_settings(&self, user_picker: Option<&serde_json::Value>) -> Option<String>;
 }
 
+static CLAUDE_CODE: LazyLock<HarnessPlugin> =
+    LazyLock::new(|| match parse_harness_manifest(CLAUDE_CODE_MANIFEST) {
+        Ok(manifest) => HarnessPlugin::new(
+            manifest,
+            crate::build::IMAGE_CLAUDE,
+            claude_code_rules::rules(),
+        ),
+        Err(e) => panic!("the bundled Claude Code plugin manifest is invalid: {e:#}"),
+    });
+
 impl HarnessPlugin {
     fn new(
         manifest: HarnessManifest,
@@ -63,16 +73,6 @@ impl HarnessPlugin {
         self.rules.picker_settings(user_picker)
     }
 }
-
-static CLAUDE_CODE: LazyLock<HarnessPlugin> =
-    LazyLock::new(|| match parse_harness_manifest(CLAUDE_CODE_MANIFEST) {
-        Ok(manifest) => HarnessPlugin::new(
-            manifest,
-            crate::build::IMAGE_CLAUDE,
-            claude_code_rules::rules(),
-        ),
-        Err(e) => panic!("the bundled Claude Code plugin manifest is invalid: {e:#}"),
-    });
 
 /// The pinned Claude Code version, the single source of the pin.
 pub fn claude_code_version() -> &'static str {

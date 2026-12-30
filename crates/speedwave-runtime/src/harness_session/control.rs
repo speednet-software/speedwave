@@ -32,6 +32,58 @@ pub enum ControlQuery {
     ContextUsage,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Timeouts {
+    pub(super) initialize: Duration,
+    pub(super) usage: Duration,
+    pub(super) context_usage: Duration,
+    pub(super) set_model: Duration,
+    pub(super) apply_effort: Duration,
+    pub(super) generate_title: Duration,
+    pub(super) list_commands: Duration,
+    pub(super) export_history: Duration,
+    pub(super) margin: Duration,
+    pub(super) ready: Duration,
+}
+
+/// How long a switch of the model of a live session can take before the chat input stops waiting for it.
+pub const MODEL_SETTLE_WAIT: Duration = SET_MODEL_TIMEOUT.saturating_add(Duration::from_secs(1));
+
+/// Why a control operation failed.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ControlError {
+    /// The request did not reach the harness.
+    Write(String),
+    /// The harness did not answer in time.
+    Timeout {
+        /// Operation that timed out.
+        subtype: String,
+        /// Time waited.
+        timeout: Duration,
+    },
+    /// The session ended before the answer.
+    SessionEnded,
+    /// The harness rejected the request.
+    Rejected(String),
+    /// The answer was not understood.
+    Malformed(String),
+}
+
+/// How a request to switch the model ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum ModelSwitchOutcome {
+    /// The harness confirmed the switch.
+    Confirmed,
+    /// The harness gave no answer in time.
+    Unconfirmed,
+    /// The harness refused the switch.
+    Refused {
+        /// Reason the harness gave.
+        reason: String,
+    },
+}
+
 impl ControlQuery {
     pub(super) fn subtype(self) -> &'static str {
         match self {
@@ -48,20 +100,6 @@ impl ControlQuery {
             Self::ContextUsage => protocol::ControlQuery::ContextUsage,
         }
     }
-}
-
-#[derive(Debug, Clone, Copy)]
-pub(super) struct Timeouts {
-    pub(super) initialize: Duration,
-    pub(super) usage: Duration,
-    pub(super) context_usage: Duration,
-    pub(super) set_model: Duration,
-    pub(super) apply_effort: Duration,
-    pub(super) generate_title: Duration,
-    pub(super) list_commands: Duration,
-    pub(super) export_history: Duration,
-    pub(super) margin: Duration,
-    pub(super) ready: Duration,
 }
 
 impl Default for Timeouts {
@@ -89,29 +127,6 @@ impl Timeouts {
             ControlQuery::ContextUsage => self.context_usage,
         }
     }
-}
-
-/// How long a switch of the model of a live session can take before the chat input stops waiting for it.
-pub const MODEL_SETTLE_WAIT: Duration = SET_MODEL_TIMEOUT.saturating_add(Duration::from_secs(1));
-
-/// Why a control operation failed.
-#[derive(Debug, Clone, PartialEq)]
-pub enum ControlError {
-    /// The request did not reach the harness.
-    Write(String),
-    /// The harness did not answer in time.
-    Timeout {
-        /// Operation that timed out.
-        subtype: String,
-        /// Time waited.
-        timeout: Duration,
-    },
-    /// The session ended before the answer.
-    SessionEnded,
-    /// The harness rejected the request.
-    Rejected(String),
-    /// The answer was not understood.
-    Malformed(String),
 }
 
 impl std::fmt::Display for ControlError {
@@ -166,21 +181,6 @@ pub(super) fn control_outcome(result: protocol::ControlResult) -> Result<Value, 
         protocol::ControlResult::Success { value } => Ok(value),
         protocol::ControlResult::Failure { error } => Err(ControlError::from_wire(error)),
     }
-}
-
-/// How a request to switch the model ended.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(tag = "outcome", rename_all = "snake_case")]
-pub enum ModelSwitchOutcome {
-    /// The harness confirmed the switch.
-    Confirmed,
-    /// The harness gave no answer in time.
-    Unconfirmed,
-    /// The harness refused the switch.
-    Refused {
-        /// Reason the harness gave.
-        reason: String,
-    },
 }
 
 impl ModelSwitchOutcome {

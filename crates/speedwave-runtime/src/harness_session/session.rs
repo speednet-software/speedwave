@@ -58,32 +58,6 @@ const MAX_STDERR_LINE_BYTES: u64 = 16 * 1024;
 #[derive(Clone, Default)]
 pub struct InstanceSlot(Arc<Mutex<Option<String>>>);
 
-impl InstanceSlot {
-    /// The id of the instance in the container, when one runs.
-    pub fn current(&self) -> Option<String> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-    }
-
-    /// A slot that holds the instance `id`, for tests of code that reads slots.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn holding_for_test(id: &str) -> Self {
-        let slot = Self::default();
-        slot.set(id.to_string());
-        slot
-    }
-
-    fn set(&self, id: String) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(id);
-    }
-
-    fn take(&self) -> Option<String> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
-    }
-}
-
 /// A conversation to resume.
 #[derive(Debug, Clone)]
 pub struct Resume {
@@ -97,20 +71,6 @@ pub struct Resume {
 pub struct SessionLog {
     file: Option<std::fs::File>,
     tag: String,
-}
-
-impl SessionLog {
-    /// A log that writes to `file`, its lines tagged with the tab `tab_id`.
-    pub fn new(file: std::fs::File, tab_id: &str) -> Self {
-        Self {
-            file: Some(file),
-            tag: log_file::tab_tag(tab_id, "ADAPTER"),
-        }
-    }
-
-    pub(super) fn write(&mut self, line: &str) {
-        log_file::write_log_line(&mut self.file, &self.tag, line);
-    }
 }
 
 /// What a session needs to start.
@@ -137,28 +97,6 @@ trait Process: Send {
 }
 
 struct ChildProcess(std::process::Child);
-
-impl Process for ChildProcess {
-    fn kill(&mut self) {
-        if let Err(e) = self.0.kill() {
-            log::debug!("the harness adapter process was already gone: {e}");
-        }
-    }
-
-    fn wait(&mut self, limit: Duration) -> bool {
-        let started = Instant::now();
-        let mut exited = false;
-        let mut timed_out = false;
-        while !exited && !timed_out {
-            match self.0.try_wait() {
-                Ok(Some(_)) | Err(_) => exited = true,
-                Ok(None) if started.elapsed() >= limit => timed_out = true,
-                Ok(None) => std::thread::sleep(POLL),
-            }
-        }
-        exited
-    }
-}
 
 struct Transport {
     writer: Box<dyn Write + Send>,
@@ -193,6 +131,68 @@ struct Launched {
 #[derive(Clone)]
 pub struct HarnessSession {
     owner: Arc<Owner>,
+}
+
+impl InstanceSlot {
+    /// The id of the instance in the container, when one runs.
+    pub fn current(&self) -> Option<String> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// A slot that holds the instance `id`, for tests of code that reads slots.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn holding_for_test(id: &str) -> Self {
+        let slot = Self::default();
+        slot.set(id.to_string());
+        slot
+    }
+
+    fn set(&self, id: String) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(id);
+    }
+
+    fn take(&self) -> Option<String> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+}
+
+impl SessionLog {
+    /// A log that writes to `file`, its lines tagged with the tab `tab_id`.
+    pub fn new(file: std::fs::File, tab_id: &str) -> Self {
+        Self {
+            file: Some(file),
+            tag: log_file::tab_tag(tab_id, "ADAPTER"),
+        }
+    }
+
+    pub(super) fn write(&mut self, line: &str) {
+        log_file::write_log_line(&mut self.file, &self.tag, line);
+    }
+}
+
+impl Process for ChildProcess {
+    fn kill(&mut self) {
+        if let Err(e) = self.0.kill() {
+            log::debug!("the harness adapter process was already gone: {e}");
+        }
+    }
+
+    fn wait(&mut self, limit: Duration) -> bool {
+        let started = Instant::now();
+        let mut exited = false;
+        let mut timed_out = false;
+        while !exited && !timed_out {
+            match self.0.try_wait() {
+                Ok(Some(_)) | Err(_) => exited = true,
+                Ok(None) if started.elapsed() >= limit => timed_out = true,
+                Ok(None) => std::thread::sleep(POLL),
+            }
+        }
+        exited
+    }
 }
 
 /// Starts the adapter of the harness in the container of the project and the session in it.

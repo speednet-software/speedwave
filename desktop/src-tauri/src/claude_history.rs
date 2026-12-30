@@ -42,6 +42,89 @@ struct TranscriptDedupe {
     calls: HashMap<String, (usize, usize)>,
 }
 
+#[derive(Default)]
+struct HeadTally {
+    last_timestamp: Option<String>,
+    preview: String,
+    message_count: usize,
+    user_message_count: usize,
+    previous: Option<ConversationMessage>,
+    dedupe: TranscriptDedupe,
+}
+
+#[derive(Default)]
+struct SessionTitles {
+    custom: Option<String>,
+    ai: Option<String>,
+    malformed: bool,
+}
+
+struct TailScan {
+    timestamp: Option<String>,
+    titles: SessionTitles,
+}
+
+struct SessionScan {
+    titles: SessionTitles,
+    head_saw_whole_file: bool,
+    tail_timestamp: Option<String>,
+}
+
+enum HeadLine {
+    Text(String),
+    TooLong,
+    End,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ResumeSnapshot {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub total_cost: Option<f64>,
+    pub model: Option<String>,
+    pub context_usage: Option<TurnUsage>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CostState {
+    session_id: String,
+    #[serde(rename = "totalCostUSD")]
+    total_cost_usd: f64,
+    #[serde(rename = "totalAPIDuration")]
+    total_api_duration: f64,
+    #[serde(rename = "totalAPIDurationWithoutRetries")]
+    total_api_duration_without_retries: f64,
+    total_tool_duration: f64,
+    total_lines_added: f64,
+    total_lines_removed: f64,
+    total_duration: f64,
+    start_time: f64,
+    model_usage: std::collections::BTreeMap<String, CostStateModelUsage>,
+    #[serde(
+        rename = "hasUnknownModelCost",
+        default,
+        deserialize_with = "zod_optional_not_nullable"
+    )]
+    _has_unknown_model_cost: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CostStateModelUsage {
+    input_tokens: f64,
+    output_tokens: f64,
+    #[serde(default, deserialize_with = "zod_optional_not_nullable")]
+    thinking_tokens: Option<f64>,
+    cache_read_input_tokens: f64,
+    cache_creation_input_tokens: f64,
+    web_search_requests: f64,
+    #[serde(rename = "costUSD")]
+    cost_usd: f64,
+}
+
 impl TranscriptDedupe {
     fn admit(
         &mut self,
@@ -91,16 +174,6 @@ impl TranscriptDedupe {
     }
 }
 
-#[derive(Default)]
-struct HeadTally {
-    last_timestamp: Option<String>,
-    preview: String,
-    message_count: usize,
-    user_message_count: usize,
-    previous: Option<ConversationMessage>,
-    dedupe: TranscriptDedupe,
-}
-
 impl HeadTally {
     fn record(&mut self, line: &str) {
         let Some((parsed, msg)) = counted_candidate(line) else {
@@ -132,13 +205,6 @@ impl HeadTally {
         }
         self.previous = Some(msg);
     }
-}
-
-#[derive(Default)]
-struct SessionTitles {
-    custom: Option<String>,
-    ai: Option<String>,
-    malformed: bool,
 }
 
 impl SessionTitles {
@@ -180,34 +246,6 @@ impl SessionTitles {
     }
 }
 
-struct TailScan {
-    timestamp: Option<String>,
-    titles: SessionTitles,
-}
-
-struct SessionScan {
-    titles: SessionTitles,
-    head_saw_whole_file: bool,
-    tail_timestamp: Option<String>,
-}
-
-enum HeadLine {
-    Text(String),
-    TooLong,
-    End,
-}
-
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct ResumeSnapshot {
-    pub input_tokens: u64,
-    pub output_tokens: u64,
-    pub cache_read_tokens: u64,
-    pub cache_write_tokens: u64,
-    pub total_cost: Option<f64>,
-    pub model: Option<String>,
-    pub context_usage: Option<TurnUsage>,
-}
-
 impl ResumeSnapshot {
     pub(crate) fn usage(&self) -> TurnUsage {
         TurnUsage {
@@ -236,30 +274,6 @@ impl ResumeSnapshot {
             ..Self::default()
         }
     }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CostState {
-    session_id: String,
-    #[serde(rename = "totalCostUSD")]
-    total_cost_usd: f64,
-    #[serde(rename = "totalAPIDuration")]
-    total_api_duration: f64,
-    #[serde(rename = "totalAPIDurationWithoutRetries")]
-    total_api_duration_without_retries: f64,
-    total_tool_duration: f64,
-    total_lines_added: f64,
-    total_lines_removed: f64,
-    total_duration: f64,
-    start_time: f64,
-    model_usage: std::collections::BTreeMap<String, CostStateModelUsage>,
-    #[serde(
-        rename = "hasUnknownModelCost",
-        default,
-        deserialize_with = "zod_optional_not_nullable"
-    )]
-    _has_unknown_model_cost: Option<bool>,
 }
 
 impl CostState {
@@ -302,20 +316,6 @@ impl CostState {
             .max_by(|(_, a), (_, b)| a.output_tokens.total_cmp(&b.output_tokens))
             .map(|(model, _)| model.as_str())
     }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CostStateModelUsage {
-    input_tokens: f64,
-    output_tokens: f64,
-    #[serde(default, deserialize_with = "zod_optional_not_nullable")]
-    thinking_tokens: Option<f64>,
-    cache_read_input_tokens: f64,
-    cache_creation_input_tokens: f64,
-    web_search_requests: f64,
-    #[serde(rename = "costUSD")]
-    cost_usd: f64,
 }
 
 impl CostStateModelUsage {

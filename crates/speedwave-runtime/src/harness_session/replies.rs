@@ -33,6 +33,12 @@ pub(super) struct Replies {
     table: Mutex<Table>,
 }
 
+pub(super) struct Pending {
+    replies: Arc<Replies>,
+    request_id: String,
+    rx: Receiver<Reply>,
+}
+
 impl Replies {
     fn lock(&self) -> std::sync::MutexGuard<'_, Table> {
         self.table.lock().unwrap_or_else(PoisonError::into_inner)
@@ -78,12 +84,6 @@ impl Replies {
     fn forget(&self, request_id: &str) {
         self.lock().waiting.remove(request_id);
     }
-}
-
-pub(super) struct Pending {
-    replies: Arc<Replies>,
-    request_id: String,
-    rx: Receiver<Reply>,
 }
 
 impl Pending {

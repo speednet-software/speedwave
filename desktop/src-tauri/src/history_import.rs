@@ -22,6 +22,14 @@ pub(crate) fn spawn(project: &str, session: HarnessSession, stopping: Arc<Atomic
     });
 }
 
+fn claim(project: &str) -> bool {
+    STARTED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get_or_insert_with(HashSet::new)
+        .insert(project.to_string())
+}
+
 fn import(project: &str, session: &HarnessSession, stopping: &AtomicBool) -> bool {
     match ChatHistory::open(consts::data_dir(), project) {
         Ok(history) => import_into(&history, project, session, stopping),
@@ -64,14 +72,6 @@ fn import_into(
             false
         }
     }
-}
-
-fn claim(project: &str) -> bool {
-    STARTED
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .get_or_insert_with(HashSet::new)
-        .insert(project.to_string())
 }
 
 fn release(project: &str) {

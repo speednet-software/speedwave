@@ -32,6 +32,20 @@ struct Inner {
     turn: Turn,
 }
 
+struct TurnEnd {
+    usage: Option<TurnUsage>,
+    uuid: Option<String>,
+    model: Option<String>,
+}
+
+#[derive(Default)]
+struct Turn {
+    blocks: Vec<HistoryBlock>,
+    tools: HashMap<String, usize>,
+    response_ids: Vec<String>,
+    bytes: usize,
+}
+
 impl Recorder {
     pub(super) fn new(
         store: Store,
@@ -313,20 +327,6 @@ impl Inner {
             log::warn!("could not write the title to the chat history: {e}");
         }
     }
-}
-
-struct TurnEnd {
-    usage: Option<TurnUsage>,
-    uuid: Option<String>,
-    model: Option<String>,
-}
-
-#[derive(Default)]
-struct Turn {
-    blocks: Vec<HistoryBlock>,
-    tools: HashMap<String, usize>,
-    response_ids: Vec<String>,
-    bytes: usize,
 }
 
 impl Turn {

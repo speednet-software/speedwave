@@ -53,6 +53,35 @@ pub(super) struct Meta {
     pub(super) timestamp: Option<String>,
 }
 
+pub(super) struct Stored {
+    pub(super) meta: Meta,
+    pub(super) messages: Vec<HistoryMessage>,
+    pub(super) exists: bool,
+    pub(super) skipped_lines: usize,
+}
+
+pub(super) enum Change {
+    Keep,
+    Save,
+    Remove,
+}
+
+#[derive(Clone)]
+pub(super) struct Store {
+    root: PathBuf,
+    dir: PathBuf,
+}
+
+enum RawLine {
+    Text(String),
+    Skipped,
+}
+
+enum Parsed {
+    Meta(Meta),
+    Message(HistoryMessage),
+}
+
 impl Meta {
     pub(super) fn new(session_id: &str) -> Self {
         Self {
@@ -104,13 +133,6 @@ fn is_marker(message: &HistoryMessage) -> bool {
         message.blocks.as_deref(),
         Some([HistoryBlock::ControlChip { .. }]) | Some([HistoryBlock::TurnOrigin { .. }])
     )
-}
-
-pub(super) struct Stored {
-    pub(super) meta: Meta,
-    pub(super) messages: Vec<HistoryMessage>,
-    pub(super) exists: bool,
-    pub(super) skipped_lines: usize,
 }
 
 impl Stored {
@@ -190,18 +212,6 @@ fn shrink_strings(value: &mut Value, cap: usize) {
         Value::Object(map) => map.values_mut().for_each(|v| shrink_strings(v, cap)),
         _ => {}
     }
-}
-
-pub(super) enum Change {
-    Keep,
-    Save,
-    Remove,
-}
-
-#[derive(Clone)]
-pub(super) struct Store {
-    root: PathBuf,
-    dir: PathBuf,
 }
 
 impl Store {
@@ -318,16 +328,6 @@ fn is_windows_device_name(id: &str) -> bool {
             .is_some_and(|n| matches!(n.as_bytes(), [b'1'..=b'9']))
     };
     matches!(id.as_str(), "con" | "prn" | "aux" | "nul") || numbered("com") || numbered("lpt")
-}
-
-enum RawLine {
-    Text(String),
-    Skipped,
-}
-
-enum Parsed {
-    Meta(Meta),
-    Message(HistoryMessage),
 }
 
 fn remove_if_present(path: &Path) -> anyhow::Result<()> {

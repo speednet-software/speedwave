@@ -34,6 +34,12 @@ pub enum LineError {
     UnsupportedVersion(VersionError),
 }
 
+/// Reads the lines of one adapter and enforces their order.
+#[derive(Debug, Default)]
+pub struct AdapterReader {
+    ready: bool,
+}
+
 impl fmt::Display for LineError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -59,12 +65,6 @@ impl fmt::Display for LineError {
 }
 
 impl std::error::Error for LineError {}
-
-/// Reads the lines of one adapter and enforces their order.
-#[derive(Debug, Default)]
-pub struct AdapterReader {
-    ready: bool,
-}
 
 impl AdapterReader {
     /// A reader that expects `ready` first.

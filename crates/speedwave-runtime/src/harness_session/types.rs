@@ -40,43 +40,6 @@ pub struct SessionEvents {
     ended: bool,
 }
 
-impl SessionEvents {
-    pub(super) fn new(receiver: Receiver<SessionEvent>) -> Self {
-        Self {
-            receiver,
-            ended: false,
-        }
-    }
-
-    /// The next event, waiting for it; `None` after the `Ended` event.
-    pub fn recv(&mut self) -> Option<SessionEvent> {
-        if self.ended {
-            return None;
-        }
-        let event = self.receiver.recv().ok();
-        self.ended = matches!(event, Some(SessionEvent::Ended(_)) | None);
-        event
-    }
-
-    /// The next event, waiting for it at most `limit`.
-    pub fn recv_timeout(&mut self, limit: Duration) -> Result<SessionEvent, RecvTimeoutError> {
-        if self.ended {
-            return Err(RecvTimeoutError::Disconnected);
-        }
-        let event = self.receiver.recv_timeout(limit)?;
-        self.ended = matches!(event, SessionEvent::Ended(_));
-        Ok(event)
-    }
-}
-
-impl Iterator for SessionEvents {
-    type Item = SessionEvent;
-
-    fn next(&mut self) -> Option<SessionEvent> {
-        self.recv()
-    }
-}
-
 /// Why a session did not start.
 #[derive(Debug, thiserror::Error)]
 pub enum OpenError {
@@ -162,6 +125,43 @@ pub enum OperationFailure {
 pub struct OperationError {
     kind: OperationFailure,
     message: String,
+}
+
+impl SessionEvents {
+    pub(super) fn new(receiver: Receiver<SessionEvent>) -> Self {
+        Self {
+            receiver,
+            ended: false,
+        }
+    }
+
+    /// The next event, waiting for it; `None` after the `Ended` event.
+    pub fn recv(&mut self) -> Option<SessionEvent> {
+        if self.ended {
+            return None;
+        }
+        let event = self.receiver.recv().ok();
+        self.ended = matches!(event, Some(SessionEvent::Ended(_)) | None);
+        event
+    }
+
+    /// The next event, waiting for it at most `limit`.
+    pub fn recv_timeout(&mut self, limit: Duration) -> Result<SessionEvent, RecvTimeoutError> {
+        if self.ended {
+            return Err(RecvTimeoutError::Disconnected);
+        }
+        let event = self.receiver.recv_timeout(limit)?;
+        self.ended = matches!(event, SessionEvent::Ended(_));
+        Ok(event)
+    }
+}
+
+impl Iterator for SessionEvents {
+    type Item = SessionEvent;
+
+    fn next(&mut self) -> Option<SessionEvent> {
+        self.recv()
+    }
 }
 
 impl OperationError {
