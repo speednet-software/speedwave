@@ -111,7 +111,7 @@ dev-config: guard-dev-instance
         test-e2e-desktop _e2e-macos _e2e-windows test-e2e-all test-e2e-audio setup-e2e-vms \
         test-e2e-plugin-tamper-release test-engine-contract test-e2e-update-dirty \
         check-clippy check-desktop-clippy check-proxy-clippy check-angular check-mcp check-fmt \
-        check-mcp-lint check-angular-lint generate-tauri-commands check-tauri-commands check-e2e-types check-unused check-unused-swift check-all \
+        check-mcp-lint check-angular-lint generate-tauri-commands check-tauri-commands check-e2e-types check-unused check-unused-swift check-workflows check-all \
         coverage coverage-rust coverage-mcp coverage-html \
         audit audit-rust audit-npm audit-root audit-mcp audit-playwright audit-desktop audit-e2e audit-office lock-office \
         fmt lint status \
@@ -538,7 +538,7 @@ coverage: coverage-rust coverage-mcp coverage-angular
 
 coverage-rust:
 	@command -v cargo-llvm-cov >/dev/null 2>&1 || { echo "❌ cargo-llvm-cov not found. Install: cargo install cargo-llvm-cov"; exit 1; }
-	cargo llvm-cov -p speedwave-runtime -p speedwave-cli -p speedwave-access-policy -p speedwave-browser-protocol -p speedwave-browser-policy -p speedwave-browser-journal -p speedwave-browser-host -p speedwave-migrations -p speedwave-crypto -p speedwave-fs -p speedwave-secret-store -p speedwave-pii-engine -p speedwave-pii-engine-wasm -p speedwave-pii-ner -p speedwave-tauri-commands -p speedwave-version --features speedwave-version/cli --fail-under-lines 70
+	cargo llvm-cov --workspace --features speedwave-version/cli --fail-under-lines 70
 	@echo "✅ Rust coverage passed (≥70% lines)"
 
 coverage-mcp: build-mcp
@@ -601,7 +601,7 @@ test-ci:
 	  _tests/ci/promotion-gate.bats \
 	  _tests/ci/dependabot-triage.bats \
 	  _tests/ci/install-wasm-bindgen.bats _tests/ci/install-wasm-pack.bats \
-	  _tests/ci/install-shellcheck.bats _tests/ci/install-swiftlint.bats _tests/ci/install-cargo-shear.bats \
+	  _tests/ci/install-shellcheck.bats _tests/ci/install-zizmor.bats _tests/ci/install-swiftlint.bats _tests/ci/install-cargo-shear.bats \
 	  _tests/ci/ci-clean-cargo-target.bats \
 	  _tests/ci/sha256.bats _tests/ci/lock-office.bats
 	@echo "✅ CI workflow tests passed"
@@ -800,6 +800,9 @@ check-unused: check-tauri-commands check-e2e-types $(ROOT_NPM_INSTALL) $(MCP_NPM
 	scripts/python-tool.sh vulture $$(git ls-files '*.py' | grep -v '/test_')
 	cd mcp-servers/office && ../../scripts/python-tool.sh deptry .
 	shellcheck=$$(scripts/install-shellcheck.sh) && git ls-files '*.sh' | xargs "$$shellcheck" --include=SC2329,SC2034
+
+check-workflows:
+	zizmor=$$(scripts/install-zizmor.sh) && "$$zizmor" --offline .github/workflows .github/actions
 
 check-unused-swift:
 	@if [ "$$(uname)" != "Darwin" ]; then \

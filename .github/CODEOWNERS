@@ -1,5 +1,7 @@
-/.github/workflows/ @MikolajKakol
-/.github/actions/ @MikolajKakol
-/_tests/ci/ @MikolajKakol
+/.github/workflows/ @MikolajKakol @slawomir-it @kamilparczewski
+/.github/actions/ @MikolajKakol @slawomir-it @kamilparczewski
+/_tests/ci/ @MikolajKakol @slawomir-it @kamilparczewski
+/.github/zizmor.yml @MikolajKakol @slawomir-it @kamilparczewski
+/scripts/install-zizmor.sh @MikolajKakol @slawomir-it @kamilparczewski
 /.github/CODEOWNERS @MikolajKakol @slawomir-it
 /browser-extension/ @kamilparczewski @MikolajKakol
