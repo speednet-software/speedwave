@@ -100,6 +100,7 @@ mod tests {
             flags,
             BTreeMap::from([
                 ("browser", false),
+                ("cli_file_drop", false),
                 ("office", true),
                 ("telemetry_settings", false)
             ])
@@ -134,6 +135,7 @@ mod tests {
             flags,
             BTreeMap::from([
                 ("browser", false),
+                ("cli_file_drop", false),
                 ("office", false),
                 ("telemetry_settings", true)
             ])
@@ -145,7 +147,7 @@ mod tests {
         let flags: FeatureFlags = MachineSettings::default().feature_flags();
         assert_eq!(
             serde_json::to_string(&flags).unwrap(),
-            r#"{"browser":false,"office":false,"telemetry_settings":false}"#
+            r#"{"browser":false,"cli_file_drop":false,"office":false,"telemetry_settings":false}"#
         );
     }
 

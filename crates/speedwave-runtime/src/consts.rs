@@ -91,6 +91,8 @@ pub(crate) const CLAUDE_OFFLINE_BASE_URL: &str = CLAUDE_OFFLINE_HTTPS_PROXY;
 /// runtime surfaces as an error instead of freezing the caller (measured stalls: ~10 min).
 pub const CONTAINER_EXEC_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
+pub(crate) const CONTAINER_WORKSPACE_DIR: &str = "/workspace";
+
 pub(crate) const CONTAINER_PATH: &str = "/home/speedwave/.local/bin:/usr/local/bin:/usr/bin:/bin";
 
 /// Single hostname for "host gateway from inside containers", injected via

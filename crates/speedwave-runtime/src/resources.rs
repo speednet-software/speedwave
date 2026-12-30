@@ -89,10 +89,18 @@ pub(crate) fn desired_vm_cpus(host_cores: u32) -> u32 {
     (host_cores / 2).clamp(4, 8)
 }
 
+/// Exit code of a process killed by SIGKILL.
+pub const OOM_EXIT_CODE: i32 = 137;
+
+/// Returns `true` if `code` is the exit code of a SIGKILL.
+pub fn is_oom_exit_code(code: i32) -> bool {
+    code == OOM_EXIT_CODE
+}
+
 /// Returns `true` if the exit status likely indicates an OOM kill: code 137 or
 /// signal 9. Heuristic only (also from host-side `kill -9`); see ADR-068.
 pub fn is_oom_exit(status: &ExitStatus) -> bool {
-    if status.code() == Some(137) {
+    if status.code().is_some_and(is_oom_exit_code) {
         return true;
     }
     #[cfg(unix)]
@@ -399,6 +407,13 @@ mod tests {
             .status()
             .unwrap();
         assert!(is_oom_exit(&status));
+    }
+
+    #[test]
+    fn only_code_137_is_an_oom_exit_code() {
+        assert!(is_oom_exit_code(OOM_EXIT_CODE));
+        assert!(!is_oom_exit_code(1));
+        assert!(!is_oom_exit_code(0));
     }
 
     #[test]

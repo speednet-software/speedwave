@@ -15,7 +15,7 @@ pub use perms::make_unreadable_for_test;
 pub use perms::{
     atomic_write_temp_path, create_restricted_file, ensure_owner_only_dir, fsync_file_durable,
     fsync_parent_dir, is_atomic_write_temp_name, is_dead_atomic_write_temp,
-    read_regular_file_no_follow, set_owner_only, set_owner_only_dir,
+    open_regular_file_no_follow, read_regular_file_no_follow, set_owner_only, set_owner_only_dir,
     sweep_stale_atomic_write_temp_files, with_file_lock_in, write_restricted_file,
     write_restricted_file_atomic, write_restricted_file_atomic_if_changed,
     write_shared_file_atomic, OWNER_EXECUTABLE_FILE_MODE, OWNER_ONLY_DIR_MODE,
