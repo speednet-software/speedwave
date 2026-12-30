@@ -21,6 +21,10 @@ pub(crate) const CLAUDE_MANAGED_SUBDIR: &str = "claude-managed";
 pub(crate) const CHAT_HISTORY_SUBDIR: &str = "chat-history";
 pub(crate) struct ProjectDataRoot {
     pub(crate) subdir: &'static str,
+    #[cfg_attr(
+        not(unix),
+        expect(dead_code, reason = "read only by the unix-cfg protected_roots")
+    )]
     pub(crate) owner_only: bool,
 }
 
