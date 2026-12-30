@@ -1,4 +1,3 @@
-/// Connection-specific headers that must not be relayed end-to-end (RFC 7230 §6.1).
 pub(crate) fn is_hop_by_hop(name: &str) -> bool {
     matches!(
         name.to_ascii_lowercase().as_str(),

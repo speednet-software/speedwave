@@ -168,6 +168,7 @@ fn whole_scope(kind: &str, frame: &Value) -> Scope {
     let item = string_at(frame, "/item_id").or_else(|| string_at(frame, "/item/id"));
     match item {
         Some(item) if kind.ends_with(".done") => Scope::Stream(item.to_string()),
+        None if kind.ends_with(".done") => Scope::All,
         _ => Scope::Nothing,
     }
 }

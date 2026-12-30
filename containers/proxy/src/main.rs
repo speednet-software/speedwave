@@ -1766,7 +1766,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn responses_route_reaches_the_upstream_with_the_stored_key_and_logs_one_usage_line() {
+    async fn responses_passthrough_route_forwards_the_client_bearer_and_logs_one_usage_line() {
         let request = serde_json::json!({"model": "gpt-5.5", "stream": true, "input": "hello"});
         let upstream_stream = sse(&[
             serde_json::json!({"type": "response.created", "response": {"id": "resp_1", "usage": null}}),
@@ -1952,5 +1952,107 @@ mod tests {
             .contains("No LLM provider"));
         assert_eq!(body["error"]["type"], "invalid_request_error");
         assert!(body.get("type").is_none(), "{body}");
+    }
+
+    async fn spawn_messages_backend(
+        content_type: &'static str,
+        body: String,
+    ) -> std::net::SocketAddr {
+        use axum::response::IntoResponse;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let app = axum::Router::new().route(
+                "/v1/messages",
+                axum::routing::post(move || {
+                    let body = body.clone();
+                    async move {
+                        ([(axum::http::header::CONTENT_TYPE, content_type)], body).into_response()
+                    }
+                }),
+            );
+            axum::serve(listener, app).await.unwrap();
+        });
+        addr
+    }
+
+    async fn usage_line_of_messages_reply(
+        content_type: &'static str,
+        body: String,
+    ) -> serde_json::Value {
+        let usage_dir = tempfile::tempdir().unwrap();
+        let usage_path = usage_dir.path().join("usage.jsonl");
+        let addr = spawn_messages_backend(content_type, body).await;
+        let app = build_router(Arc::new(config_pointing_at(&addr, usage_path.clone())));
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/messages")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"model":"local/x","stream":true}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let _ = resp.into_body().collect().await;
+        let lines = wait_for_usage_lines(&usage_path).await;
+        serde_json::from_str(&lines[0]).unwrap()
+    }
+
+    #[tokio::test]
+    async fn messages_usage_is_kept_when_the_chunk_carrying_it_fails_to_rewrite() {
+        let body = concat!(
+            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_x\",\"usage\":{\"input_tokens\":10}}}\n\n",
+            "data: not json\n\n",
+        );
+
+        let usage = usage_line_of_messages_reply("text/event-stream", body.to_string()).await;
+
+        assert_eq!(usage["status"], "failure");
+        assert_eq!(usage["prompt_tokens"], 10);
+        assert_eq!(usage["response_id"], "msg_x");
+    }
+
+    #[tokio::test]
+    async fn responses_usage_is_kept_when_the_chunk_carrying_it_fails_to_rewrite() {
+        let body = format!(
+            "{}data: not json\n\n",
+            sse(&[
+                serde_json::json!({"type": "response.completed", "response": {
+                "id": "resp_x", "output": [], "usage": {"input_tokens": 70, "output_tokens": 8}}})
+            ])
+        );
+        let (addr, _) = spawn_responses_backend(200, "text/event-stream", body).await;
+        let usage_dir = tempfile::tempdir().unwrap();
+        let usage_path = usage_dir.path().join("usage.jsonl");
+
+        let resp = post_responses(
+            build_router(Arc::new(responses_config(&addr, usage_path.clone()))),
+            "chatgpt",
+            r#"{"model":"gpt-5.5","input":"hi"}"#.to_string(),
+        )
+        .await;
+        let _ = resp.into_body().collect().await;
+
+        let lines = wait_for_usage_lines(&usage_path).await;
+        let usage: serde_json::Value = serde_json::from_str(&lines[0]).unwrap();
+        assert_eq!(usage["status"], "failure");
+        assert_eq!(usage["prompt_tokens"], 70);
+        assert_eq!(usage["completion_tokens"], 8);
+    }
+
+    #[tokio::test]
+    async fn messages_usage_is_read_from_data_lines_whatever_the_content_type() {
+        let body = concat!(
+            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_y\",\"usage\":{\"input_tokens\":10}}}\n\n",
+            "data: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":7}}\n\n",
+        );
+
+        let usage = usage_line_of_messages_reply("text/plain", body.to_string()).await;
+
+        assert_eq!(usage["status"], "success");
+        assert_eq!(usage["prompt_tokens"], 10);
+        assert_eq!(usage["completion_tokens"], 7);
     }
 }

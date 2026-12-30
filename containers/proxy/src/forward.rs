@@ -473,19 +473,19 @@ async fn relay(
             };
             match chunk {
                 Ok(bytes) => {
-                    let forward_bytes =
-                        match rewrite_buffer.push_chunk(&bytes, policy.keywords(), key) {
-                            Ok(b) => b,
-                            Err(e) => {
-                                log::error!("response rewrite failed mid-stream, aborting: {e}");
-                                let _ = tx.send(Err(std::io::Error::other(e.to_string()))).await;
-                                stream_errored = true;
-                                break;
-                            }
-                        };
+                    let pushed = rewrite_buffer.push_chunk(&bytes, policy.keywords(), key);
                     for observation in rewrite_buffer.take_observations() {
                         acc.absorb(observation, start);
                     }
+                    let forward_bytes = match pushed {
+                        Ok(b) => b,
+                        Err(e) => {
+                            log::error!("response rewrite failed mid-stream, aborting: {e}");
+                            let _ = tx.send(Err(std::io::Error::other(e.to_string()))).await;
+                            stream_errored = true;
+                            break;
+                        }
+                    };
                     if !forward_bytes.is_empty()
                         && tx.send(Ok(Bytes::from(forward_bytes))).await.is_err()
                     {

@@ -3,7 +3,6 @@ use crate::usage::UsageRecord;
 pub(crate) const CHATGPT_KIND: &str = "openai_chatgpt";
 pub(crate) const API_KEY_KIND: &str = "openai_api_key";
 
-// USD per million tokens, read from https://developers.openai.com/api/docs/pricing on 2026-12-30.
 const LONG_PROMPT_THRESHOLD: u64 = 272_000;
 
 struct Rates {

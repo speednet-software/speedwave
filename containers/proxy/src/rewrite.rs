@@ -50,6 +50,7 @@ struct Held {
     payload: &'static str,
     class: TextClass,
     template: Value,
+    template_bytes: usize,
     pending: String,
 }
 
@@ -75,8 +76,11 @@ pub struct ResponseRewriter {
 enum Inner {
     Sse(SseRewriter),
     Raw {
+        codec: &'static dyn Codec,
         buffer: ResponseRewriteBuffer,
         total: usize,
+        seen: Vec<u8>,
+        observations: Vec<Observation>,
     },
 }
 
@@ -86,8 +90,11 @@ impl ResponseRewriter {
             Inner::Sse(SseRewriter::new(codec))
         } else {
             Inner::Raw {
+                codec,
                 buffer: ResponseRewriteBuffer::new(),
                 total: 0,
+                seen: Vec::new(),
+                observations: Vec::new(),
             }
         };
         Self { inner }
@@ -102,7 +109,18 @@ impl ResponseRewriter {
     ) -> Result<Vec<u8>, RewriteError> {
         match &mut self.inner {
             Inner::Sse(sse) => sse.push_chunk(chunk, keywords, key),
-            Inner::Raw { buffer, total } => {
+            Inner::Raw {
+                codec,
+                buffer,
+                total,
+                seen,
+                observations,
+            } => {
+                seen.extend_from_slice(chunk);
+                while let Some(nl) = seen.iter().position(|&b| b == b'\n') {
+                    let line: Vec<u8> = seen.drain(..=nl).collect();
+                    observations.extend(observe_data_line(*codec, &line));
+                }
                 *total = buffer.push_chunk(chunk);
                 if *total > MAX_BUFFERED_BYTES {
                     return Err(RewriteError::Oversized);
@@ -120,18 +138,36 @@ impl ResponseRewriter {
     ) -> Result<Vec<u8>, RewriteError> {
         match &mut self.inner {
             Inner::Sse(sse) => sse.finish(keywords, key),
-            Inner::Raw { buffer, .. } => std::mem::replace(buffer, ResponseRewriteBuffer::new())
-                .finish(keywords, key)
-                .map_err(RewriteError::Detokenize),
+            Inner::Raw {
+                codec,
+                buffer,
+                seen,
+                observations,
+                ..
+            } => {
+                observations.extend(observe_data_line(*codec, &std::mem::take(seen)));
+                std::mem::replace(buffer, ResponseRewriteBuffer::new())
+                    .finish(keywords, key)
+                    .map_err(RewriteError::Detokenize)
+            }
         }
     }
 
     pub fn take_observations(&mut self) -> Vec<Observation> {
         match &mut self.inner {
             Inner::Sse(sse) => std::mem::take(&mut sse.observations),
-            Inner::Raw { .. } => Vec::new(),
+            Inner::Raw { observations, .. } => std::mem::take(observations),
         }
     }
+}
+
+fn observe_data_line(codec: &dyn Codec, line: &[u8]) -> Option<Observation> {
+    let line = line.strip_suffix(b"\n").unwrap_or(line);
+    let line = line.strip_suffix(b"\r").unwrap_or(line);
+    let data = strip_field(line, b"data:")?;
+    serde_json::from_slice::<Value>(data)
+        .ok()
+        .map(|frame| codec.observe(&frame))
 }
 
 struct SseRewriter {
@@ -253,7 +289,7 @@ impl SseRewriter {
         match self.codec.classify(&frame) {
             FrameRole::Fragment(fragment) => {
                 self.use_event_names = had_event_name;
-                self.hold(fragment, frame, out, keywords, key)?;
+                self.hold(fragment, frame, raw.len(), out, keywords, key)?;
             }
             FrameRole::Boundary(scope) => {
                 self.flush(&scope, out, keywords, key)?;
@@ -273,6 +309,7 @@ impl SseRewriter {
         &mut self,
         fragment: Fragment,
         frame: Value,
+        frame_bytes: usize,
         out: &mut Vec<u8>,
         keywords: &[CompiledKeyword],
         key: &EngineKey,
@@ -304,6 +341,7 @@ impl SseRewriter {
                     payload,
                     class,
                     template: Value::Null,
+                    template_bytes: 0,
                     pending: String::new(),
                 });
                 self.held.len() - 1
@@ -311,6 +349,7 @@ impl SseRewriter {
         };
         let held = &mut self.held[position];
         held.template = frame;
+        held.template_bytes = frame_bytes;
         held.pending.push_str(&text);
         let safe = safe_prefix_len(&held.pending, keywords);
         if safe > 0 {
@@ -321,7 +360,11 @@ impl SseRewriter {
             self.emit_text(template, payload, &transformed, out);
         }
         self.held.retain(|h| !h.pending.is_empty());
-        let held_bytes: usize = self.held.iter().map(|h| h.pending.len()).sum();
+        let held_bytes: usize = self
+            .held
+            .iter()
+            .map(|h| h.pending.len() + h.template_bytes)
+            .sum();
         if self.held.len() > MAX_HELD_STREAMS || held_bytes > MAX_BUFFERED_BYTES {
             return Err(RewriteError::Oversized);
         }
@@ -1421,5 +1464,59 @@ mod tests {
         }
 
         assert!(rewriter.finish(&[], &key).unwrap().is_empty());
+    }
+
+    #[test]
+    fn responses_held_text_of_large_frames_counts_towards_the_cap() {
+        let key = EngineKey::from_bytes([9u8; 32]);
+        let mut rewriter = ResponseRewriter::new(Format::Responses.codec(), true);
+        let padding = "x".repeat(40_000);
+        let mut result = Ok(Vec::new());
+        for item in 0..256 {
+            let frame = responses_event(
+                "response.output_text.delta",
+                serde_json::json!({"item_id": format!("msg_{item}"), "delta": "[EMAIL:TOK", "padding": padding}),
+            );
+            result = rewriter.push_chunk(frame.as_bytes(), &[], &key);
+            if result.is_err() {
+                break;
+            }
+        }
+
+        assert!(matches!(result, Err(RewriteError::Oversized)));
+    }
+
+    #[test]
+    fn responses_every_done_frame_of_an_item_releases_its_held_text() {
+        let (policy, key) = default_policy_and_key();
+        let token = token_for(&policy, &key, ADA);
+        let (first, _) = token.split_at(token.len() / 2);
+        let done_frames = [
+            serde_json::json!({"type": "response.output_item.done", "output_index": 0, "item": {"id": "msg_1", "type": "message"}}),
+            serde_json::json!({"type": "response.content_part.done", "item_id": "msg_1", "content_index": 0, "part": {"type": "output_text", "text": "x"}}),
+            serde_json::json!({"type": "response.output_text.done", "item_id": "msg_1", "content_index": 0, "text": "x"}),
+            serde_json::json!({"type": "response.output_text.done", "content_index": 0, "text": "x"}),
+        ];
+        for done in done_frames {
+            let kind = done["type"].as_str().unwrap().to_string();
+            let mut rewriter = ResponseRewriter::new(Format::Responses.codec(), true);
+            let delta = responses_event(
+                "response.output_text.delta",
+                serde_json::json!({"item_id": "msg_1", "content_index": 0, "delta": format!("mail {first}")}),
+            );
+            let before = rewriter
+                .push_chunk(delta.as_bytes(), policy.keywords(), &key)
+                .unwrap();
+            let frame = format!("data: {done}\n\n");
+            let after = rewriter
+                .push_chunk(frame.as_bytes(), policy.keywords(), &key)
+                .unwrap();
+
+            assert!(!String::from_utf8(before).unwrap().contains(first));
+            assert!(
+                String::from_utf8(after).unwrap().contains(first),
+                "{kind} must release the held text"
+            );
+        }
     }
 }
