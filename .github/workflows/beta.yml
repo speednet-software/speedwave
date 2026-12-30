@@ -98,7 +98,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    uses: ./.github/workflows/build-publish.yml
+    uses: ./.github/workflows/build-publish.yml  # zizmor: ignore[secrets-inherit]
     with:
       environment: release
       version: ${{ needs.compute.outputs.version }}
@@ -112,5 +112,5 @@ jobs:
     if: needs.compute.outputs.skip != 'true'
     permissions:
       contents: read
-    uses: ./.github/workflows/e2e.yml
+    uses: ./.github/workflows/e2e.yml  # zizmor: ignore[secrets-inherit]
     secrets: inherit
