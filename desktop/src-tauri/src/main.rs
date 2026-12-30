@@ -1120,11 +1120,11 @@ fn main() {
                         stash_cleanup_handle(&exit_cleanup_handle_window, handle);
                     }
                 }
-                tauri::WindowEvent::Focused(focused) => {
-                    if should_emit_focus_event(window.label(), *focused) {
-                        use tauri::Emitter;
-                        let _ = window.emit(window::FOCUSED_EVENT, ());
-                    }
+                tauri::WindowEvent::Focused(focused)
+                    if should_emit_focus_event(window.label(), *focused) =>
+                {
+                    use tauri::Emitter;
+                    let _ = window.emit(window::FOCUSED_EVENT, ());
                 }
                 _ => {}
             }
