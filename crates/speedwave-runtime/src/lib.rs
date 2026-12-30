@@ -41,6 +41,7 @@ mod native_slash;
 mod oauth_login;
 mod oauth_persist;
 mod oauth_refresh;
+mod openai_models;
 mod os_prereqs;
 mod pastes;
 mod pii_key;
