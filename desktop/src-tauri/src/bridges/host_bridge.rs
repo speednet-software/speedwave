@@ -385,7 +385,7 @@ impl HostBridge {
         let token = load_or_create_persistent_token(opts.persistent_token_path.as_deref())?;
 
         let data_dir = consts::data_dir();
-        let lock_dir = data_dir.join(format!("{}-bridge", &config.name));
+        let lock_dir = data_dir.join(format!("{}-bridge", config.name));
         let lock_file_path = lock_dir.join(lock_file_name(port, config.container_facing_lock));
 
         Ok(Self {
