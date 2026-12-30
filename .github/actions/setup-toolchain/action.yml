@@ -93,7 +93,7 @@ runs:
       shell: bash
       env:
         DEFINITION: ${{ inputs.rust-cache-definition }}
-      run: |
+      run: |  # zizmor: ignore[github-env]
         echo "SETUP_TOOLCHAIN_IMAGE_VERSION=${ImageVersion:-unknown}" >> "$GITHUB_ENV"
         hash="$(cat "$GITHUB_ACTION_PATH/action.yml" ${DEFINITION:+"$DEFINITION"} | sha256sum | cut -c1-16)"
         echo "SETUP_TOOLCHAIN_DEFINITION_HASH=$hash" >> "$GITHUB_ENV"

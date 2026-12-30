@@ -100,16 +100,17 @@ pub fn is_oom_exit_code(code: i32) -> bool {
 /// Returns `true` if the exit status likely indicates an OOM kill: code 137 or
 /// signal 9. Heuristic only (also from host-side `kill -9`); see ADR-068.
 pub fn is_oom_exit(status: &ExitStatus) -> bool {
-    if status.code().is_some_and(is_oom_exit_code) {
-        return true;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::ExitStatusExt;
-        if status.signal() == Some(9) {
-            return true;
-        }
-    }
+    status.code().is_some_and(is_oom_exit_code) || killed_by_sigkill(status)
+}
+
+#[cfg(unix)]
+fn killed_by_sigkill(status: &ExitStatus) -> bool {
+    use std::os::unix::process::ExitStatusExt;
+    status.signal() == Some(9)
+}
+
+#[cfg(not(unix))]
+fn killed_by_sigkill(_status: &ExitStatus) -> bool {
     false
 }
 

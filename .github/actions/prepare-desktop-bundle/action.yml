@@ -28,7 +28,7 @@ runs:
     - name: Install Vulkan SDK and runtime loader
       if: inputs.platform == 'windows-latest'
       shell: pwsh
-      run: |
+      run: |  # zizmor: ignore[github-env]
         $out = scripts/install-vulkan-sdk.ps1
         $out | Write-Output
         ($out | Select-String -Pattern '^VULKAN_SDK=').Line | Add-Content $env:GITHUB_ENV

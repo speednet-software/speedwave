@@ -394,7 +394,7 @@ impl HostBridge {
         let lock_dir = config
             .lock_dir
             .clone()
-            .unwrap_or_else(|| consts::data_dir().join(format!("{}-bridge", &config.name)));
+            .unwrap_or_else(|| consts::data_dir().join(format!("{}-bridge", config.name)));
         let lock_file_path = lock_dir.join(lock_file_name(port, config.container_facing_lock));
 
         Ok(Self {

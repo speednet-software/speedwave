@@ -1208,7 +1208,7 @@ pub(crate) fn last_session_model_impl(
             (modified, e.path())
         })
         .collect();
-    entries.sort_by(|a, b| b.0.cmp(&a.0));
+    entries.sort_by_key(|entry| std::cmp::Reverse(entry.0));
     entries
         .into_iter()
         .take(LAST_SESSION_MODEL_SCAN_CAP)

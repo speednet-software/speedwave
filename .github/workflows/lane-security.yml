@@ -13,6 +13,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          persist-credentials: false
           fetch-depth: 0
 
       - name: Resolve the PR's commit range
@@ -44,4 +45,7 @@ jobs:
 
       - name: Secret scan of the PR's commits (a leaked token/key enters a tracked file)
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
-        run: ./gitleaks git --log-opts="${{ steps.range.outputs.base }}..${{ steps.range.outputs.head }}" --no-banner
+        env:
+          RANGE_BASE: ${{ steps.range.outputs.base }}
+          RANGE_HEAD: ${{ steps.range.outputs.head }}
+        run: ./gitleaks git --log-opts="${RANGE_BASE}..${RANGE_HEAD}" --no-banner
