@@ -518,8 +518,8 @@ fn stream_event(message: AdapterMessage) -> Option<StreamEvent> {
 }
 
 fn checked_session_id(id: Option<String>) -> Option<String> {
-    id.filter(|id| {
-        let accepted = id.is_empty() || validate_session_id(id).is_ok();
+    id.filter(|id| !id.is_empty()).filter(|id| {
+        let accepted = validate_session_id(id).is_ok();
         if !accepted {
             log::warn!(
                 "dropped a session id the harness sent that its rules refuse, {} bytes",

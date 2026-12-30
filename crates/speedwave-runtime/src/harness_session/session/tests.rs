@@ -554,6 +554,15 @@ fn an_error_between_turns_does_not_make_a_later_end_unexpected() {
 }
 
 #[test]
+fn an_empty_session_id_in_the_session_init_is_no_id() {
+    let (session, mut events, mut adapter) = started(fast());
+    adapter.say(r#"{"type":"session_init","model":"m","session_id":""}"#);
+
+    assert!(next_stream(&mut events)["data"]["session_id"].is_null());
+    session.stop();
+}
+
+#[test]
 fn a_requested_stop_ends_the_events_without_an_error() {
     let (session, mut events, _adapter) = started(fast());
     session.stop();
