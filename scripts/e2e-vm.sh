@@ -772,8 +772,12 @@ SCRIPT
             local windows_data_dir="${windows_cli_path%/bin/*}"
             echo "[windows] Running update-dirty-state suite (staging distro -> WSL interop -> Speedwave distro)..."
             windows_restore_interop || exit_code=$?
+            (while :; do windows_restore_interop 2>/dev/null | sed "s/^/[windows] $(date -u +%T) /"; sleep 2; done) &
+            local interop_watchdog_pid=$!
             # shellcheck disable=SC2086
             ssh $WINDOWS_SSH_OPTS "$WINDOWS_HOST" "wsl.exe -d $WINDOWS_WSL_DISTRO -- bash -lc \"$WINDOWS_BATS_ENGINE_PREAMBLE SPW_E2E_PROJECT=e2e-test SPEEDWAVE_DATA_DIR=$windows_data_dir SPEEDWAVE_BIN=$windows_cli_path $WINDOWS_BATS --print-output-on-failure $WINDOWS_CONTRACT_STAGING/update-dirty-state.bats\"" || exit_code=$?
+            kill "$interop_watchdog_pid" 2>/dev/null || true
+            wait "$interop_watchdog_pid" 2>/dev/null || true
         fi
     fi
 
