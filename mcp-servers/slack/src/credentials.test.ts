@@ -1,8 +1,8 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createClientGetter, notConfiguredMessage } from '@speedwave/mcp-shared';
+import { bootWorker, notConfiguredMessage } from '@speedwave/mcp-shared';
 import type { ToolDefinition } from '@speedwave/mcp-shared';
 
 vi.mock('@slack/web-api', () => {
@@ -37,14 +37,29 @@ describe('Slack worker credentials', () => {
     }
   });
 
+  let booted: ToolDefinition[] = [];
+
+  beforeAll(async () => {
+    vi.stubEnv('PORT', '0');
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    await bootWorker({
+      serverName: 'mcp-slack-credentials-test',
+      version: '0.0.0',
+      displayName: 'Slack',
+      credentials: SLACK_CREDENTIALS,
+      makeClient: createSlackClients,
+      makeTools: (getClient) => {
+        booted = createToolDefinitions(getClient);
+        return booted;
+      },
+    });
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+  });
+
   function tools(): ToolDefinition[] {
-    return createToolDefinitions(
-      createClientGetter({
-        displayName: 'Slack',
-        fields: SLACK_CREDENTIALS,
-        makeClient: createSlackClients,
-      })
-    );
+    return booted;
   }
 
   async function currentUserName(all: ToolDefinition[]): Promise<string> {

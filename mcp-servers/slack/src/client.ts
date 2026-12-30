@@ -1,6 +1,5 @@
 /**
  * Isolated Slack client for mcp-slack worker (@module slack/client): only accesses the Slack user access token (`/tokens/access_token`, RO), rewritten by the host (ADR-071). All calls run as the signed-in user.
- * Error convention: a missing access token is the not-configured error of the call that needed it; instance methods throw on API failures.
  */
 
 import { createReadStream } from 'fs';
