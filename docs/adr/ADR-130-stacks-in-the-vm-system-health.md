@@ -2,6 +2,7 @@
 
 > **Status:** Proposed
 > **Date:** 2026-12-27
+> **Amendment (2026-12-30):** [ADR-135](ADR-135-chat-tab-project-and-default-project.md) removes the active project, so decision 10 no longer holds as written. `get_all_logs` (`desktop/src-tauri/src/container_logs_cmd.rs`) takes an optional `project` and no `also_projects`: with a project it returns the logs of that project (`project_logs`), without one the logs of every registered project (`all_projects_logs`), where each line of a project starts with `<project>/` (`scope_lines`). The timeout and the in-flight guard per project stay.
 > **Context:** since several project stacks run in the VM at once, Logs & Health showed only the active project and only running containers. A container that died vanished from the list, and an empty list counted as healthy. No module owned the state of the stacks in the VM.
 
 ## Decision

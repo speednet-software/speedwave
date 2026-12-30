@@ -1664,7 +1664,7 @@ mod tests {
                     assert!(
                         containerfile.contains("apt-get install") && containerfile.contains("bash"),
                         "Script {} uses #!/bin/bash but Containerfile.claude does not \
-                         `apt-get install bash`. node:24-bookworm-slim has only dash.",
+                         `apt-get install bash`. node:24-trixie-slim has only dash.",
                         src
                     );
                 }

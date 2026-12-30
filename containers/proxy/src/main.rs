@@ -988,6 +988,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn v1_messages_without_any_llm_route_is_answered_locally_in_the_anthropic_error_format() {
+        let usage_dir = tempfile::tempdir().unwrap();
+        let cfg = Config {
+            usage_path: usage_dir.path().join("usage.jsonl"),
+            ..Default::default()
+        };
+        let app = build_router(Arc::new(cfg));
+
+        for model in ["none/none", "claude-opus-4-8"] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/v1/messages")
+                        .header("content-type", "application/json")
+                        .body(Body::from(format!(
+                            r#"{{"model":"{model}","messages":[{{"role":"user","content":"hi"}}]}}"#
+                        )))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), 400, "model {model}");
+            let body = resp.into_body().collect().await.unwrap().to_bytes();
+            let parsed: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(
+                parsed,
+                serde_json::json!({
+                    "type": "error",
+                    "error": {
+                        "type": "invalid_request_error",
+                        "message": "No LLM provider selected. Choose one in Speedwave Desktop \u{2192} Projects \u{2192} your project \u{2192} LLM provider."
+                    }
+                }),
+                "model {model}"
+            );
+        }
+        assert!(
+            !usage_dir.path().join("usage.jsonl").exists(),
+            "a locally answered request is not a usage line"
+        );
+    }
+
+    #[tokio::test]
     async fn v1_messages_reaches_a_gateway_path_prefix_with_the_route_headers_and_the_login() {
         use axum::response::IntoResponse;
         let received = std::sync::Arc::new(tokio::sync::Mutex::new(None));

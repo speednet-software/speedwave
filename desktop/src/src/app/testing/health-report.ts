@@ -15,16 +15,20 @@ export function makeSystemHealth(overrides: Partial<SystemHealthReport> = {}): S
     host: {
       pii_ner: { state: 'stopped', port: null, holder: null },
       mcp_os: { running: true },
-      ide_bridge: {
-        running: true,
-        port: null,
-        ws_url: null,
-        detected_ides: [],
-        selected_ide: null,
-      },
+      detected_ides: [],
+    },
+    memory: {
+      host_total: 17_179_869_184,
+      vm_allocated: 8_589_934_592,
+      vm_used: 2_147_483_648,
+      vm_host_resident: 3_221_225_472,
+      desktop_resident: 268_435_456,
+      mcp_os_resident: 67_108_864,
+      read_error: null,
     },
     read_error: null,
     projects: [makeProject('test')],
+    bridges: [],
     mdm_applied: [],
     ...overrides,
   };
@@ -73,6 +77,7 @@ export function makeService(name: string, overrides: Partial<ServiceHealth> = {}
     started_at: '2026-12-27T10:00:00Z',
     finished_at: null,
     restart_needed: null,
+    memory: null,
     ...overrides,
   };
 }

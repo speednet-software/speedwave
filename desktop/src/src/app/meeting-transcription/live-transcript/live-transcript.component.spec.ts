@@ -9,7 +9,7 @@ import { TranscriptionService } from '../../services/transcription.service';
 import { TranscriptPromptsService } from '../../services/transcript-prompts.service';
 import {
   ChatStateService,
-  NEW_CHAT_TAB_LIMIT,
+  CHAT_TAB_LIMIT_NOTICE,
   NEW_CONVERSATION_BUSY,
   NEW_CONVERSATION_STREAMING,
 } from '../../services/chat-state.service';
@@ -1258,7 +1258,7 @@ describe('LiveTranscriptComponent', () => {
 
     it('disables "Attach to new chat" with the tab-limit reason in its tooltip and stages nothing', async () => {
       chat.hasConversation.set(true);
-      chat.newChatBlockedReason.set(NEW_CHAT_TAB_LIMIT);
+      chat.newChatBlockedReason.set(CHAT_TAB_LIMIT_NOTICE);
       fixture.componentRef.setInput(
         'session',
         session({ status: { state: 'done' }, live_segments: [seg(0, 'hi')] })
@@ -1266,12 +1266,12 @@ describe('LiveTranscriptComponent', () => {
       fixture.detectChanges();
       const btn = fixture.nativeElement.querySelector('[data-testid="send-to-chat-btn"]');
       expect(btn.disabled).toBe(true);
-      expect(btn.getAttribute('aria-label')).toContain(NEW_CHAT_TAB_LIMIT);
+      expect(btn.getAttribute('aria-label')).toContain(CHAT_TAB_LIMIT_NOTICE);
       const tooltip = fixture.debugElement
         .query(By.css('[data-testid="send-to-chat-btn"]'))
         .parent?.injector.get(TooltipDirective)
         .label();
-      expect(tooltip).toBe(NEW_CHAT_TAB_LIMIT);
+      expect(tooltip).toBe(CHAT_TAB_LIMIT_NOTICE);
       await component.stageForChat();
       expect(svc.stageForChat).not.toHaveBeenCalled();
       expect(component.appendBlockedReason()).toBe('');
@@ -1441,7 +1441,7 @@ describe('LiveTranscriptComponent', () => {
       ready();
       q('send-to-chat-btn').click();
       await flush();
-      chat.newChatBlockedReason.set(NEW_CHAT_TAB_LIMIT);
+      chat.newChatBlockedReason.set(CHAT_TAB_LIMIT_NOTICE);
       key(q('prompt-picker-list'), 'Enter');
       await flush();
       expect(svc.stageForChat).not.toHaveBeenCalled();

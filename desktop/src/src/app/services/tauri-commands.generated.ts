@@ -20,7 +20,6 @@ export type CommandName =
   | 'build_images'
   | 'start_containers'
   | 'retry_bundle_reconcile'
-  | 'defer_container_start'
   | 'check_containers_running'
   | 'factory_reset'
   | 'get_llm_config'
@@ -76,6 +75,8 @@ export type CommandName =
   | 'stop_chat'
   | 'close_chat_tab'
   | 'reset_chat_tabs'
+  | 'save_open_cards'
+  | 'load_open_cards'
   | 'get_chat_session_info'
   | 'switch_chat_model'
   | 'apply_chat_effort'
@@ -115,7 +116,8 @@ export type CommandName =
   | 'get_project_memory'
   | 'resume_conversation'
   | 'list_projects'
-  | 'switch_project'
+  | 'set_default_project'
+  | 'reorder_projects'
   | 'add_project'
   | 'remove_project'
   | 'get_system_health'
@@ -248,13 +250,6 @@ export function retryBundleReconcile<T = unknown>(
   ...rest: CommandRest
 ): Promise<T> {
   return tauri.invoke<T>('retry_bundle_reconcile', ...rest);
-}
-
-export function deferContainerStart<T = unknown>(
-  tauri: TauriInvoker,
-  ...rest: CommandRest
-): Promise<T> {
-  return tauri.invoke<T>('defer_container_start', ...rest);
 }
 
 export function checkContainersRunning<T = unknown>(
@@ -576,6 +571,14 @@ export function resetChatTabs<T = unknown>(tauri: TauriInvoker, ...rest: Command
   return tauri.invoke<T>('reset_chat_tabs', ...rest);
 }
 
+export function saveOpenCards<T = unknown>(tauri: TauriInvoker, ...rest: CommandRest): Promise<T> {
+  return tauri.invoke<T>('save_open_cards', ...rest);
+}
+
+export function loadOpenCards<T = unknown>(tauri: TauriInvoker, ...rest: CommandRest): Promise<T> {
+  return tauri.invoke<T>('load_open_cards', ...rest);
+}
+
 export function getChatSessionInfo<T = unknown>(
   tauri: TauriInvoker,
   ...rest: CommandRest
@@ -828,8 +831,18 @@ export function listProjects<T = unknown>(tauri: TauriInvoker, ...rest: CommandR
   return tauri.invoke<T>('list_projects', ...rest);
 }
 
-export function switchProject<T = unknown>(tauri: TauriInvoker, ...rest: CommandRest): Promise<T> {
-  return tauri.invoke<T>('switch_project', ...rest);
+export function setDefaultProject<T = unknown>(
+  tauri: TauriInvoker,
+  ...rest: CommandRest
+): Promise<T> {
+  return tauri.invoke<T>('set_default_project', ...rest);
+}
+
+export function reorderProjects<T = unknown>(
+  tauri: TauriInvoker,
+  ...rest: CommandRest
+): Promise<T> {
+  return tauri.invoke<T>('reorder_projects', ...rest);
 }
 
 export function addProject<T = unknown>(tauri: TauriInvoker, ...rest: CommandRest): Promise<T> {

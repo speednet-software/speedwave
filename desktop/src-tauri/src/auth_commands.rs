@@ -199,15 +199,6 @@ pub async fn anthropic_logout(project: String) -> Result<(), String> {
     .map_err(|e| e.to_string())?
 }
 
-pub(crate) fn project_llm_configured_in(
-    data_dir: &std::path::Path,
-    project_settings: &ProjectSettings,
-    project: &str,
-) -> bool {
-    let evidence = speedwave_runtime::api::config::AnthropicEvidence::detect_in(data_dir, project);
-    !migrated_llm_for(project_settings, evidence).is_unconfigured()
-}
-
 #[tauri::command]
 pub async fn get_auth_status(project: String) -> Result<AuthStatusResponse, String> {
     check_project(&project)?;
@@ -764,20 +755,16 @@ mod tests {
             ..Default::default()
         };
         let data_dir = tempfile::tempdir().unwrap();
-        assert!(project_llm_configured_in(
-            data_dir.path(),
-            &user_config,
-            "proj"
-        ));
+        let evidence =
+            speedwave_runtime::api::config::AnthropicEvidence::detect_in(data_dir.path(), "proj");
+        assert!(!migrated_llm_for(&user_config, evidence).is_unconfigured());
         let policy = crate::llm_cmd::test_support::llm_egress_policy();
 
         speedwave_runtime::api::llm_policy::restrict_settings(&mut user_config, &policy);
 
-        assert!(!project_llm_configured_in(
-            data_dir.path(),
-            &user_config,
-            "proj"
-        ));
+        let evidence =
+            speedwave_runtime::api::config::AnthropicEvidence::detect_in(data_dir.path(), "proj");
+        assert!(migrated_llm_for(&user_config, evidence).is_unconfigured());
     }
 
     #[test]

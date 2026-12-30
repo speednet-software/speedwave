@@ -1,10 +1,14 @@
 use std::collections::HashSet;
+use std::io::IsTerminal;
+use std::process::{Command, ExitStatus};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use speedwave_runtime::api::config;
+use speedwave_runtime::api::consts;
 use speedwave_runtime::api::harness::{self, Interactive};
 use speedwave_runtime::api::oauth_refresh::{self, RefreshOutcome};
+use speedwave_runtime::api::resources;
 use speedwave_runtime::api::runtime::{
     ensure_exec_healthy, project_claude_container_name, project_stack_runs, LockedRuntime,
 };
@@ -14,7 +18,7 @@ use super::compose_inputs;
 use super::pii_ner::SessionDetector;
 use crate::paste_watcher::PasteWatcher;
 use crate::project_command::ProjectContext;
-use crate::{cli_logger, redact_err, terminal_restore};
+use crate::{cli_logger, pty_session, redact_err, terminal_restore};
 
 const START_REFRESH_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -87,7 +91,12 @@ impl ReconnectWarnings {
     }
 }
 
-pub(super) fn run(project: ProjectContext, runtime: LockedRuntime) -> anyhow::Result<()> {
+pub(super) fn run(
+    project: ProjectContext,
+    runtime: LockedRuntime,
+    resume: Option<&str>,
+) -> anyhow::Result<()> {
+    speedwave_runtime::api::compose::ensure_provider_selected(&project.name)?;
     let attached = attach_to_running_stack(&project, &runtime, || {
         config::resolve_project_config(&project.name).map(|(resolved, _)| resolved.flags)
     })?;
@@ -115,25 +124,90 @@ pub(super) fn run(project: ProjectContext, runtime: LockedRuntime) -> anyhow::Re
 
     require_sign_in(&project.name, &runtime)?;
 
-    let interactive = Interactive::session(harness::claude_code(), &started.flags);
+    let mut flags = started.flags.clone();
+    flags.extend(resume_argv(resume));
+    let interactive = Interactive::session(harness::claude_code(), &flags);
     reconnect_warnings.hold();
     let terminal = cli_logger::hand_over_terminal();
-    let status_result = interactive.run(&runtime, &started.container_name);
+    let exit_result = run_exec(
+        interactive.command(&runtime, &started.container_name),
+        &project,
+    );
     terminal_restore::sanitize_host_terminal();
     drop(terminal);
     reap_instance(&interactive, &runtime, &started.container_name);
+    let session_id = interactive.take_session_id(consts::data_dir(), &project.name);
     for message in reconnect_warnings.release() {
         err!("{message}");
     }
-    let status = status_result?;
+    let exit = exit_result?;
 
-    let is_oom = speedwave_runtime::api::resources::is_oom_exit(&status);
-    if is_oom {
-        err!("{}", speedwave_runtime::api::resources::OOM_MESSAGE);
+    if exit.oom {
+        err!("{}", resources::OOM_MESSAGE);
     }
-    let code = status.code().unwrap_or(if is_oom { 137 } else { 1 });
+    let cli = consts::derive_cli_binary_name_from(consts::data_dir());
+    err!(
+        "{}",
+        resume_hint(&cli, &project.name, session_id.as_deref())
+    );
     started.release_detector_at_exit();
-    std::process::exit(code)
+    std::process::exit(exit.code)
+}
+
+fn run_exec(mut command: Command, project: &ProjectContext) -> anyhow::Result<SessionExit> {
+    let under_pty = project.cli_file_drop && stdio_is_terminal();
+    if under_pty {
+        pty_session::run(&command, &project.dir).map(SessionExit::of_code)
+    } else {
+        command
+            .status()
+            .map(|status| SessionExit::of_status(&status))
+            .map_err(anyhow::Error::from)
+    }
+}
+
+fn stdio_is_terminal() -> bool {
+    std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
+}
+
+struct SessionExit {
+    code: i32,
+    oom: bool,
+}
+
+impl SessionExit {
+    fn of_status(status: &ExitStatus) -> Self {
+        let oom = resources::is_oom_exit(status);
+        Self {
+            code: status
+                .code()
+                .unwrap_or(if oom { resources::OOM_EXIT_CODE } else { 1 }),
+            oom,
+        }
+    }
+
+    fn of_code(code: u32) -> Self {
+        let code = code as i32;
+        Self {
+            code,
+            oom: resources::is_oom_exit_code(code),
+        }
+    }
+}
+
+fn resume_argv(resume: Option<&str>) -> Vec<String> {
+    resume
+        .map(|id| vec!["--resume".to_string(), id.to_string()])
+        .unwrap_or_default()
+}
+
+fn resume_hint(cli: &str, project: &str, session_id: Option<&str>) -> String {
+    match session_id {
+        Some(id) => format!("Resume this session with: {cli} --project {project} --resume {id}"),
+        None => {
+            format!("Run `{cli} --project {project}` and type /resume to continue a conversation")
+        }
+    }
 }
 
 fn require_sign_in(project: &str, runtime: &LockedRuntime) -> anyhow::Result<()> {
@@ -392,10 +466,28 @@ mod tests {
             .ends_with("--project acme no-such-service"));
     }
 
+    #[test]
+    fn a_session_exit_by_code_137_is_an_oom_candidate_and_keeps_its_code() {
+        let killed = SessionExit::of_code(137);
+        let failed = SessionExit::of_code(2);
+
+        assert_eq!((killed.code, killed.oom), (137, true));
+        assert_eq!((failed.code, failed.oom), (2, false));
+    }
+
+    #[test]
+    fn a_windows_status_above_i32_max_keeps_its_bits() {
+        assert_eq!(
+            SessionExit::of_code(0xC000_013A).code,
+            0xC000_013Au32 as i32
+        );
+    }
+
     fn project_context(name: &str, dir: &std::path::Path) -> ProjectContext {
         ProjectContext {
             name: name.to_string(),
             dir: dir.to_path_buf(),
+            cli_file_drop: false,
         }
     }
 
@@ -434,6 +526,33 @@ mod tests {
             .unwrap();
         assert!(started.is_none());
         assert!(handles.up_projects().is_empty());
+    }
+
+    #[test]
+    fn the_resume_hint_names_the_command_that_returns_to_the_session() {
+        assert_eq!(
+            resume_hint(
+                "speedwave-dev",
+                "acme",
+                Some("550e8400-e29b-41d4-a716-446655440000")
+            ),
+            "Resume this session with: speedwave-dev --project acme --resume 550e8400-e29b-41d4-a716-446655440000"
+        );
+    }
+
+    #[test]
+    fn the_resume_hint_without_a_session_id_points_to_the_resume_command_of_claude_code() {
+        assert_eq!(
+            resume_hint("speedwave", "acme", None),
+            "Run `speedwave --project acme` and type /resume to continue a conversation"
+        );
+    }
+
+    #[test]
+    fn resume_adds_the_session_flag_and_its_id() {
+        let id = "550e8400-e29b-41d4-a716-446655440000";
+        assert_eq!(resume_argv(Some(id)), ["--resume", id]);
+        assert!(resume_argv(None).is_empty());
     }
 
     fn session() -> Interactive {

@@ -9,10 +9,18 @@ import {
 } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { HealthStoreService } from '../services/health-store.service';
+import { projectSectionPath } from '../projects/project-sections';
 import { SystemHealthService } from '../services/system-health.service';
 import { IconComponent } from '../shared/icon.component';
 import { ModalOverlayComponent } from '../shell/modal-overlay/modal-overlay.component';
-import type { PiiNerState, ProjectHealth, ServiceHealth, ServiceState } from '../models/health';
+import type {
+  BridgeHealth,
+  BridgeState,
+  PiiNerState,
+  ProjectHealth,
+  ServiceHealth,
+  ServiceState,
+} from '../models/health';
 import {
   confirmationBody,
   elapsedSince,
@@ -23,6 +31,15 @@ import {
   projectRuns,
   sessionsPhrase,
 } from './health-summary';
+import {
+  mcpOsMemoryText,
+  memoryPanel,
+  projectMemoryText,
+  serviceMemoryCell,
+  serviceMemoryHot,
+  vmDetail,
+  vmMemoryHot,
+} from './memory-summary';
 
 const DURATION_TICK_MS = 30_000;
 
@@ -47,6 +64,20 @@ const PII_COLOURS: Record<PiiNerState, string> = {
   loading: 'var(--amber)',
   stopped: 'var(--ink-mute)',
 };
+
+const BRIDGE_COLOURS: Record<BridgeState, string> = {
+  connected: 'var(--green)',
+  listening: 'var(--amber)',
+  failed: 'var(--red)',
+};
+
+const PROJECT_COLOURS = [
+  'var(--teal)',
+  'var(--violet)',
+  'var(--rose)',
+  'color-mix(in srgb, var(--teal) 50%, var(--ink))',
+  'color-mix(in srgb, var(--violet) 50%, var(--ink))',
+];
 
 const STATE_LABELS: Record<ServiceState, string> = {
   running: 'running',
@@ -189,6 +220,111 @@ interface OperationSpec {
           </div>
         </div>
 
+        @if (memory(); as m) {
+          <section aria-labelledby="health-memory-title">
+            <h2
+              id="health-memory-title"
+              class="mono mb-2 text-[11px] font-semibold uppercase tracking-widest text-[var(--ink-mute)]"
+            >
+              Memory
+            </h2>
+            <div
+              class="flex flex-col gap-2.5 rounded border p-3"
+              [class.border-[var(--line)]]="!m.hot"
+              [class.border-[var(--amber)]]="m.hot"
+              [class.bg-[var(--amber-soft)]]="m.hot"
+              [class.border-dashed]="m.failure !== null"
+              data-testid="health-memory"
+            >
+              <div class="flex flex-wrap items-baseline gap-x-4 gap-y-1">
+                <span
+                  class="text-[15px] font-semibold text-[var(--ink)]"
+                  data-testid="health-memory-title"
+                >
+                  {{ m.title }}
+                  @if (m.percent !== null) {
+                    <span
+                      class="mono ml-1 text-[12px] font-normal"
+                      [style.color]="m.hot ? 'var(--amber)' : 'var(--ink-dim)'"
+                      >{{ m.percent }}%</span
+                    >
+                  }
+                </span>
+                @if (m.hot) {
+                  <span
+                    class="mono rounded border border-[var(--amber)] px-1.5 py-0.5 text-[10.5px] text-[var(--amber)]"
+                    data-testid="health-memory-warning"
+                    >VM memory nearly full</span
+                  >
+                }
+                @if (m.failure; as failure) {
+                  <span
+                    class="mono break-words text-[11.5px] text-[var(--ink-dim)]"
+                    data-testid="health-memory-error"
+                    >{{ failure }}</span
+                  >
+                }
+              </div>
+              @if (m.segments.length > 0) {
+                <div
+                  class="flex h-3 overflow-hidden rounded-sm bg-[var(--bg-3)]"
+                  role="img"
+                  [attr.aria-label]="m.title"
+                  data-testid="health-memory-bar"
+                >
+                  @for (segment of m.segments; track segment.label) {
+                    <i
+                      class="block h-full border-r border-[var(--bg)]"
+                      [style.width.%]="segment.width"
+                      [style.background]="segment.colour"
+                    ></i>
+                  }
+                </div>
+                <ul
+                  class="flex flex-wrap gap-x-3.5 gap-y-1 text-[11.5px] text-[var(--ink-dim)]"
+                  data-testid="health-memory-legend"
+                >
+                  @for (segment of m.segments; track segment.label) {
+                    <li class="flex items-center gap-1.5">
+                      <span
+                        class="inline-block h-[9px] w-[9px] rounded-[2px]"
+                        [class.border]="segment.free"
+                        [class.border-[var(--line-strong)]]="segment.free"
+                        [style.background]="segment.colour"
+                        aria-hidden="true"
+                      ></span>
+                      {{ segment.label }}
+                      <span class="mono">{{ segment.value }}</span>
+                    </li>
+                  }
+                </ul>
+              }
+              <dl class="flex flex-wrap gap-x-4 gap-y-1" data-testid="health-memory-lines">
+                @for (line of m.lines; track line.label) {
+                  <div class="flex items-baseline gap-1.5">
+                    <dt class="text-[11.5px] text-[var(--ink-mute)]">{{ line.label }}</dt>
+                    <dd class="mono text-[12px] text-[var(--ink-dim)]">{{ line.value }}</dd>
+                  </div>
+                }
+              </dl>
+              @if (m.failure !== null) {
+                <p class="text-[11.5px] text-[var(--ink-mute)]">
+                  Service states below are current; memory figures come back on the next successful
+                  read.
+                </p>
+              }
+              @if (m.vmProcess; as note) {
+                <p
+                  class="text-[11.5px] text-[var(--ink-mute)]"
+                  data-testid="health-memory-vm-process"
+                >
+                  {{ note }}
+                </p>
+              }
+            </div>
+          </section>
+        }
+
         <section aria-labelledby="health-host-title">
           <h2
             id="health-host-title"
@@ -205,17 +341,13 @@ interface OperationSpec {
               data-testid="health-vm"
             >
               <div class="flex items-center gap-2 text-[13px] font-medium">
-                <span
-                  class="dot"
-                  [style.background]="r.vm.running ? 'var(--green)' : 'var(--ink-mute)'"
-                  aria-hidden="true"
-                ></span>
+                <span class="dot" [style.background]="vmColour()" aria-hidden="true"></span>
                 VM
                 <span class="mono text-[11.5px] font-normal text-[var(--ink-dim)]">{{
                   r.vm.running ? 'running' : 'stopped'
                 }}</span>
               </div>
-              <div class="mono mt-1 text-[11.5px] text-[var(--ink-mute)]">{{ r.vm.vm_type }}</div>
+              <div class="mono mt-1 text-[11.5px] text-[var(--ink-mute)]">{{ vmText() }}</div>
             </div>
             <div class="border-b border-[var(--line)] px-3 py-2.5" data-testid="health-pii-ner">
               <div class="flex items-center gap-2 text-[13px] font-medium">
@@ -242,34 +374,100 @@ interface OperationSpec {
                   r.host.mcp_os.running ? 'running' : 'stopped'
                 }}</span>
               </div>
+              @if (mcpOsMemory()) {
+                <div class="mono mt-1 text-[11.5px] text-[var(--ink-mute)]">
+                  {{ mcpOsMemory() }}
+                </div>
+              }
             </div>
             <div class="px-3 py-2.5" data-testid="health-bridge">
               <div class="flex items-center gap-2 text-[13px] font-medium">
                 <span
                   class="dot"
-                  [style.background]="bridgeConnected() ? 'var(--green)' : 'var(--ink-mute)'"
+                  [style.background]="
+                    bridgeCount().connected > 0 ? 'var(--green)' : 'var(--ink-mute)'
+                  "
                   aria-hidden="true"
                 ></span>
-                IDE Bridge
-                <span class="mono text-[11.5px] font-normal text-[var(--ink-dim)]">{{
-                  bridgeConnected() ? 'connected' : 'disconnected'
-                }}</span>
+                IDE bridge
+                <span
+                  class="mono text-[11.5px] font-normal text-[var(--ink-dim)]"
+                  data-testid="health-bridge-count"
+                  >{{ bridgeCount().connected }}/{{ bridgeCount().running }} connected</span
+                >
               </div>
               <div class="mono mt-1 text-[11.5px] text-[var(--ink-mute)]">
-                {{ bridgeDetail() }}
-                @if (bridgeShowConnectLink()) {
-                  <a
-                    routerLink="/integrations"
-                    fragment="ide-bridge"
-                    class="ml-1 text-[var(--accent)] hover:underline"
-                    data-testid="bridge-connect-link"
-                    >connect</a
-                  >
-                }
+                {{
+                  r.host.detected_ides.length === 0
+                    ? 'no IDE detected'
+                    : r.host.detected_ides.length + ' detected'
+                }}
               </div>
             </div>
           </div>
         </section>
+
+        @if (bridges().length > 0) {
+          <section aria-labelledby="health-bridges-title">
+            <h2
+              id="health-bridges-title"
+              class="mono mb-2 text-[11px] font-semibold uppercase tracking-widest text-[var(--ink-mute)]"
+            >
+              Bridges
+            </h2>
+            <div class="overflow-x-auto rounded border border-[var(--line)]">
+              <table class="w-full text-left text-[12.5px]" data-testid="health-bridges">
+                <thead class="mono bg-[var(--bg-1)] text-[11px] text-[var(--ink-mute)]">
+                  <tr>
+                    <th scope="col" class="px-3 py-2 font-medium">project</th>
+                    <th scope="col" class="px-3 py-2 font-medium">bridge</th>
+                    <th scope="col" class="px-3 py-2 font-medium">port</th>
+                    <th scope="col" class="px-3 py-2 font-medium">status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  @for (b of bridges(); track b.project + '/' + b.bridge) {
+                    <tr
+                      class="border-t border-[var(--line)]"
+                      [attr.data-testid]="'health-bridge-' + b.project + '-' + b.bridge"
+                    >
+                      <td class="px-3 py-2">{{ b.project }}</td>
+                      <td class="mono px-3 py-2">{{ b.bridge }}</td>
+                      <td class="mono px-3 py-2" data-testid="health-bridge-port">
+                        {{ b.port ?? '' }}
+                      </td>
+                      <td class="px-3 py-2">
+                        <span class="flex items-center gap-2">
+                          <span
+                            class="dot"
+                            [style.background]="bridgeColour(b)"
+                            aria-hidden="true"
+                          ></span>
+                          <span class="mono" data-testid="health-bridge-state">{{ b.state }}</span>
+                        </span>
+                        @if (b.state === 'failed' && b.error) {
+                          <span
+                            class="mono mt-0.5 block break-words text-[11.5px] text-[var(--ink-dim)]"
+                            data-testid="health-bridge-error"
+                            >{{ b.error }}</span
+                          >
+                        }
+                        @if (b.bridge === 'ide' && b.state === 'listening' && hasDetectedIde()) {
+                          <a
+                            [routerLink]="idePath(b.project)"
+                            class="mono text-[11.5px] text-[var(--accent)] hover:underline"
+                            data-testid="bridge-connect-link"
+                            >connect</a
+                          >
+                        }
+                      </td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </div>
+          </section>
+        }
 
         <section aria-labelledby="health-projects-title">
           <h2
@@ -296,6 +494,9 @@ interface OperationSpec {
             >
               @if (filter() === 'attention') {
                 No service needs attention.
+                @if (vmHot()) {
+                  VM memory is nearly full.
+                }
               } @else {
                 No project has containers in the VM.
               }
@@ -336,6 +537,19 @@ interface OperationSpec {
                     {{ whoText(p) }}
                   }
                 </span>
+                @if (projectMemory(p); as total) {
+                  <span
+                    class="mono inline-flex items-center gap-1.5 rounded border border-[var(--line-strong)] px-1.5 py-0.5 text-[10.5px] text-[var(--ink-dim)]"
+                    data-testid="health-project-memory"
+                  >
+                    <span
+                      class="dot"
+                      [style.background]="memoryColour(p)"
+                      aria-hidden="true"
+                    ></span>
+                    {{ total }} RAM
+                  </span>
+                }
                 <div class="ml-auto flex gap-1.5">
                   @if (p.in_config && runs(p)) {
                     <button
@@ -376,7 +590,7 @@ interface OperationSpec {
                 <ul [id]="'health-rows-' + p.name">
                   @for (s of visibleServices(p); track s.name) {
                     <li
-                      class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 border-t border-[var(--line)] px-3 py-2 first:border-t-0 md:grid-cols-[11rem_minmax(0,1fr)_auto]"
+                      class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 border-t border-[var(--line)] px-3 py-2 first:border-t-0 md:grid-cols-[11rem_minmax(0,1fr)_13rem_auto]"
                       [attr.data-testid]="'health-service-' + p.name + '-' + s.name"
                     >
                       <span class="flex items-center gap-2 text-[12.5px] font-medium mono">
@@ -408,6 +622,40 @@ interface OperationSpec {
                           <span class="block text-[11px] text-[var(--ink-mute)]">{{
                             need.reason
                           }}</span>
+                        }
+                      </span>
+                      <span
+                        class="order-last col-span-2 flex flex-col gap-1 md:order-none md:col-span-1"
+                        data-testid="health-service-memory"
+                      >
+                        @if (memoryCell(s); as cell) {
+                          @if (cell.kind === 'usage') {
+                            <span
+                              class="mono text-[11.5px]"
+                              [style.color]="cell.hot ? 'var(--amber)' : 'var(--ink-dim)'"
+                              >{{ cell.used }}
+                              <span [style.color]="cell.hot ? 'var(--amber)' : 'var(--ink-mute)'"
+                                >/ {{ cell.limit }}
+                                @if (cell.hot) {
+                                  · {{ cell.percent }}%
+                                }
+                              </span></span
+                            >
+                            <span
+                              class="block h-1 overflow-hidden rounded-sm bg-[var(--bg-3)]"
+                              aria-hidden="true"
+                            >
+                              <i
+                                class="block h-full"
+                                [style.width.%]="cell.fill"
+                                [style.background]="cell.hot ? 'var(--amber)' : 'var(--teal)'"
+                              ></i>
+                            </span>
+                          } @else {
+                            <span class="mono text-[11.5px] text-[var(--ink-mute)]">{{
+                              cell.text
+                            }}</span>
+                          }
                         }
                       </span>
                       @if (p.in_config) {
@@ -504,6 +752,8 @@ export class HealthViewComponent implements OnInit, OnDestroy {
       : projects.filter((p) => p.services.some(needsAttention));
   });
 
+  readonly bridges = computed<BridgeHealth[]>(() => this.report()?.bridges ?? []);
+
   readonly piiColour = computed(() => {
     const state = this.report()?.host.pii_ner.state;
     return state ? PII_COLOURS[state] : TONE_COLOURS.neutral;
@@ -514,20 +764,62 @@ export class HealthViewComponent implements OnInit, OnDestroy {
     return pii ? piiNerDetail(pii) : '';
   });
 
-  readonly bridgeConnected = computed(() => !!this.report()?.host.ide_bridge.selected_ide);
+  readonly ideBridges = computed(() =>
+    (this.report()?.bridges ?? []).filter((b) => b.bridge === 'ide')
+  );
 
-  readonly bridgeDetail = computed(() => {
-    const bridge = this.report()?.host.ide_bridge;
-    const selected = bridge?.selected_ide;
-    const detected = bridge?.detected_ides.length ?? 0;
-    const unselected = detected === 0 ? 'no IDE detected' : `${detected} detected`;
-    return selected ? `${selected.ide_name} :${selected.port ?? '-'}` : unselected;
+  protected readonly vmHot = computed(() => {
+    const report = this.report();
+    return !!report && vmMemoryHot(report);
   });
 
-  readonly bridgeShowConnectLink = computed(() => {
-    const bridge = this.report()?.host.ide_bridge;
-    return !!bridge && !bridge.selected_ide && bridge.detected_ides.length > 0;
+  protected readonly vmColour = computed(() => {
+    const report = this.report();
+    const colours: [boolean, string][] = [
+      [!report?.vm.running, 'var(--ink-mute)'],
+      [this.vmHot(), 'var(--amber)'],
+    ];
+    return colours.find(([applies]) => applies)?.[1] ?? 'var(--green)';
   });
+
+  protected readonly vmText = computed(() => {
+    const report = this.report();
+    return report ? vmDetail(report) : '';
+  });
+
+  protected readonly mcpOsMemory = computed(() => {
+    const report = this.report();
+    return report ? mcpOsMemoryText(report) : '';
+  });
+
+  private readonly projectColours = computed<ReadonlyMap<string, string>>(
+    () =>
+      new Map(
+        (this.report()?.projects ?? []).map((p, i) => [
+          p.name,
+          PROJECT_COLOURS[i % PROJECT_COLOURS.length],
+        ])
+      )
+  );
+
+  protected readonly memory = computed(() => {
+    const report = this.report();
+    return report ? memoryPanel(report, this.projectColours()) : null;
+  });
+
+  readonly bridgeCount = computed(() => {
+    const rows = this.ideBridges();
+    return {
+      connected: rows.filter((b) => b.state === 'connected').length,
+      running: rows.filter((b) => b.state !== 'failed').length,
+    };
+  });
+
+  readonly hasDetectedIde = computed(() => (this.report()?.host.detected_ides.length ?? 0) > 0);
+
+  protected idePath(project: string): string {
+    return projectSectionPath(project, 'ide');
+  }
 
   /** Starts polling and the duration clock. */
   ngOnInit(): void {
@@ -584,8 +876,24 @@ export class HealthViewComponent implements OnInit, OnDestroy {
     return colours.find(([applies]) => applies)?.[1] ?? 'var(--ink-mute)';
   }
 
+  protected bridgeColour(bridge: BridgeHealth): string {
+    return BRIDGE_COLOURS[bridge.state];
+  }
+
   protected serviceColour(service: ServiceHealth): string {
-    return SERVICE_COLOURS[service.state];
+    return serviceMemoryHot(service) ? 'var(--amber)' : SERVICE_COLOURS[service.state];
+  }
+
+  protected memoryCell(service: ServiceHealth): ReturnType<typeof serviceMemoryCell> {
+    return serviceMemoryCell(service);
+  }
+
+  protected projectMemory(project: ProjectHealth): string {
+    return projectMemoryText(project);
+  }
+
+  protected memoryColour(project: ProjectHealth): string {
+    return this.projectColours().get(project.name) ?? TONE_COLOURS.neutral;
   }
 
   protected stateLabel(service: ServiceHealth): string {

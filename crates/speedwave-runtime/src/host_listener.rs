@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use anyhow::Context;
-use speedwave_fs::{ensure_owner_only_dir, write_restricted_file};
+use speedwave_fs::{create_restricted_file, ensure_owner_only_dir, write_restricted_file};
 
 /// Compares two tokens in constant time.
 pub fn constant_time_eq(a: &str, b: &str) -> bool {
@@ -68,22 +68,17 @@ fn read_or_create_token(p: &Path) -> anyhow::Result<String> {
 }
 
 fn read_token(p: &Path) -> anyhow::Result<Option<String>> {
-    let mut token = None;
-    if p.exists() {
-        let raw = std::fs::read_to_string(p)
-            .with_context(|| format!("read persistent token at {}", p.display()))?;
-        let candidate = raw.trim().to_string();
-        if uuid::Uuid::parse_str(&candidate).is_ok() {
-            token = Some(candidate);
-        } else {
-            log::warn!(
-                target: "host_bridge",
-                "persistent token at {} is not a UUID; regenerating",
-                p.display()
-            );
+    let raw = match std::fs::read_to_string(p) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(e).with_context(|| format!("read persistent token at {}", p.display()))
         }
-    }
-    Ok(token)
+    };
+    let candidate = raw.trim().to_string();
+    Ok(uuid::Uuid::parse_str(&candidate)
+        .is_ok()
+        .then_some(candidate))
 }
 
 fn create_token(p: &Path) -> anyhow::Result<String> {
@@ -92,14 +87,98 @@ fn create_token(p: &Path) -> anyhow::Result<String> {
         ensure_owner_only_dir(parent)
             .with_context(|| format!("ensure 0700 on {}", parent.display()))?;
     }
-    write_restricted_file(p, &token)
-        .with_context(|| format!("write persistent token to {}", p.display()))?;
-    Ok(token)
+    let created = create_restricted_file(p, &token)
+        .with_context(|| format!("create persistent token at {}", p.display()))?;
+    if created {
+        return Ok(token);
+    }
+    match read_token(p)? {
+        Some(existing) => Ok(existing),
+        None => {
+            log::warn!(
+                target: "host_bridge",
+                "persistent token at {} is not a UUID; regenerating",
+                p.display()
+            );
+            write_restricted_file(p, &token)
+                .with_context(|| format!("write persistent token to {}", p.display()))?;
+            Ok(token)
+        }
+    }
 }
 
 #[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "test module")]
 mod tests {
     use super::*;
+
+    fn token_path(dir: &Path) -> std::path::PathBuf {
+        dir.join("state").join("bridge-token")
+    }
+
+    #[test]
+    fn concurrent_first_callers_get_the_same_token() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = token_path(tmp.path());
+        let start = std::sync::Barrier::new(8);
+
+        let tokens: Vec<String> = std::thread::scope(|scope| {
+            let callers: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        start.wait();
+                        load_or_create_persistent_token(Some(&path)).unwrap()
+                    })
+                })
+                .collect();
+            callers.into_iter().map(|c| c.join().unwrap()).collect()
+        });
+
+        let stored = std::fs::read_to_string(&path).unwrap();
+        assert!(uuid::Uuid::parse_str(&stored).is_ok());
+        assert!(tokens.iter().all(|token| token == &stored));
+    }
+
+    #[test]
+    fn a_stored_token_is_returned_and_left_unchanged() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = token_path(tmp.path());
+
+        let first = load_or_create_persistent_token(Some(&path)).unwrap();
+        let second = load_or_create_persistent_token(Some(&path)).unwrap();
+
+        assert_eq!(first, second);
+    }
+
+    #[test]
+    fn a_stored_token_that_is_not_a_uuid_is_replaced() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = token_path(tmp.path());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "not a token").unwrap();
+
+        let token = load_or_create_persistent_token(Some(&path)).unwrap();
+
+        assert!(uuid::Uuid::parse_str(&token).is_ok());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), token);
+    }
+
+    #[test]
+    fn a_token_that_cannot_be_read_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = token_path(tmp.path());
+        std::fs::create_dir_all(&path).unwrap();
+
+        assert!(load_or_create_persistent_token(Some(&path)).is_err());
+    }
+
+    #[test]
+    fn without_a_path_every_call_draws_a_new_token() {
+        let first = load_or_create_persistent_token(None).unwrap();
+        let second = load_or_create_persistent_token(None).unwrap();
+
+        assert_ne!(first, second);
+    }
 
     #[test]
     fn constant_time_eq_basic_cases() {

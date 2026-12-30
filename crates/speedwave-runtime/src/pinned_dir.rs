@@ -17,7 +17,15 @@ impl PinnedDir {
         for component in components {
             check_name(component)?;
         }
-        imp::open_beneath(root, components)
+        imp::open_beneath(root, components, true)
+    }
+
+    /// Like [`PinnedDir::open_beneath`], but a missing component is an error and nothing is created.
+    pub fn open_existing_beneath(root: &Path, components: &[&str]) -> Result<Self, String> {
+        for component in components {
+            check_name(component)?;
+        }
+        imp::open_beneath(root, components, false)
     }
 
     /// Path of the directory.
@@ -30,6 +38,21 @@ impl PinnedDir {
     pub fn create_new_file(&self, name: &str) -> Result<File, String> {
         check_name(name)?;
         imp::create_new_file(self, name)
+    }
+
+    /// Names of the entries in the directory.
+    pub fn file_names(&self) -> Result<Vec<String>, String> {
+        imp::file_names(self)
+    }
+
+    /// Opens the regular file `name` for reading; `None` when it does not exist. Refuses a symlink
+    /// and any other file type.
+    pub fn open_regular_file(&self, name: &str) -> Result<Option<File>, String> {
+        check_name(name)?;
+        let opened = imp::open_file(self, name)?;
+        opened
+            .map(|file| ensure_regular(file, &self.path.join(name)))
+            .transpose()
     }
 
     /// Removes the file `name`; a name that does not exist is not an error.
@@ -58,6 +81,17 @@ fn check_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn ensure_regular(file: File, path: &Path) -> Result<File, String> {
+    let file_type = file
+        .metadata()
+        .map_err(|e| format!("cannot stat {}: {e}", path.display()))?
+        .file_type();
+    if file_type.is_symlink() || !file_type.is_file() {
+        return Err(format!("refusing {}: not a regular file", path.display()));
+    }
+    Ok(file)
+}
+
 #[cfg(unix)]
 mod imp {
     use super::PinnedDir;
@@ -66,7 +100,11 @@ mod imp {
     use std::fs::File;
     use std::path::Path;
 
-    pub(super) fn open_beneath(root: &Path, components: &[&str]) -> Result<PinnedDir, String> {
+    pub(super) fn open_beneath(
+        root: &Path,
+        components: &[&str],
+        create: bool,
+    ) -> Result<PinnedDir, String> {
         let mut fd = rustix::fs::openat(
             CWD,
             root,
@@ -83,14 +121,16 @@ mod imp {
         let mut path = root.to_path_buf();
         for &component in components {
             path.push(component);
-            match rustix::fs::mkdirat(&fd, component, Mode::RWXU | Mode::RWXG | Mode::RWXO) {
-                Ok(()) | Err(Errno::EXIST) => {}
-                Err(e) => {
-                    return Err(format!(
-                        "cannot create {}: {}",
-                        path.display(),
-                        std::io::Error::from(e)
-                    ))
+            if create {
+                match rustix::fs::mkdirat(&fd, component, Mode::RWXU | Mode::RWXG | Mode::RWXO) {
+                    Ok(()) | Err(Errno::EXIST) => {}
+                    Err(e) => {
+                        return Err(format!(
+                            "cannot create {}: {}",
+                            path.display(),
+                            std::io::Error::from(e)
+                        ))
+                    }
                 }
             }
             fd = rustix::fs::openat(
@@ -112,6 +152,44 @@ mod imp {
             })?;
         }
         Ok(PinnedDir { path, fd })
+    }
+
+    pub(super) fn file_names(dir: &PinnedDir) -> Result<Vec<String>, String> {
+        let list_error = |e: Errno| {
+            format!(
+                "cannot list {}: {}",
+                dir.path.display(),
+                std::io::Error::from(e)
+            )
+        };
+        let mut entries = rustix::fs::Dir::read_from(&dir.fd).map_err(list_error)?;
+        entries.rewind();
+        let mut names = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(list_error)?;
+            let name = entry.file_name().to_string_lossy();
+            if name != "." && name != ".." {
+                names.push(name.into_owned());
+            }
+        }
+        Ok(names)
+    }
+
+    pub(super) fn open_file(dir: &PinnedDir, name: &str) -> Result<Option<File>, String> {
+        match rustix::fs::openat(
+            &dir.fd,
+            name,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(fd) => Ok(Some(File::from(fd))),
+            Err(Errno::NOENT) => Ok(None),
+            Err(e) => Err(format!(
+                "cannot open {}: {}",
+                dir.path.join(name).display(),
+                std::io::Error::from(e)
+            )),
+        }
     }
 
     pub(super) fn create_new_file(dir: &PinnedDir, name: &str) -> Result<File, String> {
@@ -178,15 +256,21 @@ mod imp {
         FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
     };
 
-    pub(super) fn open_beneath(root: &Path, components: &[&str]) -> Result<PinnedDir, String> {
+    pub(super) fn open_beneath(
+        root: &Path,
+        components: &[&str],
+        create: bool,
+    ) -> Result<PinnedDir, String> {
         let mut path = root.to_path_buf();
         let mut chain = Vec::with_capacity(components.len());
         for &component in components {
             path.push(component);
-            match std::fs::create_dir(&path) {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(e) => return Err(format!("cannot create {}: {e}", path.display())),
+            if create {
+                match std::fs::create_dir(&path) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(e) => return Err(format!("cannot create {}: {e}", path.display())),
+                }
             }
             chain.push(open_plain_dir(&path)?);
         }
@@ -214,6 +298,35 @@ mod imp {
             ));
         }
         Ok(dir)
+    }
+
+    pub(super) fn file_names(dir: &PinnedDir) -> Result<Vec<String>, String> {
+        let list_error = |e: std::io::Error| format!("cannot list {}: {e}", dir.path.display());
+        let mut names = Vec::new();
+        for entry in std::fs::read_dir(&dir.path).map_err(list_error)? {
+            names.push(
+                entry
+                    .map_err(list_error)?
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+        }
+        Ok(names)
+    }
+
+    pub(super) fn open_file(dir: &PinnedDir, name: &str) -> Result<Option<File>, String> {
+        let path = dir.path.join(name);
+        match OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(&path)
+        {
+            Ok(file) => Ok(Some(file)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("cannot open {}: {e}", path.display())),
+        }
     }
 
     pub(super) fn create_new_file(dir: &PinnedDir, name: &str) -> Result<File, String> {
@@ -382,6 +495,69 @@ mod tests {
         dir.remove_file("gone.txt").unwrap();
 
         assert!(!dir.path().join("gone.txt").exists());
+    }
+
+    #[test]
+    fn open_existing_beneath_creates_nothing_and_refuses_a_missing_component() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(tmp.path().join("a")).unwrap();
+
+        assert!(PinnedDir::open_existing_beneath(tmp.path(), &["a", "b"]).is_err());
+        assert!(!tmp.path().join("a").join("b").exists());
+        assert!(PinnedDir::open_existing_beneath(tmp.path(), &["a"]).is_ok());
+    }
+
+    #[test]
+    fn file_names_lists_the_entries_of_the_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = PinnedDir::open_beneath(tmp.path(), &["d"]).unwrap();
+        drop(dir.create_new_file("one").unwrap());
+        drop(dir.create_new_file("two").unwrap());
+
+        let mut names = dir.file_names().unwrap();
+        names.sort();
+
+        assert_eq!(names, vec!["one", "two"]);
+        assert_eq!(dir.file_names().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn open_regular_file_reads_a_file_and_reports_a_missing_name_as_none() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = PinnedDir::open_beneath(tmp.path(), &["d"]).unwrap();
+        std::fs::write(dir.path().join("here"), "content").unwrap();
+
+        let mut text = String::new();
+        std::io::Read::read_to_string(
+            &mut dir.open_regular_file("here").unwrap().unwrap(),
+            &mut text,
+        )
+        .unwrap();
+
+        assert_eq!(text, "content");
+        assert!(dir.open_regular_file("absent").unwrap().is_none());
+        assert!(dir.open_regular_file("a/b").is_err());
+    }
+
+    #[test]
+    fn open_regular_file_refuses_a_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = PinnedDir::open_beneath(tmp.path(), &["d"]).unwrap();
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+
+        assert!(dir.open_regular_file("sub").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_regular_file_refuses_a_symlink_planted_at_the_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("target.txt");
+        std::fs::write(&target, "secret").unwrap();
+        let dir = PinnedDir::open_beneath(tmp.path(), &["d"]).unwrap();
+        std::os::unix::fs::symlink(&target, dir.path().join("planted")).unwrap();
+
+        assert!(dir.open_regular_file("planted").is_err());
     }
 
     #[cfg(unix)]

@@ -13,6 +13,7 @@ import { type LlmProviderEntry } from '../../models/llm';
 import { MockTauriService } from '../../testing/mock-tauri.service';
 import { createDeferred, type Deferred } from '../../testing/deferred';
 import { makeMockLogger } from '../../testing/mock-logger';
+import { SETTLED_PENDING_CHANGES } from '../../testing/pending-changes';
 
 const DEFAULT_BASE_URLS: Record<string, string> = {
   ollama: 'http://host.docker.internal:11434',
@@ -408,7 +409,6 @@ describe('LlmProviderComponent', () => {
 
   it('refreshes the pending changes of the project the form saved, not the active one', async () => {
     fixture.componentRef.setInput('activeProject', 'proj-from-input');
-    TestBed.inject(ProjectStateService).activeProject.set('other-project');
 
     component.provider.set('anthropic');
     component.model.set('');
@@ -530,8 +530,8 @@ describe('LlmProviderComponent', () => {
 
   it('refreshes every open tab, not only the active one, so a background tab does not keep a stale provider cache', async () => {
     const chatState = TestBed.inject(ChatStateService);
-    const tabA = chatState.activeTabId();
-    const tabB = await chatState.openTab();
+    const tabA = await chatState.openTab('acme');
+    const tabB = await chatState.openTab('acme');
     chatState.activateTab(tabA);
     const storeA = chatState.tabs().get(tabA);
     const storeB = chatState.tabs().get(tabB);
@@ -940,9 +940,9 @@ describe('LlmProviderComponent', () => {
       return undefined;
     };
     fixture.componentRef.setInput('activeProject', 'proj');
-    TestBed.inject(ProjectStateService).activeProject.set('proj');
     const projectState = TestBed.inject(ProjectStateService);
-    projectState.status.set('ready');
+    projectState.bootProject.set('proj');
+    projectState.setStatus('proj', 'ready');
 
     await component.anthropicLogout('proj');
 
@@ -964,19 +964,19 @@ describe('LlmProviderComponent', () => {
     expect(cleared).toEqual(['proj']);
   });
 
-  it('a logout finishing after the app left its project leaves the app status alone', async () => {
+  it('a logout changes the status of the project it signed out, not of the viewed one', async () => {
     mockTauri.invokeHandler = async (cmd: string) =>
       cmd === 'get_auth_status'
         ? { api_key_configured: false, oauth_authenticated: false }
         : undefined;
     fixture.componentRef.setInput('activeProject', 'proj');
     const projectState = TestBed.inject(ProjectStateService);
-    projectState.activeProject.set('other-project');
-    projectState.status.set('ready');
+    projectState.setStatus('other-project', 'ready');
+    projectState.setStatus('proj', 'ready');
 
     await component.anthropicLogout('proj');
 
-    expect(projectState.status()).toBe('ready');
+    expect(projectState.statusOf('other-project')).toBe('ready');
   });
 
   it('loads the config and tests the local server for the project it was built for', async () => {
@@ -1032,7 +1032,8 @@ describe('LlmProviderComponent', () => {
 
   it('onOAuthDone_saves_and_refreshes_the_pending_changes_even_when_already_on_anthropic_card', async () => {
     const projectState = TestBed.inject(ProjectStateService);
-    projectState.status.set('ready');
+    projectState.bootProject.set('proj');
+    projectState.setStatus('proj', 'ready');
     const calls: string[] = [];
     const prev = mockTauri.invokeHandler;
     mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
@@ -1048,7 +1049,6 @@ describe('LlmProviderComponent', () => {
       return prev(cmd, args);
     };
     fixture.componentRef.setInput('activeProject', 'proj');
-    TestBed.inject(ProjectStateService).activeProject.set('proj');
     component.provider.set('anthropic');
     component.selectedTarget.set('anthropic');
 
@@ -3139,11 +3139,10 @@ describe('LlmProviderComponent', () => {
     const projectState = TestBed.inject(ProjectStateService);
     const applySpy = vi.spyOn(projectState, 'applyAuthStatus');
     fixture.componentRef.setInput('activeProject', 'proj');
-    TestBed.inject(ProjectStateService).activeProject.set('proj');
     fixture.detectChanges();
     await flushMicrotasks();
 
-    expect(applySpy).toHaveBeenCalledWith(payload);
+    expect(applySpy).toHaveBeenCalledWith('proj', payload);
   });
 
   it('saves and removes the anthropic api key via the secrets commands', async () => {
@@ -3263,6 +3262,7 @@ describe('LlmProviderComponent', () => {
   it('refreshes the pending changes after the saved key settles a project without a provider', async () => {
     mockTauri.invokeHandler = async (cmd: string) => {
       if (cmd === 'save_api_key') return { restage_error: null };
+      if (cmd === 'get_pending_changes') return SETTLED_PENDING_CHANGES;
       if (cmd === 'get_auth_status') {
         return {
           api_key_configured: true,
@@ -3274,8 +3274,8 @@ describe('LlmProviderComponent', () => {
       return undefined;
     };
     const projectState = TestBed.inject(ProjectStateService);
-    projectState.activeProject.set('proj');
-    projectState.status.set('no_provider');
+    projectState.bootProject.set('proj');
+    projectState.setStatus('proj', 'no_provider');
     fixture.componentRef.setInput('activeProject', 'proj');
     component.anthropicApiKeyInput.set('sk-ant-test');
 
@@ -3450,7 +3450,6 @@ describe('LlmProviderComponent', () => {
 
     fixture.componentRef.setInput('activeProject', 'a');
     fixture.detectChanges();
-    projectState.activeProject.set('b');
     fixture.componentRef.setInput('activeProject', 'b');
     fixture.detectChanges();
 
@@ -3551,7 +3550,6 @@ describe('LlmProviderComponent', () => {
     fixture.componentRef.setInput('activeProject', 'proj');
     const watcher = fixture.debugElement.injector.get(OauthCompletionWatcher);
     const projectState = TestBed.inject(ProjectStateService);
-    projectState.activeProject.set('proj');
     const applySpy = vi.spyOn(projectState, 'applyAuthStatus');
     const status: AuthStatusResponse = {
       api_key_configured: false,
@@ -3567,7 +3565,7 @@ describe('LlmProviderComponent', () => {
 
     watcher['context']?.onVerdict('proj', status);
     expect(component.oauthSignIn()).toBe('saved_unverified');
-    expect(applySpy).toHaveBeenCalledWith(status);
+    expect(applySpy).toHaveBeenCalledWith('proj', status);
   });
 
   it('registers in the dirty registry and unregisters on destroy', async () => {

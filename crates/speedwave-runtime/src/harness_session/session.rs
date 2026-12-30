@@ -168,9 +168,10 @@ struct Transport {
 }
 
 struct Reaping {
+    project: String,
     container: String,
     instance: InstanceSlot,
-    reap: fn(&str, &str),
+    reap: fn(&str, &str, &str),
 }
 
 struct Owner {
@@ -208,9 +209,10 @@ fn launch(
     request: SessionRequest,
     plan: Plan,
     timeouts: Timeouts,
-    reap: fn(&str, &str),
+    reap: fn(&str, &str, &str),
 ) -> Result<(HarnessSession, SessionEvents), OpenError> {
     let reaping = Reaping {
+        project: request.project.clone(),
         container: crate::runtime::project_claude_container_name(&request.project),
         instance: request.instance.clone(),
         reap,
@@ -231,12 +233,13 @@ fn list_with(
     runtime: &crate::runtime::LockedRuntime,
     project: &str,
     refresh: bool,
-    reap: fn(&str, &str),
+    reap: fn(&str, &str, &str),
 ) -> Result<Vec<SlashCommand>, OperationError> {
     let unavailable = |e: &dyn std::fmt::Display| {
         OperationError::new(OperationFailure::Unavailable, e.to_string())
     };
     let reaping = Reaping {
+        project: project.to_string(),
         container: crate::runtime::project_claude_container_name(project),
         instance: InstanceSlot::default(),
         reap,
@@ -719,7 +722,7 @@ impl Owner {
         self.shared.replies.close();
         if let Some(reaping) = &self.reaping {
             if let Some(id) = reaping.instance.take() {
-                (reaping.reap)(&reaping.container, &id);
+                (reaping.reap)(&reaping.project, &reaping.container, &id);
             }
         }
         if let Some(mut process) = lock(&self.process).take() {
@@ -755,11 +758,12 @@ impl Drop for Owner {
     }
 }
 
-fn reap_in_engine(container: &str, id: &str) {
+fn reap_in_engine(project: &str, container: &str, id: &str) {
     let runtime = crate::runtime::detect_runtime();
     if let Err(e) = crate::session::reap_instance(&runtime, container, id) {
         log::error!("could not reap instance {id} in {container}: {e}");
     }
+    crate::session::remove_current_session_id(crate::consts::data_dir(), project, id);
 }
 
 fn joined_text(blocks: &[WireContentBlock]) -> String {

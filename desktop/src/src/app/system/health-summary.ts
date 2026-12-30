@@ -5,6 +5,7 @@ import type {
   SessionCounts,
   SystemHealthReport,
 } from '../models/health';
+import { serviceMemoryHot, vmMemoryHot } from './memory-summary';
 
 const CLAUDE_SERVICE = 'claude';
 
@@ -23,12 +24,16 @@ interface HealthSummary {
 }
 
 /**
- * Number of services that ended unexpectedly or wait for a restart, across all projects.
+ * Number of services, and of the VM, that need attention.
  * @param report - Latest system health report, or null before the first fetch.
  */
 export function attentionCount(report: SystemHealthReport | null): number {
   if (!report) return 0;
-  return report.projects.reduce((n, p) => n + p.services.filter(needsAttention).length, 0);
+  const services = report.projects.reduce(
+    (n, p) => n + p.services.filter(needsAttention).length,
+    0
+  );
+  return services + (vmMemoryHot(report) ? 1 : 0);
 }
 
 /**
@@ -44,9 +49,15 @@ export function healthSummary(report: SystemHealthReport): HealthSummary {
     exited > 0 ? `${counted(exited, 'service', 'services')} ended unexpectedly` : '',
     restartNeeded > 0 ? `${restartNeeded} waiting for restart` : '',
   ].filter((part) => part !== '');
+  const nearLimit = report.projects.flatMap((p) => p.services).filter(serviceMemoryHot).length;
+  const memoryWarnings = [
+    nearLimit > 0 ? `${counted(nearLimit, 'service', 'services')} near the memory limit` : '',
+    vmMemoryHot(report) ? 'VM memory nearly full' : '',
+  ].filter((part) => part !== '');
   const cases: [boolean, HealthSummary][] = [
     [waiting.length > 0, { text: waiting.join(', '), tone: exited > 0 ? 'failed' : 'attention' }],
     [report.read_error !== null, { text: 'The containers could not be read', tone: 'attention' }],
+    [memoryWarnings.length > 0, { text: memoryWarnings.join(', '), tone: 'attention' }],
     [!report.vm.running, { text: 'The VM is stopped', tone: 'neutral' }],
     [
       report.projects.length === 0,
@@ -132,43 +143,30 @@ export function piiNerDetail(pii: PiiNerHealth): string {
 }
 
 /**
- * Compose log sources of every project; another project's are prefixed with `<project>.`.
+ * Compose log sources of a project, or of every project prefixed with `<project>/`.
  * @param report - Latest system health report, or null.
- * @param activeProject - Name of the active project.
+ * @param project - Name of the project, or null for every project.
  */
 export function composeLogSources(
   report: SystemHealthReport | null,
-  activeProject: string | null
-): string[] {
-  if (!report) return [];
-  return report.projects.flatMap((p) =>
-    p.services
-      .filter((s) => s.state !== 'not_created')
-      .map((s) => (p.name === activeProject ? s.name : `${p.name}.${s.name}`))
-  );
-}
-
-/**
- * Names of the projects with containers whose logs the log command reads besides the active one.
- * @param report - Latest system health report, or null.
- * @param activeProject - Name of the active project.
- */
-export function otherLogProjects(
-  report: SystemHealthReport | null,
-  activeProject: string | null
+  project: string | null
 ): string[] {
   if (!report) return [];
   return report.projects
-    .filter((p) => p.name !== activeProject && p.services.some((s) => s.state !== 'not_created'))
-    .map((p) => p.name);
+    .filter((p) => project === null || p.name === project)
+    .flatMap((p) =>
+      p.services
+        .filter((s) => s.state !== 'not_created')
+        .map((s) => (project === null ? `${p.name}/${s.name}` : s.name))
+    );
 }
 
 /**
- * Whether a service needs the person's attention: it ended on its own or waits for a restart.
+ * Whether a service needs the person's attention.
  * @param service - Service of a project stack.
  */
 export function needsAttention(service: ServiceHealth): boolean {
-  return service.state === 'exited' || service.restart_needed !== null;
+  return service.state === 'exited' || service.restart_needed !== null || serviceMemoryHot(service);
 }
 
 /**

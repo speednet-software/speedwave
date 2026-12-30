@@ -10,7 +10,7 @@
  * All assertions use data-testid attributes, never UX-volatile text.
  */
 
-import { switchToProject, activeProjectSlug } from '../helpers/projects';
+import { makeDefaultProject, defaultProjectSlug } from '../helpers/projects';
 import { restartAppAndReconnect } from '../helpers/app-restart';
 import {
   openChat,
@@ -73,10 +73,10 @@ describe('Parallel Chat Tabs (SPEED-388)', function () {
     this.timeout(240_000);
     await restartAppAndReconnect();
 
-    if ((await activeProjectSlug()) !== E2E_PROJECT_NAME) {
-      await switchToProject(E2E_PROJECT_NAME);
+    if ((await defaultProjectSlug()) !== E2E_PROJECT_NAME) {
+      await makeDefaultProject(E2E_PROJECT_NAME);
     }
-    expect(await activeProjectSlug()).toBe(E2E_PROJECT_NAME);
+    expect(await defaultProjectSlug()).toBe(E2E_PROJECT_NAME);
 
     await openChat();
     await $('[data-testid="chat-tabs"]').waitForExist({

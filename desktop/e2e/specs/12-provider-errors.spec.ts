@@ -1,6 +1,6 @@
 import {
-  leaveSettings,
-  openSettings,
+  leaveLlmSettings,
+  openLlmSettings,
   requireLocalLlm,
   waitForLocalConnectionTestOutcome,
 } from '../helpers/llm';
@@ -11,13 +11,13 @@ const OFFLINE_BASE_URL = 'http://127.0.0.1:9';
 describe('Provider Error Paths', function () {
   beforeEach(async function () {
     this.timeout(30_000);
-    await openSettings();
+    await openLlmSettings();
     await (await $("[data-testid='settings-llm-provider-local']")).click();
   });
 
   afterEach(async function () {
     this.timeout(30_000);
-    await leaveSettings();
+    await leaveLlmSettings();
   });
 
   it('surfaces a discovery error for a bad api key', async function () {
@@ -51,8 +51,8 @@ describe('Provider Error Paths', function () {
     expect(await waitForLocalConnectionTestOutcome(40_000)).not.toBeNull();
     expect(await $("[data-testid='settings-llm-saved']").isExisting()).toBe(false);
 
-    await leaveSettings();
-    await openSettings();
+    await leaveLlmSettings();
+    await openLlmSettings();
     expect(
       await $("[data-testid='settings-llm-provider-local']").getAttribute('aria-checked')
     ).toBe('false');

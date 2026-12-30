@@ -13,27 +13,37 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     cargo build --release --locked
 
-FROM node:24-bookworm-slim@sha256:2c87ef9bd3c6a3bd4b472b4bec2ce9d16354b0c574f736c476489d09f560a203
+FROM node:24-trixie-slim@sha256:fc3d17e5f2086c620cceb5410af6a7b1e44e6e3079865fbd991101784c896fe6
 
 ENV HOME=/home/speedwave
 RUN mkdir -p /home/speedwave && chown 1000:1000 /home/speedwave
 
-RUN apt-get update -o Acquire::Retries=3 && \
+RUN printf '%s\n' \
+        'Types: deb' \
+        'URIs: http://deb.debian.org/debian' \
+        'Suites: trixie-backports' \
+        'Components: main' \
+        'Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg' \
+        > /etc/apt/sources.list.d/trixie-backports.sources && \
+    apt-get update -o Acquire::Retries=3 && \
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         bash \
         ca-certificates \
         curl \
-        git \
         jq \
         ncurses-term \
         python3 \
         python3-pip \
         python3-venv \
         tzdata \
+        tzdata-legacy \
         wget \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends -t trixie-backports git \
     && rm -rf /var/lib/apt/lists/*
 
-RUN git --version && jq --version && python3 --version && curl --version >/dev/null
+RUN dpkg --compare-versions "$(dpkg-query -W -f='${Version}' git)" ge 1:2.48 && git --version && jq --version && python3 --version && curl --version >/dev/null
+
+RUN git config --system worktree.useRelativePaths true
 
 RUN mkdir -p /speedwave/resources && \
     chown -R 1000:1000 /speedwave

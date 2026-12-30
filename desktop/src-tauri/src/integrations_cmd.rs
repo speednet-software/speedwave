@@ -584,7 +584,7 @@ pub fn set_integration_enabled(
         }
     })?;
     if service == BROWSER_SERVICE {
-        crate::browser::sync_with_active_project();
+        crate::browser::sync_with_default_project();
     }
     Ok(())
 }

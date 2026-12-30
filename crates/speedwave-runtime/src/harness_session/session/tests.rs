@@ -985,7 +985,7 @@ fn opening_a_session_runs_the_adapter_in_the_project_container_under_the_exec_wr
     };
     let instance = request.instance.clone();
 
-    let Err(error) = launch(&runtime, request, plan(), fast(), |_, _| {}) else {
+    let Err(error) = launch(&runtime, request, plan(), fast(), |_, _, _| {}) else {
         panic!("the mock adapter exits at once");
     };
 
@@ -1007,7 +1007,7 @@ fn opening_a_session_runs_the_adapter_in_the_project_container_under_the_exec_wr
 fn the_short_lived_adapter_that_lists_commands_is_marked_so_the_session_count_skips_it() {
     let (runtime, handles) = crate::runtime::mock_runtime::MockRuntimeBuilder::new().build();
 
-    let result = list_with(&runtime, "acme", false, |_, _| {});
+    let result = list_with(&runtime, "acme", false, |_, _, _| {});
 
     assert!(result.is_err(), "the mock adapter exits at once");
     let calls = handles.exec_calls.lock().expect("calls").clone();

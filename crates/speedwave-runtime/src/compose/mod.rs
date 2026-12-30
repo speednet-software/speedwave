@@ -3,6 +3,7 @@ use crate::consts;
 use crate::defaults;
 use crate::engine_path::{str_to_engine_path, to_engine_path};
 use crate::plugin;
+use crate::plugin_bridge;
 use crate::{build, bundle};
 use std::path::{Path, PathBuf};
 
@@ -24,6 +25,8 @@ mod security_check;
 mod tokens;
 mod workers;
 
+pub use prepare::prepare_ide_lock_dir;
+pub(crate) use prepare::{ide_lock_dir, ide_lock_root};
 pub(crate) use proxy::enabled_git_forge_kinds_in;
 pub use proxy::{remove_llm_provider_key_in, write_llm_provider_key_in, PROXY_BASE_URL};
 
@@ -48,7 +51,7 @@ pub use security_check::{SecurityCheck, SecurityExpectedPaths, SecurityRule, Sec
 
 pub use llm::{
     anthropic_login_unset_keys, canonicalize_local_base_url, default_base_url,
-    read_local_llm_token_opt_in, strip_trailing_v1, validate_base_url,
+    ensure_provider_selected, read_local_llm_token_opt_in, strip_trailing_v1, validate_base_url,
 };
 
 pub(crate) use networks::{
@@ -61,7 +64,7 @@ pub(crate) use plugins::ApplyPluginsCtx;
 pub(crate) use tokens::resolve_tokens_dir_in;
 pub(crate) use tokens::LLM_TOKEN_SERVICE;
 
-pub(crate) use fingerprint::{is_host_address_input, Fingerprints};
+pub(crate) use fingerprint::{is_claude_provider_input, is_host_address_input, Fingerprints};
 pub(crate) use workers::apply_integrations_filter;
 pub use workers::{worker_os_url_state, RenderedUrlState};
 
@@ -119,20 +122,13 @@ pub struct HostBridgesInfo {
     pub bridges: Vec<HostBridgeRegistration>,
 }
 
-/// Off-Desktop [`HostBridgesInfo`] from each verified plugin's persisted token +
-/// manifest port (`plugin-state/<slug>/`); tokenless degrade. See ADR-063/ADR-074.
-pub fn host_bridges_from_disk() -> HostBridgesInfo {
-    match plugin::plugins_base_dir() {
-        Ok(dir) => host_bridges_from_disk_in(&dir),
-        Err(e) => {
-            log::warn!("cannot resolve plugins dir for host bridges: {e}");
-            HostBridgesInfo::default()
-        }
-    }
+/// Bridge registrations of `project` read from live locks.
+pub fn host_bridges_from_disk(project: &str) -> HostBridgesInfo {
+    host_bridges_from_disk_in(consts::data_dir(), project)
 }
 
-fn host_bridges_from_disk_in(plugins_dir: &Path) -> HostBridgesInfo {
-    let plugins = match plugin::list_verified_from_dir(plugins_dir) {
+fn host_bridges_from_disk_in(data_dir: &Path, project: &str) -> HostBridgesInfo {
+    let plugins = match plugin::list_verified_from_dir(&plugin::plugins_base_dir_in(data_dir)) {
         Ok(p) => p,
         Err(e) => {
             log::warn!("cannot list verified plugins for host bridges: {e}");
@@ -141,19 +137,21 @@ fn host_bridges_from_disk_in(plugins_dir: &Path) -> HostBridgesInfo {
     };
     collect_host_bridges(plugins.iter().map(|p| {
         let m = p.manifest();
-        (
-            m,
-            plugin::read_persistent_bridge_token_from(plugins_dir, &m.slug),
-        )
+        (m, plugin_bridge::live_bridge(data_dir, project, &m.slug))
     }))
 }
 
 fn collect_host_bridges<'a>(
-    entries: impl IntoIterator<Item = (&'a plugin::PluginManifest, Option<String>)>,
+    entries: impl IntoIterator<
+        Item = (
+            &'a plugin::PluginManifest,
+            Option<plugin_bridge::LiveBridge>,
+        ),
+    >,
 ) -> HostBridgesInfo {
     let mut bridges: Vec<HostBridgeRegistration> = entries
         .into_iter()
-        .filter_map(|(manifest, token)| build_host_bridge_registration(manifest, token))
+        .filter_map(|(manifest, lock)| build_host_bridge_registration(manifest, lock))
         .collect();
     bridges.sort_by(|a, b| a.plugin_slug.cmp(&b.plugin_slug));
     HostBridgesInfo { bridges }
@@ -161,18 +159,14 @@ fn collect_host_bridges<'a>(
 
 fn build_host_bridge_registration(
     manifest: &plugin::PluginManifest,
-    token: Option<String>,
+    lock: Option<plugin_bridge::LiveBridge>,
 ) -> Option<HostBridgeRegistration> {
     let bridge = manifest.host_bridge.as_ref()?;
-    if !bridge.persistent_token {
-        return None;
-    }
-    let port = bridge.preferred_port?;
-    let auth_token = token?;
+    let lock = lock?;
     Some(HostBridgeRegistration {
         plugin_slug: manifest.slug.clone(),
-        port,
-        auth_token,
+        port: lock.port,
+        auth_token: lock.auth_token,
         url_env: bridge.url_env.clone(),
         token_env: bridge.token_env.clone(),
     })
@@ -207,7 +201,7 @@ pub(crate) struct RenderInputs<'a> {
     pub(crate) bundle_manifest: &'a bundle::BundleManifest,
 }
 
-fn render_compose_in(
+pub(crate) fn render_compose_in(
     data_dir: &Path,
     project_name: &str,
     project_dir: &str,
@@ -349,7 +343,7 @@ fn render_text(
 
     yaml = yaml.replace(
         "${IDE_LOCK_DIR}",
-        &to_engine_path(&prepare::ide_lock_dir(data_dir))?,
+        &to_engine_path(&ide_lock_dir(data_dir, project_name))?,
     );
     yaml = yaml.replace(
         "${PROXY_USAGE_DIR}",
@@ -5208,7 +5202,25 @@ services:
 
         let claude = payload_slot_files(&payload, "claude", "secrets", SECRETS_PROJECT).unwrap();
         let names: Vec<&str> = claude.files.iter().map(|f| f.name.as_str()).collect();
-        assert_eq!(names, ["caller-token"]);
+        assert_eq!(
+            names,
+            [
+                "anthropic-auth-token",
+                "anthropic-custom-headers",
+                "caller-token"
+            ]
+        );
+        assert_eq!(
+            payload_file_text(
+                &payload,
+                "claude",
+                "secrets",
+                SECRETS_PROJECT,
+                "anthropic-auth-token"
+            )
+            .as_deref(),
+            Some("sk-no-key-required")
+        );
         assert_eq!(
             payload_file_text(
                 &payload,
@@ -6716,11 +6728,11 @@ services:
 
     #[test]
     #[serial_test::serial(host_addressing)]
-    fn test_kill_switch_dangling_active_bails_no_provider_configured() {
+    fn test_render_without_provider_routes_claude_to_the_proxy_with_no_credentials() {
         let data_dir = tempfile::tempdir().unwrap();
-        let llm = LlmConfig {
+        write_api_key_in(data_dir.path(), "test-project", "sk-ant-left-over");
+        let dangling = LlmConfig {
             schema_version: Some(crate::config::LLM_SCHEMA_VERSION),
-            proxy_enabled: Some(false),
             providers: vec![],
             active: Some(crate::config::LlmActive {
                 provider_id: "ghost".to_string(),
@@ -6728,27 +6740,58 @@ services:
             }),
             ..Default::default()
         };
-        let config = ResolvedClaudeConfig {
-            env: crate::defaults::base_env(),
-            flags: default_flags(),
-            llm,
-            ..Default::default()
-        };
-        let err = render_compose_isolated(
-            data_dir.path(),
-            "test-project",
-            tmp_project_dir(),
-            &config,
-            &ResolvedIntegrationsConfig::default(),
-            None,
-            &HostBridgesInfo::default(),
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(
-            err.contains("No LLM provider configured"),
-            "dangling active + kill-switch off must still bail: {err}"
-        );
+        for llm in [LlmConfig::default(), dangling] {
+            let config = ResolvedClaudeConfig {
+                env: crate::defaults::base_env(),
+                flags: default_flags(),
+                llm,
+                ..Default::default()
+            };
+            let integrations = ResolvedIntegrationsConfig::default();
+            let yaml = render_compose_isolated(
+                data_dir.path(),
+                "test-project",
+                tmp_project_dir(),
+                &config,
+                &integrations,
+                None,
+                &HostBridgesInfo::default(),
+            )
+            .expect("a project without a provider must render");
+            let env = get_claude_env(&yaml);
+            for expected in [
+                "ANTHROPIC_BASE_URL=http://proxy:4000",
+                "ANTHROPIC_MODEL=none/none",
+            ] {
+                assert!(env.iter().any(|e| e == expected), "missing {expected}");
+            }
+            assert!(
+                !yaml.contains("sk-ant-left-over"),
+                "a stored key must not reach compose.yml"
+            );
+
+            let payload = collect_payload(data_dir.path(), "test-project", &config, &integrations);
+            assert!(
+                payload_file_text(
+                    &payload,
+                    "claude",
+                    "secrets",
+                    "test-project",
+                    "anthropic-api-key"
+                )
+                .is_none(),
+                "a stored key must not be staged for claude without a provider"
+            );
+            let headers = payload_file_text(
+                &payload,
+                "claude",
+                "secrets",
+                "test-project",
+                "anthropic-custom-headers",
+            )
+            .expect("the proxy caller header is staged");
+            assert!(headers.starts_with("x-speedwave-proxy-auth: "), "{headers}");
+        }
     }
 
     #[test]
@@ -8719,9 +8762,13 @@ services:
             &HostBridgesInfo::default(),
         )
         .unwrap();
+        let expected = format!(
+            "{}:/home/speedwave/.claude/ide:ro",
+            to_engine_path(&data_dir.path().join("ide-bridge").join("test-project")).unwrap()
+        );
         assert!(
-            yaml.contains("/home/speedwave/.claude/ide:ro"),
-            "Rendered compose must contain ide-bridge mount: /home/speedwave/.claude/ide:ro\nGot:\n{}",
+            yaml.contains(&expected),
+            "Rendered compose must contain the project's ide-bridge mount: {expected}\nGot:\n{}",
             yaml.lines()
                 .filter(|l| l.contains("ide"))
                 .collect::<Vec<_>>()
@@ -8757,6 +8804,11 @@ services:
             |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!(
             mode_of(&data_dir.path().join("ide-bridge")),
+            0o700,
+            "the ide-bridge directory must be owner-only"
+        );
+        assert_eq!(
+            mode_of(&data_dir.path().join("ide-bridge").join("test-project")),
             0o700,
             "ide_lock_dir must be owner-only"
         );
@@ -13561,90 +13613,83 @@ services:
         manifest
     }
 
-    fn manifest_with_bridge_knobs(
-        persistent_token: bool,
-        preferred_port: Option<u16>,
-    ) -> plugin::PluginManifest {
-        let mut host_bridge = fixture_host_bridge_manifest(
+    fn bridge_lock(port: u16, token: &str) -> plugin_bridge::LiveBridge {
+        plugin_bridge::LiveBridge {
+            port,
+            auth_token: token.to_string(),
+        }
+    }
+
+    fn manifest_with_bridge(slug: &str) -> plugin::PluginManifest {
+        let host_bridge = fixture_host_bridge_manifest(
             "EXAMPLE_PLUGIN_BRIDGE_URL",
             "EXAMPLE_PLUGIN_BRIDGE_TOKEN",
         );
-        host_bridge.persistent_token = persistent_token;
-        host_bridge.preferred_port = preferred_port;
-        manifest_for_bridge_tests("example-plugin", Some(host_bridge))
+        manifest_for_bridge_tests(slug, Some(host_bridge))
     }
 
     #[test]
-    fn build_host_bridge_registration_happy_path_mirrors_manifest() {
-        let m = manifest_with_bridge_knobs(true, Some(60123));
-        let reg = build_host_bridge_registration(&m, Some("tok-123".to_string()))
-            .expect("eligible manifest + token must produce a registration");
+    fn build_host_bridge_registration_takes_port_and_token_from_the_lock() {
+        let m = manifest_with_bridge("example-plugin");
+        let reg = build_host_bridge_registration(&m, Some(bridge_lock(53107, "tok-123")))
+            .expect("a lock must produce a registration");
         assert_eq!(reg.plugin_slug, "example-plugin");
-        assert_eq!(reg.port, 60123);
+        assert_eq!(reg.port, 53107);
         assert_eq!(reg.auth_token, "tok-123");
         assert_eq!(reg.url_env, "EXAMPLE_PLUGIN_BRIDGE_URL");
         assert_eq!(reg.token_env, "EXAMPLE_PLUGIN_BRIDGE_TOKEN");
     }
 
     #[test]
-    fn build_host_bridge_registration_skips_ineligible_cases() {
-        let eligible = manifest_with_bridge_knobs(true, Some(60123));
-
-        assert!(build_host_bridge_registration(&eligible, None).is_none());
-
-        let no_persist = manifest_with_bridge_knobs(false, Some(60123));
-        assert!(build_host_bridge_registration(&no_persist, Some("tok".to_string())).is_none());
-
-        let no_port = manifest_with_bridge_knobs(true, None);
-        assert!(build_host_bridge_registration(&no_port, Some("tok".to_string())).is_none());
+    fn build_host_bridge_registration_skips_a_missing_lock_and_a_missing_bridge() {
+        let m = manifest_with_bridge("example-plugin");
+        assert!(build_host_bridge_registration(&m, None).is_none());
 
         let no_bridge = manifest_for_bridge_tests("example-plugin", None);
-        assert!(build_host_bridge_registration(&no_bridge, Some("tok".to_string())).is_none());
+        assert!(
+            build_host_bridge_registration(&no_bridge, Some(bridge_lock(53107, "t"))).is_none()
+        );
     }
 
     #[test]
-    fn collect_host_bridges_keeps_all_eligible_with_token() {
-        let first = manifest_with_bridge_knobs(true, Some(60123));
-        let mut second = manifest_with_bridge_knobs(true, Some(60200));
-        second.slug = "second-plugin".into();
-        let ineligible = manifest_with_bridge_knobs(false, Some(60300));
-        let no_token = manifest_with_bridge_knobs(true, Some(60400));
+    fn collect_host_bridges_keeps_the_plugins_with_a_lock_sorted_by_slug() {
+        let first = manifest_with_bridge("zeta-plugin");
+        let second = manifest_with_bridge("alpha-plugin");
+        let no_lock = manifest_with_bridge("beta-plugin");
 
         let info = collect_host_bridges([
-            (&first, Some("tok-a".to_string())),
-            (&ineligible, Some("tok-x".to_string())),
-            (&second, Some("tok-b".to_string())),
-            (&no_token, None),
+            (&first, Some(bridge_lock(53111, "tok-a"))),
+            (&no_lock, None),
+            (&second, Some(bridge_lock(53107, "tok-b"))),
         ]);
         assert_eq!(info.bridges.len(), 2);
-        assert_eq!(info.bridges[0].plugin_slug, "example-plugin");
-        assert_eq!(info.bridges[0].port, 60123);
-        assert_eq!(info.bridges[1].plugin_slug, "second-plugin");
-        assert_eq!(info.bridges[1].port, 60200);
+        assert_eq!(info.bridges[0].plugin_slug, "alpha-plugin");
+        assert_eq!(info.bridges[0].port, 53107);
+        assert_eq!(info.bridges[1].plugin_slug, "zeta-plugin");
+        assert_eq!(info.bridges[1].port, 53111);
     }
 
     #[test]
     fn host_bridges_from_disk_in_returns_empty_when_plugins_dir_missing() {
         let tmp = tempfile::tempdir().unwrap();
-        let info = host_bridges_from_disk_in(&tmp.path().join("plugins"));
+        let info = host_bridges_from_disk_in(tmp.path(), "resql");
         assert!(info.bridges.is_empty());
     }
 
     #[test]
     fn host_bridges_from_disk_in_degrades_to_empty_on_list_error() {
         let tmp = tempfile::tempdir().unwrap();
-        let not_a_dir = tmp.path().join("plugins");
-        std::fs::write(&not_a_dir, b"not a directory").unwrap();
-        let info = host_bridges_from_disk_in(&not_a_dir);
+        std::fs::write(tmp.path().join("plugins"), b"not a directory").unwrap();
+        let info = host_bridges_from_disk_in(tmp.path(), "resql");
         assert!(info.bridges.is_empty());
     }
 
     #[test]
     fn host_bridge_registration_debug_redacts_auth_token() {
-        let m = manifest_with_bridge_knobs(true, Some(60123));
+        let m = manifest_with_bridge("example-plugin");
         let token = "11111111-2222-3333-4444-555555555555";
-        let reg = build_host_bridge_registration(&m, Some(token.to_string()))
-            .expect("eligible manifest + token must produce a registration");
+        let reg = build_host_bridge_registration(&m, Some(bridge_lock(60123, token)))
+            .expect("a lock must produce a registration");
         let dbg = format!("{reg:?}");
         assert!(
             !dbg.contains(token),

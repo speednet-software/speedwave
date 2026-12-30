@@ -48,13 +48,6 @@ function readBarUi(): Promise<BarUi> {
   }));
 }
 
-async function activeProjectName(): Promise<string> {
-  const projects = await invokeOr<{ active_project: string | null } | null>(null, 'list_projects');
-  const project = projects?.active_project;
-  if (!project) throw new Error('no active project');
-  return project;
-}
-
 export async function applyPendingChangesAndWait(timeoutMs = RESTART_WAIT_MS): Promise<void> {
   if ((await applyOnce(timeoutMs)) === 'stale') {
     await waitForRefreshedBar();
@@ -69,6 +62,11 @@ async function applyOnce(timeoutMs: number): Promise<'done' | 'stale'> {
   await btn.waitForExist({
     timeout: 60_000,
     timeoutMsg: 'pending-changes-apply never appeared: the change did not produce pending changes',
+  });
+  await btn.waitForEnabled({
+    timeout: 30_000,
+    timeoutMsg:
+      'pending-changes-apply stayed disabled: the stack is not running or the app is not ready for an apply',
   });
   const before = await readBarUi();
   await btn.click();
@@ -112,7 +110,7 @@ async function waitForRefreshedBar(): Promise<void> {
 }
 
 export async function servicesWaitingForRestart(): Promise<string[]> {
-  const project = await activeProjectName();
+  const project = await defaultProjectName();
   const pending = await invokeOr<PendingChangesView | null>(null, 'get_pending_changes', {
     project,
   });
@@ -134,7 +132,7 @@ export async function waitForChatApply(timeoutMs = RESTART_WAIT_MS): Promise<voi
 }
 
 export async function requestBackendRestart(timeoutMs = RESTART_WAIT_MS): Promise<void> {
-  const project = await activeProjectName();
+  const project = await defaultProjectName();
   await browser.execute((name) => {
     const w = window as unknown as {
       __e2eRecreate: RecreateRun;
@@ -165,4 +163,11 @@ export async function requestBackendRestart(timeoutMs = RESTART_WAIT_MS): Promis
     }
   );
   if (run.reason !== null) throw new Error(`restart failed: ${run.reason}`);
+}
+
+async function defaultProjectName(): Promise<string> {
+  const projects = await invokeOr<{ default_project: string | null } | null>(null, 'list_projects');
+  const project = projects?.default_project;
+  if (!project) throw new Error('no default project');
+  return project;
 }

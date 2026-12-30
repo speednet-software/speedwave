@@ -3,7 +3,6 @@ import { signal, type WritableSignal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { PendingChangesBarComponent } from './pending-changes-bar.component';
 import { PendingChangesService } from '../../services/pending-changes.service';
-import { ProjectStateService } from '../../services/project-state.service';
 import type { PendingChanges } from '../../models/pending-changes';
 
 function pending(overrides: Partial<PendingChanges['plan']> = {}, lastError: string | null = null) {
@@ -11,6 +10,7 @@ function pending(overrides: Partial<PendingChanges['plan']> = {}, lastError: str
     plan: {
       id: 'plan-1',
       stack_running: true,
+      provider_pending: false,
       note: null,
       services: [
         { service: 'proxy', restart_needed: { reason: 'changed: model' } },
@@ -34,7 +34,7 @@ describe('PendingChangesBarComponent', () => {
   let canApply: WritableSignal<boolean>;
   let staleNotice: WritableSignal<string | null>;
   let service: { refresh: ReturnType<typeof vi.fn>; apply: ReturnType<typeof vi.fn> };
-  let projectState: ProjectStateService;
+  let shown: WritableSignal<string | null>;
 
   const el = (id: string): HTMLElement | null =>
     fixture.nativeElement.querySelector(`[data-testid="${id}"]`);
@@ -49,6 +49,7 @@ describe('PendingChangesBarComponent', () => {
     applying = signal(false);
     canApply = signal(true);
     staleNotice = signal(null);
+    shown = signal<string | null>('test');
     service = { refresh: vi.fn().mockResolvedValue(undefined), apply: vi.fn() };
     TestBed.configureTestingModule({
       imports: [PendingChangesBarComponent],
@@ -60,14 +61,13 @@ describe('PendingChangesBarComponent', () => {
             applying,
             canApply,
             staleNotice,
+            shown,
             refresh: service.refresh,
             apply: service.apply,
           },
         },
       ],
     });
-    projectState = TestBed.inject(ProjectStateService);
-    projectState.activeProject.set('test');
     fixture = TestBed.createComponent(PendingChangesBarComponent);
     fixture.detectChanges();
   });
@@ -192,11 +192,11 @@ describe('PendingChangesBarComponent', () => {
     expect(el('pending-changes-bar')).not.toBeNull();
   });
 
-  it('reads the plan when mounted and again when the active project changes', async () => {
+  it('reads the plan when mounted and again when the shown project changes', async () => {
     await fixture.whenStable();
     expect(service.refresh).toHaveBeenCalledWith('test');
 
-    projectState.activeProject.set('other');
+    shown.set('other');
     await fixture.whenStable();
     fixture.detectChanges();
 

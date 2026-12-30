@@ -229,9 +229,7 @@ impl Store {
     }
 
     pub(super) fn header(&self, id: &str) -> Option<Meta> {
-        let file = speedwave_fs::open_regular_file_no_follow(&self.path(id))
-            .ok()
-            .flatten()?;
+        let file = speedwave_fs::open_regular_file_no_follow(&self.path(id)).ok()?;
         let mut reader = BufReader::new(file);
         match next_line(&mut reader).ok()?? {
             RawLine::Text(text) => match parse_line(&text)? {
@@ -342,9 +340,12 @@ fn remove_if_present(path: &Path) -> anyhow::Result<()> {
 
 fn read_file(path: &Path, id: &str) -> Result<Option<Stored>, HistoryError> {
     match speedwave_fs::open_regular_file_no_follow(path) {
-        Ok(Some(file)) => read_open_file(file, id).map(Some),
-        Ok(None) => Ok(None),
-        Err(e) => Err(HistoryError::Io(e)),
+        Ok(file) => read_open_file(file, id).map(Some),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(HistoryError::Io(format!(
+            "cannot open {}: {e}",
+            path.display()
+        ))),
     }
 }
 

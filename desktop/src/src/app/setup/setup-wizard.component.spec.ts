@@ -25,12 +25,11 @@ describe('SetupWizardComponent', () => {
         case 'init_vm':
         case 'build_images':
         case 'start_containers':
-        case 'defer_container_start':
         case 'link_cli':
         case 'create_project':
           return undefined;
         case 'list_projects':
-          return { projects: [], active_project: null };
+          return { projects: [], default_project: null };
         default:
           return undefined;
       }
@@ -69,41 +68,55 @@ describe('SetupWizardComponent', () => {
     await promise;
   });
 
-  it('should pause at project phase (step 3) during auto steps', async () => {
+  it('should pause at project phase (step 2) during auto steps', async () => {
     await component.startSetup();
     expect(component.phase()).toBe('project');
     expect(component.steps[0].status).toBe('done');
     expect(component.steps[1].status).toBe('done');
-    expect(component.steps[2].status).toBe('done');
-    expect(component.steps[3].status).toBe('active');
+    expect(component.steps[2].status).toBe('active');
   });
 
   it('continues the pipeline after the modal reports a created project', async () => {
     await component.startSetup();
     expect(component.phase()).toBe('project');
 
+    const invokeSpy = vi.spyOn(mockTauri, 'invoke');
     await component.onProjectCreated({ name: 'test-proj', dir: '/tmp/test' });
 
+    expect(invokeSpy).toHaveBeenCalledWith('build_images', { project: 'test-proj' });
     expect(component.projectName()).toBe('test-proj');
     expect(component.projectDir()).toBe('/tmp/test');
-    expect(component.steps[3].status).toBe('done');
+    expect(component.steps[2].status).toBe('done');
   });
 
-  it('defers start_containers — a fresh project has no LLM provider yet', async () => {
+  it('starts the containers of the created project', async () => {
     const invokeSpy = vi.spyOn(mockTauri, 'invoke');
 
     await component.startSetup();
     await component.onProjectCreated({ name: 'test-proj', dir: '/tmp/test' });
 
-    expect(invokeSpy).not.toHaveBeenCalledWith('start_containers', expect.anything());
-    expect(invokeSpy).toHaveBeenCalledWith('defer_container_start', { project: 'test-proj' });
+    expect(invokeSpy).toHaveBeenCalledWith('start_containers', { project: 'test-proj' });
     expect(component.steps[4].status).toBe('done');
-    expect(component.steps[4].detail).toBe('Deferred until a provider is chosen');
+    expect(component.steps[4].detail).toBeUndefined();
+  });
+
+  it('fails the start containers step when the start fails', async () => {
+    const handler = mockTauri.invokeHandler;
+    mockTauri.invokeHandler = async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'start_containers') throw new Error('compose up failed');
+      return handler(cmd, args);
+    };
+
+    await component.startSetup();
+    await component.onProjectCreated({ name: 'test-proj', dir: '/tmp/test' });
+
+    expect(component.steps[4].status).toBe('error');
+    expect(component.steps[4].detail).toContain('compose up failed');
   });
 
   it('should navigate with replaceUrl on completion', async () => {
     vi.useFakeTimers();
-    const navigateSpy = vi.spyOn(router, 'navigate').mockResolvedValue(true);
+    const navigateSpy = vi.spyOn(router, 'navigateByUrl').mockResolvedValue(true);
 
     await component.startSetup();
     await component.onProjectCreated({ name: 'test-proj', dir: '/tmp/test' });
@@ -112,7 +125,7 @@ describe('SetupWizardComponent', () => {
 
     vi.advanceTimersByTime(1500);
 
-    expect(navigateSpy).toHaveBeenCalledWith(['/settings'], { replaceUrl: true });
+    expect(navigateSpy).toHaveBeenCalledWith('/projects/test-proj/llm', { replaceUrl: true });
     vi.useRealTimers();
   });
 
@@ -120,7 +133,7 @@ describe('SetupWizardComponent', () => {
     let callCount = 0;
     mockTauri.invokeHandler = async (cmd: string) => {
       if (cmd === 'get_platform') return 'macos';
-      if (cmd === 'list_projects') return { projects: [], active_project: null };
+      if (cmd === 'list_projects') return { projects: [], default_project: null };
       if (cmd === 'check_runtime') {
         callCount++;
         if (callCount === 1) throw new Error('runtime check failed');
@@ -147,7 +160,7 @@ describe('SetupWizardComponent', () => {
   it('should set platform-specific step descriptions for windows', async () => {
     mockTauri.invokeHandler = async (cmd: string) => {
       if (cmd === 'get_platform') return 'windows';
-      if (cmd === 'list_projects') return { projects: [], active_project: null };
+      if (cmd === 'list_projects') return { projects: [], default_project: null };
       if (cmd === 'check_runtime') return 'NotReady';
       return undefined;
     };
@@ -175,11 +188,10 @@ describe('SetupWizardComponent', () => {
         case 'list_projects':
           return {
             projects: [{ name: 'existing-project', dir: '/tmp/existing' }],
-            active_project: 'existing-project',
+            default_project: 'existing-project',
           };
         case 'build_images':
         case 'start_containers':
-        case 'defer_container_start':
         case 'link_cli':
           return undefined;
         default:
@@ -190,11 +202,11 @@ describe('SetupWizardComponent', () => {
     await component.startSetup();
     await fixture.whenStable();
 
-    expect(component.steps[3].status).toBe('done');
+    expect(component.steps[2].status).toBe('done');
     expect(component.projectName()).toBe('existing-project');
   });
 
-  it('should prefer active_project over first project in list', async () => {
+  it('should prefer the default project over first project in list', async () => {
     mockTauri.invokeHandler = async (cmd: string) => {
       switch (cmd) {
         case 'get_platform':
@@ -207,11 +219,10 @@ describe('SetupWizardComponent', () => {
               { name: 'first-project', dir: '/tmp/first' },
               { name: 'active-one', dir: '/tmp/active' },
             ],
-            active_project: 'active-one',
+            default_project: 'active-one',
           };
         case 'build_images':
         case 'start_containers':
-        case 'defer_container_start':
         case 'link_cli':
           return undefined;
         default:
@@ -222,11 +233,11 @@ describe('SetupWizardComponent', () => {
     await component.startSetup();
     await fixture.whenStable();
 
-    expect(component.steps[3].status).toBe('done');
+    expect(component.steps[2].status).toBe('done');
     expect(component.projectName()).toBe('active-one');
   });
 
-  it('should fall back to first project when active_project is stale', async () => {
+  it('should fall back to first project when the default project is stale', async () => {
     mockTauri.invokeHandler = async (cmd: string) => {
       switch (cmd) {
         case 'get_platform':
@@ -236,11 +247,10 @@ describe('SetupWizardComponent', () => {
         case 'list_projects':
           return {
             projects: [{ name: 'only-project', dir: '/tmp/x' }],
-            active_project: 'deleted-project',
+            default_project: 'deleted-project',
           };
         case 'build_images':
         case 'start_containers':
-        case 'defer_container_start':
         case 'link_cli':
           return undefined;
         default:
@@ -251,7 +261,7 @@ describe('SetupWizardComponent', () => {
     await component.startSetup();
     await fixture.whenStable();
 
-    expect(component.steps[3].status).toBe('done');
+    expect(component.steps[2].status).toBe('done');
     expect(component.projectName()).toBe('only-project');
   });
 
@@ -265,11 +275,10 @@ describe('SetupWizardComponent', () => {
         case 'list_projects':
           return {
             projects: [{ name: 'my-project', dir: '/tmp/p' }],
-            active_project: 'my-project',
+            default_project: 'my-project',
           };
         case 'build_images':
         case 'start_containers':
-        case 'defer_container_start':
         case 'link_cli':
           return undefined;
         default:
@@ -280,8 +289,8 @@ describe('SetupWizardComponent', () => {
     await component.startSetup();
     await fixture.whenStable();
 
-    expect(component.steps[3].status).toBe('done');
-    expect(component.steps[3].detail).toBe('Using existing project: my-project');
+    expect(component.steps[2].status).toBe('done');
+    expect(component.steps[2].detail).toBe('Using existing project: my-project');
   });
 
   describe('terminal-minimal overlay shape', () => {

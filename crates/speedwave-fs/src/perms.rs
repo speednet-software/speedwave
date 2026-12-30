@@ -284,6 +284,12 @@ pub fn write_restricted_file_atomic_if_changed(path: &Path, content: &str) -> an
     Ok(true)
 }
 
+/// Creates `path` with `content` and owner-only permissions unless it exists; returns whether
+/// it created the file. Partly written content shows only where hard links are unavailable.
+pub fn create_restricted_file(path: &Path, content: &str) -> anyhow::Result<bool> {
+    create_restricted_file_publishing(path, content, |temp, path| std::fs::hard_link(temp, path))
+}
+
 /// Writes `content` to `path` atomically without tightening permissions.
 pub fn write_shared_file_atomic(path: &Path, content: &str) -> anyhow::Result<()> {
     write_atomically(path, content, Access::Shared)
@@ -354,32 +360,53 @@ pub fn sweep_stale_atomic_write_temp_files(dir: &Path) -> usize {
         .count()
 }
 
+/// Opens a regular file for reading without following a final-component link or blocking on a FIFO.
+pub fn open_regular_file_no_follow(path: &Path) -> std::io::Result<std::fs::File> {
+    let file = no_follow_open_options().open(path)?;
+    let meta = file.metadata()?;
+    if meta.file_type().is_file() {
+        Ok(file)
+    } else {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ))
+    }
+}
+
 /// Reads a file without following a final-component symlink (Unix `O_NOFOLLOW`; Windows
 /// `FILE_FLAG_OPEN_REPARSE_POINT` + handle reparse check); regular-file confirmed via the handle.
 pub fn read_regular_file_no_follow(path: &Path) -> Result<Option<String>, String> {
     use std::io::Read;
 
-    open_regular_file_no_follow(path)?
-        .map(|mut file| {
-            let mut buf = String::new();
-            file.read_to_string(&mut buf)
-                .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-            Ok(buf)
-        })
-        .transpose()
-}
-
-/// Opens a regular file for reading without following a symlink or blocking on a FIFO.
-pub fn open_regular_file_no_follow(path: &Path) -> Result<Option<std::fs::File>, String> {
-    match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_file() => open_without_following(path),
-        Ok(_) => Err(format!("not a regular file: {}", path.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("cannot stat {}: {e}", path.display())),
+    let opts = no_follow_open_options();
+    let mut file = match opts.open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("cannot open {}: {e}", path.display())),
+    };
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("cannot stat {}: {e}", path.display()))?;
+    #[cfg(windows)]
+    {
+        if meta.file_type().is_symlink() {
+            return Err(format!(
+                "cannot open {}: refusing symlink/junction",
+                path.display()
+            ));
+        }
     }
+    if !meta.file_type().is_file() {
+        return Err(format!("not a regular file: {}", path.display()));
+    }
+    let mut buf = String::new();
+    file.read_to_string(&mut buf)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    Ok(Some(buf))
 }
 
-fn open_without_following(path: &Path) -> Result<Option<std::fs::File>, String> {
+fn no_follow_open_options() -> std::fs::OpenOptions {
     let mut opts = std::fs::OpenOptions::new();
     opts.read(true);
     #[cfg(unix)]
@@ -392,29 +419,9 @@ fn open_without_following(path: &Path) -> Result<Option<std::fs::File>, String> 
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
-        opts.custom_flags(0x0020_0000);
+        opts.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
     }
-    match opts.open(path) {
-        Ok(file) => confirm_regular(file, path).map(Some),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("cannot open {}: {e}", path.display())),
-    }
-}
-
-fn confirm_regular(file: std::fs::File, path: &Path) -> Result<std::fs::File, String> {
-    let meta = file
-        .metadata()
-        .map_err(|e| format!("cannot stat {}: {e}", path.display()))?;
-    if cfg!(windows) && meta.file_type().is_symlink() {
-        Err(format!(
-            "cannot open {}: refusing symlink/junction",
-            path.display()
-        ))
-    } else if meta.file_type().is_file() {
-        Ok(file)
-    } else {
-        Err(format!("not a regular file: {}", path.display()))
-    }
+    opts
 }
 
 /// `0o600` on Unix) and its parent dir if missing. SSOT lock primitive — callers
@@ -466,10 +473,55 @@ fn write_atomically(path: &Path, content: &str, access: Access) -> anyhow::Resul
     Ok(())
 }
 
+fn create_restricted_file_publishing(
+    path: &Path,
+    content: &str,
+    publish: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+) -> anyhow::Result<bool> {
+    let temp = atomic_write_temp_path(path);
+    let published =
+        write_temp_file(&temp, content, Access::OwnerOnly).map(|()| publish(&temp, path));
+    let _ = std::fs::remove_file(&temp);
+    let created = match published? {
+        Ok(()) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => false,
+        Err(link_error) => create_in_place(path, content).map_err(|e| {
+            anyhow::anyhow!("create {}: {e:#} (hard link: {link_error})", path.display())
+        })?,
+    };
+    if created {
+        if let Some(parent) = path.parent() {
+            fsync_parent_dir(parent);
+        }
+    }
+    Ok(created)
+}
+
+fn create_in_place(path: &Path, content: &str) -> anyhow::Result<bool> {
+    let file = match create_temp_file(path, Access::OwnerOnly) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
+        Err(e) => return Err(e.into()),
+    };
+    fill_new_file(file, path, content, Access::OwnerOnly)
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(path);
+        })
+        .map(|()| true)
+}
+
 fn write_temp_file(temp: &Path, content: &str, access: Access) -> anyhow::Result<()> {
     let _ = std::fs::remove_file(temp);
-    let mut file = create_temp_file(temp, access)?;
+    let file = create_temp_file(temp, access)?;
+    fill_new_file(file, temp, content, access)
+}
 
+fn fill_new_file(
+    mut file: std::fs::File,
+    temp: &Path,
+    content: &str,
+    access: Access,
+) -> anyhow::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -573,6 +625,19 @@ mod tests {
             read_regular_file_no_follow(&path).unwrap(),
             Some("line1\nline2\n".to_string())
         );
+    }
+
+    #[test]
+    fn open_no_follow_opens_a_regular_file_and_refuses_a_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, "x").unwrap();
+
+        let opened = open_regular_file_no_follow(&path);
+        let refused = open_regular_file_no_follow(dir.path());
+
+        assert!(opened.is_ok());
+        assert!(refused.is_err());
     }
 
     #[test]
@@ -1499,5 +1564,175 @@ mod tests {
         std::fs::create_dir(&path).unwrap();
         assert!(write_restricted_file_atomic_if_changed(&path, "a").is_err());
         assert!(path.is_dir());
+    }
+
+    #[test]
+    fn creating_a_restricted_file_writes_it_once_and_keeps_an_existing_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("token");
+
+        let created = create_restricted_file(&path, "first").unwrap();
+        let again = create_restricted_file(&path, "second").unwrap();
+
+        assert!(created);
+        assert!(!again);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "first");
+        let leftovers = std::fs::read_dir(dir.path()).unwrap().count();
+        assert_eq!(leftovers, 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_created_restricted_file_is_readable_by_its_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("token");
+
+        create_restricted_file(&path, "t").unwrap();
+
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, OWNER_ONLY_FILE_MODE);
+    }
+
+    #[test]
+    fn creating_a_restricted_file_in_a_missing_directory_fails() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let result = create_restricted_file(&dir.path().join("missing").join("token"), "t");
+
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn of_many_concurrent_creators_exactly_one_creates_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("token");
+        let start = std::sync::Barrier::new(8);
+
+        let created: Vec<bool> = std::thread::scope(|scope| {
+            let creators: Vec<_> = (0..8)
+                .map(|n| {
+                    let (path, start) = (&path, &start);
+                    scope.spawn(move || {
+                        start.wait();
+                        create_restricted_file(path, &format!("content-{n}")).unwrap()
+                    })
+                })
+                .collect();
+            creators.into_iter().map(|c| c.join().unwrap()).collect()
+        });
+
+        let winner = created.iter().position(|won| *won).unwrap();
+        assert_eq!(created.iter().filter(|won| **won).count(), 1);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            format!("content-{winner}")
+        );
+    }
+
+    fn links_unsupported(_: &Path, _: &Path) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    #[test]
+    fn without_hard_links_the_file_is_created_once_and_an_existing_one_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("token");
+
+        let created = create_restricted_file_publishing(&path, "first", links_unsupported).unwrap();
+        let again = create_restricted_file_publishing(&path, "second", links_unsupported).unwrap();
+
+        assert!(created);
+        assert!(!again);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "first");
+        let leftovers = std::fs::read_dir(dir.path()).unwrap().count();
+        assert_eq!(leftovers, 1);
+    }
+
+    #[test]
+    fn a_link_refused_for_lack_of_permission_also_creates_the_file_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("token");
+
+        let created = create_restricted_file_publishing(&path, "t", |_, _| {
+            Err(std::io::ErrorKind::PermissionDenied.into())
+        })
+        .unwrap();
+
+        assert!(created);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "t");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_created_without_hard_links_is_readable_by_its_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("token");
+
+        create_restricted_file_publishing(&path, "t", links_unsupported).unwrap();
+
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, OWNER_ONLY_FILE_MODE);
+    }
+
+    #[test]
+    fn a_creator_that_lost_the_link_to_another_one_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("token");
+
+        let created = create_restricted_file_publishing(&path, "late", |_, _| {
+            Err(std::io::ErrorKind::AlreadyExists.into())
+        })
+        .unwrap();
+
+        assert!(!created);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn without_hard_links_a_directory_that_refuses_the_file_fails_with_both_errors() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("token");
+        let read_only = std::fs::Permissions::from_mode(0o500);
+
+        let failed = create_restricted_file_publishing(&path, "t", |_, path| {
+            std::fs::set_permissions(path.parent().unwrap(), read_only)?;
+            Err(std::io::ErrorKind::Unsupported.into())
+        })
+        .unwrap_err();
+
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(failed.to_string().contains("hard link"), "{failed}");
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn of_many_concurrent_creators_without_hard_links_exactly_one_creates_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("token");
+        let start = std::sync::Barrier::new(8);
+
+        let created: Vec<bool> = std::thread::scope(|scope| {
+            let creators: Vec<_> = (0..8)
+                .map(|n| {
+                    let (path, start) = (&path, &start);
+                    scope.spawn(move || {
+                        start.wait();
+                        create_restricted_file_publishing(
+                            path,
+                            &format!("content-{n}"),
+                            links_unsupported,
+                        )
+                        .unwrap()
+                    })
+                })
+                .collect();
+            creators.into_iter().map(|c| c.join().unwrap()).collect()
+        });
+
+        assert_eq!(created.iter().filter(|won| **won).count(), 1);
     }
 }

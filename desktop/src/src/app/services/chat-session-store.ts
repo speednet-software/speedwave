@@ -13,7 +13,6 @@ import {
   getLlmConfig,
   getModelPin,
   getUsageForResponse,
-  listProjects,
   queueMessage,
   restoreModelPin,
   resumeConversation,
@@ -27,7 +26,7 @@ import {
   switchChatModel,
 } from './tauri-commands.generated';
 import { isTabWorking } from './tab-working';
-import { ProjectStateService } from './project-state.service';
+import { ProjectStateService, type ProjectStart } from './project-state.service';
 import { AnthropicModelsService } from './anthropic-models.service';
 import { ClaudeControlService } from './claude-control.service';
 import { HarnessService } from './harness.service';
@@ -36,6 +35,7 @@ import { LoggerService } from './logger.service';
 import { DEFAULT_ALIAS } from './model-picker.service';
 import type { ClaudeContextUsage, ModelSwitchOutcome } from '../models/claude-control';
 import type { ChatSessionEventKind } from '../models/notifications';
+import type { CardState } from '../models/chat-cards';
 import {
   isBlankOrSlashOnly,
   isControlShaped,
@@ -93,7 +93,6 @@ import {
   type NormalizedToolInput,
   type AskUserQuestionBlock,
   type AskUserQuestionItem,
-  type ProjectList,
   type RateLimitInfo,
   type EntryMeta,
   type TurnUsage,
@@ -147,8 +146,7 @@ function emptyConversationView(): ConversationView {
 }
 
 interface ProjectPick {
-  project: string | null;
-  mark: number | null;
+  project: string;
   request: number;
 }
 
@@ -187,10 +185,9 @@ export const NEW_CONVERSATION_STREAMING =
 
 export const NEW_CONVERSATION_AUTH = 'Sign in to your LLM provider in Settings, then try again.';
 
-export const NEW_CONVERSATION_PROJECT_CHANGED =
-  'The project changed before the new chat started. Try again in this project.';
-
 export const SESSION_KEPT_MARKER = 'the running chat session was kept';
+
+const TURN_CUT_OFF_MESSAGE = 'The response was interrupted when Speedwave stopped.';
 
 function withoutSessionKeptMarker(message: string): string {
   return message.replace(`${SESSION_KEPT_MARKER}: `, '');
@@ -252,16 +249,6 @@ export function isNotAuthenticatedError(msg: string): boolean {
   return msg.includes('not authenticated');
 }
 
-/**
- * Why the project cannot take a new chat session ('' when it can).
- * @param projectState - The project lifecycle state.
- */
-export function projectBlockedReason(projectState: ProjectStateService): string {
-  if (!projectState.activeProject()) return NEW_CONVERSATION_NO_PROJECT;
-  if (projectState.status() !== 'ready') return NEW_CONVERSATION_BUSY;
-  return '';
-}
-
 /** Composer model-selector pick handed to `applyModelSelection` (Task 16 contract). */
 export interface ModelSelectionInput {
   catalogId: string;
@@ -319,12 +306,18 @@ export class ChatSessionStore {
   /**
    * Builds a store bound to one chat tab.
    * @param tabId - Stable id sent on every session-scoped Tauri command.
+   * @param project - The project of the tab, fixed when the tab opens.
    * @param deps - Injected services and service-owned callbacks.
    */
   constructor(
     readonly tabId: string,
+    readonly project: string,
     private readonly deps: ChatStoreDeps
   ) {}
+
+  readonly projectStart: Signal<ProjectStart> = computed(() =>
+    this.deps.projectState.startOf(this.project)
+  );
 
   private _messages: ChatMessage[] = [];
   /** Completed messages (immutable — replaced on each change). */
@@ -424,7 +417,7 @@ export class ChatSessionStore {
       try {
         pin =
           (await getModelPin<string | null>(this.deps.tauri, {
-            projectId: pick.project ?? '',
+            projectId: pick.project,
           })) ?? null;
       } catch (e: unknown) {
         this.deps.log.warn(`[chat-state] reading the saved model pin failed: ${String(e)}`);
@@ -450,7 +443,7 @@ export class ChatSessionStore {
       this._tabModel.set(saved.model);
       try {
         await restoreModelPin(this.deps.tauri, {
-          projectId: pick.project ?? '',
+          projectId: pick.project,
           model: saved.pin,
         });
       } catch (e: unknown) {
@@ -460,7 +453,7 @@ export class ChatSessionStore {
     }
     try {
       await this.deps.anthropicModels.setProviderModel(
-        pick.project ?? '',
+        pick.project,
         pick.sel.providerId,
         saved.model,
         saved.contextTokens
@@ -513,12 +506,11 @@ export class ChatSessionStore {
    * @param level - One of `defaults::EFFORT_LEVELS`.
    */
   async applyEffortSelection(level: string): Promise<void> {
-    const project = this.deps.projectState.activeProject();
+    const project = this.project;
     const effort: EffortPick = {
       level,
       request: ++this._effortRequest,
       project,
-      mark: this.deps.projectState.settledMark(project),
     };
     this._modelSelectionError.set('');
     const saving = this._effortSave.then(() => this.saveEffortPin(project, level));
@@ -564,7 +556,7 @@ export class ChatSessionStore {
   }
 
   private isNewestOf(pick: ProjectPick, newest: number): boolean {
-    return pick.request === newest && this.stillSettledFor(pick);
+    return pick.request === newest;
   }
 
   private isNewestModelPick(pick: ModelPick): boolean {
@@ -588,7 +580,7 @@ export class ChatSessionStore {
     let pin: string | null;
     try {
       pin = await getEffortPin<string | null>(this.deps.tauri, {
-        projectId: failed.project ?? '',
+        projectId: failed.project,
       });
     } catch (e: unknown) {
       this.deps.log.warn(`[chat-state] get_effort_pin failed: ${String(e)}`);
@@ -610,10 +602,6 @@ export class ChatSessionStore {
 
   private isCurrentEffortPick(effort: EffortPick): boolean {
     return this.isNewestOf(effort, this._effortRequest);
-  }
-
-  private stillSettledFor(pick: ProjectPick): boolean {
-    return this.deps.projectState.isStillSettledOn(pick.project, pick.mark);
   }
 
   private async sendEffortToSession(effort: EffortPick): Promise<void> {
@@ -675,14 +663,13 @@ export class ChatSessionStore {
    */
   async applyModelSelection(sel: ModelSelectionInput): Promise<void> {
     this._modelSelectionError.set('');
-    const project = this.deps.projectState.activeProject();
+    const project = this.project;
     const isAnthropic = sel.kind === 'anthropic_oauth' || sel.kind === 'anthropic_api_key';
     const clearsPin = isAnthropic && sel.isDefault;
     const pick: ModelPick = {
       wireId: clearsPin ? DEFAULT_ALIAS : sel.wireId,
       routed: !isAnthropic,
       project,
-      mark: this.deps.projectState.settledMark(project),
       request: ++this._modelRequest,
       sel,
       clearsPin,
@@ -698,7 +685,7 @@ export class ChatSessionStore {
    */
   private async resolveLaunchModel(): Promise<string | null> {
     if (this._tabModel() === null) {
-      const project = this.deps.projectState.activeProject();
+      const project = this.project;
       if (project) {
         try {
           const pin = await getModelPin<string | null>(this.deps.tauri, {
@@ -738,7 +725,7 @@ export class ChatSessionStore {
     try {
       if (pick.routed) {
         await this.deps.anthropicModels.setProviderModel(
-          pick.project ?? '',
+          pick.project,
           sel.providerId,
           sel.catalogId,
           sel.contextTokens
@@ -755,7 +742,7 @@ export class ChatSessionStore {
   }
 
   private async persistProjectDefault(pick: ModelPick): Promise<void> {
-    const projectId = pick.project ?? '';
+    const projectId = pick.project;
     if (pick.clearsPin) {
       await clearModelPin(this.deps.tauri, { projectId });
     } else {
@@ -764,7 +751,6 @@ export class ChatSessionStore {
   }
 
   private async takeModelPick(pick: ModelPick, released: boolean): Promise<void> {
-    if (!this.stillSettledFor(pick)) return;
     if (this.chatBusy()) {
       this._pendingModelPick.set(pick);
       return;
@@ -776,21 +762,10 @@ export class ChatSessionStore {
       return;
     }
     if (pick.routed && this.launchedFor(pick.wireId)) return;
-    if (!(await this.persistModelPick(pick)) || !this.stillSettledFor(pick)) return;
+    if (!(await this.persistModelPick(pick))) return;
     if (pick.routed && !(await this.rerenderContainersForModel(pick))) return;
-    if (!this.stillSettledFor(pick) || this.chatBusy() || this.hasLiveSession()) return;
+    if (this.chatBusy() || this.hasLiveSession()) return;
     await this.respawnIdleSession(pick.routed && this.isNewestModelPick(pick) ? pick.wireId : null);
-  }
-
-  private async outlastRestart(): Promise<boolean> {
-    const project = this.deps.projectState.activeProject();
-    const mark = this.deps.projectState.settledMark(project);
-    let restart = this.deps.projectState.restartInFlight;
-    while (restart) {
-      await restart;
-      restart = this.deps.projectState.restartInFlight;
-    }
-    return this.deps.projectState.isStillSettledOn(project, mark);
   }
 
   private switchLiveModel(pick: ModelPick): Promise<void> {
@@ -804,13 +779,12 @@ export class ChatSessionStore {
   private async sendModelToSession(pick: ModelPick): Promise<void> {
     if (!this.isNewestModelPick(pick)) return;
     const generation = this._sessionGeneration;
-    const sameConversation = (): boolean =>
-      generation === this._sessionGeneration && this.stillSettledFor(pick);
+    const sameConversation = (): boolean => generation === this._sessionGeneration;
     this._launchedFor = null;
     let answer: ModelSwitchOutcome;
     try {
       answer = await switchChatModel<ModelSwitchOutcome>(this.deps.tauri, {
-        project: pick.project ?? '',
+        project: pick.project,
         tabId: this.tabId,
         model: pick.wireId,
       });
@@ -931,7 +905,13 @@ export class ChatSessionStore {
   private _sessionGeneration = 0;
 
   /** Durable session id; survives a container restart that nulls live stats. */
-  private _lastKnownSessionId: string | null = null;
+  private readonly lastKnownSessionIdSignal = signal<string | null>(null);
+  private get _lastKnownSessionId(): string | null {
+    return this.lastKnownSessionIdSignal();
+  }
+  private set _lastKnownSessionId(id: string | null) {
+    this.lastKnownSessionIdSignal.set(id);
+  }
   private _optimisticSessionId: string | null = null;
   private readonly resumeInProgressSignal = signal(false);
   private get _resumeInProgress(): boolean {
@@ -1049,6 +1029,29 @@ export class ChatSessionStore {
     this._stagedTranscript.set(null);
   }
 
+  private readonly _turnCutOffSession = signal<string | null>(null);
+
+  /**
+   * Records that the app stopped a turn of a saved session, so its resume shows the mark.
+   * @param sessionId - The session whose turn was cut off.
+   */
+  expectTurnCutOff(sessionId: string): void {
+    this._turnCutOffSession.set(sessionId);
+  }
+
+  private markTurnCutOff(): void {
+    this._turnCutOffSession.set(null);
+    this._messages = [
+      ...this._messages,
+      {
+        role: 'assistant',
+        blocks: [{ type: 'error', content: TURN_CUT_OFF_MESSAGE, kind: 'generic' }],
+        timestamp: Date.now(),
+      },
+    ];
+    this.notifyChange();
+  }
+
   /** Marks that this tab's backend session ended while it was not the active tab; a streaming turn is finalized as interrupted. */
   markSessionEnded(): void {
     this._sessionEnded.set(true);
@@ -1108,7 +1111,7 @@ export class ChatSessionStore {
   /** Re-reads plan limits and context usage from the live session's control channel. */
   async refreshControlData(): Promise<void> {
     if (this._activeKind === null) await this.refreshLlmConfigCache();
-    const project = this.deps.projectState.activeProject();
+    const project = this.project;
     if (project) {
       if (this._activeKind === 'anthropic_oauth' && this.deps.harness.reports('plan_limits')) {
         void this.deps.planUsage.refresh(project);
@@ -1127,7 +1130,7 @@ export class ChatSessionStore {
     const generation = this._sessionGeneration;
     const usage = await this.deps.control.contextUsage(project, this.tabId);
     if (generation !== this._sessionGeneration) return;
-    if (project !== this.deps.projectState.activeProject()) return;
+    if (project !== this.project) return;
     this._contextSnapshot = usage;
     if (usage) this._contextWindowSize = usage.max_tokens;
     const cur = this._sessionStats();
@@ -1150,7 +1153,7 @@ export class ChatSessionStore {
 
   private async recordRateLimit(info: RateLimitInfo): Promise<void> {
     if (this._activeKind === null) await this.refreshLlmConfigCache();
-    const project = this.deps.projectState.activeProject();
+    const project = this.project;
     if (
       project &&
       this._activeKind === 'anthropic_oauth' &&
@@ -1166,12 +1169,42 @@ export class ChatSessionStore {
 
   readonly isStreamingFromState: Signal<boolean> = computed(() => this._state().is_streaming);
 
+  readonly card: Signal<CardState> = computed(
+    () => {
+      const sessionId = this.lastKnownSessionIdSignal();
+      const cutOff = sessionId !== null && sessionId === this._turnCutOffSession();
+      return { sessionId, turnInProgress: this.isStreamingFromState() || cutOff };
+    },
+    {
+      equal: (a, b) => a.sessionId === b.sessionId && a.turnInProgress === b.turnInProgress,
+    }
+  );
+
   readonly hasConversation: Signal<boolean> = computed(() => this._state().entries.length > 0);
+
+  /**
+   * Whether nothing happened in this tab yet.
+   * @returns true while it has no session, no turn, no message and an empty composer.
+   */
+  isUntouched(): boolean {
+    return (
+      !this.initialized &&
+      this._lastKnownSessionId === null &&
+      this._optimisticSessionId === null &&
+      !this.chatBusy() &&
+      this._messages.length === 0 &&
+      this.pendingQueue === null &&
+      this.composerDraft() === '' &&
+      this.composerPromptDraft() === '' &&
+      this.composerAttachments.records().length === 0 &&
+      this._stagedTranscript() === null
+    );
+  }
 
   readonly newConversationBlockedReason: Signal<string> = computed(() => {
     if (this.isStreamingFromState()) return NEW_CONVERSATION_STREAMING;
     if (this.resumeInProgressSignal() || this.startingSessionSignal()) return NEW_CONVERSATION_BUSY;
-    return projectBlockedReason(this.deps.projectState);
+    return projectBlockedReason(this.deps.projectState, this.project);
   });
 
   readonly sessionStartInFlightFromState: Signal<boolean> = computed(
@@ -1185,7 +1218,7 @@ export class ChatSessionStore {
   readonly sessionAwaitedFromState: Signal<boolean> = computed(
     () =>
       this.sessionStartInFlightFromState() ||
-      this.deps.projectState.restarting ||
+      this.deps.projectState.restartsOf(this.project) ||
       this.firstStartDueSignal() ||
       this.restartResumesSignal() > 0
   );
@@ -1301,7 +1334,7 @@ export class ChatSessionStore {
   }
 
   private async persistTypedModelDefault(model: string): Promise<void> {
-    const projectId = this.deps.projectState.activeProject() ?? '';
+    const projectId = this.project ?? '';
     if (model === DEFAULT_ALIAS) {
       this._tabModel.set(DEFAULT_ALIAS);
       try {
@@ -1340,21 +1373,24 @@ export class ChatSessionStore {
 
   /** Ensures the stream listener runs exactly once. Waits for project ready before starting chat. */
   async init(): Promise<void> {
+    if (!this.project) return;
     this.deps.log.debug(`[chat-state] init: initialized=${this.initialized}`);
     this.firstStartDueSignal.set(!this.initialized);
     try {
       await this.deps.ensureListeners();
       if (!this.initialized) {
         this.initialized = true;
-        if (this.deps.projectState.status() === 'ready') {
+        if (this.deps.projectState.statusOf(this.project) === 'ready') {
           void this.startChatSession();
         } else {
           const gen = this._sessionGeneration;
-          const unsub = this.deps.projectState.onProjectReady(() => {
+          const unsub = this.deps.projectState.onProjectReady((ready) => {
+            if (ready !== this.project) return;
             unsub();
             if (gen !== this._sessionGeneration) return;
             void this.startChatSession();
           });
+          void this.deps.projectState.ensureStarted(this.project);
         }
       } else if (!this.isStreaming) {
         void this.reconcileFooterCost(this.latestAssistantUuid());
@@ -1367,10 +1403,8 @@ export class ChatSessionStore {
   /** Starts a backend chat session unless a resume or another start already owns it. */
   async startChatSession(): Promise<StartOutcome> {
     if (this._disposed) return 'skipped';
-    const project = this.deps.projectState.activeProject();
-    const mark = this.deps.projectState.settledMark(project);
-    const current = (gen: number): boolean =>
-      gen === this._sessionGeneration && this.deps.projectState.isStillSettledOn(project, mark);
+    const project = this.project;
+    const current = (gen: number): boolean => gen === this._sessionGeneration;
     if (this._resumeInProgress || this._lastKnownSessionId) {
       this.deps.log.debug('[chat-state] startChatSession: skipped (resume owns the session)');
       return 'skipped';
@@ -1399,13 +1433,15 @@ export class ChatSessionStore {
         } else {
           const msg = String(err);
           if (isNotAuthenticatedError(msg)) {
-            this.deps.projectState.status.set('auth_required');
+            this.deps.projectState.setStatus(project, 'auth_required');
             this.notifyChange();
             outcome = 'auth';
           } else {
             this.deps.log.error(`[chat-state] Failed to start chat session: ${msg}`);
-            this.deps.projectState.status.set('error');
-            this.deps.projectState.error = `Failed to start chat session: ${withoutSessionKeptMarker(msg)}`;
+            this.deps.projectState.failStart(
+              project,
+              `Failed to start chat session: ${withoutSessionKeptMarker(msg)}`
+            );
             this.notifyChange();
           }
         }
@@ -1430,8 +1466,6 @@ export class ChatSessionStore {
       ? NEW_CONVERSATION_STREAMING
       : this.newConversationBlockedReason();
     if (blocked) throw new Error(blocked);
-    const project = this.deps.projectState.activeProject();
-    const mark = this.deps.projectState.settledMark(project);
     const prior = this.captureConversationView();
     void this.detachPendingModelPick();
     this.resetForNewConversation();
@@ -1439,9 +1473,6 @@ export class ChatSessionStore {
     this._sessionGeneration += 1;
     const gen = this._sessionGeneration;
     const outcome = await this.startChatSession();
-    if (!this.deps.projectState.isStillSettledOn(project, mark)) {
-      throw new Error(NEW_CONVERSATION_PROJECT_CHANGED);
-    }
     if (outcome === 'started') return;
     if (gen === this._sessionGeneration) {
       this.initialized = false;
@@ -1490,11 +1521,9 @@ export class ChatSessionStore {
     const invokeArgs = { blocks: wireBlocks, displayText: surfaceText, tabId: this.tabId };
     const generation = this._sessionGeneration;
     const turnId = this._turnId;
-    const project = this.deps.projectState.activeProject();
-    const mark = this.deps.projectState.settledMark(project);
+    const project = this.project;
     const sameConversation = (): boolean =>
       this.isStreaming && generation === this._sessionGeneration && turnId === this._turnId;
-    const sameProject = (): boolean => this.deps.projectState.isStillSettledOn(project, mark);
     try {
       await this.deps.ensureListeners();
       await sendMessage(this.deps.tauri, invokeArgs);
@@ -1518,69 +1547,46 @@ export class ChatSessionStore {
             await this.resumeForSend(this._lastKnownSessionId, chatInput, false);
             return;
           }
-          const result = await listProjects<ProjectList>(this.deps.tauri);
-          if (this._disposed) {
-            this.isStreaming = false;
-            this.notifyChange();
-            return;
-          }
           if (!sameConversation()) return;
-          const retryBlocked = this.sessionStartInFlightFromState()
-            ? 'Session is still starting (containers may be restarting). Please try again in a moment.'
-            : result.active_project && project !== null && result.active_project !== project
-              ? `The active project is now '${result.active_project}', not '${project}'. Switch projects in the project list, then resend the message.`
-              : null;
-          if (retryBlocked) {
+          if (this.sessionStartInFlightFromState()) {
             this.isStreaming = false;
             this._messages = [
               ...this._messages,
               {
                 role: 'assistant',
-                blocks: [{ type: 'error', content: retryBlocked }],
+                blocks: [
+                  {
+                    type: 'error',
+                    content:
+                      'Session is still starting (containers may be restarting). Please try again in a moment.',
+                  },
+                ],
                 timestamp: Date.now(),
               },
             ];
             this.notifyChange();
             return;
           }
-          if (result.active_project) {
-            this.startingSession = true;
-            this._deferredEffort.set(null);
-            try {
-              if (this._modelWork.size > 0) await this.modelPicksSettled();
-              await startChat(this.deps.tauri, {
-                project: result.active_project,
-                tabId: this.tabId,
-                model: await this.resolveLaunchModel(),
-              });
-            } finally {
-              if (generation === this._sessionGeneration) this.startingSession = false;
-            }
-            if (this._disposed) {
-              this.isStreaming = false;
-              this.notifyChange();
-              return;
-            }
-            if (!sameConversation()) return;
-            this.takeStartSlot();
-            await sendMessage(this.deps.tauri, invokeArgs);
+          this.startingSession = true;
+          this._deferredEffort.set(null);
+          try {
+            if (this._modelWork.size > 0) await this.modelPicksSettled();
+            await startChat(this.deps.tauri, {
+              project,
+              tabId: this.tabId,
+              model: await this.resolveLaunchModel(),
+            });
+          } finally {
+            if (generation === this._sessionGeneration) this.startingSession = false;
+          }
+          if (this._disposed) {
+            this.isStreaming = false;
+            this.notifyChange();
             return;
           }
-          this.isStreaming = false;
-          this._messages = [
-            ...this._messages,
-            {
-              role: 'assistant',
-              blocks: [
-                {
-                  type: 'error',
-                  content: 'No active project. Please select or add a project first.',
-                },
-              ],
-              timestamp: Date.now(),
-            },
-          ];
-          this.notifyChange();
+          if (!sameConversation()) return;
+          this.takeStartSlot();
+          await sendMessage(this.deps.tauri, invokeArgs);
           return;
         } catch (retryErr) {
           if (this._disposed) {
@@ -1590,7 +1596,7 @@ export class ChatSessionStore {
           }
           const retryMsg = String(retryErr);
           if (isNotAuthenticatedError(retryMsg)) {
-            if (sameProject()) this.deps.projectState.status.set('auth_required');
+            this.deps.projectState.setStatus(project, 'auth_required');
             if (!sameConversation()) return;
             this.isStreaming = false;
             this.notifyChange();
@@ -1750,7 +1756,7 @@ export class ChatSessionStore {
    * synchronously to re-enable input, then fires the backend stop in background.
    */
   async stopConversation(): Promise<void> {
-    if ((await this.interruptTurn()) && !this.deps.projectState.restartInFlight) {
+    if ((await this.interruptTurn()) && !this.deps.projectState.restartInFlightOf(this.project)) {
       this.releasePendingPicks();
     }
   }
@@ -2076,8 +2082,8 @@ export class ChatSessionStore {
 
   private async handleAuthenticationFailure(failed: ChatMessage): Promise<void> {
     this._authFailure.set('checking');
-    await this.deps.projectState.retryAuth();
-    if (this.deps.projectState.status() !== 'auth_required') {
+    await this.deps.projectState.retryAuth(this.project);
+    if (this.deps.projectState.statusOf(this.project) !== 'auth_required') {
       this._authFailure.set(null);
       return;
     }
@@ -2430,14 +2436,11 @@ export class ChatSessionStore {
   }
 
   private async startFreshSession(): Promise<void> {
-    const project = this.deps.projectState.activeProject();
-    const mark = this.deps.projectState.settledMark(project);
     try {
       await this.replaceConversation();
     } catch (err) {
       const content = `Could not start a new conversation: ${err instanceof Error ? err.message : String(err)}`;
       this.deps.log.error(`[chat-state] startFreshSession failed: ${String(err)}`);
-      if (!this.deps.projectState.isStillSettledOn(project, mark)) return;
       this._messages = [
         ...this._messages,
         { role: 'assistant', blocks: [{ type: 'error', content }], timestamp: Date.now() },
@@ -2454,20 +2457,11 @@ export class ChatSessionStore {
   async resumeConversation(sessionId: string): Promise<boolean> {
     if (this._disposed || this._resumeInProgress) return false;
     this._resumeInProgress = true;
-    const outlasted = !this.deps.projectState.restartInFlight || (await this.outlastRestart());
-    const project = this.deps.projectState.activeProject();
-    const mark = this.deps.projectState.settledMark(project);
-    const sameProject = (): boolean => this.deps.projectState.isStillSettledOn(project, mark);
-    let settled = outlasted && sameProject();
-    if (settled && this.isStreaming) {
+    const project = this.project;
+    if (this.deps.projectState.restartInFlightOf(this.project)) await this.outlastRestart();
+    if (this.isStreaming) {
       await this.interruptTurn();
-      if (this.deps.projectState.restartInFlight) await this.outlastRestart();
-      settled = sameProject();
-    }
-    if (!settled) {
-      this._resumeInProgress = false;
-      this.returnStartSlot();
-      return false;
+      if (this.deps.projectState.restartInFlightOf(this.project)) await this.outlastRestart();
     }
     const prior = this.captureConversationView();
     const wasEnded = this._sessionEnded();
@@ -2494,7 +2488,7 @@ export class ChatSessionStore {
         tabId: this.tabId,
         model: await this.resolveLaunchModel(),
       });
-      if (gen !== this._sessionGeneration || !sameProject()) return false;
+      if (gen !== this._sessionGeneration) return false;
       const transcript = await getConversation<ConversationTranscript>(this.deps.tauri, {
         project,
         sessionId,
@@ -2502,7 +2496,7 @@ export class ChatSessionStore {
         this.deps.log.error(`[chat-state] get_conversation failed: ${String(err)}`);
         return null;
       });
-      if (gen !== this._sessionGeneration || !sameProject()) return false;
+      if (gen !== this._sessionGeneration) return false;
       if (transcript) {
         this.loadMessages(toChatMessages(transcript));
         this._subagentRuns.update(
@@ -2534,29 +2528,16 @@ export class ChatSessionStore {
         return false;
       }
       this.deps.log.error(`[chat-state] resumeConversation failed: ${String(err)}`);
-      if (!sameProject()) return false;
       const msg = String(err);
       sessionKept = msg.includes(SESSION_KEPT_MARKER);
       if (sessionKept) this.returnToKeptSession(prior, droppedPick);
       if (isNotAuthenticatedError(msg)) {
         outcome = 'auth';
-        await this.deps.projectState.retryAuth();
+        await this.deps.projectState.retryAuth(this.project);
       } else {
         outcome = 'failed';
         if (wasEnded && !sessionKept) this._sessionEnded.set(true);
-        this.loadMessages([
-          ...this.messagesFromState(),
-          {
-            role: 'assistant',
-            blocks: [
-              {
-                type: 'error' as const,
-                content: `Failed to resume session: ${withoutSessionKeptMarker(msg)}`,
-              },
-            ],
-            timestamp: Date.now(),
-          },
-        ]);
+        this.reportError(`Failed to resume session: ${withoutSessionKeptMarker(msg)}`);
       }
     } finally {
       this.endTranscriptLoad();
@@ -2567,14 +2548,23 @@ export class ChatSessionStore {
         void this.startChatSession();
       }
     }
-    if (gen !== this._sessionGeneration || this._disposed || !sameProject()) return false;
+    if (gen !== this._sessionGeneration || this._disposed) return false;
     if (outcome === 'started') {
+      if (this._turnCutOffSession() === sessionId) this.markTurnCutOff();
       this.releaseForReadySession();
       return true;
     }
     if (!sessionKept) this.dropPendingPicks();
     this.returnStartSlot();
     return false;
+  }
+
+  private async outlastRestart(): Promise<void> {
+    let restart = this.deps.projectState.restartInFlightOf(this.project);
+    while (restart) {
+      await restart;
+      restart = this.deps.projectState.restartInFlightOf(this.project);
+    }
   }
 
   private releaseForReadySession(): void {
@@ -2608,7 +2598,7 @@ export class ChatSessionStore {
 
   private async reconcileFooterCost(assistantUuid: string | undefined, attempt = 0): Promise<void> {
     if (!assistantUuid) return;
-    const project = this.deps.projectState.activeProject();
+    const project = this.project;
     if (!project) return;
     const capturedTurn = this._turnId;
     try {
@@ -2687,14 +2677,31 @@ export class ChatSessionStore {
     return DEFAULT_CONTEXT_TOKENS;
   }
 
+  /**
+   * Shows an error in this tab.
+   * @param content - The error text.
+   */
+  reportError(content: string): void {
+    this.loadMessages([
+      ...this.messagesFromState(),
+      {
+        role: 'assistant',
+        blocks: [{ type: 'error' as const, content }],
+        timestamp: Date.now(),
+      },
+    ]);
+  }
+
   /** Re-reads `get_llm_config()` and updates the chat fallback-chain cache. */
   async refreshLlmConfigCache(): Promise<void> {
     try {
-      const config = await getLlmConfig<LlmConfigResponse>(this.deps.tauri);
+      const config = await getLlmConfig<LlmConfigResponse>(this.deps.tauri, {
+        project: this.project,
+      });
       this._persistedContextTokens = config.context_tokens ?? null;
       this._currentProvider = config.provider;
       const kind = config.providers?.find((p) => p.id === config.active?.provider_id)?.kind ?? null;
-      const project = this.deps.projectState.activeProject();
+      const project = this.project;
       if (project && this._activeKind === 'anthropic_oauth' && kind !== 'anthropic_oauth') {
         this.deps.planUsage.drop(project);
       }
@@ -2730,6 +2737,19 @@ export class ChatSessionStore {
     this.deps.slash.clearSession(this.tabId);
     this.composerAttachments.dispose();
   }
+}
+
+/**
+ * Why the project cannot take a new chat session ('' when it can).
+ * @param projectState - The project lifecycle state.
+ * @param project - The project the new session would start in.
+ */
+export function projectBlockedReason(
+  projectState: ProjectStateService,
+  project: string | null
+): string {
+  if (!project) return NEW_CONVERSATION_NO_PROJECT;
+  return projectState.statusOf(project) === 'ready' ? '' : NEW_CONVERSATION_BUSY;
 }
 
 function appendOrCreateTextBlock(blocks: MessageBlock[], content: string): MessageBlock[] {

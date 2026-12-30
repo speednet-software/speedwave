@@ -1,7 +1,6 @@
 import { describe, it, expect, vi, type MockInstance } from 'vitest';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Router } from '@angular/router';
-import { ActivatedRoute } from '@angular/router';
 import { PluginDetailComponent } from './plugin-detail.component';
 import { TauriService } from '../../services/tauri.service';
 import { ProjectStateService } from '../../services/project-state.service';
@@ -109,7 +108,7 @@ function defaultInvokeHandler(cmd: string): Promise<unknown> {
     case 'list_projects':
       return Promise.resolve({
         projects: [{ name: 'test-project', dir: '/tmp/test' }],
-        active_project: 'test-project',
+        default_project: 'test-project',
       });
     case 'get_plugins':
       return Promise.resolve(JSON.parse(JSON.stringify(MOCK_PLUGINS)));
@@ -122,16 +121,6 @@ function defaultInvokeHandler(cmd: string): Promise<unknown> {
     default:
       return Promise.resolve(undefined);
   }
-}
-
-function createRouteStub(slug: string) {
-  return {
-    snapshot: {
-      paramMap: {
-        get: (key: string) => (key === 'slug' ? slug : null),
-      },
-    },
-  };
 }
 
 const mockRouter = { navigate: vi.fn() };
@@ -160,18 +149,19 @@ describe('PluginDetailComponent', () => {
       imports: [PluginDetailComponent],
       providers: [
         { provide: TauriService, useValue: mockTauri },
-        { provide: ActivatedRoute, useValue: createRouteStub(slug) },
         { provide: Router, useValue: mockRouter },
         { provide: MERMAID_LOADER, useValue: fakeMermaidLoader(createFakeMermaid()) },
       ],
     });
 
     const projectState = TestBed.inject(ProjectStateService);
-    projectState.activeProject.set('test-project');
-    projectState.status.set('ready');
+    projectState.defaultProject.set('test-project');
+    projectState.setStatus(projectState.defaultProject() ?? '', 'ready');
     refreshSpy = vi.spyOn(TestBed.inject(PendingChangesService), 'refresh').mockResolvedValue();
 
     const fixture = TestBed.createComponent(PluginDetailComponent);
+    fixture.componentRef.setInput('project', 'test-project');
+    fixture.componentRef.setInput('slug', slug);
     return { component: fixture.componentInstance, fixture };
   }
 
@@ -314,7 +304,7 @@ describe('PluginDetailComponent', () => {
 
     const backLink = fixture.nativeElement.querySelector('[data-testid="back-link"]');
     backLink.click();
-    expect(mockRouter.navigate).toHaveBeenCalledWith(['/plugins']);
+    expect(mockRouter.navigate).toHaveBeenCalledWith(['/projects', 'test-project', 'plugins']);
   });
 
   it('should display plugin description on dashboard tab', async () => {
@@ -520,7 +510,7 @@ describe('PluginDetailComponent', () => {
       if (cmd === 'list_projects')
         return {
           projects: [{ name: 'test-project', dir: '/tmp/test' }],
-          active_project: 'test-project',
+          default_project: 'test-project',
         };
       if (cmd === 'get_plugins') throw new Error('load failed');
       if (cmd === 'plugin_load_settings') return {};
@@ -586,7 +576,7 @@ describe('PluginDetailComponent', () => {
 
     const btn = fixture.nativeElement.querySelector('[data-testid="btn-go-integrations"]');
     btn.click();
-    expect(mockRouter.navigate).toHaveBeenCalledWith(['/integrations']);
+    expect(mockRouter.navigate).toHaveBeenCalledWith(['/projects', 'test-project', 'integrations']);
   });
 
   it('should not show Go to Integrations when all integrations configured', async () => {
@@ -608,7 +598,7 @@ describe('PluginDetailComponent', () => {
       if (cmd === 'list_projects')
         return {
           projects: [{ name: 'test-project', dir: '/tmp/test' }],
-          active_project: 'test-project',
+          default_project: 'test-project',
         };
       if (cmd === 'get_plugins') return JSON.parse(JSON.stringify(MOCK_PLUGINS_NO_SP));
       if (cmd === 'plugin_load_settings') return {};
@@ -1031,12 +1021,12 @@ describe('PluginDetailComponent', () => {
       const { component, fixture } = setup();
       await initAndDetect(component, fixture);
       const projectState = TestBed.inject(ProjectStateService);
-      projectState.status.set('ready');
+      projectState.setStatus(projectState.defaultProject() ?? '', 'ready');
 
       await component.onConfirmUninstall();
 
       expect(refreshSpy).toHaveBeenCalledWith();
-      expect(mockRouter.navigate).toHaveBeenCalledWith(['/plugins']);
+      expect(mockRouter.navigate).toHaveBeenCalledWith(['/projects', 'test-project', 'plugins']);
     });
 
     it('on error, surfaces the message and resets state', async () => {
@@ -1053,7 +1043,11 @@ describe('PluginDetailComponent', () => {
       expect(component.error).toBe('remove failed');
       expect(component.removing).toBe(false);
       expect(component.confirmingRemove).toBe(false);
-      expect(mockRouter.navigate).not.toHaveBeenCalledWith(['/plugins']);
+      expect(mockRouter.navigate).not.toHaveBeenCalledWith([
+        '/projects',
+        'test-project',
+        'plugins',
+      ]);
     });
 
     it('in-flight guard: a second onConfirmUninstall while removing is a no-op', async () => {
@@ -1149,7 +1143,7 @@ describe('PluginDetailComponent', () => {
           case 'list_projects':
             return Promise.resolve({
               projects: [{ name: 'test-project', dir: '/tmp/test' }],
-              active_project: 'test-project',
+              default_project: 'test-project',
             });
           case 'get_plugins':
             return Promise.resolve(JSON.parse(JSON.stringify(PLUGIN_WITH_AUTH)));
@@ -1166,16 +1160,17 @@ describe('PluginDetailComponent', () => {
         imports: [PluginDetailComponent],
         providers: [
           { provide: TauriService, useValue: mockTauri },
-          { provide: ActivatedRoute, useValue: createRouteStub(slug) },
           { provide: Router, useValue: mockRouter },
         ],
       });
 
       const projectState = TestBed.inject(ProjectStateService);
-      projectState.activeProject.set('test-project');
+      projectState.defaultProject.set('test-project');
       refreshSpy = vi.spyOn(TestBed.inject(PendingChangesService), 'refresh').mockResolvedValue();
 
       const fixture = TestBed.createComponent(PluginDetailComponent);
+      fixture.componentRef.setInput('project', 'test-project');
+      fixture.componentRef.setInput('slug', slug);
       return { component: fixture.componentInstance, fixture, mockTauri };
     }
 
@@ -1208,7 +1203,7 @@ describe('PluginDetailComponent', () => {
           case 'list_projects':
             return Promise.resolve({
               projects: [{ name: 'test-project', dir: '/tmp/test' }],
-              active_project: 'test-project',
+              default_project: 'test-project',
             });
           case 'get_plugins':
             return Promise.resolve(JSON.parse(JSON.stringify(MOCK_PLUGINS_NO_SP)));
@@ -1225,15 +1220,16 @@ describe('PluginDetailComponent', () => {
         imports: [PluginDetailComponent],
         providers: [
           { provide: TauriService, useValue: mockTauri },
-          { provide: ActivatedRoute, useValue: createRouteStub('basic-tool') },
           { provide: Router, useValue: mockRouter },
         ],
       });
       const projectState = TestBed.inject(ProjectStateService);
-      projectState.activeProject.set('test-project');
-      projectState.status.set('ready');
+      projectState.defaultProject.set('test-project');
+      projectState.setStatus(projectState.defaultProject() ?? '', 'ready');
 
       const fixture = TestBed.createComponent(PluginDetailComponent);
+      fixture.componentRef.setInput('project', 'test-project');
+      fixture.componentRef.setInput('slug', 'basic-tool');
       const component = fixture.componentInstance;
       await initAndDetect(component, fixture);
       component.selectTab('settings');
@@ -1292,7 +1288,7 @@ describe('PluginDetailComponent', () => {
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
       await component.onSaveCredentials({ credentials: { example_pat: 'x' } });
       expect(invokeSpy).not.toHaveBeenCalled();
-      expect(component.error).toContain('No active project');
+      expect(component.error).toContain('Plugin not loaded');
       expect(fixture).toBeDefined();
     });
 
@@ -1300,7 +1296,7 @@ describe('PluginDetailComponent', () => {
       const { component, fixture } = setupWithAuth();
       await initAndDetect(component, fixture);
       const projectState = TestBed.inject(ProjectStateService);
-      projectState.status.set('ready');
+      projectState.setStatus(projectState.defaultProject() ?? '', 'ready');
 
       await component.onSaveCredentials({ credentials: { example_pat: 'tok_X' } });
 
@@ -1390,7 +1386,7 @@ describe('PluginDetailComponent', () => {
       const { component, fixture } = setupWithAuth();
       await initAndDetect(component, fixture);
       const projectState = TestBed.inject(ProjectStateService);
-      projectState.status.set('ready');
+      projectState.setStatus(projectState.defaultProject() ?? '', 'ready');
 
       await component.onResetCredentials();
 
@@ -1402,7 +1398,7 @@ describe('PluginDetailComponent', () => {
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
       await component.onResetCredentials();
       expect(invokeSpy).not.toHaveBeenCalled();
-      expect(component.error).toContain('No active project');
+      expect(component.error).toContain('Plugin not loaded');
       expect(fixture).toBeDefined();
     });
 
@@ -1441,7 +1437,7 @@ describe('PluginDetailComponent', () => {
       const invokeSpy = vi.spyOn(mockTauri, 'invoke');
       await component.onClearField('example_pat');
       expect(invokeSpy).not.toHaveBeenCalled();
-      expect(component.error).toContain('No active project');
+      expect(component.error).toContain('Plugin not loaded');
       expect(fixture).toBeDefined();
     });
 
@@ -1454,7 +1450,7 @@ describe('PluginDetailComponent', () => {
           case 'list_projects':
             return Promise.resolve({
               projects: [{ name: 'test-project', dir: '/tmp/test' }],
-              active_project: 'test-project',
+              default_project: 'test-project',
             });
           case 'get_plugins':
             return Promise.resolve(withConfigured);
@@ -1470,13 +1466,14 @@ describe('PluginDetailComponent', () => {
         imports: [PluginDetailComponent],
         providers: [
           { provide: TauriService, useValue: mockTauri },
-          { provide: ActivatedRoute, useValue: createRouteStub('example-plugin') },
           { provide: Router, useValue: mockRouter },
         ],
       });
       const projectState = TestBed.inject(ProjectStateService);
-      projectState.activeProject.set('test-project');
+      projectState.defaultProject.set('test-project');
       const fixture = TestBed.createComponent(PluginDetailComponent);
+      fixture.componentRef.setInput('project', 'test-project');
+      fixture.componentRef.setInput('slug', 'example-plugin');
       const component = fixture.componentInstance;
       await initAndDetect(component, fixture);
       component.selectTab('settings');
@@ -1506,7 +1503,7 @@ describe('PluginDetailComponent', () => {
           case 'list_projects':
             return Promise.resolve({
               projects: [{ name: 'test-project', dir: '/tmp/test' }],
-              active_project: 'test-project',
+              default_project: 'test-project',
             });
           case 'get_plugins':
             return Promise.resolve(withValue);
@@ -1522,13 +1519,14 @@ describe('PluginDetailComponent', () => {
         imports: [PluginDetailComponent],
         providers: [
           { provide: TauriService, useValue: mockTauri },
-          { provide: ActivatedRoute, useValue: createRouteStub('example-plugin') },
           { provide: Router, useValue: mockRouter },
         ],
       });
       const projectState = TestBed.inject(ProjectStateService);
-      projectState.activeProject.set('test-project');
+      projectState.defaultProject.set('test-project');
       const fixture = TestBed.createComponent(PluginDetailComponent);
+      fixture.componentRef.setInput('project', 'test-project');
+      fixture.componentRef.setInput('slug', 'example-plugin');
       const component = fixture.componentInstance;
       await initAndDetect(component, fixture);
       component.selectTab('settings');
@@ -1549,7 +1547,7 @@ describe('PluginDetailComponent', () => {
           case 'list_projects':
             return Promise.resolve({
               projects: [{ name: 'test-project', dir: '/tmp/test' }],
-              active_project: 'test-project',
+              default_project: 'test-project',
             });
           case 'get_plugins':
             return Promise.resolve(unverified);
@@ -1566,15 +1564,16 @@ describe('PluginDetailComponent', () => {
         imports: [PluginDetailComponent],
         providers: [
           { provide: TauriService, useValue: mockTauri },
-          { provide: ActivatedRoute, useValue: createRouteStub('example-plugin') },
           { provide: Router, useValue: mockRouter },
         ],
       });
       const projectState = TestBed.inject(ProjectStateService);
-      projectState.activeProject.set('test-project');
-      projectState.status.set('ready');
+      projectState.defaultProject.set('test-project');
+      projectState.setStatus(projectState.defaultProject() ?? '', 'ready');
 
       const fixture = TestBed.createComponent(PluginDetailComponent);
+      fixture.componentRef.setInput('project', 'test-project');
+      fixture.componentRef.setInput('slug', 'example-plugin');
       const component = fixture.componentInstance;
       await initAndDetect(component, fixture);
       component.selectTab('settings');

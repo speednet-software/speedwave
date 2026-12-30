@@ -813,6 +813,45 @@ impl ResolvedIntegrationsConfig {
         ids
     }
 
+    /// The union of two states.
+    pub fn union(mut self, other: Self) -> Self {
+        let Self {
+            slack,
+            sharepoint,
+            redmine,
+            gitlab,
+            github,
+            atlassian,
+            office,
+            playwright,
+            context7,
+            os_reminders,
+            os_calendar,
+            os_mail,
+            os_notes,
+            browser,
+            plugins,
+        } = other;
+        self.slack |= slack;
+        self.sharepoint |= sharepoint;
+        self.redmine |= redmine;
+        self.gitlab |= gitlab;
+        self.github |= github;
+        self.atlassian |= atlassian;
+        self.office |= office;
+        self.playwright |= playwright;
+        self.context7 |= context7;
+        self.os_reminders |= os_reminders;
+        self.os_calendar |= os_calendar;
+        self.os_mail |= os_mail;
+        self.os_notes |= os_notes;
+        self.browser |= browser;
+        for (service_id, enabled) in plugins {
+            *self.plugins.entry(service_id).or_insert(false) |= enabled;
+        }
+        self
+    }
+
     /// Enabled state for a macOS native service by config key, or `None` if unknown.
     pub fn is_os_service_enabled(&self, key: &str) -> Option<bool> {
         match key {
@@ -826,7 +865,7 @@ impl ResolvedIntegrationsConfig {
 }
 
 /// The IDE selected for the IDE bridge.
-#[derive(Serialize, Deserialize, Clone, Debug, Default, schemars::JsonSchema)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq, schemars::JsonSchema)]
 pub struct SelectedIde {
     /// Display name of the IDE.
     pub ide_name: String,
@@ -5171,6 +5210,29 @@ mod tests {
             settings.integrations.unwrap().slack.unwrap().enabled,
             Some(false)
         );
+    }
+
+    #[test]
+    fn the_union_of_two_integration_states_is_on_where_either_is_on() {
+        let first = ResolvedIntegrationsConfig {
+            slack: true,
+            os_mail: true,
+            plugins: HashMap::from([("a".to_string(), true), ("b".to_string(), false)]),
+            ..Default::default()
+        };
+        let second = ResolvedIntegrationsConfig {
+            redmine: true,
+            browser: true,
+            plugins: HashMap::from([("b".to_string(), true), ("c".to_string(), false)]),
+            ..Default::default()
+        };
+
+        let both = first.union(second);
+
+        assert!(both.slack && both.os_mail && both.redmine && both.browser);
+        assert!(!both.github);
+        assert_eq!(both.enabled_plugin_service_ids(), vec!["a", "b"]);
+        assert_eq!(both.plugins.get("c"), Some(&false));
     }
 
     #[test]

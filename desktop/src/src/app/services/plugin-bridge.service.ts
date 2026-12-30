@@ -6,6 +6,7 @@ import { LoggerService } from './logger.service';
 import type { PluginBridgeCredentials, PluginBridgeStatus } from '../models/plugin';
 
 interface BridgeEventPayload {
+  project: string;
   slug: string;
   kind:
     'slot_occupied' | 'paired' | 'disconnected' | 'pair_busy' | 'evicted_older' | 'pending_timeout';
@@ -22,32 +23,36 @@ export class PluginBridgeService implements OnDestroy {
   private pendingListen: Promise<void> | null = null;
 
   /**
-   * Reactive status for a given plugin slug. `null` until first refresh.
+   * Reactive status of one bridge, `null` until the first refresh.
+   * @param project - Project the bridge belongs to.
    * @param slug - Plugin slug to track.
    */
-  status(slug: string): Signal<PluginBridgeStatus | null> {
-    return this.getOrCreateSig(slug).asReadonly();
+  status(project: string, slug: string): Signal<PluginBridgeStatus | null> {
+    return this.getOrCreateSig(project, slug).asReadonly();
   }
 
   /**
    * Fetches a fresh snapshot and subscribes to live events on first call.
+   * @param project - Project the bridge belongs to.
    * @param slug - Plugin slug to refresh.
    */
-  async refresh(slug: string): Promise<void> {
+  async refresh(project: string, slug: string): Promise<void> {
     await this.ensureListening();
     const snapshot = await pluginBridgeGetStatus<PluginBridgeStatus>(this.tauri, {
+      project,
       slug,
     });
-    this.getOrCreateSig(slug).set(snapshot);
+    this.getOrCreateSig(project, slug).set(snapshot);
   }
 
   /**
    * Fetches the plugin's bridge URL and auth token from the backend.
+   * @param project - Project the bridge belongs to.
    * @param slug - Plugin slug to query.
    */
-  async credentials(slug: string): Promise<PluginBridgeCredentials> {
+  async credentials(project: string, slug: string): Promise<PluginBridgeCredentials> {
     await this.ensureListening();
-    return pluginBridgeGetCredentials<PluginBridgeCredentials>(this.tauri, { slug });
+    return pluginBridgeGetCredentials<PluginBridgeCredentials>(this.tauri, { project, slug });
   }
 
   /** Releases the Tauri event subscription when the service is torn down. */
@@ -58,11 +63,12 @@ export class PluginBridgeService implements OnDestroy {
     this.pendingListen = null;
   }
 
-  private getOrCreateSig(slug: string): WritableSignal<PluginBridgeStatus | null> {
-    let sig = this.statuses.get(slug);
+  private getOrCreateSig(project: string, slug: string): WritableSignal<PluginBridgeStatus | null> {
+    const key = JSON.stringify([project, slug]);
+    let sig = this.statuses.get(key);
     if (!sig) {
       sig = signal<PluginBridgeStatus | null>(null);
-      this.statuses.set(slug, sig);
+      this.statuses.set(key, sig);
     }
     return sig;
   }
@@ -86,28 +92,28 @@ export class PluginBridgeService implements OnDestroy {
   }
 
   private applyEvent(payload: BridgeEventPayload): void {
-    const sig = this.statuses.get(payload.slug);
+    const sig = this.statuses.get(JSON.stringify([payload.project, payload.slug]));
+    const current = sig?.() ?? null;
     if (!sig) {
       this.log.warn(
-        `PluginBridgeService: dropped ${payload.kind} for unknown slug ${payload.slug}`
+        `PluginBridgeService: dropped ${payload.kind} for unknown slug ${payload.slug} of project ${payload.project}`
       );
-      return;
-    }
-    const current = sig();
-    if (!current || !current.running) return;
-    switch (payload.kind) {
-      case 'paired':
-        sig.set({ ...current, paired: true, partner_connected: true });
-        return;
-      case 'slot_occupied':
-        sig.set({ ...current, partner_connected: true });
-        return;
-      case 'disconnected':
-        sig.set({ ...current, paired: false, partner_connected: false });
-        return;
-      default:
-        this.log.warn(`PluginBridgeService: bridge ${payload.slug} ${payload.kind}`);
-        return;
+    } else if (current?.running) {
+      switch (payload.kind) {
+        case 'paired':
+          sig.set({ ...current, paired: true, partner_connected: true });
+          break;
+        case 'slot_occupied':
+          sig.set({ ...current, partner_connected: true });
+          break;
+        case 'disconnected':
+          sig.set({ ...current, paired: false, partner_connected: false });
+          break;
+        default:
+          this.log.warn(
+            `PluginBridgeService: bridge ${payload.slug} of project ${payload.project} ${payload.kind}`
+          );
+      }
     }
   }
 }

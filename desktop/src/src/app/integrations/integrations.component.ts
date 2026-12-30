@@ -4,10 +4,13 @@ import {
   Component,
   OnDestroy,
   OnInit,
+  computed,
   effect,
   inject,
+  input,
   signal,
 } from '@angular/core';
+import { RouterLink } from '@angular/router';
 import { TauriService } from '../services/tauri.service';
 import {
   cancelGithubOauth,
@@ -26,7 +29,6 @@ import {
   startSlackOauth,
   validateOsIntegrationsOnStartup,
 } from '../services/tauri-commands.generated';
-import { ProjectStateService } from '../services/project-state.service';
 import { PendingChangesService } from '../services/pending-changes.service';
 import { LoggerService } from '../services/logger.service';
 import { FeatureFlagsService } from '../services/feature-flags.service';
@@ -46,9 +48,7 @@ import { ServiceCardComponent, SaveCredentialsEvent } from './service-card/servi
 import { IntegrationAccessComponent } from '../shared/integration-access/integration-access.component';
 import { RedmineConfigComponent } from './redmine-config/redmine-config.component';
 import { GitRepositoriesComponent } from './git-repositories/git-repositories.component';
-import { IdeBridgeComponent } from './ide-bridge/ide-bridge.component';
 import { SlackMessageFooterComponent } from './slack-message-footer/slack-message-footer.component';
-import { ProjectPillComponent } from '../project-switcher/project-pill.component';
 
 /** Per-service dot colour cycle used in the table. */
 const SERVICE_DOT_COLOURS: readonly string[] = [
@@ -73,374 +73,367 @@ function dotColourFor(svc: IntegrationStatusEntry, index: number): string {
 @Component({
   selector: 'app-integrations',
   imports: [
+    RouterLink,
     ServiceCardComponent,
     RedmineConfigComponent,
     GitRepositoriesComponent,
     IntegrationAccessComponent,
-    IdeBridgeComponent,
     SlackMessageFooterComponent,
-    ProjectPillComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <div
-      class="flex h-11 flex-shrink-0 items-center gap-3 border-b border-[var(--line)] bg-[var(--bg-1)] px-4 md:px-6"
-      data-testid="integrations-header"
-    >
-      <h1
-        class="view-title view-title-page truncate text-[var(--ink)]"
-        data-testid="integrations-title"
-      >
-        Service integrations
-      </h1>
-      <div class="ml-auto flex flex-shrink-0 items-center gap-3">
-        <app-project-pill />
-      </div>
-    </div>
-
-    <div class="flex-1 overflow-y-auto p-4 md:p-6" data-testid="integrations-body">
-      <div class="mx-auto max-w-3xl">
-        @if (error) {
-          <div
-            class="mb-4 rounded ring-1 ring-red-500/40 bg-red-500/[0.06] px-3 py-2 text-[12px] text-red-300 whitespace-pre-line"
-            data-testid="integrations-error"
-            role="alert"
-          >
-            {{ error }}
-          </div>
-        }
-
-        @if (osIntegrationsAutoDisabled.length > 0) {
-          <div
-            class="mb-4 rounded ring-1 ring-amber-500/40 bg-amber-500/[0.06] px-3 py-2 text-[12px] text-amber-300 whitespace-pre-line"
-            data-testid="integrations-os-auto-disabled"
-            role="status"
-          >
-            <div class="font-medium mb-1">
-              OS integration{{ osIntegrationsAutoDisabled.length > 1 ? 's' : '' }} disabled
-            </div>
-            <div class="mb-2">
-              macOS does not currently grant Speedwave permission for the integration{{
-                osIntegrationsAutoDisabled.length > 1 ? 's' : ''
-              }}
-              below. Click the toggle to re-enable — you'll see a fresh permission prompt.
-            </div>
-            @for (entry of osIntegrationsAutoDisabled; track entry.service) {
-              <div class="mb-1">
-                <span class="mono uppercase tracking-wider">{{ entry.service }}</span>:
-                {{ entry.reason }}
-              </div>
-            }
-            <button
-              type="button"
-              class="mt-1 underline opacity-80 hover:opacity-100"
-              (click)="dismissOsIntegrationsAutoDisabled()"
-              data-testid="integrations-os-auto-disabled-dismiss"
-            >
-              Dismiss
-            </button>
-          </div>
-        }
-
-        <h2
-          class="view-title view-title-section mb-3 text-[var(--ink)]"
-          data-testid="integrations-services-title"
-        >
-          Services
-        </h2>
-
+    <div data-testid="integrations-body">
+      @if (error) {
         <div
-          class="overflow-hidden rounded border border-[var(--line)]"
-          data-testid="integrations-table-wrapper"
+          class="mb-4 rounded ring-1 ring-red-500/40 bg-red-500/[0.06] px-3 py-2 text-[12px] text-red-300 whitespace-pre-line"
+          data-testid="integrations-error"
+          role="alert"
         >
-          <table class="w-full text-[13px]" data-testid="integrations-table">
-            <caption class="sr-only">
-              Available service integrations
-            </caption>
-            <thead
-              class="mono border-b border-[var(--line)] bg-[var(--bg-1)] text-[10px] uppercase tracking-widest text-[var(--ink-mute)]"
-            >
-              <tr>
-                <th class="px-4 py-2 text-left font-normal" scope="col">service</th>
-                <th class="px-4 py-2 text-left font-normal" scope="col">status</th>
-                <th class="hidden px-4 py-2 text-left font-normal md:table-cell" scope="col">
-                  ver
-                </th>
-                <th class="hidden px-4 py-2 text-left font-normal lg:table-cell" scope="col">
-                  latency
-                </th>
-                <th class="hidden px-4 py-2 text-left font-normal lg:table-cell" scope="col">
-                  mount
-                </th>
-                <th class="px-4 py-2 text-right font-normal" scope="col">on</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-[var(--line)]">
-              @for (svc of services; track svc.service; let idx = $index) {
-                <tr
-                  class="hover-bg cursor-pointer"
-                  [attr.data-testid]="'integrations-row-' + svc.service"
-                  (click)="toggleExpand(svc.service)"
-                  (keydown.enter)="toggleExpand(svc.service)"
-                  tabindex="0"
-                  role="button"
-                  [attr.aria-expanded]="expandedService === svc.service"
-                >
-                  <td class="px-4 py-2.5">
-                    <div class="flex items-center gap-2">
-                      <span
-                        [style.color]="dotColour(svc, idx)"
-                        [attr.data-testid]="'integrations-dot-' + svc.service"
-                      >
-                        {{ svc.configured ? '●' : '○' }}
-                      </span>
-                      <span
-                        [style.color]="svc.configured ? 'var(--ink)' : 'var(--ink-dim)'"
-                        data-testid="integrations-row-name"
-                      >
-                        {{ svc.service }}
-                      </span>
-                    </div>
-                  </td>
-                  <td class="px-4 py-2.5">
-                    @switch (statusOf(svc)) {
-                      @case ('running') {
-                        <span class="pill green" data-testid="integrations-row-status"
-                          >running</span
-                        >
-                      }
-                      @case ('starting') {
-                        <span class="pill amber" data-testid="integrations-row-status"
-                          >starting</span
-                        >
-                      }
-                      @case ('disabled') {
-                        <span class="pill" data-testid="integrations-row-status">disabled</span>
-                      }
-                      @default {
-                        <button
-                          type="button"
-                          class="pill accent hover:bg-[var(--accent-soft)]"
-                          data-testid="integrations-row-configure"
-                          (click)="toggleExpand(svc.service); $event.stopPropagation()"
-                        >
-                          configure →
-                        </button>
-                      }
+          {{ error }}
+        </div>
+      }
+
+      @if (osIntegrationsAutoDisabled.length > 0) {
+        <div
+          class="mb-4 rounded ring-1 ring-amber-500/40 bg-amber-500/[0.06] px-3 py-2 text-[12px] text-amber-300 whitespace-pre-line"
+          data-testid="integrations-os-auto-disabled"
+          role="status"
+        >
+          <div class="font-medium mb-1">
+            OS integration{{ osIntegrationsAutoDisabled.length > 1 ? 's' : '' }} disabled
+          </div>
+          <div class="mb-2">
+            macOS does not currently grant Speedwave permission for the integration{{
+              osIntegrationsAutoDisabled.length > 1 ? 's' : ''
+            }}
+            below. Click the toggle to re-enable — you'll see a fresh permission prompt.
+          </div>
+          @for (entry of osIntegrationsAutoDisabled; track entry.service) {
+            <div class="mb-1">
+              <span class="mono uppercase tracking-wider">{{ entry.service }}</span>:
+              {{ entry.reason }}
+            </div>
+          }
+          <button
+            type="button"
+            class="mt-1 underline opacity-80 hover:opacity-100"
+            (click)="dismissOsIntegrationsAutoDisabled()"
+            data-testid="integrations-os-auto-disabled-dismiss"
+          >
+            Dismiss
+          </button>
+        </div>
+      }
+
+      <h2
+        class="view-title view-title-section mb-3 text-[var(--ink)]"
+        data-testid="integrations-services-title"
+      >
+        Services
+      </h2>
+
+      <div
+        class="overflow-hidden rounded border border-[var(--line)]"
+        data-testid="integrations-table-wrapper"
+      >
+        <table class="w-full text-[13px]" data-testid="integrations-table">
+          <caption class="sr-only">
+            Available service integrations
+          </caption>
+          <thead
+            class="mono border-b border-[var(--line)] bg-[var(--bg-1)] text-[10px] uppercase tracking-widest text-[var(--ink-mute)]"
+          >
+            <tr>
+              <th class="px-4 py-2 text-left font-normal" scope="col">service</th>
+              <th class="px-4 py-2 text-left font-normal" scope="col">status</th>
+              <th class="hidden px-4 py-2 text-left font-normal md:table-cell" scope="col">ver</th>
+              <th class="hidden px-4 py-2 text-left font-normal lg:table-cell" scope="col">
+                latency
+              </th>
+              <th class="hidden px-4 py-2 text-left font-normal lg:table-cell" scope="col">
+                mount
+              </th>
+              <th class="px-4 py-2 text-right font-normal" scope="col">on</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-[var(--line)]">
+            @for (svc of services; track svc.service; let idx = $index) {
+              <tr
+                class="hover-bg cursor-pointer"
+                [attr.data-testid]="'integrations-row-' + svc.service"
+                (click)="toggleExpand(svc.service)"
+                (keydown.enter)="toggleExpand(svc.service)"
+                tabindex="0"
+                role="button"
+                [attr.aria-expanded]="expandedService === svc.service"
+              >
+                <td class="px-4 py-2.5">
+                  <div class="flex items-center gap-2">
+                    <span
+                      [style.color]="dotColour(svc, idx)"
+                      [attr.data-testid]="'integrations-dot-' + svc.service"
+                    >
+                      {{ svc.configured ? '●' : '○' }}
+                    </span>
+                    <span
+                      [style.color]="svc.configured ? 'var(--ink)' : 'var(--ink-dim)'"
+                      data-testid="integrations-row-name"
+                    >
+                      {{ svc.service }}
+                    </span>
+                  </div>
+                </td>
+                <td class="px-4 py-2.5">
+                  @switch (statusOf(svc)) {
+                    @case ('running') {
+                      <span class="pill green" data-testid="integrations-row-status">running</span>
                     }
-                  </td>
-                  <td
-                    class="mono hidden px-4 py-2.5 text-[var(--ink-mute)] md:table-cell"
-                    data-testid="integrations-row-ver"
+                    @case ('starting') {
+                      <span class="pill amber" data-testid="integrations-row-status">starting</span>
+                    }
+                    @case ('disabled') {
+                      <span class="pill" data-testid="integrations-row-status">disabled</span>
+                    }
+                    @default {
+                      <button
+                        type="button"
+                        class="pill accent hover:bg-[var(--accent-soft)]"
+                        data-testid="integrations-row-configure"
+                        (click)="toggleExpand(svc.service); $event.stopPropagation()"
+                      >
+                        configure →
+                      </button>
+                    }
+                  }
+                </td>
+                <td
+                  class="mono hidden px-4 py-2.5 text-[var(--ink-mute)] md:table-cell"
+                  data-testid="integrations-row-ver"
+                >
+                  {{ versionFor(svc) }}
+                </td>
+                <td
+                  class="mono hidden px-4 py-2.5 text-[var(--ink-dim)] lg:table-cell"
+                  data-testid="integrations-row-latency"
+                >
+                  {{ svc.enabled && svc.configured ? '—' : '—' }}
+                </td>
+                <td
+                  class="mono hidden px-4 py-2.5 lg:table-cell"
+                  [style.color]="mountFor(svc) === ':rw' ? 'var(--accent)' : 'var(--ink-mute)'"
+                  data-testid="integrations-row-mount"
+                >
+                  {{ mountFor(svc) }}
+                </td>
+                <td class="px-4 py-2.5 text-right">
+                  <button
+                    type="button"
+                    class="toggle ml-auto"
+                    [class.on]="svc.enabled"
+                    [attr.aria-pressed]="svc.enabled"
+                    [attr.aria-label]="(svc.enabled ? 'Disable ' : 'Enable ') + svc.service"
+                    [attr.data-testid]="'integrations-row-toggle-' + svc.service"
+                    (click)="onRowToggle(svc, $event)"
+                  ></button>
+                </td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </div>
+
+      @if (expandedService) {
+        @for (svc of services; track svc.service) {
+          @if (svc.service === expandedService) {
+            <div
+              class="mt-6 overflow-hidden rounded ring-1 ring-[var(--accent-dim)]"
+              [attr.data-testid]="'integrations-expanded-' + svc.service"
+            >
+              @if (svc.service === 'redmine') {
+                <app-redmine-config
+                  [svc]="svc"
+                  [expanded]="true"
+                  (toggleExpand)="toggleExpand($event)"
+                  (toggleService)="handleToggleService($event)"
+                  (saveCredentials)="handleSaveCredentials($event)"
+                  (deleteCredentials)="deleteCredentials($event)"
+                />
+              } @else {
+                @if (svc.oauth_action_required === 'scope_mismatch') {
+                  <div
+                    class="m-3 rounded border border-amber-500/40 bg-amber-500/10 p-3 text-sm"
+                    data-testid="integrations-oauth-reauth-banner"
                   >
-                    {{ versionFor(svc) }}
-                  </td>
-                  <td
-                    class="mono hidden px-4 py-2.5 text-[var(--ink-dim)] lg:table-cell"
-                    data-testid="integrations-row-latency"
+                    <p class="text-[var(--ink)]">
+                      {{ svc.display_name }} authorisation is incomplete or expired. Sign in again
+                      to restore access.
+                    </p>
+                    <button
+                      type="button"
+                      class="pill accent mt-2 hover:bg-[var(--accent-soft)]"
+                      data-testid="integrations-oauth-reauth-button"
+                      (click)="handleStartOAuth({ svc: svc, credentials: svc.current_values })"
+                    >
+                      Re-authorise {{ svc.display_name }}
+                    </button>
+                  </div>
+                }
+                <app-service-card
+                  [svc]="svc"
+                  [project]="project()"
+                  [expanded]="true"
+                  [oauthStatus]="oauthService === svc.service ? oauthStatus : null"
+                  [deviceCodeInfo]="oauthService === svc.service ? deviceCodeInfo : null"
+                  [oauthStatusMessage]="oauthService === svc.service ? oauthStatusMessage : ''"
+                  [redirectUri]="oauthService === svc.service ? oauthRedirectUri : null"
+                  (toggleExpand)="toggleExpand($event)"
+                  (toggleService)="handleToggleService($event)"
+                  (saveCredentials)="handleSaveCredentials($event)"
+                  (deleteCredentials)="deleteCredentials($event)"
+                  (startOAuth)="handleStartOAuth($event)"
+                  (cancelOAuth)="handleCancelOAuth()"
+                  (openVerificationUrl)="handleOpenVerificationUrl($event)"
+                />
+                @if (isGitForge(svc.service)) {
+                  <app-git-repositories
+                    [project]="project()"
+                    [service]="svc.service"
+                    [enabled]="svc.enabled"
+                  />
+                }
+                @if (svc.service === 'slack' && slackFeatures().length > 0) {
+                  <div
+                    class="m-3 rounded border border-[var(--line)] p-3 text-sm"
+                    data-testid="integrations-slack-features"
                   >
-                    {{ svc.enabled && svc.configured ? '—' : '—' }}
-                  </td>
-                  <td
-                    class="mono hidden px-4 py-2.5 lg:table-cell"
-                    [style.color]="mountFor(svc) === ':rw' ? 'var(--accent)' : 'var(--ink-mute)'"
-                    data-testid="integrations-row-mount"
-                  >
-                    {{ mountFor(svc) }}
-                  </td>
-                  <td class="px-4 py-2.5 text-right">
+                    <p
+                      class="mono mb-2 text-[10px] uppercase tracking-widest text-[var(--ink-mute)]"
+                    >
+                      Features
+                    </p>
+                    @for (feature of slackFeatures(); track feature.id) {
+                      <div
+                        class="flex items-center gap-3 py-1"
+                        [attr.data-testid]="'integrations-slack-feature-' + feature.id"
+                      >
+                        <span class="text-[var(--ink)]">{{ feature.label }}</span>
+                        @if (feature.enabled) {
+                          <span
+                            class="pill green ml-auto"
+                            [attr.data-testid]="'integrations-slack-feature-enabled-' + feature.id"
+                            >enabled</span
+                          >
+                        } @else {
+                          <button
+                            type="button"
+                            class="pill accent ml-auto hover:bg-[var(--accent-soft)]"
+                            [disabled]="oauthFlowRunning()"
+                            [attr.data-testid]="'integrations-slack-feature-enable-' + feature.id"
+                            (click)="handleEnableSlackFeature(svc, feature.id)"
+                          >
+                            Enable
+                          </button>
+                        }
+                      </div>
+                    }
+                    @if (slackFeatureError()) {
+                      <p
+                        class="mt-2 text-[12px] text-red-300"
+                        role="alert"
+                        data-testid="integrations-slack-feature-error"
+                      >
+                        {{ slackFeatureError() }}
+                      </p>
+                    }
+                  </div>
+                }
+              }
+              @if (svc.service === 'slack' && svc.configured) {
+                <app-slack-message-footer [project]="project()" />
+              }
+              <div class="px-5 py-3">
+                <app-integration-access
+                  [project]="project()"
+                  [service]="svc.service"
+                  [displayName]="svc.display_name"
+                />
+              </div>
+            </div>
+          }
+        }
+      }
+
+      @if (osIntegrations.length > 0) {
+        <section class="mt-6" data-testid="integrations-os">
+          <h2
+            class="view-title view-title-section mb-3 text-[var(--ink)]"
+            data-testid="integrations-os-title"
+          >
+            OS Integrations
+          </h2>
+          <div class="overflow-hidden rounded border border-[var(--line)]">
+            <div class="divide-y divide-[var(--line)]">
+              @for (os of osIntegrations; track os.service) {
+                <div [attr.data-testid]="'integrations-os-row-' + os.service">
+                  <div class="flex items-center gap-3 px-4 py-2.5">
+                    <span class="mono text-[13px] text-[var(--ink)]">{{ os.display_name }}</span>
+                    <span class="mono text-[11px] text-[var(--ink-mute)]">{{
+                      os.description
+                    }}</span>
                     <button
                       type="button"
                       class="toggle ml-auto"
-                      [class.on]="svc.enabled"
-                      [attr.aria-pressed]="svc.enabled"
-                      [attr.aria-label]="(svc.enabled ? 'Disable ' : 'Enable ') + svc.service"
-                      [attr.data-testid]="'integrations-row-toggle-' + svc.service"
-                      (click)="onRowToggle(svc, $event)"
+                      [class.on]="os.enabled"
+                      [attr.aria-pressed]="os.enabled"
+                      [attr.aria-label]="(os.enabled ? 'Disable ' : 'Enable ') + os.service"
+                      [attr.data-testid]="'integrations-os-toggle-' + os.service"
+                      (click)="onOsToggleClick(os, $event)"
                     ></button>
-                  </td>
-                </tr>
+                  </div>
+                  @if (os.enabled) {
+                    <div class="border-t border-[var(--line)] bg-[var(--bg-1)] px-4 py-3">
+                      <app-integration-access
+                        [project]="project()"
+                        [service]="os.service"
+                        [displayName]="os.display_name"
+                      />
+                    </div>
+                  }
+                </div>
               }
-            </tbody>
-          </table>
-        </div>
-
-        @if (expandedService) {
-          @for (svc of services; track svc.service) {
-            @if (svc.service === expandedService) {
-              <div
-                class="mt-6 overflow-hidden rounded ring-1 ring-[var(--accent-dim)]"
-                [attr.data-testid]="'integrations-expanded-' + svc.service"
-              >
-                @if (svc.service === 'redmine') {
-                  <app-redmine-config
-                    [svc]="svc"
-                    [expanded]="true"
-                    (toggleExpand)="toggleExpand($event)"
-                    (toggleService)="handleToggleService($event)"
-                    (saveCredentials)="handleSaveCredentials($event)"
-                    (deleteCredentials)="deleteCredentials($event)"
-                  />
-                } @else {
-                  @if (svc.oauth_action_required === 'scope_mismatch') {
-                    <div
-                      class="m-3 rounded border border-amber-500/40 bg-amber-500/10 p-3 text-sm"
-                      data-testid="integrations-oauth-reauth-banner"
-                    >
-                      <p class="text-[var(--ink)]">
-                        {{ svc.display_name }} authorisation is incomplete or expired. Sign in again
-                        to restore access.
-                      </p>
-                      <button
-                        type="button"
-                        class="pill accent mt-2 hover:bg-[var(--accent-soft)]"
-                        data-testid="integrations-oauth-reauth-button"
-                        (click)="handleStartOAuth({ svc: svc, credentials: svc.current_values })"
-                      >
-                        Re-authorise {{ svc.display_name }}
-                      </button>
-                    </div>
-                  }
-                  <app-service-card
-                    [svc]="svc"
-                    [project]="activeProject"
-                    [expanded]="true"
-                    [oauthStatus]="oauthService === svc.service ? oauthStatus : null"
-                    [deviceCodeInfo]="oauthService === svc.service ? deviceCodeInfo : null"
-                    [oauthStatusMessage]="oauthService === svc.service ? oauthStatusMessage : ''"
-                    [redirectUri]="oauthService === svc.service ? oauthRedirectUri : null"
-                    (toggleExpand)="toggleExpand($event)"
-                    (toggleService)="handleToggleService($event)"
-                    (saveCredentials)="handleSaveCredentials($event)"
-                    (deleteCredentials)="deleteCredentials($event)"
-                    (startOAuth)="handleStartOAuth($event)"
-                    (cancelOAuth)="handleCancelOAuth()"
-                    (openVerificationUrl)="handleOpenVerificationUrl($event)"
-                  />
-                  @if (activeProject && isGitForge(svc.service)) {
-                    <app-git-repositories
-                      [project]="activeProject"
-                      [service]="svc.service"
-                      [enabled]="svc.enabled"
-                    />
-                  }
-                  @if (svc.service === 'slack' && slackFeatures().length > 0) {
-                    <div
-                      class="m-3 rounded border border-[var(--line)] p-3 text-sm"
-                      data-testid="integrations-slack-features"
-                    >
-                      <p
-                        class="mono mb-2 text-[10px] uppercase tracking-widest text-[var(--ink-mute)]"
-                      >
-                        Features
-                      </p>
-                      @for (feature of slackFeatures(); track feature.id) {
-                        <div
-                          class="flex items-center gap-3 py-1"
-                          [attr.data-testid]="'integrations-slack-feature-' + feature.id"
-                        >
-                          <span class="text-[var(--ink)]">{{ feature.label }}</span>
-                          @if (feature.enabled) {
-                            <span
-                              class="pill green ml-auto"
-                              [attr.data-testid]="
-                                'integrations-slack-feature-enabled-' + feature.id
-                              "
-                              >enabled</span
-                            >
-                          } @else {
-                            <button
-                              type="button"
-                              class="pill accent ml-auto hover:bg-[var(--accent-soft)]"
-                              [disabled]="oauthFlowRunning()"
-                              [attr.data-testid]="'integrations-slack-feature-enable-' + feature.id"
-                              (click)="handleEnableSlackFeature(svc, feature.id)"
-                            >
-                              Enable
-                            </button>
-                          }
-                        </div>
-                      }
-                      @if (slackFeatureError()) {
-                        <p
-                          class="mt-2 text-[12px] text-red-300"
-                          role="alert"
-                          data-testid="integrations-slack-feature-error"
-                        >
-                          {{ slackFeatureError() }}
-                        </p>
-                      }
-                    </div>
-                  }
-                }
-                @if (svc.service === 'slack' && svc.configured && activeProject) {
-                  <app-slack-message-footer [project]="activeProject" />
-                }
-                @if (activeProject) {
-                  <div class="px-5 py-3">
-                    <app-integration-access
-                      [project]="activeProject"
-                      [service]="svc.service"
-                      [displayName]="svc.display_name"
-                    />
-                  </div>
-                }
-              </div>
-            }
-          }
-        }
-
-        <div class="mt-6" data-testid="integrations-ide-bridge-slot">
-          <app-ide-bridge />
-        </div>
-
-        @if (osIntegrations.length > 0) {
-          <section class="mt-6" data-testid="integrations-os">
-            <h2
-              class="view-title view-title-section mb-3 text-[var(--ink)]"
-              data-testid="integrations-os-title"
-            >
-              OS Integrations
-            </h2>
-            <div class="overflow-hidden rounded border border-[var(--line)]">
-              <div class="divide-y divide-[var(--line)]">
-                @for (os of osIntegrations; track os.service) {
-                  <div [attr.data-testid]="'integrations-os-row-' + os.service">
-                    <div class="flex items-center gap-3 px-4 py-2.5">
-                      <span class="mono text-[13px] text-[var(--ink)]">{{ os.display_name }}</span>
-                      <span class="mono text-[11px] text-[var(--ink-mute)]">{{
-                        os.description
-                      }}</span>
-                      <button
-                        type="button"
-                        class="toggle ml-auto"
-                        [class.on]="os.enabled"
-                        [attr.aria-pressed]="os.enabled"
-                        [attr.aria-label]="(os.enabled ? 'Disable ' : 'Enable ') + os.service"
-                        [attr.data-testid]="'integrations-os-toggle-' + os.service"
-                        (click)="onOsToggleClick(os, $event)"
-                      ></button>
-                    </div>
-                    @if (os.enabled && activeProject) {
-                      <div class="border-t border-[var(--line)] bg-[var(--bg-1)] px-4 py-3">
-                        <app-integration-access
-                          [project]="activeProject"
-                          [service]="os.service"
-                          [displayName]="os.display_name"
-                        />
-                      </div>
-                    }
-                  </div>
-                }
-              </div>
             </div>
-          </section>
-        }
-      </div>
+          </div>
+        </section>
+      }
+
+      @if (browserEnabled()) {
+        <section class="mt-6" data-testid="integrations-browser">
+          <h2
+            class="view-title view-title-section mb-3 text-[var(--ink)]"
+            data-testid="integrations-browser-title"
+          >
+            Browser
+          </h2>
+          <div class="overflow-hidden rounded border border-[var(--line)]">
+            <div class="flex items-center gap-3 px-4 py-2.5" data-testid="integrations-browser-row">
+              <span class="mono text-[13px] text-[var(--ink)]">Browser</span>
+              <span class="mono text-[11px] text-[var(--ink-mute)]"
+                >Tabs you share with the agent, in your own browser</span
+              >
+              <a
+                class="mono ml-auto text-[11px] text-[var(--accent)] hover:underline"
+                routerLink="/browser"
+                data-testid="integrations-browser-link"
+                >Open Browser</a
+              >
+            </div>
+          </div>
+        </section>
+      }
     </div>
   `,
   host: {
-    class: 'flex h-full flex-1 flex-col overflow-hidden bg-[var(--bg)] text-[var(--ink)]',
+    class: 'block',
   },
 })
 export class IntegrationsComponent implements OnInit, OnDestroy {
@@ -452,8 +445,7 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
   expandedService: string | null = null;
   /** Error message to display, empty if none. */
   error = '';
-  /** Name of the currently active project. */
-  activeProject: string | null = null;
+  readonly project = input.required<string>();
   /** OS integrations auto-disabled at startup because macOS TCC denies their prior permission. */
   osIntegrationsAutoDisabled: OsIntegrationValidation[] = [];
   /** In-flight or completed validation promises keyed by project. */
@@ -474,7 +466,6 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
   activeOAuthRequestId: string | null = null;
   /** Which service the currently-running OAuth flow belongs to (`sharepoint` | `github`). */
   oauthService: string | null = null;
-  private oauthProjectAtStart: string | null = null;
   private oauthStartNonce = 0;
   private unlistenOAuth: (() => void) | null = null;
   private unlistenGithubOAuth: (() => void) | null = null;
@@ -482,35 +473,25 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
 
   private cdr = inject(ChangeDetectorRef);
   private tauri = inject(TauriService);
-  private projectState = inject(ProjectStateService);
   private pendingChanges = inject(PendingChangesService);
   private logger = inject(LoggerService);
   private flags = inject(FeatureFlagsService);
-  private unsubProjectSettled: (() => void) | null = null;
 
   protected readonly isGitForge = isGitForge;
+  protected readonly browserEnabled = computed(() => this.flags.enabled('browser'));
 
   /** Reloads the list when the Office flag changes. */
   constructor() {
     effect(() => {
       this.flags.enabled('office');
-      if (this.activeProject) void this.loadIntegrations();
+      void this.loadIntegrations();
     });
   }
 
-  /** Loads the active project and integrations on init. */
+  /** Loads the integrations of the project on init. */
   async ngOnInit(): Promise<void> {
-    await this.loadActiveProject();
     await this.loadIntegrations();
     this.runInitialOsValidation();
-    this.unsubProjectSettled = this.projectState.onProjectSettled(async () => {
-      if (this.activeOAuthRequestId || this.oauthStatus === 'starting') {
-        await this.handleCancelOAuth();
-        this.slackFeatureError.set('');
-      }
-      await this.loadActiveProject();
-      await this.loadIntegrations();
-    });
 
     this.unlistenOAuth = await this.subscribeOAuthProgress(
       'sharepoint_oauth_progress',
@@ -544,7 +525,6 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
             this.oauthRedirectUri = payload.message;
           }
           if (payload.status === 'success') {
-            const flowProject = this.oauthProjectAtStart;
             const enabledFeature = service === 'slack' ? this.slackEnablingFeature : null;
             if (service === 'slack') {
               this.slackEnablingFeature = null;
@@ -553,11 +533,8 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
             this.deviceCodeInfo = null;
             this.oauthRedirectUri = null;
             this.activeOAuthRequestId = null;
-            this.oauthProjectAtStart = null;
             this.oauthService = null;
-            if (flowProject !== this.activeProject) return;
             await this.loadIntegrations();
-            if (flowProject !== this.activeProject) return;
             if (enabledFeature) this.reportFeatureNotGranted(enabledFeature);
             await this.autoEnableIfConfigured(service);
             void this.pendingChanges.refresh();
@@ -579,11 +556,10 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
       });
   }
 
-  /** Cleans up event listeners. */
+  /** Cancels a running OAuth flow and removes the event listeners. */
   ngOnDestroy(): void {
-    if (this.unsubProjectSettled) {
-      this.unsubProjectSettled();
-      this.unsubProjectSettled = null;
+    if (this.activeOAuthRequestId || this.oauthStatus === 'starting') {
+      void this.handleCancelOAuth();
     }
     if (this.unlistenOAuth) {
       this.unlistenOAuth();
@@ -599,23 +575,16 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
     }
   }
 
-  /** Syncs the active project from ProjectStateService. */
-  loadActiveProject(): void {
-    this.activeProject = this.projectState.activeProject();
-    this.cdr.markForCheck();
-  }
-
   /**
    * Runs OS validation once per project per session (cached as a static promise); re-entering the view does not re-spawn 4 CLIs.
    * A stale entry persists for the app session — a mid-session permission change won't refresh the banner until next launch (accepted trade-off).
    */
   runInitialOsValidation(): Promise<void> {
-    if (!this.activeProject) return Promise.resolve();
-    const project = this.activeProject;
+    const project = this.project();
     const cached = IntegrationsComponent.validationByProject.get(project);
     if (cached) return cached;
     const inflight = this.validateOsIntegrations().then(async () => {
-      if (this.activeProject === project && this.osIntegrationsAutoDisabled.length > 0) {
+      if (this.project() === project && this.osIntegrationsAutoDisabled.length > 0) {
         await this.loadIntegrations();
       }
     });
@@ -625,14 +594,10 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
 
   /** Spawns 4 native CLIs to verify every enabled OS integration still has macOS TCC permission; auto-disables those that don't and populates `osIntegrationsAutoDisabled`. */
   async validateOsIntegrations(): Promise<void> {
-    if (!this.activeProject) {
-      this.logger.debug('[integrations] validateOsIntegrations skipped — no active project');
-      return;
-    }
-    this.logger.info(`[integrations] validateOsIntegrations start project=${this.activeProject}`);
+    this.logger.info(`[integrations] validateOsIntegrations start project=${this.project()}`);
     try {
       const result = await validateOsIntegrationsOnStartup<OsIntegrationValidation[]>(this.tauri, {
-        project: this.activeProject,
+        project: this.project(),
       });
       this.osIntegrationsAutoDisabled = Array.isArray(result) ? result : [];
       if (this.osIntegrationsAutoDisabled.length === 0) {
@@ -663,10 +628,9 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
 
   /** Fetches integration status entries from the backend. */
   async loadIntegrations(): Promise<void> {
-    if (!this.activeProject) return;
     try {
       const response = await getIntegrations<IntegrationsResponse>(this.tauri, {
-        project: this.activeProject,
+        project: this.project(),
       });
       const officeOn = this.flags.enabled('office');
       this.services = response.services.filter((s) => officeOn || s.service !== 'office');
@@ -686,7 +650,7 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
       return;
     }
     const features = await getSlackFeatures<SlackFeatureStatus[]>(this.tauri, {
-      project: this.activeProject,
+      project: this.project(),
     });
     this.slackFeatures.set(features ?? []);
   }
@@ -839,7 +803,7 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
     this.error = '';
     try {
       await saveIntegrationCredentials(this.tauri, {
-        project: this.activeProject,
+        project: this.project(),
         service: payload.svc.service,
         credentials: payload.credentials,
       });
@@ -850,7 +814,7 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
           mappings[k] = v;
         }
         await saveRedmineMappings(this.tauri, {
-          project: this.activeProject,
+          project: this.project(),
           mappings,
         });
       }
@@ -872,7 +836,7 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
     const updated = this.services.find((s) => s.service === service);
     if (updated && updated.configured && !updated.enabled) {
       await setIntegrationEnabled(this.tauri, {
-        project: this.activeProject,
+        project: this.project(),
         service,
         enabled: true,
       });
@@ -896,7 +860,6 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
     if (this.oauthFlowRunning()) return;
 
     const myNonce = ++this.oauthStartNonce;
-    this.oauthProjectAtStart = this.activeProject;
     this.oauthStatus = 'starting';
     this.oauthStatusMessage = '';
     this.error = '';
@@ -906,7 +869,7 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
     if (Object.keys(nonOAuthCreds).length > 0) {
       try {
         await saveIntegrationCredentials(this.tauri, {
-          project: this.activeProject,
+          project: this.project(),
           service: payload.svc.service,
           credentials: nonOAuthCreds,
         });
@@ -951,12 +914,12 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
   ): Promise<DeviceCodeInfo | LoopbackFlowStart> {
     if (service === 'github') {
       return startGithubOauth<DeviceCodeInfo>(this.tauri, {
-        project: this.activeProject,
+        project: this.project(),
       });
     }
     if (service === 'slack') {
       return startSlackOauth<LoopbackFlowStart>(this.tauri, {
-        project: this.activeProject,
+        project: this.project(),
         ...(enableFeature ? { enableFeature } : {}),
       });
     }
@@ -966,7 +929,7 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
       return Promise.reject(new Error('Client ID and Tenant ID are required to start OAuth'));
     }
     return startSharepointOauth<DeviceCodeInfo>(this.tauri, {
-      project: this.activeProject,
+      project: this.project(),
       clientId,
       tenantId,
     });
@@ -986,7 +949,6 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
     } catch {}
     this.oauthService = null;
     this.activeOAuthRequestId = null;
-    this.oauthProjectAtStart = null;
     this.deviceCodeInfo = null;
     this.oauthStatus = null;
     this.oauthStatusMessage = '';
@@ -1028,7 +990,7 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
    */
   private async applyServiceToggle(svc: IntegrationStatusEntry, enabled: boolean): Promise<void> {
     await setIntegrationEnabled(this.tauri, {
-      project: this.activeProject,
+      project: this.project(),
       service: svc.service,
       enabled,
     });
@@ -1052,7 +1014,7 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
     );
     try {
       await setOsIntegrationEnabled(this.tauri, {
-        project: this.activeProject,
+        project: this.project(),
         service: os.service,
         enabled: next,
       });
@@ -1083,7 +1045,7 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
     const enabled = (event.target as HTMLInputElement).checked;
     try {
       await setOsIntegrationEnabled(this.tauri, {
-        project: this.activeProject,
+        project: this.project(),
         service: os.service,
         enabled,
       });
@@ -1104,7 +1066,7 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
     this.error = '';
     try {
       await deleteIntegrationCredentials(this.tauri, {
-        project: this.activeProject,
+        project: this.project(),
         service: svc.service,
       });
 
@@ -1113,7 +1075,7 @@ export class IntegrationsComponent implements OnInit, OnDestroy {
         updated.configured = false;
         if (updated.enabled) {
           await setIntegrationEnabled(this.tauri, {
-            project: this.activeProject,
+            project: this.project(),
             service: svc.service,
             enabled: false,
           });

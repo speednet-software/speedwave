@@ -29,6 +29,10 @@ pub(crate) fn is_host_address_input(name: &str) -> bool {
             .is_some_and(|rest| rest.starts_with(' '))
 }
 
+pub(crate) fn is_claude_provider_input(service: &str, name: &str) -> bool {
+    service == CLAUDE_SERVICE && name == LLM_PROVIDER
+}
+
 pub(super) struct SharedInput {
     pub(super) name: &'static str,
     pub(super) services: &'static [&'static str],

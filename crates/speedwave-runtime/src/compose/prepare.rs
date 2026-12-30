@@ -3,8 +3,17 @@ use super::{browser, oauth_compat};
 use speedwave_secret_store::SecretStore;
 use std::path::{Path, PathBuf};
 
-pub(super) fn ide_lock_dir(data_dir: &Path) -> PathBuf {
-    data_dir.join("ide-bridge")
+/// Creates the owner-only directory of the IDE bridge lock files of one project and returns it.
+pub fn prepare_ide_lock_dir(data_dir: &Path, project: &str) -> anyhow::Result<PathBuf> {
+    crate::validation::validate_project_name(project)?;
+    ensure_owner_only(&ide_lock_root(data_dir))?;
+    let dir = ide_lock_dir(data_dir, project);
+    ensure_owner_only(&dir)?;
+    Ok(dir)
+}
+
+pub(crate) fn ide_lock_dir(data_dir: &Path, project: &str) -> PathBuf {
+    ide_lock_root(data_dir).join(project)
 }
 
 pub(super) fn proxy_usage_dir(data_dir: &Path, project: &str) -> PathBuf {
@@ -25,7 +34,7 @@ pub(super) fn host(
     let (data_dir, project) = (request.data_dir, request.project);
 
     std::fs::create_dir_all(crate::claude_home::claude_config_dir(data_dir, project).join("ide"))?;
-    ensure_owner_only(&ide_lock_dir(data_dir))?;
+    prepare_ide_lock_dir(data_dir, project)?;
     ensure_owner_only(&proxy_usage_dir(data_dir, project))?;
     speedwave_fs::ensure_owner_only_dir(&crate::audit::audit_dir_in(data_dir, project))?;
 
@@ -63,8 +72,80 @@ pub(super) fn mount_sources_and_warnings(
     Ok(())
 }
 
+pub(crate) fn ide_lock_root(data_dir: &Path) -> PathBuf {
+    data_dir.join("ide-bridge")
+}
+
 fn ensure_owner_only(dir: &Path) -> anyhow::Result<()> {
     std::fs::create_dir_all(dir)?;
     speedwave_fs::set_owner_only_dir(dir)
         .map_err(|e| anyhow::anyhow!("failed to set owner-only perms on {}: {e}", dir.display()))
+}
+
+#[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "test code asserts via unwrap")]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_ide_lock_directory_of_a_project_is_created_and_returned() {
+        let data_dir = tempfile::tempdir().unwrap();
+
+        let dir = prepare_ide_lock_dir(data_dir.path(), "resql").unwrap();
+
+        assert!(dir.is_dir());
+        assert!(dir.starts_with(data_dir.path()));
+        assert_eq!(dir, ide_lock_dir(data_dir.path(), "resql"));
+    }
+
+    #[test]
+    fn preparing_the_ide_lock_directory_twice_keeps_its_files() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let dir = prepare_ide_lock_dir(data_dir.path(), "resql").unwrap();
+        std::fs::write(dir.join("4711.lock"), b"{}").unwrap();
+
+        let again = prepare_ide_lock_dir(data_dir.path(), "resql").unwrap();
+
+        assert_eq!(again, dir);
+        assert!(dir.join("4711.lock").exists());
+    }
+
+    #[test]
+    fn two_projects_get_separate_ide_lock_directories() {
+        let data_dir = tempfile::tempdir().unwrap();
+
+        let first = prepare_ide_lock_dir(data_dir.path(), "first").unwrap();
+        let second = prepare_ide_lock_dir(data_dir.path(), "second").unwrap();
+
+        assert_ne!(first, second);
+        assert!(!first.starts_with(&second) && !second.starts_with(&first));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_ide_lock_directory_and_its_parent_are_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let data_dir = tempfile::tempdir().unwrap();
+
+        let dir = prepare_ide_lock_dir(data_dir.path(), "resql").unwrap();
+
+        for path in [dir.as_path(), dir.parent().unwrap()] {
+            let mode = std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700, "{}", path.display());
+        }
+    }
+
+    #[test]
+    fn a_name_that_is_not_a_project_name_creates_no_directory() {
+        let data_dir = tempfile::tempdir().unwrap();
+
+        for name in ["../../code/repo", "a/b", "..", "", ".hidden/../x"] {
+            assert!(
+                prepare_ide_lock_dir(data_dir.path(), name).is_err(),
+                "{name}"
+            );
+        }
+
+        assert_eq!(std::fs::read_dir(data_dir.path()).unwrap().count(), 0);
+    }
 }

@@ -14,6 +14,7 @@ function pendingWith(id: string, lastError: string | null = null): PendingChange
     plan: {
       id,
       stack_running: true,
+      provider_pending: false,
       note: null,
       services: [{ service: 'proxy', restart_needed: { reason: 'changed: model' } }],
       changes: [{ service: 'proxy', input: 'model' }],
@@ -50,9 +51,42 @@ describe('PendingChangesService', () => {
       ],
     });
     projectState = TestBed.inject(ProjectStateService);
-    projectState.activeProject.set('test');
-    projectState.status.set('ready');
+    projectState.defaultProject.set('test');
+    projectState.setStatus(projectState.defaultProject() ?? '', 'ready');
     service = TestBed.inject(PendingChangesService);
+  });
+
+  describe('following a project', () => {
+    it('reads and applies the plan of the followed project instead of the default one', async () => {
+      const spy = vi.spyOn(mockTauri, 'invoke');
+      projectState.projects.set([
+        { name: 'test', dir: '/tmp/test' },
+        { name: 'other', dir: '/tmp/other' },
+      ]);
+      projectState.setStatus('other', 'ready');
+
+      service.follow('other');
+      await service.refresh();
+
+      expect(service.shown()).toBe('other');
+      expect(spy).toHaveBeenCalledWith('get_pending_changes', { project: 'other' });
+      expect(service.pending()).toEqual(plan);
+      expect(service.canApply()).toBe(true);
+    });
+
+    it('goes back to the default project when the followed project is released', () => {
+      service.follow('other');
+      service.unfollow('other');
+
+      expect(service.shown()).toBe('test');
+    });
+
+    it('ignores the release of a project that is not followed', () => {
+      service.follow('other');
+      service.unfollow('third');
+
+      expect(service.shown()).toBe('other');
+    });
   });
 
   describe('refresh', () => {
@@ -67,7 +101,7 @@ describe('PendingChangesService', () => {
 
     it('reads the plan of the project it is given', async () => {
       const spy = vi.spyOn(mockTauri, 'invoke');
-      projectState.activeProject.set('other');
+      projectState.defaultProject.set('other');
 
       await service.refresh('other');
 
@@ -76,7 +110,7 @@ describe('PendingChangesService', () => {
 
     it('clears the plan when there is no active project', async () => {
       await service.refresh();
-      projectState.activeProject.set(null);
+      projectState.defaultProject.set(null);
 
       await service.refresh();
 
@@ -88,7 +122,7 @@ describe('PendingChangesService', () => {
       mockTauri.invokeHandler = async () => late.promise;
 
       const refreshing = service.refresh('test');
-      projectState.activeProject.set('other');
+      projectState.defaultProject.set('other');
       late.resolve(plan);
       await refreshing;
 
@@ -123,11 +157,36 @@ describe('PendingChangesService', () => {
       mockTauri.invokeHandler = async () => {
         throw new Error('backend gone');
       };
-      projectState.activeProject.set('other');
+      projectState.defaultProject.set('other');
 
       await service.refresh('other');
 
       expect(service.pending()).toBeNull();
+    });
+
+    it('opens the chat that waits for Apply when a read shows the provider applied elsewhere', async () => {
+      projectState.setStatus(projectState.defaultProject() ?? '', 'apply_required');
+      plan = { ...pendingWith('plan-2'), plan: { ...pendingWith('plan-2').plan, changes: [] } };
+
+      await service.refresh();
+
+      expect(projectState.statusOf('test')).toBe('ready');
+    });
+
+    it('keeps the chat locked while a read still lists the provider change', async () => {
+      projectState.setStatus(projectState.defaultProject() ?? '', 'apply_required');
+      plan = {
+        ...pendingWith('plan-2'),
+        plan: {
+          ...pendingWith('plan-2').plan,
+          changes: [{ service: 'claude', input: 'LLM provider' }],
+          provider_pending: true,
+        },
+      };
+
+      await service.refresh();
+
+      expect(projectState.statusOf('test')).toBe('apply_required');
     });
 
     it('ignores a read that finishes after a newer one for the same project', async () => {
@@ -160,7 +219,7 @@ describe('PendingChangesService', () => {
       await service.apply();
       await vi.waitFor(() => expect(service.staleNotice()).not.toBeNull());
 
-      projectState.activeProject.set('other');
+      projectState.defaultProject.set('other');
 
       expect(service.staleNotice()).toBeNull();
     });
@@ -294,14 +353,21 @@ describe('PendingChangesService', () => {
       expect(service.canApply()).toBe(false);
     });
 
-    it('is false while a project switch or an apply runs, or the project is not ready', async () => {
+    it('is true for a running stack with no provider or a provider not applied yet', async () => {
       await service.refresh();
 
-      projectState.status.set('switching');
+      projectState.setStatus(projectState.defaultProject() ?? '', 'no_provider');
+      expect(service.canApply()).toBe(true);
+      projectState.setStatus(projectState.defaultProject() ?? '', 'apply_required');
+      expect(service.canApply()).toBe(true);
+    });
+
+    it('is false while the project loads or an apply runs', async () => {
+      await service.refresh();
+
+      projectState.setStatus(projectState.defaultProject() ?? '', 'loading');
       expect(service.canApply()).toBe(false);
-      projectState.status.set('no_provider');
-      expect(service.canApply()).toBe(false);
-      projectState.status.set('auth_required');
+      projectState.setStatus(projectState.defaultProject() ?? '', 'auth_required');
       expect(service.canApply()).toBe(true);
       projectState.restarting = true;
       expect(service.canApply()).toBe(false);
@@ -309,7 +375,7 @@ describe('PendingChangesService', () => {
 
     it('does not apply when it is false', async () => {
       await service.refresh();
-      projectState.status.set('switching');
+      projectState.setStatus(projectState.defaultProject() ?? '', 'loading');
       const spy = vi.spyOn(mockTauri, 'invoke');
 
       await service.apply();

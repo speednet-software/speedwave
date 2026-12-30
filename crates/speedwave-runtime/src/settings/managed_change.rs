@@ -42,7 +42,7 @@ pub fn apply_managed_change(
     project: &str,
     bridges: Option<&HostBridgesInfo>,
 ) -> Result<ManagedApplied, ApplyError> {
-    apply::in_current_env(bridges, |env, build_root| {
+    apply::in_current_env(project, bridges, |env, build_root| {
         apply_in(
             env,
             build_root,

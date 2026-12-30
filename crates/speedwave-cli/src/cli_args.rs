@@ -4,7 +4,10 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use crate::cli_action::{CliAction, SchemaKind, Scope, SettingInput};
 
 const AFTER_HELP: &str = "\
-The active project is the one selected in Speedwave Desktop; `--project <p>`
+Without a command:
+  speedwave [--project <p>]  Start Claude Code for the default project (or <p>)
+
+The default project is the one marked as default in Speedwave Desktop; `--project <p>`
 overrides it. The working directory does not select the project.
 
 Most commands require Speedwave Desktop to be running.
@@ -51,8 +54,22 @@ fn diagnostic(error: &clap::Error) -> Option<String> {
 struct Cli {
     #[arg(long, value_name = "PROJECT", value_parser = NonEmptyStringValueParser::new())]
     project: Option<String>,
+    #[arg(
+        long,
+        value_name = "SESSION_ID",
+        value_parser = session_id,
+        help = "Continue the conversation with this session id"
+    )]
+    resume: Option<String>,
     #[command(subcommand)]
     command: Option<Command>,
+}
+
+fn session_id(value: &str) -> Result<String, String> {
+    if !speedwave_runtime::api::session::is_session_id(value) {
+        return Err("expected a session id (a lowercase UUID)".to_string());
+    }
+    Ok(value.to_string())
 }
 
 #[derive(Subcommand)]
@@ -65,7 +82,7 @@ enum Command {
     Login(OptionalProject),
     #[command(about = "Delete Claude Code credentials for the project")]
     Logout(OptionalProject),
-    #[command(about = "Rebuild container images for the project")]
+    #[command(about = "Rebuild container images for the default project (or <p>)")]
     Update(OptionalProject),
     #[command(about = "Download the latest speedwave CLI binary")]
     SelfUpdate,
@@ -256,7 +273,10 @@ enum IntegrationCommand {
 impl From<Cli> for CliAction {
     fn from(cli: Cli) -> Self {
         match cli.command {
-            None => CliAction::Run(cli.project),
+            None => CliAction::Run {
+                project: cli.project,
+                resume: cli.resume,
+            },
             Some(command) => command.into(),
         }
     }
@@ -439,21 +459,57 @@ mod tests {
         Some(name.to_string())
     }
 
+    fn run(project: Option<String>, resume: Option<String>) -> CliAction {
+        CliAction::Run { project, resume }
+    }
+
     #[test]
     fn no_arguments_start_the_session() {
-        assert_eq!(parse(&["speedwave"]), CliAction::Run(None));
+        assert_eq!(parse(&["speedwave"]), run(None, None));
     }
 
     #[test]
     fn project_flag_starts_the_session_for_that_project() {
         assert_eq!(
             parse(&["speedwave", "--project", "beta"]),
-            CliAction::Run(some("beta"))
+            run(some("beta"), None)
         );
         assert_eq!(
             parse(&["speedwave", "--project=acme"]),
-            CliAction::Run(some("acme"))
+            run(some("acme"), None)
         );
+    }
+
+    #[test]
+    fn resume_flag_takes_a_session_id_with_or_without_a_project() {
+        let id = "550e8400-e29b-41d4-a716-446655440000";
+        assert_eq!(parse(&["speedwave", "--resume", id]), run(None, some(id)));
+        assert_eq!(
+            parse(&["speedwave", "--project", "acme", &format!("--resume={id}")]),
+            run(some("acme"), some(id))
+        );
+    }
+
+    #[test]
+    fn resume_flag_with_a_missing_or_invalid_id_is_a_usage_error() {
+        for parts in [
+            &["speedwave", "--resume"][..],
+            &["speedwave", "--resume="],
+            &["speedwave", "--resume", "not-a-uuid"],
+        ] {
+            assert_eq!(parse_error(parts).exit_code(), 2, "{parts:?}");
+        }
+    }
+
+    #[test]
+    fn resume_flag_is_not_a_flag_of_the_subcommands() {
+        let id = "550e8400-e29b-41d4-a716-446655440000";
+        for parts in [
+            &["speedwave", "login", "--resume", id][..],
+            &["speedwave", "--resume", id, "login"],
+        ] {
+            assert_eq!(parse_error(parts).exit_code(), 2, "{parts:?}");
+        }
     }
 
     #[test]
@@ -643,7 +699,10 @@ mod tests {
             ] {
                 assert!(text.contains(command), "{command} missing from: {text}");
             }
-            assert!(text.contains("selected in Speedwave Desktop"), "{text}");
+            assert!(
+                text.contains("marked as default in Speedwave Desktop"),
+                "{text}"
+            );
             assert!(text.contains("https://speedwave.dev/docs"), "{text}");
             for line in [
                 "Exit codes:",
@@ -691,12 +750,12 @@ mod tests {
                 "settings",
                 "get",
                 "--machine",
-                "active_project",
+                "default_project",
                 "--json"
             ]),
             CliAction::SettingsGet {
                 scope: Scope::Machine,
-                path: Some("active_project".to_string()),
+                path: Some("default_project".to_string()),
                 json: true
             }
         );
@@ -740,12 +799,12 @@ mod tests {
                 "settings",
                 "set",
                 "--machine",
-                "active_project",
+                "default_project",
                 "acme"
             ]),
             CliAction::SettingsSet {
                 scope: Scope::Machine,
-                path: "active_project".to_string(),
+                path: "default_project".to_string(),
                 value: SettingInput::Argument("acme".to_string())
             }
         );
@@ -1156,6 +1215,21 @@ mod tests {
         ] {
             assert_eq!(parse_error(parts).exit_code(), 2, "{parts:?}");
         }
+    }
+
+    #[test]
+    fn help_names_the_default_project_for_start_and_update_and_never_the_active_one() {
+        let text = parse_error(&["speedwave", "--help"]).to_string();
+
+        assert!(
+            text.contains("Start Claude Code for the default project (or <p>)"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Rebuild container images for the default project (or <p>)"),
+            "{text}"
+        );
+        assert!(!text.contains("active"), "{text}");
     }
 
     #[test]

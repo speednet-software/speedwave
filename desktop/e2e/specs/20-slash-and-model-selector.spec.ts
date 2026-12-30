@@ -1,4 +1,4 @@
-import { switchToProject, activeProjectSlug } from '../helpers/projects';
+import { makeDefaultProject, defaultProjectSlug } from '../helpers/projects';
 import {
   applyPendingChangesAndWait,
   FLAKY_STEP_RETRIES,
@@ -20,7 +20,7 @@ import {
   type AnthropicCatalogEntry,
 } from '../helpers/anthropic-catalog';
 import {
-  openSettings,
+  openLlmSettings,
   openChat,
   configureLocalProvider,
   configureOpenRouter,
@@ -254,10 +254,10 @@ async function waitForBadgeFamily(entry: AnthropicCatalogEntry): Promise<void> {
 describe('Slash Popover + Model/Effort Selector', function () {
   before(async function () {
     this.timeout(180_000);
-    if ((await activeProjectSlug()) !== E2E_PROJECT_NAME) {
-      await switchToProject(E2E_PROJECT_NAME);
+    if ((await defaultProjectSlug()) !== E2E_PROJECT_NAME) {
+      await makeDefaultProject(E2E_PROJECT_NAME);
     }
-    expect(await activeProjectSlug()).toBe(E2E_PROJECT_NAME);
+    expect(await defaultProjectSlug()).toBe(E2E_PROJECT_NAME);
     await openChat();
   });
 
@@ -346,7 +346,7 @@ describe('Slash Popover + Model/Effort Selector', function () {
     this.timeout(RESTART_WAIT_MS + 120_000);
     if (localLlmUnreachable()) this.skip();
     const local = requireLocalLlm();
-    await openSettings();
+    await openLlmSettings();
     await configureLocalProvider(local.baseUrl, local.apiKey);
     await applyPendingChangesAndWait();
     await openChat();
@@ -355,7 +355,7 @@ describe('Slash Popover + Model/Effort Selector', function () {
     const badgeText = await (await $('[data-testid="composer-model-badge"]')).getText();
     expect(badgeText.trim()).toBe(local.model);
 
-    await openSettings();
+    await openLlmSettings();
     await configureOpenRouter(requireOpenrouterKey());
     await applyPendingChangesAndWait();
     await openChat();
@@ -364,7 +364,7 @@ describe('Slash Popover + Model/Effort Selector', function () {
   it('OpenRouter: a provider save leaves a routable model before the first message', async function () {
     this.retries(FLAKY_STEP_RETRIES);
     this.timeout(2 * RESTART_WAIT_MS + 60_000);
-    await openSettings();
+    await openLlmSettings();
     await configureOpenRouter(requireOpenrouterKey());
     const applyBtn = await $('[data-testid="pending-changes-apply"]');
     const restartRequested = await applyBtn.waitForExist({ timeout: 10_000 }).then(
@@ -400,8 +400,8 @@ describe('Slash Popover + Model/Effort Selector', function () {
   describe('Anthropic model + effort persistence', function () {
     before(async function () {
       this.timeout(600_000);
-      if ((await activeProjectSlug()) !== ANTHROPIC_PROJECT) {
-        await switchToProject(ANTHROPIC_PROJECT);
+      if ((await defaultProjectSlug()) !== ANTHROPIC_PROJECT) {
+        await makeDefaultProject(ANTHROPIC_PROJECT);
       }
       await configureAnthropicApiKey(requireAnthropicKey());
     });
@@ -521,8 +521,8 @@ describe('Slash Popover + Model/Effort Selector', function () {
       const mark = await chatSpawn();
       await restartAppAndReconnect();
 
-      if ((await activeProjectSlug()) !== ANTHROPIC_PROJECT) {
-        await switchToProject(ANTHROPIC_PROJECT);
+      if ((await defaultProjectSlug()) !== ANTHROPIC_PROJECT) {
+        await makeDefaultProject(ANTHROPIC_PROJECT);
       }
       await openChat();
 
@@ -545,8 +545,8 @@ describe('Slash Popover + Model/Effort Selector', function () {
       await restartAppAndReconnect();
 
       try {
-        if ((await activeProjectSlug()) !== ANTHROPIC_PROJECT) {
-          await switchToProject(ANTHROPIC_PROJECT);
+        if ((await defaultProjectSlug()) !== ANTHROPIC_PROJECT) {
+          await makeDefaultProject(ANTHROPIC_PROJECT);
         }
         await openChat();
         await $('[data-testid="chat-tabs"]').waitForExist({
@@ -554,6 +554,8 @@ describe('Slash Popover + Model/Effort Selector', function () {
           timeoutMsg: 'chat tab bar never appeared',
         });
 
+        await waitForReadySession();
+        await startNewConversation();
         const beforePick = await waitForReadySession();
         await selectModel(SONNET_MODEL);
         const afterPick = await waitForReadySession(beforePick);
@@ -615,8 +617,8 @@ describe('Slash Popover + Model/Effort Selector', function () {
         expect(await activeHistoryRowLabel()).toBe(RENAMED_TITLE);
       } finally {
         await restartAppAndReconnect();
-        if ((await activeProjectSlug()) !== ANTHROPIC_PROJECT) {
-          await switchToProject(ANTHROPIC_PROJECT);
+        if ((await defaultProjectSlug()) !== ANTHROPIC_PROJECT) {
+          await makeDefaultProject(ANTHROPIC_PROJECT);
         }
         await openChat();
       }

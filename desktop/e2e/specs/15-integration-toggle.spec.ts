@@ -9,7 +9,12 @@
  * All assertions use data-testid attributes, never UX-volatile text.
  */
 
-import { switchToProject, activeProjectSlug, containersRunning } from '../helpers/projects';
+import {
+  makeDefaultProject,
+  defaultProjectSlug,
+  containersRunning,
+  ensureProjectRunning,
+} from '../helpers/projects';
 import { applyPendingChangesAndWait, RESTART_WAIT_MS } from '../helpers/shell';
 import { openIntegrations, toggleIntegration, rowStatus } from '../helpers/llm';
 
@@ -18,44 +23,48 @@ const LLM_PROJECT = 'e2e-test';
 const SERVICE = 'context7';
 
 describe('Integration Toggle', function () {
-  describe('no-provider project defers (no containers)', function () {
+  describe('no-provider project applies a toggle to its running stack', function () {
     before(async function () {
-      this.timeout(180_000);
-      if ((await activeProjectSlug()) !== NO_LLM_PROJECT) {
-        await switchToProject(NO_LLM_PROJECT);
+      this.timeout(840_000);
+      if ((await defaultProjectSlug()) !== NO_LLM_PROJECT) {
+        await makeDefaultProject(NO_LLM_PROJECT);
       }
+      await ensureProjectRunning(NO_LLM_PROJECT);
       await openIntegrations();
     });
 
-    it('enables the integration but does not start containers', async function () {
-      this.timeout(60_000);
+    it('enables the integration and applies it to the running stack', async function () {
+      this.timeout(RESTART_WAIT_MS + 60_000);
       await toggleIntegration(SERVICE);
-      await browser.waitUntil(async () => (await rowStatus(SERVICE)) !== 'disabled', {
-        timeout: 15_000,
-        timeoutMsg: `${SERVICE} row never left disabled after enable`,
+      await applyPendingChangesAndWait();
+      await openIntegrations();
+      await browser.waitUntil(async () => (await rowStatus(SERVICE)) === 'running', {
+        timeout: 120_000,
+        interval: 3_000,
+        timeoutMsg: `${SERVICE} row did not reach running after enable`,
       });
-      for (let i = 0; i < 6; i++) {
-        expect(await containersRunning(NO_LLM_PROJECT)).toBe(false);
-        await browser.pause(2_000);
-      }
+      expect(await containersRunning(NO_LLM_PROJECT)).toBe(true);
     });
 
-    it('disables the integration again (still no containers)', async function () {
-      this.timeout(60_000);
+    it('disables the integration again', async function () {
+      this.timeout(RESTART_WAIT_MS + 60_000);
       await toggleIntegration(SERVICE);
+      await applyPendingChangesAndWait();
+      await openIntegrations();
       await browser.waitUntil(async () => (await rowStatus(SERVICE)) === 'disabled', {
-        timeout: 15_000,
+        timeout: 120_000,
+        interval: 3_000,
         timeoutMsg: `${SERVICE} row did not return to disabled`,
       });
-      expect(await containersRunning(NO_LLM_PROJECT)).toBe(false);
+      expect(await containersRunning(NO_LLM_PROJECT)).toBe(true);
     });
   });
 
   describe('provider project restarts on toggle', function () {
     before(async function () {
       this.timeout(180_000);
-      await switchToProject(LLM_PROJECT);
-      expect(await activeProjectSlug()).toBe(LLM_PROJECT);
+      await makeDefaultProject(LLM_PROJECT);
+      expect(await defaultProjectSlug()).toBe(LLM_PROJECT);
       await openIntegrations();
     });
 

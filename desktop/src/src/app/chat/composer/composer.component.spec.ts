@@ -5,6 +5,7 @@ import { By } from '@angular/platform-browser';
 import { CdkTextareaAutosize } from '@angular/cdk/text-field';
 import { ComposerComponent } from './composer.component';
 import { ComposerAttachments } from './composer-attachments';
+import { ChatStateService } from '../../services/chat-state.service';
 import { ProjectStateService, type AuthStatusResponse } from '../../services/project-state.service';
 import { TauriService } from '../../services/tauri.service';
 import { LoggerService } from '../../services/logger.service';
@@ -17,9 +18,10 @@ import { makeStagedFile, makeStagedImage } from '../../testing/attachments';
 import { makeDragEvent, makePasteEvent } from '../../testing/drag-events';
 import { createDeferred } from '../../testing/deferred';
 import { SlashService } from '../slash/slash.service';
+import { SETTLED_PENDING_CHANGES } from '../../testing/pending-changes';
 
-class ProjectStateStub {
-  readonly activeProject = signal<string | null>(null);
+class ChatStateStub {
+  readonly activeTabProject = signal<string | null>(null);
 }
 
 class FileAttachmentStub {
@@ -60,7 +62,7 @@ describe('ComposerComponent', () => {
     await TestBed.configureTestingModule({
       imports: [ComposerComponent],
       providers: [
-        { provide: ProjectStateService, useClass: ProjectStateStub },
+        { provide: ChatStateService, useClass: ChatStateStub },
         { provide: SlashService, useClass: SlashServiceStub },
         { provide: FileAttachmentService, useClass: FileAttachmentStub },
       ],
@@ -645,9 +647,9 @@ describe('ComposerComponent', () => {
     });
 
     it('runs discovery on open when no commands are cached', () => {
-      const projectState = TestBed.inject(ProjectStateService) as unknown as ProjectStateStub;
+      const chatState = TestBed.inject(ChatStateService) as unknown as ChatStateStub;
       const slash = TestBed.inject(SlashService) as unknown as SlashServiceStub;
-      projectState.activeProject.set('acme');
+      chatState.activeTabProject.set('acme');
       slash.commands.set([]);
       slash.source.set('Unavailable');
       dispatchInputAt('/', 1);
@@ -655,9 +657,9 @@ describe('ComposerComponent', () => {
     });
 
     it('does not re-run discovery on open while commands are cached', () => {
-      const projectState = TestBed.inject(ProjectStateService) as unknown as ProjectStateStub;
+      const chatState = TestBed.inject(ChatStateService) as unknown as ChatStateStub;
       const slash = TestBed.inject(SlashService) as unknown as SlashServiceStub;
-      projectState.activeProject.set('acme');
+      chatState.activeTabProject.set('acme');
       slash.commands.set([{ name: 'speedwave-tdd' }]);
       slash.source.set('Init');
       dispatchInputAt('/', 1);
@@ -1204,9 +1206,7 @@ describe('ComposerComponent', () => {
     }
 
     beforeEach(() => {
-      (TestBed.inject(ProjectStateService) as unknown as ProjectStateStub).activeProject.set(
-        'acme'
-      );
+      (TestBed.inject(ChatStateService) as unknown as ChatStateStub).activeTabProject.set('acme');
       uploads = TestBed.inject(FileAttachmentService) as unknown as FileAttachmentStub;
     });
 
@@ -1420,7 +1420,7 @@ describe('ComposerComponent', () => {
     }
 
     function setProject(name: string | null): void {
-      (TestBed.inject(ProjectStateService) as unknown as ProjectStateStub).activeProject.set(name);
+      (TestBed.inject(ChatStateService) as unknown as ChatStateStub).activeTabProject.set(name);
     }
 
     function attachButton(): HTMLButtonElement {
@@ -1700,6 +1700,7 @@ describe('ComposerComponent slash discovery with the real project and slash serv
     discoveries = 0;
     const tauri = new MockTauriService();
     tauri.invokeHandler = (cmd) => {
+      if (cmd === 'get_pending_changes') return Promise.resolve(SETTLED_PENDING_CHANGES);
       if (cmd !== 'list_slash_commands') return Promise.resolve(undefined);
       discoveries++;
       return Promise.resolve({ commands: [], source: 'Init' });
@@ -1713,7 +1714,6 @@ describe('ComposerComponent slash discovery with the real project and slash serv
     });
     projectState = TestBed.inject(ProjectStateService);
     slash = TestBed.inject(SlashService);
-    projectState.activeProject.set('acme');
   });
 
   function mountComposer(): ComponentFixture<ComposerComponent> {
@@ -1724,8 +1724,8 @@ describe('ComposerComponent slash discovery with the real project and slash serv
   }
 
   async function signIn(): Promise<void> {
-    projectState.forceUnconfigured();
-    projectState.applyAuthStatus(READY);
+    projectState.forceUnconfigured('acme');
+    projectState.applyAuthStatus('acme', READY);
     for (let i = 0; i < 10; i++) await Promise.resolve();
   }
 

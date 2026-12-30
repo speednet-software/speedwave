@@ -5,6 +5,11 @@ pub fn ensure_data_dir_permissions() -> anyhow::Result<()> {
     ensure_data_dir_permissions_in(consts::data_dir())
 }
 
+/// Whether `dir` holds the lock files of the bridges this release runs.
+pub fn is_bridge_lock_root(data_dir: &std::path::Path, dir: &std::path::Path) -> bool {
+    bridge_lock_roots(data_dir).iter().any(|root| root == dir)
+}
+
 #[cfg(unix)]
 pub(crate) fn ensure_data_dir_permissions_in(data_dir: &std::path::Path) -> anyhow::Result<()> {
     use speedwave_fs::{ensure_tree, TreePolicy};
@@ -74,15 +79,22 @@ fn protected_roots(data_dir: &std::path::Path) -> Vec<std::path::PathBuf> {
         .filter(|root| root.owner_only)
         .map(|root| data_dir.join(root.subdir))
         .chain([
-            data_dir.join("ide-bridge"),
-            data_dir.join(speedwave_browser_protocol::BRIDGE_LOCK_SUBDIR),
             data_dir
                 .join(speedwave_browser_protocol::BROWSER_SUBDIR)
                 .join(consts::BROWSER_MCP_LOCK_FILE),
             data_dir.join(crate::bundle::BUNDLE_STATE_FILE),
             data_dir.join(consts::MCP_OS_LOCK_FILE),
         ])
+        .chain(bridge_lock_roots(data_dir))
         .collect()
+}
+
+fn bridge_lock_roots(data_dir: &std::path::Path) -> [std::path::PathBuf; 3] {
+    [
+        crate::compose::ide_lock_root(data_dir),
+        crate::plugin_bridge::lock_root_in(data_dir),
+        data_dir.join(speedwave_browser_protocol::BRIDGE_LOCK_SUBDIR),
+    ]
 }
 
 #[cfg(unix)]
@@ -110,6 +122,33 @@ mod tests {
         "audit/proj",
         "usage/proj",
     ];
+
+    #[test]
+    fn the_lock_directories_of_the_ide_plugin_and_browser_bridges_are_bridge_lock_roots() {
+        let data_dir = Path::new("/data");
+
+        for name in ["ide-bridge", "plugin-bridge", "browser-bridge"] {
+            assert!(
+                is_bridge_lock_root(data_dir, &data_dir.join(name)),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn other_directories_are_no_bridge_lock_roots() {
+        let data_dir = Path::new("/data");
+
+        for dir in [
+            data_dir.join("figma-bridge"),
+            data_dir.join("ide-bridge").join("resql"),
+            data_dir.join("tokens"),
+            data_dir.to_path_buf(),
+            Path::new("/elsewhere/ide-bridge").to_path_buf(),
+        ] {
+            assert!(!is_bridge_lock_root(data_dir, &dir), "{}", dir.display());
+        }
+    }
 
     #[test]
     fn test_ensure_correct_permissions_noop() {
@@ -159,6 +198,9 @@ mod tests {
             "oauth/proj",
             "claude-managed/proj",
             "ide-bridge",
+            "plugin-bridge",
+            "plugin-bridge/proj",
+            "plugin-bridge/proj/presale",
             "browser-bridge",
         ] {
             assert_eq!(get_mode(&data_dir.join(dir)), 0o700, "{dir}");
@@ -170,6 +212,7 @@ mod tests {
             "mcp-os.lock.json",
             "secret-store.key",
             "ide-bridge/1234.lock",
+            "plugin-bridge/proj/presale/1234.lock",
             "browser-bridge/1234.lock",
             "browser/mcp.lock.json",
             "claude-managed/proj/managed-settings.json",
@@ -181,6 +224,23 @@ mod tests {
             violations.is_empty(),
             "SecurityCheck should pass after autofix, got: {violations:?}"
         );
+    }
+
+    #[test]
+    fn test_check_reports_a_plugin_bridge_lock_file_with_wider_permissions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path();
+        create_test_tree(data_dir, true);
+        set_mode(
+            &data_dir.join("plugin-bridge/proj/presale/1234.lock"),
+            0o644,
+        );
+
+        let violations = violations_of(data_dir);
+
+        assert_eq!(violations.len(), 1, "{violations:?}");
+        assert!(violations[0].contains("1234.lock"));
+        assert!(violations[0].contains("has mode 0o644, expected 0o600"));
     }
 
     #[test]
@@ -378,6 +438,9 @@ mod tests {
             "tokens/proj/slack",
             "tokens/proj/empty-service",
             "ide-bridge",
+            "plugin-bridge",
+            "plugin-bridge/proj",
+            "plugin-bridge/proj/presale",
             "browser-bridge",
             "browser",
             "oauth",
@@ -396,6 +459,7 @@ mod tests {
             "tokens/proj/slack/token.txt",
             "snapshots/proj/snapshot.json",
             "ide-bridge/1234.lock",
+            "plugin-bridge/proj/presale/1234.lock",
             "browser-bridge/1234.lock",
             "browser/mcp.lock.json",
             "bundle-state.json",

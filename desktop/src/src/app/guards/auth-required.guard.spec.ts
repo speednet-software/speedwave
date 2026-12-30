@@ -24,20 +24,23 @@ describe('authRequiredGuard', () => {
   });
 
   it('should allow access when status is ready', () => {
-    projectState.status.set('ready');
+    projectState.defaultProject.set('test');
+    projectState.setStatus('test', 'ready');
     const result = TestBed.runInInjectionContext(() => authRequiredGuard({} as never, {} as never));
     expect(result).toBe(true);
   });
 
-  it('should redirect to /settings when status is auth_required', () => {
-    projectState.status.set('auth_required');
+  it('should redirect to the LLM provider of the default project when status is auth_required', () => {
+    projectState.defaultProject.set('test');
+    projectState.setStatus('test', 'auth_required');
     const result = TestBed.runInInjectionContext(() => authRequiredGuard({} as never, {} as never));
     expect(result).toBeInstanceOf(UrlTree);
-    expect(router.serializeUrl(result as UrlTree)).toBe('/settings');
+    expect(router.serializeUrl(result as UrlTree)).toBe('/projects/test/llm');
   });
 
   it('should allow access (fail-open) during transient states', () => {
-    projectState.status.set('loading');
+    projectState.defaultProject.set('test');
+    projectState.setStatus('test', 'loading');
     const result = TestBed.runInInjectionContext(() => authRequiredGuard({} as never, {} as never));
     expect(result).toBe(true);
   });

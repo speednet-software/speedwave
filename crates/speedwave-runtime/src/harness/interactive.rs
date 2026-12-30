@@ -38,8 +38,21 @@ impl Interactive {
 
     /// Runs it in `container` with the terminal of the caller and waits for it to end.
     pub fn run(&self, runtime: &LockedRuntime, container: &str) -> std::io::Result<ExitStatus> {
+        self.command(runtime, container).status()
+    }
+
+    /// The exec of the run in `container`, for a caller that drives the terminal itself.
+    pub fn command(&self, runtime: &LockedRuntime, container: &str) -> std::process::Command {
         let argv: Vec<&str> = self.argv.iter().map(String::as_str).collect();
-        runtime.container_exec(container, &argv).status()
+        runtime.container_exec(container, &argv)
+    }
+
+    /// Takes the session id the container recorded for the run in `project`, removing the record.
+    pub fn take_session_id(&self, data_dir: &std::path::Path, project: &str) -> Option<String> {
+        let session_id =
+            crate::session::read_current_session_id(data_dir, project, &self.instance_id);
+        crate::session::remove_current_session_id(data_dir, project, &self.instance_id);
+        session_id
     }
 
     /// Ends what is left of the run in `container`.
@@ -140,6 +153,25 @@ mod tests {
         for key in crate::compose::anthropic_login_unset_keys() {
             assert!(script.contains(key), "unset list misses {key}: {script}");
         }
+    }
+
+    #[test]
+    fn the_session_id_the_container_recorded_for_the_run_is_taken_once() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let interactive = Interactive::session(claude_code(), &[]);
+        let dir = crate::claude_home::claude_home_dir(data_dir.path(), "proj")
+            .join(".speedwave-session-ids");
+        std::fs::create_dir_all(&dir).unwrap();
+        let id = "550e8400-e29b-41d4-a716-446655440000";
+        std::fs::write(dir.join(&interactive.instance_id), format!("{id}\n")).unwrap();
+
+        assert_eq!(
+            interactive
+                .take_session_id(data_dir.path(), "proj")
+                .as_deref(),
+            Some(id)
+        );
+        assert_eq!(interactive.take_session_id(data_dir.path(), "proj"), None);
     }
 
     #[test]

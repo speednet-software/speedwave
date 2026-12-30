@@ -1,7 +1,16 @@
 import type { ChatSessionEventKind } from '../../models/notifications';
+import type { ProjectStatus } from '../../services/project-state.service';
 import { blocksToPlainText, type ChatSessionStore } from '../../services/chat-session-store';
 
 const TITLE_MAX_CHARS = 24;
+
+const STARTING_STATUSES: ReadonlySet<ProjectStatus> = new Set([
+  'loading',
+  'system_check',
+  'checking',
+  'starting',
+  'rebuilding',
+]);
 
 const UNSEEN_LABELS: Readonly<Record<ChatSessionEventKind, string>> = {
   turn_finished: 'Finished',
@@ -18,6 +27,10 @@ export interface ChatTabRow {
   readonly ended: boolean;
   readonly unseen: ChatSessionEventKind | null;
   readonly active: boolean;
+  readonly project: string;
+  readonly readOnly: boolean;
+  readonly starting: boolean;
+  readonly failed: boolean;
   readonly tooltip: string | null;
   readonly ariaLabel: string;
 }
@@ -27,14 +40,23 @@ export interface ChatTabRow {
  * @param id - The tab's id.
  * @param store - The tab's session store.
  * @param active - Whether it is the active tab.
+ * @param readOnly - Whether the tab's project is read-only.
  * @returns The tab's row.
  */
-export function chatTabRow(id: string, store: ChatSessionStore, active: boolean): ChatTabRow {
+export function chatTabRow(
+  id: string,
+  store: ChatSessionStore,
+  active: boolean,
+  readOnly: boolean
+): ChatTabRow {
   const fullTitle = tabTitle(store).trim();
   const title = truncateTitle(fullTitle);
   const unseen = store.unseenEvent();
   const streaming = store.isStreamingFromState() && unseen !== 'awaiting_input';
   const ended = store.sessionEnded();
+  const { status } = store.projectStart();
+  const failed = status === 'error' || status === 'check_failed';
+  const starting = STARTING_STATUSES.has(status);
   return {
     id,
     title,
@@ -43,8 +65,12 @@ export function chatTabRow(id: string, store: ChatSessionStore, active: boolean)
     ended,
     unseen,
     active,
-    tooltip: tabTooltip(fullTitle, title, unseen),
-    ariaLabel: tabAriaLabel(title, streaming, ended, unseen),
+    project: store.project,
+    readOnly,
+    starting,
+    failed,
+    tooltip: tabTooltip(fullTitle, title, unseen, starting, failed),
+    ariaLabel: tabAriaLabel(title, streaming, ended, unseen, failed),
   };
 }
 
@@ -66,23 +92,30 @@ function truncateTitle(text: string): string {
 function tabTooltip(
   fullTitle: string,
   title: string,
-  unseen: ChatSessionEventKind | null
+  unseen: ChatSessionEventKind | null,
+  starting: boolean,
+  failed: boolean
 ): string | null {
   const truncated = fullTitle !== title ? fullTitle : null;
   let tooltip = truncated;
   if (unseen) {
     tooltip = truncated ? `${UNSEEN_LABELS[unseen]}: ${truncated}` : UNSEEN_LABELS[unseen];
   }
-  return tooltip;
+  const state = failed ? 'Project failed to start' : starting ? 'Project starting' : null;
+  let result = tooltip;
+  if (state) result = tooltip ? `${tooltip}. ${state}` : state;
+  return result;
 }
 
 function tabAriaLabel(
   title: string,
   streaming: boolean,
   ended: boolean,
-  unseen: ChatSessionEventKind | null
+  unseen: ChatSessionEventKind | null,
+  failed: boolean
 ): string {
   const states = [
+    failed ? 'project failed to start' : '',
     unseen ? UNSEEN_LABELS[unseen].toLowerCase() : '',
     ended ? 'session ended' : streaming ? 'streaming' : '',
   ].filter((state) => state !== '');

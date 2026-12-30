@@ -9,6 +9,7 @@ mod auth_commands;
 mod bridges;
 mod browser;
 mod chat;
+mod chat_cards_cmd;
 mod chat_chunk;
 mod chat_registry;
 mod chat_session_cmd;
@@ -23,6 +24,7 @@ mod diagnostics;
 mod e2e_support;
 mod git_cmd;
 mod git_repositories_cmd;
+mod github_oauth_cmd;
 mod gitlab_connection_cmd;
 mod harness_cmd;
 mod health;
@@ -30,13 +32,10 @@ mod history;
 mod history_cmd;
 mod history_import;
 mod http_util;
+mod ide_bridge_cmd;
+mod ide_bridges;
 #[cfg(test)]
 mod installer_hooks;
-mod system_health;
-mod system_health_cmd;
-use bridges::ide_bridge;
-mod github_oauth_cmd;
-mod ide_bridge_cmd;
 mod integrations_cmd;
 mod keep_awake;
 mod llm_cmd;
@@ -74,6 +73,8 @@ mod slack_features;
 mod slack_message_footer;
 mod slack_oauth_cmd;
 mod slash_cmd;
+mod system_health;
+mod system_health_cmd;
 mod system_settings_cmd;
 mod transcription_cmd;
 mod tray;
@@ -89,7 +90,6 @@ mod window;
 use types::check_project;
 
 use chat_registry::SharedChatSessions;
-use speedwave_runtime::api::settings;
 
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -97,11 +97,10 @@ use std::sync::{Arc, Mutex};
 use tauri::tray::TrayIconBuilder;
 use tauri::Manager;
 
+use bridges::plugin_bridge_registry::{PluginBridgeKey, PluginBridgeLookup, PluginBridges};
 use reconcile::{
     ExitCleanupContext, SharedAutoCheckHandle, SharedIdeBridge, SharedMcpOs, SharedPluginBridges,
 };
-
-pub(crate) use project_cmd::{clear_chat_sessions, rollback_and_emit_failed};
 
 pub(crate) fn join_with_exit_watchdog(handle: std::thread::JoinHandle<()>) {
     let watchdog = std::thread::spawn(|| {
@@ -166,46 +165,9 @@ use window::{
     show_main_window,
 };
 
-fn init_and_start_ide_bridge(ide_bridge: &SharedIdeBridge, app_handle: &tauri::AppHandle) {
-    if let Some(bridge) = init_and_start_ide_bridge_inner(app_handle) {
-        if let Ok(mut guard) = ide_bridge.lock() {
-            *guard = Some(bridge);
-        }
-    }
-}
-
-fn init_and_start_ide_bridge_inner(app_handle: &tauri::AppHandle) -> Option<ide_bridge::IdeBridge> {
-    match ide_bridge::IdeBridge::new() {
-        Ok(mut bridge) => {
-            let handle = app_handle.clone();
-            bridge.set_event_callback(std::sync::Arc::new(move |kind, detail| {
-                use tauri::Emitter;
-                let _ = handle.emit(
-                    "ide_bridge_event",
-                    serde_json::json!({ "kind": kind, "detail": detail }),
-                );
-            }));
-            if let Err(e) = bridge.start() {
-                log::error!("IDE Bridge start error: {e}");
-                return None;
-            }
-            log::info!("IDE Bridge started");
-            if let Ok(loaded) = settings::load_machine() {
-                if let Some(sel) = loaded.settings.selected_ide {
-                    let _ = bridge.set_upstream(sel.ide_name, sel.port);
-                }
-            }
-            Some(bridge)
-        }
-        Err(e) => {
-            log::error!("IDE Bridge init error: {e}");
-            None
-        }
-    }
-}
-
 #[derive(Serialize)]
 struct PluginBridgeCredentialsResponse {
+    project: String,
     slug: String,
     url: String,
     token: String,
@@ -215,6 +177,7 @@ struct PluginBridgeCredentialsResponse {
 #[serde(untagged)]
 enum PluginBridgeStatusResponse {
     Running {
+        project: String,
         slug: String,
         running: bool,
         port: u16,
@@ -223,40 +186,63 @@ enum PluginBridgeStatusResponse {
         display_name: String,
     },
     NotRunning {
+        project: String,
         slug: String,
         running: bool,
+        error: Option<String>,
     },
 }
 
 #[tauri::command]
 fn plugin_bridge_get_credentials(
+    project: String,
     slug: String,
     plugin_bridges: tauri::State<SharedPluginBridges>,
 ) -> Result<PluginBridgeCredentialsResponse, String> {
     let guard = plugin_bridges
         .lock()
         .map_err(|e| format!("mutex poisoned: {e}"))?;
-    let bridge = guard
-        .get(&slug)
-        .ok_or_else(|| format!("plugin bridge '{slug}' not running"))?;
-    let creds = bridge.credentials_for_local_ui();
-    Ok(PluginBridgeCredentialsResponse {
-        slug,
-        url: creds.local_ui_url,
-        token: creds.token,
-    })
+    bridge_credentials(&guard, &project, &slug)
 }
 
 #[tauri::command]
 fn plugin_bridge_get_status(
+    project: String,
     slug: String,
     plugin_bridges: tauri::State<SharedPluginBridges>,
 ) -> Result<PluginBridgeStatusResponse, String> {
     let guard = plugin_bridges
         .lock()
         .map_err(|e| format!("mutex poisoned: {e}"))?;
-    Ok(match guard.get(&slug) {
-        Some(bridge) => PluginBridgeStatusResponse::Running {
+    Ok(bridge_status(&guard, &project, &slug))
+}
+
+fn bridge_credentials(
+    bridges: &PluginBridges,
+    project: &str,
+    slug: &str,
+) -> Result<PluginBridgeCredentialsResponse, String> {
+    match bridges.lookup(&PluginBridgeKey::new(project, slug)) {
+        PluginBridgeLookup::Running(bridge) => {
+            let creds = bridge.credentials_for_local_ui();
+            Ok(PluginBridgeCredentialsResponse {
+                project: project.to_string(),
+                slug: slug.to_string(),
+                url: creds.local_ui_url,
+                token: creds.token,
+            })
+        }
+        PluginBridgeLookup::Failed(_) | PluginBridgeLookup::Absent => Err(format!(
+            "plugin bridge '{slug}' of project '{project}' not running"
+        )),
+    }
+}
+
+fn bridge_status(bridges: &PluginBridges, project: &str, slug: &str) -> PluginBridgeStatusResponse {
+    let (project, slug) = (project.to_string(), slug.to_string());
+    match bridges.lookup(&PluginBridgeKey::new(&project, &slug)) {
+        PluginBridgeLookup::Running(bridge) => PluginBridgeStatusResponse::Running {
+            project,
             slug,
             running: true,
             port: bridge.port(),
@@ -264,11 +250,19 @@ fn plugin_bridge_get_status(
             partner_connected: bridge.has_partner(),
             display_name: bridge.manifest().display_name.clone(),
         },
-        None => PluginBridgeStatusResponse::NotRunning {
+        PluginBridgeLookup::Failed(error) => PluginBridgeStatusResponse::NotRunning {
+            project,
             slug,
             running: false,
+            error: Some(error.to_string()),
         },
-    })
+        PluginBridgeLookup::Absent => PluginBridgeStatusResponse::NotRunning {
+            project,
+            slug,
+            running: false,
+            error: None,
+        },
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -366,26 +360,6 @@ fn start_mcp_os_watchdog(mcp_os: SharedMcpOs, app_handle: tauri::AppHandle) {
         }
         log::info!("mcp-os watchdog stopped");
     });
-}
-
-pub(crate) fn ensure_ide_bridge_running(
-    ide_bridge: &SharedIdeBridge,
-    app_handle: &tauri::AppHandle,
-) {
-    speedwave_runtime::api::firewall::ensure_firewall_rule();
-    let mut guard = match ide_bridge.lock() {
-        Ok(g) => g,
-        Err(e) => {
-            log::error!("IDE Bridge mutex poisoned: {e}");
-            return;
-        }
-    };
-    if guard.is_some() {
-        return;
-    }
-    if let Some(bridge) = init_and_start_ide_bridge_inner(app_handle) {
-        *guard = Some(bridge);
-    }
 }
 
 fn ensure_mcp_os_running(mcp_os: &SharedMcpOs, app_handle: &tauri::AppHandle) {
@@ -512,10 +486,9 @@ fn main() {
     let transcript_downloads: transcription_cmd::DownloadsHandle =
         Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
 
-    let ide_bridge: SharedIdeBridge = Arc::new(Mutex::new(None));
+    let ide_bridge: SharedIdeBridge = SharedIdeBridge::default();
     let clipboard_bridge_slot: clipboard_bridge::SharedClipboardBridge = Arc::new(Mutex::new(None));
-    let plugin_bridges: SharedPluginBridges =
-        Arc::new(Mutex::new(std::collections::HashMap::new()));
+    let plugin_bridges: SharedPluginBridges = Arc::new(Mutex::new(PluginBridges::default()));
     let mcp_os: SharedMcpOs = Arc::new(Mutex::new(None));
     let pii_ner =
         Arc::new(speedwave_runtime::api::pii_ner_service::DetectorHost::with_firewall_rule());
@@ -530,7 +503,6 @@ fn main() {
 
     let cleanup_ctx = ExitCleanupContext {
         ide_bridge: ide_bridge.clone(),
-        plugin_bridges: plugin_bridges.clone(),
         mcp_os: mcp_os.clone(),
         pii_ner: pii_ner.clone(),
         auto_check_handle: auto_check_handle.clone(),
@@ -712,15 +684,10 @@ fn main() {
             slack_message_footer::write_effective_files_at_start(
                 speedwave_runtime::api::consts::data_dir(),
             );
+            crate::bridges::plugin_bridge_manager::remember_app_handle(app.handle());
+            crate::ide_bridges::remember_app_handle(app.handle());
 
             if setup_started {
-                init_and_start_ide_bridge(&ide_bridge, app.handle());
-
-                crate::bridges::plugin_bridge_manager::init_and_start(
-                    &plugin_bridges,
-                    app.handle(),
-                );
-
                 let script = speedwave_runtime::api::build::resolve_mcp_os_script();
                 if let Some(script_path) = script {
                     let script_str = script_path.to_string_lossy().to_string();
@@ -744,7 +711,7 @@ fn main() {
 
                 session_refresh::start_sync(app.handle().clone());
             } else {
-                log::info!("setup not started, deferring IDE Bridge / mcp-os / token refresh / link_cli until setup completes");
+                log::info!("setup not started, deferring mcp-os / token refresh / link_cli until setup completes");
             }
 
             let handle = updater::spawn_auto_check(app.handle().clone());
@@ -950,7 +917,6 @@ fn main() {
             containers_cmd::build_images,
             containers_cmd::start_containers,
             containers_cmd::retry_bundle_reconcile,
-            containers_cmd::defer_container_start,
             containers_cmd::check_containers_running,
             containers_cmd::factory_reset,
             containers_cmd::get_llm_config,
@@ -1006,6 +972,8 @@ fn main() {
             chat_session_cmd::stop_chat,
             chat_session_cmd::close_chat_tab,
             chat_session_cmd::reset_chat_tabs,
+            chat_cards_cmd::save_open_cards,
+            chat_cards_cmd::load_open_cards,
             chat_session_cmd::get_chat_session_info,
             chat_session_cmd::switch_chat_model,
             chat_session_cmd::apply_chat_effort,
@@ -1045,7 +1013,8 @@ fn main() {
             history_cmd::get_project_memory,
             chat_session_cmd::resume_conversation,
             project_cmd::list_projects,
-            project_cmd::switch_project,
+            project_cmd::set_default_project,
+            project_cmd::reorder_projects,
             containers_cmd::add_project,
             containers_cmd::remove_project,
             system_health_cmd::get_system_health,
@@ -1340,11 +1309,13 @@ mod tests {
     #[test]
     fn plugin_bridge_credentials_response_wire_format() {
         let resp = PluginBridgeCredentialsResponse {
+            project: "resql".into(),
             slug: "example-plugin".into(),
             url: "ws://127.0.0.1:60123/".into(),
             token: "uuid-token".into(),
         };
         let expected = serde_json::json!({
+            "project": "resql",
             "slug": "example-plugin",
             "url": "ws://127.0.0.1:60123/",
             "token": "uuid-token",
@@ -1355,6 +1326,7 @@ mod tests {
     #[test]
     fn plugin_bridge_status_response_running_wire_format() {
         let resp = PluginBridgeStatusResponse::Running {
+            project: "resql".into(),
             slug: "example-plugin".into(),
             running: true,
             port: 60123,
@@ -1363,6 +1335,7 @@ mod tests {
             display_name: "Example Plugin Bridge".into(),
         };
         let expected = serde_json::json!({
+            "project": "resql",
             "slug": "example-plugin",
             "running": true,
             "port": 60123,
@@ -1374,16 +1347,45 @@ mod tests {
     }
 
     #[test]
-    fn plugin_bridge_status_response_not_running_wire_format() {
-        let resp = PluginBridgeStatusResponse::NotRunning {
-            slug: "example-plugin".into(),
-            running: false,
-        };
-        let expected = serde_json::json!({
-            "slug": "example-plugin",
-            "running": false,
-        });
-        assert_eq!(serde_json::to_value(&resp).unwrap(), expected);
+    fn a_bridge_that_is_not_running_has_no_error_and_no_credentials() {
+        let bridges = PluginBridges::default();
+
+        let status = serde_json::to_value(bridge_status(&bridges, "resql", "figma")).unwrap();
+        let credentials = bridge_credentials(&bridges, "resql", "figma");
+
+        assert_eq!(
+            status,
+            serde_json::json!({"project": "resql", "slug": "figma", "running": false, "error": null})
+        );
+        assert_eq!(
+            credentials.err().as_deref(),
+            Some("plugin bridge 'figma' of project 'resql' not running")
+        );
+    }
+
+    #[test]
+    fn a_bridge_that_failed_to_open_a_port_reports_its_error() {
+        let mut bridges = PluginBridges::default();
+        let seen = bridges.stops();
+        bridges.record_failure(
+            PluginBridgeKey::new("resql", "figma"),
+            "HostBridge 'figma': bind on 127.0.0.1:0 failed".into(),
+            &seen,
+        );
+
+        let status = serde_json::to_value(bridge_status(&bridges, "resql", "figma")).unwrap();
+        let credentials = bridge_credentials(&bridges, "resql", "figma");
+
+        assert_eq!(
+            status,
+            serde_json::json!({
+                "project": "resql",
+                "slug": "figma",
+                "running": false,
+                "error": "HostBridge 'figma': bind on 127.0.0.1:0 failed",
+            })
+        );
+        assert!(credentials.is_err());
     }
 
     #[test]

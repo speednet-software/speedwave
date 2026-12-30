@@ -10,7 +10,22 @@ import {
   makeServiceIn,
   makeSystemHealth,
 } from '../testing/health-report';
-import type { SystemHealthReport } from '../models/health';
+import type { BridgeHealth, BridgeState, DetectedIde, SystemHealthReport } from '../models/health';
+
+function ide(port: number): DetectedIde {
+  return {
+    ide_name: 'cursor',
+    port,
+    ws_url: null,
+    workspace_folders: [],
+    suggested: false,
+    used_by: null,
+  };
+}
+
+function bridge(project: string, port: number | null, state: BridgeState): BridgeHealth {
+  return { project, bridge: 'ide', port, state, error: null };
+}
 
 describe('HealthViewComponent', () => {
   let fixture: ComponentFixture<HealthViewComponent>;
@@ -31,7 +46,10 @@ describe('HealthViewComponent', () => {
     };
     await TestBed.configureTestingModule({
       imports: [HealthViewComponent],
-      providers: [{ provide: TauriService, useValue: mockTauri }, provideRouter([])],
+      providers: [
+        { provide: TauriService, useValue: mockTauri },
+        provideRouter([{ path: 'integrations', children: [] }]),
+      ],
     }).compileComponents();
     fixture = TestBed.createComponent(HealthViewComponent);
   });
@@ -329,7 +347,7 @@ describe('HealthViewComponent', () => {
       await click('health-stop-project-a');
       await click('health-restart-project-a');
 
-      expect(commands).toEqual([
+      expect(commands.filter((c) => c.name.endsWith('_project'))).toEqual([
         { name: 'stop_project', args: { project: 'a' } },
         { name: 'restart_project', args: { project: 'a' } },
       ]);
@@ -587,28 +605,140 @@ describe('HealthViewComponent', () => {
       expect(text('health-pii-ner')).toContain('held by Desktop');
     });
 
-    it('shows mcp-os and the IDE Bridge', async () => {
+    it('shows mcp-os and that no IDE bridge runs', async () => {
       report = makeSystemHealth();
       report.host.mcp_os.running = false;
-      report.host.ide_bridge.detected_ides = [{ ide_name: 'cursor', port: 49820, ws_url: null }];
-      await show(report);
+      report.host.detected_ides = [ide(49820)];
+      await show();
 
       expect(text('health-mcpos')).toContain('stopped');
-      expect(text('health-bridge')).toContain('disconnected');
+      expect(text('health-bridge-count')).toBe('0/0 connected');
       expect(text('health-bridge')).toContain('1 detected');
+      expect(el('bridge-connect-link')).toBeNull();
+    });
+
+    it('counts connected bridges over running ide bridges', async () => {
+      report = makeSystemHealth({
+        bridges: [
+          bridge('resql', 52811, 'connected'),
+          bridge('beta', 52812, 'listening'),
+          bridge('gamma', null, 'failed'),
+        ],
+      });
+      await show();
+
+      expect(text('health-bridge-count')).toBe('1/2 connected');
+    });
+
+    it('offers no connect link while no window is detected', async () => {
+      report = makeSystemHealth({ bridges: [bridge('beta', 52812, 'listening')] });
+      await show();
+
+      expect(el('bridge-connect-link')).toBeNull();
+    });
+
+    it('offers the connect link of a listening bridge when a window is detected', async () => {
+      report = makeSystemHealth({ bridges: [bridge('beta', 52812, 'listening')] });
+      report.host.detected_ides = [ide(49820)];
+      await show();
+
       expect(el('bridge-connect-link')).not.toBeNull();
     });
 
-    it('shows a connected IDE with its port', async () => {
-      report = makeSystemHealth();
-      const ide = { ide_name: 'cursor', port: 49820, ws_url: null };
-      report.host.ide_bridge.detected_ides = [ide];
-      report.host.ide_bridge.selected_ide = ide;
-      await show(report);
+    it('links the connect hint of an ide row to the IDE subsection of its own project', async () => {
+      report = makeSystemHealth({
+        bridges: [bridge('beta', 52812, 'listening'), bridge('resql', 52811, 'listening')],
+      });
+      report.host.detected_ides = [ide(49820)];
+      await show();
 
-      expect(text('health-bridge')).toContain('connected');
-      expect(text('health-bridge')).toContain('cursor :49820');
+      const hrefs = Array.from(
+        fixture.nativeElement.querySelectorAll('[data-testid="bridge-connect-link"]')
+      ).map((link) => (link as HTMLElement).getAttribute('href'));
+      expect(hrefs).toEqual(['/projects/beta/ide', '/projects/resql/ide']);
+    });
+
+    it('offers no connect link on a bridge that is not the IDE bridge', async () => {
+      report = makeSystemHealth({
+        bridges: [{ ...bridge('beta', 52812, 'listening'), bridge: 'figma' }],
+      });
+      report.host.detected_ides = [ide(49820)];
+      await show();
+
       expect(el('bridge-connect-link')).toBeNull();
+    });
+  });
+
+  describe('bridges table', () => {
+    const cells = (id: string): string[] =>
+      Array.from(el(id)?.querySelectorAll('td') ?? []).map((td) => td.textContent?.trim() ?? '');
+
+    it('lists a row per project and bridge with port and state', async () => {
+      await show(
+        makeSystemHealth({
+          bridges: [
+            { project: 'resql', bridge: 'figma', port: 53107, state: 'connected', error: null },
+            { project: 'speedwave', bridge: 'figma', port: 53111, state: 'listening', error: null },
+          ],
+        })
+      );
+
+      expect(cells('health-bridge-resql-figma')).toEqual(['resql', 'figma', '53107', 'connected']);
+      expect(cells('health-bridge-speedwave-figma')).toEqual([
+        'speedwave',
+        'figma',
+        '53111',
+        'listening',
+      ]);
+    });
+
+    it('lists the ide rows with the other bridges in the one table', async () => {
+      report = makeSystemHealth({
+        bridges: [
+          bridge('resql', 52811, 'connected'),
+          bridge('beta', 52812, 'listening'),
+          { ...bridge('resql', 52900, 'connected'), bridge: 'figma-export' },
+        ],
+      });
+      await show();
+
+      expect(cells('health-bridge-resql-ide')).toEqual(['resql', 'ide', '52811', 'connected']);
+      expect(cells('health-bridge-beta-ide')).toEqual(['beta', 'ide', '52812', 'listening']);
+      expect(cells('health-bridge-resql-figma-export')).toEqual([
+        'resql',
+        'figma-export',
+        '52900',
+        'connected',
+      ]);
+    });
+
+    it('shows a failed bridge without a port and with its error', async () => {
+      await show(
+        makeSystemHealth({
+          bridges: [
+            {
+              project: 'presale',
+              bridge: 'figma',
+              port: null,
+              state: 'failed',
+              error: "HostBridge 'figma': bind on 127.0.0.1:0 failed",
+            },
+          ],
+        })
+      );
+
+      const row = el('health-bridge-presale-figma') as HTMLElement;
+      expect(row.querySelector('[data-testid="health-bridge-port"]')?.textContent?.trim()).toBe('');
+      expect(text('health-bridge-presale-figma')).toContain('failed');
+      expect(text('health-bridge-presale-figma')).toContain(
+        "HostBridge 'figma': bind on 127.0.0.1:0 failed"
+      );
+    });
+
+    it('omits the table when no bridge exists', async () => {
+      await show(makeSystemHealth({ bridges: [] }));
+
+      expect(el('health-bridges')).toBeNull();
     });
   });
 
@@ -663,6 +793,350 @@ describe('HealthViewComponent', () => {
 
       await click('health-toggle-test');
       expect(el('health-service-test-claude')).not.toBeNull();
+    });
+  });
+
+  describe('memory', () => {
+    const GB = 1024 ** 3;
+    const MB = 1024 ** 2;
+    const withMemory = (
+      overrides: Partial<SystemHealthReport['memory']> = {},
+      projects = [
+        projectWith('test', {
+          services: [
+            makeService('claude', { memory: { used: 2 * GB, limit: 14 * GB } }),
+            makeService('mcp-hub', { memory: { used: 256 * MB, limit: 512 * MB } }),
+          ],
+        }),
+      ]
+    ): SystemHealthReport => {
+      const base = makeSystemHealth({ projects });
+      return { ...base, memory: { ...base.memory, ...overrides } };
+    };
+
+    const memoryLines = (): string[] =>
+      Array.from(
+        fixture.nativeElement.querySelectorAll('[data-testid="health-memory-lines"] > div')
+      ).map((line) =>
+        Array.from((line as HTMLElement).children)
+          .map((part) => part.textContent?.trim())
+          .join(' ')
+      );
+
+    describe('service rows', () => {
+      it('shows used and limit with a bar', async () => {
+        await show(withMemory());
+
+        expect(text('health-service-test-claude')).toContain('2.0 GB / 14.0 GB');
+        expect(
+          el('health-service-test-claude')
+            ?.querySelector('[data-testid="health-service-memory"] i')
+            ?.getAttribute('style')
+        ).toContain('width: 14%');
+      });
+
+      it('says not running for a stopped service', async () => {
+        const stopped = makeServiceIn('mcp-hub', 'stopped');
+        await show(
+          withMemory({}, [projectWith('test', { services: [makeService('claude'), stopped] })])
+        );
+
+        expect(text('health-service-test-mcp-hub')).toContain('not running');
+      });
+
+      it('says memory unknown for a running service without a reading', async () => {
+        await show(withMemory({}, [projectWith('test')]));
+
+        expect(text('health-service-test-claude')).toContain('memory unknown');
+      });
+
+      it('shows a service from 80% of its limit in orange with its percent', async () => {
+        await show(
+          withMemory({}, [
+            projectWith('test', {
+              services: [makeService('claude', { memory: { used: 82, limit: 100 } })],
+            }),
+          ])
+        );
+
+        const row = el('health-service-test-claude') as HTMLElement;
+        expect(row.querySelector('.dot')?.getAttribute('style')).toContain('var(--amber)');
+        expect(text('health-service-test-claude')).toContain('82%');
+      });
+
+      it('keeps a service below 80% of its limit green', async () => {
+        await show(
+          withMemory({}, [
+            projectWith('test', {
+              services: [makeService('claude', { memory: { used: 79, limit: 100 } })],
+            }),
+          ])
+        );
+
+        const row = el('health-service-test-claude') as HTMLElement;
+        expect(row.querySelector('.dot')?.getAttribute('style')).toContain('var(--green)');
+        expect(text('health-service-test-claude')).not.toContain('79%');
+      });
+    });
+
+    describe('project header', () => {
+      it('shows the sum of the memory of its services', async () => {
+        await show(withMemory());
+
+        expect(text('health-project-test')).toContain('2.3 GB RAM');
+      });
+
+      it('shows no sum when no service reports memory', async () => {
+        await show(withMemory({}, [projectWith('test')]));
+
+        expect(el('health-project-memory')).toBeNull();
+      });
+
+      it('uses the colour of the project in the panel bar', async () => {
+        const a = makeService('claude', { memory: { used: GB, limit: 14 * GB } });
+        const b = makeService('claude', { memory: { used: GB, limit: 14 * GB } });
+        await show(
+          withMemory({}, [
+            projectWith('one', { services: [a] }),
+            projectWith('two', { services: [b] }),
+          ])
+        );
+
+        const chips = fixture.nativeElement.querySelectorAll(
+          '[data-testid="health-project-memory"] .dot'
+        );
+        const bar = el('health-memory-bar')?.querySelectorAll('i') as NodeListOf<HTMLElement>;
+        expect(chips[0].style.background).toBe(bar[0].style.background);
+        expect(chips[1].style.background).toBe(bar[1].style.background);
+        expect(chips[0].style.background).not.toBe(chips[1].style.background);
+      });
+    });
+
+    describe('panel', () => {
+      it('shows use of the VM with its percent, the split and the free space', async () => {
+        await show(withMemory({ vm_used: 4 * GB, vm_allocated: 8 * GB }));
+
+        expect(text('health-memory-title')).toBe('4.0 GB of 8.0 GB used in the VM 50%');
+        expect(text('health-memory-legend')).toContain('test 2.3 GB');
+        expect(text('health-memory-legend')).toContain('VM system and cache 1.8 GB');
+        expect(text('health-memory-legend')).toContain('free 4.0 GB');
+        expect(el('health-memory-warning')).toBeNull();
+      });
+
+      it('shows host RAM, the VM allocation and the memory of Desktop and mcp-os', async () => {
+        await show(withMemory());
+
+        expect(memoryLines()).toContain('Host RAM 16.0 GB');
+        expect(memoryLines()).toContain('VM allocation 8.0 GB');
+        expect(memoryLines()).toContain('Speedwave on the host Desktop 256.0 MB · mcp-os 64.0 MB');
+      });
+
+      it('explains the memory the VM process holds on the host', async () => {
+        await show(withMemory({ vm_host_resident: 3 * GB }));
+
+        expect(text('health-memory-vm-process')).toContain('holds 3.0 GB');
+        expect(text('health-memory-vm-process')).toContain('does not hand freed memory back');
+      });
+
+      it('hides the VM process line when the host reading is missing', async () => {
+        await show(withMemory({ vm_host_resident: null }));
+
+        expect(el('health-memory-vm-process')).toBeNull();
+      });
+
+      it('warns from 85% of the VM allocation', async () => {
+        await show(withMemory({ vm_used: 7 * GB, vm_allocated: 8 * GB }));
+
+        expect(text('health-memory-warning')).toBe('VM memory nearly full');
+        expect(el('health-vm')?.querySelector('.dot')?.getAttribute('style')).toContain(
+          'var(--amber)'
+        );
+      });
+
+      it('does not warn below 85% of the VM allocation', async () => {
+        await show(withMemory({ vm_used: 6.5 * GB, vm_allocated: 8 * GB }));
+
+        expect(el('health-memory-warning')).toBeNull();
+        expect(el('health-vm')?.querySelector('.dot')?.getAttribute('style')).toContain(
+          'var(--green)'
+        );
+      });
+    });
+
+    describe('host section', () => {
+      it('shows the VM allocation and use and the memory of mcp-os', async () => {
+        await show(withMemory());
+
+        expect(text('health-vm')).toContain('Lima · 8.0 GB · 2.0 GB used');
+        expect(text('health-mcpos')).toContain('64.0 MB');
+      });
+
+      it('shows no memory number on the PII NER detector and the IDE Bridge', async () => {
+        await show(withMemory());
+
+        expect(text('health-pii-ner')).not.toMatch(/\d+(\.\d)? (MB|GB)/);
+        expect(text('health-bridge')).not.toMatch(/\d+(\.\d)? (MB|GB)/);
+      });
+    });
+
+    describe('warnings', () => {
+      const hotReport = (): SystemHealthReport =>
+        withMemory({}, [
+          projectWith('quiet'),
+          projectWith('hot', {
+            services: [
+              makeService('claude', { memory: { used: 90, limit: 100 } }),
+              makeService('mcp-hub', { memory: { used: 10, limit: 100 } }),
+            ],
+          }),
+        ]);
+
+      it('Needs attention shows a service near its limit and hides the rest', async () => {
+        await show(hotReport());
+
+        await click('health-filter-attention');
+
+        expect(el('health-project-quiet')).toBeNull();
+        expect(el('health-service-hot-claude')).not.toBeNull();
+        expect(el('health-service-hot-mcp-hub')).toBeNull();
+      });
+
+      it('names a service near its limit in the summary', async () => {
+        await show(hotReport());
+
+        expect(text('health-summary-text')).toBe('1 service near the memory limit');
+      });
+
+      it('says the VM memory is the reason when no service needs attention', async () => {
+        await show(withMemory({ vm_used: 7 * GB, vm_allocated: 8 * GB }));
+
+        await click('health-filter-attention');
+
+        expect(text('health-no-projects')).toBe(
+          'No service needs attention. VM memory is nearly full.'
+        );
+      });
+
+      it('names the VM in the summary', async () => {
+        await show(withMemory({ vm_used: 7 * GB, vm_allocated: 8 * GB }));
+
+        expect(text('health-summary-text')).toBe('VM memory nearly full');
+      });
+    });
+
+    describe('reading failed', () => {
+      const failed = (): SystemHealthReport =>
+        withMemory(
+          {
+            read_error: 'nerdctl stats: exit status 1',
+            vm_used: null,
+            vm_host_resident: null,
+          },
+          [
+            projectWith('test', {
+              services: [makeService('claude'), makeServiceIn('mcp-hub', 'exited')],
+            }),
+          ]
+        );
+
+      it('shows the unavailable panel with the message, host RAM and the VM allocation', async () => {
+        await show(failed());
+
+        expect(text('health-memory-title')).toBe('Memory usage unavailable');
+        expect(text('health-memory-error')).toBe('nerdctl stats: exit status 1');
+        expect(memoryLines()).toContain('Host RAM 16.0 GB');
+        expect(memoryLines()).toContain('VM allocation 8.0 GB');
+        expect(el('health-memory-bar')).toBeNull();
+        expect(el('health-memory-vm-process')).toBeNull();
+      });
+
+      it('keeps the service states and shows memory unknown in the running rows', async () => {
+        await show(failed());
+
+        expect(text('health-service-test-claude')).toContain('running');
+        expect(text('health-service-test-claude')).toContain('memory unknown');
+        expect(text('health-service-test-mcp-hub')).toContain('exited (code 137)');
+        expect(el('health-restart-test-claude')).not.toBeNull();
+        expect(el('health-read-error')).toBeNull();
+      });
+
+      it('does not count memory warnings', async () => {
+        const report = failed();
+        await show({
+          ...report,
+          memory: { ...report.memory, vm_used: 90, vm_allocated: 100 },
+        });
+
+        expect(text('health-summary-text')).toBe('1 service ended unexpectedly');
+        expect(el('health-memory-warning')).toBeNull();
+        expect(el('health-vm')?.querySelector('.dot')?.getAttribute('style')).toContain(
+          'var(--green)'
+        );
+      });
+
+      it('shows the unavailable panel and unknown usage in the VM row when the whole stack read failed', async () => {
+        const report = withMemory(
+          {
+            read_error: 'nerdctl ps timed out',
+            vm_used: null,
+            vm_allocated: null,
+            vm_host_resident: null,
+          },
+          []
+        );
+        await show({ ...report, read_error: 'nerdctl ps timed out' });
+
+        expect(text('health-memory-title')).toBe('Memory usage unavailable');
+        expect(text('health-memory-error')).toBe('nerdctl ps timed out');
+        expect(memoryLines()).toEqual(['Host RAM 16.0 GB']);
+        expect(text('health-vm')).toContain('Lima · usage unknown');
+      });
+    });
+
+    describe('whole stack read failed with projects from the last read', () => {
+      it('keeps the services, shows their memory as unknown and counts no memory warning', async () => {
+        const report = withMemory(
+          { read_error: 'nerdctl ps timed out', vm_used: null, vm_allocated: null },
+          [
+            projectWith('test', {
+              services: [makeService('claude'), makeService('mcp-hub')],
+            }),
+          ]
+        );
+        await show({ ...report, read_error: 'nerdctl ps timed out' });
+
+        expect(text('health-service-test-claude')).toContain('memory unknown');
+        expect(text('health-service-test-mcp-hub')).toContain('memory unknown');
+        expect(text('health-summary-text')).toBe('The containers could not be read');
+        expect(el('health-memory-warning')).toBeNull();
+      });
+
+      it('says the containers could not be read even when a service still carries a hot reading', async () => {
+        const report = withMemory({}, [
+          projectWith('test', {
+            services: [makeService('claude', { memory: { used: 99, limit: 100 } })],
+          }),
+        ]);
+        await show({ ...report, read_error: 'nerdctl ps timed out' });
+
+        expect(text('health-summary-text')).toBe('The containers could not be read');
+      });
+    });
+
+    describe('VM stopped', () => {
+      it('shows the panel with host RAM and no VM figures', async () => {
+        const stopped = withMemory(
+          { vm_used: null, vm_allocated: null, vm_host_resident: null },
+          []
+        );
+        await show({ ...stopped, vm: { running: false, vm_type: 'Lima' } });
+
+        expect(text('health-memory-title')).toBe('The VM is not running');
+        expect(memoryLines()).toContain('Host RAM 16.0 GB');
+        expect(el('health-memory-bar')).toBeNull();
+        expect(text('health-vm')).toContain('Lima');
+        expect(text('health-vm')).not.toContain('usage unknown');
+      });
     });
   });
 });

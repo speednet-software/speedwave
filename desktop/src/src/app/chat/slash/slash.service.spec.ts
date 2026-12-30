@@ -99,6 +99,21 @@ describe('isBlankOrSlashOnly', () => {
   });
 });
 
+const APPLIED_PLAN = {
+  plan: {
+    id: 'plan-1',
+    stack_running: true,
+    provider_pending: false,
+    note: null,
+    services: [
+      { service: 'claude', restart_needed: null },
+      { service: 'proxy', restart_needed: null },
+    ],
+    changes: [],
+  },
+  last_apply_error: null,
+};
+
 class MockTauri {
   invokeMock = vi.fn();
   invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -495,7 +510,11 @@ describe('SlashService refresh on project ready', () => {
 
   beforeEach(() => {
     tauri = new MockTauri();
-    tauri.invokeMock.mockResolvedValue({ commands: [], source: 'Init' } as SlashDiscovery);
+    tauri.invokeMock.mockImplementation(async (cmd: string) =>
+      cmd === 'get_pending_changes'
+        ? APPLIED_PLAN
+        : ({ commands: [], source: 'Init' } as SlashDiscovery)
+    );
     TestBed.configureTestingModule({
       providers: [
         { provide: TauriService, useValue: tauri },
@@ -506,32 +525,26 @@ describe('SlashService refresh on project ready', () => {
     state = TestBed.inject(ProjectStateService);
   });
 
-  function signIn(): void {
-    state.forceUnconfigured();
-    state.applyAuthStatus(READY);
+  function signIn(): Promise<void> {
+    state.forceUnconfigured('acme');
+    return state.applyAuthStatus('acme', READY);
   }
 
-  it('refreshes the active project once per project-ready event', () => {
-    state.activeProject.set('acme');
+  function slashRefreshes(): unknown[][] {
+    return tauri.invokeMock.mock.calls.filter(([cmd]) => cmd === 'list_slash_commands');
+  }
 
-    signIn();
+  it('refreshes the active project once per project-ready event', async () => {
+    await signIn();
 
-    expect(tauri.invokeMock).toHaveBeenCalledTimes(1);
-    expect(tauri.invokeMock).toHaveBeenCalledWith('list_slash_commands', { projectId: 'acme' });
+    expect(slashRefreshes()).toEqual([['list_slash_commands', { projectId: 'acme' }]]);
   });
 
-  it('does not refresh on project ready without an active project', () => {
-    signIn();
-
-    expect(tauri.invokeMock).not.toHaveBeenCalled();
-  });
-
-  it('stops refreshing once its injector is destroyed', () => {
-    state.activeProject.set('acme');
+  it('stops refreshing once its injector is destroyed', async () => {
     TestBed.resetTestingModule();
 
-    signIn();
+    await signIn();
 
-    expect(tauri.invokeMock).not.toHaveBeenCalled();
+    expect(slashRefreshes()).toEqual([]);
   });
 });

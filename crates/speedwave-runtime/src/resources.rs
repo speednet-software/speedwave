@@ -60,36 +60,15 @@ pub(crate) const STANDARD_WORKER_RESOURCES: ContainerResources = ContainerResour
     shm_mib: None,
 };
 
-#[cfg(any(target_os = "macos", test))]
 fn bytes_to_gib(bytes: u64) -> u32 {
     (bytes / (1024 * 1024 * 1024)) as u32
 }
 
 pub(crate) fn host_total_memory_gib() -> u32 {
-    host_total_memory_gib_impl().unwrap_or(16)
-}
-
-#[cfg(target_os = "macos")]
-fn host_total_memory_gib_impl() -> Option<u32> {
-    let output = crate::binary::system_command("sysctl")
-        .args(["-n", "hw.memsize"])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let s = String::from_utf8_lossy(&output.stdout);
-    let bytes: u64 = s.trim().parse().ok()?;
-    if bytes > 0 {
-        Some(bytes_to_gib(bytes))
-    } else {
-        None
-    }
-}
-
-#[cfg(target_os = "windows")]
-fn host_total_memory_gib_impl() -> Option<u32> {
-    None
+    crate::host_memory::host_total_bytes()
+        .map(bytes_to_gib)
+        .filter(|gib| *gib > 0)
+        .unwrap_or(16)
 }
 
 pub(crate) const MIN_SUPPORTED_HOST_GIB: u32 = 16;
@@ -110,13 +89,21 @@ pub(crate) fn desired_vm_cpus(host_cores: u32) -> u32 {
     (host_cores / 2).clamp(4, 8)
 }
 
+/// Exit code of a process killed by SIGKILL.
+pub const OOM_EXIT_CODE: i32 = 137;
+
+/// Returns `true` if `code` is the exit code of a SIGKILL.
+pub fn is_oom_exit_code(code: i32) -> bool {
+    code == OOM_EXIT_CODE
+}
+
 /// Returns `true` if the exit status likely indicates an OOM kill: code 137 or signal 9.
 pub fn is_oom_exit(status: &ExitStatus) -> bool {
     is_oom_status(status.code(), exit_signal(status))
 }
 
 pub(crate) fn is_oom_status(code: Option<i32>, signal: Option<i32>) -> bool {
-    code == Some(137) || signal == Some(9)
+    code.is_some_and(is_oom_exit_code) || signal == Some(9)
 }
 
 #[cfg(unix)]
@@ -424,6 +411,13 @@ mod tests {
             .status()
             .unwrap();
         assert!(is_oom_exit(&status));
+    }
+
+    #[test]
+    fn only_code_137_is_an_oom_exit_code() {
+        assert!(is_oom_exit_code(OOM_EXIT_CODE));
+        assert!(!is_oom_exit_code(1));
+        assert!(!is_oom_exit_code(0));
     }
 
     #[test]

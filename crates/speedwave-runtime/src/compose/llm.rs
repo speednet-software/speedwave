@@ -13,10 +13,8 @@ pub(super) struct ClaudeLlmEnv {
 }
 
 pub(super) fn anthropic_provider_active(llm: &LlmConfig) -> bool {
-    match llm.active_provider() {
-        Some(entry) => entry.kind.is_anthropic(),
-        None => llm.provider.as_deref().unwrap_or("anthropic") == "anthropic",
-    }
+    llm.active_provider()
+        .is_some_and(|entry| entry.kind.is_anthropic())
 }
 
 pub(super) fn anthropic_api_key_in(
@@ -42,24 +40,46 @@ fn read_secret_in(data_dir: &Path, name: &SecretName) -> anyhow::Result<Option<S
     }
 }
 
+/// Refuses a session in a project without a selected LLM provider.
+pub fn ensure_provider_selected(project: &str) -> anyhow::Result<()> {
+    let (resolved, _integrations) = crate::config::resolve_project_config(project)?;
+    ensure_llm_selected(&resolved.llm)
+}
+
+fn ensure_llm_selected(llm: &LlmConfig) -> anyhow::Result<()> {
+    if llm.is_logged_out() {
+        Err(anyhow::anyhow!(
+            "No LLM provider selected. Run `speedwave login` to use your Anthropic \
+             subscription, or choose a provider in Speedwave Desktop → Projects → your \
+             project → LLM provider."
+        ))
+    } else if llm.is_unconfigured() {
+        Err(anyhow::anyhow!(
+            "No LLM provider configured for this project. Open Speedwave Desktop → \
+             Projects → your project → LLM provider to choose one."
+        ))
+    } else {
+        Ok(())
+    }
+}
+
 enum LlmRoute {
+    NoProvider,
     Proxy,
     Direct,
 }
 
+const NO_PROVIDER_MODEL: &str = "none/none";
+
 fn llm_route(llm: &LlmConfig) -> anyhow::Result<LlmRoute> {
-    if llm.is_logged_out() {
-        anyhow::bail!(
-            "No LLM provider selected. Run `speedwave login` to use your Anthropic \
-             subscription, or choose a provider in Desktop Settings → LLM providers."
-        );
-    }
     if llm.is_unconfigured() {
-        anyhow::bail!(
-            "No LLM provider configured for this project. Open Speedwave Desktop → \
-             Settings → LLM providers to choose one."
-        );
+        Ok(LlmRoute::NoProvider)
+    } else {
+        configured_route(llm)
     }
+}
+
+fn configured_route(llm: &LlmConfig) -> anyhow::Result<LlmRoute> {
     let active = llm.active_provider();
     let proxied = llm.proxy_enabled.unwrap_or(true);
     if !proxied {
@@ -90,6 +110,7 @@ pub(super) fn claude_llm_env_in(
     project: &str,
 ) -> anyhow::Result<ClaudeLlmEnv> {
     match llm_route(llm)? {
+        LlmRoute::NoProvider => Ok(no_provider_llm_env()),
         LlmRoute::Proxy => proxy_llm_env(llm),
         LlmRoute::Direct => legacy_llm_env_in(data_dir, llm, project),
     }
@@ -99,8 +120,38 @@ pub(super) fn claude_llm_plain_env(
     llm: &LlmConfig,
 ) -> anyhow::Result<std::collections::HashMap<String, String>> {
     match llm_route(llm)? {
+        LlmRoute::NoProvider => Ok(no_provider_llm_env().plain),
         LlmRoute::Proxy => proxy_llm_env(llm).map(|env| env.plain),
         LlmRoute::Direct => legacy_plain_env(llm),
+    }
+}
+
+fn no_provider_llm_env() -> ClaudeLlmEnv {
+    let mut plain = std::collections::HashMap::from([
+        (
+            "ANTHROPIC_BASE_URL".to_string(),
+            super::PROXY_BASE_URL.to_string(),
+        ),
+        (
+            consts::CLAUDE_DISABLE_NONESSENTIAL_TRAFFIC_ENV.to_string(),
+            "1".to_string(),
+        ),
+        (ATTRIBUTION_HEADER_ENV.to_string(), "0".to_string()),
+    ]);
+    for key in [
+        "ANTHROPIC_MODEL",
+        "ANTHROPIC_DEFAULT_OPUS_MODEL",
+        "ANTHROPIC_DEFAULT_SONNET_MODEL",
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+        "ANTHROPIC_DEFAULT_FABLE_MODEL",
+    ] {
+        plain.insert(key.to_string(), NO_PROVIDER_MODEL.to_string());
+    }
+    ClaudeLlmEnv {
+        plain,
+        auth_token: Some(NO_KEY_REQUIRED_TOKEN.to_string()),
+        custom_headers: None,
+        proxied: true,
     }
 }
 
@@ -124,7 +175,8 @@ fn proxy_llm_env(llm: &LlmConfig) -> anyhow::Result<ClaudeLlmEnv> {
             if model.is_empty() {
                 anyhow::bail!(
                     "Provider '{}' requires a model name. \
-                     Configure it in Settings → LLM Provider → Model.",
+                     Configure it in Speedwave Desktop → Projects → your project → \
+                     LLM provider → Model.",
                     entry.id
                 );
             }
@@ -215,7 +267,8 @@ fn legacy_plain_env(llm: &LlmConfig) -> anyhow::Result<std::collections::HashMap
     let model = llm.model.as_deref().ok_or_else(|| {
         anyhow::anyhow!(
             "Provider '{}' requires a model name. \
-             Configure it in Settings → LLM Provider → Model.",
+             Configure it in Speedwave Desktop → Projects → your project → \
+             LLM provider → Model.",
             provider
         )
     })?;
@@ -661,20 +714,19 @@ mod tests {
     }
 
     #[test]
-    fn logged_out_bails_on_both_proxy_modes() {
+    fn logged_out_wires_the_proxy_with_a_model_no_route_serves() {
         for proxy in [Some(true), Some(false), None] {
-            let err = apply_llm_config("services: {}", &emptied_v2(proxy))
-                .unwrap_err()
-                .to_string();
-            assert!(
-                err.contains("No LLM provider selected"),
-                "proxy={proxy:?}: {err}"
-            );
+            let rendered = apply_llm_config(
+                "services:\n  claude:\n    environment: []\n",
+                &emptied_v2(proxy),
+            )
+            .unwrap();
+            assert_no_provider_env(&rendered, &format!("proxy={proxy:?}"));
         }
     }
 
     #[test]
-    fn dangling_active_bails_no_provider_configured() {
+    fn dangling_active_wires_the_proxy_with_a_model_no_route_serves() {
         for proxy in [Some(true), Some(false), None] {
             let llm = crate::config::LlmConfig {
                 schema_version: Some(crate::config::LLM_SCHEMA_VERSION),
@@ -686,9 +738,41 @@ mod tests {
                 proxy_enabled: proxy,
                 ..Default::default()
             };
-            let err = apply_llm_config("services:\n  claude:\n    environment: []\n", &llm)
+            let rendered =
+                apply_llm_config("services:\n  claude:\n    environment: []\n", &llm).unwrap();
+            assert_no_provider_env(&rendered, &format!("proxy={proxy:?}"));
+        }
+    }
+
+    #[test]
+    fn fresh_config_wires_the_proxy_with_a_model_no_route_serves() {
+        for proxy in [Some(true), Some(false), None] {
+            let llm = crate::config::LlmConfig {
+                proxy_enabled: proxy,
+                ..Default::default()
+            };
+            let rendered =
+                apply_llm_config("services:\n  claude:\n    environment: []\n", &llm).unwrap();
+            assert_no_provider_env(&rendered, &format!("proxy={proxy:?}"));
+        }
+    }
+
+    #[test]
+    fn a_session_is_refused_without_a_provider_with_the_matching_message() {
+        for proxy in [Some(true), Some(false), None] {
+            let err = ensure_llm_selected(&emptied_v2(proxy))
                 .unwrap_err()
                 .to_string();
+            assert!(
+                err.contains("No LLM provider selected"),
+                "proxy={proxy:?}: {err}"
+            );
+            let err = ensure_llm_selected(&crate::config::LlmConfig {
+                proxy_enabled: proxy,
+                ..Default::default()
+            })
+            .unwrap_err()
+            .to_string();
             assert!(
                 err.contains("No LLM provider configured"),
                 "proxy={proxy:?}: {err}"
@@ -697,20 +781,29 @@ mod tests {
     }
 
     #[test]
-    fn fresh_config_bails_no_provider_configured() {
-        for proxy in [Some(true), Some(false), None] {
-            let llm = crate::config::LlmConfig {
-                proxy_enabled: proxy,
-                ..Default::default()
-            };
-            let err = apply_llm_config("services:\n  claude:\n    environment: []\n", &llm)
-                .unwrap_err()
-                .to_string();
+    fn a_session_is_allowed_with_a_selected_provider() {
+        let mut llm = crate::config::LlmConfig {
+            provider: Some("anthropic".to_string()),
+            ..Default::default()
+        };
+        crate::config::migrate_llm(&mut llm, crate::config::AnthropicEvidence::None);
+        ensure_llm_selected(&llm).unwrap();
+    }
+
+    fn assert_no_provider_env(rendered: &str, context: &str) {
+        for expected in [
+            "ANTHROPIC_BASE_URL=http://proxy:4000",
+            "ANTHROPIC_MODEL=none/none",
+        ] {
             assert!(
-                err.contains("No LLM provider configured"),
-                "proxy={proxy:?}: {err}"
+                rendered.contains(expected),
+                "{context}: expected `{expected}` in rendered env: {rendered}"
             );
         }
+        assert!(
+            !rendered.contains("claude-"),
+            "{context}: no Anthropic default model may be named: {rendered}"
+        );
     }
 
     #[test]
@@ -726,18 +819,14 @@ mod tests {
     }
 
     #[test]
-    fn unmigrated_legacy_v1_config_bails_until_migrated() {
+    fn unmigrated_legacy_v1_config_is_a_project_without_a_provider_until_migrated() {
         let llm = crate::config::LlmConfig {
             provider: Some("anthropic".to_string()),
             ..Default::default()
         };
-        let err = apply_llm_config("services:\n  claude:\n    environment: []\n", &llm)
-            .unwrap_err()
-            .to_string();
-        assert!(
-            err.contains("No LLM provider configured"),
-            "unmigrated legacy config must bail until migrate_llm runs: {err}"
-        );
+        let rendered =
+            apply_llm_config("services:\n  claude:\n    environment: []\n", &llm).unwrap();
+        assert_no_provider_env(&rendered, "unmigrated legacy config");
     }
 
     #[test]

@@ -21,15 +21,11 @@ export interface SystemHealthReport {
   host: {
     pii_ner: { state: string; port: number | null; holder: unknown };
     mcp_os: { running: boolean };
-    ide_bridge: {
-      running: boolean;
-      port: number | null;
-      ws_url: string | null;
-      detected_ides: unknown[];
-    };
+    detected_ides: unknown[];
   };
   read_error: string | null;
   projects: ProjectHealth[];
+  bridges: unknown[];
 }
 
 export async function getSystemHealth(): Promise<SystemHealthReport | { error: string }> {

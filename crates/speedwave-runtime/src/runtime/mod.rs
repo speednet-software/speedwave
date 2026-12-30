@@ -48,12 +48,21 @@ where
     f()
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct VmHostFootprint {
+    pub(crate) allocated: Option<u64>,
+    pub(crate) resident: Option<u64>,
+}
+
 pub(crate) trait ContainerRuntime: Send + Sync {
     fn compose_up(&self, project: &str) -> anyhow::Result<()>;
     fn compose_down(&self, project: &str) -> anyhow::Result<()>;
     fn compose_ps(&self, project: &str) -> anyhow::Result<Vec<Value>>;
     fn engine_ps_all(&self, label_filter: &str, format: &str) -> anyhow::Result<String>;
     fn inspect_containers(&self, ids: &[String]) -> anyhow::Result<String>;
+    fn engine_stats(&self, ids: &[String]) -> anyhow::Result<String>;
+    fn vm_meminfo(&self) -> anyhow::Result<String>;
+    fn vm_host_footprint(&self) -> anyhow::Result<VmHostFootprint>;
     fn compose_stop(&self, project: &str) -> anyhow::Result<()>;
     fn stop_container(&self, container: &str) -> anyhow::Result<()>;
     fn container_exec(&self, container: &str, cmd: &[&str]) -> Command;
@@ -145,6 +154,19 @@ pub(crate) trait ContainerRuntime: Send + Sync {
         let _ = (cmd, args, stdin, timeout);
         anyhow::bail!("vm_exec_as_root not implemented for this runtime");
     }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+fn stats_args(ids: &[String]) -> Vec<&str> {
+    let mut args = vec![
+        "stats",
+        "--no-stream",
+        "--no-trunc",
+        "--format",
+        "{{json .}}",
+    ];
+    args.extend(ids.iter().map(String::as_str));
+    args
 }
 
 #[derive(Debug, Clone)]
@@ -793,17 +815,29 @@ pub fn ensure_exec_healthy(
     container: &str,
     recovery: &crate::settings::ApplyInput<'_>,
 ) -> anyhow::Result<()> {
-    ensure_exec_healthy_with(runtime, project, container, |runtime| {
+    ensure_exec_healthy_guarded(runtime, project, container, recovery, || Ok(()))
+}
+
+/// Like `ensure_exec_healthy`, with a `guard` taken only when a recovery runs and held through it.
+pub fn ensure_exec_healthy_guarded<G>(
+    runtime: &LockedRuntime,
+    project: &str,
+    container: &str,
+    recovery: &crate::settings::ApplyInput<'_>,
+    guard: impl FnOnce() -> anyhow::Result<G>,
+) -> anyhow::Result<()> {
+    ensure_exec_healthy_with(runtime, project, container, guard, |runtime| {
         crate::settings::apply_with(runtime, project, recovery)
             .map(|_| ())
             .map_err(anyhow::Error::from)
     })
 }
 
-fn ensure_exec_healthy_with(
+fn ensure_exec_healthy_with<G>(
     runtime: &LockedRuntime,
     project: &str,
     container: &str,
+    guard: impl FnOnce() -> anyhow::Result<G>,
     recreate: impl FnOnce(&LockedRuntime) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
     log::debug!("probing container '{container}'");
@@ -835,6 +869,7 @@ fn ensure_exec_healthy_with(
             }
         }
     }
+    let _held = guard()?;
     recreate(runtime).map_err(|e| {
         let msg = e.to_string().to_ascii_lowercase();
         if msg.contains(NO_SUCH_IMAGE_FRAGMENT) || msg.contains("image not found") {
@@ -1805,6 +1840,15 @@ mod tests {
         }
         fn inspect_containers(&self, _: &[String]) -> anyhow::Result<String> {
             Ok(String::new())
+        }
+        fn engine_stats(&self, _: &[String]) -> anyhow::Result<String> {
+            Ok(String::new())
+        }
+        fn vm_meminfo(&self) -> anyhow::Result<String> {
+            Ok(String::new())
+        }
+        fn vm_host_footprint(&self) -> anyhow::Result<VmHostFootprint> {
+            Ok(VmHostFootprint::default())
         }
         fn compose_stop(&self, _: &str) -> anyhow::Result<()> {
             Ok(())
@@ -3006,10 +3050,75 @@ services:
     #[test]
     fn test_ensure_exec_healthy_noop_when_healthy() {
         let (rt, handles) = MockRuntimeBuilder::new().build();
-        ensure_exec_healthy_with(&rt, "proj", "container", recreate_proj).unwrap();
+        ensure_exec_healthy_with(&rt, "proj", "container", || Ok(()), recreate_proj).unwrap();
         assert!(
             !handles.was_recreated(),
             "compose_up_recreate should NOT be called when container is healthy"
+        );
+    }
+
+    #[test]
+    fn test_ensure_exec_healthy_guarded_never_runs_the_guard_for_a_healthy_container() {
+        let (rt, handles) = MockRuntimeBuilder::new().build();
+        let guard_runs = std::cell::Cell::new(0);
+        let recovery = crate::settings::ApplyInput::new(crate::settings::Intent::Recreate);
+        ensure_exec_healthy_guarded(&rt, "proj", "container", &recovery, || {
+            guard_runs.set(guard_runs.get() + 1);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(guard_runs.get(), 0);
+        assert!(!handles.was_recreated());
+    }
+
+    #[test]
+    fn test_ensure_exec_healthy_guarded_refused_guard_stops_the_recovery() {
+        let (rt, handles) = MockRuntimeBuilder::new()
+            .push_exec_piped_failure(STALE_MOUNT_STDERR)
+            .build();
+        let recovery = crate::settings::ApplyInput::new(crate::settings::Intent::Recreate);
+        let err = ensure_exec_healthy_guarded(&rt, "proj", "container", &recovery, || {
+            Err::<(), _>(anyhow::anyhow!(
+                "A project change is in progress. Try again when it has finished."
+            ))
+        })
+        .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "A project change is in progress. Try again when it has finished."
+        );
+        assert!(!handles.was_recreated());
+    }
+
+    #[test]
+    fn test_ensure_exec_healthy_keeps_the_guard_held_through_the_recreate() {
+        struct Held<'a>(&'a std::cell::RefCell<Vec<&'static str>>);
+        impl Drop for Held<'_> {
+            fn drop(&mut self) {
+                self.0.borrow_mut().push("guard released");
+            }
+        }
+        let (rt, _handles) = MockRuntimeBuilder::new()
+            .push_exec_piped_failure(STALE_MOUNT_STDERR)
+            .build();
+        let events = std::cell::RefCell::new(Vec::new());
+        ensure_exec_healthy_with(
+            &rt,
+            "proj",
+            "container",
+            || {
+                events.borrow_mut().push("guard taken");
+                Ok(Held(&events))
+            },
+            |_| {
+                events.borrow_mut().push("recreate");
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            *events.borrow(),
+            vec!["guard taken", "recreate", "guard released"]
         );
     }
 
@@ -3018,7 +3127,7 @@ services:
         let (rt, handles) = MockRuntimeBuilder::new()
             .push_exec_piped_failure(STALE_MOUNT_STDERR)
             .build();
-        ensure_exec_healthy_with(&rt, "proj", "container", recreate_proj).unwrap();
+        ensure_exec_healthy_with(&rt, "proj", "container", || Ok(()), recreate_proj).unwrap();
         assert!(
             handles.was_recreated(),
             "compose_up_recreate should be called for stale container"
@@ -3030,7 +3139,8 @@ services:
         let (rt, handles) = MockRuntimeBuilder::new()
             .push_exec_piped_failure("connection refused")
             .build();
-        let err = ensure_exec_healthy_with(&rt, "proj", "container", recreate_proj).unwrap_err();
+        let err = ensure_exec_healthy_with(&rt, "proj", "container", || Ok(()), recreate_proj)
+            .unwrap_err();
         assert!(
             err.to_string().contains("connection refused"),
             "non-stale error should propagate: {err}"
@@ -3047,7 +3157,8 @@ services:
             .push_exec_piped_failure(STALE_MOUNT_STDERR)
             .with_fail_on_recreate(&["proj"])
             .build();
-        let err = ensure_exec_healthy_with(&rt, "proj", "container", recreate_proj).unwrap_err();
+        let err = ensure_exec_healthy_with(&rt, "proj", "container", || Ok(()), recreate_proj)
+            .unwrap_err();
         assert!(
             err.to_string().contains("Please restart Speedwave"),
             "recovery failure should include actionable message: {err}"
@@ -3060,7 +3171,8 @@ services:
             .push_exec_piped_failure(STALE_MOUNT_STDERR)
             .push_exec_piped_failure(STALE_MOUNT_STDERR)
             .build();
-        let err = ensure_exec_healthy_with(&rt, "proj", "container", recreate_proj).unwrap_err();
+        let err = ensure_exec_healthy_with(&rt, "proj", "container", || Ok(()), recreate_proj)
+            .unwrap_err();
         assert!(
             handles.was_recreated(),
             "compose_up_recreate should be called"
@@ -3081,7 +3193,7 @@ services:
         let (rt, handles) = MockRuntimeBuilder::new()
             .push_exec_piped_failure("no such container: speedwave_test_claude")
             .build();
-        ensure_exec_healthy_with(&rt, "proj", "container", recreate_proj).unwrap();
+        ensure_exec_healthy_with(&rt, "proj", "container", || Ok(()), recreate_proj).unwrap();
         assert!(
             handles.was_recreated(),
             "compose_up_recreate should be called for missing container"
@@ -3093,7 +3205,7 @@ services:
         let (rt, handles) = MockRuntimeBuilder::new()
             .push_exec_piped_failure("container not found")
             .build();
-        ensure_exec_healthy_with(&rt, "proj", "container", recreate_proj).unwrap();
+        ensure_exec_healthy_with(&rt, "proj", "container", || Ok(()), recreate_proj).unwrap();
         assert!(
             handles.was_recreated(),
             "compose_up_recreate should be called for 'not found' container"
@@ -3108,7 +3220,7 @@ services:
                  msg=\"cannot exec in a stopped state\"",
             )
             .build();
-        ensure_exec_healthy_with(&rt, "proj", "container", recreate_proj).unwrap();
+        ensure_exec_healthy_with(&rt, "proj", "container", || Ok(()), recreate_proj).unwrap();
         assert!(
             handles.was_recreated(),
             "compose_up_recreate should be called for stopped container"

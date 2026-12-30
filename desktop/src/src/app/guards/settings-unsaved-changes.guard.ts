@@ -3,7 +3,7 @@ import { inject } from '@angular/core';
 import { SettingsDirtyService } from '../settings/settings-dirty.service';
 
 /**
- * Blocks leaving /settings while a Save-gated section has unsaved edits (SPEED-637).
+ * Blocks leaving Settings or the Projects view while a Save-gated section has unsaved edits.
  * Prompts save-and-leave / leave-without-saving / stay via SettingsDirtyService.
  */
 export const settingsUnsavedChangesGuard: CanDeactivateFn<unknown> = async () => {

@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use speedwave_runtime::api::consts;
+use speedwave_runtime::api::feature_flags::Feature;
 use speedwave_runtime::api::runtime::{detect_runtime, LockedRuntime};
 use speedwave_runtime::api::session::CliSessionGuard;
 use speedwave_runtime::api::settings::{apply_managed_change, MachineSettings};
@@ -15,6 +16,7 @@ use crate::redact_err;
 pub(crate) struct ProjectContext {
     pub(crate) name: String,
     pub(crate) dir: PathBuf,
+    pub(crate) cli_file_drop: bool,
 }
 
 pub(crate) struct Prepared {
@@ -101,7 +103,12 @@ fn resolve_project(
     let dir = project_dir(&machine, &name)?;
     cli_logger::attach_file(&consts::cli_log_path_under(data_dir, &name));
     ensure_secret_store_ready(data_dir, &name);
-    Ok(ProjectContext { name, dir })
+    let cli_file_drop = machine.feature_enabled(Feature::CliFileDrop);
+    Ok(ProjectContext {
+        name,
+        dir,
+        cli_file_drop,
+    })
 }
 
 fn ensure_secret_store_ready(data_dir: &Path, project: &str) {
@@ -127,7 +134,7 @@ fn resolve_action_project(action: &CliAction, machine: &MachineSettings) -> anyh
 
 fn resolve_project_fallback(machine: &MachineSettings) -> anyhow::Result<String> {
     machine
-        .active_project
+        .default_project
         .clone()
         .or_else(|| machine.projects.first().map(|p| p.name.clone()))
         .ok_or_else(|| {
@@ -211,14 +218,6 @@ mod tests {
         }
     }
 
-    fn config_with(projects: Vec<RegisteredProject>, active: Option<&str>) -> MachineSettings {
-        MachineSettings {
-            projects,
-            active_project: active.map(str::to_string),
-            ..MachineSettings::default()
-        }
-    }
-
     #[test]
     fn an_applied_change_from_the_organization_is_announced_with_its_fields() {
         let fields = vec!["access mode".to_string(), "telemetry policy".to_string()];
@@ -235,13 +234,13 @@ mod tests {
     }
 
     #[test]
-    fn resolve_fallback_prefers_active_project() {
+    fn resolve_fallback_prefers_default_project() {
         let cfg = config_with(vec![proj("alpha"), proj("beta")], Some("beta"));
         assert_eq!(resolve_project_fallback(&cfg).unwrap(), "beta");
     }
 
     #[test]
-    fn resolve_fallback_uses_first_when_active_none() {
+    fn resolve_fallback_uses_first_when_default_none() {
         let cfg = config_with(vec![proj("alpha"), proj("beta")], None);
         assert_eq!(resolve_project_fallback(&cfg).unwrap(), "alpha");
     }
@@ -266,14 +265,20 @@ mod tests {
     #[test]
     fn resolve_action_project_uses_run_override() {
         let cfg = config_with(vec![proj("alpha"), proj("beta")], Some("alpha"));
-        let action = CliAction::Run(Some("beta".to_string()));
+        let action = CliAction::Run {
+            project: Some("beta".to_string()),
+            resume: None,
+        };
         assert_eq!(resolve_action_project(&action, &cfg).unwrap(), "beta");
     }
 
     #[test]
-    fn resolve_action_project_bare_run_uses_active() {
+    fn resolve_action_project_bare_run_uses_default() {
         let cfg = config_with(vec![proj("alpha"), proj("beta")], Some("beta"));
-        let action = CliAction::Run(None);
+        let action = CliAction::Run {
+            project: None,
+            resume: None,
+        };
         assert_eq!(resolve_action_project(&action, &cfg).unwrap(), "beta");
     }
 
@@ -287,7 +292,10 @@ mod tests {
     #[test]
     fn resolve_action_project_explicit_missing_errors() {
         let cfg = config_with(vec![proj("alpha")], Some("alpha"));
-        let action = CliAction::Run(Some("typo".to_string()));
+        let action = CliAction::Run {
+            project: Some("typo".to_string()),
+            resume: None,
+        };
         let err = resolve_action_project(&action, &cfg).unwrap_err();
         assert!(
             err.to_string().contains("is not registered"),
@@ -411,7 +419,25 @@ mod tests {
     }
 
     #[test]
-    fn prepare_defaults_to_the_active_project() {
+    fn prepare_carries_the_file_drop_flag_of_the_machine_settings() {
+        let off = tempfile::tempdir().unwrap();
+        let on = tempfile::tempdir().unwrap();
+        let mut enabled = config_with(vec![proj("alpha")], None);
+        enabled.set_feature_enabled(Feature::CliFileDrop, true);
+
+        let project_off = prepared_project(
+            &CliAction::Logout(None),
+            off.path(),
+            config_with(vec![proj("alpha")], None),
+        );
+        let project_on = prepared_project(&CliAction::Logout(None), on.path(), enabled);
+
+        assert!(!project_off.cli_file_drop);
+        assert!(project_on.cli_file_drop);
+    }
+
+    #[test]
+    fn prepare_defaults_to_the_default_project() {
         let data = tempfile::tempdir().unwrap();
         let machine = config_with(vec![proj("alpha"), proj("beta")], Some("beta"));
 
@@ -422,7 +448,7 @@ mod tests {
     }
 
     #[test]
-    fn prepare_defaults_to_the_first_project_when_none_is_active() {
+    fn prepare_defaults_to_the_first_project_when_there_is_no_default() {
         let data = tempfile::tempdir().unwrap();
         let machine = config_with(vec![proj("alpha"), proj("beta")], None);
 
@@ -465,7 +491,7 @@ mod tests {
     }
 
     #[test]
-    fn prepare_rejects_an_active_project_missing_from_the_config_without_a_log_directory() {
+    fn prepare_rejects_a_default_project_missing_from_the_config_without_a_log_directory() {
         let data = tempfile::tempdir().unwrap();
         let machine = config_with(vec![proj("alpha")], Some("ghost"));
 
@@ -714,5 +740,13 @@ mod tests {
         })
         .unwrap();
         assert!(prepared.take_runtime_if_running().is_none());
+    }
+
+    fn config_with(projects: Vec<RegisteredProject>, default: Option<&str>) -> MachineSettings {
+        MachineSettings {
+            projects,
+            default_project: default.map(str::to_string),
+            ..MachineSettings::default()
+        }
     }
 }

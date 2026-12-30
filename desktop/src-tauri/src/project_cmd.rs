@@ -1,7 +1,5 @@
-use crate::chat_registry::SharedChatSessions;
-use crate::types::{check_project, ProjectEntry, ProjectList};
-use crate::{containers_cmd, integrations_cmd};
-use speedwave_runtime::api::settings::{self, MachineSettings};
+use crate::types::{ProjectEntry, ProjectList};
+use speedwave_runtime::api::settings;
 
 #[tauri::command]
 pub(crate) fn list_projects() -> Result<ProjectList, String> {
@@ -18,480 +16,235 @@ pub(crate) fn list_projects() -> Result<ProjectList, String> {
         .collect();
     Ok(ProjectList {
         projects,
-        active_project: machine.active_project,
+        default_project: machine.default_project,
     })
 }
-
-fn apply_switch_project(machine: &mut MachineSettings, name: &str) -> Result<(), String> {
-    machine.require_project(name).map_err(|e| e.to_string())?;
-    machine.active_project = Some(name.to_string());
-    Ok(())
-}
-
-pub(crate) static PROJECT_TRANSITION_LOCK: tokio::sync::Mutex<()> =
-    tokio::sync::Mutex::const_new(());
-
-pub(crate) const PROJECT_TRANSITION_BUSY_ERR: &str =
-    "Another project operation is already in progress";
 
 #[tauri::command]
-pub(crate) async fn switch_project(
-    name: String,
-    app: tauri::AppHandle,
-    chat_state: tauri::State<'_, SharedChatSessions>,
-) -> Result<(), String> {
-    use containers_cmd::{switch_project_core, StartedBySwitch, SwitchResult};
-
-    let Ok(_transition_guard) = PROJECT_TRANSITION_LOCK.try_lock() else {
-        return Err(PROJECT_TRANSITION_BUSY_ERR.to_string());
-    };
-
-    let previous = crate::settings_edit::edit_machine(|machine| {
-        let prev = machine.active_project.clone();
-        apply_switch_project(machine, &name)?;
-        Ok(prev)
-    })?;
-
-    use tauri::Emitter;
-    let _ = app.emit(
-        "project_switch_started",
-        serde_json::json!({ "project": name }),
-    );
-
-    let new_clone = name.clone();
-    let started_by_switch = StartedBySwitch::default();
-    let started_in_task = started_by_switch.clone();
-    let switch_task = tokio::task::spawn_blocking(move || {
-        if let Err(e) = containers_cmd::ensure_images_ready() {
-            return SwitchResult::failed(e, None);
-        }
-        let rt = speedwave_runtime::api::runtime::detect_runtime();
-        switch_project_core(
-            &new_clone,
-            &rt,
-            &started_in_task,
-            &containers_cmd::sync_host_services,
-            &|proj, rt| {
-                check_project(proj)?;
-                if containers_cmd::project_llm_is_unconfigured(proj)? {
-                    log::info!(
-                        "switch_project: '{proj}' has no LLM provider — skipping container start"
-                    );
-                    return Ok(());
-                }
-                if let Err(sanitized) = integrations_cmd::ensure_project_images_built(rt, proj) {
-                    return Err(format!("Image build failed: {sanitized}"));
-                }
-                containers_cmd::apply_to_stack(
-                    rt,
-                    proj,
-                    speedwave_runtime::api::settings::Intent::Start,
-                    speedwave_runtime::api::settings::Stop::Never,
-                )
-                .map_err(|e| e.to_string())
-            },
-        )
-    });
-    let switch_result = containers_cmd::finish_switch_task(
-        switch_task,
-        &name,
-        &started_by_switch,
-        containers_cmd::teardown_new_project,
-    )
-    .await;
-
-    if let SwitchResult::Failed {
-        error,
-        cleanup_error,
-    } = switch_result
-    {
-        let full_error = rollback_and_emit_failed(&app, previous, &error, cleanup_error.as_deref());
-        return Err(full_error);
-    }
-
-    let registry = chat_state.inner().clone();
-    if let Err(je) = tokio::task::spawn_blocking(move || clear_chat_sessions(&registry)).await {
-        log::warn!("clearing the chat sessions after the project switch did not finish: {je}");
-    }
-
-    crate::browser::sync_with_active_project();
-
-    let _ = app.emit(
-        "project_switch_succeeded",
-        serde_json::json!({ "project": name }),
-    );
+pub(crate) fn set_default_project(name: String) -> Result<(), String> {
+    speedwave_runtime::api::project::set_default_project(&name).map_err(|e| e.to_string())?;
+    crate::browser::sync_with_default_project();
     Ok(())
 }
 
-pub(crate) fn clear_chat_sessions(registry: &SharedChatSessions) {
-    for entry in registry.drain_all() {
-        let _serialize = entry
-            .start_serialize
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match entry.session.lock() {
-            Ok(mut session) => {
-                if let Err(e) = session.stop() {
-                    log::warn!("failed to stop a chat session during project transition: {e}");
-                }
-            }
-            Err(poisoned) => {
-                if let Err(e) = poisoned.into_inner().stop() {
-                    log::warn!(
-                        "failed to stop a poisoned chat session during project transition: {e}"
-                    );
-                }
-            }
-        }
-    }
+#[tauri::command]
+pub(crate) fn reorder_projects(names: Vec<String>) -> Result<(), String> {
+    speedwave_runtime::api::project::reorder_projects(&names).map_err(|e| e.to_string())
 }
 
-fn parse_cloudstorage_tcc_error(error: &str) -> Option<(&str, &str)> {
-    let body = error.strip_prefix(speedwave_runtime::api::cloudstorage::CLOUDSTORAGE_TCC_PREFIX)?;
-    let pipe_idx = body.find('|')?;
-    let (stable_id, rest) = body.split_at(pipe_idx);
-    let dir = rest[1..]
-        .split_once(". ")
-        .map(|(d, _)| d)
-        .unwrap_or(&rest[1..]);
-    Some((stable_id, dir))
-}
+static PROJECT_LIST_LOCK: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
 
-pub(crate) fn compute_project_switch_failure_payload(
-    previous: Option<&str>,
-    full_error: &str,
-) -> serde_json::Value {
-    use speedwave_runtime::api::cloudstorage::CloudStorageProvider;
+const PROJECT_CHANGE_REFUSED_ERR: &str =
+    "A stack start or another project change is in progress. Try again when it has finished.";
 
-    if let Some((stable_id, dir)) = parse_cloudstorage_tcc_error(full_error) {
-        let provider = CloudStorageProvider::from_stable_id(stable_id);
-        return serde_json::json!({
-            "project": previous,
-            "error": full_error,
-            "error_kind": "cloudstorage_tcc_required",
-            "provider": provider.as_ref().map(|p| p.display_name()),
-            "project_dir": dir,
-        });
-    }
+const STACK_APPLY_REFUSED_ERR: &str =
+    "A project change is in progress. Try again when it has finished.";
 
-    serde_json::json!({
-        "project": previous,
-        "error": full_error,
+pub(crate) fn registered_project_names_or_empty() -> Vec<String> {
+    speedwave_runtime::api::project::registered_project_names().unwrap_or_else(|_| {
+        log::warn!("the registered projects could not be read, continuing with none");
+        Vec::new()
     })
 }
 
-pub(crate) fn rollback_and_emit_failed(
-    app: &tauri::AppHandle,
-    previous: Option<String>,
-    error: &str,
-    cleanup_error: Option<&str>,
-) -> String {
-    let rollback_err = crate::settings_edit::edit_machine(|machine| {
-        machine.active_project = previous.clone();
-        Ok(())
-    })
-    .err();
-    crate::browser::sync_with_active_project();
+pub(crate) async fn hold_registered_project(
+    project: &str,
+) -> Result<tokio::sync::RwLockReadGuard<'static, ()>, String> {
+    hold_registered_in(&PROJECT_LIST_LOCK, project, check_registered_project).await
+}
 
-    let mut parts = vec![error.to_string()];
-    if let Some(ce) = cleanup_error {
-        parts.push(ce.to_string());
-    }
-    if let Some(rb) = rollback_err {
-        parts.push(format!("Config rollback failed: {rb}"));
-    }
-    let full_error = parts.join(". ");
+pub(crate) fn hold_project_for_apply(
+    project: &str,
+) -> Result<tokio::sync::RwLockReadGuard<'static, ()>, String> {
+    hold_for_apply_in(&PROJECT_LIST_LOCK, project, check_registered_project)
+}
 
-    let payload = compute_project_switch_failure_payload(previous.as_deref(), &full_error);
+pub(crate) async fn run_in_registered_project<T: Send + 'static>(
+    project: &str,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, String> {
+    run_registered_in(&PROJECT_LIST_LOCK, project, check_registered_project, work).await
+}
 
-    use tauri::Emitter;
-    let _ = app.emit("project_switch_failed", payload);
+pub(crate) fn check_registered_project(name: &str) -> Result<(), String> {
+    speedwave_runtime::api::project::check_registered(name).map_err(|e| e.to_string())
+}
 
-    full_error
+pub(crate) fn begin_project_list_change(
+) -> Result<tokio::sync::RwLockWriteGuard<'static, ()>, String> {
+    begin_change_in(&PROJECT_LIST_LOCK)
+}
+
+async fn run_registered_in<T: Send + 'static>(
+    lock: &tokio::sync::RwLock<()>,
+    project: &str,
+    check: impl FnOnce(&str) -> Result<(), String>,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, String> {
+    let _registered = hold_registered_in(lock, project, check).await?;
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+async fn hold_registered_in<'a>(
+    lock: &'a tokio::sync::RwLock<()>,
+    project: &str,
+    check: impl FnOnce(&str) -> Result<(), String>,
+) -> Result<tokio::sync::RwLockReadGuard<'a, ()>, String> {
+    let guard = lock.read().await;
+    check(project).map(|()| guard)
+}
+
+fn hold_for_apply_in<'a>(
+    lock: &'a tokio::sync::RwLock<()>,
+    project: &str,
+    check: impl FnOnce(&str) -> Result<(), String>,
+) -> Result<tokio::sync::RwLockReadGuard<'a, ()>, String> {
+    let guard = lock
+        .try_read()
+        .map_err(|_| STACK_APPLY_REFUSED_ERR.to_string())?;
+    check(project).map(|()| guard)
+}
+
+fn begin_change_in(
+    lock: &tokio::sync::RwLock<()>,
+) -> Result<tokio::sync::RwLockWriteGuard<'_, ()>, String> {
+    lock.try_write()
+        .map_err(|_| PROJECT_CHANGE_REFUSED_ERR.to_string())
 }
 
 #[cfg(test)]
-#[expect(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    reason = "unwrap/expect are fine in test assertions"
-)]
+#[expect(clippy::unwrap_used, reason = "unwrap is fine in test assertions")]
 mod tests {
     use super::*;
-    use settings::RegisteredProject;
+    use std::time::Duration;
 
-    fn make_config_with_projects() -> MachineSettings {
-        MachineSettings {
-            projects: vec![
-                RegisteredProject {
-                    name: "alpha".to_string(),
-                    dir: "/tmp/alpha".to_string(),
-                },
-                RegisteredProject {
-                    name: "beta".to_string(),
-                    dir: "/tmp/beta".to_string(),
-                },
-            ],
-            active_project: Some("alpha".to_string()),
-            ..Default::default()
-        }
+    #[tokio::test]
+    async fn a_start_waits_for_a_running_project_list_change() {
+        let lock = tokio::sync::RwLock::new(());
+        let change = begin_change_in(&lock).unwrap();
+
+        let waiting = tokio::time::timeout(
+            Duration::from_millis(50),
+            hold_registered_in(&lock, "a", registered),
+        )
+        .await;
+        assert!(waiting.is_err(), "the start must wait for the change");
+
+        drop(change);
+        let started = hold_registered_in(&lock, "a", registered).await;
+        assert!(started.is_ok());
     }
 
     #[tokio::test]
-    async fn concurrent_switch_is_rejected_while_lock_held() {
-        let guard = PROJECT_TRANSITION_LOCK.lock().await;
-        assert!(PROJECT_TRANSITION_LOCK.try_lock().is_err());
-        drop(guard);
-        assert!(PROJECT_TRANSITION_LOCK.try_lock().is_ok());
-    }
+    async fn a_project_list_change_is_refused_while_a_start_runs() {
+        let lock = tokio::sync::RwLock::new(());
+        let start = hold_registered_in(&lock, "a", registered).await.unwrap();
 
-    #[test]
-    fn a_started_switch_ends_only_through_its_success_or_failure_event() {
-        for (source, signature) in [
-            (
-                include_str!("project_cmd.rs"),
-                "pub(crate) async fn switch_project(",
-            ),
-            (
-                include_str!("containers_cmd.rs"),
-                "pub async fn add_project(",
-            ),
-        ] {
-            let body = &source[source.find(signature).expect(signature)..];
-            let body = &body[..body.find("\n}\n").expect("function end")];
-            let started = &body[body
-                .find("\"project_switch_started\"")
-                .expect("switch start event")..];
-            assert!(
-                !started.contains(".map_err(|e| e.to_string())?"),
-                "{signature} returns without project_switch_failed after the switch started"
-            );
-            assert!(
-                started.contains("finish_switch_task(") && started.contains("teardown_new_project"),
-                "{signature} must tear the new project down when its switch task does not finish"
-            );
-        }
-    }
-
-    #[test]
-    fn switch_clears_every_chat_tab_after_the_container_switch() {
-        let source = include_str!("project_cmd.rs");
-        let switch_fn = source
-            .split("pub(crate) async fn switch_project(")
-            .nth(1)
-            .expect("switch_project must exist");
-        let body = switch_fn.split("\nmod tests").next().unwrap_or(switch_fn);
-        let switch_pos = body
-            .find("switch_project_core")
-            .expect("switch must run the container switch");
-        let clear_pos = body
-            .find("clear_chat_sessions")
-            .expect("switch must clear the chat tab registry");
-        let emit_pos = body
-            .find("project_switch_succeeded")
-            .expect("switch must emit the success event");
-        assert!(
-            switch_pos < clear_pos && clear_pos < emit_pos,
-            "the registry must be cleared after the switch and before the success event"
-        );
-        assert!(
-            !body.contains("rebind_chat"),
-            "the singleton rebind is gone; the frontend starts the new project's tabs"
-        );
-    }
-
-    const TAB_A: &str = "550e8400-e29b-41d4-a716-446655440000";
-    const TAB_B: &str = "550e8400-e29b-41d4-a716-446655440001";
-    const TAB_C: &str = "550e8400-e29b-41d4-a716-446655440002";
-
-    #[test]
-    fn clear_chat_sessions_empties_the_registry_and_leaves_it_usable() {
-        let reg: SharedChatSessions =
-            std::sync::Arc::new(crate::chat_registry::ChatSessions::default());
-        reg.prepare(TAB_A, "acme").unwrap();
-        reg.prepare(TAB_B, "globex").unwrap();
-        reg.prepare(TAB_C, "acme").unwrap();
-        clear_chat_sessions(&reg);
-        assert!(reg.entry(TAB_A).is_none());
-        assert!(reg.entry(TAB_B).is_none());
-        assert!(reg.entry(TAB_C).is_none());
-        let entry = reg.prepare(TAB_A, "acme").unwrap();
-        assert_eq!(entry.project, "acme");
-        assert!(reg.entry(TAB_A).is_some());
-    }
-
-    #[test]
-    fn clear_chat_sessions_on_an_empty_registry_is_a_noop() {
-        let reg: SharedChatSessions =
-            std::sync::Arc::new(crate::chat_registry::ChatSessions::default());
-        clear_chat_sessions(&reg);
-        assert!(reg.entry(TAB_A).is_none());
-    }
-
-    #[test]
-    fn clear_chat_sessions_survives_a_poisoned_session() {
-        let reg: SharedChatSessions =
-            std::sync::Arc::new(crate::chat_registry::ChatSessions::default());
-        let entry = reg.prepare(TAB_A, "acme").unwrap();
-        let arc_clone = entry.session.clone();
-        let _ = std::thread::spawn(move || {
-            let _guard = arc_clone.lock().unwrap();
-            panic!("poison the mutex");
-        })
-        .join();
-        clear_chat_sessions(&reg);
-        assert!(reg.entry(TAB_A).is_none());
-    }
-
-    #[test]
-    fn clear_chat_sessions_waits_out_each_tab_start_before_it_stops_the_session() {
-        let source = include_str!("project_cmd.rs");
-        let body = source
-            .split("pub(crate) fn clear_chat_sessions(")
-            .nth(1)
-            .expect("clear_chat_sessions must exist");
-        let body = &body[..body.find("\n}\n").expect("clear_chat_sessions must end")];
-        let serialize = body
-            .find(".start_serialize")
-            .expect("clear_chat_sessions must take the tab's start lock");
-        let session_lock = body
-            .find("entry.session.lock()")
-            .expect("clear_chat_sessions must lock the session");
-
-        assert!(serialize < session_lock, "{body}");
-        assert!(body.contains("let _serialize ="), "{body}");
-    }
-
-    #[test]
-    fn switch_project_happy_path() {
-        let mut cfg = make_config_with_projects();
-        assert_eq!(cfg.active_project.as_deref(), Some("alpha"));
-
-        let result = apply_switch_project(&mut cfg, "beta");
-        assert!(result.is_ok());
-        assert_eq!(cfg.active_project.as_deref(), Some("beta"));
-    }
-
-    #[test]
-    fn switch_project_to_same_project() {
-        let mut cfg = make_config_with_projects();
-        let result = apply_switch_project(&mut cfg, "alpha");
-        assert!(result.is_ok());
-        assert_eq!(cfg.active_project.as_deref(), Some("alpha"));
-    }
-
-    #[test]
-    fn switch_project_error_not_found() {
-        let mut cfg = make_config_with_projects();
-        let result = apply_switch_project(&mut cfg, "nonexistent");
-        assert!(result.is_err());
-        let err = result.unwrap_err().to_string();
-        assert!(
-            err.contains("is not registered"),
-            "expected 'not registered' error, got: {err}"
-        );
-        assert!(
-            err.contains("nonexistent"),
-            "error should mention the project name, got: {err}"
-        );
-    }
-
-    #[test]
-    fn switch_project_error_empty_name() {
-        let mut cfg = make_config_with_projects();
-        let result = apply_switch_project(&mut cfg, "");
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn switch_project_does_not_modify_projects_list() {
-        let mut cfg = make_config_with_projects();
-        let projects_before: Vec<String> = cfg.projects.iter().map(|p| p.name.clone()).collect();
-
-        apply_switch_project(&mut cfg, "beta").unwrap();
-
-        let projects_after: Vec<String> = cfg.projects.iter().map(|p| p.name.clone()).collect();
-        assert_eq!(projects_before, projects_after);
-    }
-
-    #[test]
-    fn switch_project_from_none_active() {
-        let mut cfg = MachineSettings {
-            projects: vec![RegisteredProject {
-                name: "only".to_string(),
-                dir: "/tmp/only".to_string(),
-            }],
-            active_project: None,
-            ..Default::default()
-        };
-
-        let result = apply_switch_project(&mut cfg, "only");
-        assert!(result.is_ok());
-        assert_eq!(cfg.active_project.as_deref(), Some("only"));
-    }
-
-    #[test]
-    fn switch_project_empty_projects_list() {
-        let mut cfg = MachineSettings::default();
-        let result = apply_switch_project(&mut cfg, "anything");
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn payload_for_generic_error_omits_cloudstorage_fields() {
-        let payload =
-            compute_project_switch_failure_payload(Some("acme"), "Container restore failed");
-        assert_eq!(payload["project"], "acme");
-        assert_eq!(payload["error"], "Container restore failed");
-        assert!(payload.get("error_kind").is_none());
-        assert!(payload.get("provider").is_none());
-        assert!(payload.get("project_dir").is_none());
-    }
-
-    #[test]
-    fn payload_for_cloudstorage_error_includes_structured_fields() {
-        let err = "CloudStorage TCC required: one_drive|/Users/alice/Library/CloudStorage/OneDrive-Personal/p";
-        let payload = compute_project_switch_failure_payload(Some("acme"), err);
-        assert_eq!(payload["error_kind"], "cloudstorage_tcc_required");
-        assert_eq!(payload["provider"], "OneDrive");
         assert_eq!(
-            payload["project_dir"],
-            "/Users/alice/Library/CloudStorage/OneDrive-Personal/p"
+            begin_change_in(&lock).unwrap_err(),
+            PROJECT_CHANGE_REFUSED_ERR
         );
-        assert_eq!(payload["error"], err);
-        assert_eq!(payload["project"], "acme");
+
+        drop(start);
+        assert!(begin_change_in(&lock).is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_start_of_an_unregistered_project_is_refused_and_holds_nothing() {
+        let lock = tokio::sync::RwLock::new(());
+
+        let refused =
+            hold_registered_in(&lock, "ghost", |n| Err(format!("Project '{n}' not found")))
+                .await
+                .unwrap_err();
+
+        assert_eq!(refused, "Project 'ghost' not found");
+        assert!(begin_change_in(&lock).is_ok());
     }
 
     #[test]
-    fn payload_for_cloudstorage_error_with_appended_suffix_extracts_dir_only() {
-        let err = "CloudStorage TCC required: dropbox|/Users/alice/Dropbox/p. Config rollback failed: nope";
-        let payload = compute_project_switch_failure_payload(None, err);
-        assert_eq!(payload["error_kind"], "cloudstorage_tcc_required");
-        assert_eq!(payload["provider"], "Dropbox");
-        assert_eq!(payload["project_dir"], "/Users/alice/Dropbox/p");
+    fn an_apply_is_refused_while_a_project_list_change_runs() {
+        let lock = tokio::sync::RwLock::new(());
+        let change = begin_change_in(&lock).unwrap();
+
+        let refused = hold_for_apply_in(&lock, "a", registered).unwrap_err();
+
+        assert_eq!(refused, STACK_APPLY_REFUSED_ERR);
+        drop(change);
+        assert!(hold_for_apply_in(&lock, "a", registered).is_ok());
     }
 
     #[test]
-    fn payload_for_cloudstorage_error_unknown_stable_id_emits_null_provider() {
-        let err = "CloudStorage TCC required: future_provider|/some/path";
-        let payload = compute_project_switch_failure_payload(None, err);
-        assert_eq!(payload["error_kind"], "cloudstorage_tcc_required");
-        assert!(payload["provider"].is_null());
-        assert_eq!(payload["project_dir"], "/some/path");
+    fn an_apply_of_an_unregistered_project_is_refused_and_holds_nothing() {
+        let lock = tokio::sync::RwLock::new(());
+
+        let refused =
+            hold_for_apply_in(&lock, "ghost", |n| Err(format!("Project '{n}' not found")))
+                .unwrap_err();
+
+        assert_eq!(refused, "Project 'ghost' not found");
+        assert!(begin_change_in(&lock).is_ok());
     }
 
     #[test]
-    fn payload_with_null_previous_serializes_as_null() {
-        let payload = compute_project_switch_failure_payload(None, "boom");
-        assert!(payload["project"].is_null());
+    fn an_apply_holds_the_project_list_against_a_removal_until_it_ends() {
+        let lock = tokio::sync::RwLock::new(());
+        let apply = hold_for_apply_in(&lock, "a", registered).unwrap();
+
+        assert_eq!(
+            begin_change_in(&lock).unwrap_err(),
+            PROJECT_CHANGE_REFUSED_ERR
+        );
+
+        drop(apply);
+        assert!(begin_change_in(&lock).is_ok());
     }
 
-    #[test]
-    fn payload_for_malformed_prefix_without_pipe_falls_back_to_generic() {
-        let err = "CloudStorage TCC required: just_a_stable_id_without_pipe";
-        let payload = compute_project_switch_failure_payload(None, err);
-        assert!(payload.get("error_kind").is_none());
-        assert!(payload.get("provider").is_none());
-        assert!(payload.get("project_dir").is_none());
+    #[tokio::test]
+    async fn a_session_start_holds_the_project_list_while_its_work_runs() {
+        let lock = tokio::sync::RwLock::new(());
+        let (running, running_rx) = std::sync::mpsc::channel::<()>();
+        let (release, release_rx) = std::sync::mpsc::channel::<()>();
+
+        let start = run_registered_in(&lock, "a", registered, move || {
+            running.send(()).unwrap();
+            release_rx.recv().unwrap();
+            7
+        });
+        let observe = async {
+            while running_rx.try_recv().is_err() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let refused = begin_change_in(&lock).unwrap_err();
+            release.send(()).unwrap();
+            refused
+        };
+        let (started, refused) = tokio::join!(start, observe);
+
+        assert_eq!(started.unwrap(), 7);
+        assert_eq!(refused, PROJECT_CHANGE_REFUSED_ERR);
+        assert!(begin_change_in(&lock).is_ok());
+    }
+
+    fn registered(_: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_session_start_of_an_unregistered_project_runs_no_work() {
+        let lock = tokio::sync::RwLock::new(());
+
+        let refused = run_registered_in(
+            &lock,
+            "ghost",
+            |n| Err(format!("Project '{n}' not found")),
+            || panic!("the work must not run"),
+        )
+        .await
+        .unwrap_err();
+
+        assert_eq!(refused, "Project 'ghost' not found");
     }
 }

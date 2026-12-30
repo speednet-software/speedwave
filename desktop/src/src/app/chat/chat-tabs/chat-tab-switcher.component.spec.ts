@@ -4,14 +4,21 @@ import { signal } from '@angular/core';
 
 import { ChatTabSwitcherComponent } from './chat-tab-switcher.component';
 import { ChatStateService } from '../../services/chat-state.service';
+import { TauriService } from '../../services/tauri.service';
+import { LoggerService } from '../../services/logger.service';
+import { MockTauriService } from '../../testing/mock-tauri.service';
+import { makeMockLogger } from '../../testing/mock-logger';
 import { TabSwitcherService } from '../../services/tab-switcher.service';
 import { WindowFocusService } from '../../services/window-focus.service';
+import type { ProjectStart } from '../../services/project-state.service';
 import type { ChatMessage } from '../../models/chat';
 import type { ChatSessionEventKind } from '../../models/notifications';
 
 const REVEAL_MS = 150;
 
 class FakeStore {
+  readonly project = 'acme';
+  readonly projectStart = signal<ProjectStart>({ status: 'ready', error: '', failedStep: null });
   readonly messagesFromState = signal<readonly ChatMessage[]>([]);
   readonly isStreamingFromState = signal(false);
   readonly sessionEnded = signal(false);
@@ -86,6 +93,8 @@ describe('ChatTabSwitcherComponent', () => {
       imports: [ChatTabSwitcherComponent],
       providers: [
         { provide: ChatStateService, useValue: chat },
+        { provide: TauriService, useValue: new MockTauriService() },
+        { provide: LoggerService, useValue: makeMockLogger() },
         { provide: WindowFocusService, useValue: { focused: signal(true).asReadonly() } },
       ],
     }).compileComponents();
