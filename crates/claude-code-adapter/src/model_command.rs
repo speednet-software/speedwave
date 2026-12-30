@@ -1,7 +1,7 @@
+use crate::model_tracker::SYNTHETIC_MODEL;
 use serde_json::Value;
 use speedwave_harness_protocol::WireContentBlock;
 
-const SYNTHETIC_MODEL: &str = "<synthetic>";
 const SWITCHED_PREFIX: &str = "Set model to ";
 const MODEL_COMMAND: &str = "/model ";
 

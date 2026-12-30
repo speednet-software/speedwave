@@ -1,4 +1,4 @@
-const SYNTHETIC_MODEL: &str = "<synthetic>";
+pub(crate) const SYNTHETIC_MODEL: &str = "<synthetic>";
 
 #[derive(Default)]
 pub(crate) struct SessionModelTracker {

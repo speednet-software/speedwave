@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use speedwave_claude_code_adapter::{read_conversation, session_dir};
 use speedwave_harness_protocol::HistoryMessage;
 
-pub use speedwave_claude_code_adapter::{summarize_transcript_head, TranscriptHead};
+pub use speedwave_claude_code_adapter::{summarize_transcript_head, TranscriptHead, TranscriptTail};
 
 use crate::claude_home::claude_config_dir;
 

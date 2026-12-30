@@ -255,6 +255,7 @@ pub mod api {
             check_signed_in, claude_code, claude_code_conversation, claude_code_sessions_dir,
             claude_code_version, needs_login, probe_signed_in, summarize_transcript_head,
             HarnessCapabilities, HarnessManifest, HarnessPlugin, Interactive, TranscriptHead,
+            TranscriptTail,
         };
     }
     /// Items of `host_listener` that other crates use.

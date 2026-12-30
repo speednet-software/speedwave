@@ -11,7 +11,7 @@ use serde::Deserialize;
 use speedwave_runtime::api::consts;
 
 use speedwave_runtime::api::harness::{
-    claude_code_sessions_dir, summarize_transcript_head, TranscriptHead,
+    claude_code_sessions_dir, summarize_transcript_head, TranscriptHead, TranscriptTail,
 };
 
 use speedwave_runtime::api::harness_session::{self, TurnUsage};
@@ -529,23 +529,16 @@ fn get_project_memory_impl(data_dir: &Path, project: &str) -> anyhow::Result<Str
 
 fn session_start_model(path: &Path) -> Option<String> {
     let file = fs::File::open(path).ok()?;
+    let mut tail = TranscriptTail::default();
     BufReader::new(file)
         .lines()
         .take(10_000)
         .map_while(Result::ok)
         .filter_map(|line| serde_json::from_str::<serde_json::Value>(&line).ok())
-        .find_map(|parsed| start_model_of(&parsed))
-}
-
-fn start_model_of(parsed: &serde_json::Value) -> Option<String> {
-    let model = match parsed["type"].as_str().unwrap_or("") {
-        "system" if parsed["subtype"].as_str() == Some("init") => parsed["model"].as_str(),
-        "assistant" => parsed["message"]["model"].as_str(),
-        _ => None,
-    };
-    model
-        .filter(|m| !m.is_empty() && *m != crate::session_model::SYNTHETIC_MODEL)
-        .map(str::to_string)
+        .find_map(|parsed| {
+            tail.observe(&parsed);
+            tail.model().map(str::to_string)
+        })
 }
 
 fn zod_optional_not_nullable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
@@ -623,8 +616,7 @@ fn resume_snapshot_from_end(
 
     let mut cost_state: Option<CostState> = None;
     let mut cost_state_model: Option<String> = None;
-    let mut context_usage: Option<TurnUsage> = None;
-    let mut tracker = crate::session_model::SessionModelTracker::default();
+    let mut tail = TranscriptTail::default();
 
     for_each_line_from_end(file, chunk_bytes, |raw_line| {
         let decoded = String::from_utf8_lossy(raw_line);
@@ -638,37 +630,15 @@ fn resume_snapshot_from_end(
             return ControlFlow::Continue(());
         };
 
-        match parsed["type"].as_str().unwrap_or("") {
-            COST_STATE_LINE if cost_state_model.is_none() => {
-                if let Some(state) = restored_cost_state(&parsed, session_id) {
-                    cost_state_model = state.dominant_model().map(str::to_string);
-                    cost_state.get_or_insert(state);
-                }
+        if parsed["type"].as_str() == Some(COST_STATE_LINE) && cost_state_model.is_none() {
+            if let Some(state) = restored_cost_state(&parsed, session_id) {
+                cost_state_model = state.dominant_model().map(str::to_string);
+                cost_state.get_or_insert(state);
             }
-            "system" if tracker.resolve().is_none() => {
-                if parsed["subtype"].as_str() == Some("init") {
-                    if let Some(model) = parsed["model"].as_str() {
-                        tracker.observe_init(model);
-                    }
-                }
-            }
-            "assistant" if !crate::claude_history_lines::is_sidechain_event(&parsed) => {
-                if tracker.resolve().is_none() {
-                    if let Some(model) = parsed["message"]["model"].as_str() {
-                        tracker.observe_assistant(model);
-                    }
-                }
-                if context_usage.is_none() {
-                    context_usage = crate::claude_history_lines::turn_usage_from_jsonl(
-                        &parsed["message"]["usage"],
-                    )
-                    .filter(|u| *u != TurnUsage::default());
-                }
-            }
-            _ => {}
         }
+        tail.observe(&parsed);
 
-        if cost_state.is_some() && tracker.resolve().is_some() && context_usage.is_some() {
+        if cost_state.is_some() && tail.model().is_some() && tail.context_usage().is_some() {
             ControlFlow::Break(())
         } else {
             ControlFlow::Continue(())
@@ -681,8 +651,8 @@ fn resume_snapshot_from_end(
         .map(|state| ResumeSnapshot::with_usage(state.usage()))
         .unwrap_or_default();
     snap.total_cost = cost_state.map(|state| state.total_cost_usd);
-    snap.model = tracker.resolve().map(str::to_string).or(cost_state_model);
-    snap.context_usage = context_usage;
+    snap.model = tail.model().map(str::to_string).or(cost_state_model);
+    snap.context_usage = tail.context_usage().cloned();
     Ok(snap)
 }
 

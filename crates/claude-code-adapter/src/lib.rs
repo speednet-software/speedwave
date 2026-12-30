@@ -19,6 +19,7 @@ mod session;
 mod session_id;
 mod stderr;
 mod system;
+mod tail;
 mod tool_input;
 mod turn_error;
 mod usage;
@@ -31,3 +32,4 @@ pub use history::{
 };
 pub use session::{run, Config, DEFAULT_LOG_FILTER};
 pub use session_id::{check_session_id, SessionIdError};
+pub use tail::TranscriptTail;

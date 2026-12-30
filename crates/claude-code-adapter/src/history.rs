@@ -17,13 +17,12 @@ use crate::lines::{is_sidechain_event, subagent_calls, tool_result_text};
 
 use crate::session_id::check_session_id;
 
+use crate::model_tracker::SYNTHETIC_MODEL;
 use crate::tool_input::{normalize_tool_input, tool_kind};
 
 use crate::usage::turn_usage_from_jsonl;
 
 const MAX_TRANSCRIPT_LINES: usize = 10_000;
-
-const SYNTHETIC_MODEL: &str = "<synthetic>";
 
 /// Why a Claude Code transcript could not be read.
 #[derive(Debug)]
