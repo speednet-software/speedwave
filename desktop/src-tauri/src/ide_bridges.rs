@@ -91,27 +91,11 @@ pub(crate) fn clear_upstream(ide_bridge: &SharedIdeBridge, project: &str) -> Res
 }
 
 pub(crate) fn stop_project_ide_bridge(ide_bridge: &SharedIdeBridge, project: &str) {
-    match ide_bridge.lock() {
-        Ok(mut bridges) => {
-            if let Some(BridgeSlot::Running(mut bridge)) = bridges.remove(project) {
-                stop(&mut bridge, project);
-            }
-        }
-        Err(e) => log::warn!("IDE Bridge cleanup skipped, mutex poisoned: {e}"),
-    }
+    stop_project_with(ide_bridge, project, stop);
 }
 
 pub(crate) fn stop_all_ide_bridges(ide_bridge: &SharedIdeBridge) {
-    match ide_bridge.lock() {
-        Ok(mut bridges) => {
-            for (project, slot) in bridges.drain() {
-                if let BridgeSlot::Running(mut bridge) = slot {
-                    stop(&mut bridge, &project);
-                }
-            }
-        }
-        Err(e) => log::warn!("IDE Bridge cleanup skipped, mutex poisoned: {e}"),
-    }
+    stop_all_with(ide_bridge, stop);
 }
 
 pub(crate) fn ide_bridge_rows(ide_bridge: &SharedIdeBridge) -> Vec<BridgeHealth> {
@@ -123,6 +107,38 @@ pub(crate) fn ide_bridge_rows(ide_bridge: &SharedIdeBridge) -> Vec<BridgeHealth>
         }
     };
     crate::system_health::ide_rows(running, &failures, health::is_ide_port_alive)
+}
+
+fn stop_project_with(
+    ide_bridge: &SharedIdeBridge,
+    project: &str,
+    stop: impl FnOnce(&mut IdeBridge, &str),
+) {
+    let removed = match ide_bridge.lock() {
+        Ok(mut bridges) => bridges.remove(project),
+        Err(e) => {
+            log::warn!("IDE Bridge cleanup skipped, mutex poisoned: {e}");
+            None
+        }
+    };
+    if let Some(BridgeSlot::Running(mut bridge)) = removed {
+        stop(&mut bridge, project);
+    }
+}
+
+fn stop_all_with(ide_bridge: &SharedIdeBridge, stop: impl Fn(&mut IdeBridge, &str)) {
+    let removed: Vec<(String, BridgeSlot)> = match ide_bridge.lock() {
+        Ok(mut bridges) => bridges.drain().collect(),
+        Err(e) => {
+            log::warn!("IDE Bridge cleanup skipped, mutex poisoned: {e}");
+            Vec::new()
+        }
+    };
+    for (project, slot) in removed {
+        if let BridgeSlot::Running(mut bridge) = slot {
+            stop(&mut bridge, &project);
+        }
+    }
 }
 
 fn ensure_running_in(
@@ -427,6 +443,55 @@ mod tests {
             lock_files(data_dir.path(), "resql"),
             vec![format!("{}.lock", follower.unwrap())]
         );
+    }
+
+    #[test]
+    #[serial_test::parallel(host_addressing)]
+    fn a_project_bridge_is_stopped_after_the_registry_lock_is_released() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let bridges = SharedIdeBridge::default();
+        for project in ["resql", "acme"] {
+            start_without_selection(&bridges, project, |project| {
+                Ok(started_bridge(project, data_dir.path()))
+            });
+        }
+        let mut registry_free = false;
+
+        stop_project_with(&bridges, "resql", |bridge, project| {
+            registry_free = bridges.try_lock().is_ok();
+            stop(bridge, project);
+        });
+
+        assert!(registry_free);
+        assert!(running_port(&bridges, "resql").is_none());
+        assert!(running_port(&bridges, "acme").is_some());
+        assert!(lock_files(data_dir.path(), "resql").is_empty());
+    }
+
+    #[test]
+    #[serial_test::parallel(host_addressing)]
+    fn every_bridge_is_stopped_after_the_registry_lock_is_released() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let bridges = SharedIdeBridge::default();
+        for project in ["resql", "acme"] {
+            start_without_selection(&bridges, project, |project| {
+                Ok(started_bridge(project, data_dir.path()))
+            });
+        }
+        let stops_with_a_free_registry = std::cell::Cell::new(0);
+
+        stop_all_with(&bridges, |bridge, project| {
+            if bridges.try_lock().is_ok() {
+                stops_with_a_free_registry.set(stops_with_a_free_registry.get() + 1);
+            }
+            stop(bridge, project);
+        });
+
+        assert_eq!(stops_with_a_free_registry.get(), 2);
+        assert!(bridges.lock().unwrap().is_empty());
+        for project in ["resql", "acme"] {
+            assert!(lock_files(data_dir.path(), project).is_empty());
+        }
     }
 
     #[test]
