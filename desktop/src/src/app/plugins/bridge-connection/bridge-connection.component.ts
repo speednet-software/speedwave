@@ -164,7 +164,7 @@ export class BridgeConnectionComponent {
 
   readonly statusLabel = computed(() => BRIDGE_UI[this.uiState()].label);
 
-  /** Loads the address and token whenever the project or the plugin changes. */
+  /** Loads the bridge of the shown project. */
   constructor() {
     effect(() => {
       const project = this.project();
