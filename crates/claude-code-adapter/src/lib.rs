@@ -26,6 +26,8 @@ mod workflow_progress;
 
 pub use control::Timeouts;
 pub use flags::{CONTAINER_PROJECT_DIR, DEFAULT_FLAGS, MCP_CONFIG_PATH};
+pub use history::{
+    read_conversation, session_dir, summarize_transcript_head, HistoryError, TranscriptHead,
+};
 pub use session::{run, Config, DEFAULT_LOG_FILTER};
 pub use session_id::{check_session_id, SessionIdError};
-pub use tool_input::{normalize_tool_input, tool_kind};

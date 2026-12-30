@@ -51,7 +51,7 @@ impl<'de> Deserialize<'de> for OrderedPairs {
 }
 
 /// Kind of a Claude Code tool by its name, `generic` for a name outside the list.
-pub fn tool_kind(tool_name: &str) -> ToolKind {
+pub(crate) fn tool_kind(tool_name: &str) -> ToolKind {
     match tool_name {
         "Bash" => ToolKind::Bash,
         "Read" => ToolKind::Read,
@@ -73,7 +73,7 @@ pub fn tool_kind(tool_name: &str) -> ToolKind {
 }
 
 /// Input of a Claude Code tool for display, `generic` with the raw text when it does not fit the tool.
-pub fn normalize_tool_input(tool_name: &str, input_json: &str) -> NormalizedToolInput {
+pub(crate) fn normalize_tool_input(tool_name: &str, input_json: &str) -> NormalizedToolInput {
     let parsed = serde_json::from_str::<Value>(input_json)
         .ok()
         .filter(|value| value.is_object() || value.is_array());

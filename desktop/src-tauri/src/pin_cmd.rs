@@ -175,7 +175,7 @@ mod tests {
     }
 
     fn write_transcript_session(data_dir: &Path, project: &str, model: &str) {
-        let dir = crate::claude_history::sessions_dir_impl(data_dir, project);
+        let dir = speedwave_runtime::api::harness::claude_code_sessions_dir(data_dir, project);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("s1.jsonl"),

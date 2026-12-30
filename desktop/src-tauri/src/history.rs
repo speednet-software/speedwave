@@ -4,6 +4,7 @@ use speedwave_runtime::api::chat_history::{
     ChatHistory, Conversation, ConversationSummary as StoredSummary, HistoryError,
 };
 use speedwave_runtime::api::consts;
+use speedwave_runtime::api::harness::claude_code_conversation;
 use speedwave_runtime::api::harness_session::{
     HistoryBlock, HistoryMessage, HistoryRole, ToolInput, ToolKind, TurnOrigin, TurnUsage,
 };
@@ -132,11 +133,21 @@ fn get_conversation_in(
             }
             Ok(front_transcript(conversation))
         }
-        Err(HistoryError::NotFound) => {
-            claude_history::get_conversation_impl(data_dir, project, session_id)
-        }
+        Err(HistoryError::NotFound) => legacy_transcript(data_dir, project, session_id),
         Err(e) => Err(e.into()),
     }
+}
+
+fn legacy_transcript(
+    data_dir: &Path,
+    project: &str,
+    session_id: &str,
+) -> anyhow::Result<ConversationTranscript> {
+    let messages = claude_code_conversation(data_dir, project, session_id)?;
+    Ok(ConversationTranscript {
+        session_id: session_id.to_string(),
+        messages: messages.into_iter().map(front_message).collect(),
+    })
 }
 
 fn delete_conversation_in(data_dir: &Path, project: &str, session_id: &str) -> anyhow::Result<()> {
@@ -231,6 +242,7 @@ mod tests {
     use super::*;
     use serde_json::json;
     use speedwave_runtime::api::chat_history::{ExportError, HistoryExport, LegacySession};
+    use speedwave_runtime::api::harness::claude_code_sessions_dir;
     use speedwave_runtime::api::harness_session::{NormalizedToolInput, ToolKind};
 
     const KEPT: &str = "11111111-1111-4111-8111-111111111111";
@@ -278,7 +290,7 @@ mod tests {
     }
 
     fn harness_file(data_dir: &Path, id: &str, question: &str, timestamp: &str) {
-        let dir = claude_history::sessions_dir_impl(data_dir, "demo");
+        let dir = claude_code_sessions_dir(data_dir, "demo");
         std::fs::create_dir_all(&dir).unwrap();
         let line = json!({
             "type": "user",
@@ -389,7 +401,7 @@ mod tests {
         let mut stored = message(HistoryRole::Assistant, "", "2026-12-01T10:00:05.000Z");
         stored.blocks = Some(vec![stored_block]);
         store(stored_dir.path(), KEPT, vec![stored]);
-        let sessions = claude_history::sessions_dir_impl(legacy_dir.path(), "demo");
+        let sessions = claude_code_sessions_dir(legacy_dir.path(), "demo");
         std::fs::create_dir_all(&sessions).unwrap();
         let line = json!({
             "type": "assistant",
@@ -525,8 +537,7 @@ mod tests {
                 "2026-12-02T10:00:00.000Z",
             )],
         );
-        let blocked =
-            claude_history::sessions_dir_impl(dir.path(), "demo").join(format!("{SHARED}.jsonl"));
+        let blocked = claude_code_sessions_dir(dir.path(), "demo").join(format!("{SHARED}.jsonl"));
         std::fs::create_dir_all(blocked.join("inner")).unwrap();
 
         assert!(delete_conversation_in(dir.path(), "demo", SHARED).is_err());
@@ -666,6 +677,51 @@ mod tests {
         assert_eq!(
             crate::ts_mirror::rust_fields(&summary),
             crate::ts_mirror::ts_interface_fields(ts, "ConversationSummary")
+        );
+    }
+
+    #[test]
+    fn a_legacy_conversation_is_read_tokenized_and_detokenized_only_in_the_returned_copy() {
+        use speedwave_pii_engine::{compile_policy_v3, default_policy_json, scan_text, EngineKey};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = claude_code_sessions_dir(tmp.path(), "proj");
+        std::fs::create_dir_all(&dir).unwrap();
+        let id = "abcdef01-2345-6789-abcd-ef0123456789";
+
+        speedwave_runtime::api::pii_key::ensure_project_key_in(tmp.path(), "proj").unwrap();
+        let key_bytes =
+            speedwave_runtime::api::pii_key::read_project_key_in(tmp.path(), "proj").unwrap();
+        let key = EngineKey::from_bytes(key_bytes);
+        let policy = compile_policy_v3(&default_policy_json()).unwrap();
+        let tokenized = scan_text(&policy, &key, "contact jan@example.com")
+            .unwrap()
+            .text;
+        assert!(
+            tokenized.contains("TOKEN_"),
+            "fixture must actually tokenize"
+        );
+
+        let line =
+            format!(r#"{{"type":"user","message":{{"role":"user","content":"{tokenized}"}}}}"#);
+        std::fs::write(dir.join(format!("{id}.jsonl")), &line).unwrap();
+
+        let mut transcript = get_conversation_in(tmp.path(), "proj", id).unwrap();
+        assert!(
+            transcript.messages[0].content.contains("TOKEN_"),
+            "the legacy read must return the tokenized source as-is"
+        );
+
+        crate::pii_display::detokenize_transcript(
+            &mut transcript,
+            &crate::pii_display::DisplayPolicy::new(Some(key), Vec::new()),
+        );
+        assert_eq!(transcript.messages[0].content, "contact jan@example.com");
+
+        let raw = std::fs::read_to_string(dir.join(format!("{id}.jsonl"))).unwrap();
+        assert!(
+            raw.contains("TOKEN_"),
+            "source JSONL must never be rewritten with a detokenized value"
         );
     }
 }

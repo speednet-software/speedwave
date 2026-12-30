@@ -2,8 +2,8 @@ mod picker;
 
 use super::plugin::HarnessRules;
 use crate::defaults::{CLAUDE_CODE_MODEL_ALIASES, ONE_MILLION_SUFFIX};
-use speedwave_claude_code_adapter::{check_session_id, normalize_tool_input, tool_kind};
-use speedwave_harness_protocol::{NormalizedToolInput, ToolKind, MAX_MODEL_LEN};
+use speedwave_claude_code_adapter::check_session_id;
+use speedwave_harness_protocol::MAX_MODEL_LEN;
 
 #[derive(Debug)]
 struct ClaudeCodeRules;
@@ -46,14 +46,6 @@ fn is_claude_wire_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
 }
 
-/// Kind and input of a tool call that a Claude Code transcript file recorded.
-pub fn claude_code_tool(tool_name: &str, input_json: &str) -> (ToolKind, NormalizedToolInput) {
-    (
-        tool_kind(tool_name),
-        normalize_tool_input(tool_name, input_json),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -92,18 +84,5 @@ mod tests {
         ] {
             assert!(RULES.validate_model(refused).is_err(), "{refused:?}");
         }
-    }
-
-    #[test]
-    fn a_claude_code_transcript_call_gets_its_kind_and_normalized_input() {
-        let (kind, input) = claude_code_tool("Bash", r#"{"command":"ls"}"#);
-
-        assert_eq!(kind, ToolKind::Bash);
-        assert_eq!(
-            input,
-            NormalizedToolInput::Bash {
-                command: "ls".to_string()
-            }
-        );
     }
 }

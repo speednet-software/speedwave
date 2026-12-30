@@ -1747,3 +1747,223 @@ fn a_session_file_that_is_a_directory_is_unreadable_not_missing() {
 
     assert_eq!(error.failure().code, OperationErrorCode::Unreadable);
 }
+
+fn head_of(lines: &[&str]) -> TranscriptHead {
+    summarize_transcript_head(lines.iter().copied())
+}
+
+fn head_matches_transcript(lines: &[&str]) -> (TranscriptHead, usize) {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = setup_sessions_dir(tmp.path());
+    let id = "abcdef01-2345-6789-abcd-ef0123456789";
+    write_session(&dir, id, lines);
+    let transcript = read_conversation(tmp.path(), id).unwrap();
+    (head_of(lines), transcript.len())
+}
+
+#[test]
+fn the_head_takes_the_first_user_text_and_the_last_timestamp() {
+    let head = head_of(&[
+        r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"hello"}]},"timestamp":"2025-01-01T00:00:00Z"}"#,
+        r#"{"type":"user","message":{"role":"user","content":"my question"},"timestamp":"2025-01-01T00:00:01Z"}"#,
+        r#"{"type":"user","message":{"role":"user","content":"second question"},"timestamp":"2025-01-01T00:00:02Z"}"#,
+    ]);
+
+    assert_eq!(head.first_user_text, "my question");
+    assert_eq!(head.message_count, 3);
+    assert_eq!(head.user_message_count, 2);
+    assert_eq!(head.last_timestamp.as_deref(), Some("2025-01-01T00:00:02Z"));
+}
+
+#[test]
+fn the_head_of_an_empty_transcript_counts_nothing() {
+    assert_eq!(head_of(&[]), TranscriptHead::default());
+}
+
+#[test]
+fn the_head_skips_a_malformed_line() {
+    let head = head_of(&[
+        "not json",
+        r#"{"type":"user","message":{"role":"user","content":"real question"}}"#,
+    ]);
+
+    assert_eq!(head.message_count, 1);
+}
+
+#[test]
+fn the_head_counts_a_tool_use_turn_and_its_result_once() {
+    let head = head_of(&[
+        r#"{"type":"user","message":{"role":"user","content":"read it"},"timestamp":"2025-01-01T00:00:00Z"}"#,
+        r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"I will read"},{"type":"tool_use","name":"Read","input":{}}]},"timestamp":"2025-01-01T00:00:01Z"}"#,
+        r#"{"type":"result","is_error":false,"result":"I will read","timestamp":"2025-01-01T00:00:02Z"}"#,
+    ]);
+
+    assert_eq!(head.message_count, 2);
+}
+
+#[test]
+fn the_head_skips_a_meta_entry_for_the_first_user_text() {
+    let head = head_of(&[
+        r#"{"type":"user","isMeta":true,"message":{"role":"user","content":"<local-command-caveat>Caveat: …</local-command-caveat>"},"timestamp":"2025-01-01T00:00:00Z"}"#,
+        r#"{"type":"user","message":{"role":"user","content":"real question"},"timestamp":"2025-01-01T00:00:01Z"}"#,
+        r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"reply"}]},"timestamp":"2025-01-01T00:00:02Z"}"#,
+    ]);
+
+    assert_eq!(head.first_user_text, "real question");
+    assert_eq!(head.message_count, 2);
+}
+
+#[test]
+fn the_head_of_a_session_with_only_meta_entries_is_empty() {
+    let head = head_of(&[
+        r#"{"type":"user","isMeta":true,"message":{"role":"user","content":"<local-command-caveat>Caveat: …</local-command-caveat>"},"timestamp":"2025-01-01T00:00:00Z"}"#,
+        r#"{"type":"user","isMeta":true,"message":{"role":"user","content":"<command-name>/clear</command-name>"},"timestamp":"2025-01-01T00:00:01Z"}"#,
+    ]);
+
+    assert_eq!(head.message_count, 0);
+}
+
+#[test]
+fn the_head_of_an_sdk_boilerplate_session_is_empty() {
+    let head = head_of(&[
+        r#"{"type":"user","message":{"role":"user","content":"Commands are in the form `/command [args]`"},"timestamp":"2025-01-01T00:00:00Z"}"#,
+    ]);
+
+    assert_eq!(head.message_count, 0);
+}
+
+#[test]
+fn the_head_skips_a_synthetic_control_command_entry_for_the_first_user_text() {
+    let head = head_of(&[
+        r#"{"type":"user","uuid":"u1","message":{"role":"user","content":"<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args>claude-sonnet-5</command-args>"},"timestamp":"2025-01-01T00:00:00Z"}"#,
+        r#"{"type":"system","uuid":"s1","subtype":"local_command","content":"Set model to claude-sonnet-5","timestamp":"2025-01-01T00:00:01Z"}"#,
+        r#"{"type":"user","uuid":"u2","message":{"role":"user","content":"real question"},"timestamp":"2025-01-01T00:00:02Z"}"#,
+        r#"{"type":"assistant","message":{"role":"assistant","model":"claude-sonnet-5","content":[{"type":"text","text":"real answer"}]},"timestamp":"2025-01-01T00:00:03Z"}"#,
+    ]);
+
+    assert_eq!(head.first_user_text, "real question");
+    assert_eq!(head.message_count, 2);
+}
+
+#[test]
+fn the_head_takes_a_restored_command_line_as_the_first_user_text_and_skips_its_output() {
+    let head = head_of(&[
+        r#"{"type":"user","message":{"role":"user","content":"<command-name>/clear</command-name>\n<command-message>clear</command-message>\n<command-args></command-args>"},"timestamp":"2025-01-01T00:00:00Z"}"#,
+        r#"{"type":"user","message":{"role":"user","content":"<local-command-stdout></local-command-stdout>"},"timestamp":"2025-01-01T00:00:01Z"}"#,
+        r#"{"type":"user","message":{"role":"user","content":"real question"},"timestamp":"2025-01-01T00:00:02Z"}"#,
+        r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"reply"}]},"timestamp":"2025-01-01T00:00:03Z"}"#,
+    ]);
+
+    assert_eq!(head.first_user_text, "/clear");
+    assert_eq!(head.message_count, 3);
+}
+
+#[test]
+fn the_head_leaves_a_control_chip_and_its_synthetic_reply_uncounted() {
+    let head = head_of(&[
+        r#"{"type":"user","uuid":"u1","message":{"role":"user","content":"/model claude-sonnet-5"},"timestamp":"2025-01-01T00:00:00Z"}"#,
+        r#"{"type":"assistant","message":{"role":"assistant","model":"<synthetic>","content":[{"type":"text","text":"Set model to claude-sonnet-5"}]},"timestamp":"2025-01-01T00:00:01Z"}"#,
+        r#"{"type":"user","uuid":"u2","message":{"role":"user","content":"real question"},"timestamp":"2025-01-01T00:00:02Z"}"#,
+        r#"{"type":"assistant","message":{"role":"assistant","model":"claude-sonnet-5","content":[{"type":"text","text":"real answer"}]},"timestamp":"2025-01-01T00:00:03Z"}"#,
+    ]);
+
+    assert_eq!(head.first_user_text, "real question");
+    assert_eq!(head.message_count, 2);
+    assert_eq!(head.user_message_count, 1);
+}
+
+#[test]
+fn the_head_counts_both_real_turns_around_two_chip_exchanges() {
+    let head = head_of(&[
+        r#"{"type":"user","uuid":"u1","message":{"role":"user","content":"real question"},"timestamp":"2025-01-01T00:00:00Z"}"#,
+        r#"{"type":"assistant","message":{"role":"assistant","model":"claude-sonnet-5","content":[{"type":"text","text":"real answer"}]},"timestamp":"2025-01-01T00:00:01Z"}"#,
+        r#"{"type":"user","uuid":"u2","message":{"role":"user","content":"/model claude-opus-4-7"},"timestamp":"2025-01-01T00:00:02Z"}"#,
+        r#"{"type":"assistant","message":{"role":"assistant","model":"<synthetic>","content":[{"type":"text","text":"Set model to claude-opus-4-7"}]},"timestamp":"2025-01-01T00:00:03Z"}"#,
+        r#"{"type":"user","uuid":"u3","message":{"role":"user","content":"/effort high"},"timestamp":"2025-01-01T00:00:04Z"}"#,
+        r#"{"type":"assistant","message":{"role":"assistant","model":"<synthetic>","content":[{"type":"text","text":"Set effort to high"}]},"timestamp":"2025-01-01T00:00:05Z"}"#,
+        r#"{"type":"user","uuid":"u4","message":{"role":"user","content":"another real question"},"timestamp":"2025-01-01T00:00:06Z"}"#,
+        r#"{"type":"assistant","message":{"role":"assistant","model":"claude-opus-4-7","content":[{"type":"text","text":"another real answer"}]},"timestamp":"2025-01-01T00:00:07Z"}"#,
+    ]);
+
+    assert_eq!(head.message_count, 4);
+}
+
+#[test]
+fn the_head_of_a_chip_only_session_is_empty() {
+    let head = head_of(&[
+        r#"{"type":"user","uuid":"u1","message":{"role":"user","content":"/effort high"},"timestamp":"2025-01-01T00:00:00Z"}"#,
+        r#"{"type":"assistant","message":{"role":"assistant","model":"<synthetic>","content":[{"type":"text","text":"Set effort to high"}]},"timestamp":"2025-01-01T00:00:01Z"}"#,
+    ]);
+
+    assert_eq!(head.message_count, 0);
+}
+
+#[test]
+fn the_head_counts_a_folded_turn_like_the_transcript() {
+    let (head, transcript_len) = head_matches_transcript(&TURN_OF_THREE_RESPONSES);
+
+    assert_eq!(transcript_len, 4);
+    assert_eq!(head.message_count, transcript_len);
+}
+
+#[test]
+fn the_head_counts_a_repeated_tool_call_like_the_transcript() {
+    let (head, transcript_len) = head_matches_transcript(&[
+        r#"{"type":"user","message":{"role":"user","content":"read twice"}}"#,
+        r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"Read","input":{}}]}}"#,
+        r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"first"}]}}"#,
+        r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_2","name":"Read","input":{}}]}}"#,
+    ]);
+
+    assert_eq!(transcript_len, 2);
+    assert_eq!(head.message_count, transcript_len);
+}
+
+#[test]
+fn the_head_leaves_a_sidechain_line_out_like_the_transcript() {
+    let mut lines: Vec<&str> = MAIN_TRANSCRIPT[..2].to_vec();
+    lines.extend(SUBAGENT_FILE);
+    lines.extend(&MAIN_TRANSCRIPT[2..]);
+
+    let (head, transcript_len) = head_matches_transcript(&lines);
+
+    assert_eq!(transcript_len, 2);
+    assert_eq!(head.message_count, transcript_len);
+    assert_eq!(head.first_user_text, "delegate");
+}
+
+#[test]
+fn the_head_counts_neither_a_turn_origin_row_nor_uses_it_as_the_first_user_text() {
+    let head = head_of(&[
+        SCHEDULED_TURN_LINE,
+        r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"CRONFIRED"}]},"timestamp":"2026-11-06T17:28:01Z"}"#,
+        r#"{"type":"user","uuid":"u1","message":{"role":"user","content":"first typed question"},"timestamp":"2026-11-06T17:29:00Z"}"#,
+    ]);
+
+    assert_eq!(head.first_user_text, "first typed question");
+    assert_eq!(head.message_count, 2);
+}
+
+#[test]
+fn the_head_counts_a_restored_command_line_but_not_a_turn_origin_row() {
+    let head = head_of(&[
+        SKILL_COMMAND_LINE,
+        r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"REVIEWED"}]},"timestamp":"2026-11-06T17:20:05Z"}"#,
+        SCHEDULED_TURN_LINE,
+        r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"CRONFIRED"}]},"timestamp":"2026-11-06T17:28:01Z"}"#,
+    ]);
+
+    assert_eq!(head.first_user_text, "/review the branch");
+    assert_eq!(head.message_count, 3);
+}
+
+#[test]
+fn the_sessions_dir_follows_the_workspace_dir_resolution() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::create_dir_all(tmp.path().join("projects").join("-other")).unwrap();
+
+    assert_eq!(
+        session_dir(tmp.path()),
+        tmp.path().join("projects").join("-other")
+    );
+}

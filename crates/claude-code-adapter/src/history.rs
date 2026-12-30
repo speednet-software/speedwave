@@ -25,10 +25,31 @@ const MAX_TRANSCRIPT_LINES: usize = 10_000;
 
 const SYNTHETIC_MODEL: &str = "<synthetic>";
 
+/// Why a Claude Code transcript could not be read.
 #[derive(Debug)]
-pub(crate) struct HistoryError {
+pub struct HistoryError {
     code: OperationErrorCode,
     message: &'static str,
+}
+
+/// What the opening lines of a transcript show of a conversation, counted as the history list counts.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct TranscriptHead {
+    /// Messages of the rebuilt conversation, leaving out control chips and turn-origin rows.
+    pub message_count: usize,
+    /// Counted messages that a person wrote.
+    pub user_message_count: usize,
+    /// Text of the first counted user message, empty when there is none.
+    pub first_user_text: String,
+    /// Timestamp of the last counted message that has one.
+    pub last_timestamp: Option<String>,
+}
+
+#[derive(Default)]
+struct HeadTally {
+    dedupe: TranscriptDedupe,
+    previous: Option<HistoryMessage>,
+    head: TranscriptHead,
 }
 
 #[derive(Default)]
@@ -57,6 +78,39 @@ impl fmt::Display for HistoryError {
 }
 
 impl std::error::Error for HistoryError {}
+
+impl HeadTally {
+    fn record(&mut self, line: &str) {
+        let Some((parsed, msg)) = counted_candidate(line) else {
+            return;
+        };
+        if is_control_chip_user(&msg) || is_turn_origin_message(&msg) {
+            self.previous = None;
+        } else if self.admits(&parsed, &msg) {
+            self.count(msg);
+        }
+    }
+
+    fn admits(&mut self, parsed: &serde_json::Value, msg: &HistoryMessage) -> bool {
+        !is_synthetic_chip_reply(msg) && self.dedupe.admit(parsed, msg, self.head.message_count)
+    }
+
+    fn count(&mut self, msg: HistoryMessage) {
+        if !self.previous.as_ref().is_some_and(|p| joins_turn(p, &msg)) {
+            self.head.message_count += 1;
+        }
+        if msg.role == HistoryRole::User {
+            self.head.user_message_count += 1;
+        }
+        if msg.timestamp.is_some() {
+            self.head.last_timestamp.clone_from(&msg.timestamp);
+        }
+        if self.head.first_user_text.is_empty() && msg.role == HistoryRole::User {
+            self.head.first_user_text.clone_from(&msg.content);
+        }
+        self.previous = Some(msg);
+    }
+}
 
 impl TranscriptDedupe {
     fn admit(&mut self, parsed: &serde_json::Value, msg: &HistoryMessage, position: usize) -> bool {
@@ -98,7 +152,8 @@ impl TranscriptDedupe {
     }
 }
 
-pub(crate) fn read_conversation(
+/// Rebuilds the conversation of a session from the transcript Claude Code wrote under `config_dir`.
+pub fn read_conversation(
     config_dir: &Path,
     session_id: &str,
 ) -> Result<Vec<HistoryMessage>, HistoryError> {
@@ -149,6 +204,33 @@ pub(crate) fn read_conversation(
 
     log::debug!("read conversation messages={}", messages.len());
     Ok(messages)
+}
+
+/// Counts the messages and finds the first user text in the given transcript lines.
+pub fn summarize_transcript_head<'a>(lines: impl IntoIterator<Item = &'a str>) -> TranscriptHead {
+    let mut tally = HeadTally::default();
+    for line in lines {
+        tally.record(line);
+    }
+    tally.head
+}
+
+/// Directory under `config_dir` that holds the session transcripts of the workspace.
+pub fn session_dir(config_dir: &Path) -> PathBuf {
+    resolve_workspace_dir(&config_dir.join("projects"))
+}
+
+fn counted_candidate(line: &str) -> Option<(serde_json::Value, HistoryMessage)> {
+    let parsed = parse_jsonl_line(line).filter(|p| !is_sidechain_event(p));
+    let msg = parsed.as_ref().and_then(parse_jsonl_entry);
+    parsed.zip(msg)
+}
+
+fn is_turn_origin_message(msg: &HistoryMessage) -> bool {
+    matches!(
+        msg.blocks.as_deref(),
+        Some([HistoryBlock::TurnOrigin { .. }])
+    )
 }
 
 fn validate_session_id(id: &str) -> Result<(), HistoryError> {
