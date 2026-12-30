@@ -62,4 +62,4 @@ This section previously claimed that no proxy-side detokenization existed and th
 - `.claude/rules/ssot-registry.md` — `rules.yaml` and `default_policy_json()` entries.
 - `.claude/rules/alignments.md` — the `pii_category_serde_matches_policy_engine_ts` removal note and the currently-broken `pii_category_matches_models_security_policy_ts` note.
 
-**Amendment (2026-12-29, [ADR-143](ADR-143-harness-plugins-and-the-harness-protocol.md)):** the Desktop files named in the list of `compile_policy_v2` references are now `chat.rs`, `chat_chunk.rs`, `claude_history.rs` and `history.rs`; the harness-side parsing moved to the adapter and carries no policy reference.
+**Amendment (2026-12-29, [ADR-143](ADR-143-harness-plugins-and-the-harness-protocol.md)):** the Desktop files named in the list of `compile_policy_v2` references are now `chat.rs`, `chat_chunk.rs` and `history.rs`; the harness-side parsing moved to the adapter and carries no policy reference.
