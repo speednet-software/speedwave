@@ -64,24 +64,24 @@ export async function ensureProjectRunning(
   await (await $('[data-testid="nav-chat"]')).click();
   await $('[data-testid="chat-tabs"]').waitForExist({
     timeout: 30_000,
-    timeoutMsg: 'chat tab bar never appeared',
+    timeoutMsg:
+      'chat tab bar never appeared: the active tab must not be in a project that shows no_provider, auth_required or apply_required',
   });
   const tabsBefore = await chatTabCount();
   await openTabIn(project);
-  await waitForChatTabCount(tabsBefore + 1, `no tab opened in '${project}'`);
+  await closeOpenedTab(tabsBefore, project);
   await browser.waitUntil(async () => await containersRunning(project), {
     timeout: startTimeoutMs,
     interval: 5_000,
     timeoutMsg: `the tab opened in '${project}' did not start its containers within ${startTimeoutMs}ms`,
   });
   await waitForHealthy(project);
-  await (
-    await $('[data-testid="chat-tab"][data-active="true"] [data-testid="chat-tab-close"]')
-  ).click();
-  await waitForChatTabCount(tabsBefore, `the tab opened in '${project}' did not close`);
 }
 
 async function openTabIn(project: string): Promise<void> {
+  if (!(await $('[data-testid="chat-tabs-new-menu"]').isEnabled())) {
+    throw new Error(`cannot open a tab in '${project}': the chat tab limit is reached`);
+  }
   const item = `[data-testid="chat-tabs-menu-item"][data-project="${project}"]`;
   await browser.waitUntil(
     async () => {
@@ -101,13 +101,27 @@ async function openTabIn(project: string): Promise<void> {
   );
 }
 
-async function chatTabCount(): Promise<number> {
-  return (await $$('[data-testid="chat-tab"]').getElements()).length;
+async function closeOpenedTab(tabsBefore: number, project: string): Promise<void> {
+  let opened = false;
+  await browser.waitUntil(
+    async () => {
+      if (!(await $('[data-testid="chat-tabs"]').isExisting())) return true;
+      if ((await chatTabCount()) <= tabsBefore) return opened;
+      opened = true;
+      const close = await $(
+        '[data-testid="chat-tab"][data-active="true"] [data-testid="chat-tab-close"]'
+      );
+      if (await close.isExisting()) await close.click();
+      return false;
+    },
+    {
+      timeout: 15_000,
+      interval: 250,
+      timeoutMsg: `the tab opened in '${project}' did not open and close`,
+    }
+  );
 }
 
-async function waitForChatTabCount(count: number, timeoutMsg: string): Promise<void> {
-  await browser.waitUntil(async () => (await chatTabCount()) === count, {
-    timeout: 15_000,
-    timeoutMsg,
-  });
+async function chatTabCount(): Promise<number> {
+  return (await $$('[data-testid="chat-tab"]').getElements()).length;
 }
