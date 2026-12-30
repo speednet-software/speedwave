@@ -14,10 +14,12 @@ use axum::{
 
 mod audit;
 mod caller_auth;
+mod codec;
 mod config;
 mod count_tokens;
 mod forward;
 mod git;
+mod headers;
 mod keys;
 mod ner;
 mod pii;
@@ -28,7 +30,7 @@ pub(crate) mod usage;
 use config::Config;
 
 /// Header the `claude` container sends with the per-project caller secret.
-const CALLER_AUTH_HEADER: &str = "x-speedwave-proxy-auth";
+pub(crate) const CALLER_AUTH_HEADER: &str = "x-speedwave-proxy-auth";
 
 const MAX_REQUEST_BODY_BYTES: usize = 32 * 1024 * 1024;
 
@@ -60,6 +62,7 @@ fn build_router(cfg: Arc<Config>) -> Router {
     let guarded = Router::new()
         .route("/v1/messages", post(forward::messages))
         .route("/v1/messages/count_tokens", post(count_tokens::shim))
+        .route("/r/{route}/v1/responses", post(forward::responses))
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
         .route_layer(middleware::from_fn_with_state(
             cfg.clone(),
@@ -343,6 +346,7 @@ mod tests {
                 provider_kind: "local".to_string(),
                 provider_id: "local".to_string(),
                 headers: Default::default(),
+                format: crate::codec::Format::Messages,
             }],
             usage_path,
             ..Default::default()
@@ -934,6 +938,7 @@ mod tests {
             provider_kind: "anthropic_oauth".to_string(),
             provider_id: "anthropic".to_string(),
             headers: Default::default(),
+            format: crate::codec::Format::Messages,
         });
         let app = build_router(Arc::new(cfg));
 
@@ -1109,6 +1114,7 @@ mod tests {
             provider_kind: "openrouter".to_string(),
             provider_id: "my-or".to_string(),
             headers: Default::default(),
+            format: crate::codec::Format::Messages,
         });
         cfg.audit_dir = Some(audit_dir.path().to_path_buf());
         let app = build_router(Arc::new(cfg));
@@ -1168,6 +1174,7 @@ mod tests {
             provider_kind: "anthropic_oauth".to_string(),
             provider_id: "anthropic".to_string(),
             headers: Default::default(),
+            format: crate::codec::Format::Messages,
         });
         let app = build_router(Arc::new(cfg));
 
@@ -1315,7 +1322,14 @@ mod tests {
         let key = speedwave_pii_engine::EngineKey::from_bytes([9u8; 32]);
 
         let mut body = serde_json::json!({"system": "Contact bob@example.com at Coca-Cola"});
-        crate::pii::scan_request_with_external(&policy, &key, &mut body, None).unwrap();
+        crate::pii::scan_request_with_external(
+            &crate::codec::MESSAGES,
+            &policy,
+            &key,
+            &mut body,
+            None,
+        )
+        .unwrap();
         let upstream_echo = body["system"].as_str().unwrap().to_string();
         assert!(upstream_echo.contains("[EMAIL:TOKEN_"));
         assert!(upstream_echo.contains("Brandex"));
@@ -1395,7 +1409,14 @@ mod tests {
 
         let original = "Contact user.ee7b972986@example.com at Coca-Cola";
         let mut body = serde_json::json!({ "system": original });
-        crate::pii::scan_request_with_external(&policy, &key, &mut body, None).unwrap();
+        crate::pii::scan_request_with_external(
+            &crate::codec::MESSAGES,
+            &policy,
+            &key,
+            &mut body,
+            None,
+        )
+        .unwrap();
         let upstream_echo = body["system"].as_str().unwrap().to_string();
         assert!(upstream_echo.contains("[EMAIL:TOKEN_"));
         assert!(upstream_echo.contains("Brandex"));
@@ -1576,7 +1597,7 @@ mod tests {
         );
         assert_eq!(
             forwarded["system"], "Jan Kowalski",
-            "the client's scaffolding goes upstream verbatim (SPEED-521): sealing it made \
+            "the client's scaffolding goes upstream verbatim: sealing it made \
              Anthropic reject the OAuth leg"
         );
         let rows = audit_rows(audit_dir.path());
@@ -1648,6 +1669,277 @@ mod tests {
         assert_eq!(
             audit_rows(audit_dir.path())[0]["category"],
             "NER_UNAVAILABLE"
+        );
+    }
+
+    type CapturedRequest = std::sync::Arc<tokio::sync::Mutex<Option<(HeaderMap, Vec<u8>)>>>;
+
+    async fn spawn_responses_backend(
+        status: u16,
+        content_type: &'static str,
+        body: String,
+    ) -> (std::net::SocketAddr, CapturedRequest) {
+        use axum::response::IntoResponse;
+        let captured: CapturedRequest = Default::default();
+        let for_handler = captured.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let app = axum::Router::new().route(
+                "/responses",
+                axum::routing::post(move |headers: HeaderMap, request: Bytes| {
+                    let captured = for_handler.clone();
+                    let body = body.clone();
+                    async move {
+                        *captured.lock().await = Some((headers, request.to_vec()));
+                        (
+                            StatusCode::from_u16(status).unwrap(),
+                            [(axum::http::header::CONTENT_TYPE, content_type)],
+                            body,
+                        )
+                            .into_response()
+                    }
+                }),
+            );
+            axum::serve(listener, app).await.unwrap();
+        });
+        (addr, captured)
+    }
+
+    fn responses_config(addr: &std::net::SocketAddr, usage_path: std::path::PathBuf) -> Config {
+        use crate::router::{Auth, BareAuth, Route};
+        Config {
+            routes: vec![
+                Route {
+                    prefix: "chatgpt".to_string(),
+                    base_url: format!("http://{addr}"),
+                    auth: Auth::Bare(BareAuth::Passthrough),
+                    provider_kind: "openai_chatgpt".to_string(),
+                    provider_id: "chatgpt".to_string(),
+                    headers: Default::default(),
+                    format: crate::codec::Format::Responses,
+                },
+                Route {
+                    prefix: "local".to_string(),
+                    base_url: format!("http://{addr}"),
+                    auth: Auth::Bare(BareAuth::None),
+                    provider_kind: "local".to_string(),
+                    provider_id: "local".to_string(),
+                    headers: Default::default(),
+                    format: crate::codec::Format::Messages,
+                },
+            ],
+            usage_path,
+            ..Default::default()
+        }
+    }
+
+    async fn post_responses(app: Router, route: &str, body: String) -> Response {
+        app.oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/r/{route}/v1/responses"))
+                .header("content-type", "application/json")
+                .header("authorization", "Bearer chatgpt-REAL")
+                .header("chatgpt-account-id", "acct-1")
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+    }
+
+    async fn body_text(resp: Response) -> String {
+        String::from_utf8_lossy(&resp.into_body().collect().await.unwrap().to_bytes()).into_owned()
+    }
+
+    fn sse(frames: &[serde_json::Value]) -> String {
+        frames
+            .iter()
+            .map(|frame| {
+                format!(
+                    "event: {}\ndata: {frame}\n\n",
+                    frame["type"].as_str().unwrap()
+                )
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn responses_route_masks_the_request_detokenizes_the_stream_and_logs_usage() {
+        let policy =
+            speedwave_pii_engine::compile_policy_v3(&speedwave_pii_engine::default_policy_json())
+                .unwrap();
+        let key = speedwave_pii_engine::EngineKey::from_bytes([9u8; 32]);
+        let request = serde_json::json!({
+            "model": "gpt-5.5",
+            "stream": true,
+            "input": [{"type": "message", "role": "user", "content": [
+                {"type": "input_text", "text": "mail bob.5f6a7b8c9d@example.com"}
+            ]}]
+        });
+        let mut masked = request.clone();
+        crate::pii::scan_request_with_external(
+            &crate::codec::RESPONSES,
+            &policy,
+            &key,
+            &mut masked,
+            None,
+        )
+        .unwrap();
+        let echoed = masked["input"][0]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let upstream_stream = sse(&[
+            serde_json::json!({"type": "response.created", "response": {"id": "resp_1", "usage": null}}),
+            serde_json::json!({"type": "response.output_text.delta", "item_id": "m", "content_index": 0, "delta": echoed}),
+            serde_json::json!({"type": "response.output_text.done", "item_id": "m", "content_index": 0, "text": echoed}),
+            serde_json::json!({"type": "response.completed", "response": {"id": "resp_1", "output": [], "usage": {
+                "input_tokens": 120, "input_tokens_details": {"cached_tokens": 20},
+                "output_tokens": 9, "output_tokens_details": {"reasoning_tokens": 4}}}}),
+        ]);
+        let (addr, captured) =
+            spawn_responses_backend(200, "text/event-stream", upstream_stream).await;
+        let usage_dir = tempfile::tempdir().unwrap();
+        let usage_path = usage_dir.path().join("usage.jsonl");
+        let mut cfg = responses_config(&addr, usage_path.clone());
+        cfg.pii = Arc::new(crate::pii::PiiEngineState::Ready { policy, key });
+
+        let resp =
+            post_responses(build_router(Arc::new(cfg)), "chatgpt", request.to_string()).await;
+
+        assert_eq!(resp.status(), 200);
+        let text = body_text(resp).await;
+        assert_eq!(text.matches("bob.5f6a7b8c9d@example.com").count(), 2);
+        assert!(
+            !text.contains("TOKEN_"),
+            "no token may reach the harness: {text}"
+        );
+        let (upstream_headers, upstream_body) = captured.lock().await.clone().unwrap();
+        let upstream_body = String::from_utf8(upstream_body).unwrap();
+        assert!(upstream_body.contains("[EMAIL:TOKEN_"));
+        assert!(!upstream_body.contains("bob.5f6a7b8c9d@example.com"));
+        assert_eq!(upstream_headers["authorization"], "Bearer chatgpt-REAL");
+        assert_eq!(upstream_headers["chatgpt-account-id"], "acct-1");
+        let lines = wait_for_usage_lines(&usage_path).await;
+        let usage: serde_json::Value = serde_json::from_str(&lines[0]).unwrap();
+        assert_eq!(usage["status"], "success");
+        assert_eq!(usage["model"], "gpt-5.5");
+        assert_eq!(usage["response_id"], "resp_1");
+        assert_eq!(usage["provider_kind"], "openai_chatgpt");
+        assert_eq!(usage["prompt_tokens"], 100);
+        assert_eq!(usage["cache_read"], 20);
+        assert_eq!(usage["completion_tokens"], 9);
+        assert_eq!(usage["reasoning_tokens"], 4);
+        assert!(usage["ttft_ms"].is_u64());
+    }
+
+    #[tokio::test]
+    async fn responses_upstream_401_and_429_reach_the_harness_and_count_as_failures() {
+        for status in [401u16, 429] {
+            let error = r#"{"error":{"message":"rejected upstream","code":"denied"}}"#;
+            let (addr, _) =
+                spawn_responses_backend(status, "application/json", error.to_string()).await;
+            let usage_dir = tempfile::tempdir().unwrap();
+            let usage_path = usage_dir.path().join("usage.jsonl");
+            let cfg = responses_config(&addr, usage_path.clone());
+
+            let resp = post_responses(
+                build_router(Arc::new(cfg)),
+                "chatgpt",
+                r#"{"model":"gpt-5.5","input":"hi"}"#.to_string(),
+            )
+            .await;
+
+            assert_eq!(resp.status(), status);
+            assert_eq!(body_text(resp).await, error);
+            let lines = wait_for_usage_lines(&usage_path).await;
+            assert_eq!(lines.len(), 1, "status {status}: {lines:?}");
+            let usage: serde_json::Value = serde_json::from_str(&lines[0]).unwrap();
+            assert_eq!(usage["status"], "failure", "status {status}");
+        }
+    }
+
+    #[tokio::test]
+    async fn responses_route_is_chosen_by_path_prefix_among_routes_of_its_format() {
+        let (addr, _) = spawn_responses_backend(200, "text/event-stream", String::new()).await;
+        let cfg = Arc::new(responses_config(
+            &addr,
+            tempfile::tempdir().unwrap().path().join("u.jsonl"),
+        ));
+        let body = r#"{"model":"gpt-5.5","input":"hi"}"#;
+
+        let unknown = post_responses(build_router(cfg.clone()), "nowhere", body.to_string()).await;
+        let other_format =
+            post_responses(build_router(cfg.clone()), "local", body.to_string()).await;
+        let messages_to_responses_route = build_router(cfg)
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/messages")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"model":"chatgpt/gpt-5.5","messages":[]}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
+        assert_eq!(other_format.status(), StatusCode::NOT_FOUND);
+        assert_eq!(messages_to_responses_route.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn responses_route_needs_the_caller_token_and_refuses_websocket_upgrades() {
+        let dir = tempfile::tempdir().unwrap();
+        let (addr, _) = spawn_responses_backend(200, "text/event-stream", String::new()).await;
+        let cfg = Arc::new(Config {
+            caller_token_file: caller_file(dir.path(), "secret-abc"),
+            ..responses_config(&addr, dir.path().join("u.jsonl"))
+        });
+
+        let anonymous =
+            post_responses(build_router(cfg.clone()), "chatgpt", "{}".to_string()).await;
+        let upgrade = build_router(cfg)
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/r/chatgpt/v1/responses")
+                    .header(CALLER_AUTH_HEADER, "secret-abc")
+                    .header("connection", "upgrade")
+                    .header("upgrade", "websocket")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(upgrade.status(), StatusCode::METHOD_NOT_ALLOWED);
+    }
+
+    #[tokio::test]
+    async fn a_responses_body_has_the_same_cap_as_a_messages_body() {
+        let post = |bytes: usize| async move {
+            build_router(test_config())
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/r/chatgpt/v1/responses")
+                        .header("content-type", "application/json")
+                        .body(Body::from(vec![b'x'; bytes]))
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+                .status()
+        };
+
+        assert_eq!(post(MAX_REQUEST_BODY_BYTES).await, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            post(MAX_REQUEST_BODY_BYTES + 1).await,
+            StatusCode::PAYLOAD_TOO_LARGE
         );
     }
 }

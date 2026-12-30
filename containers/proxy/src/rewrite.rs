@@ -1,13 +1,14 @@
 //! SSE-event-aware inbound response rewrite: keywords are unmasked and PII spans
-//! detokenized on the DECODED delta text, so a span split across `content_block_delta`
-//! events still matches (raw-byte rewriting misses it — the halves are separated by
-//! SSE/JSON framing). Non-SSE bodies fall back to whole-body buffering.
+//! detokenized on the DECODED delta text, so a span split across delta events still
+//! matches (raw-byte rewriting misses it, the halves are separated by SSE/JSON framing).
+//! Non-SSE bodies fall back to whole-body buffering. The wire format comes from the codec.
 
-use std::collections::BTreeMap;
 use std::fmt;
 
+use serde_json::Value;
 use speedwave_pii_engine::{CompiledKeyword, DetokenizeError, EngineKey};
 
+use crate::codec::{Codec, Fragment, FrameRole, LeafClass, Scope, StreamKey, TextClass};
 use crate::pii::{
     safe_prefix_len, unmask_and_detokenize_json_fragment, unmask_and_detokenize_response,
     ResponseRewriteBuffer,
@@ -46,88 +47,25 @@ impl From<DetokenizeError> for RewriteError {
     }
 }
 
-/// The text-carrying `content_block_delta` kinds the rewriter transforms.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum DeltaKind {
-    Text,
-    InputJson,
-    Thinking,
-}
-
-impl DeltaKind {
-    fn from_wire(delta_type: &str) -> Option<Self> {
-        match delta_type {
-            "text_delta" => Some(Self::Text),
-            "input_json_delta" => Some(Self::InputJson),
-            "thinking_delta" => Some(Self::Thinking),
-            _ => None,
-        }
-    }
-
-    fn wire(self) -> &'static str {
-        match self {
-            Self::Text => "text_delta",
-            Self::InputJson => "input_json_delta",
-            Self::Thinking => "thinking_delta",
-        }
-    }
-
-    fn payload_key(self) -> &'static str {
-        match self {
-            Self::Text => "text",
-            Self::InputJson => "partial_json",
-            Self::Thinking => "thinking",
-        }
-    }
-}
-
-/// Per-content-block rolling buffer of decoded, not-yet-emitted delta text.
-struct BlockBuffer {
-    kind: DeltaKind,
+struct Held {
+    key: StreamKey,
+    payload: &'static str,
+    class: TextClass,
+    template: Value,
     pending: String,
-    extras: FrameExtras,
 }
 
-#[derive(Default, Clone)]
-struct FrameExtras {
-    top: serde_json::Map<String, serde_json::Value>,
-    delta: serde_json::Map<String, serde_json::Value>,
-}
-
-impl FrameExtras {
-    fn capture(frame: &serde_json::Value, payload_key: &str) -> Self {
-        let mut extras = Self::default();
-        if let Some(map) = frame.as_object() {
-            for (k, v) in map {
-                if k != "type" && k != "index" && k != "delta" {
-                    extras.top.insert(k.clone(), v.clone());
-                }
-            }
-        }
-        if let Some(map) = frame.get("delta").and_then(|d| d.as_object()) {
-            for (k, v) in map {
-                if k != "type" && k != payload_key {
-                    extras.delta.insert(k.clone(), v.clone());
-                }
-            }
-        }
-        extras
-    }
-}
-
-/// Applies the inbound transform appropriate for the delta kind: `partial_json` content is
-/// serialized JSON, so its replacements are additionally JSON-string-escaped.
+/// Applies the inbound transform appropriate for the text class: serialized JSON gets its
+/// replacements additionally JSON-string-escaped.
 fn transform(
-    kind: DeltaKind,
+    class: TextClass,
     text: &str,
     keywords: &[CompiledKeyword],
     key: &EngineKey,
 ) -> Result<String, RewriteError> {
-    let result = match kind {
-        DeltaKind::InputJson => unmask_and_detokenize_json_fragment(text, keywords, key),
-        DeltaKind::Text | DeltaKind::Thinking => {
-            unmask_and_detokenize_response(text, keywords, key)
-        }
+    let result = match class {
+        TextClass::JsonFragment => unmask_and_detokenize_json_fragment(text, keywords, key),
+        TextClass::Plain => unmask_and_detokenize_response(text, keywords, key),
     };
     result.map_err(RewriteError::Detokenize)
 }
@@ -147,9 +85,9 @@ enum Inner {
 }
 
 impl ResponseRewriter {
-    pub fn new(is_event_stream: bool) -> Self {
+    pub fn new(codec: &'static dyn Codec, is_event_stream: bool) -> Self {
         let inner = if is_event_stream {
-            Inner::Sse(SseRewriter::default())
+            Inner::Sse(SseRewriter::new(codec))
         } else {
             Inner::Raw {
                 buffer: ResponseRewriteBuffer::new(),
@@ -193,20 +131,33 @@ impl ResponseRewriter {
     }
 }
 
-/// Incremental SSE parser + per-block rewrite state machine. Non-delta events pass through
-/// byte-exact; text-carrying delta events are re-synthesized from transformed decoded text,
-/// holding back only a tail a potential match could still straddle ([`safe_prefix_len`]).
-#[derive(Default)]
+/// Incremental SSE parser + per-stream rewrite state machine. Frames without text pass
+/// through byte-exact; text fragments are re-synthesized from transformed decoded text,
+/// holding back only a tail a potential match could still straddle ([`safe_prefix_len`]);
+/// frames that repeat upstream text are rewritten leaf by leaf.
 struct SseRewriter {
+    codec: &'static dyn Codec,
     line_buf: Vec<u8>,
     event_raw: Vec<u8>,
     event_data: Vec<String>,
     saw_event_name: bool,
     use_event_names: bool,
-    blocks: BTreeMap<u64, BlockBuffer>,
+    held: Vec<Held>,
 }
 
 impl SseRewriter {
+    fn new(codec: &'static dyn Codec) -> Self {
+        Self {
+            codec,
+            line_buf: Vec::new(),
+            event_raw: Vec::new(),
+            event_data: Vec::new(),
+            saw_event_name: false,
+            use_event_names: false,
+            held: Vec::new(),
+        }
+    }
+
     fn push_chunk(
         &mut self,
         chunk: &[u8],
@@ -242,10 +193,7 @@ impl SseRewriter {
         if !self.event_raw.is_empty() || !self.event_data.is_empty() {
             self.on_event_complete(&mut out, keywords, key)?;
         }
-        let indexes: Vec<u64> = self.blocks.keys().copied().collect();
-        for index in indexes {
-            self.flush_block(index, &mut out, keywords, key)?;
-        }
+        self.flush(&Scope::All, &mut out, keywords, key)?;
         Ok(out)
     }
 
@@ -298,137 +246,200 @@ impl SseRewriter {
             out.extend_from_slice(&raw);
             return Ok(());
         }
-        let frame: serde_json::Value = serde_json::from_str(&joined)
+        let frame: Value = serde_json::from_str(&joined)
             .map_err(|_| RewriteError::UnparseableEvent("data content is not valid JSON"))?;
-        match frame.get("type").and_then(|t| t.as_str()) {
-            Some("content_block_delta") => {
-                let index = frame.get("index").and_then(|i| i.as_u64()).unwrap_or(0);
-                let delta_type = frame
-                    .get("delta")
-                    .and_then(|d| d.get("type"))
-                    .and_then(|t| t.as_str())
-                    .unwrap_or("");
-                match DeltaKind::from_wire(delta_type) {
-                    Some(kind) => {
-                        self.use_event_names = had_event_name;
-                        self.rewrite_delta(index, kind, &frame, out, keywords, key)?;
-                    }
-                    None => {
-                        self.flush_block(index, out, keywords, key)?;
-                        out.extend_from_slice(&raw);
-                    }
-                }
+        match self.codec.classify(&frame) {
+            FrameRole::Fragment(fragment) => {
+                self.use_event_names = had_event_name;
+                self.hold(fragment, frame, out, keywords, key)?;
             }
-            Some("content_block_stop") => {
-                let index = frame.get("index").and_then(|i| i.as_u64()).unwrap_or(0);
-                self.flush_block(index, out, keywords, key)?;
-                self.blocks.remove(&index);
+            FrameRole::Boundary(scope) => {
+                self.flush(&scope, out, keywords, key)?;
                 out.extend_from_slice(&raw);
             }
-            _ => out.extend_from_slice(&raw),
+            FrameRole::Whole(scope) => {
+                self.flush(&scope, out, keywords, key)?;
+                self.use_event_names = had_event_name;
+                self.rewrite_whole(frame, &raw, out, keywords, key)?;
+            }
+            FrameRole::Passthrough => out.extend_from_slice(&raw),
         }
         Ok(())
     }
 
-    /// Buffers a known delta's payload and emits the transformed safe prefix, holding back
-    /// only a tail a split token span or keyword alias could still be growing into.
-    fn rewrite_delta(
+    /// Buffers a fragment's text and emits the transformed safe prefix, holding back only a
+    /// tail a split token span or keyword alias could still be growing into.
+    fn hold(
         &mut self,
-        index: u64,
-        kind: DeltaKind,
-        frame: &serde_json::Value,
+        fragment: Fragment,
+        frame: Value,
         out: &mut Vec<u8>,
         keywords: &[CompiledKeyword],
         key: &EngineKey,
     ) -> Result<(), RewriteError> {
-        let payload = frame
-            .get("delta")
-            .and_then(|d| d.get(kind.payload_key()))
-            .and_then(|p| p.as_str())
+        let Fragment {
+            key: stream,
+            payload,
+            class,
+        } = fragment;
+        let text = frame
+            .pointer(payload)
+            .and_then(Value::as_str)
             .ok_or(RewriteError::UnparseableEvent(
                 "delta payload is not a string",
-            ))?;
-        if self.blocks.get(&index).is_some_and(|b| b.kind != kind) {
-            self.flush_block(index, out, keywords, key)?;
-            self.blocks.remove(&index);
+            ))?
+            .to_string();
+        let changed_kind = self
+            .held
+            .iter()
+            .any(|h| h.key == stream && (h.payload != payload || h.class != class));
+        if changed_kind {
+            self.flush_matching(|h| h.key == stream, out, keywords, key)?;
         }
-        let block = self.blocks.entry(index).or_insert_with(|| BlockBuffer {
-            kind,
-            pending: String::new(),
-            extras: FrameExtras::default(),
-        });
-        block.extras = FrameExtras::capture(frame, kind.payload_key());
-        block.pending.push_str(payload);
-        let safe = safe_prefix_len(&block.pending, keywords);
+        let position = match self.held.iter().position(|h| h.key == stream) {
+            Some(position) => position,
+            None => {
+                self.held.push(Held {
+                    key: stream,
+                    payload,
+                    class,
+                    template: Value::Null,
+                    pending: String::new(),
+                });
+                self.held.len() - 1
+            }
+        };
+        let held = &mut self.held[position];
+        held.template = frame;
+        held.pending.push_str(&text);
+        let safe = safe_prefix_len(&held.pending, keywords);
         if safe == 0 {
             return Ok(());
         }
-        let tail = block.pending.split_off(safe);
-        let prefix = std::mem::replace(&mut block.pending, tail);
-        let extras = block.extras.clone();
-        let transformed = transform(kind, &prefix, keywords, key)?;
-        if !transformed.is_empty() {
-            self.emit_delta(index, kind, &transformed, &extras, out);
-        }
+        let tail = held.pending.split_off(safe);
+        let prefix = std::mem::replace(&mut held.pending, tail);
+        let transformed = transform(class, &prefix, keywords, key)?;
+        let template = held.template.clone();
+        self.emit_text(template, payload, &transformed, out);
         Ok(())
     }
 
-    /// Transforms and emits whatever text is still held for `index` (block end / stream end).
-    fn flush_block(
+    /// Transforms and emits whatever text is still held for `scope`, then forgets it.
+    fn flush(
         &mut self,
-        index: u64,
+        scope: &Scope,
         out: &mut Vec<u8>,
         keywords: &[CompiledKeyword],
         key: &EngineKey,
     ) -> Result<(), RewriteError> {
-        let (kind, pending, extras) = match self.blocks.get_mut(&index) {
-            Some(block) if !block.pending.is_empty() => (
-                block.kind,
-                std::mem::take(&mut block.pending),
-                block.extras.clone(),
-            ),
-            _ => return Ok(()),
-        };
-        let transformed = transform(kind, &pending, keywords, key)?;
-        if !transformed.is_empty() {
-            self.emit_delta(index, kind, &transformed, &extras, out);
+        self.flush_matching(
+            |h| match scope {
+                Scope::Nothing => false,
+                Scope::Stream(stream) => &h.key.scope == stream,
+                Scope::All => true,
+            },
+            out,
+            keywords,
+            key,
+        )
+    }
+
+    fn flush_matching(
+        &mut self,
+        matches: impl Fn(&Held) -> bool,
+        out: &mut Vec<u8>,
+        keywords: &[CompiledKeyword],
+        key: &EngineKey,
+    ) -> Result<(), RewriteError> {
+        let (flushing, kept): (Vec<Held>, Vec<Held>) = std::mem::take(&mut self.held)
+            .into_iter()
+            .partition(|h| matches(h));
+        self.held = kept;
+        for held in flushing {
+            if held.pending.is_empty() {
+                continue;
+            }
+            let transformed = transform(held.class, &held.pending, keywords, key)?;
+            self.emit_text(held.template, held.payload, &transformed, out);
         }
         Ok(())
     }
 
-    /// Serializes one synthesized delta event, mirroring the upstream `event:`-line style.
-    fn emit_delta(
-        &self,
-        index: u64,
-        kind: DeltaKind,
-        text: &str,
-        extras: &FrameExtras,
+    fn rewrite_whole(
+        &mut self,
+        mut frame: Value,
+        raw: &[u8],
         out: &mut Vec<u8>,
-    ) {
-        let mut delta = extras.delta.clone();
-        delta.insert(
-            "type".to_string(),
-            serde_json::Value::String(kind.wire().to_string()),
-        );
-        delta.insert(
-            kind.payload_key().to_string(),
-            serde_json::Value::String(text.to_string()),
-        );
-        let mut top = extras.top.clone();
-        top.insert(
-            "type".to_string(),
-            serde_json::Value::String("content_block_delta".to_string()),
-        );
-        top.insert("index".to_string(), serde_json::Value::from(index));
-        top.insert("delta".to_string(), serde_json::Value::Object(delta));
-        let frame = serde_json::Value::Object(top);
-        if self.use_event_names {
-            out.extend_from_slice(b"event: content_block_delta\n");
+        keywords: &[CompiledKeyword],
+        key: &EngineKey,
+    ) -> Result<(), RewriteError> {
+        let mut changed = false;
+        rewrite_leaves(self.codec, &mut frame, None, keywords, key, &mut changed)?;
+        if changed {
+            self.emit_frame(&frame, out);
+        } else {
+            out.extend_from_slice(raw);
+        }
+        Ok(())
+    }
+
+    fn emit_text(&self, mut template: Value, payload: &str, text: &str, out: &mut Vec<u8>) {
+        if text.is_empty() {
+            return;
+        }
+        if let Some(slot) = template.pointer_mut(payload) {
+            *slot = Value::String(text.to_string());
+        }
+        self.emit_frame(&template, out);
+    }
+
+    /// Serializes one synthesized event, mirroring the upstream `event:`-line style.
+    fn emit_frame(&self, frame: &Value, out: &mut Vec<u8>) {
+        if let Some(kind) = frame.get("type").and_then(Value::as_str) {
+            if self.use_event_names {
+                out.extend_from_slice(format!("event: {kind}\n").as_bytes());
+            }
         }
         out.extend_from_slice(b"data: ");
         out.extend_from_slice(frame.to_string().as_bytes());
         out.extend_from_slice(b"\n\n");
     }
+}
+
+fn rewrite_leaves(
+    codec: &dyn Codec,
+    value: &mut Value,
+    name: Option<&str>,
+    keywords: &[CompiledKeyword],
+    key: &EngineKey,
+    changed: &mut bool,
+) -> Result<(), RewriteError> {
+    match value {
+        Value::String(text) => {
+            let class = match codec.leaf_class(name) {
+                LeafClass::Skip => return Ok(()),
+                LeafClass::Plain => TextClass::Plain,
+                LeafClass::Json => TextClass::JsonFragment,
+            };
+            let rewritten = transform(class, text, keywords, key)?;
+            if rewritten != *text {
+                *text = rewritten;
+                *changed = true;
+            }
+        }
+        Value::Object(map) => {
+            for (child_name, child) in map.iter_mut() {
+                rewrite_leaves(codec, child, Some(child_name), keywords, key, changed)?;
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                rewrite_leaves(codec, item, name, keywords, key, changed)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 /// Strips an SSE field name plus one optional following space; `None` when the line does
@@ -446,6 +457,7 @@ fn strip_field<'a>(line: &'a [u8], field: &[u8]) -> Option<&'a [u8]> {
 )]
 mod tests {
     use super::*;
+    use crate::codec::{MESSAGES, RESPONSES};
     use speedwave_pii_engine::{compile_policy_v3, default_policy_json, scan_text, CompiledPolicy};
 
     fn default_policy_and_key() -> (CompiledPolicy, EngineKey) {
@@ -529,7 +541,7 @@ mod tests {
         keywords: &[CompiledKeyword],
         key: &EngineKey,
     ) -> Result<String, RewriteError> {
-        let mut rewriter = ResponseRewriter::new(true);
+        let mut rewriter = ResponseRewriter::new(&MESSAGES, true);
         let mut out = Vec::new();
         for part in stream.as_bytes().chunks(chunk) {
             out.extend(rewriter.push_chunk(part, keywords, key)?);
@@ -614,7 +626,7 @@ mod tests {
     fn sse_alias_straddling_emit_boundary_is_held_then_unmasked() {
         let policy = keyword_policy();
         let key = EngineKey::from_bytes([9u8; 32]);
-        let mut rewriter = ResponseRewriter::new(true);
+        let mut rewriter = ResponseRewriter::new(&MESSAGES, true);
 
         let ev1 = delta_event(0, "text_delta", "text", "see Bran", true);
         let out1 = rewriter
@@ -771,7 +783,7 @@ mod tests {
     #[test]
     fn sse_oversized_event_fails_closed() {
         let key = EngineKey::from_bytes([9u8; 32]);
-        let mut rewriter = ResponseRewriter::new(true);
+        let mut rewriter = ResponseRewriter::new(&MESSAGES, true);
         let huge = format!("data: {}", "x".repeat(MAX_BUFFERED_BYTES + 1));
         assert!(matches!(
             rewriter.push_chunk(huge.as_bytes(), &[], &key),
@@ -803,7 +815,7 @@ mod tests {
         let token = token_for(&policy, &key, "user.dd95ef9b85@example.com");
         let body = format!("{{\"content\":[{{\"type\":\"text\",\"text\":\"mail {token}\"}}]}}");
 
-        let mut rewriter = ResponseRewriter::new(false);
+        let mut rewriter = ResponseRewriter::new(&MESSAGES, false);
         let (first, second) = body.as_bytes().split_at(body.len() / 2);
         assert!(rewriter.push_chunk(first, &[], &key).unwrap().is_empty());
         assert!(rewriter.push_chunk(second, &[], &key).unwrap().is_empty());
@@ -935,5 +947,407 @@ mod tests {
             assert_eq!(frame["index"], serde_json::json!(0));
         }
         assert_eq!(delta_text(&out, 0), "write to fixture@example.invalid");
+    }
+
+    fn responses_event(kind: &str, fields: serde_json::Value) -> String {
+        let mut frame = fields;
+        frame["type"] = serde_json::json!(kind);
+        format!("event: {kind}\ndata: {frame}\n\n")
+    }
+
+    fn responses_deltas(kind: &str, item: &str, text: &str, piece: usize) -> String {
+        text.chars()
+            .collect::<Vec<char>>()
+            .chunks(piece)
+            .map(|chars| {
+                responses_event(
+                    kind,
+                    serde_json::json!({
+                        "item_id": item,
+                        "output_index": 0,
+                        "content_index": 0,
+                        "delta": chars.iter().collect::<String>(),
+                    }),
+                )
+            })
+            .collect()
+    }
+
+    fn run_responses(
+        stream: &str,
+        chunk: usize,
+        keywords: &[CompiledKeyword],
+        key: &EngineKey,
+    ) -> Result<String, RewriteError> {
+        let mut rewriter = ResponseRewriter::new(&RESPONSES, true);
+        let mut out = Vec::new();
+        for part in stream.as_bytes().chunks(chunk) {
+            out.extend(rewriter.push_chunk(part, keywords, key)?);
+        }
+        out.extend(rewriter.finish(keywords, key)?);
+        Ok(String::from_utf8(out).expect("output is valid utf8"))
+    }
+
+    fn frames_of(output: &str, kind: &str) -> Vec<serde_json::Value> {
+        output
+            .lines()
+            .filter_map(|line| line.strip_prefix("data: "))
+            .filter_map(|data| serde_json::from_str::<serde_json::Value>(data).ok())
+            .filter(|frame| frame["type"] == kind)
+            .collect()
+    }
+
+    fn joined_deltas(output: &str, kind: &str) -> String {
+        frames_of(output, kind)
+            .iter()
+            .filter_map(|frame| frame["delta"].as_str())
+            .collect()
+    }
+
+    const ADA: &str = "ada.9f3c21b7e4@example.com";
+
+    #[test]
+    fn responses_text_split_across_deltas_is_detokenized_in_every_frame_that_repeats_it() {
+        let (policy, key) = default_policy_and_key();
+        let text = format!("write to {} now", token_for(&policy, &key, ADA));
+        let message = |text: &str| {
+            serde_json::json!({
+                "id": "msg_1",
+                "type": "message",
+                "content": [{"type": "output_text", "text": text}]
+            })
+        };
+        let stream = [
+            responses_deltas("response.output_text.delta", "msg_1", &text, 3),
+            responses_event(
+                "response.output_text.done",
+                serde_json::json!({"item_id": "msg_1", "content_index": 0, "text": text}),
+            ),
+            responses_event(
+                "response.content_part.done",
+                serde_json::json!({"item_id": "msg_1", "part": {"type": "output_text", "text": text}}),
+            ),
+            responses_event(
+                "response.output_item.done",
+                serde_json::json!({"item": message(&text)}),
+            ),
+            responses_event(
+                "response.completed",
+                serde_json::json!({"response": {"id": "resp_1", "output": [message(&text)]}}),
+            ),
+        ]
+        .concat();
+
+        let out = run_responses(&stream, 7, &[], &key).unwrap();
+
+        let expected = format!("write to {ADA} now");
+        assert_eq!(joined_deltas(&out, "response.output_text.delta"), expected);
+        let done = &frames_of(&out, "response.output_text.done")[0];
+        assert_eq!(done["text"], expected);
+        let part = &frames_of(&out, "response.content_part.done")[0];
+        assert_eq!(part["part"]["text"], expected);
+        let item = &frames_of(&out, "response.output_item.done")[0];
+        assert_eq!(item["item"]["content"][0]["text"], expected);
+        let completed = &frames_of(&out, "response.completed")[0];
+        assert_eq!(
+            completed["response"]["output"][0]["content"][0]["text"],
+            expected
+        );
+        assert!(
+            !out.contains("TOKEN_"),
+            "no token may reach the harness: {out}"
+        );
+    }
+
+    #[test]
+    fn responses_tool_arguments_stay_valid_json_in_deltas_and_in_the_done_frames() {
+        let policy = secret_policy();
+        let key = EngineKey::from_bytes([9u8; 32]);
+        let plaintext = "BEGIN\"x\ny\\zEND";
+        let token = token_for(&policy, &key, plaintext);
+        let arguments = serde_json::json!({"content": token}).to_string();
+        let call = |arguments: &str| serde_json::json!({"id": "fc_1", "type": "function_call", "call_id": "call_1", "arguments": arguments});
+        let stream = [
+            responses_deltas(
+                "response.function_call_arguments.delta",
+                "fc_1",
+                &arguments,
+                4,
+            ),
+            responses_event(
+                "response.function_call_arguments.done",
+                serde_json::json!({"item_id": "fc_1", "arguments": arguments}),
+            ),
+            responses_event(
+                "response.output_item.done",
+                serde_json::json!({"item": call(&arguments)}),
+            ),
+            responses_event(
+                "response.completed",
+                serde_json::json!({"response": {"output": [call(&arguments)]}}),
+            ),
+        ]
+        .concat();
+
+        let out = run_responses(&stream, 64 * 1024, &[], &key).unwrap();
+
+        let from_deltas = joined_deltas(&out, "response.function_call_arguments.delta");
+        let reassembled: serde_json::Value = serde_json::from_str(&from_deltas).unwrap();
+        assert_eq!(reassembled["content"], plaintext);
+        let in_frame = |frame: &serde_json::Value| -> serde_json::Value {
+            serde_json::from_str(frame.as_str().unwrap()).unwrap()
+        };
+        let done = &frames_of(&out, "response.function_call_arguments.done")[0];
+        assert_eq!(in_frame(&done["arguments"])["content"], plaintext);
+        let item = &frames_of(&out, "response.output_item.done")[0];
+        assert_eq!(in_frame(&item["item"]["arguments"])["content"], plaintext);
+        let completed = &frames_of(&out, "response.completed")[0];
+        assert_eq!(
+            in_frame(&completed["response"]["output"][0]["arguments"])["content"],
+            plaintext
+        );
+    }
+
+    #[test]
+    fn responses_reasoning_text_and_summary_are_detokenized_in_deltas_and_done_frames() {
+        let (policy, key) = default_policy_and_key();
+        let text = format!("note {}", token_for(&policy, &key, ADA));
+        let stream = [
+            responses_deltas("response.reasoning_text.delta", "rs_1", &text, 3),
+            responses_event(
+                "response.reasoning_text.done",
+                serde_json::json!({"item_id": "rs_1", "content_index": 0, "text": text}),
+            ),
+            responses_deltas("response.reasoning_summary_text.delta", "rs_1", &text, 3),
+            responses_event(
+                "response.reasoning_summary_text.done",
+                serde_json::json!({"item_id": "rs_1", "summary_index": 0, "text": text}),
+            ),
+        ]
+        .concat();
+
+        let out = run_responses(&stream, 64 * 1024, &[], &key).unwrap();
+
+        let expected = format!("note {ADA}");
+        assert_eq!(
+            joined_deltas(&out, "response.reasoning_text.delta"),
+            expected
+        );
+        assert_eq!(
+            frames_of(&out, "response.reasoning_text.done")[0]["text"],
+            expected
+        );
+        assert_eq!(
+            joined_deltas(&out, "response.reasoning_summary_text.delta"),
+            expected
+        );
+        assert_eq!(
+            frames_of(&out, "response.reasoning_summary_text.done")[0]["text"],
+            expected
+        );
+    }
+
+    #[test]
+    fn responses_custom_tool_input_deltas_are_rewritten_like_any_other_text_stream() {
+        let (policy, key) = default_policy_and_key();
+        let text = format!("patch {}", token_for(&policy, &key, ADA));
+        let stream = responses_deltas("response.custom_tool_call_input.delta", "ctc_1", &text, 3);
+
+        let out = run_responses(&stream, 64 * 1024, &[], &key).unwrap();
+
+        assert_eq!(
+            joined_deltas(&out, "response.custom_tool_call_input.delta"),
+            format!("patch {ADA}")
+        );
+    }
+
+    #[test]
+    fn responses_keyword_alias_is_unmasked_in_deltas_and_in_the_final_frame() {
+        let policy = keyword_policy();
+        let key = EngineKey::from_bytes([9u8; 32]);
+        let stream = [
+            responses_deltas(
+                "response.output_text.delta",
+                "msg_1",
+                "Meet Brandex today",
+                2,
+            ),
+            responses_event(
+                "response.completed",
+                serde_json::json!({"response": {"instructions": "Work for Brandex", "output": []}}),
+            ),
+        ]
+        .concat();
+
+        let out = run_responses(&stream, 64 * 1024, policy.keywords(), &key).unwrap();
+
+        assert_eq!(
+            joined_deltas(&out, "response.output_text.delta"),
+            "Meet Coca-Cola today"
+        );
+        let completed = &frames_of(&out, "response.completed")[0];
+        assert_eq!(completed["response"]["instructions"], "Work for Coca-Cola");
+    }
+
+    #[test]
+    fn responses_protocol_fields_are_never_rewritten() {
+        let policy = keyword_policy();
+        let key = EngineKey::from_bytes([9u8; 32]);
+        let stream = responses_event(
+            "response.output_item.done",
+            serde_json::json!({"item": {
+                "id": "rs_Brandex",
+                "type": "reasoning",
+                "encrypted_content": "gAAAABrandexgAAAA",
+                "summary": [{"type": "summary_text", "text": "Brandex"}]
+            }}),
+        );
+
+        let out = run_responses(&stream, 64 * 1024, policy.keywords(), &key).unwrap();
+
+        let item = &frames_of(&out, "response.output_item.done")[0]["item"];
+        assert_eq!(item["id"], "rs_Brandex");
+        assert_eq!(item["encrypted_content"], "gAAAABrandexgAAAA");
+        assert_eq!(item["summary"][0]["text"], "Coca-Cola");
+    }
+
+    #[test]
+    fn responses_frames_without_text_to_rewrite_pass_through_byte_exact() {
+        let key = EngineKey::from_bytes([9u8; 32]);
+        let stream = concat!(
+            "event: response.created\r\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\",\"usage\":null}}\r\n\r\n",
+            ": keep-alive\n\n",
+            "data: {\"type\":\"response.output_item.added\",\"item\":{\"id\":\"msg_1\",\"type\":\"message\"}}\n\n",
+            "data: [DONE]\n\n",
+        );
+
+        let out = run_responses(stream, 7, &[], &key).unwrap();
+
+        assert_eq!(out, stream);
+    }
+
+    #[test]
+    fn responses_held_tail_is_flushed_before_the_done_frame_of_its_item() {
+        let key = EngineKey::from_bytes([9u8; 32]);
+        let stream = [
+            responses_deltas("response.output_text.delta", "msg_1", "tail [EMAIL:TOK", 64),
+            responses_event(
+                "response.output_text.done",
+                serde_json::json!({"item_id": "msg_1", "text": "tail [EMAIL:TOK"}),
+            ),
+        ]
+        .concat();
+
+        let out = run_responses(&stream, 64 * 1024, &[], &key).unwrap();
+
+        let held = out.find("[EMAIL:TOK").unwrap();
+        let done = out.find("response.output_text.done").unwrap();
+        assert!(
+            held < done,
+            "the held tail must precede the done frame: {out}"
+        );
+    }
+
+    #[test]
+    fn responses_audio_transcript_is_rewritten_but_audio_bytes_pass_through() {
+        let policy = keyword_policy();
+        let key = EngineKey::from_bytes([9u8; 32]);
+        let audio = responses_event(
+            "response.audio.delta",
+            serde_json::json!({"delta": "QnJhbmRleA==Brandex"}),
+        );
+        let stream = [
+            audio.clone(),
+            responses_deltas(
+                "response.audio.transcript.delta",
+                "msg_1",
+                "say Brandex",
+                64,
+            ),
+        ]
+        .concat();
+
+        let out = run_responses(&stream, 64 * 1024, policy.keywords(), &key).unwrap();
+
+        assert!(out.starts_with(&audio));
+        assert_eq!(
+            joined_deltas(&out, "response.audio.transcript.delta"),
+            "say Coca-Cola"
+        );
+    }
+
+    #[test]
+    fn responses_items_streaming_at_once_are_rewritten_independently() {
+        let (policy, key) = default_policy_and_key();
+        let first = token_for(&policy, &key, "ada.0a1b2c3d4e@example.com");
+        let second = token_for(&policy, &key, "bob.5f6a7b8c9d@example.com");
+        let a = responses_deltas(
+            "response.output_text.delta",
+            "msg_a",
+            &format!("a {first} b"),
+            3,
+        );
+        let b = responses_deltas(
+            "response.output_text.delta",
+            "msg_b",
+            &format!("c {second} d"),
+            3,
+        );
+        let (a, b): (Vec<&str>, Vec<&str>) = (
+            a.split_inclusive("\n\n").collect(),
+            b.split_inclusive("\n\n").collect(),
+        );
+        let mut stream = String::new();
+        for i in 0..a.len().max(b.len()) {
+            stream.push_str(a.get(i).copied().unwrap_or(""));
+            stream.push_str(b.get(i).copied().unwrap_or(""));
+        }
+
+        let out = run_responses(&stream, 64 * 1024, &[], &key).unwrap();
+
+        let text_of = |item: &str| -> String {
+            frames_of(&out, "response.output_text.delta")
+                .iter()
+                .filter(|frame| frame["item_id"] == item)
+                .filter_map(|frame| frame["delta"].as_str())
+                .collect()
+        };
+        assert_eq!(text_of("msg_a"), "a ada.0a1b2c3d4e@example.com b");
+        assert_eq!(text_of("msg_b"), "c bob.5f6a7b8c9d@example.com d");
+    }
+
+    #[test]
+    fn responses_corrupted_token_in_a_done_frame_aborts_the_stream() {
+        let (policy, key) = default_policy_and_key();
+        let mut bytes = token_for(&policy, &key, ADA).into_bytes();
+        let pos = bytes.len() - 5;
+        bytes[pos] = if bytes[pos] == b'A' { b'B' } else { b'A' };
+        let corrupted = String::from_utf8(bytes).unwrap();
+        let stream = responses_event(
+            "response.output_text.done",
+            serde_json::json!({"item_id": "msg_1", "text": corrupted}),
+        );
+
+        let result = run_responses(&stream, 64 * 1024, &[], &key);
+
+        assert!(matches!(result, Err(RewriteError::Detokenize(_))));
+    }
+
+    #[test]
+    fn responses_synthesized_event_line_mirrors_upstream_style() {
+        let (policy, key) = default_policy_and_key();
+        let token = token_for(&policy, &key, ADA);
+        let bare = format!(
+            "data: {}\n\n",
+            serde_json::json!({"type": "response.output_text.delta", "item_id": "m", "delta": token})
+        );
+
+        let out = run_responses(&bare, 64 * 1024, &[], &key).unwrap();
+
+        assert!(
+            !out.contains("event:"),
+            "bare data: streams must not grow event names: {out}"
+        );
+        assert_eq!(joined_deltas(&out, "response.output_text.delta"), ADA);
     }
 }

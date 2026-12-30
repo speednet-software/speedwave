@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use axum::{
     body::Body,
-    extract::State,
+    extract::{Path, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     Json,
@@ -13,10 +13,12 @@ use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 
 use crate::audit;
+use crate::codec::{Codec, Credentials, Format};
+use crate::headers::is_hop_by_hop;
 use crate::ner::NerOutcome;
 use crate::pii::{self, PiiEngineState};
-use crate::router::{resolve, Auth, BareAuth, Config, Route, Scheme};
-use crate::usage::{append_usage, sniff, RequestStatus, UsageAcc, UsageLine};
+use crate::router::{resolve, resolve_prefix, Auth, BareAuth, Config, Route, Scheme};
+use crate::usage::{append_usage, RequestStatus, UsageAcc, UsageLine};
 
 /// Cap on the SSE sniff buffer. A partial line past this is not a real usage
 /// frame; drop it so a newline-free upstream cannot grow the buffer unbounded.
@@ -69,45 +71,22 @@ pub(crate) fn drain_complete_lines(buf: &mut String) -> Vec<String> {
 
 /// Build the outbound `HeaderMap`: passthrough copies auth verbatim; swap drops
 /// inbound auth and injects the provider key from `/tokens` (ADR-073 contract).
-pub fn outbound_headers(auth: &Auth, inbound: &HeaderMap) -> HeaderMap {
-    outbound_headers_with(auth, inbound, crate::keys::provider_key_for_env_name)
+pub fn outbound_headers(codec: &dyn Codec, auth: &Auth, inbound: &HeaderMap) -> HeaderMap {
+    outbound_headers_with(codec, auth, inbound, crate::keys::provider_key_for_env_name)
 }
 
 /// Testable variant — `lookup` provides the provider key for swap legs.
 pub fn outbound_headers_with(
+    codec: &dyn Codec,
     auth: &Auth,
     inbound: &HeaderMap,
     lookup: impl Fn(&str) -> Option<String>,
 ) -> HeaderMap {
-    let mut out = HeaderMap::new();
-
     match auth {
-        Auth::Bare(BareAuth::Passthrough) => {
-            for name in &[
-                "authorization",
-                "x-api-key",
-                "anthropic-beta",
-                "anthropic-version",
-                "content-type",
-            ] {
-                if let Some(v) = inbound.get(*name) {
-                    out.insert(axum::http::header::HeaderName::from_static(name), v.clone());
-                }
-            }
-        }
-        Auth::Bare(BareAuth::None) => {
-            for name in &["anthropic-version", "content-type"] {
-                if let Some(v) = inbound.get(*name) {
-                    out.insert(axum::http::header::HeaderName::from_static(name), v.clone());
-                }
-            }
-        }
+        Auth::Bare(BareAuth::Passthrough) => codec.client_headers(inbound, Credentials::Forwarded),
+        Auth::Bare(BareAuth::None) => codec.client_headers(inbound, Credentials::Withheld),
         Auth::Swap { env, scheme } => {
-            for name in &["anthropic-version", "content-type"] {
-                if let Some(v) = inbound.get(*name) {
-                    out.insert(axum::http::header::HeaderName::from_static(name), v.clone());
-                }
-            }
+            let mut out = codec.client_headers(inbound, Credentials::Withheld);
             match (scheme, lookup(env)) {
                 (Scheme::Bearer, Some(key)) => {
                     let value = format!("Bearer {key}");
@@ -120,10 +99,9 @@ pub fn outbound_headers_with(
                 }
                 (Scheme::None, _) => {}
             }
+            out
         }
     }
-
-    out
 }
 
 /// Rewrites the parsed body's `model` to drop the route prefix (`local/foo` →
@@ -302,32 +280,53 @@ fn resolve_request_status(
     }
 }
 
-/// Resolve the route, scan the request, forward it, then rewrite the response
-/// stream while sniffing usage, and append one usage line on end.
 pub async fn messages(State(cfg): State<Arc<Config>>, headers: HeaderMap, body: Bytes) -> Response {
-    let mut parsed = match serde_json::from_slice::<serde_json::Value>(&body) {
-        Ok(v) => v,
-        Err(_) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"error":"request body is not valid JSON"})),
-            )
-                .into_response();
-        }
+    let parsed = match parse_body(&body) {
+        Ok(parsed) => parsed,
+        Err(rejection) => return rejection,
     };
-
     if let Some(rejection) = reject_without_provider(&cfg) {
         return rejection;
     }
-
     if let Some(rejection) = reject_routed_mid_conversation_system(&cfg, &parsed) {
         return rejection;
     }
+    relay(cfg, Format::Messages, None, headers, parsed).await
+}
 
+pub async fn responses(
+    State(cfg): State<Arc<Config>>,
+    Path(route_prefix): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let parsed = match parse_body(&body) {
+        Ok(parsed) => parsed,
+        Err(rejection) => return rejection,
+    };
+    if let Some(rejection) = reject_without_provider(&cfg) {
+        return rejection;
+    }
+    relay(cfg, Format::Responses, Some(route_prefix), headers, parsed).await
+}
+
+/// Scan the request, resolve the route, forward it, then rewrite the response stream while
+/// sniffing usage, and append one usage line on end.
+async fn relay(
+    cfg: Arc<Config>,
+    format: Format,
+    route_prefix: Option<String>,
+    headers: HeaderMap,
+    mut parsed: serde_json::Value,
+) -> Response {
+    let codec = format.codec();
     let (policy, key) = match cfg.pii.as_ref() {
         PiiEngineState::Ready { policy, key } => (policy, key),
         PiiEngineState::Failed(reason) => {
-            log::error!("PII engine unavailable, rejecting /v1/messages: {reason}");
+            log::error!(
+                "PII engine unavailable, rejecting {}: {reason}",
+                codec.endpoint()
+            );
             return (
                 StatusCode::SERVICE_UNAVAILABLE,
                 Json(json!({"error": "PII policy engine unavailable"})),
@@ -337,7 +336,10 @@ pub async fn messages(State(cfg): State<Arc<Config>>, headers: HeaderMap, body: 
     };
     let external = match cfg.ner.as_deref() {
         None => Ok(None),
-        Some(ner) => match ner.detect_batch(&pii::collect_scan_leaves(&parsed)).await {
+        Some(ner) => match ner
+            .detect_batch(&pii::collect_scan_leaves(codec, &parsed))
+            .await
+        {
             NerOutcome::Spans(spans) => Ok(Some(spans)),
             NerOutcome::Unavailable(reason) => {
                 ner.warn_unavailable(&reason);
@@ -351,8 +353,8 @@ pub async fn messages(State(cfg): State<Arc<Config>>, headers: HeaderMap, body: 
         },
     };
     let scanned = external.and_then(|external| {
-        pii::scan_request_with_external(policy, key, &mut parsed, external).map_err(|e| {
-            log::error!("PII scan failed, rejecting /v1/messages: {e}");
+        pii::scan_request_with_external(codec, policy, key, &mut parsed, external).map_err(|e| {
+            log::error!("PII scan failed, rejecting {}: {e}", codec.endpoint());
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({"error": "PII scan failed"})),
@@ -389,12 +391,12 @@ pub async fn messages(State(cfg): State<Arc<Config>>, headers: HeaderMap, body: 
         .unwrap_or("")
         .to_string();
 
-    let route = match resolve(&cfg, &model) {
+    let route = match find_route(&cfg, format, route_prefix.as_deref(), &model) {
         Some(r) => r,
         None => {
             return (
                 StatusCode::NOT_FOUND,
-                Json(json!({"error": format!("no route for model: {model}")})),
+                Json(json!({"error": no_route_message(route_prefix.as_deref(), &model)})),
             )
                 .into_response();
         }
@@ -411,9 +413,12 @@ pub async fn messages(State(cfg): State<Arc<Config>>, headers: HeaderMap, body: 
         )
     );
 
-    let out_headers = outbound_headers(&route.auth, &headers);
-    let upstream_url = format!("{}/v1/messages", route.base_url);
-    let outbound_body = strip_model_prefix(&scanned_body, &parsed, &model);
+    let out_headers = outbound_headers(codec, &route.auth, &headers);
+    let upstream_url = format!("{}{}", route.base_url, codec.upstream_path());
+    let outbound_body = match route_prefix {
+        Some(_) => scanned_body,
+        None => strip_model_prefix(&scanned_body, &parsed, &model),
+    };
     let provider_kind = route.provider_kind.clone();
     let provider_id = route.provider_id.clone();
     let session_hash = session_hash(&headers);
@@ -478,7 +483,7 @@ pub async fn messages(State(cfg): State<Arc<Config>>, headers: HeaderMap, body: 
             ..UsageAcc::default()
         };
         let mut line_buf = String::new();
-        let mut rewrite_buffer = crate::rewrite::ResponseRewriter::new(upstream_is_sse);
+        let mut rewrite_buffer = crate::rewrite::ResponseRewriter::new(codec, upstream_is_sse);
         let mut stream_errored = false;
         let mut client_disconnected = false;
 
@@ -505,10 +510,7 @@ pub async fn messages(State(cfg): State<Arc<Config>>, headers: HeaderMap, body: 
                                     if let Ok(frame) =
                                         serde_json::from_str::<serde_json::Value>(data)
                                     {
-                                        sniff(&frame, &mut acc);
-                                        crate::usage::note_first_text_delta(
-                                            &frame, start, &mut acc,
-                                        );
+                                        acc.absorb(codec.observe(&frame), start);
                                     }
                                 }
                             }
@@ -564,6 +566,9 @@ pub async fn messages(State(cfg): State<Arc<Config>>, headers: HeaderMap, body: 
         }
         let req_status =
             resolve_request_status(status_code, stream_errored, acc.in_band_error.is_some());
+        if req_status == RequestStatus::Failure && codec.records_failure_without_usage() {
+            acc.keep_line();
+        }
         let (in_tok, out_tok) = if acc.saw_usage {
             (Some(acc.prompt_tokens), Some(acc.completion_tokens))
         } else {
@@ -602,6 +607,35 @@ pub async fn messages(State(cfg): State<Arc<Config>>, headers: HeaderMap, body: 
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
+fn parse_body(body: &Bytes) -> Result<serde_json::Value, Response> {
+    serde_json::from_slice(body).map_err(|_| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"request body is not valid JSON"})),
+        )
+            .into_response()
+    })
+}
+
+fn find_route<'a>(
+    cfg: &'a Config,
+    format: Format,
+    route_prefix: Option<&str>,
+    model: &str,
+) -> Option<&'a Route> {
+    match route_prefix {
+        Some(prefix) => resolve_prefix(cfg, format, prefix),
+        None => resolve(cfg, model),
+    }
+}
+
+fn no_route_message(route_prefix: Option<&str>, model: &str) -> String {
+    match route_prefix {
+        Some(prefix) => format!("no route for path prefix: {prefix}"),
+        None => format!("no route for model: {model}"),
+    }
+}
+
 fn session_hash(headers: &HeaderMap) -> Option<String> {
     use sha2::{Digest, Sha256};
     let value = headers.get(SESSION_ID_HEADER)?.as_bytes();
@@ -616,21 +650,6 @@ fn session_hash(headers: &HeaderMap) -> Option<String> {
     )
 }
 
-/// Connection-specific headers that must not be relayed end-to-end (RFC 7230 §6.1).
-fn is_hop_by_hop(name: &str) -> bool {
-    matches!(
-        name.to_ascii_lowercase().as_str(),
-        "connection"
-            | "keep-alive"
-            | "proxy-authenticate"
-            | "proxy-authorization"
-            | "te"
-            | "trailer"
-            | "transfer-encoding"
-            | "upgrade"
-    )
-}
-
 #[cfg(test)]
 mod tests {
     #![expect(
@@ -638,15 +657,10 @@ mod tests {
         reason = "test fixture setup, failure aborts the test"
     )]
     use super::*;
+    use crate::codec::{MESSAGES, RESPONSES};
 
-    #[test]
-    fn hop_by_hop_headers_are_filtered_case_insensitively() {
-        assert!(is_hop_by_hop("connection"));
-        assert!(is_hop_by_hop("Transfer-Encoding"));
-        assert!(is_hop_by_hop("Keep-Alive"));
-        assert!(is_hop_by_hop("UPGRADE"));
-        assert!(!is_hop_by_hop("content-type"));
-        assert!(!is_hop_by_hop("anthropic-version"));
+    fn sniff(frame: &serde_json::Value, acc: &mut UsageAcc) {
+        acc.absorb(MESSAGES.observe(frame), std::time::Instant::now());
     }
 
     #[test]
@@ -736,8 +750,62 @@ mod tests {
     fn passthrough_forwards_oauth_bearer_verbatim() {
         let mut h = HeaderMap::new();
         h.insert("authorization", "Bearer sk-ant-oat-REAL".parse().unwrap());
-        let out = outbound_headers(&Auth::Bare(BareAuth::Passthrough), &h);
+        let out = outbound_headers(&MESSAGES, &Auth::Bare(BareAuth::Passthrough), &h);
         assert_eq!(out.get("authorization").unwrap(), "Bearer sk-ant-oat-REAL");
+    }
+
+    #[test]
+    fn responses_passthrough_forwards_the_subscription_headers_verbatim_and_adds_nothing() {
+        let mut h = HeaderMap::new();
+        h.insert("authorization", "Bearer chatgpt-REAL".parse().unwrap());
+        h.insert("chatgpt-account-id", "acct-1".parse().unwrap());
+        h.insert("x-codex-turn-state", "state-1".parse().unwrap());
+        h.insert("content-type", "application/json".parse().unwrap());
+        h.insert("x-speedwave-proxy-auth", "caller-secret".parse().unwrap());
+        h.insert("accept-encoding", "gzip".parse().unwrap());
+        h.insert("host", "proxy:4000".parse().unwrap());
+        h.insert("content-length", "12".parse().unwrap());
+
+        let out = outbound_headers(&RESPONSES, &Auth::Bare(BareAuth::Passthrough), &h);
+
+        let mut names: Vec<&str> = out.keys().map(|name| name.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            [
+                "authorization",
+                "chatgpt-account-id",
+                "content-type",
+                "x-codex-turn-state"
+            ]
+        );
+        assert_eq!(out.get("authorization").unwrap(), "Bearer chatgpt-REAL");
+        assert_eq!(out.get("chatgpt-account-id").unwrap(), "acct-1");
+    }
+
+    #[test]
+    fn responses_swap_replaces_the_client_credentials_with_the_stored_key() {
+        let mut h = HeaderMap::new();
+        h.insert(
+            "authorization",
+            "Bearer sk-no-key-required".parse().unwrap(),
+        );
+        h.insert("chatgpt-account-id", "acct-1".parse().unwrap());
+        h.insert("openai-organization", "org-1".parse().unwrap());
+        h.insert("content-type", "application/json".parse().unwrap());
+        h.insert("accept", "text/event-stream".parse().unwrap());
+        let auth = Auth::Swap {
+            env: "SPW_KEY_OPENAI".into(),
+            scheme: Scheme::Bearer,
+        };
+
+        let out = outbound_headers_with(&RESPONSES, &auth, &h, |_| Some("sk-REALKEY".into()));
+
+        assert_eq!(out.get("authorization").unwrap(), "Bearer sk-REALKEY");
+        assert!(out.get("chatgpt-account-id").is_none());
+        assert!(out.get("openai-organization").is_none());
+        assert_eq!(out.get("content-type").unwrap(), "application/json");
+        assert_eq!(out.get("accept").unwrap(), "text/event-stream");
     }
 
     #[test]
@@ -752,7 +820,7 @@ mod tests {
             env: "SPW_KEY_OPENROUTER".into(),
             scheme: Scheme::Bearer,
         };
-        let out = outbound_headers_with(&auth, &h, |_| Some("or-REALKEY".into()));
+        let out = outbound_headers_with(&MESSAGES, &auth, &h, |_| Some("or-REALKEY".into()));
         assert_eq!(out.get("authorization").unwrap(), "Bearer or-REALKEY");
         assert!(
             out.get("x-api-key").is_none(),
@@ -762,7 +830,11 @@ mod tests {
 
     #[test]
     fn passthrough_never_injects_a_stored_key() {
-        let out = outbound_headers(&Auth::Bare(BareAuth::Passthrough), &HeaderMap::new());
+        let out = outbound_headers(
+            &MESSAGES,
+            &Auth::Bare(BareAuth::Passthrough),
+            &HeaderMap::new(),
+        );
         assert!(out.get("authorization").is_none() && out.get("x-api-key").is_none());
     }
 
@@ -778,7 +850,7 @@ mod tests {
             env: "SPW_KEY_OPENROUTER".into(),
             scheme: Scheme::Bearer,
         };
-        let out = outbound_headers_with(&auth, &h, |_| None);
+        let out = outbound_headers_with(&MESSAGES, &auth, &h, |_| None);
         assert!(
             out.get("authorization").is_none(),
             "no key → no Bearer header (dummy must not leak through)"
@@ -798,7 +870,7 @@ mod tests {
             env: "SPW_KEY_LOCAL".into(),
             scheme: Scheme::None,
         };
-        let out = outbound_headers_with(&auth, &h, |_| Some("local-key".into()));
+        let out = outbound_headers_with(&MESSAGES, &auth, &h, |_| Some("local-key".into()));
         assert!(out.get("authorization").is_none());
         assert!(
             out.get("x-api-key").is_none(),
@@ -814,7 +886,7 @@ mod tests {
         h.insert("anthropic-beta", "messages-2023-12-15".parse().unwrap());
         h.insert("anthropic-version", "2023-06-01".parse().unwrap());
         h.insert("content-type", "application/json".parse().unwrap());
-        let out = outbound_headers(&Auth::Bare(BareAuth::Passthrough), &h);
+        let out = outbound_headers(&MESSAGES, &Auth::Bare(BareAuth::Passthrough), &h);
         assert_eq!(out.get("authorization").unwrap(), "Bearer sk-ant-oat-REAL");
         assert_eq!(out.get("x-api-key").unwrap(), "sk-ant-key");
         assert_eq!(out.get("anthropic-beta").unwrap(), "messages-2023-12-15");
@@ -835,7 +907,7 @@ mod tests {
             env: "SPW_KEY_OPENROUTER".into(),
             scheme: Scheme::Bearer,
         };
-        let out = outbound_headers_with(&auth, &h, |_| Some("or-REALKEY".into()));
+        let out = outbound_headers_with(&MESSAGES, &auth, &h, |_| Some("or-REALKEY".into()));
         assert_eq!(out.get("anthropic-version").unwrap(), "2023-06-01");
         assert_eq!(out.get("content-type").unwrap(), "application/json");
         assert_eq!(out.get("authorization").unwrap(), "Bearer or-REALKEY");
@@ -1085,6 +1157,7 @@ mod tests {
             provider_kind: provider_kind.to_string(),
             provider_id: prefix.to_string(),
             headers: Default::default(),
+            format: Format::Messages,
         }
     }
 

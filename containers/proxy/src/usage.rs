@@ -1,5 +1,5 @@
+use crate::codec::{Observation, UsageReport};
 use serde::Serialize;
-use serde_json::Value;
 use std::path::Path;
 
 #[derive(Debug, Serialize)]
@@ -23,6 +23,8 @@ pub struct UsageLine {
     pub completion_tokens: u64,
     pub cache_read: u64,
     pub cache_write: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_tokens: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,123 +39,12 @@ pub struct UsageAcc {
     pub completion_tokens: u64,
     pub cache_read: u64,
     pub cache_write: u64,
+    pub reasoning_tokens: Option<u64>,
     pub response_id: Option<String>,
     pub gen_id: Option<String>,
     pub saw_usage: bool,
     pub ttft_ms: Option<u64>,
     pub in_band_error: Option<InBandError>,
-}
-
-pub fn note_first_text_delta(frame: &Value, started: std::time::Instant, acc: &mut UsageAcc) {
-    if acc.ttft_ms.is_some() {
-        return;
-    }
-    if frame.get("type").and_then(Value::as_str) != Some("content_block_delta") {
-        return;
-    }
-    let delta = frame.get("delta");
-    let is_text = delta.and_then(|d| d.get("type")).and_then(Value::as_str) == Some("text_delta");
-    let has_text = delta
-        .and_then(|d| d.get("text"))
-        .and_then(Value::as_str)
-        .is_some_and(|t| !t.is_empty());
-    if is_text && has_text {
-        acc.ttft_ms = Some(started.elapsed().as_millis() as u64);
-    }
-}
-
-pub fn sniff(frame: &Value, acc: &mut UsageAcc) {
-    let event_type = frame.get("type").and_then(Value::as_str).unwrap_or("");
-
-    if acc.gen_id.is_none() {
-        for id in [
-            frame.get("id").and_then(Value::as_str),
-            frame
-                .get("message")
-                .and_then(|m| m.get("id"))
-                .and_then(Value::as_str),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            if id.starts_with("gen-") {
-                acc.gen_id = Some(id.to_string());
-                break;
-            }
-        }
-    }
-
-    match event_type {
-        "message_start" => {
-            if let Some(msg) = frame.get("message") {
-                if let Some(id) = msg.get("id").and_then(Value::as_str) {
-                    acc.response_id = Some(id.to_string());
-                }
-                if let Some(usage) = msg.get("usage") {
-                    acc.saw_usage = true;
-                    if let Some(v) = usage.get("input_tokens").and_then(Value::as_u64) {
-                        acc.prompt_tokens = v;
-                    }
-                    if let Some(v) = usage.get("output_tokens").and_then(Value::as_u64) {
-                        acc.completion_tokens = v;
-                    }
-                    if let Some(v) = usage.get("cache_read_input_tokens").and_then(Value::as_u64) {
-                        acc.cache_read = v;
-                    }
-                    if let Some(v) = usage
-                        .get("cache_creation_input_tokens")
-                        .and_then(Value::as_u64)
-                    {
-                        acc.cache_write = v;
-                    }
-                }
-            }
-        }
-        "message_delta" => {
-            if let Some(usage) = frame.get("usage") {
-                acc.saw_usage = true;
-                if let Some(v) = usage.get("input_tokens").and_then(Value::as_u64) {
-                    if v > 0 {
-                        acc.prompt_tokens = v;
-                    }
-                }
-                if let Some(v) = usage.get("output_tokens").and_then(Value::as_u64) {
-                    if v > 0 {
-                        acc.completion_tokens = v;
-                    }
-                }
-                if let Some(v) = usage.get("cache_read_input_tokens").and_then(Value::as_u64) {
-                    if v > 0 {
-                        acc.cache_read = v;
-                    }
-                }
-                if let Some(v) = usage
-                    .get("cache_creation_input_tokens")
-                    .and_then(Value::as_u64)
-                {
-                    if v > 0 {
-                        acc.cache_write = v;
-                    }
-                }
-            }
-        }
-        "error" => {
-            if acc.in_band_error.is_none() {
-                let err = frame.get("error");
-                let field = |name: &str| {
-                    err.and_then(|e| e.get(name))
-                        .and_then(Value::as_str)
-                        .unwrap_or("unknown")
-                        .to_string()
-                };
-                acc.in_band_error = Some(InBandError {
-                    kind: field("type"),
-                    message: field("message"),
-                });
-            }
-        }
-        _ => {}
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -172,6 +63,48 @@ impl RequestStatus {
 }
 
 impl UsageAcc {
+    pub(crate) fn absorb(&mut self, seen: Observation, started: std::time::Instant) {
+        if self.gen_id.is_none() {
+            self.gen_id = seen.gen_id;
+        }
+        if seen.response_id.is_some() {
+            self.response_id = seen.response_id;
+        }
+        if let Some(report) = seen.usage {
+            self.saw_usage = true;
+            self.apply(report);
+        }
+        if seen.text && self.ttft_ms.is_none() {
+            self.ttft_ms = Some(started.elapsed().as_millis() as u64);
+        }
+        if self.in_band_error.is_none() {
+            self.in_band_error = seen.error;
+        }
+    }
+
+    pub(crate) fn keep_line(&mut self) {
+        self.saw_usage = true;
+    }
+
+    fn apply(&mut self, report: UsageReport) {
+        let UsageReport {
+            counts,
+            ignore_zero,
+        } = report;
+        let take = |slot: &mut u64, value: Option<u64>| {
+            if let Some(v) = value.filter(|v| !(ignore_zero && *v == 0)) {
+                *slot = v;
+            }
+        };
+        take(&mut self.prompt_tokens, counts.prompt);
+        take(&mut self.completion_tokens, counts.completion);
+        take(&mut self.cache_read, counts.cache_read);
+        take(&mut self.cache_write, counts.cache_write);
+        if counts.reasoning.is_some() {
+            self.reasoning_tokens = counts.reasoning;
+        }
+    }
+
     pub fn finish(
         self,
         model: &str,
@@ -201,6 +134,7 @@ impl UsageAcc {
             completion_tokens: self.completion_tokens,
             cache_read: self.cache_read,
             cache_write: self.cache_write,
+            reasoning_tokens: self.reasoning_tokens,
         })
     }
 }
@@ -229,7 +163,16 @@ mod tests {
         reason = "test fixture setup, failure aborts the test"
     )]
     use super::*;
-    use serde_json::json;
+    use crate::codec::{Codec, MESSAGES, RESPONSES};
+    use serde_json::{json, Value};
+
+    fn sniff(frame: &Value, acc: &mut UsageAcc) {
+        acc.absorb(MESSAGES.observe(frame), std::time::Instant::now());
+    }
+
+    fn note_first_text_delta(frame: &Value, started: std::time::Instant, acc: &mut UsageAcc) {
+        acc.absorb(MESSAGES.observe(frame), started);
+    }
 
     fn fixture_line() -> UsageLine {
         UsageLine {
@@ -248,6 +191,7 @@ mod tests {
             completion_tokens: 50,
             cache_read: 0,
             cache_write: 0,
+            reasoning_tokens: None,
         }
     }
 
@@ -377,6 +321,7 @@ mod tests {
             completion_tokens: 10,
             cache_read: 0,
             cache_write: 0,
+            reasoning_tokens: None,
         };
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("usage.jsonl");
@@ -453,6 +398,7 @@ mod tests {
             completion_tokens: 1,
             cache_read: 0,
             cache_write: 0,
+            reasoning_tokens: None,
         };
         let parsed: serde_json::Value =
             serde_json::from_str(&serde_json::to_string(&line).unwrap()).unwrap();
@@ -783,5 +729,137 @@ mod tests {
             &mut a,
         );
         assert!(a.in_band_error.is_none());
+    }
+
+    fn responses_acc(frames: &[Value]) -> UsageAcc {
+        let mut acc = UsageAcc::default();
+        for frame in frames {
+            acc.absorb(RESPONSES.observe(frame), std::time::Instant::now());
+        }
+        acc
+    }
+
+    fn completed(usage: Value) -> Value {
+        json!({"type": "response.completed", "response": {"id": "resp_1", "usage": usage}})
+    }
+
+    #[test]
+    fn responses_line_carries_id_counts_ttft_and_reasoning() {
+        let acc = responses_acc(&[
+            json!({"type": "response.created", "response": {"id": "resp_1", "usage": null}}),
+            json!({"type": "response.output_text.delta", "item_id": "m", "delta": "Hi"}),
+            completed(json!({
+                "input_tokens": 1000,
+                "input_tokens_details": {"cached_tokens": 400},
+                "output_tokens": 50,
+                "output_tokens_details": {"reasoning_tokens": 30},
+                "total_tokens": 1050
+            })),
+        ]);
+
+        let line = acc
+            .finish(
+                "gpt-5.5",
+                9,
+                "openai_api_key",
+                "openai",
+                RequestStatus::Success,
+            )
+            .unwrap();
+
+        assert_eq!(line.response_id.as_deref(), Some("resp_1"));
+        assert_eq!(line.prompt_tokens, 600);
+        assert_eq!(line.cache_read, 400);
+        assert_eq!(line.completion_tokens, 50);
+        assert_eq!(line.reasoning_tokens, Some(30));
+        assert!(line.ttft_ms.is_some());
+    }
+
+    #[test]
+    fn responses_cache_writes_are_not_charged_as_plain_input() {
+        let acc = responses_acc(&[completed(json!({
+            "input_tokens": 1000,
+            "input_tokens_details": {"cached_tokens": 300, "cache_write_tokens": 200},
+            "output_tokens": 5
+        }))]);
+
+        let line = acc
+            .finish("m", 1, "openai_api_key", "openai", RequestStatus::Success)
+            .unwrap();
+
+        assert_eq!(
+            (line.prompt_tokens, line.cache_read, line.cache_write),
+            (500, 300, 200)
+        );
+    }
+
+    #[test]
+    fn responses_ttft_ignores_empty_deltas_and_non_text_frames() {
+        let acc = responses_acc(&[
+            json!({"type": "response.output_text.delta", "item_id": "m", "delta": ""}),
+            json!({"type": "response.function_call_arguments.delta", "item_id": "f", "delta": "{"}),
+            json!({"type": "response.reasoning_text.delta", "item_id": "r", "delta": "hm"}),
+        ]);
+
+        assert_eq!(acc.ttft_ms, None);
+    }
+
+    #[test]
+    fn responses_created_with_null_usage_is_no_usage() {
+        let acc = responses_acc(&[json!({
+            "type": "response.created",
+            "response": {"id": "resp_1", "usage": null}
+        })]);
+
+        assert!(!acc.saw_usage);
+        assert_eq!(acc.response_id.as_deref(), Some("resp_1"));
+    }
+
+    #[test]
+    fn responses_failures_are_recorded_as_in_band_errors() {
+        let error_of = |frame: Value| responses_acc(&[frame]).in_band_error.unwrap();
+
+        let stream_error = error_of(
+            json!({"type": "error", "code": "rate_limit_exceeded", "message": "slow down"}),
+        );
+        assert_eq!(
+            (stream_error.kind.as_str(), stream_error.message.as_str()),
+            ("rate_limit_exceeded", "slow down")
+        );
+        let failed = error_of(
+            json!({"type": "response.failed", "response": {"error": {"code": "server_error", "message": "boom"}}}),
+        );
+        assert_eq!(
+            (failed.kind.as_str(), failed.message.as_str()),
+            ("server_error", "boom")
+        );
+        let incomplete = error_of(
+            json!({"type": "response.incomplete", "response": {"incomplete_details": {"reason": "max_output_tokens"}}}),
+        );
+        assert_eq!(
+            (incomplete.kind.as_str(), incomplete.message.as_str()),
+            ("incomplete", "max_output_tokens")
+        );
+        let unnamed = error_of(json!({"type": "error"}));
+        assert_eq!(unnamed.kind, "unknown");
+        assert!(
+            responses_acc(&[completed(json!({"input_tokens": 1, "output_tokens": 1}))])
+                .in_band_error
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn reasoning_tokens_serialize_only_when_reported() {
+        let with = UsageLine {
+            reasoning_tokens: Some(7),
+            ..fixture_line()
+        };
+        assert!(serde_json::to_string(&with)
+            .unwrap()
+            .contains(r#""reasoning_tokens":7"#));
+        assert!(!serde_json::to_string(&fixture_line())
+            .unwrap()
+            .contains("reasoning_tokens"));
     }
 }

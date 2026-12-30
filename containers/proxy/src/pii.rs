@@ -1,9 +1,11 @@
 //! Native PII engine state (ADR-073 F4): fail-closed load at startup, scans `system` +
 //! `messages[].content` before every forward using the same crate the hub wraps in wasm.
 
+use std::collections::VecDeque;
 use std::path::Path;
 use std::time::Duration;
 
+use crate::codec::{Codec, RootKind};
 use rand::RngCore;
 use speedwave_pii_engine::{
     alias_json, collect_string_leaves, collect_string_leaves_with_keys, compile_policy_v3,
@@ -137,41 +139,28 @@ pub struct ScanReport {
     pub external: Vec<Detection>,
 }
 
-/// Object keys holding protocol plumbing or base64 payloads; the neural detector skips them,
-/// the rule engine still scans them.
-const NON_PROSE_LEAF_KEYS: &[&str] = &[
-    "type",
-    "id",
-    "tool_use_id",
-    "media_type",
-    "data",
-    "signature",
-    "url",
-    "file_id",
-];
-
-enum ScanRoot {
-    System,
-    Content,
-}
-
-/// Every string leaf [`scan_request_with_external`] scans, in its order; `system` and
-/// non-prose leaves are blanked so the detector does not see them.
-pub fn collect_scan_leaves(body: &serde_json::Value) -> Vec<String> {
+/// Every string leaf [`scan_request_with_external`] scans, in its order; instruction roots
+/// and non-prose leaves are blanked so the detector does not see them.
+pub fn collect_scan_leaves(codec: &dyn Codec, body: &serde_json::Value) -> Vec<String> {
     let mut leaves = Vec::new();
-    for (root, pointer) in scan_roots(body) {
-        let Some(subtree) = body.pointer(&pointer) else {
+    for root in codec.scan_roots(body) {
+        let Some(subtree) = body.pointer(&root.pointer) else {
             continue;
         };
-        match root {
-            ScanRoot::System => {
+        match root.kind {
+            RootKind::Instructions => {
                 leaves.extend(collect_string_leaves(subtree).iter().map(|_| String::new()));
             }
-            ScanRoot::Content => leaves.extend(
+            RootKind::Conversation => leaves.extend(
                 collect_string_leaves_with_keys(subtree)
                     .into_iter()
                     .map(|leaf| match leaf.key {
-                        Some(key) if NON_PROSE_LEAF_KEYS.contains(&key) => String::new(),
+                        Some(key)
+                            if codec.non_prose_keys().contains(&key)
+                                || codec.opaque_keys().contains(&key) =>
+                        {
+                            String::new()
+                        }
                         _ => leaf.text.to_string(),
                     }),
             ),
@@ -180,9 +169,10 @@ pub fn collect_scan_leaves(body: &serde_json::Value) -> Vec<String> {
     leaves
 }
 
-/// Scans, seals and keyword-masks `system` and every `messages[].content`, sealing `external`
-/// detector spans per leaf of [`collect_scan_leaves`]. An `Err` may leave `body` half-mutated.
+/// Scans, seals and keyword-masks every root of `codec`, sealing `external` detector spans
+/// per leaf of [`collect_scan_leaves`]. An `Err` may leave `body` half-mutated.
 pub fn scan_request_with_external(
+    codec: &dyn Codec,
     policy: &CompiledPolicy,
     key: &EngineKey,
     body: &mut serde_json::Value,
@@ -206,28 +196,52 @@ pub fn scan_request_with_external(
             mask_keywords(subtree, policy.keywords());
             Ok(())
         };
-    for (_, pointer) in scan_roots(body) {
-        if let Some(subtree) = body.pointer_mut(&pointer) {
+    for root in codec.scan_roots(body) {
+        if let Some(subtree) = body.pointer_mut(&root.pointer) {
+            let held = take_opaque(subtree, codec.opaque_keys());
             scan_subtree(subtree, &mut report)?;
+            restore_opaque(subtree, codec.opaque_keys(), held);
         }
     }
     Ok(report)
 }
 
-/// JSON pointers of the scanned subtrees, in scan order: `system`, then each message's content.
-fn scan_roots(body: &serde_json::Value) -> Vec<(ScanRoot, String)> {
-    let mut roots = Vec::new();
-    if body.get("system").is_some() {
-        roots.push((ScanRoot::System, "/system".to_string()));
+fn take_opaque(value: &mut serde_json::Value, keys: &[&str]) -> VecDeque<String> {
+    let mut held = VecDeque::new();
+    swap_opaque(value, keys, &mut |text| {
+        held.push_back(std::mem::take(text))
+    });
+    held
+}
+
+fn restore_opaque(value: &mut serde_json::Value, keys: &[&str], mut held: VecDeque<String>) {
+    swap_opaque(value, keys, &mut |text| {
+        if let Some(original) = held.pop_front() {
+            *text = original;
+        }
+    });
+}
+
+fn swap_opaque(value: &mut serde_json::Value, keys: &[&str], swap: &mut impl FnMut(&mut String)) {
+    if keys.is_empty() {
+        return;
     }
-    if let Some(messages) = body.get("messages").and_then(|m| m.as_array()) {
-        for (index, message) in messages.iter().enumerate() {
-            if message.get("content").is_some() {
-                roots.push((ScanRoot::Content, format!("/messages/{index}/content")));
+    match value {
+        serde_json::Value::Object(map) => {
+            for (key, child) in map.iter_mut() {
+                match child {
+                    serde_json::Value::String(text) if keys.contains(&key.as_str()) => swap(text),
+                    _ => swap_opaque(child, keys, swap),
+                }
             }
         }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                swap_opaque(item, keys, swap);
+            }
+        }
+        _ => {}
     }
-    roots
 }
 
 /// Masks every configured keyword to its alias across `value`'s string leaves, case-pattern
@@ -348,7 +362,7 @@ fn suffix_is_proper_alias_prefix(tail: &str, alias_chars: &[char], case_sensitiv
 }
 
 /// Escapes `s` as JSON-string content (no surrounding quotes) for insertion into text that
-/// is itself serialized JSON, e.g. an `input_json_delta.partial_json` fragment.
+/// is itself serialized JSON, e.g. a tool-argument fragment.
 fn json_string_escape(s: &str) -> String {
     let quoted = serde_json::Value::String(s.to_string()).to_string();
     quoted[1..quoted.len() - 1].to_string()
@@ -418,6 +432,7 @@ impl ResponseRewriteBuffer {
 )]
 mod tests {
     use super::*;
+    use crate::codec::{MESSAGES, RESPONSES};
     use serde_json::json;
     use speedwave_pii_engine::DetectionAction;
 
@@ -431,7 +446,8 @@ mod tests {
         key: &EngineKey,
         body: &mut serde_json::Value,
     ) -> Result<Vec<Detection>, ScanError> {
-        scan_request_with_external(policy, key, body, None).map(|report| report.detections)
+        scan_request_with_external(&MESSAGES, policy, key, body, None)
+            .map(|report| report.detections)
     }
 
     #[test]
@@ -1179,7 +1195,7 @@ mod tests {
             ],
             "metadata": {"user_id": "ignored"}
         });
-        let leaves = collect_scan_leaves(&body);
+        let leaves = collect_scan_leaves(&MESSAGES, &body);
         assert_eq!(leaves, ["", "", "first", "second", "", "third", "", "", ""]);
         assert_eq!(
             leaves.len(),
@@ -1192,7 +1208,7 @@ mod tests {
                     .sum::<usize>(),
             "blanking must not change how many leaves the scan indexes"
         );
-        assert!(collect_scan_leaves(&json!({"model": "x"})).is_empty());
+        assert!(collect_scan_leaves(&MESSAGES, &json!({"model": "x"})).is_empty());
     }
 
     #[test]
@@ -1204,7 +1220,7 @@ mod tests {
             ],
             "messages": [{"role": "user", "content": "Jan Kowalski"}]
         });
-        let leaves = collect_scan_leaves(&body);
+        let leaves = collect_scan_leaves(&MESSAGES, &body);
         assert_eq!(leaves, ["", "", "", "", "Jan Kowalski"]);
         assert_eq!(
             leaves.len(),
@@ -1224,7 +1240,7 @@ mod tests {
                 ]
             }]
         });
-        let leaves = collect_scan_leaves(&body);
+        let leaves = collect_scan_leaves(&MESSAGES, &body);
         assert_eq!(leaves, ["", "", "", "", "Jan Kowalski", ""]);
     }
 
@@ -1238,7 +1254,7 @@ mod tests {
                 {"role": "user", "content": [{"type": "text", "text": "mieszka w Gdańsku"}]}
             ]
         });
-        let leaves = collect_scan_leaves(&body);
+        let leaves = collect_scan_leaves(&MESSAGES, &body);
         assert_eq!(leaves, ["", "nothing here", "mieszka w Gdańsku", ""]);
         let external = vec![
             vec![],
@@ -1246,7 +1262,9 @@ mod tests {
             vec![external(10, 18, "CITY")],
             vec![],
         ];
-        let report = scan_request_with_external(&policy, &key, &mut body, Some(external)).unwrap();
+        let report =
+            scan_request_with_external(&MESSAGES, &policy, &key, &mut body, Some(external))
+                .unwrap();
         assert!(report.detections.is_empty());
         assert_eq!(report.external.len(), 2);
         assert!(report
@@ -1274,7 +1292,9 @@ mod tests {
             external(6, 17, "GOVERNMENT_ID"),
             external(0, 5, "SURNAME"),
         ]];
-        let report = scan_request_with_external(&policy, &key, &mut body, Some(external)).unwrap();
+        let report =
+            scan_request_with_external(&MESSAGES, &policy, &key, &mut body, Some(external))
+                .unwrap();
         assert!(report.detections.iter().any(|d| d.category == "PESEL"));
         assert!(report.detections.iter().any(|d| d.category == "EMAIL"));
         assert_eq!(report.external.len(), 1);
@@ -1283,7 +1303,8 @@ mod tests {
 
         let mut body = json!({"system": "a", "messages": [{"role": "user", "content": "b"}]});
         let err =
-            scan_request_with_external(&policy, &key, &mut body, Some(vec![vec![]])).unwrap_err();
+            scan_request_with_external(&MESSAGES, &policy, &key, &mut body, Some(vec![vec![]]))
+                .unwrap_err();
         assert!(matches!(err, ScanError::ExternalSpanCount { .. }), "{err}");
     }
 
@@ -1347,5 +1368,139 @@ mod tests {
             serde_json::to_string(&second).unwrap(),
             "a repeated prefix must scan to identical bytes or every turn is a cache miss"
         );
+    }
+
+    fn responses_request() -> serde_json::Value {
+        json!({
+            "model": "gpt-5.5",
+            "instructions": "Reach ada.9f3c21b7e4@example.com for help",
+            "input": [
+                {"type": "message", "role": "user", "content": [
+                    {"type": "input_text", "text": "Mail bob.5f6a7b8c9d@example.com"},
+                    {"type": "input_image", "image_url": "data:image/png;base64,ada.1111111111@example.com", "detail": "auto"}
+                ]},
+                {"type": "reasoning", "id": "rs_1", "encrypted_content": "carl.2222222222@example.com",
+                 "summary": [{"type": "summary_text", "text": "Check dan.3333333333@example.com"}]},
+                {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "send",
+                 "arguments": "{\"to\":\"eve.4444444444@example.com\"}"},
+                {"type": "function_call_output", "call_id": "call_1",
+                 "output": "sent to fay.5555555555@example.com"}
+            ]
+        })
+    }
+
+    #[test]
+    fn responses_request_masks_pii_in_instructions_messages_tool_arguments_and_tool_output() {
+        let (policy, key) = test_policy_and_key();
+        let mut body = responses_request();
+
+        let report =
+            scan_request_with_external(&RESPONSES, &policy, &key, &mut body, None).unwrap();
+
+        let sent = body.to_string();
+        for email in [
+            "ada.9f3c21b7e4@example.com",
+            "bob.5f6a7b8c9d@example.com",
+            "dan.3333333333@example.com",
+            "eve.4444444444@example.com",
+            "fay.5555555555@example.com",
+        ] {
+            assert!(
+                !sent.contains(email),
+                "{email} reached the upstream body: {sent}"
+            );
+        }
+        assert_eq!(report.detections.iter().map(|d| d.count).sum::<u32>(), 5);
+        assert!(body["input"][2]["arguments"]
+            .as_str()
+            .unwrap()
+            .contains("[EMAIL:TOKEN_"));
+    }
+
+    #[test]
+    fn responses_request_leaves_protocol_and_binary_fields_untouched() {
+        let (policy, key) = test_policy_and_key();
+        let mut body = responses_request();
+
+        scan_request_with_external(&RESPONSES, &policy, &key, &mut body, None).unwrap();
+
+        let original = responses_request();
+        assert_eq!(
+            body["input"][0]["content"][1],
+            original["input"][0]["content"][1]
+        );
+        assert_eq!(
+            body["input"][1]["encrypted_content"],
+            original["input"][1]["encrypted_content"]
+        );
+        assert_eq!(body["input"][2]["call_id"], "call_1");
+        assert_eq!(body["input"][2]["name"], "send");
+        assert_eq!(body["model"], "gpt-5.5");
+    }
+
+    #[test]
+    fn responses_request_is_idempotent_for_already_tokenized_history() {
+        let (policy, key) = test_policy_and_key();
+        let mut once = responses_request();
+        scan_request_with_external(&RESPONSES, &policy, &key, &mut once, None).unwrap();
+        let mut twice = once.clone();
+
+        scan_request_with_external(&RESPONSES, &policy, &key, &mut twice, None).unwrap();
+
+        assert_eq!(once, twice);
+    }
+
+    #[test]
+    fn responses_request_keywords_are_masked_in_prose_only() {
+        let policy = policy_with_keyword("Coca-Cola", "Brandex", true);
+        let key = EngineKey::from_bytes([9u8; 32]);
+        let mut body = json!({
+            "instructions": "Serve Coca-Cola",
+            "input": [{"type": "message", "role": "user", "content": [
+                {"type": "input_text", "text": "Coca-Cola"},
+                {"type": "input_image", "image_url": "Coca-Cola"}
+            ]}]
+        });
+
+        scan_request_with_external(&RESPONSES, &policy, &key, &mut body, None).unwrap();
+
+        assert_eq!(body["instructions"], "Serve Brandex");
+        assert_eq!(body["input"][0]["content"][0]["text"], "Brandex");
+        assert_eq!(body["input"][0]["content"][1]["image_url"], "Coca-Cola");
+    }
+
+    #[test]
+    fn responses_scan_leaves_blank_instructions_and_protocol_fields_and_keep_alignment() {
+        let body = json!({
+            "instructions": "base prompt",
+            "input": [
+                {"type": "message", "role": "user", "content": [
+                    {"type": "input_text", "text": "Jan Kowalski"},
+                    {"type": "input_image", "image_url": "data:image/png;base64,AAAA"}
+                ]},
+                {"type": "function_call", "call_id": "c1", "name": "run", "arguments": "{}"}
+            ],
+            "tools": [{"type": "function", "name": "ignored"}]
+        });
+
+        let leaves = collect_scan_leaves(&RESPONSES, &body);
+
+        assert_eq!(
+            leaves,
+            ["", "Jan Kowalski", "", "", "", "", "", "{}", "", "", ""]
+        );
+    }
+
+    #[test]
+    fn responses_request_without_instructions_or_input_is_a_noop() {
+        let (policy, key) = test_policy_and_key();
+        let mut body = json!({"model": "gpt-5.5", "stream": true});
+
+        let report =
+            scan_request_with_external(&RESPONSES, &policy, &key, &mut body, None).unwrap();
+
+        assert!(report.detections.is_empty());
+        assert_eq!(body, json!({"model": "gpt-5.5", "stream": true}));
+        assert!(collect_scan_leaves(&RESPONSES, &body).is_empty());
     }
 }

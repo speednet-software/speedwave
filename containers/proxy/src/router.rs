@@ -2,6 +2,8 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use crate::codec::Format;
+
 const CALLER_TOKEN_FILE: &str = "caller-token";
 
 #[derive(Debug, Deserialize, PartialEq)]
@@ -69,6 +71,8 @@ pub struct Route {
     pub provider_id: String,
     #[serde(default)]
     pub headers: StaticHeaders,
+    #[serde(default)]
+    pub format: Format,
 }
 
 #[derive(Debug, Deserialize)]
@@ -222,7 +226,13 @@ pub fn resolve<'a>(cfg: &'a Config, model: &str) -> Option<&'a Route> {
         Some((p, _)) => p,
         None => "anthropic",
     };
-    cfg.routes.iter().find(|r| r.prefix == prefix)
+    resolve_prefix(cfg, Format::Messages, prefix)
+}
+
+pub fn resolve_prefix<'a>(cfg: &'a Config, format: Format, prefix: &str) -> Option<&'a Route> {
+    cfg.routes
+        .iter()
+        .find(|r| r.prefix == prefix && r.format == format)
 }
 
 #[cfg(test)]
@@ -243,6 +253,7 @@ mod tests {
                     provider_kind: "anthropic_oauth".to_string(),
                     provider_id: "anthropic".to_string(),
                     headers: Default::default(),
+                    format: Format::Messages,
                 },
                 Route {
                     prefix: "openrouter".to_string(),
@@ -254,6 +265,7 @@ mod tests {
                     provider_kind: "openrouter".to_string(),
                     provider_id: "openrouter".to_string(),
                     headers: Default::default(),
+                    format: Format::Messages,
                 },
                 Route {
                     prefix: "local".to_string(),
@@ -265,6 +277,7 @@ mod tests {
                     provider_kind: "local".to_string(),
                     provider_id: "local".to_string(),
                     headers: Default::default(),
+                    format: Format::Messages,
                 },
             ],
             usage_path: PathBuf::from("/usage/usage.jsonl"),
@@ -394,6 +407,7 @@ mod tests {
                 provider_kind: "openrouter".to_string(),
                 provider_id: "my-or".to_string(),
                 headers: Default::default(),
+                format: Format::Messages,
             }],
             usage_path: PathBuf::from("/usage/usage.jsonl"),
             ..Default::default()
