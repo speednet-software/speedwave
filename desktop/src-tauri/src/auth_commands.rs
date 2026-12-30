@@ -545,9 +545,9 @@ mod tests {
         let source = include_str!("auth_commands.rs");
         let fn_start = source.find("pub async fn get_auth_status(").unwrap();
         let fn_end = source[fn_start..]
-            .find("#[cfg(test)]")
+            .find("\npub(crate) fn cached_sign_in_verdict(")
             .map(|i| fn_start + i)
-            .unwrap_or(source.len());
+            .expect("cached_sign_in_verdict must exist after get_auth_status");
         let fn_body = &source[fn_start..fn_end];
         assert!(
             fn_body.contains("cached_sign_in_verdict("),
