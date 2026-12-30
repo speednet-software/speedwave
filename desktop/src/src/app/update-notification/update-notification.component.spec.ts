@@ -21,7 +21,7 @@ describe('UpdateNotificationComponent', () => {
         case 'check_for_update':
           return { kind: 'up_to_date' };
         case 'list_projects':
-          return { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' };
+          return { projects: [{ name: 'test', dir: '/tmp/test' }], default_project: 'test' };
         case 'check_containers_running':
           return false;
         default:
@@ -331,7 +331,7 @@ describe('UpdateNotificationComponent', () => {
     it('warns about running containers next to Update now', async () => {
       mockTauri.invokeHandler = async (cmd: string) =>
         cmd === 'list_projects'
-          ? { projects: [{ name: 'test', dir: '/tmp/test' }], active_project: 'test' }
+          ? { projects: [{ name: 'test', dir: '/tmp/test' }], default_project: 'test' }
           : cmd === 'check_containers_running'
             ? true
             : undefined;

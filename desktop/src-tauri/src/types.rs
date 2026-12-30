@@ -11,7 +11,7 @@ pub(crate) struct ProjectEntry {
 #[derive(Serialize, Deserialize)]
 pub(crate) struct ProjectList {
     pub(crate) projects: Vec<ProjectEntry>,
-    pub(crate) active_project: Option<String>,
+    pub(crate) default_project: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -127,8 +127,7 @@ pub(crate) struct LlmConfigUpdate {
     pub(crate) active: Option<speedwave_runtime::api::config::LlmActive>,
     #[serde(default)]
     pub(crate) proxy_enabled: Option<bool>,
-    #[serde(default)]
-    pub(crate) project: Option<String>,
+    pub(crate) project: String,
 }
 
 #[derive(Serialize, Default)]
@@ -413,6 +412,20 @@ mod tests {
     fn check_project_rejects_path_traversal() {
         let result = check_project("../escape");
         assert!(result.is_err(), "path traversal should be rejected");
+    }
+
+    #[test]
+    fn an_llm_update_without_a_project_does_not_deserialize() {
+        let without = serde_json::from_value::<LlmConfigUpdate>(serde_json::json!({
+            "provider": "local",
+        }));
+        let with = serde_json::from_value::<LlmConfigUpdate>(serde_json::json!({
+            "provider": "local",
+            "project": "acme",
+        }));
+
+        assert!(without.err().unwrap().to_string().contains("project"));
+        assert_eq!(with.unwrap().project, "acme");
     }
 
     #[test]

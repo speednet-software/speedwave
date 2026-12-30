@@ -1,4 +1,4 @@
-import { switchToProject, activeProjectSlug } from '../helpers/projects';
+import { makeDefaultProject, defaultProjectSlug } from '../helpers/projects';
 import {
   openChat,
   sendMessageAndWait,
@@ -122,8 +122,8 @@ describe('Usage Ring + Popover', function () {
   describe('proxy-routed provider (OpenRouter)', function () {
     before(async function () {
       this.timeout(300_000);
-      if ((await activeProjectSlug()) !== ROUTED_PROJECT) {
-        await switchToProject(ROUTED_PROJECT);
+      if ((await defaultProjectSlug()) !== ROUTED_PROJECT) {
+        await makeDefaultProject(ROUTED_PROJECT);
       }
       await openChat();
       await startNewConversation();
@@ -223,8 +223,8 @@ describe('Usage Ring + Popover', function () {
 
     before(async function () {
       this.timeout(600_000);
-      if ((await activeProjectSlug()) !== ANTHROPIC_PROJECT) {
-        await switchToProject(ANTHROPIC_PROJECT);
+      if ((await defaultProjectSlug()) !== ANTHROPIC_PROJECT) {
+        await makeDefaultProject(ANTHROPIC_PROJECT);
       }
       await configureAnthropicApiKey(requireAnthropicKey());
       method = (await (await $('[data-testid="auth-status-method"]')).getText()).trim();

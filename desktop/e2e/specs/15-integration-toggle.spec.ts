@@ -9,7 +9,12 @@
  * All assertions use data-testid attributes, never UX-volatile text.
  */
 
-import { switchToProject, activeProjectSlug, containersRunning } from '../helpers/projects';
+import {
+  makeDefaultProject,
+  defaultProjectSlug,
+  containersRunning,
+  ensureProjectRunning,
+} from '../helpers/projects';
 import { applyPendingChangesAndWait, RESTART_WAIT_MS } from '../helpers/shell';
 import { openIntegrations, toggleIntegration, rowStatus } from '../helpers/llm';
 
@@ -18,18 +23,14 @@ const LLM_PROJECT = 'e2e-test';
 const SERVICE = 'context7';
 
 describe('Integration Toggle', function () {
-  describe('no-provider project starts its stack', function () {
+  describe('no-provider project applies a toggle to its running stack', function () {
     before(async function () {
-      this.timeout(180_000);
-      if ((await activeProjectSlug()) !== NO_LLM_PROJECT) {
-        await switchToProject(NO_LLM_PROJECT);
+      this.timeout(840_000);
+      if ((await defaultProjectSlug()) !== NO_LLM_PROJECT) {
+        await makeDefaultProject(NO_LLM_PROJECT);
       }
+      await ensureProjectRunning(NO_LLM_PROJECT);
       await openIntegrations();
-    });
-
-    it('has running containers without a provider', async function () {
-      this.timeout(60_000);
-      expect(await containersRunning(NO_LLM_PROJECT)).toBe(true);
     });
 
     it('enables the integration and applies it to the running stack', async function () {
@@ -62,8 +63,8 @@ describe('Integration Toggle', function () {
   describe('provider project restarts on toggle', function () {
     before(async function () {
       this.timeout(180_000);
-      await switchToProject(LLM_PROJECT);
-      expect(await activeProjectSlug()).toBe(LLM_PROJECT);
+      await makeDefaultProject(LLM_PROJECT);
+      expect(await defaultProjectSlug()).toBe(LLM_PROJECT);
       await openIntegrations();
     });
 

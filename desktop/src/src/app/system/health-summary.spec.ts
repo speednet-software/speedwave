@@ -1,11 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import {
-  composeLogSources,
-  elapsedSince,
-  otherLogProjects,
-  piiNerDetail,
-  sessionsPhrase,
-} from './health-summary';
+import { composeLogSources, elapsedSince, piiNerDetail, sessionsPhrase } from './health-summary';
 
 describe('health-summary', () => {
   describe('elapsedSince', () => {
@@ -42,7 +36,6 @@ describe('health-summary', () => {
   describe('log sources before the first report', () => {
     it('are empty', () => {
       expect(composeLogSources(null, 'a')).toEqual([]);
-      expect(otherLogProjects(null, 'a')).toEqual([]);
     });
   });
 });

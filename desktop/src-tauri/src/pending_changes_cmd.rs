@@ -49,7 +49,7 @@ pub async fn apply_pending_changes(
 
 fn read_pending(project: &str) -> Result<PendingChanges, String> {
     check_project(project)?;
-    let plan = settings::plan_with(project, &crate::reconcile::current_bridges_info())
+    let plan = settings::plan_with(project, &crate::reconcile::current_bridges_info(project))
         .map_err(|e| e.to_string())?;
     Ok(PendingChanges {
         plan,

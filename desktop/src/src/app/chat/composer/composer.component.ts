@@ -21,7 +21,6 @@ import {
   CdkOverlayOrigin,
   type ConnectedPosition,
 } from '@angular/cdk/overlay';
-import { ProjectStateService } from '../../services/project-state.service';
 import { SlashMenuComponent } from '../slash/slash-menu.component';
 import { SlashService, isBlankOrSlashOnly } from '../slash/slash.service';
 import type { SlashCommand } from '../../models/slash';
@@ -39,6 +38,7 @@ import {
   type ModelClass,
 } from '../../services/image-preprocessor.service';
 import { FileAttachmentService } from '../../services/file-attachment.service';
+import { ChatStateService } from '../../services/chat-state.service';
 import type { ChatAttachment } from '../../models/chat';
 import { ComposerAttachments } from './composer-attachments';
 import { AttachMenuComponent, type PickedFiles } from './attach-menu.component';
@@ -289,7 +289,7 @@ const PLAN_MODE_PREFIX =
       <app-slash-menu
         [open]="true"
         [query]="slashQuery()"
-        [projectId]="projectState.activeProject() ?? ''"
+        [projectId]="chat.activeTabProject() ?? ''"
         (selected)="applySelection($event)"
         (closed)="closeSlash()"
       />
@@ -379,7 +379,7 @@ export class ComposerComponent implements AfterViewInit {
   readonly slashOpenChange = output<boolean>();
 
   readonly slashService = inject(SlashService);
-  protected readonly projectState = inject(ProjectStateService);
+  protected readonly chat = inject(ChatStateService);
   private readonly preprocessor = inject(ImagePreprocessorService);
   private readonly fileAttachments = inject(FileAttachmentService);
   private readonly injector = inject(Injector);
@@ -686,7 +686,7 @@ export class ComposerComponent implements AfterViewInit {
     }
     for (const notice of notices) draft.reportError(notice);
     if (files.length === 0) return;
-    const project = this.projectState.activeProject();
+    const project = this.chat.activeTabProject();
     if (!project) {
       draft.reportError('Select a project before attaching a file.');
       return;
@@ -824,7 +824,7 @@ export class ComposerComponent implements AfterViewInit {
       this.slashQuery.set(match[2] ?? '');
       if (!this.slashOpen()) {
         this.setSlashOpen(true);
-        const project = this.projectState.activeProject();
+        const project = this.chat.activeTabProject();
         if (project && this.slashService.commands().length === 0) {
           void this.slashService.refresh(project);
         }

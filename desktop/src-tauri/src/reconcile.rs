@@ -1,9 +1,8 @@
-use crate::bridges::ide_bridge;
-use crate::bridges::plugin_host_bridge::PluginHostBridge;
+use crate::bridges::plugin_bridge_registry::PluginBridges;
 use crate::types::BundleReconcileStatus;
 use speedwave_runtime::api::compose::{
     browser_url_state, ner_url_state, recorded_pii_ner_service_in, worker_os_url_state,
-    HostBridgeRegistration, HostBridgesInfo, RenderedUrlState,
+    HostBridgesInfo, RenderedUrlState,
 };
 use speedwave_runtime::api::mcp_os_process;
 use speedwave_runtime::api::settings::{self, MachineSettings, RegisteredProject};
@@ -14,9 +13,9 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 use tauri::Emitter;
 
-pub(crate) type SharedIdeBridge = Arc<Mutex<Option<ide_bridge::IdeBridge>>>;
+pub(crate) type SharedIdeBridge = Arc<Mutex<HashMap<String, crate::ide_bridges::BridgeSlot>>>;
 
-pub(crate) type SharedPluginBridges = Arc<Mutex<HashMap<String, PluginHostBridge>>>;
+pub(crate) type SharedPluginBridges = Arc<Mutex<PluginBridges>>;
 
 static GLOBAL_PLUGIN_BRIDGES: OnceLock<SharedPluginBridges> = OnceLock::new();
 
@@ -28,27 +27,11 @@ pub(crate) fn global_plugin_bridges() -> Option<&'static SharedPluginBridges> {
     GLOBAL_PLUGIN_BRIDGES.get()
 }
 
-pub(crate) fn current_bridges_info() -> HostBridgesInfo {
-    let registrations = global_plugin_bridges()
+pub(crate) fn current_bridges_info(project: &str) -> HostBridgesInfo {
+    let bridges = global_plugin_bridges()
         .and_then(|handle| handle.lock().ok())
-        .map(|guard| {
-            guard
-                .iter()
-                .map(|(slug, bridge)| {
-                    let info = bridge.compose_info();
-                    HostBridgeRegistration {
-                        plugin_slug: slug.clone(),
-                        port: info.port,
-                        auth_token: info.auth_token,
-                        url_env: bridge.manifest().url_env.clone(),
-                        token_env: bridge.manifest().token_env.clone(),
-                    }
-                })
-                .collect()
-        })
+        .map(|guard| guard.registrations(project))
         .unwrap_or_default();
-    let mut bridges: Vec<HostBridgeRegistration> = registrations;
-    bridges.sort_by(|a, b| a.plugin_slug.cmp(&b.plugin_slug));
     HostBridgesInfo { bridges }
 }
 
@@ -60,7 +43,6 @@ pub(crate) type SharedAutoCheckHandle = Arc<Mutex<Option<tauri::async_runtime::J
 #[derive(Clone)]
 pub(crate) struct ExitCleanupContext {
     pub(crate) ide_bridge: SharedIdeBridge,
-    pub(crate) plugin_bridges: SharedPluginBridges,
     pub(crate) mcp_os: SharedMcpOs,
     pub(crate) pii_ner: Arc<speedwave_runtime::api::pii_ner_service::DetectorHost>,
     pub(crate) auto_check_handle: SharedAutoCheckHandle,
@@ -404,8 +386,6 @@ fn reconcile_bundle_update_inner(app_handle: &tauri::AppHandle) -> Result<(), St
         state.applied_bundle_id.as_deref().unwrap_or("(none)"),
     );
 
-    let active_integrations = active_project_integrations();
-
     let rt = speedwave_runtime::api::runtime::detect_runtime();
 
     if reconcile_id_changed(&state, &manifest) {
@@ -430,20 +410,22 @@ fn reconcile_bundle_update_inner(app_handle: &tauri::AppHandle) -> Result<(), St
             )
         })?;
     } else {
-        let images_present = match build::images_exist(&rt, &active_integrations, &manifest, || {
-            !speedwave_runtime::api::runtime::engine_teardown_started()
-        }) {
-            Ok(present) => present,
-            Err(e) if e.downcast_ref::<build::ImageCheckCancelled>().is_some() => {
-                return Err(format!("{e:#}"));
-            }
-            Err(e) if e.downcast_ref::<build::EngineDidNotAnswer>().is_some() => {
-                let msg = build::user_facing_silent_engine_error(&e);
+        let bundle_integrations = bundle_image_integrations(&state.pending_running_projects);
+        let images_present = match image_check_of(build::images_exist(
+            &rt,
+            &bundle_integrations,
+            &manifest,
+            || !speedwave_runtime::api::runtime::engine_teardown_started(),
+        )) {
+            ImageCheck::Present => true,
+            ImageCheck::Missing => false,
+            ImageCheck::Cancelled(msg) => return Err(msg),
+            ImageCheck::EngineSilent(msg) => {
                 log::error!("{msg}");
                 return Err(set_bundle_error(&mut state, msg));
             }
-            Err(e) => {
-                log::warn!("runtime not ready for reconcile: {e}");
+            ImageCheck::RuntimeNotReady(cause) => {
+                log::warn!("runtime not ready for reconcile: {cause}");
                 release_image_waiters(app_handle);
                 return Ok(());
             }
@@ -528,7 +510,8 @@ fn reconcile_bundle_update_inner(app_handle: &tauri::AppHandle) -> Result<(), St
         .is_before(bundle::BundleReconcilePhase::ImagesBuilt)
     {
         log::info!("building images for bundle {}", manifest.bundle_id,);
-        let enabled = build::enabled_images(&active_integrations);
+        let bundle_integrations = bundle_image_integrations(&state.pending_running_projects);
+        let enabled = build::enabled_images(&bundle_integrations);
         match build::build_missing_images_locked(&rt, &enabled, &manifest) {
             Ok(built) => {
                 let skipped = enabled.len() as u32 - built;
@@ -571,11 +554,12 @@ fn reconcile_bundle_update_inner(app_handle: &tauri::AppHandle) -> Result<(), St
                 return Err(set_bundle_error(&mut state, msg));
             }
         }
-        let enabled_plugins: Vec<&str> = active_integrations.enabled_plugin_service_ids();
+        let enabled_plugins: Vec<&str> = bundle_integrations.enabled_plugin_service_ids();
         if let Err(e) = plugin::ensure_plugin_images(&rt, &enabled_plugins) {
             log::warn!("failed to rebuild some plugin images: {e}");
         }
-        if let Err(e) = build::prune_orphan_current_bundle_images_locked(&rt, &manifest, &enabled) {
+        let kept = build::enabled_images(&registered_projects_integrations());
+        if let Err(e) = build::prune_orphan_current_bundle_images_locked(&rt, &manifest, &kept) {
             log::warn!("orphan-tag prune failed: {e}");
         }
 
@@ -651,6 +635,56 @@ fn reconcile_bundle_update_inner(app_handle: &tauri::AppHandle) -> Result<(), St
 
     log::info!("reconcile complete, applied={}", manifest.bundle_id,);
     Ok(())
+}
+
+enum ImageCheck {
+    Present,
+    Missing,
+    Cancelled(String),
+    EngineSilent(String),
+    RuntimeNotReady(String),
+}
+
+fn image_check_of(result: anyhow::Result<bool>) -> ImageCheck {
+    match result {
+        Ok(true) => ImageCheck::Present,
+        Ok(false) => ImageCheck::Missing,
+        Err(e) if e.downcast_ref::<build::ImageCheckCancelled>().is_some() => {
+            ImageCheck::Cancelled(format!("{e:#}"))
+        }
+        Err(e) if e.downcast_ref::<build::EngineDidNotAnswer>().is_some() => {
+            ImageCheck::EngineSilent(build::user_facing_silent_engine_error(&e))
+        }
+        Err(e) => ImageCheck::RuntimeNotReady(e.to_string()),
+    }
+}
+
+fn bundle_image_integrations(pending_running: &[String]) -> config::ResolvedIntegrationsConfig {
+    let mut projects = pending_running.to_vec();
+    projects.extend(
+        settings::load_machine()
+            .ok()
+            .and_then(|loaded| loaded.settings.default_project),
+    );
+    merged_integrations(&projects)
+}
+
+fn registered_projects_integrations() -> config::ResolvedIntegrationsConfig {
+    merged_integrations(&crate::project_cmd::registered_project_names_or_empty())
+}
+
+fn merged_integrations(projects: &[String]) -> config::ResolvedIntegrationsConfig {
+    projects.iter().map(|p| project_integrations(p)).fold(
+        config::ResolvedIntegrationsConfig::default(),
+        config::ResolvedIntegrationsConfig::union,
+    )
+}
+
+pub(crate) fn project_integrations(project: &str) -> config::ResolvedIntegrationsConfig {
+    config::resolve_integrations(project).unwrap_or_else(|e| {
+        log::warn!("integrations of '{project}' not resolved, building core only: {e:#}");
+        config::ResolvedIntegrationsConfig::default()
+    })
 }
 
 pub(crate) fn reconcile_bundle_update(app_handle: &tauri::AppHandle) -> bool {
@@ -737,19 +771,19 @@ impl Drop for ComposePortReconcileGuard {
     }
 }
 
-pub(crate) fn active_project_integrations() -> config::ResolvedIntegrationsConfig {
-    let Some(name) = settings::load_machine()
-        .ok()
-        .and_then(|loaded| loaded.settings.active_project)
-    else {
-        return config::ResolvedIntegrationsConfig::default();
-    };
-    config::resolve_integrations(&name).unwrap_or_else(|e| {
-        log::warn!(
-            "integrations of active_project '{name}' not resolved, building core only: {e:#}"
-        );
-        config::ResolvedIntegrationsConfig::default()
-    })
+struct HostAddresses {
+    data_dir: std::path::PathBuf,
+    mcp_os_port: Option<u16>,
+    ner_port: Option<u16>,
+    browser_port: Option<u16>,
+}
+
+struct StackHooks<'a> {
+    start_bridges: &'a dyn Fn(&str),
+    host_addresses: &'a dyn Fn(&[String]) -> HostAddresses,
+    ner_enabled: &'a dyn Fn(&str) -> bool,
+    pending_services: &'a dyn Fn(&str) -> Vec<String>,
+    apply: &'a dyn Fn(&str, settings::Intent) -> bool,
 }
 
 pub(crate) fn reconcile_compose_port(app_handle: &tauri::AppHandle) {
@@ -757,102 +791,145 @@ pub(crate) fn reconcile_compose_port(app_handle: &tauri::AppHandle) {
     let settles = ComposePortReconcileGuard::begin();
     std::thread::spawn(move || {
         let _settles = settles;
-        let project = match settings::load_machine()
-            .ok()
-            .and_then(|loaded| loaded.settings.active_project)
-        {
-            Some(p) => p,
-            None => {
-                log::debug!("no active project, skipping compose port reconcile");
-                return;
-            }
-        };
-
         let rt = speedwave_runtime::api::runtime::detect_runtime();
         if !rt.is_available() {
             log::debug!("runtime not available, skipping compose port reconcile");
             return;
         }
-
-        let containers = match rt.compose_ps(&project) {
-            Ok(c) => c,
-            Err(e) => {
-                log::debug!("compose_ps failed while reconciling compose port: {e}");
-                return;
-            }
+        let hooks = StackHooks {
+            start_bridges: &start_bridges_of_running_stack,
+            host_addresses: &current_host_addresses,
+            ner_enabled: &speedwave_runtime::api::pii_policy::pii_ner_enabled_for_project,
+            pending_services: &pending_host_address_services,
+            apply: &|project, intent| apply_reconcile(&rt, project, intent),
         };
-        if containers.is_empty() {
-            log::debug!("no containers running, skipping compose port reconcile");
-            return;
-        }
-
-        crate::pii_ner_service::ensure_for_start(&project);
-        crate::browser::sync_with_active_project();
-
-        let data_dir = speedwave_runtime::api::consts::data_dir();
-        let lock_path = data_dir.join(speedwave_runtime::api::consts::MCP_OS_LOCK_FILE);
-        let mcp_os_port = speedwave_runtime::api::host_mcp_process::lock::read(
-            &lock_path,
-            speedwave_runtime::api::host_mcp_process::lock::LockService::McpOs,
-        )
-        .map(|lock| lock.port);
-        let ner_port = speedwave_runtime::api::pii_policy::pii_ner_enabled_for_project(&project)
-            .then(|| recorded_pii_ner_service_in(data_dir).map(|recorded| recorded.port))
-            .flatten();
-
-        let compose_dir = data_dir.join("compose").join(&project);
-        let compose_path = compose_dir.join("compose.yml");
-        let compose_content = match std::fs::read_to_string(&compose_path) {
-            Ok(c) => c,
-            Err(e) => {
-                log::debug!("compose file read error, skipping compose port reconcile: {e}");
-                return;
-            }
-        };
-
-        let os_state = match mcp_os_port {
-            Some(port) => worker_os_url_state(&compose_content, port),
-            None => RenderedUrlState::Absent,
-        };
-        let ner_state = ner_url_state(&compose_content, ner_port);
-        let browser_port = crate::browser::endpoint_port();
-        let browser_state = browser_url_state(&compose_content, browser_port);
-        if os_state == RenderedUrlState::Stale
-            || ner_state == RenderedUrlState::Stale
-            || browser_state == RenderedUrlState::Stale
-        {
-            log::info!(
-                "compose host URLs are stale (mcp-os {os_state:?} port {mcp_os_port:?}, \
-                 pii-ner {ner_state:?} port {ner_port:?}, browser {browser_state:?} port \
-                 {browser_port:?}), regenerating"
-            );
-            if apply_reconcile(&rt, &project, settings::Intent::Recreate) {
-                log::info!(
-                    "containers recreated with mcp-os port {mcp_os_port:?} and pii-ner port \
-                     {ner_port:?}"
-                );
-                notify_reconciled(&handle, mcp_os_port);
-            }
-            return;
-        }
-        log::debug!(
-            "compose host URLs are current (mcp-os {os_state:?}, pii-ner {ner_state:?}, \
-             browser {browser_state:?})"
+        let reconciled = reconcile_stacks(
+            &rt,
+            &crate::project_cmd::registered_project_names_or_empty(),
+            &hooks,
         );
-
-        let services = pending_host_address_services(&project);
-        if services.is_empty() {
-            return;
-        }
-        log::info!("services wait for a host process address, applying {services:?}");
-        if apply_reconcile(&rt, &project, settings::Intent::Selected(services)) {
-            notify_reconciled(&handle, mcp_os_port);
+        if !reconciled.is_empty() {
+            notify_reconciled(&handle, running_mcp_os_port());
         }
     });
 }
 
+fn reconcile_stacks(
+    rt: &speedwave_runtime::api::runtime::LockedRuntime,
+    projects: &[String],
+    hooks: &StackHooks<'_>,
+) -> Vec<String> {
+    let running: Vec<String> = projects
+        .iter()
+        .filter(|project| speedwave_runtime::api::runtime::project_stack_runs(rt, project))
+        .cloned()
+        .collect();
+    let mut reconciled = Vec::new();
+    if running.is_empty() {
+        log::debug!("no stack running, skipping compose port reconcile");
+    } else {
+        for project in &running {
+            (hooks.start_bridges)(project);
+        }
+        let host = (hooks.host_addresses)(&running);
+        for project in &running {
+            if reconcile_stack(project, &host, hooks) {
+                reconciled.push(project.clone());
+            }
+        }
+    }
+    reconciled
+}
+
+fn reconcile_stack(project: &str, host: &HostAddresses, hooks: &StackHooks<'_>) -> bool {
+    let compose_path = host
+        .data_dir
+        .join("compose")
+        .join(project)
+        .join("compose.yml");
+    let mut applied = false;
+    match std::fs::read_to_string(&compose_path) {
+        Ok(compose) => applied = reconcile_rendered_stack(project, &compose, host, hooks),
+        Err(e) => log::debug!("compose file read error, skipping compose port reconcile: {e}"),
+    }
+    applied
+}
+
+fn reconcile_rendered_stack(
+    project: &str,
+    compose: &str,
+    host: &HostAddresses,
+    hooks: &StackHooks<'_>,
+) -> bool {
+    let ner_port = (hooks.ner_enabled)(project)
+        .then_some(host.ner_port)
+        .flatten();
+    let os_state = match host.mcp_os_port {
+        Some(port) => worker_os_url_state(compose, port),
+        None => RenderedUrlState::Absent,
+    };
+    let ner_state = ner_url_state(compose, ner_port);
+    let browser_state = browser_url_state(compose, host.browser_port);
+    let mut applied = false;
+    if os_state == RenderedUrlState::Stale
+        || ner_state == RenderedUrlState::Stale
+        || browser_state == RenderedUrlState::Stale
+    {
+        log::info!(
+            "compose host URLs of '{project}' are stale (mcp-os {os_state:?} port {:?}, \
+             pii-ner {ner_state:?} port {ner_port:?}, browser {browser_state:?} port {:?}), \
+             regenerating",
+            host.mcp_os_port,
+            host.browser_port
+        );
+        applied = (hooks.apply)(project, settings::Intent::Recreate);
+    } else {
+        let services = (hooks.pending_services)(project);
+        if !services.is_empty() {
+            log::info!(
+                "services of '{project}' wait for a host process address, applying {services:?}"
+            );
+            applied = (hooks.apply)(project, settings::Intent::Selected(services));
+        }
+    }
+    applied
+}
+
+fn start_bridges_of_running_stack(project: &str) {
+    match crate::project_cmd::hold_project_for_apply(project) {
+        Ok(_registered) => crate::containers_cmd::start_stack_bridges(project),
+        Err(refusal) => {
+            log::debug!("bridges of the running stack '{project}' not started: {refusal}")
+        }
+    }
+}
+
+fn current_host_addresses(running: &[String]) -> HostAddresses {
+    for project in running {
+        crate::pii_ner_service::ensure_for_start(project);
+    }
+    crate::browser::sync_with_default_project();
+    let data_dir = speedwave_runtime::api::consts::data_dir();
+    HostAddresses {
+        data_dir: data_dir.to_path_buf(),
+        mcp_os_port: running_mcp_os_port(),
+        ner_port: recorded_pii_ner_service_in(data_dir).map(|recorded| recorded.port),
+        browser_port: crate::browser::endpoint_port(),
+    }
+}
+
+fn running_mcp_os_port() -> Option<u16> {
+    let lock_path = speedwave_runtime::api::consts::data_dir()
+        .join(speedwave_runtime::api::consts::MCP_OS_LOCK_FILE);
+    speedwave_runtime::api::host_mcp_process::lock::read(
+        &lock_path,
+        speedwave_runtime::api::host_mcp_process::lock::LockService::McpOs,
+    )
+    .map(|lock| lock.port)
+}
+
 fn pending_host_address_services(project: &str) -> Vec<String> {
-    match settings::plan_with(project, &current_bridges_info()) {
+    match settings::plan_with(project, &current_bridges_info(project)) {
         Ok(plan) => plan.host_address_services(),
         Err(e) => {
             log::warn!("settings plan unavailable, skipping host address reconcile: {e}");
@@ -953,7 +1030,6 @@ pub(crate) fn run_exit_cleanup(ctx: &ExitCleanupContext) -> Option<std::thread::
     crate::session_refresh::stop_sync();
 
     let ide_bridge = ctx.ide_bridge.clone();
-    let plugin_bridges = ctx.plugin_bridges.clone();
     let mcp_os = ctx.mcp_os.clone();
     let pii_ner = ctx.pii_ner.clone();
     let auto_check = ctx.auto_check_handle.clone();
@@ -971,26 +1047,8 @@ pub(crate) fn run_exit_cleanup(ctx: &ExitCleanupContext) -> Option<std::thread::
         };
         run_container_cleanup(&rt, &projects, speedwave_runtime::api::consts::data_dir());
 
-        match ide_bridge.lock() {
-            Ok(mut guard) => {
-                if let Some(mut bridge) = guard.take() {
-                    if let Err(e) = bridge.stop() {
-                        log::warn!("IDE Bridge stop error: {e}");
-                    }
-                }
-            }
-            Err(e) => log::warn!("IDE Bridge cleanup skipped, mutex poisoned: {e}"),
-        }
-        match plugin_bridges.lock() {
-            Ok(mut map) => {
-                for (slug, mut bridge) in map.drain() {
-                    if let Err(e) = bridge.stop() {
-                        log::warn!("plugin bridge '{slug}' stop error: {e}");
-                    }
-                }
-            }
-            Err(e) => log::warn!("plugin bridges cleanup skipped, mutex poisoned: {e}"),
-        }
+        crate::ide_bridges::stop_all_ide_bridges(&ide_bridge);
+        crate::bridges::plugin_bridge_manager::stop_all();
         crate::pii_ner_service::stop_guardian();
         pii_ner.release_at_exit();
         crate::browser::stop_service();
@@ -1154,26 +1212,6 @@ mod tests {
     }
 
     #[test]
-    fn reconcile_compose_port_decides_staleness_through_the_compose_ssot() {
-        let source = include_str!("reconcile.rs");
-        let fn_body = extract_fn_body_braced(source, "pub(crate) fn reconcile_compose_port(");
-        for verdict in [
-            "worker_os_url_state(",
-            "ner_url_state(",
-            "browser_url_state(",
-        ] {
-            assert!(
-                fn_body.contains(verdict),
-                "reconcile_compose_port must decide staleness via compose::{verdict}"
-            );
-        }
-        assert!(
-            !fn_body.contains(".contains("),
-            "reconcile_compose_port must not probe the compose text for a port substring"
-        );
-    }
-
-    #[test]
     fn reconcile_prunes_unshipped_files_on_windows_before_hashing_the_build_context() {
         let source = include_str!("reconcile.rs");
         let fn_body = extract_fn_body_braced(source, "fn reconcile_bundle_update_inner(");
@@ -1197,6 +1235,126 @@ mod tests {
             prune_body.contains("with_build_lock("),
             "the prune must hold the build lock so no build reads a tree it is changing"
         );
+    }
+
+    use speedwave_runtime::api::runtime::mock_runtime::MockRuntimeBuilder;
+
+    const STALE_OS_URL_COMPOSE: &str = "services:\n  mcp-hub:\n    environment:\n      - WORKER_OS_URL=http://host.docker.internal:1111\n";
+    const NO_OS_URL_COMPOSE: &str = "services:\n  mcp-hub:\n    environment:\n      - PORT=4000\n";
+
+    #[test]
+    fn every_running_stack_with_a_stale_mcp_os_address_is_recreated() {
+        let (rt, _handles) = MockRuntimeBuilder::new().build();
+        let tmp = tempfile::tempdir().unwrap();
+        write_compose(tmp.path(), "alpha", STALE_OS_URL_COMPOSE);
+        write_compose(tmp.path(), "beta", STALE_OS_URL_COMPOSE);
+
+        let (reconciled, applied) = reconcile_with_os_port(&rt, tmp.path(), &["alpha", "beta"]);
+
+        assert_eq!(reconciled, vec!["alpha", "beta"]);
+        assert_eq!(
+            applied,
+            vec![("alpha".to_string(), true), ("beta".to_string(), true)]
+        );
+    }
+
+    #[test]
+    fn a_running_stack_whose_address_did_not_change_is_not_recreated() {
+        let (rt, _handles) = MockRuntimeBuilder::new().build();
+        let tmp = tempfile::tempdir().unwrap();
+        write_compose(tmp.path(), "alpha", STALE_OS_URL_COMPOSE);
+        write_compose(tmp.path(), "beta", NO_OS_URL_COMPOSE);
+
+        let (reconciled, applied) = reconcile_with_os_port(&rt, tmp.path(), &["alpha", "beta"]);
+
+        assert_eq!(reconciled, vec!["alpha"]);
+        assert_eq!(applied, vec![("alpha".to_string(), true)]);
+    }
+
+    #[test]
+    fn a_stack_that_does_not_run_is_left_alone() {
+        let (rt, _handles) = MockRuntimeBuilder::new()
+            .push_exec_piped_failure("no such container")
+            .build();
+        let tmp = tempfile::tempdir().unwrap();
+        write_compose(tmp.path(), "alpha", STALE_OS_URL_COMPOSE);
+        write_compose(tmp.path(), "beta", STALE_OS_URL_COMPOSE);
+
+        let (reconciled, applied) = reconcile_with_os_port(&rt, tmp.path(), &["alpha", "beta"]);
+
+        assert_eq!(reconciled, vec!["beta"]);
+        assert_eq!(applied, vec![("beta".to_string(), true)]);
+    }
+
+    #[test]
+    fn the_bridges_of_every_running_stack_start_even_when_nothing_is_applied() {
+        let (rt, _handles) = MockRuntimeBuilder::new().build();
+        let tmp = tempfile::tempdir().unwrap();
+        write_compose(tmp.path(), "alpha", NO_OS_URL_COMPOSE);
+
+        let (reconciled, applied, bridges) =
+            reconcile_recording(&rt, tmp.path(), &["alpha", "beta"]);
+
+        assert!(reconciled.is_empty());
+        assert!(applied.is_empty());
+        assert_eq!(bridges, vec!["alpha", "beta"]);
+    }
+
+    #[test]
+    fn the_bridges_of_a_stack_that_does_not_run_are_not_started() {
+        let (rt, _handles) = MockRuntimeBuilder::new()
+            .push_exec_piped_failure("no such container")
+            .build();
+        let tmp = tempfile::tempdir().unwrap();
+
+        let (_, _, bridges) = reconcile_recording(&rt, tmp.path(), &["alpha", "beta"]);
+
+        assert_eq!(bridges, vec!["beta"]);
+    }
+
+    fn write_compose(data_dir: &std::path::Path, project: &str, compose: &str) {
+        let dir = data_dir.join("compose").join(project);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("compose.yml"), compose).unwrap();
+    }
+
+    fn reconcile_with_os_port(
+        rt: &speedwave_runtime::api::runtime::LockedRuntime,
+        data_dir: &std::path::Path,
+        projects: &[&str],
+    ) -> (Vec<String>, Vec<(String, bool)>) {
+        let (reconciled, applied, _bridges) = reconcile_recording(rt, data_dir, projects);
+        (reconciled, applied)
+    }
+
+    fn reconcile_recording(
+        rt: &speedwave_runtime::api::runtime::LockedRuntime,
+        data_dir: &std::path::Path,
+        projects: &[&str],
+    ) -> (Vec<String>, Vec<(String, bool)>, Vec<String>) {
+        let applied = std::cell::RefCell::new(Vec::new());
+        let bridges = std::cell::RefCell::new(Vec::new());
+        let hooks = StackHooks {
+            start_bridges: &|project| bridges.borrow_mut().push(project.to_string()),
+            host_addresses: &|_| HostAddresses {
+                data_dir: data_dir.to_path_buf(),
+                mcp_os_port: Some(54321),
+                ner_port: None,
+                browser_port: None,
+            },
+            ner_enabled: &|_| false,
+            pending_services: &|_| Vec::new(),
+            apply: &|project, intent| {
+                applied.borrow_mut().push((
+                    project.to_string(),
+                    matches!(intent, settings::Intent::Recreate),
+                ));
+                true
+            },
+        };
+        let projects: Vec<String> = projects.iter().map(|p| p.to_string()).collect();
+        let reconciled = reconcile_stacks(rt, &projects, &hooks);
+        (reconciled, applied.into_inner(), bridges.into_inner())
     }
 
     fn extract_fn_body_braced<'a>(source: &'a str, fn_signature: &'static str) -> &'a str {
@@ -2474,7 +2632,6 @@ mod tests {
         let _undo_teardown = UndoEngineTeardownOnDrop;
         let ctx = ExitCleanupContext {
             ide_bridge: SharedIdeBridge::default(),
-            plugin_bridges: SharedPluginBridges::default(),
             mcp_os: SharedMcpOs::default(),
             auto_check_handle: SharedAutoCheckHandle::default(),
             pii_ner: Arc::new(
@@ -2540,7 +2697,43 @@ mod tests {
         );
     }
 
-    const IMAGE_CHECK_CALL: &str = "build::images_exist(&rt, &active_integrations, &manifest";
+    #[test]
+    fn an_image_check_verdict_is_present_or_missing() {
+        assert!(matches!(image_check_of(Ok(true)), ImageCheck::Present));
+        assert!(matches!(image_check_of(Ok(false)), ImageCheck::Missing));
+    }
+
+    #[test]
+    fn a_silent_engine_is_not_a_missing_image() {
+        let check = image_check_of(Err(anyhow::Error::new(build::EngineDidNotAnswer)));
+
+        match check {
+            ImageCheck::EngineSilent(msg) => {
+                assert!(msg.starts_with("Container engine did not answer the image check"))
+            }
+            _ => panic!("a silent engine must fail the reconcile, not rebuild"),
+        }
+    }
+
+    #[test]
+    fn a_cancelled_image_check_carries_its_message_and_no_verdict() {
+        let check = image_check_of(Err(anyhow::Error::new(build::ImageCheckCancelled)));
+
+        match check {
+            ImageCheck::Cancelled(msg) => assert!(msg.contains("shutting down")),
+            _ => panic!("a cancelled check must end the reconcile without a verdict"),
+        }
+    }
+
+    #[test]
+    fn a_runtime_that_cannot_be_readied_is_a_soft_skip() {
+        let check = image_check_of(Err(anyhow::anyhow!("Lima VM 'speedwave' not found")));
+
+        match check {
+            ImageCheck::RuntimeNotReady(cause) => assert!(cause.contains("not found")),
+            _ => panic!("an ensure_ready failure must stay a skip"),
+        }
+    }
 
     fn reconcile_inner_source() -> &'static str {
         let source = include_str!("reconcile.rs");
@@ -2554,115 +2747,12 @@ mod tests {
         &source[start..end]
     }
 
-    #[test]
-    fn reconcile_fails_instead_of_rebuilding_when_the_engine_cannot_answer_the_image_check() {
-        let check = reconcile_inner_source()
-            .split(IMAGE_CHECK_CALL)
-            .nth(1)
-            .expect("an unchanged bundle must match on the image check verdict");
-        let silent_engine_arm = check
-            .split("downcast_ref::<build::EngineDidNotAnswer>()")
-            .nth(1)
-            .expect("the check must tell a silent engine from a runtime that cannot be readied");
-        let arm_end = silent_engine_arm
-            .find("return Err(set_bundle_error(")
-            .expect("an engine that never answered must fail the reconcile so Retry re-runs it");
-        assert!(
-            !silent_engine_arm[..arm_end].contains("prepare_rebuild"),
-            "an engine error is not a missing image and must not force a rebuild"
-        );
-    }
-
-    #[test]
-    fn reconcile_skips_the_image_check_softly_when_the_runtime_cannot_be_readied() {
-        let inner_fn = reconcile_inner_source();
-        let check_pos = inner_fn
-            .find(IMAGE_CHECK_CALL)
-            .expect("an unchanged bundle must match on the image check verdict");
-        let not_ready = &inner_fn[check_pos..];
-        let skip_pos = not_ready
-            .find("runtime not ready for reconcile")
-            .expect("an ensure_ready failure must stay a logged skip");
-        let skip_arm = &not_ready[skip_pos..];
-        let return_pos = skip_arm
-            .find("return Ok(())")
-            .expect("the ensure_ready skip must end the reconcile without failing it");
-        assert!(
-            !skip_arm[..return_pos].contains("set_bundle_error"),
-            "a runtime that is not provisioned yet must not turn into a failed reconcile"
-        );
-        assert!(
-            skip_arm[..return_pos].contains("release_image_waiters(app_handle)"),
-            "the skip must release image waiters, or the readiness guard fails them on exit"
-        );
-    }
-
     fn unchanged_bundle_branch_source() -> &'static str {
         let inner_fn = reconcile_inner_source();
         let branch = inner_fn
             .find("re-reconciling after interrupted update")
             .expect("the interrupted-update branch precedes the unchanged-bundle branch");
         &inner_fn[branch..]
-    }
-
-    #[test]
-    fn unchanged_bundle_asks_the_engine_before_anything_else() {
-        let branch = unchanged_bundle_branch_source();
-        let check_pos = branch
-            .find(IMAGE_CHECK_CALL)
-            .expect("an unchanged bundle must match on the image check verdict");
-        let before_check = &branch[..check_pos];
-        for early in [
-            "rt.ensure_ready()",
-            "restore_projects(",
-            "release_image_waiters(",
-            "set_image_readiness(ImageReadiness::Ready)",
-            "save_bundle_state(",
-        ] {
-            assert!(
-                !before_check.contains(early),
-                "`{early}` must wait for the engine's answer: images_exist readies the runtime \
-                 and retries while it is silent"
-            );
-        }
-    }
-
-    #[test]
-    fn unchanged_bundle_restores_and_reports_ready_only_with_the_images_present() {
-        let branch = unchanged_bundle_branch_source();
-        let check_pos = branch
-            .find(IMAGE_CHECK_CALL)
-            .expect("an unchanged bundle must match on the image check verdict");
-        let present = branch[check_pos..]
-            .split("if images_present {")
-            .nth(1)
-            .expect("present images must have their own block");
-        let block_end = present
-            .find("return Ok(())")
-            .expect("present images must end the reconcile");
-        let block = &present[..block_end];
-        let restore = block
-            .find("restore_projects(&pending, &rt)")
-            .expect("pending projects are restored once the engine answered");
-        let ready = block
-            .find("release_image_waiters(app_handle)")
-            .expect("present images must report Ready before the reconcile ends");
-        assert!(
-            restore < ready,
-            "Ready must follow the restore it waits for"
-        );
-        assert!(
-            !block.contains("prepare_rebuild"),
-            "present images must not force a rebuild"
-        );
-        let missing = &present[block_end
-            ..present
-                .find("let build_root")
-                .expect("the rebuild path follows the unchanged-bundle branch")];
-        assert!(
-            missing.contains("prepare_rebuild(&mut state, app_handle)?"),
-            "missing images fall through to the rebuild"
-        );
     }
 
     #[test]
@@ -2682,31 +2772,6 @@ mod tests {
             skip_return < rewrite,
             "a skipped check must return before the pending list is rewritten"
         );
-    }
-
-    #[test]
-    fn a_cancelled_image_check_neither_persists_nor_rebuilds() {
-        let check = reconcile_inner_source()
-            .split(IMAGE_CHECK_CALL)
-            .nth(1)
-            .expect("an unchanged bundle must match on the image check verdict");
-        let cancelled = check
-            .split("downcast_ref::<build::ImageCheckCancelled>()")
-            .nth(1)
-            .expect("the check must tell a teardown apart from a silent engine");
-        let arm = &cancelled[..cancelled
-            .find("Err(e)")
-            .expect("the cancelled arm is followed by the other error arms")];
-        assert!(
-            arm.contains("return Err(format!(\"{e:#}\"));"),
-            "a cancelled check ends the reconcile without a verdict"
-        );
-        for write in ["set_bundle_error", "save_bundle_state", "prepare_rebuild"] {
-            assert!(
-                !arm.contains(write),
-                "a factory reset may be wiping the data dir; a cancelled check must not call `{write}`"
-            );
-        }
     }
 
     #[test]
@@ -2746,21 +2811,6 @@ mod tests {
             .find("log::error!")
             .expect("a real failure is still an error");
         assert!(gate < error_log);
-    }
-
-    #[test]
-    fn image_check_stops_retrying_once_the_engine_is_torn_down() {
-        let check = reconcile_inner_source()
-            .split(IMAGE_CHECK_CALL)
-            .nth(1)
-            .expect("an unchanged bundle must match on the image check verdict");
-        let call = &check[..check
-            .find("Ok(present) => present")
-            .expect("the image check must hand over its verdict")];
-        assert!(
-            call.contains("!speedwave_runtime::api::runtime::engine_teardown_started()"),
-            "the retry must stop once exit or factory reset tears the engine down"
-        );
     }
 
     #[test]

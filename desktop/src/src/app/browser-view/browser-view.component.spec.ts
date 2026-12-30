@@ -15,7 +15,7 @@ const STATUS: BrowserStatus = {
   bridge_mode: 'ipv6',
   pairing: { pending: false, expires_in_s: 0, unpacked: false },
   pairings: [],
-  active_project: 'alpha',
+  default_project: 'alpha',
   connected: false,
   sessions: [],
 };
@@ -78,7 +78,7 @@ describe('BrowserViewComponent', () => {
       }
       if (cmd === 'get_integration_access')
         return { mode: 'full', global_read_only: false, global_locked: false };
-      if (cmd === 'list_projects') return { projects: [], active_project: null };
+      if (cmd === 'list_projects') return { projects: [], default_project: null };
       return undefined;
     };
     await TestBed.configureTestingModule({
@@ -86,7 +86,7 @@ describe('BrowserViewComponent', () => {
       providers: [{ provide: TauriService, useValue: mockTauri }, provideRouter([])],
     }).compileComponents();
     projectState = TestBed.inject(ProjectStateService);
-    projectState.activeProject.set('alpha');
+    projectState.defaultProject.set('alpha');
     fixture = TestBed.createComponent(BrowserViewComponent);
   });
 
@@ -94,7 +94,7 @@ describe('BrowserViewComponent', () => {
     fixture.destroy();
   });
 
-  it('renders the browser integration with the active project and its settings', async () => {
+  it('renders the browser integration with the default project and its settings', async () => {
     fixture.detectChanges();
     await settle();
     expect(root().querySelector('[data-testid="browser-integration"]')).not.toBeNull();
@@ -113,22 +113,27 @@ describe('BrowserViewComponent', () => {
     expect(header?.querySelector('[data-testid="browser-view-lede"]')?.textContent?.trim()).toBe(
       'The agent works in your browser (Chrome, Edge or Brave), in the tabs you share with it.'
     );
-    expect(header?.querySelector('app-project-pill')).not.toBeNull();
+    expect(header?.querySelector('[data-testid="browser-project"]')?.textContent).toContain(
+      'alpha'
+    );
+    expect(header?.querySelector('button, select')).toBeNull();
     expect(header?.querySelector('[data-testid="browser-toggle"]')).toBeNull();
     expect(header?.querySelector('[data-testid="browser-enable-row"]')).toBeNull();
-    expect(root().querySelector('[data-testid="browser-integration"] app-project-pill')).toBeNull();
+    expect(
+      root().querySelector('[data-testid="browser-integration"] [data-testid="browser-project"]')
+    ).toBeNull();
     expect(
       root().querySelector('[data-testid="browser-view-body"] [data-testid="browser-toggle"]')
     ).not.toBeNull();
   });
 
-  it('builds the browser integration anew for another project', async () => {
+  it('builds the browser integration anew when the default project changes', async () => {
     fixture.detectChanges();
     await settle();
     const before = root().querySelector('app-browser-integration');
     expect(before).not.toBeNull();
 
-    projectState.activeProject.set('beta');
+    projectState.defaultProject.set('beta');
     fixture.detectChanges();
     await settle();
 
@@ -136,11 +141,12 @@ describe('BrowserViewComponent', () => {
     expect(after).not.toBeNull();
     expect(after).not.toBe(before);
     expect(integration()?.project()).toBe('beta');
+    expect(root().querySelector('[data-testid="browser-project"]')?.textContent).toContain('beta');
     expect(settingsCalls).toEqual(['alpha', 'beta']);
   });
 
-  it('renders the browser integration without a project when none is active', async () => {
-    projectState.activeProject.set(null);
+  it('renders the browser integration without a project when there is no default project', async () => {
+    projectState.defaultProject.set(null);
     fixture.detectChanges();
     await settle();
     expect(root().querySelector('[data-testid="browser-integration"]')).not.toBeNull();

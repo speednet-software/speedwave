@@ -2,13 +2,13 @@
 
 > **Status:** Accepted
 > **Date:** 2026-11-24
-> **Context:** SPEED-1016, a step of SPEED-579 (secrets at rest). Every secret Speedwave keeps on the host was a plaintext file in `~/.speedwave`, and each function that wrote or read one chose its own path and format.
+> **Context:** Every secret Speedwave keeps on the host was a plaintext file in `~/.speedwave`, and each function that wrote or read one chose its own path and format.
 
 ## Context
 
 Before this change secrets sat in the data directory as plain files: integration credentials under `tokens/<project>/<service>/`, the local LLM key and custom headers under `tokens/<project>/local-llm/`, provider keys under `tokens/<project>/llm/`, the Anthropic key under `secrets/<project>/anthropic_api_key`, the OAuth refresh token and client secret inside `oauth/<project>/<service>.json`, the PII key under `policies/<project>/key`, and the worker bearers and the proxy caller token under `secrets/<project>/*-auth-token` and `proxy/<project>/caller-token`. A copy of the directory, a backup, or any program of the same user gave direct access to the connected accounts. The plaintext file was the only interface between the code that writes a secret and the code that reads it, so there was no single place to add encryption.
 
-[ADR-114](ADR-114-cryptography-in-one-leaf-crate.md) added the cipher and the token derivation in `crates/speedwave-crypto`. [ADR-115](ADR-115-container-secrets-in-a-vm-tmpfs.md) stopped containers from reading secrets from the host disk. This ADR adds the store that holds the secrets on the host and moves every secret into it. The decision is delivered in two steps. Step 1 (this ADR) puts one encrypted store behind one seam for the key source and keeps the key in a file. Step 2 (SPEED-1012) moves the same key into the macOS keychain and the Windows credential store.
+[ADR-114](ADR-114-cryptography-in-one-leaf-crate.md) added the cipher and the token derivation in `crates/speedwave-crypto`. [ADR-115](ADR-115-container-secrets-in-a-vm-tmpfs.md) stopped containers from reading secrets from the host disk. This ADR adds the store that holds the secrets on the host and moves every secret into it. The decision is delivered in two steps. Step 1 (this ADR) puts one encrypted store behind one seam for the key source and keeps the key in a file. Step 2 moves the same key into the macOS keychain and the Windows credential store.
 
 ## Decision
 
@@ -58,17 +58,21 @@ Does not protect against:
 - Time Machine and other backup copies. The key file is not excluded from backups, because the number of affected people is small and the key beside the ciphertext in the same backup is the same exposure as in item one.
 - `claude.env` and the OTLP headers in `config.json`. These are user-entered values in the user config that Speedwave passes on; they are not integration secrets and are not moved into the store. `NoTokensClaude` rejects the four names that carry secrets.
 
-## Amendment (2026-11-27): the caller token is not derived (SPEED-1046)
+## Amendment (2026-11-27): the caller token is not derived
 
 Item 7 no longer holds for the caller token. The purpose `caller` and `proxy::caller_token_in` are gone: the token is 32 random bytes drawn when a project start recreates the Claude Code sessions, kept only in the tmpfs slots of `claude`, `mcp-hub` and the proxy `config` slot as the file `caller-token`, and read by the proxy and the hub on every request (amendment of 2026-11-27 in [ADR-106](ADR-106-git-push-from-the-container-through-the-proxy.md)). A derived token was the same for the life of the install key and anyone who read `secret-store.key` could compute it; a drawn token exists only in the VM until the next start. Worker bearers stay derived. `proxy/<project>/caller-token` stays in `LEGACY_PATHS`, and the secret env name list of the `generated` migration keeps `SPEEDWAVE_GIT_PROXY_AUTH` because compose files of older releases contain it.
 
-## Amendment (2026-11-29): the store is its own crate (SPEED-1062)
+## Amendment (2026-11-29): the store is its own crate
 
 The paths in this ADR that name `speedwave_runtime::secret_store` or `crates/speedwave-runtime/src/secret_store/` now point to `crates/speedwave-secret-store` (package `speedwave-secret-store`, imported as `speedwave_secret_store`); `fs_perms::...` is `speedwave_fs::<item>` in `crates/speedwave-fs` (its modules are private and `lib.rs` re-exports the items). Only `builtin_secret_fields` and `is_builtin_secret_field` stay in `speedwave_runtime::api::secret_store`. Behaviour, format and file names are unchanged. See [ADR-117](ADR-117-secret-store-and-file-primitives-in-own-crates.md).
 
-## Amendment (2026-11-30): dead atomic-write temp files are removed (SPEED-1075)
+## Amendment (2026-11-30): dead atomic-write temp files are removed
 
 An atomic-write temp file is known only while it is younger than an hour. `clean_layout` removes an older one; `speedwave_fs::is_dead_atomic_write_temp` decides.
+
+## Amendment (2026-12-29): the plugin bridge token path
+
+The plugin bridge token listed above as not protected is stored per project and plugin at `plugin-state/<slug>/projects/<project>/bridge-token`, for the same reason ([ADR-063](ADR-063-host-bridge-generic.md)).
 
 ## Release note
 

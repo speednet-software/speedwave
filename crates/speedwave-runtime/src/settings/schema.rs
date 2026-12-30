@@ -60,13 +60,7 @@ mod tests {
     #[test]
     fn the_machine_schema_describes_the_registry_the_telemetry_and_the_ui_fields() {
         let schema = machine_settings_schema();
-        for field in [
-            "projects",
-            "active_project",
-            "selected_ide",
-            "ui",
-            "telemetry",
-        ] {
+        for field in ["projects", "default_project", "ui", "telemetry"] {
             assert!(
                 property(&schema, &format!("/properties/{field}")).is_some(),
                 "{field}"
@@ -84,6 +78,7 @@ mod tests {
             "policy",
             "effort_pin",
             "read_only",
+            "selected_ide",
         ] {
             assert!(
                 property(&schema, &format!("/properties/{field}")).is_some(),

@@ -739,10 +739,6 @@ pub struct DiscoverLlmModelsArgs {
     pub project: Option<String>,
 }
 
-fn credential_project(args: &DiscoverLlmModelsArgs, active: Option<String>) -> Option<String> {
-    args.project.clone().or(active)
-}
-
 async fn discover_via_vm_then_host<H: ProbeTransport>(
     provider: &str,
     base_url: &str,
@@ -766,14 +762,14 @@ pub(crate) async fn discover_llm_models_with_fallback(
     base_url: &str,
     api_key: Option<&str>,
     custom_headers: Option<&str>,
-    active_project: Option<&str>,
+    project: Option<&str>,
 ) -> Result<DiscoverResult, String> {
     let bearer = api_key
         .and_then(strip_bearer_prefix)
-        .or_else(|| stored_credential(provider, active_project, "api_key"));
+        .or_else(|| stored_credential(provider, project, "api_key"));
     let headers = custom_headers
         .map(str::to_string)
-        .or_else(|| stored_credential(provider, active_project, "custom_headers"));
+        .or_else(|| stored_credential(provider, project, "custom_headers"));
     let timeout = Duration::from_secs(DISCOVERY_TIMEOUT_SECS);
     let runtime = speedwave_runtime::api::runtime::detect_runtime();
     let vm_available = runtime.is_available();
@@ -818,20 +814,13 @@ async fn discover_llm_models_in(
         args.api_key.is_some(),
         args.custom_headers.is_some(),
     );
-    let active = speedwave_runtime::api::settings::load_machine()
-        .ok()
-        .and_then(|loaded| loaded.settings.active_project);
-    let project = credential_project(&args, active);
-    let bearer = resolve_transient_credential(
-        args.api_key.as_ref(),
-        &args.provider,
-        project.as_deref(),
-        "api_key",
-    );
+    let project = args.project.as_deref();
+    let bearer =
+        resolve_transient_credential(args.api_key.as_ref(), &args.provider, project, "api_key");
     let headers = resolve_transient_credential(
         args.custom_headers.as_ref(),
         &args.provider,
-        project.as_deref(),
+        project,
         "custom_headers",
     );
     discover_llm_models_with_fallback(
@@ -1959,27 +1948,6 @@ mod tests {
     fn resolve_credential_some_empty_string_means_no_auth() {
         let r = resolve_transient_credential(Some(&Some(String::new())), "local", None, "api_key");
         assert_eq!(r, None, "Some(Some(\"\")) means no auth");
-    }
-
-    fn discover_args_for_project(provider: &str, project: Option<&str>) -> DiscoverLlmModelsArgs {
-        DiscoverLlmModelsArgs {
-            provider: provider.to_string(),
-            base_url: String::new(),
-            api_key: None,
-            custom_headers: None,
-            project: project.map(str::to_string),
-        }
-    }
-
-    #[test]
-    fn a_probe_reads_the_stored_credentials_of_the_forms_project_else_the_active_one() {
-        let active = || Some("alpha".to_string());
-
-        let named = credential_project(&discover_args_for_project("local", Some("beta")), active());
-        let unnamed = credential_project(&discover_args_for_project("local", None), active());
-
-        assert_eq!(named.as_deref(), Some("beta"));
-        assert_eq!(unnamed.as_deref(), Some("alpha"));
     }
 
     #[test]

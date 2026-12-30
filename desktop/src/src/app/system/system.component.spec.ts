@@ -26,7 +26,10 @@ describe('SystemComponent', () => {
       providers: [{ provide: TauriService, useValue: mockTauri }, provideRouter([])],
     }).compileComponents();
 
-    TestBed.inject(ProjectStateService).activeProject.set('demo');
+    TestBed.inject(ProjectStateService).projects.set([
+      { name: 'demo', dir: '/tmp/demo' },
+      { name: 'other', dir: '/tmp/other' },
+    ]);
     fixture = TestBed.createComponent(SystemComponent);
     component = fixture.componentInstance;
   });
@@ -34,6 +37,18 @@ describe('SystemComponent', () => {
   afterEach(() => {
     fixture.destroy();
   });
+
+  const chooseProject = (name: string): void => {
+    const select = fixture.nativeElement.querySelector(
+      '[data-testid="project-filter"]'
+    ) as HTMLSelectElement;
+    select.value = name;
+    select.dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+  };
+
+  const exportButton = (): HTMLButtonElement =>
+    fixture.nativeElement.querySelector('[data-testid="logs-export"]') as HTMLButtonElement;
 
   const tab = (id: string): HTMLButtonElement =>
     fixture.nativeElement.querySelector(`[data-testid="system-tab-${id}"]`) as HTMLButtonElement;
@@ -190,7 +205,61 @@ describe('SystemComponent', () => {
     });
   });
 
+  describe('project filter', () => {
+    it('opens on All projects with the export disabled and a hint', () => {
+      fixture.detectChanges();
+
+      const select = fixture.nativeElement.querySelector(
+        '[data-testid="project-filter"]'
+      ) as HTMLSelectElement;
+      expect(select.selectedOptions[0].textContent?.trim()).toBe('All projects');
+      expect(exportButton().disabled).toBe(true);
+      expect(
+        fixture.nativeElement.querySelector('[data-testid="logs-export-hint"]')?.textContent
+      ).toContain('Choose a project to export diagnostics');
+    });
+
+    it('lists the registered projects in settings order after All projects', () => {
+      fixture.detectChanges();
+
+      const options = Array.from(
+        fixture.nativeElement.querySelectorAll('[data-testid="project-filter"] option')
+      ).map((o) => (o as HTMLOptionElement).textContent?.trim());
+      expect(options).toEqual(['All projects', 'demo', 'other']);
+    });
+
+    it('enables the export for a chosen project and hides the hint', () => {
+      fixture.detectChanges();
+
+      chooseProject('other');
+
+      expect(exportButton().disabled).toBe(false);
+      expect(fixture.nativeElement.querySelector('[data-testid="logs-export-hint"]')).toBeNull();
+    });
+
+    it('asks the logs of every project for All projects and of the chosen one otherwise', async () => {
+      const invokeSpy = vi.spyOn(mockTauri, 'invoke');
+      fixture.detectChanges();
+      tab('logs').click();
+      fixture.detectChanges();
+      await vi.waitFor(() =>
+        expect(invokeSpy).toHaveBeenCalledWith('get_all_logs', { project: null, tail: 500 })
+      );
+
+      chooseProject('other');
+
+      await vi.waitFor(() =>
+        expect(invokeSpy).toHaveBeenCalledWith('get_all_logs', { project: 'other', tail: 500 })
+      );
+    });
+  });
+
   describe('export diagnostics', () => {
+    beforeEach(() => {
+      fixture.detectChanges();
+      chooseProject('demo');
+    });
+
     it('export-diagnostics invokes the matching tauri command and opens the confirmation dialog with the resulting path', async () => {
       mockTauri.invokeHandler = async (cmd: string) => {
         if (cmd === 'get_system_health') return makeSystemHealth();

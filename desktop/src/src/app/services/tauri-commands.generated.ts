@@ -115,7 +115,8 @@ export type CommandName =
   | 'get_project_memory'
   | 'resume_conversation'
   | 'list_projects'
-  | 'switch_project'
+  | 'set_default_project'
+  | 'reorder_projects'
   | 'add_project'
   | 'remove_project'
   | 'get_system_health'
@@ -825,8 +826,18 @@ export function listProjects<T = unknown>(tauri: TauriInvoker, ...rest: CommandR
   return tauri.invoke<T>('list_projects', ...rest);
 }
 
-export function switchProject<T = unknown>(tauri: TauriInvoker, ...rest: CommandRest): Promise<T> {
-  return tauri.invoke<T>('switch_project', ...rest);
+export function setDefaultProject<T = unknown>(
+  tauri: TauriInvoker,
+  ...rest: CommandRest
+): Promise<T> {
+  return tauri.invoke<T>('set_default_project', ...rest);
+}
+
+export function reorderProjects<T = unknown>(
+  tauri: TauriInvoker,
+  ...rest: CommandRest
+): Promise<T> {
+  return tauri.invoke<T>('reorder_projects', ...rest);
 }
 
 export function addProject<T = unknown>(tauri: TauriInvoker, ...rest: CommandRest): Promise<T> {

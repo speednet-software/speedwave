@@ -92,8 +92,9 @@ export interface PluginStatusEntry {
 
 /** Snapshot returned by the `plugin_bridge_get_status` Tauri command. */
 export type PluginBridgeStatus =
-  | { slug: string; running: false }
+  | { project: string; slug: string; running: false; error: string | null }
   | {
+      project: string;
       slug: string;
       running: true;
       port: number;
@@ -104,6 +105,7 @@ export type PluginBridgeStatus =
 
 /** Credentials returned by `plugin_bridge_get_credentials`. */
 export interface PluginBridgeCredentials {
+  project: string;
   slug: string;
   url: string;
   token: string;

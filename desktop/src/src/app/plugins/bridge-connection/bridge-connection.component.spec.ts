@@ -6,11 +6,13 @@ import { PluginBridgeService } from '../../services/plugin-bridge.service';
 import type { PluginBridgeStatus, PluginBridgeCredentials } from '../../models/plugin';
 
 const SLUG = 'example-plugin';
+const PROJECT = 'resql';
 
 function running(
   overrides: Partial<Extract<PluginBridgeStatus, { running: true }>> = {}
 ): PluginBridgeStatus {
   return {
+    project: PROJECT,
     slug: SLUG,
     running: true,
     port: 60123,
@@ -33,7 +35,7 @@ describe('BridgeConnectionComponent', () => {
 
   beforeEach(() => {
     statusSig = signal<PluginBridgeStatus | null>(null);
-    creds = { slug: SLUG, url: 'ws://127.0.0.1:60123/', token: 'uuid-token' };
+    creds = { project: PROJECT, slug: SLUG, url: 'ws://127.0.0.1:60123/', token: 'uuid-token' };
     serviceStub = {
       status: vi.fn().mockReturnValue(statusSig.asReadonly()),
       refresh: vi.fn().mockResolvedValue(undefined),
@@ -44,6 +46,7 @@ describe('BridgeConnectionComponent', () => {
       providers: [{ provide: PluginBridgeService, useValue: serviceStub }],
     });
     fixture = TestBed.createComponent(BridgeConnectionComponent);
+    fixture.componentRef.setInput('project', PROJECT);
     fixture.componentRef.setInput('slug', SLUG);
   });
 
@@ -73,9 +76,16 @@ describe('BridgeConnectionComponent', () => {
     expect(cmp.statusLabel()).toBe('connected');
   });
 
-  it('populates url and token after ngOnInit', async () => {
+  async function load(): Promise<void> {
+    fixture.detectChanges();
+    await fixture.whenStable();
+  }
+
+  it('populates url and token when the card is shown', async () => {
     const cmp = fixture.componentInstance;
-    await cmp.ngOnInit();
+    await load();
+    expect(serviceStub.refresh).toHaveBeenCalledWith(PROJECT, SLUG);
+    expect(serviceStub.credentials).toHaveBeenCalledWith(PROJECT, SLUG);
     expect(cmp.url()).toBe('ws://127.0.0.1:60123/');
     expect(cmp.token()).toBe('uuid-token');
     expect(cmp.error()).toBeNull();
@@ -84,8 +94,58 @@ describe('BridgeConnectionComponent', () => {
   it('surfaces a "Bridge unavailable" message on credentials fetch failure', async () => {
     serviceStub.credentials.mockRejectedValueOnce(new Error('boom'));
     const cmp = fixture.componentInstance;
-    await cmp.ngOnInit();
+    await load();
     expect(cmp.error()).toBe('Bridge unavailable: boom');
+  });
+
+  it('loads the address and token of the new project when the project changes', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+    const cmp = fixture.componentInstance;
+    await load();
+    serviceStub.credentials.mockResolvedValueOnce({
+      project: 'speedwave',
+      slug: SLUG,
+      url: 'ws://127.0.0.1:60999/',
+      token: 'other-token',
+    });
+
+    fixture.componentRef.setInput('project', 'speedwave');
+    await load();
+    await cmp.copy('url');
+    await cmp.copy('token');
+
+    expect(serviceStub.refresh).toHaveBeenLastCalledWith('speedwave', SLUG);
+    expect(serviceStub.credentials).toHaveBeenLastCalledWith('speedwave', SLUG);
+    expect(writeText).toHaveBeenNthCalledWith(1, 'ws://127.0.0.1:60999/');
+    expect(writeText).toHaveBeenNthCalledWith(2, 'other-token');
+  });
+
+  it('ignores the credentials of a project that is no longer shown', async () => {
+    let release: (value: PluginBridgeCredentials) => void = () => undefined;
+    serviceStub.credentials.mockReturnValueOnce(
+      new Promise<PluginBridgeCredentials>((resolve) => (release = resolve))
+    );
+    const cmp = fixture.componentInstance;
+    fixture.detectChanges();
+    await vi.waitFor(() => expect(serviceStub.credentials).toHaveBeenCalledTimes(1));
+    serviceStub.credentials.mockResolvedValueOnce({
+      project: 'speedwave',
+      slug: SLUG,
+      url: 'ws://127.0.0.1:60999/',
+      token: 'other-token',
+    });
+
+    fixture.componentRef.setInput('project', 'speedwave');
+    await load();
+    release(creds);
+    await fixture.whenStable();
+
+    expect(cmp.url()).toBe('ws://127.0.0.1:60999/');
+    expect(cmp.token()).toBe('other-token');
   });
 
   it('toggleReveal flips tokenRevealed', () => {
@@ -104,7 +164,7 @@ describe('BridgeConnectionComponent', () => {
       value: { writeText },
     });
     const cmp = fixture.componentInstance;
-    await cmp.ngOnInit();
+    await load();
     await cmp.copy('url');
     expect(writeText).toHaveBeenCalledWith('ws://127.0.0.1:60123/');
     expect(cmp.copiedField()).toBe('url');
@@ -117,11 +177,55 @@ describe('BridgeConnectionComponent', () => {
       value: { writeText },
     });
     const cmp = fixture.componentInstance;
-    await cmp.ngOnInit();
+    await load();
     await cmp.copy('token');
     expect(cmp.copyError()).toBe('Could not copy to clipboard');
     expect(cmp.error()).toBeNull();
     expect(cmp.url()).toBe('ws://127.0.0.1:60123/');
     expect(cmp.token()).toBe('uuid-token');
+  });
+
+  describe('rendered card', () => {
+    const el = (id: string): HTMLElement | null =>
+      fixture.nativeElement.querySelector(`[data-testid="${id}"]`);
+    const text = (id: string): string => el(id)?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+
+    async function show(): Promise<void> {
+      fixture.detectChanges();
+      await new Promise((resolve) => setTimeout(resolve));
+      fixture.detectChanges();
+    }
+
+    it('shows the address of the project bridge with a Copy button and the two notes', async () => {
+      statusSig.set(running());
+      await show();
+
+      expect((el('bridge-url-input') as HTMLInputElement).value).toBe('ws://127.0.0.1:60123/');
+      expect(text('bridge-url-copy')).toBe('Copy');
+      expect(text('bridge-port-note')).toBe(
+        'Port assigned when the project starts; it changes after a restart.'
+      );
+      expect(text('bridge-repaste-note')).toBe(
+        'Paste this address into Example Plugin Bridge again after Speedwave restarts.'
+      );
+    });
+
+    it('shows the port error without an address and does not ask for credentials', async () => {
+      statusSig.set({
+        project: PROJECT,
+        slug: SLUG,
+        running: false,
+        error: "HostBridge 'example-plugin': bind on 127.0.0.1:0 failed",
+      });
+      await show();
+
+      expect(text('bridge-status-label')).toBe('Error: could not open a port');
+      expect(text('bridge-port-error')).toBe(
+        "HostBridge 'example-plugin': bind on 127.0.0.1:0 failed"
+      );
+      expect(el('bridge-url-input')).toBeNull();
+      expect(el('bridge-repaste-note')).toBeNull();
+      expect(serviceStub.credentials).not.toHaveBeenCalled();
+    });
   });
 });

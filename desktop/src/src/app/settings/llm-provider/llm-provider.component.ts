@@ -1037,7 +1037,7 @@ export class LlmProviderComponent implements OnInit, OnDestroy {
   }
 
   /**
-   * Applies a status fetched for the form's project to the tile, and to the app's project state only while the app is still settled on that project.
+   * Applies a status fetched for the form's project to the tile, and to the app's project state.
    * @param project - the project this status was fetched for
    * @param status - the backend auth-status payload
    */
@@ -1048,7 +1048,7 @@ export class LlmProviderComponent implements OnInit, OnDestroy {
     this.oauthSignIn.set(
       status.oauth_sign_in ?? (status.oauth_authenticated ? 'verified' : 'none')
     );
-    if (this.projectState.isSettledOn(project)) void this.projectState.applyAuthStatus(status);
+    void this.projectState.applyAuthStatus(project, status);
   }
 
   /** Saves the Anthropic API key, which also records the `anthropic_api_key` kind. */
@@ -1133,7 +1133,7 @@ export class LlmProviderComponent implements OnInit, OnDestroy {
     try {
       await anthropicLogout<void>(this.tauri, { project });
       await clearActiveLlmProvider<void>(this.tauri, { project });
-      if (this.projectState.isSettledOn(project)) this.projectState.forceUnconfigured();
+      this.projectState.forceUnconfigured(project);
       await this.loadAuthStatus();
       this.oauthWatcher.startPoll();
     } catch (e) {

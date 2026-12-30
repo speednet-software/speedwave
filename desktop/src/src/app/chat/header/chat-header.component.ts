@@ -1,16 +1,15 @@
 import { ChangeDetectionStrategy, Component, input, output } from '@angular/core';
-import { ProjectPillComponent } from '../../project-switcher/project-pill.component';
 import { IconComponent } from '../../shared/icon.component';
 import { TooltipDirective } from '../../shared/tooltip.directive';
 import { ChatTabsComponent } from '../chat-tabs/chat-tabs.component';
 
 /**
- * Chat header strip: conversation controls, the tab strip or, when compact, the title, and the project pill.
+ * Chat header strip: conversation controls, and the tab strip or, when compact, the title.
  * `compact` hides the conversation controls and the strip for blocked chat states.
  */
 @Component({
   selector: 'app-chat-header',
-  imports: [ProjectPillComponent, IconComponent, TooltipDirective, ChatTabsComponent],
+  imports: [IconComponent, TooltipDirective, ChatTabsComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block flex-shrink-0' },
   template: `
@@ -57,10 +56,6 @@ import { ChatTabsComponent } from '../chat-tabs/chat-tabs.component';
       @if (!compact()) {
         <app-chat-tabs />
       }
-
-      <div class="ml-auto flex flex-shrink-0 items-center gap-3">
-        <app-project-pill />
-      </div>
     </div>
   `,
 })
@@ -71,7 +66,7 @@ export class ChatHeaderComponent {
   readonly memoryOpen = input<boolean>(false);
   /** Whether the conversations drawer is currently open (drives aria-pressed). */
   readonly historyOpen = input<boolean>(false);
-  /** Hide conversation controls, keep the project pill (blocked chat states). */
+  /** Hide conversation controls (blocked chat states). */
   readonly compact = input<boolean>(false);
 
   /** Toggle the memory panel drawer. */

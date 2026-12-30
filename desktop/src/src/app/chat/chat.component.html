@@ -32,7 +32,7 @@
     (closed)="onRestartCancel()"
   />
 }
-@if (projectState.status() === 'ready' || chat.sessionAuthFailed()) {
+@if (chat.activeTabStatus() === 'ready' || chat.sessionAuthFailed()) {
   <section
     class="relative flex h-full overflow-hidden bg-[var(--bg)]"
     data-testid="chat-view"
@@ -43,7 +43,7 @@
       [conversations]="conversations"
       [currentSessionId]="currentViewSessionId"
       (closed)="ui.closeSidebar()"
-      (resumeConversation)="resumeConversation($event.session_id)"
+      (resumeConversation)="resumeConversation($event.session_id, conversationsProject)"
       (deleteConversation)="deleteConversation($event.session_id)"
     />
 
@@ -156,7 +156,7 @@
             [model]="chat.sessionStatsFromState()?.model ?? ''"
             [pickedModel]="chat.pickedModel()"
             [launchModel]="chat.launchModel()"
-            [projectId]="projectState.activeProject() ?? ''"
+            [projectId]="chat.activeTabProject() ?? ''"
             [modelError]="chat.modelSelectionError()"
             [contextLabel]="composerContextLabel()"
             [transcriptName]="chat.activeStore().stagedTranscript()?.name ?? ''"
@@ -200,7 +200,7 @@
       (closed)="ui.closeMemory()"
     />
   </section>
-} @else if (projectState.status() === 'auth_required') {
+} @else if (chat.activeTabStatus() === 'auth_required') {
   <div class="flex h-full min-h-0 flex-col bg-[var(--bg)]">
     <app-chat-header viewTitle="Chat" [compact]="true" />
     <section
@@ -211,14 +211,14 @@
         <p class="text-[var(--amber)]">⚠ auth required</p>
         <p class="mt-2">Sign in to Anthropic or configure an API key to start chatting.</p>
         <a
-          routerLink="/settings"
+          [routerLink]="llmPath()"
           class="mono mt-4 inline-block text-[var(--accent)] hover:underline"
           >open settings →</a
         >
       </div>
     </section>
   </div>
-} @else if (projectState.status() === 'no_provider') {
+} @else if (chat.activeTabStatus() === 'no_provider') {
   <div class="flex h-full min-h-0 flex-col bg-[var(--bg)]">
     <app-chat-header viewTitle="Chat" [compact]="true" />
     <section
@@ -229,14 +229,14 @@
         <p class="text-[var(--amber)]">⚠ no LLM provider</p>
         <p class="mt-2">No LLM provider selected. Choose a provider to start chatting.</p>
         <a
-          routerLink="/settings"
+          [routerLink]="llmPath()"
           class="mono mt-4 inline-block text-[var(--accent)] hover:underline"
           >open settings →</a
         >
       </div>
     </section>
   </div>
-} @else if (projectState.status() === 'apply_required') {
+} @else if (chat.activeTabStatus() === 'apply_required') {
   <div class="flex h-full min-h-0 flex-col bg-[var(--bg)]">
     <app-chat-header viewTitle="Chat" [compact]="true" />
     <section
@@ -245,8 +245,106 @@
     >
       <div class="mono max-w-md text-center text-[12.5px] text-[var(--ink-dim)]">
         <p class="text-[var(--amber)]">⚠ changes not applied</p>
-        <p class="mt-2">Apply the changes in the bar to start chatting.</p>
+        <p class="mt-2">Open the project's settings and apply the changes to start chatting.</p>
+        <a
+          [routerLink]="llmPath()"
+          class="mono mt-4 inline-block text-[var(--accent)] hover:underline"
+          >open settings →</a
+        >
       </div>
     </section>
+  </div>
+} @else {
+  <div class="flex h-full min-h-0 flex-col bg-[var(--bg)]">
+    <app-chat-header viewTitle="Chat" />
+    <section
+      class="flex flex-1 flex-col items-center justify-center p-8"
+      data-testid="chat-view-starting"
+    >
+      @if (chat.activeTabStatus() === 'error') {
+        <div class="mono max-w-lg text-center text-[12.5px] text-[var(--ink-dim)]" role="alert">
+          <p class="text-[var(--red)]" data-testid="chat-start-error-step">
+            ⚠ {{ startFailedStep() }}
+          </p>
+          <p class="mt-2 whitespace-pre-line" data-testid="chat-start-error">
+            {{ chat.activeStore().projectStart().error }}
+          </p>
+          <div class="mt-4 flex flex-wrap items-center justify-center gap-3">
+            <button
+              type="button"
+              class="mono cursor-pointer rounded border border-[var(--line)] bg-transparent px-3 py-1 text-[12px] text-[var(--ink)] hover:border-[var(--accent)]"
+              data-testid="chat-start-retry"
+              (click)="retryStart()"
+            >
+              Retry
+            </button>
+            <a
+              [routerLink]="integrationsPath()"
+              class="mono text-[var(--accent)] hover:underline"
+              data-testid="chat-start-integrations"
+              >project integrations</a
+            >
+            <a
+              routerLink="/logs"
+              class="mono text-[var(--accent)] hover:underline"
+              data-testid="chat-start-logs"
+              >Logs &amp; Health</a
+            >
+            <button
+              type="button"
+              class="mono cursor-pointer border-none bg-transparent p-0 text-[var(--accent)] hover:underline"
+              data-testid="chat-start-close-tab"
+              (click)="closeActiveTab()"
+            >
+              close tab
+            </button>
+          </div>
+        </div>
+      } @else if (chat.activeTabStatus() === 'stopped') {
+        <div class="mono max-w-md text-center text-[12.5px] text-[var(--ink-dim)]">
+          <p class="text-[var(--ink)]" data-testid="chat-start-stopped">
+            The containers of {{ chat.activeTabProject() }} are stopped.
+          </p>
+          <div class="mt-4 flex flex-wrap items-center justify-center gap-3">
+            <button
+              type="button"
+              class="mono cursor-pointer rounded border border-[var(--line)] bg-transparent px-3 py-1 text-[12px] text-[var(--ink)] hover:border-[var(--accent)]"
+              data-testid="chat-start-stopped-start"
+              (click)="startStopped()"
+            >
+              Start
+            </button>
+            <button
+              type="button"
+              class="mono cursor-pointer border-none bg-transparent p-0 text-[var(--accent)] hover:underline"
+              data-testid="chat-start-stopped-close-tab"
+              (click)="closeActiveTab()"
+            >
+              close tab
+            </button>
+          </div>
+        </div>
+      } @else {
+        <div class="mono max-w-md text-center text-[12.5px] text-[var(--ink-dim)]">
+          <app-spin-icon class="mx-auto block h-6 w-6 text-[var(--accent)]" />
+          <p class="mt-3 text-[var(--ink)]" data-testid="chat-start-progress">
+            {{ startProgress() }}
+          </p>
+          <p class="mt-2" data-testid="chat-start-note">
+            This is the first tab of {{ chat.activeTabProject() }}, so its containers start now.
+            Your other tabs keep working.
+          </p>
+        </div>
+      }
+    </section>
+    <div class="border-t border-[var(--line)] p-3">
+      <textarea
+        class="mono w-full resize-none rounded border border-[var(--line)] bg-[var(--bg-1)] p-2 text-[12.5px] text-[var(--ink-mute)]"
+        rows="2"
+        disabled
+        placeholder="Waiting for the project to start..."
+        data-testid="chat-start-composer"
+      ></textarea>
+    </div>
   </div>
 }
