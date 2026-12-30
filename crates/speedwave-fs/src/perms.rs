@@ -284,6 +284,25 @@ pub fn write_restricted_file_atomic_if_changed(path: &Path, content: &str) -> an
     Ok(true)
 }
 
+/// Creates `path` with `content` and owner-only permissions unless it exists; returns whether
+/// it created the file. The file never appears partly written.
+pub fn create_restricted_file(path: &Path, content: &str) -> anyhow::Result<bool> {
+    let temp = atomic_write_temp_path(path);
+    let published = write_temp_file(&temp, content, Access::OwnerOnly)
+        .map(|()| std::fs::hard_link(&temp, path));
+    let _ = std::fs::remove_file(&temp);
+    match published? {
+        Ok(()) => {
+            if let Some(parent) = path.parent() {
+                fsync_parent_dir(parent);
+            }
+            Ok(true)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(e) => Err(anyhow::anyhow!("create {}: {}", path.display(), e)),
+    }
+}
+
 /// Writes `content` to `path` atomically without tightening permissions.
 pub fn write_shared_file_atomic(path: &Path, content: &str) -> anyhow::Result<()> {
     write_atomically(path, content, Access::Shared)
@@ -1481,5 +1500,69 @@ mod tests {
         std::fs::create_dir(&path).unwrap();
         assert!(write_restricted_file_atomic_if_changed(&path, "a").is_err());
         assert!(path.is_dir());
+    }
+
+    #[test]
+    fn creating_a_restricted_file_writes_it_once_and_keeps_an_existing_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("token");
+
+        let created = create_restricted_file(&path, "first").unwrap();
+        let again = create_restricted_file(&path, "second").unwrap();
+
+        assert!(created);
+        assert!(!again);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "first");
+        let leftovers = std::fs::read_dir(dir.path()).unwrap().count();
+        assert_eq!(leftovers, 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_created_restricted_file_is_readable_by_its_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("token");
+
+        create_restricted_file(&path, "t").unwrap();
+
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, OWNER_ONLY_FILE_MODE);
+    }
+
+    #[test]
+    fn creating_a_restricted_file_in_a_missing_directory_fails() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let result = create_restricted_file(&dir.path().join("missing").join("token"), "t");
+
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn of_many_concurrent_creators_exactly_one_creates_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("token");
+        let start = std::sync::Barrier::new(8);
+
+        let created: Vec<bool> = std::thread::scope(|scope| {
+            let creators: Vec<_> = (0..8)
+                .map(|n| {
+                    let (path, start) = (&path, &start);
+                    scope.spawn(move || {
+                        start.wait();
+                        create_restricted_file(path, &format!("content-{n}")).unwrap()
+                    })
+                })
+                .collect();
+            creators.into_iter().map(|c| c.join().unwrap()).collect()
+        });
+
+        let winner = created.iter().position(|won| *won).unwrap();
+        assert_eq!(created.iter().filter(|won| **won).count(), 1);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            format!("content-{winner}")
+        );
     }
 }
