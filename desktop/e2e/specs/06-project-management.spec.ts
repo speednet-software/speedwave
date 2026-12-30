@@ -262,6 +262,7 @@ describe('Project Management', function () {
       };
       await browser.waitUntil(
         async () => {
+          if (await projectDropped()) return true;
           await openProjects('project-list never reopened');
           await (await $(`[data-testid="project-list-item-${THIRD_PROJECT_NAME}"]`)).moveTo();
           const confirmYes = await $(
