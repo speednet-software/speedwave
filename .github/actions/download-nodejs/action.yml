@@ -12,11 +12,14 @@ runs:
   steps:
     - name: Download Node.js for bundling
       shell: bash
+      env:
+        INPUT_PLATFORM: ${{ inputs.platform }}
+        INPUT_ARCH: ${{ inputs.arch }}
       run: |
         # Read version from SSOT
         NODE_VERSION=$(cat .node-version)
-        PLATFORM="${{ inputs.platform }}"
-        ARCH="${{ inputs.arch }}"
+        PLATFORM="$INPUT_PLATFORM"
+        ARCH="$INPUT_ARCH"
 
         if [ "$PLATFORM" = "win" ]; then
           ARCHIVE="node-v${NODE_VERSION}-${PLATFORM}-${ARCH}.zip"
