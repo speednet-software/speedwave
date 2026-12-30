@@ -5,7 +5,7 @@ use crate::lines::is_sidechain_event;
 use crate::model_tracker::SessionModelTracker;
 use crate::usage::turn_usage_from_jsonl;
 
-/// What a Claude Code transcript read from its end says about the session: the model it runs and the context its last main-thread response used.
+/// What the lines of a Claude Code transcript, in the order the caller scans them, say about the session: the model it runs and the context its last main-thread response used.
 #[derive(Default)]
 pub struct TranscriptTail {
     model: SessionModelTracker,
@@ -13,7 +13,7 @@ pub struct TranscriptTail {
 }
 
 impl TranscriptTail {
-    /// Takes one parsed transcript line, newest first. The first line that carries a value fixes it.
+    /// Takes one parsed transcript line, in the order the caller scans. The first line that carries a value fixes it.
     pub fn observe(&mut self, line: &Value) {
         match line["type"].as_str().unwrap_or("") {
             "system" if line["subtype"].as_str() == Some("init") => {

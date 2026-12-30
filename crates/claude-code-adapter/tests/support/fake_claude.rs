@@ -84,7 +84,7 @@ fn answer_discovery(plan: &Value) {
     if let Some(code) = plan["exit_after_closing_stdout"].as_i64() {
         use std::os::unix::process::CommandExt;
         let error = std::process::Command::new("sh")
-            .args(["-c", &format!("exec >&-; sleep 0.2; exit {code}")])
+            .args(["-c", &format!("exec >&-; sleep 0.05; exit {code}")])
             .exec();
         panic!("could not become sh: {error}");
     }
