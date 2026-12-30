@@ -57,6 +57,8 @@ export type {
   GitHubUser,
 } from './types.js';
 
+export const GITHUB_CREDENTIALS: CredentialFields = { required: ['token'] };
+
 const MyOctokit = Octokit.plugin(throttling, retry);
 
 function withoutQuery(text: unknown): string {
@@ -111,14 +113,14 @@ function decodeDiffData(data: unknown): string {
   return String(data ?? '');
 }
 
-/** Generic shape of an Octokit RequestError used by formatError / testConnection. */
+/** Generic shape of an Octokit RequestError used by formatError. */
 interface OctokitErrorLike {
   status?: number;
   message?: string;
   response?: { headers?: Record<string, string | undefined> };
 }
 
-/** Coarse category of a GitHub API failure — shared by `formatError` and `testConnection`. */
+/** Coarse category of a GitHub API failure — shared by `formatError`. */
 type ErrorCategory =
   'auth' | 'permission' | 'not_found' | 'validation' | 'network' | 'server' | 'unknown';
 
@@ -204,6 +206,14 @@ async function withValidationMessage<T>(
     }
     throw error;
   }
+}
+
+/**
+ * Builds the GitHub client from the current token file content.
+ * @param credentials - Values read for {@link GITHUB_CREDENTIALS}
+ */
+export function createGitHubClient(credentials: Credentials): GitHubClient {
+  return new GitHubClient({ token: credentials.token });
 }
 
 /**
@@ -1853,14 +1863,4 @@ export class GitHubClient {
     );
     return this.mapRelease(res.data as Record<string, unknown>);
   }
-}
-
-export const GITHUB_CREDENTIALS: CredentialFields = { required: ['token'] };
-
-/**
- * Builds the GitHub client from the current token file content.
- * @param credentials - Values read for {@link GITHUB_CREDENTIALS}
- */
-export function createGitHubClient(credentials: Credentials): GitHubClient {
-  return new GitHubClient({ token: credentials.token });
 }

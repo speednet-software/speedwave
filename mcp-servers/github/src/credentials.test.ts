@@ -1,8 +1,8 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createClientGetter, notConfiguredMessage } from '@speedwave/mcp-shared';
+import { bootWorker, notConfiguredMessage } from '@speedwave/mcp-shared';
 import type { ToolDefinition } from '@speedwave/mcp-shared';
 
 vi.mock('@octokit/rest', () => {
@@ -43,14 +43,29 @@ describe('GitHub worker credentials', () => {
     }
   });
 
+  let booted: ToolDefinition[] = [];
+
+  beforeAll(async () => {
+    vi.stubEnv('PORT', '0');
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    await bootWorker({
+      serverName: 'mcp-github-credentials-test',
+      version: '0.0.0',
+      displayName: 'GitHub',
+      credentials: GITHUB_CREDENTIALS,
+      makeClient: createGitHubClient,
+      makeTools: (getClient) => {
+        booted = createToolDefinitions(getClient);
+        return booted;
+      },
+    });
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+  });
+
   function tools(): ToolDefinition[] {
-    return createToolDefinitions(
-      createClientGetter({
-        displayName: 'GitHub',
-        fields: GITHUB_CREDENTIALS,
-        makeClient: createGitHubClient,
-      })
-    );
+    return booted;
   }
 
   async function currentLogin(all: ToolDefinition[]): Promise<string> {
