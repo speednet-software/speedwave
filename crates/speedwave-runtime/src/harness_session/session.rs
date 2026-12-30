@@ -718,6 +718,10 @@ impl Owner {
             return;
         }
         self.shared.mark_stopping();
+        let mut process = lock(&self.process).take();
+        if let Some(process) = process.as_mut() {
+            process.kill();
+        }
         self.shared.close_writer();
         self.shared.replies.close();
         if let Some(reaping) = &self.reaping {
@@ -725,8 +729,7 @@ impl Owner {
                 (reaping.reap)(&reaping.project, &reaping.container, &id);
             }
         }
-        if let Some(mut process) = lock(&self.process).take() {
-            process.kill();
+        if let Some(mut process) = process {
             if !process.wait(EXIT_WAIT) {
                 log::warn!("the harness adapter process did not exit within {EXIT_WAIT:?}");
             }

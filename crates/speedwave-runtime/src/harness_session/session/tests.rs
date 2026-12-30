@@ -494,6 +494,39 @@ fn the_end_of_the_session_releases_a_waiting_control_query() {
 }
 
 #[test]
+fn an_error_that_leaves_the_turn_open_does_not_hide_a_later_death_of_the_adapter() {
+    let (_session, mut events, mut adapter) = started(fast());
+    adapter.say(r#"{"type":"error","content":"slow down"}"#);
+    assert_eq!(next_stream(&mut events)["chunk_type"], "Error");
+
+    adapter.say(r#"{"type":"session_ended","exit_code":1}"#);
+    assert_eq!(next_stream(&mut events)["chunk_type"], "Error");
+    match next(&mut events) {
+        SessionEvent::Ended(end) => assert!(end.error_surfaced),
+        other => panic!("expected the end, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_session_id_the_harness_rules_refuse_never_reaches_the_events() {
+    let (session, mut events, mut adapter) = started(fast());
+    adapter.say(r#"{"type":"session_init","model":"m","session_id":"not-a-uuid"}"#);
+    assert!(next_stream(&mut events)["data"]["session_id"].is_null());
+
+    adapter.say(r#"{"type":"turn_end","session_id":"s1","total_cost":null,"usage":null}"#);
+    let result = next_stream(&mut events);
+    assert_eq!(result["chunk_type"], "Result");
+    assert_eq!(result["data"]["session_id"], "");
+
+    let valid = "550e8400-e29b-41d4-a716-446655440000";
+    adapter.say(&format!(
+        r#"{{"type":"turn_end","session_id":"{valid}","total_cost":null,"usage":null}}"#
+    ));
+    assert_eq!(next_stream(&mut events)["data"]["session_id"], valid);
+    session.stop();
+}
+
+#[test]
 fn an_end_between_turns_surfaces_no_error() {
     let (_session, mut events, mut adapter) = started(fast());
     adapter.say(r#"{"type":"turn_end","total_cost":null,"usage":null}"#);

@@ -1,4 +1,5 @@
 use super::command::SlashCommand;
+use super::launch::validate_session_id;
 use super::permission::PermissionAsk;
 use super::replies::Reply;
 use crate::stream::{AskUserOption, AskUserQuestionItem, TurnErrorKind};
@@ -295,7 +296,14 @@ impl StreamEvent {
     }
 
     pub(super) fn ends_awaiting(&self) -> bool {
-        matches!(self, Self::Result { .. } | Self::Error { .. })
+        matches!(
+            self,
+            Self::Result { .. }
+                | Self::Error {
+                    turn_ended: true,
+                    ..
+                }
+        )
     }
 }
 
@@ -404,7 +412,7 @@ fn stream_event(message: AdapterMessage) -> Option<StreamEvent> {
             context_usage,
             response_ids,
         } => Some(StreamEvent::Result {
-            session_id: session_id.unwrap_or_default(),
+            session_id: checked_session_id(session_id).unwrap_or_default(),
             total_cost,
             usage: usage.map(Box::new),
             result_text,
@@ -446,7 +454,7 @@ fn stream_event(message: AdapterMessage) -> Option<StreamEvent> {
             slash_commands,
         } => Some(StreamEvent::SystemInit {
             model,
-            session_id,
+            session_id: checked_session_id(session_id),
             slash_commands: slash_commands
                 .map(|commands| commands.into_iter().map(SlashCommand::from).collect()),
         }),
@@ -507,6 +515,19 @@ fn stream_event(message: AdapterMessage) -> Option<StreamEvent> {
         | AdapterMessage::CurrentSession { .. }
         | AdapterMessage::OperationFailed { .. } => None,
     }
+}
+
+fn checked_session_id(id: Option<String>) -> Option<String> {
+    id.filter(|id| {
+        let accepted = id.is_empty() || validate_session_id(id).is_ok();
+        if !accepted {
+            log::warn!(
+                "dropped a session id the harness sent that its rules refuse, {} bytes",
+                id.len()
+            );
+        }
+        accepted
+    })
 }
 
 fn question_item(question: protocol::Question) -> AskUserQuestionItem {
