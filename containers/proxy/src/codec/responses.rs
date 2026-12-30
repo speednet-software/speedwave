@@ -10,7 +10,7 @@ use crate::usage::InBandError;
 
 pub(crate) struct Responses;
 
-pub(crate) static RESPONSES: Responses = Responses;
+pub(super) static RESPONSES: Responses = Responses;
 
 const NON_PROSE_KEYS: &[&str] = &["url"];
 
@@ -112,6 +112,16 @@ impl Codec for Responses {
         }
     }
 
+    fn event_name<'a>(&self, frame: &'a Value) -> Option<&'a str> {
+        string_at(frame, "/type")
+    }
+
+    fn error_body(&self, message: &str) -> Value {
+        serde_json::json!({
+            "error": {"type": "invalid_request_error", "message": message}
+        })
+    }
+
     fn observe(&self, frame: &Value) -> Observation {
         let kind = string_at(frame, "/type").unwrap_or("");
         Observation {
@@ -155,9 +165,10 @@ fn whole_scope(kind: &str, frame: &Value) -> Scope {
     if FINAL_FRAMES.contains(&kind) {
         return Scope::All;
     }
-    match string_at(frame, "/item_id").or_else(|| string_at(frame, "/item/id")) {
-        Some(item) => Scope::Stream(item.to_string()),
-        None => Scope::Nothing,
+    let item = string_at(frame, "/item_id").or_else(|| string_at(frame, "/item/id"));
+    match item {
+        Some(item) if kind.ends_with(".done") => Scope::Stream(item.to_string()),
+        _ => Scope::Nothing,
     }
 }
 

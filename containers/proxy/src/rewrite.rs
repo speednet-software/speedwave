@@ -1,14 +1,11 @@
-//! SSE-event-aware inbound response rewrite: keywords are unmasked and PII spans
-//! detokenized on the DECODED delta text, so a span split across delta events still
-//! matches (raw-byte rewriting misses it, the halves are separated by SSE/JSON framing).
-//! Non-SSE bodies fall back to whole-body buffering. The wire format comes from the codec.
-
 use std::fmt;
 
 use serde_json::Value;
 use speedwave_pii_engine::{CompiledKeyword, DetokenizeError, EngineKey};
 
-use crate::codec::{Codec, Fragment, FrameRole, LeafClass, Scope, StreamKey, TextClass};
+use crate::codec::{
+    Codec, Fragment, FrameRole, LeafClass, Observation, Scope, StreamKey, TextClass,
+};
 use crate::pii::{
     safe_prefix_len, unmask_and_detokenize_json_fragment, unmask_and_detokenize_response,
     ResponseRewriteBuffer,
@@ -17,6 +14,7 @@ use crate::pii::{
 /// Cap on one buffered SSE event and on a whole buffered non-SSE body; exceeding it aborts
 /// the stream (fail-closed) — the rewriter never forwards bytes it could not rewrite.
 const MAX_BUFFERED_BYTES: usize = 8 * 1024 * 1024;
+const MAX_HELD_STREAMS: usize = 256;
 
 /// A response-rewrite failure; the relay aborts the stream, never forwarding unrewritten bytes.
 #[derive(Debug)]
@@ -55,8 +53,6 @@ struct Held {
     pending: String,
 }
 
-/// Applies the inbound transform appropriate for the text class: serialized JSON gets its
-/// replacements additionally JSON-string-escaped.
 fn transform(
     class: TextClass,
     text: &str,
@@ -118,23 +114,26 @@ impl ResponseRewriter {
 
     /// Flushes and rewrites everything still buffered at stream end.
     pub fn finish(
-        self,
+        &mut self,
         keywords: &[CompiledKeyword],
         key: &EngineKey,
     ) -> Result<Vec<u8>, RewriteError> {
-        match self.inner {
+        match &mut self.inner {
             Inner::Sse(sse) => sse.finish(keywords, key),
-            Inner::Raw { buffer, .. } => buffer
+            Inner::Raw { buffer, .. } => std::mem::replace(buffer, ResponseRewriteBuffer::new())
                 .finish(keywords, key)
                 .map_err(RewriteError::Detokenize),
         }
     }
+
+    pub fn take_observations(&mut self) -> Vec<Observation> {
+        match &mut self.inner {
+            Inner::Sse(sse) => std::mem::take(&mut sse.observations),
+            Inner::Raw { .. } => Vec::new(),
+        }
+    }
 }
 
-/// Incremental SSE parser + per-stream rewrite state machine. Frames without text pass
-/// through byte-exact; text fragments are re-synthesized from transformed decoded text,
-/// holding back only a tail a potential match could still straddle ([`safe_prefix_len`]);
-/// frames that repeat upstream text are rewritten leaf by leaf.
 struct SseRewriter {
     codec: &'static dyn Codec,
     line_buf: Vec<u8>,
@@ -143,6 +142,7 @@ struct SseRewriter {
     saw_event_name: bool,
     use_event_names: bool,
     held: Vec<Held>,
+    observations: Vec<Observation>,
 }
 
 impl SseRewriter {
@@ -155,6 +155,7 @@ impl SseRewriter {
             saw_event_name: false,
             use_event_names: false,
             held: Vec::new(),
+            observations: Vec::new(),
         }
     }
 
@@ -180,7 +181,7 @@ impl SseRewriter {
     }
 
     fn finish(
-        mut self,
+        &mut self,
         keywords: &[CompiledKeyword],
         key: &EngineKey,
     ) -> Result<Vec<u8>, RewriteError> {
@@ -248,6 +249,7 @@ impl SseRewriter {
         }
         let frame: Value = serde_json::from_str(&joined)
             .map_err(|_| RewriteError::UnparseableEvent("data content is not valid JSON"))?;
+        self.observations.push(self.codec.observe(&frame));
         match self.codec.classify(&frame) {
             FrameRole::Fragment(fragment) => {
                 self.use_event_names = had_event_name;
@@ -267,8 +269,6 @@ impl SseRewriter {
         Ok(())
     }
 
-    /// Buffers a fragment's text and emits the transformed safe prefix, holding back only a
-    /// tail a split token span or keyword alias could still be growing into.
     fn hold(
         &mut self,
         fragment: Fragment,
@@ -313,18 +313,21 @@ impl SseRewriter {
         held.template = frame;
         held.pending.push_str(&text);
         let safe = safe_prefix_len(&held.pending, keywords);
-        if safe == 0 {
-            return Ok(());
+        if safe > 0 {
+            let tail = held.pending.split_off(safe);
+            let prefix = std::mem::replace(&mut held.pending, tail);
+            let transformed = transform(class, &prefix, keywords, key)?;
+            let template = held.template.clone();
+            self.emit_text(template, payload, &transformed, out);
         }
-        let tail = held.pending.split_off(safe);
-        let prefix = std::mem::replace(&mut held.pending, tail);
-        let transformed = transform(class, &prefix, keywords, key)?;
-        let template = held.template.clone();
-        self.emit_text(template, payload, &transformed, out);
+        self.held.retain(|h| !h.pending.is_empty());
+        let held_bytes: usize = self.held.iter().map(|h| h.pending.len()).sum();
+        if self.held.len() > MAX_HELD_STREAMS || held_bytes > MAX_BUFFERED_BYTES {
+            return Err(RewriteError::Oversized);
+        }
         Ok(())
     }
 
-    /// Transforms and emits whatever text is still held for `scope`, then forgets it.
     fn flush(
         &mut self,
         scope: &Scope,
@@ -393,9 +396,8 @@ impl SseRewriter {
         self.emit_frame(&template, out);
     }
 
-    /// Serializes one synthesized event, mirroring the upstream `event:`-line style.
     fn emit_frame(&self, frame: &Value, out: &mut Vec<u8>) {
-        if let Some(kind) = frame.get("type").and_then(Value::as_str) {
+        if let Some(kind) = self.codec.event_name(frame) {
             if self.use_event_names {
                 out.extend_from_slice(format!("event: {kind}\n").as_bytes());
             }
@@ -417,14 +419,16 @@ fn rewrite_leaves(
     match value {
         Value::String(text) => {
             let class = match codec.leaf_class(name) {
-                LeafClass::Skip => return Ok(()),
-                LeafClass::Plain => TextClass::Plain,
-                LeafClass::Json => TextClass::JsonFragment,
+                LeafClass::Skip => None,
+                LeafClass::Plain => Some(TextClass::Plain),
+                LeafClass::Json => Some(TextClass::JsonFragment),
             };
-            let rewritten = transform(class, text, keywords, key)?;
-            if rewritten != *text {
-                *text = rewritten;
-                *changed = true;
+            if let Some(class) = class {
+                let rewritten = transform(class, text, keywords, key)?;
+                if rewritten != *text {
+                    *text = rewritten;
+                    *changed = true;
+                }
             }
         }
         Value::Object(map) => {
@@ -457,7 +461,7 @@ fn strip_field<'a>(line: &'a [u8], field: &[u8]) -> Option<&'a [u8]> {
 )]
 mod tests {
     use super::*;
-    use crate::codec::{MESSAGES, RESPONSES};
+    use crate::codec::Format;
     use speedwave_pii_engine::{compile_policy_v3, default_policy_json, scan_text, CompiledPolicy};
 
     fn default_policy_and_key() -> (CompiledPolicy, EngineKey) {
@@ -541,7 +545,7 @@ mod tests {
         keywords: &[CompiledKeyword],
         key: &EngineKey,
     ) -> Result<String, RewriteError> {
-        let mut rewriter = ResponseRewriter::new(&MESSAGES, true);
+        let mut rewriter = ResponseRewriter::new(Format::Messages.codec(), true);
         let mut out = Vec::new();
         for part in stream.as_bytes().chunks(chunk) {
             out.extend(rewriter.push_chunk(part, keywords, key)?);
@@ -626,7 +630,7 @@ mod tests {
     fn sse_alias_straddling_emit_boundary_is_held_then_unmasked() {
         let policy = keyword_policy();
         let key = EngineKey::from_bytes([9u8; 32]);
-        let mut rewriter = ResponseRewriter::new(&MESSAGES, true);
+        let mut rewriter = ResponseRewriter::new(Format::Messages.codec(), true);
 
         let ev1 = delta_event(0, "text_delta", "text", "see Bran", true);
         let out1 = rewriter
@@ -783,7 +787,7 @@ mod tests {
     #[test]
     fn sse_oversized_event_fails_closed() {
         let key = EngineKey::from_bytes([9u8; 32]);
-        let mut rewriter = ResponseRewriter::new(&MESSAGES, true);
+        let mut rewriter = ResponseRewriter::new(Format::Messages.codec(), true);
         let huge = format!("data: {}", "x".repeat(MAX_BUFFERED_BYTES + 1));
         assert!(matches!(
             rewriter.push_chunk(huge.as_bytes(), &[], &key),
@@ -815,7 +819,7 @@ mod tests {
         let token = token_for(&policy, &key, "user.dd95ef9b85@example.com");
         let body = format!("{{\"content\":[{{\"type\":\"text\",\"text\":\"mail {token}\"}}]}}");
 
-        let mut rewriter = ResponseRewriter::new(&MESSAGES, false);
+        let mut rewriter = ResponseRewriter::new(Format::Messages.codec(), false);
         let (first, second) = body.as_bytes().split_at(body.len() / 2);
         assert!(rewriter.push_chunk(first, &[], &key).unwrap().is_empty());
         assert!(rewriter.push_chunk(second, &[], &key).unwrap().is_empty());
@@ -979,7 +983,7 @@ mod tests {
         keywords: &[CompiledKeyword],
         key: &EngineKey,
     ) -> Result<String, RewriteError> {
-        let mut rewriter = ResponseRewriter::new(&RESPONSES, true);
+        let mut rewriter = ResponseRewriter::new(Format::Responses.codec(), true);
         let mut out = Vec::new();
         for part in stream.as_bytes().chunks(chunk) {
             out.extend(rewriter.push_chunk(part, keywords, key)?);
@@ -1349,5 +1353,73 @@ mod tests {
             "bare data: streams must not grow event names: {out}"
         );
         assert_eq!(joined_deltas(&out, "response.output_text.delta"), ADA);
+    }
+
+    #[test]
+    fn responses_a_token_split_by_a_frame_between_two_deltas_is_still_detokenized() {
+        let (policy, key) = default_policy_and_key();
+        let token = token_for(&policy, &key, ADA);
+        let (first, second) = token.split_at(token.len() / 2);
+        let delta = |text: &str| {
+            responses_event(
+                "response.output_text.delta",
+                serde_json::json!({"item_id": "msg_1", "content_index": 0, "delta": text}),
+            )
+        };
+        let stream = [
+            delta(&format!("mail {first}")),
+            responses_event(
+                "response.output_text.annotation.added",
+                serde_json::json!({"item_id": "msg_1", "content_index": 0, "annotation_index": 0, "annotation": {"type": "url_citation"}}),
+            ),
+            delta(&format!("{second} now")),
+            responses_event(
+                "response.output_text.done",
+                serde_json::json!({"item_id": "msg_1", "content_index": 0, "text": "x"}),
+            ),
+        ]
+        .concat();
+
+        let out = run_responses(&stream, 64 * 1024, &[], &key).unwrap();
+
+        assert_eq!(
+            joined_deltas(&out, "response.output_text.delta"),
+            format!("mail {ADA} now")
+        );
+        assert!(!out.contains("TOKEN_"), "{out}");
+    }
+
+    #[test]
+    fn responses_streams_that_keep_a_tail_held_are_capped_and_fail_closed() {
+        let key = EngineKey::from_bytes([9u8; 32]);
+        let mut rewriter = ResponseRewriter::new(Format::Responses.codec(), true);
+        let mut result = Ok(Vec::new());
+        for item in 0..5000 {
+            let frame = responses_event(
+                "response.output_text.delta",
+                serde_json::json!({"item_id": format!("msg_{item}"), "delta": "[EMAIL:TOK"}),
+            );
+            result = rewriter.push_chunk(frame.as_bytes(), &[], &key);
+            if result.is_err() {
+                break;
+            }
+        }
+
+        assert!(matches!(result, Err(RewriteError::Oversized)));
+    }
+
+    #[test]
+    fn responses_streams_that_release_their_text_hold_nothing_afterwards() {
+        let key = EngineKey::from_bytes([9u8; 32]);
+        let mut rewriter = ResponseRewriter::new(Format::Responses.codec(), true);
+        for item in 0..5000 {
+            let frame = responses_event(
+                "response.output_text.delta",
+                serde_json::json!({"item_id": format!("msg_{item}"), "delta": "plain"}),
+            );
+            rewriter.push_chunk(frame.as_bytes(), &[], &key).unwrap();
+        }
+
+        assert!(rewriter.finish(&[], &key).unwrap().is_empty());
     }
 }

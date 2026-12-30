@@ -3,8 +3,7 @@ use crate::usage::UsageRecord;
 pub(crate) const CHATGPT_KIND: &str = "openai_chatgpt";
 pub(crate) const API_KEY_KIND: &str = "openai_api_key";
 
-const PRICING_URL: &str = "https://developers.openai.com/api/docs/pricing";
-const PRICED_ON: &str = "2026-12-30";
+// USD per million tokens, read from https://developers.openai.com/api/docs/pricing on 2026-12-30.
 const LONG_PROMPT_THRESHOLD: u64 = 272_000;
 
 struct Rates {
@@ -17,8 +16,6 @@ struct OpenAiModel {
     id: &'static str,
     rates: Rates,
     long_prompt: Option<Rates>,
-    source: &'static str,
-    priced_on: &'static str,
 }
 
 const fn rates(input: f64, cached_input: f64, output: f64) -> Rates {
@@ -34,8 +31,6 @@ const fn single_rate(id: &'static str, rates: Rates) -> OpenAiModel {
         id,
         rates,
         long_prompt: None,
-        source: PRICING_URL,
-        priced_on: PRICED_ON,
     }
 }
 
@@ -44,8 +39,6 @@ const fn tiered(id: &'static str, rates: Rates, long_prompt: Rates) -> OpenAiMod
         id,
         rates,
         long_prompt: Some(long_prompt),
-        source: PRICING_URL,
-        priced_on: PRICED_ON,
     }
 }
 
@@ -71,12 +64,6 @@ pub(crate) fn cost(record: &UsageRecord) -> Option<f64> {
         Some(long) if prompt.saturating_add(cached) > LONG_PROMPT_THRESHOLD => long,
         _ => &model.rates,
     };
-    log::debug!(
-        "priced {} from {} ({})",
-        model.id,
-        model.source,
-        model.priced_on
-    );
     Some(
         (prompt as f64 * applied.input
             + cached as f64 * applied.cached_input

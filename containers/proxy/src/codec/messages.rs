@@ -9,7 +9,7 @@ use crate::usage::InBandError;
 
 pub(crate) struct Messages;
 
-pub(crate) static MESSAGES: Messages = Messages;
+pub(super) static MESSAGES: Messages = Messages;
 
 const NON_PROSE_KEYS: &[&str] = &[
     "type",
@@ -91,6 +91,17 @@ impl Codec for Messages {
 
     fn leaf_class(&self, _key: Option<&str>) -> LeafClass {
         LeafClass::Plain
+    }
+
+    fn event_name<'a>(&self, frame: &'a Value) -> Option<&'a str> {
+        string_at(frame, "/type")
+    }
+
+    fn error_body(&self, message: &str) -> Value {
+        serde_json::json!({
+            "type": "error",
+            "error": {"type": "invalid_request_error", "message": message}
+        })
     }
 
     fn observe(&self, frame: &Value) -> Observation {

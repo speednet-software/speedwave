@@ -21,7 +21,7 @@ paths:
 
 # LLM Provider Rules
 
-Every session routes through the per-project Rust forwarder `proxy` (port 4000, compose network only), which relays the wire format of the harness with no translation: Anthropic `/v1/messages` and OpenAI Responses `/r/<route>/v1/responses` (ADR-145). Each format is a codec in `containers/proxy/src/codec/`; its field names live there and nowhere in the scan (`pii.rs`), the rewriter (`rewrite.rs`) or the usage sniffer (`usage.rs`). `llm.proxy_enabled` defaults to `true` (`unwrap_or(true)`), so the proxy is the primary Anthropic path for nearly everyone — the legacy direct-injection path is the fallback, scheduled for removal; do not build on it.
+Every session routes through the per-project Rust forwarder `proxy` (port 4000, compose network only), which relays the wire format of the harness with no translation: Anthropic `/v1/messages` and OpenAI Responses `/r/<route>/v1/responses` (ADR-145). Each format is a codec in `containers/proxy/src/codec/`; its field names live there and nowhere in the scan (`pii.rs`), the rewriter (`rewrite.rs`) or the usage accumulator (`usage.rs`). `llm.proxy_enabled` defaults to `true` (`unwrap_or(true)`), so the proxy is the primary Anthropic path for nearly everyone — the legacy direct-injection path is the fallback, scheduled for removal; do not build on it.
 
 ## Invariants (non-negotiable)
 

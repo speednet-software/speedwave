@@ -20,18 +20,7 @@ use crate::pii::{self, PiiEngineState};
 use crate::router::{resolve, resolve_prefix, Auth, BareAuth, Config, Route, Scheme};
 use crate::usage::{append_usage, RequestStatus, UsageAcc, UsageLine};
 
-/// Cap on the SSE sniff buffer. A partial line past this is not a real usage
-/// frame; drop it so a newline-free upstream cannot grow the buffer unbounded.
-const MAX_SNIFF_BUF: usize = 1024 * 1024;
 const SESSION_ID_HEADER: &str = "x-claude-code-session-id";
-
-/// Drops the sniff buffer if a not-yet-complete line exceeds `max`. Keeps RAM
-/// flat against a newline-free upstream.
-fn bound_sniff_buffer(buf: &mut String, max: usize) {
-    if buf.len() > max {
-        buf.clear();
-    }
-}
 
 /// True when the upstream response body is an SSE stream (`Content-Type:
 /// text/event-stream`, parameters and case tolerated) — selects the rewrite arm.
@@ -55,18 +44,6 @@ fn generation_id(headers: &HeaderMap) -> Option<String> {
         .map(str::trim)
         .filter(|id| id.starts_with("gen-"))
         .map(str::to_string)
-}
-
-/// Drain all complete (`\n`-terminated) lines from `buf`, CRLF-stripped.
-/// Any remaining incomplete line stays in `buf`.
-pub(crate) fn drain_complete_lines(buf: &mut String) -> Vec<String> {
-    let mut lines = Vec::new();
-    while let Some(pos) = buf.find('\n') {
-        let line = buf[..pos].trim_end_matches('\r').to_string();
-        *buf = buf[pos + 1..].to_string();
-        lines.push(line);
-    }
-    lines
 }
 
 /// Build the outbound `HeaderMap`: passthrough copies auth verbatim; swap drops
@@ -236,15 +213,12 @@ fn reject_routed_mid_conversation_system(
 const NO_PROVIDER_MESSAGE: &str =
     "No LLM provider selected. Choose one in Speedwave Desktop → Projects → your project → LLM provider.";
 
-fn reject_without_provider(cfg: &Config) -> Option<Response> {
+fn reject_without_provider(cfg: &Config, codec: &dyn Codec) -> Option<Response> {
     cfg.routes.is_empty().then(|| {
         log::info!("proxy req: no LLM provider is selected, answering 400 locally");
         (
             StatusCode::BAD_REQUEST,
-            Json(json!({
-                "type": "error",
-                "error": {"type": "invalid_request_error", "message": NO_PROVIDER_MESSAGE}
-            })),
+            Json(codec.error_body(NO_PROVIDER_MESSAGE)),
         )
             .into_response()
     })
@@ -285,7 +259,7 @@ pub async fn messages(State(cfg): State<Arc<Config>>, headers: HeaderMap, body: 
         Ok(parsed) => parsed,
         Err(rejection) => return rejection,
     };
-    if let Some(rejection) = reject_without_provider(&cfg) {
+    if let Some(rejection) = reject_without_provider(&cfg, Format::Messages.codec()) {
         return rejection;
     }
     if let Some(rejection) = reject_routed_mid_conversation_system(&cfg, &parsed) {
@@ -304,14 +278,12 @@ pub async fn responses(
         Ok(parsed) => parsed,
         Err(rejection) => return rejection,
     };
-    if let Some(rejection) = reject_without_provider(&cfg) {
+    if let Some(rejection) = reject_without_provider(&cfg, Format::Responses.codec()) {
         return rejection;
     }
     relay(cfg, Format::Responses, Some(route_prefix), headers, parsed).await
 }
 
-/// Scan the request, resolve the route, forward it, then rewrite the response stream while
-/// sniffing usage, and append one usage line on end.
 async fn relay(
     cfg: Arc<Config>,
     format: Format,
@@ -482,7 +454,6 @@ async fn relay(
             gen_id: header_gen_id,
             ..UsageAcc::default()
         };
-        let mut line_buf = String::new();
         let mut rewrite_buffer = crate::rewrite::ResponseRewriter::new(codec, upstream_is_sse);
         let mut stream_errored = false;
         let mut client_disconnected = false;
@@ -502,21 +473,6 @@ async fn relay(
             };
             match chunk {
                 Ok(bytes) => {
-                    if let Ok(text) = std::str::from_utf8(&bytes) {
-                        line_buf.push_str(text);
-                        for line in drain_complete_lines(&mut line_buf) {
-                            if let Some(data) = line.strip_prefix("data: ") {
-                                if data != "[DONE]" {
-                                    if let Ok(frame) =
-                                        serde_json::from_str::<serde_json::Value>(data)
-                                    {
-                                        acc.absorb(codec.observe(&frame), start);
-                                    }
-                                }
-                            }
-                        }
-                        bound_sniff_buffer(&mut line_buf, MAX_SNIFF_BUF);
-                    }
                     let forward_bytes =
                         match rewrite_buffer.push_chunk(&bytes, policy.keywords(), key) {
                             Ok(b) => b,
@@ -527,6 +483,9 @@ async fn relay(
                                 break;
                             }
                         };
+                    for observation in rewrite_buffer.take_observations() {
+                        acc.absorb(observation, start);
+                    }
                     if !forward_bytes.is_empty()
                         && tx.send(Ok(Bytes::from(forward_bytes))).await.is_err()
                     {
@@ -544,7 +503,11 @@ async fn relay(
         }
 
         if !stream_errored && !client_disconnected {
-            match rewrite_buffer.finish(policy.keywords(), key) {
+            let finished = rewrite_buffer.finish(policy.keywords(), key);
+            for observation in rewrite_buffer.take_observations() {
+                acc.absorb(observation, start);
+            }
+            match finished {
                 Ok(remaining) if !remaining.is_empty() => {
                     let _ = tx.send(Ok(Bytes::from(remaining))).await;
                 }
@@ -657,10 +620,13 @@ mod tests {
         reason = "test fixture setup, failure aborts the test"
     )]
     use super::*;
-    use crate::codec::{MESSAGES, RESPONSES};
+    use crate::codec::Format;
 
     fn sniff(frame: &serde_json::Value, acc: &mut UsageAcc) {
-        acc.absorb(MESSAGES.observe(frame), std::time::Instant::now());
+        acc.absorb(
+            Format::Messages.codec().observe(frame),
+            std::time::Instant::now(),
+        );
     }
 
     #[test]
@@ -750,7 +716,11 @@ mod tests {
     fn passthrough_forwards_oauth_bearer_verbatim() {
         let mut h = HeaderMap::new();
         h.insert("authorization", "Bearer sk-ant-oat-REAL".parse().unwrap());
-        let out = outbound_headers(&MESSAGES, &Auth::Bare(BareAuth::Passthrough), &h);
+        let out = outbound_headers(
+            Format::Messages.codec(),
+            &Auth::Bare(BareAuth::Passthrough),
+            &h,
+        );
         assert_eq!(out.get("authorization").unwrap(), "Bearer sk-ant-oat-REAL");
     }
 
@@ -766,7 +736,11 @@ mod tests {
         h.insert("host", "proxy:4000".parse().unwrap());
         h.insert("content-length", "12".parse().unwrap());
 
-        let out = outbound_headers(&RESPONSES, &Auth::Bare(BareAuth::Passthrough), &h);
+        let out = outbound_headers(
+            Format::Responses.codec(),
+            &Auth::Bare(BareAuth::Passthrough),
+            &h,
+        );
 
         let mut names: Vec<&str> = out.keys().map(|name| name.as_str()).collect();
         names.sort_unstable();
@@ -799,7 +773,9 @@ mod tests {
             scheme: Scheme::Bearer,
         };
 
-        let out = outbound_headers_with(&RESPONSES, &auth, &h, |_| Some("sk-REALKEY".into()));
+        let out = outbound_headers_with(Format::Responses.codec(), &auth, &h, |_| {
+            Some("sk-REALKEY".into())
+        });
 
         assert_eq!(out.get("authorization").unwrap(), "Bearer sk-REALKEY");
         assert!(out.get("chatgpt-account-id").is_none());
@@ -820,7 +796,9 @@ mod tests {
             env: "SPW_KEY_OPENROUTER".into(),
             scheme: Scheme::Bearer,
         };
-        let out = outbound_headers_with(&MESSAGES, &auth, &h, |_| Some("or-REALKEY".into()));
+        let out = outbound_headers_with(Format::Messages.codec(), &auth, &h, |_| {
+            Some("or-REALKEY".into())
+        });
         assert_eq!(out.get("authorization").unwrap(), "Bearer or-REALKEY");
         assert!(
             out.get("x-api-key").is_none(),
@@ -831,7 +809,7 @@ mod tests {
     #[test]
     fn passthrough_never_injects_a_stored_key() {
         let out = outbound_headers(
-            &MESSAGES,
+            Format::Messages.codec(),
             &Auth::Bare(BareAuth::Passthrough),
             &HeaderMap::new(),
         );
@@ -850,7 +828,7 @@ mod tests {
             env: "SPW_KEY_OPENROUTER".into(),
             scheme: Scheme::Bearer,
         };
-        let out = outbound_headers_with(&MESSAGES, &auth, &h, |_| None);
+        let out = outbound_headers_with(Format::Messages.codec(), &auth, &h, |_| None);
         assert!(
             out.get("authorization").is_none(),
             "no key → no Bearer header (dummy must not leak through)"
@@ -870,7 +848,9 @@ mod tests {
             env: "SPW_KEY_LOCAL".into(),
             scheme: Scheme::None,
         };
-        let out = outbound_headers_with(&MESSAGES, &auth, &h, |_| Some("local-key".into()));
+        let out = outbound_headers_with(Format::Messages.codec(), &auth, &h, |_| {
+            Some("local-key".into())
+        });
         assert!(out.get("authorization").is_none());
         assert!(
             out.get("x-api-key").is_none(),
@@ -886,7 +866,11 @@ mod tests {
         h.insert("anthropic-beta", "messages-2023-12-15".parse().unwrap());
         h.insert("anthropic-version", "2023-06-01".parse().unwrap());
         h.insert("content-type", "application/json".parse().unwrap());
-        let out = outbound_headers(&MESSAGES, &Auth::Bare(BareAuth::Passthrough), &h);
+        let out = outbound_headers(
+            Format::Messages.codec(),
+            &Auth::Bare(BareAuth::Passthrough),
+            &h,
+        );
         assert_eq!(out.get("authorization").unwrap(), "Bearer sk-ant-oat-REAL");
         assert_eq!(out.get("x-api-key").unwrap(), "sk-ant-key");
         assert_eq!(out.get("anthropic-beta").unwrap(), "messages-2023-12-15");
@@ -907,7 +891,9 @@ mod tests {
             env: "SPW_KEY_OPENROUTER".into(),
             scheme: Scheme::Bearer,
         };
-        let out = outbound_headers_with(&MESSAGES, &auth, &h, |_| Some("or-REALKEY".into()));
+        let out = outbound_headers_with(Format::Messages.codec(), &auth, &h, |_| {
+            Some("or-REALKEY".into())
+        });
         assert_eq!(out.get("anthropic-version").unwrap(), "2023-06-01");
         assert_eq!(out.get("content-type").unwrap(), "application/json");
         assert_eq!(out.get("authorization").unwrap(), "Bearer or-REALKEY");
@@ -915,76 +901,6 @@ mod tests {
 
     /// A `data: {...}` SSE line split across two chunks must parse exactly
     /// once — no partial sniff on chunk 1, full parse on chunk 2's `\n`.
-    #[test]
-    fn split_sse_frame_across_chunks_parses_once() {
-        let full_line = "data: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":42}}\n";
-        let split_at = full_line.find("\"output_to").unwrap();
-        let chunk1 = &full_line[..split_at];
-        let chunk2 = &full_line[split_at..];
-
-        let mut buf = String::new();
-        let mut acc = UsageAcc::default();
-
-        buf.push_str(chunk1);
-        for line in drain_complete_lines(&mut buf) {
-            if let Some(data) = line.strip_prefix("data: ") {
-                if let Ok(frame) = serde_json::from_str::<serde_json::Value>(data) {
-                    sniff(&frame, &mut acc);
-                }
-            }
-        }
-        assert_eq!(acc.completion_tokens, 0, "must not sniff before full line");
-
-        buf.push_str(chunk2);
-        for line in drain_complete_lines(&mut buf) {
-            if let Some(data) = line.strip_prefix("data: ") {
-                if let Ok(frame) = serde_json::from_str::<serde_json::Value>(data) {
-                    sniff(&frame, &mut acc);
-                }
-            }
-        }
-        assert_eq!(acc.completion_tokens, 42, "must parse full frame once");
-        assert!(
-            buf.is_empty(),
-            "buffer must be empty after complete line consumed"
-        );
-    }
-
-    #[test]
-    fn sniff_buffer_is_bounded_against_newlineless_stream() {
-        let max = 64;
-        let mut buf = String::new();
-        buf.push_str(&"x".repeat(max + 10));
-        assert!(drain_complete_lines(&mut buf).is_empty());
-        bound_sniff_buffer(&mut buf, max);
-        assert!(buf.is_empty(), "over-cap partial line must be dropped");
-
-        buf.push_str("data: {\"type\":\"mes");
-        bound_sniff_buffer(&mut buf, max);
-        assert_eq!(
-            buf, "data: {\"type\":\"mes",
-            "under-cap partial must survive"
-        );
-    }
-
-    #[test]
-    fn sniff_recovers_after_buffer_reset() {
-        let max = 64;
-        let mut buf = String::new();
-        let mut acc = UsageAcc::default();
-        buf.push_str(&"y".repeat(max + 10));
-        bound_sniff_buffer(&mut buf, max);
-        buf.push_str("data: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":7}}\n");
-        for line in drain_complete_lines(&mut buf) {
-            if let Some(data) = line.strip_prefix("data: ") {
-                if let Ok(frame) = serde_json::from_str::<serde_json::Value>(data) {
-                    sniff(&frame, &mut acc);
-                }
-            }
-        }
-        assert_eq!(acc.completion_tokens, 7, "sniffing must resume after reset");
-    }
-
     #[test]
     fn request_status_failure_on_4xx_5xx_or_abort() {
         assert_eq!(

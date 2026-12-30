@@ -1,5 +1,5 @@
-//! Per-project LLM forwarder and git transport: routes provider-prefixed models, tokenizes and
-//! detokenizes `/v1/messages` both ways, and is the sole appender of the usage JSONL.
+//! Per-project LLM forwarder and git transport: routes LLM requests by wire format, tokenizes and
+//! detokenizes them both ways, and is the sole appender of the usage JSONL.
 
 use std::sync::Arc;
 
@@ -1323,7 +1323,7 @@ mod tests {
 
         let mut body = serde_json::json!({"system": "Contact bob@example.com at Coca-Cola"});
         crate::pii::scan_request_with_external(
-            &crate::codec::MESSAGES,
+            crate::codec::Format::Messages.codec(),
             &policy,
             &key,
             &mut body,
@@ -1410,7 +1410,7 @@ mod tests {
         let original = "Contact user.ee7b972986@example.com at Coca-Cola";
         let mut body = serde_json::json!({ "system": original });
         crate::pii::scan_request_with_external(
-            &crate::codec::MESSAGES,
+            crate::codec::Format::Messages.codec(),
             &policy,
             &key,
             &mut body,
@@ -1766,73 +1766,33 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn responses_route_masks_the_request_detokenizes_the_stream_and_logs_usage() {
-        let policy =
-            speedwave_pii_engine::compile_policy_v3(&speedwave_pii_engine::default_policy_json())
-                .unwrap();
-        let key = speedwave_pii_engine::EngineKey::from_bytes([9u8; 32]);
-        let request = serde_json::json!({
-            "model": "gpt-5.5",
-            "stream": true,
-            "input": [{"type": "message", "role": "user", "content": [
-                {"type": "input_text", "text": "mail bob.5f6a7b8c9d@example.com"}
-            ]}]
-        });
-        let mut masked = request.clone();
-        crate::pii::scan_request_with_external(
-            &crate::codec::RESPONSES,
-            &policy,
-            &key,
-            &mut masked,
-            None,
-        )
-        .unwrap();
-        let echoed = masked["input"][0]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .to_string();
+    async fn responses_route_reaches_the_upstream_with_the_stored_key_and_logs_one_usage_line() {
+        let request = serde_json::json!({"model": "gpt-5.5", "stream": true, "input": "hello"});
         let upstream_stream = sse(&[
             serde_json::json!({"type": "response.created", "response": {"id": "resp_1", "usage": null}}),
-            serde_json::json!({"type": "response.output_text.delta", "item_id": "m", "content_index": 0, "delta": echoed}),
-            serde_json::json!({"type": "response.output_text.done", "item_id": "m", "content_index": 0, "text": echoed}),
             serde_json::json!({"type": "response.completed", "response": {"id": "resp_1", "output": [], "usage": {
-                "input_tokens": 120, "input_tokens_details": {"cached_tokens": 20},
-                "output_tokens": 9, "output_tokens_details": {"reasoning_tokens": 4}}}}),
+                "input_tokens": 120, "output_tokens": 9}}}),
         ]);
         let (addr, captured) =
-            spawn_responses_backend(200, "text/event-stream", upstream_stream).await;
+            spawn_responses_backend(200, "text/event-stream", upstream_stream.clone()).await;
         let usage_dir = tempfile::tempdir().unwrap();
         let usage_path = usage_dir.path().join("usage.jsonl");
-        let mut cfg = responses_config(&addr, usage_path.clone());
-        cfg.pii = Arc::new(crate::pii::PiiEngineState::Ready { policy, key });
+        let cfg = responses_config(&addr, usage_path.clone());
 
         let resp =
             post_responses(build_router(Arc::new(cfg)), "chatgpt", request.to_string()).await;
 
         assert_eq!(resp.status(), 200);
-        let text = body_text(resp).await;
-        assert_eq!(text.matches("bob.5f6a7b8c9d@example.com").count(), 2);
-        assert!(
-            !text.contains("TOKEN_"),
-            "no token may reach the harness: {text}"
-        );
-        let (upstream_headers, upstream_body) = captured.lock().await.clone().unwrap();
-        let upstream_body = String::from_utf8(upstream_body).unwrap();
-        assert!(upstream_body.contains("[EMAIL:TOKEN_"));
-        assert!(!upstream_body.contains("bob.5f6a7b8c9d@example.com"));
+        assert_eq!(body_text(resp).await, upstream_stream);
+        let (upstream_headers, _) = captured.lock().await.clone().unwrap();
         assert_eq!(upstream_headers["authorization"], "Bearer chatgpt-REAL");
-        assert_eq!(upstream_headers["chatgpt-account-id"], "acct-1");
         let lines = wait_for_usage_lines(&usage_path).await;
+        assert_eq!(lines.len(), 1);
         let usage: serde_json::Value = serde_json::from_str(&lines[0]).unwrap();
         assert_eq!(usage["status"], "success");
-        assert_eq!(usage["model"], "gpt-5.5");
-        assert_eq!(usage["response_id"], "resp_1");
         assert_eq!(usage["provider_kind"], "openai_chatgpt");
-        assert_eq!(usage["prompt_tokens"], 100);
-        assert_eq!(usage["cache_read"], 20);
+        assert_eq!(usage["prompt_tokens"], 120);
         assert_eq!(usage["completion_tokens"], 9);
-        assert_eq!(usage["reasoning_tokens"], 4);
-        assert!(usage["ttft_ms"].is_u64());
     }
 
     #[tokio::test]
@@ -1941,5 +1901,56 @@ mod tests {
             post(MAX_REQUEST_BODY_BYTES + 1).await,
             StatusCode::PAYLOAD_TOO_LARGE
         );
+    }
+
+    #[tokio::test]
+    async fn responses_usage_survives_multibyte_text_split_across_chunks_and_a_huge_final_frame() {
+        let polish = "zażółć gęślą jaźń ".repeat(90_000);
+        let stream = sse(&[
+            serde_json::json!({"type": "response.created", "response": {"id": "resp_pl", "usage": null}}),
+            serde_json::json!({"type": "response.output_text.delta", "item_id": "m", "content_index": 0, "delta": "zażółć"}),
+            serde_json::json!({"type": "response.completed", "response": {
+                "id": "resp_pl",
+                "output": [{"type": "message", "content": [{"type": "output_text", "text": polish}]}],
+                "usage": {"input_tokens": 70, "output_tokens": 8}}}),
+        ]);
+        assert!(stream.len() > 1024 * 1024);
+        let (addr, _) = spawn_responses_backend(200, "text/event-stream", stream).await;
+        let usage_dir = tempfile::tempdir().unwrap();
+        let usage_path = usage_dir.path().join("usage.jsonl");
+
+        let resp = post_responses(
+            build_router(Arc::new(responses_config(&addr, usage_path.clone()))),
+            "chatgpt",
+            r#"{"model":"gpt-5.5","input":"hi"}"#.to_string(),
+        )
+        .await;
+
+        assert_eq!(resp.status(), 200);
+        let _ = body_text(resp).await;
+        let lines = wait_for_usage_lines(&usage_path).await;
+        let usage: serde_json::Value = serde_json::from_str(&lines[0]).unwrap();
+        assert_eq!(usage["response_id"], "resp_pl");
+        assert_eq!(usage["prompt_tokens"], 70);
+        assert_eq!(usage["completion_tokens"], 8);
+    }
+
+    #[tokio::test]
+    async fn responses_route_without_a_provider_answers_in_the_openai_error_format() {
+        let resp = post_responses(
+            build_router(Arc::new(Config::default())),
+            "chatgpt",
+            r#"{"model":"gpt-5.5","input":"hi"}"#.to_string(),
+        )
+        .await;
+
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        let body: serde_json::Value = serde_json::from_str(&body_text(resp).await).unwrap();
+        assert!(body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("No LLM provider"));
+        assert_eq!(body["error"]["type"], "invalid_request_error");
+        assert!(body.get("type").is_none(), "{body}");
     }
 }

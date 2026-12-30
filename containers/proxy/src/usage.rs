@@ -163,15 +163,18 @@ mod tests {
         reason = "test fixture setup, failure aborts the test"
     )]
     use super::*;
-    use crate::codec::{Codec, MESSAGES, RESPONSES};
+    use crate::codec::Format;
     use serde_json::{json, Value};
 
     fn sniff(frame: &Value, acc: &mut UsageAcc) {
-        acc.absorb(MESSAGES.observe(frame), std::time::Instant::now());
+        acc.absorb(
+            Format::Messages.codec().observe(frame),
+            std::time::Instant::now(),
+        );
     }
 
     fn note_first_text_delta(frame: &Value, started: std::time::Instant, acc: &mut UsageAcc) {
-        acc.absorb(MESSAGES.observe(frame), started);
+        acc.absorb(Format::Messages.codec().observe(frame), started);
     }
 
     fn fixture_line() -> UsageLine {
@@ -734,7 +737,10 @@ mod tests {
     fn responses_acc(frames: &[Value]) -> UsageAcc {
         let mut acc = UsageAcc::default();
         for frame in frames {
-            acc.absorb(RESPONSES.observe(frame), std::time::Instant::now());
+            acc.absorb(
+                Format::Responses.codec().observe(frame),
+                std::time::Instant::now(),
+            );
         }
         acc
     }

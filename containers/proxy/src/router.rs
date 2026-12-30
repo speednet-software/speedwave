@@ -229,7 +229,11 @@ pub fn resolve<'a>(cfg: &'a Config, model: &str) -> Option<&'a Route> {
     resolve_prefix(cfg, Format::Messages, prefix)
 }
 
-pub fn resolve_prefix<'a>(cfg: &'a Config, format: Format, prefix: &str) -> Option<&'a Route> {
+pub(crate) fn resolve_prefix<'a>(
+    cfg: &'a Config,
+    format: Format,
+    prefix: &str,
+) -> Option<&'a Route> {
     cfg.routes
         .iter()
         .find(|r| r.prefix == prefix && r.format == format)

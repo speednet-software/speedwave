@@ -139,8 +139,6 @@ pub struct ScanReport {
     pub external: Vec<Detection>,
 }
 
-/// Every string leaf [`scan_request_with_external`] scans, in its order; instruction roots
-/// and non-prose leaves are blanked so the detector does not see them.
 pub fn collect_scan_leaves(codec: &dyn Codec, body: &serde_json::Value) -> Vec<String> {
     let mut leaves = Vec::new();
     for root in codec.scan_roots(body) {
@@ -169,8 +167,6 @@ pub fn collect_scan_leaves(codec: &dyn Codec, body: &serde_json::Value) -> Vec<S
     leaves
 }
 
-/// Scans, seals and keyword-masks every root of `codec`, sealing `external` detector spans
-/// per leaf of [`collect_scan_leaves`]. An `Err` may leave `body` half-mutated.
 pub fn scan_request_with_external(
     codec: &dyn Codec,
     policy: &CompiledPolicy,
@@ -361,16 +357,11 @@ fn suffix_is_proper_alias_prefix(tail: &str, alias_chars: &[char], case_sensitiv
     })
 }
 
-/// Escapes `s` as JSON-string content (no surrounding quotes) for insertion into text that
-/// is itself serialized JSON, e.g. a tool-argument fragment.
 fn json_string_escape(s: &str) -> String {
     let quoted = serde_json::Value::String(s.to_string()).to_string();
     quoted[1..quoted.len() - 1].to_string()
 }
 
-/// [`unmask_and_detokenize_response`] for serialized-JSON delta content: every inserted
-/// replacement (keyword match text, decrypted plaintext) is JSON-string-escaped so the
-/// reassembled `partial_json` stays parseable.
 pub fn unmask_and_detokenize_json_fragment(
     text: &str,
     keywords: &[CompiledKeyword],
@@ -432,7 +423,7 @@ impl ResponseRewriteBuffer {
 )]
 mod tests {
     use super::*;
-    use crate::codec::{MESSAGES, RESPONSES};
+    use crate::codec::Format;
     use serde_json::json;
     use speedwave_pii_engine::DetectionAction;
 
@@ -446,7 +437,7 @@ mod tests {
         key: &EngineKey,
         body: &mut serde_json::Value,
     ) -> Result<Vec<Detection>, ScanError> {
-        scan_request_with_external(&MESSAGES, policy, key, body, None)
+        scan_request_with_external(Format::Messages.codec(), policy, key, body, None)
             .map(|report| report.detections)
     }
 
@@ -1195,7 +1186,7 @@ mod tests {
             ],
             "metadata": {"user_id": "ignored"}
         });
-        let leaves = collect_scan_leaves(&MESSAGES, &body);
+        let leaves = collect_scan_leaves(Format::Messages.codec(), &body);
         assert_eq!(leaves, ["", "", "first", "second", "", "third", "", "", ""]);
         assert_eq!(
             leaves.len(),
@@ -1208,7 +1199,7 @@ mod tests {
                     .sum::<usize>(),
             "blanking must not change how many leaves the scan indexes"
         );
-        assert!(collect_scan_leaves(&MESSAGES, &json!({"model": "x"})).is_empty());
+        assert!(collect_scan_leaves(Format::Messages.codec(), &json!({"model": "x"})).is_empty());
     }
 
     #[test]
@@ -1220,7 +1211,7 @@ mod tests {
             ],
             "messages": [{"role": "user", "content": "Jan Kowalski"}]
         });
-        let leaves = collect_scan_leaves(&MESSAGES, &body);
+        let leaves = collect_scan_leaves(Format::Messages.codec(), &body);
         assert_eq!(leaves, ["", "", "", "", "Jan Kowalski"]);
         assert_eq!(
             leaves.len(),
@@ -1240,7 +1231,7 @@ mod tests {
                 ]
             }]
         });
-        let leaves = collect_scan_leaves(&MESSAGES, &body);
+        let leaves = collect_scan_leaves(Format::Messages.codec(), &body);
         assert_eq!(leaves, ["", "", "", "", "Jan Kowalski", ""]);
     }
 
@@ -1254,7 +1245,7 @@ mod tests {
                 {"role": "user", "content": [{"type": "text", "text": "mieszka w Gdańsku"}]}
             ]
         });
-        let leaves = collect_scan_leaves(&MESSAGES, &body);
+        let leaves = collect_scan_leaves(Format::Messages.codec(), &body);
         assert_eq!(leaves, ["", "nothing here", "mieszka w Gdańsku", ""]);
         let external = vec![
             vec![],
@@ -1262,9 +1253,14 @@ mod tests {
             vec![external(10, 18, "CITY")],
             vec![],
         ];
-        let report =
-            scan_request_with_external(&MESSAGES, &policy, &key, &mut body, Some(external))
-                .unwrap();
+        let report = scan_request_with_external(
+            Format::Messages.codec(),
+            &policy,
+            &key,
+            &mut body,
+            Some(external),
+        )
+        .unwrap();
         assert!(report.detections.is_empty());
         assert_eq!(report.external.len(), 2);
         assert!(report
@@ -1292,9 +1288,14 @@ mod tests {
             external(6, 17, "GOVERNMENT_ID"),
             external(0, 5, "SURNAME"),
         ]];
-        let report =
-            scan_request_with_external(&MESSAGES, &policy, &key, &mut body, Some(external))
-                .unwrap();
+        let report = scan_request_with_external(
+            Format::Messages.codec(),
+            &policy,
+            &key,
+            &mut body,
+            Some(external),
+        )
+        .unwrap();
         assert!(report.detections.iter().any(|d| d.category == "PESEL"));
         assert!(report.detections.iter().any(|d| d.category == "EMAIL"));
         assert_eq!(report.external.len(), 1);
@@ -1302,9 +1303,14 @@ mod tests {
         assert!(!body["system"].as_str().unwrap().contains("GOVERNMENT_ID"));
 
         let mut body = json!({"system": "a", "messages": [{"role": "user", "content": "b"}]});
-        let err =
-            scan_request_with_external(&MESSAGES, &policy, &key, &mut body, Some(vec![vec![]]))
-                .unwrap_err();
+        let err = scan_request_with_external(
+            Format::Messages.codec(),
+            &policy,
+            &key,
+            &mut body,
+            Some(vec![vec![]]),
+        )
+        .unwrap_err();
         assert!(matches!(err, ScanError::ExternalSpanCount { .. }), "{err}");
     }
 
@@ -1395,7 +1401,8 @@ mod tests {
         let mut body = responses_request();
 
         let report =
-            scan_request_with_external(&RESPONSES, &policy, &key, &mut body, None).unwrap();
+            scan_request_with_external(Format::Responses.codec(), &policy, &key, &mut body, None)
+                .unwrap();
 
         let sent = body.to_string();
         for email in [
@@ -1422,7 +1429,8 @@ mod tests {
         let (policy, key) = test_policy_and_key();
         let mut body = responses_request();
 
-        scan_request_with_external(&RESPONSES, &policy, &key, &mut body, None).unwrap();
+        scan_request_with_external(Format::Responses.codec(), &policy, &key, &mut body, None)
+            .unwrap();
 
         let original = responses_request();
         assert_eq!(
@@ -1442,10 +1450,12 @@ mod tests {
     fn responses_request_is_idempotent_for_already_tokenized_history() {
         let (policy, key) = test_policy_and_key();
         let mut once = responses_request();
-        scan_request_with_external(&RESPONSES, &policy, &key, &mut once, None).unwrap();
+        scan_request_with_external(Format::Responses.codec(), &policy, &key, &mut once, None)
+            .unwrap();
         let mut twice = once.clone();
 
-        scan_request_with_external(&RESPONSES, &policy, &key, &mut twice, None).unwrap();
+        scan_request_with_external(Format::Responses.codec(), &policy, &key, &mut twice, None)
+            .unwrap();
 
         assert_eq!(once, twice);
     }
@@ -1462,7 +1472,8 @@ mod tests {
             ]}]
         });
 
-        scan_request_with_external(&RESPONSES, &policy, &key, &mut body, None).unwrap();
+        scan_request_with_external(Format::Responses.codec(), &policy, &key, &mut body, None)
+            .unwrap();
 
         assert_eq!(body["instructions"], "Serve Brandex");
         assert_eq!(body["input"][0]["content"][0]["text"], "Brandex");
@@ -1483,7 +1494,7 @@ mod tests {
             "tools": [{"type": "function", "name": "ignored"}]
         });
 
-        let leaves = collect_scan_leaves(&RESPONSES, &body);
+        let leaves = collect_scan_leaves(Format::Responses.codec(), &body);
 
         assert_eq!(
             leaves,
@@ -1497,10 +1508,11 @@ mod tests {
         let mut body = json!({"model": "gpt-5.5", "stream": true});
 
         let report =
-            scan_request_with_external(&RESPONSES, &policy, &key, &mut body, None).unwrap();
+            scan_request_with_external(Format::Responses.codec(), &policy, &key, &mut body, None)
+                .unwrap();
 
         assert!(report.detections.is_empty());
         assert_eq!(body, json!({"model": "gpt-5.5", "stream": true}));
-        assert!(collect_scan_leaves(&RESPONSES, &body).is_empty());
+        assert!(collect_scan_leaves(Format::Responses.codec(), &body).is_empty());
     }
 }
