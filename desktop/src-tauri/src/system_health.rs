@@ -91,9 +91,13 @@ pub(crate) struct SystemHealthReport {
 }
 
 impl SystemHealthReport {
-    pub(crate) fn with_ide_bridges(mut self, rows: Vec<BridgeHealth>) -> Self {
+    pub(crate) fn with_ide_bridges(
+        mut self,
+        rows: Vec<BridgeHealth>,
+        project_order: &[String],
+    ) -> Self {
         self.bridges.extend(rows);
-        sort_bridge_rows(&mut self.bridges, &self.projects);
+        sort_bridge_rows(&mut self.bridges, project_order);
         self
     }
 
@@ -130,7 +134,7 @@ pub(crate) fn assemble(
         }
     };
     *lock(last) = projects.clone();
-    let bridges = bridge_rows(bridges, &projects);
+    let bridges = bridge_rows(bridges);
     SystemHealthReport {
         vm,
         host,
@@ -188,11 +192,8 @@ pub(crate) fn pii_ner_health(status: DetectorStatus) -> PiiNerHealth {
     }
 }
 
-fn bridge_rows(
-    snapshots: Vec<PluginBridgeSnapshot>,
-    projects: &[ProjectHealth],
-) -> Vec<BridgeHealth> {
-    let mut rows: Vec<BridgeHealth> = snapshots
+fn bridge_rows(snapshots: Vec<PluginBridgeSnapshot>) -> Vec<BridgeHealth> {
+    snapshots
         .into_iter()
         .map(|snapshot| BridgeHealth {
             project: snapshot.key.project,
@@ -205,17 +206,15 @@ fn bridge_rows(
             },
             error: snapshot.error,
         })
-        .collect();
-    sort_bridge_rows(&mut rows, projects);
-    rows
+        .collect()
 }
 
-fn sort_bridge_rows(rows: &mut [BridgeHealth], projects: &[ProjectHealth]) {
+fn sort_bridge_rows(rows: &mut [BridgeHealth], project_order: &[String]) {
     let position = |project: &str| {
-        projects
+        project_order
             .iter()
-            .position(|known| known.name == project)
-            .unwrap_or(projects.len())
+            .position(|known| known == project)
+            .unwrap_or(project_order.len())
     };
     rows.sort_by(|a, b| {
         position(&a.project)
@@ -565,7 +564,7 @@ mod tests {
             &last,
             snapshots,
         )
-        .with_ide_bridges(ide);
+        .with_ide_bridges(ide, &order(&["speedwave", "resql"]));
 
         assert_eq!(
             bridge_order(&report),
@@ -576,6 +575,70 @@ mod tests {
                 ("resql", "ide"),
                 ("ghost", "figma"),
             ]
+        );
+    }
+
+    #[test]
+    fn bridge_rows_keep_the_project_order_of_the_settings_while_the_vm_is_stopped() {
+        let snapshots = vec![
+            plugin_snapshot("acme", "figma", Some(3), false, None),
+            plugin_snapshot("speedwave", "figma", Some(5), false, None),
+        ];
+        let ide = ide_rows(
+            vec![
+                ide_snapshot("acme", 52811, None),
+                ide_snapshot("resql", 52812, None),
+            ],
+            &BTreeMap::new(),
+            |_| true,
+        );
+
+        let report = assemble(
+            vm(false),
+            host(),
+            StackRead::VmStopped,
+            no_chat,
+            &last_of(vec![]),
+            snapshots,
+        )
+        .with_ide_bridges(ide, &order(&["speedwave", "resql", "acme"]));
+
+        assert_eq!(
+            bridge_order(&report),
+            [
+                ("speedwave", "figma"),
+                ("resql", "ide"),
+                ("acme", "figma"),
+                ("acme", "ide"),
+            ]
+        );
+    }
+
+    #[test]
+    fn bridge_rows_of_projects_outside_the_settings_come_last_by_name() {
+        let ide = ide_rows(
+            vec![
+                ide_snapshot("zeta", 52811, None),
+                ide_snapshot("ghost", 52812, None),
+                ide_snapshot("resql", 52813, None),
+            ],
+            &BTreeMap::new(),
+            |_| true,
+        );
+
+        let report = assemble(
+            vm(false),
+            host(),
+            StackRead::VmStopped,
+            no_chat,
+            &last_of(vec![]),
+            vec![],
+        )
+        .with_ide_bridges(ide, &order(&["resql"]));
+
+        assert_eq!(
+            bridge_order(&report),
+            [("resql", "ide"), ("ghost", "ide"), ("zeta", "ide")]
         );
     }
 
@@ -637,7 +700,7 @@ mod tests {
                 plugin_snapshot("resql", "figma", Some(3), false, None),
             ],
         )
-        .with_ide_bridges(ide);
+        .with_ide_bridges(ide, &order(&["speedwave", "resql"]));
 
         assert_eq!(
             bridge_order(&report),
@@ -672,6 +735,10 @@ mod tests {
             ]),
             ts_union_members(ts, "BridgeState")
         );
+    }
+
+    fn order(projects: &[&str]) -> Vec<String> {
+        projects.iter().map(|name| name.to_string()).collect()
     }
 
     fn bridge_order(report: &SystemHealthReport) -> Vec<(&str, &str)> {

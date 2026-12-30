@@ -48,11 +48,20 @@ pub(crate) async fn get_system_health(
             plugin_bridge_snapshots(),
         );
         report
-            .with_ide_bridges(crate::ide_bridges::ide_bridge_rows(&ide_bridge))
+            .with_ide_bridges(
+                crate::ide_bridges::ide_bridge_rows(&ide_bridge),
+                &project_order(),
+            )
             .with_mdm_applied(apply_managed_changes(&configured))
     })
     .await
     .map_err(|e| e.to_string())
+}
+
+fn project_order() -> Vec<String> {
+    load_machine()
+        .map(|machine| machine.projects.into_iter().map(|p| p.name).collect())
+        .unwrap_or_default()
 }
 
 fn plugin_bridge_snapshots() -> Vec<PluginBridgeSnapshot> {
