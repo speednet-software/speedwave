@@ -72,7 +72,7 @@ pub(super) fn mount_sources_and_warnings(
     Ok(())
 }
 
-fn ide_lock_root(data_dir: &Path) -> PathBuf {
+pub(crate) fn ide_lock_root(data_dir: &Path) -> PathBuf {
     data_dir.join("ide-bridge")
 }
 

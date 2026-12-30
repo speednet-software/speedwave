@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use speedwave_runtime::api::fs_security::is_bridge_lock_root;
 use speedwave_runtime::api::settings::{machine_file_exists, LEGACY_CONFIG_FILE};
 
 use crate::Migration;
@@ -13,7 +14,6 @@ const ADDED_IN: &str = "v0.23.0";
 const SETTINGS_ADDED_IN: &str = "v0.24.0";
 const BRIDGES_ADDED_IN: &str = "v0.24.0";
 const PLUGIN_BRIDGE_DIR_SUFFIX: &str = "-bridge";
-const BUILT_IN_BRIDGE_NAMES: &[&str] = &["ide", "browser", "plugin"];
 
 const PLACEHOLDERS: &[&str] = &["{project}", "{service}", "{plugin}"];
 
@@ -176,14 +176,12 @@ fn remove_legacy_paths(data_dir: &Path, messages: &mut Vec<String>) -> Result<()
 fn remove_plugin_bridge_dirs(data_dir: &Path, messages: &mut Vec<String>) -> Result<(), String> {
     let mut outcome = Outcome::default();
     let slugs = installed_plugin_slugs(data_dir, &mut outcome);
-    for slug in slugs
+    let shared_dirs = slugs
         .iter()
-        .filter(|slug| !BUILT_IN_BRIDGE_NAMES.contains(&slug.as_str()))
-    {
-        remove_entry(
-            &data_dir.join(format!("{slug}{PLUGIN_BRIDGE_DIR_SUFFIX}")),
-            &mut outcome,
-        );
+        .map(|slug| data_dir.join(format!("{slug}{PLUGIN_BRIDGE_DIR_SUFFIX}")))
+        .filter(|dir| !is_bridge_lock_root(data_dir, dir));
+    for dir in shared_dirs {
+        remove_entry(&dir, &mut outcome);
     }
     let detail =
         format!("shared by all projects, now kept per project, listed since {BRIDGES_ADDED_IN}");

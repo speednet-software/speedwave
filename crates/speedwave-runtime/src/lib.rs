@@ -228,7 +228,7 @@ pub mod api {
     }
     /// Items of `fs_security` that other crates use.
     pub mod fs_security {
-        pub use crate::fs_security::ensure_data_dir_permissions;
+        pub use crate::fs_security::{ensure_data_dir_permissions, is_bridge_lock_root};
     }
     /// Items of `git_allowlist` that other crates use.
     pub mod git_allowlist {

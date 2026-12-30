@@ -55,7 +55,7 @@ pub fn bridge_storage(data_dir: &Path, project: &str, slug: &str) -> anyhow::Res
         .join(project);
     Ok(BridgeStorage {
         token_path: state_dir.join(TOKEN_FILENAME),
-        lock_dir: data_dir.join(LOCK_DIR).join(project).join(slug),
+        lock_dir: lock_root_in(data_dir).join(project).join(slug),
     })
 }
 
@@ -137,8 +137,12 @@ fn read_lock(path: &Path) -> Option<BridgeLock> {
     lock.filter(|lock| lock.port != 0 && !lock.auth_token.is_empty())
 }
 
+pub(crate) fn lock_root_in(data_dir: &Path) -> PathBuf {
+    data_dir.join(LOCK_DIR)
+}
+
 pub(crate) fn remove_plugin_lock_dirs_in(data_dir: &Path, slug: &str) {
-    let projects = std::fs::read_dir(data_dir.join(LOCK_DIR))
+    let projects = std::fs::read_dir(lock_root_in(data_dir))
         .into_iter()
         .flatten()
         .flatten()
@@ -180,7 +184,7 @@ fn project_bridge_dirs(data_dir: &Path, project: &str) -> (Vec<PathBuf>, usize) 
         .into_iter()
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
         .map(|entry| entry.path().join(STATE_PROJECTS_DIR).join(project));
-    let dirs = std::iter::once(data_dir.join(LOCK_DIR).join(project))
+    let dirs = std::iter::once(lock_root_in(data_dir).join(project))
         .chain(state_dirs)
         .filter(|dir| is_real_dir_below(data_dir, dir))
         .collect();
