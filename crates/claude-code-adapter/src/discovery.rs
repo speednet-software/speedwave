@@ -12,6 +12,8 @@ const OFFLINE_BASE_URL: &str = "http://127.0.0.1:1";
 const OUTPUT_LINE_LIMIT: usize = 8 * 1024 * 1024;
 const FOUND_FRESH_FOR: Duration = Duration::from_secs(10 * 60);
 const FAILED_FRESH_FOR: Duration = Duration::from_secs(30);
+const EXIT_GRACE: Duration = Duration::from_millis(500);
+const EXIT_POLL: Duration = Duration::from_millis(10);
 
 const DISCOVERY_ARGS: &[&str] = &[
     "-p",
@@ -135,13 +137,10 @@ fn read_discovery(plan: &Discovery, mut child: Child, stdout: ChildStdout) -> Di
         Ok(Reading::Ended { saw_lines: true }) => {
             Err(unavailable("claude ended its output without an init event"))
         }
-        Ok(Reading::Ended { saw_lines: false }) => {
-            let _ = child.kill();
-            Err(unavailable(&format!(
-                "claude exited without output ({})",
-                exit_text(child.wait())
-            )))
-        }
+        Ok(Reading::Ended { saw_lines: false }) => Err(unavailable(&format!(
+            "claude exited without output ({})",
+            exit_text(exit_status(&mut child))
+        ))),
         Ok(Reading::Failed(kind)) => {
             log::warn!("reading claude output for command discovery failed: {kind}");
             Err(unavailable("reading the output of claude failed"))
@@ -154,6 +153,18 @@ fn read_discovery(plan: &Discovery, mut child: Child, stdout: ChildStdout) -> Di
     let _ = child.kill();
     let _ = child.wait();
     outcome
+}
+
+fn exit_status(child: &mut Child) -> std::io::Result<std::process::ExitStatus> {
+    let deadline = Instant::now() + EXIT_GRACE;
+    while Instant::now() < deadline {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        std::thread::sleep(EXIT_POLL);
+    }
+    let _ = child.kill();
+    child.wait()
 }
 
 fn read_until_init(stdout: ChildStdout, catalog: &CommandCatalog) -> Reading {

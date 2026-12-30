@@ -80,6 +80,14 @@ fn answer_discovery(plan: &Value) {
             std::thread::sleep(std::time::Duration::from_secs(60));
         }
     }
+    #[cfg(unix)]
+    if let Some(code) = plan["exit_after_closing_stdout"].as_i64() {
+        use std::os::unix::process::CommandExt;
+        let error = std::process::Command::new("sh")
+            .args(["-c", &format!("exec >&-; sleep 0.2; exit {code}")])
+            .exec();
+        panic!("could not become sh: {error}");
+    }
     if let Some(code) = plan["exit_code"].as_i64() {
         std::process::exit(i32::try_from(code).unwrap());
     }

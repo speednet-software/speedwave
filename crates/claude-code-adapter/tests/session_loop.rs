@@ -679,6 +679,21 @@ fn listing_commands_fails_when_claude_exits_without_output() {
     session.finish();
 }
 
+#[cfg(unix)]
+#[test]
+fn listing_commands_reports_the_exit_status_of_claude_that_closed_its_output_first() {
+    let fake = json!({ "discovery": { "exit_after_closing_stdout": 3 } });
+    let mut session = Loop::start(fake, Timeouts::default());
+
+    match session.list_commands("r-1") {
+        AdapterMessage::OperationFailed { error, .. } => {
+            assert!(error.message.contains("exit status 3"), "{}", error.message);
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    session.finish();
+}
+
 #[test]
 fn listing_commands_times_out_when_claude_prints_no_init() {
     let fake = json!({ "discovery": { "block": true } });
