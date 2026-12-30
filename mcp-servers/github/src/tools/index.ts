@@ -2,7 +2,7 @@
  * GitHub Tools Aggregator: exports the GitHub tool definitions via factory functions.
  */
 
-import { ToolDefinition, withDeclaredParams } from '@speedwave/mcp-shared';
+import { ToolDefinition, withDeclaredParams, type GetClient } from '@speedwave/mcp-shared';
 import { GitHubClient } from '../client.js';
 import { withNumericForgiveness, withOwnerRepoForgiveness } from './validation.js';
 import { createRepoTools } from './repo-tools.js';
@@ -19,21 +19,21 @@ import { createUserTools } from './user-tools.js';
 
 /**
  * Builds the full list of GitHub tool definitions.
- * @param client - GitHub client instance (null when the service is not configured)
+ * @param getClient - Reads the token file and returns the current GitHub client
  */
-export function createToolDefinitions(client: GitHubClient | null): ToolDefinition[] {
+export function createToolDefinitions(getClient: GetClient<GitHubClient>): ToolDefinition[] {
   return [
-    ...createUserTools(client),
-    ...createRepoTools(client),
-    ...createPrTools(client),
-    ...createPrReviewTools(client),
-    ...createBranchTools(client),
-    ...createCommitTools(client),
-    ...createRepositoryTools(client),
-    ...createActionsTools(client),
-    ...createIssueTools(client),
-    ...createLabelTools(client),
-    ...createReleaseTools(client),
+    ...createUserTools(getClient),
+    ...createRepoTools(getClient),
+    ...createPrTools(getClient),
+    ...createPrReviewTools(getClient),
+    ...createBranchTools(getClient),
+    ...createCommitTools(getClient),
+    ...createRepositoryTools(getClient),
+    ...createActionsTools(getClient),
+    ...createIssueTools(getClient),
+    ...createLabelTools(getClient),
+    ...createReleaseTools(getClient),
   ].map(guardDeclaredParams);
 }
 

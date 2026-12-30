@@ -8,12 +8,13 @@ import { createMCPServer, type MCPServerOptions } from './server.js';
 import { ts } from './logger.js';
 import { notConfiguredMessage } from './errors.js';
 import { retryAsync } from './retry.js';
+import type { CredentialFields, Credentials } from './credentials.js';
+import { createClientGetter, type GetClient } from './client-getter.js';
 
 /** What to do when the client is absent / not configured. */
 export type NotConfiguredPolicy = 'warn' | 'fail';
 
-/** Options for {@link bootWorker}. */
-export interface BootWorkerOptions<C> {
+interface CommonBootOptions {
   /** Server name (e.g. `mcp-github`). */
   serverName: string;
   /** Server version string. */
@@ -25,6 +26,18 @@ export interface BootWorkerOptions<C> {
   authTokenEnv?: string;
   /** Bind host. Containers pass `'0.0.0.0'`; host-side workers omit it. */
   host?: string;
+}
+
+/** Options for a worker whose client reads its credential files on every tool call. */
+export interface CredentialsBootOptions<C> extends CommonBootOptions {
+  credentials: CredentialFields;
+  makeClient: (credentials: Credentials) => C;
+  makeTools: (getClient: GetClient<C>) => MCPServerOptions['tools'];
+  makeHealthCheck?: (getClient: GetClient<C>) => MCPServerOptions['healthCheck'];
+}
+
+/** Options for a worker whose client is built once at start (or that has none). */
+export interface ClientBootOptions<C> extends CommonBootOptions {
   /** Initialize the service client. Omit for credential-free workers (office). */
   initClient?: () => Promise<C | null>;
   /** Retry config for `initClient` (default 3 retries, 2 s base). */
@@ -37,6 +50,14 @@ export interface BootWorkerOptions<C> {
   makeTools: (client: C | null) => MCPServerOptions['tools'];
   /** Build the health check from the (possibly null) client. Omit for none. */
   makeHealthCheck?: (client: C | null, configured: boolean) => MCPServerOptions['healthCheck'];
+}
+
+/** Options for {@link bootWorker}. */
+export type BootWorkerOptions<C> = CredentialsBootOptions<C> | ClientBootOptions<C>;
+
+interface ServerWiring {
+  tools: MCPServerOptions['tools'];
+  healthCheck?: MCPServerOptions['healthCheck'];
 }
 
 function readAuthToken(authTokenEnv: string): string | undefined {
@@ -59,21 +80,11 @@ function readAuthToken(authTokenEnv: string): string | undefined {
  * Boot a worker from declarative options and return the actual listening port.
  * @param opts - Declarative boot configuration
  */
+export async function bootWorker<C>(opts: CredentialsBootOptions<C>): Promise<number>;
+export async function bootWorker<C>(opts: ClientBootOptions<C>): Promise<number>;
 export async function bootWorker<C>(opts: BootWorkerOptions<C>): Promise<number> {
-  const {
-    serverName,
-    version,
-    defaultPort = '3000',
-    displayName = serverName,
-    authTokenEnv,
-    host,
-    initClient,
-    retry = { maxRetries: 3, baseDelayMs: 2000 },
-    isConfigured = (c) => c != null,
-    onNotConfigured = 'warn',
-    makeTools,
-    makeHealthCheck,
-  } = opts;
+  const { serverName, version, defaultPort = '3000', authTokenEnv, host } = opts;
+  const displayName = opts.displayName ?? serverName;
 
   console.log(`${ts()} 🚀 Starting ${serverName}...`);
 
@@ -94,6 +105,57 @@ export async function bootWorker<C>(opts: BootWorkerOptions<C>): Promise<number>
       process.exit(1);
     }
   }
+
+  const { tools, healthCheck } =
+    'credentials' in opts
+      ? wireCredentialsWorker(opts, displayName)
+      : await wireClientWorker(opts, displayName);
+
+  const server = createMCPServer({
+    name: serverName,
+    version,
+    port,
+    ...(host !== undefined ? { host } : {}),
+    tools,
+    ...(authToken ? { auth: { token: authToken } } : {}),
+    ...(healthCheck ? { healthCheck } : {}),
+  });
+
+  const actualPort = await server.start();
+  process.stdout.write(JSON.stringify({ port: actualPort }) + '\n');
+  console.log(`${ts()} ✅ ${serverName} started on port ${actualPort} (auth enforced)`);
+  return actualPort;
+}
+
+function wireCredentialsWorker<C>(
+  opts: CredentialsBootOptions<C>,
+  displayName: string
+): ServerWiring {
+  const getClient = createClientGetter({
+    displayName,
+    fields: opts.credentials,
+    makeClient: opts.makeClient,
+  });
+  return {
+    tools: opts.makeTools(getClient),
+    healthCheck: opts.makeHealthCheck
+      ? opts.makeHealthCheck(getClient)
+      : async () => {
+          await getClient();
+        },
+  };
+}
+
+async function wireClientWorker<C>(
+  opts: ClientBootOptions<C>,
+  displayName: string
+): Promise<ServerWiring> {
+  const {
+    initClient,
+    retry = { maxRetries: 3, baseDelayMs: 2000 },
+    isConfigured = (c: C | null) => c != null,
+    onNotConfigured = 'warn',
+  } = opts;
 
   let client: C | null = null;
   if (initClient) {
@@ -116,18 +178,8 @@ export async function bootWorker<C>(opts: BootWorkerOptions<C>): Promise<number>
     console.log(`${ts()} ✅ ${displayName} client initialized`);
   }
 
-  const server = createMCPServer({
-    name: serverName,
-    version,
-    port,
-    ...(host !== undefined ? { host } : {}),
-    tools: makeTools(client),
-    ...(authToken ? { auth: { token: authToken } } : {}),
-    ...(makeHealthCheck ? { healthCheck: makeHealthCheck(client, configured) } : {}),
-  });
-
-  const actualPort = await server.start();
-  process.stdout.write(JSON.stringify({ port: actualPort }) + '\n');
-  console.log(`${ts()} ✅ ${serverName} started on port ${actualPort} (auth enforced)`);
-  return actualPort;
+  return {
+    tools: opts.makeTools(client),
+    ...(opts.makeHealthCheck ? { healthCheck: opts.makeHealthCheck(client, configured) } : {}),
+  };
 }

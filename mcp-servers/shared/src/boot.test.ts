@@ -14,6 +14,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { bootWorker } from './boot.js';
+import { NotConfiguredError } from './client-getter.js';
+import { notConfiguredMessage } from './errors.js';
 
 describe('bootWorker', () => {
   let exitSpy: ReturnType<typeof vi.spyOn>;
@@ -277,5 +279,90 @@ describe('bootWorker', () => {
     await bootWorker({ serverName: 'mcp-test', version: '1.0.0', makeTools: () => [] });
     const opts = createMCPServerMock.mock.calls[0][0] as Record<string, unknown>;
     expect('healthCheck' in opts).toBe(false);
+  });
+  describe('credentials mode', () => {
+    let dir: string;
+    const savedTokensDir = process.env.TOKENS_DIR;
+
+    beforeEach(() => {
+      dir = mkdtempSync(join(tmpdir(), 'boot-credentials-'));
+      process.env.TOKENS_DIR = dir;
+    });
+
+    afterEach(() => {
+      rmSync(dir, { recursive: true, force: true });
+      if (savedTokensDir === undefined) {
+        delete process.env.TOKENS_DIR;
+      } else {
+        process.env.TOKENS_DIR = savedTokensDir;
+      }
+    });
+
+    const bootWithCredentials = (extra: Record<string, unknown> = {}) => {
+      const makeClient = vi.fn((values: Readonly<Record<string, string>>) => ({ ...values }));
+      const makeTools = vi.fn(() => []);
+      const booted = bootWorker({
+        serverName: 'mcp-test',
+        version: '1.0.0',
+        displayName: 'Test',
+        credentials: { required: ['token'] },
+        makeClient,
+        makeTools,
+        ...extra,
+      });
+      return { booted, makeClient, makeTools };
+    };
+    const servedHealthCheck = () =>
+      (createMCPServerMock.mock.calls[0][0] as { healthCheck: () => Promise<void> }).healthCheck;
+
+    it('starts without credential files and builds no client at start', async () => {
+      const { booted, makeClient, makeTools } = bootWithCredentials();
+      await expect(booted).resolves.toBe(4321);
+      expect(makeClient).not.toHaveBeenCalled();
+      expect(makeTools).toHaveBeenCalledWith(expect.any(Function));
+      expect(exitSpy).not.toHaveBeenCalled();
+    });
+
+    it('hands makeTools a getClient that follows the files on every call', async () => {
+      const { booted, makeTools } = bootWithCredentials();
+      await booted;
+      const getClient = (makeTools.mock.calls[0] as unknown as [() => Promise<unknown>])[0];
+      await expect(getClient()).rejects.toBeInstanceOf(NotConfiguredError);
+      writeFileSync(join(dir, 'token'), 'one');
+      await expect(getClient()).resolves.toEqual({ token: 'one' });
+      writeFileSync(join(dir, 'token'), 'two');
+      await expect(getClient()).resolves.toEqual({ token: 'two' });
+      rmSync(join(dir, 'token'));
+      await expect(getClient()).rejects.toThrow(notConfiguredMessage('Test'));
+    });
+
+    it('serves a health check that fails while not configured and passes once configured', async () => {
+      await bootWithCredentials().booted;
+      const healthCheck = servedHealthCheck();
+      await expect(healthCheck()).rejects.toThrow(notConfiguredMessage('Test'));
+      writeFileSync(join(dir, 'token'), 'one');
+      await expect(healthCheck()).resolves.toBeUndefined();
+    });
+
+    it('serves the health check built by makeHealthCheck from getClient', async () => {
+      const custom = async () => {};
+      const makeHealthCheck = vi.fn(() => custom);
+      await bootWithCredentials({ makeHealthCheck }).booted;
+      expect(makeHealthCheck).toHaveBeenCalledWith(expect.any(Function));
+      expect(servedHealthCheck()).toBe(custom);
+    });
+
+    it('defaults displayName to serverName in the not-configured error', async () => {
+      const makeTools = vi.fn(() => []);
+      await bootWorker({
+        serverName: 'mcp-thing',
+        version: '1.0.0',
+        credentials: { required: ['token'] },
+        makeClient: () => ({}),
+        makeTools,
+      });
+      const getClient = (makeTools.mock.calls[0] as unknown as [() => Promise<unknown>])[0];
+      await expect(getClient()).rejects.toThrow('mcp-thing not configured');
+    });
   });
 });

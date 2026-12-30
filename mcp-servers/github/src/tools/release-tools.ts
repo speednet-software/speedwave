@@ -9,6 +9,7 @@ import {
   jsonResult,
   WRITE_ANNOTATIONS,
   DESTRUCTIVE_ANNOTATIONS,
+  type GetClient,
 } from '@speedwave/mcp-shared';
 import { GitHubClient } from '../client.js';
 import { withValidation } from './validation.js';
@@ -183,13 +184,13 @@ const createReleaseTool: Tool = {
 
 /**
  * Builds the tag/release tool definitions for the GitHub worker.
- * @param client - GitHub client instance (null when the service is not configured)
+ * @param getClient - Reads the token file and returns the current GitHub client
  */
-export function createReleaseTools(client: GitHubClient | null): ToolDefinition[] {
+export function createReleaseTools(getClient: GetClient<GitHubClient>): ToolDefinition[] {
   return [
     {
       tool: createTagTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { owner, repo, ...rest } = params as {
           owner: string;
           repo: string;
@@ -203,7 +204,7 @@ export function createReleaseTools(client: GitHubClient | null): ToolDefinition[
     },
     {
       tool: deleteTagTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { owner, repo, tag } = params as { owner: string; repo: string; tag: string };
         const result = await c.deleteTag(owner, repo, tag);
         return jsonResult(result);
@@ -211,7 +212,7 @@ export function createReleaseTools(client: GitHubClient | null): ToolDefinition[
     },
     {
       tool: createReleaseTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { owner, repo, ...rest } = params as {
           owner: string;
           repo: string;

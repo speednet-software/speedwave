@@ -9,6 +9,7 @@ import {
   jsonResult,
   READ_ONLY_ANNOTATIONS,
   WRITE_ANNOTATIONS,
+  type GetClient,
 } from '@speedwave/mcp-shared';
 import { GitHubClient } from '../client.js';
 import { withValidation } from './validation.js';
@@ -125,13 +126,13 @@ const createLabelTool: Tool = {
 
 /**
  * Builds the label tool definitions for the GitHub worker.
- * @param client - GitHub client instance (null when the service is not configured)
+ * @param getClient - Reads the token file and returns the current GitHub client
  */
-export function createLabelTools(client: GitHubClient | null): ToolDefinition[] {
+export function createLabelTools(getClient: GetClient<GitHubClient>): ToolDefinition[] {
   return [
     {
       tool: listLabelsTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { owner, repo, limit } = params as { owner: string; repo: string; limit?: number };
         const result = await c.listLabels(owner, repo, { limit });
         return jsonResult({
@@ -147,7 +148,7 @@ export function createLabelTools(client: GitHubClient | null): ToolDefinition[] 
     },
     {
       tool: createLabelTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { owner, repo, ...rest } = params as {
           owner: string;
           repo: string;

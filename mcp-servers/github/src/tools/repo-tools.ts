@@ -8,6 +8,7 @@ import {
   jsonResult,
   READ_ONLY_ANNOTATIONS,
   META_KEYS,
+  type GetClient,
 } from '@speedwave/mcp-shared';
 import { GitHubClient } from '../client.js';
 import { withValidation } from './validation.js';
@@ -177,13 +178,13 @@ const searchCodeTool: Tool = {
 
 /**
  * Builds the repository tool definitions.
- * @param client - GitHub client instance (null when the service is not configured)
+ * @param getClient - Reads the token file and returns the current GitHub client
  */
-export function createRepoTools(client: GitHubClient | null): ToolDefinition[] {
+export function createRepoTools(getClient: GetClient<GitHubClient>): ToolDefinition[] {
   return [
     {
       tool: listReposTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const options = params as { search?: string; limit?: number; affiliation?: string };
         const result = await c.listRepos(options);
         return jsonResult({
@@ -200,7 +201,7 @@ export function createRepoTools(client: GitHubClient | null): ToolDefinition[] {
     },
     {
       tool: getRepoTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { owner, repo } = params as { owner: string; repo: string };
         const result = await c.getRepo(owner, repo);
         return jsonResult({
@@ -214,7 +215,7 @@ export function createRepoTools(client: GitHubClient | null): ToolDefinition[] {
     },
     {
       tool: searchCodeTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { query, ...options } = params as {
           query: string;
           owner?: string;

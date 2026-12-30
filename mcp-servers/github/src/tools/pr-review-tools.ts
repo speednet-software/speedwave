@@ -9,6 +9,7 @@ import {
   jsonResult,
   READ_ONLY_ANNOTATIONS,
   WRITE_ANNOTATIONS,
+  type GetClient,
 } from '@speedwave/mcp-shared';
 import { GitHubClient } from '../client.js';
 import { withValidation } from './validation.js';
@@ -361,13 +362,13 @@ const createPrReviewCommentTool: Tool = {
 
 /**
  * Builds the pull request review and comment tool definitions.
- * @param client - GitHub client instance (null when the service is not configured)
+ * @param getClient - Reads the token file and returns the current GitHub client
  */
-export function createPrReviewTools(client: GitHubClient | null): ToolDefinition[] {
+export function createPrReviewTools(getClient: GetClient<GitHubClient>): ToolDefinition[] {
   return [
     {
       tool: listPrCommitsTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { owner, repo, number, ...options } = params as {
           owner: string;
           repo: string;
@@ -388,7 +389,7 @@ export function createPrReviewTools(client: GitHubClient | null): ToolDefinition
     },
     {
       tool: listPrReviewsTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { owner, repo, number, ...options } = params as {
           owner: string;
           repo: string;
@@ -401,7 +402,7 @@ export function createPrReviewTools(client: GitHubClient | null): ToolDefinition
     },
     {
       tool: createPrReviewTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { owner, repo, number, ...rest } = params as {
           owner: string;
           repo: string;
@@ -416,7 +417,7 @@ export function createPrReviewTools(client: GitHubClient | null): ToolDefinition
     },
     {
       tool: listPrCommentsTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { owner, repo, number, ...options } = params as {
           owner: string;
           repo: string;
@@ -429,7 +430,7 @@ export function createPrReviewTools(client: GitHubClient | null): ToolDefinition
     },
     {
       tool: createPrCommentTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { owner, repo, number, body } = params as {
           owner: string;
           repo: string;
@@ -442,7 +443,7 @@ export function createPrReviewTools(client: GitHubClient | null): ToolDefinition
     },
     {
       tool: createPrReviewCommentTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { owner, repo, number, ...rest } = params as {
           owner: string;
           repo: string;

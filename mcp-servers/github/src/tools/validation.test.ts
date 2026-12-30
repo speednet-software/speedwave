@@ -1,11 +1,12 @@
 /**
- * Tests for the withValidation wrapper (client null-check + error formatting).
+ * Tests for the withValidation wrapper (client lookup + error formatting).
  */
 
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { inspect } from 'node:util';
 import { withValidation, withNumericForgiveness, withOwnerRepoForgiveness } from './validation.js';
 import { GitHubClient } from '../client.js';
+import { clientOf, unconfiguredClient } from './test-helpers.js';
 import {
   notConfiguredMessage,
   jsonResult,
@@ -47,9 +48,9 @@ afterEach(() => {
 });
 
 describe('withValidation', () => {
-  it('returns a "not configured" error when the client is null (handler is never invoked)', async () => {
+  it('returns a "not configured" error when the token file is missing (handler is never invoked)', async () => {
     let handlerCalled = false;
-    const wrapped = withValidation<{ x: number }>(null, async () => {
+    const wrapped = withValidation<{ x: number }>(unconfiguredClient, async () => {
       handlerCalled = true;
       return jsonResult({ ok: true });
     });
@@ -67,7 +68,7 @@ describe('withValidation', () => {
     const client = new GitHubClient({ token: 'x' });
     let seenClient: GitHubClient | undefined;
     let seenParams: { name: string } | undefined;
-    const wrapped = withValidation<{ name: string }>(client, async (c, params) => {
+    const wrapped = withValidation<{ name: string }>(clientOf(client), async (c, params) => {
       seenClient = c;
       seenParams = params;
       return jsonResult({ greeting: `hi ${params.name}` });
@@ -83,7 +84,7 @@ describe('withValidation', () => {
   it('formats errors thrown by the handler via GitHubClient.formatError, and logs non-Octokit errors', async () => {
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const client = new GitHubClient({ token: 'x' });
-    const wrapped = withValidation<undefined>(client, async () => {
+    const wrapped = withValidation<undefined>(clientOf(client), async () => {
       throw new Error('boom from handler');
     });
 
@@ -99,7 +100,7 @@ describe('withValidation', () => {
   it('keeps the message of an unexpected error out of the log', async () => {
     const logged = spyOnConsole();
     const client = new GitHubClient({ token: 'x' });
-    const wrapped = withValidation<undefined>(client, async () => {
+    const wrapped = withValidation<undefined>(clientOf(client), async () => {
       throw new Error('boom SENTINEL-997-github');
     });
 
@@ -113,7 +114,7 @@ describe('withValidation', () => {
   it('formats categorized API errors (e.g. 401) thrown by the handler without logging them', async () => {
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const client = new GitHubClient({ token: 'x' });
-    const wrapped = withValidation<undefined>(client, async () => {
+    const wrapped = withValidation<undefined>(clientOf(client), async () => {
       throw { status: 401, message: 'Bad credentials' };
     });
 
@@ -128,7 +129,7 @@ describe('withValidation', () => {
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const client = new GitHubClient({ token: 'x' });
     const wrapped = withValidation<{ owner: string; repo: string; path: string }>(
-      client,
+      clientOf(client),
       async (c, params) => {
         await c.getFileContents(params.owner, params.repo, params.path);
         return jsonResult({ ok: true });
@@ -150,7 +151,7 @@ describe('withValidation', () => {
   it('still logs a genuinely foreign error even when it looks like a translated one', async () => {
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const client = new GitHubClient({ token: 'x' });
-    const wrapped = withValidation<undefined>(client, async () => {
+    const wrapped = withValidation<undefined>(clientOf(client), async () => {
       throw new Error("File not found: 'x.txt' but never actually marked expected");
     });
 

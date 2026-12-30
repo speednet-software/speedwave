@@ -2,10 +2,12 @@ import { describe, it, expect, vi } from 'vitest';
 import {
   withResultValidation,
   withClientValidation,
+  withClientGetter,
   withDeclaredParams,
   type ToolResult,
 } from './tool-validation.js';
 import type { Tool } from './types.js';
+import { NotConfiguredError } from './client-getter.js';
 
 describe('withResultValidation (Family A)', () => {
   it('formats a successful result as pretty JSON by default (indent 2)', async () => {
@@ -292,5 +294,55 @@ describe('withDeclaredParams', () => {
     const res = await withDeclaredParams(tool({ issue_id: {} }), handler)({ Issue_ID: 5 });
     expect(handler).not.toHaveBeenCalled();
     expect(res.content[0].text).toContain('Invalid Issue_ID.');
+  });
+});
+
+describe('withClientGetter', () => {
+  const opts = {
+    serviceName: 'TestSvc',
+    formatError: (e: unknown) => `formatted:${e instanceof Error ? e.message : String(e)}`,
+  };
+
+  it('answers the not-configured message of the getter without calling the handler', async () => {
+    const handler = vi.fn();
+    const getClient = vi.fn().mockRejectedValue(new NotConfiguredError('TestSvc'));
+    const res = await withClientGetter(getClient, handler, opts)({});
+    expect(res.isError).toBe(true);
+    expect(res.content[0].text).toContain('TestSvc not configured');
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it('asks the getter on every call and passes its client to the handler', async () => {
+    const getClient = vi.fn().mockResolvedValueOnce({ id: 1 }).mockResolvedValueOnce({ id: 2 });
+    const handler = vi.fn().mockResolvedValue({ content: [{ type: 'text', text: 'ok' }] });
+    const wrapped = withClientGetter(getClient, handler, opts);
+    await wrapped({ p: 1 });
+    await wrapped({ p: 2 });
+    expect(handler).toHaveBeenNthCalledWith(1, { id: 1 }, { p: 1 });
+    expect(handler).toHaveBeenNthCalledWith(2, { id: 2 }, { p: 2 });
+  });
+
+  it('maps a handler error via formatError and reports it to onUnexpectedError', async () => {
+    const onUnexpectedError = vi.fn();
+    const handler = vi.fn().mockRejectedValue(new Error('api down'));
+    const res = await withClientGetter(() => Promise.resolve({ id: 1 }), handler, {
+      ...opts,
+      onUnexpectedError,
+    })({});
+    expect(res.isError).toBe(true);
+    expect(res.content[0].text).toContain('formatted:api down');
+    expect(onUnexpectedError).toHaveBeenCalledWith(expect.any(Error));
+  });
+
+  it('maps a getter error other than not-configured via formatError', async () => {
+    const getClient = vi.fn().mockRejectedValue(new Error('cannot read'));
+    const res = await withClientGetter(getClient, vi.fn(), opts)({});
+    expect(res.content[0].text).toContain('formatted:cannot read');
+  });
+
+  it('does not require onUnexpectedError', async () => {
+    const handler = vi.fn().mockRejectedValue('plain');
+    const res = await withClientGetter(() => Promise.resolve({ id: 1 }), handler, opts)({});
+    expect(res.content[0].text).toContain('formatted:plain');
   });
 });

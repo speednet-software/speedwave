@@ -8,6 +8,7 @@ import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { notConfiguredMessage, META_KEYS } from '@speedwave/mcp-shared';
 import { createRepoTools } from './repo-tools.js';
 import type { GitHubClient } from '../client.js';
+import { clientOf, unconfiguredClient } from './test-helpers.js';
 
 type MockClient = {
   listRepos: Mock;
@@ -52,26 +53,26 @@ describe('Repo Tools', () => {
 
   describe('unconfigured client', () => {
     it('returns 3 tools when client is null', () => {
-      const tools = createRepoTools(null);
+      const tools = createRepoTools(unconfiguredClient);
       expect(tools).toHaveLength(3);
       expect(tools.map((t) => t.tool.name)).toEqual(['listRepos', 'getRepo', 'searchCode']);
     });
 
     it('returns error for listRepos when client is null', async () => {
-      const tools = createRepoTools(null);
+      const tools = createRepoTools(unconfiguredClient);
       const handler = tools.find((t) => t.tool.name === 'listRepos')?.handler;
       expect(handler).toBeDefined();
       expect(await handler!({})).toEqual(NOT_CONFIGURED);
     });
 
     it('returns error for getRepo when client is null', async () => {
-      const tools = createRepoTools(null);
+      const tools = createRepoTools(unconfiguredClient);
       const handler = tools.find((t) => t.tool.name === 'getRepo')?.handler;
       expect(await handler!({ owner: 'octocat', repo: 'hello-world' })).toEqual(NOT_CONFIGURED);
     });
 
     it('returns error for searchCode when client is null', async () => {
-      const tools = createRepoTools(null);
+      const tools = createRepoTools(unconfiguredClient);
       const handler = tools.find((t) => t.tool.name === 'searchCode')?.handler;
       expect(await handler!({ query: 'foo' })).toEqual(NOT_CONFIGURED);
     });
@@ -79,7 +80,7 @@ describe('Repo Tools', () => {
 
   describe('tool definitions', () => {
     it('returns 3 tools when configured with correct names and annotations', () => {
-      const tools = createRepoTools(mockClient as unknown as GitHubClient);
+      const tools = createRepoTools(clientOf(mockClient));
       expect(tools).toHaveLength(3);
       expect(tools.map((t) => t.tool.name)).toEqual(['listRepos', 'getRepo', 'searchCode']);
       expect(
@@ -94,7 +95,7 @@ describe('Repo Tools', () => {
     });
 
     it('searchCode requires query, getRepo requires owner+repo, listRepos requires nothing', () => {
-      const tools = createRepoTools(mockClient as unknown as GitHubClient);
+      const tools = createRepoTools(clientOf(mockClient));
       expect(tools.find((t) => t.tool.name === 'searchCode')?.tool.inputSchema.required).toEqual([
         'query',
       ]);
@@ -116,7 +117,7 @@ describe('Repo Tools', () => {
       ];
       mockClient.listRepos.mockResolvedValue(repos);
 
-      const tools = createRepoTools(mockClient as unknown as GitHubClient);
+      const tools = createRepoTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listRepos')?.handler;
       const result = await handler!({});
 
@@ -139,7 +140,7 @@ describe('Repo Tools', () => {
     it('passes search, affiliation and limit through', async () => {
       mockClient.listRepos.mockResolvedValue([makeRepo()]);
 
-      const tools = createRepoTools(mockClient as unknown as GitHubClient);
+      const tools = createRepoTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listRepos')?.handler;
       await handler!({ search: 'language:rust', affiliation: 'owner', limit: 5 });
 
@@ -153,7 +154,7 @@ describe('Repo Tools', () => {
     it('returns an empty list when there are no repos', async () => {
       mockClient.listRepos.mockResolvedValue([]);
 
-      const tools = createRepoTools(mockClient as unknown as GitHubClient);
+      const tools = createRepoTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listRepos')?.handler;
       const result = await handler!({});
 
@@ -165,7 +166,7 @@ describe('Repo Tools', () => {
     it('returns error when the API call fails', async () => {
       mockClient.listRepos.mockRejectedValue(new Error('Bad credentials'));
 
-      const tools = createRepoTools(mockClient as unknown as GitHubClient);
+      const tools = createRepoTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listRepos')?.handler;
       const result = await handler!({});
 
@@ -179,7 +180,7 @@ describe('Repo Tools', () => {
       const repo = makeRepo({ full_name: 'octocat/spoon-knife', name: 'spoon-knife' });
       mockClient.getRepo.mockResolvedValue(repo);
 
-      const tools = createRepoTools(mockClient as unknown as GitHubClient);
+      const tools = createRepoTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getRepo')?.handler;
       const result = await handler!({ owner: 'octocat', repo: 'spoon-knife' });
 
@@ -200,7 +201,7 @@ describe('Repo Tools', () => {
       const repo = makeRepo({ private: true, description: undefined });
       mockClient.getRepo.mockResolvedValue(repo);
 
-      const tools = createRepoTools(mockClient as unknown as GitHubClient);
+      const tools = createRepoTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getRepo')?.handler;
       const result = await handler!({ owner: 'octocat', repo: 'hello-world' });
 
@@ -218,7 +219,7 @@ describe('Repo Tools', () => {
     it('returns error on 404', async () => {
       mockClient.getRepo.mockRejectedValue(new Error('Not Found'));
 
-      const tools = createRepoTools(mockClient as unknown as GitHubClient);
+      const tools = createRepoTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getRepo')?.handler;
       const result = await handler!({ owner: 'octocat', repo: 'missing' });
 
@@ -237,7 +238,7 @@ describe('Repo Tools', () => {
       ];
       mockClient.searchCode.mockResolvedValue(matches);
 
-      const tools = createRepoTools(mockClient as unknown as GitHubClient);
+      const tools = createRepoTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'searchCode')?.handler;
       const result = await handler!({ query: 'addEventListener' });
 
@@ -250,7 +251,7 @@ describe('Repo Tools', () => {
     it('passes owner, repo and limit as options (query stays positional)', async () => {
       mockClient.searchCode.mockResolvedValue([]);
 
-      const tools = createRepoTools(mockClient as unknown as GitHubClient);
+      const tools = createRepoTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'searchCode')?.handler;
       await handler!({ query: 'TODO', owner: 'octocat', repo: 'hello-world', limit: 10 });
 
@@ -264,7 +265,7 @@ describe('Repo Tools', () => {
     it('returns an empty result set', async () => {
       mockClient.searchCode.mockResolvedValue([]);
 
-      const tools = createRepoTools(mockClient as unknown as GitHubClient);
+      const tools = createRepoTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'searchCode')?.handler;
       const result = await handler!({ query: 'zzz' });
 
@@ -276,7 +277,7 @@ describe('Repo Tools', () => {
     it('returns error on rate limit', async () => {
       mockClient.searchCode.mockRejectedValue(new Error('API rate limit exceeded'));
 
-      const tools = createRepoTools(mockClient as unknown as GitHubClient);
+      const tools = createRepoTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'searchCode')?.handler;
       const result = await handler!({ query: 'foo' });
 

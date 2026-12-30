@@ -5,6 +5,7 @@ import { notConfiguredMessage, META_KEYS } from '@speedwave/mcp-shared';
 import { createPrTools } from './pr-tools.js';
 import { createToolDefinitions } from './index.js';
 import type { GitHubClient } from '../client.js';
+import { clientOf, unconfiguredClient } from './test-helpers.js';
 
 type MockClient = {
   listPullRequests: Mock;
@@ -71,7 +72,7 @@ describe('Pull Request Tools', () => {
 
   describe('unconfigured client', () => {
     it('returns 7 tools when client is null', () => {
-      const tools = createPrTools(null);
+      const tools = createPrTools(unconfiguredClient);
       expect(tools).toHaveLength(7);
       expect(tools.map((t) => t.tool.name)).toEqual(ALL_TOOL_NAMES);
     });
@@ -85,7 +86,7 @@ describe('Pull Request Tools', () => {
       ['getPrDiff', { owner: 'o', repo: 'r', number: 1 }],
       ['getPrFiles', { owner: 'o', repo: 'r', number: 1 }],
     ])('returns error for %s when client is null', async (name, args) => {
-      const tools = createPrTools(null);
+      const tools = createPrTools(unconfiguredClient);
       const handler = tools.find((t) => t.tool.name === name)?.handler;
       expect(handler).toBeDefined();
       expect(await handler!(args)).toEqual(NOT_CONFIGURED);
@@ -94,7 +95,7 @@ describe('Pull Request Tools', () => {
 
   describe('tool definitions', () => {
     it('returns 7 tools when configured, listPullRequests is eager-loaded', () => {
-      const tools = createPrTools(mockClient as unknown as GitHubClient);
+      const tools = createPrTools(clientOf(mockClient));
       expect(tools.map((t) => t.tool.name)).toEqual(ALL_TOOL_NAMES);
       expect(
         tools.find((t) => t.tool.name === 'listPullRequests')?.tool._meta?.[META_KEYS.DEFER_LOADING]
@@ -107,7 +108,7 @@ describe('Pull Request Tools', () => {
     });
 
     it('mergePullRequest is destructive, createPullRequest is a write, getPrDiff is read-only', () => {
-      const tools = createPrTools(mockClient as unknown as GitHubClient);
+      const tools = createPrTools(clientOf(mockClient));
       expect(tools.find((t) => t.tool.name === 'mergePullRequest')?.tool.annotations).toMatchObject(
         {
           destructiveHint: true,
@@ -130,7 +131,7 @@ describe('Pull Request Tools', () => {
       ];
       mockClient.listPullRequests.mockResolvedValue(prs);
 
-      const tools = createPrTools(mockClient as unknown as GitHubClient);
+      const tools = createPrTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listPullRequests')?.handler;
       const result = await handler!({ owner: 'octocat', repo: 'hello-world' });
 
@@ -144,7 +145,7 @@ describe('Pull Request Tools', () => {
     it('passes state and limit through', async () => {
       mockClient.listPullRequests.mockResolvedValue([]);
 
-      const tools = createPrTools(mockClient as unknown as GitHubClient);
+      const tools = createPrTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listPullRequests')?.handler;
       await handler!({ owner: 'o', repo: 'r', state: 'closed', limit: 5 });
 
@@ -157,7 +158,7 @@ describe('Pull Request Tools', () => {
     it('passes head and base filters through', async () => {
       mockClient.listPullRequests.mockResolvedValue([]);
 
-      const tools = createPrTools(mockClient as unknown as GitHubClient);
+      const tools = createPrTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listPullRequests')?.handler;
       await handler!({ owner: 'o', repo: 'r', head: 'user:branch', base: 'main' });
 
@@ -170,7 +171,7 @@ describe('Pull Request Tools', () => {
     it('returns empty list with count 0', async () => {
       mockClient.listPullRequests.mockResolvedValue([]);
 
-      const tools = createPrTools(mockClient as unknown as GitHubClient);
+      const tools = createPrTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listPullRequests')?.handler;
       const result = await handler!({ owner: 'o', repo: 'r' });
 
@@ -182,7 +183,7 @@ describe('Pull Request Tools', () => {
     it('returns error on failure', async () => {
       mockClient.listPullRequests.mockRejectedValue(new Error('Not Found'));
 
-      const tools = createPrTools(mockClient as unknown as GitHubClient);
+      const tools = createPrTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listPullRequests')?.handler;
       const result = await handler!({ owner: 'o', repo: 'r' });
 
@@ -195,7 +196,7 @@ describe('Pull Request Tools', () => {
       const pr = makePr({ state: 'closed', merged: true, merge_commit_sha: 'mcs1' });
       mockClient.getPullRequest.mockResolvedValue(pr);
 
-      const tools = createPrTools(mockClient as unknown as GitHubClient);
+      const tools = createPrTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getPullRequest')?.handler;
       const result = await handler!({ owner: 'o', repo: 'r', number: 42 });
 
@@ -212,7 +213,7 @@ describe('Pull Request Tools', () => {
       const pr = makePr({ number: 7, draft: true });
       mockClient.getPullRequest.mockResolvedValue(pr);
 
-      const tools = createPrTools(mockClient as unknown as GitHubClient);
+      const tools = createPrTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getPullRequest')?.handler;
       const result = await handler!({ owner: 'octocat', repo: 'hello-world', number: 7 });
 
@@ -225,7 +226,7 @@ describe('Pull Request Tools', () => {
     it('returns error on 404', async () => {
       mockClient.getPullRequest.mockRejectedValue(new Error('Not Found'));
 
-      const tools = createPrTools(mockClient as unknown as GitHubClient);
+      const tools = createPrTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getPullRequest')?.handler;
       const result = await handler!({ owner: 'o', repo: 'r', number: 99 });
 
@@ -235,7 +236,7 @@ describe('Pull Request Tools', () => {
     it('tolerates a "#42" style PR number (numeric forgiveness applied at registration)', async () => {
       mockClient.getPullRequest.mockResolvedValue(makePr({ number: 42 }));
 
-      const tools = createToolDefinitions(mockClient as unknown as GitHubClient);
+      const tools = createToolDefinitions(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getPullRequest')?.handler;
       await handler!({ owner: 'octocat', repo: 'hello-world', number: '#42' });
 
@@ -245,7 +246,7 @@ describe('Pull Request Tools', () => {
     it('splits a combined owner/repo string passed in repo', async () => {
       mockClient.getPullRequest.mockResolvedValue(makePr({ number: 7 }));
 
-      const tools = createToolDefinitions(mockClient as unknown as GitHubClient);
+      const tools = createToolDefinitions(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getPullRequest')?.handler;
       await handler!({ repo: 'octocat/hello-world', number: 7 });
 
@@ -258,7 +259,7 @@ describe('Pull Request Tools', () => {
       const pr = makePr({ number: 100, title: 'Add docs', head: { ref: 'docs', sha: 's' } });
       mockClient.createPullRequest.mockResolvedValue(pr);
 
-      const tools = createPrTools(mockClient as unknown as GitHubClient);
+      const tools = createPrTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createPullRequest')?.handler;
       const result = await handler!({
         owner: 'octocat',
@@ -281,7 +282,7 @@ describe('Pull Request Tools', () => {
     it('forwards body and draft', async () => {
       mockClient.createPullRequest.mockResolvedValue(makePr());
 
-      const tools = createPrTools(mockClient as unknown as GitHubClient);
+      const tools = createPrTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createPullRequest')?.handler;
       await handler!({
         owner: 'o',
@@ -305,7 +306,7 @@ describe('Pull Request Tools', () => {
     it('returns error when validation fails', async () => {
       mockClient.createPullRequest.mockRejectedValue(new Error('Validation Failed'));
 
-      const tools = createPrTools(mockClient as unknown as GitHubClient);
+      const tools = createPrTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'createPullRequest')?.handler;
       const result = await handler!({ owner: 'o', repo: 'r', title: 't', head: 'h', base: 'b' });
 
@@ -322,7 +323,7 @@ describe('Pull Request Tools', () => {
       };
       mockClient.mergePullRequest.mockResolvedValue(mergeResult);
 
-      const tools = createPrTools(mockClient as unknown as GitHubClient);
+      const tools = createPrTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'mergePullRequest')?.handler;
       const result = await handler!({ owner: 'octocat', repo: 'hello-world', number: 42 });
 
@@ -335,7 +336,7 @@ describe('Pull Request Tools', () => {
     it('forwards merge_method and commit_title', async () => {
       mockClient.mergePullRequest.mockResolvedValue({ status: 'merged', merged: true, sha: 'x' });
 
-      const tools = createPrTools(mockClient as unknown as GitHubClient);
+      const tools = createPrTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'mergePullRequest')?.handler;
       await handler!({
         owner: 'o',
@@ -354,7 +355,7 @@ describe('Pull Request Tools', () => {
     it('returns error when the PR is not mergeable', async () => {
       mockClient.mergePullRequest.mockRejectedValue(new Error('Pull Request is not mergeable'));
 
-      const tools = createPrTools(mockClient as unknown as GitHubClient);
+      const tools = createPrTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'mergePullRequest')?.handler;
       const result = await handler!({ owner: 'o', repo: 'r', number: 1 });
 
@@ -367,7 +368,7 @@ describe('Pull Request Tools', () => {
       const pr = makePr();
       mockClient.updatePullRequest.mockResolvedValue(pr);
 
-      const tools = createPrTools(mockClient as unknown as GitHubClient);
+      const tools = createPrTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'updatePullRequest')?.handler;
       const result = await handler!({ owner: 'o', repo: 'r', number: 42 });
 
@@ -380,7 +381,7 @@ describe('Pull Request Tools', () => {
     it('forwards title, body, state and base', async () => {
       mockClient.updatePullRequest.mockResolvedValue(makePr({ state: 'closed' }));
 
-      const tools = createPrTools(mockClient as unknown as GitHubClient);
+      const tools = createPrTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'updatePullRequest')?.handler;
       await handler!({
         owner: 'o',
@@ -403,7 +404,7 @@ describe('Pull Request Tools', () => {
     it('returns error on failure', async () => {
       mockClient.updatePullRequest.mockRejectedValue(new Error('Not Found'));
 
-      const tools = createPrTools(mockClient as unknown as GitHubClient);
+      const tools = createPrTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'updatePullRequest')?.handler;
       const result = await handler!({ owner: 'o', repo: 'r', number: 1 });
 
@@ -417,7 +418,7 @@ describe('Pull Request Tools', () => {
         'diff --git a/file.txt b/file.txt\nindex e69de29..0d08373 100644\n--- a/file.txt\n+++ b/file.txt\n@@ -0,0 +1 @@\n+hello\n';
       mockClient.getPrDiff.mockResolvedValue(diff);
 
-      const tools = createPrTools(mockClient as unknown as GitHubClient);
+      const tools = createPrTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getPrDiff')?.handler;
       const result = await handler!({ owner: 'octocat', repo: 'hello-world', number: 42 });
 
@@ -430,7 +431,7 @@ describe('Pull Request Tools', () => {
     it('returns an empty diff for a PR with no changes', async () => {
       mockClient.getPrDiff.mockResolvedValue('');
 
-      const tools = createPrTools(mockClient as unknown as GitHubClient);
+      const tools = createPrTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getPrDiff')?.handler;
       const result = await handler!({ owner: 'o', repo: 'r', number: 1 });
 
@@ -442,7 +443,7 @@ describe('Pull Request Tools', () => {
     it('returns error on failure', async () => {
       mockClient.getPrDiff.mockRejectedValue(new Error('Not Found'));
 
-      const tools = createPrTools(mockClient as unknown as GitHubClient);
+      const tools = createPrTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getPrDiff')?.handler;
       const result = await handler!({ owner: 'o', repo: 'r', number: 1 });
 
@@ -465,7 +466,7 @@ describe('Pull Request Tools', () => {
       ];
       mockClient.getPrFiles.mockResolvedValue(files);
 
-      const tools = createPrTools(mockClient as unknown as GitHubClient);
+      const tools = createPrTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getPrFiles')?.handler;
       const result = await handler!({ owner: 'octocat', repo: 'hello-world', number: 42 });
 
@@ -478,7 +479,7 @@ describe('Pull Request Tools', () => {
     it('forwards limit', async () => {
       mockClient.getPrFiles.mockResolvedValue([]);
 
-      const tools = createPrTools(mockClient as unknown as GitHubClient);
+      const tools = createPrTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getPrFiles')?.handler;
       await handler!({ owner: 'o', repo: 'r', number: 1, limit: 10 });
 
@@ -488,7 +489,7 @@ describe('Pull Request Tools', () => {
     it('returns an empty file list', async () => {
       mockClient.getPrFiles.mockResolvedValue([]);
 
-      const tools = createPrTools(mockClient as unknown as GitHubClient);
+      const tools = createPrTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getPrFiles')?.handler;
       const result = await handler!({ owner: 'o', repo: 'r', number: 1 });
 
@@ -500,7 +501,7 @@ describe('Pull Request Tools', () => {
     it('returns error on failure', async () => {
       mockClient.getPrFiles.mockRejectedValue(new Error('Not Found'));
 
-      const tools = createPrTools(mockClient as unknown as GitHubClient);
+      const tools = createPrTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'getPrFiles')?.handler;
       const result = await handler!({ owner: 'o', repo: 'r', number: 1 });
 

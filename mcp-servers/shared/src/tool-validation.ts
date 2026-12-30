@@ -6,6 +6,7 @@
 import type { Tool, ToolHandler, ToolsCallResult } from './types.js';
 import { errorResult } from './server.js';
 import { notConfiguredMessage } from './errors.js';
+import { NotConfiguredError, type GetClient } from './client-getter.js';
 import { missingParamResult, teachingErrorResult } from './teaching-errors.js';
 
 /** Standardized result returned by Family-A tool handlers. */
@@ -135,6 +136,35 @@ export function withClientValidation<C, T>(
       opts.onUnexpectedError?.(error);
       return errorResult(opts.formatError(error));
     }
+  };
+}
+
+/**
+ * Wrap a tool handler whose client comes from {@link GetClient}: the getter runs on every call, a
+ * {@link NotConfiguredError} becomes the "not configured" {@link errorResult}, any other thrown
+ * error goes through `formatError`.
+ * @param getClient - Reads the credential files and returns the current client.
+ * @param handler - Handler invoked with the client the getter returned.
+ * @param opts - Error formatter and optional unexpected-error hook.
+ */
+export function withClientGetter<C, T>(
+  getClient: GetClient<C>,
+  handler: (client: C, params: T) => Promise<ToolsCallResult>,
+  opts: Omit<ClientValidationOptions, 'serviceName'>
+): (params: T) => Promise<ToolsCallResult> {
+  return async (params: T) => {
+    let result: ToolsCallResult;
+    try {
+      result = await handler(await getClient(), params);
+    } catch (error) {
+      if (error instanceof NotConfiguredError) {
+        result = errorResult(error.message);
+      } else {
+        opts.onUnexpectedError?.(error);
+        result = errorResult(opts.formatError(error));
+      }
+    }
+    return result;
   };
 }
 

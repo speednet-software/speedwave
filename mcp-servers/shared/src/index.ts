@@ -55,6 +55,7 @@ export {
 export {
   withResultValidation,
   withClientValidation,
+  withClientGetter,
   withDeclaredParams,
 } from './tool-validation.js';
 export type {
@@ -83,7 +84,17 @@ export {
 export type { MCPServerAuth, MCPServerOptions, MCPServer } from './server.js';
 
 export { bootWorker } from './boot.js';
-export type { BootWorkerOptions, NotConfiguredPolicy } from './boot.js';
+export type {
+  BootWorkerOptions,
+  ClientBootOptions,
+  CredentialsBootOptions,
+  NotConfiguredPolicy,
+} from './boot.js';
+
+export type { CredentialFields, Credentials } from './credentials.js';
+
+export { createClientGetter, NotConfiguredError } from './client-getter.js';
+export type { GetClient } from './client-getter.js';
 
 export { TIMEOUTS } from './timeouts.js';
 

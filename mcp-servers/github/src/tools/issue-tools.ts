@@ -9,6 +9,7 @@ import {
   jsonResult,
   READ_ONLY_ANNOTATIONS,
   WRITE_ANNOTATIONS,
+  type GetClient,
 } from '@speedwave/mcp-shared';
 import { GitHubClient } from '../client.js';
 import { GitHubIssue } from '../types.js';
@@ -351,13 +352,13 @@ const closeIssueTool: Tool = {
 
 /**
  * Builds the issue tool definitions for the GitHub worker.
- * @param client - GitHub client instance (null when the service is not configured)
+ * @param getClient - Reads the token file and returns the current GitHub client
  */
-export function createIssueTools(client: GitHubClient | null): ToolDefinition[] {
+export function createIssueTools(getClient: GetClient<GitHubClient>): ToolDefinition[] {
   return [
     {
       tool: listIssuesTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { owner, repo, ...options } = params as {
           owner: string;
           repo: string;
@@ -373,7 +374,7 @@ export function createIssueTools(client: GitHubClient | null): ToolDefinition[] 
     },
     {
       tool: getIssueTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { owner, repo, number } = params as { owner: string; repo: string; number: number };
         const result = await c.getIssue(owner, repo, number);
         return jsonResult(result);
@@ -381,7 +382,7 @@ export function createIssueTools(client: GitHubClient | null): ToolDefinition[] 
     },
     {
       tool: createIssueTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { owner, repo, ...rest } = params as {
           owner: string;
           repo: string;
@@ -396,7 +397,7 @@ export function createIssueTools(client: GitHubClient | null): ToolDefinition[] 
     },
     {
       tool: updateIssueTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { owner, repo, number, ...rest } = params as {
           owner: string;
           repo: string;
@@ -413,7 +414,7 @@ export function createIssueTools(client: GitHubClient | null): ToolDefinition[] 
     },
     {
       tool: closeIssueTool,
-      handler: withValidation(client, async (c, params) => {
+      handler: withValidation(getClient, async (c, params) => {
         const { owner, repo, number } = params as { owner: string; repo: string; number: number };
         const result = await c.closeIssue(owner, repo, number);
         return jsonResult(result);
