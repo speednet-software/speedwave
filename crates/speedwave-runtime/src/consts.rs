@@ -3118,6 +3118,7 @@ mod tests {
         let cli = include_str!("../../speedwave-cli/Cargo.toml");
         let pii_engine = include_str!("../../pii-engine/Cargo.toml");
         let access_policy = include_str!("../../access-policy/Cargo.toml");
+        let llm_config = include_str!("../../llm-config/Cargo.toml");
         let crypto = include_str!("../../speedwave-crypto/Cargo.toml");
         let harness_protocol = include_str!("../../harness-protocol/Cargo.toml");
         let claude_adapter_lib = include_str!("../../claude-code-adapter/Cargo.toml");
@@ -3146,6 +3147,7 @@ mod tests {
             ("cli", cli),
             ("pii-engine", pii_engine),
             ("access-policy", access_policy),
+            ("llm-config", llm_config),
             ("speedwave-crypto", crypto),
             ("harness-protocol", harness_protocol),
             ("claude-code-adapter", claude_adapter_lib),
@@ -3174,6 +3176,7 @@ mod tests {
         for (name, src) in [
             ("pii-engine", pii_engine),
             ("access-policy", access_policy),
+            ("llm-config", llm_config),
             ("speedwave-crypto", crypto),
             ("harness-protocol", harness_protocol),
             ("claude-code-adapter", claude_adapter_lib),

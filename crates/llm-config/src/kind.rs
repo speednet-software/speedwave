@@ -1,0 +1,224 @@
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+const CLAUDE_CODE_HARNESS: &str = "claude-code";
+
+const CODEX_HARNESS: &str = "codex";
+
+/// Where a kind sits in the "add configuration" menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KindGroup {
+    /// Signs in with a subscription of a model producer.
+    Subscription,
+    /// Holds an API key of a hosted service.
+    ApiKey,
+    /// Points at a server the user runs.
+    OwnServer,
+}
+
+/// What a harness must accept for a configuration to work with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccessClass {
+    /// The subscription of the model producer.
+    ProducerSubscription,
+    /// An API key.
+    ApiKey,
+}
+
+/// The request format a configuration speaks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum WireFormat {
+    /// Anthropic Messages.
+    #[serde(rename = "anthropic-messages")]
+    AnthropicMessages,
+    /// OpenAI Responses.
+    #[serde(rename = "openai-responses")]
+    OpenAiResponses,
+}
+
+/// The kind of an LLM configuration.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+pub enum Kind {
+    /// Anthropic through a Claude subscription.
+    #[serde(rename = "anthropic_oauth")]
+    AnthropicSubscription,
+    /// Anthropic through an API key.
+    #[serde(rename = "anthropic_api_key")]
+    AnthropicApiKey,
+    /// A server the user runs, speaking Anthropic Messages.
+    #[serde(rename = "local")]
+    LocalServer,
+    /// OpenRouter.
+    #[serde(rename = "open_router")]
+    OpenRouter,
+    /// OpenAI through a ChatGPT subscription.
+    #[serde(rename = "chatgpt_oauth")]
+    ChatgptSubscription,
+    /// OpenAI through an API key.
+    #[serde(rename = "openai_api_key")]
+    OpenAiApiKey,
+}
+
+impl Kind {
+    /// Every kind, in the order of the menu.
+    pub const ALL: [Kind; 6] = [
+        Kind::AnthropicSubscription,
+        Kind::ChatgptSubscription,
+        Kind::AnthropicApiKey,
+        Kind::OpenAiApiKey,
+        Kind::OpenRouter,
+        Kind::LocalServer,
+    ];
+
+    /// The menu group of the kind.
+    pub fn group(self) -> KindGroup {
+        match self {
+            Self::AnthropicSubscription | Self::ChatgptSubscription => KindGroup::Subscription,
+            Self::AnthropicApiKey | Self::OpenAiApiKey | Self::OpenRouter => KindGroup::ApiKey,
+            Self::LocalServer => KindGroup::OwnServer,
+        }
+    }
+
+    /// What a harness must accept to use the kind.
+    pub fn access_class(self) -> AccessClass {
+        match self.group() {
+            KindGroup::Subscription => AccessClass::ProducerSubscription,
+            KindGroup::ApiKey | KindGroup::OwnServer => AccessClass::ApiKey,
+        }
+    }
+
+    /// The request format the kind speaks.
+    pub fn wire_format(self) -> WireFormat {
+        match self {
+            Self::AnthropicSubscription
+            | Self::AnthropicApiKey
+            | Self::LocalServer
+            | Self::OpenRouter => WireFormat::AnthropicMessages,
+            Self::ChatgptSubscription | Self::OpenAiApiKey => WireFormat::OpenAiResponses,
+        }
+    }
+
+    /// The slug of the one harness a subscription kind works with.
+    pub fn subscription_owner(self) -> Option<&'static str> {
+        match self {
+            Self::AnthropicSubscription => Some(CLAUDE_CODE_HARNESS),
+            Self::ChatgptSubscription => Some(CODEX_HARNESS),
+            Self::AnthropicApiKey | Self::LocalServer | Self::OpenRouter | Self::OpenAiApiKey => {
+                None
+            }
+        }
+    }
+
+    /// The name a new configuration of the kind starts with.
+    pub fn default_name(self) -> &'static str {
+        match self {
+            Self::AnthropicSubscription => "Claude subscription",
+            Self::AnthropicApiKey => "Anthropic API key",
+            Self::LocalServer => "Local server",
+            Self::OpenRouter => "OpenRouter",
+            Self::ChatgptSubscription => "ChatGPT subscription",
+            Self::OpenAiApiKey => "OpenAI API key",
+        }
+    }
+
+    /// True for the two Anthropic kinds.
+    pub fn is_anthropic(self) -> bool {
+        matches!(self, Self::AnthropicSubscription | Self::AnthropicApiKey)
+    }
+}
+
+#[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "test code")]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_menu_lists_every_kind_once() {
+        let mut kinds = Kind::ALL.to_vec();
+        kinds.sort();
+        kinds.dedup();
+
+        assert_eq!(kinds.len(), 6);
+    }
+
+    #[test]
+    fn stored_kinds_keep_the_strings_older_releases_wrote() {
+        for (kind, text) in [
+            (Kind::AnthropicSubscription, "anthropic_oauth"),
+            (Kind::AnthropicApiKey, "anthropic_api_key"),
+            (Kind::LocalServer, "local"),
+            (Kind::OpenRouter, "open_router"),
+            (Kind::ChatgptSubscription, "chatgpt_oauth"),
+            (Kind::OpenAiApiKey, "openai_api_key"),
+        ] {
+            assert_eq!(serde_json::to_string(&kind).unwrap(), format!("\"{text}\""));
+            assert_eq!(
+                serde_json::from_str::<Kind>(&format!("\"{text}\"")).unwrap(),
+                kind
+            );
+        }
+    }
+
+    #[test]
+    fn the_manifest_vocabulary_has_its_documented_spelling() {
+        assert_eq!(
+            serde_json::to_string(&WireFormat::OpenAiResponses).unwrap(),
+            "\"openai-responses\""
+        );
+        assert_eq!(
+            serde_json::to_string(&WireFormat::AnthropicMessages).unwrap(),
+            "\"anthropic-messages\""
+        );
+        assert_eq!(
+            serde_json::to_string(&AccessClass::ProducerSubscription).unwrap(),
+            "\"producer_subscription\""
+        );
+        assert_eq!(
+            serde_json::to_string(&AccessClass::ApiKey).unwrap(),
+            "\"api_key\""
+        );
+    }
+
+    #[test]
+    fn only_subscriptions_have_an_owner_harness() {
+        for kind in Kind::ALL {
+            assert_eq!(
+                kind.subscription_owner().is_some(),
+                kind.group() == KindGroup::Subscription,
+                "{kind:?}"
+            );
+        }
+        assert_eq!(
+            Kind::AnthropicSubscription.subscription_owner(),
+            Some("claude-code")
+        );
+        assert_eq!(
+            Kind::ChatgptSubscription.subscription_owner(),
+            Some("codex")
+        );
+    }
+
+    #[test]
+    fn a_kind_needs_the_access_class_of_its_group() {
+        assert_eq!(
+            Kind::ChatgptSubscription.access_class(),
+            AccessClass::ProducerSubscription
+        );
+        assert_eq!(Kind::LocalServer.access_class(), AccessClass::ApiKey);
+        assert_eq!(Kind::OpenRouter.access_class(), AccessClass::ApiKey);
+    }
+
+    #[test]
+    fn the_openai_kinds_speak_responses_and_the_rest_anthropic_messages() {
+        for kind in Kind::ALL {
+            let expected = match kind {
+                Kind::ChatgptSubscription | Kind::OpenAiApiKey => WireFormat::OpenAiResponses,
+                _ => WireFormat::AnthropicMessages,
+            };
+            assert_eq!(kind.wire_format(), expected, "{kind:?}");
+        }
+    }
+}

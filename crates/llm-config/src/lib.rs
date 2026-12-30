@@ -1,0 +1,13 @@
+//! LLM configurations, their kinds, the default pair and the compatibility rule with harnesses.
+
+mod compatibility;
+mod configuration;
+mod kind;
+mod migration;
+mod validation;
+
+pub use compatibility::{EnabledHarnesses, HarnessDescription};
+pub use configuration::{Configuration, DefaultPair};
+pub use kind::{AccessClass, Kind, KindGroup, WireFormat};
+pub use migration::{migrate_providers, LegacyActive, LegacyProvider, Migrated};
+pub use validation::{validate, validate_default, validate_with, Rules, ValidationError};
