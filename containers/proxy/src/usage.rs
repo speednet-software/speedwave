@@ -166,7 +166,7 @@ mod tests {
     use crate::codec::Format;
     use serde_json::{json, Value};
 
-    fn sniff(frame: &Value, acc: &mut UsageAcc) {
+    fn observe(frame: &Value, acc: &mut UsageAcc) {
         acc.absorb(
             Format::Messages.codec().observe(frame),
             std::time::Instant::now(),
@@ -212,9 +212,9 @@ mod tests {
     }
 
     #[test]
-    fn sniff_captures_openrouter_gen_id_from_top_level_id() {
+    fn observe_captures_openrouter_gen_id_from_top_level_id() {
         let mut a = UsageAcc::default();
-        sniff(
+        observe(
             &json!({"type":"message_start","id":"gen-xyz","message":{"id":"msg_3","usage":{"input_tokens":1}}}),
             &mut a,
         );
@@ -223,9 +223,9 @@ mod tests {
     }
 
     #[test]
-    fn sniff_leaves_gen_id_none_without_gen_prefix() {
+    fn observe_leaves_gen_id_none_without_gen_prefix() {
         let mut a = UsageAcc::default();
-        sniff(
+        observe(
             &json!({"type":"message_start","message":{"id":"msg_4","usage":{"input_tokens":1}}}),
             &mut a,
         );
@@ -235,11 +235,11 @@ mod tests {
     #[test]
     fn input_from_message_delta_overrides_message_start() {
         let mut a = UsageAcc::default();
-        sniff(
+        observe(
             &json!({"type":"message_start","message":{"id":"msg_1","usage":{"input_tokens":0}}}),
             &mut a,
         );
-        sniff(
+        observe(
             &json!({"type":"message_delta","usage":{"input_tokens":1234,"output_tokens":50}}),
             &mut a,
         );
@@ -253,7 +253,7 @@ mod tests {
     #[test]
     fn skips_when_no_usage_seen() {
         let mut a = UsageAcc::default();
-        sniff(
+        observe(
             &json!({"type":"content_block_delta","delta":{"text":"hi"}}),
             &mut a,
         );
@@ -271,11 +271,11 @@ mod tests {
     #[test]
     fn emits_openrouter_zero_cache_not_skipped() {
         let mut a = UsageAcc::default();
-        sniff(
+        observe(
             &json!({"type":"message_start","message":{"id":"x","usage":{"input_tokens":0}}}),
             &mut a,
         );
-        sniff(
+        observe(
             &json!({"type":"message_delta","usage":{"output_tokens":0}}),
             &mut a,
         );
@@ -411,7 +411,7 @@ mod tests {
     #[test]
     fn output_tokens_captured_from_message_start_only_stream() {
         let mut a = UsageAcc::default();
-        sniff(
+        observe(
             &json!({"type":"message_start","message":{"id":"x","usage":{
                 "input_tokens":10,
                 "output_tokens":42
@@ -428,11 +428,11 @@ mod tests {
     #[test]
     fn message_delta_output_overrides_message_start_output() {
         let mut a = UsageAcc::default();
-        sniff(
+        observe(
             &json!({"type":"message_start","message":{"id":"x","usage":{"input_tokens":5,"output_tokens":1}}}),
             &mut a,
         );
-        sniff(
+        observe(
             &json!({"type":"message_delta","usage":{"output_tokens":99}}),
             &mut a,
         );
@@ -451,11 +451,11 @@ mod tests {
     #[test]
     fn zero_output_delta_does_not_wipe_message_start_output() {
         let mut a = UsageAcc::default();
-        sniff(
+        observe(
             &json!({"type":"message_start","message":{"id":"x","usage":{"output_tokens":42}}}),
             &mut a,
         );
-        sniff(
+        observe(
             &json!({"type":"message_delta","usage":{"output_tokens":0}}),
             &mut a,
         );
@@ -477,7 +477,7 @@ mod tests {
     #[test]
     fn zero_cache_delta_does_not_wipe_message_start_cache() {
         let mut a = UsageAcc::default();
-        sniff(
+        observe(
             &json!({"type":"message_start","message":{"id":"x","usage":{
                 "input_tokens":100,
                 "cache_read_input_tokens":40,
@@ -485,7 +485,7 @@ mod tests {
             }}}),
             &mut a,
         );
-        sniff(
+        observe(
             &json!({"type":"message_delta","usage":{
                 "output_tokens":7,
                 "cache_read_input_tokens":0,
@@ -510,11 +510,11 @@ mod tests {
     #[test]
     fn nonzero_cache_delta_still_overrides() {
         let mut a = UsageAcc::default();
-        sniff(
+        observe(
             &json!({"type":"message_start","message":{"id":"x","usage":{"cache_read_input_tokens":40}}}),
             &mut a,
         );
-        sniff(
+        observe(
             &json!({"type":"message_delta","usage":{"cache_read_input_tokens":55}}),
             &mut a,
         );
@@ -533,7 +533,7 @@ mod tests {
     #[test]
     fn message_start_populates_cache_fields() {
         let mut a = UsageAcc::default();
-        sniff(
+        observe(
             &json!({"type":"message_start","message":{"id":"msg_2","usage":{
                 "input_tokens":100,
                 "cache_read_input_tokens":40,
@@ -567,8 +567,8 @@ mod tests {
     #[test]
     fn finish_returns_none_when_only_non_usage_events_seen() {
         let mut a = UsageAcc::default();
-        sniff(&json!({"type":"ping"}), &mut a);
-        sniff(
+        observe(&json!({"type":"ping"}), &mut a);
+        observe(
             &json!({"type":"content_block_start","content_block":{"type":"text"}}),
             &mut a,
         );
@@ -586,7 +586,7 @@ mod tests {
     #[test]
     fn failure_status_serializes_to_wire() {
         let mut a = UsageAcc::default();
-        sniff(
+        observe(
             &json!({"type":"message_start","message":{"id":"x","usage":{"input_tokens":1}}}),
             &mut a,
         );
@@ -605,7 +605,7 @@ mod tests {
     #[test]
     fn response_id_falls_back_to_gen_id_when_message_id_absent() {
         let mut a = UsageAcc::default();
-        sniff(
+        observe(
             &json!({"type":"message_start","id":"gen-xyz","message":{"usage":{"input_tokens":1}}}),
             &mut a,
         );
@@ -619,7 +619,7 @@ mod tests {
     #[test]
     fn message_id_preferred_over_gen_id_for_response_id() {
         let mut a = UsageAcc::default();
-        sniff(
+        observe(
             &json!({"type":"message_start","id":"gen-xyz","message":{"id":"msg_1","usage":{"input_tokens":1}}}),
             &mut a,
         );
@@ -661,9 +661,9 @@ mod tests {
     }
 
     #[test]
-    fn sniff_captures_in_band_error_type_and_message() {
+    fn observe_captures_in_band_error_type_and_message() {
         let mut a = UsageAcc::default();
-        sniff(
+        observe(
             &json!({"type":"error","error":{"type":"api_error","message":"Internal server error"}}),
             &mut a,
         );
@@ -673,40 +673,40 @@ mod tests {
     }
 
     #[test]
-    fn sniff_in_band_error_falls_back_to_unknown_on_missing_fields() {
+    fn observe_in_band_error_falls_back_to_unknown_on_missing_fields() {
         let mut a = UsageAcc::default();
-        sniff(&json!({"type":"error"}), &mut a);
+        observe(&json!({"type":"error"}), &mut a);
         let err = a.in_band_error.unwrap();
         assert_eq!(err.kind, "unknown");
         assert_eq!(err.message, "unknown");
     }
 
     #[test]
-    fn sniff_in_band_error_falls_back_to_unknown_when_error_field_is_a_string() {
+    fn observe_in_band_error_falls_back_to_unknown_when_error_field_is_a_string() {
         let mut a = UsageAcc::default();
-        sniff(&json!({"type":"error","error":"boom"}), &mut a);
+        observe(&json!({"type":"error","error":"boom"}), &mut a);
         let err = a.in_band_error.unwrap();
         assert_eq!(err.kind, "unknown");
         assert_eq!(err.message, "unknown");
     }
 
     #[test]
-    fn sniff_in_band_error_falls_back_to_unknown_when_error_field_is_a_number() {
+    fn observe_in_band_error_falls_back_to_unknown_when_error_field_is_a_number() {
         let mut a = UsageAcc::default();
-        sniff(&json!({"type":"error","error":42}), &mut a);
+        observe(&json!({"type":"error","error":42}), &mut a);
         let err = a.in_band_error.unwrap();
         assert_eq!(err.kind, "unknown");
         assert_eq!(err.message, "unknown");
     }
 
     #[test]
-    fn sniff_first_in_band_error_wins() {
+    fn observe_first_in_band_error_wins() {
         let mut a = UsageAcc::default();
-        sniff(
+        observe(
             &json!({"type":"error","error":{"type":"first","message":"m1"}}),
             &mut a,
         );
-        sniff(
+        observe(
             &json!({"type":"error","error":{"type":"second","message":"m2"}}),
             &mut a,
         );
@@ -715,9 +715,9 @@ mod tests {
     }
 
     #[test]
-    fn sniff_non_error_frames_leave_in_band_error_none() {
+    fn observe_non_error_frames_leave_in_band_error_none() {
         let mut a = UsageAcc::default();
-        sniff(
+        observe(
             &json!({"type":"message_start","message":{"id":"x","usage":{"input_tokens":1}}}),
             &mut a,
         );
@@ -725,9 +725,9 @@ mod tests {
     }
 
     #[test]
-    fn sniff_message_delta_never_sets_in_band_error() {
+    fn observe_message_delta_never_sets_in_band_error() {
         let mut a = UsageAcc::default();
-        sniff(
+        observe(
             &json!({"type":"message_delta","usage":{"output_tokens":5}}),
             &mut a,
         );

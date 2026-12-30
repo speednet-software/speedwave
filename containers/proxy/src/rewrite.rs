@@ -15,6 +15,8 @@ use crate::pii::{
 /// the stream (fail-closed) — the rewriter never forwards bytes it could not rewrite.
 const MAX_BUFFERED_BYTES: usize = 8 * 1024 * 1024;
 const MAX_HELD_STREAMS: usize = 256;
+const MAX_USAGE_LINE_BYTES: usize = 1024 * 1024;
+const DATA_FIELD: &[u8] = b"data:";
 
 /// A response-rewrite failure; the relay aborts the stream, never forwarding unrewritten bytes.
 #[derive(Debug)]
@@ -79,7 +81,7 @@ enum Inner {
         codec: &'static dyn Codec,
         buffer: ResponseRewriteBuffer,
         total: usize,
-        seen: Vec<u8>,
+        lines: DataLines,
         observations: Vec<Observation>,
     },
 }
@@ -93,7 +95,7 @@ impl ResponseRewriter {
                 codec,
                 buffer: ResponseRewriteBuffer::new(),
                 total: 0,
-                seen: Vec::new(),
+                lines: DataLines::default(),
                 observations: Vec::new(),
             }
         };
@@ -113,14 +115,10 @@ impl ResponseRewriter {
                 codec,
                 buffer,
                 total,
-                seen,
+                lines,
                 observations,
             } => {
-                seen.extend_from_slice(chunk);
-                while let Some(nl) = seen.iter().position(|&b| b == b'\n') {
-                    let line: Vec<u8> = seen.drain(..=nl).collect();
-                    observations.extend(observe_data_line(*codec, &line));
-                }
+                observations.extend(lines.push(*codec, chunk));
                 *total = buffer.push_chunk(chunk);
                 if *total > MAX_BUFFERED_BYTES {
                     return Err(RewriteError::Oversized);
@@ -141,11 +139,11 @@ impl ResponseRewriter {
             Inner::Raw {
                 codec,
                 buffer,
-                seen,
+                lines,
                 observations,
                 ..
             } => {
-                observations.extend(observe_data_line(*codec, &std::mem::take(seen)));
+                observations.extend(lines.end_line(*codec));
                 std::mem::replace(buffer, ResponseRewriteBuffer::new())
                     .finish(keywords, key)
                     .map_err(RewriteError::Detokenize)
@@ -161,10 +159,54 @@ impl ResponseRewriter {
     }
 }
 
+#[derive(Default)]
+struct DataLines {
+    partial: Vec<u8>,
+    skipping: bool,
+}
+
+impl DataLines {
+    fn push(&mut self, codec: &dyn Codec, chunk: &[u8]) -> Vec<Observation> {
+        let mut seen = Vec::new();
+        let mut rest = chunk;
+        while let Some(nl) = rest.iter().position(|&b| b == b'\n') {
+            self.extend(&rest[..nl]);
+            seen.extend(self.end_line(codec));
+            rest = &rest[nl + 1..];
+        }
+        self.extend(rest);
+        seen
+    }
+
+    fn end_line(&mut self, codec: &dyn Codec) -> Option<Observation> {
+        let line = std::mem::take(&mut self.partial);
+        self.skipping = false;
+        observe_data_line(codec, &line)
+    }
+
+    fn extend(&mut self, bytes: &[u8]) {
+        if !self.skipping {
+            let head: Vec<u8> = self
+                .partial
+                .iter()
+                .chain(bytes)
+                .take(DATA_FIELD.len())
+                .copied()
+                .collect();
+            self.skipping = self.partial.len() + bytes.len() > MAX_USAGE_LINE_BYTES
+                || !DATA_FIELD.starts_with(&head);
+            if self.skipping {
+                self.partial = Vec::new();
+            } else {
+                self.partial.extend_from_slice(bytes);
+            }
+        }
+    }
+}
+
 fn observe_data_line(codec: &dyn Codec, line: &[u8]) -> Option<Observation> {
-    let line = line.strip_suffix(b"\n").unwrap_or(line);
     let line = line.strip_suffix(b"\r").unwrap_or(line);
-    let data = strip_field(line, b"data:")?;
+    let data = strip_field(line, DATA_FIELD)?;
     serde_json::from_slice::<Value>(data)
         .ok()
         .map(|frame| codec.observe(&frame))
@@ -254,7 +296,7 @@ impl SseRewriter {
         if line.is_empty() {
             return self.on_event_complete(out, keywords, key);
         }
-        if let Some(rest) = strip_field(line, b"data:") {
+        if let Some(rest) = strip_field(line, DATA_FIELD) {
             let text = std::str::from_utf8(rest)
                 .map_err(|_| RewriteError::UnparseableEvent("data line is not valid UTF-8"))?;
             self.event_data.push(text.to_string());
@@ -869,6 +911,68 @@ mod tests {
         let out = String::from_utf8(rewriter.finish(&[], &key).unwrap()).unwrap();
         assert!(out.contains("mail user.dd95ef9b85@example.com"));
         assert!(!out.contains("TOKEN_"));
+    }
+
+    fn usage_line_bytes(rewriter: &ResponseRewriter) -> usize {
+        match &rewriter.inner {
+            Inner::Raw { lines, .. } => lines.partial.len(),
+            Inner::Sse(_) => 0,
+        }
+    }
+
+    const USAGE_FRAME: &str = r#"{"type":"message_start","message":{"id":"msg_1","usage":{"input_tokens":3,"output_tokens":1}}}"#;
+
+    #[test]
+    fn non_sse_body_without_newlines_does_not_grow_the_usage_line() {
+        let (_, key) = default_policy_and_key();
+        let mut rewriter = ResponseRewriter::new(Format::Messages.codec(), false);
+        let chunk = vec![b'a'; 64 * 1024];
+        for _ in 0..48 {
+            rewriter.push_chunk(&chunk, &[], &key).unwrap();
+            assert!(usage_line_bytes(&rewriter) <= MAX_USAGE_LINE_BYTES);
+        }
+        assert_eq!(usage_line_bytes(&rewriter), 0);
+
+        let tail = format!("\ndata: {USAGE_FRAME}\n");
+        rewriter.push_chunk(tail.as_bytes(), &[], &key).unwrap();
+        let seen = rewriter.take_observations();
+        assert_eq!(seen.len(), 1);
+        assert!(seen[0].usage.is_some());
+    }
+
+    #[test]
+    fn non_sse_data_line_above_the_cap_is_dropped_and_the_next_one_is_read() {
+        let (_, key) = default_policy_and_key();
+        let mut rewriter = ResponseRewriter::new(Format::Messages.codec(), false);
+        rewriter.push_chunk(b"data: \"", &[], &key).unwrap();
+        let chunk = vec![b'a'; 64 * 1024];
+        for _ in 0..24 {
+            rewriter.push_chunk(&chunk, &[], &key).unwrap();
+            assert!(usage_line_bytes(&rewriter) <= MAX_USAGE_LINE_BYTES);
+        }
+        assert_eq!(usage_line_bytes(&rewriter), 0);
+
+        let tail = format!("\"\ndata: {USAGE_FRAME}\n");
+        rewriter.push_chunk(tail.as_bytes(), &[], &key).unwrap();
+        let seen = rewriter.take_observations();
+        assert_eq!(seen.len(), 1);
+        assert!(seen[0].usage.is_some());
+    }
+
+    #[test]
+    fn non_sse_data_line_split_across_chunks_is_read_at_finish() {
+        let (_, key) = default_policy_and_key();
+        let mut rewriter = ResponseRewriter::new(Format::Messages.codec(), false);
+        let line = format!("da|ta: {USAGE_FRAME}");
+        for part in line.split('|') {
+            rewriter.push_chunk(part.as_bytes(), &[], &key).unwrap();
+        }
+        assert!(rewriter.take_observations().is_empty());
+
+        rewriter.finish(&[], &key).unwrap();
+        let seen = rewriter.take_observations();
+        assert_eq!(seen.len(), 1);
+        assert!(seen[0].usage.is_some());
     }
 
     #[test]
