@@ -1,6 +1,6 @@
 # ADR-034: MCP Error Guidance and Client Init Retry
 
-> **Status:** Accepted for the error guidance; the init retry is superseded: workers read their credential files on every tool call, so there is no client init to retry
+> **Status:** Accepted
 > **Context:** MCP worker error messages pointed at a non-existent CLI command, and a single failed client init at startup permanently disabled a service.
 
 ## Decision
@@ -19,15 +19,17 @@ Two changes to every MCP worker (GitLab, Slack, Redmine, SharePoint, and later G
 
 ## How it behaves
 
-- Backoff is exponential with additive jitter: base delays of 2s, 4s, 8s, capped at 15s, plus 0–30% random jitter on top (so total can slightly exceed the cap). Jitter avoids a thundering herd when many containers restart at once, the standard rationale for combining exponential backoff with randomized jitter[^1].
+- Backoff is exponential with additive jitter: base delays of 2s, 4s, 8s, capped at 15s, plus 0–30% random jitter on top (so total can slightly exceed the cap) — see `mcp-servers/shared/src/retry.ts`. Jitter avoids a thundering herd when many containers restart at once, the standard rationale for combining exponential backoff with randomized jitter[^1].
 - The retry helper catches both `null` returns and thrown exceptions (e.g. a `TypeError` from a failed DNS lookup, the shape Node's `fetch()`/undici use to wrap a DNS resolution failure[^2]); exceptions are logged as warnings and do not propagate.
 - SharePoint keeps its fail-fast behavior: after retries are exhausted it still exits non-zero. The retry just gives its OAuth token refresh more chances to succeed first.
-- GitLab's client is built on the first tool call that finds its credential files. No connection test runs at start, so the HTTP listener never waits on a slow or unreachable GitLab.
+- GitLab's `initializeGitLabClient()` no longer blocks on a network round-trip: it creates the client and returns immediately, then schedules `testConnection()` (which calls `gitlab.Users.showCurrentUser()`) in the background via `backgroundConnectionTest()`. The HTTP listener never waits on a slow or unreachable GitLab.
 
 ## Where it lives in code
 
 - Guidance constant + `notConfiguredMessage()` / `withSetupGuidance()` helpers — `mcp-servers/shared/src/errors.ts`
-- Per-call client getter — `mcp-servers/shared/src/client-getter.ts`
+- Shared retry utility `retryAsync<T>()` — `mcp-servers/shared/src/retry.ts`
+- GitLab client + non-blocking init / background connection test — `mcp-servers/gitlab/src/client.ts`, `mcp-servers/gitlab/src/index.ts`
+- Background connection test scheduler — `mcp-servers/shared/src/health-status.ts`
 - CLI subcommand surface (the real command list) — `crates/speedwave-cli/src/main.rs`
 
 ## Rejected alternatives
