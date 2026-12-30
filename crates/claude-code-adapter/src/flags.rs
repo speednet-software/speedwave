@@ -16,3 +16,6 @@ pub const DEFAULT_FLAGS: &[&str] = &[
     "summarized",
     "--ide",
 ];
+
+#[cfg(test)]
+mod tests;
