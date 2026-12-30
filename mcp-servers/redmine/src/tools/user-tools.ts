@@ -6,13 +6,12 @@ import {
   Tool,
   ToolDefinition,
   jsonResult,
-  errorResult,
-  notConfiguredMessage,
   READ_ONLY_ANNOTATIONS,
   META_KEYS,
+  type GetClient,
 } from '@speedwave/mcp-shared';
 import { RedmineClient, PUBLIC_USER_FIELDS } from '../client.js';
-import { withRedmineErrors } from './error-handling.js';
+import { withRedmineErrors, withClient } from './error-handling.js';
 import { successResultSchema } from './schema-helpers.js';
 
 const listUsersTool: Tool = {
@@ -141,45 +140,38 @@ const getCurrentUserTool: Tool = {
 
 /**
  * Tool handler function
- * @param client - Redmine client instance
+ * @param getClient - Reads the credential files and returns the current Redmine client
  */
-export function createUserTools(client: RedmineClient | null): ToolDefinition[] {
-  const unconfigured = async () => errorResult(notConfiguredMessage('Redmine'));
-  if (!client) {
-    return [
-      { tool: listUsersTool, handler: unconfigured },
-      { tool: resolveUserTool, handler: unconfigured },
-      { tool: getCurrentUserTool, handler: unconfigured },
-    ];
-  }
-
+export function createUserTools(getClient: GetClient<RedmineClient>): ToolDefinition[] {
   return [
     {
       tool: listUsersTool,
-      handler: async (params) => {
+      handler: withClient(getClient, async (client, params) => {
         const { project_id } = params as { project_id?: string };
         return withRedmineErrors(project_id ? { project_id } : undefined, async () => {
           const result = await client.listUsers(project_id);
           return jsonResult(result);
         });
-      },
+      }),
     },
     {
       tool: resolveUserTool,
-      handler: async (params) =>
+      handler: withClient(getClient, async (client, params) =>
         withRedmineErrors(undefined, async () => {
           const { identifier } = params as { identifier: string };
           const result = await client.resolveUser(identifier);
           return jsonResult({ user_id: result });
-        }),
+        })
+      ),
     },
     {
       tool: getCurrentUserTool,
-      handler: async () =>
+      handler: withClient(getClient, async (client) =>
         withRedmineErrors(undefined, async () => {
           const result = await client.getCurrentUser();
           return jsonResult(result);
-        }),
+        })
+      ),
     },
   ];
 }

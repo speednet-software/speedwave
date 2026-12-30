@@ -6,15 +6,14 @@ import {
   Tool,
   ToolDefinition,
   jsonResult,
-  errorResult,
-  notConfiguredMessage,
   READ_ONLY_ANNOTATIONS,
   WRITE_ANNOTATIONS,
   META_KEYS,
+  type GetClient,
 } from '@speedwave/mcp-shared';
 import { RedmineClient } from '../client.js';
 import { resolveParams } from './helpers.js';
-import { withRedmineErrors } from './error-handling.js';
+import { withRedmineErrors, withClient } from './error-handling.js';
 
 const listTimeEntriesTool: Tool = {
   name: 'listTimeEntries',
@@ -221,43 +220,36 @@ const updateTimeEntryTool: Tool = {
 
 /**
  * Builds the Redmine time-entry tool definitions.
- * @param client - Redmine client instance
+ * @param getClient - Reads the credential files and returns the current Redmine client
  */
-export function createTimeEntryTools(client: RedmineClient | null): ToolDefinition[] {
-  const unconfigured = async () => errorResult(notConfiguredMessage('Redmine'));
-  if (!client) {
-    return [
-      { tool: listTimeEntriesTool, handler: unconfigured },
-      { tool: createTimeEntryTool, handler: unconfigured },
-      { tool: updateTimeEntryTool, handler: unconfigured },
-    ];
-  }
-
+export function createTimeEntryTools(getClient: GetClient<RedmineClient>): ToolDefinition[] {
   return [
     {
       tool: listTimeEntriesTool,
-      handler: async (params) =>
+      handler: withClient(getClient, async (client, params) =>
         withRedmineErrors(undefined, async () => {
           const result = await client.listTimeEntries(
             params as Parameters<typeof client.listTimeEntries>[0]
           );
           return jsonResult({ time_entries: result.time_entries, total_count: result.total_count });
-        }),
+        })
+      ),
     },
     {
       tool: createTimeEntryTool,
-      handler: async (params) =>
+      handler: withClient(getClient, async (client, params) =>
         withRedmineErrors(undefined, async () => {
           const resolved = resolveParams(params as Record<string, unknown>, client.getMappings());
           const result = await client.createTimeEntry(
             resolved as Parameters<typeof client.createTimeEntry>[0]
           );
           return jsonResult(result);
-        }),
+        })
+      ),
     },
     {
       tool: updateTimeEntryTool,
-      handler: async (params) => {
+      handler: withClient(getClient, async (client, params) => {
         const { time_entry_id } = params as { time_entry_id: number };
         return withRedmineErrors({ time_entry_id }, async () => {
           const resolved = resolveParams(params as Record<string, unknown>, client.getMappings());
@@ -267,7 +259,7 @@ export function createTimeEntryTools(client: RedmineClient | null): ToolDefiniti
           );
           return jsonResult({ ok: true });
         });
-      },
+      }),
     },
   ];
 }

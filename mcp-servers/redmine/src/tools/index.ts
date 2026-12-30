@@ -5,6 +5,7 @@ import {
   normalizeNumericIdParams,
   teachingErrorResult,
   withDeclaredParams,
+  type GetClient,
 } from '@speedwave/mcp-shared';
 import { RedmineClient } from '../client.js';
 import { createIssueTools } from './issue-tools.js';
@@ -86,19 +87,19 @@ function withoutAliasConflicts(tool: Tool, handler: ToolHandler): ToolHandler {
 
 /**
  * Aggregates tool definitions from every Redmine domain module; each handler rejects an undeclared or missing required argument, a name given with its `_id` twin, and a numeric ID that is not a positive integer.
- * @param client - Redmine client instance
+ * @param getClient - Reads the credential files and returns the current Redmine client
  */
-export function createToolDefinitions(client: RedmineClient | null): ToolDefinition[] {
+export function createToolDefinitions(getClient: GetClient<RedmineClient>): ToolDefinition[] {
   return [
-    ...createIssueTools(client),
-    ...createAttachmentTools(client),
-    ...createTimeEntryTools(client),
-    ...createJournalTools(client),
-    ...createUserTools(client),
-    ...createProjectTools(client),
-    ...createCategoryTools(client),
-    ...createRelationTools(client),
-    ...createConfigTools(client),
+    ...createIssueTools(getClient),
+    ...createAttachmentTools(getClient),
+    ...createTimeEntryTools(getClient),
+    ...createJournalTools(getClient),
+    ...createUserTools(getClient),
+    ...createProjectTools(getClient),
+    ...createCategoryTools(getClient),
+    ...createRelationTools(getClient),
+    ...createConfigTools(getClient),
   ].map(({ tool, handler }) => ({
     tool,
     handler: withDeclaredParams(tool, withoutAliasConflicts(tool, withNumericIds(tool, handler))),

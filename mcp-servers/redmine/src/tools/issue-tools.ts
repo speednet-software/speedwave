@@ -6,13 +6,12 @@ import {
   Tool,
   ToolDefinition,
   jsonResult,
-  errorResult,
-  notConfiguredMessage,
   READ_ONLY_ANNOTATIONS,
   WRITE_ANNOTATIONS,
   teachingErrorResult,
   META_KEYS,
   MAX_WORKSPACE_FILES,
+  type GetClient,
 } from '@speedwave/mcp-shared';
 import { RedmineClient } from '../client.js';
 import {
@@ -26,7 +25,7 @@ import {
 } from '../issue-fields.js';
 import { resolveParams } from './helpers.js';
 import { resolveAttachmentFiles } from './attachment-files.js';
-import { withRedmineErrors, withTargetProject } from './error-handling.js';
+import { withRedmineErrors, withTargetProject, withClient } from './error-handling.js';
 import { successResultSchema } from './schema-helpers.js';
 
 /** Result shape of every ids-only issue lookup; getIssueFull takes an id from `ids`. */
@@ -476,25 +475,13 @@ const commentIssueTool: Tool = {
 
 /**
  * Tool handler function.
- * @param client - Redmine client instance
+ * @param getClient - Reads the credential files and returns the current Redmine client
  */
-export function createIssueTools(client: RedmineClient | null): ToolDefinition[] {
-  const unconfigured = async () => errorResult(notConfiguredMessage('Redmine'));
-  if (!client) {
-    return [
-      { tool: listIssueIdsTool, handler: unconfigured },
-      { tool: getIssueFullTool, handler: unconfigured },
-      { tool: searchIssueIdsTool, handler: unconfigured },
-      { tool: createIssueTool, handler: unconfigured },
-      { tool: updateIssueTool, handler: unconfigured },
-      { tool: commentIssueTool, handler: unconfigured },
-    ];
-  }
-
+export function createIssueTools(getClient: GetClient<RedmineClient>): ToolDefinition[] {
   return [
     {
       tool: listIssueIdsTool,
-      handler: async (params) => {
+      handler: withClient(getClient, async (client, params) => {
         const p = params as Record<string, unknown>;
         const filterProblem = issueFilterProblem(p);
         if (filterProblem) return rejected(listIssueIdsTool.name, filterProblem);
@@ -527,21 +514,21 @@ export function createIssueTools(client: RedmineClient | null): ToolDefinition[]
               CATEGORY_NEEDS_PROJECT
             )
           : listIds();
-      },
+      }),
     },
     {
       tool: getIssueFullTool,
-      handler: async (params) => {
+      handler: withClient(getClient, async (client, params) => {
         const { issue_id, include = [] } = params as { issue_id: number; include?: string[] };
         return withRedmineErrors({ issue_id }, async () => {
           const result = await client.showIssue(issue_id, { include });
           return jsonResult(result);
         });
-      },
+      }),
     },
     {
       tool: searchIssueIdsTool,
-      handler: async (params) =>
+      handler: withClient(getClient, async (client, params) =>
         withRedmineErrors(undefined, async () => {
           const { query, project_id, limit } = params as {
             query: string;
@@ -553,11 +540,12 @@ export function createIssueTools(client: RedmineClient | null): ToolDefinition[]
             ids: result.results.map((i: { id: number }) => i.id),
             total_count: result.total_count,
           });
-        }),
+        })
+      ),
     },
     {
       tool: createIssueTool,
-      handler: async (params) =>
+      handler: withClient(getClient, async (client, params) =>
         withRedmineErrors(versionContext(params), async () => {
           const { file_paths, ...fields } = params as Record<string, unknown>;
           const checked = buildIssuePayload(fields, 'create');
@@ -573,11 +561,12 @@ export function createIssueTools(client: RedmineClient | null): ToolDefinition[]
           const payload = { ...checked.payload, ...resolvedAliasIds(resolved) };
           const issue = await client.createIssue(payload, attachments.files);
           return writeResult(issue, payload);
-        }),
+        })
+      ),
     },
     {
       tool: updateIssueTool,
-      handler: async (params) => {
+      handler: withClient(getClient, async (client, params) => {
         const { issue_id, ...fields } = params as { issue_id: number } & Record<string, unknown>;
         return withRedmineErrors({ issue_id, ...versionContext(params) }, async () => {
           const checked = buildIssuePayload(fields, 'update');
@@ -589,17 +578,17 @@ export function createIssueTools(client: RedmineClient | null): ToolDefinition[]
           const issue = await client.updateIssue(issue_id, payload);
           return writeResult(issue, payload);
         });
-      },
+      }),
     },
     {
       tool: commentIssueTool,
-      handler: async (params) => {
+      handler: withClient(getClient, async (client, params) => {
         const { issue_id, notes } = params as { issue_id: number; notes: string };
         return withRedmineErrors({ issue_id }, async () => {
           await client.commentIssue(issue_id, notes);
           return jsonResult({ ok: true });
         });
-      },
+      }),
     },
   ];
 }

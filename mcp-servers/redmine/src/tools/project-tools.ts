@@ -6,13 +6,12 @@ import {
   Tool,
   ToolDefinition,
   jsonResult,
-  errorResult,
-  notConfiguredMessage,
   READ_ONLY_ANNOTATIONS,
   META_KEYS,
+  type GetClient,
 } from '@speedwave/mcp-shared';
 import { RedmineClient } from '../client.js';
-import { withRedmineErrors, withTargetProject } from './error-handling.js';
+import { withRedmineErrors, withTargetProject, withClient } from './error-handling.js';
 import { successResultSchema } from './schema-helpers.js';
 
 const listProjectIdsTool: Tool = {
@@ -238,23 +237,13 @@ const listVersionsTool: Tool = {
 
 /**
  * Tool handler function
- * @param client - Redmine client instance
+ * @param getClient - Reads the credential files and returns the current Redmine client
  */
-export function createProjectTools(client: RedmineClient | null): ToolDefinition[] {
-  const unconfigured = async () => errorResult(notConfiguredMessage('Redmine'));
-  if (!client) {
-    return [
-      { tool: listProjectIdsTool, handler: unconfigured },
-      { tool: getProjectFullTool, handler: unconfigured },
-      { tool: searchProjectIdsTool, handler: unconfigured },
-      { tool: listVersionsTool, handler: unconfigured },
-    ];
-  }
-
+export function createProjectTools(getClient: GetClient<RedmineClient>): ToolDefinition[] {
   return [
     {
       tool: listProjectIdsTool,
-      handler: async (params) =>
+      handler: withClient(getClient, async (client, params) =>
         withRedmineErrors(undefined, async () => {
           const { status, limit, offset } = params as {
             status?: 'active' | 'closed' | 'archived' | 'all';
@@ -272,11 +261,12 @@ export function createProjectTools(client: RedmineClient | null): ToolDefinition
             offset: offset || 0,
             limit: limit || 100,
           });
-        }),
+        })
+      ),
     },
     {
       tool: getProjectFullTool,
-      handler: async (params) => {
+      handler: withClient(getClient, async (client, params) => {
         const { project_id, include = [] } = params as {
           project_id: string | number;
           include?: string[];
@@ -285,11 +275,11 @@ export function createProjectTools(client: RedmineClient | null): ToolDefinition
           const result = await client.showProject(project_id, { include });
           return jsonResult(result);
         });
-      },
+      }),
     },
     {
       tool: searchProjectIdsTool,
-      handler: async (params) =>
+      handler: withClient(getClient, async (client, params) =>
         withRedmineErrors(undefined, async () => {
           const { query, limit } = params as { query: string; limit?: number };
           const result = await client.searchProjects(query, { limit });
@@ -298,17 +288,18 @@ export function createProjectTools(client: RedmineClient | null): ToolDefinition
             projects: result.projects,
             total_count: result.total_count,
           });
-        }),
+        })
+      ),
     },
     {
       tool: listVersionsTool,
-      handler: async (params) => {
+      handler: withClient(getClient, async (client, params) => {
         const { project_id } = params as { project_id?: string | number };
         return withTargetProject(client, project_id, async (target) => {
           const result = await client.listVersions(target);
           return jsonResult({ versions: result.versions, total_count: result.total_count });
         });
-      },
+      }),
     },
   ];
 }

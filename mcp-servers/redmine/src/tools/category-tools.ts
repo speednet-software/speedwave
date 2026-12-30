@@ -2,15 +2,14 @@ import {
   Tool,
   ToolDefinition,
   jsonResult,
-  errorResult,
-  notConfiguredMessage,
   READ_ONLY_ANNOTATIONS,
   WRITE_ANNOTATIONS,
   DESTRUCTIVE_ANNOTATIONS,
   META_KEYS,
+  type GetClient,
 } from '@speedwave/mcp-shared';
 import { RedmineClient } from '../client.js';
-import { withRedmineErrors, withTargetProject } from './error-handling.js';
+import { withRedmineErrors, withTargetProject, withClient } from './error-handling.js';
 import { successResultSchema } from './schema-helpers.js';
 
 const NAMED_REF = {
@@ -183,43 +182,32 @@ const deleteCategoryTool: Tool = {
 
 /**
  * Create the category tools.
- * @param client - Redmine client instance
+ * @param getClient - Reads the credential files and returns the current Redmine client
  */
-export function createCategoryTools(client: RedmineClient | null): ToolDefinition[] {
-  const unconfigured = async () => errorResult(notConfiguredMessage('Redmine'));
-  if (!client) {
-    return [
-      { tool: listCategoriesTool, handler: unconfigured },
-      { tool: getCategoryTool, handler: unconfigured },
-      { tool: createCategoryTool, handler: unconfigured },
-      { tool: updateCategoryTool, handler: unconfigured },
-      { tool: deleteCategoryTool, handler: unconfigured },
-    ];
-  }
-
+export function createCategoryTools(getClient: GetClient<RedmineClient>): ToolDefinition[] {
   return [
     {
       tool: listCategoriesTool,
-      handler: async (params) => {
+      handler: withClient(getClient, async (client, params) => {
         const { project_id } = params as { project_id?: string | number };
         return withTargetProject(client, project_id, async (target) => {
           const result = await client.listCategories(target);
           return jsonResult({ categories: result.categories, total_count: result.total_count });
         });
-      },
+      }),
     },
     {
       tool: getCategoryTool,
-      handler: async (params) => {
+      handler: withClient(getClient, async (client, params) => {
         const { category_id } = params as { category_id: number };
         return withRedmineErrors({ category_id }, async () =>
           jsonResult(await client.showCategory(category_id))
         );
-      },
+      }),
     },
     {
       tool: createCategoryTool,
-      handler: async (params) => {
+      handler: withClient(getClient, async (client, params) => {
         const { project_id, name, assigned_to_id } = params as {
           project_id?: string | number;
           name: string;
@@ -228,11 +216,11 @@ export function createCategoryTools(client: RedmineClient | null): ToolDefinitio
         return withTargetProject(client, project_id, async (target) =>
           jsonResult(await client.createCategory(target, { name, assigned_to_id }))
         );
-      },
+      }),
     },
     {
       tool: updateCategoryTool,
-      handler: async (params) => {
+      handler: withClient(getClient, async (client, params) => {
         const { category_id, name, assigned_to_id } = params as {
           category_id: number;
           name?: string;
@@ -242,11 +230,11 @@ export function createCategoryTools(client: RedmineClient | null): ToolDefinitio
           await client.updateCategory(category_id, { name, assigned_to_id });
           return jsonResult({ success: true });
         });
-      },
+      }),
     },
     {
       tool: deleteCategoryTool,
-      handler: async (params) => {
+      handler: withClient(getClient, async (client, params) => {
         const { category_id, reassign_to_id } = params as {
           category_id: number;
           reassign_to_id?: number;
@@ -255,7 +243,7 @@ export function createCategoryTools(client: RedmineClient | null): ToolDefinitio
           await client.deleteCategory(category_id, reassign_to_id);
           return jsonResult({ success: true });
         });
-      },
+      }),
     },
   ];
 }

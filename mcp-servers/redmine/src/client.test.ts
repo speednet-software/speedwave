@@ -4,14 +4,9 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { inspect } from 'node:util';
-import { withSetupGuidance } from '@speedwave/mcp-shared';
+import { NotConfiguredError, withSetupGuidance } from '@speedwave/mcp-shared';
 import axios, { AxiosError } from 'axios';
-import {
-  RedmineClient,
-  initializeRedmineClient,
-  ProjectScopeError,
-  isRetryable,
-} from './client.js';
+import { RedmineClient, createRedmineClient, ProjectScopeError, isRetryable } from './client.js';
 import type {
   RedmineConfig,
   RedmineIssue,
@@ -20,13 +15,9 @@ import type {
   RedmineUser,
   RedmineProjectConfig,
 } from './client.js';
-import fs from 'fs/promises';
 
 vi.mock('axios');
 const mockedAxios = vi.mocked(axios, true);
-
-vi.mock('fs/promises');
-const mockedFs = vi.mocked(fs, true);
 
 const CONSOLE_METHODS = ['log', 'info', 'warn', 'error', 'debug'] as const;
 
@@ -4371,7 +4362,7 @@ describe('RedmineClient', () => {
   });
 });
 
-describe('initializeRedmineClient', () => {
+describe('createRedmineClient', () => {
   let mockAxiosInstance: any;
 
   beforeEach(() => {
@@ -4394,258 +4385,140 @@ describe('initializeRedmineClient', () => {
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     vi.clearAllMocks();
     vi.restoreAllMocks();
   });
 
-  it('should initialize client with config.json from /tokens/', async () => {
-    mockedFs.readFile.mockImplementation(async (path: any) => {
-      if (path.includes('api_key')) {
-        return 'valid-api-key-123';
-      }
-      if (path.includes('config.json')) {
-        return JSON.stringify({
-          host_url: 'https://redmine.example.com',
-          project_id: 'test-project',
-          project_name: 'Test Project',
-          mappings: {
-            status_new: 1,
-          },
-        });
-      }
-      throw new Error('File not found');
+  it('builds the client from config.json with its mappings', () => {
+    const client = createRedmineClient({
+      api_key: 'valid-api-key-123',
+      'config.json': JSON.stringify({
+        host_url: 'https://redmine.example.com',
+        project_id: 'test-project',
+        project_name: 'Test Project',
+        mappings: { status_new: 1 },
+      }),
     });
 
-    const client = await initializeRedmineClient();
-
-    expect(client).not.toBeNull();
-    expect(mockedFs.readFile).toHaveBeenCalledWith(expect.stringContaining('api_key'), 'utf-8');
-    expect(mockedFs.readFile).toHaveBeenCalledWith(expect.stringContaining('config.json'), 'utf-8');
-    expect(console.log).toHaveBeenCalledWith(expect.stringContaining('✅ Redmine: API key loaded'));
-    expect(console.log).toHaveBeenCalledWith(expect.stringContaining('URL configured'));
+    expect(client.getMappings()).toEqual({ status_new: 1 });
+    expect(mockedAxios.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        baseURL: 'https://redmine.example.com',
+        headers: expect.objectContaining({ 'X-Redmine-API-Key': 'valid-api-key-123' }),
+      })
+    );
   });
 
-  it('should load mappings from config.json', async () => {
-    mockedFs.readFile.mockImplementation(async (path: any) => {
-      if (path.includes('api_key')) {
-        return 'valid-api-key-123';
-      }
-      if (path.includes('config.json')) {
-        return JSON.stringify({
-          host_url: 'https://redmine.example.com',
-          mappings: {
-            priority_high: 3,
-          },
-        });
-      }
-      throw new Error('File not found');
+  it('has empty mappings when config.json holds none', () => {
+    const client = createRedmineClient({
+      api_key: 'valid-api-key-123',
+      'config.json': JSON.stringify({ host_url: 'https://redmine.example.com' }),
     });
 
-    const client = await initializeRedmineClient();
-
-    expect(client).not.toBeNull();
-    expect(client?.getMappings()).toEqual({ priority_high: 3 });
+    expect(client.getMappings()).toEqual({});
   });
 
-  it('should fall back to REDMINE_URL env var when config.json missing', async () => {
-    process.env.REDMINE_URL = 'https://redmine-env.example.com';
+  it('falls back to REDMINE_URL when config.json is absent', () => {
+    vi.stubEnv('REDMINE_URL', 'https://env.example.com');
 
-    mockedFs.readFile.mockImplementation(async (path: any) => {
-      if (path.includes('api_key')) {
-        return 'valid-api-key-123';
-      }
-      throw new Error('ENOENT');
+    createRedmineClient({ api_key: 'key' });
+
+    expect(mockedAxios.create).toHaveBeenCalledWith(
+      expect.objectContaining({ baseURL: 'https://env.example.com' })
+    );
+  });
+
+  it('falls back to REDMINE_URL when config.json has no host_url', () => {
+    vi.stubEnv('REDMINE_URL', 'https://env.example.com');
+
+    createRedmineClient({ api_key: 'key', 'config.json': JSON.stringify({ project_id: 'p' }) });
+
+    expect(mockedAxios.create).toHaveBeenCalledWith(
+      expect.objectContaining({ baseURL: 'https://env.example.com' })
+    );
+  });
+
+  it('prefers the host_url of config.json over REDMINE_URL', () => {
+    vi.stubEnv('REDMINE_URL', 'https://env.example.com');
+
+    createRedmineClient({
+      api_key: 'key',
+      'config.json': JSON.stringify({ host_url: 'https://file.example.com' }),
     });
 
-    const client = await initializeRedmineClient();
-
-    expect(client).not.toBeNull();
-    expect(console.log).toHaveBeenCalledWith(expect.stringContaining('REDMINE_URL env'));
-
-    delete process.env.REDMINE_URL;
+    expect(mockedAxios.create).toHaveBeenCalledWith(
+      expect.objectContaining({ baseURL: 'https://file.example.com' })
+    );
   });
 
-  it('should return null when API key is empty', async () => {
-    mockedFs.readFile.mockImplementation(async (path: any) => {
-      if (path.includes('api_key')) {
-        return '   \n  ';
-      }
-      throw new Error('Should not reach here');
-    });
+  it('answers not configured when neither config.json nor REDMINE_URL names a URL', () => {
+    vi.stubEnv('REDMINE_URL', '');
 
-    const result = await initializeRedmineClient();
-    expect(result).toBeNull();
-    expect(console.warn).toHaveBeenCalled();
+    expect(() => createRedmineClient({ api_key: 'key' })).toThrow(NotConfiguredError);
   });
 
-  it('should return null when API key file is missing', async () => {
-    mockedFs.readFile.mockRejectedValue(new Error('ENOENT: file not found'));
+  it('teaches how to fix a config.json that is not valid JSON, without echoing it', () => {
+    vi.stubEnv('REDMINE_URL', 'https://env.example.com');
 
-    const result = await initializeRedmineClient();
-    expect(result).toBeNull();
-    expect(console.warn).toHaveBeenCalled();
-  });
-
-  it('should return null when no Redmine URL available', async () => {
-    delete process.env.REDMINE_URL;
-
-    mockedFs.readFile.mockImplementation(async (path: any) => {
-      if (path.includes('api_key')) {
-        return 'valid-api-key-123';
-      }
-      throw new Error('ENOENT');
-    });
-
-    const result = await initializeRedmineClient();
-    expect(result).toBeNull();
-    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('No Redmine URL found'));
-  });
-
-  it('should return null when config.json has no host_url and no env var', async () => {
-    delete process.env.REDMINE_URL;
-
-    mockedFs.readFile.mockImplementation(async (path: any) => {
-      if (path.includes('api_key')) {
-        return 'valid-api-key-123';
-      }
-      if (path.includes('config.json')) {
-        return JSON.stringify({
-          project_id: 'test',
-        });
-      }
-      throw new Error('File not found');
-    });
-
-    const result = await initializeRedmineClient();
-    expect(result).toBeNull();
-    expect(console.warn).toHaveBeenCalled();
-  });
-
-  it('should handle invalid JSON in config.json gracefully', async () => {
-    mockedFs.readFile.mockImplementation(async (path: any) => {
-      if (path.includes('api_key')) {
-        return 'valid-api-key-123';
-      }
-      if (path.includes('config.json')) {
-        return 'invalid json {';
-      }
-      throw new Error('File not found');
-    });
-
-    const result = await initializeRedmineClient();
-    expect(result).toBeNull();
-    expect(console.warn).toHaveBeenCalled();
-  });
-
-  it('should read from tokens directory for api_key and config', async () => {
-    mockedFs.readFile.mockImplementation(async (path: any) => {
-      if (path.includes('api_key')) {
-        return 'test-api-key';
-      }
-      if (path.includes('config.json')) {
-        return JSON.stringify({
-          host_url: 'https://redmine.example.com',
-        });
-      }
-      throw new Error('File not found');
-    });
-
-    const client = await initializeRedmineClient();
-
-    expect(client).not.toBeNull();
-    expect(mockedFs.readFile).toHaveBeenCalledWith(expect.stringContaining('api_key'), 'utf-8');
-    expect(mockedFs.readFile).toHaveBeenCalledWith(expect.stringContaining('config.json'), 'utf-8');
-  });
-
-  it('should initialize with empty mappings when not provided in config', async () => {
-    mockedFs.readFile.mockImplementation(async (path: any) => {
-      if (path.includes('api_key')) {
-        return 'valid-api-key-123';
-      }
-      if (path.includes('config.json')) {
-        return JSON.stringify({
-          host_url: 'https://redmine.example.com',
-        });
-      }
-      throw new Error('File not found');
-    });
-
-    const client = await initializeRedmineClient();
-
-    expect(client).not.toBeNull();
-    expect(client?.getMappings()).toEqual({});
+    expect(() =>
+      createRedmineClient({ api_key: 'key', 'config.json': '{ SENTINEL-997-redmine' })
+    ).toThrow(
+      withSetupGuidance(
+        'The Redmine config.json is not valid JSON. Fix the Redmine settings so the file holds one JSON object.'
+      )
+    );
   });
 
   describe('lazy project_name fetch', () => {
     it('should fetch project_name when project_id is set but project_name is absent', async () => {
-      mockedFs.readFile.mockImplementation(async (path: any) => {
-        if (path.includes('api_key')) {
-          return 'valid-api-key-123';
-        }
-        if (path.includes('config.json')) {
-          return JSON.stringify({
-            host_url: 'https://redmine.example.com',
-            project_id: 'my-project',
-          });
-        }
-        throw new Error('File not found');
-      });
+      const credentials = {
+        api_key: 'valid-api-key-123',
+        'config.json': JSON.stringify({
+          host_url: 'https://redmine.example.com',
+          project_id: 'my-project',
+        }),
+      };
 
       mockAxiosInstance.get.mockResolvedValue({
         data: { project: { id: 42, name: 'My Project', identifier: 'my-project' } },
       });
 
-      const client = await initializeRedmineClient();
-
-      expect(client).not.toBeNull();
-      const cfg = await client!.getConfig();
+      const client = createRedmineClient(credentials);
+      const cfg = await client.getConfig();
       expect(cfg.project_name).toBe('My Project');
       expect(mockAxiosInstance.get).toHaveBeenCalledWith('/projects/my-project.json');
     });
 
     it('should use existing project_name when both project_id and project_name are present', async () => {
-      mockedFs.readFile.mockImplementation(async (path: any) => {
-        if (path.includes('api_key')) {
-          return 'valid-api-key-123';
-        }
-        if (path.includes('config.json')) {
-          return JSON.stringify({
-            host_url: 'https://redmine.example.com',
-            project_id: 'my-project',
-            project_name: 'Existing Name',
-          });
-        }
-        throw new Error('File not found');
-      });
+      const credentials = {
+        api_key: 'valid-api-key-123',
+        'config.json': JSON.stringify({
+          host_url: 'https://redmine.example.com',
+          project_id: 'my-project',
+          project_name: 'Existing Name',
+        }),
+      };
 
-      const client = await initializeRedmineClient();
-
-      expect(client).not.toBeNull();
+      const client = createRedmineClient(credentials);
       expect(mockAxiosInstance.get).not.toHaveBeenCalled();
-      const cfg = await client!.getConfig();
+      const cfg = await client.getConfig();
       expect(cfg.project_name).toBe('Existing Name');
     });
 
     it('should handle network error from showProject gracefully', async () => {
-      mockedFs.readFile.mockImplementation(async (path: any) => {
-        if (path.includes('api_key')) {
-          return 'valid-api-key-123';
-        }
-        if (path.includes('config.json')) {
-          return JSON.stringify({
-            host_url: 'https://redmine.example.com',
-            project_id: 'my-project',
-          });
-        }
-        throw new Error('File not found');
-      });
+      const credentials = {
+        api_key: 'valid-api-key-123',
+        'config.json': JSON.stringify({
+          host_url: 'https://redmine.example.com',
+          project_id: 'my-project',
+        }),
+      };
 
       mockAxiosInstance.get.mockRejectedValue(new Error('Network error'));
 
-      const client = await initializeRedmineClient();
-
-      expect(client).not.toBeNull();
-      const cfg = await client!.getConfig();
+      const client = createRedmineClient(credentials);
+      const cfg = await client.getConfig();
       expect(cfg.project_name).toBeUndefined();
       expect(console.warn).toHaveBeenCalledWith(
         expect.stringContaining('Could not fetch project name')
@@ -4653,41 +4526,31 @@ describe('initializeRedmineClient', () => {
     });
 
     it('keeps the error message of a failed project lookup out of the log', async () => {
-      mockedFs.readFile.mockImplementation(async (path: any) => {
-        if (path.includes('api_key')) {
-          return 'valid-api-key-123';
-        }
-        if (path.includes('config.json')) {
-          return JSON.stringify({
-            host_url: 'https://redmine.example.com',
-            project_id: 'my-project',
-          });
-        }
-        throw new Error('File not found');
-      });
+      const credentials = {
+        api_key: 'valid-api-key-123',
+        'config.json': JSON.stringify({
+          host_url: 'https://redmine.example.com',
+          project_id: 'my-project',
+        }),
+      };
       mockAxiosInstance.get.mockRejectedValue(new Error('SENTINEL-997-redmine'));
       const logged = spyOnConsole();
 
-      const client = await initializeRedmineClient();
-      await client!.getConfig();
+      const client = createRedmineClient(credentials);
+      await client.getConfig();
 
       expect(logged()).toContain('Could not fetch project name');
       expect(logged()).not.toContain('SENTINEL-997');
     });
 
     it('should handle 404 from showProject gracefully', async () => {
-      mockedFs.readFile.mockImplementation(async (path: any) => {
-        if (path.includes('api_key')) {
-          return 'valid-api-key-123';
-        }
-        if (path.includes('config.json')) {
-          return JSON.stringify({
-            host_url: 'https://redmine.example.com',
-            project_id: 'nonexistent-project',
-          });
-        }
-        throw new Error('File not found');
-      });
+      const credentials = {
+        api_key: 'valid-api-key-123',
+        'config.json': JSON.stringify({
+          host_url: 'https://redmine.example.com',
+          project_id: 'nonexistent-project',
+        }),
+      };
 
       const axiosError = new AxiosError('Not Found', '404', undefined, undefined, {
         status: 404,
@@ -4698,10 +4561,8 @@ describe('initializeRedmineClient', () => {
       });
       mockAxiosInstance.get.mockRejectedValue(axiosError);
 
-      const client = await initializeRedmineClient();
-
-      expect(client).not.toBeNull();
-      const cfg = await client!.getConfig();
+      const client = createRedmineClient(credentials);
+      const cfg = await client.getConfig();
       expect(cfg.project_name).toBeUndefined();
       expect(console.warn).toHaveBeenCalledWith(
         expect.stringContaining('Could not fetch project name')
@@ -4709,131 +4570,93 @@ describe('initializeRedmineClient', () => {
     });
 
     it('should handle non-Error thrown by showProject gracefully, without logging it', async () => {
-      mockedFs.readFile.mockImplementation(async (path: any) => {
-        if (path.includes('api_key')) {
-          return 'valid-api-key-123';
-        }
-        if (path.includes('config.json')) {
-          return JSON.stringify({
-            host_url: 'https://redmine.example.com',
-            project_id: 'my-project',
-          });
-        }
-        throw new Error('File not found');
-      });
+      const credentials = {
+        api_key: 'valid-api-key-123',
+        'config.json': JSON.stringify({
+          host_url: 'https://redmine.example.com',
+          project_id: 'my-project',
+        }),
+      };
 
       mockAxiosInstance.get.mockRejectedValue('string error');
       const logged = spyOnConsole();
 
-      const client = await initializeRedmineClient();
-
-      expect(client).not.toBeNull();
-      const cfg = await client!.getConfig();
+      const client = createRedmineClient(credentials);
+      const cfg = await client.getConfig();
       expect(cfg.project_name).toBeUndefined();
       expect(logged()).toContain('code=UNKNOWN');
       expect(logged()).not.toContain('string error');
     });
 
     it('should not fetch when project_id is absent and project_name is absent', async () => {
-      mockedFs.readFile.mockImplementation(async (path: any) => {
-        if (path.includes('api_key')) {
-          return 'valid-api-key-123';
-        }
-        if (path.includes('config.json')) {
-          return JSON.stringify({
-            host_url: 'https://redmine.example.com',
-          });
-        }
-        throw new Error('File not found');
-      });
+      const credentials = {
+        api_key: 'valid-api-key-123',
+        'config.json': JSON.stringify({
+          host_url: 'https://redmine.example.com',
+        }),
+      };
 
-      const client = await initializeRedmineClient();
-
-      expect(client).not.toBeNull();
+      const client = createRedmineClient(credentials);
       expect(mockAxiosInstance.get).not.toHaveBeenCalled();
-      const cfg = await client!.getConfig();
+      const cfg = await client.getConfig();
       expect(cfg.project_name).toBeUndefined();
     });
 
     it('should not fetch when project_id is empty string', async () => {
-      mockedFs.readFile.mockImplementation(async (path: any) => {
-        if (path.includes('api_key')) {
-          return 'valid-api-key-123';
-        }
-        if (path.includes('config.json')) {
-          return JSON.stringify({
-            host_url: 'https://redmine.example.com',
-            project_id: '',
-          });
-        }
-        throw new Error('File not found');
-      });
+      const credentials = {
+        api_key: 'valid-api-key-123',
+        'config.json': JSON.stringify({
+          host_url: 'https://redmine.example.com',
+          project_id: '',
+        }),
+      };
 
-      const client = await initializeRedmineClient();
-
-      expect(client).not.toBeNull();
+      const client = createRedmineClient(credentials);
+      await client.getConfig();
       expect(mockAxiosInstance.get).not.toHaveBeenCalled();
     });
 
     it('should not fetch when project_id is null', async () => {
-      mockedFs.readFile.mockImplementation(async (path: any) => {
-        if (path.includes('api_key')) {
-          return 'valid-api-key-123';
-        }
-        if (path.includes('config.json')) {
-          return JSON.stringify({
-            host_url: 'https://redmine.example.com',
-            project_id: null,
-          });
-        }
-        throw new Error('File not found');
-      });
+      const credentials = {
+        api_key: 'valid-api-key-123',
+        'config.json': JSON.stringify({
+          host_url: 'https://redmine.example.com',
+          project_id: null,
+        }),
+      };
 
-      const client = await initializeRedmineClient();
-
-      expect(client).not.toBeNull();
+      const client = createRedmineClient(credentials);
+      await client.getConfig();
       expect(mockAxiosInstance.get).not.toHaveBeenCalled();
     });
 
     it('should fetch when project_id is "0" (valid slug, falsy in JS)', async () => {
-      mockedFs.readFile.mockImplementation(async (path: any) => {
-        if (path.includes('api_key')) {
-          return 'valid-api-key-123';
-        }
-        if (path.includes('config.json')) {
-          return JSON.stringify({
-            host_url: 'https://redmine.example.com',
-            project_id: '0',
-          });
-        }
-        throw new Error('File not found');
-      });
+      const credentials = {
+        api_key: 'valid-api-key-123',
+        'config.json': JSON.stringify({
+          host_url: 'https://redmine.example.com',
+          project_id: '0',
+        }),
+      };
 
       mockAxiosInstance.get.mockResolvedValue({
         data: { project: { id: 0, name: 'Zero Project', identifier: '0' } },
       });
 
-      const client = await initializeRedmineClient();
-
-      expect(client).not.toBeNull();
-      const cfg = await client!.getConfig();
+      const client = createRedmineClient(credentials);
+      const cfg = await client.getConfig();
       expect(cfg.project_name).toBe('Zero Project');
       expect(mockAxiosInstance.get).toHaveBeenCalledWith('/projects/0.json');
     });
 
     it('should encode a project_id with special characters as one path segment', async () => {
-      mockedFs.readFile.mockImplementation(async (path: any) => {
-        if (path.includes('api_key')) {
-          return 'valid-api-key-123';
-        }
-        if (path.includes('config.json')) {
-          return JSON.stringify({
-            host_url: 'https://redmine.example.com',
-            project_id: 'proj/with&special chars',
-          });
-        }
-        throw new Error('File not found');
-      });
+      const credentials = {
+        api_key: 'valid-api-key-123',
+        'config.json': JSON.stringify({
+          host_url: 'https://redmine.example.com',
+          project_id: 'proj/with&special chars',
+        }),
+      };
 
       mockAxiosInstance.get.mockResolvedValue({
         data: {
@@ -4845,10 +4668,8 @@ describe('initializeRedmineClient', () => {
         },
       });
 
-      const client = await initializeRedmineClient();
-
-      expect(client).not.toBeNull();
-      const cfg = await client!.getConfig();
+      const client = createRedmineClient(credentials);
+      const cfg = await client.getConfig();
       expect(cfg.project_name).toBe('Special Project');
       expect(mockAxiosInstance.get).toHaveBeenCalledWith(
         '/projects/proj%2Fwith%26special%20chars.json'
@@ -4856,18 +4677,13 @@ describe('initializeRedmineClient', () => {
     });
 
     it('should percent-encode a Unicode project_id', async () => {
-      mockedFs.readFile.mockImplementation(async (path: any) => {
-        if (path.includes('api_key')) {
-          return 'valid-api-key-123';
-        }
-        if (path.includes('config.json')) {
-          return JSON.stringify({
-            host_url: 'https://redmine.example.com',
-            project_id: 'проект-юникод',
-          });
-        }
-        throw new Error('File not found');
-      });
+      const credentials = {
+        api_key: 'valid-api-key-123',
+        'config.json': JSON.stringify({
+          host_url: 'https://redmine.example.com',
+          project_id: 'проект-юникод',
+        }),
+      };
 
       mockAxiosInstance.get.mockResolvedValue({
         data: {
@@ -4875,42 +4691,16 @@ describe('initializeRedmineClient', () => {
         },
       });
 
-      const client = await initializeRedmineClient();
-
-      expect(client).not.toBeNull();
-      const cfg = await client!.getConfig();
+      const client = createRedmineClient(credentials);
+      const cfg = await client.getConfig();
       expect(cfg.project_name).toBe('Unicode Project');
       expect(mockAxiosInstance.get).toHaveBeenCalledWith(
         `/projects/${encodeURIComponent('проект-юникод')}.json`
       );
     });
-
-    it('initializeRedmineClient resolves quickly when showProject hangs', async () => {
-      mockedFs.readFile.mockImplementation(async (path: any) => {
-        if (path.includes('api_key')) {
-          return 'valid-api-key-123';
-        }
-        if (path.includes('config.json')) {
-          return JSON.stringify({
-            host_url: 'https://redmine.example.com',
-            project_id: 'my-project',
-          });
-        }
-        throw new Error('File not found');
-      });
-
-      mockAxiosInstance.get.mockImplementation(() => new Promise(() => {}));
-
-      const t0 = Date.now();
-      const client = await initializeRedmineClient();
-      const elapsedMs = Date.now() - t0;
-
-      expect(client).not.toBeNull();
-      expect(elapsedMs).toBeLessThan(100);
-    });
   });
 
-  describe('getProjectName', () => {
+  describe('project name lookup', () => {
     let projectClient: RedmineClient;
     const localConfig: RedmineConfig = {
       url: 'https://redmine.example.com',
@@ -4926,48 +4716,25 @@ describe('initializeRedmineClient', () => {
       projectClient = new RedmineClient(localConfig, projectConfig);
     });
 
-    it('memoizes successful fetch: 2 calls trigger 1 HTTP request', async () => {
-      mockAxiosInstance.get.mockResolvedValue({
-        data: { project: { id: 42, name: 'My Project', identifier: 'my-project' } },
-      });
-
-      const a = await projectClient.getProjectName();
-      const b = await projectClient.getProjectName();
-      expect(a).toBe('My Project');
-      expect(b).toBe('My Project');
-      expect(mockAxiosInstance.get).toHaveBeenCalledTimes(1);
-    });
-
-    it('returns null and bounds wait when showProject hangs longer than timeout', async () => {
-      vi.useFakeTimers();
-      mockAxiosInstance.get.mockImplementation(() => new Promise(() => {}));
-
-      const promise = projectClient.getProjectName();
-      await vi.advanceTimersByTimeAsync(5_001);
-      await expect(promise).resolves.toBeNull();
-
-      vi.useRealTimers();
-    });
-
-    it('returns null when project_id is absent', async () => {
-      const noScopeClient = new RedmineClient(localConfig, {
-        host_url: 'https://redmine.example.com',
-      });
-      const name = await noScopeClient.getProjectName();
-      expect(name).toBeNull();
-      expect(mockAxiosInstance.get).not.toHaveBeenCalled();
-    });
-
-    it('caches successful result on subsequent calls (memo across N calls)', async () => {
+    it('memoizes the project name: repeated getConfig calls trigger 1 HTTP request', async () => {
       mockAxiosInstance.get.mockResolvedValue({
         data: { project: { id: 42, name: 'My Project', identifier: 'my-project' } },
       });
 
       for (let i = 0; i < 5; i++) {
-        const name = await projectClient.getProjectName();
-        expect(name).toBe('My Project');
+        const cfg = await projectClient.getConfig();
+        expect(cfg.project_name).toBe('My Project');
       }
       expect(mockAxiosInstance.get).toHaveBeenCalledTimes(1);
+    });
+
+    it('leaves project_name undefined without a request when project_id is absent', async () => {
+      const noScopeClient = new RedmineClient(localConfig, {
+        host_url: 'https://redmine.example.com',
+      });
+      const cfg = await noScopeClient.getConfig();
+      expect(cfg.project_name).toBeUndefined();
+      expect(mockAxiosInstance.get).not.toHaveBeenCalled();
     });
 
     it('getConfig returns within bound time when project_name fetch hangs', async () => {

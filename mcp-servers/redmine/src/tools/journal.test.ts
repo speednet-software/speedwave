@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { notConfiguredMessage } from '@speedwave/mcp-shared';
 import { createJournalTools } from './journal-tools.js';
 import { RedmineClient, ProjectScopeError } from '../client.js';
+import { clientOf, unconfiguredClient } from './test-helpers.js';
 
 type MockClient = {
   listJournals: Mock;
@@ -52,7 +53,7 @@ describe('journal-tools', () => {
 
       mockClient.listJournals.mockResolvedValue(mockJournals);
 
-      const tools = createJournalTools(mockClient as unknown as RedmineClient);
+      const tools = createJournalTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listJournals')?.handler;
 
       const result = await handler!({ issue_id: 10 });
@@ -71,7 +72,7 @@ describe('journal-tools', () => {
     it('handles empty journal list', async () => {
       mockClient.listJournals.mockResolvedValue([]);
 
-      const tools = createJournalTools(mockClient as unknown as RedmineClient);
+      const tools = createJournalTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listJournals')?.handler;
 
       const result = await handler!({ issue_id: 10 });
@@ -106,7 +107,7 @@ describe('journal-tools', () => {
 
       mockClient.listJournals.mockResolvedValue(mockJournals);
 
-      const tools = createJournalTools(mockClient as unknown as RedmineClient);
+      const tools = createJournalTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listJournals')?.handler;
 
       const result = await handler!({ issue_id: 10 });
@@ -135,7 +136,7 @@ describe('journal-tools', () => {
 
       mockClient.listJournals.mockResolvedValue(mockJournals);
 
-      const tools = createJournalTools(mockClient as unknown as RedmineClient);
+      const tools = createJournalTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listJournals')?.handler;
 
       const result = await handler!({ issue_id: 10 });
@@ -153,7 +154,7 @@ describe('journal-tools', () => {
     it('handles non-existent issue', async () => {
       mockClient.listJournals.mockRejectedValue(new Error('Resource not found in Redmine.'));
 
-      const tools = createJournalTools(mockClient as unknown as RedmineClient);
+      const tools = createJournalTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listJournals')?.handler;
 
       const result = await handler!({ issue_id: 9999 });
@@ -168,7 +169,7 @@ describe('journal-tools', () => {
       mockClient.listJournals.mockRejectedValue(new Error('Not found'));
       const formatErrorSpy = vi.spyOn(RedmineClient, 'formatError');
 
-      const tools = createJournalTools(mockClient as unknown as RedmineClient);
+      const tools = createJournalTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listJournals')?.handler;
 
       await handler!({ issue_id: 9999 });
@@ -179,7 +180,7 @@ describe('journal-tools', () => {
     it('handles API errors', async () => {
       mockClient.listJournals.mockRejectedValue(new Error('Network error'));
 
-      const tools = createJournalTools(mockClient as unknown as RedmineClient);
+      const tools = createJournalTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'listJournals')?.handler;
 
       const result = await handler!({ issue_id: 10 });
@@ -195,7 +196,7 @@ describe('journal-tools', () => {
     it('updates journal successfully', async () => {
       mockClient.updateJournal.mockResolvedValue(undefined);
 
-      const tools = createJournalTools(mockClient as unknown as RedmineClient);
+      const tools = createJournalTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'updateJournal')?.handler;
 
       const result = await handler!({
@@ -218,7 +219,7 @@ describe('journal-tools', () => {
     it('updates journal with empty notes', async () => {
       mockClient.updateJournal.mockResolvedValue(undefined);
 
-      const tools = createJournalTools(mockClient as unknown as RedmineClient);
+      const tools = createJournalTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'updateJournal')?.handler;
 
       await handler!({
@@ -233,7 +234,7 @@ describe('journal-tools', () => {
     it('updates journal with special characters', async () => {
       mockClient.updateJournal.mockResolvedValue(undefined);
 
-      const tools = createJournalTools(mockClient as unknown as RedmineClient);
+      const tools = createJournalTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'updateJournal')?.handler;
 
       const specialNotes = 'Updated with *bold*, _italic_, and @mentions';
@@ -250,7 +251,7 @@ describe('journal-tools', () => {
     it('handles non-existent journal', async () => {
       mockClient.updateJournal.mockRejectedValue(new Error('Resource not found in Redmine.'));
 
-      const tools = createJournalTools(mockClient as unknown as RedmineClient);
+      const tools = createJournalTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'updateJournal')?.handler;
 
       const result = await handler!({
@@ -269,7 +270,7 @@ describe('journal-tools', () => {
       mockClient.updateJournal.mockRejectedValue(new Error('Not found'));
       const formatErrorSpy = vi.spyOn(RedmineClient, 'formatError');
 
-      const tools = createJournalTools(mockClient as unknown as RedmineClient);
+      const tools = createJournalTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'updateJournal')?.handler;
 
       await handler!({ issue_id: 10, journal_id: 9999, notes: 'Updated' });
@@ -285,7 +286,7 @@ describe('journal-tools', () => {
         new Error('Permission denied. Your Redmine API key may not have sufficient permissions.')
       );
 
-      const tools = createJournalTools(mockClient as unknown as RedmineClient);
+      const tools = createJournalTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'updateJournal')?.handler;
 
       const result = await handler!({
@@ -310,7 +311,7 @@ describe('journal-tools', () => {
         new Error('Validation error: Cannot edit journals from other users')
       );
 
-      const tools = createJournalTools(mockClient as unknown as RedmineClient);
+      const tools = createJournalTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'updateJournal')?.handler;
 
       const result = await handler!({
@@ -332,7 +333,7 @@ describe('journal-tools', () => {
     it('deletes journal successfully', async () => {
       mockClient.deleteJournal.mockResolvedValue(undefined);
 
-      const tools = createJournalTools(mockClient as unknown as RedmineClient);
+      const tools = createJournalTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'deleteJournal')?.handler;
 
       const result = await handler!({
@@ -354,7 +355,7 @@ describe('journal-tools', () => {
     it('handles non-existent journal', async () => {
       mockClient.deleteJournal.mockRejectedValue(new Error('Resource not found in Redmine.'));
 
-      const tools = createJournalTools(mockClient as unknown as RedmineClient);
+      const tools = createJournalTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'deleteJournal')?.handler;
 
       const result = await handler!({
@@ -372,7 +373,7 @@ describe('journal-tools', () => {
       mockClient.deleteJournal.mockRejectedValue(new Error('Not found'));
       const formatErrorSpy = vi.spyOn(RedmineClient, 'formatError');
 
-      const tools = createJournalTools(mockClient as unknown as RedmineClient);
+      const tools = createJournalTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'deleteJournal')?.handler;
 
       await handler!({ issue_id: 10, journal_id: 9999 });
@@ -386,7 +387,7 @@ describe('journal-tools', () => {
     it('handles non-existent issue', async () => {
       mockClient.deleteJournal.mockRejectedValue(new Error('Resource not found in Redmine.'));
 
-      const tools = createJournalTools(mockClient as unknown as RedmineClient);
+      const tools = createJournalTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'deleteJournal')?.handler;
 
       const result = await handler!({
@@ -405,7 +406,7 @@ describe('journal-tools', () => {
         new Error('Permission denied. Your Redmine API key may not have sufficient permissions.')
       );
 
-      const tools = createJournalTools(mockClient as unknown as RedmineClient);
+      const tools = createJournalTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'deleteJournal')?.handler;
 
       const result = await handler!({
@@ -429,7 +430,7 @@ describe('journal-tools', () => {
         new Error('Network error. Check your Redmine URL.')
       );
 
-      const tools = createJournalTools(mockClient as unknown as RedmineClient);
+      const tools = createJournalTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'deleteJournal')?.handler;
 
       const result = await handler!({
@@ -446,7 +447,7 @@ describe('journal-tools', () => {
     it('validates required parameters', async () => {
       mockClient.deleteJournal.mockResolvedValue(undefined);
 
-      const tools = createJournalTools(mockClient as unknown as RedmineClient);
+      const tools = createJournalTools(clientOf(mockClient));
       const handler = tools.find((t) => t.tool.name === 'deleteJournal')?.handler;
 
       await handler!({
@@ -460,7 +461,7 @@ describe('journal-tools', () => {
 
   describe('unconfigured client', () => {
     it('returns error for all tools when client is null', async () => {
-      const tools = createJournalTools(null);
+      const tools = createJournalTools(unconfiguredClient);
 
       expect(tools).toHaveLength(3);
 
@@ -479,7 +480,7 @@ describe('journal-tools', () => {
     });
 
     it('list_journals returns error when unconfigured', async () => {
-      const tools = createJournalTools(null);
+      const tools = createJournalTools(unconfiguredClient);
       const handler = tools.find((t) => t.tool.name === 'listJournals')?.handler;
 
       const result = await handler!({ issue_id: 10 });
@@ -496,7 +497,7 @@ describe('journal-tools', () => {
     });
 
     it('update_journal returns error when unconfigured', async () => {
-      const tools = createJournalTools(null);
+      const tools = createJournalTools(unconfiguredClient);
       const handler = tools.find((t) => t.tool.name === 'updateJournal')?.handler;
 
       const result = await handler!({
@@ -517,7 +518,7 @@ describe('journal-tools', () => {
     });
 
     it('delete_journal returns error when unconfigured', async () => {
-      const tools = createJournalTools(null);
+      const tools = createJournalTools(unconfiguredClient);
       const handler = tools.find((t) => t.tool.name === 'deleteJournal')?.handler;
 
       const result = await handler!({
@@ -542,7 +543,7 @@ describe('journal-tools', () => {
       const scopeError = new ProjectScopeError('my-project', 'other-project');
       mockClient.updateJournal.mockRejectedValue(scopeError);
 
-      const tools = createJournalTools(mockClient as unknown as RedmineClient);
+      const tools = createJournalTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'updateJournal');
       const result = await tool!.handler({ issue_id: 10, journal_id: 5, notes: 'Updated' });
 
@@ -561,7 +562,7 @@ describe('journal-tools', () => {
       const scopeError = new ProjectScopeError('my-project', 'other-project');
       mockClient.deleteJournal.mockRejectedValue(scopeError);
 
-      const tools = createJournalTools(mockClient as unknown as RedmineClient);
+      const tools = createJournalTools(clientOf(mockClient));
       const tool = tools.find((t) => t.tool.name === 'deleteJournal');
       const result = await tool!.handler({ issue_id: 10, journal_id: 5 });
 
