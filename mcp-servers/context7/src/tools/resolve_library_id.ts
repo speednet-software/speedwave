@@ -4,7 +4,6 @@
  */
 
 import {
-  errorResult,
   jsonResult,
   META_KEYS,
   READ_ONLY_ANNOTATIONS,
@@ -13,8 +12,10 @@ import {
   Tool,
   ToolDefinition,
   ToolsCallResult,
+  withClientGetter,
+  type GetClient,
 } from '@speedwave/mcp-shared';
-import { Context7Client, Context7Error } from '../client.js';
+import { Context7Client, formatContext7Error } from '../client.js';
 import { MAX_SEARCH_RESULTS } from '../consts.js';
 
 /** Tool metadata exposed to the hub. */
@@ -93,31 +94,32 @@ export interface ResolveLibraryIdParams {
 
 /**
  * Build a `{tool, handler}` definition wired to the supplied client.
- * @param client - Configured Context7 client
+ * @param getClient - Reads the api key file and returns the current Context7 client
  */
-export function createResolveLibraryIdTool(client: Context7Client): ToolDefinition {
+export function createResolveLibraryIdTool(getClient: GetClient<Context7Client>): ToolDefinition {
   return {
     tool: resolveLibraryIdTool,
-    handler: async (params: unknown): Promise<ToolsCallResult> => {
-      const p = params as Partial<ResolveLibraryIdParams> | null;
-      const libraryName = typeof p?.libraryName === 'string' ? p.libraryName : '';
-      const query = typeof p?.query === 'string' ? p.query : '';
-      if (!libraryName) {
-        return teachingErrorResult({
-          paramName: 'libraryName',
-          received: p?.libraryName,
-          nextStep: 'Provide a non-empty library name, e.g. "react" or "spring boot".',
-        });
-      }
-      if (!query) {
-        return teachingErrorResult({
-          paramName: 'query',
-          received: p?.query,
-          nextStep: "Provide the user's question so Context7 can rank matches by relevance.",
-        });
-      }
+    handler: withClientGetter(
+      getClient,
+      async (client, params: unknown): Promise<ToolsCallResult> => {
+        const p = params as Partial<ResolveLibraryIdParams> | null;
+        const libraryName = typeof p?.libraryName === 'string' ? p.libraryName : '';
+        const query = typeof p?.query === 'string' ? p.query : '';
+        if (!libraryName) {
+          return teachingErrorResult({
+            paramName: 'libraryName',
+            received: p?.libraryName,
+            nextStep: 'Provide a non-empty library name, e.g. "react" or "spring boot".',
+          });
+        }
+        if (!query) {
+          return teachingErrorResult({
+            paramName: 'query',
+            received: p?.query,
+            nextStep: "Provide the user's question so Context7 can rank matches by relevance.",
+          });
+        }
 
-      try {
         const { data, tier } = await client.searchLibraries(libraryName, query);
         if (data.length === 0) {
           return textResult(
@@ -136,10 +138,8 @@ export function createResolveLibraryIdTool(client: Context7Client): ToolDefiniti
             versions: lib.versions ?? [],
           })),
         });
-      } catch (e) {
-        if (e instanceof Context7Error) return errorResult(e.message);
-        return errorResult((e as Error).message);
-      }
-    },
+      },
+      { formatError: formatContext7Error }
+    ),
   };
 }

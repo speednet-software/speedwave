@@ -12,12 +12,13 @@ import {
   META_KEYS,
   READ_ONLY_ANNOTATIONS,
   WRITE_ANNOTATIONS,
+  type GetClient,
 } from '@speedwave/mcp-shared';
-import { AtlassianClient } from '../client.js';
+import type { AtlassianClient } from '../client.js';
 import { createJiraCommentsClient } from '../domains/jira-comments.js';
 import type { AdfDoc } from '../types.js';
 import { commentSchema, commentsSchema, worklogSchema } from './jira-schemas.js';
-import { listResult, unconfiguredDefinitions, withValidation } from './validation.js';
+import { listResult, withDomain } from './validation.js';
 import { resolveRichText, type RichTextResult } from './rich-text.js';
 
 const addCommentTool: Tool = {
@@ -147,17 +148,15 @@ const addWorklogTool: Tool = {
 
 /**
  * Build the Jira comment/worklog tool definitions.
- * @param client - The Atlassian client (`null` when not configured).
+ * @param getClient - Reads the credential files and returns the current Atlassian client.
  */
-export function createJiraCommentTools(client: AtlassianClient | null): ToolDefinition[] {
-  const tools = [addCommentTool, getCommentsTool, addWorklogTool];
-  if (!client) return unconfiguredDefinitions(tools);
-  const comments = createJiraCommentsClient(client);
+export function createJiraCommentTools(getClient: GetClient<AtlassianClient>): ToolDefinition[] {
+  const withComments = withDomain(getClient, createJiraCommentsClient);
 
   const definitions: ToolDefinition[] = [
     {
       tool: addCommentTool,
-      handler: withValidation(client, async (_c, params) => {
+      handler: withComments(async (comments, params) => {
         const p = params as { issue: string; body?: string; body_adf?: unknown };
         const body = requireRichText('body', p.body, 'body_adf', p.body_adf);
         if ('error' in body) return body.error;
@@ -166,14 +165,14 @@ export function createJiraCommentTools(client: AtlassianClient | null): ToolDefi
     },
     {
       tool: getCommentsTool,
-      handler: withValidation(client, async (_c, params) => {
+      handler: withComments(async (comments, params) => {
         const { issue, max_results } = params as { issue: string; max_results?: number };
         return listResult('comments', await comments.list(issue, { maxResults: max_results }));
       }),
     },
     {
       tool: addWorklogTool,
-      handler: withValidation(client, async (_c, params) => {
+      handler: withComments(async (comments, params) => {
         const p = params as {
           issue: string;
           time_spent_seconds: number;

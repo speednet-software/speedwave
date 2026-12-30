@@ -16,16 +16,18 @@ import {
   WORKSPACE_WRITE_ANNOTATIONS,
   WRITE_ANNOTATIONS,
   DESTRUCTIVE_ANNOTATIONS,
+  type GetClient,
 } from '@speedwave/mcp-shared';
-import { AtlassianClient } from '../client.js';
+import type { AtlassianClient } from '../client.js';
 import {
   AttachmentNotFoundError,
   createJiraIssuesClient,
+  type JiraIssuesClient,
   UnknownLinkRelationError,
 } from '../domains/jira-issues.js';
-import { createJiraProjectsClient } from '../domains/jira-projects.js';
+import { createJiraProjectsClient, type JiraProjectsClient } from '../domains/jira-projects.js';
 import type { AdfDoc } from '../types.js';
-import { listResult, unconfiguredDefinitions, withValidation } from './validation.js';
+import { listResult, withDomain } from './validation.js';
 import { resolveRichText } from './rich-text.js';
 import { userSchema } from './jira-schemas.js';
 
@@ -635,9 +637,9 @@ const deleteAttachmentTool: Tool = {
 
 /**
  * Build the Jira issue tool definitions; every handler rejects undeclared and missing required arguments.
- * @param client - The Atlassian client (`null` when the service is not configured).
+ * @param getClient - Reads the credential files and returns the current Atlassian client.
  */
-export function createJiraIssueTools(client: AtlassianClient | null): ToolDefinition[] {
+export function createJiraIssueTools(getClient: GetClient<AtlassianClient>): ToolDefinition[] {
   const tools = [
     searchIssuesTool,
     getIssueTool,
@@ -655,41 +657,13 @@ export function createJiraIssueTools(client: AtlassianClient | null): ToolDefini
     downloadAttachmentTool,
     deleteAttachmentTool,
   ];
-  if (!client) return unconfiguredDefinitions(tools);
-  const issues = createJiraIssuesClient(client);
-  const projects = createJiraProjectsClient(client);
-
-  const componentRejection = async (
-    project: string,
-    components: string[] | undefined,
-    outcome: string
-  ) => {
-    if (!components?.length) return undefined;
-    const known = (await projects.listComponents(project)).map((c) => c.name);
-    if (components.every((name) => known.includes(name))) return undefined;
-    return teachingErrorResult({
-      paramName: 'components',
-      correctValueTool: 'listComponents',
-      nextStep: `Project ${project} has no component with one of these names, so ${outcome}; Jira would otherwise create it in the project. Available components: ${known.join(', ') || 'none'}. Retry with names from that list.`,
-    });
-  };
-
-  const typeChangeNote = async (issue: string, type: string): Promise<string | undefined> => {
-    try {
-      const { status } = await issues.get(issue);
-      return status
-        ? ` ${issue} has status "${status}" and the requested type is "${type}".`
-        : undefined;
-    } catch {
-      return undefined;
-    }
-  };
-
-  const isSubtaskType = async (project: string, type: string) =>
-    (await projects.listIssueTypes(project)).some((t) => t.subtask && t.name === type);
+  const withJira = withDomain(getClient, (client) => ({
+    issues: createJiraIssuesClient(client),
+    projects: createJiraProjectsClient(client),
+  }));
 
   const handlers: Record<string, ToolDefinition['handler']> = {
-    searchIssues: withValidation(client, async (_c, params) => {
+    searchIssues: withJira(async ({ issues }, params) => {
       const { jql, max_results, next_page_token } = params as {
         jql: string;
         max_results?: number;
@@ -703,12 +677,12 @@ export function createJiraIssueTools(client: AtlassianClient | null): ToolDefini
       return jsonResult({ ...result, count: result.issues.length });
     }),
 
-    getIssue: withValidation(client, async (_c, params) => {
+    getIssue: withJira(async ({ issues }, params) => {
       const { issue } = params as { issue: string };
       return jsonResult({ issue: await issues.get(issue) });
     }),
 
-    createIssue: withValidation(client, async (_c, params) => {
+    createIssue: withJira(async ({ issues, projects }, params) => {
       const p = params as {
         project: string;
         type: string;
@@ -729,7 +703,7 @@ export function createJiraIssueTools(client: AtlassianClient | null): ToolDefini
       );
       if ('error' in description) return description.error;
       const outcome = 'nothing was created';
-      const unknownComponent = await componentRejection(p.project, p.components, outcome);
+      const unknownComponent = await componentRejection(projects, p.project, p.components, outcome);
       if (unknownComponent) return unknownComponent;
       try {
         return jsonResult({ issue: await issues.create(p) });
@@ -738,7 +712,7 @@ export function createJiraIssueTools(client: AtlassianClient | null): ToolDefini
         if (
           typeRefusal !== undefined &&
           p.parent === undefined &&
-          (await isSubtaskType(p.project, p.type))
+          (await isSubtaskType(projects, p.project, p.type))
         ) {
           return parentRejection(outcome, typeRefusal);
         }
@@ -749,7 +723,7 @@ export function createJiraIssueTools(client: AtlassianClient | null): ToolDefini
       }
     }),
 
-    updateIssue: withValidation(client, async (_c, params) => {
+    updateIssue: withJira(async ({ issues, projects }, params) => {
       const { issue, ...fields } = params as {
         issue: string;
         type?: string;
@@ -772,7 +746,12 @@ export function createJiraIssueTools(client: AtlassianClient | null): ToolDefini
       const outcome = 'nothing was changed';
       if (fields.components?.length) {
         const { project } = await issues.get(issue);
-        const unknownComponent = await componentRejection(project, fields.components, outcome);
+        const unknownComponent = await componentRejection(
+          projects,
+          project,
+          fields.components,
+          outcome
+        );
         if (unknownComponent) return unknownComponent;
       }
       try {
@@ -783,13 +762,13 @@ export function createJiraIssueTools(client: AtlassianClient | null): ToolDefini
           outcome,
           issueTypeLookup: `listIssueTypes with issue "${issue}"`,
           typeChangeNote: refusedType
-            ? await typeChangeNote(issue, fields.type as string)
+            ? await typeChangeNote(issues, issue, fields.type as string)
             : undefined,
         });
       }
     }),
 
-    deleteIssue: withValidation(client, async (_c, params) => {
+    deleteIssue: withJira(async ({ issues }, params) => {
       const { issue } = params as { issue: string };
       try {
         await issues.delete(issue);
@@ -819,7 +798,7 @@ export function createJiraIssueTools(client: AtlassianClient | null): ToolDefini
       return jsonResult({ deleted: true });
     }),
 
-    linkIssues: withValidation(client, async (_c, params) => {
+    linkIssues: withJira(async ({ issues }, params) => {
       const { issue, relation, target } = params as {
         issue: string;
         relation: string;
@@ -840,36 +819,36 @@ export function createJiraIssueTools(client: AtlassianClient | null): ToolDefini
       return jsonResult({ linked: true });
     }),
 
-    unlinkIssues: withValidation(client, async (_c, params) => {
+    unlinkIssues: withJira(async ({ issues }, params) => {
       const { link_id } = params as { link_id: string };
       await issues.unlinkIssues(link_id);
       return jsonResult({ unlinked: true });
     }),
 
-    listLinkTypes: withValidation(client, async () =>
+    listLinkTypes: withJira(async ({ issues }) =>
       listResult('link_types', await issues.listLinkTypes())
     ),
 
-    getTransitions: withValidation(client, async (_c, params) => {
+    getTransitions: withJira(async ({ issues }, params) => {
       const { issue } = params as { issue: string };
       return listResult('transitions', await issues.getTransitions(issue));
     }),
 
-    transitionIssue: withValidation(client, async (_c, params) => {
+    transitionIssue: withJira(async ({ issues }, params) => {
       const { issue, transition_id } = params as { issue: string; transition_id: string };
       await issues.transition(issue, transition_id);
       return jsonResult({ transitioned: true });
     }),
 
-    assignIssue: withValidation(client, async (_c, params) => {
+    assignIssue: withJira(async ({ issues }, params) => {
       const { issue, assignee } = params as { issue: string; assignee?: string | null };
       await issues.assign(issue, assignee ?? null);
       return jsonResult({ assigned: true });
     }),
 
-    getMyself: withValidation(client, async () => jsonResult({ user: await issues.getMyself() })),
+    getMyself: withJira(async ({ issues }) => jsonResult({ user: await issues.getMyself() })),
 
-    addAttachment: withValidation(client, async (_c, params) => {
+    addAttachment: withJira(async ({ issues }, params) => {
       const { issue, filename, file_path, content_type } = params as {
         issue: string;
         filename?: string;
@@ -886,7 +865,7 @@ export function createJiraIssueTools(client: AtlassianClient | null): ToolDefini
       });
     }),
 
-    downloadAttachment: withValidation(client, async (_c, params) => {
+    downloadAttachment: withJira(async ({ issues }, params) => {
       const { issue, attachment_id } = params as { issue: string; attachment_id: string };
       try {
         return jsonResult({ ...(await issues.downloadAttachment(issue, attachment_id)) });
@@ -900,7 +879,7 @@ export function createJiraIssueTools(client: AtlassianClient | null): ToolDefini
       }
     }),
 
-    deleteAttachment: withValidation(client, async (_c, params) => {
+    deleteAttachment: withJira(async ({ issues }, params) => {
       const { issue, attachment_id } = params as { issue: string; attachment_id: string };
       try {
         await issues.deleteAttachment(issue, attachment_id);
@@ -917,6 +896,41 @@ export function createJiraIssueTools(client: AtlassianClient | null): ToolDefini
   };
 
   return tools.map((tool) => ({ tool, handler: withDeclaredParams(tool, handlers[tool.name]) }));
+}
+
+async function componentRejection(
+  projects: JiraProjectsClient,
+  project: string,
+  components: string[] | undefined,
+  outcome: string
+) {
+  if (!components?.length) return undefined;
+  const known = (await projects.listComponents(project)).map((c) => c.name);
+  if (components.every((name) => known.includes(name))) return undefined;
+  return teachingErrorResult({
+    paramName: 'components',
+    correctValueTool: 'listComponents',
+    nextStep: `Project ${project} has no component with one of these names, so ${outcome}; Jira would otherwise create it in the project. Available components: ${known.join(', ') || 'none'}. Retry with names from that list.`,
+  });
+}
+
+async function isSubtaskType(projects: JiraProjectsClient, project: string, type: string) {
+  return (await projects.listIssueTypes(project)).some((t) => t.subtask && t.name === type);
+}
+
+async function typeChangeNote(
+  issues: JiraIssuesClient,
+  issue: string,
+  type: string
+): Promise<string | undefined> {
+  try {
+    const { status } = await issues.get(issue);
+    return status
+      ? ` ${issue} has status "${status}" and the requested type is "${type}".`
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function translateWriteRejection(error: unknown, context: WriteContext) {

@@ -11,10 +11,11 @@ import {
   META_KEYS,
   READ_ONLY_ANNOTATIONS,
   WRITE_ANNOTATIONS,
+  type GetClient,
 } from '@speedwave/mcp-shared';
-import { AtlassianClient } from '../client.js';
+import type { AtlassianClient } from '../client.js';
 import { createConfluencePagesClient } from '../domains/confluence-pages.js';
-import { toStorageBodyInput, unconfiguredDefinitions, withValidation } from './validation.js';
+import { toStorageBodyInput, withDomain } from './validation.js';
 
 const searchPagesTool: Tool = {
   name: 'searchPages',
@@ -230,38 +231,29 @@ const getPageChildrenTool: Tool = {
 
 /**
  * Build the Confluence page tool definitions.
- * @param client - The Atlassian client (`null` when not configured).
+ * @param getClient - Reads the credential files and returns the current Atlassian client.
  */
-export function createConfluencePageTools(client: AtlassianClient | null): ToolDefinition[] {
-  const tools = [
-    searchPagesTool,
-    getPageTool,
-    getPageByTitleTool,
-    createPageTool,
-    updatePageTool,
-    getPageChildrenTool,
-  ];
-  if (!client) return unconfiguredDefinitions(tools);
-  const pages = createConfluencePagesClient(client);
+export function createConfluencePageTools(getClient: GetClient<AtlassianClient>): ToolDefinition[] {
+  const withPages = withDomain(getClient, createConfluencePagesClient);
 
   const definitions: ToolDefinition[] = [
     {
       tool: searchPagesTool,
-      handler: withValidation(client, async (_c, params) => {
+      handler: withPages(async (pages, params) => {
         const { cql, limit } = params as { cql: string; limit?: number };
         return jsonResult({ pages: await pages.search({ cql, limit }) });
       }),
     },
     {
       tool: getPageTool,
-      handler: withValidation(client, async (_c, params) => {
+      handler: withPages(async (pages, params) => {
         const { pageId, includeBody } = params as { pageId: string; includeBody?: boolean };
         return jsonResult({ page: await pages.get(pageId, { includeBody }) });
       }),
     },
     {
       tool: getPageByTitleTool,
-      handler: withValidation(client, async (_c, params) => {
+      handler: withPages(async (pages, params) => {
         const { spaceKey, title, includeBody } = params as {
           spaceKey: string;
           title: string;
@@ -272,7 +264,7 @@ export function createConfluencePageTools(client: AtlassianClient | null): ToolD
     },
     {
       tool: createPageTool,
-      handler: withValidation(client, async (_c, params) => {
+      handler: withPages(async (pages, params) => {
         const p = params as {
           spaceKey: string;
           title: string;
@@ -292,7 +284,7 @@ export function createConfluencePageTools(client: AtlassianClient | null): ToolD
     },
     {
       tool: updatePageTool,
-      handler: withValidation(client, async (_c, params) => {
+      handler: withPages(async (pages, params) => {
         const p = params as {
           pageId: string;
           title?: string;
@@ -310,7 +302,7 @@ export function createConfluencePageTools(client: AtlassianClient | null): ToolD
     },
     {
       tool: getPageChildrenTool,
-      handler: withValidation(client, async (_c, params) => {
+      handler: withPages(async (pages, params) => {
         const { pageId, limit } = params as { pageId: string; limit?: number };
         return jsonResult({ pages: await pages.getChildren(pageId, { limit }) });
       }),

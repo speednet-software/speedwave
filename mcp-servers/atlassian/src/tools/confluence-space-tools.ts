@@ -10,10 +10,11 @@ import {
   withDeclaredParams,
   META_KEYS,
   READ_ONLY_ANNOTATIONS,
+  type GetClient,
 } from '@speedwave/mcp-shared';
-import { AtlassianClient } from '../client.js';
+import type { AtlassianClient } from '../client.js';
 import { createConfluenceSpacesClient } from '../domains/confluence-spaces.js';
-import { unconfiguredDefinitions, withValidation } from './validation.js';
+import { withDomain } from './validation.js';
 
 const listSpacesTool: Tool = {
   name: 'listSpaces',
@@ -75,26 +76,26 @@ const getSpaceTool: Tool = {
 };
 
 /**
- * Build the Confluence space tool definitions; `client` is `null` when not configured.
- * @param client - The Atlassian client (`null` when not configured).
+ * Build the Confluence space tool definitions.
+ * @param getClient - Reads the credential files and returns the current Atlassian client.
  * @returns Tool definitions for Confluence spaces.
  */
-export function createConfluenceSpaceTools(client: AtlassianClient | null): ToolDefinition[] {
-  const tools = [listSpacesTool, getSpaceTool];
-  if (!client) return unconfiguredDefinitions(tools);
-  const spaces = createConfluenceSpacesClient(client);
+export function createConfluenceSpaceTools(
+  getClient: GetClient<AtlassianClient>
+): ToolDefinition[] {
+  const withSpaces = withDomain(getClient, createConfluenceSpacesClient);
 
   const definitions: ToolDefinition[] = [
     {
       tool: listSpacesTool,
-      handler: withValidation(client, async (_c, params) => {
+      handler: withSpaces(async (spaces, params) => {
         const { keys, limit } = params as { keys?: string[]; limit?: number };
         return jsonResult({ spaces: await spaces.list({ keys, limit }) });
       }),
     },
     {
       tool: getSpaceTool,
-      handler: withValidation(client, async (_c, params) => {
+      handler: withSpaces(async (spaces, params) => {
         const { spaceKey } = params as { spaceKey: string };
         return jsonResult({ space: await spaces.getByKey(spaceKey) });
       }),

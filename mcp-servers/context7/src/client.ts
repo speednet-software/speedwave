@@ -4,6 +4,7 @@
  */
 
 import { request, Dispatcher } from 'undici';
+import type { CredentialFields, Credentials } from '@speedwave/mcp-shared';
 import {
   BASE_URL,
   MAX_OUTPUT_TOKENS,
@@ -380,4 +381,22 @@ async function readBodyLimited(
     chunks.push(buf);
   }
   return Buffer.concat(chunks).toString('utf-8');
+}
+
+export const CONTEXT7_CREDENTIALS: CredentialFields = { required: [], optional: ['api_key'] };
+
+/**
+ * Builds the Context7 client from the credential values.
+ * @param credentials - Values read for {@link CONTEXT7_CREDENTIALS}
+ */
+export function createContext7Client(credentials: Credentials): Context7Client {
+  return new Context7Client({ apiKey: credentials.api_key });
+}
+
+/**
+ * Message of a failed tool call.
+ * @param error - Anything thrown while reading the credentials or calling Context7
+ */
+export function formatContext7Error(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }

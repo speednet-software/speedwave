@@ -3,71 +3,35 @@
  * @module mcp-atlassian/auth
  */
 
-import { promises as fs } from 'node:fs';
-import path from 'node:path';
-import { ts, withSetupGuidance, tokensDir } from '@speedwave/mcp-shared';
+import { withSetupGuidance, type CredentialFields, type Credentials } from '@speedwave/mcp-shared';
 import type { AtlassianConfig } from './types.js';
 
-/** Required credential file names. */
-const REQUIRED_FILES = ['site_url', 'email', 'api_token'] as const;
+export const ATLASSIAN_CREDENTIALS: CredentialFields = {
+  required: ['site_url', 'email', 'api_token'],
+  optional: ['jira_project_keys', 'confluence_space_keys'],
+};
 
 /**
- * Read and trim a required credential file; `null` (guidance-logged) if missing/empty — "not configured" mode, not a crash.
- * @param name - Credential file name under `tokensDir()`.
- * @returns The trimmed value, or `null` if missing/empty.
+ * Build the worker configuration from the credential values.
+ * @param credentials - Values read from the tokens directory.
  */
-async function readRequired(name: string): Promise<string | null> {
-  try {
-    const value = (await fs.readFile(path.join(tokensDir(), name), 'utf-8')).trim();
-    if (!value) {
-      console.warn(`${ts()} ${withSetupGuidance(`Atlassian credential '${name}' is empty.`)}`);
-      return null;
-    }
-    return value;
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException)?.code;
-    if (code === 'ENOENT') {
-      console.warn(
-        `${ts()} ${withSetupGuidance(`Atlassian credential '${name}' is not configured.`)}`
-      );
-    } else {
-      console.warn(`${ts()} Failed to read Atlassian credential '${name}': ${error}`);
-    }
-    return null;
+export function atlassianConfig(credentials: Credentials): AtlassianConfig {
+  const siteUrl = normalizeSiteUrl(credentials.site_url);
+  if (!siteUrl) {
+    throw new Error(
+      withSetupGuidance("Atlassian 'site_url' must be an https://*.atlassian.net URL.")
+    );
   }
+  return {
+    siteUrl,
+    email: credentials.email,
+    apiToken: credentials.api_token,
+    jiraProjectKeys: parseKeys(credentials.jira_project_keys),
+    confluenceSpaceKeys: parseKeys(credentials.confluence_space_keys),
+  };
 }
 
-/**
- * Read an optional allowlist file (comma/whitespace-separated); missing/empty yields an empty list (unrestricted).
- * Returns deduplicated, trimmed, upper-cased keys (Atlassian keys are upper-case).
- * @param name - Allowlist file name under `tokensDir()`.
- * @returns Deduplicated, trimmed, upper-cased keys.
- */
-async function readAllowlist(name: string): Promise<string[]> {
-  try {
-    const raw = (await fs.readFile(path.join(tokensDir(), name), 'utf-8')).trim();
-    if (!raw) return [];
-    const keys = raw
-      .split(/[\s,]+/)
-      .map((k) => k.trim().toUpperCase())
-      .filter((k) => k.length > 0);
-    return [...new Set(keys)];
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException)?.code;
-    if (code !== 'ENOENT') {
-      console.warn(`${ts()} Failed to read Atlassian allowlist '${name}': ${error}`);
-    }
-    return [];
-  }
-}
-
-/**
- * Validate and normalise the site URL: must be `https://`, host must end in `.atlassian.net`
- * (Cloud only, not Server/Data Center), no path/query/fragment.
- * @param raw - The raw site URL string to validate.
- * @returns `https://host`, or `null` if invalid.
- */
-export function normalizeSiteUrl(raw: string): string | null {
+function normalizeSiteUrl(raw: string): string | null {
   let url: URL;
   try {
     url = new URL(raw);
@@ -82,28 +46,10 @@ export function normalizeSiteUrl(raw: string): string | null {
   return `https://${host}`;
 }
 
-/**
- * Load the full Atlassian worker configuration from `/tokens`.
- * @returns Resolved config, or `null` if any required credential is missing/invalid.
- */
-export async function readCredentials(): Promise<AtlassianConfig | null> {
-  const [siteUrlRaw, email, apiToken] = await Promise.all(REQUIRED_FILES.map(readRequired));
-  if (!siteUrlRaw || !email || !apiToken) return null;
-
-  const siteUrl = normalizeSiteUrl(siteUrlRaw);
-  if (!siteUrl) {
-    console.warn(
-      `${ts()} ${withSetupGuidance(
-        `Atlassian 'site_url' must be an https://*.atlassian.net URL (got: ${siteUrlRaw}).`
-      )}`
-    );
-    return null;
-  }
-
-  const [jiraProjectKeys, confluenceSpaceKeys] = await Promise.all([
-    readAllowlist('jira_project_keys'),
-    readAllowlist('confluence_space_keys'),
-  ]);
-
-  return { siteUrl, email, apiToken, jiraProjectKeys, confluenceSpaceKeys };
+function parseKeys(raw: string | undefined): string[] {
+  const keys = (raw ?? '')
+    .split(/[\s,]+/)
+    .map((k) => k.trim().toUpperCase())
+    .filter((k) => k.length > 0);
+  return [...new Set(keys)];
 }

@@ -3,8 +3,8 @@
  * @module mcp-atlassian/tools
  */
 
-import { type ToolDefinition } from '@speedwave/mcp-shared';
-import { AtlassianClient } from '../client.js';
+import type { GetClient, ToolDefinition } from '@speedwave/mcp-shared';
+import type { AtlassianClient } from '../client.js';
 import { createJiraIssueTools } from './jira-issue-tools.js';
 import { createJiraCommentTools } from './jira-comment-tools.js';
 import { createJiraProjectTools } from './jira-project-tools.js';
@@ -15,17 +15,17 @@ import { createConfluenceContentTools } from './confluence-content-tools.js';
 
 /**
  * Build the full list of Atlassian tool definitions.
- * @param client - The Atlassian client (`null` when not configured — every handler then errors).
+ * @param getClient - Reads the credential files and returns the current Atlassian client.
  */
-export function createToolDefinitions(client: AtlassianClient | null): ToolDefinition[] {
+export function createToolDefinitions(getClient: GetClient<AtlassianClient>): ToolDefinition[] {
   return [
-    ...createJiraIssueTools(client),
-    ...createJiraCommentTools(client),
-    ...createJiraProjectTools(client),
-    ...createJiraAgileTools(client),
-    ...createConfluenceSpaceTools(client),
-    ...createConfluencePageTools(client),
-    ...createConfluenceContentTools(client),
+    ...createJiraIssueTools(getClient),
+    ...createJiraCommentTools(getClient),
+    ...createJiraProjectTools(getClient),
+    ...createJiraAgileTools(getClient),
+    ...createConfluenceSpaceTools(getClient),
+    ...createConfluencePageTools(getClient),
+    ...createConfluenceContentTools(getClient),
   ];
 }
 

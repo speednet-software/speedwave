@@ -1,14 +1,10 @@
 /**
- * Verifies mcp-context7 reads MCP_CONTEXT7_AUTH_TOKEN before starting, loads the optional
- * /tokens/api_key when present, and falls back to anonymous mode when the key is absent.
+ * Verifies mcp-context7 reads MCP_CONTEXT7_AUTH_TOKEN before starting.
  */
 
 import { describe, it, expect } from 'vitest';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { chmod, mkdtemp, writeFile, rm } from 'node:fs/promises';
-import { tmpdir, platform } from 'node:os';
-import { join } from 'node:path';
 
 const exec = promisify(execFile);
 
@@ -39,67 +35,4 @@ describe('context7 auth enforcement', () => {
     expect(result.code).toBe(1);
     expect(result.stderr).toContain('MCP_CONTEXT7_AUTH_TOKEN is required');
   }, 10_000);
-});
-
-describe('context7 optional API key', () => {
-  let dir: string;
-
-  it('starts in anonymous mode when /tokens/api_key is absent', async () => {
-    dir = await mkdtemp(join(tmpdir(), 'mcp-context7-test-'));
-    try {
-      const result = await runWorker({
-        MCP_CONTEXT7_AUTH_TOKEN: 'test-token',
-        TOKENS_DIR: dir,
-        PORT: '0',
-      });
-      expect(result.stdout + result.stderr).toMatch(/anonymous mode/);
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
-  }, 10_000);
-
-  it('loads key when /tokens/api_key has content', async () => {
-    dir = await mkdtemp(join(tmpdir(), 'mcp-context7-test-'));
-    try {
-      await writeFile(join(dir, 'api_key'), 'ctx7sk_dummy\n');
-      const result = await runWorker({
-        MCP_CONTEXT7_AUTH_TOKEN: 'test-token',
-        TOKENS_DIR: dir,
-        PORT: '0',
-      });
-      expect(result.stdout + result.stderr).toMatch(/API key loaded/);
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
-  }, 10_000);
-
-  it('trims trailing whitespace from api_key — end-to-end via loadToken', async () => {
-    const { loadToken } = await import('@speedwave/mcp-shared');
-    dir = await mkdtemp(join(tmpdir(), 'mcp-context7-test-'));
-    try {
-      await writeFile(join(dir, 'api_key'), '  ctx7sk_padded  \n\n');
-      const value = await loadToken(join(dir, 'api_key'));
-      expect(value).toBe('ctx7sk_padded');
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
-  });
-
-  it('rethrows on EACCES — never silently falls back to anonymous on a real misconfig', async () => {
-    if (platform() === 'win32') return;
-    if (typeof process.getuid === 'function' && process.getuid() === 0) return;
-
-    dir = await mkdtemp(join(tmpdir(), 'mcp-context7-test-'));
-    try {
-      const path = join(dir, 'api_key');
-      await writeFile(path, 'ctx7sk_secret');
-      await chmod(path, 0o000);
-
-      const { loadToken } = await import('@speedwave/mcp-shared');
-      await expect(loadToken(path)).rejects.toThrow(/Permission denied/);
-    } finally {
-      await chmod(join(dir, 'api_key'), 0o600).catch(() => undefined);
-      await rm(dir, { recursive: true, force: true });
-    }
-  });
 });
