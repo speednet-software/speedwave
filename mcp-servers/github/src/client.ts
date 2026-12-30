@@ -113,14 +113,12 @@ function decodeDiffData(data: unknown): string {
   return String(data ?? '');
 }
 
-/** Generic shape of an Octokit RequestError used by formatError. */
 interface OctokitErrorLike {
   status?: number;
   message?: string;
   response?: { headers?: Record<string, string | undefined> };
 }
 
-/** Coarse category of a GitHub API failure — shared by `formatError`. */
 type ErrorCategory =
   'auth' | 'permission' | 'not_found' | 'validation' | 'network' | 'server' | 'unknown';
 

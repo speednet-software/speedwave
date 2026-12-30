@@ -1,7 +1,3 @@
-/**
- * Tests for the withValidation wrapper (client lookup + error formatting).
- */
-
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { inspect } from 'node:util';
 import { withValidation, withNumericForgiveness, withOwnerRepoForgiveness } from './validation.js';

@@ -1,5 +1,3 @@
-/** Validation helpers for GitHub tool parameters (via shared {@link withClientGetter}). */
-
 import {
   withClientGetter,
   type GetClient,

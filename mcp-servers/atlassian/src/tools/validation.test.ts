@@ -1,7 +1,3 @@
-/**
- * Tests for the `withDomain` tool-handler wrapper.
- */
-
 import { describe, it, expect, vi } from 'vitest';
 import { withDomain } from './validation.js';
 import type { AtlassianClient } from '../client.js';

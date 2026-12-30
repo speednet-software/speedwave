@@ -1,7 +1,3 @@
-/**
- * Verifies mcp-context7 reads MCP_CONTEXT7_AUTH_TOKEN before starting.
- */
-
 import { describe, it, expect } from 'vitest';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';

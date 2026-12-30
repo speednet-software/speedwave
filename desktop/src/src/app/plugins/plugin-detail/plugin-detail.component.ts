@@ -766,11 +766,6 @@ export class PluginDetailComponent implements OnInit, OnDestroy {
     this.cdr.markForCheck();
   }
 
-  /**
-   * Subscribes to `plugin_oauth_progress`; updates status/redirect and reloads
-   * the plugin (configured badge) + requests a restart on success.
-   * @param slug - the plugin slug whose flow to track
-   */
   private subscribePluginOAuthProgress(slug: string): Promise<() => void> {
     return this.tauri
       .listen<OAuthProgressEvent>('plugin_oauth_progress', async (event) => {

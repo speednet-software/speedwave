@@ -1,7 +1,3 @@
-/**
- * Validation helpers for GitLab tool parameters.
- */
-
 import {
   withClientGetter,
   type GetClient,

@@ -1,8 +1,3 @@
-/**
- * Tests for the withValidation wrapper (client lookup, numeric-id
- * normalization, and error formatting).
- */
-
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { inspect } from 'node:util';
 import { withValidation } from './validation.js';

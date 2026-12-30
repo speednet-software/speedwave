@@ -1,8 +1,3 @@
-/**
- * Isolated Redmine API client for mcp-redmine worker (API key only).
- * Instance methods throw on API failure.
- */
-
 import axios, { AxiosInstance, AxiosError, InternalAxiosRequestConfig } from 'axios';
 import {
   TIMEOUTS,

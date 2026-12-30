@@ -1,7 +1,3 @@
-/**
- * Tests for Atlassian credential mapping and the auth-token wiring.
- */
-
 import { describe, it, expect, afterEach } from 'vitest';
 import http from 'node:http';
 import { createMCPServer } from '@speedwave/mcp-shared';

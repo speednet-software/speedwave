@@ -1,8 +1,3 @@
-/**
- * Tests for AtlassianClient — auth header, retry policy, error formatting,
- * and `createAtlassianClient`. `axios` is mocked.
- */
-
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { AxiosRequestConfig } from 'axios';
 
