@@ -227,8 +227,11 @@ impl Shared {
     }
 
     fn accept(self: &Arc<Self>, event: StreamEvent) {
-        self.awaited.store(!event.ends_awaiting(), Ordering::SeqCst);
+        if event.starts_turn() {
+            self.awaited.store(true, Ordering::SeqCst);
+        }
         if event.ends_awaiting() {
+            self.awaited.store(false, Ordering::SeqCst);
             self.turn_open.store(false, Ordering::SeqCst);
         }
         if let StreamEvent::SystemInit { model, .. } = &event {

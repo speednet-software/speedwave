@@ -539,6 +539,21 @@ fn an_end_between_turns_surfaces_no_error() {
 }
 
 #[test]
+fn an_error_between_turns_does_not_make_a_later_end_unexpected() {
+    let (_session, mut events, mut adapter) = started(fast());
+    adapter.say(r#"{"type":"turn_end","total_cost":null,"usage":null}"#);
+    assert_eq!(next_stream(&mut events)["chunk_type"], "Result");
+    adapter.say(r#"{"type":"error","content":"slow down"}"#);
+    assert_eq!(next_stream(&mut events)["chunk_type"], "Error");
+
+    adapter.say(r#"{"type":"session_ended","exit_code":0}"#);
+    match next(&mut events) {
+        SessionEvent::Ended(end) => assert!(!end.error_surfaced),
+        other => panic!("expected the end, got {other:?}"),
+    }
+}
+
+#[test]
 fn a_requested_stop_ends_the_events_without_an_error() {
     let (session, mut events, _adapter) = started(fast());
     session.stop();
