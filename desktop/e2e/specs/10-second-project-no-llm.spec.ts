@@ -11,7 +11,13 @@
  * All assertions use data-testid attributes, never UX-volatile text.
  */
 
-import { makeDefaultProject, defaultProjectSlug } from '../helpers/projects';
+import {
+  makeDefaultProject,
+  defaultProjectSlug,
+  openTabIn,
+  closeActiveTabByShortcut,
+} from '../helpers/projects';
+import { waitForShellReady } from '../helpers/shell';
 
 const SECOND_PROJECT_NAME = 'e2e-second';
 
@@ -20,6 +26,36 @@ describe('No-LLM Chat Gating (second project)', function () {
     this.timeout(180_000);
     await makeDefaultProject(SECOND_PROJECT_NAME);
     expect(await defaultProjectSlug()).toBe(SECOND_PROJECT_NAME);
+    // makeDefaultProject does not move the chat: open a tab in the project from the
+    // tab bar of the e2e-test tab, before the new tab blocks and hides the bar.
+    await (await $('[data-testid="nav-chat"]')).click();
+    await $('[data-testid="chat-tabs"]').waitForExist({
+      timeout: 30_000,
+      timeoutMsg: 'chat tab bar never appeared: the active tab must not be in a blocked project',
+    });
+    await openTabIn(SECOND_PROJECT_NAME);
+  });
+
+  after(async function () {
+    this.timeout(60_000);
+    // The blocked tab hides the tab bar, so it closes with the shell shortcut. Later specs
+    // (11, 15, 18, 22) expect the chat to show e2e-test's tab only.
+    await waitForShellReady();
+    await (await $('[data-testid="nav-chat"]')).click();
+    await browser.waitUntil(
+      async () => {
+        if (!(await $('[data-testid="chat-view-no-provider"]').isExisting())) {
+          return await $('[data-testid="chat-view"]').isExisting();
+        }
+        await closeActiveTabByShortcut();
+        return false;
+      },
+      {
+        timeout: 30_000,
+        interval: 1_000,
+        timeoutMsg: `the tab of the no-provider project '${SECOND_PROJECT_NAME}' did not close`,
+      }
+    );
   });
 
   it('blocks /chat with the choose-a-provider surface', async function () {

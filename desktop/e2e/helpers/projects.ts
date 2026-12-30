@@ -78,7 +78,8 @@ export async function ensureProjectRunning(
   await waitForHealthy(project);
 }
 
-async function openTabIn(project: string): Promise<void> {
+/** Opens a chat tab in a project through the new-tab menu; needs the tab bar (an unblocked active tab). */
+export async function openTabIn(project: string): Promise<void> {
   if (!(await $('[data-testid="chat-tabs-new-menu"]').isEnabled())) {
     throw new Error(`cannot open a tab in '${project}': the chat tab limit is reached`);
   }
@@ -101,11 +102,20 @@ async function openTabIn(project: string): Promise<void> {
   );
 }
 
-async function closeOpenedTab(tabsBefore: number, project: string): Promise<void> {
+/**
+ * Waits for a freshly opened tab and closes the active one with its close button.
+ * Needs the tab bar: it is hidden once the active tab's project is blocked
+ * (no_provider, auth_required, apply_required), so call it while the project is starting.
+ */
+export async function closeOpenedTab(tabsBefore: number, project: string): Promise<void> {
   let opened = false;
+  let blocked = false;
   await browser.waitUntil(
     async () => {
-      if (!(await $('[data-testid="chat-tabs"]').isExisting())) return true;
+      if (!(await $('[data-testid="chat-tabs"]').isExisting())) {
+        blocked = true;
+        return true;
+      }
       if ((await chatTabCount()) <= tabsBefore) return opened;
       opened = true;
       const close = await $(
@@ -120,6 +130,24 @@ async function closeOpenedTab(tabsBefore: number, project: string): Promise<void
       timeoutMsg: `the tab opened in '${project}' did not open and close`,
     }
   );
+  if (blocked) {
+    throw new Error(
+      `the tab bar disappeared before the tab opened in '${project}' was closed: its project is blocked and the tab stays open`
+    );
+  }
+}
+
+/**
+ * Closes the active tab with Ctrl/Cmd+W, dispatched on the document: the shell handles the
+ * shortcut there, and a native "Close Window" accelerator (macOS default menu) never sees it.
+ * Works while the tab bar is hidden; the shell ignores it when only one tab is open.
+ */
+export async function closeActiveTabByShortcut(): Promise<void> {
+  await browser.execute(() => {
+    document.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'w', ctrlKey: true, bubbles: true, cancelable: true })
+    );
+  });
 }
 
 async function chatTabCount(): Promise<number> {

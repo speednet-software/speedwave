@@ -10,6 +10,7 @@ import {
   openProjects,
   projectRegistered,
   makeDefaultProject,
+  closeOpenedTab,
 } from '../helpers/projects';
 import { FLAKY_STEP_RETRIES, waitForShellReady } from '../helpers/shell';
 import { invokeCommand } from '../helpers/tauri-invoke';
@@ -105,6 +106,18 @@ describe('Project Management', function () {
       await clearDialogMock();
     });
 
+    it('closes the tab the add opened while the new project is still starting', async function () {
+      this.timeout(60_000);
+
+      await waitForShellReady();
+      await (await $('[data-testid="nav-chat"]')).click();
+      await $('[data-testid="chat-tabs"]').waitForExist({
+        timeout: 30_000,
+        timeoutMsg: `chat tab bar never appeared: '${SECOND_PROJECT_NAME}' is already blocked, its tab cannot be closed`,
+      });
+      await closeOpenedTab(1, SECOND_PROJECT_NAME);
+    });
+
     it('should list both projects in the project list', async function () {
       this.timeout(60_000);
 
@@ -126,7 +139,7 @@ describe('Project Management', function () {
       );
     });
 
-    it('starts the containers of the new no-provider project (its tab opened)', async function () {
+    it('starts the containers of the new no-provider project (its tab closed)', async function () {
       this.timeout(180_000);
       await waitForHealthy(SECOND_PROJECT_NAME);
       expect(await containersRunning(SECOND_PROJECT_NAME)).toBe(true);
