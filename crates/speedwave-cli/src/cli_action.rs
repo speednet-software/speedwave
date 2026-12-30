@@ -212,7 +212,7 @@ mod tests {
             CliAction::SettingsSchema(SchemaKind::Managed),
             CliAction::SettingsUnset {
                 scope: Scope::Machine,
-                path: "active_project".to_string(),
+                path: "default_project".to_string(),
             },
         ];
         assert!(unnamed.iter().all(|a| a.explicit_project().is_none()));

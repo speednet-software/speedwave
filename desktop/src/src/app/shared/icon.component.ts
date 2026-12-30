@@ -35,7 +35,11 @@ export type IconName =
   | 'stop'
   | 'lock'
   | 'globe'
-  | 'screen';
+  | 'screen'
+  | 'folder'
+  | 'star'
+  | 'star-filled'
+  | 'grip';
 
 /**
  * Inline SVG icon, glyphs from the terminal-minimal mockup: nav/action icons use `stroke-width="1.75"`
@@ -193,6 +197,26 @@ export type IconName =
           <rect x="3" y="4" width="18" height="13" rx="2" />
           <path d="M8 21h8M12 17v4" />
           <path d="m11 8 4 3-2 .5-1 2-1-5.5Z" />
+        }
+        @case ('folder') {
+          <path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+        }
+        @case ('star') {
+          <path d="m12 3 2.7 5.6 6.1.8-4.5 4.2 1.1 6-5.4-3-5.4 3 1.1-6-4.5-4.2 6.1-.8z" />
+        }
+        @case ('star-filled') {
+          <path
+            fill="currentColor"
+            d="m12 3 2.7 5.6 6.1.8-4.5 4.2 1.1 6-5.4-3-5.4 3 1.1-6-4.5-4.2 6.1-.8z"
+          />
+        }
+        @case ('grip') {
+          <circle cx="9" cy="6" r="1.3" fill="currentColor" />
+          <circle cx="15" cy="6" r="1.3" fill="currentColor" />
+          <circle cx="9" cy="12" r="1.3" fill="currentColor" />
+          <circle cx="15" cy="12" r="1.3" fill="currentColor" />
+          <circle cx="9" cy="18" r="1.3" fill="currentColor" />
+          <circle cx="15" cy="18" r="1.3" fill="currentColor" />
         }
         @case ('pencil') {
           <path

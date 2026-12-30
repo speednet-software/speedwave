@@ -82,8 +82,8 @@ describe('LlmProviderComponent first provider of a project', () => {
     }).compileComponents();
     TestBed.inject(AnthropicModelsService).resetForTesting();
     projectState = TestBed.inject(ProjectStateService);
-    projectState.activeProject.set('proj');
-    projectState.status.set('no_provider');
+    projectState.bootProject.set('proj');
+    projectState.setStatus('proj', 'no_provider');
     fixture = TestBed.createComponent(LlmProviderComponent);
     component = fixture.componentInstance;
     fixture.componentRef.setInput('activeProject', 'proj');

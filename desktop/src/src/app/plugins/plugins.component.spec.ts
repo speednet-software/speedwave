@@ -71,7 +71,7 @@ function setupMockTauri(mockTauri: MockTauriService): void {
       case 'list_projects':
         return {
           projects: [{ name: 'test-project', dir: '/tmp/test' }],
-          active_project: 'test-project',
+          default_project: 'test-project',
         };
       case 'get_plugins':
         return cloneMockPlugins();
@@ -100,11 +100,12 @@ describe('PluginsComponent', () => {
     }).compileComponents();
 
     projectState = TestBed.inject(ProjectStateService);
-    projectState.activeProject.set('test-project');
-    projectState.status.set('ready');
+    projectState.defaultProject.set('test-project');
+    projectState.setStatus(projectState.defaultProject() ?? '', 'ready');
     refreshSpy = vi.spyOn(TestBed.inject(PendingChangesService), 'refresh').mockResolvedValue();
 
     fixture = TestBed.createComponent(PluginsComponent);
+    fixture.componentRef.setInput('project', 'test-project');
     component = fixture.componentInstance;
   });
 
@@ -122,28 +123,20 @@ describe('PluginsComponent', () => {
     expect(fixture.nativeElement.querySelector('app-pending-changes-bar')).toBeNull();
   });
 
-  it('should load active project and plugins on init', async () => {
+  it('should load the plugins of the project on init', async () => {
     await component.ngOnInit();
-    expect(component.activeProject).toBe('test-project');
+    expect(component.project()).toBe('test-project');
     expect(component.plugins).toHaveLength(2);
   });
 
   it('should set error when loadPlugins fails', async () => {
     mockTauri.invokeHandler = async (cmd: string) => {
-      if (cmd === 'list_projects') return { projects: [], active_project: 'test' };
+      if (cmd === 'list_projects') return { projects: [], default_project: 'test' };
       if (cmd === 'get_plugins') throw new Error('network error');
       return undefined;
     };
     await component.ngOnInit();
     expect(component.error).toBe('network error');
-  });
-
-  it('should not load plugins without active project', async () => {
-    const projectState = TestBed.inject(ProjectStateService);
-    projectState.activeProject.set(null);
-    const invokeSpy = vi.spyOn(mockTauri, 'invoke');
-    await component.ngOnInit();
-    expect(invokeSpy).not.toHaveBeenCalledWith('get_plugins', expect.anything());
   });
 
   describe('toggleExpand()', () => {
@@ -234,7 +227,7 @@ describe('PluginsComponent', () => {
         if (cmd === 'list_projects')
           return {
             projects: [{ name: 'test-project', dir: '/tmp/test' }],
-            active_project: 'test-project',
+            default_project: 'test-project',
           };
         if (cmd === 'get_plugins')
           return {
@@ -377,12 +370,28 @@ describe('PluginsComponent', () => {
         if (cmd === 'list_projects')
           return {
             projects: [{ name: 'test-project', dir: '/tmp/test' }],
-            active_project: 'test-project',
+            default_project: 'test-project',
           };
         if (cmd === 'get_plugins') return cloneMockPlugins();
         return undefined;
       };
     }
+
+    it('installs into the project of the view, not the default project', async () => {
+      fixture.componentRef.setInput('project', 'resql');
+      await component.ngOnInit();
+      projectState.defaultProject.set('test-project');
+      openMock.mockResolvedValue('/tmp/example-plugin-1.0.0.zip');
+      mockTauri.invokeHandler = defaultInstallHandler();
+      const invokeSpy = vi.spyOn(mockTauri, 'invoke');
+
+      await component.installPlugin();
+
+      const installs = invokeSpy.mock.calls.filter(([cmd]) => cmd === 'install_plugin');
+      expect(installs).toEqual([
+        ['install_plugin', { zipPath: '/tmp/example-plugin-1.0.0.zip', project: 'resql' }],
+      ]);
+    });
 
     it('peeks the manifest then invokes install_plugin', async () => {
       await component.ngOnInit();
@@ -395,6 +404,7 @@ describe('PluginsComponent', () => {
       });
       expect(invokeSpy).toHaveBeenCalledWith('install_plugin', {
         zipPath: '/tmp/example-plugin-1.0.0.zip',
+        project: 'test-project',
       });
       expect(component.success).toBe('Plugin installed');
       expect(refreshSpy).toHaveBeenCalledWith();
@@ -447,7 +457,7 @@ describe('PluginsComponent', () => {
         if (cmd === 'list_projects')
           return {
             projects: [{ name: 'test-project', dir: '/tmp/test' }],
-            active_project: 'test-project',
+            default_project: 'test-project',
           };
         if (cmd === 'get_plugins') return cloneMockPlugins();
         return undefined;
@@ -549,7 +559,7 @@ describe('PluginsComponent', () => {
         if (cmd === 'list_projects')
           return Promise.resolve({
             projects: [{ name: 'test-project', dir: '/tmp/test' }],
-            active_project: 'test-project',
+            default_project: 'test-project',
           });
         return Promise.resolve(undefined);
       };
@@ -586,56 +596,37 @@ describe('PluginsComponent', () => {
     });
   });
 
-  describe('project_switch_succeeded event', () => {
-    it('reloads active project and plugins on project_switch_succeeded', async () => {
-      const projectState = TestBed.inject(ProjectStateService);
-      await projectState.init();
+  describe('project of the view', () => {
+    it('reads the plugins of the project it is given', async () => {
+      fixture.componentRef.setInput('project', 'resql');
+      const invokeSpy = vi.spyOn(mockTauri, 'invoke');
+
       await component.ngOnInit();
-      expect(component.activeProject).toBe('test-project');
 
-      mockTauri.invokeHandler = async (cmd: string) => {
-        switch (cmd) {
-          case 'list_projects':
-            return {
-              projects: [{ name: 'other-project', dir: '/tmp/other' }],
-              active_project: 'other-project',
-            };
-          case 'get_plugins':
-            return { plugins: [] };
-          default:
-            return undefined;
-        }
-      };
-
-      mockTauri.dispatchEvent('project_switch_succeeded', { project: 'other-project' });
-      await fixture.whenStable();
-      expect(component.activeProject).toBe('other-project');
-      expect(component.plugins).toHaveLength(0);
+      expect(invokeSpy).toHaveBeenCalledWith('get_plugins', { project: 'resql' });
     });
 
-    it('cleans up project ready listener on destroy', async () => {
-      const projectState = TestBed.inject(ProjectStateService);
-      await projectState.init();
+    it('toggles a plugin in the project it is given', async () => {
+      fixture.componentRef.setInput('project', 'resql');
       await component.ngOnInit();
+      const invokeSpy = vi.spyOn(mockTauri, 'invoke');
 
-      expect(
-        (component as unknown as { unsubProjectReady: unknown })['unsubProjectReady']
-      ).not.toBeNull();
+      await component.onRowToggle(component.plugins[1], new MouseEvent('click'));
 
-      component.ngOnDestroy();
-
-      expect(
-        (component as unknown as { unsubProjectReady: unknown })['unsubProjectReady']
-      ).toBeNull();
+      expect(invokeSpy).toHaveBeenCalledWith('set_plugin_enabled', {
+        project: 'resql',
+        serviceId: 'my-commands',
+        enabled: true,
+      });
     });
   });
 
   describe('navigateToPlugin()', () => {
-    it('navigates to plugin detail route', () => {
+    it('navigates to the plugin detail route of the project', () => {
       const router = TestBed.inject(Router);
       const spy = vi.spyOn(router, 'navigate');
       component.navigateToPlugin('example-plugin');
-      expect(spy).toHaveBeenCalledWith(['/plugins', 'example-plugin']);
+      expect(spy).toHaveBeenCalledWith(['/projects', 'test-project', 'plugins', 'example-plugin']);
     });
   });
 
@@ -646,7 +637,7 @@ describe('PluginsComponent', () => {
           case 'list_projects':
             return {
               projects: [{ name: 'test-project', dir: '/tmp/test' }],
-              active_project: 'test-project',
+              default_project: 'test-project',
             };
           case 'get_plugins':
             return { plugins: [] };
@@ -663,8 +654,24 @@ describe('PluginsComponent', () => {
     });
   });
 
+  describe('plugin catalog link', () => {
+    it('points to the plugin catalog in Settings', async () => {
+      await component.ngOnInit();
+      fixture.changeDetectorRef.markForCheck();
+      fixture.detectChanges();
+
+      const note = fixture.nativeElement.querySelector('[data-testid="plugins-catalog-note"]');
+      const link = fixture.nativeElement.querySelector('[data-testid="plugins-catalog-link"]');
+
+      expect(note.textContent.replace(/\s+/g, ' ').trim()).toBe(
+        'Install or remove plugins for all projects in Settings, Plugin catalog.'
+      );
+      expect(link.getAttribute('href')).toBe('/settings#section-plugin-catalog');
+    });
+  });
+
   describe('terminal-minimal table layout', () => {
-    it('renders the view-title page heading and project pill in the header', async () => {
+    it('renders the section heading, the install button and no project pill', async () => {
       await component.ngOnInit();
       fixture.changeDetectorRef.markForCheck();
       fixture.detectChanges();
@@ -672,8 +679,7 @@ describe('PluginsComponent', () => {
       expect(title).not.toBeNull();
       expect(title.textContent).toContain('Installed plugins');
       expect(title.classList.contains('view-title')).toBe(true);
-      const pill = fixture.nativeElement.querySelector('app-project-pill');
-      expect(pill).not.toBeNull();
+      expect(fixture.nativeElement.querySelector('[data-testid="plugins-install"]')).not.toBeNull();
     });
 
     it('renders one table row per plugin with name, type pill, version, and signed pill', async () => {
@@ -708,7 +714,7 @@ describe('PluginsComponent', () => {
       expect(type.textContent.trim()).toBe('resource');
     });
 
-    it('clicking a row navigates to /plugins/<slug>', async () => {
+    it('clicking a row navigates to the plugin of the project', async () => {
       await component.ngOnInit();
       fixture.changeDetectorRef.markForCheck();
       fixture.detectChanges();
@@ -716,7 +722,7 @@ describe('PluginsComponent', () => {
       const spy = vi.spyOn(router, 'navigate').mockResolvedValue(true);
       const row = fixture.nativeElement.querySelector('[data-testid="plugins-row-example-plugin"]');
       row.click();
-      expect(spy).toHaveBeenCalledWith(['/plugins', 'example-plugin']);
+      expect(spy).toHaveBeenCalledWith(['/projects', 'test-project', 'plugins', 'example-plugin']);
     });
 
     it('row toggle flips enabled state and stops propagation (no navigation)', async () => {
@@ -740,7 +746,7 @@ describe('PluginsComponent', () => {
           case 'list_projects':
             return {
               projects: [{ name: 'test-project', dir: '/tmp/test' }],
-              active_project: 'test-project',
+              default_project: 'test-project',
             };
           case 'get_plugins':
             return {

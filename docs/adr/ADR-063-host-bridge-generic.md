@@ -39,11 +39,21 @@ For plugins that pair a worker with an external app the user configures once, th
 
 - ADR-062 — Playwright host-gateway access, which uses the same `host.docker.internal` canonical alias the bridges expose to containers (`docs/adr/ADR-062-playwright-host-gateway-access.md`).
 
-## Amendment (2026-12-10): host-only mode and the browser bridge (RM-87100, proposed with ADR-123)
+## Amendment (2026-12-10): host-only mode and the browser bridge (proposed with ADR-123)
 
 1. **Host-only mode.** `HostBridgeConfigBuilder::host_only(true)` makes a bridge that only host processes reach. It binds `[::1]:0` and falls back to `127.0.0.1:0` only when the IPv6 bind fails, and reports which one it got (`BindMode::Ipv6`, `BindMode::Ipv4Fallback`, `HostBridge::bind_mode`). It never calls `host_bind_address()` and never touches the WSL mirror relay at start, in the watchdog or at stop, and its stale-lock cleanup (`cleanup_stale_host_only_lock_files`) probes the address the lock body names. `build()` rejects `host_only` together with `container_facing_lock`. `LockBodyContext` gains the bound `addr`, so a lock can carry `addr`, `port` and `token`. The two addresses are `compose/addressing.rs::HOST_ONLY_BIND_IPV6` and `HOST_ONLY_BIND_IPV4_FALLBACK`, next to `host_bind_address()`.
 2. **The browser bridge is the second Endpoint-mode client of the skeleton**, next to the IDE Bridge: an instance named `browser` (lock directory `<data_dir>/browser-bridge/`), host-only, header auth `x-speedwave-browser-authorization`, `OriginPolicy::RejectIfPresent`, a new token per start, for the native messaging host of the browser extension ([ADR-123](ADR-123-browser-channel-and-pairing.md)).
 3. **The IDE Bridge and the browser bridge never share a listener or a token.** The IDE Bridge token is mounted into the `claude` container on purpose; the browser bridge token reaches no container (`SecurityRule::NoBrowserBridgeMount`).
+
+## Amendment (2026-12-29): plugin bridges per project and plugin
+
+The "Manifest options (stable port and persistent token)" section and the rejected alternative "Random-port fallback when `preferred_port` is busy" no longer describe plugin bridges. Before, a plugin had one bridge for all projects, a manifest `preferred_port` that hard-failed when busy, and a token persisted per plugin when `persistent_token` was set. Now a bridge runs once per project and plugin. It starts with the project's stack, binds port 0 so the kernel picks the port, and runs until the plugin is disabled in the project, the project or the plugin is removed, or Desktop exits.
+
+- **Lock and token:** `HostBridgeConfigBuilder::lock_dir` puts the lock in `<data_dir>/plugin-bridge/<project>/<slug>/<port>.lock`. The UUID token is persistent per project and plugin at `<data_dir>/plugin-state/<slug>/projects/<project>/bridge-token` (chmod `0o600`), so the saved token of the companion app stays valid. Removing the plugin removes `plugin-state/<slug>/`, and removing the project removes that project's directory under every plugin.
+- **Port:** the port changes after every Desktop restart, so the UI shows the address of each bridge next to a `Copy` button and says to paste it into the companion app again. This replaces the hard failure on a busy fixed port, which a bridge shared by several projects could not keep anyway.
+- **Manifest:** `preferred_port` and `persistent_token` still parse so older manifests load, but validation no longer checks them and Desktop does not use them.
+- **Rejected:** one bridge per plugin on a fixed `preferred_port`. One port and one token cannot serve two projects that enable the same plugin, and the pairing slot admits one pair at a time.
+- **Threat model:** the persistence delta is small. The secret lives in a `0o600` file inside an owner-only `0o700` directory, and an attacker with read access there already has read access to the user's home.
 
 [^1]: The WebSocket `constructor(url, protocols)` accepts only a URL and an optional subprotocol list - no mechanism to set arbitrary request headers such as `Origin` or auth headers: https://websockets.spec.whatwg.org/
 

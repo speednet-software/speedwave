@@ -385,7 +385,7 @@ mod tests {
         assert!(carries_credential(&schema, "telemetry.headers"));
         assert!(!carries_credential(&schema, "telemetry.endpoint"));
         assert!(!carries_credential(&schema, "telemetry"));
-        assert!(!carries_credential(&schema, "active_project"));
+        assert!(!carries_credential(&schema, "default_project"));
         assert!(!carries_credential(&schema, "unknown.path"));
         assert!(!carries_credential(&schema, ""));
     }
@@ -426,13 +426,13 @@ mod tests {
     fn hide_credentials_replaces_only_the_flagged_leaves() {
         let schema = machine_settings_schema();
         let tree = json!({
-            "active_project": "acme",
+            "default_project": "acme",
             "telemetry": {"endpoint": "https://otel", "headers": "Authorization=Bearer x"}
         });
         assert_eq!(
             hide_credentials(tree, &schema),
             json!({
-                "active_project": "acme",
+                "default_project": "acme",
                 "telemetry": {"endpoint": "https://otel", "headers": "(hidden)"}
             })
         );
@@ -455,7 +455,7 @@ mod tests {
             assert!(message.contains(&format!("'{path}'")), "{message}");
             assert!(message.contains("speedwave init"), "{message}");
         }
-        for path in ["active_project", "projects_extra", "ui.projects"] {
+        for path in ["default_project", "projects_extra", "ui.projects"] {
             assert!(ensure_not_projects(path).is_ok(), "{path}");
         }
     }
@@ -509,7 +509,7 @@ mod tests {
     #[test]
     fn schema_walk_knows_the_machine_file() {
         let schema = machine_settings_schema();
-        assert!(ensure_known(&schema, "active_project").is_ok());
+        assert!(ensure_known(&schema, "default_project").is_ok());
         assert!(ensure_known(&schema, "telemetry").is_ok());
         assert!(ensure_known(&schema, "integrations").is_err());
     }
@@ -663,10 +663,10 @@ mod tests {
     #[test]
     fn machine_settings_are_edited_the_same_way() {
         let settings = MachineSettings::default();
-        let edited = edited(&settings, "active_project", Some(json!("acme"))).unwrap();
-        assert_eq!(edited.active_project.as_deref(), Some("acme"));
-        let cleared = super::edited(&edited, "active_project", None).unwrap();
-        assert_eq!(cleared.active_project, None);
+        let edited = edited(&settings, "default_project", Some(json!("acme"))).unwrap();
+        assert_eq!(edited.default_project.as_deref(), Some("acme"));
+        let cleared = super::edited(&edited, "default_project", None).unwrap();
+        assert_eq!(cleared.default_project, None);
     }
 
     #[test]

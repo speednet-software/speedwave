@@ -36,7 +36,7 @@ pub(super) fn gather(
 ) -> anyhow::Result<ComposeInputs> {
     let (resolved, integrations) = resolve(project)?;
 
-    let host_bridges = compose::host_bridges_from_disk();
+    let host_bridges = compose::host_bridges_from_disk(&project.name);
 
     let project_dir = project.dir.to_string_lossy();
     let compose_yml = compose::render_compose(

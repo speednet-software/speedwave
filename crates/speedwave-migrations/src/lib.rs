@@ -1,7 +1,10 @@
 //! The one entry point for migrations of the data directory. The CLI and Desktop call [`run_all`]
 //! first on every start, before anything reads the config or a secret.
 
+mod default_project;
+mod ide_selection_per_project;
 mod legacy_files;
+mod machine;
 mod secrets_at_rest;
 mod session_id_files;
 mod settings_files;
@@ -15,6 +18,8 @@ const LOCK_FILE: &str = "migrations.lock";
 const MIGRATIONS: &[Migration] = &[
     secrets_at_rest::MIGRATION,
     settings_files::MIGRATION,
+    default_project::MIGRATION,
+    ide_selection_per_project::MIGRATION,
     legacy_files::MIGRATION,
     session_id_files::MIGRATION,
 ];
@@ -124,6 +129,8 @@ mod tests {
             vec![
                 "secrets_at_rest",
                 "settings_files",
+                "default_project",
+                "ide_selection_per_project",
                 "legacy_files",
                 "session_id_files"
             ]
@@ -215,6 +222,8 @@ mod tests {
             vec![
                 "secrets_at_rest",
                 "settings_files",
+                "default_project",
+                "ide_selection_per_project",
                 "legacy_files",
                 "session_id_files"
             ]
@@ -370,6 +379,8 @@ mod tests {
             vec![
                 "secrets_at_rest",
                 "settings_files",
+                "default_project",
+                "ide_selection_per_project",
                 "legacy_files",
                 "session_id_files"
             ]
@@ -407,6 +418,8 @@ mod tests {
                 vec![
                     "secrets_at_rest",
                     "settings_files",
+                    "default_project",
+                    "ide_selection_per_project",
                     "legacy_files",
                     "session_id_files"
                 ]

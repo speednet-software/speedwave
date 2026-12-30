@@ -5,28 +5,20 @@ import {
   ElementRef,
   OnDestroy,
   OnInit,
-  computed,
   inject,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
-import { ProjectStateService } from '../services/project-state.service';
 import { ThemeService, THEME_MODES, type ThemeId, type ThemeMode } from '../services/theme.service';
-import { UiStateService } from '../services/ui-state.service';
 import { FeatureFlagsService } from '../services/feature-flags.service';
-import { LlmProviderComponent } from './llm-provider/llm-provider.component';
 import { AdvancedSectionComponent } from './advanced-section/advanced-section.component';
 import { TranscriptionSectionComponent } from './transcription-section/transcription-section.component';
 import { TelemetrySectionComponent } from './telemetry-section/telemetry-section.component';
-import { SecuritySectionComponent } from './security-section/security-section.component';
 import { UpdateSectionComponent } from './update-section/update-section.component';
 import { NotificationsSectionComponent } from './notifications-section/notifications-section.component';
 import { ExperimentalSectionComponent } from './experimental-section/experimental-section.component';
 import { SleepSectionComponent } from './sleep-section/sleep-section.component';
-import { AccessSectionComponent } from './access-section/access-section.component';
-import { ProjectPillComponent } from '../project-switcher/project-pill.component';
-import { RecreateOnDirective } from '../shared/recreate-on.directive';
-import { ModalOverlayComponent } from '../shell/modal-overlay/modal-overlay.component';
+import { PluginCatalogComponent } from './plugin-catalog/plugin-catalog.component';
 import { SettingsDirtyService } from './settings-dirty.service';
 
 /** One theme card in the Appearance accent grid; swatch reads live `--accent` via `data-theme`. */
@@ -73,19 +65,14 @@ const MODE_CARDS: readonly ModeCard[] = THEME_MODES.map((id) => ({
   selector: 'app-settings',
   imports: [
     RouterLink,
-    LlmProviderComponent,
+    PluginCatalogComponent,
     AdvancedSectionComponent,
     TranscriptionSectionComponent,
     TelemetrySectionComponent,
-    SecuritySectionComponent,
     UpdateSectionComponent,
     NotificationsSectionComponent,
     SleepSectionComponent,
     ExperimentalSectionComponent,
-    AccessSectionComponent,
-    ProjectPillComponent,
-    RecreateOnDirective,
-    ModalOverlayComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
@@ -104,13 +91,18 @@ const MODE_CARDS: readonly ModeCard[] = THEME_MODES.map((id) => ({
       </h1>
       <div class="ml-auto flex flex-shrink-0 items-center gap-3">
         <a
+          routerLink="/projects"
+          class="mono hidden text-[11px] text-[var(--ink-mute)] hover:text-[var(--ink)] md:inline"
+          data-testid="settings-projects-link"
+          >project settings →</a
+        >
+        <span class="hidden text-[var(--line-strong)] md:inline">·</span>
+        <a
           routerLink="/logs"
           class="mono hidden text-[11px] text-[var(--ink-mute)] hover:text-[var(--ink)] md:inline"
           data-testid="settings-system-health-link"
           >system health →</a
         >
-        <span class="hidden text-[var(--line-strong)] md:inline">·</span>
-        <app-project-pill />
       </div>
     </div>
 
@@ -127,12 +119,13 @@ const MODE_CARDS: readonly ModeCard[] = THEME_MODES.map((id) => ({
           </div>
         }
 
-        <app-llm-provider
-          *appRecreateOn="activeProject()"
-          [activeProject]="activeProject()"
-          (providerChange)="llmProvider = $event"
-          (errorOccurred)="error = $event"
-        />
+        <app-plugin-catalog (errorOccurred)="error = $event" />
+
+        <app-update-section (errorOccurred)="error = $event" />
+
+        <app-notifications-section (errorOccurred)="error = $event" />
+
+        <app-sleep-section (errorOccurred)="error = $event" />
 
         <app-transcription-section (errorOccurred)="error = $event" />
 
@@ -199,29 +192,11 @@ const MODE_CARDS: readonly ModeCard[] = THEME_MODES.map((id) => ({
           </div>
         </section>
 
-        <app-sleep-section (errorOccurred)="error = $event" />
-
-        <app-access-section
-          *appRecreateOn="activeProject()"
-          [project]="activeProject()"
-          (errorOccurred)="error = $event"
-        />
-
-        <app-notifications-section (errorOccurred)="error = $event" />
+        <app-experimental-section (errorOccurred)="error = $event" />
 
         @if (flags.enabled('telemetry_settings')) {
           <app-telemetry-section (errorOccurred)="error = $event" />
         }
-
-        <app-security-section
-          *appRecreateOn="activeProject()"
-          [project]="activeProject()"
-          (errorOccurred)="error = $event"
-        />
-
-        <app-update-section [activeProject]="activeProject()" (errorOccurred)="error = $event" />
-
-        <app-experimental-section (errorOccurred)="error = $event" />
 
         <app-advanced-section
           (errorOccurred)="error = $event"
@@ -229,31 +204,10 @@ const MODE_CARDS: readonly ModeCard[] = THEME_MODES.map((id) => ({
         />
       </div>
     </div>
-
-    <app-modal-overlay
-      [open]="dirty.promptOpen()"
-      kicker="⚠ unsaved changes"
-      kickerColor="amber"
-      modalTitle="Unsaved changes"
-      [body]="unsavedBody()"
-      primaryLabel="save"
-      secondaryLabel=""
-      tertiaryLabel="discard"
-      [showClose]="true"
-      testId="settings-unsaved-modal"
-      primaryTestId="unsaved-save-btn"
-      tertiaryTestId="unsaved-discard-btn"
-      closeTestId="unsaved-close-btn"
-      (primary)="dirty.resolvePrompt('save')"
-      (tertiary)="dirty.resolvePrompt('discard')"
-      (closed)="dirty.resolvePrompt('stay')"
-    />
   `,
 })
 export class SettingsComponent implements OnInit, OnDestroy {
-  readonly activeProject = computed(() => this.projectState.activeProject());
   error = '';
-  llmProvider = 'anthropic';
 
   /** Static catalog of accent themes — bound 1:1 by the Appearance card grid. */
   readonly themeCards: readonly ThemeCard[] = THEME_CARDS;
@@ -261,25 +215,13 @@ export class SettingsComponent implements OnInit, OnDestroy {
   readonly modeCards: readonly ModeCard[] = MODE_CARDS;
   /** Theme service exposed to the template so card click handlers can switch accents. */
   readonly theme = inject(ThemeService);
-  /** UI state service exposed for the project switcher trigger in the header. */
-  readonly ui = inject(UiStateService);
   readonly flags = inject(FeatureFlagsService);
-  /** Dirty-section registry exposed to the template for the leave prompt. */
-  readonly dirty = inject(SettingsDirtyService);
-
-  /** Modal body naming every dirty section; falls back to a generic message once the list empties. */
-  readonly unsavedBody = computed(() => {
-    const names = this.dirty.dirtySectionNames();
-    return names.length
-      ? `Unsaved changes in: ${names.join(', ')}. Save before leaving?`
-      : 'Unsaved changes. Save before leaving?';
-  });
+  private readonly dirty = inject(SettingsDirtyService);
 
   private router = inject(Router);
   private route = inject(ActivatedRoute);
   private host = inject(ElementRef<HTMLElement>);
   private destroyRef = inject(DestroyRef);
-  private projectState = inject(ProjectStateService);
   /** Pending scroll-retry timer; cleared on re-entry and on destroy. */
   private scrollTimer: ReturnType<typeof setTimeout> | null = null;
 

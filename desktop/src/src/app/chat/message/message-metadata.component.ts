@@ -2,7 +2,7 @@ import { ChangeDetectionStrategy, Component, computed, inject, input } from '@an
 import type { ChatMessage } from '../../models/chat';
 import { formatTokens as fmtTokens, formatUsd } from '../../shared/format-number';
 import { ModelPickerService } from '../../services/model-picker.service';
-import { ProjectStateService } from '../../services/project-state.service';
+import { ChatStateService } from '../../services/chat-state.service';
 
 /**
  * Mono metadata line below each assistant message (`opus-4.7 · edited · 1,243 tok · cache: 4,012 · $0.018`).
@@ -42,13 +42,13 @@ import { ProjectStateService } from '../../services/project-state.service';
 })
 export class MessageMetadataComponent {
   private readonly labels = inject(ModelPickerService);
-  private readonly projectState = inject(ProjectStateService);
+  private readonly chat = inject(ChatStateService);
 
   readonly entry = input.required<ChatMessage>();
   readonly precedingEdited = input(false);
 
   readonly modelLabel = computed<string>(() =>
-    this.labels.label(this.entry().meta?.model ?? '', this.projectState.activeProject())
+    this.labels.label(this.entry().meta?.model ?? '', this.chat.activeTabProject())
   );
 
   /**

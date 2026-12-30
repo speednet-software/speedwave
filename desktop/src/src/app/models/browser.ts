@@ -31,7 +31,7 @@ export interface BrowserSession {
 export interface BrowserStatus {
   running: boolean;
   enabled: boolean;
-  active_project: string | null;
+  default_project: string | null;
   bridge_mode: BrowserBridgeMode | null;
   pairing: BrowserPairingWindow;
   pairings: BrowserPairing[];

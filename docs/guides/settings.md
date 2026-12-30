@@ -2,11 +2,11 @@
 
 Speedwave keeps its settings in plain JSON files under the data directory (`~/.speedwave` by default). Each file has a JSON Schema generated from the Rust types, so an editor or a deployment pipeline can validate a file before it reaches a machine.
 
-| File | Content | Schema |
-| --- | --- | --- |
-| `~/.speedwave/settings.json` | Machine settings: the project registry (name and directory), telemetry, UI preferences, the IDE selected for the bridge | [`docs/schema/machine-settings.schema.json`](../schema/machine-settings.schema.json) |
-| `~/.speedwave/projects/<project>/settings.json` | Settings of one project: Claude overrides, integrations, plugin settings, PII policy, effort pin, read-only mode | [`docs/schema/project-settings.schema.json`](../schema/project-settings.schema.json) |
-| `managed-config.json` (system location, below) | What an organization forces or limits | [`docs/schema/managed-config.schema.json`](../schema/managed-config.schema.json) |
+| File                                            | Content                                                                                                                 | Schema                                                                               |
+| ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `~/.speedwave/settings.json`                    | Machine settings: the project registry (name and directory), telemetry, UI preferences, the IDE selected for the bridge | [`docs/schema/machine-settings.schema.json`](../schema/machine-settings.schema.json) |
+| `~/.speedwave/projects/<project>/settings.json` | Settings of one project: Claude overrides, integrations, plugin settings, PII policy, effort pin, read-only mode        | [`docs/schema/project-settings.schema.json`](../schema/project-settings.schema.json) |
+| `managed-config.json` (system location, below)  | What an organization forces or limits                                                                                   | [`docs/schema/managed-config.schema.json`](../schema/managed-config.schema.json)     |
 
 A file that does not exist means defaults. Secrets (API keys, tokens, OAuth credentials) are never stored in these files; they stay in the secret store. The files are readable by the owner only. A person can edit `settings.json` by hand; Speedwave rewrites a file only when a setting changes through the app or the CLI.
 
@@ -34,7 +34,7 @@ An administrator deploys `managed-config.json` to an admin-only location:
 
 The file has three parts, all optional:
 
-- `machine`: fields of the machine `settings.json` that the organization sets (`telemetry` and `ui`). The project registry, the active project and the selected IDE cannot be set here.
+- `machine`: fields of the machine `settings.json` that the organization sets (`telemetry` and `ui`). The project registry, the default project and the selected IDE cannot be set here.
 - `projects`: fields of a project `settings.json`, applied to every project. There are no rules per project name, because a user can rename a project.
 - `limits`: constraints that are not values of a settings field: `browser` (the highest level, no relaxed consent, no trusted sites, sensitive pages added to every project) and `llm_egress` (the gateway for the Anthropic route; when it is set, only Anthropic providers remain selectable).
 

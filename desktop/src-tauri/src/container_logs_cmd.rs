@@ -145,6 +145,37 @@ pub(crate) struct LogSources {
     audit_hub: String,
 }
 
+struct SharedSources {
+    desktop: String,
+    mcp_os: String,
+    lima: String,
+}
+
+struct ProjectSources {
+    compose: String,
+    claude: String,
+    cli: String,
+    entrypoint: String,
+    audit_proxy: String,
+    audit_hub: String,
+}
+
+impl LogSources {
+    fn of(shared: SharedSources, project: ProjectSources) -> Self {
+        Self {
+            compose: project.compose,
+            desktop: shared.desktop,
+            mcp_os: shared.mcp_os,
+            claude: project.claude,
+            cli: project.cli,
+            lima: shared.lima,
+            entrypoint: project.entrypoint,
+            audit_proxy: project.audit_proxy,
+            audit_hub: project.audit_hub,
+        }
+    }
+}
+
 pub(crate) fn merge_log_sources(sources: LogSources, project: &str) -> String {
     let compose = prefix_lines("compose", &sources.compose, Some(project));
     let desktop = prefix_lines("desktop", &sources.desktop, None);
@@ -165,29 +196,6 @@ const COMPOSE_LOGS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs
 
 static COMPOSE_LOGS_IN_FLIGHT: std::sync::Mutex<std::collections::BTreeSet<String>> =
     std::sync::Mutex::new(std::collections::BTreeSet::new());
-
-async fn fetch_compose_logs_bounded(projects: Vec<String>, tail: u32) -> String {
-    compose_logs_of(projects, tail, COMPOSE_LOGS_TIMEOUT, read_compose_logs).await
-}
-
-async fn compose_logs_of(
-    projects: Vec<String>,
-    tail: u32,
-    timeout: std::time::Duration,
-    read: fn(&str, u32) -> String,
-) -> String {
-    let mut combined = String::new();
-    for (index, project) in projects.iter().enumerate() {
-        let raw = project_compose_logs(project, tail, timeout, read).await;
-        combined.push_str(&if index == 0 {
-            raw
-        } else {
-            qualify_compose_sources(&raw, project)
-        });
-        combined.push('\n');
-    }
-    combined
-}
 
 async fn project_compose_logs(
     project: &str,
@@ -232,21 +240,6 @@ fn compose_busy_marker() -> String {
     )
 }
 
-fn qualify_compose_sources(raw: &str, project: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    for line in raw.split('\n').filter(|line| !line.is_empty()) {
-        match split_compose_line(line) {
-            Some((container, rest)) => {
-                let service = compose_service(container, project);
-                out.push_str(&format!("{project}.{service} | {rest}"));
-            }
-            None => out.push_str(line),
-        }
-        out.push('\n');
-    }
-    out
-}
-
 struct InFlightGuard(String);
 
 impl InFlightGuard {
@@ -270,58 +263,149 @@ impl Drop for InFlightGuard {
 
 #[tauri::command]
 pub(crate) async fn get_all_logs(
-    project: String,
+    project: Option<String>,
     tail: Option<u32>,
-    also_projects: Option<Vec<String>>,
 ) -> Result<String, String> {
-    check_project(&project)?;
-    let compose_projects = log_projects(&project, also_projects)?;
-    let tail_u32 = tail.unwrap_or(200).min(10_000);
-    let tail_us = tail_u32 as usize;
-
-    let compose = fetch_compose_logs_bounded(compose_projects, tail_u32).await;
-
-    tokio::task::spawn_blocking(move || -> Result<String, String> {
-        let desktop = match desktop_log_dir() {
-            Some(dir) => read_tail_desktop_logs(&dir, tail_us),
-            None => String::new(),
-        };
-
-        let data_dir = speedwave_runtime::api::consts::data_dir();
-        let read_source = |key: &str| -> String {
-            speedwave_runtime::api::diagnostic_sources::resolve_file_path(key, data_dir, &project)
-                .map(|p| read_tail_sanitized(&p, tail_us).unwrap_or_default())
-                .unwrap_or_default()
-        };
-
-        Ok(merge_log_sources(
-            LogSources {
-                compose,
-                desktop,
-                mcp_os: read_source("mcp-os"),
-                claude: read_source("claude"),
-                cli: read_source("cli"),
-                lima: read_source("lima"),
-                entrypoint: read_source("entrypoint"),
-                audit_proxy: read_source("audit-proxy"),
-                audit_hub: read_source("audit-hub"),
-            },
-            &project,
-        ))
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    let tail = tail.unwrap_or(200).min(10_000);
+    match project {
+        Some(project) => project_logs(project, tail).await,
+        None => all_projects_logs(tail).await,
+    }
 }
 
-fn log_projects(project: &str, also: Option<Vec<String>>) -> Result<Vec<String>, String> {
-    let mut projects = vec![project.to_string()];
-    for other in also.unwrap_or_default() {
-        check_project(&other)?;
-        if !projects.contains(&other) {
-            projects.push(other);
+async fn project_logs(project: String, tail: u32) -> Result<String, String> {
+    check_project(&project)?;
+    let compose =
+        project_compose_logs(&project, tail, COMPOSE_LOGS_TIMEOUT, read_compose_logs).await;
+
+    tokio::task::spawn_blocking(move || {
+        let data_dir = speedwave_runtime::api::consts::data_dir();
+        let shared = read_shared_sources(desktop_log_dir().as_deref(), data_dir, tail as usize);
+        let own = read_project_sources(data_dir, &project, tail as usize, compose);
+        merge_log_sources(LogSources::of(shared, own), &project)
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+async fn all_projects_logs(tail: u32) -> Result<String, String> {
+    let projects = valid_project_names(
+        speedwave_runtime::api::project::registered_project_names().map_err(|e| e.to_string())?,
+    );
+    let mut composes = Vec::with_capacity(projects.len());
+    for project in &projects {
+        composes.push(
+            project_compose_logs(project, tail, COMPOSE_LOGS_TIMEOUT, read_compose_logs).await,
+        );
+    }
+
+    tokio::task::spawn_blocking(move || {
+        let data_dir = speedwave_runtime::api::consts::data_dir();
+        let shared = read_shared_sources(desktop_log_dir().as_deref(), data_dir, tail as usize);
+        let per_project = projects
+            .into_iter()
+            .zip(composes)
+            .map(|(project, compose)| {
+                let sources = read_project_sources(data_dir, &project, tail as usize, compose);
+                (project, sources)
+            })
+            .collect();
+        merge_all_log_sources(shared, per_project)
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+fn valid_project_names(names: Vec<String>) -> Vec<String> {
+    let total = names.len();
+    let valid: Vec<String> = names
+        .into_iter()
+        .filter(|name| check_project(name).is_ok())
+        .collect();
+    if valid.len() < total {
+        log::warn!(
+            "skipped {} registered project name(s) that are not valid",
+            total - valid.len()
+        );
+    }
+    valid
+}
+
+fn read_shared_sources(
+    desktop_dir: Option<&std::path::Path>,
+    data_dir: &std::path::Path,
+    tail: usize,
+) -> SharedSources {
+    SharedSources {
+        desktop: desktop_dir
+            .map(|dir| read_tail_desktop_logs(dir, tail))
+            .unwrap_or_default(),
+        mcp_os: read_file_source("mcp-os", data_dir, "", tail),
+        lima: read_file_source("lima", data_dir, "", tail),
+    }
+}
+
+fn read_project_sources(
+    data_dir: &std::path::Path,
+    project: &str,
+    tail: usize,
+    compose: String,
+) -> ProjectSources {
+    ProjectSources {
+        compose,
+        claude: read_file_source("claude", data_dir, project, tail),
+        cli: read_file_source("cli", data_dir, project, tail),
+        entrypoint: read_file_source("entrypoint", data_dir, project, tail),
+        audit_proxy: read_file_source("audit-proxy", data_dir, project, tail),
+        audit_hub: read_file_source("audit-hub", data_dir, project, tail),
+    }
+}
+
+fn read_file_source(key: &str, data_dir: &std::path::Path, project: &str, tail: usize) -> String {
+    speedwave_runtime::api::diagnostic_sources::resolve_file_path(key, data_dir, project)
+        .map(|p| read_tail_sanitized(&p, tail).unwrap_or_default())
+        .unwrap_or_default()
+}
+
+fn merge_all_log_sources(
+    shared: SharedSources,
+    per_project: Vec<(String, ProjectSources)>,
+) -> String {
+    let mut merged = String::new();
+    for (project, sources) in per_project {
+        let project = project.as_str();
+        for (source, raw) in [
+            ("compose", &sources.compose),
+            ("claude", &sources.claude),
+            ("cli", &sources.cli),
+            ("entrypoint", &sources.entrypoint),
+            ("audit-proxy", &sources.audit_proxy),
+            ("audit-hub", &sources.audit_hub),
+        ] {
+            let compose_project = (source == "compose").then_some(project);
+            let lines = prefix_lines(source, raw, compose_project);
+            merged.push_str(&scope_lines(project, &lines));
         }
     }
-    Ok(projects)
+    for (source, raw) in [
+        ("desktop", &shared.desktop),
+        ("mcp-os", &shared.mcp_os),
+        ("lima", &shared.lima),
+    ] {
+        merged.push_str(&prefix_lines(source, raw, None));
+    }
+    speedwave_runtime::api::log_sanitizer::sanitize(&merged)
+}
+
+fn scope_lines(project: &str, lines: &str) -> String {
+    let mut out = String::with_capacity(lines.len());
+    for line in lines.lines().filter(|line| !line.is_empty()) {
+        out.push_str(project);
+        out.push('/');
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
 }
 
 #[cfg(test)]
@@ -873,56 +957,6 @@ mod tests {
     }
 
     #[test]
-    fn qualify_compose_sources_names_the_project_before_the_service() {
-        let prefix = speedwave_runtime::api::consts::compose_prefix();
-        let raw = format!("{prefix}_acme_mcp-hub | [14:34:02] INFO  hello\ncontinued line\n");
-
-        let out = qualify_compose_sources(&raw, "acme");
-
-        assert_eq!(
-            out,
-            "acme.mcp-hub | [14:34:02] INFO  hello\ncontinued line\n"
-        );
-    }
-
-    #[test]
-    fn compose_lines_of_the_engine_get_the_compose_service_name() {
-        let prefix = speedwave_runtime::api::consts::compose_prefix();
-        let raw = format!(
-            "{prefix}_alpha_mcp_slack |{{\"level\":\"info\"}}\n{prefix}_alpha_claude   | ready\n"
-        );
-
-        assert_eq!(
-            prefix_lines("compose", &raw, Some("alpha")),
-            "mcp-slack | {\"level\":\"info\"}\nclaude | ready\n"
-        );
-        assert_eq!(
-            qualify_compose_sources(&raw, "alpha"),
-            "alpha.mcp-slack | {\"level\":\"info\"}\nalpha.claude | ready\n"
-        );
-    }
-
-    #[test]
-    fn log_projects_lists_the_primary_first_without_duplicates() {
-        let projects = log_projects(
-            "acme",
-            Some(vec![
-                "globex".to_string(),
-                "acme".to_string(),
-                "globex".to_string(),
-            ]),
-        )
-        .unwrap();
-
-        assert_eq!(projects, vec!["acme", "globex"]);
-    }
-
-    #[test]
-    fn log_projects_refuses_an_invalid_project_name() {
-        assert!(log_projects("acme", Some(vec!["../x".to_string()])).is_err());
-    }
-
-    #[test]
     fn compose_busy_marker_has_parseable_shape() {
         let marker = compose_busy_marker();
         assert!(marker.starts_with("compose | 2"), "got: {marker}");
@@ -950,11 +984,24 @@ mod tests {
     }
 
     #[test]
+    fn compose_lines_of_the_engine_get_the_compose_service_name() {
+        let prefix = speedwave_runtime::api::consts::compose_prefix();
+        let raw = format!(
+            "{prefix}_alpha_mcp_slack |{{\"level\":\"info\"}}\n{prefix}_alpha_claude   | ready\n"
+        );
+
+        assert_eq!(
+            prefix_lines("compose", &raw, Some("alpha")),
+            "mcp-slack | {\"level\":\"info\"}\nclaude | ready\n"
+        );
+    }
+
+    #[test]
     fn a_project_whose_fetch_is_in_flight_gets_the_busy_marker() {
         let _held = InFlightGuard::claim("busy-p").unwrap();
 
-        let out = block_on(compose_logs_of(
-            vec!["busy-p".to_string()],
+        let out = block_on(project_compose_logs(
+            "busy-p",
             10,
             std::time::Duration::from_secs(1),
             mock_compose_logs,
@@ -964,32 +1011,9 @@ mod tests {
     }
 
     #[test]
-    fn a_busy_project_does_not_drop_the_lines_of_the_others() {
-        let _held = InFlightGuard::claim("busy2-p").unwrap();
-
-        let out = block_on(compose_logs_of(
-            vec![
-                "first-p".to_string(),
-                "busy2-p".to_string(),
-                "third-p".to_string(),
-            ],
-            10,
-            std::time::Duration::from_secs(1),
-            mock_compose_logs,
-        ));
-
-        assert!(out.contains("line of first-p"), "got: {out}");
-        assert!(
-            out.contains("third-p.claude | line of third-p"),
-            "got: {out}"
-        );
-        assert!(out.contains("container logs unavailable"), "got: {out}");
-    }
-
-    #[test]
-    fn a_project_that_times_out_is_skipped_for_that_poll_only() {
-        let out = block_on(compose_logs_of(
-            vec!["slow-p".to_string(), "fast-p".to_string()],
+    fn a_project_that_times_out_gets_the_busy_marker_for_that_poll() {
+        let out = block_on(project_compose_logs(
+            "slow-p",
             10,
             std::time::Duration::from_millis(50),
             mock_compose_logs,
@@ -997,7 +1021,6 @@ mod tests {
 
         assert!(!out.contains("slow line"), "got: {out}");
         assert!(out.contains("container logs unavailable"), "got: {out}");
-        assert!(out.contains("fast-p.claude | line of fast-p"), "got: {out}");
     }
 
     #[test]
@@ -1013,5 +1036,147 @@ mod tests {
                 "got: {second}"
             );
         });
+    }
+
+    fn write_source(data_dir: &std::path::Path, key: &str, project: &str, content: &str) {
+        let path =
+            speedwave_runtime::api::diagnostic_sources::resolve_file_path(key, data_dir, project)
+                .unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    }
+
+    fn two_projects_merged(tmp: &std::path::Path) -> String {
+        let desktop_dir = tmp.join("desktop-logs");
+        std::fs::create_dir_all(&desktop_dir).unwrap();
+        std::fs::write(desktop_dir.join("speedwave-desktop.log"), "desktop line\n").unwrap();
+        write_source(tmp, "mcp-os", "", "os line\n");
+        write_source(tmp, "claude", "resql", "claude of resql\n");
+        write_source(tmp, "claude", "speedwave", "claude of speedwave\n");
+        write_source(tmp, "entrypoint", "speedwave", "entrypoint of speedwave\n");
+        write_source(
+            tmp,
+            "audit-hub",
+            "resql",
+            "{\"ts\":\"2026-01-01T00:00:00Z\"}\n",
+        );
+
+        let shared = read_shared_sources(Some(&desktop_dir), tmp, 100);
+        let per_project = ["resql", "speedwave"]
+            .iter()
+            .map(|project| {
+                let compose = format!("compose line of {project}\n");
+                (
+                    project.to_string(),
+                    read_project_sources(tmp, project, 100, compose),
+                )
+            })
+            .collect();
+        merge_all_log_sources(shared, per_project)
+    }
+
+    #[test]
+    fn all_projects_logs_skip_registered_names_that_are_not_valid_projects() {
+        let names = vec![
+            "resql".to_string(),
+            "../escape".to_string(),
+            String::new(),
+            "speedwave".to_string(),
+        ];
+
+        assert_eq!(valid_project_names(names), vec!["resql", "speedwave"]);
+    }
+
+    #[test]
+    fn all_projects_logs_prefix_project_sources_with_the_project() {
+        let tmp = tempfile::tempdir().unwrap();
+
+        let merged = two_projects_merged(tmp.path());
+
+        for line in [
+            "resql/compose | compose line of resql",
+            "resql/claude | claude of resql",
+            "resql/audit-hub | {\"ts\":\"2026-01-01T00:00:00Z\"}",
+            "speedwave/compose | compose line of speedwave",
+            "speedwave/claude | claude of speedwave",
+            "speedwave/entrypoint | entrypoint of speedwave",
+        ] {
+            assert!(merged.contains(line), "missing '{line}' in: {merged}");
+        }
+        assert!(!merged.contains("resql/entrypoint"), "got: {merged}");
+    }
+
+    #[test]
+    fn all_projects_logs_carry_shared_sources_once_without_a_prefix() {
+        let tmp = tempfile::tempdir().unwrap();
+
+        let merged = two_projects_merged(tmp.path());
+
+        assert_eq!(merged.matches("desktop | desktop line").count(), 1);
+        assert_eq!(merged.matches("mcp-os | os line").count(), 1);
+        assert!(!merged.contains("resql/desktop"), "got: {merged}");
+        assert!(!merged.contains("speedwave/mcp-os"), "got: {merged}");
+    }
+
+    #[test]
+    fn all_projects_logs_keep_projects_in_the_given_order() {
+        let tmp = tempfile::tempdir().unwrap();
+
+        let merged = two_projects_merged(tmp.path());
+
+        let resql = merged.find("resql/claude").unwrap();
+        let speedwave = merged.find("speedwave/claude").unwrap();
+        assert!(resql < speedwave, "got: {merged}");
+    }
+
+    #[test]
+    fn all_projects_logs_name_compose_containers_under_the_project() {
+        let prefix = speedwave_runtime::api::consts::compose_prefix();
+        let sources = ProjectSources {
+            compose: format!("{prefix}_resql_mcp_hub | up\n"),
+            claude: String::new(),
+            cli: String::new(),
+            entrypoint: String::new(),
+            audit_proxy: String::new(),
+            audit_hub: String::new(),
+        };
+        let shared = SharedSources {
+            desktop: String::new(),
+            mcp_os: String::new(),
+            lima: String::new(),
+        };
+
+        let merged = merge_all_log_sources(shared, vec![("resql".to_string(), sources)]);
+
+        assert_eq!(merged, "resql/mcp-hub | up\n");
+    }
+
+    #[test]
+    fn all_projects_logs_sanitize_secrets() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_source(
+            tmp.path(),
+            "claude",
+            "resql",
+            "Bearer sk-ant-api03-secret123\n",
+        );
+        let own = read_project_sources(tmp.path(), "resql", 10, String::new());
+        let shared = read_shared_sources(None, tmp.path(), 10);
+
+        let merged = merge_all_log_sources(shared, vec![("resql".to_string(), own)]);
+
+        assert!(!merged.contains("sk-ant-api03-secret123"), "got: {merged}");
+    }
+
+    #[test]
+    fn a_single_project_keeps_its_source_names_without_a_prefix() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_source(tmp.path(), "claude", "resql", "claude of resql\n");
+        let shared = read_shared_sources(None, tmp.path(), 10);
+        let own = read_project_sources(tmp.path(), "resql", 10, String::new());
+
+        let merged = merge_log_sources(LogSources::of(shared, own), "resql");
+
+        assert_eq!(merged, "claude | claude of resql\n");
     }
 }

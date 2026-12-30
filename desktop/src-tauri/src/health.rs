@@ -3,6 +3,8 @@ use std::sync::{LazyLock, Mutex, PoisonError};
 
 use log::info;
 use serde::{Deserialize, Serialize};
+use speedwave_runtime::api::config::SelectedIde;
+use speedwave_runtime::api::engine_path::strip_extended_length_prefix;
 use speedwave_runtime::api::runtime;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -49,15 +51,9 @@ pub struct DetectedIde {
     pub ide_name: String,
     pub port: Option<u16>,
     pub ws_url: Option<String>,
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone)]
-pub struct IdeBridgeHealth {
-    pub running: bool,
-    pub port: Option<u16>,
-    pub ws_url: Option<String>,
-    pub detected_ides: Vec<DetectedIde>,
-    pub selected_ide: Option<DetectedIde>,
+    pub workspace_folders: Vec<String>,
+    pub suggested: bool,
+    pub used_by: Option<String>,
 }
 
 pub(crate) const IDE_POLL_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(50);
@@ -135,46 +131,65 @@ impl HealthMonitor {
             running: is_mcp_os_alive(),
         }
     }
-
-    pub fn check_ide_bridge() -> IdeBridgeHealth {
-        let detected_ides = list_available_ides();
-        let selected = match speedwave_runtime::api::settings::load_machine() {
-            Ok(loaded) => loaded.settings.selected_ide,
-            Err(e) => {
-                log::warn!("ide_bridge health: loading the machine settings failed: {e}");
-                None
-            }
-        };
-        build_ide_bridge_health(detected_ides, selected.as_ref())
-    }
-}
-
-pub(crate) fn build_ide_bridge_health(
-    detected_ides: Vec<DetectedIde>,
-    selected: Option<&speedwave_runtime::api::config::SelectedIde>,
-) -> IdeBridgeHealth {
-    let running = !detected_ides.is_empty();
-    let first_with_port = detected_ides.iter().find(|i| i.port.is_some());
-    let port = first_with_port.and_then(|i| i.port);
-    let ws_url = first_with_port.and_then(|i| i.ws_url.clone());
-    let selected_ide = selected.and_then(|sel| {
-        detected_ides
-            .iter()
-            .find(|d| d.ide_name == sel.ide_name && d.port == Some(sel.port))
-            .cloned()
-    });
-    IdeBridgeHealth {
-        running,
-        port,
-        ws_url,
-        detected_ides,
-        selected_ide,
-    }
 }
 
 pub fn list_available_ides() -> Vec<DetectedIde> {
     let lock_dir = dirs::home_dir().map(|h| h.join(".claude").join("ide"));
     lock_dir.map(|d| list_ides_in_dir(&d)).unwrap_or_default()
+}
+
+pub(crate) fn list_ides_for_project(
+    project_dir: &str,
+    others: &[(String, SelectedIde)],
+) -> Vec<DetectedIde> {
+    annotate_for_project(list_available_ides(), project_dir, others, cfg!(windows))
+}
+
+pub(crate) fn selected_by_other(others: &[(String, SelectedIde)], port: u16) -> Option<&str> {
+    others
+        .iter()
+        .find(|(_, selected)| selected.port == port)
+        .map(|(project, _)| project.as_str())
+}
+
+fn annotate_for_project(
+    ides: Vec<DetectedIde>,
+    project_dir: &str,
+    others: &[(String, SelectedIde)],
+    case_insensitive: bool,
+) -> Vec<DetectedIde> {
+    ides.into_iter()
+        .map(|ide| DetectedIde {
+            suggested: ide
+                .workspace_folders
+                .iter()
+                .any(|folder| folder_covers_project(folder, project_dir, case_insensitive)),
+            used_by: ide
+                .port
+                .and_then(|port| selected_by_other(others, port))
+                .map(str::to_string),
+            ..ide
+        })
+        .collect()
+}
+
+fn folder_covers_project(folder: &str, project_dir: &str, case_insensitive: bool) -> bool {
+    let named = !folder.trim().is_empty();
+    let folder = comparable_path(folder, case_insensitive);
+    let project_dir = comparable_path(project_dir, case_insensitive);
+    named && (project_dir == folder || project_dir.starts_with(&format!("{folder}/")))
+}
+
+fn comparable_path(path: &str, case_insensitive: bool) -> String {
+    let unified = strip_extended_length_prefix(path)
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_string();
+    if case_insensitive {
+        unified.to_lowercase()
+    } else {
+        unified
+    }
 }
 
 pub fn is_ide_port_alive(port: u16) -> bool {
@@ -197,6 +212,7 @@ fn list_ides_in_dir(lock_dir: &std::path::Path) -> Vec<DetectedIde> {
         ide_name: String,
         port: u16,
         ws_url: Option<String>,
+        workspace_folders: Vec<String>,
         pid: u32,
         mtime: std::time::SystemTime,
     }
@@ -252,6 +268,16 @@ fn list_ides_in_dir(lock_dir: &std::path::Path) -> Vec<DetectedIde> {
                 .get("wsUrl")
                 .and_then(|x| x.as_str())
                 .map(|s| s.to_string());
+            let workspace_folders = v
+                .get("workspaceFolders")
+                .and_then(|x| x.as_array())
+                .map(|folders| {
+                    folders
+                        .iter()
+                        .filter_map(|folder| folder.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
             let ide_name = v
                 .get("ideName")
                 .and_then(|x| x.as_str())
@@ -265,6 +291,7 @@ fn list_ides_in_dir(lock_dir: &std::path::Path) -> Vec<DetectedIde> {
                 ide_name,
                 port,
                 ws_url,
+                workspace_folders,
                 pid: check_pid,
                 mtime,
             })
@@ -274,10 +301,14 @@ fn list_ides_in_dir(lock_dir: &std::path::Path) -> Vec<DetectedIde> {
     let live_fingerprint: BTreeSet<(String, u16)> =
         live.iter().map(|e| (e.ide_name.clone(), e.port)).collect();
 
-    let mut by_key: std::collections::HashMap<(u32, String), LiveEntry> =
+    let mut by_key: std::collections::HashMap<(u32, String, Vec<String>), LiveEntry> =
         std::collections::HashMap::new();
     for entry in live {
-        let key = (entry.pid, entry.ide_name.clone());
+        let key = (
+            entry.pid,
+            entry.ide_name.clone(),
+            entry.workspace_folders.clone(),
+        );
         match by_key.entry(key) {
             std::collections::hash_map::Entry::Occupied(mut slot) => {
                 if entry.mtime > slot.get().mtime {
@@ -296,6 +327,9 @@ fn list_ides_in_dir(lock_dir: &std::path::Path) -> Vec<DetectedIde> {
             ide_name: e.ide_name,
             port: Some(e.port),
             ws_url: e.ws_url,
+            workspace_folders: e.workspace_folders,
+            suggested: false,
+            used_by: None,
         })
         .collect();
     result.sort_by(|a, b| a.ide_name.cmp(&b.ide_name).then(a.port.cmp(&b.port)));
@@ -322,10 +356,7 @@ fn list_ides_in_dir(lock_dir: &std::path::Path) -> Vec<DetectedIde> {
 #[cfg(test)]
 #[expect(clippy::unwrap_used, reason = "test code asserts via unwrap")]
 mod tests {
-    use super::{
-        compute_ide_state_diff, DetectedIde, HealthMonitor, IdeBridgeHealth, IdeScanState,
-        LAST_IDE_STATE,
-    };
+    use super::{compute_ide_state_diff, DetectedIde, HealthMonitor, IdeScanState, LAST_IDE_STATE};
     use std::collections::BTreeSet;
     use std::sync::PoisonError;
 
@@ -378,71 +409,6 @@ mod tests {
         assert_eq!(vm.vm_type, "Lima");
         #[cfg(target_os = "windows")]
         assert_eq!(vm.vm_type, "WSL2");
-    }
-
-    #[test]
-    fn ide_bridge_health_running_when_lock_file_present() {
-        let tmp = tempfile::tempdir().unwrap();
-        let lock_path = tmp.path().join("12345.lock");
-        std::fs::write(
-            &lock_path,
-            r#"{"port":12345,"wsUrl":"ws://127.0.0.1:12345","authToken":"tok","workspaceFolders":["/workspace"],"pid":1,"ideName":"Speedwave","transport":"ws"}"#,
-        )
-        .unwrap();
-        let contents = std::fs::read_to_string(&lock_path).unwrap();
-        let parsed: serde_json::Value = serde_json::from_str(&contents).unwrap();
-        let port = parsed
-            .get("port")
-            .and_then(|v| v.as_u64())
-            .and_then(|p| u16::try_from(p).ok());
-        let ws_url = parsed
-            .get("wsUrl")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string());
-        let health = IdeBridgeHealth {
-            running: true,
-            port,
-            ws_url,
-            detected_ides: vec![DetectedIde {
-                ide_name: "Speedwave".to_string(),
-                port: Some(12345),
-                ws_url: Some("ws://127.0.0.1:12345".to_string()),
-            }],
-            selected_ide: None,
-        };
-        assert!(health.running);
-        assert_eq!(health.port, Some(12345));
-        assert_eq!(health.ws_url.as_deref(), Some("ws://127.0.0.1:12345"));
-        assert_eq!(health.detected_ides[0].ide_name, "Speedwave");
-    }
-
-    #[test]
-    fn ide_bridge_health_not_running_when_no_lock_file() {
-        let health = IdeBridgeHealth {
-            running: false,
-            port: None,
-            ws_url: None,
-            detected_ides: vec![],
-            selected_ide: None,
-        };
-        assert!(!health.running);
-        assert!(health.port.is_none());
-        assert!(health.ws_url.is_none());
-    }
-
-    #[test]
-    fn ide_bridge_health_serializes() {
-        let health = IdeBridgeHealth {
-            running: true,
-            port: Some(9999),
-            ws_url: Some("ws://127.0.0.1:9999".to_string()),
-            detected_ides: vec![],
-            selected_ide: None,
-        };
-        let json = serde_json::to_string(&health).unwrap();
-        assert!(json.contains("\"running\":true"));
-        assert!(json.contains("9999"));
-        assert!(json.contains("ws_url"));
     }
 
     #[test]
@@ -878,74 +844,6 @@ mod tests {
         );
     }
 
-    fn detected(name: &str, port: u16) -> DetectedIde {
-        DetectedIde {
-            ide_name: name.to_string(),
-            port: Some(port),
-            ws_url: Some(format!("ws://127.0.0.1:{port}")),
-        }
-    }
-
-    fn selected(name: &str, port: u16) -> speedwave_runtime::api::config::SelectedIde {
-        speedwave_runtime::api::config::SelectedIde {
-            ide_name: name.to_string(),
-            port,
-        }
-    }
-
-    #[test]
-    fn build_ide_bridge_health_resolves_selected_ide_when_detected() {
-        let detected_ides = vec![detected("VSCode", 6_900), detected("IntelliJ", 6_901)];
-        let sel = selected("VSCode", 6_900);
-        let report = super::build_ide_bridge_health(detected_ides.clone(), Some(&sel));
-        assert_eq!(
-            report.selected_ide.as_ref().map(|i| i.ide_name.as_str()),
-            Some("VSCode"),
-            "selected IDE matching a detected entry must surface in selected_ide"
-        );
-        assert!(
-            report.running,
-            "running must be true when ides are detected"
-        );
-        assert_eq!(report.detected_ides.len(), 2);
-    }
-
-    #[test]
-    fn build_ide_bridge_health_drops_selected_ide_when_no_longer_detected() {
-        let detected_ides = vec![detected("IntelliJ", 6_901)];
-        let stale = selected("VSCode", 6_900);
-        let report = super::build_ide_bridge_health(detected_ides, Some(&stale));
-        assert!(
-            report.selected_ide.is_none(),
-            "selected_ide must drop to None when the selected IDE is no longer detected"
-        );
-    }
-
-    #[test]
-    fn build_ide_bridge_health_returns_none_when_no_selection() {
-        let detected_ides = vec![detected("VSCode", 6_900)];
-        let report = super::build_ide_bridge_health(detected_ides, None);
-        assert!(
-            report.selected_ide.is_none(),
-            "selected_ide must be None when the user has not selected any IDE"
-        );
-        assert!(
-            report.running,
-            "running stays true even without a selected IDE — daemon is scanning"
-        );
-    }
-
-    #[test]
-    fn build_ide_bridge_health_distinguishes_by_port_not_just_name() {
-        let detected_ides = vec![detected("VSCode", 6_900), detected("VSCode", 6_902)];
-        let sel = selected("VSCode", 6_902);
-        let report = super::build_ide_bridge_health(detected_ides, Some(&sel));
-        assert_eq!(
-            report.selected_ide.as_ref().and_then(|i| i.port),
-            Some(6_902)
-        );
-    }
-
     fn state_with_live(entries: &[(&str, u16)]) -> IdeScanState {
         IdeScanState {
             live: entries
@@ -1056,5 +954,274 @@ mod tests {
         assert_eq!(r1[1].ide_name, "Visual Studio Code");
         drop(l_a);
         drop(l_b);
+    }
+
+    fn write_ide_lock(
+        dir: &std::path::Path,
+        port: u16,
+        pid: u32,
+        ide_name: &str,
+        folders: &[&str],
+    ) {
+        let lock = serde_json::json!({
+            "pid": pid,
+            "port": port,
+            "authToken": "tok",
+            "workspaceFolders": folders,
+            "ideName": ide_name,
+            "transport": "ws",
+        });
+        std::fs::write(dir.join(format!("{port}.lock")), lock.to_string()).unwrap();
+    }
+
+    fn listening_port() -> (std::net::TcpListener, u16) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        (listener, port)
+    }
+
+    fn ide_with_folders(port: u16, folders: &[&str]) -> DetectedIde {
+        DetectedIde {
+            ide_name: "Visual Studio Code".to_string(),
+            port: Some(port),
+            ws_url: None,
+            workspace_folders: folders.iter().map(|f| (*f).to_string()).collect(),
+            suggested: false,
+            used_by: None,
+        }
+    }
+
+    fn suggested_for(folder: &str, project_dir: &str, case_insensitive: bool) -> bool {
+        let annotated = super::annotate_for_project(
+            vec![ide_with_folders(1, &[folder])],
+            project_dir,
+            &[],
+            case_insensitive,
+        );
+        annotated[0].suggested
+    }
+
+    fn selected_ide(port: u16) -> speedwave_runtime::api::config::SelectedIde {
+        speedwave_runtime::api::config::SelectedIde {
+            ide_name: "IntelliJ IDEA".to_string(),
+            port,
+        }
+    }
+
+    #[test]
+    fn list_ides_reports_the_workspace_folders_of_the_lock() {
+        use super::list_ides_in_dir;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (external_pid, _child) = external_alive_pid();
+        let (listener, port) = listening_port();
+        write_ide_lock(
+            tmp.path(),
+            port,
+            external_pid,
+            "Visual Studio Code",
+            &["/Users/m/code/resql", "/Users/m/code/beta"],
+        );
+
+        let result = list_ides_in_dir(tmp.path());
+
+        assert_eq!(result.len(), 1);
+        assert_eq!(
+            result[0].workspace_folders,
+            vec!["/Users/m/code/resql", "/Users/m/code/beta"]
+        );
+        assert!(!result[0].suggested);
+        assert_eq!(result[0].used_by, None);
+        drop(listener);
+    }
+
+    #[test]
+    fn list_ides_keeps_two_windows_of_one_process_with_different_folders_apart() {
+        use super::list_ides_in_dir;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (external_pid, _child) = external_alive_pid();
+        let (listener_a, port_a) = listening_port();
+        let (listener_b, port_b) = listening_port();
+        write_ide_lock(
+            tmp.path(),
+            port_a,
+            external_pid,
+            "Visual Studio Code",
+            &["/Users/m/code/resql"],
+        );
+        write_ide_lock(
+            tmp.path(),
+            port_b,
+            external_pid,
+            "Visual Studio Code",
+            &["/Users/m/code/beta"],
+        );
+
+        let result = list_ides_in_dir(tmp.path());
+
+        let mut folders: Vec<_> = result
+            .iter()
+            .map(|ide| ide.workspace_folders.clone())
+            .collect();
+        folders.sort();
+        assert_eq!(
+            folders,
+            vec![
+                vec!["/Users/m/code/beta".to_string()],
+                vec!["/Users/m/code/resql".to_string()]
+            ]
+        );
+        drop(listener_a);
+        drop(listener_b);
+    }
+
+    #[test]
+    fn list_ides_collapses_two_locks_of_one_window() {
+        use super::list_ides_in_dir;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (external_pid, _child) = external_alive_pid();
+        let (listener_a, port_a) = listening_port();
+        let (listener_b, port_b) = listening_port();
+        for port in [port_a, port_b] {
+            write_ide_lock(
+                tmp.path(),
+                port,
+                external_pid,
+                "Visual Studio Code",
+                &["/Users/m/code/resql"],
+            );
+        }
+
+        let result = list_ides_in_dir(tmp.path());
+
+        assert_eq!(result.len(), 1);
+        drop(listener_a);
+        drop(listener_b);
+    }
+
+    #[test]
+    fn a_window_of_the_project_folder_is_suggested_for_the_project() {
+        use super::{annotate_for_project, list_ides_in_dir};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (external_pid, _child) = external_alive_pid();
+        let (listener, port) = listening_port();
+        write_ide_lock(
+            tmp.path(),
+            port,
+            external_pid,
+            "Visual Studio Code",
+            &["/Users/m/code/resql"],
+        );
+
+        let annotated = annotate_for_project(
+            list_ides_in_dir(tmp.path()),
+            "/Users/m/code/resql",
+            &[],
+            false,
+        );
+
+        assert!(annotated[0].suggested);
+        drop(listener);
+    }
+
+    #[test]
+    fn the_parent_folder_of_the_project_is_suggested() {
+        assert!(suggested_for("/Users/m/code", "/Users/m/code/resql", false));
+    }
+
+    #[test]
+    fn a_folder_whose_name_only_starts_like_the_project_is_not_suggested() {
+        assert!(!suggested_for(
+            "/Users/m/code/resql-old",
+            "/Users/m/code/resql",
+            false
+        ));
+    }
+
+    #[test]
+    fn a_folder_inside_the_project_is_not_suggested() {
+        assert!(!suggested_for(
+            "/Users/m/code/resql/src",
+            "/Users/m/code/resql",
+            false
+        ));
+    }
+
+    #[test]
+    fn a_trailing_separator_does_not_change_the_comparison() {
+        assert!(suggested_for(
+            "/Users/m/code/resql/",
+            "/Users/m/code/resql",
+            false
+        ));
+        assert!(suggested_for(
+            "/Users/m/code",
+            "/Users/m/code/resql/",
+            false
+        ));
+    }
+
+    #[test]
+    fn the_filesystem_root_is_the_parent_of_every_project() {
+        assert!(suggested_for("/", "/Users/m/code/resql", false));
+    }
+
+    #[test]
+    fn windows_paths_match_across_separators_case_and_the_extended_length_prefix() {
+        assert!(suggested_for(
+            r"C:\Users\M\code\resql",
+            "c:/users/m/code/resql",
+            true
+        ));
+        assert!(suggested_for(
+            r"\\?\C:\Users\M\code",
+            "c:/users/m/code/resql",
+            true
+        ));
+    }
+
+    #[test]
+    fn case_differences_do_not_match_where_the_filesystem_is_case_sensitive() {
+        assert!(!suggested_for(
+            "/Users/M/code/resql",
+            "/users/m/code/resql",
+            false
+        ));
+    }
+
+    #[test]
+    fn an_empty_or_blank_workspace_folder_covers_no_project() {
+        assert!(!suggested_for("", "/Users/m/code/resql", false));
+        assert!(!suggested_for("  ", "/Users/m/code/resql", false));
+        assert!(!suggested_for("", "/Users/m/code/resql", true));
+    }
+
+    #[test]
+    fn a_window_is_used_by_the_other_project_that_selected_its_port() {
+        let others = vec![("beta".to_string(), selected_ide(63_342))];
+
+        let annotated = super::annotate_for_project(
+            vec![
+                ide_with_folders(63_342, &["/x"]),
+                ide_with_folders(1, &["/x"]),
+            ],
+            "/Users/m/code/resql",
+            &others,
+            false,
+        );
+
+        assert_eq!(annotated[0].used_by.as_deref(), Some("beta"));
+        assert_eq!(annotated[1].used_by, None);
+    }
+
+    #[test]
+    fn selected_by_other_ignores_other_ports() {
+        let others = vec![("beta".to_string(), selected_ide(63_342))];
+
+        assert_eq!(super::selected_by_other(&others, 63_342), Some("beta"));
+        assert_eq!(super::selected_by_other(&others, 53_218), None);
     }
 }

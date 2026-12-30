@@ -1,5 +1,6 @@
 import { applyPendingChangesAndWait, requestBackendRestart, waitForChatApply } from './shell';
 import { activeTabId, chatSpawn, waitForReadySession } from './spawn-args';
+import { defaultProjectSlug, openProjects } from './projects';
 import { invokeOr } from './tauri-invoke';
 
 function requireEnv(name: string): string {
@@ -30,24 +31,29 @@ export function requireLocalLlm(): { baseUrl: string; apiKey: string; model: str
   };
 }
 
-export async function openSettings(): Promise<void> {
-  await clickUntil('[data-testid="nav-settings"]', '[data-testid="settings-title"]', {
+async function openProjectSection(section: string, appears: string): Promise<void> {
+  await openProjects();
+  await clickUntil(`[data-testid="project-tab-${section}"]`, appears, {
     timeout: 25_000,
-    timeoutMsg: 'settings-title never appeared after clicking nav-settings',
+    timeoutMsg: `${appears} never appeared after opening the ${section} subsection of the default project`,
   });
 }
 
-export async function leaveSettings(): Promise<void> {
+export async function openLlmSettings(): Promise<void> {
+  await openProjectSection('llm', '[data-testid="settings-llm-provider-anthropic"]');
+}
+
+export async function leaveLlmSettings(): Promise<void> {
   await (await $('[data-testid="nav-chat"]')).click();
   await browser.waitUntil(
     async () => {
       const discard = await $('[data-testid="unsaved-discard-btn"]');
       if (await discard.isExisting()) await discard.click().catch(() => undefined);
-      return !(await $('[data-testid="settings-title"]').isExisting());
+      return !(await $('[data-testid="projects-title"]').isExisting());
     },
     {
       timeout: 15_000,
-      timeoutMsg: 'settings-title still shown after nav-chat and discarding unsaved changes',
+      timeoutMsg: 'projects-title still shown after nav-chat and discarding unsaved changes',
     }
   );
 }
@@ -161,7 +167,7 @@ async function restartAfterKeyChange(keyChanged: boolean): Promise<void> {
 }
 
 async function openAnthropicApiKeyPanel(): Promise<void> {
-  await openSettings();
+  await openLlmSettings();
   await $('[data-testid="settings-llm-provider-anthropic"]').waitForExist({ timeout: 15_000 });
   await clickUntil(
     '[data-testid="settings-llm-provider-anthropic"]',
@@ -296,15 +302,16 @@ export async function openChat(timeoutMs = 180_000): Promise<void> {
   await $('[data-testid="chat-view"]').waitForExist({ timeout: timeoutMs });
 }
 
-export async function openUsage(): Promise<void> {
+export async function openUsage(project?: string): Promise<void> {
   await (await $('[data-testid="nav-usage"]')).click();
   await $('[data-testid="usage-title"]').waitForExist({ timeout: 10_000 });
+  const chosen = project ?? (await defaultProjectSlug());
+  if (chosen) await (await $('[data-testid="project-filter"]')).selectByAttribute('value', chosen);
   await $('[data-testid="llm-usage"]').waitForExist({ timeout: 10_000 });
 }
 
 export async function openIntegrations(): Promise<void> {
-  await (await $('[data-testid="nav-integrations"]')).click();
-  await $('[data-testid="integrations-body"]').waitForExist({ timeout: 15_000 });
+  await openProjectSection('integrations', '[data-testid="integrations-body"]');
 }
 
 export async function rowStatus(service: string): Promise<string> {
@@ -392,8 +399,7 @@ export async function modelRowsUnpriced(model: string, timeoutMs = 30_000): Prom
       async () => {
         if ((await $$(sel).getElements()).length > 0) return true;
         await (await $('[data-testid="nav-chat"]')).click();
-        await (await $('[data-testid="nav-usage"]')).click();
-        await $('[data-testid="llm-usage"]').waitForExist({ timeout: 10_000 });
+        await openUsage();
         return (await $$(sel).getElements()).length > 0;
       },
       { timeout: timeoutMs, interval: 2_000, timeoutMsg: 'no row' }
