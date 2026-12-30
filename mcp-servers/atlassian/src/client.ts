@@ -61,6 +61,14 @@ function backoff(n: number): number {
 }
 
 /**
+ * Builds the Atlassian client from the credential values.
+ * @param credentials - Values read for the Atlassian credential fields
+ */
+export function createAtlassianClient(credentials: Credentials): AtlassianClient {
+  return new AtlassianClient(atlassianConfig(credentials));
+}
+
+/**
  * Atlassian Cloud REST client (Jira v3 + Agile 1.0, Confluence v2 + v1). Domain modules in
  * `./domains/` call the low-level {@link get}/{@link post}/etc.; this class owns auth, retry, error formatting.
  */
@@ -323,12 +331,4 @@ export class AtlassianClient {
       .replace(/Basic\s+[A-Za-z0-9+/=]+/gi, 'Basic ***REDACTED***')
       .replace(/ATATT[A-Za-z0-9_-]{20,}/g, '***REDACTED_ATLASSIAN_TOKEN***');
   }
-}
-
-/**
- * Builds the Atlassian client from the credential values.
- * @param credentials - Values read for the Atlassian credential fields
- */
-export function createAtlassianClient(credentials: Credentials): AtlassianClient {
-  return new AtlassianClient(atlassianConfig(credentials));
 }

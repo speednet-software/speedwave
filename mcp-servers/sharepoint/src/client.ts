@@ -124,6 +124,24 @@ function debugLog(message: string, data: unknown): void {
   }
 }
 
+/**
+ * Build the SharePoint client from the credential files.
+ * @param credentials - Values read for {@link SHAREPOINT_CREDENTIALS}
+ */
+export function createSharePointClient(credentials: Credentials): SharePointClient {
+  const { access_token: accessToken, site_id: siteId } = credentials;
+  const siteIdError = validateGraphSiteId(siteId);
+  if (siteIdError) {
+    throw new Error(withSetupGuidance(siteIdError));
+  }
+  const client = new SharePointClient(
+    { siteId: resolvedSiteIds.get(siteId) ?? siteId, accessToken },
+    defaultTokensDir()
+  );
+  client.warmupSiteId();
+  return client;
+}
+
 /** SharePoint/Graph API client with automatic token refresh; facades TokenManager + validator. */
 export class SharePointClient {
   private config: SharePointConfig;
@@ -906,22 +924,4 @@ export function validateGraphSiteId(siteId: string): string | null {
     return `SharePoint site_id must be ASCII only (got ${quoted}). ${guidance}`;
   }
   return null;
-}
-
-/**
- * Build the SharePoint client from the credential files.
- * @param credentials - Values read for {@link SHAREPOINT_CREDENTIALS}
- */
-export function createSharePointClient(credentials: Credentials): SharePointClient {
-  const { access_token: accessToken, site_id: siteId } = credentials;
-  const siteIdError = validateGraphSiteId(siteId);
-  if (siteIdError) {
-    throw new Error(withSetupGuidance(siteIdError));
-  }
-  const client = new SharePointClient(
-    { siteId: resolvedSiteIds.get(siteId) ?? siteId, accessToken },
-    defaultTokensDir()
-  );
-  client.warmupSiteId();
-  return client;
 }
