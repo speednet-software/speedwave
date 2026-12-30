@@ -22,6 +22,7 @@ import { CLAUDE_MODEL_SWITCH_FAILED_EVENT } from '../models/claude-control';
 import { CHAT_SESSION_EVENT, type ChatSessionEventKind } from '../models/notifications';
 import { CHAT_TITLE_CHANGED_EVENT } from '../models/chat';
 import { DEFAULT_CONTEXT_TOKENS } from '../models/llm';
+import { SETTLED_PENDING_CHANGES } from '../testing/pending-changes';
 
 const APPLIED = { status: 'applied', applied: ['claude'], note: null };
 
@@ -61,6 +62,8 @@ describe('ChatStateService', () => {
             needs_anthropic_auth: true,
             provider_configured: true,
           };
+        case 'get_pending_changes':
+          return SETTLED_PENDING_CHANGES;
         case 'start_chat':
           return undefined;
         case 'send_message':
@@ -1928,6 +1931,8 @@ describe('ChatStateService', () => {
               needs_anthropic_auth: true,
               provider_configured: true,
             };
+          case 'get_pending_changes':
+            return SETTLED_PENDING_CHANGES;
           default:
             return undefined;
         }
@@ -3947,6 +3952,7 @@ describe('ChatStateService', () => {
           startTabs.push(args?.['tabId']);
           return startTabs.length === 1 ? startGate.promise : undefined;
         }
+        if (cmd === 'get_pending_changes') return SETTLED_PENDING_CHANGES;
         if (cmd === 'list_projects')
           return { projects: [{ name: 'other', dir: '/tmp/other' }], active_project: 'other' };
         if (cmd === 'get_auth_status')

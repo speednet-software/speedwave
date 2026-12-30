@@ -66,7 +66,8 @@ const BROWSER_ENTRY_ID = 'browser';
       @if (
         projectState.status() !== 'ready' &&
         projectState.status() !== 'auth_required' &&
-        projectState.status() !== 'no_provider'
+        projectState.status() !== 'no_provider' &&
+        projectState.status() !== 'apply_required'
       ) {
         @if (projectState.status() === 'check_failed') {
           <div

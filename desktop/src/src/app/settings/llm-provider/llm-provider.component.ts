@@ -1048,7 +1048,7 @@ export class LlmProviderComponent implements OnInit, OnDestroy {
     this.oauthSignIn.set(
       status.oauth_sign_in ?? (status.oauth_authenticated ? 'verified' : 'none')
     );
-    if (this.projectState.isSettledOn(project)) this.projectState.applyAuthStatus(status);
+    if (this.projectState.isSettledOn(project)) void this.projectState.applyAuthStatus(status);
   }
 
   /** Saves the Anthropic API key, which also records the `anthropic_api_key` kind. */
@@ -1096,6 +1096,7 @@ export class LlmProviderComponent implements OnInit, OnDestroy {
     await this.loadAuthStatus();
     if (change.restage_error) this.errorOccurred.emit(change.restage_error);
     void this.pendingChanges.refresh(project);
+    void this.projectState.refreshReadiness(project);
     await this.loadConfig();
   }
 
@@ -1458,6 +1459,7 @@ export class LlmProviderComponent implements OnInit, OnDestroy {
       void this.chatState.refreshLlmConfigCacheAll();
       if (!this.destroyRef.destroyed) this.providerChange.emit(provider);
       void this.pendingChanges.refresh(project);
+      void this.projectState.refreshReadiness(project);
       if (restageError !== null) this.errorOccurred.emit(restageError);
       this.snapshotSavedForm();
       setTimeout(() => {

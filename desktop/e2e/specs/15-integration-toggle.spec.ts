@@ -18,7 +18,7 @@ const LLM_PROJECT = 'e2e-test';
 const SERVICE = 'context7';
 
 describe('Integration Toggle', function () {
-  describe('no-provider project defers (no containers)', function () {
+  describe('no-provider project starts its stack', function () {
     before(async function () {
       this.timeout(180_000);
       if ((await activeProjectSlug()) !== NO_LLM_PROJECT) {
@@ -27,27 +27,35 @@ describe('Integration Toggle', function () {
       await openIntegrations();
     });
 
-    it('enables the integration but does not start containers', async function () {
+    it('has running containers without a provider', async function () {
       this.timeout(60_000);
-      await toggleIntegration(SERVICE);
-      await browser.waitUntil(async () => (await rowStatus(SERVICE)) !== 'disabled', {
-        timeout: 15_000,
-        timeoutMsg: `${SERVICE} row never left disabled after enable`,
-      });
-      for (let i = 0; i < 6; i++) {
-        expect(await containersRunning(NO_LLM_PROJECT)).toBe(false);
-        await browser.pause(2_000);
-      }
+      expect(await containersRunning(NO_LLM_PROJECT)).toBe(true);
     });
 
-    it('disables the integration again (still no containers)', async function () {
-      this.timeout(60_000);
+    it('enables the integration and applies it to the running stack', async function () {
+      this.timeout(RESTART_WAIT_MS + 60_000);
       await toggleIntegration(SERVICE);
+      await applyPendingChangesAndWait();
+      await openIntegrations();
+      await browser.waitUntil(async () => (await rowStatus(SERVICE)) === 'running', {
+        timeout: 120_000,
+        interval: 3_000,
+        timeoutMsg: `${SERVICE} row did not reach running after enable`,
+      });
+      expect(await containersRunning(NO_LLM_PROJECT)).toBe(true);
+    });
+
+    it('disables the integration again', async function () {
+      this.timeout(RESTART_WAIT_MS + 60_000);
+      await toggleIntegration(SERVICE);
+      await applyPendingChangesAndWait();
+      await openIntegrations();
       await browser.waitUntil(async () => (await rowStatus(SERVICE)) === 'disabled', {
-        timeout: 15_000,
+        timeout: 120_000,
+        interval: 3_000,
         timeoutMsg: `${SERVICE} row did not return to disabled`,
       });
-      expect(await containersRunning(NO_LLM_PROJECT)).toBe(false);
+      expect(await containersRunning(NO_LLM_PROJECT)).toBe(true);
     });
   });
 
