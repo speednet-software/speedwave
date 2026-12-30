@@ -1,8 +1,8 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createClientGetter, notConfiguredMessage } from '@speedwave/mcp-shared';
+import { bootWorker, notConfiguredMessage } from '@speedwave/mcp-shared';
 import type { ToolDefinition } from '@speedwave/mcp-shared';
 import { SHAREPOINT_CREDENTIALS, createSharePointClient } from './client.js';
 import { createToolDefinitions } from './tools/index.js';
@@ -42,14 +42,29 @@ describe('SharePoint worker credentials', () => {
     writeFileSync(join(dir, 'site_id'), siteId);
   }
 
+  let booted: ToolDefinition[] = [];
+
+  beforeAll(async () => {
+    vi.stubEnv('PORT', '0');
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    await bootWorker({
+      serverName: 'mcp-sharepoint-credentials-test',
+      version: '0.0.0',
+      displayName: 'SharePoint',
+      credentials: SHAREPOINT_CREDENTIALS,
+      makeClient: createSharePointClient,
+      makeTools: (getClient) => {
+        booted = createToolDefinitions(getClient);
+        return booted;
+      },
+    });
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+  });
+
   function tools(): ToolDefinition[] {
-    return createToolDefinitions(
-      createClientGetter({
-        displayName: 'SharePoint',
-        fields: SHAREPOINT_CREDENTIALS,
-        makeClient: createSharePointClient,
-      })
-    );
+    return booted;
   }
 
   async function currentUser(all: ToolDefinition[]): Promise<string> {
@@ -86,6 +101,34 @@ describe('SharePoint worker credentials', () => {
     const after = await currentUser(all);
     expect(before).toBe('Bearer gone');
     expect(after).toBe(`NOT_CONFIGURED: ${notConfiguredMessage('SharePoint')}`);
+  });
+
+  it('uses the resolved site id on the first call after the access token changed', async () => {
+    const pathForm = 'contoso.sharepoint.com:/sites/Rotating:';
+    const urls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        urls.push(url);
+        const isLookup = url.endsWith(`/sites/${pathForm}`);
+        return {
+          ok: true,
+          status: 200,
+          json: async () => (isLookup ? { id: COMPOSITE_SITE_ID } : { value: [] }),
+        };
+      })
+    );
+    const all = tools();
+    const listLists = async (): Promise<string> => {
+      await all.find((d) => d.tool.name === 'listLists')!.handler({}, {} as never);
+      return urls[urls.length - 1];
+    };
+    writeFiles('first', pathForm);
+    await vi.waitFor(async () => expect(await listLists()).toContain(COMPOSITE_SITE_ID));
+
+    writeFiles('second', pathForm);
+
+    expect(await listLists()).toContain(`/sites/${COMPOSITE_SITE_ID}/lists`);
   });
 
   it('reports an invalid site_id on the call instead of treating it as not configured', async () => {

@@ -111,6 +111,8 @@ export const SHAREPOINT_CREDENTIALS: CredentialFields = { required: ['access_tok
 /** Minimum spacing between siteId resolve retries while the worker is wedged. */
 const RESOLVE_RETRY_COOLDOWN_MS = TIMEOUTS.API_CALL_MS;
 
+const resolvedSiteIds = new Map<string, string>();
+
 /**
  * Conditional debug logging — only when the DEBUG env var is set.
  * @param message - Debug message.
@@ -177,6 +179,7 @@ export class SharePointClient {
         this.config.accessToken = fresh;
       }
       this.config.siteId = resolution.compositeId;
+      resolvedSiteIds.set(rawSiteId, resolution.compositeId);
       this.statusTracker.setOk();
       console.log(`${ts()} ✅ SharePoint siteId resolved (composite form)`);
     } catch (err) {
@@ -908,7 +911,6 @@ export function validateGraphSiteId(siteId: string): string | null {
 /**
  * Build the SharePoint client from the credential files.
  * @param credentials - Values read for {@link SHAREPOINT_CREDENTIALS}
- * @throws {Error} when `site_id` is not a valid Graph site id
  */
 export function createSharePointClient(credentials: Credentials): SharePointClient {
   const { access_token: accessToken, site_id: siteId } = credentials;
@@ -916,7 +918,10 @@ export function createSharePointClient(credentials: Credentials): SharePointClie
   if (siteIdError) {
     throw new Error(withSetupGuidance(siteIdError));
   }
-  const client = new SharePointClient({ siteId, accessToken }, defaultTokensDir());
+  const client = new SharePointClient(
+    { siteId: resolvedSiteIds.get(siteId) ?? siteId, accessToken },
+    defaultTokensDir()
+  );
   client.warmupSiteId();
   return client;
 }
