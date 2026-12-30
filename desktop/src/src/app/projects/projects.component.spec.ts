@@ -257,6 +257,44 @@ describe('ProjectsComponent', () => {
       ).toBe('Maximum 10 tabs. Close a tab to open another.');
     });
 
+    it('shows why the chat tab of the added project did not open', async () => {
+      const chat = TestBed.inject(ChatStateService);
+      vi.spyOn(chat, 'openTab').mockRejectedValue(new Error('The chat session did not start.'));
+      await open('/projects');
+      harness.detectChanges();
+
+      modal().created.emit({ name: 'acme', dir: '/Users/m/code/acme' });
+      await harness.fixture.whenStable();
+      harness.detectChanges();
+
+      expect(
+        harness.routeNativeElement
+          ?.querySelector('[data-testid="projects-add-notice"]')
+          ?.textContent?.trim()
+      ).toBe('The chat session did not start.');
+    });
+
+    it('says so when the last free tab is taken while the projects reload', async () => {
+      const chat = TestBed.inject(ChatStateService);
+      for (let i = 0; i < 9; i++) await chat.openTab('speedwave');
+      await open('/projects');
+      harness.detectChanges();
+      vi.spyOn(projectState, 'reloadProjects').mockImplementation(async () => {
+        await chat.openTab('speedwave');
+      });
+
+      modal().created.emit({ name: 'acme', dir: '/Users/m/code/acme' });
+      await harness.fixture.whenStable();
+      harness.detectChanges();
+
+      expect(Array.from(chat.tabs().values()).map((store) => store.project)).not.toContain('acme');
+      expect(
+        harness.routeNativeElement
+          ?.querySelector('[data-testid="projects-add-notice"]')
+          ?.textContent?.trim()
+      ).toBe('Maximum 10 tabs. Close a tab to open another.');
+    });
+
     it('drops the tab limit message after a project is added with a free tab', async () => {
       const chat = TestBed.inject(ChatStateService);
       for (let i = 0; i < 10; i++) await chat.openTab('speedwave');

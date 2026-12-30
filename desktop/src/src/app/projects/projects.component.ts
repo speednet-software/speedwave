@@ -8,7 +8,7 @@ import {
 } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router } from '@angular/router';
-import { CHAT_TAB_LIMIT_NOTICE, ChatStateService } from '../services/chat-state.service';
+import { ChatStateService } from '../services/chat-state.service';
 import { ProjectStateService } from '../services/project-state.service';
 import {
   CreateProjectModalComponent,
@@ -126,8 +126,12 @@ export class ProjectsComponent {
     this.addOpen.set(false);
     await this.projectState.reloadProjects();
     this.select(created.name);
-    this.addNotice.set(this.chat.canOpenTab() ? '' : CHAT_TAB_LIMIT_NOTICE);
-    if (this.chat.canOpenTab()) await this.chat.openTab(created.name);
+    this.addNotice.set('');
+    try {
+      await this.chat.openTab(created.name);
+    } catch (err) {
+      this.addNotice.set(err instanceof Error ? err.message : String(err));
+    }
   }
 
   private isRegistered(name: string): boolean {

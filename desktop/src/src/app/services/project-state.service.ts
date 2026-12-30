@@ -346,7 +346,7 @@ export class ProjectStateService {
   private readonly ensureInFlight = new Set<string>();
 
   /**
-   * Starts a project that nothing started yet.
+   * Starts a project whose stack is stopped or that nothing started yet.
    * @param project - The project name.
    */
   async ensureStarted(project: string): Promise<void> {
