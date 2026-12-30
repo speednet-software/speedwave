@@ -28,6 +28,6 @@
     "test:coverage": "npm run test:coverage --workspaces --if-present"
   },
   "overrides": {
-    "minimatch": "^11.0.8"
+    "minimatch": "^11.0.31"
   }
 }
