@@ -460,7 +460,7 @@ describe('journal-tools', () => {
   });
 
   describe('unconfigured client', () => {
-    it('returns error for all tools when client is null', async () => {
+    it('returns error for all tools when the credentials are not configured', async () => {
       const tools = createJournalTools(unconfiguredClient);
 
       expect(tools).toHaveLength(3);

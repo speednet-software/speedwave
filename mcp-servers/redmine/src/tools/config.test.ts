@@ -29,7 +29,7 @@ describe('Config Tools', () => {
     });
   });
 
-  describe('when client is null', () => {
+  describe('when the credentials are not configured', () => {
     it('should return unconfigured error for get_mappings', async () => {
       const tools = createConfigTools(unconfiguredClient);
       const getMappingsTool = tools.find((t) => t.tool.name === 'getMappings');

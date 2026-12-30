@@ -1,8 +1,8 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createClientGetter, notConfiguredMessage, withSetupGuidance } from '@speedwave/mcp-shared';
+import { bootWorker, notConfiguredMessage, withSetupGuidance } from '@speedwave/mcp-shared';
 import type { ToolDefinition } from '@speedwave/mcp-shared';
 
 vi.mock('axios', async (importOriginal) => {
@@ -39,14 +39,29 @@ describe('Redmine worker credentials', () => {
     }
   });
 
+  let booted: ToolDefinition[] = [];
+
+  beforeAll(async () => {
+    vi.stubEnv('PORT', '0');
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    await bootWorker({
+      serverName: 'mcp-redmine-credentials-test',
+      version: '0.0.0',
+      displayName: 'Redmine',
+      credentials: REDMINE_CREDENTIALS,
+      makeClient: createRedmineClient,
+      makeTools: (getClient) => {
+        booted = createToolDefinitions(getClient);
+        return booted;
+      },
+    });
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+  });
+
   function tools(): ToolDefinition[] {
-    return createToolDefinitions(
-      createClientGetter({
-        displayName: 'Redmine',
-        fields: REDMINE_CREDENTIALS,
-        makeClient: createRedmineClient,
-      })
-    );
+    return booted;
   }
 
   function writeConfig(hostUrl: string): void {

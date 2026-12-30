@@ -30,6 +30,11 @@ interface RetryConfig extends InternalAxiosRequestConfig {
   __retryCount?: number;
 }
 
+export const REDMINE_CREDENTIALS: CredentialFields = {
+  required: ['api_key'],
+  optional: ['config.json'],
+};
+
 /** HTTP methods safe to replay: reads with no server-side effect. */
 const IDEMPOTENT_METHODS = new Set(['get', 'head']);
 
@@ -821,6 +826,35 @@ function uploadRejection(error: unknown, filename: string): unknown {
     );
   }
   return error;
+}
+
+/**
+ * Builds the Redmine client from the credential files.
+ * @param credentials - Values read for {@link REDMINE_CREDENTIALS}
+ */
+export function createRedmineClient(credentials: Credentials): RedmineClient {
+  const projectConfig = parseProjectConfig(credentials['config.json']);
+  const url = projectConfig?.host_url || process.env.REDMINE_URL;
+  if (!url) {
+    throw new NotConfiguredError('Redmine');
+  }
+  return new RedmineClient({ url, apiKey: credentials.api_key }, projectConfig);
+}
+
+function parseProjectConfig(raw: string | undefined): RedmineProjectConfig | null {
+  let parsed: RedmineProjectConfig | null = null;
+  if (raw !== undefined) {
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      throw new Error(
+        withSetupGuidance(
+          'The Redmine config.json is not valid JSON. Fix the Redmine settings so the file holds one JSON object.'
+        )
+      );
+    }
+  }
+  return parsed;
 }
 
 /** Redmine API client for issues, time entries, journals, users, and projects. */
@@ -1837,38 +1871,4 @@ export class RedmineClient {
 
     return 'Unknown error';
   }
-}
-
-export const REDMINE_CREDENTIALS: CredentialFields = {
-  required: ['api_key'],
-  optional: ['config.json'],
-};
-
-/**
- * Builds the Redmine client from the credential files.
- * @param credentials - Values read for {@link REDMINE_CREDENTIALS}
- */
-export function createRedmineClient(credentials: Credentials): RedmineClient {
-  const projectConfig = parseProjectConfig(credentials['config.json']);
-  const url = projectConfig?.host_url || process.env.REDMINE_URL;
-  if (!url) {
-    throw new NotConfiguredError('Redmine');
-  }
-  return new RedmineClient({ url, apiKey: credentials.api_key }, projectConfig);
-}
-
-function parseProjectConfig(raw: string | undefined): RedmineProjectConfig | null {
-  let parsed: RedmineProjectConfig | null = null;
-  if (raw !== undefined) {
-    try {
-      parsed = JSON.parse(raw);
-    } catch {
-      throw new Error(
-        withSetupGuidance(
-          'The Redmine config.json is not valid JSON. Fix the Redmine settings so the file holds one JSON object.'
-        )
-      );
-    }
-  }
-  return parsed;
 }
