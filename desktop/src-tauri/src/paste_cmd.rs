@@ -1,6 +1,5 @@
 use serde::Serialize;
-use speedwave_runtime::api::consts::DATA_DIR;
-use speedwave_runtime::api::pastes::{open_pastes_dir, PASTES_DIR};
+use speedwave_runtime::api::pastes::{container_paste_path, open_pastes_dir, UPLOAD_PART_SUFFIX};
 use speedwave_runtime::api::pinned_dir::PinnedDir;
 use speedwave_runtime::api::settings;
 use std::collections::{BTreeMap, HashMap};
@@ -13,8 +12,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::http::HeaderMap;
 use tauri::ipc::{InvokeBody, Request};
 
-static PASTES_SUBDIR: LazyLock<String> = LazyLock::new(|| format!("{DATA_DIR}/{PASTES_DIR}"));
-
 const MAX_PASTE_BYTES: usize = 10 * 1024 * 1024;
 
 const IMAGE_EXTENSIONS: [(&str, &str); 4] = [
@@ -25,8 +22,6 @@ const IMAGE_EXTENSIONS: [(&str, &str); 4] = [
 ];
 
 const UPLOAD_ID_HEADER: &str = "x-upload-id";
-
-const UPLOAD_PART_SUFFIX: &str = ".part";
 
 const STALE_PART_AGE: Duration = Duration::from_secs(60 * 60);
 
@@ -163,7 +158,7 @@ fn save_to_dir(project_dir: &Path, media_type: &str, bytes: &[u8]) -> Result<Sav
     stage_paste(paste_id, project_dir, &filename);
     Ok(SavedPaste {
         paste_id,
-        container_path: container_path_for(&filename),
+        container_path: container_paste_path(&filename),
         filename,
     })
 }
@@ -302,7 +297,7 @@ fn finish_upload(upload_id: u64) -> Result<SavedPaste, String> {
     stage_paste(upload_id, &upload.project_dir, &upload.filename);
     Ok(SavedPaste {
         paste_id: upload_id,
-        container_path: container_path_for(&upload.filename),
+        container_path: container_paste_path(&upload.filename),
         filename: upload.filename.clone(),
     })
 }
@@ -403,10 +398,6 @@ fn upload_id_from_headers(headers: &HeaderMap) -> Result<u64, String> {
     text.trim()
         .parse::<u64>()
         .map_err(|e| format!("invalid {UPLOAD_ID_HEADER} header '{text}': {e}"))
-}
-
-fn container_path_for(filename: &str) -> String {
-    format!("/workspace/{}/{filename}", PASTES_SUBDIR.as_str())
 }
 
 fn resolve_project_dir(project: &str) -> Result<PathBuf, String> {
@@ -523,6 +514,8 @@ fn next_paste_id() -> u64 {
 #[expect(clippy::unwrap_used, reason = "unwrap is fine in test assertions")]
 mod tests {
     use super::*;
+    use speedwave_runtime::api::consts::DATA_DIR;
+    use speedwave_runtime::api::pastes::PASTES_DIR;
     use std::collections::BTreeSet;
     use tauri::http::HeaderValue;
 
@@ -732,10 +725,7 @@ mod tests {
 
         assert!(saved.filename.starts_with("paste-"));
         assert!(saved.filename.ends_with(".png"));
-        assert_eq!(
-            saved.container_path,
-            format!("/workspace/{}/{}", PASTES_SUBDIR.as_str(), saved.filename)
-        );
+        assert_eq!(saved.container_path, container_paste_path(&saved.filename));
         let host_path = host_path_of(&project_dir, &saved.filename);
         assert_eq!(std::fs::read(&host_path).unwrap(), PNG_MAGIC);
         #[cfg(unix)]
@@ -832,10 +822,7 @@ mod tests {
 
         assert_eq!(saved.paste_id, upload_id);
         assert!(saved.filename.ends_with("-notes.txt"), "{}", saved.filename);
-        assert_eq!(
-            saved.container_path,
-            format!("/workspace/{}/{}", PASTES_SUBDIR.as_str(), saved.filename)
-        );
+        assert_eq!(saved.container_path, container_paste_path(&saved.filename));
         assert_eq!(
             std::fs::read(host_path_of(&project_dir, &saved.filename)).unwrap(),
             payload

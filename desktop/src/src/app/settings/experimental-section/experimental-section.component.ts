@@ -13,6 +13,10 @@ const FLAG_TEXT: Record<FeatureFlag, FlagText> = {
   office: { label: 'Office integration', hint: 'Shows Office in Integrations.' },
   telemetry_settings: { label: 'Telemetry settings', hint: 'Shows the Telemetry section.' },
   browser: { label: 'Browser integration', hint: 'Shows the Browser view.' },
+  cli_file_drop: {
+    label: 'CLI file drop',
+    hint: 'A file dropped on the terminal reaches Claude Code in the CLI.',
+  },
 };
 
 /** Settings → Experimental features (ADR-058): one switch per feature flag, effective at once. */

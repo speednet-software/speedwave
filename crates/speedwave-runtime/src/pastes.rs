@@ -1,10 +1,13 @@
-use crate::consts::DATA_DIR;
+use crate::consts::{CONTAINER_WORKSPACE_DIR, DATA_DIR};
 use crate::pinned_dir::PinnedDir;
 use std::io::Write;
 use std::path::Path;
 
 /// Name of the paste directory under the project's `DATA_DIR`.
 pub const PASTES_DIR: &str = "pastes";
+
+/// Suffix of a Desktop upload that is not finished yet.
+pub const UPLOAD_PART_SUFFIX: &str = ".part";
 
 const GITIGNORE: &str = ".gitignore";
 
@@ -29,6 +32,11 @@ pub fn open_pastes_dir(project_dir: &Path) -> Result<PinnedDir, String> {
     Ok(dir)
 }
 
+/// Absolute path inside the container of the pasted file `name`.
+pub fn container_paste_path(name: &str) -> String {
+    format!("{CONTAINER_WORKSPACE_DIR}/{DATA_DIR}/{PASTES_DIR}/{name}")
+}
+
 #[cfg(test)]
 #[expect(
     clippy::unwrap_used,
@@ -47,6 +55,14 @@ mod tests {
         assert_eq!(
             std::fs::read(dir.path().join(GITIGNORE)).unwrap(),
             GITIGNORE_CONTENT
+        );
+    }
+
+    #[test]
+    fn a_pasted_file_has_an_absolute_path_under_the_workspace_mount() {
+        assert_eq!(
+            container_paste_path("a.png"),
+            "/workspace/.speedwave/pastes/a.png"
         );
     }
 

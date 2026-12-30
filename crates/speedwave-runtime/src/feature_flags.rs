@@ -11,13 +11,16 @@ pub enum Feature {
     TelemetrySettings,
     /// Browser integration.
     Browser,
+    /// File drop into CLI sessions.
+    CliFileDrop,
 }
 
 impl Feature {
-    pub(crate) const ALL: [Feature; 3] = [
+    pub(crate) const ALL: [Feature; 4] = [
         Feature::Office,
         Feature::TelemetrySettings,
         Feature::Browser,
+        Feature::CliFileDrop,
     ];
 
     pub(crate) fn key(self) -> &'static str {
@@ -25,6 +28,7 @@ impl Feature {
             Self::Office => "office",
             Self::TelemetrySettings => "telemetry_settings",
             Self::Browser => "browser",
+            Self::CliFileDrop => "cli_file_drop",
         }
     }
 
@@ -80,6 +84,7 @@ mod tests {
         assert_eq!(Feature::Office.key(), "office");
         assert_eq!(Feature::TelemetrySettings.key(), "telemetry_settings");
         assert_eq!(Feature::Browser.key(), "browser");
+        assert_eq!(Feature::CliFileDrop.key(), "cli_file_drop");
     }
 
     #[test]
@@ -145,6 +150,11 @@ mod tests {
     }
 
     #[test]
+    fn the_cli_file_drop_flag_is_off_by_default() {
+        assert!(!FeatureFlagsConfig::default().enabled(Feature::CliFileDrop));
+    }
+
+    #[test]
     fn legacy_false_leaves_both_flags_off() {
         let migrated = migrate_legacy_beta(None, Some(false));
         for feature in Feature::ALL {
@@ -177,7 +187,7 @@ mod tests {
         let migrated = migrate_legacy_beta(Some(stored(&[("future_flag", true)])), Some(true));
         assert_eq!(
             serde_json::to_string(&migrated).unwrap(),
-            r#"{"browser":true,"future_flag":true,"office":true,"telemetry_settings":true}"#
+            r#"{"browser":true,"cli_file_drop":true,"future_flag":true,"office":true,"telemetry_settings":true}"#
         );
     }
 }
