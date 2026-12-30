@@ -17,7 +17,7 @@
 
 - ADR-034 is replaced in part: decision 2 (the init retry) and the background `testConnection` of the GitLab paragraph of "How it behaves" no longer hold. Decision 1 (the error guidance and `notConfiguredMessage`) stands.
 - ADR-071 point 12 (a Slack sign-in needs a Desktop restart because the worker reads `access_token` once at start) no longer holds: the worker reads it on every call. Its mention of `VOLATILE_CREDENTIAL_FILES` and `SPW_CREDENTIALS_DIGEST` no longer holds either, because the digest is gone.
-- ADR-105 decision 12 (link types "cached per client") no longer holds: a client lives for one tool call after a content change, so the link types are read once per tool call.
+- ADR-105 decision 12 (link types "cached per client") no longer holds: the Jira domain is built per tool call (`withDomain`), so the link types are read once per tool call.
 - ADR-111 decision 5 and ADR-120 decision 4 name `VOLATILE_CREDENTIAL_FILES` as the reason a written file recreates no container. The reason is now that no credential file is an input of the fingerprint; the effect is the same.
 - A change of the GitLab host address (`tokens/gitlab/host_url`) still recreates `claude` and `proxy`, because the git host configuration in those containers is built from it (`git_allowlist::forge_host_in`, called from `compose/proxy.rs`, and the git hosts in the fingerprint input). It is the one exception to "no restart after a changed address".
 - The text of ADR-071, ADR-105, ADR-111 and ADR-120 is unchanged.
