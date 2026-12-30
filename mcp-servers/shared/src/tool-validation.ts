@@ -103,7 +103,7 @@ export function withResultValidation<T>(
   };
 }
 
-interface ClientGetterOptions {
+interface ClientGetterErrorOptions {
   formatError: (error: unknown) => string;
   onUnexpectedError?: (error: unknown) => void;
 }
@@ -119,7 +119,7 @@ interface ClientGetterOptions {
 export function withClientGetter<C, T>(
   getClient: GetClient<C>,
   handler: (client: C, params: T) => Promise<ToolsCallResult>,
-  opts: ClientGetterOptions
+  opts: ClientGetterErrorOptions
 ): (params: T) => Promise<ToolsCallResult> {
   return async (params: T) => {
     let result: ToolsCallResult;

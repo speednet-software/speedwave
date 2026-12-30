@@ -78,7 +78,7 @@ export { bootWorker } from './boot.js';
 
 export type { CredentialFields, Credentials } from './credentials.js';
 
-export { createClientGetter, clientIfConfigured, NotConfiguredError } from './client-getter.js';
+export { clientIfConfigured, NotConfiguredError } from './client-getter.js';
 export type { GetClient } from './client-getter.js';
 
 export { TIMEOUTS } from './timeouts.js';

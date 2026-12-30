@@ -33,7 +33,6 @@ export class CredentialsReadError extends Error {
 /**
  * Read the declared credential files from the tokens directory.
  * @param fields - Required and optional file names
- * @throws {CredentialsReadError} when a file exists but cannot be read
  */
 export async function readCredentials(fields: CredentialFields): Promise<CredentialsRead> {
   const names = [...fields.required, ...(fields.optional ?? [])];

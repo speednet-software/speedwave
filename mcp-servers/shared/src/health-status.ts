@@ -1,9 +1,3 @@
-/**
- * Connection status tracking for MCP workers with external dependencies: each holds one
- * `ConnectionStatusTracker` exposing {@link HealthStatus} via `getHealthStatus()`.
- * @module shared/health-status
- */
-
 /** Connection state for a worker's external dependency. */
 export type ConnectionStatus = 'unknown' | 'ok' | 'failed';
 

@@ -27,7 +27,6 @@ export class NotConfiguredError extends Error {
  * Build a {@link GetClient} that reads the credential files on every call and builds a new
  * client only when their content changed.
  * @param opts - Service name, declared fields and the client factory
- * @throws {NotConfiguredError} from the returned function when a required file is missing
  */
 export function createClientGetter<C>(opts: ClientGetterOptions<C>): GetClient<C> {
   let cached: { readonly fingerprint: string; readonly client: C } | undefined;
@@ -48,7 +47,6 @@ export function createClientGetter<C>(opts: ClientGetterOptions<C>): GetClient<C
 /**
  * The client from `getClient`, or `undefined` when not configured.
  * @param getClient - Reads the credential files and returns the client
- * @throws {CredentialsReadError} when a credential file exists but cannot be read
  */
 export async function clientIfConfigured<C>(getClient: GetClient<C>): Promise<C | undefined> {
   let client: C | undefined;

@@ -94,6 +94,7 @@ describe('readCredentials', () => {
     const error = await readCredentials({ required: ['token'] }).catch((e: unknown) => e);
     expect((error as CredentialsReadError).field).toBe('token');
     expect((error as CredentialsReadError).message).toContain("'token'");
+    expect((error as CredentialsReadError).message).not.toContain(dir);
   });
 
   it('never logs values', async () => {
