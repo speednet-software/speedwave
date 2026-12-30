@@ -906,12 +906,15 @@ async function componentRejection(
 ) {
   if (!components?.length) return undefined;
   const known = (await projects.listComponents(project)).map((c) => c.name);
-  if (components.every((name) => known.includes(name))) return undefined;
-  return teachingErrorResult({
-    paramName: 'components',
-    correctValueTool: 'listComponents',
-    nextStep: `Project ${project} has no component with one of these names, so ${outcome}; Jira would otherwise create it in the project. Available components: ${known.join(', ') || 'none'}. Retry with names from that list.`,
-  });
+  let rejection: ReturnType<typeof teachingErrorResult> | undefined;
+  if (!components.every((name) => known.includes(name))) {
+    rejection = teachingErrorResult({
+      paramName: 'components',
+      correctValueTool: 'listComponents',
+      nextStep: `Project ${project} has no component with one of these names, so ${outcome}; Jira would otherwise create it in the project. Available components: ${known.join(', ') || 'none'}. Retry with names from that list.`,
+    });
+  }
+  return rejection;
 }
 
 async function isSubtaskType(projects: JiraProjectsClient, project: string, type: string) {
@@ -923,14 +926,16 @@ async function typeChangeNote(
   issue: string,
   type: string
 ): Promise<string | undefined> {
+  let note: string | undefined;
   try {
     const { status } = await issues.get(issue);
-    return status
+    note = status
       ? ` ${issue} has status "${status}" and the requested type is "${type}".`
       : undefined;
   } catch {
-    return undefined;
+    note = undefined;
   }
+  return note;
 }
 
 function translateWriteRejection(error: unknown, context: WriteContext) {

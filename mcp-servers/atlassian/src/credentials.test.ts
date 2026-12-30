@@ -1,14 +1,17 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createClientGetter, notConfiguredMessage } from '@speedwave/mcp-shared';
+import { bootWorker, notConfiguredMessage } from '@speedwave/mcp-shared';
 import type { ToolDefinition } from '@speedwave/mcp-shared';
+
+const requests = vi.hoisted(() => ({ sent: 0 }));
 
 vi.mock('axios', async () => {
   const actual = await vi.importActual<typeof import('axios')>('axios');
   const create = (config: { baseURL: string; headers: { Authorization: string } }) => ({
     request: async () => {
+      requests.sent += 1;
       const login = Buffer.from(config.headers.Authorization.slice('Basic '.length), 'base64');
       return {
         data: {
@@ -32,6 +35,7 @@ describe('Atlassian worker credentials', () => {
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'atlassian-credentials-'));
+    requests.sent = 0;
     process.env.TOKENS_DIR = dir;
   });
 
@@ -50,14 +54,29 @@ describe('Atlassian worker credentials', () => {
     }
   }
 
+  let booted: ToolDefinition[] = [];
+
+  beforeAll(async () => {
+    vi.stubEnv('PORT', '0');
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    await bootWorker({
+      serverName: 'mcp-atlassian-credentials-test',
+      version: '0.0.0',
+      displayName: 'Atlassian',
+      credentials: ATLASSIAN_CREDENTIALS,
+      makeClient: createAtlassianClient,
+      makeTools: (getClient) => {
+        booted = createToolDefinitions(getClient);
+        return booted;
+      },
+    });
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+  });
+
   function tools(): ToolDefinition[] {
-    return createToolDefinitions(
-      createClientGetter({
-        displayName: 'Atlassian',
-        fields: ATLASSIAN_CREDENTIALS,
-        makeClient: createAtlassianClient,
-      })
-    );
+    return booted;
   }
 
   async function call(all: ToolDefinition[], name: string): Promise<string> {
@@ -111,6 +130,14 @@ describe('Atlassian worker credentials', () => {
     const after = await call(all, 'getMyself');
     expect(before).toContain('bot@acme.com:gone');
     expect(after).toBe(`error: Error: ${notConfiguredMessage('Atlassian')}`);
+  });
+
+  it('fails the call and sends no request when the Jira project key list cannot be read', async () => {
+    write({ ...site, api_token: 't' });
+    mkdirSync(join(dir, 'jira_project_keys'));
+    const result = await call(tools(), 'getMyself');
+    expect(result).toMatch(/^error: .*jira_project_keys/);
+    expect(requests.sent).toBe(0);
   });
 
   it('refuses a site url outside atlassian.net on that call', async () => {
