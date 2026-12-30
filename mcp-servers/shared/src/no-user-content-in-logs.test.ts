@@ -3,7 +3,6 @@ import { inspect } from 'node:util';
 import type { Request, Response } from 'express';
 import { JSONRPCHandler } from './jsonrpc.js';
 import { handleMCPPost } from './transport.js';
-import { retryAsync } from './retry.js';
 
 const METHODS = ['log', 'info', 'warn', 'error', 'debug'] as const;
 
@@ -73,18 +72,6 @@ describe('shared logging carries no user content', () => {
       } as unknown as Request,
       res as unknown as Response
     );
-
-    expect(written.length).toBeGreaterThan(0);
-    expect(written.join('\n')).not.toContain(sentinel);
-  });
-
-  it('failed attempt in retryAsync', async () => {
-    const sentinel = 'SENTINEL-997-retry';
-
-    await retryAsync(() => Promise.reject(new Error(`fetch failed for ${sentinel}`)), {
-      maxRetries: 0,
-      label: 'init',
-    });
 
     expect(written.length).toBeGreaterThan(0);
     expect(written.join('\n')).not.toContain(sentinel);

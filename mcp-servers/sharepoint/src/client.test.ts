@@ -1789,7 +1789,7 @@ describe('SharePointClient', () => {
       });
 
       await vi.waitFor(() => expect(client.statusTracker.getStatus()).toBe('failed'));
-      expect(client.statusTracker.getError()).toContain(String(status));
+      expect(client.getHealthStatus().connectionError).toContain(String(status));
     });
 
     it('returns before a hanging Graph lookup completes', () => {

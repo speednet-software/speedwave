@@ -1,11 +1,10 @@
 /**
  * Shared tool-handler wrappers, SSOT for the two `withValidation` families duplicated across six
- * workers: Family A ({@link withResultValidation}) and Family B ({@link withClientValidation}).
+ * workers: Family A ({@link withResultValidation}) and Family B ({@link withClientGetter}).
  */
 
 import type { Tool, ToolHandler, ToolsCallResult } from './types.js';
 import { errorResult } from './server.js';
-import { notConfiguredMessage } from './errors.js';
 import { NotConfiguredError, type GetClient } from './client-getter.js';
 import { missingParamResult, teachingErrorResult } from './teaching-errors.js';
 
@@ -104,39 +103,9 @@ export function withResultValidation<T>(
   };
 }
 
-/** Options for {@link withClientValidation}. */
-export interface ClientValidationOptions {
-  /** Display name used in the "not configured" message (e.g. `GitLab`). */
-  serviceName: string;
-  /** Map a thrown error to a user-facing string (e.g. `Client.formatError`). */
+interface ClientGetterOptions {
   formatError: (error: unknown) => string;
-  /** Optional hook for an error that is not a recognised API error; return value ignored. */
   onUnexpectedError?: (error: unknown) => void;
-}
-
-/**
- * Wrap a tool handler that requires a non-null client: short-circuits to a "not configured"
- * {@link errorResult} when absent, and turns a thrown error into a sanitized one via `formatError`.
- * @param client - The client, or `null` when the service is unconfigured.
- * @param handler - Handler invoked only when `client` is non-null.
- * @param opts - Service name, error formatter, optional unexpected-error hook.
- */
-export function withClientValidation<C, T>(
-  client: C | null,
-  handler: (client: C, params: T) => Promise<ToolsCallResult>,
-  opts: ClientValidationOptions
-): (params: T) => Promise<ToolsCallResult> {
-  return async (params: T) => {
-    if (!client) {
-      return errorResult(notConfiguredMessage(opts.serviceName));
-    }
-    try {
-      return await handler(client, params);
-    } catch (error) {
-      opts.onUnexpectedError?.(error);
-      return errorResult(opts.formatError(error));
-    }
-  };
 }
 
 /**
@@ -150,7 +119,7 @@ export function withClientValidation<C, T>(
 export function withClientGetter<C, T>(
   getClient: GetClient<C>,
   handler: (client: C, params: T) => Promise<ToolsCallResult>,
-  opts: Omit<ClientValidationOptions, 'serviceName'>
+  opts: ClientGetterOptions
 ): (params: T) => Promise<ToolsCallResult> {
   return async (params: T) => {
     let result: ToolsCallResult;

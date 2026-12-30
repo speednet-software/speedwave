@@ -1,7 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import {
   withResultValidation,
-  withClientValidation,
   withClientGetter,
   withDeclaredParams,
   type ToolResult,
@@ -133,54 +132,6 @@ describe('withResultValidation (Family A)', () => {
     const wrapped = withResultValidation(handler, 2, { required: ['count'] });
     await wrapped({ count: 0 });
     expect(handler).toHaveBeenCalled();
-  });
-});
-
-describe('withClientValidation (Family B)', () => {
-  const opts = {
-    serviceName: 'TestSvc',
-    formatError: (e: unknown) => `formatted:${e instanceof Error ? e.message : String(e)}`,
-  };
-
-  it('short-circuits to a not-configured error when client is null', async () => {
-    const handler = vi.fn();
-    const wrapped = withClientValidation(null, handler, opts);
-    const res = await wrapped({});
-    expect(res.isError).toBe(true);
-    expect(res.content[0].text).toContain('TestSvc not configured');
-    expect(handler).not.toHaveBeenCalled();
-  });
-
-  it('invokes the handler with the client and params when configured', async () => {
-    const client = { id: 1 };
-    const handler = vi.fn().mockResolvedValue({ content: [{ type: 'text', text: 'ok' }] });
-    const wrapped = withClientValidation(client, handler, opts);
-    const res = await wrapped({ p: 2 });
-    expect(handler).toHaveBeenCalledWith(client, { p: 2 });
-    expect(res.content[0].text).toBe('ok');
-  });
-
-  it('maps a thrown error via formatError', async () => {
-    const handler = vi.fn().mockRejectedValue(new Error('api down'));
-    const wrapped = withClientValidation({ id: 1 }, handler, opts);
-    const res = await wrapped({});
-    expect(res.isError).toBe(true);
-    expect(res.content[0].text).toContain('formatted:api down');
-  });
-
-  it('calls onUnexpectedError for unrecognised errors', async () => {
-    const onUnexpectedError = vi.fn();
-    const handler = vi.fn().mockRejectedValue(new TypeError('bug'));
-    const wrapped = withClientValidation({ id: 1 }, handler, { ...opts, onUnexpectedError });
-    await wrapped({});
-    expect(onUnexpectedError).toHaveBeenCalledWith(expect.any(TypeError));
-  });
-
-  it('does not require onUnexpectedError', async () => {
-    const handler = vi.fn().mockRejectedValue('plain');
-    const wrapped = withClientValidation({ id: 1 }, handler, opts);
-    const res = await wrapped({});
-    expect(res.content[0].text).toContain('formatted:plain');
   });
 });
 

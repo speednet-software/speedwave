@@ -1,5 +1,5 @@
 /**
- * Validation helpers for GitLab tool parameters; delegates to {@link withClientValidation}.
+ * Validation helpers for GitLab tool parameters.
  */
 
 import {
