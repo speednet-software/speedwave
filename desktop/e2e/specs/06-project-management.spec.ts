@@ -223,7 +223,7 @@ describe('Project Management', function () {
     });
 
     it('removes a disposable project and its list entry', async function () {
-      this.timeout(240_000);
+      this.timeout(420_000);
       fs.mkdirSync(THIRD_PROJECT_DIR, { recursive: true });
       await mockDialogOpen(THIRD_PROJECT_DIR);
 
@@ -251,23 +251,37 @@ describe('Project Management', function () {
 
       await makeDefaultProject('e2e-test');
 
-      await openProjects('project-list never reopened');
-      await (await $(`[data-testid="project-list-item-${THIRD_PROJECT_NAME}"]`)).moveTo();
-      await (await $(`[data-testid="project-list-remove-${THIRD_PROJECT_NAME}"]`)).click();
-      const confirmYes = await $(`[data-testid="project-list-confirm-yes-${THIRD_PROJECT_NAME}"]`);
-      await confirmYes.waitForExist({ timeout: 10_000 });
-      await confirmYes.click();
+      await waitForHealthy(THIRD_PROJECT_NAME);
 
+      // remove_project is refused while the stack start of the new project holds the project
+      // lock ("A stack start or another project change is in progress"); the health report turns
+      // green slightly before the lock is released, so the removal is repeated until it lands.
+      const projectDropped = async (): Promise<boolean> => {
+        const listed = await invokeCommand<{ projects: Array<{ name: string }> }>('list_projects');
+        return listed.ok && !listed.value.projects.some((p) => p.name === THIRD_PROJECT_NAME);
+      };
       await browser.waitUntil(
         async () => {
-          const listed = await invokeCommand<{ projects: Array<{ name: string }> }>(
-            'list_projects'
+          await openProjects('project-list never reopened');
+          await (await $(`[data-testid="project-list-item-${THIRD_PROJECT_NAME}"]`)).moveTo();
+          const confirmYes = await $(
+            `[data-testid="project-list-confirm-yes-${THIRD_PROJECT_NAME}"]`
           );
-          return listed.ok && !listed.value.projects.some((p) => p.name === THIRD_PROJECT_NAME);
+          if (!(await confirmYes.isExisting())) {
+            await (await $(`[data-testid="project-list-remove-${THIRD_PROJECT_NAME}"]`)).click();
+          }
+          await confirmYes.waitForExist({ timeout: 10_000 });
+          await confirmYes.click();
+          try {
+            await browser.waitUntil(projectDropped, { timeout: 20_000, interval: 1_000 });
+            return true;
+          } catch {
+            return false;
+          }
         },
         {
           timeout: 120_000,
-          interval: 1_000,
+          interval: 2_000,
           timeoutMsg: 'remove_project never dropped the project',
         }
       );
