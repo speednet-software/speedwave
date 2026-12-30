@@ -27,7 +27,7 @@ The two files carry a `claude` block with these fields (the `ClaudeOverrides` / 
 - `claude.llm.base_url` — overrides the provider default; user config only (SSRF, ADR-040).
 - `claude.llm.context_tokens` — persisted context window in tokens, used by the chat footer's `used / max` ratio; zero is rejected at save time (sourcing in ADR-041).
 
-Global (top-level) fields: `active_project` (Desktop project switcher; replaced by `default_project` in ADR-135) and `selected_ide` (persisted IDE Bridge upstream, ADR-007).
+Global (top-level) field: `active_project` (Desktop project switcher; replaced by `default_project` in ADR-135). `selected_ide` (persisted IDE Bridge upstream, ADR-007) was a global field too; since ADR-141 it is a field of each project's settings.
 
 Neither model key is set by defaults. `claude.env.ANTHROPIC_MODEL` stays the user's explicit hard pin for any provider (it outranks a persisted `/model` pick); `claude.llm.model` is the Settings-level default described above. Both are written after `claude.env` during compose render and win by key.
 
