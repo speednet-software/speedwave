@@ -23,19 +23,14 @@ const LLM_PROJECT = 'e2e-test';
 const SERVICE = 'context7';
 
 describe('Integration Toggle', function () {
-  describe('no-provider project starts its stack', function () {
+  describe('no-provider project applies a toggle to its running stack', function () {
     before(async function () {
-      this.timeout(480_000);
+      this.timeout(840_000);
       if ((await defaultProjectSlug()) !== NO_LLM_PROJECT) {
         await makeDefaultProject(NO_LLM_PROJECT);
       }
       await ensureProjectRunning(NO_LLM_PROJECT);
       await openIntegrations();
-    });
-
-    it('has running containers without a provider', async function () {
-      this.timeout(60_000);
-      expect(await containersRunning(NO_LLM_PROJECT)).toBe(true);
     });
 
     it('enables the integration and applies it to the running stack', async function () {

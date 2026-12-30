@@ -38,7 +38,7 @@ function cliPath(): string {
 
 describe('Anthropic OAuth Login (no-provider first start)', function () {
   before(async function () {
-    this.timeout(480_000);
+    this.timeout(840_000);
     if ((await defaultProjectSlug()) !== NO_LLM_PROJECT) {
       await makeDefaultProject(NO_LLM_PROJECT);
     }

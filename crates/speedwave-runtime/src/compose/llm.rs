@@ -175,7 +175,8 @@ fn proxy_llm_env(llm: &LlmConfig) -> anyhow::Result<ClaudeLlmEnv> {
             if model.is_empty() {
                 anyhow::bail!(
                     "Provider '{}' requires a model name. \
-                     Configure it in Settings → LLM Provider → Model.",
+                     Configure it in Speedwave Desktop → Projects → your project → \
+                     LLM provider → Model.",
                     entry.id
                 );
             }
@@ -266,7 +267,8 @@ fn legacy_plain_env(llm: &LlmConfig) -> anyhow::Result<std::collections::HashMap
     let model = llm.model.as_deref().ok_or_else(|| {
         anyhow::anyhow!(
             "Provider '{}' requires a model name. \
-             Configure it in Settings → LLM Provider → Model.",
+             Configure it in Speedwave Desktop → Projects → your project → \
+             LLM provider → Model.",
             provider
         )
     })?;

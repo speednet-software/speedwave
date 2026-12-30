@@ -1407,6 +1407,27 @@ describe('ProjectStateService', () => {
         expect(service.status()).toBe('no_provider');
         expect(readyCb).not.toHaveBeenCalled();
       });
+
+      it('announces the project as settled when a logout lands during the check', async () => {
+        const settledCb = vi.fn();
+        service.onProjectSettled(settledCb);
+
+        const retry = service.retryAuth('signed-out');
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        service.forceUnconfigured('signed-out');
+        releaseAuthCheck({
+          auth: {
+            api_key_configured: false,
+            oauth_authenticated: false,
+            needs_anthropic_auth: true,
+            provider_configured: true,
+          },
+        });
+        await retry;
+
+        expect(service.status()).toBe('no_provider');
+        expect(settledCb).toHaveBeenCalledWith('signed-out');
+      });
     });
 
     it('applyAuthStatus sets ready when auth is valid', async () => {

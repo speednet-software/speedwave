@@ -1453,7 +1453,7 @@ async fn prepare_llm_update(
         && !local_model_in_providers
     {
         return Err(format!(
-            "{} — configure it in Settings → LLM Provider → Model.",
+            "{} — configure it in Speedwave Desktop → Projects → your project → LLM provider → Model.",
             model_required_error(update.provider.as_deref().unwrap_or(""))
         ));
     }

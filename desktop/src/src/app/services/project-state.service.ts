@@ -553,6 +553,7 @@ export class ProjectStateService {
       this.log.error(`[ProjectStateService] retryAuth check failed: ${outcome.failure}`);
     }
     if (stamp === this.statusStamp(project)) this.commitProvider(project, outcome, true);
+    else this.notifySettled(project);
   }
 
   /**
