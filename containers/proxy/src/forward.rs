@@ -118,8 +118,6 @@ fn format_req_log(
     )
 }
 
-/// One-line outbound traffic record: status, latency, sniffed token counts.
-/// Absent counts render as `-` (count_tokens shim, errors, unpriced).
 fn format_resp_log(
     model: &str,
     status: u16,
@@ -622,7 +620,7 @@ mod tests {
     use super::*;
     use crate::codec::Format;
 
-    fn sniff(frame: &serde_json::Value, acc: &mut UsageAcc) {
+    fn observe(frame: &serde_json::Value, acc: &mut UsageAcc) {
         acc.absorb(
             Format::Messages.codec().observe(frame),
             std::time::Instant::now(),
@@ -899,8 +897,6 @@ mod tests {
         assert_eq!(out.get("authorization").unwrap(), "Bearer or-REALKEY");
     }
 
-    /// A `data: {...}` SSE line split across two chunks must parse exactly
-    /// once — no partial sniff on chunk 1, full parse on chunk 2's `\n`.
     #[test]
     fn request_status_failure_on_4xx_5xx_or_abort() {
         assert_eq!(
@@ -1048,7 +1044,7 @@ mod tests {
             "type": "message_start",
             "message": {"id": "msg_D1ZDR1ffBhjE6iopiVTd", "usage": {"input_tokens": 3, "output_tokens": 1}}
         });
-        sniff(&frame, &mut acc);
+        observe(&frame, &mut acc);
         let line = acc
             .finish(
                 "openrouter/m",

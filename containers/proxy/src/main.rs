@@ -141,8 +141,6 @@ mod tests {
         assert_eq!(&body[..], br#"{"status":"ok"}"#);
     }
 
-    /// Mock SSE backend emitting the three Anthropic events the usage sniffer
-    /// needs: message_start (input), content delta, message_delta (output).
     async fn spawn_mock_sse_backend() -> std::net::SocketAddr {
         use axum::response::IntoResponse;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
