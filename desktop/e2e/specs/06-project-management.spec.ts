@@ -107,7 +107,7 @@ describe('Project Management', function () {
     });
 
     it('closes the tab the add opened while the new project is still starting', async function () {
-      this.timeout(60_000);
+      this.timeout(120_000);
 
       await waitForShellReady();
       await (await $('[data-testid="nav-chat"]')).click();

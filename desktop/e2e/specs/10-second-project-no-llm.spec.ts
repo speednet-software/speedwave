@@ -45,7 +45,8 @@ describe('No-LLM Chat Gating (second project)', function () {
     await browser.waitUntil(
       async () => {
         if (!(await $('[data-testid="chat-view-no-provider"]').isExisting())) {
-          return await $('[data-testid="chat-view"]').isExisting();
+          // The tab bar is back once the active tab is not blocked; e2e-test needs no readiness here.
+          return await $('[data-testid="chat-tabs"]').isExisting();
         }
         await closeActiveTabByShortcut();
         return false;
