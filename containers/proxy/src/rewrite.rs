@@ -47,15 +47,6 @@ impl From<DetokenizeError> for RewriteError {
     }
 }
 
-struct Held {
-    key: StreamKey,
-    payload: &'static str,
-    class: TextClass,
-    template: Value,
-    template_bytes: usize,
-    pending: String,
-}
-
 fn transform(
     class: TextClass,
     text: &str,
@@ -491,6 +482,15 @@ impl SseRewriter {
         out.extend_from_slice(frame.to_string().as_bytes());
         out.extend_from_slice(b"\n\n");
     }
+}
+
+struct Held {
+    key: StreamKey,
+    payload: &'static str,
+    class: TextClass,
+    template: Value,
+    template_bytes: usize,
+    pending: String,
 }
 
 fn rewrite_leaves(

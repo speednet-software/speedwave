@@ -239,7 +239,7 @@ fn error_chain(err: &dyn std::error::Error) -> String {
 }
 
 /// Terminal status for a forwarded request: failure on an upstream ≥400, an aborted byte
-/// stream, or an in-band SSE `error` frame; success otherwise.
+/// stream, or an error the codec observed in the response stream; success otherwise.
 fn resolve_request_status(
     status_code: u16,
     stream_errored: bool,

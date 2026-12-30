@@ -86,25 +86,6 @@ impl UsageAcc {
         self.saw_usage = true;
     }
 
-    fn apply(&mut self, report: UsageReport) {
-        let UsageReport {
-            counts,
-            ignore_zero,
-        } = report;
-        let take = |slot: &mut u64, value: Option<u64>| {
-            if let Some(v) = value.filter(|v| !(ignore_zero && *v == 0)) {
-                *slot = v;
-            }
-        };
-        take(&mut self.prompt_tokens, counts.prompt);
-        take(&mut self.completion_tokens, counts.completion);
-        take(&mut self.cache_read, counts.cache_read);
-        take(&mut self.cache_write, counts.cache_write);
-        if counts.reasoning.is_some() {
-            self.reasoning_tokens = counts.reasoning;
-        }
-    }
-
     pub fn finish(
         self,
         model: &str,
@@ -136,6 +117,25 @@ impl UsageAcc {
             cache_write: self.cache_write,
             reasoning_tokens: self.reasoning_tokens,
         })
+    }
+
+    fn apply(&mut self, report: UsageReport) {
+        let UsageReport {
+            counts,
+            ignore_zero,
+        } = report;
+        let take = |slot: &mut u64, value: Option<u64>| {
+            if let Some(v) = value.filter(|v| !(ignore_zero && *v == 0)) {
+                *slot = v;
+            }
+        };
+        take(&mut self.prompt_tokens, counts.prompt);
+        take(&mut self.completion_tokens, counts.completion);
+        take(&mut self.cache_read, counts.cache_read);
+        take(&mut self.cache_write, counts.cache_write);
+        if counts.reasoning.is_some() {
+            self.reasoning_tokens = counts.reasoning;
+        }
     }
 }
 

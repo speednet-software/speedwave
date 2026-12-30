@@ -8,7 +8,7 @@ use super::{
 use crate::headers::is_hop_by_hop;
 use crate::usage::InBandError;
 
-pub(crate) struct Responses;
+pub(super) struct Responses;
 
 pub(super) static RESPONSES: Responses = Responses;
 

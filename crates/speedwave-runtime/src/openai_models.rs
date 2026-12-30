@@ -17,30 +17,6 @@ struct OpenAiModel {
     long_prompt: Option<Rates>,
 }
 
-const fn rates(input: f64, cached_input: f64, output: f64) -> Rates {
-    Rates {
-        input,
-        cached_input,
-        output,
-    }
-}
-
-const fn single_rate(id: &'static str, rates: Rates) -> OpenAiModel {
-    OpenAiModel {
-        id,
-        rates,
-        long_prompt: None,
-    }
-}
-
-const fn tiered(id: &'static str, rates: Rates, long_prompt: Rates) -> OpenAiModel {
-    OpenAiModel {
-        id,
-        rates,
-        long_prompt: Some(long_prompt),
-    }
-}
-
 const MODELS: &[OpenAiModel] = &[
     tiered("gpt-5.5", rates(5.0, 0.5, 30.0), rates(10.0, 1.0, 45.0)),
     tiered("gpt-5.4", rates(2.5, 0.25, 15.0), rates(5.0, 0.5, 22.5)),
@@ -69,4 +45,28 @@ pub(crate) fn cost(record: &UsageRecord) -> Option<f64> {
             + record.completion_tokens.unwrap_or(0) as f64 * applied.output)
             / 1_000_000.0,
     )
+}
+
+const fn rates(input: f64, cached_input: f64, output: f64) -> Rates {
+    Rates {
+        input,
+        cached_input,
+        output,
+    }
+}
+
+const fn single_rate(id: &'static str, rates: Rates) -> OpenAiModel {
+    OpenAiModel {
+        id,
+        rates,
+        long_prompt: None,
+    }
+}
+
+const fn tiered(id: &'static str, rates: Rates, long_prompt: Rates) -> OpenAiModel {
+    OpenAiModel {
+        id,
+        rates,
+        long_prompt: Some(long_prompt),
+    }
 }

@@ -1,11 +1,11 @@
-//! Native PII engine state (ADR-073 F4): fail-closed load at startup, scans `system` +
-//! `messages[].content` before every forward using the same crate the hub wraps in wasm.
+//! Native PII engine state (ADR-073 F4): fail-closed load at startup, scans the roots the
+//! request's codec names before every forward using the same crate the hub wraps in wasm.
 
 use std::collections::VecDeque;
 use std::path::Path;
 use std::time::Duration;
 
-use crate::codec::{Codec, RootKind};
+use crate::codec::{Codec, LeafClass, RootKind};
 use rand::RngCore;
 use speedwave_pii_engine::{
     alias_json, collect_string_leaves, collect_string_leaves_with_keys, compile_policy_v3,
@@ -19,7 +19,7 @@ const READ_ATTEMPTS: u32 = 20;
 const READ_RETRY_DELAY: Duration = Duration::from_millis(250);
 
 /// Loaded PII engine state: ready to scan, or a fatal load error. `Failed` is surfaced by
-/// every `/v1/messages` call as a 5xx: never a silent fallback to an unscanned forward.
+/// every scanned request as a 5xx: never a silent fallback to an unscanned forward.
 pub enum PiiEngineState {
     Ready {
         policy: CompiledPolicy,
@@ -145,20 +145,22 @@ pub fn collect_scan_leaves(codec: &dyn Codec, body: &serde_json::Value) -> Vec<S
         let Some(subtree) = body.pointer(&root.pointer) else {
             continue;
         };
+        let mut subtree = subtree.clone();
+        take_opaque(&mut subtree, codec.opaque_keys());
+        decode_json_leaves(codec, &mut subtree);
         match root.kind {
             RootKind::Instructions => {
-                leaves.extend(collect_string_leaves(subtree).iter().map(|_| String::new()));
+                leaves.extend(
+                    collect_string_leaves(&subtree)
+                        .iter()
+                        .map(|_| String::new()),
+                );
             }
             RootKind::Conversation => leaves.extend(
-                collect_string_leaves_with_keys(subtree)
+                collect_string_leaves_with_keys(&subtree)
                     .into_iter()
                     .map(|leaf| match leaf.key {
-                        Some(key)
-                            if codec.non_prose_keys().contains(&key)
-                                || codec.opaque_keys().contains(&key) =>
-                        {
-                            String::new()
-                        }
+                        Some(key) if codec.non_prose_keys().contains(&key) => String::new(),
                         _ => leaf.text.to_string(),
                     }),
             ),
@@ -195,7 +197,9 @@ pub fn scan_request_with_external(
     for root in codec.scan_roots(body) {
         if let Some(subtree) = body.pointer_mut(&root.pointer) {
             let held = take_opaque(subtree, codec.opaque_keys());
+            let encoded = decode_json_leaves(codec, subtree);
             scan_subtree(subtree, &mut report)?;
+            encode_json_leaves(codec, subtree, encoded);
             restore_opaque(subtree, codec.opaque_keys(), held);
         }
     }
@@ -234,6 +238,72 @@ fn swap_opaque(value: &mut serde_json::Value, keys: &[&str], swap: &mut impl FnM
         serde_json::Value::Array(items) => {
             for item in items {
                 swap_opaque(item, keys, swap);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn decode_json_leaves(
+    codec: &dyn Codec,
+    value: &mut serde_json::Value,
+) -> VecDeque<Option<String>> {
+    let mut encoded = VecDeque::new();
+    visit_json_leaves(codec, value, &mut |leaf| {
+        let decoded = leaf
+            .as_str()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok());
+        let original = decoded
+            .map(|decoded| std::mem::replace(leaf, decoded))
+            .and_then(|original| match original {
+                serde_json::Value::String(text) => Some(text),
+                _ => None,
+            });
+        let is_decoded = original.is_some();
+        encoded.push_back(original);
+        is_decoded
+    });
+    encoded
+}
+
+fn encode_json_leaves(
+    codec: &dyn Codec,
+    value: &mut serde_json::Value,
+    mut encoded: VecDeque<Option<String>>,
+) {
+    visit_json_leaves(codec, value, &mut |leaf| {
+        let Some(original) = encoded.pop_front().flatten() else {
+            return false;
+        };
+        let unchanged = serde_json::from_str::<serde_json::Value>(&original)
+            .is_ok_and(|before| before == *leaf);
+        let text = if unchanged {
+            original
+        } else {
+            leaf.to_string()
+        };
+        *leaf = serde_json::Value::String(text);
+        true
+    });
+}
+
+fn visit_json_leaves(
+    codec: &dyn Codec,
+    value: &mut serde_json::Value,
+    visit: &mut impl FnMut(&mut serde_json::Value) -> bool,
+) {
+    match value {
+        serde_json::Value::Object(map) => {
+            for (key, child) in map.iter_mut() {
+                let visited = codec.leaf_class(Some(key)) == LeafClass::Json && visit(child);
+                if !visited {
+                    visit_json_leaves(codec, child, visit);
+                }
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                visit_json_leaves(codec, item, visit);
             }
         }
         _ => {}
@@ -1460,6 +1530,113 @@ mod tests {
         assert_eq!(once, twice);
     }
 
+    fn replayed_call(arguments: &str) -> serde_json::Value {
+        json!({"input": [
+            {"type": "function_call", "call_id": "call_1", "name": "write", "arguments": arguments}
+        ]})
+    }
+
+    fn sent_arguments(body: &serde_json::Value) -> serde_json::Value {
+        serde_json::from_str(body["input"][0]["arguments"].as_str().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn responses_replayed_arguments_are_tokenized_decoded_and_a_reused_token_round_trips() {
+        let policy = policy_with_secret_rule();
+        let key = EngineKey::from_bytes([9u8; 32]);
+        let plaintext = "BEGIN\"x\ny\\zEND";
+        let mut body = replayed_call(&json!({"text": plaintext}).to_string());
+
+        scan_request_with_external(Format::Responses.codec(), &policy, &key, &mut body, None)
+            .unwrap();
+
+        let sent = sent_arguments(&body);
+        let token = sent["text"].as_str().unwrap();
+        assert_eq!(
+            token,
+            speedwave_pii_engine::scan_text(&policy, &key, plaintext)
+                .unwrap()
+                .text
+        );
+        let reused = json!({"text": token}).to_string();
+        let received = unmask_and_detokenize_json_fragment(&reused, &[], &key).unwrap();
+        let received: serde_json::Value = serde_json::from_str(&received).unwrap();
+        assert_eq!(received["text"], plaintext);
+    }
+
+    #[test]
+    fn responses_replayed_arguments_mask_a_keyword_containing_a_double_quote() {
+        let policy = policy_with_keyword(r#"Acme \"Blue\""#, "Brandex", true);
+        let key = EngineKey::from_bytes([9u8; 32]);
+        let mut body = replayed_call(&json!({"query": "about Acme \"Blue\" project"}).to_string());
+
+        scan_request_with_external(Format::Responses.codec(), &policy, &key, &mut body, None)
+            .unwrap();
+
+        assert_eq!(sent_arguments(&body)["query"], "about Brandex project");
+    }
+
+    #[test]
+    fn responses_replayed_arguments_are_idempotent_once_tokenized() {
+        let policy = policy_with_secret_rule();
+        let key = EngineKey::from_bytes([9u8; 32]);
+        let mut once = replayed_call(&json!({"text": "BEGIN\"x\ny\\zEND"}).to_string());
+        scan_request_with_external(Format::Responses.codec(), &policy, &key, &mut once, None)
+            .unwrap();
+        let mut twice = once.clone();
+
+        scan_request_with_external(Format::Responses.codec(), &policy, &key, &mut twice, None)
+            .unwrap();
+
+        assert_eq!(once, twice);
+    }
+
+    #[test]
+    fn responses_arguments_without_a_match_are_forwarded_byte_for_byte() {
+        let (policy, key) = test_policy_and_key();
+        let arguments = "{ \"b\": 1.0, \"a\": 12345678901234567890123 }";
+        let mut body = replayed_call(arguments);
+
+        scan_request_with_external(Format::Responses.codec(), &policy, &key, &mut body, None)
+            .unwrap();
+
+        assert_eq!(body["input"][0]["arguments"], arguments);
+    }
+
+    #[test]
+    fn responses_arguments_that_are_not_json_are_scanned_as_plain_text() {
+        let (policy, key) = test_policy_and_key();
+        let mut body = replayed_call("{\"to\":\"eve.4444444444@example.com");
+
+        scan_request_with_external(Format::Responses.codec(), &policy, &key, &mut body, None)
+            .unwrap();
+
+        let sent = body["input"][0]["arguments"].as_str().unwrap();
+        assert!(sent.starts_with("{\"to\":\"[EMAIL:TOKEN_"), "{sent}");
+    }
+
+    #[test]
+    fn responses_external_spans_address_the_decoded_argument_leaves() {
+        let (policy, key) = test_policy_and_key();
+        let mut body = replayed_call(&json!({"name": "Jan \"Kowalski\""}).to_string());
+        let leaves = collect_scan_leaves(Format::Responses.codec(), &body);
+        assert_eq!(leaves, ["Jan \"Kowalski\"", "", "", ""]);
+        let spans = vec![vec![external(4, 14, "SURNAME")], vec![], vec![], vec![]];
+
+        scan_request_with_external(
+            Format::Responses.codec(),
+            &policy,
+            &key,
+            &mut body,
+            Some(spans),
+        )
+        .unwrap();
+
+        let name = sent_arguments(&body)["name"].as_str().unwrap().to_string();
+        assert!(name.starts_with("Jan [SURNAME:TOKEN_"), "{name}");
+        assert_eq!(body["input"][0]["name"], "write");
+    }
+
     #[test]
     fn responses_request_keywords_are_masked_in_prose_only() {
         let policy = policy_with_keyword("Coca-Cola", "Brandex", true);
@@ -1496,10 +1673,7 @@ mod tests {
 
         let leaves = collect_scan_leaves(Format::Responses.codec(), &body);
 
-        assert_eq!(
-            leaves,
-            ["", "Jan Kowalski", "", "", "", "", "", "{}", "", "", ""]
-        );
+        assert_eq!(leaves, ["", "Jan Kowalski", "", "", "", "", "", "", "", ""]);
     }
 
     #[test]

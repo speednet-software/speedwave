@@ -30,11 +30,11 @@ pub(crate) mod usage;
 use config::Config;
 
 /// Header the `claude` container sends with the per-project caller secret.
-pub(crate) const CALLER_AUTH_HEADER: &str = "x-speedwave-proxy-auth";
+const CALLER_AUTH_HEADER: &str = "x-speedwave-proxy-auth";
 
 const MAX_REQUEST_BODY_BYTES: usize = 32 * 1024 * 1024;
 
-/// Rejects `/v1/*` callers lacking the per-project secret — the proxy shares the
+/// Rejects model-endpoint callers lacking the per-project secret: the proxy shares the
 /// network with every worker, which could else relay the real key (confused deputy).
 async fn require_caller_auth(
     State(cfg): State<Arc<Config>>,
@@ -53,7 +53,7 @@ async fn require_caller_auth(
     if presented.is_some_and(|p| caller_auth::matches(p, &expected)) {
         Ok(next.run(request).await)
     } else {
-        log::warn!("rejected /v1 request with missing or invalid caller auth");
+        log::warn!("rejected model request with missing or invalid caller auth");
         Err(StatusCode::UNAUTHORIZED)
     }
 }

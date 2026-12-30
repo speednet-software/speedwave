@@ -7,7 +7,7 @@ use super::{
 };
 use crate::usage::InBandError;
 
-pub(crate) struct Messages;
+pub(super) struct Messages;
 
 pub(super) static MESSAGES: Messages = Messages;
 
