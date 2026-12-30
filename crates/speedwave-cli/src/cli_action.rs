@@ -22,7 +22,10 @@ pub(crate) enum CliAction {
     Logout(Option<String>),
     SelfUpdate,
     Update(Option<String>),
-    Run(Option<String>),
+    Run {
+        project: Option<String>,
+        resume: Option<String>,
+    },
     SettingsGet {
         scope: Scope,
         path: Option<String>,
@@ -88,7 +91,7 @@ pub(crate) enum SchemaKind {
 impl CliAction {
     pub(crate) fn explicit_project(&self) -> Option<&str> {
         match self {
-            CliAction::Run(project)
+            CliAction::Run { project, .. }
             | CliAction::Login(project)
             | CliAction::Logout(project)
             | CliAction::Update(project) => project.as_deref(),
@@ -130,7 +133,10 @@ mod tests {
     #[test]
     fn explicit_project_is_the_project_the_user_named() {
         let named = [
-            CliAction::Run(Some("p".to_string())),
+            CliAction::Run {
+                project: Some("p".to_string()),
+                resume: None,
+            },
             CliAction::Login(Some("p".to_string())),
             CliAction::Logout(Some("p".to_string())),
             CliAction::Update(Some("p".to_string())),
@@ -194,7 +200,10 @@ mod tests {
     #[test]
     fn explicit_project_is_none_without_a_named_project() {
         let unnamed = [
-            CliAction::Run(None),
+            CliAction::Run {
+                project: None,
+                resume: None,
+            },
             CliAction::Login(None),
             CliAction::Check,
             CliAction::Init(Some("name".to_string())),

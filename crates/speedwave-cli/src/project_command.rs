@@ -258,14 +258,20 @@ mod tests {
     #[test]
     fn resolve_action_project_uses_run_override() {
         let cfg = config_with(vec![proj("alpha"), proj("beta")], Some("alpha"));
-        let action = CliAction::Run(Some("beta".to_string()));
+        let action = CliAction::Run {
+            project: Some("beta".to_string()),
+            resume: None,
+        };
         assert_eq!(resolve_action_project(&action, &cfg).unwrap(), "beta");
     }
 
     #[test]
     fn resolve_action_project_bare_run_uses_default() {
         let cfg = config_with(vec![proj("alpha"), proj("beta")], Some("beta"));
-        let action = CliAction::Run(None);
+        let action = CliAction::Run {
+            project: None,
+            resume: None,
+        };
         assert_eq!(resolve_action_project(&action, &cfg).unwrap(), "beta");
     }
 
@@ -279,7 +285,10 @@ mod tests {
     #[test]
     fn resolve_action_project_explicit_missing_errors() {
         let cfg = config_with(vec![proj("alpha")], Some("alpha"));
-        let action = CliAction::Run(Some("typo".to_string()));
+        let action = CliAction::Run {
+            project: Some("typo".to_string()),
+            resume: None,
+        };
         let err = resolve_action_project(&action, &cfg).unwrap_err();
         assert!(
             err.to_string().contains("is not registered"),

@@ -671,7 +671,8 @@ fn run_all_runs_this_migration_before_legacy_files() {
             "settings_files",
             "default_project",
             "ide_selection_per_project",
-            "legacy_files"
+            "legacy_files",
+            "session_id_files"
         ]
     );
     assert!(report.failed().is_empty());
@@ -708,7 +709,8 @@ fn run_all_reports_a_failed_migration_by_name_and_still_runs_legacy_files() {
             "settings_files",
             "default_project",
             "ide_selection_per_project",
-            "legacy_files"
+            "legacy_files",
+            "session_id_files"
         ]
     );
     assert!(!dir.join("mcp-os-port").exists());

@@ -152,7 +152,14 @@ fn discover_slash_commands_with_timeout(
     let generation = cache_generation(&project.name);
     let container = claude_container_name(&project.name);
     let outcome = lead_discovery(&project.name, || {
-        run_discovery_with_timeout(runtime, &container, timeout).map_err(|e| e.to_string())
+        let instance_id = crate::session::new_instance_id();
+        let discovered = run_discovery_with_timeout(runtime, &container, &instance_id, timeout);
+        crate::session::remove_current_session_id(
+            consts::data_dir().as_path(),
+            &project.name,
+            &instance_id,
+        );
+        discovered.map_err(|e| e.to_string())
     });
 
     match outcome {
@@ -466,10 +473,10 @@ enum ReaderEvent {
 fn run_discovery_with_timeout(
     runtime: &crate::runtime::LockedRuntime,
     container: &str,
+    instance_id: &str,
     timeout: Duration,
 ) -> anyhow::Result<RawDiscovery> {
-    let instance_id = crate::session::new_instance_id();
-    let mut env_argv = crate::session::instance_env_argv(&instance_id);
+    let mut env_argv = crate::session::instance_env_argv(instance_id);
     env_argv.push(format!("{}=1", crate::session::DISCOVERY_MARKER_ENV));
     env_argv.push(format!(
         "ANTHROPIC_BASE_URL={}",
@@ -555,7 +562,7 @@ fn run_discovery_with_timeout(
             Err(anyhow::Error::new(e).context("claude -p: read failed"))
         }
         Err(_) => {
-            if let Err(e) = crate::session::reap_instance(runtime, container, &instance_id) {
+            if let Err(e) = crate::session::reap_instance(runtime, container, instance_id) {
                 log::warn!("discovery reap in '{container}' failed: {e}");
             }
             let _ = child.kill();
@@ -958,7 +965,7 @@ mod tests {
         runtime: &crate::runtime::LockedRuntime,
         container: &str,
     ) -> anyhow::Result<RawDiscovery> {
-        run_discovery_with_timeout(runtime, container, DISCOVERY_TIMEOUT)
+        run_discovery_with_timeout(runtime, container, "instance", DISCOVERY_TIMEOUT)
     }
 
     #[test]
@@ -1618,6 +1625,7 @@ mod tests {
         let err = run_discovery_with_timeout(
             &runtime,
             "test-container",
+            "instance",
             std::time::Duration::from_millis(100),
         )
         .expect_err("must time out");
@@ -1648,6 +1656,7 @@ mod tests {
         let err = run_discovery_with_timeout(
             &runtime,
             "test-container",
+            "instance",
             std::time::Duration::from_millis(100),
         )
         .expect_err("must time out even when the pipe survives the kill");
@@ -1671,6 +1680,7 @@ mod tests {
         let err = run_discovery_with_timeout(
             &runtime,
             "test-container",
+            "instance",
             std::time::Duration::from_millis(100),
         )
         .expect_err("must time out while the pipe survives the kill");

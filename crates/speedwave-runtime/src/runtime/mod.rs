@@ -48,12 +48,21 @@ where
     f()
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct VmHostFootprint {
+    pub(crate) allocated: Option<u64>,
+    pub(crate) resident: Option<u64>,
+}
+
 pub(crate) trait ContainerRuntime: Send + Sync {
     fn compose_up(&self, project: &str) -> anyhow::Result<()>;
     fn compose_down(&self, project: &str) -> anyhow::Result<()>;
     fn compose_ps(&self, project: &str) -> anyhow::Result<Vec<Value>>;
     fn engine_ps_all(&self, label_filter: &str, format: &str) -> anyhow::Result<String>;
     fn inspect_containers(&self, ids: &[String]) -> anyhow::Result<String>;
+    fn engine_stats(&self, ids: &[String]) -> anyhow::Result<String>;
+    fn vm_meminfo(&self) -> anyhow::Result<String>;
+    fn vm_host_footprint(&self) -> anyhow::Result<VmHostFootprint>;
     fn compose_stop(&self, project: &str) -> anyhow::Result<()>;
     fn stop_container(&self, container: &str) -> anyhow::Result<()>;
     fn container_exec(&self, container: &str, cmd: &[&str]) -> Command;
@@ -145,6 +154,19 @@ pub(crate) trait ContainerRuntime: Send + Sync {
         let _ = (cmd, args, stdin, timeout);
         anyhow::bail!("vm_exec_as_root not implemented for this runtime");
     }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+fn stats_args(ids: &[String]) -> Vec<&str> {
+    let mut args = vec![
+        "stats",
+        "--no-stream",
+        "--no-trunc",
+        "--format",
+        "{{json .}}",
+    ];
+    args.extend(ids.iter().map(String::as_str));
+    args
 }
 
 #[derive(Debug, Clone)]
@@ -1814,6 +1836,15 @@ mod tests {
         }
         fn inspect_containers(&self, _: &[String]) -> anyhow::Result<String> {
             Ok(String::new())
+        }
+        fn engine_stats(&self, _: &[String]) -> anyhow::Result<String> {
+            Ok(String::new())
+        }
+        fn vm_meminfo(&self) -> anyhow::Result<String> {
+            Ok(String::new())
+        }
+        fn vm_host_footprint(&self) -> anyhow::Result<VmHostFootprint> {
+            Ok(VmHostFootprint::default())
         }
         fn compose_stop(&self, _: &str) -> anyhow::Result<()> {
             Ok(())

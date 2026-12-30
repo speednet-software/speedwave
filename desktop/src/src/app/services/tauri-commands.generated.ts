@@ -76,6 +76,8 @@ export type CommandName =
   | 'stop_chat'
   | 'close_chat_tab'
   | 'reset_chat_tabs'
+  | 'save_open_cards'
+  | 'load_open_cards'
   | 'get_chat_session_info'
   | 'switch_chat_model'
   | 'apply_chat_effort'
@@ -574,6 +576,14 @@ export function closeChatTab<T = unknown>(tauri: TauriInvoker, ...rest: CommandR
 
 export function resetChatTabs<T = unknown>(tauri: TauriInvoker, ...rest: CommandRest): Promise<T> {
   return tauri.invoke<T>('reset_chat_tabs', ...rest);
+}
+
+export function saveOpenCards<T = unknown>(tauri: TauriInvoker, ...rest: CommandRest): Promise<T> {
+  return tauri.invoke<T>('save_open_cards', ...rest);
+}
+
+export function loadOpenCards<T = unknown>(tauri: TauriInvoker, ...rest: CommandRest): Promise<T> {
+  return tauri.invoke<T>('load_open_cards', ...rest);
 }
 
 export function getChatSessionInfo<T = unknown>(

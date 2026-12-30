@@ -60,36 +60,15 @@ pub(crate) const STANDARD_WORKER_RESOURCES: ContainerResources = ContainerResour
     shm_mib: None,
 };
 
-#[cfg(any(target_os = "macos", test))]
 fn bytes_to_gib(bytes: u64) -> u32 {
     (bytes / (1024 * 1024 * 1024)) as u32
 }
 
 pub(crate) fn host_total_memory_gib() -> u32 {
-    host_total_memory_gib_impl().unwrap_or(16)
-}
-
-#[cfg(target_os = "macos")]
-fn host_total_memory_gib_impl() -> Option<u32> {
-    let output = crate::binary::system_command("sysctl")
-        .args(["-n", "hw.memsize"])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let s = String::from_utf8_lossy(&output.stdout);
-    let bytes: u64 = s.trim().parse().ok()?;
-    if bytes > 0 {
-        Some(bytes_to_gib(bytes))
-    } else {
-        None
-    }
-}
-
-#[cfg(target_os = "windows")]
-fn host_total_memory_gib_impl() -> Option<u32> {
-    None
+    crate::host_memory::host_total_bytes()
+        .map(bytes_to_gib)
+        .filter(|gib| *gib > 0)
+        .unwrap_or(16)
 }
 
 pub(crate) const MIN_SUPPORTED_HOST_GIB: u32 = 16;

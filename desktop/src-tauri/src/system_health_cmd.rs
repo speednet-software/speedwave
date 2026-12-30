@@ -3,7 +3,7 @@ use std::sync::Mutex;
 
 use speedwave_runtime::api::runtime::{self, LockedRuntime};
 use speedwave_runtime::api::settings::{self, MachineSettings};
-use speedwave_runtime::api::stacks::{StackProject, Stacks};
+use speedwave_runtime::api::stacks::{StackSnapshot, Stacks};
 use tauri::State;
 
 use crate::bridges::plugin_bridge_registry::PluginBridgeSnapshot;
@@ -42,6 +42,7 @@ pub(crate) async fn get_system_health(
         let report = system_health::assemble(
             vm,
             host,
+            speedwave_runtime::api::host_memory::read_host_memory(),
             read,
             |project| chats.instance_ids_of_project(project),
             &last,
@@ -168,7 +169,8 @@ fn start_host_services(app: &tauri::AppHandle, mcp_os: &SharedMcpOs) {
 
 fn configured_projects(read: &StackRead) -> Vec<String> {
     match read {
-        StackRead::Read(stacks) => stacks
+        StackRead::Read(snapshot) => snapshot
+            .projects
             .iter()
             .filter(|stack| stack.in_config)
             .map(|stack| stack.name.clone())
@@ -242,10 +244,10 @@ fn read_stacks() -> StackRead {
 
 fn stack_read(
     machine: anyhow::Result<MachineSettings>,
-    read: impl FnOnce(&MachineSettings) -> anyhow::Result<Vec<StackProject>>,
+    read: impl FnOnce(&MachineSettings) -> anyhow::Result<StackSnapshot>,
 ) -> StackRead {
     match machine.and_then(|machine| read(&machine)) {
-        Ok(projects) => StackRead::Read(projects),
+        Ok(snapshot) => StackRead::Read(snapshot),
         Err(e) => StackRead::Failed(speedwave_runtime::api::log_sanitizer::sanitize(&format!(
             "{e:#}"
         ))),
@@ -322,6 +324,14 @@ async fn run_blocking(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use speedwave_runtime::api::stacks::{StackProject, VmMemory};
+
+    fn snapshot(projects: Vec<StackProject>) -> StackSnapshot {
+        StackSnapshot {
+            projects,
+            memory: VmMemory::default(),
+        }
+    }
 
     fn failed(read: StackRead) -> String {
         match read {
@@ -355,7 +365,7 @@ mod tests {
             Err(anyhow::anyhow!(
                 "token=ghp_abcdefghijklmnopqrstuvwxyz0123456789 rejected"
             )),
-            |_| Ok(Vec::new()),
+            |_| Ok(snapshot(Vec::new())),
         );
 
         assert!(!failed(read).contains("ghp_abcdefghijklmnopqrstuvwxyz0123456789"));
@@ -407,7 +417,7 @@ mod tests {
             instances: None,
             services: vec![],
         };
-        let read = StackRead::Read(vec![stack("acme", true), stack("gone", false)]);
+        let read = StackRead::Read(snapshot(vec![stack("acme", true), stack("gone", false)]));
 
         assert_eq!(configured_projects(&read), vec!["acme".to_string()]);
         assert!(configured_projects(&StackRead::VmStopped).is_empty());
@@ -416,8 +426,8 @@ mod tests {
 
     #[test]
     fn a_read_stack_list_passes_through() {
-        let read = stack_read(Ok(MachineSettings::default()), |_| Ok(Vec::new()));
+        let read = stack_read(Ok(MachineSettings::default()), |_| Ok(snapshot(Vec::new())));
 
-        assert!(matches!(read, StackRead::Read(projects) if projects.is_empty()));
+        assert!(matches!(read, StackRead::Read(snapshot) if snapshot.projects.is_empty()));
     }
 }

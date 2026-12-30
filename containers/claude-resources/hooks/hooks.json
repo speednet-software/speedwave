@@ -1,0 +1,13 @@
+{
+  "SessionStart": [
+    {
+      "hooks": [
+        {
+          "type": "command",
+          "command": "sh ${SPEEDWAVE_HOOK_DIR}/record-session-id.sh",
+          "timeout": 5
+        }
+      ]
+    }
+  ]
+}

@@ -89,6 +89,16 @@ pub fn is_mcp_os_alive_in(data_dir: &Path) -> bool {
     crate::host_mcp_process::probe::probe_tcp(&bind, lock.port, 1, Duration::from_millis(500))
 }
 
+pub(crate) fn mcp_os_pid() -> Option<u32> {
+    mcp_os_pid_in(consts::data_dir())
+}
+
+fn mcp_os_pid_in(data_dir: &Path) -> Option<u32> {
+    lock::read(&data_dir.join(consts::MCP_OS_LOCK_FILE), LockService::McpOs)
+        .map(|lock| lock.pid)
+        .filter(|pid| crate::host_mcp_process::is_pid_alive(*pid))
+}
+
 #[cfg(test)]
 #[expect(
     clippy::unwrap_used,
@@ -179,6 +189,28 @@ mod tests {
     fn is_mcp_os_alive_in_false_when_lock_missing() {
         let tmp = tempfile::tempdir().unwrap();
         assert!(!is_mcp_os_alive_in(tmp.path()));
+    }
+
+    #[test]
+    fn the_pid_of_mcp_os_is_the_live_one_in_its_lock_file() {
+        let live = tempfile::tempdir().unwrap();
+        let dead = tempfile::tempdir().unwrap();
+        let write = |dir: &Path, pid: u32| {
+            let lock = crate::host_mcp_process::lock::LockFile::new(
+                LockService::McpOs,
+                pid,
+                12345,
+                "tok".into(),
+            );
+            crate::host_mcp_process::lock::write(&dir.join(consts::MCP_OS_LOCK_FILE), &lock)
+                .unwrap();
+        };
+        write(live.path(), std::process::id());
+        write(dead.path(), 999_999_999);
+
+        assert_eq!(mcp_os_pid_in(live.path()), Some(std::process::id()));
+        assert_eq!(mcp_os_pid_in(dead.path()), None);
+        assert_eq!(mcp_os_pid_in(tempfile::tempdir().unwrap().path()), None);
     }
 
     #[test]

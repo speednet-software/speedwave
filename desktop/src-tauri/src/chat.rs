@@ -3267,6 +3267,11 @@ impl ChatSession {
         if let Err(e) = speedwave_runtime::api::session::reap_instance(rt, &container, &id) {
             log::warn!("kill exec for orphaned instance failed: {e}");
         }
+        speedwave_runtime::api::session::remove_current_session_id(
+            speedwave_runtime::api::consts::data_dir(),
+            &self.project_name,
+            &id,
+        );
     }
 
     pub fn stop(&mut self) -> anyhow::Result<()> {

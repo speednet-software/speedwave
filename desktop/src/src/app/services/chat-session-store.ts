@@ -34,6 +34,7 @@ import { LoggerService } from './logger.service';
 import { DEFAULT_ALIAS } from './model-picker.service';
 import type { ClaudeContextUsage, ModelSwitchOutcome } from '../models/claude-control';
 import type { ChatSessionEventKind } from '../models/notifications';
+import type { CardState } from '../models/chat-cards';
 import {
   isBlankOrSlashOnly,
   isControlShaped,
@@ -183,6 +184,8 @@ export const NEW_CONVERSATION_STREAMING =
 export const NEW_CONVERSATION_AUTH = 'Sign in to your LLM provider in Settings, then try again.';
 
 export const SESSION_KEPT_MARKER = 'the running chat session was kept';
+
+const TURN_CUT_OFF_MESSAGE = 'The response was interrupted when Speedwave stopped.';
 
 function withoutSessionKeptMarker(message: string): string {
   return message.replace(`${SESSION_KEPT_MARKER}: `, '');
@@ -897,7 +900,13 @@ export class ChatSessionStore {
   private _sessionGeneration = 0;
 
   /** Durable session id; survives a container restart that nulls live stats. */
-  private _lastKnownSessionId: string | null = null;
+  private readonly lastKnownSessionIdSignal = signal<string | null>(null);
+  private get _lastKnownSessionId(): string | null {
+    return this.lastKnownSessionIdSignal();
+  }
+  private set _lastKnownSessionId(id: string | null) {
+    this.lastKnownSessionIdSignal.set(id);
+  }
   private _optimisticSessionId: string | null = null;
   private readonly resumeInProgressSignal = signal(false);
   private get _resumeInProgress(): boolean {
@@ -1015,6 +1024,19 @@ export class ChatSessionStore {
     this._stagedTranscript.set(null);
   }
 
+  /** Adds the mark of a turn the app stopped in the middle of to a conversation restored from disk. */
+  markTurnCutOff(): void {
+    this._messages = [
+      ...this._messages,
+      {
+        role: 'assistant',
+        blocks: [{ type: 'error', content: TURN_CUT_OFF_MESSAGE, kind: 'generic' }],
+        timestamp: Date.now(),
+      },
+    ];
+    this.notifyChange();
+  }
+
   /** Marks that this tab's backend session ended while it was not the active tab; a streaming turn is finalized as interrupted. */
   markSessionEnded(): void {
     this._sessionEnded.set(true);
@@ -1120,6 +1142,16 @@ export class ChatSessionStore {
   );
 
   readonly isStreamingFromState: Signal<boolean> = computed(() => this._state().is_streaming);
+
+  readonly card: Signal<CardState> = computed(
+    () => ({
+      sessionId: this.lastKnownSessionIdSignal(),
+      turnInProgress: this.isStreamingFromState(),
+    }),
+    {
+      equal: (a, b) => a.sessionId === b.sessionId && a.turnInProgress === b.turnInProgress,
+    }
+  );
 
   readonly hasConversation: Signal<boolean> = computed(() => this._state().entries.length > 0);
 
