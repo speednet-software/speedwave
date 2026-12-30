@@ -39,6 +39,7 @@ pub(crate) const IMAGES: &[ImageDef] = &[
             "containers/entrypoint.sh",
             "containers/install-claude.sh",
             "containers/osc52-copy.sh",
+            "containers/url-to-clipboard.sh",
             "containers/git-transport.sh",
             "containers/git-credential-speedwave.sh",
             "containers/speedwave-secret-env.sh",
