@@ -20,7 +20,12 @@ import {
   ConnectionStatusTracker,
   memoizedPromise,
 } from '@speedwave/mcp-shared';
-import type { HealthStatus, AuthedTokenState } from '@speedwave/mcp-shared';
+import type {
+  HealthStatus,
+  AuthedTokenState,
+  CredentialFields,
+  Credentials,
+} from '@speedwave/mcp-shared';
 import { TokenManager } from './token-manager.js';
 import { PathValidator } from './path-validator.js';
 import { splitPath } from './path-utils.js';
@@ -100,6 +105,8 @@ export class GraphApiError extends Error {
     this.name = 'GraphApiError';
   }
 }
+
+export const SHAREPOINT_CREDENTIALS: CredentialFields = { required: ['access_token', 'site_id'] };
 
 /** Minimum spacing between siteId resolve retries while the worker is wedged. */
 const RESOLVE_RETRY_COOLDOWN_MS = TIMEOUTS.API_CALL_MS;
@@ -899,44 +906,17 @@ export function validateGraphSiteId(siteId: string): string | null {
 }
 
 /**
- * Initialize the SharePoint client; returns null (not throws) when tokens are missing/invalid.
- * @returns Configured SharePointClient instance, or null if tokens not found/invalid
+ * Build the SharePoint client from the credential files.
+ * @param credentials - Values read for {@link SHAREPOINT_CREDENTIALS}
+ * @throws {Error} when `site_id` is not a valid Graph site id
  */
-export async function initializeSharePointClient(): Promise<SharePointClient | null> {
-  try {
-    const tokensDir = defaultTokensDir();
-
-    const accessToken = await loadToken(path.join(tokensDir, 'access_token'));
-    const siteId = await loadToken(path.join(tokensDir, 'site_id'));
-
-    const missingTokens: string[] = [];
-    if (!accessToken) missingTokens.push('access_token');
-    if (!siteId) missingTokens.push('site_id');
-
-    if (missingTokens.length > 0) {
-      console.warn(
-        `${ts()} ${withSetupGuidance(`SharePoint tokens are empty or incomplete. Missing: ${missingTokens.join(', ')}.`)}`
-      );
-      return null;
-    }
-
-    const siteIdError = validateGraphSiteId(siteId);
-    if (siteIdError) {
-      console.warn(`${ts()} ${withSetupGuidance(siteIdError)}`);
-      return null;
-    }
-
-    console.log(`${ts()} ✅ SharePoint tokens loaded from /tokens/`);
-
-    const config: SharePointConfig = { siteId, accessToken };
-
-    const client = new SharePointClient(config, tokensDir);
-    client.warmupSiteId();
-    return client;
-  } catch (error) {
-    console.warn(
-      `${ts()} Failed to initialize SharePoint client: ${error instanceof Error ? error.message : String(error)}`
-    );
-    return null;
+export function createSharePointClient(credentials: Credentials): SharePointClient {
+  const { access_token: accessToken, site_id: siteId } = credentials;
+  const siteIdError = validateGraphSiteId(siteId);
+  if (siteIdError) {
+    throw new Error(withSetupGuidance(siteIdError));
   }
+  const client = new SharePointClient({ siteId, accessToken }, defaultTokensDir());
+  client.warmupSiteId();
+  return client;
 }

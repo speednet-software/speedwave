@@ -3,11 +3,12 @@
  */
 
 import { describe, it, expect } from 'vitest';
+import { unconfiguredClient } from './test-helpers.js';
 import { META_KEYS, WORKSPACE_WRITE_ANNOTATIONS } from '@speedwave/mcp-shared';
 import { createToolDefinitions } from './index.js';
 
 describe('SharePoint tool metadata', () => {
-  const toolDefs = createToolDefinitions(null);
+  const toolDefs = createToolDefinitions(unconfiguredClient);
   const tools = toolDefs.map((td) => td.tool);
 
   it('should have at least one tool registered', () => {
@@ -111,7 +112,7 @@ const CHANGING_TOOL_NAMES = [
 ];
 
 describe('SharePoint read-only access annotations', () => {
-  const tools = createToolDefinitions(null).map((td) => td.tool);
+  const tools = createToolDefinitions(unconfiguredClient).map((td) => td.tool);
   const names = (predicate: (hint: unknown) => boolean) =>
     tools.filter((t) => predicate(t.annotations?.readOnlyHint)).map((t) => t.name);
 
