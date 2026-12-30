@@ -1,4 +1,4 @@
-# ADR-136: The active project's stack runs without a provider
+# ADR-136: A project's stack runs without a provider
 
 > **Status:** Proposed
 > **Date:** 2026-12-29
@@ -15,14 +15,14 @@
    ```
 
    A request whose model has no route while other routes exist keeps the 404 `no route for model`. `count_tokens` keeps its synthetic answer.
-4. **Only the active project starts, and it starts without a provider.** The checks that skipped the start are gone: the project switch and add-project callbacks, `setup_wizard::start_containers`, the `start_project` refusal in System Health, the skipped render in `project::render_new_project`, and the "no LLM provider configured" skip in the restore after an update. `defer_container_start` is removed; the setup wizard step "start containers" calls `start_containers`. Starting all projects at app start is not part of this ADR.
+4. **A project's stack starts without a provider.** No path that starts a stack checks for a provider: `setup_wizard::start_containers` (behind the `start_containers` command, which the setup wizard step "start containers" and `ProjectStateService.ensureContainersRunning` call), `start_project` in System Health, and `reconcile.rs::restore_one_project` after an update. `project::render_new_project` renders the compose file of a new project without one. `defer_container_start` is removed. Which project starts when is decided by [ADR-135](ADR-135-chat-tab-project-and-default-project.md), not here: the default project at app start (`ProjectStateService.init`), another project when a tab opens in it or a saved card returns to it (`ProjectStateService.ensureStarted`), and `containers_cmd::add_project` starts no stack. The project switch named in the context is gone with ADR-135. Starting every registered project at app start is not part of this ADR.
 5. **The provider check moved to the session.** `speedwave_runtime::api::compose::ensure_provider_selected(project)` resolves the project and refuses with the messages of the render guard ("No LLM provider selected. Run `speedwave login` ..." after a logout, "No LLM provider configured for this project. ..." for a never-configured project). `speedwave` calls it before it attaches to a running stack and before it starts one. `speedwave login` does not call it: it is the way out of the state.
-6. **The UI state stays.** `AuthReadiness::NoProvider` and `provider_configured` stay and drive the chat lock "choose a provider". The first provider is an ordinary settings change: the plan lists `claude` and `proxy` as changed, Apply recreates them, and the chat unlocks when the backend reports the stack running with the provider applied (`get_pending_changes`: `plan.stack_running` and not `plan.provider_pending`, a field `settings::plan` sets when the `LLM provider` input of `claude` changed; `get_auth_status`: `provider_configured`). The PII NER detector keeps its condition and does not start for a project without a provider.
+6. **The UI state stays.** `AuthReadiness::NoProvider` and `provider_configured` stay and drive the chat lock "choose a provider" of the tabs of that project. The first provider is an ordinary settings change: the plan lists `claude` and `proxy` as changed, Apply recreates them, and the chat unlocks when the backend reports the stack running with the provider applied (`get_pending_changes`: `plan.stack_running` and not `plan.provider_pending`, a field `settings::plan` sets when the `LLM provider` input of `claude` changed; `get_auth_status`: `provider_configured`). The PII NER detector keeps its condition and does not start for a project without a provider.
 
 ## Consequences
 
 - ADR-073 is replaced in part: the "No-provider state" paragraph that says the render refuses and `claude` does not start holds no more. The rest of ADR-073 stands.
 - `LlmConfig::is_unconfigured()` stays the single discriminator. `is_logged_out()` only picks the wording of the session refusal.
-- A stack without a provider runs `proxy`, `claude` and the hub of the active project and sends nothing to an LLM provider. An exec into `claude` that tries a model call gets the local error of decision 3.
+- A stack without a provider runs `proxy`, `claude` and the hub of its project and sends nothing to an LLM provider. An exec into `claude` that tries a model call gets the local error of decision 3.
 - The rule "No save opens a dialog or restarts containers by itself" stays without an exception: the first provider waits in the bar for Apply like any other change.
 - The bar does not change for stopped stacks: with the stack stopped, the settings apply at the next start (ADR-132).

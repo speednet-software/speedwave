@@ -14,7 +14,7 @@ paths:
   - 'docs/adr/ADR-040-remove-litellm-direct-provider-injection.md'
   - 'docs/adr/ADR-041-local-llm-model-discovery.md'
   - 'docs/adr/ADR-073-embedded-per-project-speedwave-proxy.md'
-  - 'docs/adr/ADR-136-the-active-projects-stack-runs-without-a-provider.md'
+  - 'docs/adr/ADR-136-a-projects-stack-runs-without-a-provider.md'
 ---
 
 # LLM Provider Rules
