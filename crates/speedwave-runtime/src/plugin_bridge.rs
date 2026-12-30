@@ -45,9 +45,18 @@ struct BridgeLock {
     auth_token: String,
 }
 
-/// Storage of the bridge of `slug` in `project`.
-pub fn bridge_storage(project: &str, slug: &str) -> anyhow::Result<BridgeStorage> {
-    bridge_storage_in(consts::data_dir(), project, slug)
+/// Storage of the bridge of `slug` in `project` under `data_dir`.
+pub fn bridge_storage(data_dir: &Path, project: &str, slug: &str) -> anyhow::Result<BridgeStorage> {
+    validate_project_name(project)?;
+    validate_slug(slug)?;
+    let state_dir = plugin_state_base_in(data_dir)
+        .join(slug)
+        .join(STATE_PROJECTS_DIR)
+        .join(project);
+    Ok(BridgeStorage {
+        token_path: state_dir.join(TOKEN_FILENAME),
+        lock_dir: data_dir.join(LOCK_DIR).join(project).join(slug),
+    })
 }
 
 /// Body of the lock file of a running bridge of this process.
@@ -60,13 +69,22 @@ pub fn remove_project_bridge_state(project: &str) -> anyhow::Result<()> {
     remove_project_bridge_state_in(consts::data_dir(), project)
 }
 
-/// Deletes the state and lock directories of one bridge.
-pub fn remove_bridge_state(project: &str, slug: &str) -> anyhow::Result<()> {
-    remove_bridge_state_in(consts::data_dir(), project, slug)
+/// Deletes the state and lock directories of one bridge under `data_dir`.
+pub fn remove_bridge_state(data_dir: &Path, project: &str, slug: &str) -> anyhow::Result<()> {
+    let storage = bridge_storage(data_dir, project, slug)?;
+    let dirs: Vec<PathBuf> = storage
+        .token_path()
+        .parent()
+        .into_iter()
+        .chain(std::iter::once(storage.lock_dir()))
+        .filter(|dir| is_real_dir_below(data_dir, dir))
+        .map(Path::to_path_buf)
+        .collect();
+    ensure_removed(&dirs, 0)
 }
 
 pub(crate) fn live_bridge(data_dir: &Path, project: &str, slug: &str) -> Option<LiveBridge> {
-    bridge_storage_in(data_dir, project, slug)
+    bridge_storage(data_dir, project, slug)
         .ok()
         .and_then(|storage| {
             live_bridge_in(
@@ -75,19 +93,6 @@ pub(crate) fn live_bridge(data_dir: &Path, project: &str, slug: &str) -> Option<
                 is_pid_alive,
             )
         })
-}
-
-fn bridge_storage_in(data_dir: &Path, project: &str, slug: &str) -> anyhow::Result<BridgeStorage> {
-    validate_project_name(project)?;
-    validate_slug(slug)?;
-    let state_dir = plugin_state_base_in(data_dir)
-        .join(slug)
-        .join(STATE_PROJECTS_DIR)
-        .join(project);
-    Ok(BridgeStorage {
-        token_path: state_dir.join(TOKEN_FILENAME),
-        lock_dir: data_dir.join(LOCK_DIR).join(project).join(slug),
-    })
 }
 
 fn lock_body_of(pid: u32, port: u16, auth_token: &str, display_name: &str) -> serde_json::Value {
@@ -132,19 +137,6 @@ fn read_lock(path: &Path) -> Option<BridgeLock> {
     lock.filter(|lock| lock.port != 0 && !lock.auth_token.is_empty())
 }
 
-fn remove_bridge_state_in(data_dir: &Path, project: &str, slug: &str) -> anyhow::Result<()> {
-    let storage = bridge_storage_in(data_dir, project, slug)?;
-    let dirs: Vec<PathBuf> = storage
-        .token_path()
-        .parent()
-        .into_iter()
-        .chain(std::iter::once(storage.lock_dir()))
-        .filter(|dir| is_real_dir_in_real_dir(dir))
-        .map(Path::to_path_buf)
-        .collect();
-    ensure_removed(&dirs, 0)
-}
-
 pub(crate) fn remove_plugin_lock_dirs_in(data_dir: &Path, slug: &str) {
     let projects = std::fs::read_dir(data_dir.join(LOCK_DIR))
         .into_iter()
@@ -153,7 +145,7 @@ pub(crate) fn remove_plugin_lock_dirs_in(data_dir: &Path, slug: &str) {
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()));
     for project in projects {
         let lock_dir = project.path().join(slug);
-        if is_real_dir(&lock_dir) {
+        if is_real_dir_below(data_dir, &lock_dir) {
             let _ = std::fs::remove_dir(&lock_dir);
         }
     }
@@ -190,13 +182,20 @@ fn project_bridge_dirs(data_dir: &Path, project: &str) -> (Vec<PathBuf>, usize) 
         .map(|entry| entry.path().join(STATE_PROJECTS_DIR).join(project));
     let dirs = std::iter::once(data_dir.join(LOCK_DIR).join(project))
         .chain(state_dirs)
-        .filter(|dir| is_real_dir_in_real_dir(dir))
+        .filter(|dir| is_real_dir_below(data_dir, dir))
         .collect();
     (dirs, unreadable)
 }
 
-fn is_real_dir_in_real_dir(path: &Path) -> bool {
-    is_real_dir(path) && path.parent().is_some_and(is_real_dir)
+fn is_real_dir_below(data_dir: &Path, path: &Path) -> bool {
+    path.strip_prefix(data_dir).is_ok_and(|below| {
+        let mut walked = data_dir.to_path_buf();
+        below.components().count() > 0
+            && below.components().all(|component| {
+                walked.push(component);
+                is_real_dir(&walked)
+            })
+    })
 }
 
 fn is_real_dir(path: &Path) -> bool {
@@ -212,7 +211,7 @@ mod tests {
     const LOOPBACK: &str = "127.0.0.1";
 
     fn plant_state(data_dir: &Path, project: &str, slug: &str) {
-        let storage = bridge_storage_in(data_dir, project, slug).unwrap();
+        let storage = bridge_storage(data_dir, project, slug).unwrap();
         std::fs::create_dir_all(storage.token_path().parent().unwrap()).unwrap();
         std::fs::write(storage.token_path(), "t").unwrap();
         std::fs::create_dir_all(storage.lock_dir()).unwrap();
@@ -220,7 +219,7 @@ mod tests {
     }
 
     fn state_exists(data_dir: &Path, project: &str, slug: &str) -> bool {
-        let storage = bridge_storage_in(data_dir, project, slug).unwrap();
+        let storage = bridge_storage(data_dir, project, slug).unwrap();
         storage.token_path().exists() || storage.lock_dir().exists()
     }
 
@@ -247,7 +246,7 @@ mod tests {
     fn the_storage_of_a_bridge_is_kept_per_project_and_plugin() {
         let data_dir = Path::new("data");
 
-        let storage = bridge_storage_in(data_dir, "resql", "figma").unwrap();
+        let storage = bridge_storage(data_dir, "resql", "figma").unwrap();
 
         assert_eq!(
             storage.token_path(),
@@ -268,10 +267,10 @@ mod tests {
     fn a_name_that_is_not_a_project_or_plugin_name_has_no_storage() {
         let data_dir = Path::new("data");
 
-        assert!(bridge_storage_in(data_dir, "../x", "figma").is_err());
-        assert!(bridge_storage_in(data_dir, "resql", "../x").is_err());
-        assert!(bridge_storage_in(data_dir, "resql", "a/b").is_err());
-        assert!(bridge_storage_in(data_dir, "", "figma").is_err());
+        assert!(bridge_storage(data_dir, "../x", "figma").is_err());
+        assert!(bridge_storage(data_dir, "resql", "../x").is_err());
+        assert!(bridge_storage(data_dir, "resql", "a/b").is_err());
+        assert!(bridge_storage(data_dir, "", "figma").is_err());
     }
 
     #[test]
@@ -283,7 +282,7 @@ mod tests {
             ("resql", resql_port, "tok-resql"),
             ("speedwave", speedwave_port, "tok-speedwave"),
         ] {
-            let storage = bridge_storage_in(tmp.path(), project, "figma").unwrap();
+            let storage = bridge_storage(tmp.path(), project, "figma").unwrap();
             write_lock(
                 storage.lock_dir(),
                 &format!("{port}.lock"),
@@ -291,7 +290,7 @@ mod tests {
             );
         }
         let live = |project: &str| {
-            let storage = bridge_storage_in(tmp.path(), project, "figma").unwrap();
+            let storage = bridge_storage(tmp.path(), project, "figma").unwrap();
             live_bridge_in(storage.lock_dir(), LOOPBACK, |_| true)
         };
 
@@ -420,7 +419,7 @@ mod tests {
         plant_state(tmp.path(), "resql", "other");
         plant_state(tmp.path(), "speedwave", "figma");
 
-        remove_bridge_state_in(tmp.path(), "resql", "figma").unwrap();
+        remove_bridge_state(tmp.path(), "resql", "figma").unwrap();
 
         assert!(!state_exists(tmp.path(), "resql", "figma"));
         assert!(state_exists(tmp.path(), "resql", "other"));
@@ -431,10 +430,10 @@ mod tests {
     fn removing_one_bridge_that_has_no_state_succeeds_and_refuses_a_bad_name() {
         let tmp = tempfile::tempdir().unwrap();
 
-        remove_bridge_state_in(tmp.path(), "resql", "figma").unwrap();
+        remove_bridge_state(tmp.path(), "resql", "figma").unwrap();
 
-        assert!(remove_bridge_state_in(tmp.path(), "../x", "figma").is_err());
-        assert!(remove_bridge_state_in(tmp.path(), "resql", "../x").is_err());
+        assert!(remove_bridge_state(tmp.path(), "../x", "figma").is_err());
+        assert!(remove_bridge_state(tmp.path(), "resql", "../x").is_err());
     }
 
     #[test]
@@ -509,10 +508,93 @@ mod tests {
         std::fs::create_dir_all(data.join(LOCK_DIR)).unwrap();
         std::os::unix::fs::symlink(&locked, data.join(LOCK_DIR).join("resql")).unwrap();
 
-        remove_bridge_state_in(&data, "resql", "figma").unwrap();
+        remove_bridge_state(&data, "resql", "figma").unwrap();
 
         assert!(victim.join("keep").exists());
         assert!(locked.join("figma").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn removing_one_bridge_does_not_follow_a_symlinked_plugin_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data");
+        let outside = tmp.path().join("outside");
+        let victim = outside.join(STATE_PROJECTS_DIR).join("resql");
+        std::fs::create_dir_all(&victim).unwrap();
+        std::fs::write(victim.join("keep"), "x").unwrap();
+        let state = plugin_state_base_in(&data);
+        std::fs::create_dir_all(&state).unwrap();
+        std::os::unix::fs::symlink(&outside, state.join("figma")).unwrap();
+
+        remove_bridge_state(&data, "resql", "figma").unwrap();
+
+        assert!(victim.join("keep").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn removing_one_bridge_does_not_follow_a_symlinked_lock_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data");
+        let outside = tmp.path().join("outside");
+        let victim = outside.join("resql").join("figma");
+        std::fs::create_dir_all(&victim).unwrap();
+        std::fs::write(victim.join("keep"), "x").unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        std::os::unix::fs::symlink(&outside, data.join(LOCK_DIR)).unwrap();
+
+        remove_bridge_state(&data, "resql", "figma").unwrap();
+
+        assert!(victim.join("keep").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn removing_a_project_does_not_follow_a_symlinked_state_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data");
+        let outside = tmp.path().join("outside");
+        let victim = outside.join("figma").join(STATE_PROJECTS_DIR).join("resql");
+        std::fs::create_dir_all(&victim).unwrap();
+        std::fs::write(victim.join("keep"), "x").unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        std::os::unix::fs::symlink(&outside, plugin_state_base_in(&data)).unwrap();
+
+        remove_project_bridge_state_in(&data, "resql").unwrap();
+
+        assert!(victim.join("keep").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn removing_the_lock_directories_of_a_plugin_does_not_follow_a_symlinked_lock_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data");
+        let outside = tmp.path().join("outside");
+        let victim = outside.join("resql").join("figma");
+        std::fs::create_dir_all(&victim).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        std::os::unix::fs::symlink(&outside, data.join(LOCK_DIR)).unwrap();
+
+        remove_plugin_lock_dirs_in(&data, "figma");
+
+        assert!(victim.exists());
+    }
+
+    #[test]
+    fn a_directory_counts_as_real_only_strictly_below_the_data_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data");
+        let inside = data.join("a").join("b");
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::write(data.join("file"), "x").unwrap();
+
+        assert!(is_real_dir_below(&data, &inside));
+        assert!(!is_real_dir_below(&data, &data));
+        assert!(!is_real_dir_below(&data, tmp.path()));
+        assert!(!is_real_dir_below(&data, &data.join("file")));
+        assert!(!is_real_dir_below(&data, &data.join("a").join("missing")));
     }
 
     #[test]

@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 use speedwave_runtime::api::plugin::{
-    bridge_storage, lock_body, HostBridgeCollisionPolicy, HostBridgeManifest,
+    lock_body, BridgeStorage, HostBridgeCollisionPolicy, HostBridgeManifest,
     HostBridgeOriginPolicy, HostBridgeRoleAuth,
 };
 
@@ -50,11 +50,14 @@ pub struct PluginHostBridge {
 }
 
 impl PluginHostBridge {
-    pub fn new(project: &str, slug: &str, manifest: HostBridgeManifest) -> anyhow::Result<Self> {
+    pub fn new(
+        slug: &str,
+        manifest: HostBridgeManifest,
+        storage: &BridgeStorage,
+    ) -> anyhow::Result<Self> {
         if manifest.roles.is_empty() {
             anyhow::bail!("plugin '{slug}': host_bridge.roles must not be empty");
         }
-        let storage = bridge_storage(project, slug)?;
         let roles = translate_roles(&manifest.roles);
         let origin_policy = translate_origin_policy(&manifest.origin_policy);
         let collision_policy = translate_collision_policy(&manifest.collision_policy);
@@ -253,7 +256,8 @@ fn translate_pairing_event(evt: PairingEvent) -> Option<PluginBridgeEvent> {
 mod tests {
     use super::*;
     use futures_util::{SinkExt, StreamExt};
-    use speedwave_runtime::api::plugin::HostBridgeRoleAuth;
+    use speedwave_runtime::api::plugin::{bridge_storage, HostBridgeRoleAuth};
+    use std::path::Path;
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
     use tokio_tungstenite::tungstenite::Message;
 
@@ -287,14 +291,23 @@ mod tests {
 
     fn start_bridge() -> (PluginHostBridge, tempfile::TempDir) {
         let tmp = tempfile::tempdir().unwrap();
-        let bridge = start_bridge_of("fixture-project");
+        let bridge = start_bridge_of(tmp.path(), "fixture-project");
         (bridge, tmp)
     }
 
-    fn start_bridge_of(project: &str) -> PluginHostBridge {
-        let mut bridge = PluginHostBridge::new(project, "testplugin", fixture_manifest()).unwrap();
+    fn start_bridge_of(data_dir: &Path, project: &str) -> PluginHostBridge {
+        let mut bridge = new_bridge(data_dir, project, fixture_manifest()).unwrap();
         bridge.start().unwrap();
         bridge
+    }
+
+    fn new_bridge(
+        data_dir: &Path,
+        project: &str,
+        manifest: HostBridgeManifest,
+    ) -> anyhow::Result<PluginHostBridge> {
+        let storage = bridge_storage(data_dir, project, "testplugin").unwrap();
+        PluginHostBridge::new("testplugin", manifest, &storage)
     }
 
     fn connect_worker(port: u16, token: &str) -> bool {
@@ -319,9 +332,10 @@ mod tests {
 
     #[test]
     fn new_rejects_empty_roles() {
+        let tmp = tempfile::tempdir().unwrap();
         let mut m = fixture_manifest();
         m.roles.clear();
-        let err = PluginHostBridge::new("fixture-project", "x", m)
+        let err = new_bridge(tmp.path(), "fixture-project", m)
             .err()
             .unwrap()
             .to_string();
@@ -329,17 +343,22 @@ mod tests {
     }
 
     #[test]
-    fn new_rejects_a_project_or_plugin_name_that_is_not_a_name() {
-        for (project, slug) in [("../escape", "testplugin"), ("resql", "../escape")] {
-            assert!(PluginHostBridge::new(project, slug, fixture_manifest()).is_err());
-        }
+    #[serial_test::parallel(host_addressing)]
+    fn a_started_bridge_writes_only_below_the_data_directory_of_its_storage() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bridge = start_bridge_of(tmp.path(), "own-dir");
+        let storage = bridge_storage(tmp.path(), "own-dir", "testplugin").unwrap();
+
+        assert!(storage.token_path().is_file());
+        assert!(bridge.inner.lock_file_path().starts_with(tmp.path()));
     }
 
     #[test]
     #[serial_test::parallel(host_addressing)]
     fn two_projects_get_their_own_bridge_port_and_token_for_one_plugin() {
-        let resql = start_bridge_of("two-resql");
-        let speedwave = start_bridge_of("two-speedwave");
+        let tmp = tempfile::tempdir().unwrap();
+        let resql = start_bridge_of(tmp.path(), "two-resql");
+        let speedwave = start_bridge_of(tmp.path(), "two-speedwave");
 
         assert_ne!(resql.port(), speedwave.port());
         assert_ne!(resql.auth_token(), speedwave.auth_token());
@@ -351,11 +370,12 @@ mod tests {
     #[test]
     #[serial_test::parallel(host_addressing)]
     fn the_token_of_a_project_and_plugin_survives_a_new_bridge() {
-        let first = start_bridge_of("persist-resql");
+        let tmp = tempfile::tempdir().unwrap();
+        let first = start_bridge_of(tmp.path(), "persist-resql");
         let token = first.auth_token();
         drop(first);
 
-        let second = start_bridge_of("persist-resql");
+        let second = start_bridge_of(tmp.path(), "persist-resql");
 
         assert_eq!(second.auth_token(), token);
     }
@@ -363,12 +383,13 @@ mod tests {
     #[test]
     #[serial_test::parallel(host_addressing)]
     fn the_lock_file_sits_in_the_directory_of_the_project_and_plugin() {
-        let bridge = start_bridge_of("lockdir-resql");
+        let tmp = tempfile::tempdir().unwrap();
+        let bridge = start_bridge_of(tmp.path(), "lockdir-resql");
 
         assert_eq!(
             bridge.inner.lock_file_path().parent(),
             Some(
-                bridge_storage("lockdir-resql", "testplugin")
+                bridge_storage(tmp.path(), "lockdir-resql", "testplugin")
                     .unwrap()
                     .lock_dir()
             )
@@ -381,7 +402,8 @@ mod tests {
         let mut manifest = fixture_manifest();
         manifest.preferred_port = Some(60123);
         manifest.persistent_token = true;
-        let mut bridge = PluginHostBridge::new("ignored-port", "testplugin", manifest).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let mut bridge = new_bridge(tmp.path(), "ignored-port", manifest).unwrap();
         bridge.start().unwrap();
 
         assert_ne!(bridge.port(), 60123);

@@ -1,6 +1,8 @@
+use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 use speedwave_runtime::api::config::ResolvedIntegrationsConfig;
+use speedwave_runtime::api::consts;
 use speedwave_runtime::api::plugin::{self, HostBridgeManifest, PluginManifest};
 use speedwave_runtime::api::project;
 use tauri::{AppHandle, Emitter};
@@ -61,7 +63,7 @@ fn ensure_for_project(project: &str, app_handle: &AppHandle) {
         Some(registry) => {
             let seen = stops_of(registry);
             let wanted = wanted_bridges_of_project(project);
-            ensure_pairs(project, &wanted, registry, &seen, &sink);
+            ensure_pairs(consts::data_dir(), project, &wanted, registry, &seen, &sink);
         }
         None => log::warn!("plugin bridges of project '{project}': not started, no registry"),
     }
@@ -112,6 +114,7 @@ fn wanted_bridges<'a>(
 }
 
 fn ensure_pairs(
+    data_dir: &Path,
     project: &str,
     wanted: &[WantedBridge],
     registry: &SharedPluginBridges,
@@ -121,9 +124,9 @@ fn ensure_pairs(
     for pair in wanted {
         let key = PluginBridgeKey::new(project, &pair.slug);
         if may_start(registry, &key, seen) {
-            match spawn_one(&key, pair.manifest.clone(), sink) {
-                Ok(bridge) => register_running(registry, key, bridge, seen),
-                Err(error) => register_failure(registry, key, error, seen),
+            match spawn_one(data_dir, &key, pair.manifest.clone(), sink) {
+                Ok(bridge) => register_running(data_dir, registry, key, bridge, seen),
+                Err(error) => register_failure(data_dir, registry, key, error, seen),
             }
         }
     }
@@ -137,11 +140,13 @@ fn may_start(registry: &SharedPluginBridges, key: &PluginBridgeKey, seen: &StopC
 }
 
 fn spawn_one(
+    data_dir: &Path,
     key: &PluginBridgeKey,
     manifest: HostBridgeManifest,
     sink: &EventSink,
 ) -> Result<PluginHostBridge, String> {
-    let started = PluginHostBridge::new(&key.project, &key.slug, manifest)
+    let started = plugin::bridge_storage(data_dir, &key.project, &key.slug)
+        .and_then(|storage| PluginHostBridge::new(&key.slug, manifest, &storage))
         .and_then(|bridge| start_with_events(bridge, key, sink));
     if let Ok(bridge) = &started {
         log::info!(
@@ -168,6 +173,7 @@ fn start_with_events(
 }
 
 fn register_running(
+    data_dir: &Path,
     registry: &SharedPluginBridges,
     key: PluginBridgeKey,
     bridge: PluginHostBridge,
@@ -182,26 +188,35 @@ fn register_running(
     };
     if let Some(bridge) = rejected {
         drop(bridge);
-        discard_state_of_removed_pair(&key);
+        discard_state_of_removed_pair(data_dir, &key);
     }
 }
 
-fn discard_state_of_removed_pair(key: &PluginBridgeKey) {
-    let plugin_installed = plugin::slug_for_key(&key.slug).is_some();
+fn discard_state_of_removed_pair(data_dir: &Path, key: &PluginBridgeKey) {
+    let plugin_installed = plugin::is_installed_in(data_dir, &key.slug);
     let project_registered = project::registered_project_names()
-        .map_or(true, |names| names.iter().any(|name| name == &key.project));
-    discard_state_if_gone(key, plugin_installed, project_registered);
+        .map(|names| names.iter().any(|name| name == &key.project));
+    discard_state_if_gone(data_dir, key, &plugin_installed, &project_registered);
 }
 
-fn discard_state_if_gone(key: &PluginBridgeKey, plugin_installed: bool, project_registered: bool) {
-    if (!plugin_installed || !project_registered)
-        && plugin::remove_bridge_state(&key.project, &key.slug).is_err()
-    {
+fn discard_state_if_gone(
+    data_dir: &Path,
+    key: &PluginBridgeKey,
+    plugin_installed: &anyhow::Result<bool>,
+    project_registered: &anyhow::Result<bool>,
+) {
+    let gone = is_known_absent(plugin_installed) || is_known_absent(project_registered);
+    if gone && plugin::remove_bridge_state(data_dir, &key.project, &key.slug).is_err() {
         log::warn!("the state of a stopped plugin bridge was not removed completely");
     }
 }
 
+fn is_known_absent(present: &anyhow::Result<bool>) -> bool {
+    matches!(present, Ok(false))
+}
+
 fn register_failure(
+    data_dir: &Path,
     registry: &SharedPluginBridges,
     key: PluginBridgeKey,
     error: String,
@@ -220,34 +235,35 @@ fn register_failure(
         }
     };
     if !accepted {
-        discard_state_of_removed_pair(&key);
+        discard_state_of_removed_pair(data_dir, &key);
     }
 }
 
 fn stop_taken(take: impl FnOnce(&mut PluginBridges) -> Vec<TakenBridge>) {
     match global_plugin_bridges() {
-        Some(registry) => stop_in(registry, take),
+        Some(registry) => stop_in(consts::data_dir(), registry, take),
         None => log::warn!("plugin bridge stop skipped: no registry"),
     }
 }
 
 fn stop_in(
+    data_dir: &Path,
     registry: &SharedPluginBridges,
     take: impl FnOnce(&mut PluginBridges) -> Vec<TakenBridge>,
 ) {
     match registry.lock().map(|mut bridges| take(&mut bridges)) {
         Ok(taken) => taken
             .into_iter()
-            .for_each(|(key, bridge)| stop_logged(&key, bridge)),
+            .for_each(|(key, bridge)| stop_logged(data_dir, &key, bridge)),
         Err(_) => log::warn!("plugin bridge stop skipped, registry mutex poisoned"),
     }
 }
 
-fn stop_logged(key: &PluginBridgeKey, mut bridge: PluginHostBridge) {
+fn stop_logged(data_dir: &Path, key: &PluginBridgeKey, mut bridge: PluginHostBridge) {
     if bridge.stop().is_err() {
         log::warn!("plugin bridge stop failed");
     }
-    discard_state_of_removed_pair(key);
+    discard_state_of_removed_pair(data_dir, key);
 }
 
 fn log_and_emit_event(sink: &EventSink, key: &PluginBridgeKey, evt: PluginBridgeEvent) {
@@ -312,10 +328,31 @@ mod tests {
         SharedPluginBridges::default()
     }
 
-    fn ensure(project: &str, wanted: &[WantedBridge], registry: &SharedPluginBridges) {
+    fn ensure(
+        data_dir: &Path,
+        project: &str,
+        wanted: &[WantedBridge],
+        registry: &SharedPluginBridges,
+    ) {
         let (sink, _) = sink();
         let seen = stops_of(registry);
-        ensure_pairs(project, wanted, registry, &seen, &sink);
+        ensure_pairs(data_dir, project, wanted, registry, &seen, &sink);
+    }
+
+    fn token_exists(data_dir: &Path, key: &PluginBridgeKey) -> bool {
+        plugin::bridge_storage(data_dir, &key.project, &key.slug)
+            .unwrap()
+            .token_path()
+            .exists()
+    }
+
+    fn saved_token_of(data_dir: &Path, key: &PluginBridgeKey) {
+        let figma = manifest("figma", true);
+        let (sink, _) = sink();
+        let mut bridge =
+            spawn_one(data_dir, key, figma.host_bridge.clone().unwrap(), &sink).unwrap();
+        bridge.stop().unwrap();
+        assert!(token_exists(data_dir, key));
     }
 
     fn sink() -> (EventSink, Arc<Mutex<Vec<serde_json::Value>>>) {
@@ -355,13 +392,14 @@ mod tests {
     #[test]
     #[serial_test::parallel(host_addressing)]
     fn a_running_bridge_keeps_its_port_when_the_stack_starts_again() {
+        let tmp = tempfile::tempdir().unwrap();
         let figma = manifest("figma", true);
         let wanted = [wanted_of("figma", &figma)];
         let registry = registry();
 
-        ensure("mgr-restart", &wanted, &registry);
+        ensure(tmp.path(), "mgr-restart", &wanted, &registry);
         let first = port_of(&registry, "mgr-restart", "figma").unwrap();
-        ensure("mgr-restart", &wanted, &registry);
+        ensure(tmp.path(), "mgr-restart", &wanted, &registry);
 
         assert_eq!(port_of(&registry, "mgr-restart", "figma"), Some(first));
     }
@@ -369,13 +407,14 @@ mod tests {
     #[test]
     #[serial_test::parallel(host_addressing)]
     fn a_pair_that_cannot_open_a_port_is_recorded_with_its_error_and_the_others_start() {
+        let tmp = tempfile::tempdir().unwrap();
         let figma = manifest("figma", true);
         let mut broken = manifest("broken", true);
         broken.host_bridge.as_mut().unwrap().roles.clear();
         let wanted = [wanted_of("broken", &broken), wanted_of("figma", &figma)];
         let registry = registry();
 
-        ensure("mgr-presale", &wanted, &registry);
+        ensure(tmp.path(), "mgr-presale", &wanted, &registry);
 
         assert!(matches!(
             registry
@@ -390,19 +429,20 @@ mod tests {
     #[test]
     #[serial_test::parallel(host_addressing)]
     fn a_pair_disabled_while_an_apply_was_reading_the_settings_is_not_started() {
+        let tmp = tempfile::tempdir().unwrap();
         let figma = manifest("figma", true);
         let wanted = [wanted_of("figma", &figma)];
         let registry = registry();
         let (sink, _) = sink();
         let seen = stops_of(&registry);
 
-        stop_in(&registry, |bridges| {
+        stop_in(tmp.path(), &registry, |bridges| {
             bridges
                 .take_pair(&PluginBridgeKey::new("mgr-disabled", "figma"))
                 .into_iter()
                 .collect()
         });
-        ensure_pairs("mgr-disabled", &wanted, &registry, &seen, &sink);
+        ensure_pairs(tmp.path(), "mgr-disabled", &wanted, &registry, &seen, &sink);
 
         assert_eq!(port_of(&registry, "mgr-disabled", "figma"), None);
     }
@@ -410,14 +450,17 @@ mod tests {
     #[test]
     #[serial_test::parallel(host_addressing)]
     fn a_plugin_removed_while_an_apply_was_reading_the_settings_is_not_started() {
+        let tmp = tempfile::tempdir().unwrap();
         let figma = manifest("figma", true);
         let wanted = [wanted_of("figma", &figma)];
         let registry = registry();
         let (sink, _) = sink();
         let seen = stops_of(&registry);
 
-        stop_in(&registry, |bridges| bridges.take_plugin("figma"));
-        ensure_pairs("mgr-removed", &wanted, &registry, &seen, &sink);
+        stop_in(tmp.path(), &registry, |bridges| {
+            bridges.take_plugin("figma")
+        });
+        ensure_pairs(tmp.path(), "mgr-removed", &wanted, &registry, &seen, &sink);
 
         assert_eq!(port_of(&registry, "mgr-removed", "figma"), None);
     }
@@ -425,35 +468,43 @@ mod tests {
     #[test]
     #[serial_test::parallel(host_addressing)]
     fn a_pair_stopped_after_its_start_read_the_plugins_leaves_no_bridge_and_no_state() {
+        let tmp = tempfile::tempdir().unwrap();
         let figma = manifest("figma", true);
         let key = PluginBridgeKey::new("mgr-removal", "figma");
         let registry = registry();
         let (sink, _) = sink();
         let seen = stops_of(&registry);
-        let bridge = spawn_one(&key, figma.host_bridge.clone().unwrap(), &sink).unwrap();
+        let bridge =
+            spawn_one(tmp.path(), &key, figma.host_bridge.clone().unwrap(), &sink).unwrap();
 
-        stop_in(&registry, |bridges| bridges.take_plugin("figma"));
-        register_running(&registry, key.clone(), bridge, &seen);
+        stop_in(tmp.path(), &registry, |bridges| {
+            bridges.take_plugin("figma")
+        });
+        register_running(tmp.path(), &registry, key.clone(), bridge, &seen);
 
         assert_eq!(port_of(&registry, "mgr-removal", "figma"), None);
-        let storage = plugin::bridge_storage("mgr-removal", "figma").unwrap();
+        let storage = plugin::bridge_storage(tmp.path(), "mgr-removal", "figma").unwrap();
         assert!(!storage.token_path().exists());
     }
 
     #[test]
     #[serial_test::parallel(host_addressing)]
     fn a_bridge_stopped_for_a_removed_plugin_leaves_no_token() {
+        let tmp = tempfile::tempdir().unwrap();
         let figma = manifest("figma", true);
         let key = PluginBridgeKey::new("mgr-gone-plugin", "figma");
         let registry = registry();
         let (sink, _) = sink();
         let seen = stops_of(&registry);
-        let bridge = spawn_one(&key, figma.host_bridge.clone().unwrap(), &sink).unwrap();
-        register_running(&registry, key.clone(), bridge, &seen);
-        let storage = plugin::bridge_storage("mgr-gone-plugin", "figma").unwrap();
+        let bridge =
+            spawn_one(tmp.path(), &key, figma.host_bridge.clone().unwrap(), &sink).unwrap();
+        register_running(tmp.path(), &registry, key.clone(), bridge, &seen);
+        let storage = plugin::bridge_storage(tmp.path(), "mgr-gone-plugin", "figma").unwrap();
         assert!(storage.token_path().exists());
 
-        stop_in(&registry, |bridges| bridges.take_plugin("figma"));
+        stop_in(tmp.path(), &registry, |bridges| {
+            bridges.take_plugin("figma")
+        });
 
         assert_eq!(port_of(&registry, "mgr-gone-plugin", "figma"), None);
         assert!(!storage.token_path().exists());
@@ -462,16 +513,18 @@ mod tests {
     #[test]
     #[serial_test::parallel(host_addressing)]
     fn the_state_of_a_pair_stays_while_its_plugin_and_project_exist() {
+        let tmp = tempfile::tempdir().unwrap();
         let figma = manifest("figma", true);
         let key = PluginBridgeKey::new("mgr-kept", "figma");
         let (sink, _) = sink();
-        let mut bridge = spawn_one(&key, figma.host_bridge.clone().unwrap(), &sink).unwrap();
+        let mut bridge =
+            spawn_one(tmp.path(), &key, figma.host_bridge.clone().unwrap(), &sink).unwrap();
         bridge.stop().unwrap();
-        let storage = plugin::bridge_storage("mgr-kept", "figma").unwrap();
+        let storage = plugin::bridge_storage(tmp.path(), "mgr-kept", "figma").unwrap();
 
-        discard_state_if_gone(&key, true, true);
+        discard_state_if_gone(tmp.path(), &key, &Ok(true), &Ok(true));
         let kept = storage.token_path().exists();
-        discard_state_if_gone(&key, false, true);
+        discard_state_if_gone(tmp.path(), &key, &Ok(false), &Ok(true));
 
         assert!(kept);
         assert!(!storage.token_path().exists());
@@ -479,23 +532,110 @@ mod tests {
 
     #[test]
     #[serial_test::parallel(host_addressing)]
+    fn the_state_of_a_pair_goes_when_its_project_is_gone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let key = PluginBridgeKey::new("mgr-project-gone", "figma");
+        saved_token_of(tmp.path(), &key);
+
+        discard_state_if_gone(tmp.path(), &key, &Ok(true), &Ok(false));
+
+        assert!(!token_exists(tmp.path(), &key));
+    }
+
+    #[test]
+    #[serial_test::parallel(host_addressing)]
+    fn the_state_of_a_pair_stays_when_its_plugin_or_project_cannot_be_checked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let key = PluginBridgeKey::new("mgr-unknown", "figma");
+        saved_token_of(tmp.path(), &key);
+        let unknown = || Err(anyhow::anyhow!("unreadable"));
+
+        discard_state_if_gone(tmp.path(), &key, &unknown(), &Ok(true));
+        discard_state_if_gone(tmp.path(), &key, &Ok(true), &unknown());
+        discard_state_if_gone(tmp.path(), &key, &unknown(), &unknown());
+
+        assert!(token_exists(tmp.path(), &key));
+    }
+
+    #[test]
+    #[serial_test::parallel(host_addressing)]
+    fn the_state_of_a_pair_stays_while_the_plugins_directory_is_unreadable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let key = PluginBridgeKey::new("mgr-unreadable", "figma");
+        saved_token_of(tmp.path(), &key);
+        std::fs::write(tmp.path().join("plugins"), "not a directory").unwrap();
+
+        let installed = plugin::is_installed_in(tmp.path(), "figma");
+        discard_state_if_gone(tmp.path(), &key, &installed, &Ok(true));
+
+        assert!(installed.is_err());
+        assert!(token_exists(tmp.path(), &key));
+    }
+
+    #[test]
+    #[serial_test::parallel(host_addressing)]
+    fn the_state_of_a_pair_stays_while_an_update_swaps_the_plugin_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let key = PluginBridgeKey::new("mgr-update", "figma");
+        saved_token_of(tmp.path(), &key);
+        let plugins = tmp.path().join("plugins");
+        std::fs::create_dir_all(plugins.join("figma.removing.abc")).unwrap();
+        std::fs::create_dir_all(plugins.join("figma.installing.def")).unwrap();
+
+        let installed = plugin::is_installed_in(tmp.path(), "figma");
+        discard_state_if_gone(tmp.path(), &key, &installed, &Ok(true));
+
+        assert!(token_exists(tmp.path(), &key));
+    }
+
+    #[test]
+    #[serial_test::parallel(host_addressing)]
+    fn the_state_of_a_pair_goes_once_its_plugin_directory_is_removed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let key = PluginBridgeKey::new("mgr-uninstalled", "figma");
+        saved_token_of(tmp.path(), &key);
+        std::fs::create_dir_all(tmp.path().join("plugins").join("other")).unwrap();
+
+        let installed = plugin::is_installed_in(tmp.path(), "figma");
+        discard_state_if_gone(tmp.path(), &key, &installed, &Ok(true));
+
+        assert!(!token_exists(tmp.path(), &key));
+    }
+
+    #[test]
+    fn a_pair_whose_project_or_plugin_name_is_not_a_name_does_not_start() {
+        let tmp = tempfile::tempdir().unwrap();
+        let figma = manifest("figma", true);
+        let (sink, _) = sink();
+
+        for (project, slug) in [("../escape", "figma"), ("resql", "../escape")] {
+            let key = PluginBridgeKey::new(project, slug);
+            let started = spawn_one(tmp.path(), &key, figma.host_bridge.clone().unwrap(), &sink);
+            assert!(started.is_err(), "{project}/{slug}");
+        }
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    #[serial_test::parallel(host_addressing)]
     fn a_pair_whose_start_fails_keeps_its_previously_saved_token() {
+        let tmp = tempfile::tempdir().unwrap();
         let figma = manifest("figma", true);
         let wanted = [wanted_of("figma", &figma)];
         let key = PluginBridgeKey::new("mgr-start-fails", "figma");
         let registry = registry();
         let (sink, _) = sink();
-        let mut saved = spawn_one(&key, figma.host_bridge.clone().unwrap(), &sink).unwrap();
+        let mut saved =
+            spawn_one(tmp.path(), &key, figma.host_bridge.clone().unwrap(), &sink).unwrap();
         saved.stop().unwrap();
-        let storage = plugin::bridge_storage("mgr-start-fails", "figma").unwrap();
+        let storage = plugin::bridge_storage(tmp.path(), "mgr-start-fails", "figma").unwrap();
         let token = std::fs::read(storage.token_path()).unwrap();
         let blocker = storage.lock_dir().parent().unwrap().to_path_buf();
         let _ = std::fs::remove_dir_all(&blocker);
         std::fs::write(&blocker, b"not a directory").unwrap();
 
-        ensure("mgr-start-fails", &wanted, &registry);
+        ensure(tmp.path(), "mgr-start-fails", &wanted, &registry);
 
-        std::fs::remove_file(&blocker).unwrap();
         assert!(matches!(
             registry.lock().unwrap().lookup(&key),
             PluginBridgeLookup::Failed(_)
@@ -506,18 +646,28 @@ mod tests {
     #[test]
     #[serial_test::parallel(host_addressing)]
     fn a_failure_recorded_for_a_pair_removed_after_the_snapshot_leaves_no_state() {
+        let tmp = tempfile::tempdir().unwrap();
         let figma = manifest("figma", true);
         let key = PluginBridgeKey::new("mgr-failed-removed", "figma");
         let registry = registry();
         let (sink, _) = sink();
         let seen = stops_of(&registry);
-        let mut saved = spawn_one(&key, figma.host_bridge.clone().unwrap(), &sink).unwrap();
+        let mut saved =
+            spawn_one(tmp.path(), &key, figma.host_bridge.clone().unwrap(), &sink).unwrap();
         saved.stop().unwrap();
-        let storage = plugin::bridge_storage("mgr-failed-removed", "figma").unwrap();
+        let storage = plugin::bridge_storage(tmp.path(), "mgr-failed-removed", "figma").unwrap();
         assert!(storage.token_path().exists());
 
-        stop_in(&registry, |bridges| bridges.take_plugin("figma"));
-        register_failure(&registry, key.clone(), "bind failed".to_string(), &seen);
+        stop_in(tmp.path(), &registry, |bridges| {
+            bridges.take_plugin("figma")
+        });
+        register_failure(
+            tmp.path(),
+            &registry,
+            key.clone(),
+            "bind failed".to_string(),
+            &seen,
+        );
 
         assert!(matches!(
             registry.lock().unwrap().lookup(&key),

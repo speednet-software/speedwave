@@ -1931,6 +1931,32 @@ pub fn slug_for_key(key: &str) -> Option<String> {
     entry_for_key(&list_for_ui(), key).map(|entry| entry.slug.clone())
 }
 
+/// Whether the plugin `slug` is installed under `data_dir`. An unreadable plugins directory and
+/// an install of the plugin in progress are errors.
+pub fn is_installed_in(data_dir: &Path, slug: &str) -> anyhow::Result<bool> {
+    let entries = match std::fs::read_dir(plugins_base_dir_in(data_dir)) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => anyhow::bail!("the plugins directory is unreadable: {e}"),
+    };
+    let names = entries
+        .map(|entry| entry.map(|entry| entry.file_name().to_string_lossy().into_owned()))
+        .collect::<std::io::Result<Vec<String>>>()?;
+    let installed = names.iter().any(|name| name == slug);
+    let in_progress = names.iter().any(|name| is_install_step_of(name, slug));
+    anyhow::ensure!(
+        installed || !in_progress,
+        "an install of plugin '{slug}' is in progress"
+    );
+    Ok(installed)
+}
+
+fn is_install_step_of(dir_name: &str, slug: &str) -> bool {
+    dir_name
+        .strip_prefix(slug)
+        .is_some_and(|rest| rest.starts_with(".installing.") || rest.starts_with(".removing."))
+}
+
 /// Manifest of an installed plugin whose signature verified.
 pub fn require_verified_manifest(slug: &str) -> Result<PluginManifest, String> {
     verified_manifest_of(list_for_ui(), slug)
@@ -4597,6 +4623,44 @@ mod tests {
 
         list_verified_from_dir(&plugins)
             .expect_err("list_verified must reject when any plugin's signature is invalid");
+    }
+
+    #[test]
+    fn a_plugin_is_installed_when_its_directory_exists() {
+        let tmp = tempfile::tempdir().unwrap();
+        let plugins = plugins_base_dir_in(tmp.path());
+        std::fs::create_dir_all(plugins.join("figma")).unwrap();
+        std::fs::create_dir_all(plugins.join("figma-pro.installing.abc")).unwrap();
+
+        assert!(is_installed_in(tmp.path(), "figma").unwrap());
+        assert!(!is_installed_in(tmp.path(), "other").unwrap());
+        assert!(!is_installed_in(tmp.path(), "fig").unwrap());
+    }
+
+    #[test]
+    fn no_plugin_is_installed_without_a_plugins_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+
+        assert!(!is_installed_in(tmp.path(), "figma").unwrap());
+    }
+
+    #[test]
+    fn whether_a_plugin_is_installed_is_unknown_while_its_update_swaps_the_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let plugins = plugins_base_dir_in(tmp.path());
+        std::fs::create_dir_all(plugins.join("figma.removing.abc")).unwrap();
+        std::fs::create_dir_all(plugins.join("figma.installing.def")).unwrap();
+
+        assert!(is_installed_in(tmp.path(), "figma").is_err());
+        assert!(!is_installed_in(tmp.path(), "other").unwrap());
+    }
+
+    #[test]
+    fn whether_a_plugin_is_installed_is_unknown_when_the_plugins_directory_is_unreadable() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(plugins_base_dir_in(tmp.path()), "not a directory").unwrap();
+
+        assert!(is_installed_in(tmp.path(), "figma").is_err());
     }
 
     #[test]

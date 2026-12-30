@@ -185,10 +185,12 @@ impl PluginBridges {
 mod tests {
     use super::*;
     use speedwave_runtime::api::plugin::{
-        HostBridgeCollisionPolicy, HostBridgeManifest, HostBridgeOriginPolicy, HostBridgeRoleAuth,
+        bridge_storage, HostBridgeCollisionPolicy, HostBridgeManifest, HostBridgeOriginPolicy,
+        HostBridgeRoleAuth,
     };
+    use std::path::Path;
 
-    fn bridge(project: &str, slug: &str) -> PluginHostBridge {
+    fn bridge(data_dir: &Path, project: &str, slug: &str) -> PluginHostBridge {
         let roles = HashMap::from([(
             "worker".to_string(),
             HostBridgeRoleAuth::Header {
@@ -207,7 +209,8 @@ mod tests {
             preferred_port: None,
             persistent_token: false,
         };
-        let mut bridge = PluginHostBridge::new(project, slug, manifest).unwrap();
+        let storage = bridge_storage(data_dir, project, slug).unwrap();
+        let mut bridge = PluginHostBridge::new(slug, manifest, &storage).unwrap();
         bridge.start().unwrap();
         bridge
     }
@@ -216,20 +219,21 @@ mod tests {
         PluginBridgeKey::new(project, slug)
     }
 
-    fn add(bridges: &mut PluginBridges, project: &str, slug: &str) {
+    fn add(bridges: &mut PluginBridges, data_dir: &Path, project: &str, slug: &str) {
         let seen = bridges.stops();
-        let rejected = bridges.register_running(key(project, slug), bridge(project, slug), &seen);
+        let rejected =
+            bridges.register_running(key(project, slug), bridge(data_dir, project, slug), &seen);
         assert!(rejected.is_none());
     }
 
-    fn registry() -> PluginBridges {
+    fn registry(data_dir: &Path) -> PluginBridges {
         let mut bridges = PluginBridges::default();
         for (project, slug) in [
             ("reg-resql", "figma"),
             ("reg-resql", "other"),
             ("reg-speedwave", "figma"),
         ] {
-            add(&mut bridges, project, slug);
+            add(&mut bridges, data_dir, project, slug);
         }
         bridges
     }
@@ -237,7 +241,8 @@ mod tests {
     #[test]
     #[serial_test::parallel(host_addressing)]
     fn registrations_hold_only_the_bridges_of_the_project_sorted_by_plugin() {
-        let bridges = registry();
+        let tmp = tempfile::tempdir().unwrap();
+        let bridges = registry(tmp.path());
 
         let resql = bridges.registrations("reg-resql");
         let speedwave = bridges.registrations("reg-speedwave");
@@ -251,7 +256,8 @@ mod tests {
     #[test]
     #[serial_test::parallel(host_addressing)]
     fn taking_one_pair_leaves_the_other_pairs_running() {
-        let mut bridges = registry();
+        let tmp = tempfile::tempdir().unwrap();
+        let mut bridges = registry(tmp.path());
 
         let taken = bridges.take_pair(&key("reg-resql", "figma"));
 
@@ -264,8 +270,9 @@ mod tests {
     #[test]
     #[serial_test::parallel(host_addressing)]
     fn taking_a_project_or_a_plugin_takes_every_matching_pair() {
-        let mut project = registry();
-        let mut plugin = registry();
+        let tmp = tempfile::tempdir().unwrap();
+        let mut project = registry(tmp.path());
+        let mut plugin = registry(tmp.path());
 
         let of_project = project.take_project("reg-resql");
         let of_plugin = plugin.take_plugin("figma");
@@ -274,13 +281,14 @@ mod tests {
         assert!(project.is_running(&key("reg-speedwave", "figma")));
         assert_eq!(of_plugin.len(), 2);
         assert!(plugin.is_running(&key("reg-resql", "other")));
-        assert_eq!(registry().take_all().len(), 3);
+        assert_eq!(registry(tmp.path()).take_all().len(), 3);
     }
 
     #[test]
     #[serial_test::parallel(host_addressing)]
     fn a_taken_bridge_comes_with_the_key_of_its_pair() {
-        let mut bridges = registry();
+        let tmp = tempfile::tempdir().unwrap();
+        let mut bridges = registry(tmp.path());
 
         let (pair_key, _) = bridges.take_pair(&key("reg-resql", "other")).unwrap();
         let mut plugin_keys: Vec<PluginBridgeKey> = bridges
@@ -300,6 +308,7 @@ mod tests {
     #[test]
     #[serial_test::parallel(host_addressing)]
     fn a_pair_is_accepted_again_with_a_snapshot_taken_after_its_stop() {
+        let tmp = tempfile::tempdir().unwrap();
         let mut bridges = PluginBridges::default();
         let stale = bridges.stops();
         bridges.take_pair(&key("reg-again", "figma"));
@@ -307,12 +316,12 @@ mod tests {
 
         let rejected = bridges.register_running(
             key("reg-again", "figma"),
-            bridge("reg-again", "figma"),
+            bridge(tmp.path(), "reg-again", "figma"),
             &stale,
         );
         let accepted = bridges.register_running(
             key("reg-again", "figma"),
-            bridge("reg-again", "figma"),
+            bridge(tmp.path(), "reg-again", "figma"),
             &fresh,
         );
 
@@ -351,11 +360,12 @@ mod tests {
     #[test]
     #[serial_test::parallel(host_addressing)]
     fn a_started_bridge_replaces_the_failure_of_its_pair() {
+        let tmp = tempfile::tempdir().unwrap();
         let mut bridges = PluginBridges::default();
         let seen = bridges.stops();
         bridges.record_failure(key("reg-retry", "figma"), "bind failed".to_string(), &seen);
 
-        add(&mut bridges, "reg-retry", "figma");
+        add(&mut bridges, tmp.path(), "reg-retry", "figma");
 
         assert!(matches!(
             bridges.lookup(&key("reg-retry", "figma")),
@@ -367,8 +377,9 @@ mod tests {
     #[test]
     #[serial_test::parallel(host_addressing)]
     fn snapshots_list_running_pairs_with_a_port_and_failed_pairs_with_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
         let mut bridges = PluginBridges::default();
-        add(&mut bridges, "reg-snap", "figma");
+        add(&mut bridges, tmp.path(), "reg-snap", "figma");
         let seen = bridges.stops();
         bridges.record_failure(
             key("reg-snap-failed", "figma"),
@@ -388,15 +399,16 @@ mod tests {
     #[test]
     #[serial_test::parallel(host_addressing)]
     fn a_second_bridge_for_a_running_pair_is_rejected_and_the_first_keeps_its_port() {
+        let tmp = tempfile::tempdir().unwrap();
         let mut bridges = PluginBridges::default();
         let seen = bridges.stops();
-        let first = bridge("reg-twice", "figma");
+        let first = bridge(tmp.path(), "reg-twice", "figma");
         let first_port = first.port();
         bridges.register_running(key("reg-twice", "figma"), first, &seen);
 
         let rejected = bridges.register_running(
             key("reg-twice", "figma"),
-            bridge("reg-twice", "figma"),
+            bridge(tmp.path(), "reg-twice", "figma"),
             &seen,
         );
 
@@ -409,6 +421,7 @@ mod tests {
     #[test]
     #[serial_test::parallel(host_addressing)]
     fn a_stop_after_the_snapshot_rejects_a_bridge_for_that_pair_project_or_plugin() {
+        let tmp = tempfile::tempdir().unwrap();
         let mut bridges = PluginBridges::default();
         let seen = bridges.stops();
 
@@ -421,8 +434,11 @@ mod tests {
             ("reg-stop-project", "figma"),
             ("reg-stop-plugin", "gone"),
         ] {
-            let rejected =
-                bridges.register_running(key(project, slug), bridge(project, slug), &seen);
+            let rejected = bridges.register_running(
+                key(project, slug),
+                bridge(tmp.path(), project, slug),
+                &seen,
+            );
             assert!(rejected.is_some(), "{project}/{slug}");
             assert!(!bridges.is_running(&key(project, slug)));
         }
@@ -431,6 +447,7 @@ mod tests {
     #[test]
     #[serial_test::parallel(host_addressing)]
     fn a_stop_of_everything_after_the_snapshot_rejects_every_bridge() {
+        let tmp = tempfile::tempdir().unwrap();
         let mut bridges = PluginBridges::default();
         let seen = bridges.stops();
 
@@ -438,7 +455,7 @@ mod tests {
 
         let rejected = bridges.register_running(
             key("reg-all-stop", "figma"),
-            bridge("reg-all-stop", "figma"),
+            bridge(tmp.path(), "reg-all-stop", "figma"),
             &seen,
         );
         assert!(rejected.is_some());
@@ -447,6 +464,7 @@ mod tests {
     #[test]
     #[serial_test::parallel(host_addressing)]
     fn a_stop_of_another_pair_does_not_reject_a_bridge() {
+        let tmp = tempfile::tempdir().unwrap();
         let mut bridges = PluginBridges::default();
         let seen = bridges.stops();
 
@@ -456,7 +474,7 @@ mod tests {
 
         let rejected = bridges.register_running(
             key("reg-other-stop", "figma"),
-            bridge("reg-other-stop", "figma"),
+            bridge(tmp.path(), "reg-other-stop", "figma"),
             &seen,
         );
         assert!(rejected.is_none());
